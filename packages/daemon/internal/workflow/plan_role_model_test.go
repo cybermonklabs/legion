@@ -42,7 +42,7 @@ func proberAtStep2(t *testing.T, pool *pgxpool.Pool, model string) record.Issue 
 	before := listingModels("m-a", "m-b")
 	root := stepRoot(t, pool, phase.Admitted)
 	planProbedOnModel(t, pool, before, root, model, "implementer", "prober")
-	move(t, pool, before, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, before, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 	pass := intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleImplementer,
 		Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleImplementer)), Summary: "built", Commit: stepCommitW, HandoffRecord: "impl-1", HandoffVersion: 1}
 	if result := applyFacts(t, pool, before)("impl-1", pass); result.Refusal != nil {
@@ -154,9 +154,9 @@ func TestABootStopsATaskWhosePlanRolesModelTheDeploymentNoLongerLists(t *testing
 
 // The move into a step of a role the plan in force defines on a model the deployment no longer
 // lists starts no role and stops the task, as a move into the step of a role the deployment lost
-// does (lostAt): the root stands in admitted before its first step, so opening its gate into
-// `prober implementer` starts no prober on m-b. The task stops naming step 1, the role and the
-// model, and the owner is told once.
+// does (lostAt): the root stands in admitted before its first step, so the start of its first
+// phase into `prober implementer` starts no prober on m-b. The task stops naming step 1, the role
+// and the model, and the owner is told once.
 func TestTheMoveIntoAStepWhosePlanRolesModelIsUnlistedStopsTheTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -164,10 +164,10 @@ func TestTheMoveIntoAStepWhosePlanRolesModelIsUnlistedStopsTheTask(t *testing.T)
 	planProbedOnModel(t, pool, listingModels("m-a", "m-b"), root, "m-b", "prober", "implementer")
 	after := listingModels("m-a")
 
-	move(t, pool, after, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, after, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 
 	if starts := roleStartsOf(t, pool, root.Key, "prober"); len(starts) != 0 {
-		t.Fatalf("the gate's opening started the prober %+v, want none: the deployment no longer lists its model", starts)
+		t.Fatalf("the first phase's start started the prober %+v, want none: the deployment no longer lists its model", starts)
 	}
 	const why = "step 1 names the role prober, whose model m-b the deployment no longer lists; it lists m-a"
 	if task := taskOf(t, pool, after, root.Key); task.State != record.TaskStopped || task.StoppedReason != why {

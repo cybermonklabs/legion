@@ -18,13 +18,13 @@ var silentNow = time.Date(2026, 11, 12, 8, 18, 0, 0, time.UTC)
 // silentRun is everything SilentPhaseWorker reads of one phase worker, held together so a row
 // can change exactly one term of the true case and leave the rest as it stands.
 type silentRun struct {
-	issue record.Issue
-	root  record.Issue
-	gate  record.TreeGate
-	role  claim.Role
-	run   record.RoleRun
-	bound time.Duration
-	now   time.Time
+	issue    record.Issue
+	root     record.Issue
+	designed bool
+	role     claim.Role
+	run      record.RoleRun
+	bound    time.Duration
+	now      time.Time
 }
 
 // answer is the rule's answer for this run. The issue has no plan rows, so a run that names no
@@ -35,7 +35,7 @@ func (s silentRun) answer() bool {
 		s.issue.Running = record.RunningOf(record.PhaseCopy{Phase: s.issue.Phase, Hold: s.issue.Hold}, false, nil)
 	}
 	step, _ := readyStep(s.issue, s.role)
-	return SilentPhaseWorker(s.issue, s.root, s.gate, s.role, step.Phase, s.run, s.bound, s.now)
+	return SilentPhaseWorker(s.issue, s.root, s.designed, s.role, step.Phase, s.run, s.bound, s.now)
 }
 
 // aSilentImplementer is the rule's true case: the implementer of an issue in implementing, of a

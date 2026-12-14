@@ -388,7 +388,7 @@ func freshSessionLine(t *testing.T, h *harness, records record.Store) ([]record.
 		// The Dispatch project key is what the starts a project owes are read under
 		// (record.Store.OwedStarts), and the tree lifecycles under the claim token derived from
 		// it (record.ReadLifecycles), so this passes the one key the daemon passes.
-		if facts, err = record.ReadLineFacts(h.ctx, tx, records, testDispatchProject, issues, config.DesignGateRootIssues.Steps()); err != nil {
+		if facts, err = record.ReadLineFacts(h.ctx, tx, records, testDispatchProject, issues); err != nil {
 			return err
 		}
 		_, facts, line, _, err = blockers.JudgeLine(h.ctx, tx, records, testDispatchProject, issues, slots, facts, nil, time.Now())

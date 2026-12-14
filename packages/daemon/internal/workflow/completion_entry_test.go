@@ -141,7 +141,7 @@ func TestACompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(t *testing.T) 
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Admitted)
 			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
-			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
 			assertWalksAt(t, pool, engine, root.Key, phase.Testing, stepPlace(2))
 			first := roleEntryOf(t, pool, engine, root.Key, claim.RoleTester).Entry.Entry
@@ -213,7 +213,7 @@ func TestADeploymentStepCompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(
 			if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and task = 'a' and position = 2", root.Key); err != nil {
 				t.Fatalf("store the type of checker: %v", err)
 			}
-			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
 			assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
 			first := roleEntryOf(t, pool, engine, root.Key, "checker").Entry.Entry
@@ -289,7 +289,7 @@ func TestACompletionOfAnEntryRaisedBeforeItsTaskStoppedIsNotAnsweredAsLate(t *te
 			tester := seedPhaseWorker(t, pool, "LEGION-208", claim.RoleTester, "")
 			root := stepRoot(t, pool, phase.Admitted)
 			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester")
-			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 			move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 			first := roleEntryOf(t, pool, engine, root.Key, claim.RoleTester).Entry.Entry
 

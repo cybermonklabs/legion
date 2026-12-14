@@ -413,7 +413,7 @@ func TestAReadmissionLeavesTheEntryColumnsAndThePromotionWritesTheWorkAgain(t *t
 	}
 
 	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return rig.engine.ClearGeneration(ctx, tx, rig.issue, time.Now().UTC())
+		return rig.engine.ClearGeneration(ctx, tx, rig.issue)
 	}); err != nil {
 		t.Fatalf("clear the generation the re-admission ends: %v", err)
 	}

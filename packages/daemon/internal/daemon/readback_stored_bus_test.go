@@ -13,31 +13,26 @@ import (
 
 // The Dispatch events TestAForgedDispatchEventAppliesNothing forges, stored, apply as Dispatch
 // stores them, each after one read of the event by its issue and its id: a person's approval
-// opens the gated root's step; a person's answer answers the root's wait on the ask; an
-// issue.updated records its sequence, and the root's next real event applies. What applies is the
-// stored event, never the delivered payload: an issue.updated whose stored status and sequence
-// differ from the delivered ones records the stored ones; an envelope whose event_id names a
-// stored issue.updated while its payload, dedupe_key and source_event_id copy a stored approval of
-// the same root applies the issue.updated alone, under its own id, and the approval stays
-// unapplied until its own envelope comes; an answer delivered as a session's and stored as the
-// person's is the person's answer, and the converse is a session's close; and a changes request
-// delivered as a person's with one reason and stored as a session's with another closes the step,
-// as a changes request on the approved version does whoever made it, and the root's architect is
-// told the stored reason and maker.
-//
-// The roots' gate seeds run at boot, while the fake shows each document with no review, and from
-// then on the fake holds every read of the gated roots' documents.
+// raises the record's cache of the root's spec to the version approved; a person's answer answers
+// the root's wait on the ask; an issue.updated records its sequence, and the root's next real event
+// applies. What applies is the stored event, never the delivered payload: an issue.updated whose
+// stored status and sequence differ from the delivered ones records the stored ones; an envelope
+// whose event_id names a stored issue.updated while its payload, dedupe_key and source_event_id
+// copy a stored approval of the same root applies the issue.updated alone, under its own id, and
+// the approval stays unapplied until its own envelope comes; an answer delivered as a session's and
+// stored as the person's is the person's answer, and the converse is a session's close; and a
+// changes request delivered as a person's with one reason and stored as a session's with another
+// leaves the approval standing, as a changes request does whoever made it, and the root's architect
+// is told the stored reason and maker.
 func TestADispatchEventThatDispatchStoresApplies(t *testing.T) {
 	t.Parallel()
 	r := newBusRig(t)
 	approved, sequenced, diverged, copied, changes := r.key(1), r.key(3), r.key(4), r.key(5), r.key(8)
 	asked, personsAnswer, sessionsAnswer := r.key(2), r.key(6), r.key(7)
-	gated := []string{approved, sequenced, diverged, copied}
-	for _, key := range gated {
-		r.gatedRoot(key, "spec-"+key, 1)
+	for _, key := range []string{approved, sequenced, diverged, copied} {
+		r.designRoot(key, "spec-"+key, 1)
 	}
-	r.gatedRoot(changes, "spec-"+changes, 4)
-	gated = append(gated, changes)
+	r.designRoot(changes, "spec-"+changes, 4)
 	for _, key := range []string{asked, personsAnswer, sessionsAnswer} {
 		r.waitingOnAsk(key, "ask-"+key)
 	}
@@ -47,10 +42,6 @@ func TestADispatchEventThatDispatchStoresApplies(t *testing.T) {
 	}
 	r.notices.holds(string(architect), "ses_architect")
 	r.boot()
-	r.waitSeeded(record.OutboxKindGateSeed, gated...)
-	for _, key := range gated {
-		r.board.holdDocument("spec-" + key)
-	}
 
 	// readOnce fails the test unless the fake was read once for event, under its own issue.
 	readOnce := func(t *testing.T, event busEvent) {
@@ -60,12 +51,12 @@ func TestADispatchEventThatDispatchStoresApplies(t *testing.T) {
 		}
 	}
 
-	t.Run("an artifact.approved naming a person opens the gate", func(t *testing.T) {
+	t.Run("an artifact.approved naming a person records the approval", func(t *testing.T) {
 		event := r.approval(approved, "spec-"+approved, 1, 2, busPerson)
 		r.store(event)
 		r.applied(event)
-		if gate := r.gate(approved); !record.GateOpen(gate) {
-			t.Fatalf("the spec step of %s = %s, want it open on the person's approval Dispatch stores", approved, gateShown(gate))
+		if approval := r.specApproval(approved); !approvedAt(approval, 1) {
+			t.Fatalf("the cached spec of %s = %s, want version 1 approved on the person's approval Dispatch stores", approved, approvalShown(approval))
 		}
 		readOnce(t, event)
 	})
@@ -128,8 +119,8 @@ func TestADispatchEventThatDispatchStoresApplies(t *testing.T) {
 		envelope["event_id"] = fmt.Sprintf("dispatch-%d", b.ID)
 		envelope["trace_id"] = envelope["event_id"]
 		r.handled(r.publishEnvelope(subject, envelope))
-		if gate := r.gate(copied); record.GateOpen(gate) {
-			t.Fatalf("the spec step of %s = %s, want it closed: the envelope names B, an issue.updated, whatever its payload copies", copied, gateShown(gate))
+		if approval := r.specApproval(copied); approval.Approved() {
+			t.Fatalf("the cached spec of %s = %s, want no version approved: the envelope names B, an issue.updated, whatever its payload copies", copied, approvalShown(approval))
 		}
 		if r.processed(a.ID) {
 			t.Fatalf("processed_events holds dispatch-%d, A's, want it free for A's own envelope", a.ID)
@@ -141,8 +132,8 @@ func TestADispatchEventThatDispatchStoresApplies(t *testing.T) {
 			t.Fatalf("the fake's reads of event %d = %v, want one, under %s", b.ID, reads, copied)
 		}
 		r.applied(a)
-		if gate := r.gate(copied); !record.GateOpen(gate) {
-			t.Fatalf("the spec step of %s after A's own envelope = %s, want it open", copied, gateShown(gate))
+		if approval := r.specApproval(copied); !approvedAt(approval, 1) {
+			t.Fatalf("the cached spec of %s after A's own envelope = %s, want version 1 approved", copied, approvalShown(approval))
 		}
 	})
 
@@ -179,19 +170,16 @@ func TestADispatchEventThatDispatchStoresApplies(t *testing.T) {
 		opened := r.approval(changes, "spec-"+changes, 4, 2, busPerson)
 		r.store(opened)
 		r.applied(opened)
-		if gate := r.gate(changes); !record.GateOpen(gate) {
-			t.Fatalf("the spec step of %s = %s, want it open on the person's approval of version 4 before the changes request", changes, gateShown(gate))
+		if approval := r.specApproval(changes); !approvedAt(approval, 4) {
+			t.Fatalf("the cached spec of %s = %s, want version 4 approved by the person before the changes request", changes, approvalShown(approval))
 		}
 		stored := r.event(changes, "artifact.changes_requested", 3, busSession, reviewPayload("spec-"+changes, 4, busSession)).with(map[string]any{"reason": "stored"})
 		r.store(stored)
 		delivered := stored.with(map[string]any{"reason": "delivered", "actor": busPerson})
 		delivered.Actor = busPerson
 		r.handled(r.publish(delivered))
-		if gate := r.gate(changes); record.GateOpen(gate) {
-			t.Fatalf("the spec step of %s = %s, want it closed by the changes request on its approved version", changes, gateShown(gate))
-		}
-		if lines := r.lines("workflow: design gate closed", map[string]any{"issue": changes}); len(lines) != 1 {
-			t.Fatalf("design gate closed lines of %s = %v, want one", changes, lines)
+		if approval := r.specApproval(changes); !approvedAt(approval, 4) {
+			t.Fatalf("the cached spec of %s = %s, want version 4 still approved: a changes request lowers no approval", changes, approvalShown(approval))
 		}
 		var told map[string]any
 		testwait.Eventually(t, "the root architect's design-changes-requested notice", func() bool {

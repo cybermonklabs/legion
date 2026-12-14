@@ -64,7 +64,7 @@ func TestEveryPhaseHasAStatusEntry(t *testing.T) {
 // issue already shows and it keeps it, and the move on into testing queues that phase's own.
 // No status repair runs here — each write comes from the transition itself.
 //
-// Recording a child under a tree whose gate is open is no longer one of those transitions. The
+// Recording a child under a running tree is no longer one of those transitions. The
 // cap counts the issues at work, so the child's first phase takes a slot of its own: the fact
 // records the child at admitted, in the waiting line, and admission's promotion is what moves it
 // into planning and writes its in_progress (dispatch://INFRA-980, acceptance A3 and A4). Before
@@ -75,7 +75,6 @@ func TestATransitionWritesTheStatusOfThePhaseItEnters(t *testing.T) {
 	parent := "LEGION-208"
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
 		Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Planning)
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 1, ApprovedVersion: new(1)})
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
@@ -84,7 +83,7 @@ func TestATransitionWritesTheStatusOfThePhaseItEnters(t *testing.T) {
 	applyRefusingNothing(t, pool, engine, intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 1, Type: "issue.updated",
 		Status: "todo", Title: "child", Parent: "LEGION-208", Rank: "V"})
 	if got := phaseOf(t, pool, "LEGION-209"); got != phase.Admitted {
-		t.Fatalf("the child = %s once the gate's tree recorded it, want admitted: its first phase waits for a slot of its own", got)
+		t.Fatalf("the child = %s once its running tree recorded it, want admitted: its first phase waits for a slot of its own", got)
 	}
 	assertQueuedStatusWrites(t, pool)
 

@@ -680,14 +680,15 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		// written: the map keeps a count for each pair it holds, and nothing of either is lost to
 		// the column the other rides in.
 		BackwardMoves: map[string]int{"testing-implementing": 2, "reviewing-implementing": 1}, CapTold: 3, StepTask: "a", StepPlace: 2}
-	gate := DesignGate{Issue: issue.Key, Step: DesignStepSpec, ArtifactID: "artifact-208", LatestVersion: 7, ApprovedVersion: &approved}
+	approval := DesignApproval{Issue: issue.Key, Step: DesignStepSpec, ArtifactID: "artifact-208", ApprovedVersion: &approved,
+		ApprovedMark: EventMark{Seq: 31, At: updatedAt.Add(-time.Hour)}}
 	slot := Slot{Issue: issue.Key, Index: 0, AdmittedAt: updatedAt}
 
 	inTx(t, st, func(tx pgx.Tx) {
 		seedAt(t, tx, issue, issue.Phase)
 		must(t, records.PutPhase(ctx, tx, phase))
 		must(t, records.PutPullRequest(ctx, tx, pr))
-		must(t, records.PutGate(ctx, tx, gate))
+		must(t, records.PutApproval(ctx, tx, approval))
 		must(t, records.PutSlot(ctx, tx, slot))
 	})
 
@@ -738,14 +739,10 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		if !samePullRequest(*byNumber, pr) {
 			t.Fatalf("pull request by number = %#v, want %#v", byNumber, pr)
 		}
-		gotGate, err := records.GatesOf(ctx, tx, issue.Key)
+		gotApproval, err := records.ApprovalsOf(ctx, tx, issue.Key)
 		must(t, err)
-		// The approval this gate carries is an opening, which PutGate lights on the row itself, so
-		// the gate reads back with EverOpened set whatever the written value held.
-		wantGate := gate
-		wantGate.Step, wantGate.EverOpened = DesignStepSpec, true
-		if !reflect.DeepEqual(gotGate, map[DesignStep]DesignGate{DesignStepSpec: wantGate}) {
-			t.Fatalf("gates = %#v, want %#v", gotGate, wantGate)
+		if !reflect.DeepEqual(gotApproval, map[DesignStep]DesignApproval{DesignStepSpec: approval}) {
+			t.Fatalf("approvals = %#v, want %#v", gotApproval, approval)
 		}
 
 		slots, err := records.Slots(ctx, tx)
@@ -951,71 +948,66 @@ func TestStoreRoundTripsTheTreeARootLeft(t *testing.T) {
 	})
 }
 
-// A gate records the changes request the architect was told of, its version, the reviewer's
-// reason and the review's place in the issue's Dispatch event log, so a registration or a gate seed
-// that re-reads the same review from Dispatch knows it was told, and where Dispatch recorded the
-// approval it holds. An approval of that version clears the record. The store keeps the shape
-// itself: a mark or a reason is written only with its version, and a row an older daemon left with
-// a version cleared and its mark still set reads back with no mark.
-func TestGateRoundTripsTheReviewsItRecords(t *testing.T) {
+// The record of a design document's approval only rises (PutApproval): a later version replaces
+// the version it holds, the same version takes the later of two marks, which is what a
+// re-approval after a changes request at that version is (workflow.SupersedingApproval), and
+// neither a lower version nor a write that names no approved version moves it. A write of another
+// document replaces the row whole, since an approval of one document stands for none other, and a
+// write with no step is of the primary document. A version no person approved reads back with no
+// mark.
+func TestPutApprovalNeverLowersTheApprovedVersion(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
-	at := time.Date(2026, 10, 23, 17, 0, 0, 123456000, time.UTC)
+	at := time.Date(2026, 12, 14, 7, 0, 0, 123456000, time.UTC)
 	issue := Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: "LEGION-209", Project: "LEGION", Title: "gate", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"}
-	told := 4
-	closed := DesignGate{Issue: issue.Key, Step: DesignStepSpec, ArtifactID: "artifact-209", LatestVersion: 4, ToldChangesVersion: &told, ToldChangesReason: "name the rollback path",
-		ToldChangesMark: EventMark{Seq: 12, At: at}}
-	timeOnly := closed
-	timeOnly.ToldChangesMark = EventMark{At: at}
-	approved := 4
-	opened := DesignGate{Issue: issue.Key, Step: DesignStepSpec, ArtifactID: "artifact-209", LatestVersion: 4, ApprovedVersion: &approved, ApprovedMark: EventMark{Seq: 14, At: at.Add(time.Minute)}}
-	stray := DesignGate{Issue: issue.Key, Step: DesignStepSpec, ArtifactID: "artifact-209", LatestVersion: 5, ApprovedMark: EventMark{Seq: 15}, ToldChangesReason: "no version", ToldChangesMark: EventMark{Seq: 16}}
-
-	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
-		read := func() *DesignGate {
-			t.Helper()
-			got, err := records.GatesOf(ctx, tx, issue.Key)
-			must(t, err)
-			return SpecGate(got)
+		Tree: "LEGION-209", Project: "LEGION", Title: "approval", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"}
+	approval := func(artifact string, version int, mark EventMark) DesignApproval {
+		written := DesignApproval{Issue: issue.Key, Step: DesignStepSpec, ArtifactID: artifact, ApprovedMark: mark}
+		if version > 0 {
+			written.ApprovedVersion = new(version)
 		}
-		must(t, records.PutGate(ctx, tx, closed))
-		if got := read(); !reflect.DeepEqual(got, &closed) {
-			t.Fatalf("gate = %#v, want %#v", got, closed)
-		}
-		forArtifact, err := records.GatesForArtifact(ctx, tx, closed.ArtifactID)
-		must(t, err)
-		if !reflect.DeepEqual(forArtifact, []DesignGate{closed}) {
-			t.Fatalf("gates for artifact = %#v, want %#v", forArtifact, []DesignGate{closed})
-		}
-		must(t, records.PutGate(ctx, tx, timeOnly))
-		if got := read(); !reflect.DeepEqual(got, &timeOnly) {
-			t.Fatalf("gate told of a review with no sequence = %#v, want %#v", got, timeOnly)
-		}
-		// An approval of the current version lights EverOpened, and nothing puts it out again: the
-		// stray write below clears the approval, and the older daemon's clear further down nulls
-		// the version behind PutGate's back, and the gate still reads back as one that opened.
-		must(t, records.PutGate(ctx, tx, opened))
-		openedBack := opened
-		openedBack.EverOpened = true
-		if got := read(); !reflect.DeepEqual(got, &openedBack) {
-			t.Fatalf("gate after an approval = %#v, want %#v with the changes request cleared", got, openedBack)
-		}
-		must(t, records.PutGate(ctx, tx, stray))
-		if got, want := read(), (DesignGate{Issue: issue.Key, Step: DesignStepSpec, ArtifactID: "artifact-209", LatestVersion: 5, EverOpened: true}); !reflect.DeepEqual(got, &want) {
-			t.Fatalf("gate written with marks and a reason but no versions = %#v, want %#v", got, want)
-		}
-		// What an older daemon writes: approved_version cleared, approved_seq and approved_at left.
-		must(t, records.PutGate(ctx, tx, opened))
-		if _, err := tx.Exec(ctx, `update design_gates set approved_version = null where issue = $1`, issue.Key); err != nil {
-			t.Fatalf("clear the approval as an older daemon does: %v", err)
-		}
-		if got, want := read(), (DesignGate{Issue: issue.Key, Step: DesignStepSpec, ArtifactID: "artifact-209", LatestVersion: 4, EverOpened: true}); !reflect.DeepEqual(got, &want) {
-			t.Fatalf("gate whose approval an older daemon cleared = %#v, want %#v with no mark", got, want)
-		}
-	})
+		return written
+	}
+	first := approval("artifact-209", 4, EventMark{Seq: 14, At: at})
+	reapproved := approval("artifact-209", 4, EventMark{Seq: 20, At: at.Add(time.Hour)})
+	later := approval("artifact-209", 5, EventMark{Seq: 18, At: at.Add(30 * time.Minute)})
+	other := approval("artifact-other", 2, EventMark{Seq: 3, At: at.Add(-time.Hour)})
+	for _, tc := range []struct {
+		name   string
+		writes []DesignApproval
+		want   DesignApproval
+	}{
+		{name: "a first approval", writes: []DesignApproval{first}, want: first},
+		{name: "a lower version after it", writes: []DesignApproval{later, first}, want: later},
+		{name: "no approved version after it", writes: []DesignApproval{first, approval("artifact-209", 0, EventMark{Seq: 30})}, want: first},
+		{name: "a later version", writes: []DesignApproval{first, later}, want: later},
+		{name: "the same version at a later mark", writes: []DesignApproval{first, reapproved}, want: reapproved},
+		{name: "the same version at an earlier mark", writes: []DesignApproval{reapproved, first}, want: reapproved},
+		{name: "another document", writes: []DesignApproval{later, other}, want: other},
+		{name: "no approval yet", writes: []DesignApproval{approval("artifact-209", 0, EventMark{Seq: 9, At: at})},
+			want: approval("artifact-209", 0, EventMark{})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, records.PutIssue(ctx, tx, issue))
+				for _, write := range tc.writes {
+					unstepped := write
+					unstepped.Step = ""
+					must(t, records.PutApproval(ctx, tx, unstepped))
+				}
+				got, err := records.ApprovalsOf(ctx, tx, issue.Key)
+				must(t, err)
+				if want := (map[DesignStep]DesignApproval{DesignStepSpec: tc.want}); !reflect.DeepEqual(got, want) {
+					t.Fatalf("the approvals of %s after %d writes = %#v, want %#v", issue.Key, len(tc.writes), got, want)
+				}
+				if _, err := tx.Exec(ctx, `delete from design_approvals where issue = $1`, issue.Key); err != nil {
+					t.Fatal(err)
+				}
+			})
+		})
+	}
 }
 
 // ClaimSession is the session claims records for the token (the workflow reads it for the
@@ -1512,8 +1504,7 @@ func TestEntryRunsReadARolesEntryNow(t *testing.T) {
 // column and reads an empty map. A new generation clears both with the generation's other
 // facts, for one issue (ClearGeneration: the rerun of a child, an adoption) and for a whole tree
 // (ClearTreeGeneration: the re-admission of a root), so the first review of a new generation is
-// told no commit. The issue keeps no decision, so the forget each clear is required to be handed
-// (KeptForget) is run over nothing.
+// told no commit.
 func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 	ctx := context.Background()
 	const reviewed = "aaa111"
@@ -2539,7 +2530,7 @@ func TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting(t *testing.T) {
 	txAdopt, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	must(t, err)
 	defer func() { _ = txAdopt.Rollback(ctx) }()
-	if _, _, err := records.UnclaimedKept(ctx, txAdopt, "LEGION-1"); err != nil {
+	if _, err := records.UnclaimedKept(ctx, txAdopt, "LEGION-1"); err != nil {
 		t.Fatalf("lock the decisions owed to LEGION-1: %v", err)
 	}
 	// The lane's finish deletes the row and waits on those decisions.
@@ -3571,51 +3562,6 @@ func TestAParkedDecisionKeepsTheNewestPerRefAndIsForgottenOnlyWhereItWasNamed(t 
 	})
 }
 
-// A root keeps one approval below its spec's latest version for its next architect's start, the
-// newest kept replacing an older one. The start reads it and leaves it; the forget of what the
-// delivered start named deletes exactly that pair, and leaves a pair a later re-admission kept.
-func TestAReadmittedApprovalIsKeptUntilTheStartThatNamedItIsDelivered(t *testing.T) {
-	ctx := context.Background()
-	st := migratedStore(t)
-	records := NewStore()
-	inTx(t, st, func(tx pgx.Tx) {
-		seedAt(t, tx, issueFixture("LEGION-211"), phase.Implementing)
-		approved, latest, err := records.ReadmittedApproval(ctx, tx, "LEGION-211")
-		must(t, err)
-		if approved != 0 || latest != 0 {
-			t.Fatalf("a read with nothing kept = %d, %d, want zeros", approved, latest)
-		}
-		must(t, records.KeepReadmittedApproval(ctx, tx, "LEGION-211", KeptApproval{Step: DesignStepSpec, Approved: 2, Latest: 3}))
-		must(t, records.KeepReadmittedApproval(ctx, tx, "LEGION-211", KeptApproval{Step: DesignStepSpec, Approved: 3, Latest: 4}))
-	})
-	inTx(t, st, func(tx pgx.Tx) {
-		approved, latest, err := records.ReadmittedApproval(ctx, tx, "LEGION-211")
-		must(t, err)
-		if approved != 3 || latest != 4 {
-			t.Fatalf("read = %d, %d, want the newest kept, 3 and 4", approved, latest)
-		}
-		again, _, err := records.ReadmittedApproval(ctx, tx, "LEGION-211")
-		must(t, err)
-		if again != 3 {
-			t.Fatalf("a second read = %d, want 3: only a delivery forgets it", again)
-		}
-	})
-	// A re-admission since the start named the pair kept a newer one, which the forget leaves.
-	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.KeepReadmittedApproval(ctx, tx, "LEGION-211", KeptApproval{Step: DesignStepSpec, Approved: 4, Latest: 5}))
-		must(t, records.ForgetKeptDecisions(ctx, tx, "LEGION-211", KeptDecisions{KeptApproval: KeptApproval{Approved: 3, Latest: 4}}, 0))
-		approved, latest, err := records.ReadmittedApproval(ctx, tx, "LEGION-211")
-		must(t, err)
-		if approved != 4 || latest != 5 {
-			t.Fatalf("after the forget = %d, %d, want the pair kept since, 4 and 5", approved, latest)
-		}
-		must(t, records.ForgetKeptDecisions(ctx, tx, "LEGION-211", KeptDecisions{KeptApproval: KeptApproval{Approved: 4, Latest: 5}}, 0))
-		if approved, _, err := records.ReadmittedApproval(ctx, tx, "LEGION-211"); err != nil || approved != 0 {
-			t.Fatalf("after the forget of the pair it named = %d, %v, want zero", approved, err)
-		}
-	})
-}
-
 // The three reads keyed by a pull request's repository find the row whatever the case the name is
 // spelled in: the row carries the spelling of the fact that opened the pull request, while a
 // later fact — an event under GitHub's own spelling of the other name of a configured rename,
@@ -4282,9 +4228,9 @@ func TestTheConfirmationIsUsedOnce(t *testing.T) {
 }
 
 // changeGenerationSeed records a tree root and its child, each with a merged pull request, an
-// implementer's phases row with its handoff and rounds, an architect's phases row, a spec gate,
-// and a holder's told row, and the root an architect's told row: what a next change of either
-// meets.
+// implementer's phases row with its handoff and rounds, an architect's phases row, the record of a
+// spec approval, and a holder's told row, and the root an architect's told row: what a next change
+// of either meets.
 func changeGenerationSeed(t *testing.T, tx pgx.Tx, root, child Issue, at time.Time) {
 	t.Helper()
 	ctx := context.Background()
@@ -4297,22 +4243,22 @@ func changeGenerationSeed(t *testing.T, tx pgx.Tx, root, child Issue, at time.Ti
 			HandoffCommit: "handoff-" + issue.Key, Pass: 2, Rounds: 3, Verdict: "pass", Summary: "the work"}))
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleArchitect, Claim: claim.Token("architect-" + issue.Key),
 			Entry: 4, EntryTask: "Decompose the tree. Issue: " + issue.Key + ".", Rounds: 1}))
-		must(t, records.PutGate(ctx, tx, DesignGate{Issue: issue.Key, Step: DesignStepSpec, ArtifactID: "doc-" + issue.Key,
-			LatestVersion: 3, ApprovedVersion: new(3)}))
+		must(t, records.PutApproval(ctx, tx, DesignApproval{Issue: issue.Key, Step: DesignStepSpec, ArtifactID: "doc-" + issue.Key,
+			ApprovedVersion: new(3)}))
 		must(t, records.RaiseTold(ctx, tx, issue.Key, AudienceHolder, "", raisedTo(map[DesignStep]int{DesignStepSpec: 3}), at))
 	}
 	must(t, records.RaiseTold(ctx, tx, root.Key, AudienceArchitect, "", raisedTo(map[DesignStep]int{DesignStepSpec: 3}), at))
 }
 
-// A next change of an issue clears the facts of the generation it leaves and keeps the gate:
+// A next change of an issue clears the facts of the generation it leaves and keeps the approval:
 // the merged pull request goes, with its clock kept in cleared_pull_requests, and the implementer's
-// handoff and rounds go, while the design gate's rows and what the holders took of the gate stay,
-// so the change asks no person for a new approval and owes nobody news. For a tree root, the tree's
-// architect's phases row and its told row stay whole too: the architect runs on the tree's
+// handoff and rounds go, while the record of the design's approval and what the holders took of it
+// stay, so the change asks no person for a new approval and owes nobody news. For a tree root, the
+// tree's architect's phases row and its told row stay whole too: the architect runs on the tree's
 // generation, which a next change leaves. A child's own architect runs on the child's generation,
-// so its row is cleared as the implementer's is. No other issue's row is touched, and no
-// publication of the gates is queued.
-func TestAChangeGenerationKeepsTheGate(t *testing.T) {
+// so its row is cleared as the implementer's is. No other issue's row is touched, and nothing is
+// queued.
+func TestAChangeGenerationKeepsTheApproval(t *testing.T) {
 	ctx := context.Background()
 	records := NewStore()
 	at := time.Date(2026, 11, 24, 9, 0, 0, 0, time.UTC)
@@ -4324,7 +4270,7 @@ func TestAChangeGenerationKeepsTheGate(t *testing.T) {
 	child.Parent = &parent
 	const kept = `select table_name || ' ' || row_text from (
 			select 'phases' as table_name, issue, row(issue, role, claim, handoff_commit, pass, rounds, verdict, summary, entry, entry_task)::text as row_text from phases
-			union all select 'design_gates', issue, row(issue, step, artifact_id, latest_version, approved_version)::text from design_gates
+			union all select 'design_approvals', issue, row(issue, step, artifact_id, approved_version)::text from design_approvals
 			union all select 'design_news_told', issue, row(issue, audience, versions)::text from design_news_told
 			union all select 'pull_requests', issue, row(issue, repo, number, state)::text from pull_requests) facts
 		where issue = $1 order by 1`
@@ -4332,8 +4278,8 @@ func TestAChangeGenerationKeepsTheGate(t *testing.T) {
 		name    string
 		cleared Issue
 		other   Issue
-		// cleared is what of the cleared issue's rows stands after its clear: the gate, the told rows,
-		// and for a root the architect's row whole.
+		// cleared is what of the cleared issue's rows stands after its clear: the approval, the told
+		// rows, and for a root the architect's row whole.
 		architectKept bool
 	}{
 		{name: "a tree root", cleared: root, other: child, architectKept: true},
@@ -4368,14 +4314,14 @@ func TestAChangeGenerationKeepsTheGate(t *testing.T) {
 					}
 				}
 				if got := rowsText(t, tx, kept, tc.cleared.Key); !reflect.DeepEqual(got, want) {
-					t.Fatalf("%s's rows after its next change = %v, want %v: the pull request and the run's handoffs gone, the gate and the told rows kept", tc.cleared.Key, got, want)
+					t.Fatalf("%s's rows after its next change = %v, want %v: the pull request and the run's handoffs gone, the approval and the told rows kept", tc.cleared.Key, got, want)
 				}
 				if got := rowsText(t, tx, `select issue || ' ' || number::text || ' ' || head_updated_at::text from cleared_pull_requests order by number`); len(got) != 1 ||
 					!strings.HasPrefix(got[0], tc.cleared.Key+" ") {
 					t.Fatalf("the cleared pull requests after %s's next change = %v, want its merged pull request's clock alone", tc.cleared.Key, got)
 				}
 				if got := rowsText(t, tx, `select kind from outbox`); len(got) != 0 {
-					t.Fatalf("the outbox after %s's next change = %v, want nothing queued: the gate stays, so Dispatch's set does too", tc.cleared.Key, got)
+					t.Fatalf("the outbox after %s's next change = %v, want nothing queued", tc.cleared.Key, got)
 				}
 			})
 		})

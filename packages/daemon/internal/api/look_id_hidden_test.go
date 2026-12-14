@@ -696,7 +696,7 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		"POST /legion/v1/controller/github-credential": {notRead: "mints the controller's GitHub App credential, reading no claim or check"},
 		"POST /legion/v1/issues/status":                {notRead: "writes an issue's Dispatch status and answers an empty object or refusal"},
 		"POST /legion/v1/issues/pod-update":            {notRead: "opens an issue's pod-update round and returns only the round's id, its reasons and whether this request opened it"},
-		"POST /legion/v1/gates/register":               {notRead: "registers a design-gate artifact version and answers an empty object or refusal"},
+		"POST /legion/v1/gates/register":               {notRead: "removed route that always refuses with a static message"},
 		"POST /legion/v1/plans/register":               {notRead: "registers a plan artifact version and answers an empty object or refusal"},
 		"POST /legion/v1/tasks/stop":                   {notRead: "stops a parent's phase task for open children and answers an empty object or refusal"},
 		"POST /legion/v1/waves/release":                {notRead: "releases a wave of child issues and returns only the keys of the children released and started, and of each child held with the issues it waits on"},

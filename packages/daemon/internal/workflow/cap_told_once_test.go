@@ -43,7 +43,7 @@ func clearsGeneration(t *testing.T, pool *pgxpool.Pool) {
 			return err
 		}
 		next = *issue
-		return workBackEngine(3).ClearGeneration(t.Context(), tx, *issue, time.Now().UTC())
+		return workBackEngine(3).ClearGeneration(t.Context(), tx, *issue)
 	})
 	next.Generation++
 	seedAt(t, pool, next, next.Phase)

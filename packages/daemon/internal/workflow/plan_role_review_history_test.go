@@ -75,7 +75,7 @@ func TestReviewHistoryFollowsTheAgentWithinItsTask(t *testing.T) {
 				given.Plan.Roles = []plan.PlanRole{{Name: "critic", Type: typ, Prompt: "Review the change."}}
 				mustTake(t, "the updated critic plan", applyFacts(t, pool, engine)(planID(root.Key, root.Generation, version), given))
 				if version == 1 {
-					move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+					move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 				}
 				reportsAtEntry(t, pool, engine, fmt.Sprintf("implement-%d", version), root.Key, root.Generation,
 					claim.RoleImplementer, "", commit, 0)
@@ -247,7 +247,7 @@ func TestLegacyReviewHistoryWithoutHistoricalProvenanceIsUncredited(t *testing.T
 			mustTake(t, "the critic plan", applyFacts(t, pool, engine)(planID(root.Key, root.Generation, version), given))
 		}
 		give(1)
-		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 		reportsAtEntry(t, pool, engine, "implement-first", root.Key, root.Generation, claim.RoleImplementer, "", stepCommitW, 0)
 		first := roleEntryOf(t, pool, engine, root.Key, "critic")
 		if _, err := pool.Exec(t.Context(), `update phases set reviewed_head = $2, reviewed_heads = '{}'::jsonb,

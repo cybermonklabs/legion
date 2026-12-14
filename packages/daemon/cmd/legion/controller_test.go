@@ -975,7 +975,7 @@ func TestOverlappingControllerStartsEachKeepTheirOwnPromptFile(t *testing.T) {
 		t.Fatalf("the held run of legion controller start = %d", code)
 	}
 	got, err := os.ReadFile(filepath.Join(c.record, "held-prompt"))
-	if err != nil || !strings.Contains(string(got), "Design gate steps: `spec`.") {
+	if err != nil || !strings.Contains(string(got), "Approval steps: spec.") {
 		t.Fatalf("the held run's Oh My Pi read %q (%v) from the prompt file it was handed, want the controller prompt: the other run's exit removed it", got, err)
 	}
 	secrets := filepath.Join(c.defaultDir, "secrets")
@@ -991,22 +991,23 @@ func TestOverlappingControllerStartsEachKeepTheirOwnPromptFile(t *testing.T) {
 	}
 }
 
-// The controller is told the design-gate steps the daemon really gates, so under a deployment
-// that gates none its take comment promises no design approval that cannot happen, and under
-// one that gates several it names each. `legion controller start`
-// accepts every answer the route gives, so each deployment launches. The sentence after the
-// steps is the reach of the controller's gh, which this daemon, having no GitHub App, gives none.
-func TestControllerStartTellsTheControllerTheDaemonsGatedSteps(t *testing.T) {
+// The controller is told the documents the project really requires a person to approve before
+// implementation, so under a deployment that requires none its take comment promises no design
+// approval that cannot happen, and under one that requires several it names each. `legion
+// controller start` accepts every answer the route gives, so each deployment launches. The
+// sentence after the steps is the reach of the controller's gh, which this daemon, having no
+// GitHub App, gives none.
+func TestControllerStartTellsTheControllerTheDaemonsApprovalSteps(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	for _, tc := range []struct {
 		name  string
 		steps []record.DesignStep
 		line  string
 	}{
-		{"two steps", []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}, "Design gate steps: `criteria`, `spec`."},
+		{"two steps", []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}, "Approval steps: criteria, spec."},
 		{"root-issues", config.DesignGateRootIssues.Steps(),
-			"Design gate steps: `spec`. A root that registers its Verification document as `criteria` is held on that step too."},
-		{"off", config.DesignGateOff.Steps(), "Design gate steps: none."},
+			"Approval steps: spec. The root's Verification document needs approval too once it exists."},
+		{"off", config.DesignGateOff.Steps(), "Approval steps: none."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := newControllerDaemonGated(t, tc.steps)
@@ -1082,7 +1083,7 @@ func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing
 				t.Fatalf("Oh My Pi's system prompt = %q; want no front matter in it", prompt)
 			}
 			preamble, at := strings.Index(prompt, runtime.RepositoryRolePreamble), strings.Index(prompt, "the controller's repository file")
-			addressing := strings.LastIndex(prompt, daemon.DesignGateFragment(steps))
+			addressing := strings.LastIndex(prompt, daemon.ApprovalStepsFragment(steps))
 			if preamble <= 0 || at <= preamble || addressing <= at {
 				t.Fatalf("Oh My Pi's system prompt holds the repository part at %d, the file at %d and the addressing at %d; want the part after the role text, then the file, then the addressing",
 					preamble, at, addressing)
@@ -1115,7 +1116,7 @@ func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing
 }
 
 // The operator-launched controller's addressing gains the reach its GitHub App gives it after
-// its design gate steps, as a sentence of its own: the owner accounts the daemon read the review
+// its approval steps, as a sentence of its own: the owner accounts the daemon read the review
 // App installed on as it built the gh bundle it has just answered (controllerReach). They are
 // not the owners of the repositories the live records name (GET /legion/v1/state): here the
 // records name acme/widgets alone and the review App is installed on example-org too, so the
@@ -1139,7 +1140,7 @@ func TestControllerStartsAddressingGainsTheReachItsAppGives(t *testing.T) {
 			t.Fatalf("the controller's gh holds no token for %s (%v), so this case proves nothing", owner, err)
 		}
 	}
-	want := "\n\nDesign gate steps: none. Your role's GitHub App is installed on the owners acme, example-org, and its token reaches every repository of those owners.\n\n"
+	want := "\n\nApproval steps: none. Your role's GitHub App is installed on the owners acme, example-org, and its token reaches every repository of those owners.\n\n"
 	if prompt := c.systemPrompt(); !strings.Contains(prompt, want) {
 		t.Fatalf("Oh My Pi's system prompt = %q; want it to contain %q", prompt, want)
 	}
@@ -1203,7 +1204,7 @@ func TestControllerStartsAddressingNamesNeitherARenameAliasNorAnOwnerItsGhHoldsN
 		t.Fatalf("Oh My Pi's argv = %q, want three words", argv)
 	}
 	prompt := c.systemPrompt()
-	want := "\n\nDesign gate steps: none. Your role's GitHub App is installed on the owner cybermonklabs, and its token reaches every repository of that owner.\n\n"
+	want := "\n\nApproval steps: none. Your role's GitHub App is installed on the owner cybermonklabs, and its token reaches every repository of that owner.\n\n"
 	if !strings.Contains(prompt, want) {
 		t.Errorf("Oh My Pi's system prompt = %q; want it to contain %q", prompt, want)
 	}
@@ -1283,7 +1284,7 @@ func TestControllerStartLaunchesWhereNoLiveRepositoryHasBothApps(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(c.defaultDir, "gh", "example-org", ghconfig.HostsFile)); err != nil {
 		t.Fatalf("the controller's gh holds no token for example-org (%v), so this case proves nothing", err)
 	}
-	want := "\n\nDesign gate steps: none. Your role's GitHub App is installed on the owner example-org, and its token reaches every repository of that owner.\n\n"
+	want := "\n\nApproval steps: none. Your role's GitHub App is installed on the owner example-org, and its token reaches every repository of that owner.\n\n"
 	if prompt := c.systemPrompt(); !strings.Contains(prompt, want) {
 		t.Fatalf("Oh My Pi's system prompt = %q; want it to contain %q", prompt, want)
 	}
@@ -1318,19 +1319,19 @@ func TestControllerStartNeverMintsWhenTheRepositoryReadFails(t *testing.T) {
 	c.wantNothingLaunchedOrWritten(c.defaultDir)
 }
 
-// A daemon that answers the secret without the steps it gates is refused, never guessed at: the
-// controller would otherwise promise, or withhold, a design approval on an assumption. A daemon
-// from before the list names no `designGateSteps` at all, one from before this release may name
-// the `decisions` step, which this one no longer has, and one beyond this release may name a step
-// this one does not know; the empty list is none of them, and is the deployment that gates
-// nothing.
+// A daemon that answers the secret without the documents it requires approved is refused, never
+// guessed at: the controller would otherwise promise, or withhold, a design approval on an
+// assumption. A daemon from before the list names no `designGateSteps` at all, one from before
+// this release may name the `decisions` step, which this one no longer has, and one beyond this
+// release may name a step this one does not know; the empty list is none of them, and is the
+// deployment that requires no approval.
 func TestControllerSecretWithoutTheConfiguredStepsIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ body, want string }{
-		{`{"secret":"s"}`, "answered no design gate steps (designGateSteps); upgrade the daemon"},
-		{`{"secret":"s","designGateSteps":null}`, "answered no design gate steps (designGateSteps); upgrade the daemon"},
-		{`{"secret":"s","designGateSteps":["decisions","spec"]}`, `answered design gate step "decisions", not 'criteria' or 'spec'; upgrade the daemon`},
-		{`{"secret":"s","designGateSteps":["sometimes"]}`, `answered design gate step "sometimes", not 'criteria' or 'spec'; upgrade the daemon`},
+		{`{"secret":"s"}`, "answered no approval steps (designGateSteps); upgrade the daemon"},
+		{`{"secret":"s","designGateSteps":null}`, "answered no approval steps (designGateSteps); upgrade the daemon"},
+		{`{"secret":"s","designGateSteps":["decisions","spec"]}`, `answered approval step "decisions", not 'criteria' or 'spec'; upgrade the daemon`},
+		{`{"secret":"s","designGateSteps":["sometimes"]}`, `answered approval step "sometimes", not 'criteria' or 'spec'; upgrade the daemon`},
 	} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -1342,7 +1343,7 @@ func TestControllerSecretWithoutTheConfiguredStepsIsRefused(t *testing.T) {
 			t.Fatalf("fetchControllerSecret(%s) error = %v; want it to name %q", tc.body, err, tc.want)
 		}
 	}
-	// The empty list is a deployment that gates no step, which starts the controller.
+	// The empty list is a deployment that requires no approval, which starts the controller.
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"secret":"s","designGateSteps":[],"watchedWorkflows":[]}`))

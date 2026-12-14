@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // A Dispatch envelope whose event Dispatch does not store applies nothing: the daemon reads the
@@ -12,32 +11,24 @@ import (
 // (GET /api/v1/issues/{key}/events?ids=<id>), finds none, logs the drop at WARN naming the
 // delivery's subject and event id, acknowledges the message and records it nowhere. On the test
 // bus, against the fake Dispatch, each forged envelope names a person: an artifact.approved of a
-// gated root's spec leaves its step closed; an ask.answered of the ask a root waits on leaves the
-// wait unanswered; an issue.updated with a sequence above Dispatch's leaves the root's recorded
-// sequence where it was, and the root then takes its next real event; and an envelope that copies
-// a stored event's payload under an id not stored yet applies nothing, after which the fake
-// stores that id and the real envelope of it opens the gate. Dispatch's feed filters by the issue
-// and the id together: an id the fake stores for one root, delivered on another root's
-// subject, is read under that other root, answered [], and moves nothing, and the first root's
-// own envelope of the id still applies.
-//
-// The roots' gate seeds run at boot, while the fake shows each document with no review, and from
-// then on the fake holds every read of the roots' documents, so no seed can open a gate in the
-// middle of a row.
+// root's spec leaves the record's cache of it holding no approved version; an ask.answered of the
+// ask a root waits on leaves the wait unanswered; an issue.updated with a sequence above
+// Dispatch's leaves the root's recorded sequence where it was, and the root then takes its next
+// real event; and an envelope that copies a stored event's payload under an id not stored yet
+// applies nothing, after which the fake stores that id and the real envelope of it records the
+// approval. Dispatch's feed filters by the issue and the id together: an id the fake stores for
+// one root, delivered on another root's subject, is read under that other root, answered [], and
+// moves nothing, and the first root's own envelope of the id still applies.
 func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 	t.Parallel()
 	r := newBusRig(t)
 	approved, asked, sequenced, copied := r.key(1), r.key(2), r.key(3), r.key(4)
 	stored, other := r.key(5), r.key(6)
 	for _, key := range []string{approved, sequenced, copied, stored, other} {
-		r.gatedRoot(key, "spec-"+key, 1)
+		r.designRoot(key, "spec-"+key, 1)
 	}
 	r.waitingOnAsk(asked, "ask-"+asked)
 	r.boot()
-	r.waitSeeded(record.OutboxKindGateSeed, approved, sequenced, copied, stored, other)
-	for _, key := range []string{approved, sequenced, copied, stored, other} {
-		r.board.holdDocument("spec-" + key)
-	}
 
 	// forged publishes delivered, which the fake does not store, and waits until its handling
 	// ended; then it holds the drop to the read-back's outcome: no record of its id, one warning
@@ -60,8 +51,8 @@ func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 	t.Run("an artifact.approved naming a person", func(t *testing.T) {
 		delivered := r.approval(approved, "spec-"+approved, 1, 2, busPerson)
 		forged(t, delivered)
-		if gate := r.gate(approved); record.GateOpen(gate) {
-			t.Fatalf("the spec step of %s = %s, want it closed: Dispatch stores no approval of id %d", approved, gateShown(gate), delivered.ID)
+		if approval := r.specApproval(approved); approval.Approved() {
+			t.Fatalf("the cached spec of %s = %s, want no version approved: Dispatch stores no approval of id %d", approved, approvalShown(approval), delivered.ID)
 		}
 		dropped(t, delivered)
 	})
@@ -97,16 +88,16 @@ func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 		forgery := genuine
 		forgery.ID = r.freshID()
 		forged(t, forgery)
-		if gate := r.gate(copied); record.GateOpen(gate) {
-			t.Fatalf("the spec step of %s = %s, want it closed: Dispatch stores no event of id %d", copied, gateShown(gate), forgery.ID)
+		if approval := r.specApproval(copied); approval.Approved() {
+			t.Fatalf("the cached spec of %s = %s, want no version approved: Dispatch stores no event of id %d", copied, approvalShown(approval), forgery.ID)
 		}
 		dropped(t, forgery)
 		// The fake then stores that id, and the real envelope of it, a stream message of its own,
-		// opens the gate.
+		// records the approval.
 		r.store(forgery)
 		r.applied(forgery)
-		if gate := r.gate(copied); !record.GateOpen(gate) {
-			t.Fatalf("the spec step of %s after the real envelope of dispatch-%d = %s, want it open", copied, forgery.ID, gateShown(gate))
+		if approval := r.specApproval(copied); !approvedAt(approval, 1) {
+			t.Fatalf("the cached spec of %s after the real envelope of dispatch-%d = %s, want version 1 approved", copied, forgery.ID, approvalShown(approval))
 		}
 	})
 

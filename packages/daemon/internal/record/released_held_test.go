@@ -29,7 +29,7 @@ func TestAnIssueReleasedForAWaitTakesNoHeldRow(t *testing.T) {
 	facts := LineFacts{
 		Lifecycles: map[string]treelifecycle.Lifecycle{"LEGION-10": {Tree: "LEGION-10", Authority: treelifecycle.AuthorityWorkflow}},
 		Designed:   map[string]time.Time{"LEGION-10": released.Add(-time.Hour)},
-		Waits: map[string][]string{"LEGION-12": {"LEGION-300"}, "LEGION-13": {"LEGION-301"}},
+		Waits:      map[string][]string{"LEGION-12": {"LEGION-300"}, "LEGION-13": {"LEGION-301"}},
 	}
 	slots := []Slot{{Issue: "LEGION-10", Index: 0, AdmittedAt: released.Add(-2 * time.Hour)}}
 

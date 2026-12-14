@@ -5,7 +5,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -167,7 +166,7 @@ func TestTheResumePathsGiveTheRunningDeploymentRoleItsWork(t *testing.T) {
 		}
 		s := &strandedStore{issues: []record.Issue{atStep, heldFromStep}, slots: slotsOf("LEGION-30", "LEGION-31"), claims: stored}
 
-		got, err := Stranded(t.Context(), nil, s, "LEGION", nil, claims, nil, strandedNow)
+		got, err := Stranded(t.Context(), nil, s, "LEGION", claims, nil, strandedNow)
 		if err != nil {
 			t.Fatalf("Stranded: %v", err)
 		}
@@ -179,42 +178,19 @@ func TestTheResumePathsGiveTheRunningDeploymentRoleItsWork(t *testing.T) {
 
 // Each other reader of the workflow that names the worker of an issue's phase reads the role
 // of the running step (OpenStepsOf, the stored run), so at step it names the role of that step:
-// the silence rule's unprompted phase worker (unpromptedPhaseWorker), the members a design gate's
-// move tells (tellGateMoved), the roles a CI settlement tells beside the architect and the
-// implementer (tellChecks), and the closing sentence of the architect's task for a root carried
-// at step, whose worker the daemon starts itself (writeCarriedPhase).
+// the silence rule's unprompted phase worker (unpromptedPhaseWorker), the roles a CI settlement
+// tells beside the architect and the implementer (tellChecks), and the closing sentence of the
+// architect's task for a root carried at step, whose worker the daemon starts itself
+// (writeCarriedPhase).
 func TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole(t *testing.T) {
 	t.Parallel()
 	t.Run("the unprompted phase worker", func(t *testing.T) {
 		s := aSilentImplementer()
 		s.issue.Phase, s.role = phase.Step, deploymentChecker
 		s.issue.Running = checkerRunning(s.issue)
-		if !unpromptedPhaseWorker(s.issue, s.root, s.gate, s.role, phase.Step, s.run) || !s.answer() {
+		if !unpromptedPhaseWorker(s.issue, s.root, s.designed, s.role, phase.Step, s.run) || !s.answer() {
 			t.Fatalf("the checker of an issue at step, up between turns with no task and silent past its bound, is not named its unprompted phase worker")
 		}
-	})
-
-	t.Run("a design gate's move", func(t *testing.T) {
-		pool := migratedPool(t)
-		seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-			Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 4, Status: "in_progress", Rank: "U"}, phase.Planning)
-		standAtStep(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-			Tree: "LEGION-208", Project: "LEGION", Title: "a child at its checker's step", Parent: new("LEGION-208"),
-			Generation: 4, Status: "in_progress", Rank: "V"}, false)
-		seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 3, ApprovedVersion: new(3)})
-		seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
-
-		applyMirrored(t, pool, testEngine(config.DesignGateRootIssues, nil), "version-4", intake.DispatchArtifact{
-			Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactVersion, Version: 4})
-
-		closed := gateMovedBody(record.DesignStepSpec, "artifact-208", 4, false)
-		assertRoleMessages(t, pool, "LEGION-208", []record.RoleMessage{
-			{Role: treeRoleToken(t, "LEGION-208", claim.RolePlanner), Body: closed},
-			{Role: treeRoleToken(t, "LEGION-208", claim.RoleArchitect), Body: closed},
-		})
-		assertRoleMessages(t, pool, "LEGION-209", []record.RoleMessage{
-			{Role: treeRoleToken(t, "LEGION-209", deploymentChecker), Body: closed},
-		})
 	})
 
 	t.Run("a CI settlement", func(t *testing.T) {
@@ -243,7 +219,7 @@ func TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole(t *testing.T) {
 		root.Generation = 2
 		root = standAtStep(t, pool, root, false)
 		seedRecord(t, pool, func(tx pgx.Tx) error {
-			return record.NewStore().PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: root.Key, Generation: root.Generation, GateCarried: true})
+			return record.NewStore().PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: root.Key, Generation: root.Generation})
 		})
 		var start ArchitectStart
 		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {

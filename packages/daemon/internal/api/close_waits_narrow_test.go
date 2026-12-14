@@ -21,7 +21,7 @@ func closeWaitsState() State {
 		},
 		Admission: Admission{Held: []HeldIssue{
 			{Issue: "LEGION-308", Reason: record.HeldCloseWaits},
-			{Issue: "LEGION-310", Reason: record.HeldDesignGate},
+			{Issue: "LEGION-310", Reason: record.HeldRootAwaitingPerson},
 		}},
 	}
 }
@@ -71,8 +71,8 @@ func TestCloseWaitsNarrowsToMergingAndAtWorkBelowItsContract(t *testing.T) {
 			if got := reasons["LEGION-308"]; got != string(tc.reason) {
 				t.Errorf("LEGION-308's held row is served the reason %q, want %q", got, tc.reason)
 			}
-			if got := reasons["LEGION-310"]; got != string(record.HeldDesignGate) {
-				t.Errorf("LEGION-310's held row is served the reason %q, want design_gate unchanged", got)
+			if got := reasons["LEGION-310"]; got != string(record.HeldRootAwaitingPerson) {
+				t.Errorf("LEGION-310's held row is served the reason %q, want root_awaiting_person unchanged", got)
 			}
 
 			recorded := asked(t, handler, tc.remote, "/legion/v1/issues/LEGION-308/record", tc.stated)

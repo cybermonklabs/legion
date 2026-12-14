@@ -50,14 +50,12 @@ func TestTheBootWritesTheStatusOfAPhaseAnIssueAlreadyStoodIn(t *testing.T) {
 	}
 }
 
-// seedBootTree records the live tree the boot's issues belong to: its root planning in its slot,
-// its gate open.
+// seedBootTree records the live tree the boot's issues belong to: its root planning in its slot.
 func seedBootTree(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 4, Status: "in_progress",
 		DispatchStatus: "in_progress", Rank: "U"}, phase.Planning)
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 3, ApprovedVersion: new(3)})
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 }
 
@@ -137,7 +135,7 @@ func waitingNow(t *testing.T, pool *pgxpool.Pool) []string {
 		if err != nil {
 			return err
 		}
-		facts, err := record.ReadLineFacts(t.Context(), tx, store, "LEGION", issues, config.DesignGateRootIssues.Steps())
+		facts, err := record.ReadLineFacts(t.Context(), tx, store, "LEGION", issues)
 		if err != nil {
 			return err
 		}

@@ -621,29 +621,20 @@ func withoutAnswerKeys(t *testing.T, body []byte) []byte {
 	return encoded
 }
 
-// stripBasisKeys takes the keys gateBasisContract added off one issue of a decoded state body:
-// its `treeRuns`, and its `gatedSteps` whole where any step of them reads `open_on_basis` or
-// `pending_on_basis`, the two words that contract added, which are the steps that carry `basis`
-// (api's withoutGateBasis, and withoutUnadmittedStepStatuses beside it). It is the one statement
-// of that strip over a decoded body, read by withoutBasisKeys below and by the contract table of
-// memory_test.go, as stripAnswerKeys is.
+// stripBasisKeys takes the keys gateBasisContract and approvalTransitionContract added off one
+// issue of a decoded state body: its `treeRuns` and its `approvals` (api's withoutGateBasis and
+// withoutApprovals), the two keys every root of the composed state carries that arrive above every
+// pod reading. It is the one statement of that strip over a decoded body, read by
+// withoutBasisKeys below and by the contract table of memory_test.go, as stripAnswerKeys is.
 func stripBasisKeys(issue map[string]any) {
 	delete(issue, "treeRuns")
-	steps, _ := issue["gatedSteps"].([]any)
-	for _, step := range steps {
-		switch step.(map[string]any)["status"] {
-		case string(GatedStepOpenOnBasis), string(GatedStepPendingOnBasis):
-			delete(issue, "gatedSteps")
-			return
-		}
-	}
+	delete(issue, "approvals")
 }
 
-// withoutBasisKeys is a state body with no issue carrying `treeRuns` and no issue carrying gated
-// steps on an ancestor's basis, which is what a caller below gateBasisContract is served of a
-// state that carries them (api's withoutGateBasis and withoutUnadmittedStepStatuses). It serves
-// the table below as withoutQuietKeys does: a row's baseline is the full state with exactly the
-// keys that row's own contract holds back taken out of it.
+// withoutBasisKeys is a state body with no issue carrying `treeRuns` or `approvals`, which is what
+// a caller below gateBasisContract is served of a state that carries them. It serves the table
+// below as withoutQuietKeys does: a row's baseline is the full state with exactly the keys that
+// row's own contract holds back taken out of it.
 func withoutBasisKeys(t *testing.T, body []byte) []byte {
 	t.Helper()
 	var served map[string]any
@@ -864,15 +855,15 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 		// (podContracts counts no such claim), and a caller that states a contract below
 		// intakeGiveUpsContract is not (TestAnOlderPluginContractGetsTheStateWithoutIntakeGiveUps).
 		giveUps bool
-		// basis is whether the caller is served what gateBasisContract added: every root's
-		// `treeRuns`, and the gated steps of a root one of whose steps stands open or pending on an
-		// ancestor's basis. No pod reading places a caller at that contract, since podContracts
-		// leaves out a claim at shapedAnswersContract or above, so of these rows only the ones
-		// served this daemon's own body are served it. The band (withoutGateBasis) and the strip of
-		// the two status words (withoutUnadmittedStepStatuses) leave together for every row here,
-		// so one column answers for both. The same contract also serves an older caller an issue
-		// in awaiting_children as `admitted` and that held word as `children_first`, which
-		// awaiting_children_narrow_test.go reads, since the state here holds no such issue.
+		// basis is whether the caller is served what gateBasisContract and
+		// approvalTransitionContract added: every root's `treeRuns` and `approvals`. No pod
+		// reading places a caller at either contract, since podContracts leaves out a claim at
+		// shapedAnswersContract or above, so of these rows only the ones served this daemon's own
+		// body are served them. The two bands (withoutGateBasis, withoutApprovals) leave together
+		// for every row here, so one column answers for both. gateBasisContract also serves an
+		// older caller an issue in awaiting_children as `admitted` and that held word as
+		// `children_first`, which awaiting_children_narrow_test.go reads, since the state here
+		// holds no such issue.
 		basis bool
 	}{
 		{name: "a pod whose plugin is a contract behind", remote: statePodAddr + ":41000", claims: podClaims(supervise.PodUpdateContract - 1)},
@@ -1183,9 +1174,9 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 			// without (withoutRepositoryCorrection), with the repository caches' capability row
 			// without its `source`, the value cachesSourceContract added
 			// (withoutUnadmittedCapabilitySources, stripCachesSources above), with every root's
-			// `treeRuns` gone, the key gateBasisContract added beside the gated steps of a root on an
-			// ancestor's basis, which go with `gatedSteps` itself for a caller this far back
-			// (withoutGateBasis), with `dispatchCredential` gone, the key dispatchCredentialContract
+			// `treeRuns` gone, the key gateBasisContract added (withoutGateBasis), with every root's
+			// `approvals` gone, the key approvalTransitionContract added (withoutApprovals), with
+			// `dispatchCredential` gone, the key dispatchCredentialContract
 			// added (withoutDispatchCredential), with `daemon.stateSeq`, `daemon.stateId` and
 			// `daemon.stateRun` gone, the keys stateSeqContract added (withoutStateSeq), with the
 			// roles of the deployment taken out, an issue at step served as implementing and no claim of
@@ -1229,10 +1220,11 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 					delete(issue, key)
 				}
 				// Every row that reaches here is below phaseEntriesContract, quietTimeContract,
-				// entryTimesContract, podHoldContract and gateBasisContract too, so the two entry
-				// numbers, the two times of their task, the architect-stalled arms, the tree's quiet
-				// time, the pod's standing hold and `treeRuns` go whatever the row is, as the decided
-				// record's keys above do.
+				// entryTimesContract, podHoldContract, gateBasisContract and
+				// approvalTransitionContract too, so the two entry numbers, the two times of their
+				// task, the architect-stalled arms, the tree's quiet time, the pod's standing hold,
+				// `treeRuns` and `approvals` go whatever the row is, as the decided record's keys
+				// above do.
 				delete(issue, "phaseEntry")
 				delete(issue, "givenEntry")
 				delete(issue, "entryQueuedAt")
@@ -1242,6 +1234,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 				delete(issue, QuietHoursField)
 				delete(issue, "podHold")
 				delete(issue, "treeRuns")
+				delete(issue, "approvals")
 				// Every row that reaches here is below priorityContract too, so neither the
 				// issue nor its waitingLine carries `priority`.
 				stripPriority(issue)
@@ -1283,7 +1276,6 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 				delete(issue, "memoryDrawMode")
 				delete(issue, "memoryDrawnAt")
 				delete(issue, "tree")
-				delete(issue, "gatedSteps")
 				delete(issue, "waitingLine")
 				delete(issue, "assignments")
 				delete(issue, "why")

@@ -171,32 +171,6 @@ func (r *busRig) registerArchitect(key string) busArchitect {
 	return busArchitect{root: key, session: session, secret: registered.Secret}
 }
 
-// registerGate is the architect's register_gate call with body, under a grant minted for it now,
-// as its `legion` tool mints one per operation: the status, and the refusal's code ("" for a 200).
-func (r *busRig) registerGate(t *testing.T, architect busArchitect, body map[string]any) (int, string) {
-	t.Helper()
-	status, answer := r.d.request(http.MethodPost, "/legion/v1/grants",
-		api.GrantRequest{SessionID: architect.session, Secret: architect.secret, Tree: architect.root, Issue: architect.root}, false)
-	if status != http.StatusOK {
-		t.Fatalf("the architect's grant on %s = %d %s, want 200", architect.root, status, answer)
-	}
-	var granted api.GrantResponse
-	if err := json.Unmarshal(answer, &granted); err != nil {
-		t.Fatalf("decode the grant: %v", err)
-	}
-	call := maps.Clone(body)
-	call["grantId"], call["issue"] = granted.GrantID, architect.root
-	status, answer = r.d.request(http.MethodPost, "/legion/v1/gates/register", call, false)
-	if status == http.StatusOK {
-		return status, ""
-	}
-	var failure api.Failure
-	if err := json.Unmarshal(answer, &failure); err != nil {
-		t.Fatalf("decode register_gate's refusal %s: %v", answer, err)
-	}
-	return status, failure.Code
-}
-
 // seed runs body in one transaction against the daemon's own database.
 func (r *busRig) seed(what string, body func(ctx context.Context, tx pgx.Tx) error) {
 	r.t.Helper()
@@ -213,18 +187,19 @@ func (r *busRig) rootAt(key string, at phase.Phase) record.Issue {
 }
 
 // seedRoot records issue standing at its phase (seedIssueAt, which writes the copy of that phase
-// with its wait on a person in one statement, as issues_awaiting_shape holds them), with gates, in
-// a tree whose lifecycle the workflow holds, and shows it on the board at its status.
-func (r *busRig) seedRoot(issue record.Issue, gates ...record.DesignGate) {
+// with its wait on a person in one statement, as issues_awaiting_shape holds them), with the
+// record's cache of each of approvals, in a tree whose lifecycle the workflow holds, and shows it
+// on the board at its status.
+func (r *busRig) seedRoot(issue record.Issue, approvals ...record.DesignApproval) {
 	r.t.Helper()
 	r.board.show(issue.Key, issue.Status)
 	r.seed("the root "+issue.Key, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := seedIssueAt(ctx, tx, r.records, issue, issue.Phase); err != nil {
 			return err
 		}
-		for _, gate := range gates {
-			gate.Issue = issue.Key
-			if err := r.records.PutGate(ctx, tx, gate); err != nil {
+		for _, approval := range approvals {
+			approval.Issue = issue.Key
+			if err := r.records.PutApproval(ctx, tx, approval); err != nil {
 				return err
 			}
 		}
@@ -235,13 +210,14 @@ func (r *busRig) seedRoot(issue record.Issue, gates ...record.DesignGate) {
 	}
 }
 
-// gatedRoot records key at admitted with its spec step closed at version of artifact, which the
-// fake shows at that version with no review (showDraft): the gate seed that the boot queues reads
-// it and changes nothing.
-func (r *busRig) gatedRoot(key, artifact string, version int) {
+// designRoot records key at admitted with the record's cache of its spec, artifact, holding no
+// approved version, which the fake shows at version with no review (showDraft). An event of a
+// document the cache holds is applied to the cache, and no task of the tree waits for approval, so
+// no event queues an approval seed.
+func (r *busRig) designRoot(key, artifact string, version int) {
 	r.t.Helper()
 	r.showDraft(artifact, version)
-	r.seedRoot(r.rootAt(key, phase.Admitted), record.DesignGate{Step: record.DesignStepSpec, ArtifactID: artifact, LatestVersion: version})
+	r.seedRoot(r.rootAt(key, phase.Admitted), record.DesignApproval{Step: record.DesignStepSpec, ArtifactID: artifact})
 }
 
 // showDraft shows artifact at its latest version latest with no review, as Dispatch answers GET
@@ -482,19 +458,20 @@ func (r *busRig) applied(delivered busEvent) {
 	r.handled(seq)
 }
 
-// gate is key's spec step as the store holds it.
-func (r *busRig) gate(key string) record.DesignGate {
+// specApproval is the record's cache of key's spec.
+func (r *busRig) specApproval(key string) record.DesignApproval {
 	r.t.Helper()
-	var gate *record.DesignGate
-	r.seed("a read of the gates of "+key, func(ctx context.Context, tx pgx.Tx) error {
-		gates, err := r.records.GatesOf(ctx, tx, key)
-		gate = record.SpecGate(gates)
+	var approvals map[record.DesignStep]record.DesignApproval
+	r.seed("a read of the approvals of "+key, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		approvals, err = r.records.ApprovalsOf(ctx, tx, key)
 		return err
 	})
-	if gate == nil {
-		r.t.Fatalf("%s holds no spec step", key)
+	approval, held := approvals[record.DesignStepSpec]
+	if !held {
+		r.t.Fatalf("the record caches no spec of %s", key)
 	}
-	return *gate
+	return approval
 }
 
 // recorded is key as the store holds it.
@@ -647,14 +624,18 @@ func (r *busRig) askAnswered(key, ask string, seq int64, actor map[string]any) b
 		"question": "Which region goes first?", "answer": map[string]any{"id": "b2", "text": "East first.", "selected": []string{}}})
 }
 
-// gateShown is a step as a failure names it: open or closed, its latest version, and the version
-// it holds approved and by which event's sequence.
-func gateShown(gate record.DesignGate) string {
-	approved := "none"
-	if gate.ApprovedVersion != nil {
-		approved = fmt.Sprintf("%d (seq %d)", *gate.ApprovedVersion, gate.ApprovedMark.Seq)
+// approvalShown is a cached approval as a failure names it: the version it holds approved and by
+// which event's sequence.
+func approvalShown(approval record.DesignApproval) string {
+	if approval.ApprovedVersion == nil {
+		return "approved=none"
 	}
-	return fmt.Sprintf("open=%t latest=%d approved=%s", record.GateOpen(gate), gate.LatestVersion, approved)
+	return fmt.Sprintf("approved=%d (seq %d)", *approval.ApprovedVersion, approval.ApprovedMark.Seq)
+}
+
+// approvedAt says whether approval holds version approved.
+func approvedAt(approval record.DesignApproval, version int) bool {
+	return approval.ApprovedVersion != nil && *approval.ApprovedVersion == version
 }
 
 // waitShown is a root's wait as a failure names it: its phase, and whether and by what its wait

@@ -45,8 +45,8 @@ type retroRig struct {
 	apply  func(id string, fact intake.Fact) intake.Result
 }
 
-// newRetroRig is a rig over a clone of its own, under the project's default steps with the design
-// gate off, a one-hour linger and the tester as the role of the production check.
+// newRetroRig is a rig over a clone of its own, under the project's default steps with no approval
+// required, a one-hour linger and the tester as the role of the production check.
 func newRetroRig(t *testing.T) *retroRig {
 	t.Helper()
 	pool := migratedPool(t)
@@ -947,7 +947,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r.root(t, phase.Admitted)
 			seedStepsPlan(t, r.pool, "LEGION-208", 1, "implementer", "reviewer")
 			r.member(t, heldParentChild, "LEGION-208", phase.Implementing, 43)
-			move(t, r.pool, r.engine, "LEGION-208", TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			move(t, r.pool, r.engine, "LEGION-208", TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 			move(t, r.pool, r.engine, "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 			approveReview(t, r.pool, r.engine)
 			if held := issueRecord(t, r.pool, "LEGION-208"); !record.HeldForChildren(*held) {

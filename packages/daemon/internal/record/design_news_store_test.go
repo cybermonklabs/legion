@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -397,10 +396,10 @@ func TestAnUnreadReviewHistoryIsRecordedPerQuestionUntilItIsRead(t *testing.T) {
 	})
 }
 
-// A generation's clear takes what its holders took of the gate with the gate itself: an issue's
-// told rows go with the generation, so the next generation's work takes its own baseline. A tree's
-// clear takes every member's rows, and an issue's own clear takes its rows alone.
-func TestClearGenerationTakesTheToldRowsWithTheGate(t *testing.T) {
+// A generation's clear takes what its holders took of the approved design: an issue's told rows go
+// with the generation, so the next generation's work takes its own baseline. A tree's clear takes
+// every member's rows, and an issue's own clear takes its rows alone.
+func TestClearGenerationTakesTheToldRows(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -413,8 +412,6 @@ func TestClearGenerationTakesTheToldRowsWithTheGate(t *testing.T) {
 		for _, issue := range []Issue{root, child, other} {
 			seedAt(t, tx, issue, issue.Phase)
 		}
-		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-spec", LatestVersion: 3, ApprovedVersion: new(3)}))
-		must(t, records.PutGate(ctx, tx, DesignGate{Issue: other.Key, Step: DesignStepSpec, ArtifactID: "doc-other", LatestVersion: 1, ApprovedVersion: new(1)}))
 		for _, issue := range []string{root.Key, child.Key} {
 			must(t, records.RaiseTold(ctx, tx, issue, AudienceHolder, "", raisedTo(map[DesignStep]int{DesignStepSpec: 3}), at))
 		}
@@ -432,8 +429,6 @@ func TestClearGenerationTakesTheToldRowsWithTheGate(t *testing.T) {
 		return len(rows)
 	}
 
-	// The clear runs forget over what it is owed before it deletes the gates; nothing is kept here,
-	// so the forget has nothing to delete.
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.ClearGeneration(ctx, tx, child))
 	})
@@ -444,7 +439,7 @@ func TestClearGenerationTakesTheToldRowsWithTheGate(t *testing.T) {
 		must(t, records.ClearTreeGeneration(ctx, tx, root.Key, root.Generation))
 	})
 	if got := count(root.Key); got != 0 {
-		t.Fatalf("the told rows of %s after its tree's clear = %d, want none: they went with the gate", root.Key, got)
+		t.Fatalf("the told rows of %s after its tree's clear = %d, want none: they went with the generation", root.Key, got)
 	}
 	if got := count(other.Key); got != 1 {
 		t.Fatalf("the told rows of %s after another tree's clear = %d, want its own one kept", other.Key, got)
@@ -476,8 +471,7 @@ func TestTheNewsFactsReadAMergeIntoAnotherIssuesBranchAsNoMergeOfTheMember(t *te
 		for _, issue := range []Issue{root, stacked, merged} {
 			seedAt(t, tx, issue, issue.Phase)
 		}
-		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-spec", LatestVersion: 5,
-			ApprovedVersion: new(5), EverOpened: true}))
+		must(t, records.PutApproval(ctx, tx, DesignApproval{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-spec", ApprovedVersion: new(5)}))
 		for _, issue := range []string{root.Key, stacked.Key, merged.Key} {
 			must(t, records.RaiseTold(ctx, tx, issue, AudienceHolder, "", raisedTo(map[DesignStep]int{DesignStepSpec: 4}), at))
 		}

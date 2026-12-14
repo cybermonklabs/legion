@@ -693,7 +693,7 @@ func TestAGenerationThatClearsItsRowsNamesNoCommit(t *testing.T) {
 		pool, engine, _ := reviewedChild(t)
 		before := reviewerEntry(t, pool)
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			return engine.ClearTreeGeneration(ctx, tx, "LEGION-207", 1, time.Now().UTC())
+			return engine.ClearTreeGeneration(ctx, tx, "LEGION-207", 1)
 		})
 		member := issueRecord(t, pool, "LEGION-208")
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {

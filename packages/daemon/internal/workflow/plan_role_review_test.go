@@ -52,7 +52,7 @@ func TestAReviewStepOfARoleOfAPlanGetsTheCommitTheReviewBeforeItRead(t *testing.
 				t.Fatalf("the steps of a = %v, want %v: the critic's step is stored with the type its plan gives it", got, want)
 			}
 
-			move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			move(t, pool, engine, key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 			reportsAtEntry(t, pool, engine, "impl-1", key, gen, claim.RoleImplementer, "", stepCommitW, 0)
 			first := roleEntryRowOf(t, pool, engine, key, "critic")
 			if first.EntryTask == "" {
@@ -153,7 +153,7 @@ func TestAPlanRolesReviewStepMovesNoCommitOutsideItsFences(t *testing.T) {
 				t.Fatalf("the critic keeps one commit = %t, want %t: it is a role of the deployment only where the case says so", got, tc.deployment)
 			}
 
-			move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			move(t, pool, engine, key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 			reportsAtEntry(t, pool, engine, "impl-1", key, gen, claim.RoleImplementer, "", stepCommitW, 0)
 			first := roleEntryRowOf(t, pool, engine, key, "critic")
 			reportsAtEntry(t, pool, engine, "fail-1", key, gen, "critic", "fail", stepCommitX, first.Entry)
@@ -266,7 +266,7 @@ func TestDistinctReviewAgentsKeepOnlyTheirOwnReviewedCommit(t *testing.T) {
 				mustTake(t, "the critic plan", applyFacts(t, pool, engine)(planID(key, generation, version), given))
 			}
 			give(1, "Build and review.", "implementer", "critic:one")
-			move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			move(t, pool, engine, key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 			reportsAtEntry(t, pool, engine, "impl-first", key, generation, claim.RoleImplementer, "", stepCommitW, 0)
 			first := roleEntryRowOf(t, pool, engine, key, "critic")
 			reportsAtEntry(t, pool, engine, "critic-one-fail", key, generation, "critic", "fail", stepCommitX, first.Entry)
@@ -335,7 +335,7 @@ func TestAReviewerKeyChangeDoesNotInheritAnotherAgentsReviewedHead(t *testing.T)
 			give(1, "one", "Build and review.")
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
 				Branch: claim.IssueBranch(root.Key), HeadSHA: stepCommitX, Failing: []string{}})
-			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 			reportsAtEntry(t, pool, engine, "impl-one", root.Key, root.Generation, claim.RoleImplementer, "", stepCommitX, 0)
 			seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 			applyRefusingNothing(t, pool, engine, reviewAt(t, pool, 1, "changes_requested", stepCommitX, reviewTestedAt))

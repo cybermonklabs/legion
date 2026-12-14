@@ -32,7 +32,7 @@ func TestAPullRequestOpenedOntoAnotherBaseAfterAHeldParentsMergeLeavesItsMergeSt
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: 42,
 				Branch: claim.IssueBranch(key), Base: "staging", HeadSHA: "head", Failing: []string{}})
 			seedStepsPlan(t, pool, key, 1, "implementer", "reviewer")
-			move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			move(t, pool, engine, key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 			move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 			seedMirrorChild(t, pool, heldParentNeverReleased, "backlog", key)
 			approveReview(t, pool, engine)

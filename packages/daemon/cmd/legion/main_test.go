@@ -1135,7 +1135,7 @@ var demoProjectLines = projectLines("DEMO")
 
 const modelsNoneLine = "models: none\n"
 
-var demoCheckConfigOK = "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines + modelsNoneLine
+var demoCheckConfigOK = "Config OK: project=DEMO approval-steps=spec\n" + demoProjectLines + modelsNoneLine
 
 // tmuxCheckKeys are the top-level keys of a tmux legion.yaml `legion config check`
 // passes: the Stage 1 keys, the operator bearer and the github_apps a file with projects must
@@ -1233,7 +1233,7 @@ func TestConfigCheckWarnsForEveryProjectThatStillSetsDeploys(t *testing.T) {
 	var out, errb bytes.Buffer
 	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
-	want := "Config OK: project=DEMO design-gate-steps=spec\n" + deploysIgnoredLine("DEMO") + deploysIgnoredLine("OTHER") +
+	want := "Config OK: project=DEMO approval-steps=spec\n" + deploysIgnoredLine("DEMO") + deploysIgnoredLine("OTHER") +
 		demoProjectLines + projectLines("OTHER") + modelsNoneLine + tmuxCapabilityGaps + tmuxPauseUnavailable
 	if code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
@@ -1354,7 +1354,7 @@ func TestConfigCheckPrintsEachProjectsProductionCheck(t *testing.T) {
 	var out, errb bytes.Buffer
 	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
-	want := "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines +
+	want := "Config OK: project=DEMO approval-steps=spec\n" + demoProjectLines +
 		"projects.OTHER.production_check: off — a merge that closes one of its issues opens no production check\n" + defaultStepsTodayLine("OTHER") +
 		modelsNoneLine + tmuxCapabilityGaps + tmuxPauseUnavailable
 	if code != 0 || out.String() != want || errb.Len() != 0 {
@@ -1374,7 +1374,7 @@ func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 	const runs = " — a task whose plan block names neither steps nor a sub-owner, and the one task of an issue whose owner gives no plan or whose experiment's group takes none, runs these steps, then Legion's merge, with its retro beside it\n"
-	want := "Config OK: project=DEMO design-gate-steps=spec\n" +
+	want := "Config OK: project=DEMO approval-steps=spec\n" +
 		productionCheckTesterLine("DEMO") + "projects.DEMO.default_steps: [planner, implementer, tester, reviewer, acceptance:owner]" + runs +
 		productionCheckTesterLine("OTHER") + "projects.OTHER.default_steps: [implementer, reviewer]" + runs +
 		modelsNoneLine + tmuxCapabilityGaps + tmuxPauseUnavailable
@@ -1396,7 +1396,7 @@ func TestConfigCheckPrintsEachProjectsWatchedWorkflows(t *testing.T) {
 	var out, errb bytes.Buffer
 	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
-	head := "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines
+	head := "Config OK: project=DEMO approval-steps=spec\n" + demoProjectLines
 	entries := `projects.DEMO.watched_workflows: ["acme/widgets/x.yaml@schedule,push", "acme/widgets/y.yml@schedule"] — `
 	tail := projectLines("OTHER") + modelsNoneLine + tmuxCapabilityGaps + tmuxPauseUnavailable
 	got := out.String()
@@ -1605,7 +1605,7 @@ func TestConfigCheckWarnsOnAnAcceptedKeyAndExitsZero(t *testing.T) {
 	var out, errb bytes.Buffer
 	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
-	head, tail := "Config OK: project=DEMO design-gate-steps=spec\n", demoProjectLines+modelsNoneLine+tmuxCapabilityGaps+tmuxPauseUnavailable
+	head, tail := "Config OK: project=DEMO approval-steps=spec\n", demoProjectLines+modelsNoneLine+tmuxCapabilityGaps+tmuxPauseUnavailable
 	warning, opens := strings.CutPrefix(out.String(), head)
 	warning, closes := strings.CutSuffix(warning, tail)
 	if code != 0 || !opens || !closes || strings.Count(warning, "\n") != 1 || !strings.HasSuffix(warning, "\n") ||
@@ -1805,7 +1805,7 @@ func TestConfigCheckReadsTheLaunchSecretsAsBootDoes(t *testing.T) {
 			}
 			want := demoCheckConfigOK
 			if tc.key == seedKey {
-				want = "Config OK: project=DEMO design-gate-steps=spec nats-nkey-user=" + public + "\n" + demoProjectLines + modelsNoneLine
+				want = "Config OK: project=DEMO approval-steps=spec nats-nkey-user=" + public + "\n" + demoProjectLines + modelsNoneLine
 			}
 			want += tmuxCapabilityGaps + tmuxPauseUnavailable
 			if tc.refusal == nil {
@@ -1867,7 +1867,7 @@ func TestConfigCheckReadsTheDaemonNATSSeedAsBootDoes(t *testing.T) {
 				t.Fatalf("the check printed a seed: stdout %q stderr %q", out.String(), errb.String())
 			}
 			if tc.refusal == nil {
-				if want := "Config OK: project=DEMO design-gate-steps=spec nats-nkey-user=" + paneUser + " nats-daemon-nkey-user=" + daemonUser + "\n" + demoProjectLines + modelsNoneLine + tmuxCapabilityGaps + tmuxPauseUnavailable; code != 0 || out.String() != want || errb.Len() != 0 {
+				if want := "Config OK: project=DEMO approval-steps=spec nats-nkey-user=" + paneUser + " nats-daemon-nkey-user=" + daemonUser + "\n" + demoProjectLines + modelsNoneLine + tmuxCapabilityGaps + tmuxPauseUnavailable; code != 0 || out.String() != want || errb.Len() != 0 {
 					t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 				}
 			} else if want := "legion config check: " + tc.refusal(path); code != 1 || out.Len() != 0 || !strings.HasPrefix(errb.String(), want) {
@@ -1937,7 +1937,7 @@ func TestConfigCheckNamesTheAccountOfTheDaemonsServiceToken(t *testing.T) {
 				}
 			}
 			if tc.refusal == "" {
-				if want := "Config OK: project=DEMO design-gate-steps=spec nats-nkey-user=" + paneUser + " nats-daemon-service-account=" + account + "\n" + demoProjectLines + modelsNoneLine + tmuxCapabilityGaps + tmuxPauseUnavailable; code != 0 || out.String() != want || errb.Len() != 0 {
+				if want := "Config OK: project=DEMO approval-steps=spec nats-nkey-user=" + paneUser + " nats-daemon-service-account=" + account + "\n" + demoProjectLines + modelsNoneLine + tmuxCapabilityGaps + tmuxPauseUnavailable; code != 0 || out.String() != want || errb.Len() != 0 {
 					t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 				}
 			} else if want := "legion config check: " + tc.refusal; code != 1 || out.Len() != 0 || !strings.HasPrefix(errb.String(), want) {
@@ -2361,7 +2361,7 @@ func TestConfigCheckWarnsOfAnOperatorVolumeOfASlotsForm(t *testing.T) {
 	var out, errb bytes.Buffer
 	code := run(context.Background(), []string{"legion", "config", "check", "--config", kubernetesCheckConfig(t, pod("state-implementer-2"))}, &out, &errb)
 	warning := "runtime.kubernetes.pod.volumes[0].name state-implementer-2 has the form state-<slot> of a volume Legion gives each slot of a pod, and collides with the state volume of the slot of an agent named implementer-2 wherever an issue's plan names one, and Kubernetes refuses a pod with two volumes of one name: rename the volume\n"
-	if want := "Config OK: project=DEMO design-gate-steps=spec\n" + warning + demoProjectLines + modelsNoneLine + secretsGap + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
+	if want := "Config OK: project=DEMO approval-steps=spec\n" + warning + demoProjectLines + modelsNoneLine + secretsGap + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("a volume of an agent's slot: exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
 	out.Reset()
@@ -3038,7 +3038,7 @@ func TestPlainStateNamesTheRootsWaitingOnAPerson(t *testing.T) {
 
 // The `roots waiting on a person` line counts the answered roots the daemon's own published
 // waiting line still names (api.WaitingLineView), not every answered one: record.Waiting puts
-// every answered root in that line whatever its design gate says, until the pass that resumes
+// every answered root in that line, until the pass that resumes
 // it, so what the count leaves out is a root of another Dispatch project, whose line this
 // daemon does not build, and every root at all against a daemon below contract 58, which
 // serves no place. 0 is the true answer for a caller that cannot see the line.
@@ -3051,11 +3051,11 @@ func TestTheShippedWordsNameTheWaitingLineCount(t *testing.T) {
 	t.Parallel()
 	answered := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
 	const (
-		gateWait   = "LEGION-210 waits on spec version 3 of spec-210, unanswered"
+		openWait   = "LEGION-210 waits on ask ask-3, unanswered"
 		askWait    = "LEGION-211 waits on ask ask-7, answered at 2026-10-25T12:00:00Z (reply)"
 		unanswered = "roots waiting on a person: 2, 0 answered and standing in the admission line — "
 	)
-	waiting := api.Issue{WaitingOn: &api.WaitingOnView{Kind: "gate", GateVersion: 3, ArtifactID: "spec-210"}}
+	waiting := api.Issue{WaitingOn: &api.WaitingOnView{Kind: "ask", Ask: "ask-3"}}
 	resumed := api.Issue{WaitingOn: &api.WaitingOnView{Kind: "ask", Ask: "ask-7", AnsweredAt: &answered, AnsweredBy: "reply"}}
 	standing := resumed
 	standing.WaitingLine = &api.WaitingLineView{Place: 2, Length: 3}
@@ -3067,12 +3067,12 @@ func TestTheShippedWordsNameTheWaitingLineCount(t *testing.T) {
 		{
 			name:   "an answered root standing in the line",
 			issues: map[string]api.Issue{"LEGION-210": waiting, "LEGION-211": standing},
-			want:   "roots waiting on a person: 2, 1 answered and standing in the admission line — " + gateWait + "; " + askWait,
+			want:   "roots waiting on a person: 2, 1 answered and standing in the admission line — " + openWait + "; " + askWait,
 		},
 		{
 			name:   "an answered root the line does not name",
 			issues: map[string]api.Issue{"LEGION-210": waiting, "LEGION-211": resumed},
-			want:   unanswered + gateWait + "; " + askWait,
+			want:   unanswered + openWait + "; " + askWait,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

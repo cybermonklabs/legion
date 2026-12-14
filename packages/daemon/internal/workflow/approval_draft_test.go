@@ -72,7 +72,7 @@ func TestARootSpecDraftDuringWorkStopsNothing(t *testing.T) {
 			t.Fatalf("a draft wrote the %s rows %+v, want none", op, rows)
 		}
 	}
-	for _, kind := range []record.OutboxKind{record.OutboxKindMergeQueueRemoval, record.OutboxKindDesignNewsReconcile, record.OutboxKindApprovalSeed} {
+	for _, kind := range []record.OutboxKind{record.OutboxKindMergeQueueRemoval, record.OutboxKindDesignChanges, record.OutboxKindApprovalSeed} {
 		if rows := issueOutboxOf(t, pool, root.Key, string(kind)); len(rows) != 0 {
 			t.Fatalf("a draft queued %d %s rows, want none", len(rows), kind)
 		}

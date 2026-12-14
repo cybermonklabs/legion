@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -15,8 +16,8 @@ import (
 // The started parents are the issues whose phases have started: each phase from planning to
 // accepting, a hold from one of them, a start the issue owes its worker, and awaiting_children
 // itself. An issue past its acceptance, one that never started, one waiting on a person and one
-// out of the workflow are none of them, and no design gate is read: a started parent's next start
-// is held by an open child whatever its tree's gate says.
+// out of the workflow are none of them, and no design is read: a started parent's next start is
+// held by an open child whether or not its tree's design is complete.
 func TestStartedParentsAreTheIssuesWhosePhasesStarted(t *testing.T) {
 	at := func(key string, p phase.Phase) Issue {
 		return Issue{Key: key, Tree: key, Project: "LEGION", Phase: p, Status: "in_progress"}
@@ -43,17 +44,16 @@ func TestStartedParentsAreTheIssuesWhosePhasesStarted(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("StartedParents = %v, want %v", got, want)
 	}
-	// The children-first candidates are a judgement of their own: under every tree's open gate
-	// they are the issues at admitted, LEGION-9 among them, which never started and so is no
-	// started parent, and LEGION-15, whose owed start makes it one; no issue in a started phase is
-	// among them.
-	open := TreeGate{Rows: map[DesignStep]DesignGate{DesignStepSpec: {LatestVersion: 1, ApprovedVersion: new(1)}}}
-	gates := make(map[string]TreeGate, len(issues))
+	// The children-first candidates are a judgement of their own: with every tree's design
+	// complete they are the issues at admitted, LEGION-9 among them, which never started and so is
+	// no started parent, and LEGION-15, whose owed start makes it one; no issue in a started phase
+	// is among them.
+	designed := make(map[string]time.Time, len(issues))
 	for _, issue := range issues {
-		gates[issue.Tree] = open
+		designed[issue.Tree] = time.Date(2026, 11, 17, 8, 0, 0, 0, time.UTC)
 	}
-	if candidates := ChildrenFirstCandidates(issues, gates); !slices.Equal(candidates, []string{"LEGION-15", "LEGION-9"}) {
-		t.Fatalf("ChildrenFirstCandidates under open gates = %v, want LEGION-15 and LEGION-9, the issues at admitted", candidates)
+	if candidates := ChildrenFirstCandidates(issues, designed); !slices.Equal(candidates, []string{"LEGION-15", "LEGION-9"}) {
+		t.Fatalf("ChildrenFirstCandidates with every design complete = %v, want LEGION-15 and LEGION-9, the issues at admitted", candidates)
 	}
 }
 
@@ -92,8 +92,8 @@ func TestStartedParentWaitsReadsTheOpenChildrenOfAStartedParent(t *testing.T) {
 		for _, issue := range issues {
 			seedAt(t, tx, issue, issue.Phase)
 		}
-		// The root's gate stands open, so the children-first judgement below reads its tree.
-		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root, Step: DesignStepSpec, ArtifactID: "artifact-700", LatestVersion: 1, ApprovedVersion: new(1)}))
+		// The root's plan, which its seed at merging writes, completes its design, so the
+		// children-first judgement below reads its tree.
 		for _, reading := range []DispatchReading{
 			{Key: heldChild, Project: "LEGION", Seq: 1, Status: Carry("todo"), Parent: Carry(parent), Blockers: Carry[[]string](nil)},
 			{Key: filed, Project: "LEGION", Seq: 1, Status: Carry("backlog"), Parent: Carry(parent), Blockers: Carry[[]string](nil)},
@@ -103,18 +103,18 @@ func TestStartedParentWaitsReadsTheOpenChildrenOfAStartedParent(t *testing.T) {
 			must(t, records.PutDispatchIssue(ctx, tx, reading))
 		}
 
-		facts, err := ReadLineFacts(ctx, tx, records, "LEGION", issues, nil)
+		facts, err := ReadLineFacts(ctx, tx, records, "LEGION", issues)
 		must(t, err)
 		want := map[string]ChildWait{parent: {Parent: parent, Open: []OpenChild{{Key: filed, Status: "backlog"}}}}
 		if !reflect.DeepEqual(facts.StartedParentWaits, want) {
 			t.Fatalf("the line's facts carry %+v, want %+v: %s is held under the accepted %s and %s is done",
 				facts.StartedParentWaits, want, heldChild, root, finished)
 		}
-		if !facts.Gates[root].Open() {
-			t.Fatalf("the gate of %s reads closed in the line's facts, want it open", root)
+		if !facts.IsDesigned(root) {
+			t.Fatalf("the design of %s reads not complete in the line's facts, want it complete", root)
 		}
 		if childWaits := ChildWaitsOf(facts); len(childWaits) != 0 {
-			t.Fatalf("the children-first waits under the open gate = %+v, want none: %s's open child is the started parent's to read, and %s, at admitted, has none",
+			t.Fatalf("the children-first waits with the design complete = %+v, want none: %s's open child is the started parent's to read, and %s, at admitted, has none",
 				childWaits, parent, heldChild)
 		}
 	})

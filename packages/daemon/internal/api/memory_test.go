@@ -34,8 +34,8 @@ func drawnAt(t *testing.T, experiment string) string {
 // its admission block names the live trees and the issues the record holds in the workflow that
 // neither of its other lists names, its stranded claims hold a retired one, it carries the wakes
 // the pacing holds and the count of claims the refresh lane has left, an implementer of it carries
-// its issue's counts of the moves back, every root of it carries the deployment's gated step, two
-// of them on an ancestor's basis, open and pending, the three issues of its admission line carry
+// its issue's counts of the moves back, every root of it carries the approval of the one document
+// the deployment requires a person to approve, the three issues of its admission line carry
 // their place in it with the line's own fields beside that place, every issue of it that is not
 // working now carries its answer under `why`, each issue whose current phase names a role carries
 // the entry that role stands on and the entry it was given, two of them the times of the task they
@@ -53,7 +53,7 @@ func drawnAt(t *testing.T, experiment string) string {
 // waiting_on_issue_test.go proves, and the pause's other key, `lastPause`, is the last-pause
 // fixture's. What the quiet-time band is measured on in finer grain — both halves on each member
 // of one tree, and neither on an issue whose tree has left the workflow — is quiet_time_test.go's
-// state of its own, and what the gate-basis band is, gate_basis_wire_test.go's.
+// state of its own.
 
 // issueViews is every issue of a state body, decoded as the plugin's reader sees it, by key.
 func issueViews(t *testing.T, body []byte) map[string]map[string]any {
@@ -133,18 +133,17 @@ var (
 // contract, so a word of 85 is admitted or has left with its band, and the fixture stands no
 // member of the kind 132 added (waiting_on_issue_test.go reads that word). A pod below 46 is served
 // none of the keys a row of stateNarrowings strips, a pod in a band is served the keys of every row
-// at or below that band's contract and none of a later row's — so a pod from 55 up is served the
-// gated steps of every root but the two whose step stands on an ancestor's basis, which
-// gateBasisContract's row takes — and a pod at this daemon's declared contract (DaemonAPIVersion),
-// a pod whose claims record no contract and a caller in no pod — the operator's `legion state`,
-// whose memory line reads the draws, whose experiment lines read the assignments, whose queue line
-// reads the wakes, whose tool-call line reads the step records and whose merge-wait line reads the
-// waits — are served all of them, the basis and every root's `treeRuns` with the rest.
+// at or below that band's contract and none of a later row's — and a pod at this daemon's declared
+// contract (DaemonAPIVersion), a pod whose claims record no contract and a caller in no pod — the
+// operator's `legion state`, whose memory line reads the draws, whose experiment lines read the
+// assignments, whose queue line reads the wakes, whose tool-call line reads the step records and
+// whose merge-wait line reads the waits — are served all of them, every root's `treeRuns` and
+// `approvals` with the rest. No caller is served the design gate.
 func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 	full := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(memoryContract-1))
 	fullWakes, fullCarried := wakesServed(t, full)
-	fields := []string{"memoryGroup", "updateRound", "gatedSteps", "waitingLine", "leakCheckCause", TreeMovedAtField, QuietHoursField,
-		"assignments", "apps", "treeRuns", "basis", string(GatedStepOpenOnBasis), string(GatedStepPendingOnBasis), "dispatchCredential"}
+	fields := []string{"memoryGroup", "updateRound", "approvals", "waitingLine", "leakCheckCause", TreeMovedAtField, QuietHoursField,
+		"assignments", "apps", "treeRuns", "dispatchCredential"}
 	for _, field := range append(fields, recordFieldKeys...) {
 		field := `"` + field + `"`
 		if !strings.Contains(string(full), field) {
@@ -165,7 +164,6 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 		memory  bool
 		trees   bool
 		rounds  bool
-		steps   bool
 		wakes   bool
 		retired bool
 		// stall is whether the caller is served the claim views' `step` (stallRecordContract,
@@ -292,12 +290,11 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 		// (podContracts counts no such claim), and a caller that states a contract below
 		// intakeGiveUpsContract is not (TestAnOlderPluginContractGetsTheStateWithoutIntakeGiveUps).
 		giveUps bool
-		// basis is whether the caller is served what gateBasisContract added, this daemon's own
-		// contract: every root's `treeRuns`, and the gated steps of a root one of whose steps
-		// stands open or pending on an ancestor's basis (withoutGateBasis, and the strip of the
-		// two status words beside it, withoutUnadmittedStepStatuses). They leave together for
-		// every row here, so one column answers for both. No pod reading places a caller at that
-		// contract (podContracts), so only the rows served this daemon's own body are served it.
+		// basis is whether the caller is served what gateBasisContract and
+		// approvalTransitionContract added: every root's `treeRuns` and `approvals`
+		// (withoutGateBasis, withoutApprovals). They leave together for every row here, so one
+		// column answers for both. No pod reading places a caller at either contract
+		// (podContracts), so only the rows served this daemon's own body are served them.
 		basis bool
 	}{
 		{name: "a pod whose plugin is a contract behind", remote: statePodAddr + ":41000", claims: podClaims(memoryContract - 1), rounds: true, contract: memoryContract - 1},
@@ -310,77 +307,77 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 		// served too, and every key a later row of stateNarrowings adds is held back. This row is
 		// at treeContract, its lower edge.
 		{name: "a pod at treeContract", remote: statePodAddr + ":41000", claims: podClaims(treeContract), memory: true, trees: true, rounds: true, contract: treeContract},
-		// The band at 53 and 54, from wakesWaitingContract to below gatedStepsContract:
+		// The band from 53 to 55, from wakesWaitingContract to below retiredStrandedContract:
 		// `wakesWaiting` is served too, and every key a later row of stateNarrowings adds is held
 		// back.
 		{name: "a pod at wakesWaitingContract", remote: statePodAddr + ":41000", claims: podClaims(wakesWaitingContract), memory: true, trees: true, rounds: true, wakes: true, contract: wakesWaitingContract},
-		// The band at 55 alone, from gatedStepsContract to below retiredStrandedContract: the gated
-		// steps are served too, and every key a later row of stateNarrowings adds is held back.
-		{name: "a pod at gatedStepsContract", remote: statePodAddr + ":41000", claims: podClaims(gatedStepsContract), memory: true, trees: true, rounds: true, wakes: true, steps: true, contract: gatedStepsContract},
+		// A pod at gatedStepsContract reads as one at wakesWaitingContract: the gated steps that
+		// contract added left the state at approvalTransitionContract, and no band stands at 55.
+		{name: "a pod at gatedStepsContract", remote: statePodAddr + ":41000", claims: podClaims(gatedStepsContract), memory: true, trees: true, rounds: true, wakes: true, contract: gatedStepsContract},
 		// The band at 56 alone, from retiredStrandedContract to below stallRecordContract: the
 		// retired entries are served too, and every key a later row of stateNarrowings adds is held
 		// back.
-		{name: "a pod at retiredStrandedContract", remote: statePodAddr + ":41000", claims: podClaims(retiredStrandedContract), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, contract: retiredStrandedContract},
+		{name: "a pod at retiredStrandedContract", remote: statePodAddr + ":41000", claims: podClaims(retiredStrandedContract), memory: true, trees: true, rounds: true, wakes: true, retired: true, contract: retiredStrandedContract},
 		// The band at 57 alone, from stallRecordContract to below waitingLineContract: the step
 		// record is served too, and every key a later row of stateNarrowings adds is held back.
-		{name: "a pod at stallRecordContract", remote: statePodAddr + ":41000", claims: podClaims(stallRecordContract), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, contract: stallRecordContract},
+		{name: "a pod at stallRecordContract", remote: statePodAddr + ":41000", claims: podClaims(stallRecordContract), memory: true, trees: true, rounds: true, wakes: true, retired: true, stall: true, contract: stallRecordContract},
 		// The band from 58 to 61, from waitingLineContract to below backwardMovesContract: the
 		// places in the admission line are served too, and every key a later row of
 		// stateNarrowings adds is held back.
-		{name: "a pod at waitingLineContract", remote: statePodAddr + ":41000", claims: podClaims(waitingLineContract), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, contract: waitingLineContract},
+		{name: "a pod at waitingLineContract", remote: statePodAddr + ":41000", claims: podClaims(waitingLineContract), memory: true, trees: true, rounds: true, wakes: true, retired: true, stall: true, line: true, contract: waitingLineContract},
 		// The band from 62 to 72, from backwardMovesContract to below claimsToRefreshContract:
 		// the counts of the moves back are served too, and every key a later row of
 		// stateNarrowings adds is held back.
-		{name: "a pod at backwardMovesContract", remote: statePodAddr + ":41000", claims: podClaims(backwardMovesContract), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, contract: backwardMovesContract},
+		{name: "a pod at backwardMovesContract", remote: statePodAddr + ":41000", claims: podClaims(backwardMovesContract), memory: true, trees: true, rounds: true, wakes: true, retired: true, stall: true, line: true, moves: true, contract: backwardMovesContract},
 		// The band at 73 and 74, from claimsToRefreshContract to below recordFieldsContract: the
 		// count of claims the refresh lane has left is served too, and every key a later row of
 		// stateNarrowings adds is held back.
-		{name: "a pod at claimsToRefreshContract", remote: statePodAddr + ":41000", claims: podClaims(claimsToRefreshContract), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, contract: claimsToRefreshContract},
+		{name: "a pod at claimsToRefreshContract", remote: statePodAddr + ":41000", claims: podClaims(claimsToRefreshContract), memory: true, trees: true, rounds: true, wakes: true, retired: true, stall: true, line: true, moves: true, refresh: true, contract: claimsToRefreshContract},
 		// The band from 75 to 84, from recordFieldsContract to below whyAndLineFieldsContract: the
 		// nine keys of the decided record are served too, and every key a later row of
 		// stateNarrowings adds is held back.
-		{name: "a pod at recordFieldsContract", remote: statePodAddr + ":41000", claims: podClaims(recordFieldsContract), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, contract: recordFieldsContract},
+		{name: "a pod at recordFieldsContract", remote: statePodAddr + ":41000", claims: podClaims(recordFieldsContract), memory: true, trees: true, rounds: true, wakes: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, contract: recordFieldsContract},
 		// The band at 85 and 86, from whyAndLineFieldsContract to below leakCheckCauseContract:
 		// each issue's answer and the line's own fields are served too, and every key a later row
 		// of stateNarrowings adds is held back.
-		{name: "a pod at whyAndLineFieldsContract", remote: statePodAddr + ":41000", claims: podClaims(whyAndLineFieldsContract), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, contract: whyAndLineFieldsContract},
+		{name: "a pod at whyAndLineFieldsContract", remote: statePodAddr + ":41000", claims: podClaims(whyAndLineFieldsContract), memory: true, trees: true, rounds: true, wakes: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, contract: whyAndLineFieldsContract},
 		// The band from 87 to 93, from leakCheckCauseContract to below phaseEntriesContract: the
 		// claim views' `leakCheckCause` is served too, and every key a later row of stateNarrowings
 		// adds is held back.
-		{name: "a pod at leakCheckCauseContract", remote: statePodAddr + ":41000", claims: podClaims(leakCheckCauseContract), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, contract: leakCheckCauseContract},
+		{name: "a pod at leakCheckCauseContract", remote: statePodAddr + ":41000", claims: podClaims(leakCheckCauseContract), memory: true, trees: true, rounds: true, wakes: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, contract: leakCheckCauseContract},
 		// The band from 94 to 97, from phaseEntriesContract to below heldContract: the two entry
 		// numbers are served too, and every key a later row of stateNarrowings adds is held back.
-		{name: "a pod at phaseEntriesContract", remote: statePodAddr + ":41000", claims: podClaims(phaseEntriesContract), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, contract: phaseEntriesContract},
+		{name: "a pod at phaseEntriesContract", remote: statePodAddr + ":41000", claims: podClaims(phaseEntriesContract), memory: true, trees: true, rounds: true, wakes: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, contract: phaseEntriesContract},
 		// The band from 98 to 110, from heldContract to below quietTimeContract: the held list is
 		// served too, and every key a later row of stateNarrowings adds is held back.
-		{name: "a pod at heldContract", remote: statePodAddr + ":41000", claims: podClaims(heldContract), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, contract: heldContract},
+		{name: "a pod at heldContract", remote: statePodAddr + ":41000", claims: podClaims(heldContract), memory: true, trees: true, rounds: true, wakes: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, contract: heldContract},
 		// The band from 111 to 132, from quietTimeContract to below mergeWaitContract: the tree
 		// quiet time is served too, and every key a later row of stateNarrowings adds is held back.
 		// This fixture stands nothing the strip of 132 holds back, so a pod at
 		// waitingOnIssueContract reads as a pod at quietTimeContract.
-		{name: "a pod at quietTimeContract", remote: statePodAddr + ":41000", claims: podClaims(quietTimeContract), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, contract: quietTimeContract},
-		{name: "a pod at waitingOnIssueContract", remote: statePodAddr + ":41000", claims: podClaims(waitingOnIssueContract), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, contract: waitingOnIssueContract},
+		{name: "a pod at quietTimeContract", remote: statePodAddr + ":41000", claims: podClaims(quietTimeContract), memory: true, trees: true, rounds: true, wakes: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, contract: quietTimeContract},
+		{name: "a pod at waitingOnIssueContract", remote: statePodAddr + ":41000", claims: podClaims(waitingOnIssueContract), memory: true, trees: true, rounds: true, wakes: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, contract: waitingOnIssueContract},
 		// The band from 133 to 140, from mergeWaitContract to below assignmentsContract: what each
 		// reviewing root's round waits on from GitHub is served too, and every key a later row of
 		// stateNarrowings adds is held back.
-		{name: "a pod at mergeWaitContract", remote: statePodAddr + ":41000", claims: podClaims(mergeWaitContract), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, contract: mergeWaitContract},
+		{name: "a pod at mergeWaitContract", remote: statePodAddr + ":41000", claims: podClaims(mergeWaitContract), memory: true, trees: true, rounds: true, wakes: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, contract: mergeWaitContract},
 		// The band from 141 to 145, from assignmentsContract to below entryTimesContract: each
 		// issue's experiment assignments are served too, and the two times of the entry's task,
 		// the architect-stalled arms and every key a later row of stateNarrowings adds are held
 		// back, at the band's foot and at its top alike.
-		{name: "a pod at assignmentsContract", remote: statePodAddr + ":41000", claims: podClaims(assignmentsContract), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, contract: assignmentsContract},
-		{name: "a pod just below entryTimesContract", remote: statePodAddr + ":41000", claims: podClaims(entryTimesContract - 1), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, contract: entryTimesContract - 1},
+		{name: "a pod at assignmentsContract", remote: statePodAddr + ":41000", claims: podClaims(assignmentsContract), memory: true, trees: true, rounds: true, wakes: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, contract: assignmentsContract},
+		{name: "a pod just below entryTimesContract", remote: statePodAddr + ":41000", claims: podClaims(entryTimesContract - 1), memory: true, trees: true, rounds: true, wakes: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, contract: entryTimesContract - 1},
 		// The band from entryTimesContract to below repositoryAppsContract: the two times of the
 		// entry's task and the architect-stalled arms are served too, and the repositories'
 		// `apps` and every key a later row of stateNarrowings adds are held back, at the band's
 		// foot and at its top alike.
-		{name: "a pod at entryTimesContract", remote: statePodAddr + ":41000", claims: podClaims(entryTimesContract), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, times: true, contract: entryTimesContract},
-		{name: "a pod just below repositoryAppsContract", remote: statePodAddr + ":41000", claims: podClaims(repositoryAppsContract - 1), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, times: true, contract: repositoryAppsContract - 1},
+		{name: "a pod at entryTimesContract", remote: statePodAddr + ":41000", claims: podClaims(entryTimesContract), memory: true, trees: true, rounds: true, wakes: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, times: true, contract: entryTimesContract},
+		{name: "a pod just below repositoryAppsContract", remote: statePodAddr + ":41000", claims: podClaims(repositoryAppsContract - 1), memory: true, trees: true, rounds: true, wakes: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, times: true, contract: repositoryAppsContract - 1},
 		// The band from repositoryAppsContract to below pauseContract: the repositories' `apps`
 		// are served too, and every key a later row of stateNarrowings adds is held back, at the
 		// band's foot and at its top alike.
-		{name: "a pod at repositoryAppsContract", remote: statePodAddr + ":41000", claims: podClaims(repositoryAppsContract), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, contract: repositoryAppsContract},
-		{name: "a pod just below pauseContract", remote: statePodAddr + ":41000", claims: podClaims(pauseContract - 1), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, contract: pauseContract - 1},
+		{name: "a pod at repositoryAppsContract", remote: statePodAddr + ":41000", claims: podClaims(repositoryAppsContract), memory: true, trees: true, rounds: true, wakes: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, contract: repositoryAppsContract},
+		{name: "a pod just below pauseContract", remote: statePodAddr + ":41000", claims: podClaims(pauseContract - 1), memory: true, trees: true, rounds: true, wakes: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, contract: pauseContract - 1},
 		// The band from pauseContract to below shapedAnswersContract, the last band a pod's
 		// reading reaches (callerKind.reaches): every key a later row of stateNarrowings adds is
 		// held back, `intakeGiveUps` and the four repository keys among them, the repositories
@@ -392,23 +389,22 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 		// above is in no pod's reading (podContracts), since its build states its contract in the
 		// header, so the bands above this one reach a caller by its header alone
 		// (contract_shapes_test.go).
-		{name: "a pod at pauseContract", remote: statePodAddr + ":41000", claims: podClaims(pauseContract), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, contract: pauseContract},
-		{name: "a pod just below shapedAnswersContract", remote: statePodAddr + ":41000", claims: podClaims(shapedAnswersContract - 1), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, contract: shapedAnswersContract - 1},
-		{name: "a pod at this contract", remote: statePodAddr + ":41000", claims: podClaims(DaemonAPIVersion()), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, repos: true, plans: true, correction: true, priority: true, roles: true, waits: true, seq: true, caches: true, giveUps: true, contract: DaemonAPIVersion(), basis: true, credential: true},
-		{name: "a pod whose claims record no contract", remote: statePodAddr + ":41000", claims: podClaims(0), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, repos: true, plans: true, correction: true, priority: true, roles: true, waits: true, seq: true, caches: true, giveUps: true, contract: DaemonAPIVersion(), basis: true, credential: true},
-		{name: "a caller in no pod", remote: "192.0.2.1:41000", claims: podClaims(memoryContract - 1), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, repos: true, plans: true, correction: true, priority: true, roles: true, waits: true, seq: true, caches: true, giveUps: true, contract: DaemonAPIVersion(), basis: true, credential: true},
+		{name: "a pod at pauseContract", remote: statePodAddr + ":41000", claims: podClaims(pauseContract), memory: true, trees: true, rounds: true, wakes: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, contract: pauseContract},
+		{name: "a pod just below shapedAnswersContract", remote: statePodAddr + ":41000", claims: podClaims(shapedAnswersContract - 1), memory: true, trees: true, rounds: true, wakes: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, contract: shapedAnswersContract - 1},
+		{name: "a pod at this contract", remote: statePodAddr + ":41000", claims: podClaims(DaemonAPIVersion()), memory: true, trees: true, rounds: true, wakes: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, repos: true, plans: true, correction: true, priority: true, roles: true, waits: true, seq: true, caches: true, giveUps: true, contract: DaemonAPIVersion(), basis: true, credential: true},
+		{name: "a pod whose claims record no contract", remote: statePodAddr + ":41000", claims: podClaims(0), memory: true, trees: true, rounds: true, wakes: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, repos: true, plans: true, correction: true, priority: true, roles: true, waits: true, seq: true, caches: true, giveUps: true, contract: DaemonAPIVersion(), basis: true, credential: true},
+		{name: "a caller in no pod", remote: "192.0.2.1:41000", claims: podClaims(memoryContract - 1), memory: true, trees: true, rounds: true, wakes: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, repos: true, plans: true, correction: true, priority: true, roles: true, waits: true, seq: true, caches: true, giveUps: true, contract: DaemonAPIVersion(), basis: true, credential: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := stateFrom(t, populatedState(t), tc.remote, tc.claims)
 
 			// Only LEGION-208's tree was drawn: its root and its children LEGION-209 and LEGION-220
 			// carry the draw when the caller is served it, and no other issue carries one whoever
-			// asks. Every root of the fixture carries the one step `root-issues` gates, LEGION-214,
-			// LEGION-215, LEGION-216, LEGION-240 and LEGION-241 among them; the children of
-			// LEGION-208's tree carry none whoever asks. LEGION-207's step stands open on an
-			// ancestor's basis and LEGION-214's waits on one, so those two carry their steps only
-			// where the caller is served the basis, and every root carries `treeRuns` there and
-			// nowhere else. The three issues `admission.waiting` names carry their place in that
+			// asks. Every root of the fixture carries the approval of the one document
+			// `root-issues` requires, LEGION-214, LEGION-215, LEGION-216, LEGION-240 and LEGION-241
+			// among them, and its `treeRuns`, each only where the caller is served this daemon's
+			// own body; the children of LEGION-208's tree carry neither whoever asks. No issue
+			// carries the design gate whoever asks. The three issues `admission.waiting` names carry their place in that
 			// line, and no other issue carries one: the issues `admission.active` names hold the
 			// slots, and LEGION-207 closed. The reviewing roots (waits below) are the issues whose
 			// round waits on GitHub's merge state for its head, and no other issue carries that
@@ -417,9 +413,8 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 			// children their root LEGION-208's; LEGION-207's tree closed and LEGION-214's is no live
 			// tree, so neither carries a measure whoever asks.
 			drawn := map[string]bool{"LEGION-208": true, "LEGION-209": true, "LEGION-220": true}
-			gated := map[string]bool{"LEGION-207": true, "LEGION-208": true, "LEGION-210": true, "LEGION-211": true, "LEGION-212": true,
+			roots := map[string]bool{"LEGION-207": true, "LEGION-208": true, "LEGION-210": true, "LEGION-211": true, "LEGION-212": true,
 				"LEGION-214": true, "LEGION-215": true, "LEGION-216": true, "LEGION-218": true, "LEGION-219": true, "LEGION-240": true, "LEGION-241": true}
-			onBasis := map[string]bool{"LEGION-207": true, "LEGION-214": true}
 			lined := map[string]bool{"LEGION-211": true, "LEGION-212": true, "LEGION-216": true}
 			measured := map[string]bool{"LEGION-208": true, "LEGION-209": true, "LEGION-210": true, "LEGION-211": true, "LEGION-212": true,
 				"LEGION-215": true, "LEGION-216": true, "LEGION-218": true, "LEGION-219": true, "LEGION-220": true, "LEGION-240": true, "LEGION-241": true}
@@ -450,10 +445,13 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 				if want := tc.memory && drawn[key]; carries != want {
 					t.Errorf("issue %s of %s carries a memory draw = %v, want %v", key, body, carries, want)
 				}
-				if carries, want := view["gatedSteps"] != nil, tc.steps && gated[key] && (tc.basis || !onBasis[key]); carries != want {
-					t.Errorf("issue %s of %s carries gated steps = %v, want %v", key, body, carries, want)
+				if view["gatedSteps"] != nil || view["designGate"] != nil {
+					t.Errorf("issue %s of %s carries the design gate, which no daemon serves from approvalTransitionContract on", key, body)
 				}
-				if carries, want := view["treeRuns"] != nil, tc.basis && gated[key]; carries != want {
+				if carries, want := view["approvals"] != nil, tc.basis && roots[key]; carries != want {
+					t.Errorf("issue %s of %s carries approvals = %v, want %v", key, body, carries, want)
+				}
+				if carries, want := view["treeRuns"] != nil, tc.basis && roots[key]; carries != want {
 					t.Errorf("issue %s of %s carries treeRuns = %v, want %v", key, body, carries, want)
 				}
 				if carries, want := view["waitingLine"] != nil, tc.line && lined[key]; carries != want {
@@ -623,9 +621,6 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 				if !tc.trees {
 					delete(issue, "tree")
 				}
-				if !tc.steps {
-					delete(issue, "gatedSteps")
-				}
 				if !tc.line {
 					delete(issue, "waitingLine")
 				}
@@ -672,9 +667,9 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 					delete(issue, TreeMovedAtField)
 					delete(issue, QuietHoursField)
 				}
-				// What gateBasisContract added, which state_caller_test's stripBasisKeys
-				// states and this reads: every root's `treeRuns`, and the gated steps of a
-				// root one of whose steps stands on an ancestor's basis.
+				// What gateBasisContract and approvalTransitionContract added, which
+				// state_caller_test's stripBasisKeys states and this reads: every root's
+				// `treeRuns` and `approvals`.
 				if !tc.basis {
 					stripBasisKeys(issue)
 				}

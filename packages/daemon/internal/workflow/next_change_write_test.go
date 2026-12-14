@@ -90,14 +90,14 @@ func (r *waitRig) markedEvent(key, writeID string, seq int64) intake.DispatchIss
 
 // changeStanding is everything of an issue on its next change that the event of the change's own
 // todo write must not move: its generation, its change and the count of changes, its phase, its
-// status and its hold, its gates, its notices and its status rows.
+// status and its hold, the record's cache of its approvals, its notices and its status rows.
 type changeStanding struct {
 	generation, nextChange uint64
 	changes                int
 	phase                  phase.Phase
 	status                 string
 	hold                   *record.Hold
-	gates                  map[record.DesignStep]record.DesignGate
+	approvals              map[record.DesignStep]record.DesignApproval
 	notices, statusRows    int
 }
 
@@ -105,15 +105,16 @@ func (r *waitRig) standing(key string) changeStanding {
 	r.t.Helper()
 	issue := r.issue(key)
 	return changeStanding{generation: issue.Generation, nextChange: issue.NextChange, changes: issue.NextChanges, phase: issue.Phase,
-		status: issue.Status, hold: issue.Hold, gates: gatesOf(r.t, r.pool, key), notices: r.rows(key, string(record.OutboxKindNotice)),
+		status: issue.Status, hold: issue.Hold, approvals: approvalsOf(r.t, r.pool, key), notices: r.rows(key, string(record.OutboxKindNotice)),
 		statusRows: r.rows(key, string(record.OutboxKindDispatchStatus))}
 }
 
 // movedNothing fails the test unless key stands as before stood after event, the event of its next
-// change's own todo write: no generation, change, phase, status, hold or gate moved, no notice and
-// no status row was queued, and the record took the event as an observation alone (keepStatus):
-// Dispatch's todo and the event's sequence, so a later event that still shows todo is an edit and
-// admission stops at its sequence fence. The identity is matched at the event's sequence.
+// change's own todo write: no generation, change, phase, status, hold or cached approval moved, no
+// notice and no status row was queued, and the record took the event as an observation alone
+// (keepStatus): Dispatch's todo and the event's sequence, so a later event that still shows todo
+// is an edit and admission stops at its sequence fence. The identity is matched at the event's
+// sequence.
 func (r *waitRig) movedNothing(key string, before changeStanding, event intake.DispatchIssue) {
 	r.t.Helper()
 	if after := r.standing(key); !reflect.DeepEqual(after, before) {
@@ -132,7 +133,8 @@ func (r *waitRig) movedNothing(key string, before changeStanding, event intake.D
 }
 
 // startedChange is the rig's key merged and on the next change a failed after-merge check started
-// at changeGeneration, its design gate approved: mergedChild for the child, mergedRoot for the root.
+// at changeGeneration: mergedChild for the child, mergedRoot for the root, whose spec the record's
+// cache holds approved.
 func startedChange(t *testing.T, rig *waitRig, key string) {
 	t.Helper()
 	merge := waitRootMerge
@@ -141,8 +143,8 @@ func startedChange(t *testing.T, rig *waitRig, key string) {
 		mergedChild(t, rig)
 	} else {
 		mergedRoot(t, rig)
+		approvedSpec(t, rig, key)
 	}
-	approvedGate(t, rig, key)
 	rig.read(key, answerOf(key, nil, failing("c-after", merge)))
 	rig.started(key, changeGeneration, 1)
 }
@@ -150,10 +152,10 @@ func startedChange(t *testing.T, rig *waitRig, key string) {
 // A child's next change ends with no pull request before admission promoted it: a read of its
 // generation passes the check its change carries (endChange), so it stands in verifying again,
 // with its testing status queued. The event of the change's own todo write then comes back. It
-// moves nothing and tells nobody: the child stays at its generation in verifying, its gate and
-// its status as they were. Read as a new todo, it re-entered the child at the next generation
-// under its running root, out of verifying. The issue then goes on as it would without the event:
-// its close waits, and its next passing read closes it on its checks.
+// moves nothing and tells nobody: the child stays at its generation in verifying, its status as it
+// was. Read as a new todo, it re-entered the child at the next generation under its running root,
+// out of verifying. The issue then goes on as it would without the event: its close waits, and its
+// next passing read closes it on its checks.
 func TestTheMarkedEventAfterTheChangeEndedLeavesTheIssueVerifying(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -179,7 +181,8 @@ func TestTheMarkedEventAfterTheChangeEndedLeavesTheIssueVerifying(t *testing.T) 
 // the hold stands, at the change's generation. Read as a person's todo on a held root, it released
 // the hold and started the stopped task again (releaseHeldRoot). The change then goes on as it
 // would without the event: a later version of the plan that replaces the stopped task releases the
-// hold at the same generation, and the root's start of the new task's first step is owed.
+// hold at the same generation, and the root's start of the new task's first step, an implementation
+// step, is owed once the approval seed's read shows the spec approved.
 func TestTheMarkedEventOnAHeldRootReleasesNoHold(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -210,6 +213,7 @@ func TestTheMarkedEventOnAHeldRootReleasesNoHold(t *testing.T) {
 		t.Fatalf("%s after the version stands at generation %d (change %d) in %s with hold %+v, want its change %d in implementing, unheld",
 			waitRoot, released.Generation, released.NextChange, released.Phase, released.Hold, changeGeneration)
 	}
+	rig.fact(specRead(released, 2))
 	starts := roleStartsOf(t, rig.pool, waitRoot, claim.RoleImplementer)
 	if len(starts) != 1 || starts[0].Phase != phase.Implementing || starts[0].Generation != changeGeneration {
 		t.Fatalf("the implementer's starts of %s = %+v, want the one of the new task's first step at generation %d", waitRoot, starts, changeGeneration)

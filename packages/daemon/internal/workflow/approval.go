@@ -245,6 +245,9 @@ func (e *Engine) rootDocument(ctx context.Context, tx pgx.Tx, cached record.Desi
 			}
 			e.logOnCommit(ctx, "workflow: a person approved a version of a root's design document", "issue", root.Key, "step", cached.Step,
 				"artifact", fact.ArtifactID, "version", fact.Version, "seq", fact.Mark.Seq)
+			if err := e.architectTookFirst(ctx, tx, root.Key, cached.Step, fact.Version, first); err != nil {
+				return err
+			}
 			if err := record.QueueDesignNews(ctx, e.store, tx, root.Tree, e.now()); err != nil {
 				return err
 			}
@@ -394,7 +397,7 @@ func (e *Engine) tellChanges(ctx context.Context, tx pgx.Tx, key string, step re
 	if err != nil {
 		return err
 	}
-	if superseded := SupersedingApproval(stepApproval(approvals, step), Decision{Kind: record.DecisionDesignChangesRequested, Step: step,
+	if superseded := SupersedingApproval(approvalOfStep(approvals, step), Decision{Kind: record.DecisionDesignChangesRequested, Step: step,
 		Artifact: artifact, Version: version, Mark: mark}); superseded != nil {
 		e.logOnCommit(ctx, "workflow: a changes request an approval followed is not told", "issue", key, "version", version,
 			"approved", superseded.By.Version)
@@ -569,8 +572,12 @@ func (e *Engine) approvalRead(ctx context.Context, tx pgx.Tx, fact intake.Approv
 			continue
 		}
 		raised = true
+		first := firstApproval(before, document.ArtifactID)
+		if err := e.architectTookFirst(ctx, tx, root.Key, document.Step, document.ApprovedVersion, first); err != nil {
+			return intake.Result{}, err
+		}
 		if err := e.tellDesignApproved(ctx, tx, root.Key, document.Step, document.ArtifactID, document.ApprovedVersion, document.Mark,
-			document.Actor.Name(), firstApproval(before, document.ArtifactID)); err != nil {
+			document.Actor.Name(), first); err != nil {
 			return intake.Result{}, err
 		}
 	}
@@ -598,6 +605,18 @@ func (e *Engine) approvalRead(ctx context.Context, tx pgx.Tx, fact intake.Approv
 		}
 	}
 	return intake.Result{}, nil
+}
+
+// architectTookFirst records that the root's architect took version of step's document where it is
+// the document's first approval: the architect asked for that approval and is told it by the
+// design-approved notice, so the news reconcile owes it no summary of the version it asked
+// approved. A step the architect's record already knows keeps the version it holds
+// (Store.FillTold), so a later approval is still news to it.
+func (e *Engine) architectTookFirst(ctx context.Context, tx pgx.Tx, root string, step record.DesignStep, version int, first bool) error {
+	if !first {
+		return nil
+	}
+	return e.store.FillTold(ctx, tx, root, record.AudienceArchitect, "", map[record.DesignStep]int{step: version}, e.now())
 }
 
 // startApproved starts the step of waiter's task that waits for approval, now that the approval

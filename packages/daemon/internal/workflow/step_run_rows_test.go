@@ -129,7 +129,7 @@ func TestEachStartWritesOneStepRunRow(t *testing.T) {
 		from      phase.Phase
 		movedBack bool
 	}{
-		{"the gate's opening", TriggerGateOpened, claim.RolePlanner, claim.RolePlanner, record.PlaceStep, 1, 1, 1, phase.Admitted, false},
+		{"the first phase", TriggerFirstPhase, claim.RolePlanner, claim.RolePlanner, record.PlaceStep, 1, 1, 1, phase.Admitted, false},
 		{"the planner's completion", TriggerPlannerCompleted, claim.RoleImplementer, claim.RoleImplementer, record.PlaceStep, 2, 1, 1, phase.Planning, false},
 		{"the implementer's completion", TriggerImplementationReady, claim.RoleTester, claim.RoleTester, record.PlaceStep, 3, 1, 1, phase.Implementing, false},
 		{"the tester's fail", TriggerTesterFailed, claim.RoleImplementer, claim.RoleImplementer, record.PlaceStep, 2, 2, 2, phase.Testing, true},

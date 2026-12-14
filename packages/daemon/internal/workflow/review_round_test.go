@@ -610,7 +610,7 @@ func TestEachWakeOfTheReviewerInReviewingEndsNamingItsEntry(t *testing.T) {
 				pool, engine, _ := reviewRoundTwo(t)
 				issue := issueRecord(t, pool, "LEGION-208")
 				applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-					return engine.ClearGeneration(ctx, tx, *issue, engine.now())
+					return engine.ClearGeneration(ctx, tx, *issue)
 				})
 				if row, entry := reviewerRow(t, pool), reviewerEntry(t, pool); entry.Entry.Task != "" || row.ReviewedHead != "" || entry.Entry.Entry < 2 {
 					t.Fatalf("after the clear the reviewer's run holds entry %d and the task %q and its row the commit %q, want an entry and neither",

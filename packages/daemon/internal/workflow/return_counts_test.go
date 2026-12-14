@@ -94,7 +94,7 @@ func TestAnIssueWithPlanRowsCountsOnItsTask(t *testing.T) {
 	root := stepRoot(t, pool, phase.Admitted)
 	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: countedClaim(t, root.Key)})
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 	testsFail(t, pool, engine, root.Key, 2)
 	reviewsReject(t, pool, engine, root.Key, 3)
 

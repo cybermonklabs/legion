@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -75,7 +76,7 @@ func (s projectedSource) Record(ctx context.Context, tx pgx.Tx, _ string, _ *run
 }
 
 func (s projectedSource) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
-	observed, err := projection.Observe(ctx, projection.ObservedInputs{Tx: tx, Store: s.records, Project: waitProject, Steps: s.steps, Now: waitNow})
+	observed, err := projection.Observe(ctx, projection.ObservedInputs{Tx: tx, Store: s.records, Project: waitProject, Now: waitNow})
 	return observed, nil, err
 }
 
@@ -228,14 +229,16 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 	for index, key := range []string{startedLink, startedChild, treeRoot, parked, atWork} {
 		seedWaitSlot(t, st, records, key, index)
 	}
-	// The design gate of the started root, opened: its architect has handed the work on, so its
-	// own first phase is what the open child holds.
+	// The plan of the started root, given at its generation: its design is complete, so its own
+	// first phase is what the open child holds.
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		approved := 1
-		return records.PutGate(ctx, tx, record.DesignGate{Issue: startedChild, ArtifactID: "artifact-211",
-			LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true})
+		version := record.PlanVersion{Issue: startedChild, Generation: 1, Version: 1, ArtifactID: "artifact-211", Source: record.PlanSourceOwner,
+			GivenBy: "legion-waiting-legion-211-architect", GivenAt: waitNow.Add(-time.Hour)}
+		task := record.PlanTask{Issue: startedChild, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}
+		step := record.PlanStep{Issue: startedChild, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: plan.BuiltinRoles()["implementer"].Type}
+		return records.PutPlan(ctx, tx, version, []record.PlanTask{task}, []record.PlanStep{step})
 	}); err != nil {
-		t.Fatalf("seed the gate of %s: %v", startedChild, err)
+		t.Fatalf("seed the plan of %s: %v", startedChild, err)
 	}
 	seedWaitMirror(t, st, records, startedLink, "in_progress", "", linkBlocker)
 	seedWaitMirror(t, st, records, startedChild, "in_progress", "")

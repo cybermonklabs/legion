@@ -97,14 +97,14 @@ func resumeTaskOf(t *testing.T, pool *pgxpool.Pool, key string) string {
 	return renderedResume(t, pool, key, *starts[0].Awaiting)
 }
 
-// renderedResume is the resume task of key's architect for waiting as the record stands now,
-// under the design-gate policy the tests' engine runs (ResumeAwaitedRootTask).
+// renderedResume is the resume task of key's architect for waiting as the record stands now
+// (ResumeAwaitedRootTask).
 func renderedResume(t *testing.T, pool *pgxpool.Pool, key string, waiting record.Awaiting) string {
 	t.Helper()
 	var task string
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		var err error
-		task, err = ResumeAwaitedRootTask(context.Background(), tx, record.NewStore(), key, waiting, config.DesignGateRootIssues.Steps())
+		task, err = ResumeAwaitedRootTask(context.Background(), tx, record.NewStore(), key, waiting)
 		return err
 	})
 	return task

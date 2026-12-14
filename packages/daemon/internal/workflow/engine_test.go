@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -38,70 +39,61 @@ func (admissionStub) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result,
 	return intake.Result{}, nil
 }
 
-func TestGateRegistrationWithDesignGateOffStartsPlanningAndSeedsApprovalRead(t *testing.T) {
+// A tree root's design is complete once its owner gives the first plan of its generation
+// (record.ReadDesigned), and the waiting line then starts the root's first phase at the slot that
+// phase needs; before the plan the line starts nothing. The plan's first step is the planner's,
+// which no approval holds: where the project requires approval the plan queues the root's approval
+// seed (planGiven), and the planner starts all the same; under `gates.design: off` no seed is
+// queued.
+func TestARootsFirstPlanCompletesItsDesignAndTheLineStartsItsFirstPhase(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	store := record.NewStore()
-	ctx := context.Background()
-	seedIssue(t, pool, record.Issue{
-		Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "Workflow table", Phase: phase.Admitted,
-		Generation: 1, Status: "in_progress", Rank: "U",
-	})
-	seedTreeLifecycle(t, pool, "LEGION-208")
+	for _, tc := range []struct {
+		name   string
+		policy config.DesignGate
+		seeds  int
+	}{
+		{name: "a project that requires approval", policy: config.DesignGateRootIssues, seeds: 1},
+		{name: "a project that requires none", policy: config.DesignGateOff},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+				Tree: "LEGION-208", Project: "LEGION", Title: "Workflow table", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"})
+			seedTreeLifecycle(t, pool, "LEGION-208")
+			engine := testEngine(tc.policy, nil)
 
-	engine := New(store, Config{
-		Project:        "LEGION",
-		Steps:          config.DesignGateOff.Steps(),
-		ReviewRoundCap: 3,
-		Linger:         time.Hour,
-		Clock:          func() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) },
-	}, nil)
-	if _, err := intake.ApplyFact(ctx, pool, "api", "gate-registration", intake.GateRegistered{
-		Issue: "LEGION-208", ArtifactID: "artifact-208", Version: 4,
-	}, engine, admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact: %v", err)
-	}
-	// The registration opens the gate and releases the root; the waiting line starts its first
-	// phase, at the slot that phase needs.
-	startUnblockedChildren(t, pool, engine)
+			startUnblockedChildren(t, pool, engine)
+			if got := phaseOf(t, pool, "LEGION-208"); got != phase.Admitted {
+				t.Fatalf("the root before its plan = %s, want admitted: its design is not complete", got)
+			}
 
-	var gotPhase string
-	if err := pool.QueryRow(ctx, "select phase from issues where key = $1", "LEGION-208").Scan(&gotPhase); err != nil {
-		t.Fatalf("read issue phase: %v", err)
-	}
-	if gotPhase != string(phase.Planning) {
-		t.Fatalf("issue phase = %q, want %q", gotPhase, phase.Planning)
-	}
+			if result := applyFacts(t, pool, engine)("plan", laterVersion(t, "LEGION-208", 1, 1,
+				plan.Task{ID: "a", Text: "Build the table.", Steps: []plan.Step{{Role: "planner"}, {Role: "implementer"}}})); result.Refusal != nil {
+				t.Fatalf("the root's first plan was refused: %+v", result.Refusal)
+			}
+			startUnblockedChildren(t, pool, engine)
 
-	var latest int
-	var approved *int
-	if err := pool.QueryRow(ctx, "select latest_version, approved_version from design_gates where issue = $1", "LEGION-208").Scan(&latest, &approved); err != nil {
-		t.Fatalf("read gate: %v", err)
+			if got := phaseOf(t, pool, "LEGION-208"); got != phase.Planning {
+				t.Fatalf("the root after its plan = %s, want planning", got)
+			}
+			if started := superviseRequests(t, pool, "start"); !sameCounts(started, map[string]int{"LEGION-208/planner": 1}) {
+				t.Fatalf("the starts = %v, want the planner's alone", started)
+			}
+			assertOutboxCount(t, pool, string(record.OutboxKindApprovalSeed), tc.seeds)
+		})
 	}
-	if latest != 4 || approved == nil || *approved != 4 {
-		t.Fatalf("gate = latest %d approved %v, want version 4 open", latest, approved)
-	}
-
-	// Every row the registration left, with no start passed over. In this package a phase worker's
-	// start carries its task (every phase start through StartOrOwe), as do the architect's
-	// (awaiting_reconcile.go) and the wake's (wake.go); a child's own architect's plain start carries
-	// none (gateOpened, reviveArchitect), and the task-less starts admission brings back beside a
-	// phase worker are written in internal/admit, never here. The registration binds the spec step
-	// to its document, which moves the issue's step-to-document pairs, so it queues the publication
-	// of that set as well (record.PublishChangedGates).
-	assertOutboxKinds(t, pool, []string{"design_gates_publish", "gate_seed", "notice", "issue_branch", "plan_record", "supervise", "notice"})
 }
 
-// A child entering an open gate is recorded by its own fact and starts planning when the waiting
-// line reaches it, its own architect's start and then its planner's queued behind the row
+// A child released into a running tree is recorded by its own fact and starts planning when the
+// waiting line reaches it, its own architect's start and then its planner's queued behind the row
 // creating the child's branch, which each start waits for, and the in_progress of the phase it
-// enters written over the todo Dispatch shows.
-func TestRegisteredOpenGateRecordsChildAndStartsPlanningAtItsSlot(t *testing.T) {
+// enters written over the todo Dispatch shows. A child's first phase waits for no design and no
+// approval of its root.
+func TestAReleasedChildIsRecordedAndStartsPlanningAtItsSlot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 4, Status: "in_progress", Rank: "U"}, phase.Planning)
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 3, ApprovedVersion: new(3)})
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 
 	engine := testEngine(config.DesignGateRootIssues, nil)
@@ -120,7 +112,7 @@ func TestRegisteredOpenGateRecordsChildAndStartsPlanningAtItsSlot(t *testing.T) 
 		t.Fatalf("child tree/phase = %q/%q, want LEGION-208/planning", tree, gotPhase)
 	}
 	// The first supervise row is the child's own architect's start, before its planner's
-	// (Engine.gateOpened). The one notice is the child-status that every child the line starts
+	// (Engine.startFirstStep). The one notice is the child-status that every child the line starts
 	// tells the architect above it (ChildStartedNotice): the child's move out of admitted tells
 	// nobody (noticeFor).
 	assertOutboxKinds(t, pool, []string{"issue_branch", "supervise", "dispatch_status", "plan_record", "supervise", "notice"})
@@ -170,38 +162,34 @@ func TestAReopenedPullRequestTakesItsNewHeadAndKeepsItsReview(t *testing.T) {
 	}
 }
 
-// The design gate is the spec's: only the spec's own versions and reviews move it. Another
-// document of the issue gets versions of its own, and none of them is a change to the design a
-// person approved - here a decisions document an earlier release kept beside the spec, which can
-// still take a version until Dispatch's conversion retires it. Its version is above the gate's
-// own, the one shape that would close an open gate if the gate took another document's events, so
-// the test holds the behaviour rather than the arithmetic of a version too old to matter.
-func TestDecisionsDocumentLeavesDesignGateOpen(t *testing.T) {
+// Only a root's own design documents are its design: an event of another document of the issue
+// changes nothing of the approval the record caches - here a version of a decisions document an
+// earlier release kept beside the spec, which can still take a version until Dispatch's conversion
+// retires it. Its version is above the spec's approved one, the one shape that would read as a
+// later draft of the spec if the cache took another document's events.
+func TestADecisionsDocumentsVersionLeavesTheSpecsApprovalStanding(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Planning)
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 4})
+	seedDocument(t, pool, "LEGION-208", record.DesignStepSpec, "artifact-208")
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
 	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "approval-4", intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 4, Actor: askPerson}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact approval 4: %v", err)
 	}
-	approved := recordedGate(t, pool)
-	if approved == nil || approved.ApprovedVersion == nil || *approved.ApprovedVersion != 4 {
-		t.Fatalf("gate after the approval = %#v, want the spec approved at version 4", approved)
+	if approved := approvalsOf(t, pool, "LEGION-208")[record.DesignStepSpec]; approved.ApprovedVersion == nil || *approved.ApprovedVersion != 4 {
+		t.Fatalf("the spec's cache row after the approval = %+v, want version 4 approved", approved)
 	}
 
 	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "decisions-version-5", intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "decisions-208", Kind: intake.DispatchArtifactVersion, Version: 5}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the decisions document's version: %v", err)
 	}
 
-	gate := recordedGate(t, pool)
-	if gate == nil || gate.ApprovedVersion == nil || *gate.ApprovedVersion != 4 || gate.LatestVersion != 4 {
-		t.Fatalf("gate after the decisions document's version = %#v, want it open at the spec's approved version 4", gate)
-	}
-	if gate.ArtifactID != "artifact-208" {
-		t.Fatalf("gate document = %q, want the spec's", gate.ArtifactID)
+	approvals := approvalsOf(t, pool, "LEGION-208")
+	spec := approvals[record.DesignStepSpec]
+	if len(approvals) != 1 || spec.ArtifactID != "artifact-208" || spec.ApprovedVersion == nil || *spec.ApprovedVersion != 4 {
+		t.Fatalf("the cache after the decisions document's version = %+v, want the spec's row alone, approved at version 4", approvals)
 	}
 }
 

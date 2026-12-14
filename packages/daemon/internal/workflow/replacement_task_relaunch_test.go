@@ -35,7 +35,7 @@ func TestAStoppedTasksReplacingVersionReplacesItsDeliveredStartAtRelaunch(t *tes
 	task := givenTask(t, "Open pull request B.", "implementer:builder", "reviewer")
 	task.ID = "t-pr-b"
 	mustTake(t, "version 1", apply(planID(root.Key, root.Generation, 1), ownersPlan(t, root.Key, root.Generation, 1, task)))
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 
 	startOf := func() (int64, record.SuperviseRequest) {
 		t.Helper()

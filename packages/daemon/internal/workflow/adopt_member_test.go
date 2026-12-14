@@ -15,15 +15,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A closed tree's member that a release adopts (AdoptMember, C4 of dispatch://INFRA-3107) has its
-// generation cleared, and its design gates with it, so what those gates show a person approved
-// past is judged before the clear (Engine.ClearGeneration), as on every route that clears one. A
-// changes request the gate's later approval answered is deleted with the gates still standing:
-// asked after the clear, it would read as the person's word again, and the catch-up the adoption
-// writes, or any later task of the tree that takes the member, would send its architect to
-// revise a spec the person approved. A changes request made after that approval is still the
-// person's word, and the adoption keeps it for the tree that now owes it.
-func TestAnAdoptedClosedTreesMemberForgetsOnlyTheChangesRequestItsGatesApprovalSuperseded(t *testing.T) {
+// A closed tree's member that a release adopts (AdoptMember, C4 of dispatch://INFRA-3107) brings
+// what a person decided on it to the tree that now owes it, and the catch-up the adoption writes
+// forgets what is no longer the person's word (ForgetSuperseded). A changes request the member's
+// later approval answered is deleted: the catch-up, or any later task of the tree that takes the
+// member, would send its architect to revise a spec the person approved. A changes request made
+// after that approval is still the person's word, and the adoption keeps it for the tree that now
+// owes it. The record's cache of the approval outlives the clear of the member's generation
+// (Engine.ClearGeneration), so the clear changes neither answer.
+func TestAnAdoptedClosedTreesMemberForgetsOnlyTheChangesRequestItsApprovalSuperseded(t *testing.T) {
 	t.Parallel()
 	approvedAt := time.Date(2026, 9, 22, 9, 0, 0, 0, time.UTC)
 	approved := record.EventMark{Seq: 10, At: approvedAt}
@@ -52,14 +52,14 @@ func TestAnAdoptedClosedTreesMemberForgetsOnlyTheChangesRequestItsGatesApprovalS
 			records := record.NewStore()
 			version := 2
 			if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-				if err := records.PutGate(ctx, tx, record.DesignGate{Issue: member, Step: record.DesignStepSpec, ArtifactID: "artifact-501",
-					LatestVersion: version, ApprovedVersion: &version, ApprovedMark: approved, EverOpened: true}); err != nil {
+				if err := records.PutApproval(ctx, tx, record.DesignApproval{Issue: member, Step: record.DesignStepSpec, ArtifactID: "artifact-501",
+					ApprovedVersion: &version, ApprovedMark: approved}); err != nil {
 					return err
 				}
 				return records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: member, Ref: ref,
 					Decision: record.DecisionDesignChangesRequested, Actor: "user:alice", At: tc.mark.At, Seq: tc.mark.Seq})
 			}); err != nil {
-				t.Fatalf("keep the person's changes request beside the gate's approval: %v", err)
+				t.Fatalf("keep the person's changes request beside the cached approval: %v", err)
 			}
 
 			engine := testEngine(config.DesignGateRootIssues, nil)
@@ -77,7 +77,7 @@ func TestAnAdoptedClosedTreesMemberForgetsOnlyTheChangesRequestItsGatesApprovalS
 			}
 			if !tc.kept {
 				if len(kept) != 0 {
-					t.Fatalf("the tree of %s keeps %#v after the adoption: the approval at %#v came after the changes request at %#v, so the request is forgotten before the clear deletes the gate that says so",
+					t.Fatalf("the tree of %s keeps %#v after the adoption: the approval at %#v came after the changes request at %#v, so the request is no longer the person's word",
 						live.Tree, kept, approved, tc.mark)
 				}
 				for _, payload := range noticeRows(t, pool) {

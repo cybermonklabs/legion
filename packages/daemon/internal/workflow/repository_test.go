@@ -44,12 +44,10 @@ var testRepositories = fixedRepositories{
 	leftOut: map[string]string{"acme/gadgets": "the review App is not installed on acme/gadgets"},
 }
 
-// openTree seeds a running root with an open gate, under which a todo child is recorded: in
-// planning (seedAt).
+// openTree seeds a running root, under which a todo child is recorded: in planning (seedAt).
 func openTree(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Planning)
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 1, ApprovedVersion: new(1)})
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 }
 

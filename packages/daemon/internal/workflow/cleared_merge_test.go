@@ -100,7 +100,7 @@ func TestATreesReadmissionInItsLingerBringsBackNoClearedMerge(t *testing.T) {
 		r.at(50 * time.Minute)
 		r.readmits(t, root)
 		applyInTx(t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {
-			return r.engine.ClearTreeGeneration(ctx, tx, root, 1, r.clock.Now())
+			return r.engine.ClearTreeGeneration(ctx, tx, root, 1)
 		})
 		if issue := issueRecord(t, r.pool, child); issue.Phase != phase.Merging || issue.Generation != 3 {
 			t.Fatalf("premise: after the re-admission %s = %+v, want it in merging at generation 3: a re-admission begins no new run for its members", child, issue)

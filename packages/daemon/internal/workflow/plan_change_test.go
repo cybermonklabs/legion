@@ -154,9 +154,9 @@ func architectOf(t *testing.T) claim.Token {
 	return claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))
 }
 
-// The owner's plan is stored where its task has not started: for a root the daemon
-// recorded at admitted, at the root's generation, so that its gate opens to the plan's first step;
-// for an issue the daemon has not recorded, at generation 0, where a later version replaces a
+// The owner's plan is stored where its task has not started: for a root the daemon recorded at
+// admitted, at the root's generation, so that its first phase starts at the plan's first step; for
+// an issue the daemon has not recorded, at generation 0, where a later version replaces a
 // waiting task's steps. The version is the owner's, of its document, by its giver, at the
 // engine's clock, and each task waits at no act with the steps its block names, each with the type
 // of its role. A block that names no steps runs the default steps, and given again it changes no
@@ -165,11 +165,11 @@ func architectOf(t *testing.T) claim.Token {
 // An issue that started its work before Legion took plans is refused and walks today's line, and
 // so is a plan given at a generation the issue has left, and one given to a member of a lingering
 // tree, which the linger keeps admitted; each refusal writes nothing and leaves the fact unspent.
-// The twin: a root given no plan opens to planning, the first of the default steps, in the rows of
+// The twin: a root given no plan starts planning, the first of the default steps, in the rows of
 // the task default that its first step writes.
 func TestAPlanGivenIsStoredWhereItsTaskHasNotStarted(t *testing.T) {
 	t.Parallel()
-	t.Run("a root at admitted takes it, and its gate opens to the plan's first step", func(t *testing.T) {
+	t.Run("a root at admitted takes it, and its first phase starts at the plan's first step", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Admitted)
@@ -205,26 +205,26 @@ func TestAPlanGivenIsStoredWhereItsTaskHasNotStarted(t *testing.T) {
 			t.Fatalf("the plan moved %s or queued %d outbox rows, want only the plan stored", root.Key, after.outbox-before.outbox)
 		}
 
-		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing {
-			t.Fatalf("%s after its gate opened stands in %s, want implementing, the first step of its owner's plan", root.Key, issue.Phase)
+			t.Fatalf("%s after its first phase started stands in %s, want implementing, the first step of its owner's plan", root.Key, issue.Phase)
 		}
 		if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskRunning || task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
-			t.Fatalf("task a after the gate opened is %s at %+v, want running at step 1", task.State, task.Place)
+			t.Fatalf("task a after its first phase started is %s at %+v, want running at step 1", task.State, task.Place)
 		}
 		if planners, implementers := roleStartsOf(t, pool, root.Key, claim.RolePlanner), roleStartsOf(t, pool, root.Key, claim.RoleImplementer); len(planners) != 0 || len(implementers) != 1 {
-			t.Fatalf("the gate started %d planners and %d implementers, want no planner and one implementer", len(planners), len(implementers))
+			t.Fatalf("the first phase started %d planners and %d implementers, want no planner and one implementer", len(planners), len(implementers))
 		}
 	})
 
-	t.Run("the twin: a root given no plan opens to planning, the first step of the task default", func(t *testing.T) {
+	t.Run("the twin: a root given no plan starts planning, the first step of the task default", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Admitted)
 		firstStep(t, pool, engine, root.Key)
 		want := walkStanding{phase.Planning, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning, []string{"0 default"}, todaysStoredSteps}
 		if got := walkStandingOf(t, pool, engine, root.Key, root.Generation); !reflect.DeepEqual(got, want) {
-			t.Fatalf("%s given no plan after its gate opened stands at %+v, want %+v", root.Key, got, want)
+			t.Fatalf("%s given no plan after its first phase started stands at %+v, want %+v", root.Key, got, want)
 		}
 	})
 
@@ -271,9 +271,9 @@ func TestAPlanGivenIsStoredWhereItsTaskHasNotStarted(t *testing.T) {
 		if got := stepsOfTask(given.plan, "a"); !slices.Equal(got, []string{"planner/planning", "implementer/implementation", "tester/testing", "reviewer/review", "acceptance:owner/review"}) {
 			t.Fatalf("the steps of a, whose block names none, = %v, want the default steps", got)
 		}
-		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Planning {
-			t.Fatalf("%s after its gate opened stands in %s, want planning, the first of the default steps", root.Key, issue.Phase)
+			t.Fatalf("%s after its first phase started stands in %s, want planning, the first of the default steps", root.Key, issue.Phase)
 		}
 		running := planStandingOf(t, pool, engine, root.Key, root.Generation)
 
@@ -360,7 +360,7 @@ func TestALaterVersionChangesAWaitingOrStoppedTask(t *testing.T) {
 		key, gen := root.Key, root.Generation
 		built := givenTask(t, "Build the widget.", "implementer", "tester", "reviewer")
 		mustTake(t, "version 1", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, built)))
-		move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 
 		before := planStandingOf(t, pool, engine, key, gen)
 		id := planID(key, gen, 2)
@@ -499,7 +499,7 @@ func TestARefusedVersionIsTakenWhenGivenAgainAfterTheStop(t *testing.T) {
 	root := stepRoot(t, pool, phase.Admitted)
 	key, gen := root.Key, root.Generation
 	mustTake(t, "version 1", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget.", "implementer", "tester", "reviewer"))))
-	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 	id, version2 := planID(key, gen, 2), ownersPlan(t, key, gen, 2, givenTask(t, "Build the widget.", "implementer", "reviewer"))
 
 	if result := apply(id, version2); !reflect.DeepEqual(result.Refusal, runningRefusal()) || processed(t, pool, id) {
@@ -564,9 +564,9 @@ func TestAVersionThatReplacesTheStoppedDefaultTaskStartsTheNewTask(t *testing.T)
 		root := stepRoot(t, pool, phase.Admitted)
 		key, gen := root.Key, root.Generation
 		seedDefaultPlan(t, pool, key, gen)
-		move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 		if issue := issueOf(t, pool, engine, key); issue.Phase != phase.Planning {
-			t.Fatalf("%s on the default steps after its gate opened stands in %s, want planning", key, issue.Phase)
+			t.Fatalf("%s on the default steps after its first phase started stands in %s, want planning", key, issue.Phase)
 		}
 		id, version1 := planID(key, gen, 1), ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))
 
@@ -586,7 +586,7 @@ func TestAVersionThatReplacesTheStoppedDefaultTaskStartsTheNewTask(t *testing.T)
 			t.Fatalf("the step stops = %+v, want one of the planner", stops)
 		}
 		if planners := roleStartsOf(t, pool, key, claim.RolePlanner); len(planners) != 1 {
-			t.Fatalf("the planner's starts before version 1 = %+v, want the one the gate's opening wrote, still owed: no outbox ran", planners)
+			t.Fatalf("the planner's starts before version 1 = %+v, want the one the first phase's start wrote, still owed: no outbox ran", planners)
 		}
 		prompts := len(hookPrompts(t, pool))
 
@@ -633,8 +633,8 @@ func TestAVersionThatReplacesTheStoppedDefaultTaskStartsTheNewTask(t *testing.T)
 			t.Fatalf("version 1 fired %d hook prompts, want none: no step failed", got-prompts)
 		}
 		// The start of a's step 1 is counted at a's own place and recorded as a's: one start of
-		// a/step/1, none of a/step/2, beside the planner's start of default/step/1 the gate's
-		// opening counted.
+		// a/step/1, none of a/step/2, beside the planner's start of default/step/1 the first
+		// phase's start counted.
 		if got, want := stepStartCounts(t, pool, key), []string{"a/step/1=1", "default/step/1=1"}; !slices.Equal(got, want) {
 			t.Fatalf("the starts of %s after version 1 = %v, want %v", key, got, want)
 		}
@@ -707,7 +707,7 @@ func TestTheWalkOfAGivenVersionHoldsAcrossABoot(t *testing.T) {
 		mustTake(t, "version 1", applyFacts(t, pool, engine)(planID(key, gen, 1),
 			ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))))
 		moves := []func(){
-			func() { move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{}) },
+			func() { move(t, pool, engine, key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{}) },
 			func() { move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{}) },
 			func() { move(t, pool, engine, key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{}) },
 			func() {
@@ -749,11 +749,11 @@ func TestTheWalkOfAGivenVersionHoldsAcrossABoot(t *testing.T) {
 		key, gen := root.Key, root.Generation
 		mustTake(t, "version 1", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))))
 		mustTake(t, "version 2", apply(planID(key, gen, 2), ownersPlan(t, key, gen, 2, givenTask(t, "Build the widget.", "planner", "implementer", "tester"))))
-		move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 		got := walkStandingOf(t, pool, engine, key, gen)
 		if wantAt := (walkStanding{phase.Planning, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning, []string{"1 owner", "2 owner"},
 			[]string{"planner/planning", "implementer/implementation", "tester/testing"}}); !reflect.DeepEqual(got, wantAt) {
-			t.Fatalf("after version 2 and the gate's opening %s stands at %+v, want %+v", key, got, wantAt)
+			t.Fatalf("after version 2 and the first phase's start %s stands at %+v, want %+v", key, got, wantAt)
 		}
 	})
 }
@@ -772,7 +772,7 @@ func recordedAt(t *testing.T, pool *pgxpool.Pool, key, tree string) {
 }
 
 // firstStepRaw starts key's first phase as the waiting line does (StartFirstPhase, whose
-// gateOpened reads the plans of the issue), on its record as the store holds it now. It ends no
+// startFirstStep reads the plans of the issue), on its record as the store holds it now. It ends no
 // join: a test of the wait itself reads the plan as the start left it.
 func firstStepRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
@@ -823,9 +823,9 @@ func TestALaterVersionChangesTheTextOfARunningTaskThatSaysMoreThanItsSteps(t *te
 		return task
 	}
 	mustTake(t, "version 1", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, task("Build the widget."))))
-	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 	if running := planStandingOf(t, pool, engine, key, gen).task(t); running.State != record.TaskRunning {
-		t.Fatalf("task a after the gate opened = %+v, want it running", running)
+		t.Fatalf("task a after its first phase started = %+v, want it running", running)
 	}
 	mustTake(t, "version 2 with a's text alone changed", apply(planID(key, gen, 2), ownersPlan(t, key, gen, 2, task("Build the widget, and its manual."))))
 	if kept := planStandingOf(t, pool, engine, key, gen).task(t); kept.State != record.TaskRunning || kept.BlockText != "Build the widget, and its manual." ||

@@ -62,7 +62,7 @@ func TestAMoveBackOfAnEntryRaisedSinceMovesNothing(t *testing.T) {
 							t.Fatalf("store the type of %s: %v", roleCase.role, err)
 						}
 					}
-					move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+					move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 					stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
 					assertWalksAt(t, pool, engine, root.Key, roleCase.phase, stepPlace(2))
 					first := roleEntryOf(t, pool, engine, root.Key, roleCase.role).Entry.Entry
@@ -122,7 +122,7 @@ func TestOnlyTheStepsWorkerMovesItsIssueBack(t *testing.T) {
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Admitted)
 			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester")
-			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
 			assertWalksAt(t, pool, engine, root.Key, phase.Testing, stepPlace(2))
 			keyed := wakeTokenOf(t, root.Key, claim.RoleImplementer)

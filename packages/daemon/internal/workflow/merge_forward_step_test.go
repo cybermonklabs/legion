@@ -65,7 +65,7 @@ func TestARestartOnAVersionThatTakesTheImplementationFromTheRoleAskedWithdrawsIt
 	give(1, []string{"coder", "prober", "implementer"},
 		plan.PlanRole{Name: "coder", Type: plan.TypeImplementation, Prompt: "Write the change."},
 		plan.PlanRole{Name: "prober", Type: plan.TypeTesting, Prompt: "Probe the change."})
-	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 	pr := settledGreen("lint")
 	pr.State, pr.Issue, pr.Repo, pr.Number, pr.Branch, pr.Base, pr.HeadSHA, pr.Failing =
 		record.PullRequestOpen, key, "sjawhar/legion", 42, claim.IssueBranch(key), "main", conflictHead, []string{}

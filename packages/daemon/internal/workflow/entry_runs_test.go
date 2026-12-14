@@ -188,13 +188,13 @@ func seedRunAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 
 // A phase worker's start of a step it ran before raises its entry one above the highest entry the
 // role's runs hold (record.RoleEntryRun), and writes it on the run that start opens, the place's
-// second, and on no phases row (record.Store.PutPhase): on the plan `implementer tester`, the gate's
-// opening raises the implementer's entry 1 on the first run of its step, the tester's fail starts
-// that step again, and its second run holds entry 2, while the first keeps its 1. No worker's row
-// holds an entry, so a raise that read the rows alone would raise 1 again. The architect runs no
-// step: its raise (EnterArchitect) reads its own phases row (record.ArchitectRow), writes the
-// number one above that row's there, with its task and the moment of the raise, and raises the
-// entry of no run.
+// second, and on no phases row (record.Store.PutPhase): on the plan `implementer tester`, the move
+// out of admitted raises the implementer's entry 1 on the first run of its step, the tester's fail
+// starts that step again, and its second run holds entry 2, while the first keeps its 1. No
+// worker's row holds an entry, so a raise that read the rows alone would raise 1 again. The
+// architect runs no step: its raise (EnterArchitect) reads its own phases row
+// (record.ArchitectRow), writes the number one above that row's there, with its task and the
+// moment of the raise, and raises the entry of no run.
 //
 // The control: effects.go's enter reading `entry := record.PhaseRowsEntry(rows, role) + 1` in place
 // of `entry := max(held.Entry.Entry, record.PhaseRowsEntry(rows, role)) + 1`, under which the
@@ -207,7 +207,7 @@ func TestAWorkersSecondStartOfAStepRaisesItsEntryOneAboveItsRuns(t *testing.T) {
 		engine := stepEngine(nil)
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester")
-		for _, trigger := range []TriggerKind{TriggerGateOpened, TriggerImplementationReady, TriggerTesterFailed} {
+		for _, trigger := range []TriggerKind{TriggerFirstPhase, TriggerImplementationReady, TriggerTesterFailed} {
 			move(t, pool, engine, root.Key, trigger, record.TaskPlace{}, record.PhaseRow{})
 		}
 		runs := runRows(t, pool, root.Key)

@@ -648,7 +648,7 @@ func documentReplaced(waiting record.Awaiting, actApproval *record.DesignApprova
 // the step of the approval that holds its document, else the spec's.
 func answeredStep(waiting record.Awaiting, approvals map[record.DesignStep]record.DesignApproval) (record.DesignStep, *record.DesignApproval) {
 	if answered := waiting.AnsweredDocument; answered != nil && answered.Step != "" {
-		return answered.Step, stepApproval(approvals, answered.Step)
+		return answered.Step, approvalOfStep(approvals, answered.Step)
 	}
 	if document := answeredDocument(waiting); document != "" {
 		for step, approval := range approvals {
@@ -657,7 +657,7 @@ func answeredStep(waiting record.Awaiting, approvals map[record.DesignStep]recor
 			}
 		}
 	}
-	return record.DesignStepSpec, stepApproval(approvals, record.DesignStepSpec)
+	return record.DesignStepSpec, approvalOfStep(approvals, record.DesignStepSpec)
 }
 
 // answeredDocument is the document the review that answered waiting was of

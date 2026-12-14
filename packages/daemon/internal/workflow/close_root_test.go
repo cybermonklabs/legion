@@ -17,11 +17,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A root architect whose human decided no change at the design gate ends its tree while the root
-// is admitted: the daemon queues its own close, done with the architect's reason, whose row posts
-// the reason on the issue (after the close_root route's own done write in Dispatch), and the tree
-// lingers as any close does. The journal follows the tree: the close with its status, the linger
-// armed, and, once it expires, the linger's close. The Dispatch event the daemon's own write
+// A root architect whose human decided no change while it wrote its design ends its tree while the
+// root is admitted: the daemon queues its own close, done with the architect's reason, whose row
+// posts the reason on the issue (after the close_root route's own done write in Dispatch), and the
+// tree lingers as any close does. The journal follows the tree: the close with its status, the
+// linger armed, and, once it expires, the linger's close. The Dispatch event the daemon's own write
 // brings back changes nothing and logs nothing more.
 func TestAnArchitectClosesItsAdmittedRootBeforeItsFirstPhase(t *testing.T) {
 	t.Parallel()
@@ -222,8 +222,8 @@ func TestACloseRootsOwnDoneEventLeavesNothingAndItsFactDecides(t *testing.T) {
 }
 
 // Every phase change is one journal line once its fact commits, naming the issue, tree, phases,
-// trigger and resulting status. Here the design gate is off, so the architect's registration
-// opens it and the admitted root moves to planning.
+// trigger and resulting status. Here the root holds a plan at its generation, so its design is
+// complete and the admitted root moves to planning.
 func TestAPhaseChangeIsOneJournalLine(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -231,10 +231,8 @@ func TestAPhaseChangeIsOneJournalLine(t *testing.T) {
 	seedTreeLifecycle(t, pool, "LEGION-1")
 	var logged bytes.Buffer
 	engine := testEngine(config.DesignGateOff, slog.New(slog.NewTextHandler(&logged, nil)))
-	if _, err := intake.ApplyFact(context.Background(), pool, "api", "gate", intake.GateRegistered{Issue: "LEGION-1", ArtifactID: "art-1", Version: 1}, engine, admissionStub{}); err != nil {
-		t.Fatalf("register the gate: %v", err)
-	}
-	// The gate's opening releases the root; the waiting line starts its first phase.
+	seedDefaultPlan(t, pool, "LEGION-1", 1)
+	// The waiting line starts the first phase of a root whose design is complete.
 	startUnblockedChildren(t, pool, engine)
 	var got []string
 	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
@@ -245,7 +243,7 @@ func TestAPhaseChangeIsOneJournalLine(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("phase lines %q, want one, of the move from admitted to planning", got)
 	}
-	for _, attr := range []string{" issue=LEGION-1 ", " tree=LEGION-1 ", " from=admitted ", " to=planning ", " trigger=gate_opened ", " status=in_progress "} {
+	for _, attr := range []string{" issue=LEGION-1 ", " tree=LEGION-1 ", " from=admitted ", " to=planning ", " trigger=first_phase ", " status=in_progress "} {
 		if !strings.Contains(got[0]+" ", attr) {
 			t.Fatalf("the phase line %q, want it to carry %q", got[0], strings.TrimSpace(attr))
 		}

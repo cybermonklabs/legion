@@ -41,11 +41,11 @@ func TestARunningTasksParentIsReadFromTheFactAndAStaleReadIsRefused(t *testing.T
 	first.ParentRef = requirementOne
 	version1 := ownersPlan(t, key, gen, 1, first)
 	mustTake(t, "version 1", apply(planID(key, gen, 1), version1))
-	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 
 	before := planStandingOf(t, pool, engine, key, gen)
 	if task := before.task(t); task.State != record.TaskRunning {
-		t.Fatalf("task a after its gate opened = %+v, want it running", task)
+		t.Fatalf("task a after its first phase started = %+v, want it running", task)
 	}
 	second := givenTask(t, "Build the widget, and its manual.", "implementer", "tester", "reviewer")
 	second.ParentRef = requirementOne

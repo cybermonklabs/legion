@@ -310,7 +310,7 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 					closeBase()
 					baseIssue := storedIssue(t, pool, root)
 					seedRecord(t, pool, func(tx pgx.Tx) error {
-						return engine.ClearGeneration(t.Context(), tx, baseIssue, carrier.MergedAt)
+						return engine.ClearGeneration(t.Context(), tx, baseIssue)
 					})
 					// The base's next run stands at admitted, its own state, as its re-admission writes it.
 					baseIssue.Generation++
@@ -509,7 +509,7 @@ func TestAMergeIntoAnotherIssuesBranchClosesNothingAtTheMoveIntoMerging(t *testi
 		if child {
 			stepChild(t, pool, heldParentChild, phase.Implementing, nil)
 		}
-		move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 		move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		if w := walkOf(t, pool, engine, key); !w.RetroBesideMerge {
 			t.Fatalf("the walk of %s = %v, want the retro beside the merge", key, w.Line)
@@ -652,7 +652,7 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 				// Set up the next run at merging without ending the earlier check; ClearGeneration
 				// deletes generation 1's merged pull request #41 as a real rerun does.
 				seedRecord(t, pool, func(tx pgx.Tx) error {
-					return engine.ClearGeneration(t.Context(), tx, issue, childAt)
+					return engine.ClearGeneration(t.Context(), tx, issue)
 				})
 				issue.Generation++
 				seedAt(t, pool, issue, phase.Merging)
@@ -940,7 +940,6 @@ func TestAStackedChildRunAgainIsNotReadAsMerged(t *testing.T) {
 	closed.Status, closed.DispatchStatus, closed.LastDispatchSeq = record.DoneStatus, record.DoneStatus, 2
 	seedIssue(t, pool, closed)
 	// The root's tree runs, so the person's todo takes the child into a new run of it (ReenterChild).
-	approved := 1
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		if err := record.NewStore().PutSlot(t.Context(), tx, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)}); err != nil {
 			return err
@@ -952,7 +951,6 @@ func TestAStackedChildRunAgainIsNotReadAsMerged(t *testing.T) {
 		_, err = record.NewStore().OpenTreeLifecycle(t.Context(), tx, project, root, treelifecycle.AuthorityWorkflow)
 		return err
 	})
-	seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: "artifact-0", LatestVersion: 1, ApprovedVersion: &approved})
 
 	if result := apply("person-todo", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo",
 		Title: "child", Parent: root, Rank: "B"}); result.Refusal != nil {
@@ -1095,7 +1093,7 @@ func TestTheCheckOfARunThatLeftIsNotReadAsItsStackedMerge(t *testing.T) {
 			// The next run stands in merging (seedAt) with the earlier check still open and the
 			// earlier merge on the row, which a write of the issue keeps (record.Store.PutIssue).
 			seedRecord(t, pool, func(tx pgx.Tx) error {
-				return engine.ClearGeneration(t.Context(), tx, merged, childAt)
+				return engine.ClearGeneration(t.Context(), tx, merged)
 			})
 			issue.Generation++
 			seedAt(t, pool, issue, phase.Merging)

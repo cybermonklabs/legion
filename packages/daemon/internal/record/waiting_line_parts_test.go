@@ -44,7 +44,7 @@ func TestWaitingLinePartAndKeyOnEveryEntry(t *testing.T) {
 	facts := LineFacts{
 		Lifecycles: map[string]treelifecycle.Lifecycle{"LEGION-10": {Tree: "LEGION-10", Authority: treelifecycle.AuthorityWorkflow}},
 		Designed:   map[string]time.Time{"LEGION-10": designed},
-		Owed: map[string]OwedStart{"LEGION-12": {Issue: "LEGION-12", ID: 42, CreatedAt: owedAt}},
+		Owed:       map[string]OwedStart{"LEGION-12": {Issue: "LEGION-12", ID: 42, CreatedAt: owedAt}},
 	}
 	// The root whose design is complete and the answered root each kept the row they hold, as
 	// neither waits on another issue (KeepsSlot); the other three hold none.

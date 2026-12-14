@@ -204,9 +204,9 @@ func verifiesAtTheLinkedMerge(t *testing.T, pool *pgxpool.Pool, key string, link
 
 // startsAtNoBranch fails the test unless change, a next change whose run merged nothing in the
 // issue's own repository, starts at no branch: its branch row starts from no merge, it has no
-// start at the branch, and its first phase, started through the engine with its approved design
-// kept, queues the branch row with no merge and at least one start of a role of the change's
-// generation, none carrying a start at the branch.
+// start at the branch, and its first phase, started through the engine, queues the branch row with
+// no merge and at least one start of a role of the change's generation, none carrying a start at
+// the branch.
 func startsAtNoBranch(t *testing.T, pool *pgxpool.Pool, engine *Engine, change record.Issue) {
 	t.Helper()
 	if from := record.IssueBranchOf(change).From; from != nil {
@@ -215,7 +215,6 @@ func startsAtNoBranch(t *testing.T, pool *pgxpool.Pool, engine *Engine, change r
 	if at := nextChangeStartAt(change); at != nil {
 		t.Errorf("the start of %s's working copy = %+v, want no start at the branch: its run merged nothing in its own repository", change.Key, at)
 	}
-	seedGate(t, pool, record.DesignGate{Issue: change.Key, Step: record.DesignStepSpec, ArtifactID: "spec-" + change.Key, LatestVersion: 2, ApprovedVersion: new(2)})
 	firstStep(t, pool, engine, change.Key)
 	var branches []record.IssueBranch
 	for _, row := range issueOutboxOf(t, pool, change.Key, string(record.OutboxKindIssueBranch)) {

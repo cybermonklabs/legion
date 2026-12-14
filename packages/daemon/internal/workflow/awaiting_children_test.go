@@ -211,7 +211,7 @@ func TestAnOpenChildHoldsNoStartOutsideTheRule(t *testing.T) {
 		want    phase.Phase
 		merged  bool
 	}{
-		{name: "the first phase", from: phase.Admitted, role: claim.RoleArchitect, trigger: TriggerGateOpened, want: phase.Planning},
+		{name: "the first phase", from: phase.Admitted, role: claim.RoleArchitect, trigger: TriggerFirstPhase, want: phase.Planning},
 		{name: "the implementer's move back from retro", from: phase.Retro, role: claim.RoleImplementer, trigger: TriggerBackward, want: phase.Implementing},
 		{name: "the merger's move back from merging", from: phase.Merging, role: claim.RoleMerger, trigger: TriggerBackward, want: phase.Implementing},
 		{name: "the architect's sign-off", from: phase.Accepting, role: claim.RoleArchitect, trigger: TriggerSignOff, want: phase.Retro},
@@ -219,7 +219,7 @@ func TestAnOpenChildHoldsNoStartOutsideTheRule(t *testing.T) {
 	} {
 		key, child, number := fmt.Sprintf("LEGION-%d", 500+i), fmt.Sprintf("LEGION-%d", 800+i), 500+i
 		t.Run(tc.name, func(t *testing.T) {
-			// The gate's opening settles the run's plan before its move (gateOpened's
+			// The move out of admitted settles the run's plan before its move (startFirstStep's
 			// planFirstStep): a run whose owner gave none holds the default plan, its task waiting
 			// at no act, which the move out of admitted starts.
 			var ownPlan func()

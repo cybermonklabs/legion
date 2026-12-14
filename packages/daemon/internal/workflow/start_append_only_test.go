@@ -89,7 +89,7 @@ func TestTwoTransitionsBeforeTheSlotLeaveTheLaterStartAppendOnly(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedAppendOnlyRoot(t, pool, appendOnlyIssue, 42)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(config.DesignGateOff, nil)
 
 	applyRefusingNothing(t, pool, engine, plannerDone(t, appendOnlyIssue))
 	first := owedStartsOf(t, pool, appendOnlyIssue)
@@ -130,7 +130,7 @@ func TestTwoTransitionsBeforeTheSlotLeaveTheLaterStartAppendOnly(t *testing.T) {
 // The twin of a run with plan rows: two transitions of one task before the issue's admission slot
 // leave one start row, the later one, carrying the earlier row's creation time, though its two
 // steps are two roles' and two agents'. The one task a of the run walks `implementer reviewer`:
-// the gate's opening owes the implementer's agent its start, and the implementer's step passes
+// the first phase owes the implementer's agent its start, and the implementer's step passes
 // before the slot comes, which owes the reviewer's agent its start in its place, since a pending
 // start is matched by its plan task (record.Store.EnqueueStart, record.SuperviseRequest.PlanTask).
 // So a run of one task keeps one start and its place in the waiting line. Each start stands for
@@ -148,12 +148,12 @@ func TestTwoTransitionsOfOneTasksAgentsBeforeTheSlotLeaveOneStart(t *testing.T) 
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 	first := owedStartsOf(t, pool, root.Key)
 	implementer := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
 	if len(first) != 1 || first[0].role != claim.RoleImplementer || len(implementer) != 1 ||
 		startClaim(t, root.Key, implementer[0]) != agentClaim(t, root.Key, "implementer") || implementer[0].PlanTask != "a" {
-		t.Fatalf("the start rows after the gate's opening = %+v (the implementer's: %+v), want the one the implementer's agent is owed, of task a", first, implementer)
+		t.Fatalf("the start rows after the first phase = %+v (the implementer's: %+v), want the one the implementer's agent is owed, of task a", first, implementer)
 	}
 
 	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
@@ -184,7 +184,7 @@ func TestTwoTransitionsOfOneTasksAgentsBeforeTheSlotLeaveOneStart(t *testing.T) 
 func TestASecondTransitionBeforeTheSlotKeepsTheIssuesPlaceInTheWaitingLine(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(config.DesignGateOff, nil)
 	const ahead, behind = "LEGION-100", "LEGION-300"
 	for i, key := range []string{ahead, appendOnlyIssue, behind} {
 		seedAppendOnlyRoot(t, pool, key, 40+i)
@@ -197,14 +197,14 @@ func TestASecondTransitionBeforeTheSlotKeepsTheIssuesPlaceInTheWaitingLine(t *te
 	applyRefusingNothing(t, pool, engine, plannerDone(t, behind))
 
 	want := []string{ahead, appendOnlyIssue, behind}
-	if got := waitingLine(t, pool, engine); !slices.Equal(got, want) {
+	if got := waitingLine(t, pool); !slices.Equal(got, want) {
 		t.Fatalf("the waiting line is %q, want %q: each issue stands where its work came back", got, want)
 	}
 
 	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: appendOnlyIssue, Role: claim.RoleImplementer,
 		Claim: wakeTokenOf(t, appendOnlyIssue, claim.RoleImplementer), Commit: "fix-1", HandoffRecord: "implement-1", HandoffVersion: 1})
 
-	if got := waitingLine(t, pool, engine); !slices.Equal(got, want) {
+	if got := waitingLine(t, pool); !slices.Equal(got, want) {
 		t.Fatalf("the waiting line after the second transition is %q, want the %q it was: a second transition is the same wait carrying a newer task",
 			got, want)
 	}
@@ -214,7 +214,7 @@ func TestASecondTransitionBeforeTheSlotKeepsTheIssuesPlaceInTheWaitingLine(t *te
 // record.ReadLineFacts from the stored state. The real pass judges the line through
 // blockers.JudgeLine, which also fills the held set and the waits (record.LineFacts.Held,
 // ChildWaits and Waits); this leaves them empty.
-func waitingLine(t *testing.T, pool *pgxpool.Pool, engine *Engine) []string {
+func waitingLine(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
 	var keys []string
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -227,7 +227,7 @@ func waitingLine(t *testing.T, pool *pgxpool.Pool, engine *Engine) []string {
 		if err != nil {
 			return err
 		}
-		facts, err := record.ReadLineFacts(t.Context(), tx, store, "LEGION", issues, engine.cfg.Steps)
+		facts, err := record.ReadLineFacts(t.Context(), tx, store, "LEGION", issues)
 		if err != nil {
 			return err
 		}

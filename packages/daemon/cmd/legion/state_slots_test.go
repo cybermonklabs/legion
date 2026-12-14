@@ -155,7 +155,6 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 		t.Fatal(err)
 	}
 	records := record.NewStore()
-	approved := 1
 	slotIndex := 0
 	seed := func(what string, fn func(tx pgx.Tx) error) {
 		t.Helper()
@@ -168,21 +167,15 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 			Status: status, DispatchStatus: status, Rank: rank, HandedOver: true,
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 	}
-	// running records issue as a root whose tree runs, standing at its Phase (recordtest.SeedAt),
-	// its lifecycle open under the workflow, with its design gate approved where gateOpen says so,
-	// holding a slot taken three hours ago where slotted says so.
-	running := func(tx pgx.Tx, issue record.Issue, gateOpen, slotted bool) error {
+	// running records issue as a root whose tree runs, standing at its Phase (recordtest.SeedAt,
+	// which gives a root past admitted its plan, so its design is complete), its lifecycle open
+	// under the workflow, holding a slot taken three hours ago where slotted says so.
+	running := func(tx pgx.Tx, issue record.Issue, slotted bool) error {
 		if _, err := recordtest.SeedAt(ctx, tx, records, issue, issue.Phase); err != nil {
 			return err
 		}
 		if _, err := records.OpenTreeLifecycle(ctx, tx, projectToken, issue.Key, treelifecycle.AuthorityWorkflow); err != nil {
 			return err
-		}
-		if gateOpen {
-			if err := records.PutGate(ctx, tx, record.DesignGate{Issue: issue.Key, ArtifactID: "spec-" + issue.Key, LatestVersion: 1,
-				ApprovedVersion: &approved}); err != nil {
-				return err
-			}
 		}
 		if !slotted {
 			return nil
@@ -207,33 +200,33 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 	}
 
 	seed("the six holders", func(tx pgx.Tx) error {
-		if err := running(tx, root("ACME-1", "in_progress", phase.Implementing, "a"), true, true); err != nil {
+		if err := running(tx, root("ACME-1", "in_progress", phase.Implementing, "a"), true); err != nil {
 			return err
 		}
 		held := root("ACME-2", "in_progress", phase.Held, "c")
 		held.Hold = &record.Hold{From: phase.Implementing}
-		if err := running(tx, held, true, true); err != nil {
+		if err := running(tx, held, true); err != nil {
 			return err
 		}
-		// No gate row stands for ACME-3, so the pass's reconciliation answers nothing of its wait.
+		// No design approval stands for ACME-3, so the pass's reconciliation answers nothing of its wait.
 		asking := root("ACME-3", "in_progress", phase.AwaitingPerson, "d")
 		asking.Awaiting = &record.Awaiting{Ask: "ask-3", Since: record.EventMark{Seq: 5, At: before(2 * time.Hour)}}
-		if err := running(tx, asking, false, true); err != nil {
+		if err := running(tx, asking, true); err != nil {
 			return err
 		}
-		if err := running(tx, root("ACME-4", "in_progress", phase.Implementing, "e"), true, true); err != nil {
+		if err := running(tx, root("ACME-4", "in_progress", phase.Implementing, "e"), true); err != nil {
 			return err
 		}
 		// The two holders the cap does not count: P0 by the priority Dispatch resolves for it,
 		// with none of its own, and P0 by its own priority.
 		resolved := root("ACME-8", "in_progress", phase.Implementing, "h")
 		resolved.Resolved = record.Resolved{Priority: record.P0, From: "OTHER-9", Known: true}
-		if err := running(tx, resolved, true, true); err != nil {
+		if err := running(tx, resolved, true); err != nil {
 			return err
 		}
 		own := root("ACME-9", "in_progress", phase.Implementing, "i")
 		own.Priority = record.P0
-		return running(tx, own, true, true)
+		return running(tx, own, true)
 	})
 	claimOf("ACME-1", legionclaim.RoleImplementer, supervise.StateWorking, before(50*time.Minute), time.Time{})
 	claimOf("ACME-4", legionclaim.RoleImplementer, supervise.StateIdle, before(40*time.Minute), before(20*time.Minute))
@@ -249,7 +242,7 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 			{key: "ACME-7", rank: "f", blocker: "ACME-8", status: "in_progress", at: before(150 * time.Minute)},
 			{key: "ACME-6", rank: "b", blocker: "ACME-9", status: "done", at: before(100 * time.Minute)},
 		} {
-			if err := running(tx, root(released.key, "in_progress", phase.Implementing, released.rank), true, true); err != nil {
+			if err := running(tx, root(released.key, "in_progress", phase.Implementing, released.rank), true); err != nil {
 				return err
 			}
 			if err := records.ReleaseSlotForWait(ctx, tx, released.key, released.at); err != nil {

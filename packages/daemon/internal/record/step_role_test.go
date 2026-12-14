@@ -153,8 +153,8 @@ func TestAnIssueReadsTheRoleOfItsRunningStep(t *testing.T) {
 		if got := read.RunningAt(phase.Implementing); len(got) != 0 {
 			t.Errorf("RunningAt(implementing) of %s = %+v, want none: its task stands at step 2", running.Key, got)
 		}
-		if !KeepsSlot(*read) || !AtWork(*read, TreeGate{}) {
-			t.Errorf("an issue at step keeps its slot %t and is at work %t, want both", KeepsSlot(*read), AtWork(*read, TreeGate{}))
+		if !KeepsSlot(*read) || !AtWork(*read, false) {
+			t.Errorf("an issue at step keeps its slot %t and is at work %t, want both", KeepsSlot(*read), AtWork(*read, false))
 		}
 		heldRead, err := records.Issue(ctx, tx, held.Key)
 		must(t, err)

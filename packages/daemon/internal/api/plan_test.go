@@ -361,7 +361,7 @@ func TestARegistrationWhoseReadOfTheRecordFailsIsAnsweredRecordUnavailable(t *te
 // neither. TestRegisterPlanTakesAPlanAndRefusesWithReasons holds the same through the route.
 func TestRegisterPlanWritesEveryTasksStepsAsAList(t *testing.T) {
 	answer := PlanRegisterResponse{Plan: registeredPlan(plan.Plan{ArtifactID: planDoc, Version: 7,
-		Tasks: []plan.Task{{ID: "a"}, {ID: "b", Steps: []plan.Step{{Role: "implementer"}}}}}, nil, nil)}
+		Tasks: []plan.Task{{ID: "a"}, {ID: "b", Steps: []plan.Step{{Role: "implementer"}}}}}, nil, nil, nil)}
 	for _, tc := range []struct {
 		contract int
 		want     string
@@ -381,6 +381,34 @@ func TestRegisterPlanWritesEveryTasksStepsAsAList(t *testing.T) {
 	}
 }
 
+// A root whose experiment's group runs the project's default steps has its first give taken as
+// those steps (record.PlanSourceDefault), so register_plan answers the plan Legion stored, not the
+// owner's tasks: the one task `default`, whose block names no step, with `steps: []`, and the
+// version the stored plan records. A plan in force the owner gave is answered from the owner's
+// tasks, as it always was.
+func TestRegisterPlanAnswersTheStoredDefaultPlan(t *testing.T) {
+	given := plan.Plan{ArtifactID: planDoc, Version: 1, Tasks: []plan.Task{{ID: "a", Steps: []plan.Step{{Role: "implementer"}}}}}
+	stored := &record.StoredPlan{
+		Version: record.PlanVersion{Issue: "LEGION-208", Generation: 1, Version: 1, ArtifactID: planDoc, Source: record.PlanSourceDefault},
+		Tasks:   []record.PlanTask{{Issue: "LEGION-208", Generation: 1, Task: "default", PlanVersion: 1, StepsByDefault: true}},
+	}
+	encode := func(answer RegisteredPlan) string {
+		t.Helper()
+		encoded, err := json.Marshal(answer)
+		if err != nil {
+			t.Fatalf("marshal the answer: %v", err)
+		}
+		return string(encoded)
+	}
+	if got, want := encode(registeredPlan(given, stored, nil, []string{"default"})), `{"version":1,"added":["default"],"tasks":[{"id":"default","steps":[],"needs":[]}]}`; got != want {
+		t.Errorf("register_plan answers the default arm's first give %s, want %s: the stored plan, not the owner's tasks", got, want)
+	}
+	stored.Version.Source = record.PlanSourceOwner
+	if got, want := encode(registeredPlan(given, stored, nil, []string{"a"})), `{"version":1,"added":["a"],"tasks":[{"id":"a","steps":["implementer"],"needs":[]}]}`; got != want {
+		t.Errorf("register_plan answers an owner's plan %s, want %s: the owner's tasks", got, want)
+	}
+}
+
 // register_plan's answer names the act each running task stands at (the running-step entry), as
 // a list of one entry (record.StoredPlan.Running gives one for each running task): step 2 of task
 // a, the reviewer. A task that does not run, b, carries no `running` key at all, rather than an
@@ -388,7 +416,7 @@ func TestRegisterPlanWritesEveryTasksStepsAsAList(t *testing.T) {
 func TestRegisterPlanNamesTheActEachRunningTaskStandsAt(t *testing.T) {
 	running := []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Role: claim.RoleReviewer}}
 	answer := PlanRegisterResponse{Plan: registeredPlan(plan.Plan{ArtifactID: planDoc, Version: 3, Tasks: []plan.Task{
-		{ID: "a", Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}}, {ID: "b"}}}, running, nil)}
+		{ID: "a", Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}}, {ID: "b"}}}, nil, running, nil)}
 	shaped, _ := shapeAnswer(AnswerPlanRegister, answer, entryNumber(runningStepContract), entryNumber(runningStepContract))
 	encoded, err := json.Marshal(shaped)
 	if err != nil {

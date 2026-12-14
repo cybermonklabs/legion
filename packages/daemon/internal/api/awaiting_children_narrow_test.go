@@ -21,7 +21,7 @@ func awaitingChildrenState() State {
 		},
 		Admission: Admission{Held: []HeldIssue{
 			{Issue: "LEGION-208", Reason: record.HeldAwaitingChildren},
-			{Issue: "LEGION-210", Reason: record.HeldDesignGate},
+			{Issue: "LEGION-210", Reason: record.HeldRootAwaitingPerson},
 		}},
 	}
 }
@@ -95,8 +95,8 @@ func TestAwaitingChildrenNarrowsToAdmittedAndChildrenFirstBelowItsContract(t *te
 			if got := reasons["LEGION-208"]; got != string(tc.reason) {
 				t.Errorf("LEGION-208's held row is served the reason %q, want %q", got, tc.reason)
 			}
-			if got := reasons["LEGION-210"]; got != string(record.HeldDesignGate) {
-				t.Errorf("LEGION-210's held row is served the reason %q, want design_gate unchanged", got)
+			if got := reasons["LEGION-210"]; got != string(record.HeldRootAwaitingPerson) {
+				t.Errorf("LEGION-210's held row is served the reason %q, want root_awaiting_person unchanged", got)
 			}
 
 			recorded := asked(t, handler, tc.remote, "/legion/v1/issues/LEGION-208/record", tc.stated)

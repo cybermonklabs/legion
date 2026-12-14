@@ -62,7 +62,7 @@ func TestAChildsFirstPhaseStartQueuesItsArchitectBeforeItsPlanner(t *testing.T) 
 	t.Parallel()
 	t.Run("a child", func(t *testing.T) {
 		pool := migratedPool(t)
-		seedHeldTree(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: gateDoc, LatestVersion: 3, ApprovedVersion: new(3)})
+		seedHeldTree(t, pool)
 		seedAdmittedChild(t, pool, "LEGION-209")
 
 		admissionPass(t, pool, testEngine(config.DesignGateRootIssues, nil))
@@ -96,11 +96,11 @@ func TestAChildsFirstPhaseStartQueuesItsArchitectBeforeItsPlanner(t *testing.T) 
 	t.Run("a root", func(t *testing.T) {
 		pool := migratedPool(t)
 		seedGatedTree(t, pool)
-		seedGate(t, pool, record.DesignGate{Issue: gatedRoot, ArtifactID: gateDoc, LatestVersion: 4, ApprovedVersion: new(4)})
+		seedDefaultPlan(t, pool, gatedRoot, 1)
 
 		admissionPass(t, pool, testEngine(config.DesignGateRootIssues, nil))
 		if got := phaseOf(t, pool, gatedRoot); got != phase.Planning {
-			t.Fatalf("the root = %s once its gate is open, want planning", got)
+			t.Fatalf("the root = %s once it holds its plan, want planning", got)
 		}
 		queued := queuedRows(t, pool)
 		if got := startsOf(queued, claim.RoleArchitect); len(got) != 0 {

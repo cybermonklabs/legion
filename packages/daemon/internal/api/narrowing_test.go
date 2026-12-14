@@ -736,8 +736,8 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 // A band logs a drop only of a key the body carried on the wire. narrowingsExpected reads a
 // fully populated state, where every band has a key to take, so this case reads the other end:
 // a state with one issue that carries no optional field, served to a caller below every band.
-// The issue holds an empty `gatedSteps`, which a root of a deployment that gates no step carries
-// (GatedStepViewsOf), and an empty `ancestry`. `omitempty` keeps each empty list off the wire as
+// The issue holds an empty `approvals` and an empty `ancestry`. `omitempty` keeps each empty list
+// off the wire as
 // it keeps a nil list. The issue has no worker and no check, so no `pass` and no `role` is on the
 // wire either, and no band of an issue may log a drop.
 //
@@ -754,10 +754,10 @@ func TestAnEmptyStateLogsNoDropOfAKeyItNeverCarried(t *testing.T) {
 	const below = supervise.PodUpdateContract - 1
 	claims := podClaims(below)
 	state := State{Issues: map[string]Issue{"LEGION-300": {
-		Key:        "LEGION-300",
-		Workers:    map[claim.Role]PhaseView{},
-		GatedSteps: []GatedStepView{},
-		Ancestry:   []string{},
+		Key:       "LEGION-300",
+		Workers:   map[claim.Role]PhaseView{},
+		Approvals: []ApprovalView{},
+		Ancestry:  []string{},
 	}}}
 	_, narrowings := stateNarrowed(t, state, statePodAddr+":41000", claims)
 

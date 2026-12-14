@@ -34,9 +34,10 @@ const (
 // statusHarness is the architect's and the controller's status routes over the daemon's own handler
 // chain (daemon/workflow.go: the mirror, the engine, admission), with no Dispatch event consumer:
 // whatever moves the record moves it inside the route's own request. The tree LEGION-208 is live
-// (slotted, its design gate approved) and its child LEGION-209 is in planning at Dispatch event
-// sequence 4. The server is the daemon of testDispatchProject, and its log is the harness's
-// (serverLog). Each of configure changes the server's options before it is built.
+// (slotted) in a project that requires no approval, so no step of it waits on a person's approval,
+// and its child LEGION-209 is in planning at Dispatch event sequence 4. The server is the daemon
+// of testDispatchProject, and its log is the harness's (serverLog). Each of configure changes the
+// server's options before it is built.
 func statusHarness(t *testing.T, configure ...func(*Options)) (*harness, []intake.Handler, *statusRecorder) {
 	t.Helper()
 	return statusHarnessOver(t, nil, configure...)
@@ -57,7 +58,7 @@ func statusHarnessOver(t *testing.T, over func(*statusRecorder) dispatch.Client,
 		served = over(statuses)
 	}
 	opts := Options{
-		Steps:      config.DesignGateRootIssues.Steps(),
+		Steps:      config.DesignGateOff.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
 		OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
 		Handlers: handlers, Dispatch: served, PrepareRepository: testRepositories.prepare,
@@ -74,12 +75,8 @@ func statusHarnessOver(t *testing.T, over func(*statusRecorder) dispatch.Client,
 	h.recordIssue(record.Issue{Key: statusChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: statusRoot, Parent: &root,
 		Project: testDispatchProject, Title: "the child", Phase: phase.Planning, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 		Rank: "B", LastDispatchSeq: 4})
-	approved := 1
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutSlot(context.Background(), tx, record.Slot{Issue: statusRoot, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)}); err != nil {
-			return err
-		}
-		return records.PutGate(context.Background(), tx, record.DesignGate{Issue: statusRoot, ArtifactID: "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26", LatestVersion: 1, ApprovedVersion: &approved})
+		return records.PutSlot(context.Background(), tx, record.Slot{Issue: statusRoot, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)})
 	}); err != nil {
 		t.Fatalf("seed the live tree: %v", err)
 	}
@@ -97,7 +94,7 @@ func statusHarnessOver(t *testing.T, over func(*statusRecorder) dispatch.Client,
 // test gives the engine a store of its own, as legacyMergerHoldingItsUnreadMergeTask does.
 func statusHandlers(records, engineRecords record.Store) []intake.Handler {
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := workflow.New(engineRecords, workflow.Config{Project: testDispatchProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quiet)
+	engine := workflow.New(engineRecords, workflow.Config{Project: testDispatchProject, Repositories: testRepositories, Steps: config.DesignGateOff.Steps()}, quiet)
 	return []intake.Handler{blockers.NewMirror(records, testDispatchProject), engine, admit.New(records, engine, 2, testDispatchProject, quiet)}
 }
 

@@ -47,7 +47,7 @@ func (p projectedState) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runt
 
 func (projectedState) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
 	observed, err := projection.Observe(ctx, projection.ObservedInputs{Tx: tx, Store: record.NewStore(), Project: treeRunsProject,
-		Steps: config.DesignGateRootIssues.Steps(), Now: treeRunsNow})
+		Now: treeRunsNow})
 	return observed, nil, err
 }
 

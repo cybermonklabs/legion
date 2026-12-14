@@ -20,7 +20,7 @@ func TestALateReportAfterANewerRunStartsKeepsItsOwnStepRef(t *testing.T) {
 	engine := stepEngine(nil)
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "planner", "implementer", "tester", "reviewer", "acceptance:owner")
-	for _, trigger := range []TriggerKind{TriggerGateOpened, TriggerPlannerCompleted, TriggerImplementationReady, TriggerTesterPassed} {
+	for _, trigger := range []TriggerKind{TriggerFirstPhase, TriggerPlannerCompleted, TriggerImplementationReady, TriggerTesterPassed} {
 		move(t, pool, engine, root.Key, trigger, record.TaskPlace{}, record.PhaseRow{})
 	}
 	run1 := entryOf(t, pool, root.Key, claim.RoleReviewer)

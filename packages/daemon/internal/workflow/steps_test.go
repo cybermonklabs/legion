@@ -73,7 +73,7 @@ func TestEndOfReadsTheTrigger(t *testing.T) {
 		{TriggerTesterFailed, "failed", true},
 		{TriggerReviewRejected, "failed", true},
 		{TriggerBackward, "failed", true},
-		{TriggerGateOpened, "passed", false},
+		{TriggerFirstPhase, "passed", false},
 		{TriggerPlannerCompleted, "passed", false},
 		{TriggerImplementationReady, "passed", false},
 		{TriggerTesterPassed, "passed", false},

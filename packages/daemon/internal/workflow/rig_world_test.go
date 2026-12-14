@@ -82,7 +82,7 @@ func TestRigWorld(t *testing.T) {
 		}
 	})
 
-	// A root whose design gate is open, at its architect's launch: the start task its admission
+	// A root whose spec a person approved, at its architect's launch: the start task its admission
 	// queues, and the catch-up its launch queues, which names the root and its backlog child.
 	t.Run("the owner", func(t *testing.T) {
 		world := rigOwnWorld()
@@ -115,13 +115,25 @@ func TestRigWorld(t *testing.T) {
 			t.Errorf("the catch-up names %v, want the root %s and its backlog child %s", keys, world.Subject, backlog)
 		}
 	})
+
+	// A world that names no gate is one of a deployment that requires no approval: the subject's
+	// implementer starts at its first phase, with no read of Dispatch.
+	t.Run("no gate", func(t *testing.T) {
+		world := rigOwnWorld()
+		world.Gate = nil
+		world.Plan = &rigWorldPlan{Task: "rig-no-gate", Steps: []string{"implementer", "tester"}, Text: "Build the rig's widget."}
+		world.Role = string(claim.RoleImplementer)
+		if start := rigOneStart(t, rigWorld(t, world), claim.RoleImplementer); !strings.Contains(start, " Task: rig-no-gate.") {
+			t.Errorf("the implementer's start = %q, want it to name its task", start)
+		}
+	})
 }
 
 // rigWorldHead is the head of the own cases' pull request, which a review App's footer names.
 const rigWorldHead = "5d1e5d1e5d1e5d1e5d1e5d1e5d1e5d1e5d1e5d1e"
 
-// rigOwnWorld is the world each own case starts from: the root LEGION-1 at admitted, its design
-// gate open at version 1 of a planted spec document, and its open pull request #7. Its project is
+// rigOwnWorld is the world each own case starts from: the root LEGION-1 at admitted, version 1 of
+// its planted spec document approved by a person, and its open pull request #7. Its project is
 // LEGION, the one this package's fixtures spell their claims in (treeRoleToken), so a fixture's
 // record of this world reads as this world's own.
 func rigOwnWorld() rigWorldRequest {
@@ -271,15 +283,19 @@ func writeRigWorldAnswer(t *testing.T, path string, answer rigWorldAnswer) {
 // rigWorld walks req through this label's engine on a database of its own and answers every
 // start row and every notice row of the subject, oldest first:
 //
-//   - the engine is returnEngine's, for the request's project, the design-gate steps of a
-//     deployment that leaves `gates.design` unset (config.Gates.Steps), the request's repository
-//     and the request's workspace, which WorkspaceDir answers for every issue;
+//   - the engine is returnEngine's, for the request's project, the request's repository and the
+//     request's workspace, which WorkspaceDir answers for every issue, with the approval steps of a
+//     deployment that leaves `gates.design` unset (config.Gates.Steps) where the request names a
+//     gate, and none where it names none: such a world says nothing of a person's approval, so its
+//     implementation steps start without one;
 //   - each issue is recorded standing at its phase (seedAt) with its status, each root with its
-//     tree's lifecycle, then the gate and the subject's pull request;
+//     tree's lifecycle, then the record's cache of the gate's document and the subject's pull
+//     request;
 //   - a plan is given as register_plan gives it (intake.PlanGiven), at version 2, whose one task
 //     is the request's id and text;
 //   - a subject at admitted with a plan, or at a step's moment, starts its first phase as the
 //     waiting line starts it (Engine.StartFirstPhase), and each earlier step passes by its facts;
+//     after each, an approved gate is read as the approval seed reads Dispatch (rigWalk.approve);
 //   - at the owner's moment, a root at admission is started as admission starts it
 //     (Engine.StartArchitect), and the subject's catch-up is queued as its architect's launch
 //     queues it (QueueCatchUp).
@@ -289,7 +305,10 @@ func rigWorld(t *testing.T, req rigWorldRequest) rigWorldAnswer {
 	pool := migratedPool(t)
 	engine := returnEngine()
 	engine.cfg.Project = req.Project
-	engine.cfg.Steps = config.Gates{}.Steps()
+	engine.cfg.Steps = []record.DesignStep{}
+	if req.Gate != nil {
+		engine.cfg.Steps = config.Gates{}.Steps()
+	}
 	engine.cfg.Repositories = fixedRepositories{served: map[string]string{req.Repository: req.DefaultBranch}}
 	engine.cfg.WorkspaceDir = func(string, ghrepo.Repository) string { return req.Workspace }
 
@@ -307,12 +326,11 @@ func rigWorld(t *testing.T, req rigWorldRequest) rigWorldAnswer {
 		}
 	}
 	if gate := req.Gate; gate != nil {
-		seeded := record.DesignGate{Issue: gate.Issue, Step: record.DesignStep(gate.Step), ArtifactID: gate.ArtifactID,
-			LatestVersion: gate.Version, EverOpened: gate.Approved}
+		cached := record.DesignApproval{Issue: gate.Issue, Step: record.DesignStep(gate.Step), ArtifactID: gate.ArtifactID}
 		if gate.Approved {
-			seeded.ApprovedVersion = &gate.Version
+			cached.ApprovedVersion = &gate.Version
 		}
-		seedGate(t, pool, seeded)
+		seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().PutApproval(t.Context(), tx, cached) })
 	}
 	if pr := req.PullRequest; pr != nil {
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: req.Subject, Repo: req.Repository, Number: pr.Number,
@@ -326,9 +344,11 @@ func rigWorld(t *testing.T, req rigWorldRequest) rigWorldAnswer {
 	}
 	if subject.Phase == phase.Admitted && (req.Plan != nil || req.Moment == "step") {
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error { return engine.StartFirstPhase(ctx, tx, subject, nil) })
+		walk.approve(0)
 	}
 	for i, step := range req.Earlier {
 		walk.pass(i+1, step)
+		walk.approve(i + 1)
 	}
 	if req.Moment == "owner" {
 		walk.owner()
@@ -480,6 +500,22 @@ func (w rigWalk) pass(position int, step rigWorldStep) {
 			Body:        reviewBodyOfEntry("Approved.", rigReviewerSession, pr.Head, entry),
 			SubmittedAt: w.engine.cfg.Clock().Add(5 * time.Second)})
 	}
+}
+
+// approve applies, where the request's gate is approved, the approval seed's read of Dispatch that
+// shows it (intake.ApprovalRead), the n-th of the walk: the read starts each implementation step of
+// the tree that waits for that approval, which the cache row the walk seeded starts none of. It
+// raises no cached version, so it tells no architect and queues no news. A gate not approved is
+// read by no seed here, so its tree's implementation steps keep waiting.
+func (w rigWalk) approve(n int) {
+	w.t.Helper()
+	gate := w.req.Gate
+	if gate == nil || !gate.Approved {
+		return
+	}
+	root := issueOf(w.t, w.pool, w.engine, gate.Issue)
+	w.apply(fmt.Sprintf("rig-approval-read-%d", n), intake.ApprovalRead{Root: root.Key, Generation: root.Generation,
+		Documents: []intake.ApprovalDocument{{Step: record.DesignStep(gate.Step), ArtifactID: gate.ArtifactID, ApprovedVersion: gate.Version}}})
 }
 
 // owner brings the subject to its owner's moment: a tree root at admission gets the start its

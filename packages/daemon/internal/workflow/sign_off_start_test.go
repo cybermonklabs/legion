@@ -337,7 +337,7 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 				engine, clock := controlledEngine()
 				root := stepRoot(t, pool, phase.Admitted)
 				seedStepsPlan(t, pool, root.Key, root.Generation, words...)
-				move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+				move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 				if line.oldLine {
 					walksTodaysLine(t, pool, root.Key, root.Generation)
 				}

@@ -537,49 +537,46 @@ func valueStripCases() map[string]valueStripCase {
 				Detail: "a cache ran out of room", Source: undeclaredValue,
 			}}},
 		},
-		// The two strips of gateBasisContract's values read a mixed pod recording 178 and
-		// gateBasisContract, and no pod reading counts the gateBasisContract claim: podContracts
-		// leaves out a claim at shapedAnswersContract or above, since every build from there states
-		// its contract in the header. So the pod is served as its 178 process alone, on both sides,
-		// and these cases hold each strip to the body that process reads; a strip keyed to the pod's
-		// highest contract is held by the stated callers of awaiting_children_narrow_test.go and
-		// gate_basis_wire_test.go instead, and the strip's own half by the value no row declares
-		// below. Each value arrived after its field, whose arrival is no contract a pod reading can
-		// place above, so no case names a value that arrived with the field.
-		//
-		// A gated step on an ancestor's basis reads `open_on_basis` or `pending_on_basis`, which a
-		// reader from 55 up to the contract below gateBasisContract refuses the whole body for, so
-		// the pod is served neither issue's `gatedSteps`, and every other issue keeps its gated steps
-		// as the body at gateBasisContract serves them. The band of the same contract takes those
-		// lists for the same caller first (shapeIssue runs the bands before the strips), so the strip
-		// finds nothing left to take on this pod.
-		droppedStepStatus: {
-			state: populatedState, low: pauseContract, high: entryNumber(gateBasisContract),
+		// A pod recording the contract before shapedAnswersContract is served each root's
+		// `slow-design` as `slow-before-gate`, the arm that stood for the same wait before
+		// approvalTransitionContract, and left off where the list holds that arm already: the
+		// pod's process reads the arms with a `z.enum` of three and refuses the whole body for a
+		// fourth (withoutUnadmittedStallArms, stallArmStandIn). Every other arm stays in its place.
+		// No pod's reckoning holds a claim at or above shapedAnswersContract (podContracts), so the
+		// pod's claim at approvalTransitionContract moves neither half and the pod alone at it is
+		// served this daemon's own body. The three older arms arrived with the field at
+		// entryTimesContract and ride its band, so the case names no value that arrived with it.
+		droppedStallArm: {
+			state: slowDesignIssues, low: shapedAnswersContract - 1, high: approvalTransitionContract,
 			carries: func(t *testing.T, body []byte) bool {
-				for _, statuses := range stepStatusesServed(t, body) {
-					if slices.ContainsFunc(statuses, onBasisStatus) {
+				for _, arms := range stallArmsServed(t, body) {
+					if slices.Contains(arms, string(record.ArchitectSlowDesign)) {
 						return true
 					}
 				}
 				return false
 			},
 			stays: func(t *testing.T, whole, mixed []byte) {
-				served := stepStatusesServed(t, mixed)
-				for key, statuses := range stepStatusesServed(t, whole) {
+				served := stallArmsServed(t, mixed)
+				for key, arms := range stallArmsServed(t, whole) {
 					var want []string
-					if !slices.ContainsFunc(statuses, onBasisStatus) {
-						want = statuses
+					for _, arm := range arms {
+						if arm == string(record.ArchitectSlowDesign) {
+							if slices.Contains(arms, string(slowBeforeGateArm)) {
+								continue
+							}
+							arm = string(slowBeforeGateArm)
+						}
+						want = append(want, arm)
 					}
 					if !reflect.DeepEqual(served[key], want) {
-						t.Errorf("the {%d, %d} pod is served %s's gated steps as %v, want %v: an issue a step of which stands on a basis is served none, and every other issue its own",
-							pauseContract, entryNumber(gateBasisContract), key, served[key], want)
+						t.Errorf("the {%d, %d} pod is served %s's architect-stalled arms as %v, want %v: the strip serves slow-design as slow-before-gate and moves no other arm",
+							shapedAnswersContract-1, approvalTransitionContract, key, served[key], want)
 					}
 				}
 			},
-			// A gated step whose status is a word no row declares.
-			undeclaredIssue: Issue{Key: "LEGION-214", GatedSteps: []GatedStepView{
-				{Step: record.DesignStepSpec, Status: GatedStepStatus(undeclaredValue)},
-			}},
+			// A root whose architect-stalled arm is a word no row declares.
+			undeclaredIssue: Issue{Key: "SHAPES-6", ArchitectStalls: []record.ArchitectStallArm{undeclaredValue}},
 		},
 		// An issue in `awaiting_children`, and the word at `heldFrom` and at a held task's `phase`,
 		// which no reader below gateBasisContract admits: the pod is served the issue's `phase` as
@@ -787,20 +784,31 @@ func failureCausesServed(t *testing.T, body []byte) map[string]string {
 	return causes
 }
 
-// onBasisStatus is whether status is one of the two words a step on an ancestor's basis reads.
-func onBasisStatus(status string) bool {
-	return status == string(GatedStepOpenOnBasis) || status == string(GatedStepPendingOnBasis)
+// slowDesignIssues is the state golden with the architect-stalled arm approvalTransitionContract
+// added on two roots: beside LEGION-210's own arm, and alone on LEGION-219.
+func slowDesignIssues(t *testing.T) State {
+	t.Helper()
+	state := populatedState(t)
+	issues := maps.Clone(state.Issues)
+	for key, arms := range map[string][]record.ArchitectStallArm{
+		"LEGION-210": append(slices.Clone(issues["LEGION-210"].ArchitectStalls), record.ArchitectSlowDesign),
+		"LEGION-219": {record.ArchitectSlowDesign},
+	} {
+		issue := issues[key]
+		issue.ArchitectStalls = arms
+		issues[key] = issue
+	}
+	state.Issues = issues
+	return state
 }
 
-// stepStatusesServed is the `status` of each gated step a served body carries, by the issue that
-// carries them, in their order; an issue served no `gatedSteps` is in no entry.
-func stepStatusesServed(t *testing.T, body []byte) map[string][]string {
+// stallArmsServed is each issue's `architectStalls` as a served body carries them, in their
+// order; an issue served no list is in no entry.
+func stallArmsServed(t *testing.T, body []byte) map[string][]string {
 	t.Helper()
 	var state struct {
 		Issues map[string]struct {
-			GatedSteps []struct {
-				Status string `json:"status"`
-			} `json:"gatedSteps"`
+			ArchitectStalls []string `json:"architectStalls"`
 		} `json:"issues"`
 	}
 	if err := json.Unmarshal(body, &state); err != nil {
@@ -808,8 +816,8 @@ func stepStatusesServed(t *testing.T, body []byte) map[string][]string {
 	}
 	served := map[string][]string{}
 	for key, issue := range state.Issues {
-		for _, step := range issue.GatedSteps {
-			served[key] = append(served[key], step.Status)
+		if issue.ArchitectStalls != nil {
+			served[key] = issue.ArchitectStalls
 		}
 	}
 	return served

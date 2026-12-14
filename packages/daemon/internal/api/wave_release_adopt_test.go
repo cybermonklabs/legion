@@ -37,8 +37,9 @@ import (
 const adoptionTree, adoptionChild, adoptionFiller = "LEGION-168", "LEGION-214", "LEGION-160"
 
 // adoptionHarness is the API wired to the daemon's two handlers, the workflow's and admission's,
-// with adoptionTree holding an admission slot and its design gate approved, so a todo child that
-// enters the tree starts planning at once.
+// with adoptionTree holding an admission slot in a project that requires approval of the root's
+// spec, so a todo child that enters the tree starts planning at once: a member's first phase waits
+// for no design and no approval of its root.
 type adoptionHarness struct {
 	*harness
 	records   record.Store
@@ -68,13 +69,9 @@ func newAdoptionHarness(t *testing.T, cap int) *adoptionHarness {
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
 		Handlers: []intake.Handler{blockers.NewMirror(records, testDispatchProject), engine, admission}, Dispatch: statuses,
 	})
-	approved := 1
 	h.recordIssue(record.Issue{Key: adoptionTree, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: adoptionTree, Project: testDispatchProject, Title: adoptionTree, Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true, Rank: "A"})
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutSlot(context.Background(), tx, record.Slot{Issue: adoptionTree, Index: 0, AdmittedAt: time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC)}); err != nil {
-			return err
-		}
-		return records.PutGate(context.Background(), tx, record.DesignGate{Issue: adoptionTree, ArtifactID: "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26", LatestVersion: 1, ApprovedVersion: &approved})
+		return records.PutSlot(context.Background(), tx, record.Slot{Issue: adoptionTree, Index: 0, AdmittedAt: time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC)})
 	}); err != nil {
 		t.Fatalf("seed the live tree: %v", err)
 	}
@@ -200,7 +197,7 @@ func (a *adoptionHarness) waiting() []string {
 		if err != nil {
 			return err
 		}
-		facts, err := record.ReadLineFacts(context.Background(), tx, a.records, testDispatchProject, issues, nil)
+		facts, err := record.ReadLineFacts(context.Background(), tx, a.records, testDispatchProject, issues)
 		if err != nil {
 			return err
 		}

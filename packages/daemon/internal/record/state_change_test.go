@@ -335,9 +335,9 @@ func TestAnIssueWriteQueuesOneStateEventNamingEachFieldItMoved(t *testing.T) {
 	t.Run("entering and leaving awaiting_person", func(t *testing.T) {
 		root := changeIssue("LEGION-30", phase.Planning)
 		r.commit(t, root.Key, r.put(t, root))
-		root.Phase, root.Awaiting = phase.AwaitingPerson, &record.Awaiting{GateVersion: 2, Artifact: "artifact-30", Since: record.EventMark{Seq: 9, At: since}}
+		root.Phase, root.Awaiting = phase.AwaitingPerson, &record.Awaiting{Ask: "ask-30", Since: record.EventMark{Seq: 9, At: since}}
 		_, to := assertMoved(t, root.Key, r.commit(t, root.Key, r.put(t, root)), record.StateFieldPhase, record.StateFieldWaitingOn)
-		if want := fmt.Sprintf(`{"artifactId":"artifact-30","gateVersion":2,"kind":"gate","since":"%s"}`, since.Format(time.RFC3339Nano)); to[record.StateFieldWaitingOn] != want {
+		if want := fmt.Sprintf(`{"ask":"ask-30","kind":"ask","since":"%s"}`, since.Format(time.RFC3339Nano)); to[record.StateFieldWaitingOn] != want {
 			t.Fatalf("the wait %s entered is %s, want %s", root.Key, to[record.StateFieldWaitingOn], want)
 		}
 		root.Phase, root.Awaiting = phase.Planning, nil

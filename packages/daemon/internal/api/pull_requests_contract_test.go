@@ -279,11 +279,6 @@ func TestACallerBelowTheContractSeesTheTasksOwnPullRequest(t *testing.T) {
 			if _, err := records.OpenTreeLifecycle(ctx, tx, token, issue.key, treelifecycle.AuthorityWorkflow); err != nil {
 				return err
 			}
-			// The person's approval of the root's spec, so its tree is not held by its gate.
-			if err := records.PutGate(ctx, tx, record.DesignGate{Issue: issue.key, Step: record.DesignStepSpec, ArtifactID: "artifact-" + issue.key,
-				LatestVersion: 1, ApprovedVersion: new(1), EverOpened: true}); err != nil {
-				return err
-			}
 			// A link is the issue's record, which PutPullRequest writes nothing of, so the pull
 			// requests marked Linked are linked here.
 			var links []record.PullRequestLink
