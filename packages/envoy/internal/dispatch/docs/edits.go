@@ -3840,12 +3840,11 @@ func readReplacementWith(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, o
 	if r.From == at.Content.From && pmdoc.TaskItemAt(tree.node, r.From) {
 		if checked, found, width := pmdoc.LeadingTaskCheckbox(replacement); found {
 			if strings.TrimSpace(replacement[width:]) == "" {
-				// The checkbox alone would tick the item and empty it, and an empty task item is
-				// written as its box and an empty comment (pmdoc/render.go), so its first paragraph
-				// reads back holding that comment, not empty: the empty-text refusal LEGION-280
-				// added to inlineReplacement must see the whole `with`, not the text past the box.
+				// The checkbox alone would tick the item and empty it of its words: the empty-text
+				// refusal LEGION-280 added to inlineReplacement must see the whole `with`, not the
+				// text past the box.
 				return replacementWith{}, &ErrInvalidOp{Field: "with", Reason: fmt.Sprintf(
-					"with %q sets the item's checkbox but leaves it no text, and an empty task item's first paragraph reads back holding the empty comment it is written with; write the box and the item's text, or pass an empty with to delete the text",
+					"with %q sets the item's checkbox but leaves it no text; write the box and the item's text, or pass an empty with to delete the text",
 					op.With,
 				)}
 			}

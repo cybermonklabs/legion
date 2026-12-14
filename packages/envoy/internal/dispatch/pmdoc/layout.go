@@ -642,7 +642,7 @@ func (s *splicer) render(old int) bool {
 	r.otherListMarker = other
 	spans := r.spanBudget
 	r.breakLineHTML = htmlOnBreakLines(node, written)
-	r.block(withEmptyTaskComments(written), "")
+	r.block(written, "")
 	if r.err != nil || r.wroteBlankEmptyCode || r.spanBudget <= 0 || !r.carriesNothingPastABlock() || uint64(r.b.Len()) > math.MaxUint32 {
 		return false
 	}

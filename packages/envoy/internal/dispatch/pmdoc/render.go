@@ -230,10 +230,9 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	// runs, and an escape is decided within one run: rendering the document without them merges
 	// the runs, so a mark never changes the markdown (`snake_case`, never `snake\_case`). The line
 	// breaks the browser editor holds that markdown has no form for are written as it draws them.
-	// A task item's empty first paragraph is written as the empty comment it reads back holding.
 	written := asWritten(doc)
 	breakLineHTML := htmlOnBreakLines(doc, written)
-	doc = withEmptyTaskComments(written)
+	doc = written
 	if holdsOnlyAnEmptyParagraph(doc) {
 		r = &renderer{spanBudget: spanCells}
 		if recordLayout {
@@ -711,13 +710,13 @@ func opensWithEmptyParagraph(item *Node) bool {
 // comment as the task, its first paragraph holding the comment.
 const emptyTaskComment = "<!-- -->"
 
-// withEmptyTaskComments is written, a tree as a render writes it (asWritten), with the empty first
-// paragraph of each task item holding emptyTaskComment as its one inline node: the tree the item's
-// markdown reads back as, so the list writes the item's box and the comment on its marker's line,
-// and each block after the paragraph is spaced as it is after a paragraph of words
-// (itemBlocks, opensAfterParagraphAlone), the paragraph's block id kept. It shares written's nodes
-// wherever they are written as they are, and is written itself where no task item opens with an
-// empty paragraph.
+// withEmptyTaskComments is written, a tree charactersWrittenTree gave asWritten, with the empty
+// first paragraph of each task item holding emptyTaskComment as its one inline node: the tree the
+// item's markdown reads back as, so the list writes the item's box and the comment on its marker's
+// line, each block after the paragraph is spaced as it is after a paragraph of words (itemBlocks,
+// opensAfterParagraphAlone), and a read-back compares the item with what it reads back as. The
+// paragraph keeps its block id. It shares written's nodes wherever they are written as they are,
+// and is written itself where no task item opens with an empty paragraph.
 func withEmptyTaskComments(written *Node) *Node {
 	if isTextblock(written.Type) {
 		return written
@@ -1162,14 +1161,16 @@ func hardBreaksAsSpaces(nodes []*Node) []*Node {
 // outside code it draws as a line break (white-space: break-spaces), and a hard break is written,
 // which both parsers read back as the editor draws it, except where nothing but whitespace follows
 // it in its textblock: a hard break there reads back as a backslash, and a line feed as nothing,
-// as trailing whitespace does.
+// as trailing whitespace does. A task item whose first paragraph is empty is written with that
+// paragraph holding an empty comment (withEmptyTaskComments).
 //
 // It never writes doc, and shares doc's nodes, their attributes and their marks wherever they are
 // written as they are: only a node written otherwise, and the nodes above it, is a copy, so a
-// document with no anchor mark, no line break to rewrite, no U+0000 and no lone carriage return in
-// a literal is doc itself. What it returns is only read.
+// document with no anchor mark, no line break to rewrite, no U+0000, no lone carriage return in a
+// literal and no task item opening with an empty paragraph is doc itself. What it returns is only
+// read.
 func asWritten(doc *Node) *Node {
-	return charactersWrittenTree(writtenTree(doc, true, true), true)
+	return withEmptyTaskComments(charactersWrittenTree(writtenTree(doc, true, true), true))
 }
 
 // writtenTree is node as asWritten writes it before charactersWrittenTree rewrites characters

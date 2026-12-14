@@ -3,18 +3,11 @@ package pmdoc
 import "slices"
 
 // SettleDerived gives changed lists their read-back spreads and changed table cells
-// their column's alignment before an edit's stored text is judged. It also clears the checkbox
-// of each task item the edit changed that holds another block after its empty first paragraph
-// (emptiedTask), so the tree returned holds the item its stored text reads back as: the plain
-// item, the same list with its box removed. With its box, the item would be written with the empty
-// comment the renderer writes for that paragraph (withEmptyTaskComments), which reads back as a
-// paragraph holding the comment, and the stored text's judgement (RefuseMisreadStored) would refuse
-// the edit. The items under that item and beside it keep their boxes. A task item emptied of its
-// only paragraph keeps its box, and the stored text's judgement still refuses it.
+// their column's alignment before an edit's stored text is judged. A task item whose first
+// paragraph the edit emptied keeps its box: it is written with an empty comment in that paragraph
+// (withEmptyTaskComments), which reads back as the task.
 // An unchanged identified block keeps a derived value its prior text already misread, and so does
-// an unchanged item (heldDerived.unchanged): an emptied task item the edit left as it was keeps its
-// box, whose read-back its prior text already had, so an ask holding that item keeps the
-// fingerprint it had before the edit (docs' refuseChangedAsks).
+// an unchanged item (heldDerived.unchanged).
 // Both input trees remain unchanged. readBack is the read-back of a document-level block
 // that the batch's checks already made (docs' blockReadBacks), taken rather than rendering
 // and parsing the block again; nil reads each block back here (ReadBackBlock).
@@ -38,26 +31,9 @@ func SettleDerived(before, doc *Node, readBack func(*Node) BlockReadBack) *Node 
 		if previous := tops[block.ID()]; previous == block || previous.Equal(block) {
 			continue
 		}
-		var emptied map[*Node]bool
-		Walk(block, func(node *Node) bool {
-			if emptiedTask(node) && !heldBefore().unchanged(node) {
-				if emptied == nil {
-					emptied = map[*Node]bool{}
-				}
-				emptied[node] = true
-			}
-			return true
-		})
-		// The derived values are those the block's markdown reads back with as it is written once
-		// its emptied task items lose their box: with its box, such an item is written with an
-		// empty comment (withEmptyTaskComments), whose read-back spreads it otherwise.
-		next := block
-		if len(emptied) > 0 {
-			next = withDerived(block, nil, emptied)
-		}
 		var settled map[*Node]*Node
-		if back := readBack(next).Block; back != nil {
-			blockDerivedDifferences(next, back, func(node, read *Node, _ string) {
+		if back := readBack(block).Block; back != nil {
+			blockDerivedDifferences(block, back, func(node, read *Node, _ string) {
 				if heldBefore().kept(node) {
 					return
 				}
@@ -67,28 +43,15 @@ func SettleDerived(before, doc *Node, readBack func(*Node) BlockReadBack) *Node 
 				settled[node] = read
 			})
 		}
-		if len(settled) > 0 {
-			next = withDerived(next, settled, nil)
-		}
-		if next == block {
+		if len(settled) == 0 {
 			continue
 		}
 		if out == doc {
 			out = &Node{Type: doc.Type, Attrs: doc.Attrs, Children: slices.Clone(doc.Children)}
 		}
-		out.Children[index] = next
+		out.Children[index] = withDerived(block, settled)
 	}
 	return out
-}
-
-// emptiedTask reports whether node is a task item that holds another block after its empty first
-// paragraph.
-func emptiedTask(node *Node) bool {
-	if node.Type != "list_item" || !opensWithUnwrittenParagraph(node) {
-		return false
-	}
-	_, task := attrsOf[ListItemAttrs](node.Attrs.Core).Checked.Get()
-	return task
 }
 
 func derivedAttribute(nodeType string) string {
@@ -135,9 +98,8 @@ func blocksByID(blocks []*Node) map[string]*Node {
 	return byID
 }
 
-// withDerived is a copy of node whose nodes in settled take their read-back's derived attribute and
-// whose task items in emptied lose their box.
-func withDerived(node *Node, settled map[*Node]*Node, emptied map[*Node]bool) *Node {
+// withDerived is a copy of node whose nodes in settled take their read-back's derived attribute.
+func withDerived(node *Node, settled map[*Node]*Node) *Node {
 	out := &Node{Type: node.Type, Attrs: cloneAttrs(node.Attrs), Text: node.Text, Marks: cloneMarks(node.Marks)}
 	if read, ok := settled[node]; ok {
 		switch derivedAttribute(node.Type) {
@@ -150,13 +112,10 @@ func withDerived(node *Node, settled map[*Node]*Node, emptied map[*Node]bool) *N
 			out.Attrs = out.Attrs.withoutCarried("alignment")
 		}
 	}
-	if emptied[node] {
-		out.Attrs = out.Attrs.WithoutTaskChecked()
-	}
 	if len(node.Children) > 0 {
 		out.Children = make([]*Node, len(node.Children))
 		for index, child := range node.Children {
-			out.Children[index] = withDerived(child, settled, emptied)
+			out.Children[index] = withDerived(child, settled)
 		}
 	}
 	return out

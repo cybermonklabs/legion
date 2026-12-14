@@ -492,16 +492,16 @@ func TestAnEditsTableCellsTakeTheAlignmentTheirMarkdownReadsBackWith(t *testing.
 	}
 }
 
-// An edit that empties a task item's first paragraph above a block of its own clears the item's
-// box (SettleDerived), and the item's spread is the one its markdown reads back with as the plain
-// item it is then written as, not as the task it was handed over as, which is written with an empty
-// comment that a blank line before the block spreads. So the stored text of the edit is taken.
-func TestAnEditEmptyingATaskAboveABlockTakesThePlainItemsSpread(t *testing.T) {
+// An edit that empties a task item's first paragraph keeps the item's box (SettleDerived): the item
+// is written with an empty comment in that paragraph, which reads back as the task, so the stored
+// text of the edit is taken, with a block after the paragraph or none.
+func TestAnEditEmptyingATaskKeepsItsBox(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, markdown, want string }{
-		{"a spread task over a code block", "- [ ] Body.\n\n  ```\n  code\n  ```\n", "- ```\n  code\n  ```\n"},
-		{"a spread checked task over a quote", "- [x] Body.\n\n  > q\n", "- > q\n"},
-		{"a tight task over a sublist", "- [ ] Body.\n  - sub\n", "- - sub\n"},
+		{"a spread task over a code block", "- [ ] Body.\n\n  ```\n  code\n  ```\n", "- [ ] <!-- -->\n\n  ```\n  code\n  ```\n"},
+		{"a spread checked task over a quote", "- [x] Body.\n\n  > q\n", "- [x] <!-- -->\n\n  > q\n"},
+		{"a tight task over a sublist", "- [ ] Body.\n  - sub\n", "- [ ] <!-- -->\n  - sub\n"},
+		{"a task with no block", "- [ ] Body.\n- [x] two\n", "- [ ] <!-- -->\n- [x] two\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -517,9 +517,8 @@ func TestAnEditEmptyingATaskAboveABlockTakesThePlainItemsSpread(t *testing.T) {
 			doc := cloneNode(before)
 			doc.Children[0].Children[0].Children[0].Children = nil
 			settled := SettleDerived(before, doc, nil)
-			item := settled.Children[0].Children[0]
-			if _, task := attrsOf[ListItemAttrs](item.Attrs.Core).Checked.Get(); task {
-				t.Errorf("the emptied item keeps its box")
+			if _, task := attrsOf[ListItemAttrs](settled.Children[0].Children[0].Attrs.Core).Checked.Get(); !task {
+				t.Errorf("the emptied item lost its box")
 			}
 			rendered, err := Render(settled)
 			if err != nil {
@@ -531,6 +530,42 @@ func TestAnEditEmptyingATaskAboveABlockTakesThePlainItemsSpread(t *testing.T) {
 			if verdict, err := RefuseMisreadStored(before, previous, settled, rendered); err != nil || verdict.Refusal != nil {
 				t.Errorf("the settled text %q was refused: %v, %v", rendered, verdict.Refusal, err)
 			}
+			if misread, err := NewMisread(before, settled); err != nil || misread != "" {
+				t.Errorf("the edit reads back otherwise: %q, %v", misread, err)
+			}
 		})
+	}
+}
+
+// A task item whose first paragraph is empty and carries no block id reads back as written, so an
+// edit beside it is judged by what it changed alone and taken.
+func TestAnEditBesideAnEmptiedTaskWithNoParagraphIDIsTaken(t *testing.T) {
+	t.Parallel()
+	before, err := Parse("Intro.\n\n- [x] Task\n  - sub\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	EnsureBlockIDs(before)
+	emptied := before.Children[1].Children[0].Children[0]
+	emptied.Children = nil
+	emptied.Attrs.BlockID = Null[string]()
+	previous, err := Render(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := cloneNode(before)
+	after.Children[0].Children = []*Node{{Type: "text", Text: "Changed."}}
+	markdown, err := Render(after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "Changed.\n\n- [x] <!-- -->\n  - sub\n"; markdown != want {
+		t.Fatalf("the edit is written %q, want %q", markdown, want)
+	}
+	if verdict, err := RefuseMisreadStored(before, previous, after, markdown); err != nil || verdict.Refusal != nil {
+		t.Errorf("the edit beside the emptied task was refused: %v, %v", verdict.Refusal, err)
+	}
+	if misread, err := NewMisread(before, after); err != nil || misread != "" {
+		t.Errorf("the edit beside the emptied task reads back otherwise: %q, %v", misread, err)
 	}
 }
