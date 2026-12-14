@@ -610,7 +610,7 @@ jobs:
       - name: Check the change adds no time.Sleep to an in-scope Envoy test file
         if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' && fromJSON(inputs.ci-ok-changes).outputs.base != '') && (inputs.changes-result != 'success' || inputs.go_notices == 'true') }}
         env:
-          BASE: ${{ github.event_name == 'workflow_dispatch' && fromJSON(inputs.ci-ok-changes).outputs.base || steps.base.outputs.sha }}
+          BASE: ${{ github.event_name == 'workflow_dispatch' && fromJSON(inputs.ci-ok-changes).outputs.base || github.event.merge_group.base_sha }}
         run: .github/scripts/check-test-sleeps-since-base.sh
 
       # A plain step after the go-notices restore, which runs while the pool works: it writes only
