@@ -61,35 +61,111 @@ type checkpointRow struct {
 	AtMillis   int64  `json:"at_ms,string"`
 }
 
+const checkpointQuery = "SELECT stream,toString(covered_through) AS covered_through,toString(last_seen) AS last_seen,toString(toUnixTimestamp64Nano(last_seen_published_at)) AS last_seen_ns,toString(toUnixTimestamp64Milli(at)) AS at_ms FROM events.writer_checkpoint FINAL WHERE startsWith(stream, '" + streamName + "@') ORDER BY at DESC LIMIT 1 FORMAT JSONEachRow"
+
+// otherReplicaWait bounds the checkpoint read of each replica the writer does not write, so one
+// that hangs delays setup by that much and no more.
+const otherReplicaWait = 5 * time.Second
+
 // loadCheckpoint reads the newest checkpoint row of the replica the writer now writes.
 func (w *writer) loadCheckpoint(ctx context.Context) (checkpointRow, bool, error) {
-	var row checkpointRow
-	body, err := w.clickhouse.query(ctx, "SELECT stream,toString(covered_through) AS covered_through,toString(last_seen) AS last_seen,toString(toUnixTimestamp64Nano(last_seen_published_at)) AS last_seen_ns,toString(toUnixTimestamp64Milli(at)) AS at_ms FROM events.writer_checkpoint FINAL WHERE startsWith(stream, '"+streamName+"@') ORDER BY at DESC LIMIT 1 FORMAT JSONEachRow")
+	body, err := w.clickhouse.query(ctx, checkpointQuery)
 	if err != nil {
-		return row, false, err
+		return checkpointRow{}, false, err
 	}
-	if len(bytes.TrimSpace(body)) == 0 {
+	return decodeCheckpoint(body)
+}
+
+func decodeCheckpoint(body []byte) (checkpointRow, bool, error) {
+	var row checkpointRow
+	body = bytes.TrimSpace(body)
+	if len(body) == 0 {
 		return row, false, nil
 	}
-	if err := json.Unmarshal(bytes.TrimSpace(body), &row); err != nil {
+	if err := json.Unmarshal(body, &row); err != nil {
 		return row, false, fmt.Errorf("decode checkpoint: %w", err)
 	}
 	return row, true, nil
 }
 
-// readCheckpoint takes the store's newest checkpoint as the writer's own; with none, the writer
-// holds no checkpoint either.
+// readCheckpoint takes the checkpoint setup works from, and reports whether there is one. Its
+// stream is the one the writer holds from before a failure, or else that of the newest row any
+// reachable replica holds. The newest row of the replica the writer now writes sets the time a
+// later rollback is measured from and caps coverage at what that store vouches for: none of a
+// stream its newest row does not name. The held checkpoint can only lower that coverage; it and
+// every reachable replica's newest row of the stream can only raise last_seen. After a failover,
+// or at a start, the replica the writer writes can lag the one it last wrote, by some sequences or
+// by a whole stream, and its older row would hide sequences the writer saw. A lower coverage only
+// reads back more, and a wider gap is still a potential one. A replica that does not answer is
+// skipped, so the writer still starts with one replica down.
 func (w *writer) readCheckpoint(ctx context.Context) (bool, error) {
-	row, found, err := w.loadCheckpoint(ctx)
+	current, found, err := w.loadCheckpoint(ctx)
 	if err != nil {
 		return false, err
 	}
-	if !found {
-		w.checkpointAt = time.Time{}
-		return false, nil
+	rows := w.otherCheckpoints(ctx)
+	if found {
+		rows = append(rows, current)
 	}
-	w.stream, w.covered, w.lastSeen, w.lastSeenAt, w.checkpointAt = row.Stream, row.Covered, row.LastSeen, time.Unix(0, row.LastSeenNS).UTC(), time.UnixMilli(row.AtMillis)
+	held := w.stream != ""
+	if !held {
+		var newest checkpointRow
+		for _, row := range rows {
+			if row.AtMillis >= newest.AtMillis {
+				newest = row
+			}
+		}
+		if newest.Stream == "" {
+			w.covered, w.checkpointAt = 0, time.Time{}
+			return false, nil
+		}
+		w.stream, w.lastSeen, w.lastSeenAt = newest.Stream, 0, time.Time{}
+	}
+	switch {
+	case !found || current.Stream != w.stream:
+		w.covered = 0
+	case held:
+		w.covered = min(w.covered, current.Covered)
+	default:
+		w.covered = current.Covered
+	}
+	w.checkpointAt = time.Time{}
+	if found {
+		w.checkpointAt = time.UnixMilli(current.AtMillis)
+	}
+	for _, row := range rows {
+		if row.Stream == w.stream {
+			w.raiseLastSeen(row)
+		}
+	}
 	return true, nil
+}
+
+// otherCheckpoints reads the newest checkpoint row of each replica the writer does not write,
+// skipping one that does not answer within otherReplicaWait. It moves the writer to no replica.
+func (w *writer) otherCheckpoints(ctx context.Context) []checkpointRow {
+	var rows []checkpointRow
+	for i, replica := range w.clickhouse.urls {
+		if i == w.clickhouse.current {
+			continue
+		}
+		readCtx, cancel := context.WithTimeout(ctx, otherReplicaWait)
+		body, err := w.clickhouse.send(readCtx, replica, nil, []byte(checkpointQuery))
+		cancel()
+		if err != nil {
+			continue
+		}
+		if row, ok, err := decodeCheckpoint(body); err == nil && ok {
+			rows = append(rows, row)
+		}
+	}
+	return rows
+}
+
+func (w *writer) raiseLastSeen(row checkpointRow) {
+	if row.LastSeen > w.lastSeen {
+		w.lastSeen, w.lastSeenAt = row.LastSeen, time.Unix(0, row.LastSeenNS).UTC()
+	}
 }
 
 // checkStore refuses to go on when the store holds an older checkpoint than the newest the writer
@@ -110,9 +186,9 @@ func (w *writer) checkStore(ctx context.Context) error {
 }
 
 // setup runs at start and after every failure: it reads the checkpoint from the replica the
-// writer now writes, records a restore or recreation of the stream, creates the durable when it
-// is gone, and reads back what the durable acknowledged past the checkpoint's coverage, which a
-// store restored from a backup no longer holds.
+// writer now writes (readCheckpoint), records a restore or recreation of the stream, creates the
+// durable when it is gone, and reads back what the durable acknowledged past the checkpoint's
+// coverage, which a store restored from a backup no longer holds.
 func (w *writer) setup(ctx context.Context) error {
 	found, err := w.readCheckpoint(ctx)
 	if err != nil {
@@ -140,18 +216,21 @@ func (w *writer) setup(ctx context.Context) error {
 			return err
 		}
 	} else {
-		w.stream, w.covered = checkpointKey(id), 0
+		covered := uint64(0)
 		// With no durable this is the first start, which covers what expired before it. A durable
 		// with no checkpoint acknowledged messages the store holds no record of, so all it passed
 		// is read back.
 		if _, err := w.js.ConsumerInfo(streamName, natsgrant.EventStoreDurable, nats.Context(ctx)); errors.Is(err, nats.ErrConsumerNotFound) {
 			if info.State.FirstSeq > 0 {
-				w.covered = info.State.FirstSeq - 1
+				covered = info.State.FirstSeq - 1
 			}
 		} else if err != nil {
 			return err
 		}
-		if err := w.storeCheckpoint(ctx, w.covered, info.State.LastSeq, info.State.LastTime); err != nil {
+		// The writer holds a checkpoint only once one is stored.
+		w.stream = checkpointKey(id)
+		if err := w.storeCheckpoint(ctx, covered, info.State.LastSeq, info.State.LastTime); err != nil {
+			w.stream = ""
 			return err
 		}
 	}
@@ -211,13 +290,18 @@ func (w *writer) reset(ctx context.Context, info *nats.StreamInfo, reason string
 	if err != nil {
 		return err
 	}
-	covered := uint64(0)
+	covered, held := uint64(0), w.stream
 	if key := checkpointKey(id); key != w.stream {
 		w.stream = key
 	} else if first := info.State.FirstSeq; first > 0 {
 		covered = min(w.covered, first-1)
 	}
-	return w.storeCheckpoint(ctx, covered, info.State.LastSeq, info.State.LastTime)
+	if err := w.storeCheckpoint(ctx, covered, info.State.LastSeq, info.State.LastTime); err != nil {
+		// Until the new position is stored, the held checkpoint stays the old stream's.
+		w.stream = held
+		return err
+	}
+	return nil
 }
 
 // readBack stores each captured message from past the checkpoint's coverage through the

@@ -25,10 +25,12 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// notificationStream creates the notification stream with persistent id id.
+// notificationStream creates the notification stream with persistent id id. In memory: a file
+// stream deleted and created again at once under its name sometimes fails to create its store
+// ("error creating store for stream"), as two recreation tests did in 2 of 180 runs under -race.
 func notificationStream(t *testing.T, js nats.JetStreamContext, id string) {
 	t.Helper()
-	if _, err := js.AddStream(&nats.StreamConfig{Name: streamName, Subjects: []string{"notifications.>"}, Storage: nats.FileStorage, Metadata: map[string]string{bus.StreamIDMetadataKey: id}}); err != nil {
+	if _, err := js.AddStream(&nats.StreamConfig{Name: streamName, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage, Metadata: map[string]string{bus.StreamIDMetadataKey: id}}); err != nil {
 		t.Fatal(err)
 	}
 }

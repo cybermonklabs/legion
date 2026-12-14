@@ -93,6 +93,64 @@ func TestStoreRestoredUnderARunningWriterIsReadBack(t *testing.T) {
 	}
 }
 
+// The running writer has covered b-3 and b-4 when the store is restored to a backup that covers
+// only a-2. The writer's own checkpoint is ahead of the store's, and the store's coverage must win:
+// the two messages the restore took back are read back.
+func TestRestoreBelowTheRunningWritersCoverageIsReadBack(t *testing.T) {
+	url := testnats.URL(t)
+	nc := testnats.Connect(t, url)
+	defer nc.Close()
+	js, err := nc.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	notificationStream(t, js, "below-coverage")
+	tables := newFakeTables()
+	_, server := serveReplica(t, tables)
+	ctx := context.Background()
+	w := stepWriter(t, js, url, server)
+	if err := w.setup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	sub, err := js.PullSubscribe("", "", nats.Bind(streamName, "event-store"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	storeAndCover := func(payloads ...string) {
+		t.Helper()
+		publishAll(t, js, "notifications.legion.p.state", payloads...)
+		msgs, err := sub.Fetch(len(payloads), nats.MaxWait(5*time.Second))
+		if err != nil || len(msgs) != len(payloads) {
+			t.Fatalf("fetched %d of %d: %v", len(msgs), len(payloads), err)
+		}
+		if err := w.insertAndAck(ctx, msgs); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.checkCoverage(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	storeAndCover("a-1", "a-2")
+	backup := tables.copy()
+	storeAndCover("b-3", "b-4")
+	if w.covered != 4 {
+		t.Fatalf("the writer covers through %d before the restore, want 4: the case judges nothing", w.covered)
+	}
+	tables.restore(backup)
+	if err := w.checkCoverage(ctx); !errors.Is(err, errStoreBehind) {
+		t.Fatalf("coverage check after the restore: %v, want the store found behind", err)
+	}
+	if err := w.setup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := tables.raws(), map[string]int{"a-1": 1, "a-2": 1, "b-3": 1, "b-4": 1}; !maps.Equal(got, want) {
+		t.Fatalf("stored rows = %v, want %v; coverage %d", got, want, tables.checkpoint().Covered)
+	}
+	if gaps := tables.gapList(); len(gaps) != 0 {
+		t.Fatalf("gaps = %v, want none: the stream holds every message", gaps)
+	}
+}
+
 // A restore can leave Keeper the block of the batch that first stored the rows it took back; the
 // read-back stores them again all the same.
 func TestReadBackAfterARestoreThatKeepsBlockHistoryStoresTheRows(t *testing.T) {

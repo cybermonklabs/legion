@@ -30,8 +30,8 @@ const (
 )
 
 // clickhouse sends each request to one replica and moves to the next one, in order, after any
-// failure. The writer then reads its checkpoint from the replica it writes, so a lagging replica
-// cannot hand it a checkpoint ahead of that replica's rows.
+// failure. The writer takes its coverage from the replica it writes, so a lagging replica cannot
+// hand it coverage ahead of that replica's rows (readCheckpoint).
 type clickhouse struct {
 	urls           []string
 	current        int

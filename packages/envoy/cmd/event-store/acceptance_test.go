@@ -86,6 +86,7 @@ type acceptanceProxy struct {
 	reached chan struct{}
 	release chan struct{}
 	last    int
+	served  [2]int
 }
 
 func (p *acceptanceProxy) set(mode string) <-chan struct{} {
@@ -106,11 +107,19 @@ func (p *acceptanceProxy) retarget(replica int, target *url.URL) {
 	p.targets[replica] = target
 }
 
-// lastReplica is the replica the writer sent its latest request to.
+// lastReplica is the replica the writer sent its latest insert to: the one it writes. Setup also
+// reads the other replica's checkpoint.
 func (p *acceptanceProxy) lastReplica() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.last
+}
+
+// servedBy is how many requests the writer has sent to replica.
+func (p *acceptanceProxy) servedBy(replica int) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.served[replica]
 }
 
 func (p *acceptanceProxy) replica(index int) http.Handler {
@@ -169,17 +178,20 @@ func (o *caseOutput) close() {
 }
 
 func (p *acceptanceProxy) serve(index int, w http.ResponseWriter, r *http.Request) {
-	p.mu.Lock()
-	mode, ch, release, endpoint := p.mode, p.reached, p.release, *p.targets[index]
-	p.last = index
-	p.mu.Unlock()
 	query := r.URL.Query().Get("query")
 	isBus := strings.HasPrefix(query, "INSERT INTO events.bus ")
+	p.mu.Lock()
+	mode, ch, release, endpoint := p.mode, p.reached, p.release, *p.targets[index]
+	if strings.HasPrefix(query, "INSERT ") {
+		p.last = index
+	}
+	p.served[index]++
+	p.mu.Unlock()
 	if mode == "refuse-bus" && isBus {
 		http.Error(w, "insert refused", http.StatusServiceUnavailable)
 		return
 	}
-	if mode == "before" && isBus {
+	if (mode == "before" || mode == "before-refuse") && isBus {
 		select {
 		case ch <- struct{}{}:
 		default:
@@ -187,6 +199,9 @@ func (p *acceptanceProxy) serve(index int, w http.ResponseWriter, r *http.Reques
 		select {
 		case <-r.Context().Done():
 		case <-release:
+		}
+		if mode == "before-refuse" {
+			http.Error(w, "held insert refused", http.StatusServiceUnavailable)
 		}
 		return
 	}
@@ -836,6 +851,48 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 		t.Fatalf("restore gap count: %s", got)
 	}
 	caseLogf("stream restore: replayed messages once, new-4..6 stored once, gap %s 4..5 for the unstored messages; duration %s", newKey, time.Since(caseStart))
+
+	// The writer writes its checkpoint past a message to the first replica, whose insert of it then
+	// fails, and fails over to the second, which fetches no checkpoint from the first: it lags at the
+	// checkpoint before that message, as a replica behind on replication does. The stream is
+	// recreated while setup cannot read it. The message, seen and never stored, needs a gap row.
+	caseStart = beginCase("lagging-failover")
+	restartCovered()
+	lagged := replicas[1]
+	mustQuery(lagged, "SYSTEM SYNC REPLICA events.writer_checkpoint")
+	t.Cleanup(func() { _, _ = query(lagged, "SYSTEM START FETCHES events.writer_checkpoint") })
+	mustQuery(lagged, "SYSTEM STOP FETCHES events.writer_checkpoint")
+	boundary = p.set("before-refuse")
+	publishOn("notifications.legion.test.state", "unstored-before-failover")
+	unstored := lastSeq()
+	waitSignal(boundary)
+	waitFor("the unstored message seen on the first replica", 30*time.Second, func() bool { return checkpoint(replicas[0], "last_seen") == unstored })
+	lagSeen := checkpoint(lagged, "last_seen")
+	if lagSeen >= unstored {
+		t.Fatalf("lag control: the second replica's checkpoint has last_seen %d, not behind %d", lagSeen, unstored)
+	}
+	if err = js.DeleteStream(streamName); err != nil {
+		t.Fatal(err)
+	}
+	servedBefore := p.servedBy(1)
+	p.set("")
+	waitFor("the writer's failover to the second replica", 30*time.Second, func() bool { return p.servedBy(1) > servedBefore })
+	if _, err = js.AddStream(&nats.StreamConfig{Name: streamName, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage, Metadata: map[string]string{bus.StreamIDMetadataKey: "lagging-replacement"}}); err != nil {
+		t.Fatal(err)
+	}
+	publishOn("notifications.legion.test.state", "after-lagging-failover")
+	waitFor("the recreated stream captured on the second replica", 60*time.Second, func() bool { return countWhere(lagged, "raw = 'after-lagging-failover'") == "1" })
+	mustQuery(lagged, "SYSTEM START FETCHES events.writer_checkpoint")
+	laggedGap := fmt.Sprintf("stream='%s' AND first_seq=%d AND last_seq=%d AND reason='%s'", newKey, unstored, unstored, reasonRecreated)
+	waitFor("the unstored message's gap on both replicas", 60*time.Second, func() bool {
+		for _, endpoint := range replicas {
+			if v, e := query(endpoint, "SELECT count() FROM events.gaps FINAL WHERE "+laggedGap); e != nil || v != "1" {
+				return false
+			}
+		}
+		return true
+	})
+	caseLogf("lagging failover: the writer failed over to a replica whose checkpoint had last_seen %d, below %d; gap %s %d..%d; duration %s", lagSeen, unstored, newKey, unstored, unstored, time.Since(caseStart))
 
 	// Every message every case published once is one row, under one key.
 	beginCase("exactly-once")
