@@ -5360,10 +5360,11 @@ names. The sealed fixture's names 16 GiB: under it, the head's background build 
 indexes grew past the container's limit and PostgreSQL was killed, and autovacuum, which takes
 `maintenance_work_mem`, could grow the same way. The server raises each of its own concurrent
 index builds to 1 GiB (`pgmigrate.IndexBuildMaintenanceWorkMem`), as it does in production. Every
-start also passes production's I/O settings (`ST_IO_SETTINGS`): its Cloud SQL instance sets none,
-so it runs Cloud SQL's documented defaults, whose `effective_io_concurrency` (1) and
-`maintenance_io_concurrency` (10) are not PostgreSQL 18's (16 each); `postgres-settings.json`
-records them. The Job limit is computed, in MiB, as, at 384 MiB of `shared_buffers`:
+start also passes production's I/O settings (`ST_IO_SETTINGS`), as production's `pg_settings`
+reads them: PostgreSQL 18's own values, `io_method` worker, `io_workers` 3, `effective_io_concurrency`
+16, `maintenance_io_concurrency` 16 and `io_combine_limit` 128 kB, not the lower values Cloud SQL's
+documentation lists; `postgres-settings.json` records them. The Job limit is computed, in MiB, as,
+at 384 MiB of `shared_buffers`:
 
 ```
 shared_buffers                                       384

@@ -1080,12 +1080,13 @@ st_r3_reading() {
 ST_MAINTENANCE_WORK_MEM=64MB
 
 # ST_IO_SETTINGS are production's settings of PostgreSQL 18's reads, which decide how long a cold
-# read waits behind the other cold readers. Its Cloud SQL instance sets none of them, so it runs
-# Cloud SQL's documented defaults, two of which are not PostgreSQL 18's: effective_io_concurrency 1
-# (PostgreSQL's 16) and maintenance_io_concurrency 10 (PostgreSQL's 16); io_combine_limit is no
-# Cloud SQL flag and keeps PostgreSQL's. Every start passes them, so both arms read as production
-# does whatever the cluster's files name, and postgres-settings.json records them.
-ST_IO_SETTINGS="-c io_method=worker -c io_workers=3 -c effective_io_concurrency=1 -c maintenance_io_concurrency=10 -c io_combine_limit=128kB"
+# read waits behind the other cold readers. Production's pg_settings reads PostgreSQL 18's own
+# values for each of them, not the lower effective_io_concurrency and maintenance_io_concurrency
+# that Cloud SQL's documentation lists: io_method worker, io_workers 3, effective_io_concurrency 16,
+# maintenance_io_concurrency 16 and io_combine_limit 16 blocks (128kB). Every start passes them, so
+# both arms read as production does whatever the cluster's files name, and postgres-settings.json
+# records them.
+ST_IO_SETTINGS="-c io_method=worker -c io_workers=3 -c effective_io_concurrency=16 -c maintenance_io_concurrency=16 -c io_combine_limit=128kB"
 
 # st_postgres_start: initdb where --dir holds no cluster yet, writing the recipe's settings, and
 # start it. A --shared-buffers given is passed to the server at every start (-c), so it holds on a
