@@ -44,7 +44,8 @@
 -- holds that issue's key.
 --
 -- The insert of a controller notice of the project's own of a kill of one of the controller's
--- programs (outbox kind controller_notice, its issue the project's key, its payload's kind
+-- programs (outbox kind controller_notice, its issue the key of the transaction's own project,
+-- which legion_take_trees names in its fence as `project:<P>`, its payload's kind
 -- memory-guard-kill) is a row of no tree that every transaction may write, as a state kind's row
 -- is: its one writer (workflow's controllerMemoryGuardKill) inserts one for each kill and never
 -- folds it into another, and the one read that folds controller notices (record's
@@ -185,7 +186,8 @@ begin
   if again is distinct from roots then
     raise exception using errcode = 'LGT02', message = format('legion tree scope moved from %s to %s while its barriers and keys were taken', roots, again);
   end if;
-  perform set_config('legion.fence', 'trees:' || array_to_string(roots, ',') || ';issues:' || array_to_string(coalesce(p_issue_keys, '{}'), ','), true);
+  perform set_config('legion.fence', 'trees:' || array_to_string(roots, ',') || ';issues:' || array_to_string(coalesce(p_issue_keys, '{}'), ',')
+    || ';project:' || upper(p_project), true);
 end $$;
 
 create function legion_take_exclusive(p_project text, p_projects text[]) returns void language plpgsql as $$
@@ -208,6 +210,7 @@ declare
   keys text[] := '{}';
   projects text[];
   part text;
+  own text;
   rec jsonb;
   tree text;
   project text;
@@ -225,6 +228,8 @@ begin
         held := string_to_array(substr(part, length('trees:') + 1), ',');
       elsif starts_with(part, 'issues:') then
         keys := string_to_array(substr(part, length('issues:') + 1), ',');
+      elsif starts_with(part, 'project:') then
+        own := substr(part, length('project:') + 1);
       end if;
     end loop;
   end if;
@@ -234,7 +239,7 @@ begin
       continue;
     end if;
     if tg_op = 'INSERT' and tg_table_name = 'outbox' and rec->>'kind' = 'controller_notice'
-        and strpos(rec->>'issue', '-') = 0 and rec->'payload'->>'kind' = 'memory-guard-kill' then
+        and upper(rec->>'issue') = own and rec->'payload'->>'kind' = 'memory-guard-kill' then
       continue;
     end if;
     tree := case tg_argv[0]
