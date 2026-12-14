@@ -124,7 +124,8 @@
 //     accepted: it may come before the publish's result, which then finds no notice and only leaves
 //     Pending.
 //   - A refused start at the branch tells the owner once per invocation (Inv.RefusalTold), under the
-//     notice id refused:<task>:<invocation>.
+//     notice id refused:<agent>/<task>:<invocation>, so two agents' tasks of one id each tell their
+//     own owner.
 //   - A task's Deadline is not cleared when it goes back to the queue: the alarm reads every
 //     Deadline after Now, and each expiry reads its row's phase again.
 //   - A news-only task is ignored while the agent holds any task that is not news-only, withdrawn

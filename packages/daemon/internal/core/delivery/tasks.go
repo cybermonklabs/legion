@@ -156,8 +156,8 @@ func (st *stepping) prepared(ev Prepared) {
 	case PrepareRefused:
 		u.SendAt = st.s.Now + st.l.ProbeInterval
 		if !u.Inv.RefusalTold {
-			st.addNotice("refused:"+u.ID+":"+strconv.FormatInt(u.Inv.ID, 10), st.s.Sessions[si].Facts.Owner, "",
-				"the working copy holds work; its start at the branch was refused", false)
+			id := "refused:" + deliverSubject(u.Agent, u.ID) + ":" + strconv.FormatInt(u.Inv.ID, 10)
+			st.addNotice(id, st.s.Sessions[si].Facts.Owner, "", "the working copy holds work; its start at the branch was refused", false)
 			u.Inv.RefusalTold = true
 		}
 	}

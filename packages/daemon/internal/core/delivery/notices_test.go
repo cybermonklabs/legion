@@ -292,7 +292,7 @@ func notices() []sequence {
 
 	// The refused-start case: the architect is ready beside agentA.
 	refusedStart := with(preparingA(), func(s *State) { s.Sessions = append([]Session{architect()}, s.Sessions...) })
-	const refusedNotice = "refused:" + taskA + ":1"
+	const refusedNotice = "refused:" + agentA + "/" + taskA + ":1"
 	const refusedCause = "the working copy holds work; its start at the branch was refused"
 	refused := with(refusedStart, func(s *State) {
 		s.Now, s.LastEffect, s.LastSeq, s.LastEpisode, s.Alarm = 2300, 8, 2, 2, 2300+30_000
@@ -346,6 +346,80 @@ func notices() []sequence {
 		u := &s.Tasks[0]
 		u.Phase, u.Effect, u.SendAt = TaskQueued, 0, 2400+60_000
 		s.Pending = nil
+	})
+
+	// The two-refusals case: agentA (owned by the architect, who is up) and agentB (owned by an
+	// architect with no session) each prepare a start at the branch, for a task of bTask's id.
+	const ownerB = "LEG-2/architect"
+	refusalPair := func(bTask string) State {
+		a := idle(agentA, "implementer", 1)
+		a.Told = Work{Busy: true, Owes: true}
+		b := idle(agentB, "tester", 1)
+		b.Facts.Owner, b.Facts.Owners, b.Told = ownerB, []string{ownerB}, Work{Busy: true, Owes: true}
+		preparing := func(agent, id, role string, seq int64, effect core.EffectID) Task {
+			return Task{ID: id, Agent: agent, Seq: seq, Run: runA, Role: role, Entry: 1, Assignment: startAtAssignment(),
+				Phase: TaskPreparing, Inv: Invocation{ID: 1, Launch: 1, Rendered: true, Digest: "d1"}, Effect: effect}
+		}
+		return State{Now: 2300, LastEffect: 5, LastSeq: 2, LastEpisode: 2, Sessions: []Session{architect(), a, b},
+			Tasks: []Task{preparing(agentA, taskA, "implementer", 1, 4), preparing(agentB, bTask, "tester", 2, 5)},
+			Owed: []Owed{owedDeliver(taskA, 1, taskA), {Kind: KindDeliver, Subject: deliverSubject(agentB, bTask), Episode: 2,
+				Carrier: deliverSubject(agentB, bTask)}},
+			Pending: []Pending{{ID: 4, Kind: EffectPrepare}, {ID: 5, Kind: EffectPrepare}}}
+	}
+	refusalOf := func(agent, task string) string { return "refused:" + agent + "/" + task + ":1" }
+	aRefused := func(bTask string) State {
+		return with(refusalPair(bTask), func(s *State) {
+			s.Now, s.LastEffect, s.LastSeq, s.LastEpisode, s.Alarm = 2400, 9, 3, 3, 2400+30_000
+			s.Sessions[1].Seen, s.Sessions[1].Told = obs(1, 1), Work{Owes: true, Quiet: true}
+			u := &s.Tasks[0]
+			u.Phase, u.Effect, u.SendAt, u.Inv.RefusalTold = TaskQueued, 0, 2400+30_000, true
+			s.Notices = []Notice{{ID: refusalOf(agentA, taskA), To: owner, Seq: 3, Route: owner, Phase: NoticePublishing,
+				Attempts: 1, Attempt: Attempt{N: 1, Recipient: owner, Launch: 1, Effect: 7}, Cause: refusedCause}}
+			s.Owed = append(s.Owed, Owed{Kind: KindNotice, Subject: refusalOf(agentA, taskA), Episode: 3})
+			s.Pending = []Pending{{ID: 5, Kind: EffectPrepare}, {ID: 7, Kind: EffectPublish}}
+		})
+	}
+	bRefused := func(bTask string) State {
+		return with(aRefused(bTask), func(s *State) {
+			s.Now, s.LastEffect, s.LastSeq, s.LastEpisode = 2500, 11, 4, 4
+			s.Sessions[2].Seen, s.Sessions[2].Told = obs(1, 1), Work{Owes: true, Quiet: true}
+			u := &s.Tasks[1]
+			u.Phase, u.Effect, u.SendAt, u.Inv.RefusalTold = TaskQueued, 0, 2500+30_000, true
+			s.Notices = append(s.Notices, Notice{ID: refusalOf(agentB, bTask), To: ownerB, Seq: 4, Route: operator,
+				Phase: NoticeWaiting, Cause: refusedCause})
+			s.Owed = append(s.Owed, Owed{Kind: KindNotice, Subject: refusalOf(agentB, bTask), Episode: 4})
+			s.Pending = []Pending{{ID: 7, Kind: EffectPublish}}
+		})
+	}
+	refusalsSteps := func(bTask string) []step {
+		publishA := publish(7, refusalOf(agentA, taskA), 1, owner, 1)
+		publishA.Publish.Cause = refusedCause
+		return []step{
+			{NewPrepared(2400, Prepared{Effect: 4, Obs: obs(1, 1), Outcome: PrepareRefused}), aRefused(bTask), []Effect{
+				openNotice(6, refusalOf(agentA, taskA), 3, owner), publishA, work(8, agentA, Work{Owes: true, Quiet: true}),
+				alarm(9, 2400+30_000)}},
+			{NewPrepared(2500, Prepared{Effect: 5, Obs: obs(1, 1), Outcome: PrepareRefused}), bRefused(bTask), []Effect{
+				openNotice(10, refusalOf(agentB, bTask), 4, ownerB), work(11, agentB, Work{Owes: true, Quiet: true})}},
+		}
+	}
+	aCarried := with(bRefused(taskA), func(s *State) {
+		s.Now, s.LastEffect = 2600, 13
+		s.Notices = s.Notices[1:]
+		s.Owed = append(s.Owed[:2:2], s.Owed[3])
+	})
+	bothReprepared := with(aCarried, func(s *State) {
+		s.Now, s.LastEffect, s.Alarm = 2500+30_000, 18, 0
+		s.Sessions[1].Told, s.Sessions[2].Told = Work{Busy: true, Owes: true}, Work{Busy: true, Owes: true}
+		s.Tasks[0].Phase, s.Tasks[0].Effect = TaskPreparing, 14
+		s.Tasks[1].Phase, s.Tasks[1].Effect = TaskPreparing, 15
+		s.Pending = []Pending{{ID: 7, Kind: EffectPublish}, {ID: 14, Kind: EffectPrepare}, {ID: 15, Kind: EffectPrepare}}
+	})
+	bRefusedAgain := with(bothReprepared, func(s *State) {
+		s.Now, s.LastEffect, s.Alarm = 2600+30_000, 20, 2600+60_000
+		s.Sessions[2].Seen, s.Sessions[2].Told = obs(1, 2), Work{Owes: true, Quiet: true}
+		u := &s.Tasks[1]
+		u.Phase, u.Effect, u.SendAt = TaskQueued, 0, 2600+60_000
+		s.Pending = s.Pending[:2]
 	})
 
 	return []sequence{
@@ -537,6 +611,27 @@ func notices() []sequence {
 				{NewPrepared(2400+30_000, Prepared{Effect: 11, Obs: obs(1, 3), Outcome: PrepareRefused}), refusedAfterCarry,
 					[]Effect{work(14, agentA, Work{Owes: true, Quiet: true}), alarm(15, 2400+60_000)}},
 			},
+		},
+		{
+			name: "two agents' refused starts for one task id each tell their own owner, and the second refusal after the " +
+				"first owner's carriage still owes the other's notice",
+			control: "the refusal notice's id names the task and invocation but no agent, so agentB's refusal adds no " +
+				"notice and still marks its refusal told",
+			start: refusalPair(taskA),
+			steps: append(refusalsSteps(taskA),
+				step{NewNoticeShown(2600, NoticeShown{Agent: owner, Launch: 1, Notice: refusalOf(agentA, taskA), Attempt: 1}),
+					aCarried, []Effect{{ID: 12, Kind: EffectClose, Close: core.Close{Kind: KindNotice, Subject: refusalOf(agentA, taskA),
+						Episode: 3, Outcome: "carried"}}, carried(13, refusalOf(agentA, taskA), owner, 1)}},
+				step{NewTick(2500 + 30_000), bothReprepared, []Effect{prepare(14, agentA, 1, taskA, 1), prepare(15, agentB, 1, taskA, 1),
+					work(16, agentA, Work{Busy: true, Owes: true}), work(17, agentB, Work{Busy: true, Owes: true}), alarm(18, 0)}},
+				step{NewPrepared(2600+30_000, Prepared{Effect: 15, Obs: obs(1, 2), Outcome: PrepareRefused}), bRefusedAgain,
+					[]Effect{work(19, agentB, Work{Owes: true, Quiet: true}), alarm(20, 2600+60_000)}}),
+		},
+		{
+			name:    "two agents' refused starts for different task ids each tell their own owner",
+			control: "the refusal notice's id names the invocation alone, so the second task's refusal adds no notice",
+			start:   refusalPair(taskB),
+			steps:   refusalsSteps(taskB),
 		},
 	}
 }
