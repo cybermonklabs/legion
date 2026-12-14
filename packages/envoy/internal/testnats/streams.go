@@ -792,10 +792,7 @@ func (r infoRead[T]) String() string { return fmt.Sprintf("%s (%v)", r.describe(
 // wait and is returned as it came. The wait's one bound is the test's deadline (until).
 func AwaitReply(t testing.TB, what string, send func(time.Duration) error) error {
 	t.Helper()
-	return until(t, boundOf(t), what+" to be answered", func() (error, bool) {
-		err := send(readWait)
-		return err, !readLost(err)
-	})
+	return send(readWait)
 }
 
 // awaitInfo reads an info, until the end of a wait on a server's own fact (until, testDeadline),
