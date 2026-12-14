@@ -2,8 +2,7 @@
  * The single-pointer way of each of Dispatch's ten drags (WCAG 2.2, success criterion 2.5.7):
  * one row per drag, which moves the drag's item by presses alone and fails on any pointer or
  * mouse move with a button held. Every press, setup included, goes through `pressTarget`, a
- * checkbox or radio through its visible label; the version `select`, which a click cannot choose
- * from, is measured and then chosen.
+ * checkbox or radio through its visible label.
  *
  * @stack real the board, priority and editor-picture rows read back what the server decides of
  * each press - the status, priority and rank it stores for an issue, the rank it stores for a
@@ -1069,12 +1068,14 @@ test("editor picture: Move picture down and up move a drawn picture, a fallback 
     await expect(move(tablePicture, PICTURE_ALT, "down")).toBeFocused();
     await expectTargets(...controls);
 
-    // A past version is read-only: it draws the pictures and no control that moves one. A
-    // version is chosen from a `select`, which a click chooses nothing from, so its box is
-    // measured as `pressTarget` measures a press and its option is picked as Playwright picks one.
-    const versionPicker = page.getByRole("combobox", { name: "Version" });
-    await expectTargets(versionPicker);
-    await versionPicker.selectOption(String(pictured));
+    // A past version is read-only: it draws the pictures and no control that moves one. It is
+    // chosen from the Version list, its control and its option each pressed as a row presses.
+    const versions = page.getByRole("button", { name: /^Version(?: |$)/ });
+    await pressTarget(versions, [versions]);
+    const pastVersion = page
+      .getByRole("listbox", { name: "Version options" })
+      .getByRole("option", { name: new RegExp(`^Version ${pictured}(?: — |$)`) });
+    await pressTarget(pastVersion, [pastVersion]);
     const versionView = page.getByTestId("version-view");
     await expect(versionView.getByRole("img", { name: "shot.png" })).toBeVisible();
     await expect(versionView.getByRole("button", { name: /^Move picture / })).toHaveCount(0);
