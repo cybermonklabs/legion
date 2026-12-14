@@ -7,4 +7,4 @@ body: |-
   optional open.
 time: 2026-12-14T10:19:48Z
 custom:
-  Issue: INFRA-7964
+  Issue: pr9506

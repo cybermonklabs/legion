@@ -9,4 +9,4 @@ body: |-
   newer "Keep the hold" answer withdraws the order.
 time: 2026-12-14T10:19:49Z
 custom:
-  Issue: INFRA-7964
+  Issue: pr9506

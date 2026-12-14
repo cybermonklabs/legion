@@ -6,4 +6,4 @@ body: |-
   land-mode stacked layer whose base is not yet the default branch.
 time: 2026-12-14T10:19:48Z
 custom:
-  Issue: INFRA-7964
+  Issue: pr9506

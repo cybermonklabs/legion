@@ -7,4 +7,4 @@ body: |-
   each day's queue writes is read at GET /api/v2/merge-bot/journal.
 time: 2026-12-14T10:19:48Z
 custom:
-  Issue: INFRA-7964
+  Issue: pr9506
