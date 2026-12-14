@@ -5,7 +5,9 @@ body: |-
   Redo, peer updates and priority description saves keep that boundary, while genuinely inline
   multiline HTML stays inline. Emptying inserted words preserves an earlier authored blank, and
   composed text keeps its authorship and chosen formatting. The editor's local history also maps a
-  correction appended to Undo or Redo across the remaining history.
+  correction appended to Undo or Redo across the remaining history. A priority description whose
+  server reading is inexact is drawn read-only after composition ends, also when a save made during
+  the composition had landed.
 time: 2026-12-13T12:40:00Z
 custom:
     Issue: html-block-prefix

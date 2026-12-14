@@ -705,6 +705,16 @@ export function PriorityDescription({
     seen.current = description;
     const current = held.current;
     if (current === undefined) return;
+    // A write that landed while the reader composed holds the access it found (`applyAccess`)
+    // only for the text it superseded. The access effect above runs only when the flags change,
+    // so a new text with the same flags as the superseded one ends that hold here, before it is
+    // drawn; with no hold, applied access already equals the latest and nothing is applied.
+    if (
+      !protect(current, latest, setFailure) &&
+      (current.applied.writes !== latest.current.writes ||
+        current.applied.unreadable !== latest.current.unreadable)
+    )
+      applyAccess(current, latest.current);
     observe(current, latest, setFailure);
   }, [description]);
 

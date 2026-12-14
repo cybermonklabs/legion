@@ -593,6 +593,54 @@ for (const readOwn of [false, true]) {
   );
 }
 
+test.each(["commit", "cancel"] as const)(
+  "an unreadable answer after a write that landed during composition makes the editor read-only once settled at %s",
+  async (end) => {
+    const base = "Base.\n";
+    const page = described(base);
+    const answer = page.answering();
+    const { box, handle } = await page.editor();
+    await onFakeClock(async () => {
+      beginComposition(handle);
+      await composeText(handle, " Local.");
+      await jump(SAVE_AFTER_MS);
+      await answer(0, "landed");
+      page.rerender("Base. Local.\n", true, asText("Base. Local.\n"), false);
+      await composeText(handle, " More.");
+      await jump(SAVE_AFTER_MS);
+      await answer(1, "landed");
+      await endComposition(page, handle, end, "Base. Local.\n", asText("Base. Local.\n"), false);
+      expectAppliedAccess(page, box, true);
+      const written = String(page.onSave.mock.calls.at(-1)?.[0]);
+      await act(async () => {
+        page.rerender(written, true, asText(written), false);
+        await settle();
+      });
+      expectAppliedAccess(page, box, false, true);
+      page.view.unmount();
+    });
+  }
+);
+
+test("with no landed write holding access, a new unreadable text draws as on main", async () => {
+  const page = described("First.\n", true, asText("First.\n"), false);
+  const { box } = await page.editor();
+  await act(async () => {
+    await settle();
+  });
+  expectAppliedAccess(page, box, false, true);
+  const before = page.events.length;
+  await act(async () => {
+    page.rerender("Second.\n", true, asText("Second.\n"), false);
+    await settle();
+  });
+  // Main's sequence for a new text whose access flags match: no hold, so no access is applied.
+  expect(page.events.slice(before).map((event) => event.kind)).toEqual(["reading", "update"]);
+  drawsReading(box, "Second.\n");
+  expectAppliedAccess(page, box, false, true);
+  page.view.unmount();
+});
+
 test.each(["cancel", "pagehide", "unmount"] as const)(
   "empty preparation holds one due save and orders cleanup, access, latest arrival and save at %s",
   async (end) => {
