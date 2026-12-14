@@ -162,10 +162,16 @@ func r4PreparedSendArchSync(t *testing.T, obs *r4Observation, answer string, s *
 	case "page":
 		path = "/api/v2/projects/" + r4PreparedArchFailProject + "/architecture-syncs"
 	}
+	before := r4PreparedArchCatalog(t, s, "architecture_sources")
 	win := identifierTimeWindow{Start: time.Now()}
 	ans := s.call(t, credPersonalPerson, http.MethodPost, path, "", header)
 	win.End = time.Now()
 	r4PreparedObserveAnswer(obs, answer, http.MethodPost, ans, win)
+	// A kept replay answers the stored answer, whose last_sync_at the first send's failure record
+	// wrote (architecture's recordFailure); the replay writes none.
+	r4PreparedArchRememberWrites(t, obs, s, answer, win, before, r4PreparedArchWatch{
+		table: "architecture_sources", selectors: map[string]any{"project_key": r4PreparedArchFailProject}, columns: []string{"last_sync_at"},
+	})
 	r4PreparedObserveSources(t, obs, s)
 	return ans
 }
@@ -205,10 +211,13 @@ func r4PreparedObserveArchFailure(t *testing.T, obs *r4Observation, s *r4Prepare
 // r4PreparedArchFailView is B's observation as H's contract expects it where H appends no event
 // for source A: the event B appended for it, its publication and its id in every answer's
 // write_recipients are left out, and nothing else changes. It is a comparison-only view; B's
-// stored rows are not touched.
+// stored rows are not touched. The view takes a role of its own, so each kept event id carries
+// the source B's catalog gave it at the index it now stands at, not the source of the id that
+// stood there in B's answer.
 func r4PreparedArchFailView(t *testing.T, base *r4Observation) *r4Observation {
 	t.Helper()
 	view := *base
+	view.Role = base.Role + "|without source A's event"
 	view.Tables = map[string][]r4TableRow{}
 	dropped := map[string]bool{}
 	var droppedSequences []int64
@@ -273,6 +282,7 @@ func r4PreparedArchFailView(t *testing.T, base *r4Observation) *r4Observation {
 		}
 	}
 	view.Answers = map[string]identifierObservedAnswer{}
+	movedIDs := map[string]map[int]int{}
 	for name, answer := range base.Answers {
 		decoded, err := decodeStrictJSON(answer.Body)
 		object, _ := decoded.(map[string]any)
@@ -283,12 +293,15 @@ func r4PreparedArchFailView(t *testing.T, base *r4Observation) *r4Observation {
 			continue
 		}
 		kept := []any{}
-		for _, id := range ids {
+		moved := map[int]int{}
+		for index, id := range ids {
 			if !dropped[fmt.Sprint(id)] {
+				moved[index] = len(kept)
 				kept = append(kept, id)
 			}
 		}
 		recipients["event_ids"] = kept
+		movedIDs["answer:"+name+":$.write_recipients.event_ids["] = moved
 		body, err := json.Marshal(object)
 		if err != nil {
 			t.Fatal(err)
@@ -314,6 +327,25 @@ func r4PreparedArchFailView(t *testing.T, base *r4Observation) *r4Observation {
 		view.Probes = maps.Clone(base.Probes)
 		view.Probes[r4PreparedInterestReads] = reads / appended * int64(len(view.Tables["events"]))
 	}
+	r4PreparedCopyFacts(t, base, &view, func(path string) (string, bool) {
+		for prefix, moved := range movedIDs {
+			rest, ok := strings.CutPrefix(path, prefix)
+			if !ok {
+				continue
+			}
+			index, tail, _ := strings.Cut(rest, "]")
+			at, err := strconv.Atoi(index)
+			if err != nil {
+				return "", false
+			}
+			to, kept := moved[at]
+			if !kept {
+				return "", false
+			}
+			return prefix + strconv.Itoa(to) + "]" + tail, true
+		}
+		return path, true
+	})
 	return &view
 }
 
@@ -348,14 +380,24 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 		// write_recipients reads unknown (api/write_recipients.go, writeRecipients).
 		opts := r4PreparedStackOptions{GitHubURL: gh.server.URL, Label: "archfail-" + name, Listener: true}
 		if name == "leased-loop" {
-			opts.Env = map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START": "1"}
+			// The leased loop's pass at start is turned on only where the case restarts the
+			// process, once the sources are stored, so that pass is the loop's one pass.
+			opts.Env = map[string]string{"DISPATCH_TEST_HOOKS": "1"}
 		}
 		s := r4PreparedStart(t, h, role, opts)
 		defer s.stop(t)
+		sources := r4PreparedArchCatalog(t, s, "architecture_sources")
+		seeded := identifierTimeWindow{Start: time.Now()}
 		r4PreparedSeedArchSource(t, s, r4PreparedArchFailProject, r4PreparedArchFailRepoA, r4PreparedArchFailPrior(name, raw))
 		if name == "other-source-event" {
 			r4PreparedSeedArchSource(t, s, r4PreparedArchFailProject, r4PreparedArchFailRepoB, nil)
 		}
+		seeded.End = time.Now()
+		// The syncs answer these rows, and only their insert writes created_at (architecture's
+		// SourceColumns; the importer's updates set last_sync_at and the last_* columns).
+		r4PreparedArchRememberWrites(t, obs, s, "the sources' seed", seeded, sources, r4PreparedArchWatch{
+			table: "architecture_sources", selectors: map[string]any{"project_key": r4PreparedArchFailProject}, columns: []string{"created_at"},
+		})
 		if name == "repeat" {
 			before := r4PreparedLastEventID(t, s)
 			r4PreparedSendArchSync(t, obs, "first", s, "", "", "")
@@ -453,24 +495,19 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 					role.Name, recipientAnswers, len(named), len(appended))
 			}
 		case "leased-loop":
-			if _, err := s.Pool.Exec(context.Background(), `delete from duty_passes where lease like 'architecture-import%'`); err != nil {
-				t.Fatal(err)
-			}
-			s.restart(t, nil)
-			r4PreparedPoll(t, role.Name+" leased import's failed attempt", r4PreparedWait, func() (string, bool) {
+			r4PreparedObserveArchLog(obs, s)
+			s.restart(t, map[string]string{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START": "1"})
+			// The loop logs a failed sync before its pass records the attempt (architecture's
+			// syncAllLeased), and the line reaches the harness through the process's pipe.
+			r4PreparedPoll(t, role.Name+" leased import's failed attempt and its line", r4PreparedWait, func() (string, bool) {
 				_, _, cause, found := r4PreparedReadCause(t, s, "architecture_import")
-				return fmt.Sprintf("found=%t cause=%s", found, r4PreparedShape(cause)), found && cause != ""
+				logged := r4PreparedLogCount(s, `msg="dispatch architecture: sync failed"`)
+				return fmt.Sprintf("found=%t cause=%s lines=%d", found, r4PreparedShape(cause), logged), found && cause != "" && logged > 0
 			})
 			at, succeeded, cause, _ := r4PreparedReadCause(t, s, "architecture_import")
 			r4PreparedObserveRow(obs, "github_read_attempts", "read=architecture_import", map[string]any{
 				"at": at.UTC().Format(time.RFC3339Nano), "succeeded": succeeded, "cause": cause,
 			})
-			lines := s.Process.logLines("level=", `msg="dispatch architecture: sync failed"`)
-			if len(lines) == 0 {
-				t.Errorf("%s architecture-failure/leased-loop: the loop logged no failed sync", role.Name)
-			} else {
-				r4PreparedObserveLog(obs, "sync-failed", lines[len(lines)-1:])
-			}
 		default:
 			r4PreparedSendArchSync(t, obs, "sync", s, "", "", "")
 		}
@@ -481,6 +518,7 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 		}
 		s.quiesce(t, role.Name+" after the failing sync")
 		r4PreparedObserveArchFailure(t, obs, s, lastEvent)
+		r4PreparedObserveArchLog(obs, s)
 		obs.Probes[r4PreparedInterestReads] = r4PreparedListenerCalls(s, "/v1/interests/") - interestsBefore
 		published := r4PreparedObservePublished(t, obs, "published", s, streamHead, ".architecture.", "")
 		appended := 0
@@ -640,4 +678,86 @@ func r4PreparedReadCause(t *testing.T, s *r4PreparedStack, read string) (at time
 	t.Helper()
 	err := s.Pool.QueryRow(context.Background(), `select at, succeeded, coalesce(cause, '') from github_read_attempts where read = $1`, read).Scan(&at, &succeeded, &cause)
 	return at, succeeded, cause, err == nil
+}
+
+func TestPreparedArchFailViewMovesEventSources(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
+	type appended struct {
+		id   int64
+		repo string
+	}
+	number := func(value int64) json.Number { return json.Number(strconv.FormatInt(value, 10)) }
+	// observe is one side's sync: the sync_failed events it appended, in id order, and the ids its
+	// answer's write_recipients names, each placed on its row by the binder's catalog.
+	observe := func(role string, events []appended, named []int64) *r4Observation {
+		obs := r4PreparedNewObservation(role)
+		obs.Window = identifierTimeWindow{Start: start, End: start.Add(time.Hour)}
+		catalog := r4PreparedSourceCatalog{}
+		for index, event := range events {
+			columns := map[string]any{"id": number(event.id), "type": "architecture.sync_failed", "project_key": r4PreparedArchFailProject,
+				"seq": number(int64(index + 1)), "payload": map[string]any{"repo": event.repo, "branch": "main", "error": "the failure"}}
+			r4PreparedObserveRow(obs, "events", "id="+number(event.id).String(), columns)
+			catalog["events"] = append(catalog["events"], columns)
+		}
+		ids := []any{}
+		for _, id := range named {
+			ids = append(ids, number(id))
+		}
+		body, err := json.Marshal(map[string]any{"write_recipients": map[string]any{"known": true, "items": []any{}, "event_ids": ids}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		obs.Answers["sync"] = identifierObservedAnswer{Method: http.MethodPost, Status: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}},
+			Body: body, Window: identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(2 * time.Minute)}}
+		decoded, err := decodeStrictJSON(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		catalog.observe(obs, "answer:sync:$", "", decoded, r4PreparedResource{})
+		for _, row := range obs.Tables["events"] {
+			catalog.observe(obs, "table:events["+row.Key+"]", "", row.Columns, r4PreparedResource{Table: "events", Row: catalog.find("events", map[string]any{"id": row.Columns["id"]})})
+		}
+		t.Cleanup(func() { r4PreparedSourceFacts.Delete(r4PreparedSourceKey{obs.Role, obs.Window.Start}) })
+		return obs
+	}
+	compare := func(left, right *r4Observation) identifierComparisonResult {
+		var cfg r4ComparisonConfig
+		if err := r4PreparedBindObservations(&cfg, left, right); err != nil {
+			return identifierComparisonResult{Differences: []string{err.Error()}}
+		}
+		return compareR4BToH(*left, *right, cfg)
+	}
+	// B appended source A's event first, so the event H also appends moves from index 1 to 0.
+	b := observe("B arch view", []appended{{1, r4PreparedArchFailRepoA}, {2, r4PreparedArchFailRepoB}}, []int64{1, 2})
+	h := observe("H arch view", []appended{{1, r4PreparedArchFailRepoB}}, []int64{1})
+	view := r4PreparedArchFailView(t, b)
+	if result := compare(view, h); !result.Equal {
+		t.Fatalf("B's view without source A's event did not compare with H's: %v", result.Differences)
+	}
+	t.Run("view-reading-b-sources-unmoved", func(t *testing.T) {
+		// The view's event_ids[0] read under B's own role names source A's event, the row B's
+		// answer held at that index.
+		unmoved := *view
+		unmoved.Role = b.Role
+		if compare(&unmoved, h).Equal {
+			t.Fatal("a kept event id bound to the source of the dropped event compared equal")
+		}
+	})
+	for name, other := range map[string]*r4Observation{
+		"without-the-view":        b,
+		"h-event-of-source-a":     observe("H arch view source A", []appended{{1, r4PreparedArchFailRepoA}}, []int64{1}),
+		"h-names-no-event":        observe("H arch view no event", []appended{{1, r4PreparedArchFailRepoB}}, []int64{9}),
+		"h-names-no-event-at-all": observe("H arch view none named", []appended{{1, r4PreparedArchFailRepoB}}, nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			left, right := view, other
+			if name == "without-the-view" {
+				left, right = other, h
+			}
+			if compare(left, right).Equal {
+				t.Fatal("an observation whose events do not pair compared equal")
+			}
+		})
+	}
 }

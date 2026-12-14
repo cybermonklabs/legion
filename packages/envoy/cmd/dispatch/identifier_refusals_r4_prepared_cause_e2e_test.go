@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -104,6 +105,115 @@ var r4PreparedCauseLogMessage = map[githubreads.Read]string{
 	githubreads.DeliveryReconcile:  `msg="dispatch delivery: GitHub App permission check"`,
 	githubreads.ArchitectureImport: `msg="dispatch architecture: sync failed"`,
 	githubreads.CIReconcile:        `msg="ci reconcile did not read a head"`,
+}
+
+// r4PreparedProducerLines is every line of output whose level and message keep takes, in the order
+// the process wrote them, each as slog's text or JSON handler wrote it.
+func r4PreparedProducerLines(output string, keep func(level, msg string) bool) []string {
+	var lines []string
+	for line := range strings.Lines(output) {
+		line = strings.TrimRight(line, "\n")
+		for _, entry := range parseR4LogEntries([]string{line}, identifierTimeWindow{}) {
+			level, _ := entry.Attrs["level"].(string)
+			msg, _ := entry.Attrs["msg"].(string)
+			if keep(level, msg) {
+				lines = append(lines, line)
+			}
+		}
+	}
+	return lines
+}
+
+func r4PreparedFailureLevel(level string) bool {
+	return level == "WARN" || level == "ERROR"
+}
+
+// r4PreparedGitHubReadLogged reports whether a line is one a read of GitHub writes at a failure
+// whichever loop runs it: the GitHub client's (githubapp's rate limit reads and records) and the
+// record of the read's attempt (githubreads.Finish).
+func r4PreparedGitHubReadLogged(level, msg string) bool {
+	return r4PreparedFailureLevel(level) && (strings.HasPrefix(msg, "dispatch githubapp: ") ||
+		strings.HasPrefix(msg, "dispatch: the newest attempt of a GitHub read was not recorded"))
+}
+
+// r4PreparedCauseRejectedWrite is the line delivery's pass logs where the database refuses its
+// write of last_error (delivery's Reconcile.fail). B's write of a diagnostic holding NUL or invalid
+// UTF-8 is refused, and H's corrected one is stored (spec v9 P10), so it is a stream of its own.
+const r4PreparedCauseRejectedWrite = "dispatch delivery: record reconcile error"
+
+// r4PreparedCauseLogged is, for each loop, whether a line is one its pass writes: every line of the
+// architecture importer and of the redelivery sweep, the failure lines of the delivery reconcile
+// and of the CI reconcile, and a GitHub read's own failure lines. A pass of a loop logs nothing
+// else that carries what GitHub answered.
+var r4PreparedCauseLogged = map[githubreads.Read]func(level, msg string) bool{
+	githubreads.WebhookRedelivery: func(level, msg string) bool {
+		return strings.HasPrefix(msg, "webhook redelivery ") || r4PreparedGitHubReadLogged(level, msg)
+	},
+	githubreads.DeliveryReconcile: func(level, msg string) bool {
+		return r4PreparedFailureLevel(level) && strings.HasPrefix(msg, "dispatch delivery: ") && msg != r4PreparedCauseRejectedWrite ||
+			r4PreparedGitHubReadLogged(level, msg)
+	},
+	githubreads.ArchitectureImport: func(level, msg string) bool {
+		return r4PreparedArchLogged(level, msg) || r4PreparedGitHubReadLogged(level, msg)
+	},
+	githubreads.CIReconcile: func(level, msg string) bool {
+		return r4PreparedFailureLevel(level) && strings.HasPrefix(msg, "ci reconcile ") || r4PreparedGitHubReadLogged(level, msg)
+	},
+}
+
+// r4PreparedObserveCauseLog adds to obs, under prefix, every line process wrote that family's loop
+// writes, and every refused write of last_error in a stream of its own.
+func r4PreparedObserveCauseLog(obs *r4Observation, prefix string, process *dispatchProcess, family githubreads.Read) {
+	output := process.Output.String()
+	r4PreparedObserveLog(obs, prefix+"loop-log", r4PreparedProducerLines(output, r4PreparedCauseLogged[family]))
+	if family == githubreads.DeliveryReconcile {
+		r4PreparedObserveLog(obs, prefix+"rejected-write", r4PreparedProducerLines(output, func(_, msg string) bool { return msg == r4PreparedCauseRejectedWrite }))
+	}
+}
+
+// r4PreparedCauseLease is the lease each loop's pass runs under (architecture's, delivery's,
+// cireconcile's and redeliver's own constants).
+var r4PreparedCauseLease = map[githubreads.Read]string{
+	githubreads.WebhookRedelivery:  "webhook-redelivery",
+	githubreads.DeliveryReconcile:  "delivery-reconcile",
+	githubreads.ArchitectureImport: "architecture-import",
+	githubreads.CIReconcile:        "ci-reconcile",
+}
+
+// r4PreparedCauseAtStart is the setting that has a loop run a pass as its process starts; the
+// redelivery sweep runs one at start whatever its settings (redeliver's Sweeper.run).
+var r4PreparedCauseAtStart = map[githubreads.Read]string{
+	githubreads.DeliveryReconcile:  "DISPATCH_TEST_RECONCILE_AT_START",
+	githubreads.ArchitectureImport: "DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START",
+	githubreads.CIReconcile:        "DISPATCH_TEST_CI_RECONCILE_AT_START",
+}
+
+// r4PreparedCauseRestart adds to obs, under prefix, the lines family's loop wrote in the stack's
+// process, and starts the process again so the loop runs one pass as it starts and none after it
+// within the case (r4PreparedCauseEnv's hour-long intervals). A pass records its lease period
+// served, and a pass at start skips a served period without reading GitHub, so the served period
+// is forgotten first.
+func r4PreparedCauseRestart(t *testing.T, obs *r4Observation, prefix string, stack *r4PreparedStack, family githubreads.Read) {
+	t.Helper()
+	r4PreparedObserveCauseLog(obs, prefix, stack.Process, family)
+	if _, err := stack.Pool.Exec(context.Background(), `delete from duty_passes where lease like $1`, r4PreparedCauseLease[family]+"%"); err != nil {
+		t.Fatalf("%s forget the served %s period: %v", stack.Role, family, err)
+	}
+	var env map[string]string
+	if setting := r4PreparedCauseAtStart[family]; setting != "" {
+		env = map[string]string{setting: "1"}
+	}
+	stack.restart(t, env)
+}
+
+// r4PreparedAwaitCauseLine waits until the stack's process has written family's line holding
+// mode's token: a pass logs it before it records its attempt, and the line reaches the harness
+// through the process's pipe.
+func r4PreparedAwaitCauseLine(t *testing.T, stack *r4PreparedStack, family githubreads.Read, mode r4PreparedCauseBodyMode) {
+	t.Helper()
+	r4PreparedPoll(t, fmt.Sprintf("%s %s line of mode %s", stack.Role, family, mode), r4PreparedWait, func() (string, bool) {
+		return "no line", r4PreparedLogCount(stack, "level=", r4PreparedCauseLogMessage[family], r4PreparedCauseLogToken[mode]) > 0
+	})
 }
 
 type r4PreparedCauseGitHub struct {
@@ -308,21 +418,21 @@ func r4PreparedSeedWarningCIHead(t *testing.T, s *r4PreparedStack) {
 	}
 }
 
+// r4PreparedCauseEnv gives family's loop an interval no case outlasts, so the pass a restart runs
+// at start (r4PreparedCauseRestart) is the process's one pass and each line the loop writes is that
+// pass's. The architecture importer's first tick comes more than 0.9 of its five minutes after its
+// process starts (architecture.Run), which no process of a case outlasts.
 func r4PreparedCauseEnv(t *testing.T, family githubreads.Read) map[string]string {
 	t.Helper()
 	env := map[string]string{"DISPATCH_TEST_HOOKS": "1"}
 	switch family {
 	case githubreads.WebhookRedelivery:
-		env["DISPATCH_TEST_REDELIVERY_INTERVAL"] = "500ms"
+		env["DISPATCH_TEST_REDELIVERY_INTERVAL"] = "1h"
 	case githubreads.DeliveryReconcile:
-		env["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = "1s"
-		env["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
+		env["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = "1h"
 	case githubreads.CIReconcile:
-		env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"] = "1s"
-		env["DISPATCH_TEST_CI_RECONCILE_AT_START"] = "1"
+		env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"] = "1h"
 		env["DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
-	case githubreads.ArchitectureImport:
-		env["DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START"] = "1"
 	}
 	return env
 }
@@ -387,12 +497,13 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 	cursorAt := time.Now().UTC().Truncate(time.Second).Add(-6 * time.Hour)
 
 	gh := r4PreparedNewCauseGitHub(t, modes[0])
-	var collectRole func(role r4PreparedRole, obs *r4Observation, runModes []r4PreparedCauseBodyMode) map[r4PreparedCauseBodyMode]string
-	collectRole = func(role r4PreparedRole, obs *r4Observation, runModes []r4PreparedCauseBodyMode) map[r4PreparedCauseBodyMode]string {
+	// collectRole answers, for the delivery reconcile, the modes whose pass stored its last_error.
+	var collectRole func(role r4PreparedRole, obs *r4Observation, runModes []r4PreparedCauseBodyMode) map[r4PreparedCauseBodyMode]bool
+	collectRole = func(role r4PreparedRole, obs *r4Observation, runModes []r4PreparedCauseBodyMode) map[r4PreparedCauseBodyMode]bool {
 		if family == githubreads.CIReconcile && len(runModes) > 1 {
 			// A head whose read failed is held back from the next passes, so a later mode on the
 			// same stack is never read; each mode gets a stack of its own.
-			out := map[r4PreparedCauseBodyMode]string{}
+			out := map[r4PreparedCauseBodyMode]bool{}
 			for _, mode := range runModes {
 				maps.Copy(out, collectRole(role, obs, []r4PreparedCauseBodyMode{mode}))
 			}
@@ -407,38 +518,32 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 		})
 		defer stack.stop(t)
 		r4PreparedSeedCauseFamily(t, stack, family)
+		// Each mode's pass runs in a process of its own, started once the mode is set, and that
+		// process's lines are taken as the next one starts. The process that boots runs no pass.
+		outgoing := string(runModes[0]) + "|boot|"
 		var observeCursor func(string)
 		if family == githubreads.WebhookRedelivery {
+			// The cursor's restart, with NATS, is the first mode's process: its sweep runs at
+			// start.
+			r4PreparedObserveCauseLog(obs, outgoing, stack.Process, family)
 			observeCursor = r4PreparedSeedRedeliveryCursor(t, obs, stack, cursorAt)
 		}
-		// The at-start import pass records its lease period served, so the restarted process's own
-		// at-start pass would skip that period without reading GitHub; forget the served period.
-		forgetServedImport := func() {
-			if family != githubreads.ArchitectureImport {
-				return
-			}
-			if _, err := stack.Pool.Exec(context.Background(), `delete from duty_passes where lease like 'architecture-import%'`); err != nil {
-				t.Fatalf("%s forget the served architecture-import period: %v", role.Name, err)
-			}
-		}
-		if family == githubreads.ArchitectureImport || family == githubreads.DeliveryReconcile || family == githubreads.CIReconcile {
-			// Seed arrived after boot (required for W's empty DB), so restart once to trigger the at-start pass cleanly.
-			forgetServedImport()
-			stack.restart(t, nil)
-		}
-
-		out := map[r4PreparedCauseBodyMode]string{}
+		written := map[r4PreparedCauseBodyMode]bool{}
 		var prevAt time.Time
 		for index, mode := range runModes {
-			if index > 0 {
+			prior := r4PreparedCauseLastError(t, stack, family)
+			if index > 0 || family != githubreads.WebhookRedelivery {
 				gh.setMode(mode)
-				if family == githubreads.ArchitectureImport {
-					forgetServedImport()
-					stack.restart(t, nil)
-				}
+				r4PreparedCauseRestart(t, obs, outgoing, stack, family)
 			}
+			prefix := string(mode) + "|"
+			outgoing = prefix
 			dbCause, healthCause, raw, at := r4PreparedAwaitCause(t, stack, gh, family, prevAt)
 			prevAt = at
+			r4PreparedAwaitCauseLine(t, stack, family, mode)
+			if stored := r4PreparedCauseLastError(t, stack, family); stored != nil && (prior == nil || *stored != *prior) {
+				written[mode] = true
+			}
 			if dbCause != healthCause {
 				t.Errorf("%s %s (%s): /healthz cause differs from github_read_attempts.cause", role.Name, family, mode)
 			}
@@ -456,7 +561,6 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 			if roles.Base == nil && dbCause != r4PreparedLineFeeds(raw) {
 				t.Errorf("%s %s (%s): the cause is not the legacy bounded text with its lone CRs written as LF (%s)", role.Name, family, mode, r4PreparedShape(dbCause))
 			}
-			prefix := string(mode) + "|"
 			r4PreparedObserveRow(obs, prefix+"github_read_attempts", key, map[string]any{
 				"at": at.UTC().Format(time.RFC3339Nano), "succeeded": false, "cause": dbCause,
 			})
@@ -469,27 +573,21 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 				Clock:  true,
 			})
 			r4PreparedObserveRow(obs, prefix+"healthz", key, map[string]any{"state": "failed", "cause": healthCause})
-			// The loop's log line carries the error the read returned, which no conversion touches.
-			lines := stack.Process.logLines("level=", r4PreparedCauseLogMessage[family], r4PreparedCauseLogToken[mode])
-			if len(lines) == 0 {
-				t.Errorf("%s %s (%s): the loop logged no line holding the returned error", role.Name, family, mode)
-			} else {
-				r4PreparedObserveLog(obs, prefix+"loop-error", lines[len(lines)-1:])
-				if observeCursor != nil {
-					wantPrefix := "list webhook deliveries since " + cursorAt.Add(-2*time.Minute).Format(time.RFC3339) + ": "
-					if !strings.HasPrefix(parseSlogTextLine(lines[len(lines)-1])["error"], wantPrefix) {
-						t.Errorf("%s %s (%s): the loop error does not use its captured cursor cutoff", role.Name, family, mode)
-					}
+			if observeCursor != nil {
+				wantPrefix := "list webhook deliveries since " + cursorAt.Add(-2*time.Minute).Format(time.RFC3339) + ": "
+				lines := stack.Process.logLines("level=", r4PreparedCauseLogMessage[family], r4PreparedCauseLogToken[mode])
+				if !strings.HasPrefix(parseSlogTextLine(lines[len(lines)-1])["error"], wantPrefix) {
+					t.Errorf("%s %s (%s): the loop error does not use its captured cursor cutoff", role.Name, family, mode)
 				}
 			}
-			out[mode] = dbCause
 			r4PreparedEvidence(t, []string{"D18", "D38"}, fmt.Sprintf("role=%s family=%s mode=%s", role.Name, family, mode), r4PreparedShape(dbCause))
 			if observeCursor != nil {
 				observeCursor(prefix)
 			}
 			r4PreparedObserveSources(t, obs, stack)
 		}
-		return out
+		r4PreparedObserveCauseLog(obs, outgoing, stack.Process, family)
+		return written
 	}
 
 	var wObs, bObs *r4Observation
@@ -502,7 +600,7 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 		collectRole(*roles.Base, bObs, modes)
 	}
 	hObs := r4PreparedNewObservation(roles.Head.Name)
-	collectRole(roles.Head, hObs, modes)
+	hWritten := collectRole(roles.Head, hObs, modes)
 
 	var permitted []r4PermittedTransform
 	for _, mode := range modes {
@@ -515,16 +613,56 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 	}
 	bToH := r4ComparisonConfig{Permitted: permitted}
 	var wToB r4ComparisonConfig
-	var wBase *r4Observation
-	if wObs != nil && bObs != nil {
-		wBase = bObs
+	baseline := bObs
+	if bObs != nil {
+		baseline = r4PreparedCauseRejectedView(t, bObs, hObs, hWritten, modes)
 	}
-	r4PreparedCompare(t, fmt.Sprintf("cause/%s/%s", family, branch), wObs, wBase, bObs, hObs, wToB, bToH)
+	r4PreparedCompare(t, fmt.Sprintf("cause/%s/%s", family, branch), wObs, bObs, baseline, hObs, wToB, bToH)
+}
+
+// r4PreparedCauseRejectedView is B's observation as H's contract expects it where the database
+// refused B's write of a mode's last_error and stored H's corrected one (spec v9 P10): B's line
+// naming the refused write is left out of that mode's stream, and nothing else changes. Every other
+// mode keeps it, so a refused write H logs too, or one H logs and B does not, still differs.
+func r4PreparedCauseRejectedView(t *testing.T, b, h *r4Observation, hWritten map[r4PreparedCauseBodyMode]bool, modes []r4PreparedCauseBodyMode) *r4Observation {
+	t.Helper()
+	view := *b
+	view.Logs = maps.Clone(b.Logs)
+	for _, mode := range modes {
+		stream := string(mode) + "|rejected-write"
+		if len(b.Logs[stream]) == 1 && len(h.Logs[stream]) == 0 && hWritten[mode] {
+			view.Logs[stream] = []r4LogEntry{}
+			r4PreparedEvidence(t, []string{"D18", "D38"}, "mode="+string(mode), "B's refused write of last_error is left out of log:"+stream+": H stored its corrected last_error (P10)")
+		}
+	}
+	return &view
+}
+
+// r4PreparedCauseLastError is the delivery settings' last_error, which the delivery reconcile's
+// failed pass writes, nil for another loop's case or where none is stored.
+func r4PreparedCauseLastError(t *testing.T, s *r4PreparedStack, family githubreads.Read) *string {
+	t.Helper()
+	if family != githubreads.DeliveryReconcile {
+		return nil
+	}
+	_, lastError := r4PreparedReadDeliveryFreshness(t, s)
+	return lastError
 }
 
 // r4PreparedHeldTryBody is the 502 body the search page's nth try of a pass gets.
 func r4PreparedHeldTryBody(try int) []byte {
 	return []byte(fmt.Sprintf("R4P09HELD%dA\rR4P09HELD%dB", try, try))
+}
+
+// r4PreparedObserveDeliveryPassLog adds to obs, under prefix, the delivery reconcile's lines of the
+// stack's process once its one pass has ended: duty.Exclusive's line for the pass follows every
+// line the pass logs on the process's one output pipe.
+func r4PreparedObserveDeliveryPassLog(t *testing.T, obs *r4Observation, prefix string, s *r4PreparedStack) {
+	t.Helper()
+	r4PreparedPoll(t, s.Role+" the delivery reconcile pass's duty line", r4PreparedWait, func() (string, bool) {
+		return "no duty line", r4PreparedLogCount(s, "dispatch duty: leased pass", "lease=delivery-reconcile") > 0
+	})
+	r4PreparedObserveCauseLog(obs, prefix, s.Process, githubreads.DeliveryReconcile)
 }
 
 // r4PreparedRunCauseRetry drives the delivery reconcile's merged-pull-request search, whose page
@@ -546,6 +684,9 @@ func r4PreparedRunCauseRetry(t *testing.T, h *identifierRefusalsHarness, kind st
 		gh.clearOverrides()
 		stack := r4PreparedStartDeliveryStack(t, h, role, gh, "cause-"+kind, "1h")
 		defer stack.stop(t)
+		// The pass the case drives is the third process's, and its lines are the case's: the
+		// first process's pass at start can run before r4PreparedStartDeliveryStack stores the
+		// settings or after, and the second's reads from the progress that pass left.
 		r4PreparedRestartReconcile(t, stack, gh)
 		r4PreparedAwaitDeliverySuccess(t, stack, gh)
 		cleanAt, _, _, found := r4PreparedReadDeliveryCause(t, stack)
@@ -576,6 +717,7 @@ func r4PreparedRunCauseRetry(t *testing.T, h *identifierRefusalsHarness, kind st
 			case <-time.After(r4PreparedWait):
 				t.Fatalf("%s cause/shutdown: the pass never sent its search read", role.Name)
 			}
+			r4PreparedObserveCauseLog(obs, "", stack.Process, githubreads.DeliveryReconcile)
 			stack.Process.Terminate(t)
 			stack.Process.WaitExit(t, "stop "+role.Name+" during its search read")
 			at, succeeded, cause, _ := r4PreparedReadDeliveryCause(t, stack)
@@ -588,6 +730,7 @@ func r4PreparedRunCauseRetry(t *testing.T, h *identifierRefusalsHarness, kind st
 				at, _, _, found := r4PreparedReadDeliveryCause(t, stack)
 				return fmt.Sprintf("found=%t at=%v clean=%v", found, at, cleanAt), found && at.After(*cleanAt)
 			})
+			r4PreparedObserveDeliveryPassLog(t, obs, "", stack)
 		}
 		_, got.lastError = r4PreparedReadDeliveryFreshness(t, stack)
 		_, _, got.cause, _ = r4PreparedReadDeliveryCause(t, stack)
@@ -596,13 +739,8 @@ func r4PreparedRunCauseRetry(t *testing.T, h *identifierRefusalsHarness, kind st
 		gh.observeServed(obs, "")
 		got.served502 = obs.Probes["github graphql 502"]
 		got.served200 = obs.Probes["github graphql 200"]
-		if kind == "held-last-try" {
-			lines := stack.Process.logLines("level=ERROR", "dispatch delivery: reconcile merged pull requests")
-			if len(lines) == 0 {
-				t.Errorf("%s cause/held-last-try: the pass logged no failed search step", role.Name)
-			} else {
-				r4PreparedObserveLog(obs, "search-error", lines[len(lines)-1:])
-			}
+		if kind == "held-last-try" && r4PreparedLogCount(stack, "level=ERROR", "dispatch delivery: reconcile merged pull requests") == 0 {
+			t.Errorf("%s cause/held-last-try: the pass logged no failed search step", role.Name)
 		}
 		r4PreparedObserveSources(t, obs, stack)
 		r4PreparedEvidence(t, []string{"D18", "D38"}, fmt.Sprintf("role=%s kind=%s graphql502=%d graphql200=%d", role.Name, kind, got.served502, got.served200),
@@ -686,39 +824,37 @@ func r4PreparedRunCauseShutdown(t *testing.T, h *identifierRefusalsHarness, fami
 		})
 		defer stack.stop(t)
 		r4PreparedSeedCauseFamily(t, stack, family)
+		// The process that boots runs no pass. The failed pass before the cut one, where the case
+		// runs one, and the cut pass each run at the start of a process of their own, and each
+		// process's lines are taken as the next one starts.
+		outgoing := "boot|"
 		var observeCursor func(string)
 		if family == githubreads.WebhookRedelivery {
+			// The cursor's restart, with NATS, runs the sweep that fails before the cut one.
+			r4PreparedObserveCauseLog(obs, outgoing, stack.Process, family)
 			observeCursor = r4PreparedSeedRedeliveryCursor(t, obs, stack, cursorAt)
+			outgoing = "failed|"
 		}
-		// The at-start import pass records its lease period served, which a restarted process's
-		// at-start pass would skip without reading GitHub.
-		restart := func() {
-			if family == githubreads.ArchitectureImport {
-				if _, err := stack.Pool.Exec(context.Background(), `delete from duty_passes where lease like 'architecture-import%'`); err != nil {
-					t.Fatalf("%s forget the served architecture-import period: %v", role.Name, err)
-				}
-			}
-			stack.restart(t, nil)
+		if family == githubreads.ArchitectureImport {
+			r4PreparedCauseRestart(t, obs, outgoing, stack, family)
+			outgoing = "failed|"
 		}
-		switch family {
-		case githubreads.ArchitectureImport:
-			restart()
+		if outgoing == "failed|" {
 			r4PreparedAwaitCause(t, stack, gh, family, time.Time{})
-		case githubreads.WebhookRedelivery:
-			r4PreparedAwaitCause(t, stack, gh, family, time.Time{})
+			r4PreparedAwaitCauseLine(t, stack, family, r4PreparedCauseShortLoneCR)
 		}
 		gh.setBlock(r4PreparedCauseReadPaths[family])
-		if family != githubreads.WebhookRedelivery {
-			restart()
-		}
+		r4PreparedCauseRestart(t, obs, outgoing, stack, family)
 		select {
 		case <-gh.blocked:
 		case <-time.After(r4PreparedWait):
 			t.Fatalf("%s cause/%s/shutdown: the pass never sent its read", role.Name, family)
 		}
 		// One loop runs its passes one after another, so with this pass held the row holds what
-		// the passes before it recorded.
+		// the passes before it recorded, and the process's lines are all it wrote before the held
+		// read.
 		beforeAt, beforeSucceeded, beforeCause, beforeFound := r4PreparedReadCause(t, stack, string(family))
+		r4PreparedObserveCauseLog(obs, "cut|", stack.Process, family)
 		stack.Process.Terminate(t)
 		stack.Process.WaitExit(t, "stop "+role.Name+" during its "+string(family)+" read")
 		at, succeeded, cause, found := r4PreparedReadCause(t, stack, string(family))
@@ -801,4 +937,100 @@ func r4PreparedSeedRedeliveryCursor(t *testing.T, obs *r4Observation, stack *r4P
 	stack.noNATS = false
 	stack.restart(t, nil)
 	return observe
+}
+
+func TestPreparedFamilyLogsRejectChangedLines(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
+	stamp := func(seconds int) string { return at.Add(time.Duration(seconds) * time.Second).Format(time.RFC3339Nano) }
+	const (
+		archFailed   = "dispatch architecture: sync failed"
+		permission   = "dispatch delivery: GitHub App permission check"
+		ciRead       = "dispatch delivery: read a CI-results run"
+		installRead  = "ci reconcile did not read the App's installations"
+		sweepFailed  = "webhook redelivery sweep failed"
+		rateUnread   = "dispatch githubapp: the shared GitHub rate limit was not read; the request is sent"
+		attemptLost  = "dispatch: the newest attempt of a GitHub read was not recorded; GET /healthz names the one before it"
+		storeFailure = "dispatch: store architecture component display trees failed"
+	)
+	output := strings.Join([]string{
+		`time=` + stamp(1) + ` level=WARN msg="` + archFailed + `" project=R4AF repo=acme/arch-a error="read tree: status 500: R4AFERR1\rR4AFERR2"`,
+		`time=` + stamp(2) + ` level=INFO msg="dispatch duty: leased pass ran" lease=architecture-import`,
+		`time=` + stamp(3) + ` level=ERROR msg="` + permission + `" error="status 503"`,
+		`time=` + stamp(4) + ` level=ERROR msg="` + r4PreparedCauseRejectedWrite + `" error="invalid byte sequence"`,
+		`time=` + stamp(5) + ` level=INFO msg="dispatch delivery: delivery is not configured — its steps are idle and the pull request head pass has run"`,
+		`time=` + stamp(6) + ` level=INFO msg="` + ciRead + `" repo=acme/widgets run_id=7101 attempt=1 project=R4CI outcome=refused results=0 code=ARTIFACT_EXPIRED`,
+		`time=` + stamp(7) + ` level=INFO msg="ci reconcile pass" heads=0 ci_results_runs_refused=6`,
+		`time=` + stamp(8) + ` level=WARN msg="` + installRead + `" error="list installations (page 1): status 404"`,
+		`{"time":"` + stamp(9) + `","level":"WARN","msg":"` + sweepFailed + `","error":"status 503"}`,
+		`time=` + stamp(10) + ` level=WARN msg="` + rateUnread + `" scope=installation:1 error="closed pool"`,
+		`time=` + stamp(11) + ` level=INFO msg="dispatch: request" method=GET path=/api/v1/projects/R4CI/results`,
+		`time=` + stamp(12) + ` level=ERROR msg="` + attemptLost + `" read=ci_reconcile error="closed pool"`,
+		`time=` + stamp(13) + ` level=WARN msg="` + storeFailure + `" project=R4AT error="closed pool"`,
+		`time=` + stamp(14) + ` level=INFO msg="webhook redelivery sweep" since=` + stamp(0) + ` complete=true`,
+	}, "\n") + "\n"
+	messages := func(lines []string) []string {
+		var out []string
+		for _, entry := range parseR4LogEntries(lines, identifierTimeWindow{}) {
+			msg, _ := entry.Attrs["msg"].(string)
+			out = append(out, msg)
+		}
+		return out
+	}
+	for name, selection := range map[string]struct {
+		keep func(level, msg string) bool
+		want []string
+	}{
+		"architecture-importer":             {r4PreparedArchLogged, []string{archFailed, storeFailure}},
+		"architecture_import-loop":          {r4PreparedCauseLogged[githubreads.ArchitectureImport], []string{archFailed, rateUnread, attemptLost, storeFailure}},
+		"delivery_reconcile-loop":           {r4PreparedCauseLogged[githubreads.DeliveryReconcile], []string{permission, rateUnread, attemptLost}},
+		"webhook_redelivery-loop":           {r4PreparedCauseLogged[githubreads.WebhookRedelivery], []string{sweepFailed, rateUnread, attemptLost, "webhook redelivery sweep"}},
+		"ci_reconcile-loop":                 {r4PreparedCauseLogged[githubreads.CIReconcile], []string{installRead, rateUnread, attemptLost}},
+		"ci-results-read":                   {r4PreparedCILogged, []string{permission, r4PreparedCauseRejectedWrite, ciRead, installRead, rateUnread, attemptLost}},
+		"delivery-refused-last-error-write": {func(_, msg string) bool { return msg == r4PreparedCauseRejectedWrite }, []string{r4PreparedCauseRejectedWrite}},
+	} {
+		if got := messages(r4PreparedProducerLines(output, selection.keep)); !slices.Equal(got, selection.want) {
+			t.Errorf("%s selected %q, want %q", name, got, selection.want)
+		}
+	}
+
+	window := identifierTimeWindow{Start: at, End: at.Add(time.Minute)}
+	observe := func(role string, lines []string) *r4Observation {
+		obs := r4PreparedNewObservation(role)
+		obs.Window = window
+		if lines != nil {
+			r4PreparedObserveLog(obs, r4PreparedArchLogStream, lines)
+		}
+		t.Cleanup(func() { r4PreparedSourceFacts.Delete(r4PreparedSourceKey{obs.Role, obs.Window.Start}) })
+		return obs
+	}
+	compare := func(left, right *r4Observation) identifierComparisonResult {
+		var cfg r4ComparisonConfig
+		if err := r4PreparedBindObservations(&cfg, left, right); err != nil {
+			return identifierComparisonResult{Differences: []string{err.Error()}}
+		}
+		return compareR4BToH(*left, *right, cfg)
+	}
+	b := r4PreparedProducerLines(output, r4PreparedArchLogged)
+	// H's lines are B's at other times of the observed window.
+	h := []string{strings.Replace(b[0], stamp(1), stamp(20), 1), strings.Replace(b[1], stamp(13), stamp(21), 1)}
+	if result := compare(observe("B family logs", b), observe("H family logs", h)); !result.Equal {
+		t.Fatalf("the same lines at times inside the observed window did not compare: %v", result.Differences)
+	}
+	for name, changed := range map[string][]string{
+		"error-differs-by-a-byte": {strings.Replace(h[0], "R4AFERR2", "R4AFERR3", 1), h[1]},
+		"repo-differs":            {strings.Replace(h[0], "repo=acme/arch-a", "repo=acme/arch-b", 1), h[1]},
+		"line-missing":            {h[0]},
+		"line-added":              {h[0], h[1], h[1]},
+		"lines-reordered":         {h[1], h[0]},
+		"attribute-added":         {h[0] + " extra=1", h[1]},
+		"time-before-the-window":  {strings.Replace(h[0], stamp(20), at.Add(-time.Second).Format(time.RFC3339Nano), 1), h[1]},
+		"stream-absent":           nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if result := compare(observe("B family logs "+name, b), observe("H family logs "+name, changed)); result.Equal {
+				t.Fatal("a changed log stream compared equal")
+			}
+		})
+	}
 }

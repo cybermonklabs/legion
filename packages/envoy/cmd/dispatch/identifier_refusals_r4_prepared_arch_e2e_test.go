@@ -181,6 +181,21 @@ func (g *r4PreparedArchGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// r4PreparedArchLogStream names the stream of every line the architecture importer logs: a pass's
+// failed sync or failed listing (architecture's syncAll), a push's import (push.go) and a
+// component tree it could not store (Importer.storeComponentTrees). A sync a route asks for logs
+// nothing of its own: its answer carries the failure.
+const r4PreparedArchLogStream = "architecture-log"
+
+func r4PreparedArchLogged(_, msg string) bool {
+	return strings.HasPrefix(msg, "dispatch architecture: ") || msg == "dispatch: store architecture component display trees failed"
+}
+
+// r4PreparedObserveArchLog adds to obs every architecture importer line s's process has written.
+func r4PreparedObserveArchLog(obs *r4Observation, s *r4PreparedStack) {
+	r4PreparedObserveLog(obs, r4PreparedArchLogStream, r4PreparedProducerLines(s.Process.Output.String(), r4PreparedArchLogged))
+}
+
 func r4PreparedSeedArchSource(t *testing.T, s *r4PreparedStack, project, repo string, priorError *string) {
 	t.Helper()
 	ctx := context.Background()
@@ -840,6 +855,7 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 			head = r4PreparedObserveReferenceHead(t, obs, s)
 		}
 		s.quiesce(t, role.Name+" after the syncs")
+		r4PreparedObserveArchLog(obs, s)
 		r4PreparedObserveArchModel(t, obs, s, lastEvent, firstSync, secondStep)
 		r4PreparedEvidence(t, []string{"D22", "D38"}, fmt.Sprintf("role=%s case=%s events=%d", role.Name, name, len(obs.Tables["events"])), "head="+r4PreparedShape(head))
 		return obs, head, answerEvents
