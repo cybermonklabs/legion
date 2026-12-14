@@ -43,7 +43,7 @@ type AgentActionResponse struct {
 
 // The two lifecycle actions on an agent in the words their refusals name them by (agentAction),
 // with what the log line of each says it did (answerAgentAction) and, for the stop, the request
-// its one event to the claim's machine makes (agentEventAction). Each takes the name and the
+// its one event to the claim's machine makes (stopAgent). Each takes the name and the
 // refusal of the role `controller` its door gives (agentDoor). The retry refuses a claim in a turn
 // from its own read of the claim's state, made before anything is asked of the machine, and names
 // the states it does reach (refuseClaimInATurn). The turn's cut and the live states are the two

@@ -506,9 +506,9 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 // still in the workflow. Its departure was its one close (leave): it suspended or closed each of
 // its claims and deleted its Sandbox with the pod and the disk (record.IssueSuspend), and nothing
 // of its running tree closes it again. A claim that runs there after that close runs in a pod
-// built again for it, because an operator's resume, an operator's task to a suspended claim, an
-// operator's retry and the controller's fresh session each start a claim without reading its
-// issue's standing (the api's resumeEvent, deliverEvent, machineRetry and freshSession). Once its
+// built again for it, because an operator's task to a suspended claim, an operator's retry and the
+// controller's fresh session each start a claim without reading its issue's standing (the api's
+// deliverEvent, machineRetry and freshSession). Once its
 // turns end nothing stops it. Held as IdleHoldTreeNotLive, that pod stood for as long as its
 // issue did, and every pass recorded a close that was not coming.
 //
@@ -543,7 +543,7 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 //     found no path of the pod that can read it (IdleHoldUnpushedWork, IdleHoldWorkspaceUnread,
 //     IdleHoldWorkspaceNoReader);
 //   - no claim is live and a decline says the disk of this pod holds work that origin does not hold
-//     (pods.IdleDecline.HoldsUnpushedWork): a role read through after an operator's resume left
+//     (pods.IdleDecline.HoldsUnpushedWork): a role started there after the close left
 //     that work, and its claim then stopped, or the pod's launcher read it. The pod is kept as the
 //     release of a pod no claim owns keeps such a pod (IdleHoldUnownedUnpushedWork), and so is a
 //     pod whose launcher could not read its disk, or that no path can read, while that decline

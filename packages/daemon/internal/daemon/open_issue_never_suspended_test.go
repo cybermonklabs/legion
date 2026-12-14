@@ -269,8 +269,7 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 // the release leave the issue in the workflow: the release brings its pod back at the next wake
 // for one of its roles, and the stopped task's issue stays held until a later version of its plan
 // starts the task again. Each is told from the others by the kind and op it writes.
-// TestTheStoreRecordsWhoSuspendedAClaim covers the operator's real
-// POST /legion/v1/operator/claims/{token}/suspend route, and
+// TestTheStoreRecordsWhoSuspendedAClaim covers a root's exit, which suspends it, and
 // TestAnOpenIssueThatIsWorkingHasNoClaimStopped that an open issue whose pod is working takes
 // none of these.
 func TestOpenIssueSuspensionInvariantKeepsTheExceptions(t *testing.T) {

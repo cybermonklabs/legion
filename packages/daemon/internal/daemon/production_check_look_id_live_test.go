@@ -26,10 +26,10 @@
 //     nothing.
 //   - task ends with its look (c-task-ends), each part on a daemon and a check of its own: the
 //     task of a look the turn match fails for ends with its look, however the look ends — a
-//     report of it (part 1), its bound (part 2), an operator's hold that the next look's start
-//     meets (part 3), a claim that failed once its prompt failures ran out (part 4), or a later
-//     merge whose check replaces it (part 5) — and the next look's task takes its place, also
-//     behind an acknowledged prompt of the ended look whose turn starts late (part 6); the check
+//     report of it (part 1), its bound (part 2), a claim that failed once its prompt failures ran
+//     out (part 4), or a later merge whose check replaces it (part 5) — and the next look's task
+//     takes its place, also behind an acknowledged prompt of the ended look whose turn starts late
+//     (part 6); the check
 //     of an issue that runs again stays open at its look and takes the report of that look from
 //     the session whose turn ran its task, once that turn has ended — a root reopened inside its
 //     tree's linger (part 7) and a child that re-enters (part 8); and the check of an issue that
@@ -44,17 +44,16 @@
 //     gives its look id" (docs/kubernetes.md), and which open looks the boot gives a new look id
 //     and a new task is workflow.Engine.RepairOpenChecks's, with its lookTaskGivesAnotherID. Each
 //     part seeds one look: an open look with no look id (part 1), the last look (part 2), a look
-//     whose tester the operator holds (part 3), a look whose check holds the id made for the
-//     previous look (part 4), a look that ended at the operator's hold (part 5), a look beside a
-//     start row of it that release queued (part 6), a look whose check holds the id made for the
-//     check a later merge replaced (part 7), a look whose task gives no check_opened_at (part 8),
-//     a look of a root out of the workflow whose tester holds a task that gives the look's kept
-//     id in a delivery that holds none (part 9), and a look of a root that runs again whose
-//     tester holds the look's id (part 10). Parts 1 to 9 hold that no text that release left
-//     reaches a connection; parts 1 to 4 and 6 to 9, that the look gets a new id and its new task
-//     reaches the tester once it registers on this change's contract; part 5, that the next
-//     look's task does; part 10, that no task of a look reaches the tester and the look keeps its
-//     id; and each, that a report with the look id the look's task gave the tester is taken.
+//     whose check holds the id made for the previous look (part 4), a look beside a start row of
+//     it that release queued (part 6), a look whose check holds the id made for the check a later
+//     merge replaced (part 7), a look whose task gives no check_opened_at (part 8), a look of a
+//     root out of the workflow whose tester holds a task that gives the look's kept id in a
+//     delivery that holds none (part 9), and a look of a root that runs again whose tester holds
+//     the look's id (part 10). Parts 1 to 9 hold that no text that release left reaches a
+//     connection, and that the look gets a new id and its new task reaches the tester once it
+//     registers on this change's contract; part 10, that no task of a look reaches the tester and
+//     the look keeps its id; and each, that a report with the look id the look's task gave the
+//     tester is taken.
 //   - id hidden (c-id-hidden): the last step. It searches every look id the run saw in the routes
 //     a role reads and in the daemon's whole log. Every step feeds it: each prompt a role's agent
 //     reads goes through lookIDAgent, which records the look id of each task it reads
@@ -2064,17 +2063,6 @@ func (f *lookIDFixture) wakeComesDue(n int) {
 	f.surfaces(fmt.Sprintf("after look %d starts", n))
 }
 
-// operate is the operator's request of role's claim, suspend or resume (POST
-// /legion/v1/operator/claims/<token>/<request>), as `legion claims` sends it: a suspension of a
-// claim in a turn is held to that turn's end, and a resume is answered once its start is under way.
-func (f *lookIDFixture) operate(role claim.Role, request string) {
-	f.t.Helper()
-	status, body := f.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(f.token(role))+"/"+request, nil, true)
-	if status != http.StatusOK && status != http.StatusAccepted {
-		f.t.Fatalf("the operator's %s of the %s = %d %s, want 200 or 202", request, role, status, body)
-	}
-}
-
 // awaitSuspensionsRan waits for the outbox to have run every suspension queued for the checked
 // issue — its claims' (supervise rows of op suspend) and its Sandbox's (issue_suspend rows) — so
 // none lands on what the step starts next.
@@ -2782,10 +2770,10 @@ func (f *lookIDFixture) loggedIndex(from int, want func(loggedRecord) bool) int 
 // the release before this change leaves there (bootOver, seedOlder), and boots the daemon at the
 // head on that store, as a deploy of this change boots it. The tester's claim of each part is one
 // that release registered (lookIDOldContract): the task the boot gives it relaunches its process,
-// or, where the operator holds it, the operator's resume launches it, or the boot's new start of
-// the look resumes it where the look's end suspended it, and its agent registers on this change's
-// contract (cameUpOnThisContract). The part passes when the boot gives the open look a look id of
-// its own and keeps its number and the check open (lookGivenAnID, parts 1 to 4, 6 to 8 and 9);
+// or the boot's new start of the look resumes it where the look's end suspended it, and its agent
+// registers on this change's contract (cameUpOnThisContract). The part passes when the boot gives
+// the open look a look id of its own and keeps its number and the check open (lookGivenAnID, parts
+// 1, 2, 4, 6 to 8 and 9);
 // when no text that release left — the tester's pending task, and in part 6 the task of that
 // release's start row of the look — reaches a connection (notOlder, noOlderText); and when the
 // task of the open look, giving check_opened_at and the look's id, reaches the connection
@@ -3022,9 +3010,9 @@ func (f *lookIDFixture) olderLookStarts(check record.ProductionCheck, n int, rea
 // holds no row under the stopped daemon's lease, which would hold back each row of the issue until
 // the lease ran out. The pane tester's agent played, when not nil, is not reconnected: the claim's
 // next process is the one the task the boot gives it relaunches, which needs no hello, or, for a
-// claim the operator holds, the one the operator's resume launches, or, for a claim the look's end
-// suspended, the one the boot's new start of the look resumes (cameUpOnThisContract). It answers
-// the moment of the stop, after which a part reads what reached a connection, and how many
+// claim the look's end suspended, the one the boot's new start of the look resumes
+// (cameUpOnThisContract). It answers the moment of the stop, after which a part reads what reached
+// a connection, and how many
 // launches of the tester the run had made by then.
 func (r *lookIDLive) bootOver(f *lookIDFixture, tester *lookIDAgent, seed lookIDSeed, more func()) (time.Time, int) {
 	r.t.Helper()
@@ -3094,9 +3082,9 @@ func (r *lookIDLive) lookGivenAnID(f *lookIDFixture, n int, opened time.Time, st
 
 // cameUpOnThisContract is the tester the release before registered, come up again: the task the
 // boot gives it relaunches its session (supervise's raiseStaleTaskRelaunchUnheard), or, for a
-// claim the operator held, the operator's resume launches it, or, for a claim the look's end
-// suspended, the boot's new start of the look resumes it (what names which), and its agent
-// registers on the running daemon's contract (register) and reports ready (resume). It answers
+// claim the look's end suspended, the boot's new start of the look resumes it (what names which),
+// and its agent registers on the running daemon's contract (register) and reports ready (resume).
+// It answers
 // that agent.
 func (r *lookIDLive) cameUpOnThisContract(f *lookIDFixture, launched int, what string) *lookIDAgent {
 	r.t.Helper()

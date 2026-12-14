@@ -55,9 +55,9 @@ func TestPodUpdateOpensNoRoundOverAPodAPauseHolds(t *testing.T) {
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
 }
 
-// Decision 12 of dispatch://INFRA-3759: a round over a pod a project's pause holds waits as an
-// operator's suspension does, past its bound and telling nobody, and its bound moves by the time
-// the pod was held. A hold of ten minutes from five minutes into the round keeps the pod at the
+// Decision 12 of dispatch://INFRA-3759: a round over a pod a project's pause holds waits past its
+// bound and tells nobody, and its bound moves by the time the pod was held. A hold of ten minutes
+// from five minutes into the round keeps the pod at the
 // bound, a minute short of the moved bound the roles still have, and the moved bound replaces it.
 func TestPodUpdateRoundWaitsOverAPodAPauseHoldsAndItsBoundMovesByTheHeldTime(t *testing.T) {
 	t.Parallel()

@@ -9,8 +9,7 @@ package daemon
 // names on its line each claim it did not wait for and what the read found. A read that finds
 // work, or that fails, keeps the pod over a drift its roles can keep working under
 // (round_unread_disk_test.go holds that); over a drift that breaks the pod the replacement is
-// made, and the issue's architect is told what it took. An operator's suspension still holds the
-// round past its bound.
+// made, and the issue's architect is told what it took.
 //
 // These cases drive the pod-update rig of podupdate_test.go. The suspended claims are seeded in
 // the store and restored as a boot restores them (newPodUpdateRig's sup.restore).

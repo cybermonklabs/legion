@@ -457,8 +457,8 @@ func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (
 
 // closeLeftPods finishes the close of each pod whose issue left the workflow while its tree runs
 // on and whose claims have all stopped (store.LeftPods, workflow.LeftPodClose). Such a pod stands
-// where something built it again after the issue's own close — an operator's resume, task or
-// retry, or the controller's fresh session — and its roles have stopped since, or where that
+// where something built it again after the issue's own close — an operator's task or retry, or
+// the controller's fresh session — and its roles have stopped since, or where that
 // close never took it. Nothing else takes it: the release of a pod no claim owns decides only
 // issues still in the workflow and those whose pod an open production check or a retro after the
 // close still uses (store.UnownedPods), which store.LeftPods leaves out, and the idle rule only pods

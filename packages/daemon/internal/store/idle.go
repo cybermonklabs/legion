@@ -388,7 +388,7 @@ const unownedClaims = `exists (select 1 from claims c where c.issue = i.key and 
 // are UnownedPods's, spelled as that method says.
 //
 // Such an issue's own departure was its one close, and nothing of its running tree closes it
-// again, so a pod of it that still stands — one an operator's resume, task or retry, or the
+// again, so a pod of it that still stands — one an operator's task or retry, or the
 // controller's fresh session, built again after that close and whose roles have stopped since —
 // is a pod no other rule takes. Nearly every issue this answers has no pod at all, because its
 // close deleted it; the caller asks the runtime before it opens a transaction for one. Two pods

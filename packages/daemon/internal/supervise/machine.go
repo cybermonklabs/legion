@@ -4482,8 +4482,8 @@ func (m *Machine) launch(ctx context.Context, cause string) error {
 // (relaunchLater).
 //
 // Every try runs on a context of the machine's own (startable), which a suspension cancels: a
-// start under Kubernetes waits minutes on a pod, and an operator suspending the claim meanwhile
-// waited all of that before its request was even looked at. A cancelled start is charged nothing,
+// start under Kubernetes waits minutes on a pod, and a suspension of the claim meanwhile waited
+// all of that before it was even looked at. A cancelled start is charged nothing,
 // as a start the daemon's stop cut short is, and the cause of every start that did fail is kept on
 // the claim (Claim.LastStartFailure) for whoever asks why it is not running.
 //

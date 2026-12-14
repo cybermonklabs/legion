@@ -124,9 +124,10 @@ func TestTheSettleStatementMovesOnlyItsNameUnderEitherStringSetting(t *testing.T
 	}
 }
 
-// A first settle run that names the wrong one of the line's claims is undone by these steps: stop
-// the claim the first run named, forget its session, move the name to the rightful claim, and
-// retry both. The forget comes before the move, while the wrong claim still holds the name, so it
+// A first settle run that names the wrong one of the line's claims is undone by the steps
+// docs/kubernetes.md gives, in its order: stop the claim the first run named, forget its session,
+// move the name to the rightful claim, and retry both. The forget comes before the move, while the
+// wrong claim still holds the name, so it
 // asks the listener nothing, and it empties that claim's machine of the hold it was answered
 // with: the wrong claim starts fresh, and only the rightful claim resumes the session.
 //

@@ -313,7 +313,7 @@ func (m releaseMark) suspendsNoRole() bool { return m.kind == releaseKindUnowned
 // in the set is not in it: the set names claims by their tokens, and a wake of a claim this
 // release never recorded cancels it. The four claims clauses still read every claim of the set,
 // because a claim that started, started a turn, holds a process or is no longer suspended as
-// `released` is a process that really runs — after an operator's resume, for example — and the
+// `released` is a process that really runs — after an operator's task, for example — and the
 // pod must not go from under it.
 //
 // A claim the release itself suspended and still holds is none of those, so the release's own

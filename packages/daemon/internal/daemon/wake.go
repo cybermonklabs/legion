@@ -38,8 +38,8 @@ const (
 	listenerReadyWindow = 15 * time.Minute
 	// parkedWakeBound is the longest a delivery row waits for a launch the wake pacing parked
 	// before it reads the claim again (parkedWait). The turn the pacing gave that launch lives in
-	// the machine's memory alone, and the park can end before it: an operator's resume, retry,
-	// spawn or task drops the wake and launches at once (supervise's dropWakeFor), a daemon
+	// the machine's memory alone, and the park can end before it: an operator's retry, spawn or
+	// task drops the wake and launches at once (supervise's dropWakeFor), a daemon
 	// restart loses the wake, and a suspension takes it. The row hears none of these, so a park
 	// that ends early costs it up to this long before it publishes, and for as long its queued
 	// row holds the pod from idle release (pods.IdleView): five minutes is half the default idle

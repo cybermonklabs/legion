@@ -542,7 +542,7 @@ func (r *layoutCaptureRun) capture(name string, token claim.Token, image string,
 	}
 	capture.Pod = r.requirePod(held, image, uid)
 	if previous != nil && layoutImageDigest(capture.Pod.ImageID) != layoutImageDigest(previous.Pod.ImageID) {
-		r.t.Fatal("A's operator resume changed its actual older imageID")
+		r.t.Fatal("A's operator retry changed its actual older imageID")
 	}
 	capture.TaskMarker = "claude-layout-" + name + "-" + randomSuffix(r.t)
 	r.awaitStartupDrained(name, held)

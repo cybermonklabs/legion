@@ -544,12 +544,12 @@ func (p *projectPause) Resumed(ctx context.Context, ended store.Pause) {
 // (store.Store.OwedLaunchesWithNoIssueRecord): a claim of an issue the daemon keeps no record of,
 // so no start row could carry its launch (the outbox's start reads the issue's record) and no wake
 // reaches it. Without this the claim would stay suspended, holding what the pause held for it,
-// until an operator resumed it. A failed read is logged, and those claims stay suspended until an
-// operator resumes them.
+// until an operator's task or fresh session started it. A failed read is logged, and those claims
+// stay suspended until then.
 func (p *projectPause) resumeOwedSpawns(ctx context.Context, ended store.Pause) {
 	owed, err := p.store.OwedLaunchesWithNoIssueRecord(ctx, ended)
 	if err != nil {
-		p.log.Error("pause: the resume could not read the operator's spawns the pause stopped owing a launch; each stays suspended until the operator resumes it",
+		p.log.Error("pause: the resume could not read the operator's spawns the pause stopped owing a launch; each stays suspended until an operator's task or fresh session starts it",
 			"pause", ended.ID, "error", err)
 		return
 	}

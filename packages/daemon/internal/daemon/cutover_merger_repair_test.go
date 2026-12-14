@@ -155,9 +155,8 @@ const cutoverEntrySweep = time.Second
 //     child in `implementing`, which holds the slot that release kept for an issue at work and has
 //     no claim and no queued start, so the merge does not close D: a merger with nothing left to
 //     do, which the repair passes over.
-//   - O: an open pull request, and a merger the operator suspended (`legion claims stop`), so its
-//     claim stands suspended by `operator`. That suspension holds until the operator resumes the
-//     claim, so the repair passes over it.
+//   - O: an open pull request, and a merger the daemon suspended, whose start is the boot's resume
+//     by rule (workflow's booted), so the repair passes over it.
 //   - B: like G, but the release of its merger armed a backstop that has not fired, due a day after
 //     the boot. That backstop wakes the merger, so the repair passes over it.
 //   - N: like G, but N stands in `merging` itself, where its merger has not completed: the

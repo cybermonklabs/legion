@@ -792,9 +792,7 @@ func (idleRigBundleTokens) InstalledOwners(context.Context, appauth.AppRole) ([]
 // launch waits until the issue's pod runs its role: its process registered, and its claim ready,
 // working or idle. The session's first activity report comes just after the ready and is not
 // waited for (quiet says what that leaves for a stop made at once). The daemon starts the
-// implementer of an admitted issue whose phase is its own, so nothing here asks for the launch; a
-// claim still suspended is nudged with the operator's resume, which is what a boot that left it
-// suspended needs.
+// implementer of an admitted issue whose phase is its own, so nothing here asks for the launch.
 func (r *idleWakeRig) launch(issue idleRigIssue) {
 	r.t.Helper()
 	defer func() {

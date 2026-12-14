@@ -30,7 +30,7 @@ type ClaimRequest struct {
 // (INVALID_ROLE) says the action does not do to the project's own controller, which no role names
 // (agentDoor). request is the word for the request the stop makes as a single event to the
 // claim's machine, which the daemon's stop and the machine's refusals name it by
-// (agentEventAction, postClaimEvent, operationFailure), and did is what the log line of a stop or
+// (stopAgent, postClaimEvent, operationFailure), and did is what the log line of a stop or
 // a retry that ran says the caller did to the agent (answerAgentAction). The retry starts the
 // agent through retryStart, the start the operator's own retry route makes too, rather than one
 // event, so it leaves request empty (retryAgent, retryStart); the two recoveries write their own
