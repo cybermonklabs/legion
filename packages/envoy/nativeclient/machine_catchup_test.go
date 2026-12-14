@@ -3,6 +3,7 @@ package nativeclient_test
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"testing"
 	"time"
 
@@ -208,7 +209,7 @@ func TestATailAnswerOfRetiredOrUnknownRegistersTheContextAgain(t *testing.T) {
 				RequestID: tail.Request.RequestID, Refusal: &refusal,
 			}})
 			g := one[nativeclient.ReportGap](t, effects)
-			if g.Gap != tc.gap {
+			if !reflect.DeepEqual(g.Gap, tc.gap) {
 				t.Fatalf("gap %+v, want %+v", g.Gap, tc.gap)
 			}
 			reg := one[nativeclient.SendRegistration](t, effects)

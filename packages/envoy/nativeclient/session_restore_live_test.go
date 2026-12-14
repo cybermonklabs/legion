@@ -1148,138 +1148,442 @@ func TestLibsVRestoreMoveNoEmptyBodyIsSentOrShownToTheHost(t *testing.T) {
 	}
 }
 
+// libs-v-merged-view-go, markerless forced restart case 4, both runs, on the real catch-up service,
+// whose tail answer names restored_through from the stream's recovery record. N stays connected
+// across the restore, so its first frame under the new identity starts the one tail read.
+// Catches: waiting for a marker before taking the identity, the old position or watermark kept,
+// activation at the kept marker, which loses the owed sibling copy, and a handled copy shown again.
 func TestLibsVMarkerlessRestoreRestartsTheViewBeforeCopiesAndKeepsTheHostsDigestRecord(t *testing.T) {
 	t.Parallel()
-	for _, keptMarker := range []bool{false, true} {
-		t.Run(fmt.Sprintf("kept-marker=%t", keptMarker), func(t *testing.T) {
+	for _, kept := range []bool{false, true} {
+		t.Run(fmt.Sprintf("kept-marker=%t", kept), func(t *testing.T) {
+			t.Parallel()
+			runMarkerlessRestore(t, kept, false)
+		})
+	}
+}
+
+// libs-v-merged-view-go case 6 on the real service: invalid recovery metadata makes its first tail
+// answer unavailable; the retry, after the record is valid, decides case 4's second run. Catches:
+// a refusal taken as an answer with no restored_through, which activates at the kept marker.
+func TestLibsVMarkerlessRestoreAnUnavailableTailWaitsForTheRecordedBoundary(t *testing.T) {
+	t.Parallel()
+	runMarkerlessRestore(t, true, true)
+}
+
+func runMarkerlessRestore(t *testing.T, keptMarker, unavailable bool) {
+	t.Helper()
+	r := newLiveRig(t, true)
+	r.position()
+	oldIdentity := r.writer.MailboxIdentity()
+	var kept uint64
+	if keptMarker {
+		kept = r.writer.RegistrationMarker(liveSession, r.ctx, r.registration)
+	}
+	host := r.durableHost()
+	p1, p2, p3, P, U, sibling, further := newPublication(1), newPublication(2), newPublication(3), newPublication(4), newPublication(5), newPublication(6), newPublication(7)
+	first := []uint64{r.copyIn(r.ctx, p1, ""), r.copyIn(r.ctx, p2, "")}
+	proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())
+	tap := newWireTap()
+	s := r.startWith([]string{proxy.URL()}, "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
+		tap.on(cfg)
+		cfg.Host = host.run(nil)
+	})
+	r.hostShown(0, copyLine(first[0], 1), copyLine(first[1], 2))
+	active := r.awaitView(s, "N active under the old identity", func(v nativeclient.ContextView) bool {
+		return v.MailboxSeq == first[1] && !v.Reading
+	})
+	if !active.Activated || active.MailboxStreamID != oldIdentity {
+		t.Fatalf("N before restore: %+v, want active under %s", active, oldIdentity)
+	}
+	r.positionOf(r.ctx, "the snapshot's last handled copy", func(p native.NativePosition) bool { return p.MailboxSeq == first[1] })
+	through := r.writer.MailboxTail()
+	snap := r.snapshot(native.MailboxStream)
+	if !keptMarker {
+		r.writer.RegistrationMarker(liveSession, r.ctx, r.registration)
+	}
+	later := []uint64{r.copyIn(r.ctx, p3, ""), r.copyIn(r.ctx, P, "")}
+	r.hostShown(2, copyLine(later[0], 3), copyLine(later[1], 4))
+	old := r.positionOf(r.ctx, "the old position and watermark", func(p native.NativePosition) bool { return p.MailboxSeq == later[1] })
+	if old.ReadSeq == 0 || old.AccountedAt.IsZero() {
+		t.Fatalf("N's old position %+v has no position or watermark", old)
+	}
+	r.awaitView(s, "the old read ended", func(v nativeclient.ContextView) bool { return !v.Reading && v.MailboxSeq == later[1] })
+	r.readsEnded()
+	host.shownOnce(t, p1, p2, p3, P)
+	tailSubject := serviceSubject(t, listenerwire.CatchupVerbTail, r.ctx)
+	tailsBefore := len(sentOn(tap.carried.all(), tailSubject))
+	base := len(tap.carried.all())
+	hold := proxy.Withhold(tailSubject, "")
+	defer hold.Release()
+	r.restore(native.MailboxStream, snap)
+	identity := id.New()
+	recovery := listenerwire.CatchupRecoveryRecord{
+		RecoveryID: id.New(), PreviousStreamID: oldIdentity, StreamID: identity, RestoredThrough: through,
+	}
+	r.writer.RestoreMailboxes(recovery)
+	if unavailable {
+		setRestoreMetadata(t, r, identity, "{")
+	}
+	rebuilt := []uint64{r.copyIn(r.ctx, P, ""), r.copyIn(r.ctx, U, ""), r.copyIn(r.ctx, p3, "")}
+	var owed uint64
+	if keptMarker {
+		owed = r.copyIn(contextOf(t, "DOCS", "INFRA"), sibling, "")
+	}
+	copiedAgain := storeRestoreRegistration(t, r)
+	if rebuilt[1] > old.MailboxSeq || copiedAgain <= through || kept > through || (keptMarker && (owed <= kept || owed >= copiedAgain)) {
+		t.Fatalf("restore fixture: unhandled copy %d, old position %d, kept marker %d, boundary %d, sibling %d, copied-again marker %d", rebuilt[1], old.MailboxSeq, kept, through, owed, copiedAgain)
+	}
+	reader := &bus.Client{Conn: r.operator.Conn()}
+	for seq := uint64(1); seq <= copiedAgain; seq++ {
+		item, err := reader.MessageAt(testwait.Context(t), native.MailboxStream, seq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if marker := nats.Header(item.Header).Get(native.HeaderMarker); marker == native.MarkerRebuildComplete || nats.Header(item.Header).Get(native.HeaderGapKind) == native.GapKindStreamReplaced {
+			t.Fatalf("markerless mailbox contains %s at %d: %v", marker, seq, item.Header)
+		}
+	}
+	testwait.Receive(t, "the first new-identity frame's tail request", hold.Held())
+	if n := len(sentOn(tap.carried.all(), tailSubject)) - tailsBefore; n != 1 {
+		t.Fatalf("the new stream's frames started %d tail reads before an answer, want one", n)
+	}
+	hold.Release()
+	_, _, prefix := r.subjects()
+	if unavailable {
+		refused := awaitRecorded(t, "unavailable tail on the canonical wire", tap.carried, func(all []carried) (listenerwire.CatchupTailAnswer, bool) {
+			sent := sentOn(all, tailSubject)
+			if len(sent) <= tailsBefore {
+				return listenerwire.CatchupTailAnswer{}, false
+			}
+			req, err := listenerwire.DecodeCatchup[listenerwire.CatchupTailRequest](sent[tailsBefore].body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return deliveredAnswer(all, prefix, req.RequestID, func(a listenerwire.CatchupTailAnswer) bool {
+				return a.RequestID == req.RequestID && a.Refusal != nil
+			})
+		})
+		if refused.Refusal.Code != listenerwire.CatchupRefusalUnavailable || refused.Result != nil {
+			t.Fatalf("metadata read answered %+v, want unavailable only", refused)
+		}
+		retry := time.Duration(*refused.Refusal.RetryAfterMs) * time.Millisecond
+		now := r.clock.Now()
+		newWrites := func() int {
+			n := 0
+			for _, p := range positionsWritten(t, tap.carried.all()[base:], r.ctx) {
+				if p.MailboxStreamID == identity {
+					n++
+				}
+			}
+			return n
+		}
+		testwait.Until(t, "the refused tail processed", func() (struct{}, bool) {
+			armed := slices.ContainsFunc(r.clock.Armed(), func(at time.Time) bool { return at.After(now) && !at.After(now.Add(retry)) })
+			return struct{}{}, armed || len(r.host.calls.all()) > 4 || newWrites() > 0
+		})
+		v, err := s.View(testwait.Context(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v.Held != oldIdentity || v.MailboxStreamID != oldIdentity || v.MailboxSeq != old.MailboxSeq || v.ReadSeq != old.ReadSeq || len(r.host.calls.all()) != 4 || newWrites() != 0 {
+			t.Fatalf("unavailable established identity, wrote position, activated or delivered: view %+v, host %q, %d new-identity writes", v, shown(r.host.calls.all()), newWrites())
+		}
+		r.writer.RestoreMailboxes(recovery)
+	}
+	tail := r.tailResult(tap, tailSubject, prefix, tailsBefore)
+	if tail.MailboxStreamID != identity || tail.TailSeq != copiedAgain || tail.RestoredThrough == nil || *tail.RestoredThrough != through {
+		t.Fatalf("tail on the real wire %+v, want new identity %s at %d with restored_through %d", tail, identity, copiedAgain, through)
+	}
+	if n := len(sentOn(tap.carried.all(), tailSubject)) - tailsBefore; unavailable && n != 2 {
+		t.Fatalf("after unavailable the library sent %d tail reads for the new identity, want the refused one and one retry", n)
+	}
+	var reset native.NativePosition
+	r.until("the first position write under the new identity", func() bool {
+		for _, p := range positionsWritten(t, tap.carried.all()[base:], r.ctx) {
+			if p.MailboxStreamID == identity {
+				reset = p
+				return true
+			}
+		}
+		return false
+	})
+	if reset.MailboxSeq != 0 || reset.ReadSeq != 0 || reset.AccountedSeq != 0 || !reset.AccountedAt.IsZero() || reset.Outcome != native.OutcomeGap {
+		t.Fatalf("first new-identity position %+v, want zero position, no watermark and outcome gap", reset)
+	}
+	wantCalls := []string{"gap " + native.GapKindStreamReplaced + " " + identity, "gap " + native.GapKindRetention + " " + identity,
+		copyLine(first[0], 1), copyLine(first[1], 2), copyLine(rebuilt[0], 4), copyLine(rebuilt[1], 5), copyLine(rebuilt[2], 3)}
+	wantSeqs := []uint64{first[0], first[1], rebuilt[0], rebuilt[1], rebuilt[2]}
+	wantReceipts := []string{
+		receiptLine(first[0], native.OutcomeRepeat, 1), receiptLine(first[1], native.OutcomeRepeat, 2),
+		receiptLine(rebuilt[0], native.OutcomeRepeat, 3), receiptLine(rebuilt[1], native.OutcomeHandled, 3),
+		receiptLine(rebuilt[2], native.OutcomeRepeat, 4),
+	}
+	if keptMarker {
+		wantCalls = append(wantCalls, copyLine(owed, 6))
+		wantSeqs = append(wantSeqs, owed)
+		wantReceipts = append(wantReceipts, receiptLine(rebuilt[2], native.OutcomeHandled, 4))
+	}
+	r.hostShown(4, wantCalls...)
+	r.awaitView(s, "the copied-again registration marker passed", func(v nativeclient.ContextView) bool {
+		return v.ReadSeq >= copiedAgain && !v.Reading
+	})
+	gotReceipts := receipts(t, tap.carried.all()[base:], r.ctx, false)
+	if !slices.Equal(gotReceipts, wantReceipts) {
+		t.Fatalf("restored receipts %q, want %q", gotReceipts, wantReceipts)
+	}
+	var copies []hostAnswer
+	for _, answer := range host.answers.all()[4:] {
+		if answer.call.copy != nil {
+			copies = append(copies, answer)
+		}
+	}
+	if len(copies) != len(wantSeqs) {
+		t.Fatalf("host answered %d restored copies, want all %v", len(copies), wantSeqs)
+	}
+	for i, answer := range copies {
+		want := nativeclient.HostAlreadyApplied
+		if i == 3 || i == 5 {
+			want = nativeclient.HostApplied
+		}
+		if answer.call.copy.MailboxSeq != wantSeqs[i] || answer.outcome != want {
+			t.Fatalf("restored copy %d: sequence %d answered %s, want sequence %d answered %s", i, answer.call.copy.MailboxSeq, answer.outcome, wantSeqs[i], want)
+		}
+	}
+	assertLiveAfterRestore(t, r, s, tap, copiedAgain, further)
+	shownOnce := []publication{p1, p2, p3, P, U, further}
+	if keptMarker {
+		shownOnce = append(shownOnce, sibling)
+	}
+	host.shownOnce(t, shownOnce...)
+}
+
+func setRestoreMetadata(t *testing.T, r *liveRig, identity, text string) {
+	t.Helper()
+	stream, err := r.operator.Stream(testwait.Context(t), native.MailboxStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := stream.Info(testwait.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	info.Config.Metadata[listenerwire.CatchupRecoveryMetadataPrefix+identity] = text
+	if _, err := r.operator.UpdateStream(testwait.Context(t), info.Config); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func storeRestoreRegistration(t *testing.T, r *liveRig) uint64 {
+	t.Helper()
+	header, err := native.BuildFanoutMarkerHeader(native.FanoutMarker{
+		Kind: native.MarkerRegistration, MailboxSubject: r.mailbox, MailboxStreamID: r.writer.MailboxIdentity(),
+		SourceStreamID: r.writer.NotificationsIdentity(), SourceSeq: r.registration, Nonce: id.New(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := nats.Header(header.Map())
+	h.Del(native.HeaderNatsExpectedLastSubjectSequence)
+	h.Del(native.HeaderNatsExpectedLastSubjectSequenceSubject)
+	ack, err := r.operator.PublishMsg(testwait.Context(t), &nats.Msg{Subject: r.mailbox, Header: h})
+	if err != nil || ack.Duplicate {
+		t.Fatalf("store N's copied-again registration marker: %+v, %v", ack, err)
+	}
+	return ack.Sequence
+}
+
+func assertLiveAfterRestore(t *testing.T, r *liveRig, s *nativeclient.Session, tap *wireTap, point uint64, p publication) {
+	t.Helper()
+	countDrops := func() int {
+		n := 0
+		for _, c := range r.counts.all() {
+			if c.Reason == nativeclient.CountNotInView || c.Reason == nativeclient.CountDuplicate {
+				n++
+			}
+		}
+		return n
+	}
+	readSubject := serviceSubject(t, listenerwire.CatchupVerbCatchup, r.ctx)
+	beforeReads := len(sentOn(tap.carried.all(), readSubject))
+	beforeCalls := len(r.host.calls.all())
+	beforeDrops := countDrops()
+	seq := r.copyIn(r.ctx, p, "")
+	r.hostShown(beforeCalls, copyLine(seq, p.n))
+	r.awaitView(s, "the further copy handled live", func(v nativeclient.ContextView) bool { return v.MailboxSeq == seq && !v.Reading })
+	if reads := sentOn(tap.carried.all(), readSubject); len(reads) != beforeReads {
+		t.Fatalf("further copy %d started a merged read: %d reads before, %d after", seq, beforeReads, len(reads))
+	}
+	if drops := countDrops(); drops != beforeDrops {
+		t.Fatalf("further copy's live frame was dropped: %d before, %d after", beforeDrops, drops)
+	}
+	if got, known := nativeclient.SessionActivationPoint(s, r.ctx); !known || got != point {
+		t.Fatalf("activation (%d,%t), want marker %d", got, known, point)
+	}
+}
+
+// libs-v-merged-view-go case 5 on the real service: with no recovery record the answer leaves
+// restored_through out and N activates at its registration marker; with a zero-boundary record it
+// activates at the rebuild_complete. Each run then takes a further copy live. Catches: waiting for
+// a boundary when the field is absent, and reading zero as no boundary.
+func TestLibsVRestoreBoundaryAbsentAndZeroActivateAtTheirOwnMarkers(t *testing.T) {
+	t.Parallel()
+	for _, zero := range []bool{false, true} {
+		t.Run(fmt.Sprintf("present-zero=%t", zero), func(t *testing.T) {
 			t.Parallel()
 			r := newLiveRig(t, true)
 			r.position()
 			oldIdentity := r.writer.MailboxIdentity()
-			var kept uint64
-			if keptMarker {
-				kept = r.writer.RegistrationMarker(liveSession, r.ctx, r.registration)
-			}
-			host := r.durableHost()
-			p1, p2, p3, P, U := newPublication(1), newPublication(2), newPublication(3), newPublication(4), newPublication(5)
-			first := []uint64{r.copyIn(r.ctx, p1, ""), r.copyIn(r.ctx, p2, "")}
-			s := r.startWith(r.cluster.URLs(), "nativeclient-before-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
-				cfg.Host = host.run(nil)
-			})
-			r.hostShown(0, copyLine(first[0], 1), copyLine(first[1], 2))
-			active := r.awaitView(s, "N active under the old identity", func(v nativeclient.ContextView) bool {
-				return v.MailboxSeq == first[1] && !v.Reading
-			})
-			if !active.Activated || active.MailboxStreamID != oldIdentity {
-				t.Fatalf("N before restore: %+v, want active under %s", active, oldIdentity)
-			}
-			r.positionOf(r.ctx, "the snapshot's last handled copy", func(p native.NativePosition) bool { return p.MailboxSeq == first[1] })
-			through := r.writer.MailboxTail()
-			snap := r.snapshot(native.MailboxStream)
-			if !keptMarker {
-				r.writer.RegistrationMarker(liveSession, r.ctx, r.registration)
-			}
-			later := []uint64{r.copyIn(r.ctx, p3, ""), r.copyIn(r.ctx, P, "")}
-			r.hostShown(2, copyLine(later[0], 3), copyLine(later[1], 4))
-			old := r.positionOf(r.ctx, "the old position and watermark", func(p native.NativePosition) bool { return p.MailboxSeq == later[1] })
-			if old.ReadSeq == 0 || old.AccountedAt.IsZero() {
-				t.Fatalf("N's old position %+v has no position or watermark", old)
-			}
-			host.shownOnce(t, p1, p2, p3, P)
-			if err := s.Close(); err != nil {
-				t.Fatal(err)
-			}
-
-			r.restore(native.MailboxStream, snap)
-			identity := id.New()
-			r.writer.SetMailboxIdentity(identity)
-			rebuilt := []uint64{r.copyIn(r.ctx, P, ""), r.copyIn(r.ctx, U, ""), r.copyIn(r.ctx, p3, "")}
-			header, err := native.BuildFanoutMarkerHeader(native.FanoutMarker{
-				Kind: native.MarkerRegistration, MailboxSubject: r.mailbox, MailboxStreamID: identity,
-				SourceStreamID: r.writer.NotificationsIdentity(), SourceSeq: r.registration, Nonce: id.New(),
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			markerHeader := nats.Header(header.Map())
-			markerHeader.Del(native.HeaderNatsExpectedLastSubjectSequence)
-			markerHeader.Del(native.HeaderNatsExpectedLastSubjectSequenceSubject)
-			ack, err := r.operator.PublishMsg(testwait.Context(t), &nats.Msg{Subject: r.mailbox, Header: markerHeader})
-			if err != nil || ack.Duplicate {
-				t.Fatalf("store N's copied-again registration marker: %+v, %v", ack, err)
-			}
-			copiedAgain := ack.Sequence
-			if rebuilt[1] > old.MailboxSeq || copiedAgain <= through || kept > through {
-				t.Fatalf("restore fixture: unhandled copy %d, old position %d, kept marker %d, boundary %d, copied-again marker %d", rebuilt[1], old.MailboxSeq, kept, through, copiedAgain)
-			}
-			reader := &bus.Client{Conn: r.operator.Conn()}
-			for seq := uint64(1); seq <= copiedAgain; seq++ {
-				item, err := reader.MessageAt(testwait.Context(t), native.MailboxStream, seq)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if marker := nats.Header(item.Header).Get(native.HeaderMarker); marker == native.MarkerRebuildComplete || nats.Header(item.Header).Get(native.HeaderGapKind) == native.GapKindStreamReplaced {
-					t.Fatalf("markerless mailbox contains %s at %d: %v", marker, seq, item.Header)
-				}
-			}
+			r.store(1)
+			r.store(2)
 			tap := newWireTap()
-			again := r.startWith(r.cluster.URLs(), "nativeclient-after-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
-				tap.on(cfg)
-				cfg.Host = host.run(nil)
-			})
-			var reset native.NativePosition
-			r.until("the first position write under the new identity", func() bool {
-				for _, p := range positionsWritten(t, tap.carried.all(), r.ctx) {
-					if p.MailboxStreamID == identity {
-						reset = p
-						return true
-					}
-				}
-				return false
-			})
-			if reset.MailboxSeq != 0 || reset.ReadSeq != 0 || reset.AccountedSeq != 0 || !reset.AccountedAt.IsZero() || reset.Outcome != native.OutcomeGap {
-				t.Fatalf("first new-identity position %+v, want zero position, no watermark and outcome gap", reset)
-			}
-			r.hostShown(4, "gap "+native.GapKindStreamReplaced+" "+identity, "gap "+native.GapKindRetention+" "+identity,
-				copyLine(first[0], 1), copyLine(first[1], 2), copyLine(rebuilt[0], 4), copyLine(rebuilt[1], 5), copyLine(rebuilt[2], 3))
-			awaitReceipts(t, tap, r.ctx, true,
-				receiptLine(first[0], native.OutcomeRepeat, 1), receiptLine(first[1], native.OutcomeRepeat, 2),
-				receiptLine(rebuilt[0], native.OutcomeRepeat, 3), receiptLine(rebuilt[1], native.OutcomeHandled, 3),
-				receiptLine(rebuilt[2], native.OutcomeRepeat, 4))
-			r.awaitView(again, "the copied-again registration marker passed", func(v nativeclient.ContextView) bool {
-				return v.ReadSeq >= copiedAgain && !v.Reading
-			})
-			_, _, prefix := r.subjects()
+			proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())
+			s := r.startWith([]string{proxy.URL()}, "nativeclient-"+t.Name(), tap.on)
+			r.hostShown(0, copyLine(1, 1), copyLine(2, 2))
+			r.awaitView(s, "old stream read ended", func(v nativeclient.ContextView) bool { return v.MailboxSeq == 2 && !v.Reading })
+			r.readsEnded()
 			tailSubject := serviceSubject(t, listenerwire.CatchupVerbTail, r.ctx)
-			if n := len(sentOn(tap.carried.all(), tailSubject)); n != 1 {
-				t.Fatalf("new identity sent %d tail reads, want exactly one", n)
+			tailsBefore := len(sentOn(tap.carried.all(), tailSubject))
+			hold := proxy.Withhold(tailSubject, "")
+			defer hold.Release()
+			r.replaceMailboxes()
+			identity := id.New()
+			if zero {
+				r.writer.RestoreMailboxes(listenerwire.CatchupRecoveryRecord{RecoveryID: id.New(), PreviousStreamID: oldIdentity, StreamID: identity})
+			} else {
+				r.writer.SetMailboxIdentity(identity)
 			}
-			if tail := r.tailResult(tap, tailSubject, prefix, 0); tail.MailboxStreamID != identity || tail.TailSeq != copiedAgain {
-				t.Fatalf("tail on the real wire %+v, want new identity %s at %d", tail, identity, copiedAgain)
+			owed := r.copyIn(contextOf(t, "DOCS", "INFRA"), newPublication(3), "")
+			var point uint64
+			if zero {
+				point = r.writer.Marker(liveSession, r.ctx, native.MarkerRebuildComplete, "", "")
+			} else {
+				point = storeRestoreRegistration(t, r)
 			}
-			answers := host.answers.all()
-			var copies []hostAnswer
-			for _, answer := range answers[4:] {
-				if answer.call.copy != nil {
-					copies = append(copies, answer)
+			testwait.Receive(t, "the new marker's identity tail", hold.Held())
+			hold.Release()
+			_, _, prefix := r.subjects()
+			tail := r.tailResult(tap, tailSubject, prefix, tailsBefore)
+			if tail.MailboxStreamID != identity || (tail.RestoredThrough != nil) != zero || (zero && *tail.RestoredThrough != 0) {
+				t.Fatalf("boundary answer %+v, want present-zero %t under %s", tail, zero, identity)
+			}
+			r.hostShown(2, "gap "+native.GapKindStreamReplaced+" "+identity, "gap "+native.GapKindRetention+" "+identity, copyLine(owed, 3))
+			r.awaitView(s, "the merged read ended at the activation marker", func(v nativeclient.ContextView) bool { return v.ReadSeq >= point && !v.Reading })
+			assertLiveAfterRestore(t, r, s, tap, point, newPublication(4))
+		})
+	}
+}
+
+// libs-v-restore-move-go reload-state case and its three added contexts on the real service and a
+// role-service stand-in. Each own-mailbox retention gap names exactly the issue state of the
+// applied follows; the role gap names none, and the held follow change is not applied. Expected
+// rows are written by hand from the shared classification's rules.
+func TestLibsVRestoreMoveGapReloadStateUsesOnlyAppliedIssueFollows(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		follows []string
+		want    []nativeclient.IssueState
+		mixed   bool
+	}{
+		{
+			name: "mixed-applied-and-pending",
+			follows: []string{
+				"notifications.dispatch.issue.INFRA.INFRA-1.>",
+				"notifications.dispatch.issue.INFRA-2.>",
+				"notifications.dispatch.issue.INFRA.>",
+				"notifications.dispatch.issue.*.*.>",
+				"notifications.dispatch.document.INFRA.design.updated",
+				"notifications.github.example.repo.>",
+			},
+			want: []nativeclient.IssueState{
+				{Kind: "scope"},
+				{Kind: "project", Project: "INFRA"},
+				{Kind: "issue", Project: "INFRA", Key: "INFRA-1"},
+				{Kind: "issue", Project: "INFRA", Key: "INFRA-2"},
+			},
+			mixed: true,
+		},
+		{name: "project-event-filter", follows: []string{"notifications.dispatch.issue.QA.*.comment.created"},
+			want: []nativeclient.IssueState{{Kind: "project", Project: "QA"}}},
+		{name: "old-wildcard-filter", follows: []string{"notifications.dispatch.issue.*.comment.created"},
+			want: []nativeclient.IssueState{{Kind: "scope"}}},
+		{name: "dispatch-wide", follows: []string{"notifications.dispatch.>"},
+			want: []nativeclient.IssueState{{Kind: "scope"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newLiveRig(t, true)
+			r.registration = r.writer.ContextRecord(listenerwire.CatchupContextRecord{
+				SessionID: liveSession, ContextID: r.ctx, Kind: listenerwire.CatchupContextRegistration,
+				Change: id.New(), Scope: liveToken.Scope, Projects: liveToken.Projects, Topics: tc.follows,
+				MailboxStreamID: r.writer.MailboxIdentity(), TailSeq: r.writer.MailboxTail(), TailAt: time.Now(),
+			})
+			revision := r.writer.Position(liveSession, r.ctx, native.NativePosition{
+				MailboxStreamID: r.writer.MailboxIdentity(), RegistrationSeq: r.registration, Outcome: native.OutcomeRegistered,
+			})
+			r.cluster.AwaitStreamStored(t, testnats.CatchupStoreAccount, positionsStream, 3, revision)
+			direct := r.store(8)
+			proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())
+			readHold := proxy.Withhold(serviceSubject(t, listenerwire.CatchupVerbCatchup, r.ctx), "")
+			defer readHold.Release()
+			var role *roleService
+			if tc.mixed {
+				role = newRoleService(r)
+			}
+			s := r.startWith([]string{proxy.URL()}, "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
+				cfg.Topics = slices.Clone(tc.follows)
+				if role != nil {
+					cfg.Roles = []nativeclient.HeldRole{liveHeldRole(1, 7, 0)}
+				}
+			})
+			testwait.Receive(t, "the initial read held before its retention gap", readHold.Held())
+			var followDone <-chan error
+			cancel := func() {}
+			if tc.mixed {
+				followHold := proxy.Withhold(serviceSubject(t, listenerwire.CatchupVerbFollow, r.ctx), "")
+				defer followHold.Release()
+				var ctx context.Context
+				ctx, cancel = context.WithCancel(testwait.Context(t))
+				defer cancel()
+				followDone = topicCall(func() error {
+					return s.Follow(ctx, r.ctx, []string{"notifications.dispatch.issue.OPS.OPS-99.>"})
+				})
+				testwait.Receive(t, "the unapplied follow held on the wire", followHold.Held())
+				pendingTopic(t, "the unapplied follow", followDone)
+			}
+			readHold.Release()
+			r.hostShown(0, r.gapLine(), copyLine(direct, 8))
+			r.awaitView(s, "the retention read completed", func(v nativeclient.ContextView) bool { return !v.Reading && v.MailboxSeq == direct })
+			var own nativeclient.Gap
+			for _, call := range r.host.calls.all() {
+				if call.gap != nil && call.gap.RoleGap == nil {
+					own = *call.gap
+					break
 				}
 			}
-			wantSeqs := []uint64{first[0], first[1], rebuilt[0], rebuilt[1], rebuilt[2]}
-			if len(copies) != len(wantSeqs) {
-				t.Fatalf("host answered %d restored copies, want all %v", len(copies), wantSeqs)
+			if own.Kind != native.GapKindRetention || own.MailboxStreamID != r.writer.MailboxIdentity() || own.FirstSeq != direct || !slices.Equal(own.ReloadableIssueState, tc.want) {
+				t.Fatalf("own gap %+v, want retention from %d and exactly reloadable issue state %+v", own, direct, tc.want)
 			}
-			for i, answer := range copies {
-				want := nativeclient.HostAlreadyApplied
-				if i == 3 {
-					want = nativeclient.HostApplied
+			if role != nil {
+				role.push(stored{seq: 12, gapKind: native.GapKindRetention, from: 4, through: 9})
+				g := awaitRecorded(t, "the role retention gap", r.host.calls, func(calls []hostCall) (nativeclient.Gap, bool) {
+					for _, call := range calls {
+						if call.gap != nil && call.gap.RoleGap != nil {
+							return *call.gap, true
+						}
+					}
+					return nativeclient.Gap{}, false
+				})
+				if g.Kind != native.GapKindRetention || g.MailboxSubject != role.subject || g.RoleGap.Form != native.GapFormRange || *g.RoleGap.From != 4 || *g.RoleGap.Through != 9 || len(g.ReloadableIssueState) != 0 {
+					t.Fatalf("role gap %+v %+v, want retention (4,9] and no reloadable state", g, g.RoleGap)
 				}
-				if answer.call.copy.MailboxSeq != wantSeqs[i] || answer.outcome != want {
-					t.Fatalf("restored copy %d: sequence %d answered %s, want sequence %d answered %s", i, answer.call.copy.MailboxSeq, answer.outcome, wantSeqs[i], want)
+				pendingTopic(t, "the unapplied follow", followDone)
+				cancel()
+				if err := testwait.Receive(t, "the cancelled follow caller", followDone); !errors.Is(err, context.Canceled) {
+					t.Fatalf("pending follow caller returned %v, want context cancellation", err)
 				}
 			}
-			host.shownOnce(t, p1, p2, p3, P, U)
-			// SetMailboxIdentity writes no recovery record, so the tail carries no restored_through,
-			// and under the absent-boundary rule neither registration marker activates N.
 		})
 	}
 }

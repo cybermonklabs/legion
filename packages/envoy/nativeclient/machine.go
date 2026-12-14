@@ -272,13 +272,12 @@ type contextState struct {
 // activation is what the machine knows of a context's activation point: known with its point, or
 // the marker it waits for. That is the registration marker of the registration in force, the one
 // whose Envoy-Source-Seq is registration_seq and whose source stream's native.RegistrationStream
-// is registration_stream, unless replaced: on the stream_replaced path, after a new mailbox
-// identity, it is that marker when it is stored above restored_through (through),
-// and otherwise the first rebuild_complete marker stored above it. A marker at or below
-// restored_through is one the restore kept, from before the restore, and activates no context; a
-// marker the restore lost and the rebuild stores again is above it, in its own place in stored
-// order. With no restored_through (through nil) no marker activates the context, which keeps
-// reading its merged view rather than guess which markers the restore kept.
+// is registration_stream, unless replaced with a restored_through (through): on the
+// stream_replaced path it is that marker when it is stored above through, and otherwise the first
+// rebuild_complete marker stored above it. A marker at or below through is one the restore kept,
+// which cannot show that fan-out rebuilt the view, so it activates no context. With no
+// restored_through, no recorded restore kept a copy of the stream, so the registration marker in
+// force is the activation point.
 type activation struct {
 	known    bool
 	point    uint64

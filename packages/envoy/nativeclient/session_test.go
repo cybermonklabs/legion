@@ -104,7 +104,7 @@ func TestSessionTailRestoreBoundaryControlsMarkerActivation(t *testing.T) {
 		{name: "kept marker at boundary", through: "2", final: 3},
 		{name: "refused tail then new identity", through: "2", final: 3, refused: true},
 		{name: "present zero", through: "0", first: 2, final: 2},
-		{name: "absent"},
+		{name: "absent", first: 2, final: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

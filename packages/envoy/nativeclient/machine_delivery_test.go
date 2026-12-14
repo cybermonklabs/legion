@@ -1,6 +1,7 @@
 package nativeclient_test
 
 import (
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -330,7 +331,7 @@ func TestAGapMarkerIsReportedAsAGapAndPassesWithOutcomeGap(t *testing.T) {
 	none[nativeclient.Deliver](t, effects)
 	g := one[nativeclient.ReportGap](t, effects)
 	want := nativeclient.Gap{Kind: native.GapKindRepositoryWithheld, MailboxStreamID: streamA, MailboxSubject: r.mailbox, MailboxSeq: 4}
-	if g.Gap != want {
+	if !reflect.DeepEqual(g.Gap, want) {
 		t.Fatalf("gap %+v, want %+v", g.Gap, want)
 	}
 	if v := r.view(); v.MailboxSeq != 3 {
@@ -506,17 +507,50 @@ func TestARegistrationMarkerTheRebuildStoresAgainActivatesInItsPlace(t *testing.
 	r.restoredMarker(id, rebuildMarkerHeader(streamB), 7, 6, true)
 }
 
-// Rule 7: a tail answer for a new identity that names no restored_through leaves the context no
-// way to tell a marker the restore kept from a new one: no marker activates it, it counts nothing
-// for that, and it reads its merged view on. The bug it catches is a context that guesses, and
-// activates at a marker the restore kept.
-func TestWithNoRestoredThroughNoMarkerActivatesARestoredContext(t *testing.T) {
+// Rule 7: a tail answer for a new identity that names no restored_through says no recorded restore
+// kept a copy of the stream, so the registration marker in force activates the context and a
+// rebuild_complete marker does not. The bug it catches is a context that waits for a boundary the
+// answer cannot name, and so reads its merged view for ever.
+func TestWithNoRestoredThroughTheRegistrationInForceActivatesARestoredContext(t *testing.T) {
 	t.Parallel()
 	r, id := restoredRig(t, nil)
-	r.restoredMarker(id, registrationMarkerHeader(streamB, registrationSeq), 1, 0, false)
+	r.restoredMarker(id, rebuildMarkerHeader(streamB), 1, 0, false)
 	r.restoredSibling(id, 2, 1)
-	r.restoredMarker(id, rebuildMarkerHeader(streamB), 3, 2, false)
-	r.restoredMarker(id, registrationMarkerHeader(streamB, registrationSeq), 4, 3, false)
+	r.restoredMarker(id, registrationMarkerHeader(streamB, registrationSeq), 3, 2, true)
+}
+
+// Rule 7: an unavailable tail answer for a restored stream establishes no identity, writes no
+// position and gives the host nothing; only the retry's successful answer starts the
+// stream_replaced path, with its boundary. The bug it catches is a client that takes the refusal
+// as an answer with no boundary and activates at a marker the restore kept.
+func TestAnUnavailableRestoreTailWaitsForASuccessfulAnswer(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, activatedAt(7))
+	tail := r.subscribe()
+	before := r.view()
+	r.live(republished(t, registrationMarkerHeader(streamB, registrationSeq), r.mailbox, 1, 0, nil))
+	wait := uint64(1000)
+	effects := r.step(nativeclient.TailAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupTailAnswer{
+		RequestID: tail, Refusal: &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnavailable, RetryAfterMs: &wait},
+	}})
+	none[nativeclient.ReportGap](t, effects)
+	none[nativeclient.WritePosition](t, effects)
+	none[nativeclient.Deliver](t, effects)
+	none[nativeclient.SendCatchup](t, effects)
+	if v := r.view(); v.Held != "" || v.MailboxStreamID != before.MailboxStreamID || v.MailboxSeq != before.MailboxSeq || v.ReadSeq != before.ReadSeq {
+		t.Fatalf("unavailable established an identity or changed position: %+v, before %+v", v, before)
+	}
+	next := one[nativeclient.SendTail](t, r.fire(nativeclient.TimerTail, r.armedAt(effects, nativeclient.TimerTail)))
+	if next.Request.RequestID == tail {
+		t.Fatal("tail retry reused the refused attempt's id")
+	}
+	through := uint64(1)
+	gap := one[nativeclient.ReportGap](t, r.tailRestored(next.Request.RequestID, streamB, 4, &through))
+	_, effects = r.handled([]nativeclient.Effect{gap})
+	read := one[nativeclient.SendCatchup](t, effects).Request.RequestID
+	r.restoredMarker(read, registrationMarkerHeader(streamB, registrationSeq), 1, 0, false)
+	r.restoredSibling(read, 2, 1)
+	r.restoredMarker(read, registrationMarkerHeader(streamB, registrationSeq), 3, 2, true)
 }
 
 // Rule 7, markers and gaps: a retention gap a read's answer names goes to the host before the

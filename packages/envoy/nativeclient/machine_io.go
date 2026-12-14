@@ -48,14 +48,9 @@ type TailAnswer struct {
 	Now     time.Time
 	Context string
 	Answer  listenerwire.CatchupTailAnswer
-	// RestoredThrough is the restored_through a tail answer for a new mailbox identity names: the
-	// restored stream's last sequence while its writers were held, so a copy at or below it is one
-	// the restore kept and a copy above it is new. nil is an answer that names none. The shared
-	// field has a native.DecodeRestoredThrough decoder; the service's CatchupTailResult does not
-	// carry it yet. On the stream_replaced path the context's activation point is its registration
-	// marker in force when that marker is stored above RestoredThrough, and otherwise the first
-	// rebuild_complete marker stored above it; with none named, no marker activates the context,
-	// which waits rather than guess which markers the restore kept.
+	// RestoredThrough is the restored_through of a successful tail answer: the restored stream's
+	// last sequence while its writers were held, so a copy at or below it is one the restore kept.
+	// nil says no recorded restore kept a copy of the stream; a pointer to 0 is a boundary of 0.
 	RestoredThrough *uint64
 }
 
@@ -656,6 +651,17 @@ type Gap struct {
 	// native.GapRangeDigest), which keys the receiver's durable gap record. It is nil for a
 	// session mailbox's gap and for a role mailbox's stream_replaced gap.
 	RoleGap *native.FrameGap
+	// ReloadableIssueState names current Dispatch state the host can read again. It does not
+	// recover the lost copies, identify their messages or events, or apply to role mail.
+	ReloadableIssueState []IssueState
+}
+
+// IssueState is one issue (Project and Key), a project's issues (Project only), or the issues
+// the context's scope permits (neither). Kind is "issue", "project" or "scope", respectively.
+type IssueState struct {
+	Kind    string
+	Project string
+	Key     string
 }
 
 // TimerKind names what a timer waits for.

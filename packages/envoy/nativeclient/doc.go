@@ -20,8 +20,11 @@
 // mailbox, stream identity and attempt-chain acceptance. Each attempt reports its own gap once.
 // Registration markers activate only when their source sequence and native.RegistrationStream of
 // their source identity match the registration pair returned by the service.
-// Session decodes a tail result's restored_through with native.DecodeRestoredThrough; after a
-// stream replacement, markers at or below that boundary cannot activate, nor can any when absent.
+// Session preserves a tail result's restored_through, including zero. After a stream replacement,
+// markers at or below a named boundary cannot activate. Without a recorded restore boundary, the
+// registration marker in force activates the context. An unavailable tail establishes no identity.
+// Gap.ReloadableIssueState names current Dispatch issue state from the context's applied follows.
+// It is a reload hint, not recovered mail; a role mailbox's gap has no such state.
 //
 // A tail answer that offers predecessor mail starts an inherited read, before or after activation.
 // Its frames are accepted only as catch-up frames of that pending request, for the predecessors its
