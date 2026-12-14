@@ -2186,8 +2186,8 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 	beforeLogLen := len(s.Process.Output.String())
 	winStart := time.Now().UTC().Add(-100 * time.Millisecond)
 	bracket := s.beginClockBracket(t, req.Method, req.Path)
-	bracket.sends(h)
 	ans, te := doHTTPRequestWithTE(t, s.DirectHTTP, req.Method, s.Process.url(req.Path), idRefCanonicalHost, h, req.Body)
+	bracket.exchanged(h, te)
 	clocks := bracket.end(t)
 	winEnd := time.Now().UTC().Add(100 * time.Millisecond)
 	if req.UserAgent != "" {
