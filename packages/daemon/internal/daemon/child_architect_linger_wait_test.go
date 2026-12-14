@@ -110,7 +110,7 @@ func TestANewsOnlyStartOfAChildsArchitectWithNoClaimFinishesWhileItsTreeDoesNotR
 	}{
 		{"a parked tree", func(root *record.Issue) {
 			root.Phase, root.Status = phase.Done, "backlog"
-		}, false, "outbox start of a member of a lingering tree; finished without acting"},
+		}, false, "outbox start of a member of a tree that left the workflow; finished without acting"},
 		{"a re-admitted root waiting in the line", func(root *record.Issue) {
 			root.Phase, root.Status = phase.Admitted, "todo"
 		}, true, "outbox news-only start reaches no claim; finished without acting"},

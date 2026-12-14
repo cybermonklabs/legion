@@ -408,12 +408,12 @@ func TestAChildMovedBackToTodoResetsItsClaims(t *testing.T) {
 	wantLaunchedAfresh(t, planner)
 }
 
-// A person's move back to todo of a held root whose tree has not left the workflow releases the hold in the
-// root's own generation (workflow's releaseHeldRoot): the held phase's worker is started again, and
-// no new generation opens. The move is a re-admission all the same, and its own: the planner whose
-// failed launches held the root is launched at once. Its launches fail again and hold the root
-// again, and a second move back to todo, in the same generation and within the same hour, launches
-// it at once again.
+// A person's move back to todo of a held root whose tree has not left the workflow releases the
+// hold in the root's own generation (workflow's releaseHeldRoot): the held phase's worker is
+// started again, and no new generation opens. The move is a re-admission all the same, and its own:
+// the planner whose failed launches held the root is launched at once. Its launches fail again and
+// hold the root again, and a second move back to todo, in the same generation and within the same
+// hour, launches it at once again.
 func TestAHeldRootMovedBackToTodoLaunchesItsHeldWorkerEachTime(t *testing.T) {
 	t.Parallel()
 	root := heldRoot()

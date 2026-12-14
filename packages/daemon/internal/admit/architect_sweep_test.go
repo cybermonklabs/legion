@@ -659,15 +659,15 @@ func TestTheArchitectSweepTellsACarriedRootThePhaseItStandsInNow(t *testing.T) {
 	}{
 		{
 			name: "the phase that came with it", stands: phase.Implementing, gateCarried: true,
-			says: "stands in implementing, in the run a hand-over carried it into, with the design gate that hand-over brought.",
+			says: "stands in implementing, in the run its admission as a root of its own carried it into, with the design gate that admission brought.",
 		},
 		{
 			name: "a phase of that run it has moved on to", stands: phase.Testing, gateCarried: true,
-			says: "stands in testing, in the run a hand-over carried it into, with the design gate that hand-over brought.",
+			says: "stands in testing, in the run its admission as a root of its own carried it into, with the design gate that admission brought.",
 		},
 		{
 			name: "a phase of that run it has moved on to, with no gate carried", stands: phase.Testing,
-			says: "stands in testing, in the run a hand-over carried it into, and that hand-over brought no design gate.",
+			says: "stands in testing, in the run its admission as a root of its own carried it into, and that admission brought no design gate.",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

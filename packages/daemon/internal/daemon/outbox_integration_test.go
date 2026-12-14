@@ -1269,7 +1269,7 @@ func TestTheWorkflowsTreeCloseIsNotPutToTheOperatorsPredicate(t *testing.T) {
 	// The operator's close of a tree a workflow issue backs is refused, and changes nothing.
 	operatorClose := machine.Handle(context.Background(), supervise.RequestOperatorClose{Claim: token})
 	var refused *supervise.RefusedError
-	if !errors.As(operatorClose, &refused) || !strings.Contains(refused.Error(), "closes when its linger expires") {
+	if !errors.As(operatorClose, &refused) || !strings.Contains(refused.Error(), "closes when its root closes") {
 		t.Fatalf("operator close = %v, want the workflow-tree refusal", operatorClose)
 	}
 	if got := machine.Claim().State; got == supervise.StateRetired {

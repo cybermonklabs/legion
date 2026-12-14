@@ -4544,7 +4544,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// made enters merging, never done, so the move that takes it (startMove, closeMerged) is the end
 	// of its move.
 	if written.Phase == phase.Done {
-		return e.leave(ctx, tx, written, "done", "Legion (at its merge)")
+		return e.leaveAtItsClose(ctx, tx, written, "Legion (at its merge)")
 	}
 	if w.State.StepsPassed() {
 		return e.startReady(ctx, tx, written, s.plan, trigger, fmt.Sprintf("task %s passed its last step", w.Task))

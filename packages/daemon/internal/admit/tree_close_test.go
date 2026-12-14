@@ -148,7 +148,7 @@ func treeCloseDue(t *testing.T, pool *pgxpool.Pool, key string) []time.Time {
 // closeRootsTree applies the close of finishedRoot's tree at the generation it closed.
 func closeRootsTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler) {
 	t.Helper()
-	if _, err := applyRankedFact(t, context.Background(), pool, "outbox", "close-tree", intake.CloseTree{Issue: finishedRoot, Generation: lingerOfRoot}, engine, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "outbox", "close-tree", intake.CloseTree{Issue: finishedRoot, Generation: closedRootGeneration}, engine, admission); err != nil {
 		t.Fatalf("close the tree of %s: %v", finishedRoot, err)
 	}
 }

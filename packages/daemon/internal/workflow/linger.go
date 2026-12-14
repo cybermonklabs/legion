@@ -123,6 +123,20 @@ import (
 // Closing the check does not write Dispatch status, close the issue, or suspend the pod.
 // The leave decides those as it does for an issue with no check.
 func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string) error {
+	return e.leaveFrom(ctx, tx, issue, issue.Left(), status, by)
+}
+
+// leaveAtItsClose is the leave of issue, which a transition of its own work (a merge into done,
+// the checks of its goal passing) has just written done. Its record then stands at phase done and
+// status done, as a root an earlier leave took out does, but this root was in the workflow until
+// that write, so its tree is suspended and closed as any running root's is.
+func (e *Engine) leaveAtItsClose(ctx context.Context, tx pgx.Tx, written record.Issue, by string) error {
+	return e.leaveFrom(ctx, tx, written, false, record.DoneStatus, by)
+}
+
+// leaveFrom is the leave, where left says whether the issue had left the workflow before the fact
+// that moves it now (treerule.Root.Left).
+func (e *Engine) leaveFrom(ctx context.Context, tx pgx.Tx, issue record.Issue, left bool, status, by string) error {
 	e.logOnCommit(ctx, "workflow: issue left the workflow", "issue", issue.Key, "tree", issue.Tree, "status", status)
 	if err := e.endSlotBinding(ctx, tx, &issue); err != nil {
 		return err
@@ -145,7 +159,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		return err
 	}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
-		_, effects := treerule.RootLeave(treerule.Root{Left: issue.Left()}, treerule.Leave{Status: status})
+		_, effects := treerule.RootLeave(treerule.Root{Left: left}, treerule.Leave{Status: status})
 		if !effects.SuspendTree {
 			// A parked root's later done is its close, and owes its run's retro as any close does
 			// (retroAtClose): its claims stand as the park left them, and the retro's start resumes

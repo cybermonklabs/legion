@@ -27,16 +27,16 @@ import (
 )
 
 const (
-	finishedRoot = "LEGION-1"
-	planning     = "LEGION-2" // mid-run in its first phases
-	heldTesting  = "LEGION-3" // held from testing
-	inRetro      = "LEGION-4" // in retro, past an approved review
-	awaiting     = "LEGION-5" // in merging, not merged yet
-	inAccepting  = "LEGION-6" // waiting on its architect's acceptance
-	finished     = "LEGION-7" // done
-	parked       = "LEGION-8" // parked by a person
-	unstarted    = "LEGION-9" // still admitted, held there by its accepted root
-	lingerOfRoot = uint64(1)  // the root's generation, which its tree's close names
+	finishedRoot         = "LEGION-1"
+	planning             = "LEGION-2" // mid-run in its first phases
+	heldTesting          = "LEGION-3" // held from testing
+	inRetro              = "LEGION-4" // in retro, past an approved review
+	awaiting             = "LEGION-5" // in merging, not merged yet
+	inAccepting          = "LEGION-6" // waiting on its architect's acceptance
+	finished             = "LEGION-7" // done
+	parked               = "LEGION-8" // parked by a person
+	unstarted            = "LEGION-9" // still admitted, held there by its accepted root
+	closedRootGeneration = uint64(1)  // the root's generation, which its tree's close names
 )
 
 // A merged root's close waits in verifying for the rest of its tree, holding no slot, since

@@ -49,7 +49,7 @@ const (
 
 // dequeueTreeLeft is the why the merging rule gives for an issue whose tree has left the workflow,
 // its root done (workflow's leftMergingAt, record.TreeLeft), word for word as the workflow writes it.
-const dequeueTreeLeft = "the issue's tree lingers or has closed"
+const dequeueTreeLeft = "the issue's tree left the workflow"
 
 // dequeueWait bounds each wait of this test on the daemon's own work: an event through the
 // intake, a read of GitHub, a fact, and an outbox row's tries, the longest of whose waits here is

@@ -229,22 +229,23 @@ func ChildRows(issues []record.Issue, facts record.LineFacts) []record.BlockedIs
 // state's reading of waiting roots share, so a root one of them exempts can never be reported
 // blocked by the other.
 //
-// Two kinds of issue are exempt. One that carries a run into a tree of its own — a handed-over
-// child, a re-admitted tree — is work already under way, which the promotion never holds by its
-// links (record.Issue.CarriesRun), by whichever door it arrives. Once it holds a slot, the rule
-// for a started issue (waitsOf) reads its links like any other. And a tree Legion takes back
-// after it has finished and lingered starts again at its person's word, though re-admission leaves
-// it carrying no run: that is both halves at once, that it ran and that the tree coming back is its
-// own, which record.Issue.TakenBack holds. The mark is a fact about a run: the workflow writes it
-// as a phase of that run begins, re-admission keeps it when the root's own tree comes back, and
-// every other path that opens a run starts it clean — a child's re-entry into its tree, and a
-// child's hand-over to a root of its own without its run. So no issue is exempt unless the run it
-// is exempt for is the run it arrived with. A root waiting on a person (awaiting_person, answered or
-// not) carries its run (record.Issue.CarriesRun): its links were read when it was first admitted,
-// and it resumes on the slot it holds whatever they say now (waitsOf). Everything else is checked like
+// Two kinds of issue are exempt. One that carries a run into a tree of its own — an orphan
+// admitted as a root of its own, a re-admitted tree — is work already under way, which the
+// promotion never holds by its links (record.Issue.CarriesRun), by whichever door it arrives. Once
+// it holds a slot, the rule for a started issue (waitsOf) reads its links like any other. And a
+// tree Legion takes back after it has finished and left the workflow starts again at its person's
+// word, though re-admission leaves it carrying no run: that is both halves at once, that it ran
+// and that the tree coming back is its own, which record.Issue.TakenBack holds. The mark is a fact
+// about a run: the workflow writes it as a phase of that run begins, re-admission keeps it when
+// the root's own tree comes back, and every other path that opens a run starts it clean — a
+// child's re-entry into its tree, and an orphan's admission as a root of its own without its run.
+// So no issue is exempt unless the run it is exempt for is the run it arrived with. A root waiting
+// on a person (awaiting_person, answered or not) carries its run (record.Issue.CarriesRun): its
+// links were read when it was first admitted, and it resumes on the slot it holds whatever they
+// say now (waitsOf). Everything else is checked like
 // any other issue: a child that has been released but never started, a waiting root that only left
-// the line and came back, and a child handed over from a finished tree as a root of its own without
-// its run, whether or not it ran there, a done child a person labels as an orphan root among them. A
+// the line and came back, and an orphan admitted as a root of its own without its run, whether or
+// not it ran in its old tree, a done child a person labels as an orphan root among them. A
 // child held at phase.Admitted in its own tree is no candidate here at all: the workflow holds it,
 // and Blocked reports it, by Holds, whatever its mark — and a re-entered child carries none.
 func Exempt(issue record.Issue) bool { return issue.CarriesRun() || issue.TakenBack }
@@ -440,8 +441,8 @@ func startedWaits(rows map[string]Row, issues []record.Issue, started map[string
 // drop sites on every judgement, whoever asked for the line: the state and the controller's
 // tick read them, and so does the admission pass's stalled-tree measure (admit's
 // tellStalledTrees), which takes the words of this judgement rather than walking the project's
-// issues again. The caller's clock decides whether a root still lingers and whether a decision
-// with hidden inputs has expired. When the stored rank cannot order this line, JudgeLine keeps
+// issues again. The caller's clock decides whether a decision with hidden inputs has expired.
+// When the stored rank cannot order this line, JudgeLine keeps
 // Waiting's order and records why in the facts, but for one unread state: where Dispatch answered
 // that it serves no delivery-rank route (record.RankReasonNoRoute), the line takes the order the
 // daemon gave it before the reader release (record.LineBeforeRank, record.LineFacts.RankFallback).

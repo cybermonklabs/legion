@@ -281,7 +281,7 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 			Reason: "The daemon holds it in the workflow, and it stands in neither the issues at work nor the waiting line, " +
 				"so no slot has been offered to it. No rule of the held list says what it waits for."},
 		"LEGION-711": {State: api.WhyUnlisted,
-			Reason: "Its tree is parked: LEGION-710 stands in backlog or icebox, " +
+			Reason: "Its tree is parked: LEGION-710 stands in backlog, icebox or triage, " +
 				"and the daemon starts no issue of that tree until that root is put back at todo."},
 	}
 	for key, view := range got.Issues {

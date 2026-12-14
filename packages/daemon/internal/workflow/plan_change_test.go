@@ -163,8 +163,9 @@ func architectOf(t *testing.T) claim.Token {
 // task, also while the task runs: the held plan is read as its block was given, not from its steps.
 // The version taken while the task runs queues one row, the run's plan node at that version.
 // An issue that started its work before Legion took plans is refused and walks today's line, and
-// so is a plan given at a generation the issue has left, and one given to a member of a lingering
-// tree, which the linger keeps admitted; each refusal writes nothing and leaves the fact unspent.
+// so is a plan given at a generation the issue has left, and one given to a member of a tree that
+// left the workflow, which the root's leave keeps admitted; each refusal writes nothing and leaves
+// the fact unspent.
 // The twin: a root given no plan opens to planning, the first of the default steps, in the rows of
 // the task default that its first step writes.
 func TestAPlanGivenIsStoredWhereItsTaskHasNotStarted(t *testing.T) {
@@ -316,20 +317,20 @@ func TestAPlanGivenIsStoredWhereItsTaskHasNotStarted(t *testing.T) {
 		}
 	})
 
-	t.Run("a plan given to a member of a lingering tree is refused", func(t *testing.T) {
+	t.Run("a plan given to a member of a tree that left the workflow is refused", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Implementing)
 		member := stepChild(t, pool, "LEGION-209", phase.Admitted, nil)
-		// The root's leave as done begins the tree's linger (beginLinger), which writes the root
-		// done and keeps the member admitted, where a plan of its own would be stored.
+		// The root's leave as done suspends its tree (suspendTree), which writes the root done
+		// and keeps the member admitted, where a plan of its own would be stored.
 		leaveAs(t, pool, engine, root.Key, "done")
 		id := planID(member.Key, member.Generation, 1)
 		before := planStandingOf(t, pool, engine, member.Key, member.Generation)
 
 		result := applyFacts(t, pool, engine)(id, ownersPlan(t, member.Key, member.Generation, 1, givenTask(t, "Build the widget.", "implementer", "reviewer")))
 
-		assertPlanRefusal(t, pool, engine, member.Key, member.Generation, id, result, lingeringPlan(), before)
+		assertPlanRefusal(t, pool, engine, member.Key, member.Generation, id, result, treeLeftPlan(), before)
 	})
 }
 

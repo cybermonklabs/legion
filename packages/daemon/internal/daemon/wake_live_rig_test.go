@@ -115,8 +115,8 @@ type pacingLive struct {
 // newPacingLive readies a daemon over the package's broker whose clock starts at start and stands
 // still, at the shipped pace with no jitter, whose Dispatch board lists every issue it holds — the
 // boot closes a recorded issue the listing does not name — and whose outbox sweeps its lanes every
-// second, so a catch-up row the proof makes due runs within a second (makeDue). Nothing is
-// seeded and nothing booted yet.
+// second, so a catch-up row the proof makes due runs within a second (makeDue). Nothing is seeded
+// and nothing booted yet.
 func newPacingLive(t *testing.T, start time.Time) *pacingLive {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))

@@ -794,18 +794,18 @@ func TestTheArchitectTaskOfACarriedRootNamesThePhaseItStandsInAndItsGate(t *test
 	}{
 		{
 			name: "the phase that came with it", stands: phase.Implementing, gateCarried: true,
-			says: "LEGION-208 is yours and stands in implementing, in the run a hand-over carried it into, " +
-				"with the design gate that hand-over brought.",
+			says: "LEGION-208 is yours and stands in implementing, in the run its admission as a root of its own carried it into, " +
+				"with the design gate that admission brought.",
 		},
 		{
 			name: "a phase of that run it has moved on to", stands: phase.Testing, gateCarried: true,
-			says: "LEGION-208 is yours and stands in testing, in the run a hand-over carried it into, " +
-				"with the design gate that hand-over brought.",
+			says: "LEGION-208 is yours and stands in testing, in the run its admission as a root of its own carried it into, " +
+				"with the design gate that admission brought.",
 		},
 		{
 			name: "a carry that brought no design gate", stands: phase.Testing,
-			says: "LEGION-208 is yours and stands in testing, in the run a hand-over carried it into, " +
-				"and that hand-over brought no design gate.",
+			says: "LEGION-208 is yours and stands in testing, in the run its admission as a root of its own carried it into, " +
+				"and that admission brought no design gate.",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -834,8 +834,8 @@ func TestTheArchitectTaskOfACarriedRootNamesThePhaseItStandsInAndItsGate(t *test
 			if !strings.HasPrefix(task, tc.says) {
 				t.Fatalf("the architect's start task = %q, want it to begin %q", task, tc.says)
 			}
-			if strings.Contains(task, "the phase a hand-over carried it in at") {
-				t.Fatalf("the architect's start task = %q; it names the phase it stands in as the phase the hand-over carried it "+
+			if strings.Contains(task, "carried it in at") {
+				t.Fatalf("the architect's start task = %q; it names the phase it stands in as the phase its admission carried it "+
 					"in at, which the record does not say", task)
 			}
 		})

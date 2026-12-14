@@ -203,8 +203,9 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 					case "first start":
 						return engine.startReady(ctx, tx, issue, s.plan, TriggerImplementationReady, "")
 					case "hand-on":
-						// Name the issue for settlement to hand the free reviewer to b.
-						return engine.store.DeleteHandover(ctx, tx, key)
+						// Name the issue for settlement to hand the free reviewer to b: a write that
+						// changes nothing but names its issue (record.IssuesWritten).
+						return engine.store.ClearStackedCheckWaits(ctx, tx, key)
 					case "restart", "retry":
 						return engine.restart(ctx, tx, s, role, taskPull{}, func(at Standing) string {
 							return resumeText(s.issue, at)

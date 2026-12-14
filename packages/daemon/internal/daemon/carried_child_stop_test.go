@@ -125,14 +125,27 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, carry func(apply 
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + childKey}, nil
 		}},
 	}
+	// ranAt is the outbox's time at each pass of run. The carry's stop of the role (stopCarried)
+	// names its deadline at the stop timeout after the outbox's time of the pass that first asks it.
+	var ranAt []time.Time
 	run := func(what string) {
 		t.Helper()
 		for range 3 {
+			ranAt = append(ranAt, clock)
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("%s: %v", what, err)
 			}
 			clock = clock.Add(5 * time.Minute)
 		}
+	}
+	// fireStopDeadline fires every deadline armed at the stop timeout after a pass of run, and
+	// answers how many it fired.
+	fireStopDeadline := func() int {
+		fired := 0
+		for _, at := range ranAt {
+			fired += machineClock.fireAt(at.Add(stopTimeout))
+		}
+		return fired
 	}
 
 	// The child's implementer works in its old tree, in a turn when the root's leave suspends it.
@@ -230,8 +243,8 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, carry func(apply 
 	wantBy := supervise.SuspendedByDaemon
 	switch end {
 	case stopTimesOut:
-		if fired := machineClock.fire(stopTimeout); fired != 1 {
-			t.Fatalf("fired %d deadlines at the stop timeout after the carry's stop, want the held suspension's one", fired)
+		if fired := fireStopDeadline(); fired != 1 {
+			t.Fatalf("fired %d deadlines at the stop timeout after the carry's first stop, want the held suspension's one", fired)
 		}
 	case operatorStops:
 		wantBy = supervise.SuspendedByOperator
@@ -250,7 +263,7 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, carry func(apply 
 		t.Fatalf("the implementer after its turn = %+v; want suspended by %q with its session kept", got, wantBy)
 	}
 	if end == turnEnds {
-		if fired := machineClock.fire(stopTimeout); fired != 0 {
+		if fired := fireStopDeadline(); fired != 0 {
 			t.Fatalf("the held suspension's deadline fired %d times after the suspension ran; want it stopped with the hold", fired)
 		}
 	}

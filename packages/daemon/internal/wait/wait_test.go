@@ -11,18 +11,18 @@ import (
 // anywhere in the chain; a wait that names none, or a failure, has none.
 func TestUntilIsAWaitThatNamesItsMoment(t *testing.T) {
 	at := time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
-	err := Until(at, "tree LEGION-300 lingers past its deadline; member LEGION-301's production check is open")
+	err := Until(at, "the close of tree LEGION-300 waits; member LEGION-301's production check is open")
 	if !errors.Is(err, ErrWaiting) {
 		t.Fatalf("errors.Is(Until, ErrWaiting) = false, want a wait")
 	}
-	if err.Error() != "tree LEGION-300 lingers past its deadline; member LEGION-301's production check is open" {
+	if err.Error() != "the close of tree LEGION-300 waits; member LEGION-301's production check is open" {
 		t.Fatalf("Until message = %q", err.Error())
 	}
 	got, ok := UntilAt(err)
 	if !ok || !got.Equal(at) {
 		t.Fatalf("UntilAt(Until) = %s, %v; want %s, true", got, ok, at)
 	}
-	wrapped := fmt.Errorf("linger of LEGION-300: %w", err)
+	wrapped := fmt.Errorf("close of tree LEGION-300: %w", err)
 	if got, ok := UntilAt(wrapped); !ok || !got.Equal(at) {
 		t.Fatalf("UntilAt of a wrapped Until = %s, %v; want %s, true", got, ok, at)
 	}

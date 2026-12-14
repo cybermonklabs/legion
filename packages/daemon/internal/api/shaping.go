@@ -2666,6 +2666,18 @@ func withMaxFixAttempts(state State) State {
 	return state
 }
 
+// withLingerUntil is the issue carrying `lingerUntil`, the key lingerAndPromotionDeletedContract
+// took off this route, for a reader below that contract: on a root whose tree has left the
+// workflow, the time the daemon last saw that root move (Issue.SetLeftAt). Such a reader took the
+// key as the end of the root's linger and its presence as the tree's having left, which suppresses
+// `holdReason` on the tree's held issues, as this daemon still does; a tree closes at its root's
+// done now, so that moment is the end the key names. The issue is a copy, so the state the source
+// answered is left as it was.
+func withLingerUntil(issue Issue) Issue {
+	issue.lingerUntilShown = issue.leftAt != nil
+	return issue
+}
+
 // withoutStateMachineFields is the issue with no `pullRequest.mergeState`, no `pass` on any
 // worker's phase view, and no claim view carrying `lastTurnStart`, `lastTurnEnd`,
 // `lastDeathCause`, `lastStartFailure` or `lastReady`: every key stateMachineContract added to an

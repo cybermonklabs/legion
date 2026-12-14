@@ -723,10 +723,10 @@ JSON log names the issue and the root on each of these lines but one, which the 
   is told that one and not this one. The line names the reference and the version.
 - `outbox parked decision not relayed: it names no person`: the gate opened on a deployment that
   gates no step, so no person made the decision.
-- `outbox parked decision not relayed: its root is not parked` or `workflow: a decision on a
-  lingering root someone moved back into the workflow is not relayed`: someone moved a root that
-  had left the workflow back to a status of the workflow (`in_progress` and the like), so it is
-  nobody's parked tree.
+- `outbox parked decision not relayed: its root is not parked` or `workflow: a decision on a root
+  that left the workflow, which someone moved back into it, is not relayed`: someone moved a root
+  that had left the workflow back to a status of the workflow (`in_progress` and the like), so it
+  is nobody's parked tree.
 - `outbox parked decision not relayed: its tree hears it` or `outbox parked decision not relayed:
   its root has no record`: the tree runs and its architect hears the decision, or the daemon keeps
   no record of the root.

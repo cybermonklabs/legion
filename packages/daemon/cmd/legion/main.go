@@ -983,7 +983,7 @@ const waitingLineNamedCap = 10
 // that has drawn nothing has always read.
 //
 // It counts only the rows that record a draw, which are the rows that carry an instant
-// (api.AssignmentView's DrawnAt), and leaves out a row a hand-over settled at no arm — no
+// (api.AssignmentView's DrawnAt), and leaves out a row an orphan's admission settled at no arm — no
 // variant, no mode and no instant — for every experiment alike, as internal/projection's
 // memoryOf leaves that row out of an issue's three memory fields. So the `memory` experiment's
 // line counts the issues the memory line counted before any experiment was declared, the
@@ -1000,8 +1000,8 @@ const waitingLineNamedCap = 10
 // rows and its own issue-unit rows: a tree row is the whole tree's answer, which every issue of
 // the tree is shown (internal/projection's assignmentViews). So one count, of issues, serves an
 // experiment of either unit. A count of trees, read off api.Issue.Tree, would fit a tree
-// experiment alone, and even there it would not count draws. A child handed over as a tree of its
-// own becomes the root of its own tree (internal/admit's readmit sets its Tree to its own key),
+// experiment alone, and even there it would not count draws. A child admitted as an orphan root of
+// its own becomes the root of its own tree (internal/admit's readmit sets its Tree to its own key),
 // and it carries its old tree's tree-unit rows verbatim — the arm, the mode and the instant alike
 // (record.Postgres.CarryAssignments) — so two trees hold one draw. It names no issue either: the
 // per-issue answers are in `legion state --json`, where a line per issue would print hundreds on

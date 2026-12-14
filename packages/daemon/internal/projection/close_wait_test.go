@@ -203,7 +203,7 @@ func TestAVerifyingIssueUnderAParkedTreeReadsItsHeldWord(t *testing.T) {
 		t.Fatalf("Project: %v", err)
 	}
 	want := &api.WhyView{State: api.WhyUnlisted,
-		Reason: "Its tree is parked: LEGION-100 stands in backlog or icebox, and the daemon starts no issue of that tree until that root is put back at todo."}
+		Reason: "Its tree is parked: LEGION-100 stands in backlog, icebox or triage, and the daemon starts no issue of that tree until that root is put back at todo."}
 	if why := got.Issues["LEGION-101"].Why; why == nil || *why != *want {
 		t.Errorf("LEGION-101's why = %+v, want %+v", got.Issues["LEGION-101"].Why, want)
 	}

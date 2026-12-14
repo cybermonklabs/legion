@@ -1720,7 +1720,7 @@ func (m *Machine) rootHears(ctx context.Context, d Delivery) (bool, error) {
 // left this claim's tree: the tree it stands in now owes the person that answer, so the answer
 // drops it from the task, releases this delivery's hold on it and writes that tree's architect a
 // catch-up naming it. This is where the task stops naming it, because it is the machine that owns
-// the pending delivery: the hand-over commits in a transaction of the admission's own, with no
+// the pending delivery: the issue's move commits in a transaction of the admission's own, with no
 // lock on this claim, and a task rewritten there would be overwritten by the machine's next write
 // of what memory still held. An item that stays can be told otherwise now as well, such as the
 // kept approval at a later version of its document, so a rewrite can drop nothing, and the one
