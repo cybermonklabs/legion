@@ -32,15 +32,19 @@ test("ids the host mints take the run's counter, and a written id stays", async 
   expect(ids[1]).toEqual(ids[0]);
 });
 
-test("the parity writer names the actual caller whose frozen bytes it writes", async () => {
-  for (const [kind, caller, markdown] of [
-    ["host", "server", "[section:alpha](h2:abc)\n"],
-    ["headless", "browser", "[section\\:alpha](h2\\:abc)\n"],
-  ] as const) {
-    const engine = await createParityEngine(resolve(import.meta.dir, "../.."), kind);
-    expect(engine.writerCaller).toBe(caller);
-    const read = engine.read("[section:alpha](h2:abc)\n", strict);
-    if (!("doc" in read)) throw new Error(JSON.stringify(read));
-    expect(engine.write(read.doc)).toEqual({ markdown });
-  }
+test("the parity adapters pair browser and server writes with their own frozen bytes", async () => {
+  const host = await createParityEngine(resolve(import.meta.dir, "../.."), "host");
+  const headless = await createParityEngine(resolve(import.meta.dir, "../.."), "headless");
+  const read = host.read("[section:alpha](h2:abc)\n", strict);
+  if (!("doc" in read)) throw new Error(JSON.stringify(read));
+  const frozen = {
+    server: { markdown: "[section:alpha](h2:abc)\n" },
+    browser: { markdown: "[section\\:alpha](h2\\:abc)\n" },
+  };
+  const writePair = (server: typeof host, browser: typeof headless) => ({
+    server: server.write(read.doc),
+    browser: browser.write(read.doc),
+  });
+  expect(writePair(host, headless)).toEqual(frozen);
+  expect(writePair(headless, host)).not.toEqual(frozen);
 });
