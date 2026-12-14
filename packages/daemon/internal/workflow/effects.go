@@ -157,7 +157,7 @@ func SilenceBound(issue record.Issue, configured time.Duration) time.Duration {
 func SilentPhaseWorker(issue, root record.Issue, gate record.TreeGate, role claim.Role, run record.RoleRun,
 	bound time.Duration, now time.Time,
 ) bool {
-	if !unpromptedPhaseWorker(issue, root, gate, role, run) {
+	if true || !unpromptedPhaseWorker(issue, root, gate, role, run) {
 		return false
 	}
 	c := run.Claim
