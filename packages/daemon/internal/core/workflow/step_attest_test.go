@@ -6,9 +6,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
-	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 const (
@@ -41,34 +38,30 @@ func TestStepAttest(t *testing.T) {
 	}
 }
 
-// The completion route refuses a failure's names before the fact with intake.AttestationReport, so a
-// worker reads the same words from the route and from Step.
-func TestTheAttestationRefusalsReadTheRoutesWords(t *testing.T) {
+// A failure's names are refused with these codes and words, which the worker reads.
+func TestTheAttestationRefusalsWords(t *testing.T) {
 	t.Parallel()
-	implementation := func(task string) []record.PlanStep {
-		return []record.PlanStep{{Task: task, Position: 1, Role: "implementer", Type: plan.TypeImplementation}}
-	}
-	tested := func(task string) []record.PlanStep {
-		return []record.PlanStep{{Task: task, Position: 1, Role: "tester", Type: plan.TypeTesting}}
-	}
-	stored := &record.StoredPlan{TaskAttestations: true,
-		Tasks: []record.PlanTask{{Task: "a"}, {Task: "b"}, {Task: "c", Needs: []string{"a", "b"}}, {Task: "e"}},
-		Steps: map[string][]record.PlanStep{"a": implementation("a"), "b": implementation("b"), "c": tested("c"), "e": tested("e")}}
+	inputs := []string{"a", "b"}
 	for _, c := range []struct {
-		name, task string
-		failed     []string
-		fails      bool
+		name, task  string
+		inputs      []string
+		failed      []string
+		fails       bool
+		code, words string
 	}{
-		{"failed tasks of a step that attests no inputs", "e", []string{"a"}, true},
-		{"failed tasks on a pass", "c", []string{"a"}, false},
-		{"a failed task that is no input", "c", []string{"z"}, true},
-		{"a failed task named twice", "c", []string{"a", "a"}, true},
-		{"an unnamed failure of several inputs", "c", nil, true},
+		{"failed tasks of a step that attests no inputs", "e", nil, []string{"a"}, true,
+			"FAILED_TASKS_UNEXPECTED", "this step attests no implementation inputs. Nothing was recorded."},
+		{"failed tasks on a pass", "c", inputs, []string{"a"}, false,
+			"FAILED_TASKS_NEED_FAILURE", "a passing report cannot name failedTasks. Nothing was recorded."},
+		{"a failed task that is no input", "c", inputs, []string{"z"}, true,
+			"FAILED_TASK_INVALID", `failedTasks names "z", which is not a distinct implementation input of task c. Nothing was recorded.`},
+		{"a failed task named twice", "c", inputs, []string{"a", "a"}, true,
+			"FAILED_TASK_INVALID", `failedTasks names "a", which is not a distinct implementation input of task c. Nothing was recorded.`},
+		{"an unnamed failure of several inputs", "c", inputs, nil, true,
+			"FAILED_TASKS_REQUIRED", "task c reads implementation tasks [a b]; its failure must identify every failed input with failedTasks. Nothing was recorded."},
 	} {
-		_, want := intake.AttestationReport(stored, c.task, 1, c.failed, c.fails)
-		_, code, words := attestationReport(c.task, stored.AttestedInputs(c.task, 1), c.failed, c.fails)
-		if want == nil || code != want.Code || words != want.Message {
-			t.Errorf("%s: Step's refusal %s %q, the route's %+v", c.name, code, words, want)
+		if _, code, words := attestationReport(c.task, c.inputs, c.failed, c.fails); code != c.code || words != c.words {
+			t.Errorf("%s: refused %s %q, want %s %q", c.name, code, words, c.code, c.words)
 		}
 	}
 }

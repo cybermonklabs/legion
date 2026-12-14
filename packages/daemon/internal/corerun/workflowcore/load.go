@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"time"
@@ -79,6 +80,12 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		return workflow.State{}, err
 	}
 	if s.Runs, err = c.runs(ctx, tx, *issue, lines, e.Report.Claim); err != nil {
+		return workflow.State{}, err
+	}
+	if s.Entries, err = c.entries(ctx, tx, issue.Key); err != nil {
+		return workflow.State{}, err
+	}
+	if s.CloseHeld, err = c.flow.CloseHeld(ctx, tx, *issue); err != nil {
 		return workflow.State{}, err
 	}
 	if s.Evidence, err = c.evidence(ctx, tx, *issue); err != nil {
@@ -373,6 +380,37 @@ func (c Core) runs(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []l
 		return cmp.Or(cmp.Compare(x.Task, y.Task), cmp.Compare(x.Place, y.Place), cmp.Compare(x.Role, y.Role), cmp.Compare(x.Entry, y.Entry))
 	})
 	return runs, nil
+}
+
+// entries is the highest entry the record holds for each worker role of issue, by role, as the
+// engine raises a new entry above it (enter): the highest its runs raised, whatever their step,
+// mark and generation (record.RoleEntryRun), and where they raised none above it, the highest its
+// phases rows hold (record.PhaseRowsEntry). The architect's entry is its own row's, no run's.
+func (c Core) entries(ctx context.Context, tx pgx.Tx, issue string) ([]workflow.RoleEntry, error) {
+	runs, err := c.store.EntryRuns(ctx, tx, []string{issue})
+	if err != nil {
+		return nil, err
+	}
+	rows, err := c.store.Phases(ctx, tx, issue)
+	if err != nil {
+		return nil, err
+	}
+	roles := map[claim.Role]bool{}
+	for _, run := range runs {
+		roles[run.Role] = true
+	}
+	for _, row := range rows {
+		roles[row.Role] = true
+	}
+	delete(roles, claim.RoleArchitect)
+	var entries []workflow.RoleEntry
+	for _, role := range slices.Sorted(maps.Keys(roles)) {
+		held, _ := record.RoleEntryRun(runs, issue, role)
+		if entry := max(held.Entry.Entry, record.PhaseRowsEntry(rows, role)); entry > 0 {
+			entries = append(entries, workflow.RoleEntry{Role: string(role), Entry: entry})
+		}
+	}
+	return entries, nil
 }
 
 // runOf is run as the core reads it, where it is of issue's generation and of a task of the plan:

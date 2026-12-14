@@ -35,6 +35,17 @@ func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 		StartMovedBack: movedBack}, startMarks{owedEffect: owed}, taskPull{})
 }
 
+// CloseHeld says whether a merge of issue GitHub already made waits in merging rather than closing
+// at the move into merging, as startMove reads it: a link of the issue's set holds its close
+// (setHolds), or this process's boot has not yet taken the links of the running issues (awaitsBoot).
+func (e *Engine) CloseHeld(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+	holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key)
+	if err != nil || len(holds) > 0 {
+		return len(holds) > 0, err
+	}
+	return e.awaitsBoot(ctx, tx)
+}
+
 // EnterStep moves task id of issue into place, the place the workflow core chose, whose phase is
 // to, through the engine's own move (arrive, then startMove), which every mover shares: the task's
 // move, the Dispatch status, the issue's write and its marks; the waits the move ends, the clear of
