@@ -337,7 +337,8 @@ only when it succeeds. `latest` still moves, since the image carries no changelo
 release_publish moves `latest` and, when release_build decided a release, publishes it: confirms the
 version against the tags inside the concurrency group, checks what build, release_build and
 dispatch_grant handed over, writes SHA256SUMS, tags the commit, attests the host binaries, creates
-the GitHub release and dispatches ci.yaml's two-build job at the tag beside the release before it.
+the GitHub release, tags the release's own Envoy index with the version and dispatches ci.yaml's
+two-build job at the tag beside the release before it.
 When another run took the version first, it publishes nothing and sees to it that a run releases
 this commit ("Confirm the version"). It runs no Go, no bun and no built binary, only
 release-push.sh, git, gh, jq, sha256sum, `docker buildx imagetools` and the pinned actions of its
@@ -380,9 +381,11 @@ from the last tag to HEAD.
 ## What each scope of release_publish is for
 
 In release_publish, packages: write moves the `latest` tag to the newest already-published image
-(`docker buildx imagetools create`, in Advance latest image); contents: write creates and uploads
+(`docker buildx imagetools create`, in Advance latest image) and tags the release's Envoy index with
+its version (Tag the Envoy image with the release version); contents: write creates and uploads
 the GitHub release (`release-push.sh release`); id-token and attestations: write are for the
-agent-secrets provenance attestation; actions: write lists this workflow's runs and starts a new one
+agent-secrets provenance attestation, and attestations: write also lets the version step read the
+index's attestation; actions: write lists this workflow's runs and starts a new one
 when another run took the version (`release-push.sh restart`), and lets the Fill the cache of the
 earlier Dispatch builds with this release step dispatch ci-caches.yaml, and the Run the two-build
 job at this release step dispatch ci.yaml, with `gh workflow run`. The
@@ -424,6 +427,29 @@ SHA256SUMS is then written over them, and the tag and the explicit lists go to t
 host binaries' archives are the attestation's subjects, every handed file and SHA256SUMS the
 release's files.
 
+## Why the Envoy image carries its release version
+
+A pin reader that follows the image's releases, such as the deployment repository's Renovate check,
+needs a tag that sorts by release and that names the release's own index, the digest that attest
+attested. The commit tags name that index but do not sort. `latest` sorts by nothing and names
+another digest: Advance latest image writes a new index with the `org.opencontainers.image.revision`
+annotation, whose digest differs from the attested index even though it lists the same platform
+manifests, and that new index has no attestation.
+
+So once the GitHub release of `legion-envoy-vX.Y.Z` exists, Tag the Envoy image with the release
+version tags `envoy:X.Y.Z` on this run's attested index, as release.yaml's worker_image_release tags
+the worker image: it verifies the index's attestation, makes the tag with `--prefer-index=false`,
+which with one source writes a copy of the source's manifest rather than a new index, and fails
+unless the tag names that same digest. It tags only the index this run built and attested, never a
+newer one that Determine latest picked, so `envoy:X.Y.Z` is the build of the commit
+`legion-envoy-vX.Y.Z` names. The merge-window image gets no version tag: its pin follows the commit
+of the Dispatch release it is paired with, not a release order of its own. `latest` and its
+annotation stay as they are for their readers. A failure of this step leaves the release whole. A
+failed attestation check comes before any registry write, so this attempt writes no version tag,
+though one that an earlier attempt of the same release wrote stays. From `imagetools create` on, a
+failure can leave the tag written: a client error after the registry accepted the write, a failed
+read-back, or a digest mismatch, which leaves the tag naming another digest.
+
 ## Why release_publish dispatches the Dispatch builds of ci-caches.yaml
 
 The release just tagged is the previous build every pull request and merge group from now on
@@ -442,9 +468,8 @@ on a proof that the two builds serve one database and one message bus side by si
 at the new release's commit whose dispatch-two-builds job passed with the earlier release as its
 previous build. The merge group's run seldom is that proof: its job runs only when Bazel reached
 one of its targets from the group's change, and it pairs the change with the newest release at
-the group's base, which can be older than the release before
-(.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone has the
-counts). So once the release is published, the step reads the release before it, the newest
+the group's base, which can be older than the release before. So once the release is published,
+the step reads the release before it, the newest
 legion-envoy-v* tag in the history of this commit that does not name this commit, and runs `gh
 workflow run ci.yaml --ref <the tag it pushed> -f two-builds-previous=<that release's commit>`. The
 run is at the release's own commit, the job runs whole, and nothing else of

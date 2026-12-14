@@ -24,7 +24,7 @@ Do not repeat or reword that search now.
 If that check says its search failed or did not answer, do not run the search it offers now either.
 Fix a refusal of your input (exit 2, or a code such as `INVALID_QUERY`) and run again.
 
-An existing issue is not, by itself, a reason to wait or leave a defect unfixed.
+An existing issue is not, by itself, a reason to wait or leave a defect unfixed: fix it in any repository your credentials reach.
 Coordinate with an agent working on the same files through its supported message route.
 
 For duplicates, keep the issue with the spec.
@@ -91,6 +91,9 @@ CI, a runtime and another agent use their own wait protocols, not asks.
 A pending broker request already uses the broker's approval protocol.
 Do not create a duplicate Dispatch ask for it.
 Link a blocking issue when the work depends on it.
+Add a link with `dispatch issue blocker add --issue <KEY> --blocked-by <KEY>`, and remove one with `dispatch issue blocker remove`.
+Each changes only the links it names and keeps every other link, so read no list first.
+To move a wait to another issue, add the new link first, then remove the old one, so the issue always has a blocker.
 
 ## 5. Store files outside Dispatch
 

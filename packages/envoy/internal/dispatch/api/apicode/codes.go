@@ -146,18 +146,28 @@ var (
 	AnchorOrphaned                     = both("ANCHOR_ORPHANED", http.StatusConflict)
 	// AnsweredAskKept refuses a document write by a credential with no person scope that would
 	// drop or retype the block of an answered ask (docs.ErrAnsweredAskKept).
-	AnsweredAskKept                = both("ANSWERED_ASK_KEPT", http.StatusConflict)
-	ApprovalWaitsOnHuman           = both("APPROVAL_WAITS_ON_HUMAN", http.StatusConflict)
-	ApproverMeOnly                 = both("APPROVER_ME_ONLY", http.StatusBadRequest)
-	ArtifactAgentOwned             = both("ARTIFACT_AGENT_OWNED", http.StatusBadRequest)
-	ArtifactInput                  = both("ARTIFACT_INPUT", http.StatusBadRequest)
-	ArtifactKindMismatch           = both("ARTIFACT_KIND_MISMATCH", http.StatusBadRequest)
-	ArtifactLinked                 = both("ARTIFACT_LINKED", http.StatusBadRequest)
-	ArtifactNameTaken              = both("ARTIFACT_NAME_TAKEN", http.StatusConflict)
+	AnsweredAskKept      = both("ANSWERED_ASK_KEPT", http.StatusConflict)
+	ApprovalWaitsOnHuman = both("APPROVAL_WAITS_ON_HUMAN", http.StatusConflict)
+	ApproverMeOnly       = both("APPROVER_ME_ONLY", http.StatusBadRequest)
+	ArtifactAgentOwned   = both("ARTIFACT_AGENT_OWNED", http.StatusBadRequest)
+	// ArtifactDeleted refuses a read or a write of a document its delete marked: every route keyed
+	// by the document answers it but for its events, comments, asks, reviews, check results and
+	// references, and so does an upload under its name or its slug. Its body names who deleted the
+	// document and when (deleted_at, deleted_by) beside the code and the message, which names the
+	// document, who deleted it and when, and says how it comes back (dispatch artifact-restore).
+	// The answer carries Cache-Control: no-store, since a browser may keep a 410 that carries no
+	// cache header and read a restored document as deleted. The document websocket's counterpart
+	// is DOCUMENT_DELETED_CLOSE_CODE (4410).
+	ArtifactDeleted      = both("ARTIFACT_DELETED", http.StatusGone)
+	ArtifactInput        = both("ARTIFACT_INPUT", http.StatusBadRequest)
+	ArtifactKindMismatch = both("ARTIFACT_KIND_MISMATCH", http.StatusBadRequest)
+	ArtifactLinked       = both("ARTIFACT_LINKED", http.StatusBadRequest)
+	ArtifactNameTaken    = both("ARTIFACT_NAME_TAKEN", http.StatusConflict)
+	// ArtifactNotDeletable refuses the delete of an issue's primary document and of a document
+	// that plays a role, naming which.
+	ArtifactNotDeletable           = both("ARTIFACT_NOT_DELETABLE", http.StatusConflict)
 	ArtifactNotFound               = both("ARTIFACT_NOT_FOUND", http.StatusNotFound)
-	ArtifactNotUntouched           = both("ARTIFACT_NOT_UNTOUCHED", http.StatusConflict)
 	ArtifactPrimary                = both("ARTIFACT_PRIMARY", http.StatusBadRequest)
-	ArtifactProjectDocument        = both("ARTIFACT_PROJECT_DOCUMENT", http.StatusBadRequest)
 	ArtifactReferenceAmbiguous     = both("ARTIFACT_REFERENCE_AMBIGUOUS", http.StatusBadRequest)
 	ArtifactRoleName               = both("ARTIFACT_ROLE_NAME", http.StatusBadRequest)
 	AskAnswerChanged               = both("ASK_ANSWER_CHANGED", http.StatusConflict)
@@ -216,7 +226,6 @@ var (
 	// document (api's documentRetiredRefusal).
 	DocumentRetired            = both("DOCUMENT_RETIRED", http.StatusConflict)
 	DocumentUnloadable         = both("DOCUMENT_UNLOADABLE", http.StatusConflict)
-	DocumentWriterNotArchitect = both("DOCUMENT_WRITER_NOT_ARCHITECT", http.StatusForbidden)
 	DueDateInput               = both("DUE_DATE_INPUT", http.StatusBadRequest)
 	DurationInput              = both("DURATION_INPUT", http.StatusBadRequest)
 	EditLostToConcurrentChange = both("EDIT_LOST_TO_CONCURRENT_CHANGE", http.StatusConflict)
@@ -274,15 +283,15 @@ var (
 	// A document write leaves a check block carrying `ci_check` that breaks one of the four rules of a check CI proves (`docs.CICheckRuleIn`), and the message names the block, its `ci_check` and the rule: `check <id> (ci_check "<name>"): <rule>`.
 	// The rules, in the order they are read: `a check proved by CI carries no run`; `ci_check takes when of before_merge`; `a check proved by CI names its negative control`;
 	// and, read in the write's transaction, `this check already holds a recorded result, so it does not become CI's; write a new check block under a new id and delete this one`.
-	// A write that leaves a check block carrying `ci_repo` that breaks one of the two rules of `ci_repo` (`docs`' `ciRepoRule`) is refused the same way, and the message names the block, its `ci_repo` and the rule: `check <id> (ci_repo "<value>"): <rule>`.
-	// Those rules, in the order they are read: `ci_repo names the repository whose CI runs ci_check, so a check carrying ci_repo carries ci_check`;
-	// and `ci_repo names one GitHub repository as owner/repo`, an owner and a name GitHub allows (`refs.SplitGitHubRepo`), so `acme`, `acme/widgets/extra` and `acme/..` each break it.
-	// A block is held to the three rules of `ci_check` that read the block alone, then to the two of `ci_repo`, and last to the recorded result.
+	// A write that leaves a check block carrying an invalid `ci_repo` (`docs`' `ciRepoRule`) is refused the same way, and the message names the block, its `ci_repo` and the rule: `check <id> (ci_repo "<value>"): <rule>`.
+	// The rule is `ci_repo names one GitHub repository as owner/repo`, an owner and a name GitHub allows (`refs.SplitGitHubRepo`), so `acme`, `acme/widgets/extra` and `acme/..` each break it.
+	// Valid repository applicability needs no `ci_check`.
+	// A block is held to the three attribute rules of `ci_check` where it carries one, then to the repository rule, and last to the recorded-result rule where it carries `ci_check`.
 	// Every route that writes a document refuses it - an issue's create, an upload of a document or a version, `POST /edits` and its attribute operations (never wrapped into `INVALID_OP`), and a rebuild from supplied markdown - for each check block the write adds and each one whose `ci_check`, `ci_repo`, `run`, `when` or `negative_control` it changes, compared by block id with the document before the write;
 	// an edit elsewhere in a document never meets another writer's block.
 	// A blank `ci_check` names no run, and a blank `ci_repo` names no repository.
-	// This build creates no `ci_repo`, which block schema version 17 creates, so it holds the rules of `ci_repo` in a document that already holds one.
-	// A browser's edit is never refused: settlement removes the `ci_check` and the `ci_repo` of a block whose `ci_check` breaks a rule, and the `ci_repo` alone of a block whose `ci_repo` breaks one, and posts one `block.invalid` naming the block, the rule as `reason` and `block_type: "check"`.
+	// This build keeps `ci_repo` creation staged until block schema version 18 and retains valid ordinary scope already stored in a document; `docs`' `ciRepoRule` names what must hold before a release enables that creation.
+	// A browser's edit is never refused: settlement removes a broken `ci_check` without erasing valid scope, removes an invalid `ci_repo`, and posts one `block.invalid` per repaired block naming the rule as `reason` and `block_type: "check"`.
 	InvalidCICheck       = both("INVALID_CI_CHECK", http.StatusBadRequest)
 	InvalidClosedBefore  = both("INVALID_CLOSED_BEFORE", http.StatusBadRequest)
 	InvalidClosedSince   = both("INVALID_CLOSED_SINCE", http.StatusBadRequest)
@@ -326,23 +335,21 @@ var (
 	IssueClosed          = both("ISSUE_CLOSED", http.StatusConflict)
 	IssueNotFound        = both("ISSUE_NOT_FOUND", http.StatusNotFound)
 	// IssueCreateScopeRequired refuses issue creation when enforcement is on and the request's
-	// credential holds neither person nor issue-create; its challenge names issue-create.
+	// credential holds neither person nor issue-create, or holds issue-create but not person and
+	// names a project other than the create's; its challenge names issue-create.
 	IssueCreateScopeRequired = both("ISSUE_CREATE_SCOPE_REQUIRED", http.StatusForbidden)
 	JSONContentType          = both("JSON_CONTENT_TYPE", http.StatusUnsupportedMediaType)
 	LabelsInput              = both("LABELS_INPUT", http.StatusBadRequest)
 	LegionNotConfigured      = both("LEGION_NOT_CONFIGURED", http.StatusNotFound)
 	LegionSettingInput       = both("LEGION_SETTING_INPUT", http.StatusBadRequest)
-	// LegionStatusScopeRequired refuses one of R26's three writes of a Legion issue (#4601) to a
-	// credential that holds neither the person scope nor legion-status; its challenge names
-	// legion-status.
-	LegionStatusScopeRequired = both("LEGION_STATUS_SCOPE_REQUIRED", http.StatusForbidden)
-	MentionInput              = both("MENTION_INPUT", http.StatusBadRequest)
-	MessageIDInput            = both("MESSAGE_ID_INPUT", http.StatusBadRequest)
-	MessageInput              = both("MESSAGE_INPUT", http.StatusBadRequest)
-	MessageNotFound           = both("MESSAGE_NOT_FOUND", http.StatusNotFound)
-	MessageTargetChanged      = both("MESSAGE_TARGET_CHANGED", http.StatusConflict)
-	NearCopyCheckIDInput      = both("NEAR_COPY_CHECK_ID_INPUT", http.StatusBadRequest)
-	NearCopyCheckNotFound     = both("NEAR_COPY_CHECK_NOT_FOUND", http.StatusNotFound)
+	MentionInput             = both("MENTION_INPUT", http.StatusBadRequest)
+	MessageIDInput           = both("MESSAGE_ID_INPUT", http.StatusBadRequest)
+	MessageInput             = both("MESSAGE_INPUT", http.StatusBadRequest)
+	MessageNotFound          = both("MESSAGE_NOT_FOUND", http.StatusNotFound)
+	MessageTargetChanged     = both("MESSAGE_TARGET_CHANGED", http.StatusConflict)
+	NearCopyCheckIDInput     = both("NEAR_COPY_CHECK_ID_INPUT", http.StatusBadRequest)
+	NearCopyCheckNotFound    = both("NEAR_COPY_CHECK_NOT_FOUND", http.StatusNotFound)
+	NeedsInput               = both("NEEDS_INPUT", http.StatusBadRequest)
 	// NegativeControlRequired is the 400 a result's record and its dry run answer a pass of a
 	// before_merge check whose input carries an empty negative_control, or one of whitespace
 	// alone: a passing before_merge result states the negative control that would have caught its

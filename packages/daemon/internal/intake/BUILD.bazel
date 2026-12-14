@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "ackprogress.go",
         "consume.go",
+        "copies.go",
         "decode.go",
         "defects.go",
         "event_log.go",
@@ -58,11 +59,14 @@ go_test(
         "ask_events_decode_test.go",
         "auth_service_grant_test.go",
         "backlog_test.go",
+        "checks_concluded_test.go",
         "checks_skipped_test.go",
         "checks_statuses_test.go",
         "commit_outcome_test.go",
+        "consumer_lag_judge_test.go",
         "consumer_lag_test.go",
         "cutcontext_test.go",
+        "daemon_handlers_test.go",
         "decode_merged_test.go",
         "decode_result_test.go",
         "dedupe_test.go",
@@ -97,6 +101,8 @@ go_test(
         "no_transaction_test.go",
         "nul_consume_test.go",
         "opened_read_test.go",
+        "outdated_issue_fact_test.go",
+        "outdated_redelivery_test.go",
         "parallel_rule_test.go",
         "person_actor_test.go",
         "plan_refusals_test.go",
@@ -132,12 +138,15 @@ go_test(
         "//packages/daemon/internal/dispatch:files_testdata_resolved_any",  # keep
         "//packages/daemon/internal/dispatch:testdata/reviews/prekind-artifact.json",  # keep
         "//packages/envoy:dispatch_listener_go_srcs",  # keep
+        "//packages/envoy:fixturebuckets_go_srcs",  # keep
+        "//scripts:e2e/consumer-lag-judge.sh",  # keep
     ],
     embed = [":intake"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],  # keep
     deps = [
         "//packages/daemon/internal/admit",

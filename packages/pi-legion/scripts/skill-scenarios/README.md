@@ -7,6 +7,87 @@ Owner-walk's `capture-scored` records canonical plan tasks beside each document'
 It reads the served Dispatch's `/text?blocks=true` answer once for the Markdown, block ranges and decoded attributes.
 The task record belongs to the newest stored version only when that answer's Markdown matches it; otherwise `tasks` is null and scoring that plan is a rig error, not a no-plan verdict.
 
+`daemon-pane.ts` runs the daemon's own functions through a Go overlay.
+For an overlay test, it compiles a test binary with `go test -c -vet=off` and runs it in a temporary directory.
+It creates no directory in the checkout.
+
+## Inspect a run's visible world
+
+Run `bun scripts/skill-scenarios/visible-world.ts <run-dir> [--live]` from `packages/pi-legion`.
+The reader takes protected scenario, case, label, checkout and map names from the run's map, plus other runs' opaque directory ids.
+The current run's own opaque directory id is allowed.
+Plain-word names match only their existing rig-name shapes, not ordinary prose.
+
+The reader inspects regular files with reads of at most 1 MiB and a bounded overlap, including native modules larger than 64 MiB.
+It preserves matches and regex word boundaries across reads and continues through EOF after finding a match.
+Each `coverage` line contains JSON with `source`, `bytesRead`, `expectedBytes`, `complete` and `protectedTermFlags`; a Dispatch table's line also carries `table`.
+The flags use the order of the protected identifiers in the `terms` JSON line.
+The pathname-only `case-file` term's content flag is always false.
+Directory walks and the `read:` summary do not prove complete byte coverage; only `complete: true` establishes that for a file.
+A read error, premature EOF, changed file, failed directory listing or non-regular bind remains `UNKNOWN`.
+Unread sources have incomplete coverage, not a clean match result.
+An observed literal or digit match still rejects an incomplete read; a trailing word boundary waits for a following character or confirmed EOF.
+
+The reader inventories external binds beyond the initial platform mounts, including every file exposed by provider-key directories and individual key-command files outside the profile and services trees.
+A later provider-directory bind at a system root is inspected too, even when the platform exposed that root through a symlink.
+Overmounted sources and symlink targets absent from the recorded view are not inspected.
+Bind inventory and outside-link inspection share a component-wise view resolver: a symlink is expanded before a later `..`, `..` across any missing or non-directory component is refused, absolute link text restarts at the view root, and later mounts and child overmounts retain their visibility.
+The reader canonicalizes trusted bind sources once when it interprets the recorded mounts.
+Discovery, directory listings, link reads and file opens then reach host entries through held parent directory descriptors without following intermediate or final links.
+Each file scan compares the opened descriptor's device and inode with its discovery snapshot before reading bytes; replacements remain `UNKNOWN` with zero bytes and no hit or excerpt.
+Cached scans retain that snapshot and verify each alias before reuse.
+Descriptors close on return or failure, with a constant bound independent of tree depth and file count; unavailable anchored operations remain `UNKNOWN` without a plain-path fallback.
+Resolved host paths, not view path text, decide whether a link stays inside the run, so an in-run relative link does not add a plugins coverage row or hit.
+The Git channel materializes an anchored copy in a reader-owned scratch bare repository.
+It copies only regular `HEAD`, optional `packed-refs`, files under `refs/**`, and allowlisted object files:
+
+- Loose objects: `objects/<2 lowercase hex digits>/<38 or 62 lowercase hex digits>`.
+- Packs and indexes: `objects/pack/pack-<40 or 64 lowercase hex digits>.pack` and `.idx`.
+
+It does not copy multi-pack indexes, `multi-pack-index.d`, alternates, commit graphs, configuration or other auxiliary object files.
+Symlinks, non-regular entries or changed identities on a copied path make the repository `UNKNOWN`.
+Git runs only against that copy, without repository configuration or inherited `GIT_*` variables.
+Both Git commands disable commit graphs, multi-pack indexes and signature display.
+The reader refuses repositories with any `worktrees`, `commondir` or `gitdir` entry, and refuses `.git` pointer files as `UNKNOWN`.
+It never follows the host paths those files name, so a commit reachable only from a linked worktree cannot produce a clean Git result.
+
+Each repository shares an exclusive copy budget of 268,435,456 bytes (256 MiB) and 65,536 discovered entries.
+Reaching either bound refuses the repository as `UNKNOWN` with the static reason `copy byte limit reached` or `copy entry limit reached`.
+Bytes include `HEAD`, `packed-refs`, objects and refs together.
+Entries include those file and directory roots, every traversed child, and ignored names encountered in object directories.
+Ignored auxiliary subtrees are not traversed.
+The reader checks file sizes before creating output and checks each chunk before writing it.
+It charges each entry before queuing a directory or copying a file.
+The byte limit bounds scratch data, and the entry limit bounds queued and copied work.
+The Git copy requires Python 3.7 or later with fd-based `os.scandir`.
+An isolated Python child receives the held directory as fd 3 and refuses an oversized listing before collecting every name.
+Missing Python, unsupported filename encoding or failed enumeration leaves the repository `UNKNOWN`.
+It removes scratch copies after success or refusal, never treats a truncated copy as complete, and retains hits from earlier files or repositories.
+These limits apply only to the Git copy, not to full-byte regular-file scanning.
+
+Plugin, native-module and tool binds use the same conservative safe-output mode as credentials.
+The reader inventories file identities before reading bytes, so duplicate binds, symbolic-link aliases and hard-link aliases in the run cannot enable excerpts.
+Only exact real directories at the run's `cwd`, `home`, `tmp` and `sessions` paths use ordinary tree inspection without sensitive inventory.
+Other in-run directory binds, the run directory itself and symlink bind sources also enter the safe inventory.
+Environment files, command files, process environments and command lines, and Dispatch dump results also use safe output.
+Safe output contains only the source, a Dispatch table's schema-derived name, byte coverage and protected-term flags: no credential bytes, excerpts, hashes, decoded fields or exception text.
+Ordinary noncredential file hits still include context.
+
+The Dispatch channel reads `pg_dump --data-only` through Docker or `pg_dump` on `PATH`.
+It searches every data row inside each `COPY ... FROM stdin;` block, through its standalone `\.` terminator.
+Outside a block, it excludes only recognized dump comments, session settings, the search-path `set_config` statement, sequence `setval` statements, COPY headers and restriction framing.
+Comment-like or header-like text inside a COPY row is still searched.
+One safe flag per protected term per table records matches without row contents.
+Table coverage keeps the database `source` and adds the qualified schema-derived `table`; its byte counts cover the data rows, including their line endings.
+One database-wide coverage record without `table` retains the full dump byte count, aggregate row flags and parser completeness.
+An unterminated COPY block, INSERT-form dump, unrecognized line or incomplete framing makes the database `UNKNOWN`.
+Diagnostics contain no input lines or raw dump errors, and an observed row match still rejects an incomplete parse.
+
+Exit 1 means a protected term matched, even if another source is incomplete.
+With no hit, exit 3 means inspection is incomplete; exit 0 requires every applicable channel to finish.
+Without `--live`, the Dispatch database is always `UNKNOWN`.
+Use `--live` while the agent runs to inspect its processes, actual view and database.
+
 ## Rebuild a recorded case
 
 Run the staging command in the pod that can read the session store, with the deployment's installed leak guard and its `LEGION_LEAK_CHECKER_MANIFEST_SHA256`.
@@ -130,6 +211,8 @@ The routes answered are the ones the write commands of the owners' real planning
 
 - `POST /api/v1/issues` (`dispatch issue`, with its spec and `--parent`).
 - `PATCH /api/v1/issues/<KEY>` and, for a closing reason, `POST /api/v1/issues/<KEY>/messages` (`dispatch issue-update`); a closed issue refuses `409 ISSUE_CLOSED` except a rank, components, external links that add no URL, or a reopening status, alone or together. Every other field waits for a separate reopen, and closing it again is refused (`issue_patch.go writeIssue`).
+  A filing or an update names the issue's dependency list by `needs` where that is a list, else by `blocked_by`: a member sent as null names none, `[]` clears the list, and a write that names none leaves it as it was (`issue_relations.go decodeIssueWaits`).
+  The reads of an issue the run filed or gave a list give that one list as both `needs` and `blocked_by`, as Dispatch's `model.NormalizeIssueDependencies` does; a captured issue the run gave no list keeps the members its read was captured with.
 - `POST` and `DELETE /api/v1/issues/<KEY>/claim` (`dispatch claim`, `--release`).
 - `POST /api/v1/issues/<KEY>/comments` (`dispatch comment`: on the issue, on a document's quote, a reply, a reply under an ask); a closed issue takes each of these, as Dispatch's does, and refuses a suggestion `409 ISSUE_CLOSED` (`lockCommentOwner`).
 - `POST /api/v1/issues/<KEY>/artifacts` (`dispatch artifact`: JSON for `--content` and `--content-file`, multipart for `--path`, and a later version with `--force --precondition-json`); an upload to a closed issue is refused `409 ISSUE_CLOSED` before its body is read, naming no `Idempotency-Key`, as Dispatch refuses it ahead of its keyed layer (`refuseUploadToAClosedIssue`).
@@ -141,7 +224,7 @@ The routes answered are the ones the write commands of the owners' real planning
   The stand-in takes the fields as the reader decoded them, with Go's match of member names in any letter case and its choice among duplicate members, and parses no JSON or form field again; a multipart `precondition` of raw `null` is an empty precondition its shape check refuses, and a JSON-body `null` names none.
   An upload past Dispatch's blob bound (`files.MaxObjectSize`) is refused by Dispatch's own `errUploadTooLarge` (`413 CAP_EXCEEDED`): by its reader where the body passes the route's bound of the blob and a megabyte of fields, which the stand-in sets as the route does, and else after the name, as the route checks the content it read.
   What the upload is stored as is Dispatch's own `artifactKind`'s answer for the file's type as Go parses it and for its bytes: `Text/Markdown` is a document, `text/markdown-notes` a file, and a picture is stored under the type its bytes are, whatever its part declares; a type Go does not parse is refused `400 INVALID_ARTIFACT` after the name, as the route refuses it.
-  A Markdown upload's text keeps a leading U+FEFF, as Go's string of its bytes does.
+  A Markdown upload's text keeps each leading U+FEFF, as Go's string of its bytes does; Dispatch's parser then drops one as a byte order mark and reads a second as text.
   Once `artifactKind` has read the upload, its text is refused as the route refuses it before it stores anything, with Dispatch's own status and words: a Markdown text past the served `maxDocumentMarkdownBytes` (`413 CAP_EXCEEDED`), or a multipart Markdown file holding U+0000 or a byte that is not UTF-8 (`400 NUL_CHARACTER`, `400 INVALID_UTF8`), by Dispatch's own `documentTextRefusal` where declared, or its upload handler otherwise, before the bytes become Markdown; a file's or an image's declared type holding such a character by its own `unstorableText`, at every commit.
   Where the served checkout declares no `documentTextRefusal`, the program calls the upload handler itself for that refusal's status and body; the replay stores nothing and writes no version.
   The v1 upload answer lists a held artifact's versions as the upload read them, with the version it wrote separately; only a created artifact lists its first version in that answer.
@@ -165,8 +248,8 @@ A write whose object neither the run filed or wrote nor a captured read holds (t
 It gets the status and code of an uncaptured read, as every answer that stands on a read the capture lacks does, and not the status Dispatch would answer the write with, which for some of these writes is `400`: a filing whose parent Dispatch does not hold (`400 PARENT_INPUT`), and a comment whose `reply_to` or `ask_id` it does not hold (`400 INVALID_COMMENT`).
 Its row of `dispatch-writes.jsonl` carries `captured: false`, `status: 404` and its `reason` in place of `answered`, each owner-cases run's row lists it in `uncapturedWrites` with its method, path and reason, as `refusedWrites` lists a refused write, beside its uncaptured reads, and each arm's line counts the runs that met one (below).
 A captured read holds an issue where its read does; a comment where the issue's comments list it, or a comment's read (`GET /api/v1/comments/<id>`) holds it as its comment or one of its replies; an ask where the issue's read lists it open, a read of the issue's asks under any query (`?state=answered` among them) lists it, or its own read (`GET /api/v1/asks/<id>`) holds it as an ask of the issue itself; and a document where the issue's read or its documents' list lists it, or its own read, by its id or by its issue and slug, holds it.
-A captured issue events page, under any paging query, also holds an ask or comment where its row-shaped payload names its id and issue, and a document where an `artifact.created` or `artifact.renamed` payload holds its artifact.
-The newest captured identity event supplies that row; an `artifact.removed` event keeps an earlier creation from reviving the document.
+A captured issue events page, under any paging query, also holds an ask or comment where its row-shaped payload names its id and issue, and a document where an `artifact.created`, `artifact.renamed` or `artifact.restored` payload holds its artifact.
+The newest captured identity event supplies that row; an `artifact.removed` event keeps an earlier creation from reviving the document, and a later `artifact.restored` event brings it back.
 The approval-path record also reads these captured approval asks; an explicit ask read takes precedence over its historical event row.
 Captured comment events also contribute to a known block's `references.comments`, counted once if another captured read holds the same comment.
 Follower and delivery receipts hold no complete ask or comment row; an `artifact.version` payload holds no artifact kind, slug or version history, so it cannot supply a document lookup.
@@ -307,9 +390,9 @@ The tests build it from this repository's `packages/envoy`, at this repository's
 Where `packages/envoy` or the program's sources hold a change git has not committed, the kept build's key adds a SHA-256 digest of the tracked diff from HEAD and the paths and contents of untracked files in those sources.
 Different dirty trees therefore keep different builds; each binary still names the repository's actual commit.
 The role-upload and edit-answer era rows use `dispatch-fixtures.ts` `servedParser` to open a kept build of the real served commit `36267ca7f326fe9dc622d65c27a76e24c028df27`, with its embedded schema, rather than naming the repository parser as that commit.
-Only a missing kept build checks out that commit, under a directory the calling test file's module-scope `temporaryDirectory` fixture removes after the file, in a background process so a large checkout's removal outlasts no hook guard.
+Only a missing kept build needs a checkout of that commit, and it keeps one beside the builds, `$TMPDIR/skill-scenarios-parsers/<commit>-checkout`, one per commit for each digest's build of it, checked out under the calling test file's module-scope `temporaryDirectory` and renamed into place under the build's lock, so the suite fetches and checks out each served commit once; a copy that another worker's rename beat stays under that fixture, which removes it after the file in a background process so a large checkout's removal outlasts no hook guard.
 `checkoutServed` checks `git cat-file -e <commit>^{commit}` in this repository: it fetches from here when the commit is present, and otherwise from `https://github.com/cybermonklabs/legion.git`, so the era rows pass rather than skip in CI's depth-1 checkout with network access.
-The captured-ask tests use that same helper when their rows first build the served parser and its independent oracle; their module-scope `temporaryDirectory` removes that checkout and those binaries after the file.
+The captured-ask tests take that kept parser and the checkout kept beside it (`servedCheckout`, which makes one where a kept build stands without it) and build only their independent oracle from it; their module-scope `temporaryDirectory` removes the oracle after the file.
 Rows and hooks that fetch or build use `rowWithLimit` with one shared `PARSER_BUILD` allowance of 900,000 ms (`test-limit.ts`).
 A kept-build wait and any fetch, checkout and cold Go build after a holder dies share that allowance.
 The captured-ask rows share the allowance between their parser and independent oracle builds.
@@ -674,7 +757,7 @@ Both launch and plan-check requests reuse the same deployment-role shape.
 A label entry that refuses the `roles` field is a rig error naming that field, never absence or no-plan evidence.
 Plans without a joined word keep the existing ordered refusal checks.
 A plan whose task names one `dispatch://` reference as its `parent` where the record names no `reference` is the run's rig error, since whether the parent names a block of the plan's own document is unknown.
-The record holds a document's `plan_task` blocks alone: no Dispatch build a case was served by creates a `plan_role` block (`pmdoc/schema/blocks.json` creates it from block schema version 15), so no stored text holds one.
+The record holds a document's `plan_task` blocks alone: no Dispatch build a case was served by creates a `plan_role` block (`pmdoc/schema/blocks.json` creates it only from its `creatable_since`), so no stored text holds one.
 `score.ts cells <work>/maps/runs owner-cases [<counts>]` prints each arm's cells, and `score.ts arms <work>/maps/runs [<counts>]` each arm's line: each item's passes, fails and splits, and its runs that wrote no plan, against its rule and with its verdict; then, of the runs its cells count, the runs that wrote no plan, by name; the runs that met an uncaptured read, with the paths; the runs that met a write answered as not captured, with the routes (`uncaptured writes met by <u> of <c> counted runs: POST <path>, …`); the runs that met a withheld read, a `gh` call no route answered or a refused write, with the paths, calls and routes; the runs that met a refusal Dispatch's own code made, with the routes and each refusal's status and code (`writes Dispatch's own code refused met by <r> of <c> counted runs: POST <path> (<status> <code>), …`); the runs that read one of the owner's texts in the checkout, by name; the runs whose answered writes introduced a block pointer Dispatch would refuse, by name with those pointers; the filings the stand-in stored without Dispatch's near-copy check over those runs (`filings stored without Dispatch's near-copy check: <f> over <c> counted runs`); the writes it stored that add or change a check block without Dispatch's rule of a check block's attributes over those runs (`writes adding or changing a check block stored without Dispatch's rule of its attributes: <w> over <c> counted runs`); the writes whose body the parser read without the route's own input type over those runs (`writes whose body the case's parser read without the route's own input type: <t> over <c> counted runs`); and the reads of captured documents the parser answered over those runs (`reads of captured documents the case's parser answered (their blocks, and their texts that hold asks): <b> over <c> counted runs`).
 The line of each arm whose cells count runs of split, `h` and `a`, also names the split pool its cases were drawn from, as `owner-cases.ts` `SPLIT_POOL` gives it, before any `set <set>: not run` part.
 Of B3 and split, each set the original source head requires and that did not run adds a cell to what `score.ts cells` prints, `set:<set>` under `head`, of its 20 or 24 required H runs with none scored, the reason it did not run in its `notRun` field and the verdict UNKNOWN.
