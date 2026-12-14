@@ -21,17 +21,20 @@ func reportOf(role claim.Role, token claim.Token, handoff string) intake.Handoff
 }
 
 // reported is what a refused report must leave as it found, or with its one write: the issue, its
-// task where it has plan rows, the reporting role's phases row and the number of outbox rows.
+// task where it has plan rows, the reporting role's phases row, the number of outbox rows and,
+// of those, the late-report notices to the issue's owner.
 type reported struct {
-	issue  record.Issue
-	task   *record.PlanTask
-	row    record.PhaseRow
-	outbox int
+	issue       record.Issue
+	task        *record.PlanTask
+	row         record.PhaseRow
+	outbox      int
+	lateReports int
 }
 
 func reportedOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role, planned bool) reported {
 	t.Helper()
-	now := reported{issue: issueOf(t, pool, engine, key), row: roleRowOf(t, pool, engine, key, role), outbox: outboxRows(t, pool)}
+	now := reported{issue: issueOf(t, pool, engine, key), row: roleRowOf(t, pool, engine, key, role), outbox: outboxRows(t, pool),
+		lateReports: len(noticesOfKind(t, pool, key, lateReportNotice))}
 	if planned {
 		task := taskOf(t, pool, engine, key)
 		now.task = &task
@@ -39,23 +42,41 @@ func reportedOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, ro
 	return now
 }
 
+// lateReportNotice is the notice the workflow core queues to an issue's owner beside a report it
+// refuses TASK_STOPPED (internal/core/workflow's NoticeLateReport).
+const lateReportNotice record.NoticeKind = "late-report"
+
+// assertRefusalWrote fails unless the records stand after a refusal coded code as they stood
+// before it: a refusal writes nothing, but for the one late-report notice the core queues to the
+// issue's owner beside TASK_STOPPED.
+func assertRefusalWrote(t *testing.T, pool *pgxpool.Pool, engine *Engine, role claim.Role, code string, before reported) {
+	t.Helper()
+	want := before
+	if code == "TASK_STOPPED" {
+		want.outbox++
+		want.lateReports++
+	}
+	if after := reportedOf(t, pool, engine, before.issue.Key, role, before.task != nil); !reflect.DeepEqual(after, want) {
+		t.Fatalf("the refused late report changed %s:\n want %+v\n got  %+v", before.issue.Key, want, after)
+	}
+}
+
 // assertLateReport fails unless result is the 409 code whose message is want, and the issue, its
-// task, the outbox and the role's row stand as before: a refused late report writes nothing,
-// whatever handoff record it names.
+// task, the outbox and the role's row stand as before but for the notice of a stopped task's
+// report (assertRefusalWrote), whatever handoff record it names.
 func assertLateReport(t *testing.T, pool *pgxpool.Pool, engine *Engine, role claim.Role, result intake.Result, code, want, _ string, before reported) {
 	t.Helper()
 	if result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != code || result.Refusal.Message != want {
 		t.Fatalf("the late report = %+v, want 409 %s %q", result.Refusal, code, want)
 	}
-	if after := reportedOf(t, pool, engine, before.issue.Key, role, before.task != nil); !reflect.DeepEqual(after, before) {
-		t.Fatalf("the refused late report changed %s:\n want %+v\n got  %+v", before.issue.Key, before, after)
-	}
+	assertRefusalWrote(t, pool, engine, role, code, before)
 }
 
 // For an issue with plan rows, the first report of a run an event ended is taken: it moves
 // nothing, and is recorded on the role's row. A report of a step whose task was stopped there is
 // refused, and the answer says why and what to do (TASK_STOPPED, by its owner or because a failed
-// step had no step to return to). The refusal moves nothing and writes nothing. Its text does not
+// step had no step to return to). The refusal moves nothing and writes nothing but the
+// late-report notice to the issue's owner (assertRefusalWrote). Its text does not
 // name how the run ended: the step record Dispatch holds does (dispatch steps). A report of a task
 // whose issue left the workflow is refused HANDOFF_NOT_CURRENT_PHASE, and a report of another run
 // HANDOFF_STALE_GENERATION.
@@ -285,9 +306,7 @@ func TestALateReportOfTheRetroOrTheMergeAfterAStopIsNotCurrent(t *testing.T) {
 			if result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != "HANDOFF_NOT_CURRENT_PHASE" {
 				t.Fatalf("the %s's late report after the stop at %s = %+v, want 409 HANDOFF_NOT_CURRENT_PHASE", tc.role, tc.at, result.Refusal)
 			}
-			if after := reportedOf(t, pool, engine, root.Key, tc.role, true); !reflect.DeepEqual(after, before) {
-				t.Fatalf("the refused late report changed %s:\n want %+v\n got  %+v", root.Key, before, after)
-			}
+			assertRefusalWrote(t, pool, engine, tc.role, result.Refusal.Code, before)
 		})
 	}
 }
