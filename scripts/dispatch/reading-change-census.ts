@@ -1186,11 +1186,13 @@ export function holdsClassShape(tree: PmNode | null | undefined): boolean {
 }
 
 /**
- * A spread list item holding, before its last block, a list whose last item holds only an empty
- * paragraph: the tree the change's writer writes otherwise. Both writers write that empty item as
- * its bare marker; the base's writer puts the item's next block on the line right after it, which
- * reads back with the item tight, and the change's writer writes the blank line that keeps it
- * spread. A tight item is written alike by both.
+ * A list item holding, before its last block, a list whose last item holds only an empty
+ * paragraph, where the item or that list is spread: the tree the change's writer writes otherwise.
+ * Both writers write that empty item as its bare marker; the base's writer puts the item's next
+ * block on the line right after it, which reads back with neither spread, and the change's writer
+ * writes the blank line that keeps the spread: the item's, or in a typed block in a quote, where
+ * the quote's rule gives that blank line to the inner list, the list's. With neither spread both
+ * writers write it alike.
  */
 export function holdsWriterShape(tree: PmNode | null | undefined): boolean {
   const emptyItem = (item: PmNode | undefined) =>
@@ -1200,11 +1202,12 @@ export function holdsWriterShape(tree: PmNode | null | undefined): boolean {
     (item.content[0].content?.length ?? 0) === 0;
   const walk = (node: PmNode): boolean => {
     const children = node.content ?? [];
-    if (node.type === "list_item" && node.attrs?.spread === true) {
+    if (node.type === "list_item") {
       for (const child of children.slice(0, -1)) {
         if (
           (child.type === "bullet_list" || child.type === "ordered_list") &&
-          emptyItem(child.content?.at(-1))
+          emptyItem(child.content?.at(-1)) &&
+          (node.attrs?.spread === true || child.attrs?.spread === true)
         ) {
           return true;
         }
@@ -1645,6 +1648,8 @@ interface SeedExpectations {
   readonly expected_bounds: Readonly<Partial<Record<ReadingClass, number>>>;
   /** Texts each reader reads otherwise. */
   readonly expected_readers: Readonly<Partial<Record<ReaderName, number>>>;
+  /** Live documents whose tree the change's writer writes otherwise (holdsWriterShape). */
+  readonly expected_live_writer_shape: number;
 }
 
 /** Every way report differs from the seed's expectations, one line each. */
@@ -1668,6 +1673,11 @@ export function seedMismatches(report: CensusReport, seed: SeedExpectations): st
     const got = report.readerChanges[reader] ?? 0;
     const want = seed.expected_readers[reader] ?? 0;
     if (got !== want) mismatches.push(`${reader}: reads ${got} texts otherwise, seeded ${want}`);
+  }
+  if (report.liveWriterShape !== seed.expected_live_writer_shape) {
+    mismatches.push(
+      `live documents the change's writer writes otherwise: counted ${report.liveWriterShape}, seeded ${seed.expected_live_writer_shape}`
+    );
   }
   return mismatches;
 }

@@ -549,6 +549,19 @@ describe("a live tree the change's writer writes otherwise", () => {
     expect(holdsWriterShape(doc({ type: "blockquote", content: [list(shape)] }))).toBe(true);
   });
 
+  // In a typed block in a quote the quote's rule gives the blank line to the inner list, so the
+  // item stays tight and the list it holds is the one spread.
+  test("is a tight item whose list ending in an empty item is spread, before the item's last block", () => {
+    const spreadList: PmNode = {
+      type: "bullet_list",
+      attrs: { spread: true },
+      content: [item(false, paragraph())],
+    };
+    const shape = item(false, paragraph(), spreadList, paragraph("text"));
+    const typed: PmNode = { type: "callout", attrs: { kind: "note" }, content: [list(shape)] };
+    expect(holdsWriterShape(doc({ type: "blockquote", content: [typed] }))).toBe(true);
+  });
+
   test("is not a tight item, a list that is the item's last block, or one ending in words", () => {
     const tight = item(false, paragraph(), list(item(false, paragraph())), paragraph("text"));
     const last = item(true, paragraph("a"), list(item(false, paragraph())));
