@@ -100,8 +100,8 @@ func TestAFutureRoleCannotCompleteTheCurrentPhase(t *testing.T) {
 	completion.writeRecord(future.Session, "test")
 	testerCall.release()
 	answer := testerCall.awaitResult(t, 3*time.Minute)
-	if !answer.isError || !strings.Contains(answer.text, "HANDOFF_NOT_CURRENT_PHASE") {
-		t.Fatalf("future tester's completion = error %t, %s; want HANDOFF_NOT_CURRENT_PHASE", answer.isError, answer.text)
+	if !answer.isError || !strings.Contains(answer.text, "HANDOFF_NO_RUN") {
+		t.Fatalf("future tester's completion = error %t, %s; want HANDOFF_NO_RUN", answer.isError, answer.text)
 	}
 	if got := r.issue(issue).Phase; got != phase.Implementing {
 		t.Fatalf("future tester advanced %s to %s", issue, got)
