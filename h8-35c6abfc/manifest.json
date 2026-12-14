@@ -1,0 +1,42 @@
+{
+  "current": "35c6abfc82f7a08a3c7faf0069d9d4bcd23008f2",
+  "corrected_reference": "380300521e7f24762564cf188773949d70c06fd7",
+  "run": "20261214T013958Z-35c6abfc82f7-3229",
+  "archive_generation": "1797219885270617",
+  "archive_sha256": "21f934758e655359d17b88ccb75dd4119181a03dd2f2308782f6d331730eac82",
+  "files": {
+    "SHA256SUMS": "a2b2906dfc4ec0f4b7bfe3306cb893c3653bd171bbb39851e2e599b31a42e04f",
+    "attribute-encodings.step-a.json": "f22d99c37d1a3a95e17e3c5f1819232e3c9c20d1d82364643fe0ca811b234ad9",
+    "engine-head.log": "7e7370679b4377ac0183c882d411e61b7d85bf5037e9dec6f5d856a184e8d3ee",
+    "gen-check.log": "38b53ce71b8828c5e0f56d5112b9cb88ac984540b1296503762a89c9f76bfd8e",
+    "gen.log": "b36770aa5e3b5d777ce94724fc99e5f12e6159ead460c9e65fbc902469c5b07e",
+    "git-status.txt": "00a3ff83f77a07456fae74f4388655897300e3f89166ffafe16f6e59d42d9d00",
+    "go-head-docs.log": "bd4c6773b84362dfe372a42833ba05f64d2658bf4dcdd6f96cf92a8148dde086",
+    "go-head-docs.summary": "1f20c06c3bae3844992192ff45004873f78c66bcd58245494e92c4c2fd2ff3b5",
+    "go-head-mdengine.log": "c514a73143264542376f8f13cc61c52e006f4139708c69135c11e3f829344da7",
+    "go-head-mdengine.summary": "3e0ad1d8c3fbf1c6f3b0718425e4fee283c27fad65cc14d489162a4ce8604016",
+    "go-head-pmdoc.log": "fcc63e63f10d1bb626533a312c935fa211555bd73af2a648197b218ddf8e5c30",
+    "go-head-pmdoc.summary": "13d8764524ce299c59fd54b64b4f98bfe381fbba990467e338f648a331a55d30",
+    "go-head-refs.log": "9d9c86289f83892578d9b008335628e0f35959c0fb2588a9912aeb2a96c6bf40",
+    "go-head-refs.summary": "62d71d949f0d43329c264d4eaee5baa5360c4c27436b2416423a0237b671dfcf",
+    "go-summary.txt": "ae768cf7990676ebecba673bc425f898df6dce0822a79fcafb09861bc314fa74",
+    "goldens-before.log": "08f6cea7f5094d8bf701ab8783fcc58653fc9db0242a23f533dcdbf59302b17a",
+    "inputs.sha256": "4c2dac925fd45c0c4f08853bbd42d84ebc7034e46b641ff5770d48cefab2ea5f",
+    "install-head.log": "cca28eec02075d780090d1ffe100ccf9eb618e65fa62e916b677273c73c6a179",
+    "llvm.log": "1f25c001c20aec95fafee84774911fab58039cddf4a5692c1fc32f6bbc06b31d",
+    "mdengine-check.log": "447ab2fae1071f15bdd4fbc09c9650e2ed8b3eace29d65b40fc144a1eb911295",
+    "mdengine-gen.log": "c5c738251fd4aaea7b96f7ed68d008226eed26da2c6083ff3991f20a65712e3a",
+    "regen.patch": "35c36a16eb6d40135a7ad4e0eaddcc241048dcc935534c4aa29ec408fb240001",
+    "status.txt": "49fa56bf5a8696de0155252590f3af2f188211ebe5192db04fe67fb2a8e87745",
+    "step-a.log": "566df88caa0e42d5d55d4ffc83907aaa7440ecab82723aa921a103351d9f5ad9",
+    "web-check.log": "6f634701b4f3e035783646be020f31357ff82d3f3d5c901c198cd190d42ac9db",
+    "write-display.log": "a824034cc85fda1a633c72ec355127fde56e6f9e2124a5e98447515e5e13ea55",
+    "write-web.log": "3ca75ccc20baa881ddc974d06858bc95cd5441345eb63acc8a6e77b14df4de8e"
+  },
+  "comparison_ci": {
+    "head": "bd820770ac4475b2a67483b2efa509722a8e97ec",
+    "leg4_job": "https://github.com/cybermonklabs/legion/actions/runs/49192645075/job/151354220501",
+    "log_sha256": "565af10f71bf662200d582081d7061131f51b7e25a46fba7e5bc145cb7130f01"
+  },
+  "result": "diagnostic only; Go packages failed"
+}
