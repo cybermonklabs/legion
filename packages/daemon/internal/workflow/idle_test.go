@@ -20,11 +20,7 @@ var (
 )
 
 // idleChild is a child issue's pod in the workflow under a live root: one live implementer on the
-// daemon's contract that finished its turn twenty minutes ago and reported five minutes later that
-// it runs no background work with no reminder armed, and that owes its phase (record.PhaseOwed):
-// it serves the issue's run and the entry its phases row stands on, which records no completion,
-// and no merge forward holds it. Beside it is a tester the daemon suspended, and nothing is queued
-// for either.
+// daemon's contract, beside a tester the daemon suspended, with nothing queued for either.
 func idleChild() pods.IdleView {
 	return pods.IdleView{
 		Issue: "LEGION-209", Project: "legion", Tree: "LEGION-208", Found: true,
@@ -35,15 +31,13 @@ func idleChild() pods.IdleView {
 		Claims: []pods.IdleClaim{
 			{
 				Token: "legion-legion-legion-209-implementer", Role: claim.RoleImplementer,
-				State: supervise.StateIdle, PluginContract: idleContract, ServingGeneration: 3,
-				ServingEntry: 3, RowEntry: 3,
-				WorkTask: "default", WorkRole: claim.RoleImplementer, WorkPhase: phase.Implementing,
+				State:      supervise.StateIdle,
 				LastTurnAt: idleNow.Add(-20 * time.Minute),
 				ActivityAt: idleNow.Add(-15 * time.Minute), UpdatedAt: idleNow.Add(-15 * time.Minute),
 			},
 			{
 				Token: "legion-legion-legion-209-tester", Role: claim.RoleTester, State: supervise.StateSuspended,
-				PluginContract: 11, UpdatedAt: idleNow.Add(-40 * time.Minute),
+				UpdatedAt: idleNow.Add(-40 * time.Minute),
 			},
 		},
 	}

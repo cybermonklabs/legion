@@ -64,22 +64,21 @@ func TestTheIdleViewReadsTheStoredActivityReportAndTheQueuedRows(t *testing.T) {
 	if !view.Found || view.Tree != rootIssue || view.Phase != phase.Implementing || view.Generation != 1 || view.Status != "in_progress" {
 		t.Fatalf("view = %+v, want the running issue", view)
 	}
-	if !view.IsRoot() || view.Root.AwaitingPerson || view.Root.LingerUntil != nil {
+	if !view.IsRoot() || view.Root.Phase == phase.AwaitingPerson || view.Root.LingerUntil != nil {
 		t.Fatalf("root = %+v, want the running root", view.Root)
 	}
 	if len(view.Claims) != 1 {
 		t.Fatalf("claims = %+v, want the one claim", view.Claims)
 	}
 	got := view.Claims[0]
-	if got.Role != claim.RoleImplementer || got.State != supervise.StateIdle || got.PluginContract != 47 || got.ServingGeneration != 1 {
+	if got.Role != claim.RoleImplementer || got.State != supervise.StateIdle {
 		t.Fatalf("claim = %+v, want the stored implementer", got)
 	}
 	if !got.Live() {
 		t.Fatalf("claim %+v reads as not live", got)
 	}
 	if !got.ActivityAt.Equal(reported.At) || !got.ActivityBackground ||
-		len(got.ActivityKinds) != 2 || got.ActivityKinds[0] != "async-job" || got.ActivityKinds[1] != "subagent" ||
-		!got.ActivityNextReminderAt.Equal(reminder) {
+		len(got.ActivityKinds) != 2 || got.ActivityKinds[0] != "async-job" || got.ActivityKinds[1] != "subagent" {
 		t.Fatalf("activity = %+v, want the session's own report", got)
 	}
 	if !got.LastTurnAt.Equal(now.Add(-45 * time.Minute)) {
@@ -163,109 +162,6 @@ func TestTheIdleViewReadsTheDeclinedReleaseTheTurnStartAndTheRunningHoldStreak(t
 	}
 }
 
-// The view gives each claim what the reminder hold asks of a claim that works the open phase
-// (record.PhaseOwed): the run and the entry the claim serves, by supervise.Claim.ServingAt's rule
-// (pods.IdleClaim.ReadServing), and, through the record's reader the daemon hands the store
-// (ReadIdleRecordsWith, record.FillIdleClaims), the entry its role stands on, which the run whose
-// start raised it holds (record.RoleEntryRun), whether the row of that run's step records a
-// completion, whether a merge forward of the issue's pull request holds the role, and whether that
-// pull request is merged while the issue stands in merging. A claim that has served no entry, a
-// role with no row and no entry and an issue with no pull request read 0 and false. A claim that
-// has retired no run and holds a task of the issue's run and phase that its agent neither read nor
-// confirmed reads that task's run and entry, where its claims row records run 0.
-func TestTheIdleViewReadsTheEntryServedAndTheRecordOfEachClaimsRole(t *testing.T) {
-	t.Parallel()
-	st := migratedStore(t)
-	ctx := context.Background()
-	openRunningTree(t, st)
-	st.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, generation uint64, standing pods.StepStanding, claims []pods.IdleClaim) error {
-		return record.FillIdleClaims(ctx, record.NewStore(), tx, issue, generation, standing, claims)
-	})
-	moveRunIssue(t, st, rootIssue, phase.Testing, nil)
-	token := claim.Token("legion-legion-legion-208-tester")
-	tester := supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
-		Role: claim.RoleTester, TreeEpoch: 1, Generation: 1, ServingGeneration: 1, State: supervise.StateIdle}
-	if err := st.PutClaim(ctx, tester); err != nil {
-		t.Fatal(err)
-	}
-	if got := idleViewOf(t, st, rootIssue).Claims[0]; got.ServingEntry != 0 || got.RowEntry != 0 || got.RowCompleted ||
-		got.MergeForwardHeld || got.MergedInMerging {
-		t.Fatalf("claim = %+v, want no entry served, no phases row, no merge forward and no merged pull request", got)
-	}
-
-	// The tester left entry 2 behind and a turn confirmed the task of entry 3, which is the entry
-	// it serves; its run stands on entry 4 and its row records a completion, and the daemon asked
-	// the implementer in testing to merge the base forward onto the head the pull request stands at.
-	tester.ServedEntry = 2
-	if err := st.PutClaim(ctx, tester); err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now().UTC()
-	if _, err := st.Pool().Exec(ctx, `insert into pending_task_deliveries
-		(claim_token, delivery_id, task, queued_at, delivered_at, confirmed_at, phase, generation, entry)
-		values ($1, 'd-3', 'test it', $2, $2, $2, 'testing', 1, 3)`, string(token), now.Add(-time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		records := record.NewStore()
-		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: rootIssue, Role: claim.RoleTester, Claim: token,
-			HandoffCommit: "c0de"}); err != nil {
-			return err
-		}
-		if _, err := recordtest.SeedEntry(ctx, tx, records, rootIssue, claim.RoleTester, record.RunEntry{Entry: 4}, time.Time{}); err != nil {
-			return err
-		}
-		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: rootIssue,
-			Repo: "acme/widgets", Number: 42, Branch: "legion/" + rootIssue, HeadSHA: "c0de", Failing: []string{},
-			MergeForward: &record.MergeForward{Head: "c0de", Base: "main", Phase: phase.Testing, AskedAt: now}})
-	}); err != nil {
-		t.Fatalf("record the tester's row, its entry and the pull request of %s: %v", rootIssue, err)
-	}
-	if got := idleViewOf(t, st, rootIssue).Claims[0]; got.ServingEntry != 3 || got.RowEntry != 4 || !got.RowCompleted ||
-		!got.MergeForwardHeld || got.MergedInMerging {
-		t.Fatalf("claim = %+v, want entry 3 served, its row on entry 4 with its completion, the merge forward holding it and the pull request open", got)
-	}
-
-	// The issue moves into merging and its pull request merges: the claim reads the merging
-	// finished (record.MergedInMerging), and the ask made in testing does not hold the tester,
-	// which works no phase in merging.
-	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := moveIssueTx(ctx, tx, rootIssue, phase.Merging, nil); err != nil {
-			return err
-		}
-		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestMerged, Issue: rootIssue,
-			Repo: "acme/widgets", Number: 42, Branch: "legion/" + rootIssue, HeadSHA: "c0de", Failing: []string{},
-			MergeForward: &record.MergeForward{Head: "c0de", Base: "main", Phase: phase.Testing, AskedAt: now}})
-	}); err != nil {
-		t.Fatalf("move %s into merging on its merged pull request: %v", rootIssue, err)
-	}
-	if got := idleViewOf(t, st, rootIssue).Claims[0]; !got.MergedInMerging || got.MergeForwardHeld {
-		t.Fatalf("claim = %+v, want the merging finished by the merged pull request and no merge forward holding it", got)
-	}
-
-	// The merger has retired no run, and holds the task of run 1 and merging at entry 2 that its
-	// agent neither read nor confirmed, as a send that failed before any turn leaves it.
-	merger := claim.Token("legion-legion-legion-208-merger")
-	if err := st.PutClaim(ctx, supervise.Claim{Token: merger, Project: "legion", Tree: rootIssue, Issue: rootIssue,
-		Role: claim.RoleMerger, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st.Pool().Exec(ctx, `insert into pending_task_deliveries
-		(claim_token, delivery_id, task, queued_at, phase, generation, entry)
-		values ($1, 'd-merge', 'merge it', $2, 'merging', 1, 2)`, string(merger), now.Add(-time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	var read *pods.IdleClaim
-	for _, c := range idleViewOf(t, st, rootIssue).Claims {
-		if c.Role == claim.RoleMerger {
-			read = &c
-		}
-	}
-	if read == nil || read.ServingGeneration != 1 || read.ServingEntry != 2 {
-		t.Fatalf("the merger = %+v, want run 1 and entry 2 served: it has retired no run and holds the task of that run, phase and entry", read)
-	}
-}
-
 // idleViewOf is the pod's view as the release's own transaction reads it (readIdleView, which
 // ReleaseIdleIssue hands to the rule): the store serves no view of its own, because nothing but
 // that decision reads one.
@@ -275,7 +171,7 @@ func idleViewOf(t *testing.T, st *Store, issue string) pods.IdleView {
 	var view pods.IdleView
 	if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		view, err = readIdleView(ctx, tx, "legion", issue, st.idleRecordsOf())
+		view, err = readIdleView(ctx, tx, "legion", issue)
 		return err
 	}); err != nil {
 		t.Fatalf("read the idle view of %s: %v", issue, err)
@@ -447,11 +343,7 @@ func TestTheIdleReleaseQueuesNoRowOfAnotherProjectsIssue(t *testing.T) {
 	releaseThroughTheStore(t, st, rootIssue)
 }
 
-// The release of a pod no role can use (workflow.UnownedPodRelease) suspends no role and reads
-// no workspace, so its mark names no role and records the rule that wrote it instead: every row of
-// that release, and the cancel that ends it, read the kind to know what the release did. A mark
-// that names no role and is not that release is the rule's own fault, and is refused before
-// anything is written.
+// An unowned release keeps the rollback-compatible mark kind and names no role.
 func TestAReleaseThatSuspendsNoRoleMarksItsKindAndNamesNoRole(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -461,22 +353,8 @@ func TestAReleaseThatSuspendsNoRoleMarksItsKindAndNamesNoRole(t *testing.T) {
 		Payload:  []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`),
 		Boundary: true}
 
-	refused, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
-		return IdleReleaseMark{Generation: view.Generation, Rows: []IdleReleaseRow{teardown}}, nil
-	}, nil)
-	if err == nil || refused {
-		t.Fatalf("a mark naming neither a role nor the second rule = %t, %v; want it refused before anything is written", refused, err)
-	}
-	var rows int
-	if err := st.Pool().QueryRow(ctx, `select count(*) from outbox where issue = $1`, rootIssue).Scan(&rows); err != nil {
-		t.Fatal(err)
-	}
-	if rows != 0 {
-		t.Fatalf("outbox rows = %d, want none written by a mark the store refused", rows)
-	}
-
 	marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
-		return IdleReleaseMark{Generation: view.Generation, SuspendsNoRole: true, Rows: []IdleReleaseRow{teardown}}, nil
+		return IdleReleaseMark{Generation: view.Generation, Rows: []IdleReleaseRow{teardown}}, nil
 	}, nil)
 	if err != nil || !marked {
 		t.Fatalf("ReleaseIdleIssue = %t, %v; want the release of the pod no role can use marked", marked, err)
@@ -491,13 +369,11 @@ func TestAReleaseThatSuspendsNoRoleMarksItsKindAndNamesNoRole(t *testing.T) {
 		t.Fatalf("mark = kind %q role %q, want the unowned kind and no role: that release suspends none", kind, role)
 	}
 
-	// Every row of the release reads the kind back out of the mark, whatever the fences then
-	// decide for the row itself.
 	decision, err := st.IssueRelease(ctx, "legion",
 		IssueReleased{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: last},
 		record.OutOfWorkflow)
-	if err != nil || !decision.SuspendsNoRole {
-		t.Fatalf("the teardown's decision = %+v, %v; want it to carry the release that suspends no role", decision, err)
+	if err != nil || decision.Act != ReleaseActs {
+		t.Fatalf("the teardown's decision = %+v, %v; want the unowned release authorized", decision, err)
 	}
 
 	if _, err := st.CancelIssueRelease(ctx, "legion", rootIssue); err != nil {
@@ -949,9 +825,8 @@ func TestAKeptRowIsDecidedByTheOneClaimItIsFor(t *testing.T) {
 	}
 }
 
-// All open runs remain visible through their actual claims, even when a role works two tasks.
-// The store's batched run order stays task-first; the idle view never collapses it to one worker.
-func TestTheIdleViewKeepsEveryClaimsOpenRun(t *testing.T) {
+// The record reads open runs in task order, including when a role works more than one task.
+func TestOpenRunsKeepTaskOrder(t *testing.T) {
 	t.Parallel()
 	own := claim.Token("legion-legion-legion-208-implementer")
 	keyed := claim.Token("legion-legion-legion-208-implementer-2")
@@ -973,9 +848,6 @@ func TestTheIdleViewKeepsEveryClaimsOpenRun(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			st := migratedStore(t)
 			ctx := context.Background()
-			st.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, generation uint64, standing pods.StepStanding, claims []pods.IdleClaim) error {
-				return record.FillIdleClaims(ctx, record.NewStore(), tx, issue, generation, standing, claims)
-			})
 			openRunningTreeOnRuns(t, st, claim.RoleImplementer, tc.runs...)
 			for _, c := range []supervise.Claim{
 				{Token: claim.Token("legion-legion-legion-208-architect"), Role: claim.RoleArchitect, State: supervise.StateIdle},
@@ -986,27 +858,6 @@ func TestTheIdleViewKeepsEveryClaimsOpenRun(t *testing.T) {
 				if err := st.PutClaim(ctx, c); err != nil {
 					t.Fatal(err)
 				}
-			}
-			view := idleViewOf(t, st, rootIssue)
-			expected := 0
-			for _, run := range tc.runs {
-				if !run.open {
-					continue
-				}
-				expected++
-				index := slices.IndexFunc(view.Claims, func(c pods.IdleClaim) bool { return c.Token == run.claim })
-				if index < 0 || view.Claims[index].WorkTask != run.task || view.Claims[index].WorkRole != claim.RoleImplementer {
-					t.Fatalf("the idle claims %+v lost the open run of task %s on %s", view.Claims, run.task, run.claim)
-				}
-			}
-			actual := 0
-			for _, c := range view.Claims {
-				if c.WorkTask != "" {
-					actual++
-				}
-			}
-			if actual != expected {
-				t.Fatalf("the idle view projects %d open runs, want all %d: %+v", actual, expected, view.Claims)
 			}
 			first, err := ReadOnly(ctx, st.Pool(), "read the open runs of "+rootIssue, func(ctx context.Context, tx pgx.Tx) (claim.Token, error) {
 				open, err := record.NewStore().OpenRuns(ctx, tx, []string{rootIssue})

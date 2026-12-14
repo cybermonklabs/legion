@@ -185,12 +185,13 @@ func TestAReleaseOfAnIssueWithNoLiveClaimRecordsItself(t *testing.T) {
 		if recorded.Project != "legion" || recorded.Issue != rig.issue.Key || recorded.Generation != 1 {
 			t.Errorf("the release = %+v, want %s at generation 1 of legion", recorded, rig.issue.Key)
 		}
-		if len(recorded.Roles) != 0 {
-			t.Errorf("the release records the roles %v, want none: it suspended no claim, and the architect"+
-				" it found released belongs to the release that suspended it", recorded.Roles)
+		var roles, claims string
+		var bundleBytes int64
+		if err := rig.pool.QueryRow(ctx, `select roles, claims, bundle_bytes from pod_releases where id = $1`, recorded.ID).Scan(&roles, &claims, &bundleBytes); err != nil {
+			t.Fatal(err)
 		}
-		if recorded.BundleBytes != 0 {
-			t.Errorf("the release records a bundle of %d bytes, want none: no release saves one", recorded.BundleBytes)
+		if roles != "" || claims != "" || bundleBytes != 0 {
+			t.Errorf("the release records roles %q, claims %q and %d bundle bytes; want the rollback columns empty", roles, claims, bundleBytes)
 		}
 		if recorded.At.IsZero() || recorded.At.Before(began.Add(-time.Second)) ||
 			recorded.At.After(time.Now().UTC().Add(time.Second)) {

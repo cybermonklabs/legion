@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -19,16 +18,8 @@ type PodRelease struct {
 	Issue   string
 	// Generation is the issue's generation at the release.
 	Generation uint64
-	// Roles and Claims are the roles and tokens of the claims the release suspended. The release of
-	// a pod no claim owns suspends none, so both are empty for every release this daemon records;
-	// the columns stay because a rollback runs the release before over this table.
-	Roles  []string
-	Claims []string
 	// At is when the release completed.
 	At time.Time
-	// BundleBytes is pod_releases.bundle_bytes, which no release writes any more but zero; the
-	// column stays for the same rollback.
-	BundleBytes int
 	// Release is the id of the release's mark (issue_releases.id) the record stands for,
 	// pod_releases.issue_release_id; zero for a record that names no mark. Where it is zero,
 	// RecordPodRelease names the issue's mark it locks, if one stands. A release is recorded once
@@ -91,11 +82,10 @@ func (s *Store) RecordPodRelease(ctx context.Context, rel PodRelease) (id int64,
 		if named == 0 {
 			named = mark
 		}
-		err = tx.QueryRow(ctx, `insert into pod_releases (project, issue, generation, roles, claims, at, bundle_bytes, issue_release_id)
-			values ($1, $2, $3, $4, $5, $6, $7, nullif($8::bigint, 0))
+		err = tx.QueryRow(ctx, `insert into pod_releases (project, issue, generation, at, issue_release_id)
+			values ($1, $2, $3, $4, nullif($5::bigint, 0))
 			on conflict (issue_release_id) where issue_release_id is not null do nothing returning id`,
-			rel.Project, rel.Issue, int64(rel.Generation), strings.Join(rel.Roles, ","), strings.Join(rel.Claims, ","),
-			rel.At, rel.BundleBytes, named).Scan(&id)
+			rel.Project, rel.Issue, int64(rel.Generation), rel.At, named).Scan(&id)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return tx.QueryRow(ctx, `select id from pod_releases where issue_release_id = $1`, named).Scan(&id)
 		}

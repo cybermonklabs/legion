@@ -37,12 +37,11 @@ func putIdleClaim(t *testing.T, st *Store, state supervise.ClaimState) {
 	}
 }
 
-// releaseRows is a release of the root's implementer, as the idle rule writes it.
+// releaseRows is the unowned release's launcher check and teardown.
 func releaseRows(view pods.IdleView) IdleReleaseMark {
 	return IdleReleaseMark{Generation: view.Generation, Rows: []IdleReleaseRow{
-		{Kind: "issue_bundle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"role":"implementer"}`)},
-		{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"LEGION-208","role":"implementer","generation":1}`), Boundary: true},
-		{Kind: "issue_release", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`)},
+		{Kind: "issue_bundle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"launcher":true}`)},
+		{Kind: "issue_release", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`), Boundary: true},
 	}}
 }
 
@@ -194,42 +193,67 @@ func TestAReleaseRefusesACallerThatHoldsATransaction(t *testing.T) {
 	}
 }
 
-// The first view a release decides on is read in one read-only, repeatable-read snapshot: a reader
-// of the record run in the middle of that read (ReadIdleRecordsWith) finds the transaction read-only
-// at repeatable read, and a role stop of the issue it commits on another connection is not in the
-// view decide is handed.
+// snapshotInterleave commits a role stop just after the first view query has established its
+// snapshot, through a separate connection.
+type snapshotInterleave struct {
+	begins
+	connConfig *pgx.ConnConfig
+	once       sync.Once
+	err        error
+	fired      bool
+}
+
+type snapshotQueryKey struct{}
+
+func (s *snapshotInterleave) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	ctx = s.begins.TraceQueryStart(ctx, conn, data)
+	if strings.Contains(data.SQL, "with claims as materialized") {
+		return context.WithValue(ctx, snapshotQueryKey{}, true)
+	}
+	return ctx
+}
+
+func (s *snapshotInterleave) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if ctx.Value(snapshotQueryKey{}) == nil {
+		return
+	}
+	s.once.Do(func() {
+		s.fired = true
+		other, err := pgx.ConnectConfig(context.Background(), s.connConfig.Copy())
+		if err != nil {
+			s.err = err
+			return
+		}
+		defer other.Close(context.Background())
+		_, s.err = other.Exec(context.Background(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			values ('supervise', $1, '{"op": "suspend", "role": "implementer"}', 0, now(), '')`, rootIssue)
+	})
+}
+
+// The view reads one read-only, repeatable-read snapshot, so a role stop committed after its first
+// query does not appear in the view. A read-committed transaction would see the intervening write.
 func TestTheFirstViewOfAReleaseIsOneReadOnlySnapshot(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := idleReleaseStore(t)
-	var readOnly, isolation string
-	first := true
-	st.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, _ uint64, _ pods.StepStanding, _ []pods.IdleClaim) error {
-		if !first {
-			return nil
-		}
-		first = false
-		if err := tx.QueryRow(ctx, "select current_setting('transaction_read_only'), current_setting('transaction_isolation')").Scan(&readOnly, &isolation); err != nil {
-			return err
-		}
-		other, err := pgx.ConnectConfig(context.Background(), st.pool.Config().ConnConfig.Copy())
-		if err != nil {
-			return err
-		}
-		defer other.Close(context.Background())
-		_, err = other.Exec(context.Background(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			values ('supervise', $1, '{"op": "suspend", "role": "implementer"}', 0, now(), '')`, issue)
-		return err
-	})
+	trace := &snapshotInterleave{connConfig: st.pool.Config().ConnConfig.Copy()}
+	traced, err := OpenTraced(ctx, st.pool.Config().ConnString(), trace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(traced.Close)
 	var seen pods.IdleView
-	if _, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
+	if _, err := traced.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
 		seen = view
 		return IdleReleaseMark{}, nil
 	}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if readOnly != "on" || isolation != "repeatable read" {
-		t.Errorf("the first view was read with transaction_read_only %q at %q, want on at repeatable read", readOnly, isolation)
+	if !trace.fired || trace.err != nil {
+		t.Fatalf("intervening write fired %t, error %v", trace.fired, trace.err)
+	}
+	if got := trace.take(); !slices.Equal(got, []string{"begin isolation level repeatable read read only"}) {
+		t.Errorf("the view began with %q, want a read-only repeatable-read transaction", got)
 	}
 	if seen.RoleStopQueued {
 		t.Error("the view carries a role stop committed after its snapshot began, want the snapshot's view")
@@ -265,7 +289,7 @@ func TestAReleaseReadsTheViewAgainUnderTheFactLock(t *testing.T) {
 			}
 		}},
 		{name: "a release already marked", change: func(t *testing.T, st *Store) { markRelease(t, st, 900, 901, 902, 0) }, wantMarks: 1},
-		{name: "a new boundary row", change: func(*testing.T, *Store) {}, secondDropsBundle: true, wantRows: 2, wantMarked: true, wantMarks: 1},
+		{name: "a new boundary row", change: func(*testing.T, *Store) {}, secondDropsBundle: true, wantRows: 1, wantMarked: true, wantMarks: 1},
 		{name: "a left pod's close", change: func(*testing.T, *Store) {}, close: true, wantRows: 1, wantMarked: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {

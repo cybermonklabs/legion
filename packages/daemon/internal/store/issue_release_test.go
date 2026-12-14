@@ -325,7 +325,7 @@ func releaseThroughTheStore(t *testing.T, st *Store, issue string) (first, bound
 	t.Helper()
 	ctx := context.Background()
 	marked, err := st.ReleaseIdleIssue(ctx, "legion", issue, func(view pods.IdleView) (IdleReleaseMark, error) {
-		return IdleReleaseMark{Generation: view.Generation, SuspendsNoRole: true, Rows: []IdleReleaseRow{
+		return IdleReleaseMark{Generation: view.Generation, Rows: []IdleReleaseRow{
 			{Kind: "issue_release", Payload: []byte(fmt.Sprintf(`{"tree":%q,"generation":1,"treeGeneration":1}`, issue)), Boundary: true},
 		}}, nil
 	}, nil)

@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
 func runFixtureTx(t *testing.T) pgx.Tx {
@@ -216,12 +215,8 @@ func (phaseRowsStore) MergeRunPullRequestRow(context.Context, pgx.Tx, string) (*
 	return nil, nil
 }
 
-// The idle view reads each claim's role off its row now (RoleRowNowRun, the row of the step of its
-// run of the highest entry) and that run (RoleEntryRun): its entry, and whether its row records a
-// completion, whatever another row of the role holds. Here the tester's run of step 3 raised entry
-// 3, and that step's row records none, between two rows of steps whose runs raised lower entries
-// that do.
-func TestTheIdleClaimsReadTheRolesRowNow(t *testing.T) {
+// The role's current row and entry come from its latest run, not another step's completed row.
+func TestTheRolesRowNowFollowsItsLatestRun(t *testing.T) {
 	t.Parallel()
 	tx := runFixtureTx(t)
 	store := phaseRowsStore{rows: []PhaseRow{
@@ -233,12 +228,9 @@ func TestTheIdleClaimsReadTheRolesRowNow(t *testing.T) {
 		entryRun(t, tx, "INFRA-12", 3, claim.RoleTester, 3),
 		entryRun(t, tx, "INFRA-12", 2, claim.RoleTester, 2),
 	}}
-	claims := []pods.IdleClaim{{Token: "legion-legion-infra-12-tester", Role: claim.RoleTester}}
-	if err := FillIdleClaims(context.Background(), store, nil, "INFRA-12", 1, pods.StepStanding{Phase: phase.Testing}, claims); err != nil {
-		t.Fatalf("FillIdleClaims: %v", err)
-	}
-	if got := claims[0]; got.RowEntry != 3 || got.RowCompleted {
-		t.Fatalf("the tester's claim reads entry %d, completed %t; want entry 3, not completed: its row now", got.RowEntry, got.RowCompleted)
+	row, run, found := RoleRowNowRun(store.rows, store.runs, "INFRA-12", claim.RoleTester)
+	if !found || run.Entry.Entry != 3 || row.Completed() {
+		t.Fatalf("the tester's row = %+v, run = %+v, found %t; want entry 3, not completed", row, run, found)
 	}
 }
 

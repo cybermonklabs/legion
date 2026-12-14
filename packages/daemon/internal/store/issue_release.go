@@ -90,15 +90,8 @@ func (c ReleaseCause) String() string {
 	return "none"
 }
 
-// ReleaseDecision is what the store decided about one row of a release: the act the row may
-// carry out, the cause of a cancel, the release's own id and the rule that decided the release.
-// Release is the id the mark carries.
-//
-// SuspendsNoRole is the mark's kind read back (issue_releases.kind, IdleReleaseMark): the release
-// of a pod no role can use, whose check, where it has one, is read by the pod's launcher. A decision
-// that holds no mark — a row of a release that is over — carries the zero of it, as it carries the
-// zero of every other field.
-//
+// ReleaseDecision is what the store decided about one row of a release: its act, the cause of a
+// cancel and the release's own id.
 // PodTaken is whether the release has taken its pod: its teardown recorded the release, and that
 // record names the release's mark (pod_releases.issue_release_id, RecordPodRelease). The teardown
 // records it once the runtime has answered the teardown without an error, and before its own
@@ -118,13 +111,12 @@ func (c ReleaseCause) String() string {
 // ReleaseTeardown). Every decision that holds a mark carries all of the mark's half of it
 // (releaseMark.decision), so no reader gets the zero note, which is a real state, by accident.
 type ReleaseDecision struct {
-	Act            ReleaseAct
-	Cause          ReleaseCause
-	Release        int64
-	SuspendsNoRole bool
-	PodTaken       bool
-	Committed      bool
-	Teardown       ReleaseTeardown
+	Act       ReleaseAct
+	Cause     ReleaseCause
+	Release   int64
+	PodTaken  bool
+	Committed bool
+	Teardown  ReleaseTeardown
 }
 
 // ReleasedClaim names a live claim a left pod's close stops (workflow.LeftPodClose). Its role
@@ -177,9 +169,6 @@ type releaseMark struct {
 	// (issue_releases.turn_start, the greatest claims.last_turn_start), nil where none had one,
 	// so a claim whose last turn started after it ran a turn since (releaseOvertaken).
 	turn *time.Time
-	// kind is the release rule that wrote this mark, releaseKindUnowned: the release of a pod no
-	// role can use, which suspends no role.
-	kind string
 	// released is the pod_releases row that names this mark (pod_releases.issue_release_id): the
 	// record the teardown wrote for this release once the runtime took the pod (RecordPodRelease),
 	// 0 while the pod stands.
@@ -197,10 +186,9 @@ type releaseMark struct {
 // last; a row outside that range belongs to a release this mark is not.
 func (m releaseMark) holds(row int64) bool { return row >= m.first && row <= m.last }
 
-// decision is the mark's half of a ReleaseDecision — the release's id, its rule and its teardown's
-// note — which every row of the release reads alike.
+// decision is the mark's release id and teardown note, which every row reads alike.
 func (m releaseMark) decision() ReleaseDecision {
-	return ReleaseDecision{Release: m.id, SuspendsNoRole: m.suspendsNoRole(), Teardown: m.teardown}
+	return ReleaseDecision{Release: m.id, Teardown: m.teardown}
 }
 
 // readReleaseMark reads the mark of issue's release and places row in it: held is false for a
@@ -208,10 +196,10 @@ func (m releaseMark) decision() ReleaseDecision {
 // the row belongs to.
 func readReleaseMark(ctx context.Context, tx pgx.Tx, project, issue string, row int64) (mark releaseMark, held bool, err error) {
 	err = tx.QueryRow(ctx, `select m.id, m.first_row, m.boundary_row, m.last_row, m.started_row,
-		m.kind, m.committed, m.turn_start, m.teardown,
+		m.committed, m.turn_start, m.teardown,
 		coalesce((select p.id from pod_releases p where p.issue_release_id = m.id), 0)
 		from issue_releases m where m.project = $1 and m.issue = $2`, project, issue).Scan(&mark.id, &mark.first,
-		&mark.boundary, &mark.last, &mark.started, &mark.kind, &mark.committed, &mark.turn, &mark.teardown, &mark.released)
+		&mark.boundary, &mark.last, &mark.started, &mark.committed, &mark.turn, &mark.teardown, &mark.released)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return releaseMark{}, false, nil
 	}
@@ -223,12 +211,6 @@ func readReleaseMark(ctx context.Context, tx pgx.Tx, project, issue string, row 
 	}
 	return mark, true, nil
 }
-
-// suspendsNoRole is whether this mark's release is the one that suspends no role: the release
-// of a pod no role can use, which queues the teardown behind its launcher's read, or alone where
-// it deletes no disk (IdleReleaseMark.SuspendsNoRole). Its rows read the kind rather than the empty
-// role, because the kind is what the rule wrote and the empty role is only how the table spells it.
-func (m releaseMark) suspendsNoRole() bool { return m.kind == releaseKindUnowned }
 
 // releaseOvertaken is whether the pod went on working after its release was marked, which is what
 // cancels the release: a claim of the issue started since the newest start the mark was taken at,

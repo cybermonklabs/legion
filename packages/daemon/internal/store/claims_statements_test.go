@@ -47,7 +47,11 @@ insert into claims (token, project, tree, issue, role, generation, session, sess
 	('legion-legion-legion-47-implementer', 'legion', 'LEGION-9', 'LEGION-47', 'implementer', 1, 'ses-47a', '', 'failed', '', 0, 0, 0, 0);
 insert into issue_releases (project, issue, generation, boundary_row, started_row, role, first_row, last_row, kind) values
 	('legion', 'LEGION-45', 1, 5, 0, '', 1, 10, 'unowned');
-insert into project_pauses (project, began_at, by_kind, reason) values ('LEGION', now(), 'operator', 'the plan rows');
+with paused as (insert into project_pauses (project, began_at, by_kind, reason)
+	values ('LEGION', now(), 'operator', 'the plan rows') returning id, project, began_at)
+insert into project_pause_stops (pause_id, project, claim, issue, role, asked_at, ended_at, ended_as)
+	select paused.id, paused.project, c.token, c.issue, c.role, paused.began_at, paused.began_at, 'stopped'
+	from paused join claims c on c.issue = 'LEGION-45' and c.project = lower(paused.project);
 insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, confirmed_at) values
 	('legion-legion-legion-7-implementer', 'delivery-kept', 'the task', now(), now());
 insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at) values
@@ -360,8 +364,8 @@ func fixtureRows(t *testing.T) []planRow {
 	}
 	kept := []byte(`{"decisions": [{"ref": "r-1", "at": "2026-12-05T00:00:00Z", "issue": "LEGION-7", "decision": "approve", "actor": "sami"}], "approved": 1, "latest": 2}`)
 	release := byIssueScan(2)
-	// A release mark names at most the issue's two fixture claims (readReleaseMark).
-	mark := scans(pgplan.Scan{Index: "claims_pkey", Key: []string{"token"}, Rows: 2})
+	// The pause's two stopped claims are each looked up by token.
+	stoppedClaims := scans(pgplan.Scan{Index: "claims_pkey", Key: []string{"token"}, Rows: 2})
 	// A decline of planIssue's pod pod that no path can read, with its two notices.
 	const pod = "pod-plan"
 	noReader := noReaderDeclineOf(t, planIssue, pod, at, PodReleaseLeftPodClose)
@@ -508,9 +512,8 @@ func fixtureRows(t *testing.T) []planRow {
 				return err
 			}),
 		{
-			keys: []string{"internal/store readReleaseMark 1", "internal/store releaseOvertaken 1", "internal/store Store.issueRelease 1",
-				"internal/store issueStopFences 1", "internal/store Store.issueRelease 2"},
-			bounds: []pgplan.Bound{mark, byIssue(2), scans(byTokenScan(), release), byIssue(2), byIssue(2)},
+			keys:   []string{"internal/store releaseOvertaken 1", "internal/store Store.issueRelease 1", "internal/store issueStopFences 1"},
+			bounds: []pgplan.Bound{byIssue(2), scans(byTokenScan(), release), byIssue(2)},
 			call: func(ctx context.Context, f *planFixture) error {
 				_, err := f.st.issueRelease(ctx, "legion", IssueReleased{Issue: "LEGION-45", Tree: planTree, IssueGeneration: 1,
 					TreeGeneration: 1, Row: 5}, outOfWorkflow, false)
@@ -557,14 +560,22 @@ func fixtureRows(t *testing.T) []planRow {
 				return err
 			})),
 		{
-			keys: []string{"internal/store readIdleView 1", "internal/store readIdleView 2", "internal/store readIdleView 3",
-				"internal/store readIdleView 4"},
-			bounds: []pgplan.Bound{byIssue(5), byIssue(5), scans(byTokenScan(), byIssueScan(5)), scans(byIssueScan(5), byTokenScan())},
+			keys:   []string{"internal/store readIdleView 1", "internal/store readIdleView 2", "internal/store readIdleView 3"},
+			bounds: []pgplan.Bound{byIssue(5), byIssue(5), scans(byIssueScan(5), byTokenScan())},
 			call: tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
-				_, err := readIdleView(ctx, tx, "legion", planIssue, nil)
+				_, err := readIdleView(ctx, tx, "legion", planIssue)
 				return err
 			}),
 		},
+		one("internal/store Store.PauseStoppedClaims 1", stoppedClaims, func(ctx context.Context, f *planFixture) error {
+			var held Pause
+			held.Project = "LEGION"
+			if err := f.st.pool.QueryRow(ctx, `select id, began_at from project_pauses where project = $1`, held.Project).Scan(&held.ID, &held.Since); err != nil {
+				return err
+			}
+			_, err := f.st.PauseStoppedClaims(ctx, held, []string{"backlog", "done", "canceled"})
+			return err
+		}),
 		// The reads of LEGION-41's plan steps, which resolve the own role of each distinct named
 		// agent of the steps they reach (pods.AgentRolesSQL), among the fixture's 10,000 retired
 		// claims of other issues: the keep of its pod reads its running steps, its implementer's

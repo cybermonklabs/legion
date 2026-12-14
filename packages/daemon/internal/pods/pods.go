@@ -85,24 +85,11 @@ func RetroWakeHoldsSQL(root, now string) string {
 		and (rw.ended_at is null or rw.ended_at >= ` + now + ` - ` + string(retroWakeInterval) + `))`
 }
 
-// IdleClaim is one claim of an issue's pod as the idle rule reads it. Every field comes from the
-// store and none from a live machine: the claims table, but for the four of its role's record
-// (RowEntry, RowCompleted, MergeForwardHeld, MergedInMerging). The activity columns are written
-// by the session's activity route alone and are deliberately absent from the claim insert's
-// conflict update, so a machine's in-memory claim shows their zero values until the claim is
-// read again.
+// IdleClaim is one claim of an issue's pod as the pod pass reads it from the store.
 type IdleClaim struct {
-	// Token is the claim's token, which names its agent. The rule reads it to tell the worker of a
-	// step, as record.FillIdleClaims reads its stored run, from another claim of that role.
 	Token claim.Token
 	Role  claim.Role
-	// WorkTask, WorkRole and WorkPhase identify the work of this claim's open stored run. They
-	// are projections for the pod rules, not stored identities or another worker resolver.
-	WorkTask       string
-	WorkRole       claim.Role
-	WorkPhase      phase.Phase
-	State          supervise.ClaimState
-	PluginContract int
+	State supervise.ClaimState
 	// HasProcess is whether the claim's row still records a locator, the process its role was
 	// last launched as. It is read beside the state because the two can disagree: a claim the
 	// supervisor has already marked failed, retired or suspended whose locator is still there is
@@ -112,41 +99,8 @@ type IdleClaim struct {
 	// release whose teardown waits for a process nothing is going to stop, so the pod would stay
 	// and the mark would stand.
 	HasProcess bool
-	// SuspendedBy is the source recorded on the claim's suspension (supervise.Claim.SuspendedBy),
-	// "" for a claim that is not suspended: who stopped this role — the operator, the project's
-	// controller, the workflow's own close, an idle release. The rule reads it to tell the
-	// suspensions no daemon rule may undo, the operator's and the controller's, from every other
-	// (IdleClaim.SuspensionHolds).
+	// SuspendedBy identifies a suspension that an operator or controller holds.
 	SuspendedBy supervise.SuspendSource
-	// ServingGeneration and ServingEntry are the run and the phase entry the claim serves, read at
-	// the issue's run and phase by the one reading every reader of what a claim owes takes
-	// (supervise.Claim.ServingAt, through ReadServing, which the store applies to the claim it
-	// reads: store's readIdleView). The run tells a phase worker of the issue's current run from
-	// one left over by an older one, and a fresh claim whose first task of the run is not yet
-	// delivered serves that task's run and entry. Each is 0 for a claim that serves none.
-	ServingGeneration uint64
-	ServingEntry      int64
-	// RowEntry and RowCompleted are read from the claim's run (record.FillIdleClaims): the run it
-	// runs at the issue's generation, else its run whose start came last. They are the entry that
-	// run's start raised (record.Run.Entry) and whether the phases row of that run's step records
-	// the completion (record.PhaseRow.Completed); an architect's are its phases row's
-	// (record.ArchitectRow). They are 0 and false where the claim ran no run.
-	RowEntry     int64
-	RowCompleted bool
-	// WaitStanding is read from this claim's stored run, never written on the claim.
-	WaitStanding bool
-	// MergeForwardHeld is whether a merge forward of the issue's pull request holds the claim's
-	// role at the phase the issue stands in (record.MergeForwardHolds).
-	MergeForwardHeld bool
-	// MergedInMerging is whether the issue stands in merging with its pull request merged
-	// (record.MergedInMerging), which finishes merging. It is the issue's and the same on every
-	// claim of the pod.
-	//
-	// It, MergeForwardHeld, RowEntry and RowCompleted are the record's, read in the view's own
-	// transaction (record.FillIdleClaims). With ServingGeneration and ServingEntry they are what the
-	// reminder hold asks of a claim that works the open phase: whether it owes that phase
-	// (record.PhaseOwed, workflow's IdleRelease).
-	MergedInMerging bool
 	// LastStartRow is the newest start row the outbox ran against the claim. The release records
 	// the highest of the pod's as its mark's started_row, which is what tells a start queued
 	// before the boundary and already run from one of the release's own rows.
@@ -162,41 +116,15 @@ type IdleClaim struct {
 	// workspace, so a turn that started after the idle release declined the pod ends that decline
 	// (IdleDecline.Stands).
 	LastTurnStart time.Time
-	// ActivityAt, ActivityBackground, ActivityKinds and ActivityNextReminderAt are the last
-	// activity report of the process the claim runs now (POST /legion/v1/claims/activity): when
-	// it read what it was doing, whether it found background work of its own running, what kinds
-	// it named, and when the phase reminder armed in it is due. ActivityAt is zero for a session
-	// that has reported none, and for a claim whose only report an earlier process of it made:
-	// the launch that replaced that process cleared the four columns (store's putClaim clears
-	// them on every write that moves the claim's generation). So the release holds no pod on
-	// background work a pod replacement killed, or on a reminder that died with the process
-	// that armed it.
-	ActivityAt             time.Time
-	ActivityBackground     bool
-	ActivityKinds          []string
-	ActivityNextReminderAt time.Time
-	// UpdateRound is the update round the claim is in, "" when none is open: the pod round every
-	// claim of a drifted pod shares, or the claim's own plugin round (supervise.Claim.UpdateRound,
-	// read with supervise.IsPodRound as Claim.InPodRound() reads it).
-	UpdateRound string
+	// ActivityAt, ActivityBackground and ActivityKinds are the last activity report of the
+	// process the claim runs now.
+	ActivityAt         time.Time
+	ActivityBackground bool
+	ActivityKinds      []string
 	// UpdatedAt is when the claim's row was last written: every state the machine persisted and
 	// every activity report. The newest UpdatedAt of a pod's claims is when the pod last did
 	// anything the daemon recorded, which is what the idle period is measured from.
 	UpdatedAt time.Time
-}
-
-// ReadServing sets c's ServingGeneration and ServingEntry to what of, the claim c is read from,
-// serves for a role while its issue stands at run generation in phase at (supervise.Claim.ServingAt):
-// the role of the run the claim works (WorkRole) where it works one, else its own role.
-// The store's idle view reads them so (store's readIdleView), for the reminder hold (workflow's
-// IdleRelease), and so does the backstop of a released or pause-stopped worker (internal/daemon's
-// getsBackstop).
-func (c *IdleClaim) ReadServing(of supervise.Claim, generation uint64, at phase.Phase) {
-	role := c.Role
-	if c.WorkTask != "" {
-		role = c.WorkRole
-	}
-	c.ServingGeneration, c.ServingEntry = of.ServingAt(generation, at, role)
 }
 
 // Live is whether the claim still holds its place in the pod: a failed, retired or already
@@ -232,11 +160,6 @@ type IdleRoot struct {
 	Status      string
 	Generation  uint64
 	LingerUntil *time.Time
-	// AwaitingPerson is whether the root waits on a person (phase awaiting_person) and Answered
-	// whether that person has answered, which leaves the root waiting only for the admission pass
-	// that resumes it on the slot it holds.
-	AwaitingPerson bool
-	Answered       bool
 }
 
 // PodWaitingStart is one start that waits for the issue's pod (StartWaitsForPodSQL), as the idle

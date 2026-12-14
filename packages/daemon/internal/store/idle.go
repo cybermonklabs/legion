@@ -200,20 +200,13 @@ type IdleReleaseRow struct {
 
 // IdleReleaseMark is what a decision to release writes: the rows above. Rows empty means the pod
 // is not released, and nothing is written.
-//
-// SuspendsNoRole is the release of a pod no role can use (workflow.UnownedPodRelease), whose
-// every claim is already failed, retired or suspended: it suspends no role, and queues the
-// teardown, behind the workspace check its pod's launcher reads where the release deletes the disk
-// (record.IssueWorkspaceCheck.Launcher). The mark records the rule that wrote it
-// (issue_releases.kind), which its teardown and its cancel read.
 type IdleReleaseMark struct {
-	Generation     uint64
-	SuspendsNoRole bool
+	Generation uint64
 	// Close is no release: it is the close of an issue the workflow has taken out
 	// (workflow.LeftPodClose), whose rows are the workspace check, then the stop of each live role
 	// and the issue's Sandbox suspension. They are written with no mark, because no release is under
 	// way and every row of a close is fenced on the issue's own record (the outbox's supervise
-	// executor, IssueSuspension) rather than on a mark. SuspendsNoRole says nothing of it.
+	// executor, IssueSuspension) rather than on a mark.
 	Close bool
 	Rows  []IdleReleaseRow
 }
@@ -419,11 +412,7 @@ func (s *Store) ReleaseIdleIssue(ctx context.Context, project, issue string, dec
 	if err != nil {
 		return false, fmt.Errorf("release the idle pod of %s: %w", issue, err)
 	}
-	writes, err := idleMarkWrites(issue, view, mark)
-	if err != nil {
-		return false, fmt.Errorf("release the idle pod of %s: %w", issue, err)
-	}
-	if !writes {
+	if !idleMarkWrites(view, mark) {
 		return false, nil
 	}
 	var wrote bool
@@ -439,18 +428,9 @@ func (s *Store) ReleaseIdleIssue(ctx context.Context, project, issue string, dec
 	return wrote, nil
 }
 
-// idleMarkWrites is whether mark, decided on view, writes rows: it has rows, and view is neither
-// releasing nor paused. A release that does not say it suspends no role is refused before that
-// test, as a fault of the rule that decided it: the release of a pod no claim owns is the one
-// release there is.
-func idleMarkWrites(issue string, view pods.IdleView, mark IdleReleaseMark) (bool, error) {
-	if len(mark.Rows) == 0 {
-		return false, nil
-	}
-	if !mark.Close && !mark.SuspendsNoRole {
-		return false, fmt.Errorf("the release of %s is not a release that suspends no role", issue)
-	}
-	return !view.Releasing && !view.Paused, nil
+// idleMarkWrites reports whether a decision has rows and the pod is neither releasing nor paused.
+func idleMarkWrites(view pods.IdleView, mark IdleReleaseMark) bool {
+	return len(mark.Rows) != 0 && !view.Releasing && !view.Paused
 }
 
 // ReleaseIdleIssueTx is the release's write inside tx, the caller's transaction: the workspace
@@ -476,9 +456,6 @@ func idleMarkWrites(issue string, view pods.IdleView, mark IdleReleaseMark) (boo
 // view, which carries the pause (pods.IdleView.Paused), so its caller can record what kept the
 // pod. The view is read under treelifecycle.Serialize, which the pause's transaction takes too,
 // so a pause and a mark commit one after the other.
-//
-// A release mark that does not say it suspends no role is refused before anything is written, as a
-// fault of the rule that decided it rather than of the database (idleMarkWrites).
 func (s *Store) ReleaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issue string, decide IdleReleaseDecide) (bool, error) {
 	if project == "" || issue == "" {
 		return false, errors.New("an idle release needs its project and its issue")
@@ -503,9 +480,8 @@ func releaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issue string, d
 	if err != nil {
 		return false, err
 	}
-	writes, err := idleMarkWrites(issue, view, mark)
-	if err != nil || !writes {
-		return false, err
+	if !idleMarkWrites(view, mark) {
+		return false, nil
 	}
 	if mark.Close {
 		for _, row := range mark.Rows {
@@ -1087,7 +1063,6 @@ func deleteIssueRelease(ctx context.Context, tx pgx.Tx, project, issue string) e
 	return err
 }
 
-
 // idleIssueSQL is readIdleView's read of the issue and its tree root. The root's generation it
 // reads is the tree's run, root.tree_generation, which fences the release and the close it decides:
 // a root's next change raises the root's own generation and ends no member's pod. The materialized
@@ -1097,12 +1072,11 @@ var idleIssueSQL = builtSQL(`with claims as materialized (
 		select token, role from claims where issue = $1 and project = $2)
 	select i.tree, i.phase, coalesce(i.held_from, ''), i.status, i.generation, i.linger_until,
 		root.phase, root.status, root.tree_generation, root.linger_until,
-		root.phase = 'awaiting_person', root.awaiting_answered_at is not null, ` + string(retroHoldsPod) + `, ` + checkHoldsPod + `, ` + pods.RunningColumn("i.key", "i.generation") + `
+		` + string(retroHoldsPod) + `, ` + checkHoldsPod + `, ` + pods.RunningColumn("i.key", "i.generation") + `
 		from issues i join issues root on root.key = i.tree where i.key = $1 and lower(i.project) = $2`)
 
-// readIdleView is issue's pod as the idle rules read it (pods.IdleView), through tx; project is
-// the project token, as the claims hold it, and records the record's half of the view
-// (IdleRecords), nil to read none of it.
+// readIdleView is issue's pod as the pod rules read it (pods.IdleView), through tx; project is
+// the project token, as the claims hold it.
 //
 // The issue's record counts only where its project is project's (issues.project holds the
 // Dispatch key, which the token lowercases), and any other record is read as none: the view
@@ -1129,7 +1103,7 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string) (pods.I
 	err := tx.QueryRow(ctx, string(idleIssueSQL), issue, project).Scan(
 		&view.Tree, &issuePhase, &heldFrom, &view.Status, &issueGeneration, &view.LingerUntil,
 		&rootPhase, &view.Root.Status, &rootGeneration, &view.Root.LingerUntil,
-		&view.Root.AwaitingPerson, &view.Root.Answered, &view.RetroHolds, &view.CheckOpen, &running)
+		&view.RetroHolds, &view.CheckOpen, &running)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return view, nil
@@ -1144,9 +1118,9 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string) (pods.I
 	view.Generation, view.Root.Generation = uint64(issueGeneration), uint64(rootGeneration)
 	// The pod decisions read these facts from one claim snapshot.
 
-	claims, err := tx.Query(ctx, `select c.token, c.role, c.state, c.plugin_contract,
-		c.last_start_row, c.activity_at, c.activity_background, c.activity_kinds, c.activity_next_reminder_at,
-		c.update_round, c.updated_at, c.locator is not null, c.suspended_by,
+	claims, err := tx.Query(ctx, `select c.token, c.role, c.state,
+		c.last_start_row, c.activity_at, c.activity_background, c.activity_kinds,
+		c.updated_at, c.locator is not null, c.suspended_by,
 		greatest(d.delivered_at, d.confirmed_at), c.last_turn_start
 		from claims c left join pending_task_deliveries d on d.claim_token = c.token
 		where c.project = $1 and c.issue = $2 order by c.token`, project, issue)
@@ -1157,15 +1131,15 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string) (pods.I
 	for claims.Next() {
 		var c pods.IdleClaim
 		var token, role, state, kinds, suspendedBy string
-		var activityAt, reminder, lastTurn, lastTurnStart *time.Time
-		if err := claims.Scan(&token, &role, &state, &c.PluginContract, &c.LastStartRow,
-			&activityAt, &c.ActivityBackground, &kinds, &reminder, &c.UpdateRound, &c.UpdatedAt,
+		var activityAt, lastTurn, lastTurnStart *time.Time
+		if err := claims.Scan(&token, &role, &state, &c.LastStartRow,
+			&activityAt, &c.ActivityBackground, &kinds, &c.UpdatedAt,
 			&c.HasProcess, &suspendedBy, &lastTurn, &lastTurnStart); err != nil {
 			return pods.IdleView{}, fmt.Errorf("read the claims of %s for its idle view: %w", issue, err)
 		}
 		c.Token, c.Role, c.State = claim.Token(token), claim.Role(role), supervise.ClaimState(state)
 		c.SuspendedBy = supervise.SuspendSource(suspendedBy)
-		c.ActivityAt, c.ActivityNextReminderAt, c.LastTurnAt = orZero(activityAt), orZero(reminder), orZero(lastTurn)
+		c.ActivityAt, c.LastTurnAt = orZero(activityAt), orZero(lastTurn)
 		c.LastTurnStart = orZero(lastTurnStart)
 		if kinds != "" {
 			c.ActivityKinds = strings.Split(kinds, ",")

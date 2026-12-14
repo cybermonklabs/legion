@@ -581,8 +581,8 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			_, err := records.ProjectClaims(ctx, tx, "alpha", members)
 			return err
 		}),
-		"internal/store readIdleView 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, err := readIdleView(ctx, tx, "alpha", "ALPHA-7", nil)
+		"internal/store readIdleView 2": tx(func(ctx context.Context, tx pgx.Tx) error {
+			_, err := readIdleView(ctx, tx, "alpha", "ALPHA-7")
 			return err
 		}),
 		"internal/record Postgres.RoleHolders 1": tx(func(ctx context.Context, tx pgx.Tx) error {
@@ -678,16 +678,20 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			t.Errorf("%s: %v", pair.now, err)
 			continue
 		}
-		sent := nowMeter.Statements()
-		if len(sent) == 0 || len(sent[0].Measured) != 2 {
-			t.Errorf("%s: the call sent no measured statement that reads claims", pair.now)
+		measured, err := measuredStatement(nowMatcher, pair.now, nowMeter.Statements())
+		if err != nil {
+			t.Errorf("%s: the call did not send one measured statement: %v", pair.now, err)
 			continue
 		}
-		measuredNow[pair.now] = sent[0]
-		if pair.kind == "changed" && !slices.ContainsFunc(nowMatcher.Match(sent[0].SQL), func(statement claimwalk.Statement) bool {
-			return statement.Key() == pair.now && !slices.Contains(atMain[pair.now], statement.Text)
+		if len(measured.Measured) != 2 {
+			t.Errorf("%s: the statement lacks generic and custom measurements", pair.now)
+			continue
+		}
+		measuredNow[pair.now] = measured
+		if pair.kind == "changed" && !slices.ContainsFunc(nowMatcher.Match(measured.SQL), func(statement claimwalk.Statement) bool {
+			return statement.Key() == pair.now && !slices.Contains(atMain[pair.main], statement.Text)
 		}) {
-			t.Errorf("%s: the call sent no text of it that main's texts of it lack, so the run would measure a form main sent:\n%s", pair.now, sent[0].SQL)
+			t.Errorf("%s: the call sent no text of it that main's texts of it lack, so the run would measure a form main sent:\n%s", pair.now, measured.SQL)
 			continue
 		}
 		mainTexts := atMain[pair.main]
@@ -704,7 +708,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		default:
 			args, explicit := mainArgs[pair.now]
 			if !explicit {
-				args = sent[0].Args[:min(parameters(mainTexts[0]), len(sent[0].Args))]
+				args = measured.Args[:min(parameters(mainTexts[0]), len(measured.Args))]
 			}
 			if err := Transact(ctx, mainStore.pool, func(ctx context.Context, tx pgx.Tx) error {
 				rows, err := tx.Query(ctx, mainTexts[0], args...)
@@ -724,7 +728,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			continue
 		}
 		for form := range 2 {
-			rows = append(rows, measuredRow{pair: pair, main: mainSent[0].Measured[form], now: sent[0].Measured[form]})
+			rows = append(rows, measuredRow{pair: pair, main: mainSent[0].Measured[form], now: measured.Measured[form]})
 		}
 		if pair.now == everyClaimOfProject {
 			settings := map[string]string{"max_parallel_workers_per_gather": "0"}
@@ -734,7 +738,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 					t.Errorf("main's %s, %s plan with no workers: %v", pair.main, form, err)
 					continue
 				}
-				nowSerial, err := nowMeter.MeasureWith(ctx, nowStore.pool.pool, sent[0], form, settings)
+				nowSerial, err := nowMeter.MeasureWith(ctx, nowStore.pool.pool, measured, form, settings)
 				if err != nil {
 					t.Errorf("%s, %s plan with no workers: %v", pair.now, form, err)
 					continue
@@ -834,5 +838,40 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			strings.TrimPrefix(row.key, "internal/"), row.read.Form, read.Hit, alone.Hit, read.Read, alone.Read,
 			read.Hit+read.Read, alone.Hit+alone.Read, row.read.RowsRead, row.alone.RowsRead,
 			row.read.Workers, row.alone.Workers, row.read.ExecutionTime, row.alone.ExecutionTime)
+	}
+}
+
+func measuredStatement(matcher *claimwalk.Matcher, key string, sent []*pgplan.Statement) (*pgplan.Statement, error) {
+	var selected *pgplan.Statement
+	for _, statement := range sent {
+		if !slices.ContainsFunc(matcher.Match(statement.SQL), func(match claimwalk.Statement) bool { return match.Key() == key }) {
+			continue
+		}
+		if selected != nil {
+			return nil, fmt.Errorf("more than one statement matches %s", key)
+		}
+		selected = statement
+	}
+	if selected == nil {
+		return nil, fmt.Errorf("no statement matches %s", key)
+	}
+	return selected, nil
+}
+
+func TestMeasuredStatementNamesTheRequestedRead(t *testing.T) {
+	matcher := (claimwalk.Result{Statements: []claimwalk.Statement{
+		{Package: "test", Function: "read", Order: 1, Text: "select token from claims where token = $1"},
+		{Package: "test", Function: "read", Order: 2, Text: "select token from claims where issue = $1"},
+	}}).Matcher()
+	first := &pgplan.Statement{SQL: "select token from claims where token = $1"}
+	want := &pgplan.Statement{SQL: "select token from claims where issue = $1"}
+	if got, err := measuredStatement(matcher, "test read 2", []*pgplan.Statement{first, want}); err != nil || got != want {
+		t.Fatalf("selected %+v, %v; want the second statement", got, err)
+	}
+	if _, err := measuredStatement(matcher, "test read 2", []*pgplan.Statement{first}); err == nil {
+		t.Fatal("a missing requested statement was accepted")
+	}
+	if _, err := measuredStatement(matcher, "test read 2", []*pgplan.Statement{want, want}); err == nil {
+		t.Fatal("two requested statements were accepted as one")
 	}
 }

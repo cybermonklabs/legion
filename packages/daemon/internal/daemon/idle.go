@@ -797,11 +797,7 @@ func leftPodStopRows(view pods.IdleView, decision workflow.IdleDecision, now, tu
 // be its boundary (store.ReleaseIdleIssue), and no reader of this release reads it. The flag on
 // the teardown is what satisfies the store, and a reader who goes looking for what it means here
 // finds this.
-//
-// The mark says two things about the release beside its rows: SuspendsNoRole, which is what
-// writes issue_releases.kind as `unowned` and leaves the role column empty, so the teardown and
-// the cancel can read what this release did rather than guess it from a missing role; and the
-// generation of the issue the view was read at, as every mark carries.
+// The mark carries the issue generation the pass read beside its rows.
 func unownedReleaseRows(view pods.IdleView, decision workflow.IdleDecision, now time.Time) (store.IdleReleaseMark, error) {
 	rows := markRows{issue: view.Issue, act: "release", now: now}
 	// pod is the pod the launcher's check reads, which binds the teardown (record.IssueRelease's
@@ -818,5 +814,5 @@ func unownedReleaseRows(view pods.IdleView, decision workflow.IdleDecision, now 
 		TreeGeneration: view.Root.Generation, PodUID: pod}, true); err != nil {
 		return store.IdleReleaseMark{}, err
 	}
-	return store.IdleReleaseMark{Generation: view.Generation, SuspendsNoRole: true, Rows: rows.rows}, nil
+	return store.IdleReleaseMark{Generation: view.Generation, Rows: rows.rows}, nil
 }
