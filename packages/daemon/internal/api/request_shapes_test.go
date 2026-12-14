@@ -60,7 +60,6 @@ var frozenPluginRequests = map[string]reflect.Type{
 	"POST /legion/v1/claims/exit":             reflect.TypeFor[claim.ExitRequest](),
 	"POST /legion/v1/claims/turn-outcome":     reflect.TypeFor[claim.TurnOutcomeRequest](),
 	"POST /legion/v1/claims/activity":         reflect.TypeFor[claim.ActivityRequest](),
-	"POST /legion/v1/claims/release-records":  reflect.TypeFor[ReleaseRecordsRequest](),
 	"POST /legion/v1/grants":                  reflect.TypeFor[GrantRequest](),
 	"POST /legion/v1/handoff/complete":        reflect.TypeFor[HandoffCompleteRequest](),
 	"POST /legion/v1/issues/status":           reflect.TypeFor[IssueStatusRequest](),
@@ -132,8 +131,10 @@ var routesReadingNoBody = map[string]bool{
 	"POST /legion/v1/operator/claims/{token}/compact":       true,
 	"POST /legion/v1/operator/claims/{token}/release-names": true,
 	"POST /legion/v1/operator/claims/{token}/close":         true,
-	// The route park_child called, which answers every call with its refusal (RemovedRoutes).
-	"POST /legion/v1/children/park": true,
+	// The routes park_child and read_release_records called, which answer every call with their
+	// refusal (RemovedRoutes).
+	"POST /legion/v1/children/park":          true,
+	"POST /legion/v1/claims/release-records": true,
 }
 
 // requestFieldPaths is every field path typ declares, read from its json tags as an answer's key
@@ -551,7 +552,8 @@ func TestTheRequestGateCatchesARemovedRouteItDoesNotDeclare(t *testing.T) {
 
 	t.Run("the entry says the route left at a recorded contract", func(t *testing.T) {
 		last := holding[len(holding)-1]
-		removed := map[string]int{route: last}
+		removed := maps.Clone(RemovedRoutes())
+		removed[route] = last
 		problems := requestShapeProblems(onFile, walked, AcceptedByName(), removed, DaemonAPIVersion())
 		if len(problems) != 1 {
 			t.Fatalf("the gate reported %d problems, want the one naming the record of contract %d:\n%s", len(problems), last, strings.Join(problems, "\n"))
@@ -566,7 +568,8 @@ func TestTheRequestGateCatchesARemovedRouteItDoesNotDeclare(t *testing.T) {
 
 	t.Run("the entry names a contract above this daemon's own", func(t *testing.T) {
 		above := DaemonAPIVersion() + 1
-		removed := map[string]int{route: above}
+		removed := maps.Clone(RemovedRoutes())
+		removed[route] = above
 		problems := requestShapeProblems(onFile, walked, AcceptedByName(), removed, DaemonAPIVersion())
 		if len(problems) != 1 {
 			t.Fatalf("the gate reported %d problems, want the one naming the entry's contract %d:\n%s", len(problems), above, strings.Join(problems, "\n"))

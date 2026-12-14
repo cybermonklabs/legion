@@ -363,16 +363,13 @@ func (r *priorityWakeRig) wantWakeReason(token claim.Token, queue, reason string
 }
 
 // pausable hands the rig's machines the daemon's half of the project's pause (newProjectPause),
-// wired as the daemon's run wires it, on a configuration that can hold a pause: runtime kubernetes
-// with the idle release on, at the rig's pace. A machine reads its deps where it is built, so a
-// test calls this before it seeds any claim.
+// wired as the daemon's run wires it, at the rig's pace. A machine reads its deps where it is
+// built, so a test calls this before it seeds any claim.
 func (r *priorityWakeRig) pausable() *projectPause {
 	r.t.Helper()
-	cfg := config.Config{Project: "LEGION", WorkerWakesPerMinute: testWakeRate, WorkerWakeBurst: testWakeBurst,
-		Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{
-			IdleRelease: config.IdleReleaseConfig{IdleMinutes: 10, BackstopMinutes: 120}}}}
+	cfg := config.Config{Project: "LEGION", WorkerWakesPerMinute: testWakeRate, WorkerWakeBurst: testWakeBurst}
 	w := &workflowRuntime{pool: r.pool, records: r.records, handlers: []intake.Handler{r.engine()}, log: quietLogger()}
-	pauses, err := newProjectPause(r.t.Context(), cfg, r.st, "legion", w, r.clock, quietLogger())
+	pauses, err := newProjectPause(cfg, r.st, w, r.clock, quietLogger())
 	if err != nil {
 		r.t.Fatalf("build the project's pause: %v", err)
 	}

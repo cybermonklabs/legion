@@ -3,7 +3,10 @@ package api
 // 20261214082110 idle-release-removed: the daemon releases no issue pod that a claim holds for
 // idle time any more, and arms no backstop. `POST /legion/v1/claims/release-records` is removed:
 // the records it served were of that release and its wakes, and a plugin at this contract or
-// above has no `read_release_records` tool. `GET /legion/v1/settings` serves no
+// above has no `read_release_records` tool. The route stays only to answer an older plugin's call
+// with `410 ROUTE_REMOVED`, reading no body and changing nothing (removedReleaseRecordsRoute), so
+// the release records' answer is served to no contract: this entry's record holds none, and the
+// records below it keep the shape their readers were served. `GET /legion/v1/settings` serves no
 // `runtime.kubernetes.idle_release` (`idle_minutes`, `backstop_minutes`).
 //
 // A pause no longer refuses with PAUSE_UNAVAILABLE for a configuration, and its refusal carries no

@@ -727,7 +727,7 @@ func (r *dequeueRig) claim(t *testing.T, key string, role claim.Role, state supe
 	held := supervise.Claim{Token: token, Project: r.project, Tree: key, Issue: key, Role: role, Generation: 1, ServingGeneration: 1,
 		State: state, Session: "ses_" + string(role) + "_" + key, SessionFile: filepath.Join(r.cfg.StateDir, key+"-"+string(role)+".jsonl")}
 	if state == supervise.StateSuspended {
-		held.SuspendedBy = supervise.SuspendedByReleased
+		held.SuspendedBy = supervise.SuspendedByDaemon
 	}
 	return held
 }

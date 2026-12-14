@@ -188,7 +188,9 @@ var frozenAnswers = []Answer{
 		"POST /legion/v1/claims/exit",
 		"POST /legion/v1/claims/activity",
 	}, Since: ServingFloor, NoBody: true},
-	// version.go's 48: the deployment's release, resume and hold records a pod reads.
+	// version.go's 48: the deployment's release, resume and hold records a pod reads. The
+	// idle-release-removed entry removed the one route, which now refuses every call, so no
+	// contract is served this answer; the row stays, as every row of the table does.
 	{ID: AnswerReleaseRecords, Routes: []string{"POST /legion/v1/claims/release-records"}, Since: 48},
 	// Older than the floor: the grant a session mints for its own daemon calls.
 	{ID: AnswerGrant, Routes: []string{"POST /legion/v1/grants"}, Since: ServingFloor},

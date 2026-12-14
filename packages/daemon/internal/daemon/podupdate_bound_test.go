@@ -1504,3 +1504,16 @@ func TestPodUpdateRefusesABusyMemberWhoseTaskArrivedAfterTheRead(t *testing.T) {
 	// The implementer was held first; a partial preparation must not strand its next delivery.
 	rig.deliveredInATurn(claim.RoleImplementer, "outbox:42", "implement work 2")
 }
+
+// wantRefusedUnderTurn holds the daemon's log to one refusal of a replacement under the pod's
+// launch turn: line is logged once, and the reason field of that line holds reason.
+func (r *podUpdateRig) wantRefusedUnderTurn(line, reason string) {
+	r.t.Helper()
+	refusals := loggedMessages(r.t, r.logs.String(), line)
+	if len(refusals) != 1 {
+		r.t.Fatalf("the refusal under the pod's launch turn was logged %d times, want once: %+v", len(refusals), refusals)
+	}
+	if got := fmt.Sprint(refusals[0]["reason"]); !strings.Contains(got, reason) {
+		r.t.Errorf("the refusal's reason is %q, want it to hold %q", got, reason)
+	}
+}

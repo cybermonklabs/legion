@@ -1866,9 +1866,9 @@ func creditsCounted(t *testing.T, rig *waitRig, key string, audience record.Desi
 }
 
 // The workflow's half of the fences of a tree's run: a root's next change, through the judge and
-// StartNextChange, raises the root's own generation and not its tree's. A member's queued idle
-// release still tears its pod down, the suspension of a member that left done still acts, and a
-// member's design-news credit still counts, each read before the change too.
+// StartNextChange, raises the root's own generation and not its tree's. A member's queued release
+// of a pod no claim owns still tears its pod down, the suspension of a member that left done still
+// acts, and a member's design-news credit still counts, each read before the change too.
 func TestARootsNextChangeKeepsEachMembersFences(t *testing.T) {
 	t.Parallel()
 	const leftDone = "LEGION-210"
@@ -1878,8 +1878,8 @@ func TestARootsNextChangeKeepsEachMembersFences(t *testing.T) {
 	rig.seedChild(leftDone, phase.Done, "done")
 	st := openStore(t, rig)
 	if _, err := rig.pool.Exec(t.Context(), `insert into issue_releases
-		(project, issue, generation, first_row, boundary_row, last_row, started_row, role, suspended, marked_at)
-		values ('legion', $1, $2, 5, 6, 10, 0, 'architect', '{}', now())`, waitChild, waitGeneration); err != nil {
+		(project, issue, generation, first_row, boundary_row, last_row, started_row, role, kind, marked_at)
+		values ('legion', $1, $2, 5, 6, 10, 0, '', 'unowned', now())`, waitChild, waitGeneration); err != nil {
 		t.Fatalf("mark the release of %s: %v", waitChild, err)
 	}
 	putMemberClaim(t, st, waitChild, supervise.StateSuspended, supervise.SuspendedByDaemon)
@@ -1892,7 +1892,7 @@ func TestARootsNextChangeKeepsEachMembersFences(t *testing.T) {
 		release, err := st.IssueRelease(t.Context(), "legion", store.IssueReleased{Issue: waitChild, Tree: waitRoot, IssueGeneration: waitGeneration,
 			TreeGeneration: treeRun, Row: 10}, record.OutOfWorkflow)
 		if err != nil || release.Act != store.ReleaseActs {
-			t.Errorf("%s: the idle release of %s = %s (%s), %v; want it to tear the pod down", when, waitChild, release.Act, release.Cause, err)
+			t.Errorf("%s: the release of %s = %s (%s), %v; want it to tear the pod down", when, waitChild, release.Act, release.Cause, err)
 		}
 		act, err := st.IssueSuspension(t.Context(), "legion", store.IssueClose{Issue: leftDone, Tree: waitRoot, IssueGeneration: waitGeneration,
 			TreeGeneration: treeRun, Row: 10}, record.OutOfWorkflow)

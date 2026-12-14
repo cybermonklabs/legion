@@ -345,10 +345,10 @@ func newIdleStale(t *testing.T, h *harness, issue string, role claim.Role) idleS
 // An idle claim on an older plugin contract is relaunched by nothing until the daemon's next task
 // to it, so each call its process makes in the meantime is served as a current claim's is, on
 // every route that refuses a stale caller while its relaunch is under way. Refused, it would fail
-// its phase reminder, hold its pod from the idle release, and leave the silence sweep to task
-// every idle stale worker again. ready_for_update from a claim in no round is refused as a
-// current claim's is, by the round it names (supervise.ErrForeignUpdateRound), and an undecodable
-// body gets the 400 naming its field that a current claim's gets.
+// its phase reminder and leave the silence sweep to task every idle stale worker again.
+// ready_for_update from a claim in no round is refused as a current claim's is, by the round it
+// names (supervise.ErrForeignUpdateRound), and an undecodable body gets the 400 naming its field
+// that a current claim's gets.
 //
 // The registration alone is not served: a process that registers on an older contract is
 // relaunched onto the current plugin at once, and refused 409 with the sentence the golden pins.
@@ -398,9 +398,6 @@ func TestAnIdleStaleSessionsCallsAreServedAndItsRegistrationIsRelaunched(t *test
 			return h.request(http.MethodPost, "/legion/v1/claims/activity", claim.ActivityRequest{
 				ClaimToken: c.token, SessionID: c.session, Secret: c.secret, Activity: claim.SessionActivity{At: time.Now().UTC()},
 			}, nil)
-		}},
-		{name: "POST /claims/release-records", want: ok(&ReleaseRecordsResponse{}), call: func(_ *testing.T, h *harness, c idleStale) *httptest.ResponseRecorder {
-			return h.request(http.MethodPost, releaseRecordsRoute, readRecords(c.token, c.secret, "2026-11-01T00:00:00Z"), nil)
 		}},
 		{name: "POST /claims/owed", want: ok(&OwedResponse{}), call: func(_ *testing.T, h *harness, c idleStale) *httptest.ResponseRecorder {
 			return h.request(http.MethodPost, "/legion/v1/claims/owed", OwedRequest{ClaimToken: c.token, SessionID: c.session, Secret: c.secret}, nil)

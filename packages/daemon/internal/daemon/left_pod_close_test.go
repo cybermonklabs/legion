@@ -34,10 +34,9 @@ import (
 // with no process, as the park's own stop left it.
 //
 // Either way the pod has been quiet for half an hour, its session reported no background work
-// after that, the Envoy listener reports itself ready and the runtime holds the issue's Sandbox,
-// so nothing outside the issue's own standing keeps the pod. The rig's issue and token are the
-// child's and its planner's, which is what idleRig's own readers (drain, queuedBy, rows, records)
-// read.
+// after that and the runtime holds the issue's Sandbox, so nothing outside the issue's own
+// standing keeps the pod. The rig's issue and token are the child's and its planner's, which is
+// what idleRig's own readers (drain, queuedBy, rows, records) read.
 func newLeftPodRig(t *testing.T, parked bool) *idleRig {
 	t.Helper()
 	ctx := context.Background()
@@ -92,20 +91,13 @@ func newLeftPodRig(t *testing.T, parked bool) *idleRig {
 	if !ok {
 		t.Fatalf("no machine for %s", token)
 	}
-	// The idle rule decides no pod unless the Envoy listener has reported itself ready inside its
-	// freshness window (workflowRuntime.listenerLive); a rig stands for a deployment whose
-	// listener reports.
-	if _, err := pool.Exec(ctx, `insert into listener_reports (project, ready_at) values ($1, $2)
-		on conflict (project) do update set ready_at = excluded.ready_at`, "legion", time.Now().UTC()); err != nil {
-		t.Fatalf("seed the listener's report: %v", err)
-	}
 	runner := &outbox{
 		pool: pool, records: records, project: "legion", dispatchProject: "LEGION", supervisor: sup, trees: st,
 		notices: &outboxPublisher{}, dispatch: &roleHoldersDispatch{}, log: quietLogger(),
 		now: func() time.Time { return time.Now().Add(time.Minute) },
 	}
 	w := &workflowRuntime{pool: pool, projectID: "legion", dispatchProject: "LEGION", log: quietLogger(),
-		idleStore: st, idleRuntime: rt, idlePeriod: 10 * time.Minute}
+		idleStore: st, idleRuntime: rt}
 	rig := &idleRig{pool: pool, st: st, issues: records, runner: runner, sup: sup, rt: rt, w: w,
 		issue: child, token: token, machine: machine}
 	quietPod(t, rig)
@@ -204,12 +196,10 @@ func leftPodGone(rig *idleRig) {
 	rig.rt.sandboxGone = true
 }
 
-// idlePasses runs the tick's two passes once, in the tick's order (tickIdle): the pass over the
-// pods no claim owns, then the idle release.
+// idlePasses runs the pod pass once (tickIdle): the close of each left pod, then the release of
+// each pod no claim owns.
 func idlePasses(rig *idleRig) {
-	ctx := context.Background()
-	rig.w.releaseUnownedPods(ctx)
-	rig.w.releaseIdlePods(ctx)
+	rig.w.releaseUnownedPods(context.Background())
 }
 
 // holdsOf is every hold record of the rig's project under reason.
@@ -429,7 +419,7 @@ func TestAPodClosedBetweenThePassReadsIsNotClosedAgain(t *testing.T) {
 }
 
 // The close of a left pod with a live role deletes a disk that role worked on, so it reads that
-// disk first, as the idle release does (workflow.LeftPodClose). The test stands the parked child
+// disk first, through that role (workflow.LeftPodClose). The test stands the parked child
 // whose planner an operator's resume brought back, live and idle, in a pod built again, with one
 // commit origin does not hold in its workspace. The passes queue the close's workspace check
 // alone, which reads the workspace through the planner, finds the commit and declines: the

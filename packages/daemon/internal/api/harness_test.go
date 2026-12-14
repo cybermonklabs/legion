@@ -376,7 +376,7 @@ func newHarnessIn(t *testing.T, relaunchable bool, deployment plan.Deployment) *
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: sup, BootTokens: tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: st,
 		Log:  slog.New(slog.NewTextHandler(serverLog, nil)),
-		Pool: st.Pool(), Record: record.NewStore(), Releaser: rt, Trees: st, ReleaseRecords: st, ClaimActivity: st,
+		Pool: st.Pool(), Record: record.NewStore(), Releaser: rt, Trees: st, ClaimActivity: st,
 		PluginRelaunchable: relaunchable, Deployment: deployment,
 		ClaimReady:      func(c supervise.Claim) { *readied = append(*readied, c) },
 		PromptAgents:    testPromptAgents,

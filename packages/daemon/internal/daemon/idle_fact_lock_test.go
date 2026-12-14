@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
@@ -105,12 +104,11 @@ func debugLogged(w *workflowRuntime) *syncBuffer {
 	return logs
 }
 
-// The idle tick's three rules — the idle release, the release of a pod no claim owns and the close
-// of a left pod — decide a pod whose decision writes no rows on a read-only snapshot alone, so the
-// tick ends while another transaction holds the fact lock, on the fixture's history of other
-// issues and trees, poisoned; and what each pass records of the pod it kept is what main records:
-// a quiet pod under a recordable hold gets its hold row, and a pod that is not quiet has its
-// running streak ended.
+// The pod pass's two rules — the release of a pod no claim owns and the close of a left pod —
+// decide a pod whose decision writes no rows on a read-only snapshot alone, so the pass ends while
+// another transaction holds the fact lock, on the fixture's history of other issues and trees,
+// poisoned; and what each pass records of the pod it kept is what main records: a quiet pod under a
+// recordable hold gets its hold row, and a pod that is not quiet has its running streak ended.
 func TestAnIdleTickThatWritesNoRowTakesNoFactLock(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -120,18 +118,11 @@ func TestAnIdleTickThatWritesNoRowTakesNoFactLock(t *testing.T) {
 		streak bool
 		want   []string
 	}{
-		{name: "the idle release of a quiet pod whose image is unread", rig: func(t *testing.T) *idleRig {
+		{name: "the release of a quiet pod no claim owns whose failed claim records a process", rig: func(t *testing.T) *idleRig {
 			rig := newIdleRig(t)
-			rig.rt.mu.Lock()
-			rig.rt.image = runtime.PodImageUnread
-			rig.rt.mu.Unlock()
+			rig.stoppedImplementer(t, true)
 			return rig
-		}, want: []string{workflow.IdleHoldImage.String()}},
-		{name: "the idle release of a pod written a minute ago", rig: func(t *testing.T) *idleRig {
-			rig := newIdleRig(t)
-			rig.wrote(t, rig.token, 1)
-			return rig
-		}, streak: true, want: []string{workflow.IdleHoldBackgroundWork.String() + ":ended"}},
+		}, want: []string{workflow.IdleHoldUnownedClaimProcess.String()}},
 		{name: "the release of a pod no claim owns that is not quiet", rig: func(t *testing.T) *idleRig {
 			rig := newIdleRig(t)
 			rig.stoppedImplementer(t, false)
@@ -355,9 +346,9 @@ func turnStarts(t *testing.T, rig *idleRig) {
 	}
 }
 
-// waitedRelease runs the idle release of the rig's quiet pod, whose first decision releases it,
-// while another transaction holds the fact lock: once the release waits on that lock, beside
-// commits its change, and the lock goes. It answers what the release queued.
+// waitedRelease runs a release of the rig's quiet pod, whose first decision releases it, while
+// another transaction holds the fact lock: once the release waits on that lock, beside commits its
+// change, and the lock goes. It answers what the release queued.
 func waitedRelease(t *testing.T, rig *idleRig, pass func(), beside commitBeside) []string {
 	t.Helper()
 	return rig.queuedBy(t, func() {
@@ -378,10 +369,10 @@ func waitedRelease(t *testing.T, rig *idleRig, pass func(), beside commitBeside)
 	})
 }
 
-// The idle release decides again under the fact lock and writes what that second decision gives:
-// a quiet pod whose first decision releases it, while the release waits for the lock, has a pause
-// committed beside it (the second decision writes nothing) or a turn started (nothing); with no
-// change it queues main's rows, the workspace check, the role stop and the teardown.
+// The release of a pod no claim owns decides again under the fact lock and writes what that second
+// decision gives: a quiet pod whose first decision releases it, while the release waits for the
+// lock, has a pause committed beside it (the second decision writes nothing) or a turn started
+// (nothing); with no change it queues main's rows, the launcher's workspace check and the teardown.
 func TestAnIdleTickWritesTheDecisionItReadsAfterTheLock(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -391,12 +382,13 @@ func TestAnIdleTickWritesTheDecisionItReadsAfterTheLock(t *testing.T) {
 	}{
 		{name: "a pause committed while the release waits", beside: pauseLegion},
 		{name: "a turn started while the release waits", beside: turnStarts},
-		{name: "nothing changed", want: []string{"issue_bundle", "supervise:release", "issue_release"}},
+		{name: "nothing changed", want: []string{"issue_bundle", "issue_release"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newIdleRig(t)
-			queued := waitedRelease(t, rig, func() { rig.w.releaseIdlePods(context.Background()) }, tc.beside)
+			rig.stoppedImplementer(t, false)
+			queued := waitedRelease(t, rig, func() { rig.w.releaseUnownedPods(context.Background()) }, tc.beside)
 			if !slices.Equal(queued, tc.want) {
 				t.Errorf("the release queued %v, want %v", queued, tc.want)
 			}
@@ -404,29 +396,14 @@ func TestAnIdleTickWritesTheDecisionItReadsAfterTheLock(t *testing.T) {
 	}
 }
 
-// Each rule reports the decision that counts, the second, not the first: for each of the three, a
-// first decision that writes rows and a second, under the fact lock, that writes none. The idle
-// release has a pause committed beside it, and records the pause's hold and logs no release; the
-// release of a pod no claim owns has a write of the pod's claim beside it, so the pod is no longer
-// quiet, and ends the pod's running streak, counts the pod held and logs no release; the close of
-// a left pod finds the Sandbox gone at its second read, and records no hold, keeps the streak the
-// close would have ended, and logs no close.
+// Each rule reports the decision that counts, the second, not the first: for each of the two, a
+// first decision that writes rows and a second, under the fact lock, that writes none. The release
+// of a pod no claim owns has a write of the pod's claim beside it, so the pod is no longer quiet,
+// and ends the pod's running streak, counts the pod held and logs no release; the close of a left
+// pod finds the Sandbox gone at its second read, and records no hold, keeps the streak the close
+// would have ended, and logs no close.
 func TestEachIdleRuleReportsOnlyItsLastDecision(t *testing.T) {
 	t.Parallel()
-	t.Run("the idle release", func(t *testing.T) {
-		t.Parallel()
-		rig := newIdleRig(t)
-		logs := debugLogged(rig.w)
-		if queued := waitedRelease(t, rig, func() { rig.w.releaseIdlePods(context.Background()) }, pauseLegion); len(queued) != 0 {
-			t.Errorf("the release queued %v, want nothing", queued)
-		}
-		if got, want := holdRows(t, rig.pool, rig.issue.Key), []string{workflow.IdleHoldPaused.String()}; !slices.Equal(got, want) {
-			t.Errorf("the pod's holds = %q, want %q: the second decision's hold", got, want)
-		}
-		if strings.Contains(logs.String(), "idle release: releasing an issue's pod") {
-			t.Errorf("the release logged the first decision's release:\n%s", logs.String())
-		}
-	})
 	t.Run("the release of a pod no claim owns", func(t *testing.T) {
 		t.Parallel()
 		rig := newIdleRig(t)

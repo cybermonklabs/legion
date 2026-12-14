@@ -458,14 +458,14 @@ func TestALaunchBeforeTheBootsFirstReadingKeepsTheRoundsPod(t *testing.T) {
 func TestAPodlessRoundGoingOnAtTheBootIsReplacedWithTheMarkedReasons(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, answeredThenSuspended(claim.RoleTester),
-		podlessMember(claim.RoleReviewer, supervise.StateSuspended, supervise.SuspendedByReleased, false))
+		podlessMember(claim.RoleReviewer, supervise.StateSuspended, supervise.SuspendedByDaemon, false))
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 	claims := rig.snapshot()
 	rig.s.noteBootRounds(claims)
 	group := claimsOf(claims, podUpdateIssue)
 	now := rig.clock.Now()
 	sweep := rig.s.beginPodUpdateSweep(now, map[string][]supervise.Claim{podUpdateIssue: group})
-	replace := rig.s.reconcileIssuePodUpdate(rig.ctx, podUpdateIssue, group, nil, &sweep, rig.s.roundClockAt(now, nil))
+	replace := rig.s.reconcileIssuePodUpdate(rig.ctx, podUpdateIssue, group, nil, &sweep, rig.s.roundClockAt(now))
 	if replace == nil {
 		t.Fatal("the first sweep since the boot decided no replacement by issue of a round over drift that breaks its pod, which nothing holds")
 	}
@@ -484,7 +484,7 @@ func TestAPodlessRoundGoingOnAtTheBootIsReplacedWithTheMarkedReasons(t *testing.
 func TestAPodlessBootRoundOverALeftRepositoryGoesOn(t *testing.T) {
 	t.Parallel()
 	tester := answeredThenSuspended(claim.RoleTester)
-	reviewer := podlessMember(claim.RoleReviewer, supervise.StateSuspended, supervise.SuspendedByReleased, false)
+	reviewer := podlessMember(claim.RoleReviewer, supervise.StateSuspended, supervise.SuspendedByDaemon, false)
 	tester.repository, reviewer.repository = podUpdateRepo, podUpdateRepo
 	rig := newPodUpdateRig(t, tester, reviewer)
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
@@ -496,7 +496,7 @@ func TestAPodlessBootRoundOverALeftRepositoryGoesOn(t *testing.T) {
 	group := claimsOf(claims, podUpdateIssue)
 	now := rig.clock.Now()
 	sweep := rig.s.beginPodUpdateSweep(now, map[string][]supervise.Claim{podUpdateIssue: group})
-	replace := rig.s.reconcileIssuePodUpdate(rig.ctx, podUpdateIssue, group, nil, &sweep, rig.s.roundClockAt(now, nil))
+	replace := rig.s.reconcileIssuePodUpdate(rig.ctx, podUpdateIssue, group, nil, &sweep, rig.s.roundClockAt(now))
 	if replace == nil {
 		t.Fatal("the first sweep since the boot decided no replacement by issue of a round over a repository the issue's record has left, a drift that breaks the pod")
 	}
@@ -538,7 +538,7 @@ func TestARoundThisReleaseOpenedGoesOnAfterARestartOverMendedDrift(t *testing.T)
 func TestAFailedBootReadOfAPodlessRoundDecidesNothing(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, answeredThenSuspended(claim.RoleTester),
-		podlessMember(claim.RoleReviewer, supervise.StateSuspended, supervise.SuspendedByReleased, false))
+		podlessMember(claim.RoleReviewer, supervise.StateSuspended, supervise.SuspendedByDaemon, false))
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 	rig.rt.ScriptIssuePodDrift(podUpdateIssue, driftOf(runtime.DriftImage))
 	rig.rt.FailPodDrift(errors.New("the api server did not answer"))
@@ -660,7 +660,7 @@ func TestALaunchHeldWhileTheSweepEndsTheBootRoundKeepsThePod(t *testing.T) {
 func TestAPodlessBootRoundWhoseReadKeepsFailingIsToldPastItsBound(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, answeredThenSuspended(claim.RoleTester),
-		podlessMember(claim.RoleReviewer, supervise.StateSuspended, supervise.SuspendedByReleased, false))
+		podlessMember(claim.RoleReviewer, supervise.StateSuspended, supervise.SuspendedByDaemon, false))
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 	rig.rt.FailPodDrift(errors.New("the api server did not answer"))
 	rig.clockAt(podUpdateBound.Add(time.Minute))

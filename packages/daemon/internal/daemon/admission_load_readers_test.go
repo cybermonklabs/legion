@@ -69,12 +69,6 @@ const (
 	// loadOpenedRunsMsg is the boot's line for the runs it opened that no start of this release
 	// counted (internal/daemon's openUncountedRuns), with their count.
 	loadOpenedRunsMsg = "opened the runs a start of an earlier release began"
-	// loadCutoverRepairMsg opens the boot's line of the cutover merger repair (workflow's
-	// cutoverMergerRepair), which goes on with the count of mergers it owed a start;
-	// loadCutoverDuplicate ends the line of a boot that took the repair as a duplicate, since an
-	// earlier boot ran it (internal/daemon's repairCutoverMergers).
-	loadCutoverRepairMsg = "cutover merger repair: owed a start to "
-	loadCutoverDuplicate = "; the repair ran at an earlier boot"
 	// loadNotStoredMsg is intake's line for a delivered Dispatch fact it dropped because its
 	// read-back found no event Dispatch stores of its event_id, or because its event_id names none
 	// (intake's dropNotStored): load the rig published that the daemon never applied.
@@ -670,20 +664,6 @@ func (l loadLine) openedRuns() (loadOpenedRuns, error) {
 	return o, err
 }
 
-// loadCutoverRepair is one boot's line of the cutover merger repair: the count of mergers it owed
-// a start, and whether the boot took the repair as a duplicate.
-type loadCutoverRepair struct {
-	At        time.Time
-	Count     int
-	Duplicate bool
-}
-
-func (l loadLine) cutoverRepair() (loadCutoverRepair, error) {
-	c := loadCutoverRepair{At: l.Time, Duplicate: strings.HasSuffix(l.Msg, loadCutoverDuplicate)}
-	err := l.field("count", &c.Count)
-	return c, err
-}
-
 // loadNotStored is one line of a Dispatch fact the daemon dropped as not stored (loadNotStoredMsg):
 // the envelope's event_id, the issue and project its subject names, and the sequence its payload
 // claims.
@@ -727,7 +707,6 @@ type loadLog struct {
 	ConfirmFails  []loadConfirmFailure
 	Waits         []loadWaits
 	OpenedRuns    []loadOpenedRuns
-	Repairs       []loadCutoverRepair
 	NotStored     []loadNotStored
 	Minutes       []loadMinuteReading
 	Acks          []loadAckReading
@@ -829,11 +808,6 @@ func (g *loadLog) add(line loadLine) error {
 		}
 	default:
 		switch {
-		case strings.HasPrefix(line.Msg, loadCutoverRepairMsg):
-			var c loadCutoverRepair
-			if c, err = line.cutoverRepair(); err == nil {
-				g.Repairs = append(g.Repairs, c)
-			}
 		case strings.HasPrefix(line.Msg, loadRankFallbackMsg):
 			g.RankFallbacks++
 		default:
@@ -1749,7 +1723,7 @@ func readEveryLine(t *testing.T, name string) loadLog {
 		}
 	}
 	read := len(log.Passes) + len(log.OwedFailures) + len(log.Completions) + len(log.Behind) + len(log.ListenerOld) +
-		len(log.Stages) + len(log.Refreshes) + len(log.TurnHolds) + len(log.RankReads) + len(log.ConfirmFails) + len(log.Waits) + len(log.OpenedRuns) + len(log.Repairs) +
+		len(log.Stages) + len(log.Refreshes) + len(log.TurnHolds) + len(log.RankReads) + len(log.ConfirmFails) + len(log.Waits) + len(log.OpenedRuns) +
 		len(log.NotStored)
 	if log.Other != 0 || log.RankFallbacks != 0 || read != lines {
 		t.Fatalf("%s: read %d of its %d lines (%d of another kind, %d rank fallbacks)", name, read, lines, log.Other, log.RankFallbacks)
@@ -1845,9 +1819,6 @@ func TestTheLoadRigReadsEveryLineItsFixturesHold(t *testing.T) {
 		log := readEveryLine(t, "boot-lines.jsonl")
 		if len(log.OpenedRuns) != 1 || log.OpenedRuns[0].Count != 3090 {
 			t.Errorf("opened runs = %+v, want the one boot's 3090", log.OpenedRuns)
-		}
-		if len(log.Repairs) != 2 || log.Repairs[0].Duplicate || !log.Repairs[1].Duplicate || log.Repairs[0].Count != 0 || log.Repairs[1].Count != 0 {
-			t.Errorf("cutover repairs = %+v, want one that ran and one taken as a duplicate, each owing no merger", log.Repairs)
 		}
 	})
 	t.Run("turn-lines.jsonl", func(t *testing.T) {

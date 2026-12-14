@@ -655,11 +655,11 @@ func populatedClaims(s *seeding, rows populatedRows) {
 			FailureCause: supervise.CauseDied, Failure: "launch failures ran out", FailedAt: at(22, 8, 47, 3),
 			Budgets: supervise.Budgets{LaunchFailures: 4, Deaths: 1}, PendingCause: supervise.CauseDied,
 			LeakCheckCause: "the shared public leak check could not be installed: GitHub answered the read of example-org/deployment at leak-check-v3 with HTTP 404: Not Found"},
-		// The daemon released its idle pod in LEGION-200's tree, which handed it over, and it keeps
-		// the task it held through the release, with the two sends that never reached a turn. Its
+		// The daemon suspended this worker in LEGION-200's tree, which handed it over, and it keeps
+		// the task it held through the suspension, with the two sends that never reached a turn. Its
 		// issue's own tree has not been opened, so the rule names it nowhere.
 		{Token: token("LEGION-211", claim.RoleImplementer), Project: "legion", Tree: "LEGION-200", Issue: "LEGION-211", Role: claim.RoleImplementer,
-			Generation: 2, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased, Session: "ses_implementer_211", GivenEntry: 1,
+			Generation: 2, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, Session: "ses_implementer_211", GivenEntry: 1,
 			Pending: &supervise.Delivery{ID: "outbox:" + strconv.FormatInt(rows.started211, 10), Task: populatedTask, Phase: phase.Implementing, QueuedAt: at(22, 8, 54, 20),
 				Generation: 2, Entry: 1, SendFailures: 2, LastSendError: "post the prompt: dial tcp 10.42.0.17:13371: connect: connection refused"}},
 		// LEGION-220's own architect failed and nothing has launched it since; the daemon starts it
@@ -1086,7 +1086,7 @@ func seedPaused(s *seeding) composition {
 // at (internal/pause.New, which the daemon builds with its workflow).
 func pauseService(s *seeding, cfg config.Config, at time.Time) *pause.Service {
 	s.t.Helper()
-	pauses, err := pause.New(pause.Options{Store: s.st, Records: s.records, Project: cfg.Project, Config: cfg,
+	pauses, err := pause.New(pause.Options{Store: s.st, Records: s.records, Project: cfg.Project,
 		Log: quietLogger(), Now: func() time.Time { return at }})
 	s.must("the pause service", err)
 	return pauses

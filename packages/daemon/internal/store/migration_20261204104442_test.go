@@ -17,6 +17,14 @@ import (
 // compare: a surviving row must not lose its payload, attempt count, due time or error.
 const taskPullRequestRows = `select row(id, kind, issue, payload, attempts, next_at, last_error)::text from outbox order by id`
 
+// idleReleaseRemovedVersion is 20261214120300_idle_release_removed.up.sql, the newest migration,
+// whose way back a rollback runs first: it makes again the pod_resumes the declared waits' way back
+// rewrites.
+const (
+	idleReleaseRemovedVersion = 20261214120300
+	idleReleaseRemovedRelease = "the release with no idle pod release"
+)
+
 func queueAndDecodeTaskAndWaitKinds(t *testing.T, st *Store) {
 	t.Helper()
 	ctx, records := t.Context(), record.NewStore()
@@ -123,7 +131,8 @@ func TestMigrationTaskPullRequestKindsAdmitsBothKindsAndItsWayBackDeletesTheirRo
 			pending := rowsAsText(t, st, taskPullRequestRows)
 			queueAndDecodeTaskAndWaitKinds(t, st)
 			for run := 1; run <= 2; run++ {
-				execAll(t, st, wayBackOf(t, 20261208231848, "declared waits"), wayBackOf(t, stepRunsVersion, stepRunsRelease))
+				execAll(t, st, wayBackOf(t, idleReleaseRemovedVersion, idleReleaseRemovedRelease), wayBackOf(t, 20261208231848, "declared waits"),
+					wayBackOf(t, stepRunsVersion, stepRunsRelease))
 				if got := rowsAsText(t, st, taskPullRequestRows); !slices.Equal(got, pending) {
 					t.Fatalf("way-back run %d left %q, want the other rows whole %q and all three feature kinds gone", run, got, pending)
 				}

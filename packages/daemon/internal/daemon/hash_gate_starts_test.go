@@ -209,77 +209,36 @@ func (r *startsRig) seeds() []record.GateSeed {
 	return gateSeedsOf(r.t, r.pool, startsRoot)
 }
 
-func (r *startsRig) released(role claim.Role) *supervise.Machine {
+// suspendedMerger creates the merger's claim on the rig's root suspended by the daemon, its
+// session intact, with its row in trees too, the store the runner reads, as a daemon's supervisor
+// writes the row of every claim it holds (supervisor.Create, store.Store.AdmitClaim).
+func (r *startsRig) suspendedMerger() *supervise.Machine {
 	r.t.Helper()
-	if role == claim.RoleMerger {
-		return releasedMergerOf(r.t, r.sup, r.trees, startsRoot)
-	}
-	machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: mustClaimToken(r.t, startsRoot, role), Project: "legion", Tree: startsRoot,
-		Issue: startsRoot, Role: role, Generation: 1, ServingGeneration: 1, State: supervise.StateSuspended,
-		SuspendedBy: supervise.SuspendedByReleased, Session: "ses-" + string(role), SessionFile: r.t.TempDir() + "/session.jsonl"}, "")
+	machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: mustClaimToken(r.t, startsRoot, claim.RoleMerger),
+		Project: "legion", Tree: startsRoot, Issue: startsRoot, Role: claim.RoleMerger, Generation: 1, ServingGeneration: 1,
+		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon,
+		Session: "ses-merger", SessionFile: r.t.TempDir() + "/session.jsonl"}, "")
 	if err != nil {
-		r.t.Fatalf("create the released %s's claim: %v", role, err)
+		r.t.Fatalf("create the suspended merger's claim: %v", err)
 	}
 	if err := r.trees.PutClaim(r.ctx, machine.Claim()); err != nil {
-		r.t.Fatalf("record the released %s's claim: %v", role, err)
+		r.t.Fatalf("record the suspended merger's claim: %v", err)
 	}
 	return machine
-}
-
-// releasedMergerOf creates the merger's claim on issue as an idle release left it: suspended with
-// the source `released`, its session intact, and nothing but a wake to bring its pod back. The
-// claim's row goes into trees too, the store the runner reads, as a daemon's supervisor writes the
-// row of every claim it holds (supervisor.Create, store.Store.AdmitClaim): a delivery wake takes
-// nothing for a claim the record holds no row of (store.Store.TakeDeliveryWake), and the rig's
-// supervisor writes its claims to a store of its own (outboxClaimStore).
-func releasedMergerOf(t *testing.T, sup *supervisor, trees *store.Store, issue string) *supervise.Machine {
-	t.Helper()
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, issue, claim.RoleMerger),
-		Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleMerger, Generation: 1, ServingGeneration: 1,
-		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased,
-		Session: "ses-merger", SessionFile: t.TempDir() + "/session.jsonl"}, "")
-	if err != nil {
-		t.Fatalf("create the released merger's claim on %s: %v", issue, err)
-	}
-	if held := machine.Claim(); !held.Released() {
-		t.Fatalf("the merger of %s is %s by %s, want it released", issue, held.State, held.SuspendedBy)
-	}
-	if err := trees.PutClaim(context.Background(), machine.Claim()); err != nil {
-		t.Fatalf("record the released merger's claim on %s: %v", issue, err)
-	}
-	return machine
-}
-
-func (r *startsRig) heldWake(role claim.Role) error {
-	r.t.Helper()
-	const number, head = 42, "head"
-	removal := mustOutboxRow(r.t, startsRoot, record.MergeQueueRemoval{Number: number, Head: head}, r.clock)
-	if role == claim.RoleMerger {
-		if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-			return r.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: startsRoot,
-				Repo: "acme/widgets", Number: number, Branch: "legion/" + startsRoot, HeadSHA: head, Failing: []string{}})
-		}); err != nil {
-			r.t.Fatalf("record the open pull request of %s: %v", startsRoot, err)
-		}
-		return r.runner.execute(r.ctx, removal)
-	}
-	return r.runner.deliverHeld(r.ctx, removal, heldMessage{issue: *readIssue(r.t, r.pool, startsRoot), token: mustClaimToken(r.t, startsRoot, role),
-		role: role, what: "the held message of " + startsRoot, message: "a held message", claimEnded: "ended", delivered: "delivered"})
 }
 
 // Before each start the design gate holds, the daemon reads Dispatch for each document the tree is
-// gated on (R4 of dispatch://INFRA-6065): a member's first phase, the root's or a child's, a
-// merger's start, and a held message that would wake a released merger (deliverHeld). The record
-// is read first: a gate it holds closed holds the start with no read, and a read never opens it.
-// Where the record shows the gate open, the start acts only once Dispatch shows each approval
-// standing (dispatch.Approval.Stands); otherwise it waits and queues one gate seed of the step,
-// which a second try does not queue again. A read that fails holds the start on its backoff,
-// logged with the reason. A step on an ancestor's basis and a carried copy are not read, and a
-// copy an older daemon carried unmarked is passed over on Dispatch naming its document on another
-// issue. A merger already at work, whose start carries news alone, reads the record alone, and
-// no other start reads Dispatch: a later phase, a held retry, a re-admitted mid-phase member, a
-// return from awaiting_children, a held wake of another role. A tree with no gate row, and a
-// deployment that gates no step, read nothing. Each case counts the fake's reads.
+// gated on (R4 of dispatch://INFRA-6065): a member's first phase, the root's or a child's, and a
+// merger's start. The record is read first: a gate it holds closed holds the start with no read,
+// and a read never opens it. Where the record shows the gate open, the start acts only once
+// Dispatch shows each approval standing (dispatch.Approval.Stands); otherwise it waits and queues
+// one gate seed of the step, which a second try does not queue again. A read that fails holds the
+// start on its backoff, logged with the reason. A step on an ancestor's basis and a carried copy
+// are not read, and a copy an older daemon carried unmarked is passed over on Dispatch naming its
+// document on another issue. A merger already at work, whose start carries news alone, reads the
+// record alone, and no other start reads Dispatch: a later phase, a held retry, a re-admitted
+// mid-phase member, a return from awaiting_children. A tree with no gate row, and a deployment
+// that gates no step, read nothing. Each case counts the fake's reads.
 func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 	t.Parallel()
 	steps := config.DesignGateRootIssues.Steps()
@@ -295,19 +254,7 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 		{name: "the root's first phase", run: func(r *startsRig) error { return r.execute(startsRoot, r.firstPhase(startsRoot)) }, acted: spawned},
 		{name: "a child's first phase", run: func(r *startsRig) error { return r.execute(startsChild, r.firstPhase(startsChild)) }, acted: spawned},
 		{name: "a merger's start", run: func(r *startsRig) error { return r.execute(startsRoot, r.merger()) }, acted: spawned},
-		{name: "a held message to a released merger", run: func(r *startsRig) error {
-			r.merger()
-			if _, found := r.sup.Machine(mustClaimToken(r.t, startsRoot, claim.RoleMerger)); !found {
-				r.released(claim.RoleMerger)
-			}
-			return r.heldWake(claim.RoleMerger)
-		}, acted: func(r *startsRig) bool {
-			machine, _ := r.sup.Machine(mustClaimToken(r.t, startsRoot, claim.RoleMerger))
-			return !machine.Claim().Released()
-		}},
 	}
-	// A held message waits for the pod it woke whether or not the gate let it through, so whether a
-	// kind was held or let through is told by acted.
 	for _, k := range kinds {
 		t.Run(k.name+" acts once Dispatch shows the approval standing", func(t *testing.T) {
 			t.Parallel()
@@ -491,7 +438,7 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 			r.client.answers(startsNotStanding())
 			start := r.merger()
 			start.Task, start.News = "", true
-			r.released(claim.RoleMerger)
+			r.suspendedMerger()
 			err := r.execute(startsRoot, start)
 			if held := errors.Is(err, wait.ErrWaiting); held != tc.held || (err != nil && !held) {
 				t.Fatalf("the news-only start = %v, want held %t", err, tc.held)
@@ -537,19 +484,6 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 			}
 		})
 	}
-	t.Run("a held wake of another role reads nothing", func(t *testing.T) {
-		t.Parallel()
-		r := newStartsRig(t, steps, startsGate())
-		r.client.answers(startsNotStanding())
-		machine := r.released(claim.RoleImplementer)
-		if err := r.heldWake(claim.RoleImplementer); !errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), "released pod") {
-			t.Fatalf("the held wake = %v, want it waiting for the pod it woke", err)
-		}
-		if machine.Claim().Released() || r.client.reads() != 0 {
-			t.Fatalf("released = %t, reads = %d; want the implementer woken with no read", machine.Claim().Released(), r.client.reads())
-		}
-	})
-
 	// A tree with no gate row, and a deployment that gates no step (whose registration writes its
 	// row approved), read nothing.
 	for _, tc := range []struct {

@@ -1,14 +1,11 @@
 package daemon
 
 import (
-	"context"
 	"fmt"
 	"log/slog"
 	"slices"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -77,8 +74,8 @@ func (r *priorityWakeRig) open() {
 }
 
 // seed records the next issue of the rig, a root of its own tree in implementing, and creates its
-// implementer's claim in state: released for suspended, with no process for queued and launching,
-// and with a live one for every other.
+// implementer's claim in state: suspended by the daemon for suspended, with no process for queued
+// and launching, and with a live one for every other.
 func (r *priorityWakeRig) seed(state supervise.ClaimState) supervise.Claim {
 	r.t.Helper()
 	r.issue++
@@ -94,7 +91,7 @@ func (r *priorityWakeRig) seed(state supervise.ClaimState) supervise.Claim {
 	c.Token, c.Project, c.Tree, c.Issue, c.Role = token, "legion", issue, issue, claim.RoleImplementer
 	c.State, c.ServingGeneration = state, 1
 	if state == supervise.StateSuspended {
-		c.Locator, c.SuspendedBy = nil, supervise.SuspendedByReleased
+		c.Locator, c.SuspendedBy = nil, supervise.SuspendedByDaemon
 	} else if state == supervise.StateQueued || state == supervise.StateLaunching {
 		c.Locator = nil
 	}
@@ -104,7 +101,7 @@ func (r *priorityWakeRig) seed(state supervise.ClaimState) supervise.Claim {
 	return c
 }
 
-// start seeds a released implementer and runs the start row a wake of kind queues for it
+// start seeds a suspended implementer and runs the start row a wake of kind queues for it
 // (runStart), which resumes it by rule: a paced launch that waits in the queue its class names.
 func (r *priorityWakeRig) start(kind string) supervise.Claim {
 	r.t.Helper()
@@ -320,28 +317,19 @@ func (r *priorityWakeRig) restart(older, priority claim.Token) {
 	}
 }
 
-// R1: a role whose open resume's wake carried a message, and whose work is owed later than the
+// R1: a role whose start row's wake carried a message, and whose work is owed later than the
 // other's, is placed in the message queue by the boot's pass. The mark the start row's executor
 // stored on the claim is what the pass reads.
 func TestARestartKeepsTheMessageMark(t *testing.T) {
 	t.Parallel()
 	r := newPriorityWakeRig(t)
 	older := r.start(pods.WakeChecks)
-	// The wake record and start are separate: seed a released role's open resume before the
-	// start runs, without a listener report that would also write the mark under test.
 	message := r.seed(supervise.StateSuspended)
-	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, _, err := store.RecordPodWakeTx(ctx, tx, store.PodResume{Project: "legion", Issue: message.Issue,
-			Role: string(message.Role), Claim: string(message.Token), Kind: pods.WakeRoleMessage, At: r.clock.Now()})
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
 	r.runStart(message, pods.WakeRoleMessage)
 	r.restart(older.Token, message.Token)
 }
 
-// R1: a claim that was not released, whose launch the previous daemon left unfinished, was marked
+// R1: a claim that was not suspended, whose launch the previous daemon left unfinished, was marked
 // by a listener's report before the restart. The boot's pass places its relaunch in the message
 // queue, though its work is owed later than the other's. A mark kept in the machine's memory alone
 // would be lost here.

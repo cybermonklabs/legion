@@ -563,6 +563,16 @@ func (s *server) refuseReportClaim(w http.ResponseWriter, r *http.Request, token
 	s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 }
 
+// removedReleaseRecordsRoute answers an older plugin's read_release_records, which this daemon no
+// longer serves: it releases no issue pod that a claim holds, so it keeps no release records. So
+// the route reads no body and changes nothing, and answers 410 ROUTE_REMOVED with why, as
+// removedChildRoute does: an older plugin's tool gives its agent the code and the reason of any
+// 4xx as the result of the call.
+func (s *server) removedReleaseRecordsRoute(w http.ResponseWriter, r *http.Request) {
+	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED",
+		"This route is removed: the daemon releases no issue pod that a claim holds, so it keeps no release records to read.")
+}
+
 // authenticated is the claim's machine, with the claim as it stood when secret was checked
 // against it, when secret is the one its registration was issued. A claim the daemon does not
 // supervise, one no agent has registered on, and a wrong secret return false. Each route decides

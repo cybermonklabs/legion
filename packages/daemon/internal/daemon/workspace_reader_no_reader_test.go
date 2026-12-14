@@ -182,19 +182,6 @@ func noReaderToldOnceOverPasses(t *testing.T, rig *idleRig, publisher *outboxPub
 	}
 }
 
-// The idle release of a pod its live planner runs in, whose read finds no reader of the pod.
-func TestNoReaderIdleReleaseNotifiesBothOnce(t *testing.T) {
-	t.Parallel()
-	rig := newLeftPodRig(t, false)
-	publisher := noticeRecipients(t, rig)
-	rig.rt.ScriptIssuePod(rig.issue.Key, readerPod)
-	readsNoReader(rig.rt.Runtime, rig.issue.Key, readerPod)
-	noReaderToldOnceOverPasses(t, rig, publisher, store.PodReleaseIdleRelease, workflow.IdleHoldWorkspaceNoReader, func() {
-		rig.w.releaseIdlePods(context.Background())
-		rig.drain(t)
-	})
-}
-
 // The close of a left pod through its live planner, whose read finds no reader of the pod.
 func TestNoReaderLeftPodCloseNotifiesBothOnce(t *testing.T) {
 	t.Parallel()
@@ -344,58 +331,6 @@ func TestNoReaderNoticeWaitsForItsRecipient(t *testing.T) {
 	wantToldOnceEach(t, delivered, rig.issue.Tree, rig.issue.Key, readerPod, store.PodReleaseIdleRelease, records.Observations)
 }
 
-// An ordinary failed read keeps today's path: a timeout of the read, and a refusal a shim that
-// knows the read sends inside its workspace-work-result frame (its jj failed), each decline the
-// idle release as workspace_unread, and the pod is read again once pods.DeclineUnreadRetry has
-// passed with no turn. Neither records a pod no path can read, holds the pod under a no-reader
-// hold or queues a notice.
-func TestAnOrdinaryFailedReadIsStillRetriedHourly(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		err  error
-	}{
-		{name: "a_timeout", err: fmt.Errorf("read LEGION-208's workspace over legion-legion-legion-208-implementer: %w", context.DeadlineExceeded)},
-		{name: "a_refusal_inside_workspace_work_result", err: errors.New("read LEGION-208's workspace over legion-legion-legion-208-implementer: " +
-			"worker-stream: legion-legion-legion-208-implementer refused workspace-work: Unknown command: workspace-work")},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newIdleRig(t)
-			rig.rt.ScriptIssuePod(rig.issue.Key, readerPod)
-			rig.rt.FailWorkspaceWork(rig.issue.Key, tc.err)
-			pass := func() { rig.w.releaseIdlePods(context.Background()); rig.drain(t) }
-			pass()
-			wantUnread := func(when string, reads int) {
-				t.Helper()
-				out := readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, suspendedPods(rig) > 0)
-				if out.acted || out.reason != pods.DeclineWorkspaceUnread || len(out.records.Observations) != 0 {
-					t.Fatalf("%s: the release deleted the pod %t, the decline reads %q and the records are %+v; want the pod kept under %s and no record of a pod no path can read",
-						when, out.acted, out.reason, out.records.Observations, pods.DeclineWorkspaceUnread)
-				}
-				if got := roleReads(rig); got != reads {
-					t.Fatalf("%s: the workspace was read %d times, want %d", when, got, reads)
-				}
-				if held := holdsOf(t, rig, workflow.IdleHoldWorkspaceNoReader); len(held) != 0 {
-					t.Fatalf("%s: holds = %+v, want no %s hold", when, held, workflow.IdleHoldWorkspaceNoReader)
-				}
-				if rows := noReaderRows(t, rig.pool, rig.issue.Key); rows != 0 {
-					t.Fatalf("%s: workspace-no-reader rows = %d, want none", when, rows)
-				}
-			}
-			wantUnread("after the first read", 1)
-			if held := holdsOf(t, rig, workflow.IdleHoldWorkspaceUnread); len(held) != 1 {
-				t.Fatalf("holds = %+v, want one %s", rig.records(t).Holds, workflow.IdleHoldWorkspaceUnread)
-			}
-			pass()
-			wantUnread("before the retry", 1)
-			backdateDecline(t, rig.pool, rig.issue.Key)
-			pass()
-			wantUnread("after the retry", 2)
-		})
-	}
-}
-
 // The evidence of a read that found no reader carries a shim's words from the pod, and the record
 // of that read (store.WorkspaceNoReader) keeps each line as the store keeps a far side's text
 // (storetext.FarSideErrorEnds), the bound under which the notices quote it (quotedEvidence): a
@@ -514,7 +449,7 @@ func TestAWorkFoundBeforeANoReaderReadHoldsItsPodForThatWork(t *testing.T) {
 
 // The hold of a pod no path can read and its notices say what the read's evidence shows
 // (runtime.NoWorkspaceReaderError.ShimRefused). Where a role's shim refused the read, here the
-// idle release through the live planner, the hold's detail as the state cuts it
+// close of a left pod through its live planner, the hold's detail as the state cuts it
 // (api.PodHoldViewOf) begins "the role shims of pod <uid> cannot read the workspace: ", and the
 // notices name the issue and the pod, say that the shims cannot read it, and quote the shim's
 // refusal. Where no shim was asked, here the release of a pod no claim owns that its launcher
@@ -533,8 +468,8 @@ func TestANoReaderHoldAndItsNoticesSayWhetherAShimRefused(t *testing.T) {
 		never   []string
 	}{
 		{
-			name: "a_shim_refused", rig: func(t *testing.T) *idleRig { return newLeftPodRig(t, false) }, read: noReaderRead,
-			release: func(rig *idleRig) { rig.w.releaseIdlePods(context.Background()) }, hold: workflow.IdleHoldWorkspaceNoReader,
+			name: "a_shim_refused", rig: leftPodCloseRig, read: noReaderRead,
+			release: func(rig *idleRig) { idlePasses(rig) }, hold: workflow.IdleHoldWorkspaceNoReader,
 			detail: "the role shims of pod " + readerPod + " cannot read the workspace: ",
 			says: []string{readerPod, "The role shims of this pod cannot read the workspace", "older than the read",
 				"Unknown command: workspace-work"},

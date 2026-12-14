@@ -294,9 +294,9 @@ func recordedContractAtOrBelow(n int) int {
 // neither restored nor stripped.
 //
 // It reports what it took off the body beside the body itself. The state's row fills it on the
-// one application it makes, and every other row reports nothing, the record's, the release
-// records', the refusal's and the two registrations' included: the log holds a line for the state
-// alone (recordShaping), so those routes record nothing.
+// one application it makes, and every other row reports nothing, the record's, the refusal's and
+// the two registrations' included: the log holds a line for the state alone (recordShaping), so
+// those routes record nothing.
 func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 	var took tookOff
 	switch id {

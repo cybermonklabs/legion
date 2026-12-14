@@ -195,36 +195,6 @@ func TestNoNewsOnlyStartIsQueuedBehindATaskTheHolderHasNotTaken(t *testing.T) {
 	}
 }
 
-// A claim an idle pod release suspended still holds its role, and the news goes to it: the
-// reconcile queues its news-only start, and the start wakes the claim as any start wakes one,
-// resuming its kept session and handing it the news.
-func TestANewsOnlyStartWakesAClaimAnIdleReleaseSuspended(t *testing.T) {
-	t.Parallel()
-	r := newNewsReconcileRig(t)
-	r.member(reconcileRoot, "", phase.Reviewing)
-	r.told(reconcileRoot, record.AudienceHolder, 4)
-	r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateSuspended, supervise.SuspendedByReleased, 1)
-
-	if err := r.reconcile(0); err != nil {
-		t.Fatalf("reconcile the tree's news: %v", err)
-	}
-	starts := r.newsStarts()
-	if got := startsTo(starts); !reflect.DeepEqual(got, []string{reconcileRoot + "/reviewer@reviewing"}) {
-		t.Fatalf("the news-only starts = %v, want the released reviewer's", got)
-	}
-
-	machine := r.machine(reconcileRoot, claim.RoleReviewer, supervise.StateSuspended, supervise.SuspendedByReleased, 1)
-	if err := r.runner.execute(r.ctx, starts[0].row); err != nil {
-		t.Fatalf("run the news-only start: %v", err)
-	}
-	if resumes := resumesOf(r.rt, machine.Claim().Token); len(resumes) != 1 {
-		t.Fatalf("the start resumed the released reviewer's session %d times, want once", len(resumes))
-	}
-	if _, news := pendingNews(t, machine); !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{heldItem(reconcileRoot, 4)}) {
-		t.Fatalf("the woken reviewer's task carries %+v, want the spec from 4 to 5", news)
-	}
-}
-
 // The root architect is owed its own summary of the tree, and the holder form of each member in
 // accepting it owns: one news-only start carries both, queued once for the tree, and a second run
 // of the reconcile while that start is still to run queues no second.

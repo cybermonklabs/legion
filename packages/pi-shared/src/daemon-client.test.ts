@@ -1811,7 +1811,11 @@ function once<T>(compute: () => T): () => T {
 // entries' alone, with the rows each entry fixture adds over them (`daemonApiRecords`), one row
 // per response schema. This census reads the client's source and fails when either side names an
 // answer the other does not. The two sides are joined by route and by nothing else: no mapping of
-// schema to row id is written here, so neither side can be taught to agree with the other.
+// schema to row id is written here, so neither side can be taught to agree with the other. A row
+// stays in the table once its answer is retired, as every row does, but the record of the build's
+// own contract holds no record of a retired answer (the entry that removed its last route writes
+// it out), and no client of this build parses it, so the census reads the rows that contract
+// records and no other.
 //
 // What the join does not reach. A row carries its id, its routes, its `since` and its `noBody`
 // (the state's row its typed settings keys too, which the settings census below reads), and no
@@ -2011,12 +2015,16 @@ const clientSource = once(() => {
 const clientParseSites = once(() => parseSites(clientSource()));
 
 /** What the table census finds wrong between the client and the table of the build whose daemon
- * API fixtures are `fixtureDir`: each answer the client parses that no row holds, and each row no
- * parse site of the client parses. */
+ * API fixtures are `fixtureDir`: each answer the client parses that no row holds, and each row of
+ * an answer the build's own contract records that no parse site of the client parses. */
 function tableMismatches(fixtureDir: string): string[] {
-  const rows = daemonApiRecords(fixtureDir).answers;
+  const built = daemonApiRecords(fixtureDir);
+  const own = Math.max(...built.records.map((record) => record.contract));
+  const served = new Set(
+    built.records.filter((record) => record.contract === own).map((record) => record.answer)
+  );
   const unmatched = new Map<string, AnswerRow[]>();
-  for (const row of rows) {
+  for (const row of built.answers.filter((row) => served.has(row.id))) {
     const key = answerKey(row.noBody, row.routes);
     unmatched.set(key, [...(unmatched.get(key) ?? []), row]);
   }

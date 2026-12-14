@@ -338,26 +338,17 @@ func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 // Here the child's parent is a child of the root, in implementing. The release of an open child
 // under it holds the parent in awaiting_children (dispatch://INFRA-3320), and that move tells the
 // architect above the child first, with the awaiting-children notice of the parent; the child's
-// start is the one other notice it gets. The parent's architect works, or the idle release took
-// its pod, or it failed. A released claim holds its role (record.HoldsRole), so the first attempt
-// of each notice wakes the pod and waits on its backoff, as on INFRA's daemon (INFRA-4640,
-// INFRA-4318), and the child's start waits behind the parent's earlier notice to the same
-// architect. The child's architect starts while the notices wait, and the attempt after the
-// backoff walks the owner again and finds that architect launching: the notices still go to the
-// parent's architect. A failed claim holds no role, so the notices go on up to the root's
-// architect.
+// start is the one other notice it gets. The parent's architect works, or it failed. A failed
+// claim holds no role, so the notices go on up to the root's architect.
 func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 	t.Parallel()
 	const parent = "LEGION-5"
 	for _, tc := range []struct {
-		name     string
-		state    supervise.ClaimState
-		by       supervise.SuspendSource
-		released bool
-		above    string
+		name  string
+		state supervise.ClaimState
+		above string
 	}{
 		{name: "the parent's architect works", state: supervise.StateWorking, above: parent},
-		{name: "the parent's architect is released", state: supervise.StateSuspended, by: supervise.SuspendedByReleased, released: true, above: parent},
 		{name: "the parent's architect failed", state: supervise.StateFailed, above: doorRoot},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -366,22 +357,18 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 			holdSlot(t, rig.pool, parent)
 			held, _, err := rig.sup.Create(rig.ctx, supervise.Claim{Token: mustClaimToken(t, parent, claim.RoleArchitect), Project: "legion",
 				Tree: doorRoot, Issue: parent, Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1,
-				State: tc.state, SuspendedBy: tc.by, Session: "ses-parent-architect", SessionFile: doorSessionFile("ses-parent-architect")}, "")
+				State: tc.state, Session: "ses-parent-architect", SessionFile: doorSessionFile("ses-parent-architect")}, "")
 			if err != nil {
 				t.Fatalf("create the architect of %s: %v", parent, err)
 			}
-			if got := held.Claim(); got.State != tc.state || got.Released() != tc.released {
-				t.Fatalf("the architect of %s is %s by %s, want %s (released %t)", parent, got.State, got.SuspendedBy, tc.state, tc.released)
+			if got := held.Claim(); got.State != tc.state {
+				t.Fatalf("the architect of %s is %s, want %s", parent, got.State, tc.state)
 			}
 
 			rig.written("release", dispatch.Issue{Key: doorChild, Status: "todo", Title: doorChild, Parent: new(parent), Rank: "V",
 				ResolvedRepo: "acme/widgets", LastSeq: 2})
 			rig.drain()
-			if told := rig.noticesTo(parent); tc.released && len(told) != 0 {
-				t.Fatalf("the released architect of %s was published %+v before its pod came back, want nothing", parent, told)
-			}
-			// The backoff of each notice that woke the parent's pod runs out: the parent's own
-			// awaiting-children notice, and the child's start behind it.
+			// Any notice of the two issues still on its backoff is brought due.
 			if _, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where kind = 'notice' and issue in ($1, $2)`, doorChild, parent); err != nil {
 				t.Fatalf("bring the notices of %s and %s due: %v", doorChild, parent, err)
 			}

@@ -4,31 +4,23 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // These tests make a write that keeps the daemon's record of a paced wake true fail at the real
 // database, on the daemon's own asynchronous path, and read what its retry (writeAgainUntilMade)
-// leaves behind: the stop and the start of a resume's stuck clock (projectPause.writeResumeClock),
-// and the let-out of a held catch-up (catchUpPacing.letOut).
+// leaves behind: the let-out of a held catch-up (catchUpPacing.letOut).
 
 // testWriteRetry is the wait these tests give the retry of a failed wake write in place of the
-// daemon's wakeWriteRetry (projectPause.retry, catchUpPacing.retry), so a retry a test waits for
-// comes within milliseconds rather than fifteen seconds.
+// daemon's wakeWriteRetry (catchUpPacing.retry), so a retry a test waits for comes within
+// milliseconds rather than fifteen seconds.
 const testWriteRetry = 20 * time.Millisecond
 
 // refuseWrites makes pool's database refuse every update of table for which when, a trigger's
@@ -64,161 +56,6 @@ func refuseWrites(t *testing.T, pool *store.Pool, table, when string) (open func
 		if _, err := pool.Exec(ctx, `update `+gate+` set opened = true`); err != nil {
 			t.Fatalf("let the writes of %s through: %v", table, err)
 		}
-	}
-}
-
-// resumeClockWrite is one write of a resume's stuck clock that landed: whether it left the clock
-// stopped (pod_resumes.queued), and the clock it left (clock_at).
-type resumeClockWrite struct {
-	queued bool
-	clock  time.Time
-}
-
-func (w resumeClockWrite) String() string {
-	if w.queued {
-		return "stop"
-	}
-	return "start at " + w.clock.UTC().Format(time.RFC3339Nano)
-}
-
-// recordResumeClockWrites makes pool's database keep each write of a resume's stuck clock that
-// lands, a stop or a start, in a table of its own (resume_clock_writes), which resumeClockWrites
-// reads in the order they landed: the writes of one resume update one row, so a later one waits
-// for the earlier one's commit and takes the higher id. pool must be a database of the test's own
-// (isolatedOutboxPool), since the trigger stays on it.
-func recordResumeClockWrites(t *testing.T, pool *store.Pool) {
-	t.Helper()
-	for _, statement := range []string{
-		`create table resume_clock_writes (id bigserial primary key, queued boolean not null, clock_at timestamptz not null)`,
-		`create function record_resume_clock_write() returns trigger language plpgsql as $$
-			begin insert into resume_clock_writes (queued, clock_at) values (new.queued, new.clock_at); return null; end $$`,
-		`create trigger record_resume_clock_write after update on pod_resumes for each row
-			when (old.queued is distinct from new.queued or old.clock_at is distinct from new.clock_at)
-			execute function record_resume_clock_write()`,
-	} {
-		if _, err := pool.Exec(context.Background(), statement); err != nil {
-			t.Fatalf("record the writes of the stuck clock: %v", err)
-		}
-	}
-}
-
-// resumeClockWrites is every write of a resume's stuck clock that has landed since
-// recordResumeClockWrites, in the order they landed.
-func resumeClockWrites(t *testing.T, pool *store.Pool) []resumeClockWrite {
-	t.Helper()
-	rows, err := pool.Query(context.Background(), `select queued, clock_at from resume_clock_writes order by id`)
-	if err != nil {
-		t.Fatalf("read the writes of the stuck clock: %v", err)
-	}
-	writes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (resumeClockWrite, error) {
-		var write resumeClockWrite
-		err := row.Scan(&write.queued, &write.clock)
-		return write, err
-	})
-	if err != nil {
-		t.Fatalf("read the writes of the stuck clock: %v", err)
-	}
-	return writes
-}
-
-// A paced launch's wait in the queue stops the stuck clock of its role's open resume, and its
-// let-out starts that clock again from the let-out's moment (projectPause.wakeQueued, wakeLetOut):
-// two writes, each on a goroutine of its own, the second waiting for the first, and each made
-// again until it lands (writeResumeClock). Here the database refuses the stop, at its first write
-// and at every retry, until the test lets it through, and the let-out arrives while the stop is
-// still being retried. Nothing lands while the stop is refused; once the database takes it, the
-// stop lands and then the start, so the resume ends with its clock running from the let-out. The
-// stuck warning names it ten minutes after the let-out and not a minute before, and the stranded
-// report's read (strandedReleaseWakes) holds it with its clock at the let-out: the retry has not
-// left the clock stopped, which would take a resume whose role never took its first turn out of
-// both for good.
-//
-// The negative control is the start that does not wait for the write before it (writeResumeClock
-// with its `<-before` dropped): the start lands while the stop is still refused, the stop lands
-// after it and leaves the clock stopped, and the test fails at the start that landed first.
-func TestARefusedStopOfAStuckClockIsRetriedAndLandsBeforeTheLetOutsStart(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	w, pool, logged := wakeRuntime(t)
-	const issue = "LEGION-208"
-	role := claim.RoleImplementer
-	token := mustClaimToken(t, issue, role)
-	// An idle release suspended the implementer, and a wake an hour ago is bringing it back: an
-	// open resume of the pod's newest release, which the stranded report reads.
-	woke := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
-	release, _, err := w.idleStore.RecordPodRelease(ctx, store.PodRelease{Project: "legion", Issue: issue, Generation: 1,
-		Roles: []string{string(role)}, At: woke.Add(-time.Minute)})
-	if err != nil {
-		t.Fatalf("record the pod's release: %v", err)
-	}
-	resume := recordPodWake(t, w.idleStore, store.PodResume{Release: release, Project: "legion", Issue: issue,
-		Role: string(role), Claim: string(token), Kind: pods.WakeDelivery, At: woke})
-	released := supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue, Role: role,
-		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased}
-	recordResumeClockWrites(t, pool)
-	open := refuseWrites(t, pool, "pod_resumes", "new.queued and not old.queued")
-	logs := &syncBuffer{}
-	p := &projectPause{ctx: t.Context(), store: w.idleStore, token: "legion", log: slog.New(slog.NewJSONHandler(logs, nil)),
-		retry: testWriteRetry}
-
-	const stopFailed = "wake: could not stop the stuck clock of its resume; trying again"
-	p.wakeQueued(token, issue, role)
-	testwait.Eventually(t, "the stop's first write to be refused", func() bool { return count(logs, stopFailed) > 0 })
-	letOut := woke.Add(40 * time.Minute)
-	p.wakeLetOut(token, issue, role, letOut)
-	if testwait.Holds(250*time.Millisecond, testwait.Poll, func() bool { return len(resumeClockWrites(t, pool)) > 0 }) {
-		t.Fatalf("writes of the stuck clock landed while its stop was refused: %v; want none: the stop is made again until it lands, and the start waits for it",
-			resumeClockWrites(t, pool))
-	}
-
-	open()
-	writes := testwait.Until(t, "the stop and the start of the stuck clock to land", func() ([]resumeClockWrite, bool) {
-		writes := resumeClockWrites(t, pool)
-		return writes, len(writes) >= 2
-	})
-	if len(writes) != 2 || !writes[0].queued || writes[1].queued || !writes[1].clock.Equal(letOut) {
-		t.Fatalf("the writes of the stuck clock landed as %v; want the stop, then the start at the let-out %s", writes, letOut)
-	}
-	var queued bool
-	var clock time.Time
-	if err := pool.QueryRow(ctx, `select queued, clock_at from pod_resumes where id = $1`, resume).Scan(&queued, &clock); err != nil {
-		t.Fatalf("read the resume's stuck clock: %v", err)
-	}
-	if queued || !clock.Equal(letOut) {
-		t.Fatalf("the resume's clock reads stopped %t at %s; want it running from the let-out %s", queued, clock, letOut)
-	}
-
-	stranded := func(now time.Time) []workflow.ReleasedWake {
-		t.Helper()
-		wakes, err := store.ReadOnly(ctx, pool, "read the stranded wakes", func(ctx context.Context, tx pgx.Tx) ([]workflow.ReleasedWake, error) {
-			return strandedReleaseWakes(ctx, w.idleStore, tx, "legion", []supervise.Claim{released}, now)
-		})
-		if err != nil {
-			t.Fatalf("the stranded read: %v", err)
-		}
-		return wakes
-	}
-	if wakes := stranded(letOut.Add(-time.Minute)); len(wakes) != 0 {
-		t.Fatalf("the stranded read a minute before the let-out = %+v; want none: the resume's clock runs from the let-out", wakes)
-	}
-	due := letOut.Add(workflow.StrandedReleaseWake)
-	if wakes := stranded(due); len(wakes) != 1 || wakes[0].Claim != token || !wakes[0].ClockAt.Equal(letOut) {
-		t.Fatalf("the stranded read ten minutes after the let-out = %+v; want the resume of the %s's claim %s of %s with its clock at %s", wakes, role, token, issue, letOut)
-	}
-	const stuckLine = "has had no first turn"
-	w.warnStuckResumes(ctx, due.Add(-time.Minute))
-	if strings.Contains(logged.String(), stuckLine) {
-		t.Fatalf("the daemon's log = %q; want no stuck warning nine minutes after the let-out", logged)
-	}
-	w.warnStuckResumes(ctx, due)
-	line := logged.String()
-	for _, want := range []string{stuckLine, issue, string(role), "clock=" + letOut.Format(time.RFC3339)} {
-		if !strings.Contains(line, want) {
-			t.Fatalf("the stuck warning = %q; want it to name %q", line, want)
-		}
-	}
-	if !stuckMark(t, pool, resume) {
-		t.Fatal("the resume is not marked stuck ten minutes after the let-out")
 	}
 }
 
