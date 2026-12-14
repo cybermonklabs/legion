@@ -545,8 +545,8 @@ func (e *Engine) checkPathsAtClose(ctx context.Context, tx pgx.Tx, merges []*rec
 // mergesOfRun is each merge of issue's set that the record admits as a merge of its run, the
 // issue's own first and then the set's in its order (pullRequestSet), and the row the issue's merge
 // snapshot names (snapshotRow), nil for none. A merge counts where GitHub made it in the run
-// (madeInRun), and a merge of another pull request of the set only where it went into no other
-// issue's branch (record.PullRequest.MergedIntoIssueBase) and is no other task's. Where none counts,
+// (madeInRun), and a merge of another pull request of the set only where it is a merge of the
+// issue (record.IssueMerged) and is no other task's. Where none counts,
 // the merge the snapshot names, while the record holds its row merged, is the run's one merge
 // (heldSnapshotMerge), whose reader names the caller in its log line. Each merge it answers opens a
 // production check of its own (the leave, openChecksInVerifying), and the newest of them is the
@@ -572,7 +572,7 @@ func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	for at := range set {
 		pr := &set[at]
 		otherTask := pr.Task != "" && (own == nil || pr.Task != own.Task)
-		if pr.State != record.PullRequestMerged || pr.MergedIntoIssueBase || otherTask || own != nil && e.samePullRequest(*own, *pr) ||
+		if !record.IssueMerged(pr) || otherTask || own != nil && e.samePullRequest(*own, *pr) ||
 			!madeInRun(pr, false, issue, run) {
 			continue
 		}
@@ -738,8 +738,9 @@ func (e *Engine) openChecksIfMerged(ctx context.Context, tx pgx.Tx, issue record
 // names the merge that replaced it (openCheck, closeEarlierChecks). Each merge's check path can use
 // that merge or, for a stacked merge of the issue's own, a later merge of the base that carries the
 // change out of other issues' branches (checkPathsAtClose). A wait or a missing path opens no
-// check, so it replaces none. A stacked merge (record.PullRequest.MergedIntoIssueBase) is no merge
-// of the issue, so it is never read as the issue's merge (mergeOf): only its check path is read.
+// check, so it replaces none. A merge into another issue's branch
+// (record.PullRequest.MergedIntoIssueBase) is checked on the merge that carried it on, never on
+// itself (mergeOf): only its check path is read.
 // A root whose tree an operator holds leaves through leaveUnderOperator, which skips
 // openChecksIfMerged. A check kept for replacement stays open in that branch.
 //
@@ -896,7 +897,7 @@ func (e *Engine) reenterVerifying(ctx context.Context, tx pgx.Tx, issue record.I
 // closeAwaitingMerge takes the merge of merged, which waited on a pull request of its set.
 func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged record.Issue, applied *record.PullRequest, why string) (judgedMerge, error) {
 	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, merged.Key)
-	if err != nil || pr == nil || pr.State != record.PullRequestMerged || pr.MergedIntoIssueBase {
+	if err != nil || pr == nil || !record.IssueMerged(pr) {
 		return judgedMerge{}, err
 	}
 	s, err := pullRequestScope(ctx, e.store, tx, merged, *pr)

@@ -297,6 +297,19 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 				f.Production = append([]ProductionCheck{*cwProduction(cwGeneration, cwEarlierSHA, "")}, f.Production...)
 			}),
 			want: CloseWait{Production: ProductionOpen}},
+		{name: "row 8: a merge into an ancestor's branch counts the recorded check of the merge that carried it on",
+			facts: with(passing(allPass), func(f *CloseFacts) {
+				f.Stacked, f.Carried = true, Merge{Number: 9, SHA: cwLaterSHA, Repo: cwRepo, Base: "main"}
+				f.Production = []ProductionCheck{*cwProduction(cwGeneration, cwLaterSHA, CheckRecorded)}
+			})},
+		{name: "row 8: a merge into an ancestor's branch reads no check of its own merge commit",
+			facts: with(passing(allPass), func(f *CloseFacts) {
+				f.Stacked, f.Carried = true, Merge{Number: 9, SHA: cwLaterSHA, Repo: cwRepo, Base: "main"}
+			}),
+			want: CloseWait{Production: ProductionOpening}},
+		{name: "row 8: a merge into an ancestor's branch whose carrying merge is owed waits for its check to open",
+			facts: with(passing(allPass), func(f *CloseFacts) { f.Stacked = true }),
+			want:  CloseWait{Production: ProductionOpening}},
 		{name: "row 9: no production check run and no Verification document",
 			facts: with(passing(CheckReadAnswer{Results: dispatch.IssueResults{Issue: "ACME-1"}}), func(f *CloseFacts) {
 				f.Production, f.ProductionOn = nil, false

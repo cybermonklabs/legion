@@ -489,7 +489,7 @@ func TestTheNoticeOfATodoUnderAnAcceptedAncestorNamesTheHeadItsLastStepPassed(t 
 }
 
 // Notices and refusals over children include the rule for ending a child (record.EndChildRule);
-// all but the children-first notice also include record.StatusNotTakenYet.
+// all but the children-first and pr-merged-into-base notices also include record.StatusNotTakenYet.
 func TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -519,7 +519,7 @@ func TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite(t *testing.T) {
 			}
 			return result.Refusal.Message
 		}},
-		{"pr-merged into a stacked base", true, func(*testing.T) string {
+		{"pr-merged into a stacked base", false, func(*testing.T) string {
 			return otherIssueBaseReason(record.Issue{Key: "LEGION-209", Tree: "LEGION-208", DefaultBranch: "main"},
 				&record.PullRequest{Number: 41, Base: "legion/LEGION-208"}, stackedCheckPath{waitFor: "legion/LEGION-208"}, true)
 		}},

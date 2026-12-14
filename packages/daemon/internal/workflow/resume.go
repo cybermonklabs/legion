@@ -455,8 +455,8 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 // boot's fact (AwaitBoot); the boot moves it into verifying, whose close waits for those issues as
 // a term (closeMerged; D16, door 4). Each is re-read before its move: a child's close may have
 // moved the merged issues above it. An issue it moves is told close-waits once, at that move. The
-// sweep skips merges recorded as merges into the branches of other issues' pull requests
-// (record.PullRequest.MergedIntoIssueBase), and moves nothing of an issue whose merge a pull
+// sweep skips merges into the branches of other issues' pull requests that are no merge of the
+// issue (record.MergedIntoIssueBranch), and moves nothing of an issue whose merge a pull
 // request of its set still holds (closeMerged, dispatch://INFRA-5910 D4). Then it reads again,
 // completes the merge snapshot of each issue in verifying whose snapshot is not complete
 // (record.Merge.Complete) from its merged row (completeSnapshotFromRow), since a release before
@@ -489,7 +489,7 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 			}
 			continue
 		}
-		if pr.MergedIntoIssueBase {
+		if !record.IssueMerged(pr) {
 			continue
 		}
 		s, err := pullRequestScope(ctx, e.store, tx, *issue, *pr)

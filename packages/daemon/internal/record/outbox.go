@@ -4946,7 +4946,9 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 //
 // `pr-merged-into-base` is written by workflow's merged when an issue's pull request merges
 // into a non-default branch recorded as the head of another issue's pull request
-// in the same project and repository. The merge of the issue's own pull request closes no issue
+// in the same project and repository, and the merge is no merge of the issue
+// (MergedIntoIssueBranch): a task's own merge into the branch of an issue above it is the task's
+// merge and tells nobody this. The merge of the issue's own pull request closes no issue
 // and moves no phase; the merge of a pull request the issue links holds its close no longer, so
 // the close is judged again (dispatch://INFRA-5910 D4). The notice tells the architect
 // above a child, or a root's own architect, what the merge means for the issue and its production

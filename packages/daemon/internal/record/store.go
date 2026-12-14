@@ -2062,8 +2062,8 @@ func rankOwnRows(rows []pullRequestRow, match func(pullRequestRow) bool) int {
 // second pull request of the branch, onto a base of its own, while the task's own
 // stands open is no merge of the task (workflow's mergedNotOwn). A row whose base the record does
 // not hold follows none, since nothing says the two share a base. A merge into another issue's
-// branch (PullRequest.MergedIntoIssueBase) is no merge of the issue, whose work a later pull
-// request may still carry, so no row follows it.
+// branch that is no merge of the issue (MergedIntoIssueBranch), whose work a later pull
+// request may still carry, is followed by no row.
 func followsMerge(rows []pullRequestRow, match func(pullRequestRow) bool, row *pullRequestRow) bool {
 	if row.State != PullRequestOpen || row.Base == "" {
 		return false
@@ -4281,8 +4281,8 @@ func notOpen(where string) string {
 //
 // Before the delete it locks those rows and saves, of each issue among them, the merge of one
 // merged row as the issue's snapshot (putMergeSnapshot): the row's number, repository, merge
-// commit, base, final head and merged_at. A row whose merge went into another issue's branch
-// (PullRequest.MergedIntoIssueBase) is no merge of the issue and is never saved: only its clock is
+// commit, base, final head and merged_at. A merge into another issue's branch that is no merge of
+// the issue (MergedIntoIssueBranch) is never saved: only its clock is
 // kept. Every row of the issue stands until the delete, and PutMergeSnapshot lets any merged row's
 // merge replace a snapshot of another, so a save of each would keep whichever the read gave last,
 // in an order nothing fixes. The one row saved is the same in any order (clearedMerge): the newest
@@ -4337,7 +4337,7 @@ func (s *Postgres) clearPullRequests(ctx context.Context, tx pgx.Tx, selects, de
 			rows.Close()
 			return fmt.Errorf("%s: read the pull requests to delete: %w", describe, err)
 		}
-		if pr.State != PullRequestMerged || pr.MergedIntoIssueBase {
+		if !IssueMerged(pr) {
 			continue
 		}
 		pr.MergedAt, row.generation = utcOrZero(mergedAt), uint64(current)

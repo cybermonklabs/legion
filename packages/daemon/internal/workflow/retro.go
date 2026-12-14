@@ -576,8 +576,8 @@ func retroMergedTask(stood record.Issue, at Standing) string {
 }
 
 // retroStackedMergeTask is the task of the retro beside the merge of stood's issue (retroTask)
-// where its pull request already merged into another Legion issue's branch
-// (record.MergedInMerging, record.PullRequest.MergedIntoIssueBase): no merger starts, the issue is
+// where its pull request already merged into another Legion issue's branch as no merge of the issue
+// (record.MergedInMerging, record.MergedIntoIssueBranch): no merger starts, the issue is
 // not closed and stays in merging until a person writes done, for a root (claim.IsTreeRoot), whose
 // close `close_root` refuses once its phase has started, as otherIssueBaseReason tells its
 // architect, or until a person or its architect writes done, for a child; and the retro moves it

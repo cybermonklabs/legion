@@ -377,8 +377,8 @@ func (e *Engine) childrenHolding(ctx context.Context, tx pgx.Tx, issue record.Is
 
 // childrenHoldingStart is R9's guard on a start of to whatever issue stands in: the open Dispatch
 // children of issue that hold it, none where to is no phase of planning through accepting or the
-// pull request has merged. A merge into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase) is no merge of the issue, so its children hold the start
+// pull request has merged. A merge into another issue's branch that is no merge of the issue
+// (record.MergedIntoIssueBranch) leaves its children holding the start
 // as an unmerged issue's do. The guard of a move between phases reads it after the phase the issue
 // leaves (childrenHolding); a start of a task's step reads it alone (childrenHoldingTaskStart),
 // since that start is raised whatever place the task stood at.
@@ -600,8 +600,8 @@ func awaitingChildrenNotice(parent string, from phase.Phase, hold childrenHold, 
 // again. So is a parent that waits on its children already, wherever another task's work puts it:
 // its wait holds the start of its one owner (record.ChildrenWait.Owner), and no other task's work
 // is stopped for it (childrenHoldingStart). So is a parent whose pull request has merged, whose
-// worker R9 leaves unmessaged, but for a merge into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase), no merge of the parent, which stops it as an unmerged
+// worker R9 leaves unmessaged, but for a merge into another issue's branch that is no merge of the
+// parent (record.MergedIntoIssueBranch), which stops it as an unmerged
 // parent is stopped.
 //
 // So is a parent whose phase's role stands on an entry a move out of retro or merging raised
@@ -841,8 +841,8 @@ func undeliveredStart(issue record.Issue, at phase.Phase, role claim.Role, owed 
 //     the implementer merges forward once GitHub reads the pull request CONFLICTING (R10).
 //   - A parent whose pull request merged during the wait goes back to the very start it held, on
 //     the task it held, and keeps today's path for a merged pull request from there: the return
-//     starts what a move into that phase starts (start). A merge into another issue's branch
-//     (record.PullRequest.MergedIntoIssueBase) is no merge of the parent, which comes back as an
+//     starts what a move into that phase starts (start). A merge into another issue's branch that
+//     is no merge of the parent (record.MergedIntoIssueBranch) brings it back as an
 //     unmerged parent does. A held accepting goes back to accepting, where no worker starts: a
 //     child's own architect whose claim failed is started again (reviveArchitect), as at every
 //     phase start of a child, and the accepting step starts under the architect that owns the
@@ -1118,8 +1118,8 @@ func (e *Engine) returnTask(ctx context.Context, tx pgx.Tx, held record.Children
 // merged, each with that pull request, in the order the wait recorded them: the words with which a
 // task the return starts names the children that merged during the wait, "" where none did. A
 // child the daemon holds no record of, one that left the workflow another way, one whose pull
-// request did not merge and one whose pull request merged into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase), which is no merge of the child, is no child that merged.
+// request did not merge and one whose merge into another issue's branch is no merge of the child
+// (record.MergedIntoIssueBranch) is no child that merged.
 func (e *Engine) mergedChildren(ctx context.Context, tx pgx.Tx, parent string, children []string) (string, error) {
 	if len(children) == 0 {
 		return "", nil

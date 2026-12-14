@@ -27,6 +27,12 @@ type CloseFacts struct {
 	// Merge is the issue's newest merge, from its own row (Issue.Merge); zero before its first
 	// merge. Unscoped checks retain this snapshot; scoped checks select from Merges.
 	Merge Merge
+	// Stacked says the pull request Merge names went into another issue's branch
+	// (PullRequest.MergedIntoIssueBase), as a task's own merge into the branch of an issue above it
+	// does, so its change reaches the default branch only through a later merge. Carried is that
+	// later merge, zero while it is owed: the production term counts its check in place of Merge's.
+	Stacked bool
+	Carried Merge
 	// Merges are the merged pull requests of this issue's actual set, not another issue's.
 	// Scoped checks select their repository's newest merge independently of Merge.
 	Merges  []Merge
@@ -529,7 +535,7 @@ func (f CloseFacts) checkAtMergeHead(check dispatch.CheckBlock, atMergeHead *dis
 // otherwise. Once it opens, an open check, a not_run and a defect each still hold the close.
 // The check of the newest merge is the one ProductionCheck.CountsFor reads, which the workflow's
 // opening of a check in verifying reads too, so the term never waits for an opening that passes
-// over it.
+// over it. For a stacked Merge the check is Carried's (CheckedMerge).
 func productionTerm(f CloseFacts) string {
 	if !f.ProductionOn {
 		return ""
@@ -540,7 +546,7 @@ func productionTerm(f CloseFacts) string {
 		if check.Generation == 0 || check.Generation != f.Generation {
 			continue
 		}
-		newest = newest || check.CountsFor(f.Generation, f.Merge)
+		newest = newest || check.CountsFor(f.Generation, f.CheckedMerge())
 		if holds == "" {
 			holds = ProductionCheckState(check)
 		}
@@ -552,6 +558,15 @@ func productionTerm(f CloseFacts) string {
 		return ProductionOpening
 	}
 	return holds
+}
+
+// CheckedMerge is the merge whose production check the close counts: Carried for a stacked Merge,
+// and Merge otherwise.
+func (f CloseFacts) CheckedMerge() Merge {
+	if f.Stacked {
+		return f.Carried
+	}
+	return f.Merge
 }
 
 // ProductionCheckState is how a check holds the close, or "" once it passes.
