@@ -369,6 +369,35 @@ func TestEverySendOfTheTaskThatCarriedTheStartCommandCarriesItAgain(t *testing.T
 	}
 }
 
+// The task whose acknowledged prompt carried the start command keeps carrying it across a relaunch
+// (keepCarried): its process dies before any turn of it, a turn of another task of the generation
+// raises the issue's mark meanwhile, and the relaunched process is sent the task with the command,
+// which no role read.
+func TestATaskWhoseAcknowledgedPromptCarriedTheStartCommandCarriesItAcrossARelaunch(t *testing.T) {
+	mark := &branchMark{}
+	h := markedHarness(t, queuedClaim(), mark)
+	h.must(nextChangeTask())
+	if first := h.wantPrompts(1)[0]; !opensWith(first.Message, startCommand) {
+		t.Fatalf("the first send was %q, want it to open with %s", first.Message, startCommand)
+	}
+	generation := h.claimOf(h.m).Generation
+	mark.generation = 6
+	h.dies()
+	h.settle(h.m)
+	if now := h.claimOf(h.m).Generation; now == generation {
+		t.Fatalf("the death left the claim at generation %d, want a relaunch", now)
+	}
+	h.reach(StateReady)
+
+	prompts := h.prompts()
+	if len(prompts) < 2 {
+		t.Fatalf("prompts %+v, want the task sent again to the relaunched process", prompts)
+	}
+	if again := prompts[len(prompts)-1]; !opensWith(again.Message, startCommand) || !strings.HasSuffix(again.Message, "implement the next change") {
+		t.Fatalf("the task went to the relaunched process as %q, want it to open with %s", again.Message, startCommand)
+	}
+}
+
 // A task that takes the place of the task that carried the start command, before any turn of that
 // task began, carries the command itself: no role read it, so the issue's mark does not stand.
 func TestATaskInThePlaceOfACarriedTaskNoTurnReadCarriesTheStartCommand(t *testing.T) {
