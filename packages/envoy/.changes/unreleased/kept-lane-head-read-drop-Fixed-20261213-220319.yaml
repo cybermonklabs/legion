@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  A kept-lane handover whose read of a role's kept lane met a NATS reconnect sends the read again
-  once the connection is back, as its lookup of the role's lanes already did. It no longer waits a
-  second before reading again, and a listener stopped in that second no longer logs
-  `listener kept role drain failed` at ERROR with `bus: NATS is reconnecting` on its way down.
-time: 2026-12-13T22:03:19Z
-custom:
-    Issue: kept-lane-head-read-drop

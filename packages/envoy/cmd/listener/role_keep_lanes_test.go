@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -396,59 +395,6 @@ func TestAKeptLaneLookupThatFailsOtherwiseIsNotSentAgain(t *testing.T) {
 	relay.mu.Unlock()
 	if !errors.Is(result.err, natsgo.ErrStreamNotFound) || attempts != 1 {
 		t.Fatalf("lookup of missing stream = %v after %d attempts; want stream-not-found after one attempt", result.err, attempts)
-	}
-}
-
-// A lane-head read whose connection drops under it is sent again on the connection that comes
-// back, at once, as the lookup is (TestAKeptLaneLookupLostWithItsConnectionIsSentAgain): the drop
-// says nothing about the lane. The relay holds the read and every byte after it on that link, its
-// flush's PING among them, so the drop fails the read as `bus: NATS is reconnecting` and not as a
-// request lost with its connection. A claimed role's handover that waited out its first retry
-// pause after such a read would, for a listener stopped inside that pause, report the drop at
-// Error (`listener kept role drain failed`) on the listener's way down.
-func TestAKeptLaneHeadReadLostWithItsConnectionIsSentAgain(t *testing.T) {
-	t.Parallel()
-	uri := testnats.URL(t)
-	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, uri))
-	const (
-		role   = "head-read-reconnect"
-		holder = "ses_head_read_reconnect"
-	)
-	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
-	keys := lane.keep(t, role, "head-read-reconnect", 1)
-	claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
-
-	relay := startListenerRelay(t, uri)
-	relayed, err := bus.Connect([]string{relay.relayed}, bus.WithPromptReconnect())
-	if err != nil {
-		t.Fatalf("connect through the relay: %v", err)
-	}
-	t.Cleanup(relayed.Close)
-	// The handover's pauses run on clk, which nothing moves: a handover that pauses stays paused.
-	clk := clocktest.New(time.Now())
-	cfg := *lane.deps.delivery
-	cfg.client = relayed
-	cfg.clock = clk
-	relay.arm(`"last_by_subj":"`+bus.KeptRoleSubject(role)+`"`, 1)
-	ctx, stop := context.WithCancel(testwait.Context(t))
-	defer stop()
-	ended := startDrain(ctx, cfg, role, time.Now)
-	testwait.Receive(t, "the lane-head read to reach the relay", relay.swallowed)
-	relay.drop()
-
-	end := endedOrPaused(t, clk, roleKeepDrainRetryPause, ended)
-	if end.paused {
-		// The listener's stop cancels its handovers (roleKeepGuards.end).
-		stop()
-		err := testwait.Receive(t, "the paused handover to end at the stop", ended)
-		t.Fatalf("the handover of role %s waited out a retry pause of %s after the read its connection dropped under, and the stop inside that pause reported %v; want the read sent again once the connection is back:\n%s",
-			role, roleKeepDrainRetryPause, err, harness.logs.String())
-	}
-	if end.err != nil {
-		t.Fatalf("the handover of role %s reported %v; want none:\n%s", role, end.err, harness.logs.String())
-	}
-	if handed := lane.keys(); !slices.Equal(handed, keys) {
-		t.Fatalf("the handover forwarded %v, want %v: the read sent again answered with the copy the lane holds:\n%s", handed, keys, harness.logs.String())
 	}
 }
 

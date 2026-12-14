@@ -45,14 +45,18 @@ func (l keptLane) cursorSubject() string {
 }
 
 // keptRoleLanes lists the default lane followed by the existing keep-time lanes in keep-time
-// order. Discovery is bounded by roleKeepDrainWindow on the listener's clock, and a lookup whose
-// connection dropped under it is sent again at once (readAgainAfterDrop). The default lane is
-// returned even if discovery fails.
+// order. Discovery is bounded by roleKeepDrainWindow on the listener's clock. The default lane
+// is returned even if discovery fails.
 func keptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) ([]keptLane, error) {
 	readCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepDrainWindow)
-	subjects, err := readAgainAfterDrop(readCtx, func() (map[string]uint64, error) {
-		return cfg.client.KeptRoleForLaneSubjects(readCtx, role)
-	})
+	var subjects map[string]uint64
+	var err error
+	for {
+		subjects, err = cfg.client.KeptRoleForLaneSubjects(readCtx, role)
+		if !errors.Is(err, bus.ErrRequestLostWithConnection) || readCtx.Err() != nil {
+			break
+		}
+	}
 	cancel()
 	lanes := make([]keptLane, 1, 1+len(subjects))
 	lanes[0].role = role
@@ -64,22 +68,6 @@ func keptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, role 
 	}
 	slices.SortFunc(lanes[1:], func(a, b keptLane) int { return cmp.Compare(a.keepFor, b.keepFor) })
 	return lanes, err
-}
-
-// readAgainAfterDrop makes read, a read of a role's kept lanes that a handover makes within ctx,
-// and makes it again at once each time it brought no answer because its connection dropped under
-// it (unanswered: bus.ErrReconnecting or bus.ErrRequestLostWithConnection) while ctx is still
-// open. A drop says nothing about the lane, and the bus sends a request only once its connection is
-// back, so no read goes out while the connection is down, and none waits out a retry pause the drop
-// did not earn (keptLaneHandover.retry). A read that failed otherwise, or whose ctx ended, is
-// returned as it is.
-func readAgainAfterDrop[T any](ctx context.Context, read func() (T, error)) (T, error) {
-	for {
-		value, err := read()
-		if !unanswered(err) || ctx.Err() != nil {
-			return value, err
-		}
-	}
 }
 
 // handOverKeptRole discovers and walks the role's lanes under the guard its caller holds.
@@ -282,12 +270,9 @@ func (e *keptRoleDrainError) Unwrap() []error {
 // as soon as the client records the refusal (sendStored), not when its publish's wait ends. A walk
 // whose read of the role's claim record did not answer is a walk that failed (roleKeepDrainHolds),
 // so the pass after its pause resolves the holder again rather than forwarding on a claim no read
-// answered. A lane-head read whose connection dropped under it is not waited out: it is sent
-// again at once on the connection that comes back, within the read's own bound, as the lookup of
-// the role's lanes is (readAgainAfterDrop). A read that did not answer otherwise - the lane head's,
-// on whichever pass it was made, or the holder's resolution behind one - says nothing about the
-// holder, so the role's claim record decides whether the handover reads again (retry,
-// readRoleClaimHolder): a record naming a
+// answered. A read that did not answer - the lane head's, on whichever pass it was made, or the
+// holder's resolution behind one - says nothing about the holder, so the role's claim record
+// decides whether the handover reads again (retry, readRoleClaimHolder): a record naming a
 // session, live or lapsed, is a lane
 // whose copies have a holder waiting, so the read is waited out the same way, on any pass
 // including the first, and its failure is carried out too, which lifts a handover that ends still
@@ -428,9 +413,7 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 	// and so is what the pass before this one found.
 	s.readErr, s.read, s.outcome = nil, "", keptRoleHandover{}
 	headCtx, cancelHead := context.WithTimeout(ctx, keptLaneHeadReadBound())
-	head, headErr := readAgainAfterDrop(headCtx, func() (keptLaneHead, error) {
-		return readKeptLaneHead(headCtx, cfg.client, s.lane)
-	})
+	head, headErr := readKeptLaneHead(headCtx, cfg.client, s.lane)
 	cancelHead()
 	if headErr != nil {
 		return !s.retry(ctx, "listener kept role message could not read the role's kept lane", keptLaneHeadReadBound(), headErr)
