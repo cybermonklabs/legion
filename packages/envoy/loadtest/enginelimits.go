@@ -133,7 +133,10 @@ type elFile struct {
 	ControlBefore string        `json:"control_before,omitempty"`
 	OverLimit     []elOverLimit `json:"over_limit"`
 	Routes        []elRouteCost `json:"routes,omitempty"`
-	Unfinished    string        `json:"unfinished,omitempty"`
+	// RouteTexts are the texts the route drive sends cut to a JSON body's limit, with their own
+	// bytes, which are not their route document's.
+	RouteTexts []elRouteText `json:"route_texts,omitempty"`
+	Unfinished string        `json:"unfinished,omitempty"`
 }
 
 // elDocument is a document the drive generated: its name, its bytes and their sha256.
@@ -296,6 +299,9 @@ func runEngineLimits(args []string) error {
 			err = fmt.Errorf("the traced round of %s read no engine calls: %s", trace.Doc, trace.Error)
 		}
 	}
+	if amiss := elRoutesAmiss(r.file.Routes); len(amiss) > 0 && err == nil {
+		err = fmt.Errorf("route requests were not answered as asked, so their rows measure no answer: %s", strings.Join(amiss, "; "))
+	}
 	return err
 }
 
@@ -313,6 +319,18 @@ func elDocumentRowsAmiss(summaries []elSummary) []string {
 			continue
 		}
 		amiss = append(amiss, fmt.Sprintf("%s on %s: %d of %d failed, %d stored off size", s.Op, s.Doc, s.Failures, s.N, s.OffSize))
+	}
+	return amiss
+}
+
+// elRoutesAmiss names each route row that counts a request not answered as asked.
+func elRoutesAmiss(routes []elRouteCost) []string {
+	var amiss []string
+	for _, c := range routes {
+		if c.Failures > 0 {
+			amiss = append(amiss, fmt.Sprintf("%s (%s) on %s: %d of %d failed, first %d %s, then %v", c.Route, c.Variant, c.Doc,
+				c.Failures, 1+c.N*c.Repeats, c.First.Status, c.First.Note, c.Statuses))
+		}
 	}
 	return amiss
 }
@@ -1035,7 +1053,7 @@ func elMarkdown(f elFile) string {
 		elEngineCallsMarkdown(&b, f.EngineTraces, f.EngineCalls)
 	}
 	if len(f.Routes) > 0 {
-		elRoutesMarkdown(&b, f.Routes)
+		elRoutesMarkdown(&b, f.Routes, f.RouteTexts)
 	}
 	if len(f.OverLimit) > 0 {
 		fmt.Fprintf(&b, "\n## Inputs past the limits\n\nControl read before the inputs: %q.\n\n", f.ControlBefore)

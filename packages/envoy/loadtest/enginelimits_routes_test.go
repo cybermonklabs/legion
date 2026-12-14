@@ -3,15 +3,18 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -301,6 +304,112 @@ func TestARouteDocumentAtTheLimitFitsEveryJSONBody(t *testing.T) {
 		if !strings.HasPrefix(row.Route, "GET ") && (row.First.Status != http.StatusOK || row.Statuses["200"] != row.N*row.Repeats) {
 			t.Errorf("%s answered first %d and %v, want every write taken", row.Route, row.First.Status, row.Statuses)
 		}
+	}
+}
+
+// TestARefusedRouteRequestIsAFailureAndNoTime: a route request refused, as the 413 of a body past
+// Dispatch's limit is, counts as a failure apart from the requests answered: its fast refusal
+// enters no elapsed percentile, its batch gives no CPU per request, and the run names the route.
+// A route whose answer is what it measures, a path no route serves, fails on none of its 404s.
+func TestARefusedRouteRequestIsAFailureAndNoTime(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch i := req.URL.Query().Get("i"); {
+		case req.URL.Path == "/api/v1/engine-limits/unmatched":
+			http.NotFound(w, req)
+		case i == "3" || i == "4":
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			_, _ = io.WriteString(w, `{"code":"REQUEST_TOO_LARGE"}`)
+		default:
+			time.Sleep(40 * time.Millisecond)
+			_, _ = io.WriteString(w, `{"key":"ELM-2"}`)
+		}
+	}))
+	defer server.Close()
+	r := &elRun{base: server.URL, client: server.Client(), pid: os.Getpid(), lg: log.New(io.Discard, "", 0)}
+	doc := elDocument{Name: "routes-1048576", Bytes: 1048576}
+	r.routeCost(context.Background(), doc, elRoute{"POST /api/v1/issues", "generated spec", func(ctx context.Context, i int) elAnswer {
+		return r.request(ctx, http.MethodPost, "/api/v1/issues?i="+strconv.Itoa(i), "", map[string]string{"spec": "x"}, nil)
+	}}, 2, 2)
+	r.routeCost(context.Background(), doc, elRoute{"GET unmatched", "a path no route serves", func(ctx context.Context, _ int) elAnswer {
+		return r.request(ctx, http.MethodGet, "/api/v1/engine-limits/unmatched", "person-0", nil, nil)
+	}}, 2, 1)
+	refused, unmatched := r.file.Routes[0], r.file.Routes[1]
+	if refused.Failures != 2 || refused.First.Status != http.StatusOK || refused.Statuses["200"] != 2 {
+		t.Errorf("the refused route counted %d failures, a first %d and answers %v; want 2 failures, a first 200 and two 200",
+			refused.Failures, refused.First.Status, refused.Statuses)
+	}
+	if refused.ElapsedP50 < 40 {
+		t.Errorf("the refused route's p50 is %.1f ms; want at least an answered request's 40 ms, its refusals untimed", refused.ElapsedP50)
+	}
+	if len(refused.Batches) != 2 || refused.Batches[0].CPUPerRequestMs == nil || refused.Batches[1].CPUPerRequestMs != nil {
+		t.Errorf("the refused route's batches %+v; want the answered batch's CPU read and the refused batch's none", refused.Batches)
+	}
+	if unmatched.Failures != 0 || unmatched.Statuses["404"] != 2 {
+		t.Errorf("the unmatched route counted %d failures and answers %v; want none and two 404", unmatched.Failures, unmatched.Statuses)
+	}
+	amiss := elRoutesAmiss(r.file.Routes)
+	if len(amiss) != 1 || !strings.HasPrefix(amiss[0], "POST /api/v1/issues (generated spec) on routes-1048576: 2 of 5 failed") {
+		t.Errorf("the run names %q; want the refused route alone, 2 of its 5 requests failed", amiss)
+	}
+}
+
+// TestACutTextsRowsCarryItsOwnBytes: at the document limit the priority description, a child
+// issue's spec and the handoff note are texts cut to fit their request bodies, so the run records
+// each with the bytes Dispatch received, and their rows give those bytes, never the 1,048,576 of
+// the route document, which the rows of the spec keep.
+func TestACutTextsRowsCarryItsOwnBytes(t *testing.T) {
+	var description, child, note, priorityBody, childBody, noteBody int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		body, _ := io.ReadAll(req.Body)
+		var input struct {
+			Title       string `json:"title"`
+			Spec        string `json:"spec"`
+			Description string `json:"description"`
+			Body        string `json:"body"`
+		}
+		_ = json.Unmarshal(body, &input)
+		switch {
+		case req.Method == http.MethodPost && req.URL.Path == "/api/v1/priorities":
+			description, priorityBody = len(input.Description), len(body)
+		case req.Method == http.MethodPost && req.URL.Path == "/api/v1/issues" && strings.Contains(input.Title, " child "):
+			child, childBody = len(input.Spec), max(childBody, len(body))
+		case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/handoffs/implement") && note == 0:
+			var handed struct {
+				Note string `json:"note"`
+			}
+			_ = json.Unmarshal([]byte(input.Body), &handed)
+			note, noteBody = len(handed.Note), len(body)
+		}
+		elRouteFake(w, req, body)
+	}))
+	defer server.Close()
+	r := &elRun{base: server.URL, client: server.Client(), project: "ELM", lg: log.New(io.Discard, "", 0)}
+	if err := r.routeDocument(context.Background(), elDocumentLimit, 1, 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	if description == 0 || description >= elDocumentLimit || child == 0 || child >= elDocumentLimit || note == 0 || note >= elDocumentLimit {
+		t.Fatalf("Dispatch received a description of %d bytes, a child spec of %d and a handoff note of %d; want each cut below %d",
+			description, child, note, elDocumentLimit)
+	}
+	want := []elRouteText{
+		{Doc: "routes-1048576", Use: "priority description", TextBytes: description, BodyBytes: priorityBody},
+		{Doc: "routes-1048576", Use: "handoff note", TextBytes: note, BodyBytes: noteBody},
+		{Doc: "routes-1048576", Use: "child issue spec", TextBytes: child, BodyBytes: childBody},
+	}
+	if !slices.Equal(r.file.RouteTexts, want) {
+		t.Errorf("the run recorded the cut texts %+v; want %+v", r.file.RouteTexts, want)
+	}
+	rows := map[string]int{"GET /api/v1/priorities": description, "GET /api/v1/handoffs/{id}": note,
+		"GET /api/v1/issues/{key}/handoffs/{phase}/latest": note, "POST /api/v1/issues": child,
+		"GET /api/v1/artifacts/{id}/text": elDocumentLimit, "POST /api/v1/issues/{key}/artifacts": elDocumentLimit}
+	for _, row := range r.file.Routes {
+		if bytes, ok := rows[row.Route]; ok && row.Bytes != bytes {
+			t.Errorf("the row of %s gives %d bytes, want %d", row.Route, row.Bytes, bytes)
+		}
+	}
+	line := fmt.Sprintf("| routes-1048576 | priority description | %d | %d |", description, priorityBody)
+	if markdown := elMarkdown(r.file); !strings.Contains(markdown, line) {
+		t.Errorf("ENGINE-LIMITS.md holds no row %q", line)
 	}
 }
 

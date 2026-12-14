@@ -193,8 +193,9 @@ func (r *elRun) routeWrites(ctx context.Context, doc elDocument, text, childSpec
 			return map[string]any{"actor": actor, "attempt": 1, "body": elCommentBody(doc.Issue, i)}
 		})},
 	}
+	cut := map[string]int{"POST /api/v1/issues": len(childSpec)}
 	for _, route := range routes {
-		r.routeCost(ctx, doc, route, n, repeats)
+		r.routeCost(ctx, elRouteDoc(doc, route.route, cut), route, n, repeats)
 	}
 	return nil
 }

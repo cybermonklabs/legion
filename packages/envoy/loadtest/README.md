@@ -1060,8 +1060,10 @@ So a route's CPU per request is the least batch's, beside the median and each ba
 The drive also reads `envoy_dispatch_markdown_engine_calls` from Dispatch's own `GET /metrics`, around the first request and after each request of every batch.
 It records the first request's engine calls, each later request's calls, each batch's mean, and the least batch's mean, which holds a route's own calls since they are in every batch.
 A build with no engine writes no sample, so its counts are absent rather than 0.
+A request a route is to have answered and was not (any answer but a 2xx, the live socket's 101 or a tagged poll's 304, save on the unmatched path and the unserved route, whose answer is what they measure) is a failure: the row counts it in `failures`, its time enters no percentile, its batch gives no CPU per request, and the command exits nonzero naming the route.
+The priority description, the new issues' spec and the handoff note are cut texts, not the route document, so their rows (`GET /api/v1/priorities`, `POST /api/v1/issues`, and both handoff reads) give the cut text's bytes, and `route_texts` records each with its bytes and its request body's.
 `-writes=false` skips the document requests above, for a run of the routes alone.
-`ENGINE-LIMITS.md` adds the table "CPU per request by route", and `engine-limits.json` adds `routes`.
+`ENGINE-LIMITS.md` adds the table "CPU per request by route", with the cut texts below it, and `engine-limits.json` adds `routes` and `route_texts`.
 
 ## The stack (`stack.sh`)
 
