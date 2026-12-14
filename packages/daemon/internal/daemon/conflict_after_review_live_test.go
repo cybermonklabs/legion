@@ -116,9 +116,11 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 		r.awaitHeard(claim.RoleReviewer, 1, bound)
 		r.note("read back: the second read ran %s after the first; after the technical handoff the implementer took the ask and the reviewer took its hold", second.at.Sub(first.at).Round(time.Second))
 		reviewer.endTurn()
-		r.publishReviewAs(r.number, "approved", afterReviewHead, legionFooter(reviewer.session, afterReviewHead), 1, 1)
+		if submitted := r.d.submitReview(api.ReviewSubmitRequest{GrantID: reviewer.grant(), Event: record.ReviewApprove, Body: "Approved."}); submitted.Head != afterReviewHead {
+			t.Fatalf("the daemon posted the reviewer's approval at %s, want %s", submitted.Head, afterReviewHead)
+		}
 		r.waitFor("the approval moving the issue to accepting", func(got api.Issue) bool { return got.Phase == phase.Accepting })
-		r.note("read back: the review App's approval of %s moved %s to accepting before the implementer's merge landed", afterReviewHead, r.key)
+		r.note("read back: the reviewer's approval of %s, which the daemon posted and recorded, moved %s to accepting before the implementer's merge landed", afterReviewHead, r.key)
 		if landing == phase.Retro {
 			signOff()
 		}

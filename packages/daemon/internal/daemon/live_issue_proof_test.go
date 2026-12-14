@@ -485,9 +485,10 @@ func (c *liveClaimant) endTurn() {
 // liveGitHub is GitHub's REST API for acme/widgets as a live proof's daemon reads it: the one
 // pull request at the head the driver last pushed, with its base and the `mergeable` the driver
 // last set, true until it sets one (conflicts; readPullRequest), the `mergeable_state` a proof
-// sets (mergeState), and its reviews as none (readReviews). Its GraphQL endpoint answers a batch's
-// query of pull requests by number (the daemon's chunkQuery) with each it serves, as GraphQL
-// spells the same answer (liveBatchNode), null for any other, and every other query as knowing no
+// sets (mergeState), and the reviews the daemon submits (githubReviews). Its GraphQL endpoint
+// answers a batch's query of pull requests by number (the daemon's chunkQuery) with each it
+// serves, as GraphQL spells the same answer (liveBatchNode), null for any other, and every other
+// query as knowing no
 // pull request. It also answers what a launch and a disarm read: any repository, with the proof's
 // base as its default branch, and each branch of the proof's repository its also does not answer
 // at a commit (the issue's branch at the pull request's head, any other at liveBaseSHA), at which
@@ -512,7 +513,10 @@ type liveGitHub struct {
 	// also is what one proof's stand-in answers beyond that, each answer by its path under
 	// /repos/acme/widgets.
 	also map[string]any
-	mu   sync.Mutex
+	// reviews is the reviews of every pull request it answers, which the daemon's review
+	// submission lists and creates.
+	reviews githubReviews
+	mu      sync.Mutex
 	// sha is the pull request's head on GitHub, which a push moves.
 	sha string
 	// conflicting is what GitHub's lazily computed `mergeable` answers: false once the base has
@@ -546,6 +550,9 @@ func (g *liveGitHub) conflicts(yes bool) {
 }
 
 func (g *liveGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if g.reviews.serve(w, req) {
+		return
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if req.Method == http.MethodPost && req.URL.Path == "/graphql" {
@@ -609,8 +616,6 @@ func (g *liveGitHub) answer(w http.ResponseWriter, path string) bool {
 	switch {
 	case rest == "":
 		g.write(w, map[string]any{"full_name": liveRepo, "default_branch": g.base})
-	case rest == fmt.Sprintf("/pulls/%d/reviews", g.number):
-		g.write(w, []any{})
 	case rest == fmt.Sprintf("/pulls/%d", g.number):
 		pull := map[string]any{
 			"number": g.number, "state": "open", "mergeable": !g.conflicting,

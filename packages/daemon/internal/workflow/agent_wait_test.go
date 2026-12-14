@@ -1076,32 +1076,25 @@ func TestAPersonsReviewBeforeAKeyedReviewersEntryLeavesItsStepToThatAgent(t *tes
 // late, reaches #44 in the wait: b's step still waits, the reviewer's row holds no decision and no
 // refusal, and #44 has seen the review (its id and its time). Then a passes and frees k, b's
 // tester's step starts, its fail sends b back to its first step, and its implementer's pass starts
-// b's reviewer's step for round 2, raising entry 2. The daemon's read of the pull request's
-// reviews lists each review newer than ReviewSeen, so it would bring the review again, and here
-// it arrives again as a read brings it: the reviewer's row still holds no decision, and #44 has
-// seen the review it had. Two rows: the review's footer names entry 1, which the time and entry
-// rule of earlierRound drops in round 2 whether or not #44 has seen the review, and its footer
-// names no entry, which that rule does not drop: only ReviewSeen keeps it out of round 2.
+// b's reviewer's step for round 2, raising entry 2. Two rows: the review's record names entry 1,
+// and it names no entry; in neither does the review decide the wait's round or round 2.
 //
 // The fault it catches is a review of the round before that the wait drops and records nothing
-// of, so that a footer that names no entry decides round 2 (its control: `if false {` in place of
-// `if seen {` in review in internal/workflow/review.go, under which #44 has not seen the review
-// in the wait, in both rows, and, were that not asserted, the row of a footer that names no entry
-// holds the approval in round 2).
+// of (its control: `if false {` in place of `if seen {` in review in internal/workflow/review.go,
+// under which #44 has not seen the review in the wait, in both rows).
 func TestAReviewAppReviewOfTheRoundBeforeDecidesNoLaterRoundWhileALaterStepWaitsForItsAgent(t *testing.T) {
 	t.Parallel()
 	raised := stepClock.Add(-time.Hour)
 	for _, tc := range []struct {
 		name string
-		body string
+		// entry is the entry the review's record names, 0 for none.
+		entry int64
 	}{
-		{name: "a footer that names the entry", body: reviewBodyOfEntry("ship it", "ses-reviewer", "head-b", 1)},
-		{name: "a footer that names no entry", body: reviewBody("ship it", "head-b")},
+		{name: "a record that names the entry", entry: 1},
+		{name: "a record that names no entry"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			review := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 44, ID: 1, State: "approved", CommitID: "head-b",
-				Author: testReviewApp, Body: tc.body, SubmittedAt: raised.Add(time.Minute)}
 			pool := migratedPool(t)
 			engine, _ := waitEngine()
 			root := stepRoot(t, pool, phase.Implementing)
@@ -1111,6 +1104,8 @@ func TestAReviewAppReviewOfTheRoundBeforeDecidesNoLaterRoundWhileALaterStepWaits
 				keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 			seedTaskPRs(t, pool, root.Key, "b")
 			reviewer := agentClaim(t, root.Key, "r")
+			review := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 44, ID: 1, State: "approved", CommitID: "head-b",
+				Author: testReviewApp, Body: "ship it", Submitted: submittedAt(reviewer, "head-b", tc.entry), SubmittedAt: raised.Add(time.Minute)}
 			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: reviewer, StepTask: "b", StepPlace: 2,
 				HandoffRecord: "review-b", HandoffVersion: 1, Summary: "reviewed"})
 			seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2}, reviewer,
@@ -1152,12 +1147,6 @@ func TestAReviewAppReviewOfTheRoundBeforeDecidesNoLaterRoundWhileALaterStepWaits
 			taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
 			assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(2), record.StepWaitNone)
 			assertRow("in round 2", 2)
-
-			listed := review
-			listed.ReadFromList = true
-			mustTake(t, tc.name, applyFacts(t, pool, engine)("review-listed-in-round-2", listed))
-			assertRow("after the read of the reviews in round 2", 2)
-			assertSeen("after the read of the reviews in round 2")
 		})
 	}
 }
