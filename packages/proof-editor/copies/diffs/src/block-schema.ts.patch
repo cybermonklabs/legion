@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/block-schema.ts
 +++ b/src/block-schema.ts
-@@ -1,27 +1,134 @@
+@@ -1,27 +1,133 @@
 +import type {
 +  BlockAttributeKind,
 +  BlockAttributeSchema,
@@ -26,7 +26,6 @@
 -import type { DOMOutputSpec, Node as ProseMirrorNode, NodeSpec } from "@milkdown/kit/prose/model";
  
 +import { assertScalarReference, otherIssueRefusal, parseBlockPointers } from "./block-pointers.js";
-+import { ciRepoRefusal } from "./ci-repo.js";
 +import { maxDirectiveNesting } from "./directive-container.js";
  import { withBlockIdSpec } from "./editor/schema/block-ids.js";
 +import { withDomAttributes } from "./editor/schema/dom-attributes.js";
@@ -153,7 +152,7 @@
  }
  
  export type HostBlockRenderer = (node: ProseMirrorNode, type: BlockTypeSchema) => DOMOutputSpec;
-@@ -79,27 +186,81 @@ export function validateBlockSchema(schema: BlockSchema): void {
+@@ -79,27 +185,81 @@ export function validateBlockSchema(schema: BlockSchema): void {
            `typed block ${JSON.stringify(type.name)} attribute ${JSON.stringify(name)} enum has no choices`
          );
        }
@@ -236,7 +235,7 @@
      case "enum":
        if (!attribute.choices?.includes(value)) {
          throw new Error(
-@@ -123,29 +284,71 @@ function parseAttribute(
+@@ -123,29 +283,71 @@ function parseAttribute(
        }
        return values;
      }
@@ -316,7 +315,7 @@
    }
    for (const name of Object.keys(attrs ?? {})) {
      if (name !== "id" && name !== "className" && !(name in type.attributes)) {
-@@ -163,6 +366,18 @@ function directiveAttrs(
+@@ -163,6 +365,18 @@ function directiveAttrs(
    return parsed;
  }
  
@@ -335,7 +334,7 @@
  function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<string, string> {
    const attributes: Record<string, string> = {};
    const blockId = node.attrs.blockId;
-@@ -171,74 +386,180 @@ function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<str
+@@ -171,74 +385,178 @@ function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<str
    attributes.id = blockId;
    for (const [name, definition] of Object.entries(type.attributes)) {
      const value = node.attrs[name];
@@ -385,8 +384,7 @@
 + * issue than the document's, `documentRef` (`otherIssueRefusal`), which the document service
 + * refuses on every write that takes markdown and records no tie of on a browser's write: a paste -
 + * HTML, or plain text, which the editor reads through this rule too - builds no block a write of
-+ * the document would be refused for. So is a check whose `ci_repo` the document service refuses
-+ * (`ciRepoRefusal`).
++ * the document would be refused for.
 + */
 +function parsedDomAttrs(
 +  type: BlockTypeSchema,
@@ -407,7 +405,6 @@
 +    if (!creatableValue(version, definition, attributes[name])) return false;
 +  }
 +  if (otherIssueRefusal(type, attributes, documentRef) !== undefined) return false;
-+  if (ciRepoRefusal(type.name, null, attributes) !== undefined) return false;
 +  return attributes;
 +}
 +
@@ -573,7 +570,7 @@
    }
    for (const child of node.children ?? []) visit(child, schema);
  }
-@@ -246,10 +567,16 @@ function visit(node: MarkdownNode, schema: BlockSchema): void {
+@@ -246,10 +564,16 @@ function visit(node: MarkdownNode, schema: BlockSchema): void {
  /** The document service's reason for refusing a paragraph line that opens with `:`
   *  (pmdoc `unsupportedDirectiveReason`), or undefined when the line is ordinary text. The
   *  parser itself only knows the `:::name{...}` container, so these lines would otherwise
@@ -593,7 +590,7 @@
      return "typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported";
    }
    if (/^::[A-Za-z0-9_-]/.test(line)) return "leaf directives (::name) are not supported";
-@@ -259,29 +586,14 @@ function unsupportedDirectiveReason(line: string): string | undefined {
+@@ -259,29 +583,14 @@ function unsupportedDirectiveReason(line: string): string | undefined {
  }
  
  export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: string): void {
