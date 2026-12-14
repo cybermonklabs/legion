@@ -63,6 +63,10 @@ type Engine interface {
 	Enqueue(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload) error
 	// FactOpen says whether ctx carries one of the engine's facts already, a handler's.
 	FactOpen(ctx context.Context) bool
+	// AwaitChildren holds the start of start at the place the core moved task to on the issue's wait
+	// on its open children, with the task that start would have given, telling no notice.
+	AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, start, from phase.Phase, handoff record.PhaseRow,
+		movedBack bool) error
 	// OpenFact and SettleFact hold an apply to the engine's rules over a whole fact, the end of each
 	// step's run it leaves over among them, without which the engine starts no step.
 	OpenFact(ctx context.Context) context.Context
@@ -145,7 +149,7 @@ func (Core) Effect(f workflow.Effect) corerun.Effect {
 	case workflow.EffectOweTask, workflow.EffectOweEntry:
 		view.Carry, view.Keep = true, true
 	case workflow.EffectStop, workflow.EffectNotice, workflow.EffectEndStep, workflow.EffectReportStep, workflow.EffectRateRetro,
-		workflow.EffectJudgeClose, workflow.EffectReadMergeState, workflow.EffectPost,
+		workflow.EffectJudgeClose, workflow.EffectReadMergeState, workflow.EffectAwaitChildren, workflow.EffectPost,
 		workflow.EffectRoleMessage, workflow.EffectTell, workflow.EffectLateReview, workflow.EffectReadInputs, workflow.EffectJoin:
 		view.Carry = true
 	case workflow.EffectOpen:

@@ -57,6 +57,16 @@ func (c Core) Carry(ctx context.Context, tx pgx.Tx, subject string, _ core.Time,
 	case workflow.EffectReadMergeState:
 		c.flow.ReadMergeStateOnCommit(ctx, f.Read.Repo, int(f.Read.Number))
 		return nil
+	case workflow.EffectAwaitChildren:
+		on, err := c.owedOn(ctx, tx, subject, f.Owe.Task, f.Owe.Place)
+		if err != nil {
+			return err
+		}
+		handoff, from, err := c.handoffOf(ctx, tx, on, f.Owe.Report)
+		if err != nil {
+			return err
+		}
+		return c.flow.AwaitChildren(ctx, tx, on.issue, f.Owe.Task, phase.Phase(f.Owe.Phase), from, handoff, f.Owe.MovedBack)
 	case workflow.EffectLateReview:
 		return c.lateReview(ctx, tx, subject, f.Late)
 	case workflow.EffectReadInputs:
