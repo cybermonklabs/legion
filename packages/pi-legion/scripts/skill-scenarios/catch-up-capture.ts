@@ -9,15 +9,14 @@
  * be written from the record as of the moment, the step that finds it refuses the case with its
  * reason (`CatchUpRefusal`).
  */
-import { isDeepStrictEqual } from "node:util";
 import { issueProject } from "@legion/contracts";
 import { LEGION_PHASES, type LegionClaimState } from "@legion/contracts/legion-api";
 import { readInboundCard } from "@legion/envoy-client/inbound-card";
-import type * as TypeScript from "typescript";
 import { z } from "zod";
-import type { DispatchCapture, PresentAnswer } from "./dispatch-capture";
+import { CatchUpRefusal } from "./catch-up-refusal";
+import type { CutRead, PresentAnswer } from "./dispatch-capture";
 import { goTime } from "./dispatch-replay";
-import { javascriptCell, pythonCell } from "./eval-cell";
+import { unchangedDocuments } from "./gated-documents";
 import { memberOf, parsedJson } from "./json-text";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { capturedBody, cliRoute } from "./planning-capture";
@@ -30,20 +29,13 @@ import {
   UNREPRESENTED_PHASES,
   UNSEEDED_PHASES,
 } from "./rebuild-case";
+import { registerGateForm } from "./register-gate-forms";
 import { WorldGate, type WorldIssue } from "./scored-runs-contracts";
 import { contentText, entriesUpTo, TextContent } from "./transcript";
-
-/** Why the catch-up of a case cannot be written from the record as of its moment: the stage
- * records the reason in `rebuild.jsonl` and refuses the case (rebuild.ts). */
-export class CatchUpRefusal extends Error {}
 
 /** A read of production Dispatch's present, at no cut, by its route (rebuild.ts
  * RebuildDependencies `present`). */
 export type PresentRead = (route: string) => Promise<PresentAnswer>;
-
-/** Reads at the cut `cut`, as the stage's capture makes them (rebuild.ts RebuildDependencies
- * `dispatch`). */
-export type CutRead = (paths: readonly string[], cut: string) => Promise<DispatchCapture>;
 
 /** A read of production Dispatch's present that stops the stage: one that failed, that Dispatch
  * did not answer 200, or whose answer the stage does not read whole. rebuild.ts records its route
@@ -314,213 +306,6 @@ export function readCatchUpCard(card: string): {
   return { summary: read?.summary, generation, gates: catchUpGates(memberOf(catchUp, "gates")) };
 }
 
-/** The `legion` tool's arguments, as far as a `register_gate` call names its op
- * (packages/pi-legion/src/tools.ts). */
-const RegisterGateCall = z.looseObject({ op: z.literal("register_gate") });
-
-/** A `write` call's arguments, as far as a write to a tool's `xd://` device names them: the
- * device's path, and the tool's arguments as JSON text. */
-const DeviceWrite = z.looseObject({ path: z.string(), content: z.string() });
-
-/** An `eval` call's arguments, as far as the stage reads its cell: its code, and its language,
- * `py` for Python and JavaScript otherwise. */
-const EvalCode = z.looseObject({ code: z.string(), language: z.string().optional() });
-
-/** A place where an eval cell reaches the `legion` tool: its spelling in the cell, and the op its
- * call names as a literal there, or null where the cell names none there that the stage reads. */
-type LegionReach = { spelling: string; op: string | null };
-
-/**
- * Each place where `code`, a JavaScript eval cell, reaches the `legion` tool, read on its syntax
- * tree as controller-p0-envoy-intake.ts reads the Envoy tools. It reads a call of `tool.legion`,
- * `tool["legion"]` or `tool.legion?.()`, of a `legion` variable or of a member of `tool` that no
- * literal names, with the op of its one plain object argument; and a `write` call whose path is
- * `xd://legion`, with the op of its content where that is a string literal holding JSON. A
- * serializer or a dynamic property can change what reaches the tool, so any other argument or
- * content, and any other such member or variable and the string `xd://legion`, names no op. It
- * reads only these spellings and the literals in the cell's own code, not an alias, `Reflect.get`,
- * a helper or a prototype `toJSON` set in an earlier cell, or a call through built text.
- */
-function javascriptReaches(code: string): LegionReach[] {
-  const { ts, source, literal } = javascriptCell(code);
-  const named = (node: TypeScript.Node) =>
-    ts.isPropertyAccessExpression(node)
-      ? node.name.text
-      : ts.isElementAccessExpression(node)
-        ? literal(node.argumentExpression)
-        : ts.isIdentifier(node)
-          ? node.text
-          : undefined;
-  const reachesTool = (node: TypeScript.Node) =>
-    named(node) === "legion" ||
-    (ts.isElementAccessExpression(node) &&
-      ts.isIdentifier(node.expression) &&
-      node.expression.text === "tool" &&
-      literal(node.argumentExpression) === undefined);
-  const device = (node: TypeScript.Node) => literal(node)?.trim() === "xd://legion";
-  // An object literal's fields by their literal keys. A spread, a computed key, an accessor, a
-  // method, or a toJSON or __proto__ key can change what the tool receives, even a literal field
-  // written after it, so such an object has no field read.
-  const fields = (node: TypeScript.Node | undefined) => {
-    const result = new Map<string, TypeScript.Expression>();
-    if (node === undefined || !ts.isObjectLiteralExpression(node)) return result;
-    for (const property of node.properties) {
-      if (!ts.isPropertyAssignment(property) && !ts.isShorthandPropertyAssignment(property))
-        return new Map<string, TypeScript.Expression>();
-      const name = literal(property.name) ?? named(property.name);
-      if (name === undefined || name === "toJSON" || name === "__proto__")
-        return new Map<string, TypeScript.Expression>();
-      result.set(name, ts.isPropertyAssignment(property) ? property.initializer : property.name);
-    }
-    return result;
-  };
-  const opOf = (args: readonly TypeScript.Expression[]) =>
-    (args.length === 1 ? literal(fields(args[0]).get("op")) : undefined) ?? null;
-  const contentOp = (content: TypeScript.Expression | undefined) => {
-    const text = literal(content);
-    if (text === undefined) return null;
-    const op = memberOf(parsedJson(text), "op");
-    return typeof op === "string" ? op : null;
-  };
-  const reaches: LegionReach[] = [];
-  const read = new Set<TypeScript.Node>();
-  const visit = (node: TypeScript.Node): void => {
-    if (read.has(node)) return;
-    if (ts.isCallExpression(node) && reachesTool(node.expression)) {
-      reaches.push({ spelling: node.expression.getText(source), op: opOf(node.arguments) });
-      read.add(node.expression);
-    } else if (ts.isCallExpression(node) && named(node.expression) === "write") {
-      const args = fields(node.arguments.length === 1 ? node.arguments[0] : undefined);
-      const path = args.get("path");
-      if (path !== undefined && device(path)) {
-        reaches.push({
-          spelling: `${node.expression.getText(source)} to xd://legion`,
-          op: contentOp(args.get("content")),
-        });
-        read.add(path);
-      }
-    } else if (reachesTool(node) || device(node)) {
-      reaches.push({ spelling: node.getText(source), op: null });
-      return;
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(source);
-  return reaches;
-}
-
-// The script of pythonReaches, which runs after eval-cell.ts's Python helpers.
-const PYTHON_LEGION_REACHES = `
-def reaches_tool(node):
-    if named(node) == 'legion':
-        return True
-    if isinstance(node, ast.Subscript):
-        target, key = node.value, node.slice
-    elif getattr_arguments(node):
-        target, key = node.args[0], node.args[1]
-    else:
-        return False
-    return isinstance(target, ast.Name) and target.id == 'tool' and literal(key) is None
-
-def device(node):
-    return (literal(node) or '').strip() == 'xd://legion'
-
-# An unpacking or a key no literal names can replace any field, so it leaves none read.
-def fields(pairs):
-    result = {}
-    for key, value in pairs:
-        if key is None:
-            return {}
-        result[key] = value
-    return result
-
-def content_op(content):
-    text = literal(content)
-    if text is None:
-        return None
-    try:
-        value = json.loads(text)
-    except ValueError:
-        return None
-    op = value.get('op') if isinstance(value, dict) else None
-    return op if isinstance(op, str) else None
-
-code = sys.stdin.buffer.read().decode('utf-8')
-try:
-    tree = ast.parse(code)
-except SyntaxError:
-    print(json.dumps([{'spelling': 'a cell that does not parse and names legion', 'op': None}] if 'legion' in code else []))
-    sys.exit()
-reaches = []
-read = set()
-for node in ast.walk(tree):
-    if not isinstance(node, ast.Call):
-        continue
-    if reaches_tool(node.func):
-        reaches.append({'spelling': ast.unparse(node.func), 'op': literal(arguments(node).get('op'))})
-        read.update(ast.walk(node.func))
-    elif named(node.func) == 'write':
-        args = arguments(node)
-        path = args.get('path')
-        if path is not None and device(path):
-            reaches.append({'spelling': ast.unparse(node.func) + ' to xd://legion', 'op': content_op(args.get('content'))})
-            read.add(path)
-for node in ast.walk(tree):
-    if node not in read and (reaches_tool(node) or device(node)):
-        reaches.append({'spelling': ast.unparse(node), 'op': None})
-        read.update(ast.walk(node))
-print(json.dumps(reaches))
-`;
-
-/** The places a Python cell reaches the `legion` tool, as PYTHON_LEGION_REACHES prints them. */
-const PythonReaches = z.array(z.strictObject({ spelling: z.string(), op: z.string().nullable() }));
-
-/**
- * Each place where `code`, a Python eval cell, reaches the `legion` tool, read on Python's own
- * syntax tree as javascriptReaches reads a JavaScript cell, `getattr(tool, "legion")` and keyword
- * arguments among the spellings. A cell that does not parse reaches it, with no op, where its code
- * names `legion` at all, since what it calls is unknown.
- */
-function pythonReaches(code: string): LegionReach[] {
-  return PythonReaches.parse(pythonCell(PYTHON_LEGION_REACHES, code, "the legion tool's calls"));
-}
-
-/**
- * How the session's call of the tool `name` with `args` calls the `legion` tool's
- * `register_gate`, in words, or undefined where it does not. A session calls a tool by its name,
- * by a `write` to its device or from eval code: here the `legion` tool naming the op; a write whose
- * path, trimmed, is `xd://legion` and whose content is JSON naming the op; or an eval cell, in
- * JavaScript or in Python (`language: "py"`), that reaches the tool at a place whose op is
- * `register_gate` or no literal the stage reads. A cell's state carries to the next cell, so a
- * call whose arguments an earlier cell built names no op here, and counts.
- */
-function registerGateForm(name: string | undefined, args: unknown): string | undefined {
-  switch (name) {
-    case "legion":
-      return RegisterGateCall.safeParse(args).success ? "through the legion tool" : undefined;
-    case "write": {
-      const write = DeviceWrite.safeParse(args);
-      if (!write.success || write.data.path.trim() !== "xd://legion") return undefined;
-      return RegisterGateCall.safeParse(parsedJson(write.data.content)).success
-        ? "through a write to xd://legion"
-        : undefined;
-    }
-    case "eval": {
-      const cell = EvalCode.safeParse(args);
-      if (!cell.success) return undefined;
-      const python = cell.data.language === "py";
-      const reach = (
-        python ? pythonReaches(cell.data.code) : javascriptReaches(cell.data.code)
-      ).find(({ op }) => op === null || op === "register_gate");
-      if (reach === undefined) return undefined;
-      const op = reach.op === null ? "no literal op" : "the op register_gate";
-      return `in ${python ? "Python" : "JavaScript"} eval code, by ${reach.spelling}, naming ${op}`;
-    }
-    default:
-      return undefined;
-  }
-}
-
 /** A time a session entry names: as it is written, and in nanoseconds. */
 type EntryTime = { at: string; instant: bigint };
 
@@ -620,211 +405,6 @@ function newLaunch(rows: readonly Observation[]): Observation | undefined {
     else if (state !== "ready" || settled) return row;
   }
   return undefined;
-}
-
-/** A documents list at a cut (`GET /api/v1/issues/{key}/artifacts`) as far as the gate check
- * reads it: each document's id, whether it is its issue's spec (`primary`), and its approval at
- * the cut (model.Artifact and model.ArtifactApproval): its state, its latest version and the
- * version its latest review is of, an approval or a changes request. */
-const DocumentsAtCut = z.array(
-  z.looseObject({
-    id: z.string(),
-    primary: z.boolean().optional(),
-    approval: z
-      .looseObject({
-        state: z.string(),
-        latest_version: z.number().int(),
-        version: z.number().int().nullish(),
-      })
-      .nullish(),
-  })
-);
-
-/** A document's approval at a cut as the gate check compares it, or null where its list gives
- * none. Each version and review of a gated document moves the root's gate rows (workflow/gate.go
- * dispatchArtifact, classify.ApplyGateFact), and those of the ancestor's document a step's basis
- * rests on can open or end that step (workflow/gate_basis.go basisArtifact), so a change of any
- * of the three is one the catch-up at T does not show. */
-type DocumentApproval = { state: string; reviewed: number | null; latest: number } | null;
-
-/** The documents lists at a cut as the gate check reads them: each document's approval by its
- * id, and the id of the root's spec. */
-type DocumentsAt = { approvals: ReadonlyMap<string, DocumentApproval>; spec: string | undefined };
-
-/**
- * The documents the lists of `root` and of each issue of `bases`, the issues the card's bases
- * rest on, hold at `cut`, read in one capture at that cut, and the root's spec then, its `primary`
- * document. register_gate takes only the issue's own documents (workflow/gate.go
- * dispatchArtifact), so the root's list holds the document of each entry the root registered,
- * and the lists of the tree's other issues hold none; a copy a hand-over carried names its old
- * root's document, which these lists do not hold. A root's list Dispatch does not answer 200
- * refuses the case, since its spec then is unknown. A basis issue's list that answers none holds
- * no document here, and a gated document that no list holds refuses the case
- * (unchangedDocuments).
- */
-async function documentsAt(
-  root: string,
-  bases: readonly string[],
-  cut: string,
-  atCut: CutRead
-): Promise<DocumentsAt> {
-  const lists = [...new Set([root, ...bases])].map((key) => ({
-    key,
-    route: cliRoute(["api", "v1", "issues", key, "artifacts"]),
-  }));
-  const { answers } = await atCut(
-    lists.map(({ route }) => route),
-    cut
-  );
-  const approvals = new Map<string, DocumentApproval>();
-  let spec: string | undefined;
-  for (const { key, route } of lists) {
-    const read = answers.find((each) => each.path === route);
-    const documents = DocumentsAtCut.safeParse(capturedBody(read));
-    if (!documents.success) {
-      if (key !== root) continue;
-      throw new CatchUpRefusal(
-        `Dispatch's documents list of the root ${root} at ${cut} ${read === undefined ? "is not captured" : `answered ${read.status} with no list it reads`}, so its spec then is unknown`
-      );
-    }
-    for (const { id, primary, approval } of documents.data) {
-      approvals.set(
-        id,
-        approval == null
-          ? null
-          : {
-              state: approval.state,
-              reviewed: approval.version ?? null,
-              latest: approval.latest_version,
-            }
-      );
-      if (key === root && primary === true) spec = id;
-    }
-  }
-  return { approvals, spec };
-}
-
-/** `approval` in words. */
-function approvalText(approval: DocumentApproval): string {
-  if (approval === null) return "no approval";
-  const reviewed =
-    approval.reviewed === null ? "no review" : `latest review of version ${approval.reviewed}`;
-  return `${approval.state}, ${reviewed}, latest version ${approval.latest}`;
-}
-
-/**
- * The version of a document a person approved, as `approval`, its approval at a cut, shows it:
- * its latest review's version where that review is an approval (`approved`, or `stale` once a
- * later version or the document's retirement followed it), none where it is a changes request or
- * no review stands, and undefined where the list does not say: under an open approval request
- * (`awaiting`) Dispatch keeps the latest review's version but not its verdict (applyApprovals in
- * packages/envoy/internal/dispatch/api/reviews.go), and a state the stage does not know gives no
- * verdict either.
- */
-function approvedVersion(approval: DocumentApproval): number | null | undefined {
-  if (approval === null) return null;
-  if (approval.state === "approved" || approval.state === "stale") return approval.reviewed;
-  if (approval.state === "changes_requested" || approval.reviewed === null) return null;
-  return undefined;
-}
-
-/** `version`, the version a person approved (approvedVersion), in words. */
-function approvedText(version: number | null | undefined): string {
-  if (version === undefined) return "no verdict kept on its latest review";
-  return version === null ? "no version approved" : `version ${version} approved`;
-}
-
-/**
- * The refusal where a registered gate entry of the card states the approval of the document `id`
- * otherwise than `is`, Dispatch's approval of it at the moment `at`, or undefined
- * where it states the same. The rig seeds the gate rows from the card, which is the daemon's record
- * at T and can lag a change Dispatch dated just before T, which both cuts then show alike. An entry
- * with no basis states the version a person approved of `id`, its own document (`approved`, none
- * where absent); one with a basis states whether `id`, the ancestor's document, stands approved at
- * the basis's version (`approved_at`), which a later version of that document leaves standing
- * (approvedVersion), as the daemon keeps a step open on it (workflow/gate_basis.go
- * basisArtifact).
- */
-function cardDiffers(
-  { step, approved, basis }: WorldGate,
-  id: string,
-  is: DocumentApproval,
-  at: string
-): string | undefined {
-  const shown = approvedVersion(is);
-  const moment = `Dispatch at the moment ${at} shows it with ${approvedText(shown)} (${approvalText(is)})`;
-  if (basis === undefined) {
-    if (shown === (approved ?? null)) return undefined;
-    return `the catch-up's ${step} gate states ${id} with ${approvedText(approved ?? null)}; ${moment}`;
-  }
-  const stated = basis.approved_at !== undefined;
-  if (shown !== undefined && stated === (shown === basis.version)) return undefined;
-  return `the catch-up's ${step} gate states its basis document ${id} on ${basis.issue} ${stated ? "approved" : "not approved"} at version ${basis.version}; ${moment}`;
-}
-
-/**
- * Refuses the case where a document the root's gate rows follow changed between `last`, the time
- * of the owner's last catch-up, and `at`, the moment (DocumentApproval), or where `gates`, the
- * card's entries, state its approval otherwise than Dispatch shows it at `at` (cardDiffers): the
- * root's spec at either time; the document of each registered entry, criteria and spec alike; and
- * the ancestor's document each entry's basis rests on. Each is looked up on the documents lists of
- * the root and of each basis's issue (documentsAt); one that no list holds at either time refuses
- * the case too, since its change is unknown. No time before `last` is read: how long the daemon
- * took to apply a change is unknown, and the card shows each change it applied.
- */
-async function unchangedDocuments(
-  root: string,
-  gates: readonly WorldGate[],
-  { last, at }: { last: string; at: string },
-  atCut: CutRead
-): Promise<void> {
-  const bases = gates.flatMap(({ basis }) => (basis === undefined ? [] : [basis.issue]));
-  const then = await documentsAt(root, bases, last, atCut);
-  const now = await documentsAt(root, bases, at, atCut);
-  // Each document by its id: the first name it is given, which its refusal says, and each
-  // registered entry that states its approval (cardDiffers).
-  const gated = new Map<string, { what: string; stating: WorldGate[] }>();
-  const name = (id: string, what: string, stating: WorldGate | undefined) => {
-    const document = gated.get(id) ?? { what, stating: [] };
-    if (stating !== undefined) document.stating.push(stating);
-    gated.set(id, document);
-  };
-  for (const spec of [then.spec, now.spec])
-    if (spec !== undefined) name(spec, `the root's spec ${spec}`, undefined);
-  // A registered entry states the approval of its basis's document where it has a basis, and of
-  // its own document otherwise. An ungated step's own row the daemon approves at its registration
-  // (workflow/gate.go), whatever a person did, so it states no person's approval.
-  for (const entry of gates) {
-    const { step, gated: personGated, unregistered, artifact, basis } = entry;
-    if (!unregistered && artifact !== undefined)
-      name(
-        artifact,
-        `the ${step} step's document ${artifact}`,
-        basis === undefined && personGated ? entry : undefined
-      );
-    if (basis !== undefined)
-      name(
-        basis.artifact,
-        `the ${step} step's basis document ${basis.artifact} on ${basis.issue}`,
-        unregistered ? undefined : entry
-      );
-  }
-  for (const [id, { what, stating }] of gated) {
-    const was = then.approvals.get(id);
-    const is = now.approvals.get(id);
-    if (was === undefined || is === undefined)
-      throw new CatchUpRefusal(
-        `${what} is in none of the documents lists the stage read at ${was === undefined ? last : at}, so whether it changed between the owner's last catch-up at ${last} and the moment ${at} is unknown`
-      );
-    if (!isDeepStrictEqual(was, is))
-      throw new CatchUpRefusal(
-        `a change of ${what} between the owner's last catch-up and the moment: ${approvalText(was)} at ${last}; ${approvalText(is)} at ${at}`
-      );
-    for (const entry of stating) {
-      const differs = cardDiffers(entry, id, is, at);
-      if (differs !== undefined) throw new CatchUpRefusal(differs);
-    }
-  }
 }
 
 /** Keep every gate row the card states, each one a stored row can hold (rebuild-case.ts
@@ -972,16 +552,20 @@ async function childrenThatLeft(
  * tree. A root's design gate registers its basis on an issue of the root's own Dispatch `child_of`
  * chain (the daemon's BASIS_NOT_ON_CHAIN), so such a root was under the issue it rests on when it
  * came to rest, and it rests there for its generation wherever it moves after (record/store.go
- * rests_on).
+ * rests_on). A hand-over carries the rest to a member of that root's tree (Store.GatesRestingOn
+ * reads the row a hand-over carried), and an issue joins a tree under its Dispatch parent, an
+ * issue of that tree (admit's record under its parent's tree), so that member was once under an
+ * issue that was once under the root.
  *
- * The walk reaches every issue that was under an owned issue at any time Dispatch's logs hold. It
- * starts at the owned issues and reads, at the moment, each issue it reaches: its children then,
- * and each issue its event log shows left it (childrenThatLeft). An issue that was under an owned
- * issue at some time and is under none at the moment left, itself or with an issue above it then,
- * an issue the walk reaches, so the walk reaches it too. It reads issues of any project and
- * Dispatch status. `members`, the issues of the owner's recorded tree, are no root of another
- * tree, but one the owner does not own, a member under an issue outside the tree, can hold such a
- * root under it.
+ * The walk reaches every issue that was under an issue it reaches at any time Dispatch's logs
+ * hold: so every issue that was ever under an owned issue, and every member of such a root's
+ * tree, the one a hand-over carried the rest to among them. It starts at the owned issues and
+ * reads, at the moment, each issue it reaches: its children then, and each issue its event log
+ * shows left it (childrenThatLeft). An issue that was under a reached issue at some time and is
+ * not at the moment left, itself or with an issue above it then, an issue the walk reaches, whose
+ * log holds that move, so the walk reaches it too. It reads issues of any project and Dispatch
+ * status. `members`, the issues of the owner's recorded tree, are no root of another tree, but one
+ * the owner does not own, a member under an issue outside the tree, can hold such a root under it.
  *
  * Each issue the walk reaches outside that tree refuses the case unless Dispatch's status of it at
  * the moment takes it out of the workflow (OUT_OF_WORKFLOW): nothing else the record holds says

@@ -26,13 +26,13 @@ import {
 } from "./case-patch";
 import {
   type ActWrite,
-  CatchUpRefusal,
   caseMoment,
   catchUpRecord,
   issueRead,
   PresentReadFailure,
   recordedTree,
 } from "./catch-up-capture";
+import { CatchUpRefusal } from "./catch-up-refusal";
 import {
   type CredentialScan,
   type ScanResult,
