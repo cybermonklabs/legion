@@ -348,18 +348,19 @@ are registered as resolved kinds in `refs/visibility.go`; `graphstore/author.go`
 The background fill walks existing embeddings in key order and records its cursor in
 `meaning_vectors_fill`. It locks no source row: a row lock marks the tuple and clears its page's
 all-frozen bit, which the next vacuum of `embeddings` would then read again. Each batch instead
-holds the key of each source's owner (the issue, or the document, comment, message or ask whose
-window it is) with a transaction-level advisory lock in share mode
-(`hashtextextended('meaning_vectors:' || kind || '/' || split_part(id, '#', 1), 0)`), and the
-source triggers' sync takes the same key in exclusive mode before it reads. A writer that deletes
-or re-embeds a source while the fill's copy is uncommitted waits for the fill, then removes or
+tries an exclusive transaction-level advisory lock on each source owner's key (the issue, or the
+document, comment, message or ask whose window it is;
+`hashtextextended('meaning_vectors:' || kind || '/' || split_part(id, '#', 1), 0)`). The source
+triggers' sync takes the same key in shared mode before it reads. A writer that deletes or
+re-embeds a source while the fill's copy is uncommitted waits for the fill, then removes or
 replaces the copy; a batch that meets a key a writer holds leaves its cursor unchanged and retries
 at once, without waiting (`TestMeaningVectorFillRaceLeavesNoStaleCopy`,
-`TestMeaningVectorFillLeavesEmbeddingsFrozen`). One key per owner keeps the server's shared lock
-table small: a transaction that rewrites a document of 200 windows holds one advisory lock, where a
-key per window would hold 400 (`TestMeaningVectorDocumentRewriteHoldsOneKey`). The embedding queue
-writes each statement's rows in owner order (`TestCommitEmbeddingsWritesAChunkInOwnerOrder`), so
-its statements take these keys in one order. The fill sleeps between batches under
+`TestMeaningVectorFillLeavesEmbeddingsFrozen`). Writers do not wait on one another through this
+key: shared locks avoid a deadlock between a document rewrite and an embedding commit that already
+holds a window's row lock (`TestMeaningVectorWindowRewriteAndEmbedDoNotDeadlock`). One key per
+owner keeps the server's shared lock table small: a transaction that rewrites a document of 200
+windows holds one advisory lock, where a key per window would hold 400
+(`TestMeaningVectorDocumentRewriteHoldsOneKey`). The fill sleeps between batches under
 `DISPATCH_MEANING_FILL_DUTY` (default `0.25`) and
 `DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND` (default `2097152` bytes). WAL is measured for the
 whole cluster, including other writers. A fresh database without existing vectors starts done. A

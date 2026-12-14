@@ -72,7 +72,7 @@ func TestMeaningVectorDocumentRewriteHoldsOneKey(t *testing.T) {
 	if !strings.Contains(definition, syncKeyLock) {
 		t.Fatalf("meaning_vectors_sync does not take the key as syncKeyLock says:\n%s", definition)
 	}
-	exec(strings.Replace(definition, syncKeyLock, `perform pg_advisory_xact_lock(hashtextextended('meaning_vectors:' || p_kind || '/' || p_id, 0));`, 1))
+	exec(strings.Replace(definition, syncKeyLock, `perform pg_advisory_xact_lock_shared(hashtextextended('meaning_vectors:' || p_kind || '/' || p_id, 0));`, 1))
 	if locks := rewrite(); locks != 2*windows {
 		t.Fatalf("control: with the key by window, the rewrite held %d advisory locks, want %d", locks, 2*windows)
 	}

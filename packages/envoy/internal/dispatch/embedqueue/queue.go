@@ -16,14 +16,12 @@
 package embedqueue
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
 	"math"
 	"math/rand/v2"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -778,30 +776,26 @@ const commitChunkRows = 3
 // row whose vector came back non-finite (NaN or +/-Inf, which a model should never answer but
 // pgvector's own input parser would otherwise accept or reject with a much less specific error) is
 // reported as permanent: it is the one failure this package can attribute to the row's own content.
-//
-// The rows are sent in the order of their kind, owner and id (byOwner), and the statement's plan, a
-// nested loop over the arrays into embeddings' primary key, writes them in that order. Each row's
-// meaning-vector trigger takes its owner's key until the statement commits, so two processes'
-// statements that write windows of the same documents take those keys in one order and do not
-// wait on each other in a cycle.
 func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors [][]float32) (succeeded int, permanent []pendingRow, err error) {
-	finite := make([]int, 0, len(rows))
+	kinds := make([]string, 0, len(rows))
+	ids := make([]string, 0, len(rows))
+	hashes := make([]string, 0, len(rows))
+	literals := make([]string, 0, len(rows))
 	for i, row := range rows {
-		if slices.ContainsFunc(vectors[i], func(f float32) bool { return math.IsNaN(float64(f)) || math.IsInf(float64(f), 0) }) {
+		finite := true
+		for _, f := range vectors[i] {
+			if math.IsNaN(float64(f)) || math.IsInf(float64(f), 0) {
+				finite = false
+				break
+			}
+		}
+		if !finite {
 			permanent = append(permanent, row)
 			continue
 		}
-		finite = append(finite, i)
-	}
-	slices.SortStableFunc(finite, func(a, b int) int { return byOwner(rows[a], rows[b]) })
-	kinds := make([]string, 0, len(finite))
-	ids := make([]string, 0, len(finite))
-	hashes := make([]string, 0, len(finite))
-	literals := make([]string, 0, len(finite))
-	for _, i := range finite {
-		kinds = append(kinds, rows[i].kind)
-		ids = append(ids, rows[i].id)
-		hashes = append(hashes, rows[i].contentHash)
+		kinds = append(kinds, row.kind)
+		ids = append(ids, row.id)
+		hashes = append(hashes, row.contentHash)
 		literals = append(literals, embed.Literal(vectors[i]))
 	}
 	if len(kinds) == 0 {
@@ -819,14 +813,6 @@ func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors
 		slog.Info("dispatch embedqueue: skipped committing a stale embedding (a write changed the row's text first)", "count", raced)
 	}
 	return succeeded, permanent, nil
-}
-
-// byOwner orders two rows by kind, then by owner (the id up to its first '#': an issue's key, or
-// the document, comment, message or ask a window belongs to), then by id.
-func byOwner(a, b pendingRow) int {
-	ownerA, _, _ := strings.Cut(a.id, "#")
-	ownerB, _, _ := strings.Cut(b.id, "#")
-	return cmp.Or(cmp.Compare(a.kind, b.kind), cmp.Compare(ownerA, ownerB), cmp.Compare(a.id, b.id))
 }
 
 // commitEmbeddingsStatement writes the vectors of one chunk ($1 to $4, one element a row) and the

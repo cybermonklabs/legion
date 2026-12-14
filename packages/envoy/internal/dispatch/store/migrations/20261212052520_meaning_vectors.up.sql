@@ -87,12 +87,10 @@ begin
   if p_kind not in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part') then
     return;
   end if;
-  -- The fill holds this source's owner key in share mode while it copies the owner's sources, so
-  -- a copy it has not committed is never missed here; the statements below read after the lock
-  -- is granted. The key is the owner's (the issue, or the document, comment, message or ask whose
-  -- window this is), so a transaction that rewrites a document's windows holds one key, not one
-  -- per window.
-  perform pg_advisory_xact_lock(hashtextextended('meaning_vectors:' || p_kind || '/' || split_part(p_id, '#', 1), 0));
+  -- The fill holds the owner's key exclusively while copying its sources. Writers hold it in
+  -- shared mode so they never wait on each other through this key after locking source rows.
+  -- A transaction rewriting a document holds one key, not one per window.
+  perform pg_advisory_xact_lock_shared(hashtextextended('meaning_vectors:' || p_kind || '/' || split_part(p_id, '#', 1), 0));
   if current_setting('transaction_isolation') <> 'read committed' then
     if exists (
       select 1 from public.embeddings e where e.kind = p_kind and e.id = p_id
@@ -391,14 +389,12 @@ begin
     from unnest(v_kinds, v_ids) as k(kind, id)
     join public.embeddings e on e.kind = k.kind and e.id = k.id
    where e.embedding is not null and e.model is not null;
-  -- Hold each source's owner key in share mode for the rest of the transaction rather than lock
-  -- its source row: a row lock marks the tuple and clears its page's all-frozen bit. A writer's
-  -- sync takes the owner key in exclusive mode, so it waits for this copy to commit and then
-  -- corrects or removes it; a key a writer holds ends the batch at once, and the copy below reads
-  -- after these holds.
+  -- Try each owner's key exclusively, without waiting. Writers hold it shared, so a busy owner
+  -- ends the batch at once; a writer arriving later waits until the copy commits and then syncs.
+  -- Unlike a source row lock, this does not clear the source page's all-frozen bit.
   if v_valid_kinds is not null then
     select count(*) filter (where not l.held) into v_refused from (
-      select pg_try_advisory_xact_lock_shared(hashtextextended('meaning_vectors:' || o.kind || '/' || o.owner, 0)) as held
+      select pg_try_advisory_xact_lock(hashtextextended('meaning_vectors:' || o.kind || '/' || o.owner, 0)) as held
         from (select distinct k.kind, split_part(k.id, '#', 1) as owner
                 from unnest(v_valid_kinds, v_valid_ids) as k(kind, id)) o
     ) l;

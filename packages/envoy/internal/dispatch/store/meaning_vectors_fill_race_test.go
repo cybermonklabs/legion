@@ -13,12 +13,10 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// syncKeyLock is the statement of meaning_vectors_sync that takes the source's owner key in
-// exclusive mode, as migration 20261212052520 writes it.
-const syncKeyLock = `perform pg_advisory_xact_lock(hashtextextended('meaning_vectors:' || p_kind || '/' || split_part(p_id, '#', 1), 0));`
+// syncKeyLock is the writer's shared owner lock from migration 20261212052520.
+const syncKeyLock = `perform pg_advisory_xact_lock_shared(hashtextextended('meaning_vectors:' || p_kind || '/' || split_part(p_id, '#', 1), 0));`
 
-// dropSyncKeyLock replaces meaning_vectors_sync with its own text less syncKeyLock: the sync as
-// it would be with a fill that locks nothing and a writer that does not wait for it.
+// dropSyncKeyLock removes the writer's lock, so the control can race the fill's copy.
 func dropSyncKeyLock(t *testing.T, db *Store) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -34,12 +32,10 @@ func dropSyncKeyLock(t *testing.T, db *Store) {
 	}
 }
 
-// The fill copies a source without locking its row. A writer that deletes or re-embeds that
-// source while the fill's copy is not yet committed takes the source's owner key in exclusive mode
-// in its sync, so it waits for the fill and then removes or replaces the copy: no stale copy
-// survives either race. A writer that already holds the key ends the fill's batch at once (55P03)
-// rather than letting the fill wait for it. The control is the sync without its key lock, where
-// each race leaves the fill's stale copy behind.
+// The fill copies a source without locking its row. It tries the owner's key exclusively;
+// a writer takes the same key shared. A concurrent delete or re-embed therefore either makes
+// the fill retry or waits for the copy and then corrects it. The control removes the writer's
+// key lock and leaves a stale copy.
 func TestMeaningVectorFillRaceLeavesNoStaleCopy(t *testing.T) {
 	t.Parallel()
 	const second = `('[' || array_to_string(array_fill(0.02::real, array[1536]), ',') || ']')::vector`
