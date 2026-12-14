@@ -88,6 +88,41 @@ theorem otherBusy_ready :
     Free s worker ∧ ReadyTask s worker ∧ InFlight s worker := by
   decide +kernel
 
+/-- An arbitrary state with two matching notice rows tests that carriage removes only the first. -/
+def duplicateNoticeState : St :=
+  ⟨defaults, { (default : State) with
+    notices := [{ (default : Notice) with id := "N1", phase := NoticeAccepted,
+      attempt := ⟨1, worker, 1, 0, 0⟩ }],
+    owed := [⟨KindNotice, "N1", 1, ""⟩, ⟨KindNotice, "N1", 2, ""⟩,
+      ⟨KindNotice, "N2", 3, ""⟩] }, []⟩
+
+set_option maxRecDepth 100000 in
+/-- The old keep-or-Close-or-Moot invariant is false: the first row disappears and carriage,
+not a Close or Moot, reports the end. The later duplicate and unrelated row remain. -/
+theorem shown_removes_first_and_reports_carriage :
+    let r := duplicateNoticeState.noticeShown ⟨worker, 1, "N1", 1⟩
+    r.s.owed = [⟨KindNotice, "N1", 2, ""⟩, ⟨KindNotice, "N2", 3, ""⟩] ∧
+    r.effects.map (·.kind) = [EffectNoticeCarried] ∧
+    r.effects.map (·.noticeCarried) = [⟨"N1", worker, 1⟩] := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+/-- The same counterexample at the public step boundary, including dispatch and alarm handling. -/
+theorem shown_step_removes_first_and_reports_carriage :
+    let ev : Event := { (default : Event) with kind := EventNoticeShown,
+      noticeShown := ⟨worker, 1, "N1", 1⟩ }
+    let r := step defaults duplicateNoticeState.s ev
+    r.1.owed = [⟨KindNotice, "N1", 2, ""⟩, ⟨KindNotice, "N2", 3, ""⟩] ∧
+    r.2.map (·.kind) = [EffectNoticeCarried] ∧
+    r.2.map (·.noticeCarried) = [⟨"N1", worker, 1⟩] := by
+  decide +kernel
+
+/-- info: 'Delivery.Witness.shown_step_removes_first_and_reports_carriage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms shown_step_removes_first_and_reports_carriage
+
+/-- info: 'Delivery.Witness.shown_removes_first_and_reports_carriage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms shown_removes_first_and_reports_carriage
+
 /-- info: 'Delivery.Witness.otherBusy_reached' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms otherBusy_reached
 /-- info: 'Delivery.Witness.otherBusy_sends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
