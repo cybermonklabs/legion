@@ -705,14 +705,23 @@ func (b *bridge) refusedBefore(p *turnStop) []string {
 // recordWithdrawal keeps that a stop withdrew d, a person's Send, for reason: at once for the
 // bridge's life, and in the journal once it records, from which a later bridge restores it
 // (indexJournal), so that no line or card of that Send is handed over after a restart either. The
-// record waits behind a journal that cannot record, as every record does; nothing waits for it.
+// record waits behind a journal that cannot record, as every record does; nothing waits for it. A
+// marked line the bridge answered undecided while it held it (saveBehind) is held by its client
+// until a settled or refused line, so the same batch refuses it with reason, the attempt's next
+// refusal: that line ends the client's hold, and its next offer of the Send is answered withdrawn
+// (answeredWithdrawn).
 func (b *bridge) recordWithdrawal(d delivery, reason string) {
 	if b.withdrawnSends == nil {
 		b.withdrawnSends = make(map[string]string)
 	}
 	b.withdrawnSends[d.message] = reason
-	b.record(&journalOp{records: []JournalRecord{{Kind: JournalWithdrawn, ID: d.id, UUID: d.uuid, Message: d.message, Reason: reason}},
-		durable: func() {}, unwritable: keepTrying})
+	records := []JournalRecord{{Kind: JournalWithdrawn, ID: d.id, UUID: d.uuid, Message: d.message, Reason: reason}}
+	if d.receipts && d.owned {
+		s := b.attemptOf(d)
+		s.refused++
+		records = append(records, JournalRecord{Kind: JournalRefused, ID: d.id, UUID: d.uuid, Count: s.refused, Reason: reason})
+	}
+	b.record(&journalOp{records: records, durable: func() {}, unwritable: keepTrying})
 }
 
 func (b *bridge) addWatch(w *turnWatch) {

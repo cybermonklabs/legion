@@ -200,7 +200,8 @@ func TestAnUnrecordedTakeHoldsThePersonsSendUntilTheTakeIsDurable(t *testing.T) 
 
 // B, the held state: a person's Send waiting behind a frame Claude Code may still hold queued is
 // reported held, behind_undecided, until its own take is durable: one that arrives behind it, and
-// one queued for the next step before that frame's step ended.
+// one queued for the next step before that frame's step ended. Its marked line is answered
+// undecided while it waits, and its take sends its settled line.
 func TestAPersonsSendBehindAnUndecidedFrameIsHeldUntilItsTake(t *testing.T) {
 	for _, row := range []struct {
 		name, script string
@@ -228,11 +229,12 @@ func TestAPersonsSendBehindAnUndecidedFrameIsHeldUntilItsTake(t *testing.T) {
 			}
 			r.reported(held, heldCall{method: "Attempt", attempt: attempt, reason: HeldBehindUndecided})
 			r.reported(held, heldCall{method: "Session", count: 1, reason: HeldBehindUndecided})
+			send.undecidedAnswer("send")
+			receipts := r.receiptClient("receipts")
 			r.release("start")
 			r.release("end")
-			if got := send.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
-				t.Fatalf("the held Send was answered %+v, want taken", got)
-			}
+			receipts.receipt(JournalAckSettled, "send", line["uuid"].(string), 0)
+			send.noAnswer()
 			r.reported(held, heldCall{method: "Attempt", attempt: attempt, reason: HeldNone})
 			r.reported(held, heldCall{method: "Session", count: 0, reason: HeldNone})
 		})
@@ -354,8 +356,9 @@ func heldBehindFirst(t *testing.T, held *fakeHeld, script string) (*rig, *inboxC
 	return r, send, attempt
 }
 
-// A final non-take answer retires the bridge's local hold. Only Dispatch's settlement clears the
-// attempt: clearing it here could make a receipt-less plugin's card falsely say Delivered.
+// A final non-take retires the bridge's local hold: an answer, or the refused line of a marked line
+// answered undecided while it was held. Only Dispatch's settlement clears the attempt: clearing it
+// here could make a receipt-less plugin's card falsely say Delivered.
 func TestANonTakeAnswerRetiresOnlyTheLocalHeldCount(t *testing.T) {
 	retired := func(r *rig, held *fakeHeld, report heldCall) {
 		r.t.Helper()
@@ -372,10 +375,14 @@ func TestANonTakeAnswerRetiresOnlyTheLocalHeldCount(t *testing.T) {
 	t.Run("answered not taken", func(t *testing.T) {
 		held := &fakeHeld{}
 		r, send, attempt := heldBehindFirst(t, held, "script queued,started,init,result:self:0:pc,cancelled")
+		send.undecidedAnswer("send")
+		receipts := r.receiptClient("receipts")
 		r.release("start")
 		r.release("end")
-		if got := send.answer(); got != notTaken("send") {
-			t.Fatalf("the Send was answered %+v, want not taken", got)
+		var refused receiptLine
+		receipts.readLine(&refused)
+		if refused.Kind != JournalAckRefused || refused.ID != "send" || refused.Count != 1 {
+			t.Fatalf("the Send's receipt is %+v, want its first refusal", refused)
 		}
 		retired(r, held, heldCall{method: "Attempt", attempt: attempt, reason: HeldBehindUndecided})
 	})

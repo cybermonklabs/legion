@@ -1,6 +1,7 @@
 package claudebridge
 
 import (
+	"cmp"
 	"encoding/json"
 	"net"
 )
@@ -126,7 +127,7 @@ func (b *bridge) publishReceipts() {
 			}
 			line := receiptLine{Kind: r.Of, ID: r.Attempt.ID, UUID: r.Attempt.UUID}
 			if r.Of == JournalAckRefused {
-				line.Error, line.Count = refusedReason, r.Count
+				line.Error, line.Count = cmp.Or(r.Reason, refusedReason), r.Count
 			}
 			select {
 			case w.lines <- line:

@@ -259,9 +259,10 @@ func (b *bridge) recoverJournal() {
 
 // restoreHeld queues, at the queue's head in record order, each line an earlier bridge saved
 // behind input Claude Code had not decided (JournalHeld) and neither handed over nor withdrew. Its
-// line was refused, so its client sends no other line of it, and only the bridge still delivers
-// it. The hold behind that input lasts until the next start, and this Claude Code holds none of
-// it, so each is handed over once, its exact frame, and held until its take is durable (hold).
+// line was answered, refused or undecided, so its client sends no other line of it, and only the
+// bridge still delivers it. The hold behind that input lasts until the next start, and this Claude
+// Code holds none of it, so each is handed over once, its exact frame, and held until its take is
+// durable (hold); a marked one keeps its mark, so that take sends its settled line.
 func (b *bridge) restoreHeld() {
 	var saved []*JournalRecord
 	for _, s := range b.attempts {
@@ -277,7 +278,7 @@ func (b *bridge) restoreHeld() {
 	slices.SortFunc(saved, func(x, y *JournalRecord) int { return cmp.Compare(x.Seq, y.Seq) })
 	restored := make([]delivery, 0, len(saved))
 	for _, h := range saved {
-		d := delivery{id: h.ID, uuid: h.UUID, legacy: h.LegacyUUID, derived: true, message: h.Message, line: h.Line, owned: true}
+		d := delivery{id: h.ID, uuid: h.UUID, legacy: h.LegacyUUID, derived: !h.ReceiptRequired, message: h.Message, line: h.Line, receipts: h.ReceiptRequired, owned: true}
 		b.log.Printf("the restart hands Envoy delivery %s over once: an earlier bridge saved its frame behind an input Claude Code had not decided", d.id)
 		b.hold(d, HeldBehindUndecided)
 		restored = append(restored, d)

@@ -107,7 +107,9 @@ const (
 	JournalOwed      JournalKind = "owed"
 	JournalUndecided JournalKind = "undecided"
 	// JournalRefused is a refusal of a frame the bridge handed over from its own queue: ID, UUID
-	// and Count.
+	// and Count; or a stop's withdrawal of a marked line the bridge answered undecided while it
+	// held it behind undecided input (saveBehind), whose client holds it until such a line, with
+	// Reason, the withdrawal's words, which that refused line carries.
 	JournalRefused JournalKind = "refused"
 	// JournalAck is the plugin's acknowledgement of a settled or refused line: ID, UUID and Of,
 	// and Count for Of=refused. The ack retires only that refusal number.
@@ -127,12 +129,14 @@ const (
 	// Reason, the words of the stop's refusal. Every later line or card of that message is refused
 	// with them and never handed over. No record settles it, so every rewrite keeps it.
 	JournalWithdrawn JournalKind = "withdrawn"
-	// JournalHeld is a line of a person's Send that the bridge holds behind an input Claude Code
-	// has not decided, from a plugin with no undecided handling of its own (claude-envoy 7.3.0),
-	// saved before the line is refused: ID, UUID, LegacyUUID, Message and Line, its exact frame.
-	// The next bridge hands Line over once, in record order, where no handover of its attempt and
-	// no withdrawn record of its message follows. A rewrite drops it with its settled attempt, and
-	// once a withdrawn record names its message.
+	// JournalHeld is a line the bridge holds behind an input Claude Code has not decided, whose
+	// client writes no later line while it waits for its answer: ID, UUID, LegacyUUID, Message,
+	// Line, its exact frame, and ReceiptRequired, its take_receipts mark. A marked line, an agent's
+	// with no Message among them, is saved with its undecided mark before it is answered undecided;
+	// claude-envoy 7.3.0's line of a person's Send, which has no undecided handling of its own, is
+	// saved before it is refused. The next bridge hands Line over once, in record order, where no
+	// handover of its attempt and no withdrawn record of its message follows. A rewrite drops it
+	// with its settled attempt, and once a withdrawn record names its message.
 	JournalHeld JournalKind = "held"
 )
 
@@ -243,8 +247,8 @@ func checkJournalRecord(r JournalRecord) error {
 		switch {
 		case (r.Kind == JournalHandover || r.Kind == JournalHeld) && len(r.Line) == 0:
 			return fmt.Errorf("a %s record needs its stdin line", r.Kind)
-		case r.Kind == JournalHeld && r.Message == "":
-			return errors.New("a held record needs its Dispatch message")
+		case r.Kind == JournalHeld && r.Message == "" && !r.ReceiptRequired:
+			return errors.New("a held record of an unmarked line needs its Dispatch message")
 		case r.Kind == JournalRefused && r.Count < 1:
 			return errors.New("a refused record needs its refusal number")
 		case r.Kind == JournalAck && r.Of == JournalAckRefused && r.Count < 1:
@@ -284,11 +288,13 @@ func (j *Journal) CaptureStarted(captureID string, before uint64) bool {
 }
 
 // JournalReceipt is a settled or refused line the plugin has not acknowledged yet. Count is the
-// refusal number for a refused line, and zero for a settled line.
+// refusal number for a refused line, and zero for a settled line. Reason is the error a refused
+// line carries where its record names one (Journal.Receipts); no ack names it.
 type JournalReceipt struct {
 	Attempt JournalAttempt
 	Of      string
 	Count   int
+	Reason  string
 }
 
 // JournalHolds answers whether the restored transcript holds the delivery: its own row, or a
@@ -506,26 +512,27 @@ func parseJournal(data []byte) ([]journalEntry, error) {
 	}
 }
 
-// receiptsOwed reads the receipt obligations entries hold. A delivery handed over with
-// receipt_required that an owed or undecided record marks, before or after its take, owes the
-// plugin a line for each take (settled) and refused record (refused) of it that no later ack of
-// that line answers; owed holds each with the seq of the record it answers. waiting holds every
-// such delivery that owes a line, or whose mark no take or refused record has answered yet. A
-// take of a delivery no record marks was answered on its own request, and owes nothing.
-func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]uint64, waiting map[JournalAttempt]bool) {
+// receiptsOwed reads the receipt obligations entries hold. A delivery handed over, or held behind
+// undecided input (JournalHeld), with receipt_required that an owed or undecided record marks,
+// before or after its take, owes the plugin a line for each take (settled) and refused record
+// (refused) of it that no later ack of that line answers; owed holds each with the record it
+// answers. waiting holds every such delivery that owes a line, or whose mark no take or refused
+// record has answered yet. A take of a delivery no record marks was answered on its own request,
+// and owes nothing.
+func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord, waiting map[JournalAttempt]bool) {
 	capable := make(map[JournalAttempt]bool)
 	marked := make(map[JournalAttempt]bool)
 	for _, entry := range entries {
 		r := entry.record
 		a := JournalAttempt{ID: r.ID, UUID: r.UUID}
 		switch {
-		case r.Kind == JournalHandover && r.ReceiptRequired:
+		case (r.Kind == JournalHandover || r.Kind == JournalHeld) && r.ReceiptRequired:
 			capable[a] = true
 		case r.Kind == JournalOwed || r.Kind == JournalUndecided:
 			marked[a] = true
 		}
 	}
-	owed = make(map[JournalReceipt]uint64)
+	owed = make(map[JournalReceipt]JournalRecord)
 	answered := make(map[JournalAttempt]bool)
 	for _, entry := range entries {
 		r := entry.record
@@ -547,7 +554,7 @@ func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]uint64, waiti
 		}
 		answered[receipt.Attempt] = true
 		if _, ok := owed[receipt]; !ok {
-			owed[receipt] = r.Seq
+			owed[receipt] = r
 		}
 	}
 	waiting = make(map[JournalAttempt]bool)
@@ -684,7 +691,10 @@ func (j *Journal) Receipts() []JournalReceipt {
 	for receipt := range owed {
 		receipts = append(receipts, receipt)
 	}
-	slices.SortFunc(receipts, func(a, b JournalReceipt) int { return cmp.Compare(owed[a], owed[b]) })
+	slices.SortFunc(receipts, func(a, b JournalReceipt) int { return cmp.Compare(owed[a].Seq, owed[b].Seq) })
+	for i := range receipts {
+		receipts[i].Reason = owed[receipts[i]].Reason
+	}
 	return receipts
 }
 

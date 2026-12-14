@@ -764,7 +764,13 @@ const frozenScript = "script gate:thaw,queued,started,init,echo,assistant,result
 // the states of it.
 func lifecycleShown(t *testing.T, held *fakeHeld, clock Clock) *rig {
 	t.Helper()
-	r := startRigWith(t, readAhead, clock, func(cfg *Config) { cfg.Held = held }, "-p", "--session-id", sessionID)
+	return lifecycleShownWith(t, clock, func(cfg *Config) { cfg.Held = held })
+}
+
+// lifecycleShownWith is lifecycleShown with configure changing the bridge's Config.
+func lifecycleShownWith(t *testing.T, clock Clock, configure func(*Config)) *rig {
+	t.Helper()
+	r := startRigWith(t, readAhead, clock, configure, "-p", "--session-id", sessionID)
 	first := r.dialInbox()
 	first.writeLine(marked("first", settledUUID, sendScript))
 	r.stepEnds()
@@ -791,11 +797,11 @@ func writtenInOrder(t *testing.T, r *rig, uuids ...string) {
 // A frame Claude Code reports nothing of after its hand-over, as a Claude Code stopped right then
 // does, is undecided unreadBound after that hand-over, not before: its marked line is answered
 // undecided. Each person's Send behind it is then reported held behind_undecided on its own
-// attempt, within unreadBound of its own wait's start: one that came a second after the
-// hand-over, and one that comes once the frame is undecided, which waits behind it, not for the
-// next step, although the bridge handed the frame over as a step of its own: Claude Code never
-// started it. Once Claude Code goes on, the frame's echo takes it, and the bridge writes the two
-// Sends once each, in order.
+// attempt, within unreadBound of its own wait's start, and its marked line answered undecided:
+// one that came a second after the hand-over, and one that comes once the frame is undecided,
+// which waits behind it, not for the next step, although the bridge handed the frame over as a
+// step of its own: Claude Code never started it. Once Claude Code goes on, the frame's echo takes
+// it, the bridge writes the two Sends once each, in order, and each take sends one settled line.
 func TestAFrameWithNoStateIsUndecidedAtItsHandOverBound(t *testing.T) {
 	held, clock := &fakeHeld{}, &advanceClock{}
 	r := lifecycleShown(t, held, clock)
@@ -813,6 +819,7 @@ func TestAFrameWithNoStateIsUndecidedAtItsHandOverBound(t *testing.T) {
 	clock.advance(time.Second)
 	frozen.undecidedAnswer("frozen")
 	r.reported(held, heldCall{method: "Attempt", attempt: gAttempt, reason: HeldBehindUndecided})
+	g.undecidedAnswer("g")
 	if waited := clock.time() - gWaits; waited > unreadBound {
 		t.Fatalf("Send g was reported held %v after its wait began, past %v", waited, unreadBound)
 	}
@@ -821,22 +828,20 @@ func TestAFrameWithNoStateIsUndecidedAtItsHandOverBound(t *testing.T) {
 	h.writeLine(hLine)
 	r.logged("Envoy delivery h waits behind an input Claude Code has not decided")
 	r.reported(held, heldCall{method: "Attempt", attempt: hAttempt, reason: HeldBehindUndecided})
+	h.undecidedAnswer("h")
 	r.reported(held, heldCall{method: "Session", count: 2, reason: HeldBehindUndecided})
 	if strings.Contains(r.log.String(), "Envoy delivery h waits for the next step") {
 		t.Fatalf("Send h waited for the next step of a frame Claude Code never started; the bridge logged:\n%s", r.log)
 	}
+	receipts := r.receiptClient("receipts")
 	r.release("thaw")
 	r.logged("Envoy delivery frozen is taken: its echo")
 	r.stepEnds()
-	for _, c := range []struct {
-		client *inboxClient
-		id     string
-	}{{g, "g"}, {h, "h"}} {
-		if got := c.client.answer(); got != (InboxAnswer{ID: c.id, OK: true}) {
-			t.Fatalf("Send %s got %+v, want taken", c.id, got)
-		}
-	}
-	writtenInOrder(t, r, dispatchUUID, gLine["uuid"].(string), hLine["uuid"].(string))
+	gUUID, hUUID := gLine["uuid"].(string), hLine["uuid"].(string)
+	settledOnce(receipts, JournalAttempt{ID: "frozen", UUID: dispatchUUID}, JournalAttempt{ID: "g", UUID: gUUID}, JournalAttempt{ID: "h", UUID: hUUID})
+	g.noAnswer()
+	h.noAnswer()
+	writtenInOrder(t, r, dispatchUUID, gUUID, hUUID)
 }
 
 // claude-envoy 7.3.0 writes a connection's lines one at a time, each once the one before it is
@@ -1022,8 +1027,9 @@ func TestNoHandOverBoundBeforeLifecycleStatesAreSeen(t *testing.T) {
 
 // A stop pressed while a frame Claude Code reports nothing of is undecided, its step still open,
 // is answered as a stop of a step Claude Code does not answer is: not_taken at its bound,
-// withdrawing nothing. The frame stays owned and undecided, and the Send queued behind it stays
-// held, and is written once Claude Code goes on and the frame's echo takes it.
+// withdrawing nothing. The frame stays owned and undecided, and the Send queued behind it, its
+// line answered undecided, stays held, and is written once Claude Code goes on and the frame's
+// echo takes it, its take sending its settled line.
 func TestAStopWhileAFrameWithNoStateIsUndecidedIsAnsweredAsBefore(t *testing.T) {
 	held, clock := &fakeHeld{}, &advanceClock{}
 	r := lifecycleShown(t, held, clock)
@@ -1040,6 +1046,7 @@ func TestAStopWhileAFrameWithNoStateIsUndecidedIsAnsweredAsBefore(t *testing.T) 
 	clock.advance(unreadBound - time.Second)
 	frozen.undecidedAnswer("frozen")
 	r.reported(held, heldCall{method: "Attempt", attempt: gAttempt, reason: HeldBehindUndecided})
+	g.undecidedAnswer("g")
 	stop := r.requestStop("stop", turn)
 	r.waitInterrupts(1)
 	clock.advance(turnStopTimeout)
@@ -1048,10 +1055,218 @@ func TestAStopWhileAFrameWithNoStateIsUndecidedIsAnsweredAsBefore(t *testing.T) 
 	if r.journalHolds(JournalWithdrawn, gLine["uuid"].(string)) != nil {
 		t.Fatal("the stop withdrew the Send held behind the undecided frame")
 	}
+	receipts := r.receiptClient("receipts")
 	r.release("thaw")
 	r.logged("Envoy delivery frozen is taken: its echo")
-	if got := g.answer(); got != (InboxAnswer{ID: "g", OK: true}) {
-		t.Fatalf("Send g got %+v, want taken", got)
+	gUUID := gLine["uuid"].(string)
+	r.waitFor("Send g to reach Claude Code", func() bool { return r.writes(gUUID) == 1 })
+	settledOnce(receipts, JournalAttempt{ID: "frozen", UUID: dispatchUUID}, JournalAttempt{ID: "g", UUID: gUUID})
+	g.noAnswer()
+	writtenInOrder(t, r, dispatchUUID, gUUID)
+}
+
+// agentUUID is the attempt of an agent's message no other UUID of a test is a family of.
+const agentUUID = "66666666-6666-4666-8666-666666666666"
+
+// answeredUndecidedWithin reads c's next answer, which must hold delivery id undecided, and fails
+// where none comes within a few seconds: the current claude-envoy writes none of its later lines
+// while this one waits for its answer.
+func (c *inboxClient) answeredUndecidedWithin(id string) {
+	c.t.Helper()
+	got, ok := c.answerWithin(5 * time.Second)
+	if !ok {
+		c.t.Fatalf("delivery %s got no answer, so its client writes none of its later lines", id)
 	}
-	writtenInOrder(t, r, dispatchUUID, gLine["uuid"].(string))
+	if got.ID != id || got.OK || got.Code != codeUndecided {
+		c.t.Fatalf("delivery %s was answered %+v, want held undecided", id, got)
+	}
+}
+
+// frozenChain is a rig whose Claude Code reads a frame and then reports nothing of it, as one
+// stopped right after its hand-over does, until the test releases "thaw", and the current
+// claude-envoy's one connection, on which it wrote that frame's line and then, each once the one
+// before it was answered, the Send G it accepted a second after the hand-over, an agent's message
+// A, and the Send H it accepted four seconds after it. Each of the three waits behind the frame.
+type frozenChain struct {
+	r                  *rig
+	chain              *inboxClient
+	turn               string
+	g, h               map[string]any
+	a                  InboxDelivery
+	gAttempt, hAttempt HeldAttempt
+}
+
+// heldBehindFrozen runs a frozenChain on clock reporting to held, with its journal's file under
+// the test where files is set: the frame is undecided at its bound and its line answered
+// undecided, and G, A and H, each once the journal holds its exact frame and its undecided mark
+// durable, are answered undecided too, with no refusal and no take, which lets the client write
+// its next line. Each Send is reported held behind_undecided on its own attempt within
+// unreadBound of its acceptance.
+func heldBehindFrozen(t *testing.T, held *fakeHeld, clock *advanceClock, files *journalFiles) *frozenChain {
+	t.Helper()
+	c := &frozenChain{r: lifecycleShownWith(t, clock, func(cfg *Config) {
+		cfg.Held = held
+		if files != nil {
+			cfg.journalFile = files.open
+		}
+	})}
+	w := c.r.idleWatch()
+	c.chain = c.r.dialInbox()
+	c.chain.writeLine(marked("frozen", dispatchUUID, frozenScript))
+	c.turn = w.turnState("watch", true)
+	c.r.waitFor("Claude Code to read the frame", func() bool { return c.r.writes(dispatchUUID) == 1 })
+	clock.advance(time.Second)
+	gAccepted := clock.time()
+	clock.advance(3 * time.Second)
+	hAccepted := clock.time()
+	clock.advance(unreadBound - 5*time.Second)
+	c.chain.noAnswer()
+	clock.advance(time.Second)
+	c.chain.undecidedAnswer("frozen")
+	c.g, c.gAttempt = guardedSend(t, "g", "dispatch-g", 2, sendScript)
+	c.a = InboxDelivery{ID: "a", UUID: agentUUID, Content: sendScript, TakeReceipts: true}
+	c.h, c.hAttempt = guardedSend(t, "h", "dispatch-h", 3, sendScript)
+	for _, line := range []struct {
+		v                 any
+		id, uuid, content string
+		attempt           *HeldAttempt
+		accepted          time.Duration
+	}{
+		{v: c.g, id: "g", uuid: c.g["uuid"].(string), content: sendScript, attempt: &c.gAttempt, accepted: gAccepted},
+		{v: c.a, id: "a", uuid: agentUUID, content: sendScript},
+		{v: c.h, id: "h", uuid: c.h["uuid"].(string), content: sendScript, attempt: &c.hAttempt, accepted: hAccepted},
+	} {
+		c.chain.writeLine(line.v)
+		c.r.logged("Envoy delivery " + line.id + " waits behind an input Claude Code has not decided")
+		c.chain.answeredUndecidedWithin(line.id)
+		if line.attempt != nil {
+			c.r.reported(held, heldCall{method: "Attempt", attempt: *line.attempt, reason: HeldBehindUndecided})
+			if waited := clock.time() - line.accepted; waited > unreadBound {
+				t.Fatalf("Send %s was reported held %v after its client accepted it, past %v", line.id, waited, unreadBound)
+			}
+		}
+		frame, err := userLine(line.content, nil, line.uuid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if record := c.r.journalHolds(JournalHeld, line.uuid); record == nil || !bytes.Equal(record.Line, frame) || !record.ReceiptRequired {
+			t.Fatalf("the journal holds %+v of delivery %s, want its exact frame saved, marked, before its answer", record, line.id)
+		}
+		if c.r.journalHolds(JournalUndecided, line.uuid) == nil {
+			t.Fatalf("delivery %s was answered undecided with no undecided mark", line.id)
+		}
+	}
+	c.r.reported(held, heldCall{method: "Session", count: 3, reason: HeldBehindUndecided})
+	return c
+}
+
+// settledOnce reads from receipts one settled line of each of attempts, in that order, and then no
+// other line.
+func settledOnce(receipts *inboxClient, attempts ...JournalAttempt) {
+	receipts.t.Helper()
+	for _, a := range attempts {
+		receipts.receipt(JournalAckSettled, a.ID, a.UUID, 0)
+	}
+	receipts.noAnswer()
+}
+
+// The current claude-envoy, which marks its lines take_receipts, writes the next line of its one
+// connection only once the one before it is answered. A line it wrote behind a frame Claude Code
+// reports nothing of is answered undecided once its exact frame and undecided mark are durable
+// (heldBehindFrozen), so each Send behind it reaches the bridge and is shown waiting within
+// unreadBound. Once Claude Code goes on, the frame's echo takes it, the bridge hands G, A and H over
+// once each, in order, from the frames it saved, and each take sends one settled line.
+func TestAMarkedLineBehindAFrameWithNoStateIsAnsweredUndecidedAndHandedOverOnce(t *testing.T) {
+	held, clock := &fakeHeld{}, &advanceClock{}
+	c := heldBehindFrozen(t, held, clock, nil)
+	receipts := c.r.receiptClient("receipts")
+	c.r.release("thaw")
+	c.r.logged("Envoy delivery frozen is taken: its echo")
+	c.r.stepEnds()
+	gUUID, hUUID := c.g["uuid"].(string), c.h["uuid"].(string)
+	settledOnce(receipts, JournalAttempt{ID: "frozen", UUID: dispatchUUID}, JournalAttempt{ID: "g", UUID: gUUID},
+		JournalAttempt{ID: "a", UUID: agentUUID}, JournalAttempt{ID: "h", UUID: hUUID})
+	c.chain.noAnswer()
+	c.r.reported(held, heldCall{method: "Attempt", attempt: c.gAttempt, reason: HeldNone})
+	c.r.reported(held, heldCall{method: "Attempt", attempt: c.hAttempt, reason: HeldNone})
+	c.r.reported(held, heldCall{method: "Session", count: 0, reason: HeldNone})
+	writtenInOrder(t, c.r, dispatchUUID, gUUID, agentUUID, hUUID)
+}
+
+// A stop of the frame's turn withdraws the person's Sends G and H, held behind it and answered
+// undecided, as it withdraws any person's Send it captured queued: its answer names both, and
+// neither reaches Claude Code. Their client holds each until a settled or refused line, so once
+// the withdrawn record of each is durable, after the stop's answer, the receipts connection gets
+// one refused line of each, its first refusal, with the withdrawal's reason: claude-envoy ends a
+// hold on such a line (legion-inbox.ts, receiptLine), and its next offer of the Send is answered
+// withdrawn. The agent's message A is no Send a stop withdraws, and is handed over once the turn
+// ends. Acknowledged, no line is sent again, by this bridge or the next.
+func TestAStopEndsTheHoldOfMarkedSendsHeldBehindAFrameWithNoState(t *testing.T) {
+	held, clock, files := &fakeHeld{}, &advanceClock{}, &journalFiles{}
+	c := heldBehindFrozen(t, held, clock, files)
+	receipts := c.r.receiptClient("receipts")
+	stop := c.r.requestStop("stop", c.turn)
+	c.r.waitInterrupts(1)
+	files.holdSyncs(t)
+	c.r.release("thaw")
+	gUUID, hUUID := c.g["uuid"].(string), c.h["uuid"].(string)
+	withdrawn := heldSyncOf(t, c.r, files, JournalWithdrawn, gUUID)
+	stop.stopAnswer("stop", "stopped", "dispatch-g", "dispatch-h")
+	reason := "withdrawn by a stop of turn " + c.turn
+	receipts.receipt(JournalAckSettled, "frozen", dispatchUUID, 0)
+	receipts.noAnswer()
+	withdrawn.free()
+	freeHeldSyncs(files)
+	for _, line := range []JournalAttempt{{ID: "g", UUID: gUUID}, {ID: "h", UUID: hUUID}} {
+		if got := receipts.receipt(JournalAckRefused, line.ID, line.UUID, 1); got.Error != reason {
+			t.Fatalf("the refused line of %s says %q, want the withdrawal's reason %q", line.ID, got.Error, reason)
+		}
+		if c.r.journalHolds(JournalWithdrawn, line.UUID) == nil {
+			t.Fatalf("the refused line of %s came with no withdrawn record", line.ID)
+		}
+	}
+	receipts.receipt(JournalAckSettled, "a", agentUUID, 0)
+	receipts.noAnswer()
+	c.chain.writeLine(c.g)
+	c.chain.withdrawnAnswer("g")
+	if c.r.writes(gUUID)+c.r.writes(hUUID) != 0 {
+		t.Fatalf("Claude Code read a withdrawn Send:\n%s", claudeRead(c.r.recorded()))
+	}
+	writtenInOrder(t, c.r, dispatchUUID, agentUUID)
+	for _, ack := range []receiptAck{
+		{ID: "frozen", UUID: dispatchUUID, Of: JournalAckSettled},
+		{ID: "g", UUID: gUUID, Of: JournalAckRefused, Count: 1},
+		{ID: "h", UUID: hUUID, Of: JournalAckRefused, Count: 1},
+		{ID: "a", UUID: agentUUID, Of: JournalAckSettled},
+	} {
+		receipts.writeLine(map[string]any{"kind": "ack", "id": ack.ID, "uuid": ack.UUID, "of": ack.Of, "count": ack.Count})
+		c.r.logged("the " + ack.Of + " line of Envoy delivery " + ack.ID + " is acknowledged")
+	}
+	again := c.r.restarted()
+	later := again.receiptClient("receipts")
+	again.logged("receipts connection receipts opened")
+	later.noAnswer()
+	reoffer := again.dialInbox()
+	reoffer.writeLine(c.g)
+	reoffer.withdrawnAnswer("g")
+	reoffer.noAnswer()
+	if again.writes(gUUID)+again.writes(hUUID) != 0 {
+		t.Fatalf("after the restart Claude Code read a withdrawn Send:\n%s", claudeRead(again.recorded()))
+	}
+}
+
+// A restart of the bridge while G, A and H are held behind the frame: the journal holds each one's
+// exact frame and undecided mark, so the next bridge hands each over once, in order, though no
+// client writes its line again, and each take sends one settled line.
+func TestARestartHandsMarkedLinesHeldBehindAFrameWithNoStateOverOnce(t *testing.T) {
+	held, clock := &fakeHeld{}, &advanceClock{}
+	c := heldBehindFrozen(t, held, clock, nil)
+	again := c.r.restarted()
+	receipts := again.receiptClient("receipts")
+	again.release("thaw")
+	gUUID, hUUID := c.g["uuid"].(string), c.h["uuid"].(string)
+	again.waitFor("the held lines to reach Claude Code", func() bool { return again.writes(hUUID) == 1 })
+	settledOnce(receipts, JournalAttempt{ID: "frozen", UUID: dispatchUUID}, JournalAttempt{ID: "g", UUID: gUUID},
+		JournalAttempt{ID: "a", UUID: agentUUID}, JournalAttempt{ID: "h", UUID: hUUID})
+	writtenInOrder(t, again, dispatchUUID, gUUID, agentUUID, hUUID)
 }

@@ -126,12 +126,13 @@ type delivery struct {
 	// (readCardWithdrawal).
 	card         string
 	dispatchRead bool
-	// owned marks a person's Send's own line of claude-envoy 7.3.0 whose client the bridge has
-	// answered already and which sends no other line of it: one refused while it was undecided
-	// (holdUndecided) or while it was saved behind undecided input (saveBehind), or a frame of it a
-	// restart hands over once more (recoverAttempt, restoreHeld). Where evidence decides Claude
-	// Code did not take it, the bridge hands it over once more (offerAgain). saving marks a line
-	// whose held record is being made durable (saveBehind).
+	// owned marks a line whose client the bridge has answered already and which sends no other line
+	// of it: claude-envoy 7.3.0's line of a person's Send refused while it was undecided
+	// (holdUndecided) or while it was saved behind undecided input (saveBehind), a marked line
+	// answered undecided while it was saved so, or a frame of either a restart hands over once more
+	// (recoverAttempt, restoreHeld). Where evidence decides Claude Code did not take an unmarked
+	// one, the bridge hands it over once more (offerAgain). saving marks a line whose held record is
+	// being made durable (saveBehind).
 	owned  bool
 	saving bool
 }
@@ -1144,33 +1145,44 @@ func (b *bridge) holdUnrecorded(d *delivery, err error) bool {
 }
 
 // saveBehind saves d, a queued line held behind input Claude Code has not decided (framesHold),
-// where its plugin has no undecided handling of its own: claude-envoy 7.3.0's line of a person's
-// Send, with no take_receipts mark and no UUID of its own. That client writes none of its later
-// deliveries while a line waits for its answer, so a Send behind d would never reach the bridge,
-// and would show the person a delivery that never happened. Once the journal holds d's exact
-// frame durable (JournalHeld), d's line is refused plainly, which counts toward no give-up
-// (refuseHeld), and d keeps its place, owned: the bridge hands that frame over once nothing holds
-// it back, or the next bridge does from the record (restoreHeld). While the journal does not
-// record, d stays pending, and is saved once it records again.
+// whose client writes none of its later deliveries while d's line waits for its answer, so a Send
+// behind d would never reach the bridge, and would show the person a delivery that never happened:
+// a line marked take_receipts, and claude-envoy 7.3.0's line of a person's Send, with no mark and
+// no UUID of its own. Once the journal holds d's exact frame durable (JournalHeld), and a marked
+// line's undecided mark beside it, d's line is answered: a marked one codeUndecided, which its
+// client holds with no refusal until the settled or refused line of d's take or refusal
+// (Journal.Receipts), and a 7.3.0 one refused plainly, which counts toward no give-up
+// (refuseHeld). d keeps its place, owned: the bridge hands that frame over once nothing holds it
+// back, or the next bridge does from the record (restoreHeld). While the journal does not record,
+// d stays pending, and is saved once it records again.
 func (b *bridge) saveBehind(d *delivery) {
-	if d.receipts || !d.derived || d.message == "" || d.answer == nil || d.saving || !b.journalWritable() {
+	if d.answer == nil || d.saving || !b.journalWritable() || !d.receipts && (!d.derived || d.message == "") {
 		return
 	}
 	line, err := userLine(d.content, d.blocks, d.uuid)
 	if err != nil {
 		return
 	}
-	id, seq := d.id, d.seq
+	id, seq, marked := d.id, d.seq, d.receipts
+	records := []JournalRecord{{Kind: JournalHeld, ID: d.id, UUID: d.uuid, LegacyUUID: d.legacy, Message: d.message, Line: line, ReceiptRequired: marked}}
+	if marked {
+		records = append(records, markRecord(JournalUndecided, *d))
+	}
 	d.saving = true
-	b.record(&journalOp{records: []JournalRecord{{Kind: JournalHeld, ID: d.id, UUID: d.uuid, LegacyUUID: d.legacy, Message: d.message, Line: line}},
+	b.record(&journalOp{records: records,
 		durable: func() {
 			q := b.savingAt(seq)
 			if q == nil {
 				return
 			}
 			q.saving, q.line = false, line
-			b.log.Printf("Envoy delivery %s waits behind an input Claude Code has not decided, its frame saved: its line is refused, and the bridge hands that frame over itself", id)
-			b.refuseHeld(*q)
+			if marked {
+				b.log.Printf("Envoy delivery %s waits behind an input Claude Code has not decided, its frame saved: it is answered undecided, and the bridge hands that frame over itself", id)
+				q.refuse(codeUndecided, "this delivery waits behind an earlier one whose arrival is not known yet; the bridge keeps it and hands it over once nothing holds it back, and this answer claims no take, no refusal and no write")
+			} else {
+				b.log.Printf("Envoy delivery %s waits behind an input Claude Code has not decided, its frame saved: its line is refused, and the bridge hands that frame over itself", id)
+				b.refuseHeld(*q)
+			}
 			q.answer, q.owned = nil, true
 			b.startQueued()
 		},
