@@ -43,6 +43,22 @@ func Seed(t testing.TB, pool Pool, issue record.Issue, at phase.Phase) record.Is
 	return seeded
 }
 
+// SeedStopped is SeedStoppedAt through the record's own store (record.NewStore), in a
+// transaction of its own on pool, as Seed is SeedAt; it fails t where SeedStoppedAt refuses.
+func SeedStopped(t testing.TB, pool Pool, issue record.Issue, at phase.Phase) record.Issue {
+	t.Helper()
+	ctx := context.Background()
+	var seeded record.Issue
+	if err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		var err error
+		seeded, err = SeedStoppedAt(ctx, tx, record.NewStore(), issue, at)
+		return err
+	}); err != nil {
+		t.Fatalf("seed %s stopped at %s: %v", issue.Key, at, err)
+	}
+	return seeded
+}
+
 // SeedAt writes issue standing at at in tx, through records, as the workflow's moves leave an issue
 // there, and answers the issue as records reads it back. The daemon computes where an issue stands
 // from its plan rows and its runs, its own state (record.Issue.OwnState), its wait on a person
@@ -126,13 +142,13 @@ func SeedAt(ctx context.Context, tx pgx.Tx, records record.Store, issue record.I
 	return seedStanding(ctx, tx, records, issue, at, s)
 }
 
-// SeedStopped writes issue in tx, through records, with the one task of its plan stopped at the
+// SeedStoppedAt writes issue in tx, through records, with the one task of its plan stopped at the
 // place of at, as its owner's stop_task leaves it (workflow's stopTask), and answers the issue as
 // records reads it back. The task stopped at its place's phase, its run there ended; stopped at
 // no act for admitted, with no run and the issue's own state record.IssueAdmitted, since that stop
 // moves no task. The issue stands at at with no hold: a stop is a state of the task, never a hold
 // of its issue. It refuses what SeedAt refuses of at, and a hold or a wait at either.
-func SeedStopped(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, at phase.Phase) (record.Issue, error) {
+func SeedStoppedAt(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, at phase.Phase) (record.Issue, error) {
 	if issue.Hold != nil || issue.Awaiting != nil || issue.ChildrenWait != nil {
 		return record.Issue{}, fmt.Errorf("seed %s stopped at %s: a stopped task's issue carries no hold, no wait on a person and no wait on its children", issue.Key, at)
 	}
@@ -145,7 +161,7 @@ func SeedStopped(ctx context.Context, tx pgx.Tx, records record.Store, issue rec
 	return seedStanding(ctx, tx, records, issue, at, s)
 }
 
-// seedStanding writes issue standing at at as s says (SeedAt, SeedStopped).
+// seedStanding writes issue standing at at as s says (SeedAt, SeedStoppedAt).
 func seedStanding(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, at phase.Phase, s standing) (record.Issue, error) {
 	failed := func(err error) (record.Issue, error) {
 		return record.Issue{}, fmt.Errorf("seed %s at %s: %w", issue.Key, at, err)

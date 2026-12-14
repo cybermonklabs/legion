@@ -30,8 +30,7 @@ const stopsBy = "task a of LEGION-208 was stopped by its owner"
 
 // The owner's stop_task of a task that is not done, on an issue of no experiment's group (in the
 // group default every stop is refused, plan_experiment_test.go), stops it where it stands, in one
-// transaction: the task is stopped with its reason and keeps its place, its issue is held from the
-// phase of that place for the stopped task, keeping the slot of that phase and writing no Dispatch
+// transaction: the task is stopped with its reason and keeps its place, writing no Dispatch
 // status, the record of the running step ends stopped, and the process of the step's role is
 // stopped with its session kept (step_stop, whose source is the daemon's). The caller
 // is answered by its own call, and the architect the issue's notices reach is told in a
@@ -42,7 +41,7 @@ const stopsBy = "task a of LEGION-208 was stopped by its owner"
 // workflow is left, and keeps why it was stopped. An upgraded issue whose owner gave no plan has
 // only the default task, so a stop of another task changes nothing. A stop of a member of a
 // lingering tree, whose phase and running task the linger keeps, also changes nothing.
-func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
+func TestStopTaskStopsTheStep(t *testing.T) {
 	t.Parallel()
 	t.Run("at testing", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -58,13 +57,6 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 			t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 		}
 
-		issue := issueOf(t, pool, engine, root.Key)
-		if issue.Phase != phase.Held || !reflect.DeepEqual(issue.Hold, &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped, Since: new(stepClock)}) {
-			t.Fatalf("%s stands in %s with hold %+v, want held from testing for the stopped task since %s", root.Key, issue.Phase, issue.Hold, stepClock)
-		}
-		if !record.KeepsSlot(issue) {
-			t.Fatalf("%s held from testing keeps no slot, want the slot of testing kept", root.Key)
-		}
 		if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != stopsBy ||
 			task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) {
 			t.Fatalf("task a is %s (%q) at %+v, want stopped at step 2 with the reason %q", task.State, task.StoppedReason, task.Place, stopsBy)
@@ -77,7 +69,7 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 			t.Fatalf("the stop wrote the suspends %+v, want none: a stopped task's issue stays in the workflow", suspends)
 		}
 		if got := len(issueOutboxOf(t, pool, root.Key, string(record.OutboxKindDispatchStatus))); got != statuses {
-			t.Fatalf("the stop wrote %d Dispatch status rows, want none: held has no status", got-statuses)
+			t.Fatalf("the stop wrote %d Dispatch status rows, want none", got-statuses)
 		}
 		writes := stepWrites(t, pool, root.Key)
 		if end := writes[len(writes)-1]; !isEnd(end) || end.Role != "tester" || resultOf(end) != "stopped" || end.ReturnedTo != nil {
@@ -102,7 +94,7 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 		}
 
 		// The stranded report passes over the tester's claim the stop suspended: the daemon
-		// suspended it, and no rule resumes a held issue's step. The same claim an operator
+		// suspended it, and no rule resumes a stopped task's step. The same claim an operator
 		// suspended is listed, since only the operator's resume runs it again.
 		for _, tc := range []struct {
 			by       supervise.SuspendSource
@@ -136,9 +128,6 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 			t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 		}
 
-		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || !reflect.DeepEqual(issue.Hold, &record.Hold{From: phase.Accepting, Reason: record.HoldTaskStopped, Since: new(stepClock)}) {
-			t.Fatalf("%s stands in %s with hold %+v, want held from accepting for the stopped task since %s", root.Key, issue.Phase, issue.Hold, stepClock)
-		}
 		if stops := superviseRowsOf(t, pool, root.Key, "step_stop"); len(stops) != 0 {
 			t.Fatalf("the step stops = %+v, want none: the owner's own step runs no process of Legion's", stops)
 		}
@@ -162,9 +151,6 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 			t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 		}
 
-		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || !reflect.DeepEqual(issue.Hold, &record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped, Since: new(stepClock)}) {
-			t.Fatalf("%s stands in %s with hold %+v, want held from admitted for the stopped task since %s", root.Key, issue.Phase, issue.Hold, stepClock)
-		}
 		if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != stopsBy || task.Place != (record.TaskPlace{}) {
 			t.Fatalf("task a is %s (%q) at %+v, want stopped at no act with the reason %q", task.State, task.StoppedReason, task.Place, stopsBy)
 		}
