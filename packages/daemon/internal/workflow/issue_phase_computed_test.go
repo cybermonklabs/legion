@@ -339,10 +339,14 @@ func TestTheIssuesPhaseIsComputedFromItsStepRuns(t *testing.T) {
 // copy of the phase): the read computes that gate from the plan rows (record's standsAtStepSQL,
 // the SQL statement of that function's step half), and each standing below of tasks a and b, each
 // on the steps `implementer checker` (a on `planner checker` where it plans), holds the two to one
-// answer. The fault it catches is a gate that ranks the tasks otherwise than issuePhaseOfTasks, or
-// that reads a held or stopped task while another task runs, or a hold for the children as a hold
-// from step (each its own case's control: the case reads checker where the function puts the issue
-// at another phase, or none where it puts the issue at step).
+// answer. Two tasks of one rank are taken in the order the plan's read gives them (record's Plan),
+// the database's order of their ids: the ids fix-ui and fixture sort fixture first in the en_US
+// order the test databases and CI's sort text in, and fix-ui first in byte order. The fault it
+// catches is a gate that ranks the tasks otherwise than issuePhaseOfTasks, that breaks a tie of
+// rank in another order than the plan's read, that reads a held or stopped task while another task
+// runs, or a hold for the children as a hold from step (each its own case's control: the case
+// reads checker where the function puts the issue at another phase, or none where it puts the issue
+// at step).
 func TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt(t *testing.T) {
 	t.Parallel()
 	checker, implementer := stepPlace(2), stepPlace(1)
@@ -356,7 +360,9 @@ func TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt(t *testing.T) {
 		return records.StopTask(ctx, tx, task, "the owner stopped it")
 	}
 	for _, tc := range []struct {
-		name   string
+		name string
+		// ids are the ids of tasks a and b, "a" and "b" where it is empty.
+		ids    [2]string
 		aSteps []string
 		a      record.TaskPlace
 		// b is b's place, where b runs; b waits at no act where it is none.
@@ -369,6 +375,10 @@ func TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt(t *testing.T) {
 		{name: "a at its checker's step ahead of b implementing", a: checker, b: implementer, at: phase.Step, want: "checker"},
 		{name: "b at its checker's step behind a implementing", a: implementer, b: checker, at: phase.Implementing},
 		{name: "b at its checker's step behind a planning", aSteps: []string{"planner", "checker"}, a: implementer, b: checker, at: phase.Planning},
+		{name: "fix-ui at its checker's step beside fixture implementing", ids: [2]string{"fix-ui", "fixture"}, a: checker, b: implementer,
+			at: phase.Implementing},
+		{name: "fixture at its checker's step beside fix-ui implementing", ids: [2]string{"fix-ui", "fixture"}, a: implementer, b: checker,
+			at: phase.Step, want: "checker"},
 		{name: "a held from its checker's step", a: checker, then: hold(""), at: phase.Held, want: "checker"},
 		{name: "a held for the children at its checker's step", a: checker, then: hold(record.HoldForChildren), at: phase.Held},
 		{name: "a stopped at its checker's step while b implements", a: checker, b: implementer, then: stop, at: phase.Implementing},
@@ -377,13 +387,26 @@ func TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool, engine := migratedPool(t), stepEngine(nil)
+			ids := tc.ids
+			if ids == [2]string{} {
+				ids = [2]string{"a", "b"}
+			} else {
+				var bytesFirst, databaseFirst bool
+				if err := pool.QueryRow(t.Context(), `select $1::text < $2::text collate "C", $1::text < $2::text`, ids[0], ids[1]).
+					Scan(&bytesFirst, &databaseFirst); err != nil {
+					t.Fatalf("read the order of %s and %s: %v", ids[0], ids[1], err)
+				}
+				if bytesFirst == databaseFirst {
+					t.Fatalf("UNKNOWN: the test database sorts %s and %s as byte order does, so this case cannot tell the two orders apart", ids[0], ids[1])
+				}
+			}
 			root := stepRoot(t, pool, phase.Admitted)
 			aSteps := tc.aSteps
 			if aSteps == nil {
 				aSteps = []string{"implementer", "checker"}
 			}
-			a := planTask{id: "a", steps: aSteps, agents: []claim.Agent{claim.Agent(aSteps[0] + "-a"), "checker-a"}, state: record.TaskRunning, place: tc.a}
-			b := planTask{id: "b", steps: []string{"implementer", "checker"}, agents: []claim.Agent{"implementer-b", "checker-b"}, state: record.TaskWaiting}
+			a := planTask{id: ids[0], steps: aSteps, agents: []claim.Agent{claim.Agent(aSteps[0] + "-a"), "checker-a"}, state: record.TaskRunning, place: tc.a}
+			b := planTask{id: ids[1], steps: []string{"implementer", "checker"}, agents: []claim.Agent{"implementer-b", "checker-b"}, state: record.TaskWaiting}
 			if tc.b.Kind != "" {
 				b.state, b.place = record.TaskRunning, tc.b
 			}
@@ -397,7 +420,7 @@ func TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt(t *testing.T) {
 			if tc.then != nil {
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					records := record.NewStore()
-					return tc.then(t.Context(), tx, records, storedTaskID(t, tx, records, root.Key, root.Generation, "a"))
+					return tc.then(t.Context(), tx, records, storedTaskID(t, tx, records, root.Key, root.Generation, a.id))
 				})
 			}
 			standAsRows(t, pool, root.Key)

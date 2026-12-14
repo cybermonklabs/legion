@@ -383,7 +383,9 @@ var stepRolePhasesSQL = builtSQL(func() string {
 // task the issue waits in awaiting_children whatever else is held. Where no task runs, the issue is
 // held from where the held or stopped task first in that order stands: from no phase where its
 // hold's origin is unknown, and at its retro where it is held for its children. A generation with
-// no plan rows has no task row, and stands at no step.
+// no plan rows has no task row, and stands at no step. Task ids are compared in the database's own
+// collation, as Plan orders the tasks whose order the workflow's rule takes (Plan's
+// `order by plan_tasks.task`): that rule compares no two ids itself.
 func standsAtStepSQL(issue string) string {
 	from := `case when w.state <> 'running' and w.hold_origin_unknown then '' else w.at end`
 	return (`coalesce((select (w.state = 'running' or not w.hold_origin_unknown and not (w.state = 'held'
@@ -398,7 +400,7 @@ func standsAtStepSQL(issue string) string {
 				else '` + string(phase.Admitted) + `' end as at) a`) +
 		(` where t.issue = ` + issue + `.key and t.generation = ` + issue + `.generation and t.state in ('running', 'held', 'stopped')) p) w
 		where not w.owner and (w.state = 'running' or not w.owned)
-		order by w.state <> 'running', ` + orderRankSQL(from) + `, w.task collate "C" limit 1), false)`)
+		order by w.state <> 'running', ` + orderRankSQL(from) + `, w.task limit 1), false)`)
 }
 
 // planStepPhasesSQL projects plan.RunsAs into SQL once, over the role of a plan step: each of
