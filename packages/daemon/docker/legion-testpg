@@ -310,12 +310,15 @@ start() {
 		# the next start makes the cluster again.
 		if [ ! -f "$data/PG_VERSION" ]; then
 			rm -rf -- "$init" || die "removing $init, which an earlier start left, failed"
-			# --locale-provider=icu with en-US sorts text the way CI's en_US.utf8 databases
-			# do: a suite whose ORDER BY output is a fixture would otherwise pass here and
-			# fail there on C collation. --username keeps the OS user as the superuser; the
-			# DSN's role is made below, with no superuser rights.
+			# CI's databases are glibc's en_US.utf8, which compares letters first and punctuation
+			# only on a tie, so "fixture" sorts before "fix-ui". This image holds no en_US.utf8 glibc
+			# locale, and ICU's plain en-US weighs punctuation as a letter-level character, sorting
+			# "fix-ui" first as byte order does. ICU's en-US with punctuation shifted
+			# (en-US-u-ka-shifted) orders such text as CI does: a suite whose ORDER BY output is a
+			# fixture would otherwise pass here and fail there. --username keeps the OS user as the
+			# superuser; the DSN's role is made below, with no superuser rights.
 			"$bin/initdb" --pgdata "$init" --username "$superuser" --auth-local=trust \
-				--auth-host=trust --encoding=UTF8 --locale-provider=icu --icu-locale=en-US \
+				--auth-host=trust --encoding=UTF8 --locale-provider=icu --icu-locale=en-US-u-ka-shifted \
 				--no-sync > "$log" 2>&1 ||
 				die "initdb failed; $log holds its output"
 			rm -rf -- "$data" || die "removing $data, which holds no cluster, failed"

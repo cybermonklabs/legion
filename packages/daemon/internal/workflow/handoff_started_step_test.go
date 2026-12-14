@@ -123,7 +123,7 @@ func TestAStoppedStepsLateReportNeedsItsStartedRun(t *testing.T) {
 			if result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != want {
 				t.Fatalf("result = %+v, want 409 %s", result.Refusal, want)
 			}
-			assertRefusalWrote(t, pool, engine, claim.RoleTester, result.Refusal.Code, before)
+			assertRefusalWrote(t, pool, engine, claim.RoleTester, before)
 		})
 	}
 }
