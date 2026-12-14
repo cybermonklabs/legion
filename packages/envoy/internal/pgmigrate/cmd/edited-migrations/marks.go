@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
@@ -17,8 +16,9 @@ import (
 // Shared catalog-policy predicates used by marks, session lookups, and the backstop snapshot so
 // extension membership and column-owned sequences have one definition across every SQL context.
 const (
-	// userNamespacesSQL selects OIDs of schemas outside PostgreSQL's system and toast schemas.
-	userNamespacesSQL = `select oid from pg_catalog.pg_namespace where nspname not in ('pg_catalog', 'information_schema', 'pg_toast') and nspname !~ '^pg_toast_temp_'`
+	// userNamespacesSQL selects OIDs of schemas outside PostgreSQL's system and toast schemas and the
+	// run's schema of the check (checkSchema).
+	userNamespacesSQL = `select oid from pg_catalog.pg_namespace where nspname not in ('pg_catalog', 'information_schema', 'pg_toast', '` + checkSchema + `') and nspname !~ '^pg_toast_temp_'`
 
 	// extensionMembersSQL selects the (classid, objid) pairs of every extension member.
 	extensionMembersSQL = `select classid, objid from pg_catalog.pg_depend where deptype = 'e'`
@@ -166,7 +166,7 @@ func sharedNames(objects []markableObject) map[ownerObject][]markableObject {
 // mark gives each of objects the mark of the owner that owner names for it, where it does not have
 // it yet. It answers whether it gave any.
 func (s *session) mark(objects []markableObject, owner func(markableObject) string) (bool, error) {
-	var statements []string
+	marked := false
 	for _, o := range objects {
 		target := owner(o)
 		if s.run.roles[target] == "" {
@@ -175,15 +175,12 @@ func (s *session) mark(objects []markableObject, owner func(markableObject) stri
 		if s.run.owner(o.owner) == target {
 			continue
 		}
-		statements = append(statements, o.alter(s.run.roles[target]))
+		if err := s.asSuperuser(o.alter(s.run.roles[target])); err != nil {
+			return marked, fmt.Errorf("give the objects their marks: %w", err)
+		}
+		marked = true
 	}
-	if len(statements) == 0 {
-		return false, nil
-	}
-	if _, err := s.q().Exec(s.ctx, strings.Join(statements, ";\n"), pgx.QueryExecModeSimpleProtocol); err != nil {
-		return false, fmt.Errorf("give the objects their marks: %w", err)
-	}
-	return true, nil
+	return marked, nil
 }
 
 // markBase gives each object of the base's database, before the first added file, its owner's mark.
@@ -193,6 +190,8 @@ func (s *session) mark(objects []markableObject, owner func(markableObject) stri
 // unowned: an entry that the head adds names the relation of public that an added file creates, and
 // hands over no relation that the base moved out of public. Where objects of more than one schema
 // hold the name (sharedNames), the entry names the one of public, and each other takes unowned.
+// Then it grants the owners' roles their reads (grantReads) and gives each trigger function its
+// owner's rights (definers).
 func (r *scratchRun) markBase(ctx context.Context, base, head *tables.Set) error {
 	s, err := r.openSession(ctx, false, "")
 	if err != nil {
@@ -215,7 +214,23 @@ func (r *scratchRun) markBase(ctx context.Context, base, head *tables.Set) error
 			return kind.owner(base, o.name)
 		})
 	}
+	if err == nil {
+		err = s.grantReads()
+	}
+	if err == nil {
+		_, err = s.definers(nil)
+	}
 	return finishSession(s, err)
+}
+
+// giveExecutionRoles gives each function that both functions baselines list its execution role
+// (executionRoles), before the first added file.
+func (r *scratchRun) giveExecutionRoles(ctx context.Context, functions functionBaselines) error {
+	s, err := r.openSession(ctx, false, "")
+	if err != nil {
+		return err
+	}
+	return finishSession(s, s.executionRoles(functions))
 }
 
 // finishSession commits s where err is nil, and answers err joined with what the finish failed with.

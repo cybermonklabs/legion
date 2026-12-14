@@ -302,7 +302,7 @@ func TestTheBackstopIgnoresSearchPathChanges(t *testing.T) {
 		if err := run.markBase(ctx, catRecords, catRecords); err != nil {
 			t.Fatal(err)
 		}
-		s, err := run.openSession(ctx, false, run.roles["issues"])
+		s, err := run.openSession(ctx, false, "issues")
 		if err != nil {
 			t.Fatal(err)
 		}

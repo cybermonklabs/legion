@@ -496,18 +496,24 @@ func randomHex(n int) (string, error) {
 	return hex.EncodeToString(bytes), nil
 }
 
-// scratchRun is one run's copy of a template and its roles: one NOLOGIN role for each owner ID and
-// for unowned, each named by the run's own prefix, since roles are the server's, not a database's.
-// The roles are superusers so that what PostgreSQL runs as an object's owner (a view's reads, an
-// index build, a security definer function) is not refused for a privilege the check does not
-// model: a role is only an owner's mark.
+// scratchRun is one run's copy of a template and its roles, each named by the run's own prefix,
+// since roles are the server's, not a database's: one role for each owner ID, which owns that
+// owner's objects and logs in to run that owner's files, and one NOLOGIN role for unowned. No owner's
+// role is a superuser or has another attribute: it holds its own objects and, on each other owner's
+// relation, only what the run grants (grantReads), so PostgreSQL refuses each write of another
+// owner's table that a file makes, on whatever path it runs (judge). The check's own acts that need
+// a superuser inside a file's transaction go through the run's schema of the check (checkSchema),
+// and each statement it runs for a file there is bound to a token that super writes and commits.
 type scratchRun struct {
-	server   *scratchServer
-	database string
-	url      string
-	roles    map[string]string // owner ID → role
-	owners   map[uint32]string // role OID → owner ID
-	platform uint32            // the role OID of platform, the owner of a schema, an extension, an event trigger and a publication
+	server    *scratchServer
+	database  string
+	url       string
+	password  string            // every login role's password
+	super     *pgx.Conn         // the superuser connection to the run's database that writes the tokens
+	roles     map[string]string // owner ID → role
+	owners    map[uint32]string // role OID → owner ID, an execution role's (executionRoles) included
+	execution map[uint32]bool   // the OIDs of the execution roles
+	platform  uint32            // the role OID of platform, the owner of a schema, an extension, an event trigger and a publication
 }
 
 // unowned is the owner ID of an object that no record or owner file names.
@@ -527,7 +533,7 @@ func (s *scratchServer) newRun(ctx context.Context, template string, owners []st
 	if err != nil {
 		return nil, err
 	}
-	run = &scratchRun{server: s, database: runPrefix + suffix, roles: map[string]string{}, owners: map[uint32]string{}}
+	run = &scratchRun{server: s, database: runPrefix + suffix, roles: map[string]string{}, owners: map[uint32]string{}, execution: map[uint32]bool{}}
 	if run.url, err = s.databaseURL(run.database); err != nil {
 		return nil, err
 	}
@@ -544,11 +550,19 @@ func (s *scratchServer) newRun(ctx context.Context, template string, owners []st
 	}
 	names := append(slices.Sorted(maps.Keys(setOf(owners))), unowned)
 	names = slices.Compact(names)
+	if run.password, err = randomHex(16); err != nil {
+		return run, err
+	}
 	var create strings.Builder
 	for _, owner := range names {
 		role := "em_" + suffix[:8] + "_" + owner
 		run.roles[owner] = role
-		fmt.Fprintf(&create, "create role %s nologin superuser;\n", pgx.Identifier{role}.Sanitize())
+		if owner == unowned {
+			fmt.Fprintf(&create, "create role %s nologin;\n", pgx.Identifier{role}.Sanitize())
+			continue
+		}
+		fmt.Fprintf(&create, "create role %s login nosuperuser nocreaterole nocreatedb noreplication nobypassrls password '%s';\n",
+			pgx.Identifier{role}.Sanitize(), run.password)
 	}
 	if _, err := admin.Exec(ctx, create.String()); err != nil {
 		return run, fmt.Errorf("create the owners' roles: %w", err)
@@ -574,6 +588,12 @@ func (s *scratchServer) newRun(ctx context.Context, template string, owners []st
 	}); err != nil {
 		return run, fmt.Errorf("read the owners' roles: %w", err)
 	}
+	if run.super, err = pgx.Connect(ctx, run.url); err != nil {
+		return run, fmt.Errorf("connect to the scratch database: %w", err)
+	}
+	if err := run.makeCheckSchema(ctx); err != nil {
+		return run, err
+	}
 	return run, nil
 }
 
@@ -585,7 +605,8 @@ func setOf(names []string) map[string]bool {
 	return set
 }
 
-// close drops the run's database, ending every session still on it, and then its roles.
+// close drops the run's database, ending every session still on it, and then its roles: the owners'
+// and the execution roles (executionRoles), which carry the run's prefix.
 func (r *scratchRun) close() error {
 	r.server.mu.Lock()
 	admin := r.server.admin
@@ -596,21 +617,28 @@ func (r *scratchRun) close() error {
 	ctx, cancel := context.WithTimeout(context.Background(), runCleanupTimeout)
 	defer cancel()
 	var errs []error
+	if r.super != nil {
+		errs = append(errs, r.super.Close(ctx))
+	}
 	if _, err := admin.Exec(ctx, "drop database if exists "+pgx.Identifier{r.database}.Sanitize()+" with (force)"); err != nil {
 		errs = append(errs, fmt.Errorf("drop %s: %w", r.database, err))
 	}
 	if len(r.roles) > 0 {
-		var roles []string
-		for _, role := range r.roles {
-			roles = append(roles, pgx.Identifier{role}.Sanitize())
-		}
-		slices.Sort(roles)
-		if _, err := admin.Exec(ctx, "drop role if exists "+strings.Join(roles, ", ")); err != nil {
-			errs = append(errs, fmt.Errorf("drop the owners' roles: %w", err))
+		var roles string
+		if err := admin.QueryRow(ctx, "select coalesce(string_agg(pg_catalog.quote_ident(rolname), ', ' order by rolname), '') from pg_catalog.pg_roles where starts_with(rolname, $1)",
+			r.rolePrefix()).Scan(&roles); err != nil {
+			errs = append(errs, fmt.Errorf("read the run's roles: %w", err))
+		} else if roles != "" {
+			if _, err := admin.Exec(ctx, "drop role if exists "+roles); err != nil {
+				errs = append(errs, fmt.Errorf("drop the run's roles: %w", err))
+			}
 		}
 	}
 	return errors.Join(errs...)
 }
+
+// rolePrefix is the prefix of every role of the run.
+func (r *scratchRun) rolePrefix() string { return strings.TrimSuffix(r.roles[unowned], unowned) }
 
 // owner is the owner ID whose role is oid, or "" for a role that marks no owner.
 func (r *scratchRun) owner(oid uint32) string { return r.owners[oid] }

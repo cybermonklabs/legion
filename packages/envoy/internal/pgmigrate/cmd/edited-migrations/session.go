@@ -22,6 +22,8 @@ type session struct {
 	run  *scratchRun
 	conn *pgx.Conn
 	tx   pgx.Tx
+	// login is the owner ID whose role the session logged in as, or "" for the server's superuser.
+	login string
 	// depth counts the reads under another search_path that are open (under).
 	depth int
 }
@@ -34,44 +36,41 @@ type querier interface {
 
 // openSession connects to the run's database and readies it as Dispatch's runner readies a
 // migration's session (pgmigrate.Pin, pgmigrate.PinSession): inside a transaction unless
-// nonTransactional, and, where role is not empty, as that role, so what the file creates is that
-// role's from the start.
-func (r *scratchRun) openSession(ctx context.Context, nonTransactional bool, role string) (*session, error) {
-	conn, err := pgx.Connect(ctx, r.url)
+// nonTransactional, and, where owner is not empty, logged in as that owner's role (scratchRun), so
+// what the file creates is that role's from the start and PostgreSQL refuses what the role may not
+// do. An empty owner logs in as the server's superuser.
+func (r *scratchRun) openSession(ctx context.Context, nonTransactional bool, owner string) (*session, error) {
+	config, err := pgx.ParseConfig(r.url)
+	if err != nil {
+		return nil, errors.New("the Postgres URL does not parse")
+	}
+	if owner != "" {
+		if config, err = r.login(owner); err != nil {
+			return nil, err
+		}
+	}
+	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
 		return nil, fmt.Errorf("connect to the scratch database: %w", err)
 	}
-	s := &session{ctx: ctx, run: r, conn: conn}
-	if err := s.ready(nonTransactional, role); err != nil {
+	s := &session{ctx: ctx, run: r, conn: conn, login: owner}
+	if err := s.ready(nonTransactional); err != nil {
 		_ = conn.Close(context.Background())
 		return nil, err
 	}
 	return s, nil
 }
 
-func (s *session) ready(nonTransactional bool, role string) error {
-	setRole := "set local role "
+func (s *session) ready(nonTransactional bool) error {
 	if nonTransactional {
-		if err := pgmigrate.PinSession(s.ctx, s.conn); err != nil {
-			return err
-		}
-		setRole = "set role "
-	} else {
-		tx, err := s.conn.Begin(s.ctx)
-		if err != nil {
-			return err
-		}
-		s.tx = tx
-		if err := pgmigrate.Pin(s.ctx, tx); err != nil {
-			return err
-		}
+		return pgmigrate.PinSession(s.ctx, s.conn)
 	}
-	if role != "" {
-		if _, err := s.q().Exec(s.ctx, setRole+pgx.Identifier{role}.Sanitize()); err != nil {
-			return fmt.Errorf("take the owner's role: %w", err)
-		}
+	tx, err := s.conn.Begin(s.ctx)
+	if err != nil {
+		return err
 	}
-	return nil
+	s.tx = tx
+	return pgmigrate.Pin(s.ctx, tx)
 }
 
 func (s *session) q() querier {
@@ -99,15 +98,6 @@ func (s *session) finish(commit bool) error {
 		}
 	}
 	return errors.Join(err, s.conn.Close(context.Background()))
-}
-
-// postgresRefusal is the refusal of a statement PostgreSQL raised an error for, carrying its message.
-func postgresRefusal(statement int, err error) error {
-	var pgError *pgconn.PgError
-	if errors.As(err, &pgError) {
-		return fmt.Errorf("PostgreSQL refused statement %d: %s (SQLSTATE %s)", statement, pgError.Message, pgError.Code)
-	}
-	return fmt.Errorf("PostgreSQL refused statement %d: %w", statement, err)
 }
 
 // relationColumns read a relation for a rule: its kind and name, its owner's role and whether an

@@ -196,7 +196,7 @@ func TestTheBackstopRefusesAChangeNoRuleAttributes(t *testing.T) {
 			if err := run.markBase(ctx, records, records); err != nil {
 				t.Fatal(err)
 			}
-			s, err := run.openSession(ctx, false, run.roles["issues"])
+			s, err := run.openSession(ctx, false, "issues")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1537,7 +1537,7 @@ func TestSessionCreateTargetAndConsolidatedOwnerLookup(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		s, err := run.openSession(ctx, false, run.roles["issues"])
+		s, err := run.openSession(ctx, false, "issues")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1662,7 +1662,7 @@ func TestARoutineReadIgnoresAFunctionPutAheadOfPgCatalog(t *testing.T) {
 	if err := run.markBase(ctx, records, records); err != nil {
 		t.Fatal(err)
 	}
-	s, err := run.openSession(ctx, false, run.roles["graph"])
+	s, err := run.openSession(ctx, false, "graph")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1716,7 +1716,7 @@ func TestTriggerFunctionsAreTheOwnersFunctionsOfEnabledTriggers(t *testing.T) {
 	if err := run.markBase(ctx, records, records); err != nil {
 		t.Fatal(err)
 	}
-	s, err := run.openSession(ctx, false, run.roles["issues"])
+	s, err := run.openSession(ctx, false, "issues")
 	if err != nil {
 		t.Fatal(err)
 	}
