@@ -53,8 +53,8 @@
 #                                                              refusal row (plus suggestion
 #                                                              accept/reject/state) is driven or excluded, and
 #                                                              every spec-driven route passed in this run
-#   tree        c-tree: six rows on a fresh labelled tree as `ses-other`, four writes it makes and the
-#               two detaches it is refused, 403 DETACH_NOT_PERMITTED (person) with each issue's
+#   tree        c-tree: seven rows on a fresh labelled tree as `ses-other`, four writes it makes and
+#               three detaches it is refused, 403 DETACH_NOT_PERMITTED (person) with each issue's
 #               status, parent and last_seq as they were:
 #                 create-under-root                     POST /api/v1/issues and POST /api/v2/issues under root
 #                 move-unlabelled-under-root            PATCH /api/v1/issues/{u} parent -> root
@@ -63,6 +63,7 @@
 #                 remove-legion-label                   PATCH /api/v1/issues/{root} labels -> []
 #                 close-root-unlink-children            POST /api/v1/issues/{root}/status-change unlink_children:
 #                                                       refused
+#                 close-root-unlink-children-dry-run    same refusal for a dry-run plan
 #   person-scope
 #               c-person-scope: each row from its own starting state on a fresh unmarked tree; the
 #               shared bearer naming `ses-other` (each read-back records ses-other), and each
@@ -156,6 +157,8 @@
 #                                                       DETACH_NOT_PERMITTED (person), root open and
 #                                                       child under it; alice's cookie, root done and
 #                                                       child a root
+#                 unlink-children-dry-run               the shared bearer is refused; alice's dry run
+#                                                       returns a plan, and neither request writes
 #                 rebuild                               POST /api/v1/artifacts/{id}/rebuild of a
 #                                                       document that does not load: the shared
 #                                                       bearer 403 (person); alice's cookie
@@ -1739,6 +1742,14 @@ run_tree() {
   send POST "/api/v1/issues/${tree_root}/status-change" "$(jq -cn --argjson a "$(actor_json)" \
     '{status: "done", unlink_children: true, actor: $a}')"
   detach_refused "$row" "$before_detach" "$tree_root" "$tree_child"
+
+  row="close-root-unlink-children-dry-run"
+  make_tree 1
+  read_issue_states "$tree_root" "$tree_child"
+  before_detach="$issue_states"
+  send POST "/api/v1/issues/${tree_root}/status-change" "$(jq -cn --argjson a "$(actor_json)" \
+    '{status: "done", unlink_children: true, dry_run: true, actor: $a}')"
+  detach_refused "$row" "$before_detach" "$tree_root" "$tree_child"
 }
 
 # --- section: person-scope -----------------------------------------------------------------------
@@ -2869,6 +2880,35 @@ kept_unlink_children() {
   row_pass "$row"
 }
 
+kept_unlink_children_dry_run() {
+  local row="unlink-children-dry-run" before
+  make_unmarked_tree 1
+  read_issue_states "$tree_root" "$tree_child"
+  before="$issue_states"
+  send POST "/api/v1/issues/${tree_root}/status-change" "$(jq -cn --argjson a "$(actor_json)" \
+    '{status: "done", unlink_children: true, dry_run: true, actor: $a}')"
+  kept_refused "$row" 403 DETACH_NOT_PERMITTED person || return 0
+  read_issue_states "$tree_root" "$tree_child"
+  if [[ "$issue_states" != "$before" ]]; then
+    row_fail "$row" 403 "DETACH_WRITTEN" "the refused dry run changed ${before} to ${issue_states}"
+    return 0
+  fi
+  person_send POST "/api/v1/issues/${tree_root}/status-change" '{"status":"done","unlink_children":true,"dry_run":true}'
+  kept_admitted "$row" 200 || return 0
+  if ! jq -e --arg root "$tree_root" --arg child "$tree_child" \
+    'any(.changed[]; .key == $root and .status == "done") and any(.changed[]; .key == $child and .parent == null)' \
+    "$work/body" >/dev/null; then
+    row_fail "$row" 200 "ASSERT_DRY_RUN" "the plan must close ${tree_root} and unlink ${tree_child}: $(body)"
+    return 0
+  fi
+  read_issue_states "$tree_root" "$tree_child"
+  if [[ "$issue_states" != "$before" ]]; then
+    row_fail "$row" 200 "ASSERT_DRY_RUN" "the admitted dry run changed ${before} to ${issue_states}"
+    return 0
+  fi
+  row_pass "$row"
+}
+
 # not-author-KIND: ses-intruder's edit of ses-other's KIND (comment or message) is refused 403
 # NOT_AUTHOR, and its author's own edit is admitted.
 kept_not_author() {
@@ -2993,6 +3033,7 @@ run_kept() {
   kept_p0_child
   kept_detach
   kept_unlink_children
+  kept_unlink_children_dry_run
   kept_rebuild
   kept_not_author comment
   kept_not_author message
