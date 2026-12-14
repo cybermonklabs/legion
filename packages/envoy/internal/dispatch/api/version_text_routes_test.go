@@ -52,6 +52,7 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v1", class: noVersion, handler: "(*server).getRouteIndex"},
 	{route: "GET /api/v1/agents", class: noVersion, handler: "(*server).listAgents"},
 	{route: "GET /api/v1/agents/known", class: noVersion, handler: "(*server).listKnownSessions"},
+	{route: "GET /api/v1/agents/states", class: noVersion, handler: "(*server).listAgentStates"},
 	{route: "GET /api/v1/agents/{session_id}/answers", class: noVersion, handler: "(*server).listSessionAnswers"},
 	{route: "GET /api/v1/agents/{session_id}/artifacts", class: returnsVersionText, handler: "(*server).listAgentArtifacts"},
 	{route: "GET /api/v1/agents/{session_id}/artifacts/{slug}", class: returnsVersionText, handler: "(*server).getArtifact"},
@@ -154,6 +155,8 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v1/me/agent-tokens", class: noVersion, handler: "(*server).listAgentTokens"},
 	{route: "GET /api/v1/me/agents/state", class: noVersion, handler: "(*server).getUserAgentState"},
 	{route: "GET /api/v1/me/answers", class: noVersion, handler: "(*server).listMyAnswers"},
+	{route: "GET /api/v1/me/asks/by-session", class: noVersion, handler: "(*server).getSessionAskCounts"},
+	{route: "GET /api/v1/me/asks/waiting-count", class: noVersion, handler: "(*server).getAsksWaitingCount"},
 	{route: "GET /api/v1/me/definitions", class: noVersion, handler: "(*server).listMyDefinitions"},
 	// Calls loadArtifact (discards artifact.Versions) and reads user_document_reads.
 	{route: "GET /api/v1/me/documents/{id}/read", class: versionMetadata, handler: "(*server).getDocumentRead"},
@@ -183,6 +186,7 @@ var versionTextRoutes = []versionTextRoute{
 	// Refuses as_of (asOfNoHistory), so VersionAskedText is unreachable; reaches storedText, versionOfText and storedAskedText.
 	{route: "GET /api/v1/projects/{key}/artifacts/{slug}/text", class: returnsVersionText | parsesStoredVersion, handler: "(*server).getArtifactText"},
 	{route: "GET /api/v1/projects/{key}/artifacts/{slug}/versions/{number}", class: returnsVersionText | parsesStoredVersion, handler: "(*server).getArtifactVersion"},
+	{route: "GET /api/v1/projects/{key}/asks/waiting-count", class: noVersion, handler: "(*server).getProjectAsksWaitingCount"},
 	{route: "GET /api/v1/projects/{key}/controller", class: noVersion, handler: "(*server).getProjectController"},
 	{route: "GET /api/v1/projects/{key}/legion/board", class: noVersion, handler: "(*server).getLegionBoard"},
 	{route: "GET /api/v1/projects/{key}/legion/daemon", class: noVersion, handler: "(*server).getLegionSetting"},
@@ -214,6 +218,7 @@ var versionTextRoutes = []versionTextRoute{
 	// /api/v2 routes.
 	{route: "GET /api/v2", class: noVersion, handler: "(*server).getRouteIndexV2"},
 	{route: "GET /api/v2/agents", class: noVersion, handler: "(*server).listAgentsV2"},
+	{route: "GET /api/v2/agents/states", class: noVersion, handler: "(*server).listAgentStates"},
 	{route: "GET /api/v2/agents/{session_id}/answers", class: noVersion, handler: "(*server).listSessionAnswersV2"},
 	{route: "GET /api/v2/agents/{session_id}/artifacts", class: returnsVersionText, handler: "(*server).listAgentArtifactsV2"},
 	{route: "GET /api/v2/agents/{session_id}/messages", class: noVersion, handler: "(*server).listAgentMessagesV2"},
@@ -261,6 +266,7 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v2/deploy-runs/{id}", class: noVersion, handler: "(*server).getDeliveryRun"},
 	{route: "GET /api/v2/deploys", class: noVersion, handler: "(*server).listDeploysV2"},
 	{route: "GET /api/v2/events", class: noVersion, handler: "(*server).listEventLogV2"},
+	{route: "GET /api/v2/events/pages", class: noVersion, handler: "(*server).listEventPagesV2"},
 	{route: "GET /api/v2/going-actions", class: noVersion, handler: "(*server).listGoingActionsV2"},
 	{route: "GET /api/v2/going-requests/{id}/stream", class: noVersion, handler: "(*server).streamGoingAnswer"},
 	{route: "GET /api/v2/handoffs/{id}", class: noVersion, handler: "(*server).getHandoffV2"},
@@ -301,6 +307,8 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v2/me", class: noVersion, handler: "(*server).getMeV2"},
 	{route: "GET /api/v2/me/agent-tokens", class: noVersion, handler: "(*server).listAgentTokensV2"},
 	{route: "GET /api/v2/me/answers", class: noVersion, handler: "(*server).listMyAnswersV2"},
+	{route: "GET /api/v2/me/asks/by-session", class: noVersion, handler: "(*server).getSessionAskCounts"},
+	{route: "GET /api/v2/me/asks/waiting-count", class: noVersion, handler: "(*server).getAsksWaitingCount"},
 	{route: "GET /api/v2/me/definitions", class: noVersion, handler: "(*server).listMyDefinitions"},
 	{route: "GET /api/v2/me/marks", class: noVersion, handler: "(*server).listMarksV2"},
 	{route: "GET /api/v2/me/marks/{kind}/{id}", class: noVersion, handler: "(*server).getMarkV2"},
@@ -322,6 +330,7 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v2/projects/{key}/architecture-sources", class: noVersion, handler: "(*server).listProjectArchitectureSourcesV2"},
 	// Returns latest_version_size, as the artifact reads do, and with include=text reaches documentText -> storedText/versionOfText + storedAskedText; refuses as_of so VersionAskedText is unreachable.
 	{route: "GET /api/v2/projects/{key}/artifacts", class: returnsVersionText | parsesStoredVersion, handler: "(*server).listProjectArtifactsV2"},
+	{route: "GET /api/v2/projects/{key}/asks/waiting-count", class: noVersion, handler: "(*server).getProjectAsksWaitingCount"},
 	{route: "GET /api/v2/projects/{key}/controller", class: noVersion, handler: "(*server).getProjectController"},
 	// Shares readIssueListing, but Read.AsOf is asOfNoHistory (v2AsOf), so tasksAtTheCut is unreachable.
 	{route: "GET /api/v2/projects/{key}/issues", class: noVersion, handler: "(*server).listProjectIssuesV2"},
