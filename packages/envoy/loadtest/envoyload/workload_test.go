@@ -2597,6 +2597,20 @@ func TestThePhaseWindowIsItsSchedulesWindow(t *testing.T) {
 // repository.
 func TestTheEdgeListenerServesTheWorkloadProject(t *testing.T) {
 	// Not parallel: t.Setenv applies the edge process's environment to the real config loader.
+	testEdgeListenerServesProject(t, RunProgram{
+		Program: "listener", MachineID: "machine-edge", Edge: true,
+		Generations: []RunGeneration{{
+			InstanceID: "edge-0", InboxPrefix: natsgrant.EdgeInboxPrefix("machine-edge-g0"), NATSUser: "listener-edge-0",
+		}},
+	})
+}
+
+// testEdgeListenerServesProject is TestTheEdgeListenerServesTheWorkloadProject for edgeProgram,
+// whose first generation it starts at a loopback address of its own, so that a run file's own edge
+// identity can be held to the same start, grant and broker answers. It calls t.Setenv, so its
+// caller is not parallel.
+func testEdgeListenerServesProject(t *testing.T, edgeProgram RunProgram) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	run := newWorkloadTestRun(ctx, t, nil)
@@ -2606,13 +2620,8 @@ func TestTheEdgeListenerServesTheWorkloadProject(t *testing.T) {
 	}
 	run.effective.Run.Programs[0].Generations[0].Address = net.JoinHostPort(host, strconv.Itoa(ports[0]))
 	shared := run.effective.Run.Programs[0]
-	edgeProgram := RunProgram{
-		Program: "listener", MachineID: "machine-edge", Edge: true,
-		Generations: []RunGeneration{{
-			InstanceID: "edge-0", Address: net.JoinHostPort(host, strconv.Itoa(ports[1])),
-			InboxPrefix: natsgrant.EdgeInboxPrefix("machine-edge-g0"), NATSUser: "listener-edge-0",
-		}},
-	}
+	edgeProgram.Generations = slices.Clone(edgeProgram.Generations)
+	edgeProgram.Generations[0].Address = net.JoinHostPort(host, strconv.Itoa(ports[1]))
 	run.effective.Run.Programs = append(run.effective.Run.Programs, edgeProgram)
 	w := newLoadWorkload(&ObserverContext{
 		Run: run.effective, WorkDir: t.TempDir(),
@@ -4968,4 +4977,212 @@ func workloadTestServerReady(t testing.TB, server *natsserver.Server) bool {
 		}
 	}
 	return true
+}
+
+// registerTestSessionIdentitySource registers source under name until t ends. Every load run reads
+// the registry, so a test that calls it is not parallel.
+func registerTestSessionIdentitySource(t *testing.T, name string, source SessionIdentitySource) {
+	t.Helper()
+	RegisterSessionIdentitySource(name, source)
+	t.Cleanup(func() {
+		sessionIdentitySources.Lock()
+		defer sessionIdentitySources.Unlock()
+		sessionIdentitySources.sources = slices.DeleteFunc(sessionIdentitySources.sources, func(s namedSessionIdentitySource) bool { return s.name == name })
+	})
+}
+
+// A session identity source reads the run before its authorization is written, and each id it
+// reserves, its prefix and its number from 1, has a NATS user before the servers start. The pool
+// gives each id to one session start alone, and that session registers through real NATS as its own
+// user and reconnects as the same user under the same id. An exhausted or undeclared prefix gets no
+// id, an id no session took is never registered, and an id no source reserved has no user: the
+// workload refuses its connect and NATS refuses its user.
+func TestSessionIdentitySourcesProvisionBeforeNATSStarts(t *testing.T) {
+	// Not parallel: RegisterSessionIdentitySource adds a source every load run reads.
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	run := newWorkloadTestRun(ctx, t, nil)
+	w := newLoadWorkload(&ObserverContext{
+		Run: run.effective, WorkDir: t.TempDir(),
+		Recorder: startedRecorder(t, run.store, "session-identities", "pod-1", time.Now().UTC(), ExecutorLoad),
+	}, run.options)
+	w.secret = authTestPassword
+	authDir := filepath.Join(w.oc.WorkDir, "nats", "auth")
+	var asked []*EffectiveRun
+	var authAtSource error
+	registerTestSessionIdentitySource(t, "test-provision", func(r *EffectiveRun) (map[string]int, error) {
+		asked = append(asked, r)
+		_, authAtSource = os.Stat(authDir)
+		return map[string]int{"reserved": 2, "unused": 1}, nil
+	})
+	start := w.opts.StartCluster
+	w.opts.StartCluster = func(ctx context.Context, auth AuthClusterSpec, configs []string) error {
+		for _, id := range []string{"reserved-00000001", "reserved-00000002", "unused-00000001"} {
+			if _, ok := auth.User("session-" + id); !ok {
+				return fmt.Errorf("NATS started with no user for %s", id)
+			}
+		}
+		return start(ctx, auth, configs)
+	}
+	_, err := w.prepareCluster(ctx)
+	if w.conn != nil {
+		t.Cleanup(w.conn.Close)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(asked) != 1 || asked[0] != run.effective || !errors.Is(authAtSource, os.ErrNotExist) {
+		t.Fatalf("the source was asked %d times, of the run: %t, with the authorization's directory at %v; want once, of the run, before the directory was written",
+			len(asked), len(asked) > 0 && asked[0] == run.effective, authAtSource)
+	}
+	listener := run.rig.listener(t)
+	driver, err := NewListenerSessions(ListenerSessionsConfig{
+		Connect:   w.connectSession,
+		Listeners: map[string]*listenerclient.Client{"stub": {URL: listener.URL, HTTP: listener.Client()}},
+		Seed:      1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = driver.Close() })
+	spec := func(id string) SessionSpec {
+		return SessionSpec{ID: id, Listener: "stub", Policy: AnswerPolicy{DoneShare: 1}, RegistrationInterval: time.Hour}
+	}
+	for _, want := range []string{"reserved-00000001", "reserved-00000002"} {
+		id, err := w.sessionIdentities.next("reserved")
+		if err != nil || id != want {
+			t.Fatalf("the pool gave %q (%v), want %s", id, err, want)
+		}
+		if err := driver.StartSession(ctx, spec(id)); err != nil {
+			t.Fatalf("start session %s as its reserved user: %v", id, err)
+		}
+	}
+	if err := driver.ReconnectSession(ctx, "reserved-00000001"); err != nil {
+		t.Fatalf("reconnect session reserved-00000001 as its own user: %v", err)
+	}
+	connz, err := run.server.Connz(&natsserver.ConnzOptions{Username: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reconnected := 0
+	for _, connection := range connz.Conns {
+		if connection.Name != sessionConnectionName("reserved-00000001") {
+			continue
+		}
+		reconnected++
+		if connection.AuthorizedUser != "session-reserved-00000001" {
+			t.Errorf("session reserved-00000001's connection %d is user %q, want session-reserved-00000001", connection.Cid, connection.AuthorizedUser)
+		}
+	}
+	if reconnected == 0 {
+		t.Error("NATS holds no open connection of session reserved-00000001 after its reconnect")
+	}
+	if id, err := w.sessionIdentities.next("reserved"); err == nil || !strings.Contains(err.Error(), `"reserved"`) {
+		t.Errorf("the pool gave %q (%v) past the 2 ids its source reserved, want an error naming the prefix", id, err)
+	}
+	if id, err := w.sessionIdentities.next("undeclared"); err == nil || !strings.Contains(err.Error(), `"undeclared"`) {
+		t.Errorf("the pool gave %q (%v) of a prefix no source reserved, want an error naming the prefix", id, err)
+	}
+	if err := driver.StartSession(ctx, spec("reserved-00000003")); err == nil || !strings.Contains(err.Error(), "no authorization for session reserved-00000003") {
+		t.Errorf("a session no source reserved started (%v), want its connect refused for want of a user", err)
+	}
+	if conn, err := authConnect(run.server.ClientURL(), "session-reserved-00000003"); err == nil {
+		conn.Close()
+		t.Error("NATS admitted a session user no source reserved")
+	} else if !strings.Contains(strings.ToLower(err.Error()), "authorization") {
+		t.Errorf("the unreserved user's connect failed with %v, want an authorization violation", err)
+	}
+	for id, want := range map[string]int{"reserved-00000001": 2, "reserved-00000002": 1, "unused-00000001": 0, "reserved-00000003": 0} {
+		if got := len(run.rig.subscribeTimes(id)); got != want {
+			t.Errorf("the listener took %d registrations of %s, want %d", got, id, want)
+		}
+	}
+}
+
+// A source's error, a prefix no session id can begin with, a count below 0, a prefix two sources
+// reserve, and a reserved id the schedule, a register event or the probe already names are each
+// refused, naming the source, before the run writes its authorization or starts NATS.
+func TestSessionIdentitySourcesRefuseConflictsBeforeWritingAuthorization(t *testing.T) {
+	// Not parallel: RegisterSessionIdentitySource adds sources every load run reads.
+	var first, second map[string]int
+	var firstErr error
+	registerTestSessionIdentitySource(t, "test-first", func(*EffectiveRun) (map[string]int, error) { return first, firstErr })
+	registerTestSessionIdentitySource(t, "test-second", func(*EffectiveRun) (map[string]int, error) { return second, nil })
+	for _, row := range []struct {
+		name          string
+		first, second map[string]int
+		firstErr      error
+		events        []ScheduledEvent
+		probe         bool
+		want          string
+	}{
+		{name: "a source's error", firstErr: errors.New("no run file to count"), want: "source test-first: no run file to count"},
+		{name: "a prefix that is no single subject token", first: map[string]int{"two.tokens": 1}, want: `source test-first: prefix "two.tokens" cannot begin`},
+		{name: "a prefix no session consumer is named after", first: map[string]int{"a/b": 1}, want: `source test-first: prefix "a/b" cannot begin`},
+		{name: "an empty prefix", first: map[string]int{"": 1}, want: `source test-first: prefix "" cannot begin`},
+		{name: "a count below 0", first: map[string]int{"reserved": -1}, want: `source test-first: prefix "reserved" has count -1`},
+		{name: "a prefix two sources reserve", first: map[string]int{"reserved": 1}, second: map[string]int{"reserved": 1},
+			want: `sources test-first and test-second both reserve prefix "reserved"`},
+		{name: "the schedule's session", first: map[string]int{"load-session": 2}, want: "source test-first reserves load-session-00000001"},
+		{name: "a register event's session", first: map[string]int{"load-event": 1},
+			events: []ScheduledEvent{{Name: "register", Params: map[string]any{"sessions": 1}}}, want: "source test-first reserves load-event-00000001"},
+		{name: "the probe's session", first: map[string]int{"probe": 1}, probe: true, want: "source test-first reserves probe-00000001"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			first, second, firstErr = row.first, row.second, row.firstErr
+			ctx := testwait.Context(t)
+			run := newWorkloadTestRun(ctx, t, row.events)
+			if row.probe {
+				run.effective.Run.Programs = append(run.effective.Run.Programs, RunProgram{
+					Program: programProbe, Generations: []RunGeneration{{InstanceID: "00000001", NATSUser: "probe-00000001"}},
+				})
+			}
+			started := false
+			run.options.StartCluster = func(context.Context, AuthClusterSpec, []string) error {
+				started = true
+				return errors.New("NATS started for a refused reservation")
+			}
+			dir := t.TempDir()
+			w := newLoadWorkload(&ObserverContext{Run: run.effective, WorkDir: dir}, run.options)
+			w.secret = authTestPassword
+			_, err := w.prepareCluster(ctx)
+			if err == nil || !strings.Contains(err.Error(), row.want) || started {
+				t.Fatalf("preparation answered %v and started NATS: %t; want a refusal naming %q before NATS starts", err, started, row.want)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "nats", "auth")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("a refused reservation wrote the authorization: %v", err)
+			}
+		})
+	}
+}
+
+// A source registration with no name, no function or a name already registered panics and
+// registers nothing.
+func TestASessionIdentitySourceWithNoNameOrATakenNameIsRefused(t *testing.T) {
+	// Not parallel: RegisterSessionIdentitySource adds a source every load run reads.
+	source := func(*EffectiveRun) (map[string]int, error) { return nil, nil }
+	registerTestSessionIdentitySource(t, "test-taken", source)
+	registered := func() int {
+		sessionIdentitySources.RLock()
+		defer sessionIdentitySources.RUnlock()
+		return len(sessionIdentitySources.sources)
+	}
+	before := registered()
+	for name, register := range map[string]func(){
+		"no name":      func() { RegisterSessionIdentitySource("", source) },
+		"no function":  func() { RegisterSessionIdentitySource("test-refused", nil) },
+		"a taken name": func() { RegisterSessionIdentitySource("test-taken", source) },
+	} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("a registration with %s did not panic", name)
+				}
+			}()
+			register()
+		}()
+	}
+	if after := registered(); after != before {
+		t.Errorf("the registry holds %d sources after the refused registrations, want %d", after, before)
+	}
 }

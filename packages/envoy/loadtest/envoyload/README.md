@@ -42,6 +42,7 @@ Side B's makers, checks, comparator and its `comparison` field contract go in `C
 | The event catalogue | `events.go` and the catalogue below, between its markers | the events, planted faults and drive events of side A |
 | The probe and its control | `workload.go`, the interface `ProbeControl` and `EventContext.Probe` ("The probe") | the probe the driver starts beside a listener, its settings and identities, and the control through which a maker or a hook reads a generation's output, kills it and starts the next |
 | The observer driver handle | `workload.go`, `LoadDriver` and `DriverView` ("The observer driver handle") | the six moments of a load run at which registered hooks run, the driver reads, the registration pause, the reader cases' driver-held parts, operation clients and the interposition in a `gauge_binding_expiry` run's listener NATS path |
+| Session identity sources | `workload.go`, `RegisterSessionIdentitySource` ("Session identity sources") | the sessions another side's makers start during a run, reserved by prefix before any server starts: each reserved id's NATS user, the refusals before the authorization is written, and the pool that gives each id to one session |
 | The results record | `testdata/results-v1.schema.json` and `loadgen envoy-judge` ("Results") | the offered load by axis, the counts, times and reads, the build identities and the verdict records |
 | The corpus manifest | `testdata/corpus-manifest-v1.schema.json` ("The corpus manifest") and the generator's own form ("The generator's corpus") | the deliveries a replay sends: the fixture corpus in version 1, the generator's corpus as the generator writes it |
 | The Job, the cluster and the builds | `loadgen envoy-job`, `loadgen envoy-node` and `build.go` ("Where a run runs") | any program by digest or commit, with its settings, against the cluster of `nats/values.yaml` |
@@ -653,6 +654,33 @@ A hook's error ends the run there, with a workload failure that names the hook (
 A run with no setup hook has no `setup` in its record.
 No two hooks of a run share a name: a registration of a taken name panics, and runtime options that add one are refused before the run starts.
 
+## Session identity sources
+
+A session identity source is what another side adds to reserve the sessions its makers start during a load run (`RegisterSessionIdentitySource` in `workload.go`), beyond the schedule's (`load-session-<n>`), the `register` events' (`load-event-<n>`) and the probe's (`probe-<instance_id>`).
+A source is a function of the run file as the driver applies it (`EffectiveRun`) that answers how many session ids it reserves under each prefix.
+Each registered source is asked once in each load run, in registration order, which is Go's init order, before the run writes its NATS authorization, and so before NATS, the broker stand-in or any program starts (`prepareCluster`).
+A reserved id is its prefix, a hyphen and its number, from 1 to the prefix's count, in eight digits or more (`<prefix>-00000001`), as the `register` events' ids are, so a run's reserved ids follow from its sources' counts alone.
+Each reserved id has a NATS user of its own with the grant every simulated session has (`NewSessionUser`, `natsgrant.Session`), so no measured phase reloads the authorization to admit a session.
+A run whose sources reserve nothing has the users of a run with no source.
+
+The run fails before it writes its authorization, with an error that names the source, where:
+
+- a source answers an error;
+
+- a prefix cannot begin a session id: it is empty, is no single subject token (`natsgrant.SessionToken`) or names no session consumer (`bus.SessionConsumerName`);
+
+- a count is below 0;
+
+- two sources reserve one prefix;
+
+- a reserved id is one the schedule, a `register` event or the probe names already.
+
+The workload's pool (`loadWorkload.sessionIdentities`) gives each reserved id to one session start alone: a maker takes the next id of its prefix (`next`), in order from 1, for each logical session it starts.
+That session's own reconnect, move or resume keeps its id and its user, and takes no other id.
+A prefix no source reserved, and one whose ids are all given, answer an error that names the prefix, so the maker's event fails before the session registers.
+An id no maker takes is never registered.
+A session connects only as its own user (`connectSession`), and an id with no user is refused at its connect: the run has no other user, reload or wider grant to fall back on.
+
 ## The observer driver handle
 
 A load run hands each observer its driver in `Prepare` (`ObserverContext.Driver`, a `*LoadDriver`; nil for every other executor).
@@ -745,7 +773,7 @@ They compare its real request inbox, authorized NATS user, native advisory and p
 
 `COUNTERS.md` in this directory holds side B's makers (with their catalogue between the same two markers), its checks (with their table between the same two markers as below), the comparator's rules, the probe and its alerts, and the field contract of the `comparison` object of `results.json`, with its schema `testdata/comparison-v1.schema.json`.
 Side B writes both files.
-Side A's code names no side B symbol: side B fills side A's registries of observers, makers, setup hooks, event bracket hooks, run-file rules, checks, copy kinds and executors.
+Side A's code names no side B symbol: side B fills side A's registries of observers, makers, setup hooks, session identity sources, event bracket hooks, run-file rules, checks, copy kinds and executors.
 
 ## The checks of side A
 
