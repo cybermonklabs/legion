@@ -38,6 +38,9 @@ func TestTheDaemonHoldsPrivateWorkUntilTheStoreFenceConfirmsClosing(t *testing.T
 				t.Fatalf("%s started before the store fence", role)
 			}
 		}
+		if reason := r.gate.LaunchHold(r.ctx); reason != privacy.StoreFencePending {
+			t.Fatalf("missing-fence hold = %s", reason)
+		}
 		if err := r.runtime.EnsureRepositoryCache(r.ctx, r.spec(claim.RoleReviewer, 1).Repository); err == nil {
 			t.Fatal("a private cache was created before the store fence")
 		}
@@ -45,8 +48,9 @@ func TestTheDaemonHoldsPrivateWorkUntilTheStoreFenceConfirmsClosing(t *testing.T
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := r.runtime.ProbeImage(r.ctx, probe); err == nil {
-			t.Fatal("the private probe ran before the store fence")
+		probe.Retry.Attempts = 1
+		if _, err := r.runtime.ProbeImage(r.ctx, probe); err == nil || !strings.Contains(err.Error(), string(privacy.StoreFencePending)) {
+			t.Fatalf("image probe = %v, want the current store-fence hold", err)
 		}
 		r.api.mu.Lock()
 		defer r.api.mu.Unlock()

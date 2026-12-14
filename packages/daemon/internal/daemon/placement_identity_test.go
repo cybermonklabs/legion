@@ -68,9 +68,9 @@ func noProviderReads(t *testing.T, r *transitionRig) {
 	}
 }
 
-func requirePrivateSessionProjection(t *testing.T, template corev1.PodTemplateSpec, class string) {
+func requirePrivateSessionProjection(t *testing.T, template corev1.PodTemplateSpec, class, pointer string) {
 	t.Helper()
-	found, mounted, pointer := false, false, false
+	found, mounted := false, false
 	for _, volume := range template.Spec.Volumes {
 		if volume.Name == "private-session-dsn" {
 			found = true
@@ -101,7 +101,6 @@ func requirePrivateSessionProjection(t *testing.T, template corev1.PodTemplateSp
 		}
 		for _, env := range container.Env {
 			if env.Name == ompsessions.DSNFileVariable {
-				pointer = true
 				if env.Value != ompsessions.PrivateDSNFile {
 					t.Errorf("private session pointer = %q", env.Value)
 				}
@@ -118,8 +117,8 @@ func requirePrivateSessionProjection(t *testing.T, template corev1.PodTemplateSp
 			}
 		}
 	}
-	if !found || !mounted || !pointer {
-		t.Fatalf("private CSI projection incomplete: volume=%t mount=%t pointer=%t", found, mounted, pointer)
+	if !found || !mounted || pointer != ompsessions.PrivateDSNFile {
+		t.Fatalf("private CSI projection incomplete: volume=%t mount=%t pointer=%q", found, mounted, pointer)
 	}
 }
 
@@ -133,7 +132,7 @@ func TestAPrivatePodSignsInWithThePrivateLogin(t *testing.T) {
 			loc := r.launch(role, 1)
 			r.requireLogin(loc, privacy.LoginPrivate)
 			template := transitionTemplate(t, r, loc)
-			requirePrivateSessionProjection(t, template, r.options.PrivateSessionDSNClass)
+			requirePrivateSessionProjection(t, template, r.options.PrivateSessionDSNClass, r.sessionPointer(role, 1))
 			account := r.options.Pod.ServiceAccount
 			if role == claim.RoleController {
 				account = r.options.Pod.ControllerServiceAccount
@@ -144,9 +143,6 @@ func TestAPrivatePodSignsInWithThePrivateLogin(t *testing.T) {
 			key, value := projectedPlacementKey(t, r, template, loc.Sandbox.Namespace, "OPENAI_API_KEY")
 			if key != "GATEWAY_KEY" || value != "configured-gateway-sentinel" {
 				t.Fatalf("private %s changed its unrelated provider: %s/%s", role, key, value)
-			}
-			if pointer := r.sessionPointer(role, 1); pointer != ompsessions.PrivateDSNFile {
-				t.Fatalf("private %s child's session pointer = %q", role, pointer)
 			}
 		}
 		noProviderReads(t, r)
@@ -199,8 +195,9 @@ func TestAPrivatePodSignsInWithThePrivateLogin(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := r.runtime.ProbeImage(r.ctx, probe); err == nil {
-					t.Fatal("an image probe started without a configured private login")
+				probe.Retry.Attempts = 1
+				if _, err := r.runtime.ProbeImage(r.ctx, probe); err == nil || !strings.Contains(err.Error(), string(privacy.PrivateLoginUnconfigured)) {
+					t.Fatalf("image probe = %v, want the unconfigured private-login hold", err)
 				}
 				r.api.mu.Lock()
 				defer r.api.mu.Unlock()

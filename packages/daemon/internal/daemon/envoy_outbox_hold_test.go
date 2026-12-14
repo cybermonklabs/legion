@@ -157,7 +157,12 @@ func testEveryHeldPublicationExecutorSendsAfterTheFirstRead(t *testing.T) {
 	}
 	for _, row := range rows {
 		t.Run(string(row.kind), func(t *testing.T) {
-			listener := newListenerStandIn(t, http.StatusOK, `{"holder":"ses_live"}`)
+			answer := `{"holder":"ses_live"}`
+			switch row.kind {
+			case record.OutboxKindMergeQueueRemoval, record.OutboxKindMergeForward:
+				answer = `{"holder":"ses-merger"}`
+			}
+			listener := newListenerStandIn(t, http.StatusOK, answer)
 			runner, id, _ := row.queue(t, listener)
 			gate := privacy.New("LEGION", privacyStateReader(func(context.Context, string) (dispatch.Privacy, error) {
 				return dispatch.Privacy{Project: "LEGION", State: dispatch.PrivacyPublic}, nil

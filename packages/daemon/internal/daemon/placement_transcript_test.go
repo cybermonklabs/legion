@@ -169,7 +169,7 @@ func newPlacementTranscript(t *testing.T, r *transitionRig) *placementTranscript
 	if err != nil {
 		t.Fatal(err)
 	}
-	script := "#!/bin/sh\nif [ -z \"$PLACEMENT_TEST_MARKER\" ]; then exec sleep 600; fi\n: > \"$PLACEMENT_TEST_MARKER.started\"\nexport " + placementWriterEnv + "=1\ncase \"$" + ompsessions.DSNFileVariable + "\" in\n" +
+	script := "#!/bin/sh\nif [ -n \"$PLACEMENT_TEST_ENV_FILE\" ]; then printf '%s\\n' \"$OMP_SESSION_SQL_DSN_FILE\" > \"$PLACEMENT_TEST_ENV_FILE\"; fi\nif [ -z \"$PLACEMENT_TEST_MARKER\" ]; then exec sleep 600; fi\n: > \"$PLACEMENT_TEST_MARKER.started\"\nexport " + placementWriterEnv + "=1\ncase \"$" + ompsessions.DSNFileVariable + "\" in\n" +
 		shellQuote(path.Join(sandbox.ProvidersDir, ompsessions.DSNFileName)) + ") export " + ompsessions.DSNFileVariable + "=" + shellQuote(p.files[0]) + " ;;\n" +
 		shellQuote(ompsessions.PrivateDSNFile) + ") export " + ompsessions.DSNFileVariable + "=" + shellQuote(p.files[1]) + " ;;\n" +
 		"esac\nexec " + shellQuote(self) + " -test.run='^TestPlacementTranscriptWriter$' -test.timeout=0 -test.count=1 \"$@\"\n"
@@ -209,7 +209,8 @@ func (p *placementTranscript) launch(private bool, generation uint64) runtime.Lo
 	p.t.Helper()
 	side := placementSide(private)
 	spec := p.r.spec(claim.RoleReviewer, generation)
-	spec.Env = map[string]string{"PLACEMENT_TEST_MARKER": p.markers[side], "PLACEMENT_TEST_APPLICATION": p.applications[side]}
+	spec.Env["PLACEMENT_TEST_MARKER"] = p.markers[side]
+	spec.Env["PLACEMENT_TEST_APPLICATION"] = p.applications[side]
 	loc, err := p.r.runtime.Spawn(p.r.ctx, spec)
 	if err != nil {
 		p.t.Fatal(err)
@@ -217,7 +218,7 @@ func (p *placementTranscript) launch(private bool, generation uint64) runtime.Lo
 	want := privacy.LoginPublic
 	if private {
 		want = privacy.LoginPrivate
-		requirePrivateSessionProjection(p.t, transitionTemplate(p.t, p.r, loc), p.r.options.PrivateSessionDSNClass)
+		requirePrivateSessionProjection(p.t, transitionTemplate(p.t, p.r, loc), p.r.options.PrivateSessionDSNClass, p.r.sessionPointer(claim.RoleReviewer, generation))
 	}
 	p.r.requireLogin(loc, want)
 	// The wait ends at the marker or at the child's own end: a recorded failed step, or the test

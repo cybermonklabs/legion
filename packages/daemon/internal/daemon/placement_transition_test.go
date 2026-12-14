@@ -91,7 +91,12 @@ func TestTheDaemonPlacesNewWorkByItsProjectsState(t *testing.T) {
 	})
 	t.Run("noSharedBearer", func(t *testing.T) {
 		r := newTransitionRig(t, dispatch.PrivacyPrivate, nil, true)
-		loc := r.launch(claim.RoleReviewer, 1)
+		spec := r.spec(claim.RoleReviewer, 1)
+		spec.Env["ENVOY_TOKEN_FILE"] = "/shared/envoy-token"
+		loc, err := r.runtime.Spawn(r.ctx, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
 		r.mu.Lock()
 		dir := r.dirs[r.key(loc)+"/reviewer"]
 		r.mu.Unlock()
@@ -146,7 +151,9 @@ func runPlacementDrain(t *testing.T, private, keep, writer bool) *transitionRig 
 	var run fixturegit.Runner
 	if keep {
 		run = r.dirty(private)
-		if !r.readWork().HoldsWork() {
+		work := r.readWork()
+		round.workers[claim.RoleReviewer].SetWorkspaceWork(work)
+		if !work.HoldsWork() {
 			t.Fatal("the real workspace read missed unpublished work")
 		}
 	}
@@ -197,7 +204,9 @@ func runPlacementDrain(t *testing.T, private, keep, writer bool) *transitionRig 
 			transcript.stillWriting(private)
 		}
 		r.push(run, private)
-		if r.readWork().HoldsWork() {
+		work := r.readWork()
+		round.workers[claim.RoleReviewer].SetWorkspaceWork(work)
+		if work.HoldsWork() {
 			t.Fatal("the real workspace read did not recognize the pushed work")
 		}
 		r.askAndEnd(round, loc)

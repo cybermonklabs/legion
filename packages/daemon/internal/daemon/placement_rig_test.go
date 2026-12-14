@@ -387,7 +387,7 @@ func (r *transitionRig) spec(role claim.Role, generation uint64) runtime.SpawnSp
 		token = claim.Token("legion-legion-controller")
 	}
 	spec := runtime.SpawnSpec{Claim: token, Project: "legion", Issue: podUpdateIssue, Tree: podUpdateIssue, Role: role, Generation: generation, BootToken: fmt.Sprintf("boot-%s-%d", role, generation), Repository: ghrepo.MustParse(podUpdateRepo), DefaultBranch: "main", Prompt: r.prompt, Secrets: map[string]string{"ENVOY_TOKEN": "shared-envoy-sentinel", "NATS_NKEY_SEED": "shared-seed-sentinel"}}
-	spec.Env = map[string]string{"PLACEMENT_TEST_ENV_FILE": filepath.Join(filepath.Dir(r.options.Tools.Legion), fmt.Sprintf("env-%s-%d", role, generation)), "ENVOY_TOKEN_FILE": "/shared/envoy-token"}
+	spec.Env = map[string]string{"PLACEMENT_TEST_ENV_FILE": filepath.Join(filepath.Dir(r.options.Tools.Legion), fmt.Sprintf("env-%s-%d", role, generation))}
 	if role == claim.RoleController {
 		spec.Issue, spec.Tree = "", ""
 		spec.Repository = ghrepo.Repository{}
@@ -435,12 +435,12 @@ func (r *transitionRig) round(loc runtime.Locator) *podUpdateRig {
 	got := newPodUpdateRigWith(r.t, podUpdateRigOptions{runtime: r.runtime, taskHold: privacyTaskHold(r.gate, r.runtime)}, role)
 	got.s.cfg.Runtime, got.s.cfg.DispatchTokenBroker = r.cfg.Runtime, true
 	got.s.plan.privacy = r.gate
-	// The runtime validates the reviewer's stored process and connection before asking the
-	// actual launcher to read the issue workspace. Use the same claims and worker connection
-	// as supervision; an empty runtime store would correctly keep every round as unreadable.
+	// The shim double must answer from the same workspace the real launcher reads, or the round
+	// would either remain unreadable or mistake an unconfigured answer for a clean workspace.
 	r.store.mu.Lock()
 	r.store.records = got.st
 	r.store.mu.Unlock()
+	got.workers[claim.RoleReviewer].SetWorkspaceWork(r.readWork())
 	r.conns.Register(loc.Claim, got.workers[claim.RoleReviewer])
 	if work, err := readWithMergedHeads(r.ctx, r.store, r.options.Project, podUpdateIssue, func(heads []string) (runtime.WorkspaceWork, error) {
 		return r.runtime.WorkspaceWork(r.ctx, podUpdateIssue, loc.Claim, heads)
