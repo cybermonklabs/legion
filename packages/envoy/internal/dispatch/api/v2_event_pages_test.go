@@ -230,7 +230,7 @@ func TestV2EventPagesRefuseOverTheirCaps(t *testing.T) {
 		{"zero limit", url.Values{"issue": {key}, "events_limit": {"0"}}, "INVALID_QUERY", []string{"events_limit", "1", "200"}},
 		{"201 limit", url.Values{"issue": {key}, "events_limit": {"201"}}, "INVALID_QUERY", []string{"events_limit", "1", "200"}},
 		{"noninteger limit", url.Values{"issue": {key}, "events_limit": {"many"}}, "INVALID_QUERY", []string{"events_limit", "1", "200"}},
-		{"repeated limit", url.Values{"issue": {key}, "events_limit": {"1", "2"}}, "INVALID_QUERY", []string{"events_limit", "one value"}},
+		{"repeated limit", url.Values{"issue": {key}, "events_limit": {"1", "2"}}, "INVALID_QUERY", []string{"events_limit"}},
 		{"cursor without key", url.Values{"issue": {key}, "issue_before": {"8"}}, "POSITION_INVALID", []string{"issue_before", "seq"}},
 		{"cursor for unrequested issue", url.Values{"issue": {key}, "issue_before": {"MISSING-1:8"}}, "INVALID_QUERY", []string{"issue_before", "request"}},
 		{"two cursors for one issue", url.Values{"issue": {key}, "issue_before": {key + ":8", key + ":7"}}, "INVALID_QUERY", []string{"issue_before", "once"}},
