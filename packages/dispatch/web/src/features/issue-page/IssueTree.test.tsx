@@ -34,7 +34,7 @@ import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "r
 import { codeHighlightsSettled } from "../../__tests__/code-highlights";
 import { correction } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
-import { jump, onFakeClock, realClock } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { COMPOSING, KEY_CODE_229 } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerIssueComments } from "../../__tests__/send-answers";
@@ -5721,14 +5721,17 @@ for (const blur of [true, false]) {
       if (row === undefined) throw new Error("the statement's row is not drawn");
       await drawStatementBlocks(editable);
       await nextFrame();
-      await act(async () => (blur ? row.blur() : control.focus()));
-      expect(
-        view.container.contains(document.activeElement),
-        `the script's ${name} left the focus in the tree`
-      ).toBe(false);
-      // The row is looked at a task after the focus left it.
-      await waitInAct();
-      expect(view.edited.at(-1), `the script's ${name} ended the editing`).toBe("artifact-spec");
+      // The row is looked at a task after the focus left it: a zero-delay timer, which a turn of
+      // the event loop does not run for certain, so the case runs it on the fake clock.
+      await onFakeClock(async () => {
+        await act(async () => (blur ? row.blur() : control.focus()));
+        expect(
+          view.container.contains(document.activeElement),
+          `the script's ${name} left the focus in the tree`
+        ).toBe(false);
+        await tick(0);
+        expect(view.edited.at(-1), `the script's ${name} ended the editing`).toBe("artifact-spec");
+      });
 
       const reports = reportsDrawn(view.container);
       await failLoad(held.reject);
@@ -5879,23 +5882,27 @@ test("an editor that draws the node's block and goes unhanded leaves the row wai
   const aTaskOn = () => waitInAct();
   try {
     // The refused connection's editor draws the statement, the row's watch on the drawing looks
-    // at the row, and the editor goes, all in one task.
-    appendBlocks(editable);
-    await Promise.resolve();
-    await Promise.resolve();
-    act(() => remake.gone?.());
-    expect(
-      row?.querySelector('[contenteditable="true"]') == null,
-      "the editor that went unhanded is still in the row"
-    ).toBe(true);
-    await aTaskOn();
-    expect(
-      rowReport(view.container),
-      "the row said its editor could not open, of an editor that drew the block and went"
-    ).toBeUndefined();
-    expect(view.edited.at(-1), "the editing ended with the next editor still to come").toBe(
-      "artifact-spec"
-    );
+    // at the row, and the editor goes, all in one task. The row reads that a task later: a
+    // zero-delay timer, which a turn of the event loop does not run for certain, so the case runs
+    // it on the fake clock.
+    await onFakeClock(async () => {
+      appendBlocks(editable);
+      await Promise.resolve();
+      await Promise.resolve();
+      act(() => remake.gone?.());
+      expect(
+        row?.querySelector('[contenteditable="true"]') == null,
+        "the editor that went unhanded is still in the row"
+      ).toBe(true);
+      await tick(0);
+      expect(
+        rowReport(view.container),
+        "the row said its editor could not open, of an editor that drew the block and went"
+      ).toBeUndefined();
+      expect(view.edited.at(-1), "the editing ended with the next editor still to come").toBe(
+        "artifact-spec"
+      );
+    });
 
     // The next connection's editor is made, draws the statement and is handed over.
     await act(async () => remake.again?.());
