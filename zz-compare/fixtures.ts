@@ -5214,6 +5214,9 @@ for (const [name, text, caret, operation, form, after, afterCaret] of [
     `v39 line 27: check 2 compares the block just before the new item at ${caret} though Dispatch read it otherwise before the key, so form 3 (audit/256)`,
     "  - 1.\n-\n* a\n    1.\n        -\n      - [ ]\n   - -", caret, "O3", 3, "  - 1.\n-\n* a\n\n    1.\n        -\n      - [ ]\n   - \n   - -", 54,
   ] as const),
+  ["v40 line 54: a joined item's lazy line gives up the shift from its blanks on a move left", "- Zed\n\n    2. Kid\n  lazy\n- Charlie", 5, "O1", 1, "- Zed\n\n- 2. Kid\nlazy\n- Charlie", 9],
+  ["v40 line 54: a joined item's lazy line gains the shift as spaces on a move right", "9. Zed\n\n   2. Kid\n lazy\n10. x", 6, "O1", 1, "9. Zed\n\n10. 2. Kid\n  lazy\n10. x", 12],
+  ["v40 line 37: a lift counts the holder its item leaves, not the one it enters (audit/256)", "  - 1.\n-\n* a\n    1.\n        -\n      - [ ]\n   - -", 48, "O5", 3, "  - 1.\n-\n* a\n    1.\n        -\n      - [ ]\n\n   -\n   - ", 53],
 ] as const) {
   const plan = adHoc(text);
   const spec = enterAt(text, caret);

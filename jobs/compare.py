@@ -82,6 +82,12 @@ def body(job):
     difference = json.loads(control.read_text()).get('firstDifference')
     if not isinstance(difference, dict) or not {'expected', 'actual'} <= difference.keys() or difference['expected'] == difference['actual']:
         raise jobs.Failure('the raw-reading control did not report a real reading difference')
+    # Each moved pin must differ from the reading before line 12, so the pins are no copy of it.
+    line12 = results / 'reader-line12-control.json'
+    job.run('reader-equivalence-line12-control', [*reader, '--out', line12, '--control', 'line12'], src / 'packages/proof-editor', ok=(1,))
+    pinned = json.loads(line12.read_text()).get('line12', {}).get('pinned')
+    if not isinstance(pinned, int) or pinned == 0:
+        raise jobs.Failure('the line-12 control read no pinned text')
     job.run('reader-equivalence', [*reader, '--out', results / 'reader-equivalence.json'], src / 'packages/proof-editor')
     job.run('reader-steps', ['bun', TOOL / 'reader-steps.ts', src, results / 'reader-steps.json'], src / 'packages/proof-editor')
     job.run('fixtures', ['bun', TOOL / 'fixtures.ts', src], src / 'packages/proof-editor')

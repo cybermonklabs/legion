@@ -31,11 +31,15 @@
 // `--control raw` reads one chain text, `CONTROL_WITNESS`, with the checkout's `readerBlocks` in
 // place of its `boxBlocks`, a reading that leaves out the box's empty item, against both
 // references' `boxBlocks`, and nothing else: it must find that the text reads otherwise.
-// `--control line12` reads each text of `LINE12_PINS` with the current reference's reader, which
-// predates table v36 line 12, against its line-12 pin: it must find that every one reads otherwise.
+// `--control line12` reads each text of `LINE12_PINS` with the sequential reference's reader
+// (e8f39140), which predates table v36 line 12, against its line-12 pin: it must find that every
+// one reads otherwise. The current reference already reads four of them as line 12 does: the
+// seed-7 text and quoted cascades 1, 3 and 5, where the two references disagree.
 //
-// Plan v241 moves the pins of exactly the 43 texts whose box reading the application's line-12
-// reader change alters (intent table v36 line 12): `LINE12_PINS` holds those readings, from the
+// Plan v241 moves the pins of exactly the 28 texts whose box reading the application's reader
+// changes alter: 27 by table v36 line 12, which reads a line of markers alone under an item's
+// words as a chain whatever stands above it, and `audit/264`, whose empty item after code the box
+// now reads where Dispatch's readers read one. `LINE12_PINS` holds those readings, from the
 // checkout's reader at the blob it records, each with the model's box reader agreeing on its chain
 // lines. Wherever a set reads one of those texts, the checkout must match its pin instead of the
 // references; a pin no set reads stays unused and the report lists it. `--write-line12
@@ -707,8 +711,8 @@ async function main(args: Args) {
 
   if (!existsSync(LINE12_PINS)) throw new SetupError(`no line-12 pin file at ${LINE12_PINS}; write it with --write-line12`);
   const line12Pins = JSON.parse(readFileSync(LINE12_PINS, "utf8")) as Line12Pins;
-  // The line12 control reads the pinned texts with a reader from before line 12.
-  const controlReaders = args.control === "line12" ? { ...readers, head: readers.current } : readers;
+  // The line12 control reads the pinned texts with the reference that predates line 12 on each.
+  const controlReaders = args.control === "line12" ? { ...readers, head: readers.sequential } : readers;
   const run: Run = {
     firstDifference: undefined,
     line12: new Map(line12Pins.texts.map((pin) => [pin.text, pin])),
@@ -733,7 +737,7 @@ async function main(args: Args) {
       compareCorpus(
         run,
         "control-line12-old-reader",
-        "the line-12 pinned texts, read by the current reference's reader in place of the checkout's",
+        "the line-12 pinned texts, read by the sequential reference's reader in place of the checkout's",
         line12Pins.texts.map(({ id, text }) => ({ id, text }))
       ),
     ];
@@ -794,7 +798,8 @@ async function main(args: Args) {
 
 /** Writes `LINE12_PINS` from the checkout's reader at `root`: the facts of each `{id, text}` of
  *  `from`, read as the run reads them, and the model's box reader's chain lines, which must equal
- *  the reader's on every text. */
+ *  the reader's on every text. The model reads a text in its LF form, as a textarea's value holds
+ *  it (plan v196), which keeps every line's index. */
 async function writeLine12(root: string, from: string): Promise<number> {
   const headPath = `${root}/${SOURCE}`;
   if (!existsSync(headPath)) throw new SetupError(`the checkout has no ${SOURCE}: ${headPath}`);
@@ -809,7 +814,7 @@ async function writeLine12(root: string, from: string): Promise<number> {
     const starts = lineStarts(text);
     const reading = factsOf(head, text, starts, false);
     if ("throws" in reading) throw new SetupError(`the checkout's reader throws on ${id}: ${reading.throws}`);
-    const modelChainLines = [...boxMarkerLines(text, parse).keys()].sort((a, b) => a - b);
+    const modelChainLines = [...boxMarkerLines(text.replace(/\r\n/g, "\n"), parse).keys()].sort((a, b) => a - b);
     const readerLines = reading.chains.map((start) => starts.indexOf(start));
     return { id, modelChainLines, readerLines, reading, text };
   });

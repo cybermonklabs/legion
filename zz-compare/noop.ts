@@ -1400,7 +1400,8 @@ function fenceBeforeRemoval(reading: BoxReading, item: ListItem): PlainMove["clo
  *  right under a new marker line with no words (W-lazy-moves), which goes to `newColumn` inside
  *  `lead`'s quotes, its block syntax escaped so that it stays words: an empty item ends a paragraph
  *  that a line outside its quotes could have continued. After a split that leaves words on that
- *  marker line, no line opens it. */
+ *  marker line, no line opens it. Where `lazyMoves`, the lines are an item that moves with its
+ *  marker, and its lazy lines move as far as their own blanks allow (`shiftLazyLine`). */
 function moveLaterLines(
   lines: string[],
   literalLines: ReadonlyMap<number, number>,
@@ -1410,7 +1411,8 @@ function moveLaterLines(
   oldColumn: number,
   newColumn: number,
   moved: Set<number>,
-  firstLineHasWords = false
+  firstLineHasWords = false,
+  lazyMoves = false
 ): void {
   const leadQuotes = (lead.match(/>/g) ?? []).length;
   const listQuotes = new RegExp(`^(?:[ \\t]*>[ \\t]?){0,${leadQuotes}}`);
@@ -1422,11 +1424,32 @@ function moveLaterLines(
     const rest = lines[line].slice(quotes.length + blanks.length);
     const quoteLazy = (quotes.match(/>/g) ?? []).length < leadQuotes;
     if (literalLines.has(line) || rest === "" || (column >= oldColumn && !quoteLazy)) lines[line] = shiftLine(lines[line], newColumn - oldColumn, quotes, literalLines.get(line));
+    else if (lazyMoves) lines[line] = shiftLazyLine(lines[line], quotes, newColumn - oldColumn);
     else if (!opened)
       lines[line] = `${quoteLazy ? lead : quotes}${" ".repeat(newColumn)}${rest.replace(/^(?:([-+*])|(\d{1,9})([.)]))(?=[ \t]|$)/, (_, bullet, digits, delimiter) => (bullet === undefined ? `${digits}\\${delimiter}` : `\\${bullet}`))}`;
     if (rest !== "") opened = true;
     moved.add(line);
   }
+}
+
+/** A lazy line of an item that moves with its marker, moved by `shift` columns (table v40 line
+ *  54): its quotes and each quote's space stay, and only its own blanks after them change. A move
+ *  left gives up as many of those columns as it can, a tab it cuts keeping its remaining columns
+ *  as spaces; a move right adds the shift as spaces right before its content. */
+function shiftLazyLine(line: string, quotes: string, shift: number): string {
+  const blanks = /^[ \t]*/.exec(line.slice(quotes.length))?.[0] ?? "";
+  const rest = line.slice(quotes.length + blanks.length);
+  if (shift >= 0) return `${quotes}${blanks}${" ".repeat(shift)}${rest}`;
+  const target = Math.max(widthOf(quotes), widthOf(quotes + blanks) + shift);
+  let kept = "";
+  for (const character of blanks) {
+    if (widthOf(quotes + kept + character) > target) {
+      kept += " ".repeat(target - widthOf(quotes + kept));
+      break;
+    }
+    kept += character;
+  }
+  return `${quotes}${kept}${rest}`;
 }
 
 /** A mark that a split cuts: its opening and closing delimiters as written, whether it is a code
@@ -2342,9 +2365,9 @@ function plainMoveWith(
       // goes, where `join` asks for it, on the new item's marker line (`- 2. `), and the caret
       // stays before it, in the new item; otherwise the new marker stands on a line of its own above
       // the moved sublist (`plainMoveFor`). In the join, each item of that sublist puts its marker
-      // at the new item's content column and its own lines move with it (table v39 line 54). A
-      // blank line that only the box's reading puts before a marker line under words is none of
-      // the text's.
+      // at the new item's content column and its own lines move with it, its lazy lines as far as
+      // their blanks allow (table v40 line 54). A blank line that only the box's reading puts
+      // before a marker line under words is none of the text's.
       let first = wordless + 1;
       while (first <= item.endLine && removed.has(first)) first++;
       const blankStood = Array.from({ length: first - wordless - 1 }, (_, at) => reading.sourceLines[wordless + 1 + at]).some((source) => source !== undefined);
@@ -2358,7 +2381,7 @@ function plainMoveWith(
           const own = markerOf(placed[each.startLine]);
           if (own === null) continue;
           for (let line = each.startLine; line <= each.endLine; line++) lines[line] = placed[line];
-          moveLaterLines(lines, literalLines, each.startLine, each.endLine, lead, widthOf(own[1] + own[2]) - widthOf(own[1]), column + token.length + 1, moved, true);
+          moveLaterLines(lines, literalLines, each.startLine, each.endLine, lead, widthOf(own[1] + own[2]) - widthOf(own[1]), column + token.length + 1, moved, true, true);
         }
         const [, , , nestedToken, padding, words] = markerOf(lines[first]) ?? marker;
         inserted.set(wordless, `${inserted.get(wordless) ?? ""}${nestedToken}${words === "" ? " " : `${padding}${words}`}`);
@@ -2697,8 +2720,9 @@ function runEnd(reading: BoxReading, lines: readonly string[], top: number): num
  *  run's topmost line and the place's line, above or below it (plan v214). That reading goes on
  *  through items with words that cannot interrupt it, as `2. C` under an empty `1.`, where the
  *  box's run stops. The places are the empty marker's line or O6 and O7's emptied line, each
- *  affected unit, the block just before each in its holder, and each one's holder, a lift's
- *  destination included. */
+ *  affected unit, the block just before each in its holder, and each one's holder as it stands
+ *  before the key, so a lift counts the holder its item leaves, not the one it enters (table v40
+ *  line 37, plan v243). */
 function relevantRuns(
   model: KeyModel,
   operation: NewlineDecision["operation"],
@@ -2715,13 +2739,6 @@ function relevantRuns(
     : reading.sourceLines[item.startLine]];
   for (const unit of affected)
     places.push(unit.line, unitBefore(reading, unit)?.line, reading.units.find((each) => each.id === unit.container)?.line);
-  if (operation === "O4" || operation === "O5") {
-    const parent = reading.items[item.parent];
-    const parentUnit = reading.units.find((unit) => unit.node === parent?.node);
-    const destination = reading.units.find((unit) => unit.id === parentUnit?.container);
-    places.push(destination?.line);
-    if (destination !== undefined) runs.push(runBefore(reading, destination));
-  }
   for (const place of places) {
     const span = place === undefined ? undefined : spanOf(place);
     if (span !== undefined) runs.push(...[...reading.ownLines.keys()].filter((top) => span[0] <= top && top <= span[1]));
