@@ -220,7 +220,9 @@ func openTrafficStream(t *testing.T, url string) (*natsgo.Conn, jetstream.JetStr
 // trafficListener is how the rig starts one listener: its machine id, the NATS URL it dials (the
 // server's, a relay's or a proxy's), the nkey seed of a granted user or none for the admin the URL
 // names, its inbox prefix, whether it serves the webhook routes and admits the broker's tokens,
-// the holds it starts with, and settings of its own.
+// the holds it starts with, and settings of its own. A listener of a granted user starts on the
+// server as the rig left it: the main listener's start provisioned it as the admin, and a granted
+// user may not read the fixture's marker stream.
 type trafficListener struct {
 	machine, url, seed, prefix string
 	webhooks, broker           bool
@@ -245,7 +247,7 @@ func (r *trafficRig) start(t *testing.T, spec trafficListener) *listenertest.Lis
 	}
 	listener := listenertest.Start(t, listenertest.Options{
 		Binary: r.binary, NATSURL: spec.url, MachineID: spec.machine, Token: trafficToken, Observe: true,
-		PublicURL: spec.broker, Holds: spec.holds, Env: append(env, spec.env...),
+		PublicURL: spec.broker, Holds: spec.holds, Env: append(env, spec.env...), Unprovisioned: spec.seed != "",
 	})
 	t.Cleanup(func() {
 		if t.Failed() {

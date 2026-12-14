@@ -27,6 +27,7 @@ type UnansweredRelay struct {
 	pass    int
 	drops   int
 	sends   int
+	to      string
 	// pings counts the PINGs the client sent and the relay passed on, pongs the PONGs the server
 	// answered and the relay handed the client, both under mu; pingsAtDrop is pings when the last
 	// drop was made. The server answers PINGs in order, so on a link where every PING passed on got
@@ -74,6 +75,18 @@ func (r *UnansweredRelay) PassThenDrop(pass, drops int) {
 	r.pass = pass
 	r.drops = drops
 	r.sends = 0
+	r.to = ""
+}
+
+// Misdirect passes the next pass sends of the subject, then sends the next count to target
+// without changing the reply subject or payload. It counts sends from now.
+func (r *UnansweredRelay) Misdirect(pass, count int, target string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.pass = pass
+	r.drops = count
+	r.sends = 0
+	r.to = target
 }
 
 // Sent is how many sends of its subject the client has made since the relay was armed.
@@ -92,31 +105,33 @@ func (r *UnansweredRelay) HoldNext(release <-chan struct{}) {
 	r.pass = 0
 	r.drops = 0
 	r.sends = 0
+	r.to = ""
 	r.release = release
 }
 
-// send records one send of subject and reports whether it is dropped, and the release a held send
-// waits for (HoldNext), nil for a send relayed now. A send of another subject is not recorded,
-// never dropped and never held. A send of subject is passed while passes are left, spending one,
-// dropped while drops are left, spending one, and otherwise held when HoldNext asked for it.
-func (r *UnansweredRelay) send(subject string) (dropped bool, release <-chan struct{}) {
+// send records a send of the armed subject and decides whether to drop, redirect or hold it.
+// A send of another subject passes through unchanged and is not counted.
+func (r *UnansweredRelay) send(subject string) (dropped bool, to string, release <-chan struct{}) {
 	if subject != r.subject {
-		return false, nil
+		return false, "", nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.sends++
 	if r.pass > 0 {
 		r.pass--
-		return false, nil
+		return false, "", nil
 	}
 	if r.drops > 0 {
 		r.drops--
+		if r.to != "" {
+			return false, r.to, nil
+		}
 		r.pingsAtDrop = r.pings
-		return true, nil
+		return true, "", nil
 	}
 	release, r.release = r.release, nil
-	return false, release
+	return false, "", release
 }
 
 // FlushedSinceDrop reports whether pongs has passed pingsAtDrop: whether the server has answered,
@@ -137,13 +152,22 @@ func (r *UnansweredRelay) FlushedSinceDrop() bool {
 // the request a cut leaves waiting.
 func (r *UnansweredRelay) Drop() { r.relay.drop() }
 
-// intercept leaves dropped publishes out and relays a held publish after its release.
+// intercept leaves dropped publishes out, sends a misdirected one to its target subject, and
+// relays a held publish after its release.
 func (r *UnansweredRelay) intercept(link *protocolLink, toServer bool, frame protocolFrame) bool {
 	if !toServer || len(frame.payload) == 0 {
 		return true
 	}
-	dropped, release := r.send(frame.fields[1])
+	dropped, to, release := r.send(frame.fields[1])
 	if dropped {
+		return false
+	}
+	if to != "" {
+		frame.fields[1] = to
+		frame.line = strings.Join(frame.fields, " ") + "\r\n"
+		if err := link.write(true, frame); err != nil {
+			link.close()
+		}
 		return false
 	}
 	if release != nil {

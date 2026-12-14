@@ -661,6 +661,9 @@ func sharedSubjects(lanes []backgroundLane) func(subject string) bool {
 // each lane on its own subjects:
 //   - its KV watchers' reads of their buckets' streams (kvwatch's stream probe, every
 //     streamProbeInterval, its read before a re-read completes, and the self-health's Check);
+//   - its health check's read of each bucket it copies (readBuckets, cmd/listener/missing_buckets.go),
+//     an SDK STREAM.INFO of the bucket's stream, on the same subjects: a legacy context's StreamInfo,
+//     so its operation counts under stream_subjects whichever stream it names;
 //   - its KV scans' pages of their buckets' keys, a raw STREAM.INFO of the bucket's stream with a
 //     subjects filter, on the same subjects as the reads above: the interest-marker and role-claim
 //     scans (internal/store/interest_markers.go:174, internal/store/roles.go:187) run
@@ -701,7 +704,7 @@ func backgroundLanes(machine string) []backgroundLane {
 		return strings.HasPrefix(s, "$JS.API.STREAM.INFO.KV_")
 	}}
 	return []backgroundLane{
-		sdkLane("STREAM.INFO", "STREAM.INFO", kvStreams),
+		sdkLane("STREAM.INFO", "STREAM.INFO", kvStreams, "O stream_subjects api success none"),
 		rawLane("KV-scan STREAM.INFO", "STREAM.INFO", "kv", kvStreams, "O kv api success none"),
 		sharedLane("notification-stream STREAM.INFO", "STREAM.INFO", exactSubject(streamInfoOf(bus.Stream)),
 			"O stream_subjects api success none", "O kept_lane api success none"),
