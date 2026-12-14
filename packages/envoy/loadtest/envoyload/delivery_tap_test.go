@@ -37,9 +37,10 @@ import (
 //
 // Live, two listener generations with disjoint prefixes each pull from s-ses_a, then the consumer
 // is deleted, created again and pulled from again: the deliveries carry their listener and
-// consumer generations 1 and 2, and with a margin that holds the delete and the create again, in
-// whose window both generations live, they are refused, not guessed. A map whose prefixes nest is
-// refused.
+// consumer generations 1 and 2. With a margin that holds the delete and the create again, in
+// whose window both generations live, each is placed by the consumer sequences it continues where
+// the deliveries before it decide that, and refused, not guessed, where they do not. A map whose
+// prefixes nest is refused.
 func TestTheDeliveryTapGivesEachPulledDeliveryItsListenerAndGeneration(t *testing.T) {
 	t.Parallel()
 	type delivery struct {
@@ -282,6 +283,28 @@ func TestTheDeliveryTapGivesEachPulledDeliveryItsListenerAndGeneration(t *testin
 	}
 	if _, err := ObservePulledDeliveries(live, replies, obs.Advisories, time.Minute); !errors.Is(err, ErrDeliveryUnplaced) || !strings.Contains(err.Error(), "in which 2 generations of its consumer live") {
 		t.Errorf("with a margin of a minute the live deliveries were placed with %v, want each refused, two generations living in its window", err)
+	}
+	// Where the margin holds the delete and the create again, each delivery's consumer sequence
+	// places it. Moved two minutes earlier with its consumer's first create, the first
+	// generation's first delivery is that generation's alone; the second continues that
+	// generation's sequences, and the delivery of the consumer created again starts its own.
+	early, moved := slices.Clone(replies), slices.Clone(obs.Advisories)
+	firstDelivery := slices.IndexFunc(early, func(r ReplyObservation) bool { return r.Reply == deliveries[0].Reply.Reply })
+	early[firstDelivery].Taken = early[firstDelivery].Taken.Add(-2 * time.Minute)
+	firstCreate := slices.IndexFunc(moved, func(a AdvisoryObservation) bool { return a.Consumer == "s-ses_a" && a.Event == AdvisoryCreated })
+	moved[firstCreate].Timestamp = moved[firstCreate].Timestamp.Add(-2 * time.Minute)
+	placed, err := ObservePulledDeliveries(live, early, moved, time.Minute)
+	got = nil
+	for _, d := range placed {
+		got = append(got, delivery{d.Listener.InstanceID, d.Consumer, d.ConsumerGeneration, d.StreamSeq, d.Delivered})
+	}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("with the window holding both generations, the deliveries were placed as\n%+v (%v)\nwant by their consumer sequences\n%+v", got, err, want)
+	}
+	// Without that first delivery, the second continues neither generation's sequences.
+	missed := slices.Delete(slices.Clone(replies), firstDelivery, firstDelivery+1)
+	if _, err := ObservePulledDeliveries(live, missed, obs.Advisories, time.Minute); !errors.Is(err, ErrDeliveryUnplaced) || !strings.Contains(err.Error(), "continues the sequences of 0 of them") {
+		t.Errorf("without the first delivery the rest were placed with %v, want the second refused as continuing neither generation", err)
 	}
 }
 
