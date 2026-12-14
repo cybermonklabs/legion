@@ -1,3 +1,4 @@
+// Planted inbound control: the hand-off lives in `components/focus-place.ts`.
 import { armHandOff } from "@legion/design/components/focus-place";
 import { armBarFor } from "@legion/design/components/narrow-bar";
 import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
