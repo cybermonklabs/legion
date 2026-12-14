@@ -9,5 +9,7 @@
 -- pending_task_deliveries.interrupted is supervise.Delivery.Interrupted: a turn of the task was
 -- running when its process died, so it is re-sent behind the sentence saying so. False for every
 -- existing delivery, which no death has interrupted.
+--
+-- It carries no way back.
 alter table claims add column deaths integer not null default 0 check (deaths >= 0);
 alter table pending_task_deliveries add column interrupted boolean not null default false;

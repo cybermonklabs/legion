@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -59,7 +60,9 @@ func (s *server) retractCheckResult(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	reason := strings.TrimSpace(input.Reason)
+	// The reason is stored with line feeds alone (pmdoc.LineFeeds), as every text a write stores
+	// is, read so before it is trimmed, as PUT /api/v2/results/{id}/state reads it too.
+	reason := strings.TrimSpace(pmdoc.LineFeeds(input.Reason))
 	if reason == "" {
 		writeError(w, r, apicode.RetractionInput,
 			"reason says why the result is wrong, and the retraction keeps it for every later reader")
@@ -76,13 +79,13 @@ func (s *server) retractCheckResult(w http.ResponseWriter, r *http.Request) {
 }
 
 // retractCheckResultAs is the retraction both versions write of result resultID for actor, with
-// reason, a reason it holds to be no blank text already, and answers it; it writes a refusal itself
-// and answers false. unchanged, where it is not nil, is the no-op rule of PUT
-// /api/v2/results/{id}/state (dispatch://INFRA-4071/spec R8): a result retracted already, by a
-// retraction it answers true for, is answered as it stands with nothing written - the zero
-// retraction and true - where every other second retraction is 409 RESULT_RETRACTED. The rule is
-// applied once the caller is held to the three who may retract the result, so it answers nobody
-// else a retraction.
+// reason, which the caller has already read with line feeds alone (pmdoc.LineFeeds) and held
+// nonblank, and answers it; it writes a refusal itself and answers false. unchanged, where it is
+// not nil, is the no-op rule of PUT /api/v2/results/{id}/state (dispatch://INFRA-4071/spec R8): a
+// result retracted already, by a retraction it answers true for, is answered as it stands with
+// nothing written - the zero retraction and true - where every other second retraction is 409
+// RESULT_RETRACTED. The rule is applied once the caller is held to the three who may retract the
+// result, so it answers nobody else a retraction.
 func (s *server) retractCheckResultAs(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, resultID, reason string,
 	unchanged func(model.CheckResultRetracted) bool,

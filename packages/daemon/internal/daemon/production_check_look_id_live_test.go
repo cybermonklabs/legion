@@ -94,7 +94,7 @@
 // wake are brought forward by SQL on outbox.next_at, and every seed a part writes with the
 // daemon stopped (lookIDFixture.restartWith) is written so. Each report is the raw JSON body the
 // plugin's `handoff_complete` sends (checkOpenedAt, lookId, verdict, summary, wakeAt). An issue
-// that runs again gets its branch from GitHub's stand-in (lookIDGitHub) and its next pull request
+// that runs again gets its branch from GitHub's stand-in (liveGitHub) and its next pull request
 // from GitHub's events; the rows a person's move queues are read from the database's own record
 // of every outbox write (recordOutboxWrites), since the outbox deletes a row once it has run.
 //
@@ -132,7 +132,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -408,8 +407,9 @@ func (r *lookIDLive) rootFixture(where string) *lookIDFixture {
 }
 
 // fixtureOf is fixture, with the root as the proof's issue where rootChecked is set. GitHub's
-// stand-in serves the proof's pull request (liveGitHub) and the read and the write that make an
-// issue's branch at the start of a new run (lookIDGitHub).
+// stand-in serves the proof's pull request and the create of an issue's branch (liveGitHub), and
+// its also the pull requests serve adds. A run that starts again after a re-entry or a
+// re-admission makes its branch before any start of its roles, which waits for it.
 func (r *lookIDLive) fixtureOf(where string, rootChecked bool, tune func(*overrides)) *lookIDFixture {
 	r.t.Helper()
 	p := newLiveIssueProof(r.t, lookIDScript, lookIDBranch, "the child whose production check a report names by its look id")
@@ -428,12 +428,7 @@ func (r *lookIDLive) fixtureOf(where string, rootChecked bool, tune func(*overri
 	// A root's close lingers its tree for the shipped 72 hours, inside which a person's todo
 	// re-admits the root (the package's test configuration lingers none).
 	f.cfg.Linger = 72 * time.Hour
-	g := &liveGitHub{sha: lookIDHead, also: map[string]any{
-		"/git/ref/heads/" + lookIDBranch: map[string]any{"ref": "refs/heads/" + lookIDBranch, "object": map[string]string{"sha": "base-0"}},
-	}}
-	g.t, g.key, g.number, g.base = f.t, f.key, f.number, f.base
-	g.url = githubtest.Server(f.t, githubtest.Spec{Handle: lookIDGitHub{g}.ServeHTTP})
-	f.github = g
+	f.serveGitHub(&liveGitHub{sha: lookIDHead, also: map[string]any{}})
 	f.rootGate = openSpecGate(f.root, 1)
 	board := httptest.NewServer(lookIDDispatch{liveDispatch: f.board, gate: f.rootGate})
 	r.t.Cleanup(board.Close)
@@ -465,23 +460,6 @@ func (b lookIDDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	b.liveDispatch.ServeHTTP(w, req)
-}
-
-// lookIDGitHub is the fixture's GitHub: liveGitHub, which also answers the read of the default
-// branch's head the create of an issue's branch makes (its also), and the create itself, as
-// GitHub answers a new ref (ghbranch.Create). A run that starts again after a re-entry or a
-// re-admission makes its branch before any start of its roles, which waits for it.
-type lookIDGitHub struct {
-	*liveGitHub
-}
-
-func (g lookIDGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	if req.Method == http.MethodPost && req.URL.Path == "/repos/"+liveRepo+"/git/refs" {
-		w.WriteHeader(http.StatusCreated)
-		_, _ = io.WriteString(w, `{}`)
-		return
-	}
-	g.liveGitHub.ServeHTTP(w, req)
 }
 
 // serve makes GitHub's stand-in answer number, key's pull request on its branch at head, open,
@@ -842,8 +820,8 @@ func (f *lookIDFixture) awaitLogged(what string, from int, role claim.Role, pref
 
 // move publishes Dispatch's own issue.updated event of a person moving key to status, under its
 // parent as the fixture seeded it (lookIDIssue), as Dispatch publishes one, the board moving with
-// it, and answers the event's id, which awaitMoved waits on. Each move of an issue is the next
-// event of its sequence.
+// it and storing the event (publishDispatch), and answers the event's id, dispatch-<id>, which
+// awaitMoved waits on. Each move of an issue is the next event of its sequence.
 func (f *lookIDFixture) move(key, status string) string {
 	f.t.Helper()
 	issue := f.issues[key]
@@ -859,24 +837,21 @@ func (f *lookIDFixture) move(key, status string) string {
 	if issue.parent != "" {
 		fields["parent"] = issue.parent
 	}
-	payload, err := json.Marshal(map[string]any{
-		"id": issue.seq, "issue_key": key, "project": f.cfg.Project, "seq": issue.seq, "type": "issue.updated",
+	return f.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", map[string]any{
+		"issue_key": key, "project": f.cfg.Project, "seq": issue.seq, "type": "issue.updated",
 		"actor": map[string]string{"kind": "user", "id": "operator"}, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
 		"payload": fields,
 	})
-	if err != nil {
-		f.t.Fatalf("encode the Dispatch event of %s: %v", key, err)
-	}
-	return f.publish("notifications.dispatch.issue."+key+".issue.updated", "dispatch", fmt.Sprintf("%s-%s-%d", key, status, issue.seq), string(payload))
 }
 
-// awaitMoved waits for the daemon to have applied the Dispatch event eventID (move): the intake
-// writes its processed_events row in the transaction that applies it.
+// awaitMoved waits for the daemon to have applied the Dispatch event eventID, dispatch-<id>
+// (move): the intake writes its processed_events row of source dispatch in the transaction that
+// applies it.
 func (f *lookIDFixture) awaitMoved(eventID string) {
 	f.t.Helper()
 	testwait.WithinPolling(f.t, lookIDWait, 50*time.Millisecond, "the daemon to apply the Dispatch event "+eventID, func() bool {
 		var applied bool
-		if err := f.st.Pool().QueryRow(context.Background(), "select exists (select 1 from processed_events where event_id = $1)", eventID).Scan(&applied); err != nil {
+		if err := f.st.Pool().QueryRow(context.Background(), "select exists (select 1 from processed_events where source = 'dispatch' and event_id = $1)", eventID).Scan(&applied); err != nil {
 			f.t.Fatalf("read the processed event %s: %v", eventID, err)
 		}
 		return applied
@@ -2493,7 +2468,7 @@ func (r *lookIDLive) parked(f *lookIDFixture, who, twin string) {
 	}) {
 		r.fails(who+" status-queued", "a Dispatch status write of %s still stands in the outbox after %s; want the board lane to have sent the status write that the issue's new run queued, before the move", f.key, lookIDWait)
 	}
-	writes := f.statusWrites(f.key)
+	writes := len(f.board.statusWritesOf(f.key))
 	movedAt := time.Now()
 	moved := f.move(f.key, "backlog")
 	f.awaitMoved(moved)
@@ -2514,7 +2489,7 @@ func (r *lookIDLive) parked(f *lookIDFixture, who, twin string) {
 	f.awaitMoved(twinMoved)
 	r.sameRowsAsTheTwin(f, who+" rows", moved, twinMoved, twin)
 	time.Sleep(liveSettle)
-	if got, status := f.statusWrites(f.key), f.boardStatus(f.key); got != writes || status != "backlog" {
+	if got, status := len(f.board.statusWritesOf(f.key)), f.board.statusOf(f.key); got != writes || status != "backlog" {
 		r.fails(who+" status", "the daemon wrote %d Dispatch statuses on %s after the move, which stands at %s on the board; want none, and backlog", got-writes, f.key, status)
 	}
 	r.note("the daemon wrote no Dispatch status on %s, which stays backlog", f.key)
@@ -2832,24 +2807,6 @@ func (f *lookIDFixture) loggedIndex(from int, want func(loggedRecord) bool) int 
 		}
 	}
 	return -1
-}
-
-// statusWrites is how many Dispatch statuses the daemon has written on key.
-func (f *lookIDFixture) statusWrites(key string) int {
-	written := 0
-	for _, write := range f.board.writes() {
-		if write.Issue == key && write.Status != "" {
-			written++
-		}
-	}
-	return written
-}
-
-// boardStatus is key's status as Dispatch's board holds it, the daemon's writes applied.
-func (f *lookIDFixture) boardStatus(key string) string {
-	f.board.mu.Lock()
-	defer f.board.mu.Unlock()
-	return f.board.issues[key].status
 }
 
 // ---- step `upgrade` ------------------------------------------------------------------------------

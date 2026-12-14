@@ -11,6 +11,8 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+
+	"github.com/sjawhar/legion/tools/quality/internal/process"
 )
 
 // output is what a finished command printed, and its exit status.
@@ -21,7 +23,7 @@ type output struct {
 
 // command runs name with args in dir, with env added to this process's environment. A command
 // that exits with any status is a result; one that cannot start is an error. One that the context
-// ends is an error that wraps the context's own error and names the command, its directory and the
+// ends is an error that wraps the error Run returned and names the command, its directory and the
 // last lines of its standard error and non-empty standard output (ended).
 //
 // The child writes its stdout and stderr into regular files, never into pipes: Bun drops what it
@@ -38,7 +40,7 @@ func command(ctx context.Context, dir string, env []string, name string, args ..
 		return output{}, err
 	}
 	defer removeCapture(stderr)
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := process.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
 	if len(env) > 0 {
 		cmd.Env = append(os.Environ(), env...)
@@ -46,8 +48,8 @@ func command(ctx context.Context, dir string, env []string, name string, args ..
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	err = cmd.Run()
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return output{}, ended(cmd, ctxErr, stdout, stderr)
+	if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
+		return output{}, ended(cmd.Cmd, err, stdout, stderr)
 	}
 	var exitErr *exec.ExitError
 	exit := 0
@@ -68,21 +70,21 @@ func command(ctx context.Context, dir string, env []string, name string, args ..
 	return out, nil
 }
 
-// ended wraps ctxErr and names the command, its directory and the last 20 lines available in
-// each output capture. Empty standard output adds no text to the error.
-func ended(cmd *exec.Cmd, ctxErr error, stdout, stderr *os.File) error {
+// ended wraps runErr and names the command, its directory and the last 20 lines available in each
+// output capture. Empty standard output adds no text to the error.
+func ended(cmd *exec.Cmd, runErr error, stdout, stderr *os.File) error {
 	if cmd.Process == nil {
-		return fmt.Errorf("%s in %s did not start: %w", cmd, cmd.Dir, ctxErr)
+		return fmt.Errorf("%s in %s did not start: %w", cmd, cmd.Dir, runErr)
 	}
 	tail, err := readCaptureTail(stderr, 20)
 	var failure error
 	switch {
 	case err != nil:
-		failure = fmt.Errorf("%s in %s: %w; its standard error could not be read: %v", cmd, cmd.Dir, ctxErr, err)
+		failure = fmt.Errorf("%s in %s: %w; its standard error could not be read: %v", cmd, cmd.Dir, runErr, err)
 	case tail == "":
-		failure = fmt.Errorf("%s in %s: %w; its standard error is empty", cmd, cmd.Dir, ctxErr)
+		failure = fmt.Errorf("%s in %s: %w; its standard error is empty", cmd, cmd.Dir, runErr)
 	default:
-		failure = fmt.Errorf("%s in %s: %w; the last lines of its standard error: %s", cmd, cmd.Dir, ctxErr, tail)
+		failure = fmt.Errorf("%s in %s: %w; the last lines of its standard error: %s", cmd, cmd.Dir, runErr, tail)
 	}
 	tail, err = readCaptureTail(stdout, 20)
 	if err != nil {

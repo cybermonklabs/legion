@@ -1,5 +1,5 @@
 import { undoDepth } from "@milkdown/kit/prose/history";
-import type { EditorView } from "@milkdown/kit/prose/view";
+import type { EditorProps, EditorView } from "@milkdown/kit/prose/view";
 import { prosemirrorToYXmlFragment, yUndoPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
 import {
@@ -8,8 +8,9 @@ import {
   type ProofEditorHandle,
 } from "../src/lib";
 import { createHeadlessProof } from "../src/lib-headless.js";
+import { serverBlockSchema } from "./block-schema-fixture";
 import { withDomWindow } from "./dom-window";
-import { withDomGlobals } from "./paste";
+import { type Clipboard, cellHolding, copySelection, selectCells, withDomGlobals } from "./paste";
 
 /**
  * The keydown each chord `press` sends, as a browser reports it. A browser reports Shift+Z as key
@@ -86,14 +87,19 @@ export function pressKey(view: EditorView, chord: keyof typeof KEYS): KeyboardEv
  * Types `text` over the selection as ProseMirror's keypress listener does: every
  * `handleTextInput` first, then its own `insertText` over the selection when none takes it.
  * happy-dom does not deliver a synthetic keypress to that listener, so the harness makes the calls
- * itself.
+ * itself. `skip` is a `handleTextInput` the text is not offered to.
  */
-export function typeText(view: EditorView, text: string): void {
+export function typeText(
+  view: EditorView,
+  text: string,
+  skip?: EditorProps["handleTextInput"]
+): void {
   const { from, to } = view.state.selection;
   const deflt = () => view.state.tr.insertText(text);
-  if (!view.someProp("handleTextInput", (handle) => handle(view, from, to, text, deflt))) {
-    view.dispatch(deflt());
-  }
+  const handled = view.someProp("handleTextInput", (handle) =>
+    handle === skip ? undefined : handle(view, from, to, text, deflt)
+  );
+  if (!handled) view.dispatch(deflt());
 }
 
 export interface MarksEditor {
@@ -160,4 +166,36 @@ export async function withMarksEditor(
       await handle.destroy();
     }
   });
+}
+
+/** The clipboard a reader's copy of a table's cells writes: `markdown` loaded by `setMarkdown`
+ *  into an editor of the document service's block schema, and the cell selection a drag from the
+ *  cell holding `from` to the cell holding `to` makes, copied (`copySelection`). */
+export async function clipboardOfCells(
+  markdown: string,
+  from: string,
+  to: string
+): Promise<Required<Clipboard>> {
+  const ydoc = new Y.Doc();
+  try {
+    let copied: Required<Clipboard> = { html: "", text: "" };
+    await withMarksEditor(
+      ydoc,
+      ({ handle, view }) => {
+        handle.setMarkdown(markdown);
+        const { doc } = view.state;
+        selectCells(view, cellHolding(doc, from), cellHolding(doc, to));
+        copied = copySelection(view);
+      },
+      { access: "edit", blockSchema: serverBlockSchema }
+    );
+    if (!copied.html.includes(`>${to}<`)) {
+      throw new Error(
+        `the copy of the cells from ${JSON.stringify(from)} to ${JSON.stringify(to)} wrote no clipboard HTML holding them`
+      );
+    }
+    return copied;
+  } finally {
+    ydoc.destroy();
+  }
 }

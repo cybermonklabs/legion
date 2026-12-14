@@ -61,10 +61,13 @@ func fragment(name, sql string) string { return Marker + name + " */ " + sql }
 // broker token in every state, and for a broker token while some project is private or its person
 // is a restricted member: a broker token's list existed before projects could be private, when its
 // caller was answered no list (R9), and a personal token's list is new with private projects.
+//
+// It names projects by its schema, public.projects, so a statement bound at a cut still reads
+// present projects. Resolve's other access tables have no shadows.
 func VisibleProjectsSQL() string {
 	return fragment("VisibleProjectsSQL", `
 		with deployment as (
-			select exists (select 1 from projects where visibility = 'private') as private
+			select exists (select 1 from public.projects where visibility = 'private') as private
 		), person as (
 			select $1::text as person,
 				case when $1::text is null then null
@@ -91,7 +94,7 @@ func VisibleProjectsSQL() string {
 			viewer.private,
 			viewer.listed and (not $2::boolean or viewer.private or viewer.restricted)
 		from viewer
-		left join projects p on true
+		left join public.projects p on true
 		group by viewer.person, viewer.member_kind, viewer.restricted, viewer.listed, viewer.private`)
 }
 
@@ -164,6 +167,12 @@ func ListsClause(projectExpr, viewerParam string) string {
 func ProjectClause(projectExpr, viewerParam string) string {
 	return clause("ProjectClause", fmt.Sprintf(`(%s or (%s::jsonb->'sees') ? (%s))`,
 		ViewerFlag(viewerParam, "all"), viewerParam, projectExpr))
+}
+
+// EveryProjectClause passes when the viewer sees every present project. The uncorrelated
+// subquery can be evaluated once per statement; public.projects bypasses an as-of shadow.
+func EveryProjectClause(viewerParam string) string {
+	return clause("EveryProjectClause", "not exists (select from public.projects every_project where not "+ProjectClause("every_project.key", viewerParam)+")")
 }
 
 // HiddenPrivateProjectClause passes a row of the project keyExpr names when that project is
@@ -327,12 +336,13 @@ func SessionContentClause(sessionExpr, viewerParam string) string {
 // jsonb), the migration's function: SessionContentClause's decision for the session $1 and the
 // visibility argument $2 for every viewer the clause's own SQL does not answer first, the rule
 // SessionContentClause's comment states. It is written here, beside the clause whose rule it is,
-// over store.PersonSeesProjectSQLIn, and the migration holds it as this text renders it:
+// over store.PersonSeesProjectSQLIn, and the migration holds it as this text renders it, as the
+// function's SQL-standard body (`begin atomic … end`), which PostgreSQL stores parsed:
 // TestTheContentFunctionIsTheBodyGoRenders fails while the function a migrated database holds
 // differs from it, so a change of either rule here ships with a migration that replaces the
-// function. The function runs under its caller's search_path and sets none, which would save and
-// restore the setting on every call, so every table it reads is named by its schema, as
-// session_clause_visible names its tables.
+// function. The function sets no search_path, which would save and restore the setting on every
+// call; its names bind once, when the migration creates it, under the runner's search_path, and
+// every table it reads is named by its schema besides, as session_clause_visible names its tables.
 //
 // The listener record it reads is the projection of route_roster's one row, which serves reads
 // only until its expires_at (routeRosterTTL past the listener's answer, by the database's clock).

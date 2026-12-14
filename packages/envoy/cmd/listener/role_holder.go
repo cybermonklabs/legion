@@ -165,6 +165,16 @@ func roleHolderRefusal(role string, result roles.Resolution) listenerwire.RoleRe
 	return response
 }
 
+// roleLookupRefusal is GET /v1/roles/<role>'s 404 of a role whose claim has no live holder
+// (roleHolderRefusal), with answering set where role is a Legion role token whose project last
+// said that its daemon answers (legionHandoff.roleAnswers, which reads nothing on a listener with
+// no hand-off). The publish and send routes' 404s are roleHolderRefusal alone.
+func roleLookupRefusal(ctx context.Context, d *listenerDeps, role string, result roles.Resolution) listenerwire.RoleRefusal {
+	refusal := roleHolderRefusal(role, result)
+	refusal.Answering = d.handoff.roleAnswers(ctx, role)
+	return refusal
+}
+
 // writeRoleClaimUnreadable answers a role-holder resolution that read a claim record it cannot
 // decode (store.ErrMalformedRoleClaim), for both routes that resolve one. The bus answered, and
 // will answer the same record again, so this is not the bus-unavailable 503: it is a 500 with no
@@ -546,7 +556,7 @@ func roleHolderReadBound() time.Duration {
 // claimReadTimeoutBuild is a test build's bound of a read of a role's claim, as time.ParseDuration
 // reads it: the reads from the role bucket stream's leader that readRoleClaimHolder makes, the
 // session relay's and a kept-lane handover's among them, and the direct gets of the role bucket
-// through roleLaneClaims.RoleClaim, the role lane's and the task relay's. The SIGTERM test
+// through roleLaneClaims.RoleClaim, the role lane's. The SIGTERM test
 // (TestListenerSIGTERMIsAnOrderedShutdown) sets it with -ldflags
 // "-X main.claimReadTimeoutBuild=1000h" (heldWindowsListenerBinary), so the session relay's claim
 // read that test holds across the signal ends when the shutdown stops the relay and not 2 s into a

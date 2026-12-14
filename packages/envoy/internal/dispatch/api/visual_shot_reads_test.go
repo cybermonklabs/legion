@@ -29,7 +29,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -199,6 +201,7 @@ func shotReadPaths(c shotCorpus) map[string]string {
 	// The person page of the signed-in person, as the visual seed's person row opens it.
 	return map[string]string{
 		"/api/v1/agents":                              "/api/v1/agents",
+		"/api/v1/agents/states":                       "/api/v1/agents/states?id=planner",
 		"/api/v1/agents/{session_id}/messages":        "/api/v1/agents/planner/messages",
 		"/api/v1/artifacts/{id}":                      "/api/v1/artifacts/" + c.spec,
 		"/api/v1/artifacts/{id}/asks":                 "/api/v1/artifacts/" + c.runbook + "/asks",
@@ -230,6 +233,8 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/me/agent-tokens":                     "/api/v1/me/agent-tokens",
 		"/api/v1/me/agents/state":                     "/api/v1/me/agents/state",
 		"/api/v1/me/answers":                          "/api/v1/me/answers",
+		"/api/v1/me/asks/by-session":                  "/api/v1/me/asks/by-session",
+		"/api/v1/me/asks/waiting-count":               "/api/v1/me/asks/waiting-count",
 		"/api/v1/me/documents/{id}/read":              "/api/v1/me/documents/" + c.spec + "/read",
 		"/api/v1/me/replies":                          "/api/v1/me/replies",
 		"/api/v1/me/state":                            "/api/v1/me/state",
@@ -240,6 +245,7 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/projects/{key}/architecture-sources": "/api/v1/projects/" + c.project + "/architecture-sources",
 		"/api/v1/projects/{key}/artifacts":            "/api/v1/projects/" + c.project + "/artifacts",
 		"/api/v1/projects/{key}/artifacts/{slug}":     "/api/v1/projects/" + c.project + "/artifacts/" + c.runbookSlug,
+		"/api/v1/projects/{key}/asks/waiting-count":   "/api/v1/projects/" + c.project + "/asks/waiting-count",
 		"/api/v1/projects/{key}/legion/daemon":        "/api/v1/projects/" + c.project + "/legion/daemon",
 		"/api/v1/reference-targets":                   referenceTargetsOf(c.statements...),
 		"/api/v1/references":                          "/api/v1/references?to=dispatch://" + c.issue,
@@ -265,7 +271,7 @@ func shotRead(t *testing.T, handler http.Handler, served *server, statements *sh
 	request.Header.Set(displayTreesHeader, "1")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
-	served.detached.wait()
+	served.detached.Wait()
 	return response, statements.take()
 }
 
@@ -360,7 +366,7 @@ func buildShotCorpus(t *testing.T, handler http.Handler) shotCorpus {
 	if named.Code != http.StatusOK {
 		t.Fatalf("read the names of %s's blocks: status=%d body=%s", corpus.issue, named.Code, named.Body.String())
 	}
-	targets := decodeBody[model.ReferenceTargets](t, named).Targets
+	targets := decodeBody[displaymodel.ReferenceTargets](t, named).Targets
 	if len(targets) != len(corpus.statements) {
 		t.Fatalf("the batch of %d statements answered %d members: %#v", len(corpus.statements), len(targets), targets)
 	}
@@ -529,7 +535,9 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	}
 	nothingOwed(t, database)
 	// Every display tree the corpus's writes stored goes, so the reads find the cache cold, as a
-	// seed written by psql leaves it, and each read stores the trees it builds.
+	// seed written by psql leaves it, and each read stores the trees it builds. The writes hand
+	// their stores to the server's detached work (storeTreesDetached), which has run first.
+	served.detached.Wait()
 	if _, err := database.Pool.Exec(context.Background(), `delete from text_trees`); err != nil {
 		t.Fatalf("empty the display-tree cache: %v", err)
 	}
@@ -555,7 +563,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 		if err := read(context.Background()); err != nil {
 			t.Errorf("the sign-in read %s: %v", route, err)
 		}
-		served.detached.wait()
+		served.detached.Wait()
 		ran := statements.stop()
 		// Both halves of the read are seen: the cookie's resolution reads the person's session
 		// generation, and the feed's head marks the event log (events.Horizon.Mark), so a write by
@@ -616,7 +624,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	upsertPR(t, database, hubPR(1, pipelineFixtureTime(32, 10, 0)))
 	socketServer := httptest.NewServer(handler)
 	testcleanup.Add(t, socketServer.Close)
-	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(socketServer.URL, "http")+"/ws/live", http.Header{"Cookie": {cookie.String()}}).servedBy(database).read()
+	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(socketServer.URL, "http")+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", http.Header{"Cookie": {cookie.String()}}).servedBy(database).read()
 	runsRead := false
 	for _, kind := range listed.Live {
 		view, held := views[kind]
@@ -626,7 +634,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 		statements.watch()
 		client.send(t, LiveSubscribe{Type: "subscribe", Sub: kind, View: view})
 		liveAnswer(t, client, kind)
-		served.detached.wait()
+		served.detached.Wait()
 		ran := statements.stop()
 		violations, seen := shotWriteViolations(shotLiveChannel, "the live view "+kind, ran)
 		for _, violation := range violations {
@@ -658,7 +666,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	}
 	page.connect(t)
 	page.closeAndWait(t)
-	served.detached.wait()
+	served.detached.Wait()
 	nothingOwed(t, database)
 	watched := statements.stop()
 	if len(watched) == 0 {
@@ -678,7 +686,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	page.closeAndWait(t)
 	// Closing the socket does not wait for settlement once the room's timer has fired.
 	awaitStoredUpdates(t, database, corpus.spec, stored+1)
-	served.detached.wait()
+	served.detached.Wait()
 	nothingOwed(t, database)
 	edited := statements.stop()
 	if !slices.ContainsFunc(violationsOnly(shotWriteViolations(shotRoomChannel, "the spec's room", edited)), func(violation string) bool {

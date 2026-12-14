@@ -353,10 +353,9 @@ func (r *retentionRig) held() []string {
 }
 
 // countMergedHeadsAndResultsSQL counts each result once, and each (repository, head) once
-// where a check issue has an attributed or linked merged head with a result at it. It resolves
-// repository renames as store.ReadRepoRenames does, except for stored head rows, which it
-// matches without regard to case but without resolving renames. It sums the matched results'
-// text bytes and counts matched results with no repository.
+// where a check issue has an attributed or linked merged head with a result at it. Repository
+// names are literal and compared without case, as the results read compares them. It sums the
+// matched results' text bytes and counts matched results with no repository.
 const countMergedHeadsAndResultsSQL = `with recursive subjects as (select distinct check_issue_key as key from public.check_results),
      repo_chain as (
        select s.key as start, i.project_key, i.parent_key, i.repo, 0 as depth
@@ -366,20 +365,13 @@ const countMergedHeadsAndResultsSQL = `with recursive subjects as (select distin
          from repo_chain c join public.issues p on p.key = c.parent_key and p.project_key = c.project_key
         where c.repo is null and c.depth < 32),
      owned as (select start as key, max(repo) as repo from repo_chain group by start),
-     renames as (select distinct on (lower(repo)) lower(repo) as old_name, lower(renamed_to) as new_name
-                   from public.repo_projects
-                  where renamed_to is not null and repo <> '' and renamed_to <> '' and lower(repo) <> lower(renamed_to)
-                  order by lower(repo), lower(renamed_to) collate "C" desc),
-     issue_repo as (select i.key, coalesce(o.repo, d.default_repo) as repo
+     issue_repo as (select i.key, lower(coalesce(o.repo, d.default_repo)) as repo
                       from owned o join public.issues i on i.key = o.key
                       left join public.projects d on d.key = i.project_key),
-     canon as (select ir.key, coalesce(n.new_name, lower(ir.repo)) as repo
-                 from issue_repo ir left join renames n on n.old_name = lower(ir.repo)),
-     links as (select l.issue_key as key, coalesce(n.new_name, lower(m[1] || '/' || m[2])) as repo, m[3]::int as number
+     links as (select l.issue_key as key, lower(m[1] || '/' || m[2]) as repo, m[3]::int as number
                  from public.issue_external_links l
                  cross join lateral regexp_match(l.url,
                    '^https://github\.com/([A-Za-z0-9][A-Za-z0-9_-]{0,38})/([A-Za-z0-9._-]+)/pull/([1-9][0-9]{0,8})$') m
-                 left join renames n on n.old_name = lower(m[1] || '/' || m[2])
                 where m is not null and m[2] not in ('.', '..')),
      stored_heads as (select h.issue_key, lower(h.repo) as repo, h.number, h.head_sha
                         from public.pull_request_heads h
@@ -387,15 +379,13 @@ const countMergedHeadsAndResultsSQL = `with recursive subjects as (select distin
      issue_heads as (select s.issue_key as key, s.repo, s.head_sha from stored_heads s where s.issue_key is not null
                      union
                      select l.key, s.repo, s.head_sha
-                       from links l join canon c on c.key = l.key
+                       from links l join issue_repo c on c.key = l.key
                        join stored_heads s on s.repo = l.repo and s.number = l.number
                       where c.repo is distinct from l.repo),
-     named as (select r.id, r.check_issue_key as key, r.commit_sha, lower(coalesce(r.commit_repo, ir.repo)) as repo,
+     results as (select r.id, r.check_issue_key as key, r.commit_sha, lower(coalesce(r.commit_repo, ir.repo)) as repo,
                       pg_column_size(r.observed) + pg_column_size(r.run) + pg_column_size(r.negative_control)
                         + pg_column_size(r.surface) + pg_column_size(r.actor) + pg_column_size(r.screenshots) as text_bytes
                  from public.check_results r join issue_repo ir on ir.key = r.check_issue_key),
-     results as (select x.id, x.key, x.commit_sha, coalesce(n.new_name, x.repo) as repo, x.text_bytes
-                   from named x left join renames n on n.old_name = x.repo),
      matched as (select x.id, x.repo as result_repo, x.text_bytes, h.repo as head_repo, h.head_sha
                    from results x join issue_heads h on h.key = x.key and h.head_sha = x.commit_sha
                     and (x.repo is null or h.repo = x.repo)),
@@ -748,10 +738,11 @@ func (r *retentionRig) productionShape() []shapedResult {
 // goes with its retraction. Every result the merged-head count includes stays. That query counts
 // one result at one merged head for two merged pull requests at one head, one merged
 // head for two repositories with a merged head at one commit and a result in one of them, one
-// result at one merged head for an issue stored under a rename pair's old name and for the rename
-// pairs of store/repo_renames_test.go, and none for a child's result against its parent's check. A
-// block of production's shape (productionShape) keeps and deletes as the rule says, and the test
-// logs check_results' sizes before and after the run and holds them to their bounds (sizesAfter).
+// result at one merged head for an issue and head stored under different spellings of one
+// literal repository name, none for different literal repository names, and none for a child's
+// result against its parent's check. A block of production's shape (productionShape) keeps and
+// deletes as the rule says, and the test logs check_results' sizes before and after the run and
+// holds them to their bounds (sizesAfter).
 func TestTheResultRetentionDeletesExactlyTheRowsItsRuleNames(t *testing.T) {
 	t.Parallel()
 	rig := newRetentionRig(t, "RETR")
@@ -883,7 +874,7 @@ func TestTheResultRetentionDeletesExactlyTheRowsItsRuleNames(t *testing.T) {
 		build()
 		headsAfter, resultsAfter := rig.mergedHeads()
 		if headsAfter-headsBefore != heads || resultsAfter-resultsBefore != results {
-			t.Errorf("W0's read counts %s as %d results at %d merged heads; want %d at %d",
+			t.Errorf("the merged-head read counts %s as %d results at %d merged heads; want %d at %d",
 				what, resultsAfter-resultsBefore, headsAfter-headsBefore, results, heads)
 		}
 	}
@@ -904,47 +895,20 @@ func TestTheResultRetentionDeletesExactlyTheRowsItsRuleNames(t *testing.T) {
 		add(rig.record(issue, "k1", "implementer", c(64)), "the newest result after merged heads of two repositories at one commit", true)
 		mergedCases = append(mergedCases, issue)
 	})
-	// No route writes a rename pair, and this build stores an issue's repository under its new
-	// name, so the pairs and the old names are written by SQL, as a build before this one leaves
-	// them during a roll, after the results were recorded under the project's default.
-	mergedCase("an issue stored under a rename pair's old name, its result at a merged head under the new name", 1, 1, func() {
-		issue := rig.issue("Stored under its repository's old name", "")
+	mergedCase("an issue whose literal repository differs from its merged head's", 0, 0, func() {
+		issue := rig.issue("Stored under another literal repository name", "")
 		writeHead(t, rig.database, retentionRepo, 65, c(65), "merged", issue)
-		add(rig.record(issue, "k1", "implementer", c(65)), "a superseded result of an issue stored under an old name, at a merged head under the new name", true)
-		add(rig.record(issue, "k1", "implementer", c(66)), "the newest result of an issue stored under an old name", true)
-		exec("seed the pair oldco/widgets -> acme/widgets", `
-			insert into repo_projects (repo, project, created_by, renamed_to)
-			values ('oldco/widgets', $1, '{"kind":"user","id":"alice"}', $2)`, rig.project, retentionRepo)
+		add(rig.record(issue, "k1", "implementer", c(65)), "a superseded result whose commit heads a merged pull request under another literal repository name", true)
+		add(rig.record(issue, "k1", "implementer", c(66)), "the newest result of an issue under another literal repository name", true)
 		exec("store "+issue+" under oldco/widgets", `update issues set repo = 'oldco/widgets' where key = $1`, issue)
 		mergedCases = append(mergedCases, issue)
 	})
-	// The rename pairs of store/repo_renames_test.go: two spellings of one old name renamed to two
-	// new names, of which the count query uses acme/gizmos, the greater, as
-	// store.ReadRepoRenames does; a self rename and an empty name, which rename nothing; another
-	// pair; and a row of no pair. The issue is stored under the old name's second spelling, and its
-	// result and its pull request's merged head under the old name. The query counts no
-	// merged head for a head row that keeps an old name, as the server's read does not, and the
-	// boot's rename pass leaves no such row (store.RewriteRenamedRepositories): it counts the result
-	// at one merged head once the pull request's row stands under the new name the pairs keep, as
-	// that pass leaves it.
-	mergedCase("a result and its merged head stored under an old name of the rename pairs of store/repo_renames_test.go", 1, 1, func() {
-		exec("seed the rename pairs of store/repo_renames_test.go", `
-			insert into repo_projects (repo, project, created_by, renamed_to) values
-				('SJawhar/Legion', $1, '{"kind":"user","id":"alice"}', 'CybermonkLabs/Legion'),
-				('oldco/gadgets', $1, '{"kind":"user","id":"alice"}', 'acme/gadgets'),
-				('OldCo/Gadgets', $1, '{"kind":"user","id":"alice"}', 'Acme/Gizmos'),
-				('Acme/Widgets', $1, '{"kind":"user","id":"alice"}', 'acme/widgets'),
-				('acme/empty', $1, '{"kind":"user","id":"alice"}', ''),
-				('acme/plain', $1, '{"kind":"user","id":"alice"}', null)`, rig.project)
-		issue := rig.issue("Stored under an old name of two spellings", "")
-		add(rig.record(issue, "k1", "implementer", c(67)), "a superseded result of an issue stored under an old name of two spellings, at its merged head", true)
-		add(rig.record(issue, "k1", "implementer", c(68)), "the newest result of an issue stored under an old name of two spellings", true)
+	mergedCase("a result and its merged head under different spellings of one literal repository name", 1, 1, func() {
+		issue := rig.issue("Stored under a literal name with another spelling", "")
+		add(rig.record(issue, "k1", "implementer", c(67)), "a superseded result at its literal repository's merged head under another spelling", true)
+		add(rig.record(issue, "k1", "implementer", c(68)), "the newest result of an issue under its literal repository name", true)
 		exec("store "+issue+" under OldCo/Gadgets", `update issues set repo = 'OldCo/Gadgets' where key = $1`, issue)
-		mergedCase("the merged head of that result stored under the old name", 0, 0, func() {
-			writeHead(t, rig.database, "oldco/gadgets", 67, c(67), "merged", issue)
-		})
-		exec("store the merged head of "+issue+" under the new name the pairs keep",
-			`update pull_request_heads set repo = 'acme/gizmos' where repo = 'oldco/gadgets' and number = 67`)
+		writeHead(t, rig.database, "oldco/gadgets", 67, c(67), "merged", issue)
 		mergedCases = append(mergedCases, issue)
 	})
 	mergedCase("a child's result against its parent's check at the child's merged head", 0, 0, func() {
@@ -1290,12 +1254,9 @@ func TestTheResultRetentionKeepsTheStoredSpellingOfAHeadRow(t *testing.T) {
 	}
 }
 
-// The name a merged pull request's head row is stored under does not change what the pass
-// deletes: clause 3 of the rule matches a head by its commit alone, in any repository
-// (retentionReadOrder's and storedRetentionHeads' reads of pull_request_heads), so a superseded
-// result at a merged head is kept whether the head's row stands under the old name of the rename
-// pair oldco/widgets -> acme/widgets or under its new name, and the same result at a commit no head
-// row holds is deleted, the control that makes the other two mean something.
+// Clause 3 matches a head by its commit alone, in any repository, so a superseded result at a
+// merged head is kept whether that row uses the result's repository, another repository, or
+// another spelling of its repository. With no head row the same result is deleted.
 func TestTheResultRetentionKeepsAResultAtAMergedHeadWhateverNameItIsStoredUnder(t *testing.T) {
 	t.Parallel()
 	c := func(n int) string { return retentionCommit(1500 + n) }
@@ -1310,8 +1271,9 @@ func TestTheResultRetentionKeepsAResultAtAMergedHeadWhateverNameItIsStoredUnder(
 		// test's: the captured empty list for the commit's pull requests, whole on one page, and
 		// a default branch whose tip does not carry the commit (retentionGitHub).
 		{"no head row", "RETG", "", false},
-		{"the merged head row under the pair's old name", "RETP", "oldco/widgets", true},
-		{"the merged head row under the pair's new name", "RETV", retentionRepo, true},
+		{"the merged head row under another repository", "RETP", "oldco/widgets", true},
+		{"the merged head row under the result's repository", "RETV", retentionRepo, true},
+		{"the merged head row under another spelling", "RETS", "Acme/Widgets", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1325,12 +1287,8 @@ func TestTheResultRetentionKeepsAResultAtAMergedHeadWhateverNameItIsStoredUnder(
 			if row.headRepo != "" {
 				writeHead(t, rig.database, row.headRepo, 1501, c(1), "merged", issue)
 			}
-			// No route writes a rename pair, so the pair is written by SQL, as the rule test's case
-			// of an issue stored under a rename pair's old name writes it.
-			if _, err := rig.database.Pool.Exec(ctx, `
-				insert into repo_projects (repo, project, created_by, renamed_to)
-				values ('oldco/widgets', $1, '{"kind":"user","id":"alice"}', $2)`, rig.project, retentionRepo); err != nil {
-				t.Fatalf("%s: seed the pair oldco/widgets -> %s: %v", row.name, retentionRepo, err)
+			if _, err := rig.database.Pool.Exec(ctx, `drop table repo_projects`); err != nil {
+				t.Fatalf("%s: drop repo_projects: %v", row.name, err)
 			}
 			rig.close(issue, "8 days")
 

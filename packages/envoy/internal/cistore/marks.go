@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
@@ -109,13 +109,13 @@ func (s *KeySpellings) add(key string) {
 }
 
 // Of yields each spelling the keys hold of the repository owner/repo names, letter case aside: each
-// segment is compared as Key writes it (keyCleaner), without letter case, and yielded as it is
-// stored, which holds no character keyCleaner rewrites, so Key spells the stored key from it
+// segment is compared as Key writes it (cievidence.Segment), without letter case, and yielded as
+// stored, which holds no character Segment rewrites, so Key spells the stored key from it
 // unchanged. A record of the repository is under one of them, or under none where the keys hold
 // none, unless it was written since the read, under a spelling the read did not see. The order is
 // no order of preference: a reader that looks for a head's record looks under each.
 func (s KeySpellings) Of(owner, repo string) iter.Seq2[string, string] {
-	wanted := keyCleaner.Replace(owner) + "." + keyCleaner.Replace(repo)
+	wanted := cievidence.Segment(owner) + "." + cievidence.Segment(repo)
 	return func(yield func(owner, repo string) bool) {
 		for segments := range s.segments {
 			if !strings.EqualFold(segments, wanted) {
@@ -141,13 +141,15 @@ func (s KeySpellings) Of(owner, repo string) iter.Seq2[string, string] {
 // the read since a time is one scan of every record's metadata alone, each key's newest revision
 // and when it was written, and one scan of the records from the first revision written since
 // then. The read past a cursor is one scan from the revision after it, and none where the bucket
-// holds nothing newer. Both begin with one read of the bucket's stream (ReadStreamState), and each
-// scan is kvwatch.ScanExistingKeys's, which fails a read that did not reach the end of what the
-// bucket held. A value that does not decode as a record holds no mark ReadMarks can read, and is
-// passed over. The read since a time also answers the spellings of the repositories its scan of
-// the metadata visits the keys of (Spellings), from the keys alone. ctx and MarksWait bound the
-// whole read. now is when the read begins, which the answer's cursor keeps. A read that fails
-// answers the zero Marks with its error, and the caller keeps the cursor it had.
+// holds nothing newer. Both begin with one read of the bucket's stream (ReadStreamState). The scan
+// of every record's metadata is kvwatch.ScanExistingKeys's, which fails a read that did not hand
+// over every record the bucket held; the scan from a revision is kvwatch.ScanWritesSince's, which
+// fails a read that did not reach the end of its watch's first delivery. A value that does not
+// decode as a record holds no mark ReadMarks can read, and is passed over. The read since a time
+// also answers the spellings of the repositories its scan of the metadata visits the keys of
+// (Spellings), from the keys alone. ctx and MarksWait bound the whole read. now is when the read
+// begins, which the answer's cursor keeps. A read that fails answers the zero Marks with its
+// error, and the caller keeps the cursor it had.
 func (w *Writer) ReadMarks(ctx context.Context, now, since time.Time, cursor MarksCursor) (Marks, error) {
 	ctx, cancel := context.WithTimeout(ctx, MarksWait)
 	defer cancel()
@@ -169,23 +171,18 @@ func (w *Writer) ReadMarks(ctx context.Context, now, since time.Time, cursor Mar
 	if stream.LastSeq == 0 || (!whole && cursor.Revision == stream.LastSeq) {
 		return answer(0), nil
 	}
-	scan := func(visit func(kvwatch.Entry), opts ...jetstream.WatchOpt) error {
-		_, err := kvwatch.ScanExistingKeys(ctx, kv, recordKeys, "webhook marks", MarksWait, w.store.logger.Slog(), func(entry kvwatch.Entry) error {
-			revision = max(revision, entry.Revision)
-			visit(entry)
-			return nil
-		}, append(opts, jetstream.IgnoreDeletes())...)
-		return err
-	}
+	log := w.store.logger.Slog()
 	from := cursor.Revision + 1
 	if whole {
 		from = 0
-		if err := scan(func(entry kvwatch.Entry) {
+		if _, err := kvwatch.ScanExistingKeys(ctx, kv, recordKeys, "webhook marks", MarksWait, log, func(entry kvwatch.Entry) error {
+			revision = max(revision, entry.Revision)
 			spellings.add(entry.Key)
 			if !entry.Created.Before(since) && (from == 0 || entry.Revision < from) {
 				from = entry.Revision
 			}
-		}, jetstream.MetaOnly()); err != nil {
+			return nil
+		}, kvwatch.ScanMetaOnly()); err != nil {
 			return Marks{}, err
 		}
 		if from == 0 {
@@ -193,14 +190,16 @@ func (w *Writer) ReadMarks(ctx context.Context, now, since time.Time, cursor Mar
 		}
 	}
 	var newest int64
-	if err := scan(func(entry kvwatch.Entry) {
+	if _, err := kvwatch.ScanWritesSince(ctx, kv, recordKeys, "webhook marks", from, MarksWait, log, func(entry kvwatch.Entry) error {
+		revision = max(revision, entry.Revision)
 		var record markedRecord
 		if json.Unmarshal(entry.Value, &record) != nil || record.Kind == retiredHeadKind ||
 			entry.Key != Key(record.Owner, record.Repo, record.Number, record.SHA) {
-			return
+			return nil
 		}
 		newest = max(newest, record.markTime())
-	}, jetstream.ResumeFromRevision(from)); err != nil {
+		return nil
+	}); err != nil {
 		return Marks{}, err
 	}
 	return answer(newest), nil

@@ -6,6 +6,7 @@ import {
 } from "@tanstack/react-query";
 import {
   type ReactNode,
+  type RefObject,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -37,10 +38,11 @@ import {
   textMutedOnSurfaceMuted,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { placeInView } from "../doc/readers-place";
+import { placeInView, whatScrolls } from "../doc/readers-place";
 import { writePin } from "../issue/pin-write";
 import { isPinnedConversation, stateForIssue } from "../issue/pins";
 import { useCommentActionQueue } from "../margin/useCommentActionQueue";
+import { addressNames } from "../refs/agent-registry";
 import { PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
 import { useDwell } from "../shell/useDwell";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
@@ -360,8 +362,9 @@ export function ConversationTab({
   // The docked composer's reply. A message's Reply answers here at every width, and so does a
   // comment's above the phone layout - the same shared composer and send name
   // (`redirectedReplyTarget`'s doc comment explains why a Reply elsewhere while it holds a
-  // refusal redirects onto that comment or message instead of overwriting its draft).
-  const [replyTo, setReplyTo] = useHeldReplyTo(sendKey);
+  // refusal redirects onto that comment or message instead of overwriting its draft). A reply a
+  // held send kept, drawn again as the Conversation mounts, takes no focus (`replyKept`).
+  const [replyTo, setReplyTo, replyKept] = useHeldReplyTo(sendKey);
   const beginReply = (target: ReplyTarget): boolean => {
     if (sendingNow()) return false;
     const reply = redirectedReplyTarget(store, sendKey, target);
@@ -426,6 +429,17 @@ export function ConversationTab({
   // The list of turns, held in state so the hooks watch the node the list has now: the list is
   // unmounted while the reads are out.
   const [turnList, setTurnList] = useState<HTMLElement | null>(null);
+  // The box that carries the turns, read at each use as the follow hook reads its own
+  // (`theBoxThatCarriesThem`): a reading column carries them only once they overflow it
+  // (`whatScrolls`), so a card growing in a read of its own can hand them from the window to it.
+  const turnScroller = useMemo<RefObject<HTMLElement | null>>(
+    () => ({
+      get current() {
+        return turnList === null ? null : whatScrolls(turnList);
+      },
+    }),
+    [turnList]
+  );
   // Which cards have come near the screen: a card far from it holds the reads of the references
   // it draws until it does (`near-cards.tsx`).
   const nearCards = useNearCards(turnList);
@@ -436,10 +450,23 @@ export function ConversationTab({
     onFirstPlacement,
     ownSendCount,
   });
+  // The parties the cards' deliveries are aimed at - each message's target and each comment's
+  // mention deliveries - whose states the tab reads to judge each delivery's capabilities
+  // (`TabAgents`), and no other session.
+  const deliveryTargets = useMemo(
+    () =>
+      addressNames([
+        ...(messages.data ?? []).map((read) => read.message.target),
+        ...commentRows.flatMap((comment) =>
+          (comment.deliveries ?? []).map((delivery) => delivery.target)
+        ),
+      ]),
+    [commentRows, messages.data]
+  );
   // One store for the tab's life, which the context below hands down unchanged: a change of the
-  // agent list (`TabAgents`, which reads it) or the boundary tells the components that read it,
-  // and draws neither the tab nor any card (`tab-values.ts`).
-  const tabValues = useTabValuesStore(unreadFrom);
+  // delivery targets' rows (`TabAgents`, which reads them) or the boundary tells the components
+  // that read it, and draws neither the tab nor any card (`tab-values.ts`).
+  const tabValues = useTabValuesStore(unreadFrom, deliveryTargets);
   const scrolledToFocus = useRef<string | undefined>(undefined);
   // `Jump to latest` is a float of the foot's top layer (`hooks/useFootInset.ts` lists the foot's
   // layers and the elements in each) while it shows, which is only once the reads have loaded and
@@ -644,21 +671,24 @@ export function ConversationTab({
     };
   };
 
-  // The reader's card keeps its viewport position across live updates - a reply arriving while
-  // they browse, a pin reflow, the failed-operations banner, a card moving bucket - except while
-  // they follow the newest conversation, where an arrival simply appears in place.
+  // The reader's card, including a visible focused control inside it, keeps its viewport position
+  // across live updates and children's asynchronous reads. Own anchoring uses that reading point
+  // rather than the browser's choice of a node near the top. Following the newest conversation,
+  // a hidden tab or a covering phone thread disables it and gives native anchoring back.
   return (
     <TabValuesContext.Provider value={tabValues}>
-      <TabAgents store={tabValues} visible={visible} />
+      <TabAgents deliveryTargets={deliveryTargets} store={tabValues} visible={visible} />
       {loading ? (
         <p className={textMutedOnCanvas}>Loading conversation…</p>
       ) : (
         <ViewportAnchor
           as="section"
           className="flex min-h-[60dvh] flex-col gap-3 pb-56 sm:pb-16 xl:pb-0"
-          enabled={() => !follow.pinnedToTop()}
+          enabled={() => visible && phoneThread === undefined && !follow.pinnedToTop()}
           item="data-turn"
           label="Conversation"
+          ownsScrollAnchoring="document"
+          scroller={turnScroller}
         >
           {/* Mounted, and hidden, while a phone thread covers it: its draft, a send it has out, that
             send's refusal and its reply are all still there on Back. A closed issue takes comments
@@ -681,6 +711,7 @@ export function ConversationTab({
                 setOwnSendCount((count) => count + 1);
               }}
               owner={{ issueKey, kind: "issue" }}
+              replyKept={replyKept}
               replyParent={replyParentOf(replyTo, commentRows, messages.data ?? [])}
               replyTo={replyTo}
             />
@@ -800,7 +831,11 @@ export function ConversationTab({
                 </button>
               </header>
               {phoneThread === undefined ? null : (
-                <ol className="min-h-0 flex-1 overflow-y-auto px-4 pb-32">
+                // Firefox makes a box that scrolls and holds controls a Tab stop of its own, which
+                // Chromium and WebKit do not: -1 takes that stop away. The thread's card holds its
+                // controls from its head to its foot, the Tab stops that bring each part into view,
+                // and the arrow keys scroll the list from any of them.
+                <ol className="min-h-0 flex-1 overflow-y-auto px-4 pb-32" tabIndex={-1}>
                   <CommentTurn
                     actionFailure={
                       commentActions.actionFailure?.id === phoneThread.root.id
@@ -853,6 +888,7 @@ export function ConversationTab({
                       setOwnSendCount((count) => count + 1);
                     }}
                     owner={{ issueKey, kind: "issue" }}
+                    replyKept={phone.replyKept}
                     replyParent={replyParentOf(phone.replyTo, commentRows, messages.data ?? [])}
                     replyTo={phone.replyTo}
                   />

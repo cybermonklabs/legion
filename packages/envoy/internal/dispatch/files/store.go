@@ -30,9 +30,9 @@ const (
 	// OpenTimeout bounds the time to a Get's first byte. The body that follows is read at the
 	// client's pace and bounded only by the request's own context.
 	OpenTimeout = 30 * time.Second
-	// healthTimeout bounds the bucket probe /healthz runs, as the database probe is bounded: a
+	// HealthTimeout bounds the bucket probe /healthz runs, as the database probe is bounded: a
 	// probe that answers late is as bad as one that never answers.
-	healthTimeout = 2 * time.Second
+	HealthTimeout = 2 * time.Second
 )
 
 var ErrNotFound = errors.New("file not found")

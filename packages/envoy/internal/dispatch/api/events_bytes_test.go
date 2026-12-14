@@ -100,6 +100,7 @@ var eventWriters = map[string]eventWriter{
 	"artifact.human_edited":                     {"docs/edit_notices.go", `"artifact.human_edited"`},
 	"artifact.removed":                          {"api/artifact_removal.go", `"artifact.removed"`},
 	"artifact.renamed":                          {"api/artifact_rename.go", `"artifact.renamed"`},
+	"artifact.restored":                         {"api/artifact_removal.go", `"artifact.restored"`},
 	"artifact.version":                          {"api/artifacts.go", `"artifact.version"`},
 	"ask.anchor_refreshed":                      {"docs/anchor_refresh.go", `"ask.anchor_refreshed"`},
 	"ask.answered":                              {"api/ask_transitions.go", `"ask.answered"`},
@@ -150,6 +151,7 @@ var eventWriters = map[string]eventWriter{
 	"project.controller_changed":                {"api/project_controller.go", `"project.controller_changed"`},
 	"project.created":                           {"api/projects.go", `"project.created"`},
 	"project.updated":                           {"api/project_gated_steps.go", `"project.updated"`},
+	"references.published":                      {"docs/block_index.go", `"references.published"`},
 	"result.recorded":                           {"api/results.go", `"result.recorded"`},
 	"result.retracted":                          {"api/results_retract.go", `"result.retracted"`},
 	"role.undelivered":                          {"outbox/role_expiry.go", `model.RoleUndeliveredEventType`},
@@ -197,15 +199,18 @@ var retainedEventTypes = map[string]string{
 // bytes an event, rounded up. So the margin over each measured figure is its type's allowance
 // plus what the rounding to 64 added.
 //
-// The table now has 33 indexes. Two of the three newer partial indexes hold issue events:
-// events_issue_parent holds an issue.created, issue.updated or issue.closed event whose payload
-// names a parent, and events_issue_blocked_by holds every issue.created, issue.updated and
-// issue.closed event. The third, events_session_failed_message_deliveries, holds message.delivery
-// events whose state is failed and whose actor is a session. A batch of those events enters
-// the 28 common indexes and this partial index, so its allowance would be
-// (2 × 29 + 2) × 8,192 / 1,000 = 492 bytes an event, rounded up.
-// An original bound is stated again only when its measured figure passes it. None of those
-// figures passes its original bound, so the original bounds stay as stated.
+// The next three partial indexes brought the table to 33 indexes. events_issue_parent holds an
+// issue.created, issue.updated or issue.closed event whose payload names a parent, and
+// events_issue_blocked_by holds every issue.created, issue.updated and issue.closed event.
+// events_session_failed_message_deliveries holds message.delivery events whose state is failed
+// and whose actor is a session. Their measured figures did not pass the original bounds.
+//
+// The table now has 36 indexes. events_artifact_deleted holds artifact.removed and
+// artifact.restored. events_issue_created_by_session holds issue.created events whose actor is a
+// session; events_session_issue_created holds those with a non-null issue_key. These partial
+// indexes reach no other types. Existing bounds stay stated until a measurement passes them.
+// artifact.restored takes the 28-index allowance and its deletion index, 492 bytes per event;
+// references.published takes the 28-index allowance, 476 bytes per event.
 //
 // The two Rewrite fixtures were measured with 33 indexes. Neither type enters a partial index,
 // so each takes the 476-byte allowance of the 28 common indexes. ask.rewriting measured 975 bytes,
@@ -296,11 +301,9 @@ var eventBytesBounds = map[string]int64{
 // of that time gain entries over it (eventBytesBounds): 62 pages, (2 × 30 + 2) × 8,192 / 7,099 = 72
 // bytes an event, rounded up. So the bound is 1,536 + 72 = 1,608.
 //
-// The table has 33 indexes now (eventBytesBounds names the three newer partial ones), so by the
-// rule, which counts all of them, the allowance would be 68 pages,
-// (2 × 33 + 2) × 8,192 / 7,099 = 79 bytes an event, rounded up, and the bound 1,615. A bound is
-// stated again by the rule only when its measured figure passes it, and the measured mean does not
-// pass 1,608, so the bound stays as stated.
+// With 36 indexes the allowance over the sequence would be 74 pages,
+// (2 × 36 + 2) × 8,192 / 7,099 = 86 bytes an event, rounded up. The original mean bound stays
+// stated until a measurement passes it.
 //
 // Unlike a batch's figure, the sequence's mean moves between runs, by about ten pages or 12 bytes
 // an event: the sequence mixes owners and payloads, and the server draws the ids of the fixture's
@@ -581,6 +584,8 @@ func appendPayload(t *testing.T, eventType string, p eventsPayload) any {
 		return typedEventPayload[model.PriorityEventPayload](t, eventType, raw)
 	case eventType == "access_group.changed":
 		return typedEventPayload[model.AccessGroupEventPayload](t, eventType, raw)
+	case eventType == "references.published":
+		return typedEventPayload[model.ReferencesPublishedEventPayload](t, eventType, raw)
 	}
 	t.Fatalf("%s of %s names no owner, and no writer appends one of its type with none", eventType, p.source)
 	return nil
@@ -881,9 +886,11 @@ var eventsBuilders = map[string]func(t *testing.T, f *eventsFixture) eventsPaylo
 		}}
 	},
 	"artifact.removed": func(t *testing.T, f *eventsFixture) eventsPayload {
-		source := "api/artifact_removal.go, removeArtifact"
+		source := "api/artifact_removal.go, deleteArtifactAs"
+		removed := f.world.spare
+		removed.Versions, removed.Approval = nil, nil
 		return eventsPayload{source: source, owner: eventsOnIssue, actor: eventsSession,
-			payload: eventsPayloadOf(t, source, map[string]any{"artifact": f.world.spare})}
+			payload: eventsPayloadOf(t, source, map[string]any{"artifact": removed})}
 	},
 	"artifact.renamed": func(t *testing.T, f *eventsFixture) eventsPayload {
 		source := "api/artifact_rename.go, renameArtifact"
@@ -891,6 +898,13 @@ var eventsBuilders = map[string]func(t *testing.T, f *eventsFixture) eventsPaylo
 		renamed.Name = "Renamed " + renamed.Name
 		return eventsPayload{source: source, owner: eventsOnIssue, actor: eventsSession,
 			payload: eventsPayloadOf(t, source, map[string]any{"artifact": renamed, "previous_name": f.world.spare.Name})}
+	},
+	"artifact.restored": func(t *testing.T, f *eventsFixture) eventsPayload {
+		source := "api/artifact_removal.go, restoreArtifact"
+		restored := f.world.spare
+		restored.Versions, restored.Approval = nil, nil
+		return eventsPayload{source: source, owner: eventsOnIssue, actor: eventsSession,
+			payload: eventsPayloadOf(t, source, map[string]any{"artifact": restored})}
 	},
 	"ask.rewrite_failed": func(t *testing.T, f *eventsFixture) eventsPayload {
 		return eventsAskRewrite(t, f, model.RewriteFailed)
@@ -980,6 +994,21 @@ var eventsBuilders = map[string]func(t *testing.T, f *eventsFixture) eventsPaylo
 				// Two session ids of a session id's full length (a UUID), the controller before and after.
 				PreviousSession: new("01a20000-0000-7000-8000-000000000001"), Session: new("01a20000-0000-7000-8000-000000000002"),
 				WrittenAt: eventsFixtureTime,
+			})}
+	},
+	"references.published": func(t *testing.T, f *eventsFixture) eventsPayload {
+		source := "docs/block_index.go, indexStoredVersion"
+		var version int
+		var eventID int64
+		if err := f.database.Pool.QueryRow(t.Context(), `
+			select id, (payload->'version'->>'number')::int from events
+			 where type = 'artifact.version' and payload->>'artifact_id' = $1
+			 order by id desc limit 1`, f.world.primary).Scan(&eventID, &version); err != nil {
+			t.Fatalf("read the version event for the late reference publication: %v", err)
+		}
+		return eventsPayload{source: source, owner: eventsOnNone, actor: model.Actor{Kind: "system", ID: "block-index"},
+			payload: eventsPayloadOf(t, source, model.ReferencesPublishedEventPayload{
+				ArtifactID: f.world.primary, Version: version, VersionEventID: &eventID,
 			})}
 	},
 	"role.undelivered": func(t *testing.T, f *eventsFixture) eventsPayload {
@@ -1126,6 +1155,11 @@ func writeEventsFixture(t *testing.T, handler http.Handler, database *store.Stor
 		f.nameType(eventType, built.source)
 		f.appendEvent(t, eventType, built)
 	}
+	// The primary document's first version has no artifact.version event to name.
+	publication := f.payloads["references.published"][0].cloned(t)
+	publication.payload["version"] = 1
+	publication.payload["version_event_id"] = nil
+	f.appendEvent(t, "references.published", publication)
 	for _, eventType := range eventsBodyTypes() {
 		largest, ok := f.largest(t, eventType, eventsOnIssue)
 		if !ok {
@@ -1489,7 +1523,7 @@ func TestTheBytesAnEventAddsStayWithinTheStatedBound(t *testing.T) {
 	}
 
 	pages, indexes := eventsAllowancePages(t, database)
-	t.Logf("events relations: the heap, its TOAST table and %d indexes (the table's own and its TOAST table's); the page-rounding allowance over all the indexes, which eventBytesBounds gives the ask turns and the issue events that name a status, is %d pages, %d bytes, over a batch from an empty table",
+	t.Logf("events relations: the heap, its TOAST table and %d indexes (the table's own and its TOAST table's); the page-rounding allowance over all indexes is %d pages, %d bytes, over a batch from an empty table",
 		indexes, pages, pages*eventsPageBytes)
 	for _, eventType := range contracts.DispatchEventTypes {
 		_, retained := retainedEventTypes[eventType]

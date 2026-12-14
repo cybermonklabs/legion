@@ -23,8 +23,8 @@
 -- check_results_retention_held is one row for each (repository, commit) pair of an issue that the
 -- pass must judge again: a candidate result there was kept for a reason that can change.
 --   issue_key   the check's issue the result is of.
---   repository  the repository GitHub is read in for the commit, under its canonical name, in
---               lower case; '' for a result whose repository resolves to none.
+--   repository  the repository GitHub is read in for the commit, in lower case;
+--               '' for a result whose repository resolves to none.
 --   commit_sha  the result's commit.
 --   held_at     the pass that last judged the pair and kept it; the pass judges first the held
 --               issues with a github_unanswered pair never read, then the others oldest first,
@@ -38,8 +38,9 @@
 -- nothing is left to judge.
 --
 -- Two new tables, which the release before this one neither reads nor writes, so the two roll side
--- by side (cmd/dispatch/README.md, "Database migrations"); no existing table is read, locked or
--- rewritten, and rolling back past this migration is an image rollback alone.
+-- by side (cmd/dispatch/README.md, "Database migrations"). The foreign key takes SHARE ROW EXCLUSIVE
+-- on issues while it installs its triggers; no existing table is rewritten. Rolling back past
+-- this migration is an image rollback alone.
 create table check_results_retention (
     id boolean primary key default true check (id),
     cursor_closed_at timestamptz,

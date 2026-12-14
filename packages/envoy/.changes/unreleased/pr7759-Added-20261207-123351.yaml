@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The issue tree at a stored version has a Go wire model (displaymodel.HistoricalIssueTreeRead), which a
+  test holds to the inventory of its members that packages/contracts generates: for each member,
+  whether it is always written, may be unknown, may not apply, may be either, or is excluded, a
+  member of a reused Go type that the contract never carries, and why. The stored-version identity
+  rule now reads its spellings from the shared contracts constants, with the same bytes and the
+  same factory. No route serves the tree at a version yet, and no deployed answer changes.
+time: 2026-12-07T12:33:51Z
+custom:
+    Issue: pr7759

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -89,7 +90,7 @@ func newerRendering(t *testing.T, markdown, blockID, value string) string {
 func newerBuildDocuments(t *testing.T, database *store.Store, settle time.Duration) (http.Handler, *docs.Service) {
 	t.Helper()
 	service := docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: settle})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 	deps, err := NewDeps(DepsInput{
 		Store:       database,
 		Identity:    headerIdentity(database),
@@ -170,7 +171,11 @@ func TestAVersionWhoseApprovedVersionHoldsNewerContentIsWrittenByABuildThatReads
 		t.Fatalf("age the owed settlement: %v, %d rows; want the document's one", err, owed.RowsAffected())
 	}
 	useNewerAskManifest(t)
-	newer, service := newerBuildDocuments(t, database, 20*time.Millisecond)
+	// The newer build's room arms the owed settlement as it loads, which the browser below makes it
+	// do, and the browser writes only once its token step has answered, a round trip to the
+	// document's lock after the load: the window is wide enough that the settlement it arms runs
+	// after the browser's write, and so reads the attribute from the room.
+	newer, service := newerBuildDocuments(t, database, 2*time.Second)
 	// The newer build's editor keeps the attribute on the live block, as the approved version
 	// shows it.
 	setLiveBlockAttributes(t, service, issue.PrimaryArtifactID, "region", map[string]any{newerAskAttribute: "first"})

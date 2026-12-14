@@ -6,12 +6,15 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
@@ -27,24 +30,27 @@ import (
 // count it. That step is not part of the read's time.
 //
 // The read's time is the moment the row begins its first Dispatch call, so a read in flight across
-// an entry into verifying is not taken as one after it. The read is:
+// an entry into verifying is not taken as one after it. The fact carries the generation the issue
+// stood at when the read began, from the record read just before readAt. A row queued before a next
+// change started therefore carries the change's generation where its read begins after the start.
+// The read is:
 //   - the issue's results (dispatch.Client.IssueResults);
 //   - the results at the recorded merge's final head (IssueResultsAt, the record's Merge.Head),
-//     only where a before_merge check has subjects and none is at that head: another attributed
-//     pull request supplies the default subject, but the close still reads the recorded head;
+//     only where an unscoped before_merge check has subjects and none is at that head in the
+//     merge's repository: another pull request's pass cannot replace the recorded primary proof;
 //   - the issue's children (IssueChildren), which the close reads beside its record;
 //   - the Verification document's newest approved version and its latest version, each version's
 //     blocks as Dispatch reads them from its own text (Approval, ApprovedVersionBefore and
 //     PlanDocument), so the close can tell a check removed or reworded since the approval;
-//   - GitHub's directed comparison of the recorded merge with each selected different
-//     after_merge basis, binding positive ancestry to this read.
+//   - GitHub's directed comparison of each check's recorded repository merge with its selected
+//     different after_merge basis, binding positive ancestry to this read.
 //
 // A failed Dispatch read or GitHub comparison carries the fact with the failure and no answer,
 // so the record says the read failed, and fails the row, so the outbox reads again on its backoff.
 // The failure is kept as the daemon stores a far side's error text (storetext.FarSideError): an
 // upstream error page is cut to its start, since the record, the close's wait and its notices all
 // carry it.
-func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow, payload record.CloseRead) error {
+func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow) error {
 	if r.dispatch == nil {
 		return errors.New("close read executor has no Dispatch client")
 	}
@@ -61,7 +67,7 @@ func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow, payload re
 	}
 	readAt := r.now().UTC()
 	answer, readErr := r.readCloseChecks(ctx, *issue)
-	fact := intake.CloseChecksRead{Issue: row.Issue, Generation: payload.Generation, ReadAt: readAt}
+	fact := intake.CloseChecksRead{Issue: row.Issue, Generation: issue.Generation, ReadAt: readAt}
 	if readErr != nil {
 		fact.Failure = storetext.FarSideError(readErr.Error())
 	} else {
@@ -126,7 +132,11 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue) (recor
 		return record.CheckReadAnswer{}, fmt.Errorf("read the results of %s: %w", issue.Key, err)
 	}
 	answer := record.CheckReadAnswer{Results: results}
-	if needsReadAtHead(results, issue.Merge.Head) {
+	facts := record.CloseFacts{Repo: issue.Repo, Merge: issue.Merge}
+	if r.repositories != nil {
+		facts.Renames = r.repositories.renames
+	}
+	if needsReadAtHead(results, facts) {
 		atHead, err := r.dispatch.IssueResultsAt(ctx, issue.Key, issue.Merge.Head)
 		if err != nil {
 			return record.CheckReadAnswer{}, fmt.Errorf("read the results of %s at its merge head %s: %w", issue.Key, issue.Merge.Head, err)
@@ -139,7 +149,7 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue) (recor
 	}
 	answer.Children = children
 	if results.VerificationArtifactID != "" {
-		approval, err := r.readCheckApproval(ctx, results.VerificationArtifactID)
+		approval, err := r.readCheckApproval(ctx, issue.Key, results.VerificationArtifactID)
 		if err != nil {
 			return record.CheckReadAnswer{}, fmt.Errorf("read the approval of %s's Verification document: %w", issue.Key, err)
 		}
@@ -156,18 +166,38 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue) (recor
 // readMergeAncestry compares only each check's first selected after_merge basis.
 // Identical comparisons share one answer within this read, with no retained cache.
 func (r *outbox) readMergeAncestry(ctx context.Context, issue record.Issue, results dispatch.IssueResults) ([]record.MergeAncestry, error) {
-	facts := record.CloseFacts{Repo: issue.Repo, Merge: issue.Merge}
+	var renames ghrepo.Renames
+	if r.repositories != nil {
+		renames = r.repositories.renames
+	}
+	facts := record.CloseFacts{Repo: issue.Repo, Merge: issue.Merge, Renames: renames}
+	for _, check := range results.Checks {
+		if check.When != dispatch.CheckAfterMerge || strings.TrimSpace(check.CIRepo) == "" {
+			continue
+		}
+		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			facts, err = record.CloseCheckFacts(ctx, r.records, tx, issue, renames, results.Checks)
+			return err
+		}); err != nil {
+			return nil, err
+		}
+		break
+	}
 	var ancestry []record.MergeAncestry
-	var compared map[string]struct{}
-	var github githubrest.Client
-	var repository ghrepo.Repository
+	var compared map[[3]string]struct{}
+	var clients map[string]githubrest.Client
 	reading := ctx
 	for _, check := range results.Checks {
 		basis, exact := facts.AfterMergeBasis(check, nil)
 		if exact || basis.MergeCommit == "" {
 			continue
 		}
-		key := strings.ToLower(basis.MergeCommit)
+		merge, known := facts.CheckMerge(check)
+		if !known {
+			continue
+		}
+		key := [3]string{strings.ToLower(merge.Repo), strings.ToLower(merge.SHA), strings.ToLower(basis.MergeCommit)}
 		if _, seen := compared[key]; seen {
 			continue
 		}
@@ -175,47 +205,55 @@ func (r *outbox) readMergeAncestry(ctx context.Context, issue record.Issue, resu
 			if r.tokens == nil {
 				return nil, errors.New("the outbox has no GitHub App token manager")
 			}
-			recorded, err := ghrepo.Parse("the recorded merge's repository", issue.Merge.Repo)
-			if err != nil {
-				return nil, err
-			}
-			repository = r.repositories.serving(recorded)
 			var cancel context.CancelFunc
 			reading, cancel = context.WithTimeout(ctx, branchRowTimeout)
 			defer cancel()
+			compared = make(map[[3]string]struct{})
+			clients = make(map[string]githubrest.Client)
+		}
+		recorded, err := ghrepo.Parse("the check's merge repository", merge.Repo)
+		if err != nil {
+			return nil, err
+		}
+		repository := r.repositories.serving(recorded)
+		github, held := clients[key[0]]
+		if !held {
 			github, err = implementClient(reading, r.tokens, r.githubAPI, repository)
 			if err != nil {
 				return nil, fmt.Errorf("mint the implement App token for %s: %w", repository.Owner(), err)
 			}
-			compared = make(map[string]struct{})
+			clients[key[0]] = github
 		}
-		holds, err := ghbranch.Holds(reading, github, repository, basis.MergeCommit, issue.Merge.SHA)
+		holds, err := ghbranch.Holds(reading, github, repository, basis.MergeCommit, merge.SHA)
 		if err != nil {
 			return nil, err
 		}
 		compared[key] = struct{}{}
 		if holds {
-			ancestry = append(ancestry, record.MergeAncestry{Repo: issue.Merge.Repo, Base: issue.Merge.Base,
-				RecordedMerge: issue.Merge.SHA, BasisMerge: basis.MergeCommit})
+			ancestry = append(ancestry, record.MergeAncestry{Repo: merge.Repo, Base: merge.Base,
+				RecordedMerge: merge.SHA, BasisMerge: basis.MergeCommit})
 		}
 	}
 	return ancestry, nil
 }
 
-// needsReadAtHead says whether a before_merge check of results has subjects and none of them at
-// mergeHead: another attributed pull request supplies the default subject, so the state at the
-// recorded merge's final head is read with ?at=. Before the first merge there is no head to read.
-func needsReadAtHead(results dispatch.IssueResults, mergeHead string) bool {
-	if mergeHead == "" {
+// needsReadAtHead retains the primary-head supplement for unscoped before_merge checks.
+// Scoped checks are read at their own repository's heads, never at the primary's instead.
+func needsReadAtHead(results dispatch.IssueResults, facts record.CloseFacts) bool {
+	if facts.Merge.Head == "" {
 		return false
 	}
 	for _, check := range results.Checks {
-		if check.When != dispatch.CheckBeforeMerge || len(check.PassStands.Subjects) == 0 {
+		if check.When != dispatch.CheckBeforeMerge || strings.TrimSpace(check.CIRepo) != "" || len(check.PassStands.Subjects) == 0 {
 			continue
 		}
 		atHead := false
 		for _, subject := range check.PassStands.Subjects {
-			if strings.EqualFold(subject.Basis.Commit, mergeHead) {
+			repo := subject.Basis.Repo
+			if repo == "" {
+				repo = facts.Repo
+			}
+			if strings.EqualFold(subject.Basis.Commit, facts.Merge.Head) && facts.Renames.Same(repo, facts.Merge.Repo) {
 				atHead = true
 				break
 			}
@@ -227,10 +265,12 @@ func needsReadAtHead(results dispatch.IssueResults, mergeHead string) bool {
 	return false
 }
 
-// readCheckApproval reads the Verification document artifactID's newest approved version and its
-// latest version, with the blocks of each: Version 0 and no approved blocks where no version is
-// approved.
-func (r *outbox) readCheckApproval(ctx context.Context, artifactID string) (record.CheckApproval, error) {
+// readCheckApproval reads the Verification document artifactID of issue: its newest version a
+// person approved and its latest version, with the blocks of each: Version 0 and no approved blocks
+// where no person approved a version. Each approval Dispatch does not record as a person's, which
+// the read passed over, is logged right after the read (intake.NotAPersonsApprovalLine), with read
+// `close_checks`.
+func (r *outbox) readCheckApproval(ctx context.Context, issue, artifactID string) (record.CheckApproval, error) {
 	approval, err := r.dispatch.Approval(ctx, artifactID)
 	if err != nil {
 		return record.CheckApproval{}, err
@@ -238,7 +278,10 @@ func (r *outbox) readCheckApproval(ctx context.Context, artifactID string) (reco
 	if approval.LatestVersion < 1 {
 		return record.CheckApproval{}, fmt.Errorf("Dispatch names no latest version of %s", artifactID)
 	}
-	approved, err := r.dispatch.ApprovedVersionBefore(ctx, artifactID, approval.LatestVersion+1)
+	approved, passed, err := r.dispatch.ApprovedVersionBefore(ctx, artifactID, approval.LatestVersion+1)
+	for _, review := range passed {
+		intake.LogRefusedReview(r.log, issue, artifactID, review, "read", "close_checks")
+	}
 	if err != nil {
 		return record.CheckApproval{}, err
 	}

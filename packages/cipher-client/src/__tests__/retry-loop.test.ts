@@ -177,9 +177,10 @@ async function rig(
 }
 
 /** Turns of the event loop until `ready()` holds, the fake clock moving a millisecond at each, so
- *  a trade's attempt runs out as the client set it; a wait that would not end names `what`. */
+ *  a trade's attempt runs out as the client set it; a wait that would not end fails at the row's
+ *  deadline, naming `what`. */
 function until(ready: () => boolean, what: string): Promise<void> {
-  return turnsUntil(ready, what, { boundMs: 10_000, each: () => jest.advanceTimersByTime(1) });
+  return turnsUntil(what, ready, { each: () => jest.advanceTimersByTime(1) });
 }
 
 /** How `call` settled, once it has: its value, or what it rejected with. */
@@ -596,16 +597,12 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-test.each(ROWS)(
-  "%s",
-  async (_name, row) => {
-    jest.useFakeTimers();
-    const one = await rig(row.answer, row.budget, row.attemptMs ?? TRADE_ATTEMPT_MS);
-    try {
-      await row.drive(one);
-    } finally {
-      one.client.close();
-    }
-  },
-  20_000
-);
+test.each(ROWS)("%s", async (_name, row) => {
+  jest.useFakeTimers();
+  const one = await rig(row.answer, row.budget, row.attemptMs ?? TRADE_ATTEMPT_MS);
+  try {
+    await row.drive(one);
+  } finally {
+    one.client.close();
+  }
+});

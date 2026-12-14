@@ -22,11 +22,12 @@ source "$here/../../../testdata/event-log-capture.sh"
 readonly wanted=(
   access_group.changed architecture.sync_failed architecture.synced artifact.approved
   artifact.changes_requested artifact.created artifact.human_edited artifact.removed
-  artifact.renamed block.invalid block.repaired child.added child.removed child.status
-  comment.answered comment.deleted decision.kept deploy.recorded handoff.recorded
+  artifact.renamed artifact.restored ask.rewrite_failed ask.rewriting block.invalid block.repaired
+  child.added child.removed child.status comment.answered comment.deleted decision.kept
+  deploy.recorded document.retired handoff.recorded
   issue.deployed issue.pull_request_attribution_changed issue.role_holders_changed
   message.accepted message.deleted message.edited priority.updated project.access_changed
-  result.recorded result.retracted role.undelivered settings.architecture_source.updated
+  references.published result.recorded result.retracted role.undelivered settings.architecture_source.updated
   settings.repo_project.updated settings.spec_source.updated subscription.remove_requested
   subscription.removed suggestion.accepted suggestion.rejected thread.follower_added
   thread.follower_removed user_agent_state.updated user_state.updated user_thread_state.updated

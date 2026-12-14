@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -45,7 +46,7 @@ func (route referenceTargetsRoute) target(references ...string) string {
 // a 200 its members, each decoded and each as the keys the answer wrote, so a row can tell a
 // key left out from one written empty. It fails t on a 200 that holds another count of members
 // than references.
-func (route referenceTargetsRoute) read(t *testing.T, handler http.Handler, references []string, options listReadOptions) (*httptest.ResponseRecorder, []model.ReferenceTarget, []map[string]json.RawMessage) {
+func (route referenceTargetsRoute) read(t *testing.T, handler http.Handler, references []string, options listReadOptions) (*httptest.ResponseRecorder, []displaymodel.ReferenceTarget, []map[string]json.RawMessage) {
 	t.Helper()
 	response := listRead(t, handler, route.target(references...), options)
 	if response.Code != http.StatusOK {
@@ -55,7 +56,7 @@ func (route referenceTargetsRoute) read(t *testing.T, handler http.Handler, refe
 	if !present {
 		t.Fatalf("GET %s answered no %s: %s", route.path, route.members, response.Body.String())
 	}
-	var members []model.ReferenceTarget
+	var members []displaymodel.ReferenceTarget
 	var keys []map[string]json.RawMessage
 	if err := json.Unmarshal(held, &members); err != nil {
 		t.Fatalf("decode the %s of GET %s: %v: %s", route.members, route.path, err, held)
@@ -269,13 +270,13 @@ func TestTheReferenceTargetsETagCoversTheAuthorThePartAndTheDocumentsName(t *tes
 	}
 	for _, row := range []struct {
 		field, ref string
-		of         func(model.ReferenceTarget) string
+		of         func(displaymodel.ReferenceTarget) string
 		was, now   string
 		change     func()
 	}{
 		{
 			field: "author", ref: "dispatch://" + issue.Key + "/comment/" + comment.ID,
-			of:  func(member model.ReferenceTarget) string { return actorName(member.Author) },
+			of:  func(member displaymodel.ReferenceTarget) string { return actorName(member.Author) },
 			was: "user/bob", now: "user/carol",
 			change: func() {
 				write("store the comment under another author",
@@ -284,7 +285,7 @@ func TestTheReferenceTargetsETagCoversTheAuthorThePartAndTheDocumentsName(t *tes
 		},
 		{
 			field: "ask_part", ref: askPartRef(issue.Key, ask.ID, option[0]),
-			of:  func(member model.ReferenceTarget) string { return member.AskPart },
+			of:  func(member displaymodel.ReferenceTarget) string { return member.AskPart },
 			was: "option", now: "question",
 			change: func() {
 				write("store the option part under another type",
@@ -293,7 +294,7 @@ func TestTheReferenceTargetsETagCoversTheAuthorThePartAndTheDocumentsName(t *tes
 		},
 		{
 			field: "document_name", ref: "dispatch://CITE/artifact/" + runbook.Slug + "/comment/" + documentComment.ID,
-			of:  func(member model.ReferenceTarget) string { return member.DocumentName },
+			of:  func(member displaymodel.ReferenceTarget) string { return member.DocumentName },
 			was: "runbook.md", now: "handbook.md",
 			change: func() { correctedTitle(t, handler, runbook.ID, "handbook.md") },
 		},

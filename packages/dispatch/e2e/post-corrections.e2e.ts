@@ -13,7 +13,6 @@ import {
   editMessage,
   getCommentHistory,
   getMessageHistory,
-  search,
 } from "./api";
 import { marginCard, openSpec } from "./editor";
 import { inboxPane, selectRow } from "./inbox-pane";
@@ -25,6 +24,7 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { modKey } from "./keyboard-palette";
+import { searchable } from "./search";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 
@@ -368,9 +368,8 @@ test("an open search palette prints none of a comment its author deletes", async
   const comment = await createComment(issue.key, {
     body: "The zarquonpalette window closes at noon.",
   });
-  await expect
-    .poll(async () => JSON.stringify(await search("zarquonpalette")), { timeout: 60_000 })
-    .toContain(comment.id);
+  // The palette finds the comment by its word, so it is searchable before the palette searches.
+  await searchable("zarquonpalette", "comment", comment.id);
 
   const alice = await asUser(browser, "alice");
   try {

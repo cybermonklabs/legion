@@ -1,3 +1,5 @@
+import "./module-timing";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, devices, type Project, type ReporterDescription } from "@playwright/test";
 import { baseUrl } from "./api";
@@ -5,7 +7,6 @@ import {
   askCardPicturesProject,
   askCardPicturesVariable,
   busSpecPattern,
-  clockFileOnCommandLine,
   clockProjectNames,
   clockSpecPattern,
   multiprocessSpecs,
@@ -13,6 +14,8 @@ import {
   stubProjectNames,
   stubSpecs,
   tagged,
+  timingFileWithoutProject,
+  viewAckTimingSpecPattern,
 } from "./configurations";
 import { expectTimeout } from "./expect-timeout";
 import { binaryB, harnessProcessCount } from "./harness-processes";
@@ -77,13 +80,22 @@ const stub = stubSelection({
   projects: stubProjectNames,
 });
 
-// Fails at load when a wall-clock spec is filtered with no project, printing the `--workers=1`
-// command because `-alone` projects are non-default (e2e/README.md, "The Playwright configuration").
-const clockFile = clockFileOnCommandLine(process.argv);
-if (clockFile !== undefined) {
+// Fails at load when a timing file lacks its project, printing the explicit one-worker command
+// for that non-default project, the one its kind names (e2e/README.md, "The Playwright
+// configuration").
+const timingFile = timingFileWithoutProject(process.argv);
+if (timingFile !== undefined) {
+  const { file, kind } = timingFile;
+  if (kind === "view-switch") {
+    throw new Error(
+      `bun run e2e -- --project=chromium-view-ack-timing ${file} --workers=1\n` +
+        "\nView-switch timings run only in chromium-view-ack-timing, a non-default project " +
+        "outside CI and bun run e2e:clock. Select it explicitly with --project=<name>."
+    );
+  }
   throw new Error(
-    `bun run e2e -- --project=chromium-alone ${clockFile} --workers=1\n` +
-      `\nThat is how ${clockFile} is run, and this command named no project. The wall-clock ` +
+    `bun run e2e -- --project=chromium-alone ${file} --workers=1\n` +
+      `\nThat is how ${file} is run, and this command named no project. The wall-clock ` +
       `projects - ${clockProjectNames.join(", ")} - are out of the default selection, because ` +
       "their rows are read from the wall clock and need the machine to themselves, so no run " +
       "that names no project holds a row of that file, whatever Playwright then does with the " +
@@ -142,6 +154,10 @@ const visualSpecs = /visual\.e2e\.ts$/;
 // `visualSpecs` gives above.
 const picturesSpecs = /ask-card-pictures\.e2e\.ts$/;
 
+// The one spec of the stubbed layer's layout rows (`layout-rule.stub.e2e.ts`), which `stub`
+// ignores so that `stub-layout` runs it alone (e2e/README.md, "The Playwright configuration").
+const layoutRuleSpecs = /\/layout-rule\.stub\.e2e\.ts$/;
+
 // Groups projects that scale across all `--workers` without conflicting with single-worker
 // timing, bus or visual projects (e2e/README.md, "The Playwright configuration").
 const parallelProjects = [
@@ -153,6 +169,7 @@ const parallelProjects = [
       plainHttpSpecs,
       multiprocessSpecs,
       clockSpecPattern,
+      viewAckTimingSpecPattern,
       busSpecPattern,
       visualSpecs,
       picturesSpecs,
@@ -167,6 +184,7 @@ const parallelProjects = [
       plainHttpSpecs,
       multiprocessSpecs,
       clockSpecPattern,
+      viewAckTimingSpecPattern,
       busSpecPattern,
       visualSpecs,
       picturesSpecs,
@@ -183,6 +201,7 @@ const parallelProjects = [
       plainHttpSpecs,
       multiprocessSpecs,
       clockSpecPattern,
+      viewAckTimingSpecPattern,
       busSpecPattern,
       visualSpecs,
       picturesSpecs,
@@ -216,6 +235,7 @@ const parallelProjects = [
       /on a phone the approval chip and Request changes, pressed in More/,
       /a refused snooze wraps beside its own control and never widens the page:/,
       /on a phone the reading view answers a decision block/,
+      /on a phone Skip to the answer slides the strip away/,
       /Attach file adds a saved file to the live draft before Send delivers its reference @phone$/,
     ],
     use: { ...devices["iPhone 13"] },
@@ -228,6 +248,7 @@ const parallelProjects = [
       plainHttpSpecs,
       multiprocessSpecs,
       clockSpecPattern,
+      viewAckTimingSpecPattern,
       busSpecPattern,
       visualSpecs,
       picturesSpecs,
@@ -292,6 +313,20 @@ const aloneProjects = [
     default: false,
     testMatch: /heavy-bodies\.e2e\.ts/,
     use: { ...devices["Desktop Safari"] },
+    workers: 1,
+    retries: 0,
+  },
+] satisfies Project[];
+
+/** Non-default view-switch timing project, outside CI and `bun run e2e:clock`, one row at a
+ * time with no retry (e2e/README.md, "The Playwright configuration"). */
+const viewAckTimingProjects = [
+  {
+    name: "chromium-view-ack-timing",
+    default: false,
+    testMatch: viewAckTimingSpecPattern,
+    // Trace snapshots serialize the DOM on the page's main thread around actions and expects.
+    use: { ...devices["Desktop Chrome"], trace: "off" },
     workers: 1,
     retries: 0,
   },
@@ -367,14 +402,15 @@ const picturesProjects = [
   },
 ] satisfies Project[];
 
-/** Unconditional recorded-API projects with `testIgnore: []` and `retries: 0` so duplicate checks
- * see them and recording bugs fail red (e2e/README.md, "The Playwright configuration"). */
+/** Unconditional recorded-API projects, each naming its own `testIgnore` without `stubSpecs`, and
+ * `retries: 0`, so duplicate checks see them and recording bugs fail red (e2e/README.md, "The
+ * Playwright configuration"). */
 const stubProjects = [
   {
     name: "stub",
     retries: 0,
     testMatch: stubSpecs,
-    testIgnore: [],
+    testIgnore: [layoutRuleSpecs],
     grepInvert: phoneOnlyTagged,
     use: {
       ...devices["Desktop Chrome"],
@@ -395,13 +431,29 @@ const stubProjects = [
       baseURL: stub.recording ? baseUrl : stubOrigin(),
     },
   },
+  // `stub`'s settings over the layout rows alone, one row at a time, because four layout rows at
+  // once on a leg's four workers read past the time a reading is given (e2e/README.md, "The
+  // Playwright configuration").
+  {
+    name: "stub-layout",
+    retries: 0,
+    testMatch: layoutRuleSpecs,
+    testIgnore: [],
+    grepInvert: phoneOnlyTagged,
+    use: {
+      ...devices["Desktop Chrome"],
+      baseURL: stub.recording ? baseUrl : stubOrigin(),
+    },
+    workers: 1,
+  },
 ] satisfies Project[];
 
 export default defineConfig({
   testDir: ".",
   testMatch: /.*\.e2e\.ts/,
   // Default ignore list for projects without their own `testIgnore` so stubbed specs run only in
-  // projects that opt in with `testIgnore: []` (e2e/README.md, "The Playwright configuration").
+  // the stub projects, whose own `testIgnore` leaves `stubSpecs` out (e2e/README.md, "The
+  // Playwright configuration").
   testIgnore: harnessProcessCount === 1 ? [multiprocessSpecs, stubSpecs] : [stubSpecs],
   outputDir: "test-results",
   // Runs rows across stacks in parallel because every row resets its own database and fake
@@ -421,6 +473,19 @@ export default defineConfig({
     [fileURLToPath(new URL("./shard-reporter.ts", import.meta.url))],
     ...(measuring
       ? [[fileURLToPath(new URL("./measure-reporter.ts", import.meta.url))] as const]
+      : []),
+    // tools/bazelci/cmd/bazel-cache/playwright.go reads this name and place as a browser target's
+    // native report (test.outputs/playwright-report.json). Bazel sets the variable only for a
+    // test action. A command-line --reporter replaces this list and writes no such report
+    // (e2e/README.md, reporter:). A target that runs Playwright more than once in one action
+    // keeps the last run's report.
+    ...(process.env.TEST_UNDECLARED_OUTPUTS_DIR
+      ? [
+          [
+            "json",
+            { outputFile: join(process.env.TEST_UNDECLARED_OUTPUTS_DIR, "playwright-report.json") },
+          ] as const,
+        ]
       : []),
   ] satisfies ReporterDescription[],
   timeout: testTimeout,
@@ -461,6 +526,7 @@ export default defineConfig({
       : [
           ...parallelProjects,
           ...aloneProjects,
+          ...viewAckTimingProjects,
           ...busProjects,
           // Declares both visual projects on every run so `row-configurations.test.ts` checks
           // them for duplicate keys (e2e/README.md, "The Playwright configuration").

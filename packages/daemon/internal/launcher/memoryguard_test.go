@@ -1434,13 +1434,24 @@ func TestMemoryGuardDropsTheNextOldestWhileTheOldestIsBeingWritten(t *testing.T)
 		defer close(sent)
 		m.openMemoryReports(shimwire.NewWriter(conn), true, false)
 	}()
+	// The held write is let go once, by the case below or by the cleanup on a way out before it,
+	// and the cleanup waits for the sender to return, so no sender outlives the case held.
+	release := sync.OnceFunc(func() { close(conn.release) })
+	t.Cleanup(func() {
+		release()
+		select {
+		case <-sent:
+		case <-time.After(cleanupBeforeDeadline(t)):
+			t.Error("the role's sender did not return after the case let its held write go, by the teardown's bound")
+		}
+	})
 	select {
 	case <-conn.writing:
 	case <-time.After(testwait.Remaining(t)):
 		t.Fatal("the role's sender never began to write the oldest report")
 	}
 	m.queueMemoryKill(report(maxWaitingMemoryKills + 1))
-	close(conn.release)
+	release()
 	select {
 	case <-sent:
 	case <-time.After(testwait.Remaining(t)):

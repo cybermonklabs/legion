@@ -291,7 +291,7 @@ func TestEveryStoreStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 	t.Parallel()
 	var keys []string
 	t.Run("the fixture", func(t *testing.T) {
-		keys = append(keys, runPlanRows(t, newPlanFixture(t, pgplan.ClaimsFixture, planSeed), fixtureRows())...)
+		keys = append(keys, runPlanRows(t, newPlanFixture(t, pgplan.ClaimsFixture, planSeed), fixtureRows(t))...)
 	})
 	t.Run("the project fixture", func(t *testing.T) {
 		keys = append(keys, runPlanRows(t, newPlanFixture(t, pgplan.ProjectFixture), projectRows())...)
@@ -313,7 +313,7 @@ func TestEveryStoreStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 // one: done.
 func outOfWorkflow(status string) bool { return status == "done" }
 
-func fixtureRows() []planRow {
+func fixtureRows(t *testing.T) []planRow {
 	at := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
 	records := func(f *planFixture) *PodRecords { return &PodRecords{store: f.st, project: "legion"} }
 	tx := func(body func(ctx context.Context, tx pgx.Tx, f *planFixture) error) func(ctx context.Context, f *planFixture) error {
@@ -325,6 +325,9 @@ func fixtureRows() []planRow {
 	release := byIssueScan(2)
 	// A release mark names at most the issue's two fixture claims (readReleaseMark).
 	mark := scans(pgplan.Scan{Index: "claims_pkey", Key: []string{"token"}, Rows: 2})
+	// A decline of planIssue's pod pod that no path can read, with its two notices.
+	const pod = "pod-plan"
+	noReader := noReaderDeclineOf(t, planIssue, pod, at, PodReleaseLeftPodClose)
 	return []planRow{
 		one("internal/store ClaimTx 1", byToken(), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 			_, err := ClaimTx(ctx, tx, planToken)
@@ -350,6 +353,10 @@ func fixtureRows() []planRow {
 			_, _, _, err := records(f).ClaimInReleaseByToken(ctx, tx, "legion-legion-legion-45-implementer")
 			return err
 		})),
+		one("internal/store ReadPhaseCompletion 1", byToken(), func(ctx context.Context, f *planFixture) error {
+			_, _, err := ReadPhaseCompletion(ctx, f.st.Pool(), planToken)
+			return err
+		}),
 		one("internal/store ReleasedClaimsOf 1", byIssue(2), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 			_, err := ReleasedClaimsOf(ctx, tx, "legion", "LEGION-45")
 			return err
@@ -493,7 +500,7 @@ func fixtureRows() []planRow {
 			return err
 		}),
 		one("internal/store Store.PausePodHoldsSince 1", scans(byIssueScan(5), byTokenScan()), func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.PausePodHoldsSince(ctx, "legion", at.Add(-24*time.Hour), time.Now(), nil, []string{planIssue})
+			_, err := f.st.PausePodHoldsSince(ctx, "legion", at.Add(-24*time.Hour), time.Now(), []string{planIssue})
 			return err
 		}),
 		one("internal/store Store.RecordClaimsTx 1",
@@ -584,16 +591,34 @@ func fixtureRows() []planRow {
 				return err
 			}),
 		},
+		// The decline of planIssue's pod that no path can read writes the observation that a person's
+		// confirmation of that pod needs, so the confirmation's rows follow it, before the failed read
+		// of recordDecline 2 replaces the decline's reason.
 		one("internal/store recordDecline 1", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
+			_, err := recordDecline(ctx, tx, "legion", planIssue, noReader)
+			return err
+		})),
+		// No claim of planIssue records a process, so the call reads the issue's claims once and
+		// records the confirmation.
+		one("internal/store Store.ConfirmPodRelease 1", byIssue(5), func(ctx context.Context, f *planFixture) error {
+			_, _, err := f.st.ConfirmPodRelease(ctx, "legion", PodReleaseRequest{Issue: planIssue, PodUID: pod,
+				By: PauseActor{Kind: PauseByOperator}, Reason: "the plan rows"})
+			return err
+		}),
+		one("internal/store confirmationHolds 1", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
+			_, err := confirmationHolds(ctx, tx, "legion", planIssue, pod, PodReleaseConfirmation{PodUID: pod})
+			return err
+		})),
+		one("internal/store recordDecline 2", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 			_, err := recordDecline(ctx, tx, "legion", planIssue, IdleReleaseDecline{At: at, Role: claim.RoleImplementer, Reason: pods.DeclineWorkspaceUnread})
 			return err
 		})),
-		one("internal/store recordDecline 3", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
+		one("internal/store recordDecline 4", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 			_, err := recordDecline(ctx, tx, "legion", "LEGION-8", IdleReleaseDecline{At: at, Role: claim.RoleImplementer,
 				Reason: pods.DeclineUnpushedWork, Head: "head-1", Commits: 1, Changed: true})
 			return err
 		})),
-		one("internal/store recordDecline 2", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
+		one("internal/store recordDecline 3", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 			_, err := recordDecline(ctx, tx, "legion", "LEGION-8", IdleReleaseDecline{At: at, Role: claim.RoleImplementer,
 				Reason: pods.DeclineUnpushedWork, Head: "head-1", Commits: 1, Changed: true})
 			return err
@@ -669,6 +694,30 @@ func writeRows() []planRow {
 		return c, nil
 	}
 	return []planRow{
+		{
+			keys:   []string{"internal/store advancePhaseWork 1", "internal/store advancePhaseWork 2"},
+			bounds: []pgplan.Bound{byToken(), byToken()},
+			call: func(ctx context.Context, f *planFixture) error {
+				c := supervise.Claim{Token: planToken, WorkRevision: 1, WorkAdvance: supervise.WorkAdvance{IDs: []string{"plan-operation"}}}
+				return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error { return advancePhaseWork(ctx, tx, c) })
+			},
+		},
+		one("internal/store lockCompletionTarget 1", byToken(), func(ctx context.Context, f *planFixture) error {
+			c := supervise.Claim{Token: "legion-legion-legion-44-implementer", Session: "ses-44a", CompletionWrite: supervise.PhaseCompletion{Session: "ses-44a", Revision: 1}}
+			if _, err := f.st.pool.Exec(ctx, `update claims set work_revision=1 where token=$1`, string(c.Token)); err != nil {
+				return err
+			}
+			f.meter.Reset()
+			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error { return lockCompletionTarget(ctx, tx, &c) })
+		}),
+		one("internal/store writePhaseCompletion 1", byToken(), func(ctx context.Context, f *planFixture) error {
+			c := supervise.Claim{Token: "legion-legion-legion-45-implementer", CompletionWrite: supervise.PhaseCompletion{Session: "ses-45a", Revision: 1}}
+			if _, err := f.st.pool.Exec(ctx, `update claims set work_revision=1 where token=$1`, string(c.Token)); err != nil {
+				return err
+			}
+			f.meter.Reset()
+			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error { return writePhaseCompletion(ctx, tx, c) })
+		}),
 		one("internal/store MarkClaimMessageTx 1", byToken(), func(ctx context.Context, f *planFixture) error {
 			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 				_, err := MarkClaimMessageTx(ctx, tx, planToken, at)
