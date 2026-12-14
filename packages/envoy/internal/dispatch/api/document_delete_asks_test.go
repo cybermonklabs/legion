@@ -1043,7 +1043,7 @@ func TestTheRestoreAsksNoRoomFlushUnderTheDocumentsLock(t *testing.T) {
 
 func TestDocumentMarkRepairsAForeignHiddenAskAtomically(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, specRoots: "PRIV-1"})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun, specRoots: "PRIV-1"})
 	createTestProject(t, handler, "PUB", "PRIV")
 	visibleIssue := issueIn(t, handler, "PUB", "The visible document")
 	hiddenIssue := issueIn(t, handler, "PRIV", "The hidden linked ask")
@@ -1067,7 +1067,12 @@ func TestDocumentMarkRepairsAForeignHiddenAskAtomically(t *testing.T) {
 		askBlockText("closed_hidden_q", "Which store keeps the closed records?"))).Artifact
 	settleRepairDocuments(t, database, documents, visibleIssue, document.ID)
 	indexed := requireBlockAsk(t, handler, visibleIssue, document.ID, "closed_hidden_q")
+	// Remove the temporary ask and its synthetic event together: under row security
+	// openedEventIDsStatement joins asks by primary key, so an orphaned ask.opened fails event reads.
 	if _, err := database.Pool.Exec(t.Context(), `delete from asks where id = $1`, indexed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `delete from events where issue_key = $1 and payload->>'id' = $2`, visibleIssue, indexed); err != nil {
 		t.Fatal(err)
 	}
 	closedBlock := idOf(t, "the imported hidden block ask", dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+closedIssue+"/asks",
@@ -1114,7 +1119,9 @@ func TestDocumentMarkRepairsAForeignHiddenAskAtomically(t *testing.T) {
 		}
 	}
 	makeRLSPrivate(t, database, deps.Events, "PRIV")
-	awaitQuietDatabase(t, database, true)
+	// The server holds settlement debounce past the run to keep the malformed document unsettled,
+	// so only in-flight work and transactions can drain here; doc_settlements_pending stays populated.
+	awaitQuietDatabase(t, database, false)
 	before := documentMutationState(t, database, document.ID)
 	if _, err := database.Pool.Exec(t.Context(), `
 		create function refuse_document_mark() returns trigger language plpgsql as $$

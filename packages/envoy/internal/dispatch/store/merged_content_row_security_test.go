@@ -2,8 +2,11 @@ package store
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -93,17 +96,37 @@ func TestThePlanTaskIssueSchemaIsReadableUnderTheRequestRole(t *testing.T) {
 	if wantTuples == "[]" {
 		t.Fatal("the owner's plan_task.issue schema has no tuples to compare")
 	}
+	// A viewer that is set (open, a person, a session, or one that sees a project) reads the shared
+	// schema as its owner does; the viewer with none of those reads none of it (api/schema.go's
+	// cataloguePool serves such a caller from the system store).
 	for _, reader := range []struct {
 		name   string
 		viewer model.Viewer
+		hidden bool
 	}{
-		{"no viewer identity", model.Viewer{AnyPrivate: true}},
-		{"limited member", model.Viewer{Person: "alice@example.com", Restricted: true, AnyPrivate: true}},
-		{"open member", model.Viewer{Person: "bob@example.com", Open: true, AnyPrivate: true}},
+		{"no viewer identity", model.Viewer{AnyPrivate: true}, true},
+		{"limited member", model.Viewer{Person: "alice@example.com", Restricted: true, AnyPrivate: true}, false},
+		{"open member", model.Viewer{Person: "bob@example.com", Open: true, AnyPrivate: true}, false},
 	} {
 		t.Run(reader.name, func(t *testing.T) {
+			viewer := WithViewer(ctx, reader.viewer)
 			var node, tuples string
-			if err := request.QueryRow(WithViewer(ctx, reader.viewer), schemaStatement).Scan(&node, &tuples); err != nil {
+			err := request.QueryRow(viewer, schemaStatement).Scan(&node, &tuples)
+			if reader.hidden {
+				if !errors.Is(err, pgx.ErrNoRows) {
+					t.Errorf("read the shared plan_task.issue schema = node %s, tuples %s, %v; want no row", node, tuples, err)
+				}
+				var visibleTuples int
+				if err := request.QueryRow(viewer, `select count(*) from graph_tuples t
+					where t.from_kind = 'attribute' and t.from_id = 'plan_task/issue'`).Scan(&visibleTuples); err != nil {
+					t.Fatal(err)
+				}
+				if visibleTuples != 0 {
+					t.Errorf("the request role read %d tuples of the plan_task.issue schema, want none", visibleTuples)
+				}
+				return
+			}
+			if err != nil {
 				t.Fatalf("read the shared plan_task.issue schema: %v", err)
 			}
 			if node != wantNode || tuples != wantTuples {
