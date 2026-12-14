@@ -914,6 +914,35 @@ check "lists every whole-held race matrix leg" \
 check "lists the partial held daemon-go legs and whole-held rest job too" \
   "$(is "$(contains "$out" 'not run at this head: daemon-go / daemon-go (share 1) ')/$(contains "$out" 'not run at this head: daemon-go / daemon-go (share 3) ')/$(contains "$out" 'not run at this head: daemon-go / daemon-go-race (rest and merge-order share) ')" "true/true/true")"
 
+echo "case: a pull request that reaches the race packages runs their plain jobs, and the race shares stay held"
+# The placement reader over this tree, as bazel-shards plan runs it (git.go's projectPlacement), for
+# a change that reaches internal/daemon and the four other race packages and no target of the plain
+# legs. The pull-request profile's units, daemon-go/pr-daemon and daemon-go/pr-rest, hold the race
+# units' targets and are no hold of .github/ci/pull-request-held-back.json, so daemon-go runs them.
+echo '{}' > "$work/pull-request-event.json"
+place() { # place <raw bazel_units>: the reader's projected outputs
+  jq -nc --arg units "$1" '{bazel_units: $units, planner_failed: "false"}' |
+    PYTHONDONTWRITEBYTECODE=1 python3 "$script_dir/ci_ok_classes.py" --configured-plan \
+      --root "$script_dir/../.." --event pull_request --event-path "$work/pull-request-event.json"
+}
+placed=$(place '{"daemon-go":{"race-daemon":[1,2,3],"race":[1],"pr-daemon":[1,2,3],"pr-rest":[1]}}')
+check "selects daemon-go" "$(is "$(jq -r .outputs.daemon_go_tests <<<"$placed")" true)"
+check "holds both race jobs whole, and no job of the pull-request units" \
+  "$(is "$(jq -c '.outputs.held_back | fromjson | .["daemon-go"]' <<<"$placed")" '{"daemon-go-race-legs":null,"daemon-go-race-rest":null}')"
+check "admits no plain leg the change did not reach" \
+  "$(is "$(jq -c '.outputs.pull_request_legs | fromjson | .["daemon-go"]' <<<"$placed")" null)"
+# The control: the same reach without the pull-request units, as the planner gave it before they
+# existed, leaves daemon-go nothing to run on the pull request.
+placed=$(place '{"daemon-go":{"race-daemon":[1,2,3],"race":[1]}}')
+check "control: without them, the race packages' change runs no daemon-go job on the pull request" \
+  "$(is "$(jq -r .outputs.daemon_go_tests <<<"$placed")" false)"
+# A change that reaches none of the caller's units does not start the caller.
+placed=$(place '{}')
+check "unrelated change leaves daemon-go unselected" \
+  "$(is "$(jq -r .outputs.daemon_go_tests <<<"$placed")" false)"
+check "unrelated change holds no daemon-go job" \
+  "$(is "$(jq -c '.outputs.held_back | fromjson | .["daemon-go"]' <<<"$placed")" null)"
+
 
 echo "case: ci_unit_results.py separates plan-producer vs invocation-execution provenance and refuses forged evidence"
 unit_results_cases=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$work" <<'PY'

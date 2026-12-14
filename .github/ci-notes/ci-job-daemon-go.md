@@ -38,7 +38,7 @@ Each step has a five-minute limit so a stalled mirror does not hold the job unti
 daemon-go-race-rest's PostgreSQL 18 install has a five-minute limit of its own.
 
 To measure this setup, read the start and finish of `Install tmux` in the daemon legs that run it.
-On a pull request only plain leg 2 is admitted; merge groups request every eligible daemon leg.
+On a pull request plain leg 2 and the reached pull-request jobs are admitted; merge groups request every eligible daemon leg.
 
 ## Why the PostgreSQL installer avoids the LLVM dependency chain
 
@@ -197,6 +197,41 @@ later without a hand edit:
 To rebalance, move test names between groups in `packages/daemon/internal/daemon/test_groups.bzl`
 based on each target's test times in the `bazel-bep-daemon-go-*` artifacts' `test.xml` and
 `test.log` files (each Go test runs with `-test.v=test2json` under `--config=ci`).
+
+## Why the race packages' tests run without the detector on pull requests
+
+No pull-request job ran the race units' targets: internal/daemon's three groups, and the
+intake, launcher, sessionproxy, shimwire and admission operation tests. Both race jobs take
+more than the 10 minutes a pull-request job may take, so `.github/ci/pull-request-held-back.json`
+holds them, and a defect in their targets showed first in a merge-train group, which then failed
+for every member. Group 82 (run
+[49357382953](https://github.com/cybermonklabs/legion/actions/runs/49357382953)) failed on
+#9496's new stream event, which `TestEveryStreamEventMapsToItsSuperviseEvent` refused in 0.13 s.
+
+`daemon-go-pr-legs` and `daemon-go-pr-rest` run the same targets on a pull request, with no
+detector:
+
+- **The merge group still runs each test once.** The units `daemon-go/pr-daemon` and
+  `daemon-go/pr-rest` hold the targets of `daemon-go/race-daemon` and `daemon-go/race`, and their
+  configurations carry the `pull-request` profile: `bazel-shards plan` admits them on a pull
+  request, filtered by the change's reach as every unit is, and on the daily run, and never in a
+  merge group, where the race units run the same targets under the detector.
+- **The race jobs stay held.** Each keeps its own `github.event_name != 'pull_request'` guard and
+  its whole-job entry in the held-back file, so ci-ok still names them as not run at a pull
+  request's head. The pull-request jobs are no hold, and their gates read their own units.
+- **A target added to a race unit is added to its pull-request unit.** Rule 3 of
+  `.github/scripts/go_name_lists.py` counts no pull-request unit as the plain run of a test that
+  only a plain build runs, since no merge group runs it.
+- **The jobs use their race twins' setup.** Shared steps, services and script bodies use YAML
+  aliases, so the plain run has the same services, tools and images.
+- **internal/daemon's parallel test limit is 12.** Its `TestMain` defaults to 4. On the shared
+  devbox, `TestALeftPodWhoseSandboxIsGoneIsPassedOverWithNoRead` took 100.4 s without the
+  detector at a load of about 800; it took 437.7 s under the detector in group 82's race share 1.
+  These runs used different machines and loads. They do not establish CPU use or the
+  pull-request job's 90th percentile; the job's runs must measure its time and reliability.
+
+A pull request keeps no catch of the race detector itself: a data race still shows first in the
+merge group.
 
 ## The held-merge-close proof
 

@@ -623,7 +623,7 @@ class RetainedStepGates(unittest.TestCase):
     def daemon_go(self, document, event, changes):
         ctx = called_context(event, {"ci-ok-changes": changes})
         seen = {}
-        for job in ("daemon-go-legs", "daemon-go-race-legs", "daemon-go-race-rest"):
+        for job in ("daemon-go-legs", "daemon-go-race-legs", "daemon-go-race-rest", "daemon-go-pr-legs", "daemon-go-pr-rest"):
             body = document["jobs"][job]
             if not runs(body, Evaluator(ctx), job):
                 seen[job] = None
@@ -647,16 +647,29 @@ class RetainedStepGates(unittest.TestCase):
         self.assertGreaterEqual(len(rest_steps), 5)
         failed = self.daemon_go(document, "merge_group", changes_input("failure"))
         self.assertEqual(failed, {"daemon-go-legs": (1, 2, 3), "daemon-go-race-legs": (1, 2, 3),
-                                  "daemon-go-race-rest": (True,) * len(rest_steps)})
+                                  "daemon-go-race-rest": (True,) * len(rest_steps),
+                                  "daemon-go-pr-legs": (1, 2, 3), "daemon-go-pr-rest": ()})
         no_units = self.daemon_go(document, "merge_group", changes_input("success", {}))
-        self.assertEqual(no_units, {"daemon-go-legs": None, "daemon-go-race-legs": None, "daemon-go-race-rest": None})
+        self.assertEqual(no_units, {"daemon-go-legs": None, "daemon-go-race-legs": None, "daemon-go-race-rest": None,
+                                    "daemon-go-pr-legs": None, "daemon-go-pr-rest": None})
         reached = self.daemon_go(document, "merge_group", changes_input("success", {"daemon-go": {"legs": [2], "race-daemon": [3], "race": [1]}}))
         self.assertEqual(reached["daemon-go-legs"], (2,))
         self.assertEqual(reached["daemon-go-race-legs"], (3,))
         self.assertIsNotNone(reached["daemon-go-race-rest"])
-        # A pull request whose changes failed runs the fast second leg alone; the race jobs skip.
+        # The merge group's plan holds no pull-request unit (the planner admits that profile on
+        # pull requests and the daily run only), so the plain jobs of the race packages skip there.
+        self.assertIsNone(reached["daemon-go-pr-legs"])
+        self.assertIsNone(reached["daemon-go-pr-rest"])
+        # A pull request runs the legs of the pull-request units its change reached, and no race job.
+        pr_reached = self.daemon_go(document, "pull_request",
+                                    changes_input("success", {"daemon-go": {"pr-daemon": [1, 3], "pr-rest": [1]}}))
+        self.assertEqual(pr_reached, {"daemon-go-legs": (2,), "daemon-go-race-legs": None, "daemon-go-race-rest": None,
+                                      "daemon-go-pr-legs": (1, 3), "daemon-go-pr-rest": ()})
+        # A pull request whose changes failed runs the fast second leg and the pull-request units'
+        # jobs whole; the race jobs skip.
         pr_failed = self.daemon_go(document, "pull_request", changes_input("failure"))
-        self.assertEqual(pr_failed, {"daemon-go-legs": (2,), "daemon-go-race-legs": None, "daemon-go-race-rest": None})
+        self.assertEqual(pr_failed, {"daemon-go-legs": (2,), "daemon-go-race-legs": None, "daemon-go-race-rest": None,
+                                     "daemon-go-pr-legs": (1, 2, 3), "daemon-go-pr-rest": ()})
         # Broken copies: the legs fallback and the job's fail-open term.
         no_legs = broken_workflow("ci-job-daemon-go.yaml",
                                   "|| (fromJSON(inputs.ci-ok-changes || '{}').result != 'success' && fromJSON('[1, 2, 3]') || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['legs']) }}",
@@ -666,6 +679,12 @@ class RetainedStepGates(unittest.TestCase):
                                        "    if: github.event_name != 'pull_request' && (fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race-daemon'] != null)",
                                        "    if: github.event_name != 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race-daemon'] != null")
         self.assertIsNone(self.daemon_go(no_race_term, "merge_group", changes_input("failure"))["daemon-go-race-legs"])
+        # Broken copy: a pull-request job that read the race unit would run in the merge group.
+        race_unit = broken_workflow("ci-job-daemon-go.yaml",
+                                    "outputs.bazel_units || '{}')['daemon-go']['pr-daemon'] != null",
+                                    "outputs.bazel_units || '{}')['daemon-go']['race-daemon'] != null")
+        self.assertIsNotNone(self.daemon_go(race_unit, "merge_group",
+                                            changes_input("success", {"daemon-go": {"race-daemon": [3]}}))["daemon-go-pr-legs"])
 
     def memory_guard_plan(self, document, event, changes, cancelled=False):
         steps = [step for step in document["jobs"]["daemon-go-legs"]["steps"] if step.get("id") == "memory-guard-plan"]

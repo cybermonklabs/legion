@@ -18,23 +18,28 @@ name: CI job daemon-go
 # pins of internal/supervise and the two admission operation race tests, which have separate
 # targets, and internal/ompsessions' left-setting test, which a step of its own runs by name
 # with -v. The shape gate of internal/api runs a second time, stamped with HEAD's merge order.
-# The race steps cover the five concurrent packages and the admission operation tests.
+# The race steps cover the five concurrent packages and the admission operation tests; on a pull
+# request, which runs no race step, the pull-request steps run the same targets with no detector.
 # The forced-order steps run the daemon's TestForcedOrder tests on two hooked nats-servers.
 # The Stage 1 live proof builds ./cmd/legion and boots it against this job's Postgres.
 # The shell-script harnesses and the Bun suites of
 # scripts/ are `.github/workflows/ci.yaml#test` job's, on Bazel units of its own.
 #
-# The jobs run at the same time, two of them in legs: daemon-go-legs runs the plain tests, the
+# The jobs run at the same time, three of them in legs: daemon-go-legs runs the plain tests, the
 # race-impossible ones, the session client's left-setting test, the forced-order tests and
 # Stage 1; daemon-go-race-legs runs internal/daemon's race tests; and daemon-go-race-rest runs
 # the race tests of the other four packages and the admission operation tests, plus the stamped
-# shape gate. Each leg runs its share of its configured group's targets, which bazel-shards splits
+# shape gate. daemon-go-pr-legs and daemon-go-pr-rest run the two race jobs' targets in a plain
+# build: their units' configurations carry the pull-request profile, so the planner admits them
+# on a pull request and the daily run, never in a merge group, where the race jobs run.
+# Each leg runs its share of its configured group's targets, which bazel-shards splits
 # across the legs in contiguous runs with no target dropped, so every leg uses one Bazel configuration.
-# A new test lands in its package's last group without an edit. No two of the job's four
-# units share a target, so nothing orders the producers. ci-ok reads them through the caller's
-# result, which GitHub makes out of every job of this file: a leg that failed or was cancelled
-# fails it. Only the stable memory-guard and held-merge-close case proofs wait for daemon-go-legs,
-# each to judge its evidence.
+# A new test lands in its package's last group without an edit. Each producer runs its targets on
+# a runner of its own, so nothing orders them; only the daily run admits a race unit and its
+# pull-request unit together, and then runs the shared targets once in each build. ci-ok reads
+# them through the caller's result, which GitHub makes out of every job of this file: a leg that
+# failed or was cancelled fails it. Only the stable memory-guard and held-merge-close case proofs
+# wait for daemon-go-legs, each to judge its evidence.
 # why: .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
 #
 # Everything here is what those steps need and nothing else, each kind of leg taking its own part,
@@ -59,6 +64,8 @@ name: CI job daemon-go
 #     job keeps a setup-go of its own — the host go its harness targets run — but no restore:
 #     the entry holds what compiling packages/daemon leaves behind, and those targets compile
 #     scratch modules and the envoy listener instead.
+# daemon-go-pr-legs and daemon-go-pr-rest need what daemon-go-race-legs and daemon-go-race-rest
+# need, and take it from them: each of their steps but the test is an alias of the race job's.
 # No Bun and no install: the tests of this module that needed the workspace built, or the
 # repository's skills, are internal/daemon's three that load a plugin on the real Oh My Pi — the
 # `bun pm pack` of the two plugins and the two prompt probes, one of which stages each plugin's
@@ -367,7 +374,7 @@ jobs:
     # then the race step's 36.3 and its 30 minutes, then the connections report's own minute.
     # That is under 75 minutes, and 75 is the limit.
     timeout-minutes: 75
-    services:
+    services: &daemon_go_postgres
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
         image: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
@@ -399,11 +406,13 @@ jobs:
       LEGION_KEPT_PROPERTY_RUNS: ${{ (github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes || '{}').outputs.pull_request == 'true') && '8' || '' }}
       CONFIGURED_GROUP: daemon-go/race-daemon
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &daemon_go_checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - id: setup-go
+      - &daemon_go_setup_go
+        id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/daemon/go.mod
@@ -414,7 +423,8 @@ jobs:
       # go-daemon, for the host go this job's tests and its ceiling step run. Its race build is for
       # forced-order.sh in daemon-go-legs: Bazel's caches hold this job's race-built tests.
       # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - &daemon_go_cache_restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/go/pkg/mod
@@ -424,7 +434,8 @@ jobs:
 
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
-      - name: Read the service's settings back
+      - &daemon_go_service_settings
+        name: Read the service's settings back
         timeout-minutes: 2
         env:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
@@ -440,29 +451,34 @@ jobs:
       # Dispatch test lane needs, and this checks it, as every lane that starts a Dispatch process
       # does. The go run of the script builds envoy's internal/dispatch/store/cmd/connections,
       # after the cache restore so that it reads the restored module cache.
-      - name: Check the service allows this lane's Dispatch processes
+      - &daemon_go_connection_ceiling
+        name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
 
       # internal/daemon's tests boot the daemon on the tmux runtime, which resolves tmux.
       # why: .github/ci-notes/ci-job-daemon-go.md#why-tmux-setup-checks-the-runner-first
-      - name: Install tmux
+      - &daemon_go_tmux
+        name: Install tmux
         timeout-minutes: 5
         uses: ./.github/actions/install-tmux
 
       # internal/daemon's TestALaunchSendsAWholeWorkspaceWithALeftoverCheckoutMarkerThroughProvision
       # runs the real jj (fixturegit.CompiledJJ, which fails the test where PATH holds none), and
       # the idle rig's tests (newIdleRigPods) make their workspace with it.
-      - uses: ./.github/actions/install-jj
+      - &daemon_go_jj
+        uses: ./.github/actions/install-jj
 
       # internal/daemon's TestThePromptReferenceProbeOnTheRealOhMyPi runs the pinned Oh My Pi
       # (testbin.OMP), and refuses on GitHub Actions without one.
-      - uses: ./.github/actions/install-omp
+      - &daemon_go_omp
+        uses: ./.github/actions/install-omp
 
       # internal/daemon's NATS tests start testnats.Image, and its grant test Envoy's Image and
       # HubImage (packages/envoy/testnatsimages), pulled first for the reason the action gives.
       # SkippingImage (nats:2.10) is not pulled here: internal/intake's refusal test alone starts
       # it, and daemon-go-race-rest runs that test.
-      - name: Pull the NATS test container images
+      - &daemon_go_race_daemon_images
+        name: Pull the NATS test container images
         uses: ./.github/actions/pull-test-images
         with:
           consts: |
@@ -477,7 +493,8 @@ jobs:
       # before it shows as a 53300 refusal. Postgres's own background processes are not counted, and
       # each sample counts one connection of the sampler's own. The loop runs in the background past
       # its own step, until the runner ends the job.
-      - name: Sample the service's connections while the race tests run
+      - &daemon_go_connection_sampler
+        name: Sample the service's connections while the tests run
         run: |
           # shellcheck disable=SC2016 # $1 and $2 are the inner bash's arguments, expanded there
           nohup bash -c 'while :; do docker exec "$1" psql -U postgres -Atc "select count(*) from pg_stat_activity where backend_type = '"'"'client backend'"'"'" >> "$2" 2>/dev/null; sleep 2; done' _ "${{ job.services.postgres.id }}" "$RUNNER_TEMP/pg-connections.txt" >/dev/null 2>&1 &
@@ -493,7 +510,8 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: race-daemon
           leg: ${{ matrix.leg }}
-      - name: Report the service's peak connections
+      - &daemon_go_peak_connections
+        name: Report the service's peak connections
         if: always()
         # It only measures, so it may neither fail nor hold the job: each read falls back to
         # UNKNOWN; the read of max_connections gets TERM after 10 s and KILL 5 s later; and a step
@@ -510,7 +528,8 @@ jobs:
             echo "pg connections: UNKNOWN, no sample was taken (max_connections ${allowed:-UNKNOWN})"
           fi
 
-      - name: Report ci-ok when this job decides a merge-group run
+      - &daemon_go_ci_ok_report
+        name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
         with:
@@ -591,7 +610,7 @@ jobs:
       - name: Install PostgreSQL 18, pgvector and pg_textsearch (the launcher's TestPGDisk tests)
         if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
         timeout-minutes: 5
-        run: |
+        run: &daemon_go_postgresql_18_install |
           dockerfile=packages/daemon/docker/worker.Dockerfile
           sha256=$(sed -n 's/^ARG PGDG_KEY_SHA256=//p' "$dockerfile")
           if ! [[ $sha256 =~ ^[0-9a-f]{64}$ ]]; then
@@ -635,14 +654,14 @@ jobs:
       - name: Pull the NATS test container images
         if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
         uses: ./.github/actions/pull-test-images
-        with:
+        with: &daemon_go_race_rest_images
           consts: |
             packages/daemon/internal/testnats/nats.go Image
             packages/daemon/internal/testnats/nats.go SkippingImage
             packages/envoy/internal/testnats/nats.go HubImage
       - name: Allow unprivileged user namespaces (the launcher's role-namespace tests)
         if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
-        run: |
+        run: &daemon_go_user_namespaces |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           unshare --user --map-root-user true
       - name: Sample the service's connections while the race tests run
@@ -694,6 +713,117 @@ jobs:
           job: daemon-go
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
+
+  # The two race jobs' targets on a pull request, in a plain build. The merge group runs them under
+  # the detector, and a defect in them showed first there: group 82 failed on #9496's unmapped
+  # stream event, which TestEveryStreamEventMapsToItsSuperviseEvent names in 0.13 s. Their
+  # configurations, daemon-go-pr-daemon and daemon-go-pr-rest in .github/ci/configurations.json,
+  # carry the pull-request profile, which bazel-shards plan admits on a pull request and the daily
+  # run and never in a merge group, so each job's if: reads its own unit, as every producer here
+  # does, and names no event. Neither is a hold of .github/ci/pull-request-held-back.json.
+  # This job is daemon-go-race-legs with its test step's unit changed: every other step, its
+  # service and its setup are that job's, by alias, so the plain run has the race run's services,
+  # tools and images. Its configuration sets internal/daemon's parallel test limit to 12 rather
+  # than TestMain's default of 4; its pull-request runtime needs measurement.
+  # why: .github/ci-notes/ci-job-daemon-go.md#why-the-race-packages-tests-run-without-the-detector-on-pull-requests
+  daemon-go-pr-legs:
+    name: daemon-go-pr (daemon share ${{ matrix.leg }})
+    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['pr-daemon'] != null
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: ${{ fromJSON(inputs.ci-ok-changes || '{}').result != 'success' && fromJSON('[1, 2, 3]') || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['pr-daemon'] }}
+    # Its limit adds a step's measured duration to its own timeout, as daemon-go-race-legs' does:
+    # that job's setup, 1.7 min at most, and its ceiling step's 19 s; the test step's Bazel work
+    # besides the test, 224 s in group 82's race share 2 (626 s elapsed, 402 s of it the test);
+    # the step's --test_timeout of 10 minutes; and the connections report's minute. That is 16.7
+    # minutes with a warm cache. A cold one adds the build of the plain test binaries, which no run
+    # has measured on this runner yet, so 30 is the limit.
+    timeout-minutes: 30
+    services: *daemon_go_postgres
+    env:
+      JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      # The race job's three, for the same readers (internal/daemon's store, its broker tests and
+      # keptPropertyEnv): a pull request takes 8 property seeds, the daily run the full count.
+      LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      LEGION_KEPT_PROPERTY_RUNS: ${{ (github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes || '{}').outputs.pull_request == 'true') && '8' || '' }}
+      CONFIGURED_GROUP: daemon-go/pr-daemon
+    steps:
+      - *daemon_go_checkout
+      - *daemon_go_setup_go
+      - *daemon_go_cache_restore
+      - *daemon_go_service_settings
+      - *daemon_go_connection_ceiling
+      - *daemon_go_tmux
+      - *daemon_go_jj
+      - *daemon_go_omp
+      - *daemon_go_race_daemon_images
+      - *daemon_go_connection_sampler
+      - *setup_bazel
+      # Runs this leg's share of internal/daemon's three test groups with no detector.
+      - name: Test internal/daemon without the race detector
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: daemon-go
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: pr-daemon
+          leg: ${{ matrix.leg }}
+      - *daemon_go_peak_connections
+      - *daemon_go_ci_ok_report
+
+  # daemon-go-race-rest's race unit on a pull request, in a plain build: the four other race
+  # packages and the admission operation tests, at their packages' own parallelism. The stamped
+  # merge-order gate stays that job's alone: it is no race test, and it reads main's history.
+  # Its steps are that job's for the race unit, by alias, with no unit gate, since this job runs one.
+  # why: .github/ci-notes/ci-job-daemon-go.md#why-the-race-packages-tests-run-without-the-detector-on-pull-requests
+  daemon-go-pr-rest:
+    name: daemon-go-pr (rest share)
+    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['pr-rest'] != null
+    runs-on: ubuntu-24.04
+    # Its limit, as daemon-go-pr-legs': the setup with the PostgreSQL 18 install at its own 5
+    # minutes, 7 at most; the test step's Bazel work besides the test, 224 s as there; its
+    # --test_timeout of 10 minutes; the connections report's minute: 21.7 minutes with a warm cache,
+    # and 30 for a cold one.
+    timeout-minutes: 30
+    services: *daemon_go_postgres
+    env:
+      JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      LEGION_KEPT_PROPERTY_RUNS: ${{ (github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes || '{}').outputs.pull_request == 'true') && '8' || '' }}
+      CONFIGURED_GROUP: daemon-go/pr-rest
+    steps:
+      - *daemon_go_checkout
+      - *daemon_go_setup_go
+      - *daemon_go_cache_restore
+      - *daemon_go_service_settings
+      - *daemon_go_connection_ceiling
+      - *daemon_go_tmux
+      # why: .github/ci-notes/ci-job-daemon-go.md#why-the-postgresql-installer-avoids-the-llvm-dependency-chain
+      - name: Install PostgreSQL 18, pgvector and pg_textsearch (the launcher's TestPGDisk tests)
+        timeout-minutes: 5
+        run: *daemon_go_postgresql_18_install
+      - *daemon_go_jj
+      - *daemon_go_omp
+      - name: Pull the NATS test container images
+        uses: ./.github/actions/pull-test-images
+        with: *daemon_go_race_rest_images
+      - name: Allow unprivileged user namespaces (the launcher's role-namespace tests)
+        run: *daemon_go_user_namespaces
+      - *daemon_go_connection_sampler
+      - *setup_bazel
+      - name: Test intake, launcher, sessionproxy, shimwire and admission's operation tests without the race detector
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: daemon-go
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: pr-rest
+      - *daemon_go_peak_connections
+      - *daemon_go_ci_ok_report
 
   # The stable result of the held-merge-close proof: one check, named for the proof, that passes
   # only when every planned leg of the unit daemon-go/legs ran and passed and

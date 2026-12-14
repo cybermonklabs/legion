@@ -263,6 +263,62 @@
       ]
     },
     {
+      "name": "daemon-go-pr-daemon",
+      "architecture": "x86-64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": [
+        "--test_timeout=600",
+        "--test_env=LEGION_KEPT_PROPERTY_RUNS",
+        "--test_arg=-test.parallel=12"
+      ],
+      "profile": "pull-request",
+      "executor": {
+        "workflow": ".github/workflows/ci-job-daemon-go.yaml",
+        "job": "daemon-go-pr-legs",
+        "matrix": [{ "leg": 1 }, { "leg": 2 }, { "leg": 3 }],
+        "deadline_minutes": 30,
+        "runner": "ubuntu-24.04"
+      },
+      "pattern_sets": [
+        {
+          "from": "daemon-go/pr-daemon",
+          "patterns": [
+            "//packages/daemon/internal/daemon:daemon_group1_test",
+            "//packages/daemon/internal/daemon:daemon_group2_test",
+            "//packages/daemon/internal/daemon:daemon_test"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "daemon-go-pr-rest",
+      "architecture": "x86-64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": ["--test_timeout=600", "--test_env=LEGION_KEPT_PROPERTY_RUNS"],
+      "profile": "pull-request",
+      "executor": {
+        "workflow": ".github/workflows/ci-job-daemon-go.yaml",
+        "job": "daemon-go-pr-rest",
+        "matrix": [{}],
+        "deadline_minutes": 30,
+        "runner": "ubuntu-24.04"
+      },
+      "pattern_sets": [
+        {
+          "from": "daemon-go/pr-rest",
+          "patterns": [
+            "//packages/daemon/internal/admit:admit_operation_race_test",
+            "//packages/daemon/internal/intake:intake_test",
+            "//packages/daemon/internal/launcher:launcher_test",
+            "//packages/daemon/internal/sessionproxy:sessionproxy_test",
+            "//packages/daemon/internal/shimwire:shimwire_test"
+          ]
+        }
+      ]
+    },
+    {
       "name": "daemon-go-race",
       "architecture": "x86-64",
       "execution": "bazel",
