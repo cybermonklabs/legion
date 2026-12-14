@@ -299,7 +299,7 @@ func TestAPendingRequestSurvivesItsUnreadMergeRead(t *testing.T) {
 			t.Fatalf("the requests of %s after b-person's done = %+v, want the operator's ended %s and a-person's kept open with its asker",
 				waitChild, got, record.DefectClosedByPerson)
 		}
-		closeMessage(t, rig, waitChild, got[1], true)
+		closeMessage(t, rig, waitChild, got[1], "a-person", true)
 	})
 }
 
@@ -572,7 +572,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 			if got := rig.requests(waitChild); len(got) != 1 || got[0].withdrawn != want {
 				t.Fatalf("the request after the done of %q = %+v, want its withdrawal %q", tc.closer, got, want)
 			}
-			closeMessage(t, rig, waitChild, request[0], !tc.ends)
+			closeMessage(t, rig, waitChild, request[0], tc.person, !tc.ends)
 		})
 	}
 
@@ -609,7 +609,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		if got := rig.requests(waitRoot); len(got) != 1 || got[0].withdrawn != "" {
 			t.Fatalf("the request after the controller's done = %+v, want it open: only a-person's own done ends it", got)
 		}
-		closeMessage(t, rig, waitRoot, request[0], true)
+		closeMessage(t, rig, waitRoot, request[0], "a-person", true)
 	})
 
 	// iceboxThenDone is closer's act that ends a request left open on the closed child, after the
@@ -658,7 +658,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 				}
 				return
 			}
-			closeMessage(t, rig, waitChild, request[0], true)
+			closeMessage(t, rig, waitChild, request[0], "a-person", true)
 			iceboxThenDone(t, rig, "a-person", 3)
 			if got := rig.requests(waitChild); len(got) != 1 || got[0].withdrawn != record.DefectClosedByPerson {
 				t.Fatalf("the request after a-person's icebox and done = %+v, want it ended %s", got, record.DefectClosedByPerson)
@@ -670,7 +670,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 			if confirmed {
 				t.Fatalf("%s holds a confirmation that its work never merged after a-person's icebox and done, want none: the act confirms nothing", waitChild)
 			}
-			closeMessage(t, rig, waitChild, request[0], true)
+			closeMessage(t, rig, waitChild, request[0], "a-person", true)
 		})
 	}
 
@@ -844,7 +844,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 				}
 				return
 			}
-			closeMessage(t, rig, waitChild, request, true)
+			closeMessage(t, rig, waitChild, request, "a-person", true)
 		})
 	}
 
@@ -862,7 +862,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		if got := rig.requests(waitChild); len(got) != 1 || got[0].withdrawn != "" {
 			t.Fatalf("the request after b-person's done = %+v, want it open: only a-person's own done ends it", got)
 		}
-		body := closeMessage(t, rig, waitChild, request, true)
+		body := closeMessage(t, rig, waitChild, request, "a-person", true)
 		if act := "setting " + waitChild + " to icebox, then to done"; !strings.Contains(body, act) {
 			t.Fatalf("the message of the close of %s = %q, want it to name the asker's act %q", waitChild, body, act)
 		}
@@ -894,7 +894,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 			t.Fatalf("the request after a-person's icebox and done = %+v, want it ended %s", got, record.DefectClosedByPerson)
 		}
 		rig.noChange(waitChild, waitGeneration)
-		closeMessage(t, rig, waitChild, request, true)
+		closeMessage(t, rig, waitChild, request, "a-person", true)
 	})
 
 	// A merged child parked while its check runs keeps its checking role and its pod, in
@@ -990,10 +990,12 @@ func closeMessages(t *testing.T, rig *waitRig, issue string) []string {
 	return found
 }
 
-// closeMessage fails the test unless issue holds one message of a done that closed it, which names
-// request left open and who ends it (requestLeftOpen), where open says so, and names it as left
-// open nowhere otherwise. It answers that message.
-func closeMessage(t *testing.T, rig *waitRig, issue string, request requestSeen, open bool) string {
+// closeMessage fails the test unless issue holds one message of a done that closed it. Where open
+// says so, a line of that message names request left open, asker as the one who ends it (any person
+// where asker is empty) and how, in words this test writes rather than the close's own, so a wrong
+// asker in the close's message fails here; otherwise the message names the request as left open
+// nowhere. It answers that message.
+func closeMessage(t *testing.T, rig *waitRig, issue string, request requestSeen, asker string, open bool) string {
 	t.Helper()
 	found := closeMessages(t, rig, issue)
 	if len(found) != 1 {
@@ -1005,9 +1007,25 @@ func closeMessage(t *testing.T, rig *waitRig, issue string, request requestSeen,
 		}
 		return found[0]
 	}
-	left := requestLeftOpen(record.Defect{ID: request.id, Issue: issue, Kind: record.DefectKindRequest, Role: request.role, Person: request.person})
-	if !strings.Contains(found[0], left) {
-		t.Fatalf("the message of the close of %s = %q, want it to say %q", issue, found[0], left)
+	left := fmt.Sprintf("Request %d stays open:", request.id)
+	var line string
+	for each := range strings.SplitSeq(found[0], "\n") {
+		if strings.HasPrefix(each, left) {
+			line = each
+		}
+	}
+	if line == "" {
+		t.Fatalf("the message of the close of %s = %q, want a line that opens %q", issue, found[0], left)
+	}
+	ender := "only a person, not a session, ends it with no pull request,"
+	if asker != "" {
+		ender = "only " + asker + ", who asked for it, ends it with no pull request,"
+	}
+	if !strings.Contains(line, ender) {
+		t.Fatalf("the line of request %d in the message of the close of %s = %q, want it to name who ends it: %q", request.id, issue, line, ender)
+	}
+	if act := "by setting " + issue + " to icebox, then to done."; !strings.Contains(line, act) {
+		t.Fatalf("the line of request %d in the message of the close of %s = %q, want it to name the act that ends it: %q", request.id, issue, line, act)
 	}
 	return found[0]
 }
@@ -1054,7 +1072,7 @@ func TestAnOperatorsRequestEndsOnAPersonsOwnDone(t *testing.T) {
 				t.Fatalf("the operator's request after the done of %q = %+v, want its withdrawal %q", tc.closer, got, want)
 			}
 			if tc.ends {
-				closeMessage(t, rig, waitChild, request[0], false)
+				closeMessage(t, rig, waitChild, request[0], "", false)
 			}
 		})
 	}
