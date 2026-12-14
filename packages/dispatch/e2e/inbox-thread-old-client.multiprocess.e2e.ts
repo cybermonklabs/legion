@@ -1009,6 +1009,9 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
         .sort()
     );
     await Promise.all([selectedMark.release(), controlMark.release()]);
+    await paint.stages.run("retention/read-mark-unroute", () =>
+      Promise.all([selectedMark.stop(), controlMark.stop()])
+    );
     stages.push(await currentStage("read", fixture));
     expect((await agentRootWindow(thread.id, "b")).position).toBe(-1);
     windows.push(await frozenConversationWindow(context, seed.aliases));

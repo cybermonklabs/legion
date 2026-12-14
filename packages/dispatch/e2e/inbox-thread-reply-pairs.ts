@@ -236,12 +236,23 @@ async function installReadTiming(pages: readonly [Page, Page]): Promise<{
   };
 }
 
+/** The paths of the page's read-mark writes: a thread's mark, Mark all read, a document's last
+ *  read version and an agent session's state. A GET of any of them is a read, not a mark. */
 const READ_MARK_WRITES = [
-  "**/api/v1/me/threads/*/read",
-  "**/api/v1/me/inbox/read",
-  "**/api/v1/me/documents/*/read",
-  "**/api/v1/me/agents/*/state",
+  "^/api/v1/me/threads/[^/]+/read$",
+  "^/api/v1/me/inbox/read$",
+  "^/api/v1/me/documents/[^/]+/read$",
+  "^/api/v1/me/agents/[^/]+/state$",
 ];
+
+function isReadMarkWrite(method: string, url: string): boolean {
+  const path = new URL(url).pathname;
+  return (
+    method.toUpperCase() !== "GET" &&
+    READ_MARK_WRITES.some((pattern) => new RegExp(pattern).test(path))
+  );
+}
+
 /** The live event each reply change appends. A message reply appends message.answered, never
  *  message.created: an issue reply through createMessage with in_reply_to (api/messages.go) and an
  *  agent's reply through POST /api/v1/messages/{id}/reply (api/message_delivery.go), in both
@@ -305,12 +316,34 @@ function isThreadRead(thread: ParityThread): (url: URL) => boolean {
 }
 
 /** Leaves every read mark the page writes unanswered, so the reader's marks stay as seeded on
- *  both pages through every pair and neither page draws a refused mark's notice. */
+ *  both pages through every pair and neither page draws a refused mark's notice. The page's own
+ *  `fetch` holds each mark until its signal aborts, which is how a held request ends too; every
+ *  other call goes to the browser untouched. A `page.route` would instead pause every request of
+ *  the page in Playwright until the browser's UI thread, which also encodes each frame capture,
+ *  hands it over, so a slow capture on one side would delay that side's reads. */
 async function leaveReadMarksUnanswered(page: Page): Promise<void> {
-  for (const pattern of READ_MARK_WRITES)
-    await page.route(pattern, (route) => {
-      if (route.request().method() === "GET") return route.fallback();
+  await page.addInitScript((patterns) => {
+    const writes = patterns.map((pattern) => new RegExp(pattern));
+    const held: string[] = [];
+    Object.defineProperty(window, "__heldReadMarks", { value: held });
+    window.fetch = new Proxy(window.fetch, {
+      apply(target, receiver, args: Parameters<typeof fetch>) {
+        const [input, init] = args;
+        const request = input instanceof Request ? input : null;
+        const method = (init?.method ?? request?.method ?? "GET").toUpperCase();
+        const url = new URL(request?.url ?? String(input), location.href);
+        if (method === "GET" || !writes.some((write) => write.test(url.pathname)))
+          return Reflect.apply(target, receiver, args);
+        held.push(`${method} ${url.pathname}`);
+        const signal = init?.signal ?? request?.signal ?? null;
+        return new Promise<Response>((_, reject) => {
+          if (signal === null) return;
+          if (signal.aborted) reject(signal.reason);
+          else signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+      },
     });
+  }, READ_MARK_WRITES);
 }
 
 async function writeChange(
@@ -903,8 +936,16 @@ async function withReplyFixture<T>(
       await stages.run(`${name}/0/event-hold`, () => holdConversationEvents(pages[0])),
       await stages.run(`${name}/1/event-hold`, () => holdConversationEvents(pages[1])),
     ] as const;
-    for (const [side, page] of pages.entries())
-      await stages.run(`${name}/${side}/read-marks`, () => leaveReadMarksUnanswered(page));
+    const sentMarks: string[][] = [[], []];
+    for (const [side, page] of pages.entries()) {
+      page.on("request", (request) => {
+        if (isReadMarkWrite(request.method(), request.url()))
+          sentMarks[side].push(`${request.method()} ${new URL(request.url()).pathname}`);
+      });
+      // The negative control: without the hold, a page's read mark goes out and this row fails.
+      if (process.env.DISPATCH_E2E_THREAD_SEND_READ_MARKS !== "1")
+        await stages.run(`${name}/${side}/read-marks`, () => leaveReadMarksUnanswered(page));
+    }
     await Promise.all(pages.map((page) => observePairPage(page)));
     await Promise.all(
       pages.map((page, side) =>
@@ -939,6 +980,12 @@ async function withReplyFixture<T>(
         events,
       }),
     };
+    for (const [side, page] of pages.entries())
+      stages.observe(
+        `${name}/${side}/held-read-marks`,
+        await page.evaluate(() => Reflect.get(window, "__heldReadMarks") ?? null)
+      );
+    expect(sentMarks, "a read mark left a reply-pair page").toEqual([[], []]);
   } catch (error) {
     outcome = { error };
   } finally {

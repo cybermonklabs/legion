@@ -1454,11 +1454,15 @@ export async function holdComputedConversationRead(
 export async function holdAgentReadMark(page: Page): Promise<{
   arrived: Promise<unknown>;
   release: () => Promise<number>;
+  /** Removes the hold's route. While any route is installed, Playwright pauses every request of
+   *  the page until the browser's UI thread hands it over, behind each frame capture. */
+  stop: () => Promise<void>;
 }> {
   const ready = Promise.withResolvers<Route>();
   const release = Promise.withResolvers<void>();
   let armed = true;
-  await page.route(`**/api/v1/me/agents/${THREAD_SESSION.session_id}/state`, async (route) => {
+  const state = `**/api/v1/me/agents/${THREAD_SESSION.session_id}/state`;
+  const handler = async (route: Route) => {
     if (
       !armed ||
       route.request().method() !== "PUT" ||
@@ -1469,7 +1473,8 @@ export async function holdAgentReadMark(page: Page): Promise<{
     ready.resolve(route);
     await release.promise;
     await route.continue();
-  });
+  };
+  await page.route(state, handler);
   return {
     arrived: ready.promise.then((route) => route.request().postDataJSON() as unknown),
     release: async () => {
@@ -1480,6 +1485,7 @@ export async function holdAgentReadMark(page: Page): Promise<{
       expect(response.ok()).toBe(true);
       return Date.now();
     },
+    stop: () => page.unroute(state, handler),
   };
 }
 
