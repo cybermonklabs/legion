@@ -622,7 +622,7 @@ func TestReturnToNamesAnEarlierStep(t *testing.T) {
 // A tester's fail can arrive after a later version of the plan took its step off the task's line:
 // the owner stopped task a in testing and gave version 3, `implementer reviewer`, which started
 // the task again at its implementer. The fail is a report of a run the daemon ended without it
-// (leftItsPhase), and returnTo names no step of the task now, so it is refused 409 RETURN_REFUSED
+// (the workflow core's leftItsPhase), and returnTo names no step of the task now, so it is refused 409 RETURN_REFUSED
 // with what to send instead, and moves nothing, as every returnTo the task's steps cannot take
 // is. The same fail naming no step is then taken on the tester's own row and moves nothing. Before,
 // the walk's error answered the route 500 FACT_APPLY_FAILED at every retry of the same fail.

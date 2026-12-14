@@ -3,6 +3,8 @@ package workflowcore
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -118,14 +120,17 @@ func (c Core) owedOn(ctx context.Context, tx pgx.Tx, subject, task string, place
 	return owed{issue: issue, line: l, place: l.taskPlace(place)}, nil
 }
 
-// oweTask queues the start of the step f owes through the engine's start of a move's step
-// (Engine.StartStep), which composes the task from where the work stands, the report f carries and
-// the move's reason, raises the entry, opens the run and queues the start. The report is the row
-// the step before completed (handoffOf): for the return of a failed input, the attesting step's,
-// whose report also makes the reason (Engine.AttestationReport). The engine raises the entry by
-// its own rule, and starts nothing where the step waits for its agent or for the join of its task's
-// needs, which the core does not decide; the apply fails where the run the start opened is not the
-// one f owes (raised), since the core's wait names that run.
+// oweTask queues the start of the step f owes. Where the step moved its task into f's place, which
+// Save left to this carrier (deferMove), the start enters that place through the engine's own move
+// (Engine.EnterStep: the task's move, the status, the issue's write, and the start with all a move
+// into a phase starts beside it); else it starts the step where the task stands (Engine.StartStep).
+// Either composes the task from where the work stands, the report f carries and the move's reason,
+// raises the entry, opens the run and queues the start naming f. The report is the row the step
+// before completed (handoffOf): for the return of a failed input, the attesting step's, whose
+// report also makes the reason (Engine.AttestationReport). The engine raises the entry by its own
+// rule, and starts nothing where the step waits for its agent or for the join of its task's needs,
+// which the core does not decide; the apply fails where the run the start opened is not the one f
+// owes (raised), since the core's wait names that run.
 func (c Core) oweTask(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 	o := f.Owe
 	on, err := c.owedOn(ctx, tx, subject, o.Task, o.Place)
@@ -150,8 +155,18 @@ func (c Core) oweTask(ctx context.Context, tx pgx.Tx, subject string, f workflow
 		reason = fmt.Sprintf("task %s step %d failed input %s at %s: %s", o.Failed.Task, reported.place.Position, o.Failed.Input, o.Failed.Head,
 			c.flow.AttestationReport(on.issue, handoff))
 	}
+	enters := claimMove(ctx, o.Task, o.Place)
 	return queueStart(ctx, tx, func(ctx context.Context, tx pgx.Tx) error {
-		if err := c.flow.StartStep(ctx, tx, on.issue, o.Task, claim.Role(o.Role), handoff, from, o.MovedBack, reason, int64(f.ID)); err != nil {
+		issue, err := c.issue(ctx, tx, subject)
+		if err != nil {
+			return err
+		}
+		if enters {
+			err = c.flow.EnterStep(ctx, tx, issue, o.Task, on.place, on.line.phases[o.Place-1], handoff, o.MovedBack, reason, int64(f.ID))
+		} else {
+			err = c.flow.StartStep(ctx, tx, issue, o.Task, claim.Role(o.Role), handoff, from, o.MovedBack, reason, int64(f.ID))
+		}
+		if err != nil {
 			return err
 		}
 		return c.raised(ctx, tx, on, o)
@@ -343,15 +358,62 @@ func (c Core) join(ctx context.Context, tx pgx.Tx, subject string, j workflow.Jo
 type startsKey struct{}
 
 // starts is an apply's queue: each owed task's start the move that owes it has not yet named the
-// end of the run it left for, and each message told after it. owns says the apply opened the
-// engine's fact it settles.
+// end of the run it left for, and each message told after it; and each move of a task into a
+// running step Save left to the owe_task carrier that enters it, by task. owns says the apply
+// opened the engine's fact it settles.
 type starts struct {
 	owns   bool
 	queued []func(ctx context.Context, tx pgx.Tx) error
+	moves  map[string]deferred
+}
+
+// deferred is a move Save left to the owe_task carrier: the core's place of it, and the write Save
+// would make of it, which runStarts makes where no carrier entered the place.
+type deferred struct {
+	place int64
+	write func(ctx context.Context, tx pgx.Tx) error
 }
 
 func withStarts(ctx context.Context, owns bool) context.Context {
 	return context.WithValue(ctx, startsKey{}, &starts{owns: owns})
+}
+
+// deferMove leaves the move of task into place to the owe_task carrier that enters it, with write,
+// the write of the move where none does; false, leaving it to the caller, where ctx holds no queue.
+func deferMove(ctx context.Context, task string, place int64, write func(ctx context.Context, tx pgx.Tx) error) bool {
+	q, ok := ctx.Value(startsKey{}).(*starts)
+	if !ok {
+		return false
+	}
+	if q.moves == nil {
+		q.moves = map[string]deferred{}
+	}
+	q.moves[task] = deferred{place: place, write: write}
+	return true
+}
+
+// claimMove takes the move of task into place Save left, answering whether it did.
+func claimMove(ctx context.Context, task string, place int64) bool {
+	q, ok := ctx.Value(startsKey{}).(*starts)
+	if !ok {
+		return false
+	}
+	move, ok := q.moves[task]
+	if !ok || move.place != place {
+		return false
+	}
+	delete(q.moves, task)
+	return true
+}
+
+// deferredMove says whether Save left the move of task to a carrier this apply.
+func deferredMove(ctx context.Context, task string) bool {
+	q, ok := ctx.Value(startsKey{}).(*starts)
+	if !ok {
+		return false
+	}
+	_, ok = q.moves[task]
+	return ok
 }
 
 // afterStarts runs message now, or, behind the starts the apply has queued, after them.
@@ -373,11 +435,19 @@ func queueStart(ctx context.Context, tx pgx.Tx, start func(ctx context.Context, 
 	return nil
 }
 
-// runStarts runs the apply's queue in order and empties it.
+// runStarts writes each move Save left that no carrier claimed, in task order, then runs the
+// apply's queue in order and empties both.
 func runStarts(ctx context.Context, tx pgx.Tx) (*starts, error) {
 	q, ok := ctx.Value(startsKey{}).(*starts)
 	if !ok {
 		return &starts{}, nil
+	}
+	for _, task := range slices.Sorted(maps.Keys(q.moves)) {
+		move := q.moves[task]
+		delete(q.moves, task)
+		if err := move.write(ctx, tx); err != nil {
+			return q, err
+		}
 	}
 	for len(q.queued) > 0 {
 		start := q.queued[0]

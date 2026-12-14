@@ -7,7 +7,7 @@ package workflow
 // mergeForwardWorker, record.MergeForwardReaches); the landing of the merge tells that role it
 // landed. Its completion at the head the merge replaced is then refused
 // HANDOFF_HEAD_MERGED_FORWARD, naming the head the merge left, as a tester's is
-// (mergedForwardRefusal), so no step passes on code the issue no longer stands on. The control is
+// (the workflow core's mergedForwardRefusal), so no step passes on code the issue no longer stands on. The control is
 // the same task's tester step, whose tester, under an ask an earlier release made in testing (a
 // conflict no longer interrupts a tester's round), is told and refused the same way.
 //
