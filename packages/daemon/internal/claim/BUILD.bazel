@@ -7,12 +7,14 @@ go_library(
         "branch.go",
         "claim.go",
         "sessionwork.go",
+        "slotvolume.go",
         "token.go",
         "tree.go",
         "wire.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/claim",
     visibility = ["//packages/daemon:__subpackages__"],
+    deps = ["//packages/daemon/internal/fault"],
 )
 
 go_test(
