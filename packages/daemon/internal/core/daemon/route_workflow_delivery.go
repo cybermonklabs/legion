@@ -23,7 +23,17 @@ type WorkflowDeliveryState struct {
 	Notices  []WorkflowDeliveryNotice
 }
 
-const PartDelivery Part = "delivery"
+const (
+	PartDelivery Part = "delivery"
+	PartRoute    Part = "route"
+)
+
+const RefuseExternalNoticeCarried = "refuse_external_notice_carried"
+
+type WorkflowDeliveryRefusal struct {
+	Kind string
+	Ref  ID
+}
 
 type WorkflowDeliveryEvent struct {
 	Part     Part
@@ -43,6 +53,7 @@ type WorkflowDeliveryEffect struct {
 	Part     Part
 	Workflow WorkflowEffect
 	Delivery delivery.Effect
+	Route    WorkflowDeliveryRefusal
 }
 
 // StepWorkflowDelivery routes a workflow stop through delivery. The workflow stop remains an
@@ -52,6 +63,12 @@ func StepWorkflowDelivery(l Limits, dl delivery.Limits, s WorkflowDeliveryState,
 	r := &workflowDeliveryRouting{limits: l, deliveryLimits: dl, state: s}
 	switch e.Part {
 	case PartWorkflow, PartTable:
+		if e.Workflow.Part == PartTable && e.Workflow.Table.Kind == TableNoticeCarried {
+			r.effects = append(r.effects, WorkflowDeliveryEffect{Part: PartRoute, Route: WorkflowDeliveryRefusal{
+				Kind: RefuseExternalNoticeCarried, Ref: e.Workflow.Table.Ref,
+			}})
+			break
+		}
 		r.workflow(e.Workflow)
 	case PartDelivery:
 		r.delivery(e.Delivery)
@@ -108,10 +125,16 @@ func (r *workflowDeliveryRouting) delivery(e delivery.Event) {
 			continue
 		}
 		ref := r.state.Notices[index].Ref
+		if !slices.ContainsFunc(r.state.Workflow.Table.Entries, func(entry Entry) bool { return entry.ID == ref }) {
+			continue
+		}
+		r.workflow(WorkflowTableEvent(NoticeCarriedEvent(core.Time(e.At), ref)))
+		if slices.ContainsFunc(r.state.Workflow.Table.Entries, func(entry Entry) bool { return entry.ID == ref }) {
+			continue
+		}
 		r.state.Notices = slices.Delete(slices.Clone(r.state.Notices), index, index+1)
 		if len(r.state.Notices) == 0 {
 			r.state.Notices = nil
 		}
-		r.workflow(WorkflowTableEvent(NoticeCarriedEvent(core.Time(e.At), ref)))
 	}
 }
