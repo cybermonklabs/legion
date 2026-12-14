@@ -113,7 +113,9 @@ func (r *waitRig) read(issue string, answer record.CheckReadAnswer) {
 
 // runQueuedRead runs issue's queued read of its checks as the close_read executor does (the
 // daemon's closeRead): the row finishes, and the read's generation is the issue's when the read
-// begins, not the row's, and its time the clock's.
+// begins, not the row's, and its time the clock's. This package cannot run the executor, whose
+// package imports it, so the daemon's TestAWithdrawnHeldChangeEndsAtTheReadItsRecoveryQueued runs
+// the executor itself on a held change's recovery read.
 func (r *waitRig) runQueuedRead(issue string, answer record.CheckReadAnswer) intake.Result {
 	r.t.Helper()
 	generation := r.issue(issue).Generation
