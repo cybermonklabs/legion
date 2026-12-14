@@ -16,6 +16,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -268,9 +269,12 @@ func TestACreateOfABucketThereAtOtherCopiesNamesThem(t *testing.T) {
 // mirror of another stream in place of its subjects; and a field the create sets that no row above
 // names, each named by its JSON name: rollups refused and deletes allowed, a cap on its messages, a
 // cap on its consumers with another duplicate window, and a sealed stream, which takes no write.
-// The bucket is left as it is. The session bucket's maximum age is the one exception: the
-// listeners set it from ENVOY_SESSION_MAX_AGE on the running bucket, so another age there is its
-// own and the bucket is present. No proof runs.
+// A stream that persists its writes asynchronously at one copy, which can lose a write it
+// acknowledged, is named too: persist_mode is a field nats.go's legacy configuration does not
+// hold, so the run reads the stream as the server answers it (bus.ServedStreamConfig). The bucket
+// is left as it is. The session bucket's maximum age is the one exception: the listeners set it
+// from ENVOY_SESSION_MAX_AGE on the running bucket, so another age there is its own and the bucket
+// is present. No proof runs.
 func TestACreateOfABucketThereWithAnotherConfigurationNamesIt(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	for _, c := range []struct {
@@ -281,7 +285,7 @@ func TestACreateOfABucketThereWithAnotherConfigurationNamesIt(t *testing.T) {
 		code   int
 		says   []string
 		// stream, when set, makes the bucket's stream in place of nats.go's create of the bucket.
-		stream func(natsgo.JetStreamContext, string) error
+		stream func(*natsgo.Conn, natsgo.JetStreamContext, string) error
 	}{
 		{"another history and max age", bus.KnownSessionBucket, func(config *natsgo.KeyValueConfig) { config.History, config.TTL = 2, time.Hour }, nil,
 			1, []string{"history 2, want 1", fmt.Sprintf("max age 1h0m0s, want %s", bus.KnownSessionBucketMaxAge)}, nil},
@@ -300,7 +304,7 @@ func TestACreateOfABucketThereWithAnotherConfigurationNamesIt(t *testing.T) {
 		}, 1, []string{"republish $KV." + bus.CIStateBucket + ".> to envoy_republished.>, want none"}, nil},
 		{"a mirror in place of its subjects", bus.InterestBucket, nil, nil,
 			1, []string{"mirror envoy_origin, want none", "subjects none, want $KV." + bus.InterestBucket + ".>"},
-			func(js natsgo.JetStreamContext, bucket string) error {
+			func(_ *natsgo.Conn, js natsgo.JetStreamContext, bucket string) error {
 				if _, err := js.AddStream(&natsgo.StreamConfig{Name: "envoy_origin", Subjects: []string{"envoy_origin.>"}}); err != nil {
 					return err
 				}
@@ -311,7 +315,7 @@ func TestACreateOfABucketThereWithAnotherConfigurationNamesIt(t *testing.T) {
 			}},
 		{"rollups refused and deletes allowed", bus.KnownSessionBucket, nil, nil,
 			1, []string{"allow_rollup_hdrs false, want true", "deny_delete false, want true"},
-			func(js natsgo.JetStreamContext, bucket string) error {
+			func(_ *natsgo.Conn, js natsgo.JetStreamContext, bucket string) error {
 				stream, _ := bus.CopiedBucketStreamConfig(bucket, 1, "2.15.1")
 				stream.AllowRollup, stream.DenyDelete = false, false
 				_, err := js.AddStream(&stream)
@@ -319,7 +323,7 @@ func TestACreateOfABucketThereWithAnotherConfigurationNamesIt(t *testing.T) {
 			}},
 		{"a cap on its messages", bus.RoleClaimBucket, nil, nil,
 			1, []string{"max_msgs 1000, want -1"},
-			func(js natsgo.JetStreamContext, bucket string) error {
+			func(_ *natsgo.Conn, js natsgo.JetStreamContext, bucket string) error {
 				stream, _ := bus.CopiedBucketStreamConfig(bucket, 1, "2.15.1")
 				stream.MaxMsgs = 1000
 				_, err := js.AddStream(&stream)
@@ -327,7 +331,7 @@ func TestACreateOfABucketThereWithAnotherConfigurationNamesIt(t *testing.T) {
 			}},
 		{"a cap on its consumers and another duplicate window", bus.CIStateBucket, nil, nil,
 			1, []string{"max_consumers 5, want -1", "duplicate_window 1s, want 2m0s"},
-			func(js natsgo.JetStreamContext, bucket string) error {
+			func(_ *natsgo.Conn, js natsgo.JetStreamContext, bucket string) error {
 				stream, _ := bus.CopiedBucketStreamConfig(bucket, 1, "2.15.1")
 				stream.MaxConsumers, stream.Duplicates = 5, time.Second
 				_, err := js.AddStream(&stream)
@@ -335,15 +339,32 @@ func TestACreateOfABucketThereWithAnotherConfigurationNamesIt(t *testing.T) {
 			}},
 		{"a sealed stream", bus.InterestBucket, nil, func(config *natsgo.StreamConfig) { config.Sealed = true },
 			1, []string{"sealed true, want false"}, nil},
+		{"its writes persisted asynchronously at one copy", bus.KnownSessionBucket, nil, nil,
+			1, []string{"persist_mode Async, want Default"},
+			func(conn *natsgo.Conn, _ natsgo.JetStreamContext, bucket string) error {
+				js, err := jetstream.New(conn)
+				if err != nil {
+					return err
+				}
+				legacy, _ := bus.CopiedBucketStreamConfig(bucket, 1, "2.15.1")
+				stream, err := asServed(legacy)
+				if err != nil {
+					return err
+				}
+				stream.PersistMode = jetstream.AsyncPersistMode
+				_, err = js.CreateStream(context.Background(), stream)
+				return err
+			}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			uri, js := server(t)
+			_, uri := testnats.Start(t)
+			conn, js := jetStream(t, uri)
 			config, _ := bus.CopiedBucketConfig(c.bucket, 1)
 			if c.change != nil {
 				c.change(&config)
 			}
 			if c.stream != nil {
-				if err := c.stream(js, c.bucket); err != nil {
+				if err := c.stream(conn, js, c.bucket); err != nil {
 					t.Fatalf("make the bucket's stream: %v", err)
 				}
 			} else if _, err := js.CreateKeyValue(&config); err != nil {
@@ -371,14 +392,16 @@ func TestACreateOfABucketThereWithAnotherConfigurationNamesIt(t *testing.T) {
 	}
 }
 
-// bucketDifferences names every field of a bucket's stream but the two it leaves out by name: each
-// field of nats.StreamConfig set to another value than the stream create makes gives one
-// difference, named in differenceNames' words or by its JSON name, so a comparison of a picked list
-// of fields fails on the first field it leaves out. The session bucket's maximum age gives none,
-// and of the metadata only a key nats-server writes itself (_nats.) gives none: a key of the
-// bucket's own, beside the server's, is named.
+// bucketDifferences names every field of a bucket's stream as the server answers it but the two it
+// leaves out by name: each field of jetstream.StreamConfig, which holds every field nats-server
+// 2.15 answers (persist_mode, allow_atomic and the others nats.go's legacy configuration drops
+// among them), set to another value than the stream create makes gives one difference, named in
+// differenceNames' words or by its JSON name. So a comparison of a picked list of fields, or of
+// the legacy configuration, fails on the first field it leaves out. The session bucket's maximum
+// age gives none, and of the metadata only a key nats-server writes itself (_nats.) gives none: a
+// key of the bucket's own, beside the server's, is named.
 func TestBucketDifferencesNamesEveryFieldButTheTwoLeftOut(t *testing.T) {
-	want, _ := bus.CopiedBucketStreamConfig(bus.KnownSessionBucket, 1, "2.15.1")
+	want := servedStream(t, bus.KnownSessionBucket)
 	names := map[string]string{}
 	for _, named := range differenceNames {
 		names[named.field] = named.name
@@ -400,26 +423,41 @@ func TestBucketDifferencesNamesEveryFieldButTheTwoLeftOut(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		bucket string
-		change func(*natsgo.StreamConfig)
+		change func(*jetstream.StreamConfig)
 		want   []string
 	}{
-		{"the session bucket's maximum age", bus.SessionBucket, func(stream *natsgo.StreamConfig) { stream.MaxAge = time.Hour }, nil},
-		{"another bucket's maximum age", bus.KnownSessionBucket, func(stream *natsgo.StreamConfig) { stream.MaxAge = time.Hour },
+		{"the session bucket's maximum age", bus.SessionBucket, func(stream *jetstream.StreamConfig) { stream.MaxAge = time.Hour }, nil},
+		{"another bucket's maximum age", bus.KnownSessionBucket, func(stream *jetstream.StreamConfig) { stream.MaxAge = time.Hour },
 			[]string{fmt.Sprintf("max age 1h0m0s, want %s", bus.KnownSessionBucketMaxAge)}},
-		{"the keys nats-server writes", bus.KnownSessionBucket, func(stream *natsgo.StreamConfig) {
+		{"the keys nats-server writes", bus.KnownSessionBucket, func(stream *jetstream.StreamConfig) {
 			stream.Metadata = map[string]string{"_nats.level": "5", "_nats.req.level": "0", "_nats.ver": "2.15.3"}
 		}, nil},
-		{"a key of its own beside the server's", bus.KnownSessionBucket, func(stream *natsgo.StreamConfig) {
+		{"a key of its own beside the server's", bus.KnownSessionBucket, func(stream *jetstream.StreamConfig) {
 			stream.Metadata = map[string]string{"_nats.level": "5", "owner": "operator"}
 		}, []string{"metadata map[owner:operator], want map[]"}},
 	} {
-		want, _ := bus.CopiedBucketStreamConfig(c.bucket, 1, "2.15.1")
+		want := servedStream(t, c.bucket)
 		have := want
 		c.change(&have)
 		if differences := bucketDifferences(c.bucket, have, want); !slices.Equal(differences, c.want) {
 			t.Errorf("%s: differences %q, want %q", c.name, differences, c.want)
 		}
 	}
+}
+
+// servedStream is the stream a create of bucket at one copy makes, as the server answers it
+// (asServed).
+func servedStream(t *testing.T, bucket string) jetstream.StreamConfig {
+	t.Helper()
+	stream, ok := bus.CopiedBucketStreamConfig(bucket, 1, "2.15.1")
+	if !ok {
+		t.Fatalf("%s is no copied bucket", bucket)
+	}
+	served, err := asServed(stream)
+	if err != nil {
+		t.Fatalf("read %s's stream as the server answers it: %v", bucket, err)
+	}
+	return served
 }
 
 // otherValue is a value of v's type other than v: a number one more, the other bool, a longer text,

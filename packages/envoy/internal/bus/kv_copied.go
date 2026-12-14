@@ -1,7 +1,9 @@
 package bus
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"runtime"
@@ -9,6 +11,7 @@ import (
 	"weak"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 )
 
 // fixtureConns are the connections a test fixture marked as its own (CreateCopiedBucketsOn), each
@@ -89,4 +92,59 @@ func CopiedBucketStreamConfig(bucket string, replicas int, serverVersion string)
 		return nats.StreamConfig{}, false
 	}
 	return *stream, true
+}
+
+// ServedStreamConfig reads stream's configuration as the server answers it: one STREAM.INFO on
+// conn, whose configuration is decoded whole into nats.go's jetstream.StreamConfig. The legacy
+// nats.StreamConfig a JetStream context's StreamInfo answers drops each field newer than it, such
+// as persist_mode, allow_atomic and allow_batched, where jetstream.StreamConfig holds every field
+// of nats-server 2.15's stream configuration. A field it does not hold either, as a server newer
+// than this build's nats.go can answer, fails the read naming the field rather than being dropped.
+// `envoy-infra buckets create` judges a bucket the server holds by it.
+//
+// It answers as a JetStream context of this package answers StreamInfo: nats.ErrStreamNotFound for
+// a stream the server does not hold, the server's *nats.APIError for any other refusal, a refusal
+// under the connection's grant as ErrPublishDenied when a client owns conn (refusedBy), and a
+// request made while conn reconnects as ErrReconnecting (namedOn). It ends with ctx, and at
+// RequestTimeout when ctx has no deadline.
+func ServedStreamConfig(ctx context.Context, conn *nats.Conn, stream string) (jetstream.StreamConfig, error) {
+	if _, bounded := ctx.Deadline(); !bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, RequestTimeout)
+		defer cancel()
+	}
+	subject := jsAPI("STREAM.INFO", stream)
+	return refusedBy(clientOwning(conn), []string{subject}, func() (jetstream.StreamConfig, error) {
+		answer, err := conn.RequestWithContext(ctx, subject, nil)
+		if err != nil {
+			return jetstream.StreamConfig{}, namedOn(ctx, conn, err)
+		}
+		return servedStreamConfig(answer.Data)
+	})
+}
+
+// servedStreamConfig is the configuration a STREAM.INFO answer holds, every field of it
+// (ServedStreamConfig), or the server's refusal: nats.ErrStreamNotFound for a stream it does not
+// hold, as nats.go's StreamInfo names it, and its *nats.APIError otherwise.
+func servedStreamConfig(answer []byte) (jetstream.StreamConfig, error) {
+	var reply struct {
+		Error  *nats.APIError  `json:"error"`
+		Config json.RawMessage `json:"config"`
+	}
+	if err := json.Unmarshal(answer, &reply); err != nil {
+		return jetstream.StreamConfig{}, err
+	}
+	if reply.Error != nil {
+		if errors.Is(reply.Error, nats.ErrStreamNotFound) {
+			return jetstream.StreamConfig{}, nats.ErrStreamNotFound
+		}
+		return jetstream.StreamConfig{}, reply.Error
+	}
+	decoder := json.NewDecoder(bytes.NewReader(reply.Config))
+	decoder.DisallowUnknownFields()
+	var config jetstream.StreamConfig
+	if err := decoder.Decode(&config); err != nil {
+		return jetstream.StreamConfig{}, fmt.Errorf("decode the stream's configuration with every field the server answers: %w", err)
+	}
+	return config, nil
 }

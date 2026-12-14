@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
@@ -412,5 +413,29 @@ func TestEveryCopiedBucketHasAStreamConfig(t *testing.T) {
 	}
 	if stream, ok := CopiedBucketStreamConfig("envoy_not_copied", 1, "2.15.1"); ok {
 		t.Errorf("CopiedBucketStreamConfig of a bucket no listener copies = %+v, want none", stream)
+	}
+}
+
+// A STREAM.INFO answer's configuration is read with every field the server answers
+// (ServedStreamConfig): fields newer than nats.go's legacy configuration, persist_mode and
+// allow_atomic, are held, and a field jetstream.StreamConfig does not hold, as a server newer than
+// this build's nats.go can answer, fails the read naming it rather than being dropped. A stream the
+// server does not hold is nats.ErrStreamNotFound, as nats.go's StreamInfo names it, and any other
+// refusal is the server's *nats.APIError.
+func TestAServedStreamConfigHoldsEveryFieldTheServerAnswers(t *testing.T) {
+	t.Parallel()
+	config, err := servedStreamConfig([]byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"KV_x","persist_mode":"async","allow_atomic":true}}`))
+	if err != nil || config.PersistMode != jetstream.AsyncPersistMode || !config.AllowAtomicPublish {
+		t.Errorf("a configuration with persist_mode async and allow_atomic = %+v, %v; want both held", config, err)
+	}
+	if config, err := servedStreamConfig([]byte(`{"config":{"name":"KV_x","allow_later":true}}`)); err == nil || !strings.Contains(err.Error(), `unknown field "allow_later"`) {
+		t.Errorf("a configuration with a field jetstream.StreamConfig does not hold = %+v, %v; want a failure naming allow_later", config, err)
+	}
+	if _, err := servedStreamConfig([]byte(`{"error":{"code":404,"err_code":10059,"description":"stream not found"}}`)); !errors.Is(err, nats.ErrStreamNotFound) {
+		t.Errorf("the answer for a stream the server does not hold = %v, want nats.ErrStreamNotFound", err)
+	}
+	var refusal *nats.APIError
+	if _, err := servedStreamConfig([]byte(`{"error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`)); !errors.As(err, &refusal) || refusal.ErrorCode != 10008 {
+		t.Errorf("the answer of another refusal = %v, want the server's *nats.APIError", err)
 	}
 }

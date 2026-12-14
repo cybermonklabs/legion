@@ -86,6 +86,7 @@ import (
 	"unicode"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/infra/internal/flagerr"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -540,7 +541,7 @@ func createBuckets(ctx context.Context, stdout, stderr io.Writer, conn *nats.Con
 	}
 	var absent, differ []string
 	for _, bucket := range buckets {
-		missing, differences, err := judgeBucket(ctx, stderr, deadline, js, version, bucket, replicas)
+		missing, differences, err := judgeBucket(ctx, stderr, deadline, conn, version, bucket, replicas)
 		switch {
 		case ctx.Err() != nil:
 			return stopped(ctx, stderr)
@@ -609,7 +610,7 @@ func createBuckets(ctx context.Context, stdout, stderr io.Writer, conn *nats.Con
 		if errors.Is(err, bus.ErrStreamCreateSent) {
 			maker, made = "was there after this run sent a create whose answer was lost", " after this run sent a create whose answer was lost"
 		}
-		missing, differences, readErr := judgeMadeBucket(ctx, stderr, deadline, js, version, bucket, replicas)
+		missing, differences, readErr := judgeMadeBucket(ctx, stderr, deadline, conn, version, bucket, replicas)
 		switch {
 		case ctx.Err() != nil:
 			return stopped(ctx, stderr)
@@ -684,15 +685,17 @@ func untilGranted[T any](ctx context.Context, stderr io.Writer, deadline time.Ti
 // judgeBucket reads bucket's stream and reports whether the server holds it, and when it does, each
 // way it differs from the stream the bucket's create makes at replicas copies on a server reporting
 // version: bus.CopiedBucketStreamConfig, the configuration the listeners' bus declares for the
-// bucket made into its stream as nats.go makes it (bucketDifferences). A read the server refuses
-// under the connection's grant is sent again until deadline (untilGranted). A read answering
-// anything else but "not found" is an error naming the bucket. Each read ends with ctx, and at
-// the bus's request bound (bus.RequestTimeout) within it.
-func judgeBucket(ctx context.Context, stderr io.Writer, deadline time.Time, js nats.JetStreamContext, version, bucket string, replicas int) (missing bool, differences []string, err error) {
-	info, err := untilGranted(ctx, stderr, deadline, "read KV_"+bucket, func() (*nats.StreamInfo, error) {
+// bucket made into its stream as nats.go makes it (bucketDifferences). Both are compared as the
+// server answers a stream's configuration, every field of it: the read is bus.ServedStreamConfig,
+// and the create's stream is read the same way (asServed). A read the server refuses under the
+// connection's grant is sent again until deadline (untilGranted). A read answering anything else
+// but "not found" is an error naming the bucket. Each read ends with ctx, and at the bus's request
+// bound (bus.RequestTimeout) within it.
+func judgeBucket(ctx context.Context, stderr io.Writer, deadline time.Time, conn *nats.Conn, version, bucket string, replicas int) (missing bool, differences []string, err error) {
+	have, err := untilGranted(ctx, stderr, deadline, "read KV_"+bucket, func() (jetstream.StreamConfig, error) {
 		read, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
 		defer cancel()
-		return js.StreamInfo("KV_"+bucket, nats.Context(read))
+		return bus.ServedStreamConfig(read, conn, "KV_"+bucket)
 	})
 	if errors.Is(err, nats.ErrStreamNotFound) {
 		return true, nil, nil
@@ -700,11 +703,28 @@ func judgeBucket(ctx context.Context, stderr io.Writer, deadline time.Time, js n
 	if err != nil {
 		return false, nil, fmt.Errorf("read %s: %w", bucket, err)
 	}
-	want, ok := bus.CopiedBucketStreamConfig(bucket, replicas, version)
+	stream, ok := bus.CopiedBucketStreamConfig(bucket, replicas, version)
 	if !ok {
 		return false, nil, fmt.Errorf("read %s: no copied bucket's stream", bucket)
 	}
-	return false, bucketDifferences(bucket, info.Config, want), nil
+	want, err := asServed(stream)
+	if err != nil {
+		return false, nil, fmt.Errorf("read %s: %w", bucket, err)
+	}
+	return false, bucketDifferences(bucket, have, want), nil
+}
+
+// asServed is stream, a configuration nats.go's legacy API sends, as the server answers it: the
+// JSON nats.go sends for it, read into jetstream.StreamConfig. Each field the legacy type does not
+// hold is then its zero value, as it is on a stream that create made, since create sends none of
+// them.
+func asServed(stream nats.StreamConfig) (jetstream.StreamConfig, error) {
+	sent, err := json.Marshal(stream)
+	if err != nil {
+		return jetstream.StreamConfig{}, err
+	}
+	var served jetstream.StreamConfig
+	return served, json.Unmarshal(sent, &served)
 }
 
 // appliedRetry is how often judgeMadeBucket reads a bucket again while the member answering
@@ -717,9 +737,9 @@ const appliedRetry = 100 * time.Millisecond
 // jsStreamInfoRequest, where a new group's preferred member answers from the streams it holds), so
 // a read that reports the bucket missing is sent again every appliedRetry until deadline, the
 // run's bound on a refused read, or until ctx ends. A bucket still missing then is reported missing.
-func judgeMadeBucket(ctx context.Context, stderr io.Writer, deadline time.Time, js nats.JetStreamContext, version, bucket string, replicas int) (missing bool, differences []string, err error) {
+func judgeMadeBucket(ctx context.Context, stderr io.Writer, deadline time.Time, conn *nats.Conn, version, bucket string, replicas int) (missing bool, differences []string, err error) {
 	for {
-		missing, differences, err = judgeBucket(ctx, stderr, deadline, js, version, bucket, replicas)
+		missing, differences, err = judgeBucket(ctx, stderr, deadline, conn, version, bucket, replicas)
 		if err != nil || !missing || !time.Now().Add(appliedRetry).Before(deadline) {
 			return missing, differences, err
 		}
@@ -733,16 +753,18 @@ func judgeMadeBucket(ctx context.Context, stderr io.Writer, deadline time.Time, 
 
 // bucketDifferences names each way have, the stream of bucket the server holds, differs from want,
 // the stream its create makes (bus.CopiedBucketStreamConfig, a copy of nats.go@v1.55.0
-// kv.go:437-523, CreateKeyValue). It compares every field of the configuration, so a field that no
-// one listed still refuses a bucket: a sealed stream takes no write, another retention deletes a
-// value once it is consumed, and a cap on its messages refuses writes once full. Two values are
-// left out, each because it is not the bucket's own configuration: the session bucket's maximum
-// age, which the listeners set on the running bucket from ENVOY_SESSION_MAX_AGE
-// (bus.SetKeyValueMaxAge, internal/session), so a deployment that sets that variable holds the
-// bucket at another age than the one it was made with; and the metadata nats-server writes on
-// every stream itself (serverMetadataPrefix). A field differenceNames lists is named in its words,
-// first and in that order; any other is named by its JSON name.
-func bucketDifferences(bucket string, have, want nats.StreamConfig) []string {
+// kv.go:437-523, CreateKeyValue), both as the server answers a stream's configuration
+// (judgeBucket). It compares every field of that configuration, so a field that no one listed
+// still refuses a bucket: a sealed stream takes no write, another retention deletes a value once
+// it is consumed, a cap on its messages refuses writes once full, and a stream that persists its
+// writes asynchronously can lose one it acknowledged. Two values are left out, each because it is
+// not the bucket's own configuration: the session bucket's maximum age, which the listeners set on
+// the running bucket from ENVOY_SESSION_MAX_AGE (bus.SetKeyValueMaxAge, internal/session), so a
+// deployment that sets that variable holds the bucket at another age than the one it was made
+// with; and the metadata nats-server writes on every stream itself (serverMetadataPrefix). A field
+// differenceNames lists is named in its words, first and in that order; any other is named by its
+// JSON name.
+func bucketDifferences(bucket string, have, want jetstream.StreamConfig) []string {
 	if bucket == bus.SessionBucket {
 		have.MaxAge = want.MaxAge
 	}
@@ -827,11 +849,11 @@ func shownField(field reflect.Value) string {
 	switch value := field.Interface().(type) {
 	case []string:
 		return listed(value)
-	case *nats.StreamSource:
+	case *jetstream.StreamSource:
 		return sourcesNamed(value)
-	case []*nats.StreamSource:
+	case []*jetstream.StreamSource:
 		return sourcesNamed(value...)
-	case *nats.RePublish:
+	case *jetstream.RePublish:
 		return republished(value)
 	}
 	if field.Kind() == reflect.Pointer {
@@ -853,7 +875,7 @@ func listed(subjects []string) string {
 
 // sourcesNamed is the streams a mirror or sources name, as a difference names them: each stream's
 // name, joined by commas, or "none".
-func sourcesNamed(sources ...*nats.StreamSource) string {
+func sourcesNamed(sources ...*jetstream.StreamSource) string {
 	var names []string
 	for _, source := range sources {
 		if source != nil {
@@ -865,7 +887,7 @@ func sourcesNamed(sources ...*nats.StreamSource) string {
 
 // republished is a stream's republish as a difference names it: the subjects it republishes and
 // where to, or "none".
-func republished(republish *nats.RePublish) string {
+func republished(republish *jetstream.RePublish) string {
 	if republish == nil {
 		return "none"
 	}
