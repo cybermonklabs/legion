@@ -1,9 +1,11 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -21,19 +25,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/privacy"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/runtime/placement"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
-
-const transitionPrivateNamespace = "legion-legion"
 
 type transitionConfirmation struct {
 	returning bool
@@ -58,6 +58,13 @@ func (b *transitionBoard) set(state dispatch.PrivacyState, since *time.Time, fen
 		}
 	} else if state == dispatch.PrivacyPublic {
 		p.PublicSince = since
+		if since != nil && b.state.State == dispatch.PrivacyPublic && b.state.PublicSince != nil && b.state.PublicSince.Equal(*since) {
+			for _, proof := range b.state.ReturnConfirmations {
+				if proof.Stopper == "daemon" && proof.PublicSince.Equal(*since) {
+					p.ReturnConfirmations = append(p.ReturnConfirmations, proof)
+				}
+			}
+		}
 		if since != nil && fenced {
 			p.ReturnConfirmations = append(p.ReturnConfirmations, dispatch.PrivacyReturnConfirmation{Stopper: "store-fence", PublicSince: *since, ConfirmedAt: time.Now()})
 		}
@@ -116,6 +123,11 @@ func (b *transitionBoard) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 	}
 	b.confirmed = append(b.confirmed, transitionConfirmation{returning, *got})
+	if returning {
+		b.state.ReturnConfirmations = append(b.state.ReturnConfirmations, dispatch.PrivacyReturnConfirmation{Stopper: "daemon", PublicSince: *got, ConfirmedAt: time.Now()})
+	} else {
+		b.state.Confirmations = append(b.state.Confirmations, dispatch.PrivacyConfirmation{Stopper: "daemon", ClosingSince: *got, ConfirmedAt: time.Now()})
+	}
 	w.WriteHeader(200)
 }
 func (b *transitionBoard) confirmations() []transitionConfirmation {
@@ -161,13 +173,14 @@ type transitionRig struct {
 	board                   *transitionBoard
 	client                  *dispatch.HTTPClient
 	gate                    *privacy.Gate
-	router                  *placement.Runtime
-	public, private         *sandbox.Runtime
+	runtime                 *sandbox.Runtime
 	publicPods, privatePods *idleRigPods
 	listener                *stream.Listener
 	mu                      sync.Mutex
 	dirs                    map[string]string
-	publicOptions           sandbox.Options
+	probes                  map[string]privacy.Login
+	secretWrites            [][]byte
+	options                 sandbox.Options
 	prompt                  runtime.PromptParts
 	store                   *transitionStore
 	conns                   *fake.Conns
@@ -189,30 +202,35 @@ func newTransitionRig(t *testing.T, state dispatch.PrivacyState, since *time.Tim
 	r := newPlacementRig(t, "LEGION", board, edit...)
 	r.board = board
 	board.beforeConfirm = func(returning bool) error {
-		namespace := sandboxNamespace
+		old := privacy.LoginPublic
 		if returning {
-			namespace = transitionPrivateNamespace
+			old = privacy.LoginPrivate
 		}
 		r.api.mu.Lock()
 		defer r.api.mu.Unlock()
 		for _, resource := range []string{"sandboxes", "pods"} {
 			for _, object := range r.api.objects[resource] {
-				meta, _ := object["metadata"].(map[string]any)
-				if meta["namespace"] == namespace {
-					t.Errorf("daemon confirmed while an API-server %s object remained in %s", resource, namespace)
-					return fmt.Errorf("old placement remains")
+				login := transitionObjectLogin(t, object)
+				if login == old || login == privacy.LoginUnknown {
+					t.Errorf("daemon confirmed while an API-server %s object retained its %s login", resource, login)
+					return fmt.Errorf("old or unknown login remains")
 				}
 			}
 		}
 		return nil
 	}
+	if state == dispatch.PrivacyPublic && since != nil && fenced {
+		empty, err := r.runtime.PlacementEmpty(r.ctx, true, func(ctx context.Context) error {
+			return r.client.ConfirmReturn(ctx, "LEGION", *since)
+		})
+		if err != nil || !empty {
+			t.Fatalf("confirm the initial empty return: empty=%t error=%v", empty, err)
+		}
+		r.gate.Refresh(r.ctx)
+	}
 	return r
 }
 
-// newPlacementRig is the placement rig of the gate of project, which reads the Dispatch board
-// serves with the daemon's own credential: the issue-sandbox API, both placements' real Sandbox
-// runtimes, the router over them and a real launcher for each role of every pod the API reports
-// Ready. The gate has no repository reads until its caller gives it some.
 func newPlacementRig(t *testing.T, project string, board http.Handler, edit ...func(*sandbox.Options)) *transitionRig {
 	t.Helper()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
@@ -221,34 +239,71 @@ func newPlacementRig(t *testing.T, project string, board http.Handler, edit ...f
 	dispatchServer := httptest.NewServer(board)
 	t.Cleanup(dispatchServer.Close)
 	r.client = dispatch.New(dispatchServer.URL, dispatch.BearerTransport("own-daemon", dispatchServer.Client().Transport))
-	r.gate = privacy.New(project, r.client, privacy.Options{})
-	if read := r.gate.Refresh(ctx); read.Err != nil {
-		t.Fatal(read.Err)
-	}
 	listener, err := stream.Listen(ctx, "tcp://127.0.0.1:0", nil, stream.Options{RPCTimeout: time.Minute, Log: quietLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	apiURL := r.api.serve(t)
+	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if strings.Contains(req.URL.Path, "/secrets") && (req.Method == http.MethodPost || req.Method == http.MethodPut || req.Method == http.MethodPatch) {
+			body, err := io.ReadAll(req.Body)
+			if err != nil {
+				t.Errorf("record the Secret write: %v", err)
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			req.Body.Close()
+			req.Body = io.NopCloser(bytes.NewReader(body))
+			r.mu.Lock()
+			r.secretWrites = append(r.secretWrites, body)
+			r.mu.Unlock()
+		}
+		r.api.ServeHTTP(w, req)
+	}))
+	t.Cleanup(apiServer.Close)
+	apiURL := apiServer.URL
+	r.api.url = apiURL
 	r.cfg = kubernetesConfig(t, apiURL)
 	r.listener = listener
 	r.cfg.Project = "LEGION"
 	r.cfg.DispatchTokenBroker = true
-	r.cfg.Runtime.Kubernetes.PrivatePlacement = &config.PrivatePlacement{Namespace: transitionPrivateNamespace, Pod: config.PodConfig{ServiceAccount: "private-worker", ControllerServiceAccount: "private-controller"}}
+	r.cfg.Runtime.Kubernetes.PrivateSessionDSNClass = "private-login"
+	r.cfg.Runtime.Kubernetes.PrivateSessionDSNFile = "/daemon/private/OMP_SESSION_SQL_DSN"
 	p := newIdleRigPods(t, func(string, string) (string, bool, bool) { return listener.Addr(), false, true }, ompsessions.Database{}, nil)
 	q := newIdleRigPods(t, func(string, string) (string, bool, bool) { return listener.Addr(), false, true }, ompsessions.Database{}, nil)
-	q.configure = func(_, _ string, cfg *launcher.Config) { cfg.Placement = "private" }
 	r.publicPods, r.privatePods = p, q
 	podsFor := func(pod string) *idleRigPods {
-		ns, _ := kubeObjectIdentity(pod)
-		if ns == transitionPrivateNamespace {
+		object := r.api.sandbox(pod)
+		if object != nil && transitionObjectLogin(t, object) == privacy.LoginPrivate {
 			return q
 		}
 		return p
 	}
 	r.api.onSecret = func(pod, slot string, data map[string][]byte) { podsFor(pod).project(pod, slot, data) }
-	r.api.onPodGone = func(pod string) { podsFor(pod).podGone(pod) }
+	recordProbe := func(pod string) {
+		_, name := kubeObjectIdentity(pod)
+		if !strings.HasPrefix(name, "legion-probe-") {
+			return
+		}
+		r.api.mu.Lock()
+		object := r.api.objects["pods"][pod]
+		if object != nil {
+			object = kubeClone(object)
+		}
+		r.api.mu.Unlock()
+		if object == nil {
+			return
+		}
+		login := transitionObjectLogin(t, object)
+		r.mu.Lock()
+		if r.probes == nil {
+			r.probes = map[string]privacy.Login{}
+		}
+		r.probes[pod] = login
+		r.mu.Unlock()
+	}
+	r.api.onPodGone = func(pod string) { recordProbe(pod); p.podGone(pod); q.podGone(pod) }
 	r.api.onPodReady = func(pod, uid string, roles map[string]string) {
+		recordProbe(pod)
 		podsFor(pod).podReady(pod, uid, roles, func(role, dir string, _ *idleRigPodProcesses) { r.mu.Lock(); r.dirs[pod+"/"+role] = dir; r.mu.Unlock() })
 	}
 	opts := issueSandboxOptions(t, r.store, quietLogger())
@@ -256,7 +311,8 @@ func newPlacementRig(t *testing.T, project string, board http.Handler, edit ...f
 	opts.Conns, opts.StreamURL = r.conns, listener.Addr()
 	opts.Pod.ServiceAccount, opts.Pod.ControllerServiceAccount = "public-worker", "public-controller"
 	opts.ProviderKeys = map[string]string{"OPENAI_API_KEY": "GATEWAY_KEY"}
-	opts.Privacy, opts.PlacementLock = r.gate, &sync.RWMutex{}
+	opts.PlacementLock = &sync.RWMutex{}
+	opts.PrivateSessionDSNClass = r.cfg.Runtime.Kubernetes.PrivateSessionDSNClass
 	opts.GitHubRefreshInterval = time.Hour
 	opts.GitHubBundles = appauth.BundlesOf(func(_ context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 		app, err := appauth.AppRoleFor(role, nil)
@@ -282,27 +338,24 @@ func newPlacementRig(t *testing.T, project string, board http.Handler, edit ...f
 	}
 	tools := t.TempDir()
 	opts.Tools.Legion = filepath.Join(tools, "legion")
-	if err := execfile.Write(opts.Tools.Legion, []byte("#!/bin/sh\nif [ -n \"$PLACEMENT_TEST_ENV_FILE\" ]; then printf '%s\\n' \"$OMP_SESSION_SQL_DSN_FILE\" > \"$PLACEMENT_TEST_ENV_FILE\"; fi\nexec sleep 600\n"), 0o755); err != nil {
+	if err := execfile.Write(opts.Tools.Legion, []byte("#!/bin/sh\nif [ -n \"$PLACEMENT_TEST_ENV_FILE\" ]; then printf '%s\\n' \"$OMP_SESSION_SQL_DSN_FILE\" > \"$PLACEMENT_TEST_ENV_FILE\"; printf '%s\\n%s\\n' \"$ENVOY_TOKEN\" \"$ENVOY_TOKEN_FILE\" > \"$PLACEMENT_TEST_ENV_FILE.bearer\"; fi\nexec sleep 600\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	opts.Agent = []string{"/bin/true"}
 	for _, configure := range edit {
 		configure(&opts)
 	}
-	r.publicOptions = opts
-	r.public, err = sandbox.New(ctx, sandboxRESTConfig(apiURL), opts)
+	r.gate = privacy.New(project, r.client, privacy.Options{PrivateLoginConfigured: opts.PrivateSessionDSNClass != "", Log: opts.Log})
+	if read := r.gate.Refresh(ctx); read.Err != nil {
+		t.Fatal(read.Err)
+	}
+	opts.Privacy = r.gate
+	r.options = opts
+	r.runtime, err = sandbox.New(ctx, sandboxRESTConfig(apiURL), opts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.private, err = sandbox.New(ctx, sandboxRESTConfig(apiURL), sandbox.PrivateOptions(opts, transitionPrivateNamespace, sandbox.Pod(r.cfg.Runtime.Kubernetes.PrivatePlacement.Pod)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.router, err = placement.New(r.public, r.private, r.gate)
-	if err != nil {
-		t.Fatal(err)
-	}
-	listener.SetLauncherResolver(r.router.LauncherResolver())
+	listener.SetLauncherResolver(r.runtime.LauncherResolver())
 	r.api.run(t)
 	t.Cleanup(func() { cancel(); p.stopAll(); q.stopAll(); r.api.requireServed(t) })
 	return r
@@ -320,7 +373,7 @@ func (r *transitionRig) spec(role claim.Role, generation uint64) runtime.SpawnSp
 		token = claim.Token("legion-legion-controller")
 	}
 	spec := runtime.SpawnSpec{Claim: token, Project: "legion", Issue: podUpdateIssue, Tree: podUpdateIssue, Role: role, Generation: generation, BootToken: fmt.Sprintf("boot-%s-%d", role, generation), Repository: ghrepo.MustParse(podUpdateRepo), DefaultBranch: "main", Prompt: r.prompt, Secrets: map[string]string{"ENVOY_TOKEN": "shared-envoy-sentinel", "NATS_NKEY_SEED": "shared-seed-sentinel"}}
-	spec.Env = map[string]string{"PLACEMENT_TEST_ENV_FILE": filepath.Join(filepath.Dir(r.publicOptions.Tools.Legion), fmt.Sprintf("env-%s-%d", role, generation))}
+	spec.Env = map[string]string{"PLACEMENT_TEST_ENV_FILE": filepath.Join(filepath.Dir(r.options.Tools.Legion), fmt.Sprintf("env-%s-%d", role, generation)), "ENVOY_TOKEN_FILE": "/shared/envoy-token"}
 	if role == claim.RoleController {
 		spec.Issue, spec.Tree = "", ""
 		spec.Repository = ghrepo.Repository{}
@@ -351,7 +404,7 @@ func (r *transitionRig) sessionPointer(role claim.Role, generation uint64) strin
 }
 func (r *transitionRig) launch(role claim.Role, generation uint64) runtime.Locator {
 	r.t.Helper()
-	loc, err := r.router.Spawn(r.ctx, r.spec(role, generation))
+	loc, err := r.runtime.Spawn(r.ctx, r.spec(role, generation))
 	if err != nil {
 		r.t.Fatalf("launch %s: %v\npublic launcher: %s\nprivate launcher: %s", role, err, r.publicPods.log(), r.privatePods.log())
 	}
@@ -365,7 +418,7 @@ func (r *transitionRig) round(loc runtime.Locator) *podUpdateRig {
 	role := readyWorker(claim.RoleReviewer)
 	role.locator = &loc
 	role.pod = loc.Sandbox.PodUID
-	got := newPodUpdateRigWith(r.t, podUpdateRigOptions{runtime: r.router, taskHold: privacyTaskHold(r.gate, r.cfg)}, role)
+	got := newPodUpdateRigWith(r.t, podUpdateRigOptions{runtime: r.runtime, taskHold: privacyTaskHold(r.gate, r.runtime)}, role)
 	got.s.cfg.Runtime, got.s.cfg.DispatchTokenBroker = r.cfg.Runtime, true
 	got.s.plan.privacy = r.gate
 	// The runtime validates the reviewer's stored process and connection before asking the
@@ -375,7 +428,7 @@ func (r *transitionRig) round(loc runtime.Locator) *podUpdateRig {
 	r.store.readClaims = got.st.Claims
 	r.store.mu.Unlock()
 	r.conns.Register(loc.Claim, got.workers[claim.RoleReviewer])
-	if work, err := r.router.WorkspaceWork(r.ctx, podUpdateIssue, claim.RoleReviewer); err != nil || work.HoldsWork() {
+	if work, err := r.runtime.WorkspaceWork(r.ctx, podUpdateIssue, claim.RoleReviewer); err != nil || work.HoldsWork() {
 		r.t.Fatalf("placement round requires a readable clean workspace: work=%+v error=%v", work, err)
 	}
 	return got
@@ -392,7 +445,7 @@ func (r *transitionRig) askAndEnd(round *podUpdateRig, loc runtime.Locator) {
 }
 func (r *transitionRig) readWork() runtime.WorkspaceWork {
 	r.t.Helper()
-	work, err := r.router.PodWorkspaceWork(r.ctx, podUpdateIssue, false)
+	work, err := r.runtime.PodWorkspaceWork(r.ctx, podUpdateIssue, false)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -423,4 +476,77 @@ func (r *transitionRig) push(run fixturegit.Runner, private bool) {
 	dir := r.workspace(private)
 	run.Run(dir, "jj", "git", "push", "--bookmark", "kept")
 	run.Run(dir, "jj", "new")
+}
+
+func transitionObjectLogin(t *testing.T, object map[string]any) privacy.Login {
+	t.Helper()
+	template := transitionObjectTemplate(t, object)
+	for _, volume := range template.Spec.Volumes {
+		if volume.Name == "private-session-dsn" && volume.CSI != nil {
+			return privacy.LoginPrivate
+		}
+		if volume.Secret != nil {
+			for _, item := range volume.Secret.Items {
+				if item.Path == ompsessions.DSNFileName {
+					return privacy.LoginPublic
+				}
+			}
+		}
+	}
+	for _, container := range template.Spec.Containers {
+		for _, arg := range container.Command {
+			if arg == "--session-instance" || strings.HasPrefix(arg, "--session-instance=") {
+				return privacy.LoginPublic
+			}
+		}
+		if len(container.Command) > 2 && container.Command[1] == "workspace-init" && container.Command[2] == "cache" {
+			return privacy.LoginNone
+		}
+	}
+	return privacy.LoginUnknown
+}
+
+func transitionObjectTemplate(t *testing.T, object map[string]any) corev1.PodTemplateSpec {
+	t.Helper()
+	if object == nil {
+		t.Fatal("the API holds no pod or Sandbox template")
+	}
+	input := object
+	if template, ok := object["spec"].(map[string]any)["podTemplate"].(map[string]any); ok {
+		input = template
+	}
+	body, err := json.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var template corev1.PodTemplateSpec
+	if err := json.Unmarshal(body, &template); err != nil {
+		t.Fatal(err)
+	}
+	return template
+}
+
+func (r *transitionRig) requireLogin(loc runtime.Locator, want privacy.Login) {
+	r.t.Helper()
+	if loc.Sandbox.Namespace != sandboxNamespace {
+		r.t.Fatalf("pod namespace = %s, want configured %s", loc.Sandbox.Namespace, sandboxNamespace)
+	}
+	testwait.Eventually(r.t, "the actual Pod to report its expected session login", func() bool {
+		return r.runtime.PodSessionLogin(*loc.Sandbox) == want
+	})
+}
+
+func (r *transitionRig) requireProbeLogin(want privacy.Login) {
+	r.t.Helper()
+	testwait.Eventually(r.t, "an actual image probe with the expected session login", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		for pod, login := range r.probes {
+			namespace, _ := kubeObjectIdentity(pod)
+			if namespace == sandboxNamespace && login == want {
+				return true
+			}
+		}
+		return false
+	})
 }

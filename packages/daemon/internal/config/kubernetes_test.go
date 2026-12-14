@@ -688,6 +688,98 @@ func TestLoadForValidationSettlesTheSessionStore(t *testing.T) {
 	}
 }
 
+func TestThePrivateLoginSetting(t *testing.T) {
+	t.Parallel()
+	const (
+		classKey     = "runtime.kubernetes.private_session_dsn_class"
+		fileKey      = "runtime.kubernetes.private_session_dsn_file"
+		classSetting = "    private_session_dsn_class: private-session-login\n"
+		podSetting   = "    pod: {service_account: legion-worker}\n"
+		privateDSN   = "postgres://private_session@db.internal.example:5432/sessions\n"
+	)
+	privateFile := filepath.Join(t.TempDir(), "OMP_SESSION_SQL_DSN")
+	if err := os.WriteFile(privateFile, []byte(privateDSN), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fileSetting := fmt.Sprintf("    private_session_dsn_file: %q\n", privateFile)
+	postgres := kubernetesFile + podSetting
+	cloudSQL := withSessionStore("    session_store: cloudsql-iam\n"+
+		"    session_database: {instance: example-project:us-central1:example-instance, name: legion_sessions, user: legion-sessions@example-project.iam}\n") + podSetting
+	wantPostgres := ompsessions.Store{Kind: ompsessions.StorePostgres, DSNSecret: "SESSION_DSN"}
+	wantCloudSQL := ompsessions.Store{Kind: ompsessions.StoreCloudSQLIAM, Database: ompsessions.Database{
+		Instance: "example-project:us-central1:example-instance", Name: "legion_sessions", User: "legion-sessions@example-project.iam",
+	}}
+	load := func(t *testing.T, body string, wantStore ompsessions.Store) {
+		t.Helper()
+		cfg, err := LoadForValidation(writeConfigFile(t, body), noEnv)
+		if err != nil {
+			t.Fatalf("LoadForValidation: %v", err)
+		}
+		if cfg.Runtime.Name != "kubernetes" || cfg.Runtime.Kubernetes == nil {
+			t.Fatalf("Runtime = %+v, want kubernetes with its block", cfg.Runtime)
+		}
+		block := cfg.Runtime.Kubernetes
+		if block.SessionStore != wantStore {
+			t.Errorf("SessionStore = %#v, want the public store %#v", block.SessionStore, wantStore)
+		}
+		if block.Namespace != "legion" || block.Pod.ServiceAccount != "legion-worker" {
+			t.Errorf("namespace = %q, pod account = %q, want legion and legion-worker", block.Namespace, block.Pod.ServiceAccount)
+		}
+		if cfg.EnvoyTokenFile != "/var/run/legion/ENVOY_TOKEN" {
+			t.Errorf("EnvoyTokenFile = %q, want the configured public bearer file", cfg.EnvoyTokenFile)
+		}
+	}
+	refuse := func(t *testing.T, path, key string) {
+		t.Helper()
+		_, err := LoadForValidation(path, noEnv)
+		if err == nil {
+			t.Fatalf("LoadForValidation succeeded, want a refusal naming %s", key)
+		}
+		if !strings.Contains(err.Error(), key) {
+			t.Errorf("LoadForValidation error = %q, want a refusal naming %s", err.Error(), key)
+		}
+	}
+
+	t.Run("absentLoadsAsOnMain", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, body string
+			want       ompsessions.Store
+		}{
+			{"postgres", postgres, wantPostgres},
+			{"cloudsql-iam", cloudSQL, wantCloudSQL},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				load(t, tc.body, tc.want)
+			})
+		}
+	})
+	t.Run("refusedWithOneSettingAlone", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, setting, missingKey string
+		}{
+			{"classOnly", classSetting, fileKey},
+			{"fileOnly", fileSetting, classKey},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				refuse(t, writeConfigFile(t, postgres+tc.setting), tc.missingKey)
+			})
+		}
+	})
+	t.Run("refusedWithARelativeFile", func(t *testing.T) {
+		path := writeConfigFile(t, postgres+classSetting+"    private_session_dsn_file: OMP_SESSION_SQL_DSN\n")
+		if err := os.WriteFile(filepath.Join(filepath.Dir(path), "OMP_SESSION_SQL_DSN"), []byte(privateDSN), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		refuse(t, path, fileKey)
+	})
+	t.Run("acceptedWithPostgres", func(t *testing.T) {
+		load(t, postgres+classSetting+fileSetting, wantPostgres)
+	})
+	t.Run("acceptedWithCloudSQLIAM", func(t *testing.T) {
+		load(t, cloudSQL+classSetting+fileSetting, wantCloudSQL)
+	})
+}
+
 // testWriterAudience is a workload identity provider's full resource name, with placeholder ids.
 const testWriterAudience = "//iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/legion-session-writer/providers/example-cluster"
 

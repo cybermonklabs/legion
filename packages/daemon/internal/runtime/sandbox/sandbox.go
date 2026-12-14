@@ -119,6 +119,7 @@ type Runtime struct {
 	providersSecrets        []string
 	natsUser                string
 	sessionStore            ompsessions.Store
+	privateSessionDSNClass  string
 	agentSecrets            *AgentSecrets
 	controllerSlackChannels []string
 	agent                   []string
@@ -558,6 +559,9 @@ func configureProber(opts Options) (*Runtime, error) {
 		earlier.ActPercent = shimwire.MemoryGuardIssueEarlierActDefault
 		earlierMemoryGuard = &earlier
 	}
+	if opts.PlacementLock == nil {
+		opts.PlacementLock = &sync.RWMutex{}
+	}
 	r := &Runtime{
 		namespace: opts.Namespace, project: opts.Project, image: opts.Image, storageClass: opts.StorageClass,
 		privacy: opts.Privacy, placementLock: opts.PlacementLock,
@@ -568,7 +572,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
 		variantFiles: runtime.VariantOverlays(opts.ExperimentVariants),
 		providerKeys: opts.ProviderKeys, providersSecrets: slices.Sorted(slices.Values(opts.ProvidersSecrets)), natsUser: opts.NATSUser,
-		sessionStore: opts.SessionStore, controllerSlackChannels: slices.Clone(opts.ControllerSlackChannels),
+		sessionStore: opts.SessionStore, privateSessionDSNClass: opts.PrivateSessionDSNClass, controllerSlackChannels: slices.Clone(opts.ControllerSlackChannels),
 		bootTimeout: opts.BootTimeout, keptVolumeBound: keptVolumeAttachWait, clock: clock.Real(), helloBindBound: apiTimeout, registrationIntervals: opts.RegistrationIntervals,
 		busyBackoff: opts.BusyBackoff, provisionBound: provisionBound, terminationGrace: opts.TerminationGrace, gitHubRefresh: cmp.Or(opts.GitHubRefreshInterval, gitHubRefreshInterval),
 		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace, len(issueRoles)),

@@ -99,7 +99,7 @@ func TestTheDaemonReadsItsStateWithItsOwnCredential(t *testing.T) {
 				b := newCredentialBroker(t, mintsTheDaemonsToken)
 				env = podIdentity(t, b.url)
 			}
-			transport, err := dispatchCredential(t.Context(), cfg, "file-daemon-token", "", getenvOf(env), quietLogger())
+			transport, err := privacyCredential(cfg, "file-daemon-token", getenvOf(env))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -190,5 +190,61 @@ func TestTheBootProbeOfAPublicProjectRefusesTheBoot(t *testing.T) {
 	}
 	if count, _ := boots(t, cfg); count != 0 {
 		t.Fatalf("refused public boot recorded %d boot rows", count)
+	}
+}
+
+func TestTheDaemonReadsEveryPrivacyFixture(t *testing.T) {
+	t.Parallel()
+	expected := map[string]struct {
+		login privacy.Login
+		hold  privacy.Reason
+	}{
+		"public":      {login: privacy.LoginPublic},
+		"no-route":    {login: privacy.LoginPublic},
+		"private":     {login: privacy.LoginPrivate},
+		"returned":    {login: privacy.LoginPublic},
+		"closing":     {hold: privacy.StoreFencePending},
+		"hidden":      {hold: privacy.StateUnread},
+		"missing":     {hold: privacy.StateUnread},
+		"unavailable": {hold: privacy.StateUnread},
+	}
+	project := privacyFixture(t, "public").project(t)
+	dir := filepath.Join("..", "..", "..", "contracts", "fixtures", "dispatch-privacy")
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		if file.IsDir() || filepath.Ext(file.Name()) != ".json" {
+			continue
+		}
+		name := strings.TrimSuffix(file.Name(), ".json")
+		want, found := expected[name]
+		if !found {
+			t.Errorf("privacy fixture %s has no consumer row", file.Name())
+			continue
+		}
+		delete(expected, name)
+		t.Run(name, func(t *testing.T) {
+			answer := privacyFixture(t, name)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/projects/"+project+"/privacy" || r.Header.Get("Authorization") != "Bearer own-daemon" {
+					t.Errorf("unexpected state request %s %s", r.Method, r.URL)
+				}
+				answer.serve(w)
+			}))
+			defer server.Close()
+			gate := privacy.New(project, dispatch.New(server.URL, dispatch.BearerTransport("own-daemon", server.Client().Transport)), privacy.Options{PrivateLoginConfigured: true})
+			read := gate.Refresh(t.Context())
+			if got := gate.Login(read); got.Login != want.login || got.Reason != want.hold {
+				t.Fatalf("captured %s decision = %+v, want login %q, hold %q", name, got, want.login, want.hold)
+			}
+			if hold := gate.LaunchHold(t.Context()); hold != want.hold {
+				t.Fatalf("captured %s launch hold = %q, want %q", name, hold, want.hold)
+			}
+		})
+	}
+	for name := range expected {
+		t.Errorf("privacy fixture %s is missing", name)
 	}
 }

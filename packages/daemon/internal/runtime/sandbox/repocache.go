@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/privacy"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -350,7 +351,7 @@ func (r *Runtime) ensureCacheSandbox(ctx context.Context, name string, repo ghre
 			if err != nil {
 				return nil, err
 			}
-			releasePlacement, err := r.podMakingGate(ctx)
+			releasePlacement, err := r.podMakingGate(ctx, privacy.LoginNone)
 			if err != nil {
 				return nil, err
 			}
@@ -534,7 +535,7 @@ func (r *Runtime) reconcileCachePod(ctx context.Context, s *sandbox, repo ghrepo
 	if _, err := r.awaitPodGone(ctx, s, true); err != nil {
 		return fmt.Errorf("wait out sandbox %s's pod: %w", s.Name, err)
 	}
-	releasePlacement, err := r.podMakingGate(ctx)
+	releasePlacement, err := r.podMakingGate(ctx, privacy.LoginNone)
 	if err != nil {
 		return err
 	}

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/privacy"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -274,19 +275,16 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // takes no disk and is handed nothing.
 func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	ctx = launching(ctx)
-	if r.privatePlacement {
-		spec = privateSpec(spec)
+	readiness, err := r.readiness(ctx)
+	if err != nil {
+		return runtime.Locator{}, err
 	}
 	l, err := r.prepare(spec)
 	if err != nil {
 		return runtime.Locator{}, err
 	}
-	readiness, err := r.readiness(ctx)
-	if err != nil {
-		return runtime.Locator{}, err
-	}
 	epoch := shimwire.LauncherStart{PublicReadiness: readiness.PublicSince}
-	if r.privatePlacement {
+	if l.login == privacy.LoginPrivate {
 		epoch.PrivateReadiness = &shimwire.PrivateReadiness{State: string(readiness.State), ClosingSince: readiness.ClosingSince}
 	}
 	r.forget(spec.Claim)
@@ -377,7 +375,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		forced = "a facet of the pod that is fixed for its life moved, so the launching role cannot start in that pod"
 	}
 	replace := forced != "" ||
-		(!covered && (accountDrifted ||
+		(!covered && (podSessionLogin(&pod.Spec) != l.login || accountDrifted ||
 			(!installing && (drifted ||
 				len(r.leakCheckDrift(recordedLeakChecker(s.Spec.PodTemplate.Metadata.Annotations, s.Annotations, string(pod.UID)))) > 0)) ||
 			(installing && podImageDrift(s, r.podShapes[l.shapeKey()]))))
@@ -494,6 +492,12 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 	}
 	if !replace && covered {
+		if actual := podSessionLogin(&pod.Spec); actual != l.login {
+			return runtime.Locator{}, &runtime.AwaitingPodRound{
+				Pod:    r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
+				Reason: "the pod's session login differs from this start's login",
+			}
+		}
 		if _, moved := r.movedSessionStore(pod); moved {
 			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
 				Pod:    r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
@@ -614,7 +618,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("write its launcher secrets", err)
 		}
 		template := r.podTemplate(l)
-		releasePlacement, err := r.podMakingGate(bounded)
+		releasePlacement, err := r.podMakingGate(bounded, l.login)
 		if err != nil {
 			return fail("take the placement gate for its Running patch", err)
 		}
@@ -723,7 +727,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// supervise charges nothing, rather than failing in the writer as a charged launch failure.
 	command := launcherCommand(l, r)
 	command.PublicReadiness, command.PrivateReadiness = epoch.PublicReadiness, epoch.PrivateReadiness
-	if r.privatePlacement {
+	if l.login == privacy.LoginPrivate {
 		if !session.holdsPrivateWork {
 			return runtime.Locator{}, &runtime.AwaitingPodRound{Pod: loc, Reason: "the launcher cannot hold private work for the store fence"}
 		}
@@ -1749,7 +1753,7 @@ func (r *Runtime) replaceSupersededSandbox(ctx context.Context, l launch, s *san
 // no annotations of its own, so this sets the one key rather than the manifest threading it. So a
 // Sandbox that this creates carries no reset mark (volumeResetAnnotation).
 func (r *Runtime) createSandbox(ctx context.Context, l launch) (*sandbox, error) {
-	releasePlacement, err := r.podMakingGate(ctx)
+	releasePlacement, err := r.podMakingGate(ctx, l.login)
 	if err != nil {
 		return nil, err
 	}

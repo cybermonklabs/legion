@@ -338,7 +338,8 @@ type Options struct {
 	// launcher impersonates the account with that token in place of the pod's own credentials; the
 	// controller's pod then runs the launcher's roles-dir form, so no role's process reads the
 	// token (controllerPod.launcherContainer).
-	SessionStore ompsessions.Store
+	SessionStore           ompsessions.Store
+	PrivateSessionDSNClass string
 	// Agent is the command the shim wraps, before the Oh My Pi arguments the runtime appends
 	// (agentArgv: `--extension <envoy plugin> --extension <legion plugin> --model <model>`, the
 	// model runtime.SpawnSpec.OhMyPiModel answers, `--resume`, `--mode rpc`,

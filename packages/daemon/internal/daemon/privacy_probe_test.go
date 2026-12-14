@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
@@ -21,10 +22,6 @@ type privacyStateReader func(context.Context, string) (dispatch.Privacy, error)
 func (f privacyStateReader) ProjectPrivacy(ctx context.Context, project string) (dispatch.Privacy, error) {
 	return f(ctx, project)
 }
-
-type privateProbeRuntime struct{ *fake.Runtime }
-
-func (*privateProbeRuntime) PlacesPrivate() bool { return true }
 
 func TestAPublicBootProbeDefersWhenTheStateStopsBeingPublic(t *testing.T) {
 	t.Parallel()
@@ -64,10 +61,9 @@ func TestADeferredProbeRetriesFromThirtySecondsToTenMinutesAndHoldsLaunches(t *t
 	clock := clocktest.New(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
 	gate := privacy.New("ACME", privacyStateReader(func(context.Context, string) (dispatch.Privacy, error) {
 		return dispatch.Privacy{Project: "ACME", State: dispatch.PrivacyPrivate}, nil
-	}), privacy.Options{Clock: clock})
-	gate.SetPrivatePlacement(true)
+	}), privacy.Options{Clock: clock, PrivateLoginConfigured: true})
 	gate.SetProbePending(true)
-	s := &supervision{runtime: &privateProbeRuntime{fake.NewRuntime()}, log: quietLogger()}
+	s := &supervision{runtime: fake.NewRuntime(), log: quietLogger()}
 	var attempts atomic.Int64
 	done := make(chan error, 1)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -96,5 +92,56 @@ func TestADeferredProbeRetriesFromThirtySecondsToTenMinutesAndHoldsLaunches(t *t
 	}
 	if !s.deployment().Probed || gate.LaunchHold(t.Context()) != "" {
 		t.Fatal("the passing probe did not release launches and report probed")
+	}
+}
+
+func TestADeferredPrivateProbeWaitsForTheConfiguredLogin(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		state := dispatch.PrivacyPrivate
+		gate := privacy.New("ACME", privacyStateReader(func(context.Context, string) (dispatch.Privacy, error) {
+			return dispatch.Privacy{Project: "ACME", State: state}, nil
+		}), privacy.Options{})
+		gate.Refresh(t.Context())
+		gate.SetProbePending(true)
+		s := &supervision{runtime: fake.NewRuntime(), log: quietLogger()}
+		var attempts atomic.Int64
+		done := make(chan error, 1)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go func() {
+			done <- s.deferredPrivacyProbe(ctx, gate, nil, func(context.Context, runtime.Runtime) (bootprobe.ImageReport, error) {
+				attempts.Add(1)
+				return bootprobe.ImageReport{}, nil
+			}, false)
+		}()
+		synctest.Wait()
+		if attempts.Load() != 0 || s.deployment().Probed || gate.LaunchHold(t.Context()) != privacy.PrivateLoginUnconfigured {
+			t.Fatal("an unconfigured private login released the probe or a launch")
+		}
+		state = dispatch.PrivacyPublic
+		gate.Refresh(t.Context())
+		synctest.Wait()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if attempts.Load() != 1 || !s.deployment().Probed || gate.LaunchHold(t.Context()) != "" {
+			t.Fatal("a ready public login did not release the deferred probe and launches")
+		}
+	})
+}
+
+func TestAPublicProbeCannotFinishOnAStalePrivacyRead(t *testing.T) {
+	t.Parallel()
+	clock := clocktest.New(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+	gate := privacy.New("ACME", privacyStateReader(func(context.Context, string) (dispatch.Privacy, error) {
+		return dispatch.Privacy{Project: "ACME", State: dispatch.PrivacyPublic}, nil
+	}), privacy.Options{Clock: clock})
+	_, deferred, err := publicPrivacyProbe(t.Context(), gate, func(context.Context) (bootprobe.ImageReport, error) {
+		clock.Advance(privacy.FreshFor + time.Second)
+		return bootprobe.ImageReport{}, errors.New("a stale probe refusal")
+	})
+	if !deferred || err != nil {
+		t.Fatalf("stale completion = deferred %v, error %v; want held, not fatal", deferred, err)
 	}
 }

@@ -1791,6 +1791,14 @@ func (f LauncherStart) Validate() error {
 			return fmt.Errorf("%w: launcher_start argv holds %s %d times, want it exactly once for resumeSession", ErrMalformedFrame, resume, held)
 		}
 	}
+	if readiness := f.PrivateReadiness; readiness != nil && readiness.State != "private" {
+		if readiness.State != "closing" {
+			return fmt.Errorf("%w: launcher_start privateReadiness state is %q, not closing or private", ErrMalformedFrame, readiness.State)
+		}
+		if readiness.ClosingSince == nil || readiness.ClosingSince.IsZero() {
+			return fmt.Errorf("%w: launcher_start privateReadiness of closing carries no closing_since", ErrMalformedFrame)
+		}
+	}
 	return nil
 }
 

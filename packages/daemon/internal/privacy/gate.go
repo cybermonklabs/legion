@@ -33,11 +33,26 @@ type Clock interface {
 type Reason string
 
 const (
-	StateUnread       Reason = "stateUnread"
-	ProbePending      Reason = "probePending"
-	StoreFencePending Reason = "storeFencePending"
-	ReturnPending     Reason = "returnPending"
+	StateUnread              Reason = "stateUnread"
+	ProbePending             Reason = "probePending"
+	StoreFencePending        Reason = "storeFencePending"
+	ReturnPending            Reason = "returnPending"
+	PrivateLoginUnconfigured Reason = "privateLoginUnconfigured"
 )
+
+type Login string
+
+const (
+	LoginUnknown Login = ""
+	LoginNone    Login = "none"
+	LoginPublic  Login = "public"
+	LoginPrivate Login = "private"
+)
+
+type Decision struct {
+	Login  Login
+	Reason Reason
+}
 
 // Read retains the last answer and the time and error of the last attempt. An error keeps the
 // previous answer for consumers of the last known state, but never permits work on that answer.
@@ -48,28 +63,31 @@ type Read struct {
 }
 
 type Options struct {
-	Clock Clock
-	Log   *slog.Logger
+	Clock                  Clock
+	Log                    *slog.Logger
+	PrivateLoginConfigured bool
 }
 
 type Gate struct {
-	project         string
-	reader          Reader
-	clock           Clock
-	log             *slog.Logger
-	mu              sync.Mutex
-	last            Read
-	flight          chan struct{}
-	changed         chan struct{}
-	probePending    bool
-	oldServerLogged bool
+	project                string
+	reader                 Reader
+	clock                  Clock
+	log                    *slog.Logger
+	mu                     sync.Mutex
+	last                   Read
+	flight                 chan struct{}
+	changed                chan struct{}
+	probePending           bool
+	oldServerLogged        bool
+	privateLoginConfigured bool
+	unconfiguredLogged     [2]bool
 }
 
 func New(project string, reader Reader, o Options) *Gate {
 	if o.Clock == nil {
 		o.Clock = clock.Real()
 	}
-	g := &Gate{project: project, reader: reader, clock: o.Clock, log: o.Log, changed: make(chan struct{})}
+	g := &Gate{project: project, reader: reader, clock: o.Clock, log: o.Log, changed: make(chan struct{}), privateLoginConfigured: o.PrivateLoginConfigured}
 	if reader == nil {
 		g.last.Privacy = dispatch.Privacy{Project: project, State: dispatch.PrivacyPublic}
 	}
@@ -183,23 +201,31 @@ func (g *Gate) PlacementHold(ctx context.Context) Reason {
 	if g.reader == nil {
 		return ""
 	}
-	r := g.Fresh(ctx)
-	if r.Err != nil || r.At.IsZero() {
-		return StateUnread
+	return g.Login(g.Fresh(ctx)).Reason
+}
+
+func (g *Gate) Login(r Read) Decision {
+	r = g.current(r)
+	if r.Err != nil || (g.reader != nil && r.At.IsZero()) {
+		return Decision{Reason: StateUnread}
 	}
 	switch r.Privacy.State {
 	case dispatch.PrivacyPublic:
 		if !r.Privacy.PublicReady() {
-			return ReturnPending
+			return Decision{Reason: ReturnPending}
 		}
+		return Decision{Login: LoginPublic}
 	case dispatch.PrivacyClosing, dispatch.PrivacyPrivate:
 		if !r.Privacy.PrivateReady() {
-			return StoreFencePending
+			return Decision{Reason: StoreFencePending}
 		}
+		if !g.privateLoginConfigured {
+			return Decision{Reason: PrivateLoginUnconfigured}
+		}
+		return Decision{Login: LoginPrivate}
 	default:
-		return StateUnread
+		return Decision{Reason: StateUnread}
 	}
-	return ""
 }
 
 func (g *Gate) LaunchHold(ctx context.Context) Reason {
@@ -230,6 +256,19 @@ func (g *Gate) diagnose(previous, current Read) {
 		g.log.Warn("privacy: the state read failed; project work is held", "project", g.project, "code", ReadCode(current.Err))
 	} else if StateChanged(previous, current) {
 		g.log.Info("privacy: the project state was read", "project", g.project, "state", current.Privacy.State, "closing_since", current.Privacy.ClosingSince)
+	}
+	if current.Err == nil && !g.privateLoginConfigured {
+		slot := -1
+		switch current.Privacy.State {
+		case dispatch.PrivacyClosing:
+			slot = 0
+		case dispatch.PrivacyPrivate:
+			slot = 1
+		}
+		if slot >= 0 && !g.unconfiguredLogged[slot] {
+			g.unconfiguredLogged[slot] = true
+			g.log.Warn("privacy: no private login is configured; holding new work of "+g.project, "project", g.project, "state", current.Privacy.State, "code", PrivateLoginUnconfigured)
+		}
 	}
 }
 

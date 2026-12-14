@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/privacy"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
@@ -33,21 +34,19 @@ func TestANewClosingCancelsTheReturnToPublic(t *testing.T) {
 		loc := r.launch(claim.RoleReviewer, 1)
 		returning := time.Now().UTC()
 		r.set(dispatch.PrivacyPublic, &returning, false)
-		if _, err := r.router.Spawn(r.ctx, r.spec(claim.RoleTester, 1)); err == nil {
+		if _, err := r.runtime.Spawn(r.ctx, r.spec(claim.RoleTester, 1)); err == nil {
 			t.Fatal("pending return started public work")
 		}
 		closing := returning.Add(time.Second)
 		r.set(dispatch.PrivacyClosing, &closing, false)
-		if _, err := r.router.Spawn(r.ctx, r.spec(claim.RoleTester, 1)); err == nil {
+		if _, err := r.runtime.Spawn(r.ctx, r.spec(claim.RoleTester, 1)); err == nil {
 			t.Fatal("re-closing reused the cancelled public fence")
 		}
 		r.set(dispatch.PrivacyClosing, &closing, true)
 		next := r.launch(claim.RoleTester, 1)
-		if next.Sandbox.Namespace != transitionPrivateNamespace || next.Sandbox.PodUID != loc.Sandbox.PodUID {
-			t.Fatal("the cancelled return did not keep the private issue placement")
-		}
-		if r.api.sandbox(loc.Sandbox.Name) != nil {
-			t.Fatal("a cancelled return made a public Sandbox")
+		r.requireLogin(next, privacy.LoginPrivate)
+		if next.Sandbox.PodUID != loc.Sandbox.PodUID {
+			t.Fatal("the cancelled return replaced the kept private issue pod")
 		}
 	})
 	t.Run("reclosedAfterTheDrain", func(t *testing.T) {
@@ -61,17 +60,15 @@ func TestANewClosingCancelsTheReturnToPublic(t *testing.T) {
 		r.askAndEnd(round, loc)
 		testwait.Eventually(t, "the public Sandbox of the cancelled return to drain", func() bool { return r.api.sandbox(r.key(loc)) == nil })
 		r.gate.Refresh(r.ctx)
-		testwait.Eventually(t, "the new closing's daemon confirmation", func() bool { return len(r.board.confirmations()) == 1 })
-		if got := r.board.confirmations()[0]; got.returning || !got.since.Equal(closing) {
+		testwait.Eventually(t, "the new closing's daemon confirmation", func() bool { return len(r.board.confirmations()) == 2 })
+		if got := r.board.confirmations()[1]; got.returning || !got.since.Equal(closing) {
 			t.Fatalf("new closing confirmation = %+v", got)
 		}
-		if _, err := r.router.Spawn(r.ctx, r.spec(claim.RoleTester, 2)); err == nil {
+		if _, err := r.runtime.Spawn(r.ctx, r.spec(claim.RoleTester, 2)); err == nil {
 			t.Fatal("re-closing started work before its current fence")
 		}
 		r.set(dispatch.PrivacyClosing, &closing, true)
-		if next := r.launch(claim.RoleTester, 2); next.Sandbox.Namespace != transitionPrivateNamespace {
-			t.Fatal("work after re-closing stayed public")
-		}
+		r.requireLogin(r.launch(claim.RoleTester, 2), privacy.LoginPrivate)
 	})
 	t.Run("cancelledReadinessDiscardedByTheDaemon", testQueuedReadinessDiscarded)
 	t.Run("cancelledReadinessDiscardedByTheLauncher", testSentReadinessCancelledDuringDial)
@@ -81,7 +78,7 @@ func testQueuedReadinessDiscarded(t *testing.T) {
 	returned := time.Now().UTC()
 	r := newTransitionRig(t, dispatch.PrivacyPublic, &returned, true)
 	old := r.launch(claim.RoleReviewer, 1)
-	if err := r.router.Suspend(r.ctx, old); err != nil {
+	if err := r.runtime.Suspend(r.ctx, old); err != nil {
 		t.Fatal(err)
 	}
 	writing, release := make(chan struct{}), make(chan struct{})
@@ -100,7 +97,7 @@ func testQueuedReadinessDiscarded(t *testing.T) {
 	// kept-slot write, after the pre-stop check and before the launcher's last start boundary.
 	spec.Role = claim.RoleTester
 	done := make(chan error, 1)
-	go func() { _, err := r.router.Spawn(r.ctx, spec); done <- err }()
+	go func() { _, err := r.runtime.Spawn(r.ctx, spec); done <- err }()
 	r.awaitSpawnStep("the kept-slot credential write immediately before the start", writing, done)
 	closing := returned.Add(time.Second)
 	r.set(dispatch.PrivacyClosing, &closing, false)
@@ -179,7 +176,7 @@ func testSentReadinessCancelledDuringDial(t *testing.T) {
 		cfg.SessionDialer = func(context.Context, sessionproxy.Signer) (sessionproxy.Dialer, error) { return dialer, nil }
 	}
 	done := make(chan error, 1)
-	go func() { _, err := r.router.Spawn(r.ctx, r.spec(claim.RoleReviewer, 1)); done <- err }()
+	go func() { _, err := r.runtime.Spawn(r.ctx, r.spec(claim.RoleReviewer, 1)); done <- err }()
 	r.awaitSpawnStep("the real launcher's actual session-proxy TLS proof", entered, done)
 	closing := returned.Add(time.Second)
 	r.set(dispatch.PrivacyClosing, &closing, false)
@@ -191,8 +188,11 @@ func testSentReadinessCancelledDuringDial(t *testing.T) {
 		t.Fatalf("proof cancellation: cancelled=%t completed=%d closed=%d", dialer.cancelled.Load(), dialer.completed.Load(), dialer.closed.Load())
 	}
 	r.mu.Lock()
-	dir := r.dirs["legion-legion-legion-484/reviewer"]
+	dir := r.dirs[kubeObjectKey(sandboxNamespace, "legion-legion-legion-484")+"/reviewer"]
 	r.mu.Unlock()
+	if dir == "" {
+		t.Fatal("the cancelled start has no observed launcher directory")
+	}
 	if _, err := os.Lstat(filepath.Join(dir, shimwire.GenerationDir(1))); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("cancelled generation directory survived: %v", err)
 	}
@@ -211,18 +211,18 @@ func TestOldLaunchersWaitForPlacementReadinessRounds(t *testing.T) {
 				state = dispatch.PrivacyPrivate
 			}
 			r := newTransitionRig(t, state, &stamp, true)
-			resolve := r.router.LauncherResolver()
+			resolve := r.runtime.LauncherResolver()
 			r.listener.SetLauncherResolver(func(hello shimwire.LauncherHello) (stream.LauncherHandler, shimwire.LauncherHelloAck, string) {
 				hello.DiscardsCancelledReadiness = false
 				hello.HoldsPrivateWorkForTheFence = false
 				return resolve(hello)
 			})
-			_, err := r.router.Spawn(r.ctx, r.spec(claim.RoleReviewer, 1))
+			_, err := r.runtime.Spawn(r.ctx, r.spec(claim.RoleReviewer, 1))
 			var awaiting *runtime.AwaitingPodRound
 			if !errors.As(err, &awaiting) {
 				t.Fatalf("old launcher start = %v, want AwaitingPodRound", err)
 			}
-			if reasons := r.router.PlacementDrift(podUpdateIssue, awaiting.Pod.Sandbox.PodUID); !reasons.OpensRound() {
+			if reasons := r.runtime.PlacementDrift(podUpdateIssue, awaiting.Pod.Sandbox.PodUID); !reasons.OpensRound() {
 				t.Fatal("the refused old launcher opens no replacement round")
 			}
 		})

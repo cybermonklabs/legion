@@ -45,8 +45,6 @@ type PrivacyReturnConfirmation struct {
 	ConfirmedAt time.Time `json:"confirmed_at"`
 }
 
-// PublicReady says whether a public pod may open a public session-store connection: there is no
-// return to finish, or the store fence has confirmed precisely the public state read.
 func (p Privacy) PublicReady() bool {
 	if p.State != PrivacyPublic {
 		return false
@@ -54,12 +52,19 @@ func (p Privacy) PublicReady() bool {
 	if p.PublicSince == nil {
 		return true
 	}
+	daemon, fence := false, false
 	for _, confirmation := range p.ReturnConfirmations {
-		if confirmation.Stopper == "store-fence" && confirmation.PublicSince.Equal(*p.PublicSince) {
-			return true
+		if !confirmation.PublicSince.Equal(*p.PublicSince) {
+			continue
+		}
+		switch confirmation.Stopper {
+		case "daemon":
+			daemon = true
+		case "store-fence":
+			fence = true
 		}
 	}
-	return false
+	return daemon && fence
 }
 
 // PrivateReady says whether the store fence permits private work for this closing state.

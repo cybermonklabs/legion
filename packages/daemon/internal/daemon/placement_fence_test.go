@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/privacy"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
@@ -33,18 +34,18 @@ func TestTheDaemonHoldsPrivateWorkUntilTheStoreFenceConfirmsClosing(t *testing.T
 		stamp := time.Now().UTC()
 		r := newTransitionRig(t, dispatch.PrivacyClosing, &stamp, false)
 		for _, role := range []claim.Role{claim.RoleReviewer, claim.RoleController} {
-			if _, err := r.router.Spawn(r.ctx, r.spec(role, 1)); err == nil {
+			if _, err := r.runtime.Spawn(r.ctx, r.spec(role, 1)); err == nil {
 				t.Fatalf("%s started before the store fence", role)
 			}
 		}
-		if err := r.private.EnsureRepositoryCache(r.ctx, r.spec(claim.RoleReviewer, 1).Repository); err == nil {
+		if err := r.runtime.EnsureRepositoryCache(r.ctx, r.spec(claim.RoleReviewer, 1).Repository); err == nil {
 			t.Fatal("a private cache was created before the store fence")
 		}
 		probe, err := imageProbe(r.cfg, prompts.RoleReferences())
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := r.router.ProbeImage(r.ctx, probe); err == nil {
+		if _, err := r.runtime.ProbeImage(r.ctx, probe); err == nil {
 			t.Fatal("the private probe ran before the store fence")
 		}
 		r.api.mu.Lock()
@@ -61,10 +62,10 @@ func TestTheDaemonHoldsPrivateWorkUntilTheStoreFenceConfirmsClosing(t *testing.T
 		r.board.state.Confirmations = append(r.board.state.Confirmations, dispatch.PrivacyConfirmation{Stopper: "store-fence", ClosingSince: stamp.Add(-time.Second), ConfirmedAt: stamp})
 		r.board.mu.Unlock()
 		r.gate.Refresh(r.ctx)
-		if _, err := r.router.Spawn(r.ctx, r.spec(claim.RoleReviewer, 1)); err == nil {
+		if _, err := r.runtime.Spawn(r.ctx, r.spec(claim.RoleReviewer, 1)); err == nil {
 			t.Fatal("an earlier closing's fence started private work")
 		}
-		if err := r.private.EnsureRepositoryCache(r.ctx, r.spec(claim.RoleReviewer, 1).Repository); err == nil {
+		if err := r.runtime.EnsureRepositoryCache(r.ctx, r.spec(claim.RoleReviewer, 1).Repository); err == nil {
 			t.Fatal("an earlier fence created a private cache")
 		}
 	})
@@ -73,9 +74,8 @@ func TestTheDaemonHoldsPrivateWorkUntilTheStoreFenceConfirmsClosing(t *testing.T
 		r := newTransitionRig(t, dispatch.PrivacyClosing, &stamp, false)
 		r.set(dispatch.PrivacyClosing, &stamp, true)
 		for _, role := range []claim.Role{claim.RoleReviewer, claim.RoleController} {
-			if loc := r.launch(role, 1); loc.Sandbox.Namespace != transitionPrivateNamespace {
-				t.Fatal("the current fence did not start private work")
-			}
+			loc := r.launch(role, 1)
+			r.requireLogin(loc, privacy.LoginPrivate)
 		}
 	})
 	t.Run("bootProbe", func(t *testing.T) { testDeferredProbeDrain(t, false, false) })
@@ -95,7 +95,7 @@ func testRealPrivateLauncherHoldsMissingReadiness(t *testing.T) {
 	var dials atomic.Int64
 	done := make(chan error, 1)
 	go func() {
-		done <- launcher.Run(ctx, launcher.Config{Connect: "tcp://" + listener.Addr().String(), Token: "own-launcher", Sandbox: "legion-legion-legion-484", Role: "reviewer", PodUID: "private-pod", PrivateDir: private, Placement: "private",
+		done <- launcher.Run(ctx, launcher.Config{Connect: "tcp://" + listener.Addr().String(), Token: "own-launcher", Sandbox: "legion-legion-legion-484", Role: "reviewer", PodUID: "private-pod", PrivateDir: private,
 			SessionDatabase: ompsessions.Database{Instance: "example-project:us-central1:example-instance", Name: "private_sessions", User: "private@example-project.iam"},
 			SessionDialer: func(context.Context, sessionproxy.Signer) (sessionproxy.Dialer, error) {
 				dials.Add(1)
@@ -136,7 +136,7 @@ func testRealPrivateLauncherHoldsMissingReadiness(t *testing.T) {
 		t.Fatal("the private launcher reported no initial state")
 	}
 	marker := filepath.Join(t.TempDir(), "child")
-	command := shimwire.LauncherStart{ID: "missing-readiness", Generation: 1, Argv: []string{"/bin/sh", "-c", "touch " + shellQuote(marker)}, Env: []string{}}
+	command := shimwire.LauncherStart{ID: "missing-readiness", Generation: 1, Argv: []string{"/bin/sh", "-c", "touch " + shellQuote(marker)}, Env: []string{ompsessions.DSNFileVariable + "=" + ompsessions.PrivateDSNFile}}
 	if err := writer.WriteFrame(command); err != nil {
 		t.Fatal(err)
 	}
@@ -194,9 +194,9 @@ func testDeferredProbeDrain(t *testing.T, returning, early bool) {
 	r.gate.SetProbePending(true)
 	stamp := time.Now().UTC()
 	target := dispatch.PrivacyClosing
-	namespace := transitionPrivateNamespace
+	want := privacy.LoginPrivate
 	if returning {
-		target, namespace = dispatch.PrivacyPublic, sandboxNamespace
+		target, want = dispatch.PrivacyPublic, privacy.LoginPublic
 	}
 	if early {
 		r.api.mu.Lock()
@@ -208,7 +208,7 @@ func testDeferredProbeDrain(t *testing.T, returning, early bool) {
 		}
 		done := make(chan outcome, 1)
 		go func() {
-			_, deferred, err := publicPrivacyProbe(r.ctx, r.gate, func(ctx context.Context) (bootprobe.ImageReport, error) { return r.public.ProbeImage(ctx, probe) })
+			_, deferred, err := publicPrivacyProbe(r.ctx, r.gate, func(ctx context.Context) (bootprobe.ImageReport, error) { return r.runtime.ProbeImage(ctx, probe) })
 			done <- outcome{deferred, err}
 		}()
 		testwait.Eventually(t, "the synchronous public probe to wait on capacity", func() bool { return probeWasCreated(r, sandboxNamespace) })
@@ -223,10 +223,10 @@ func testDeferredProbeDrain(t *testing.T, returning, early bool) {
 	probed := make(chan error, 1)
 	go func() {
 		probed <- round.s.deferredPrivacyProbe(r.ctx, r.gate, legionclock.Real(), func(ctx context.Context, _ runtime.Runtime) (bootprobe.ImageReport, error) {
-			return r.router.ProbeImage(ctx, probe)
+			return r.runtime.ProbeImage(ctx, probe)
 		}, false)
 	}()
-	if probeWasCreated(r, namespace) && !early {
+	if probeWasCreated(r, sandboxNamespace) && !early {
 		t.Fatal("the deferred probe was created before the current store fence")
 	}
 	r.askAndEnd(round, loc)
@@ -237,13 +237,12 @@ func testDeferredProbeDrain(t *testing.T, returning, early bool) {
 	}
 	completeTransitionProbes(r)
 	r.set(target, &stamp, true)
-	if err := testwait.Receive(t, "the namespace-routed deferred image probe to pass", probed); err != nil {
+	if err := testwait.Receive(t, "the login-selected deferred image probe to pass", probed); err != nil {
 		t.Fatal(err)
 	}
-	if !probeWasCreated(r, namespace) || r.gate.LaunchHold(r.ctx) != "" {
-		t.Fatal("the passing deferred probe did not release the current placement")
+	if !probeWasCreated(r, sandboxNamespace) || r.gate.LaunchHold(r.ctx) != "" {
+		t.Fatal("the passing deferred probe did not release the current login")
 	}
-	if loc := r.launch(claim.RoleReviewer, 2); loc.Sandbox.Namespace != namespace {
-		t.Fatal("work did not follow the deferred probe's placement")
-	}
+	r.requireProbeLogin(want)
+	r.requireLogin(r.launch(claim.RoleReviewer, 2), want)
 }

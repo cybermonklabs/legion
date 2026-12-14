@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
+	"github.com/sjawhar/legion/daemon/internal/privacy"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -2267,6 +2268,20 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 				probe := r.probeManifest("legion-probe", ImageProbe{Contract: 5}, time.Time{}).Spec.PodTemplate.Spec
 				carry(probe, containerNamed(t, probe, probeContainer))
 			}
+			privateOpts := opts
+			privateOpts.AgentSecrets = agentSecrets
+			privateOpts.PrivateSessionDSNClass = "project-private-login"
+			privateOpts.Privacy = privacy.New(testProject, &placementStateReader{state: loginState(privacy.LoginPrivate)}, privacy.Options{PrivateLoginConfigured: true})
+			privateOpts.Privacy.Refresh(t.Context())
+			privateRuntime, err := configure(privateOpts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, spec := range []runtime.SpawnSpec{workerSpec(t), controllerSpec(t)} {
+				carry(podOf(t, privateRuntime, spec), workerOf(t, privateRuntime, spec))
+			}
+			privateProbe := privateRuntime.probeManifest("legion-private-probe", ImageProbe{Contract: 5, login: privacy.LoginPrivate}, time.Time{}).Spec.PodTemplate.Spec
+			carry(privateProbe, containerNamed(t, privateProbe, probeContainer))
 			// The one path no container mounts: role-init binds the pod's test server log there in
 			// every role's namespace, over the file the worker image makes.
 			mounts[TestPGLogFile] = true

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/privacy"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -19,7 +18,7 @@ func (s *supervision) privacyReads(ctx context.Context, g *privacy.Gate, confirm
 	confirmed, noAuthority := "", false
 	for ctx.Err() == nil {
 		changed := g.Changed()
-		read := g.Last()
+		read := g.Current()
 		if lifecycle, ok := s.runtime.(sandbox.PlacementLifecycle); ok && read.Err == nil {
 			if err := lifecycle.DrainPlacement(ctx); err != nil && ctx.Err() == nil {
 				s.log.Warn("privacy: the old placement still holds resources", "project", s.cfg.Project, "code", "DRAIN_PENDING")
@@ -85,17 +84,41 @@ func privacyLaunchHold(g *privacy.Gate) func(context.Context, supervise.Claim) s
 	}
 }
 
-func privacyTaskHold(g *privacy.Gate, cfg config.Config) func(context.Context, supervise.Claim) string {
+type podSessionLoginReader interface {
+	PodSessionLogin(runtime.SandboxLocator) privacy.Login
+}
+
+func privacyTaskHold(g *privacy.Gate, rt runtime.Runtime) func(context.Context, supervise.Claim) string {
 	return func(ctx context.Context, c supervise.Claim) string {
 		if reason := g.LaunchHold(ctx); reason != "" {
 			return string(reason)
 		}
-		private := g.Last().Privacy.State != dispatch.PrivacyPublic
+		decision := g.Login(g.Current())
+		if decision.Reason != "" {
+			return string(decision.Reason)
+		}
 		if c.Locator == nil || c.Locator.Sandbox == nil {
-			if private {
-				return "wrongPlacement"
+			if decision.Login == privacy.LoginPrivate {
+				return "wrongLogin"
+			}
+			if c.Locator != nil && c.Locator.Runtime == runtime.RuntimeSandbox {
+				return "loginUnknown"
 			}
 			return ""
+		}
+		if c.Locator.Runtime != runtime.RuntimeSandbox {
+			return "loginUnknown"
+		}
+		reader, ok := rt.(podSessionLoginReader)
+		if !ok {
+			return "loginUnknown"
+		}
+		actual := reader.PodSessionLogin(*c.Locator.Sandbox)
+		if actual == privacy.LoginUnknown || actual == privacy.LoginNone {
+			return "loginUnknown"
+		}
+		if actual != decision.Login {
+			return "wrongLogin"
 		}
 		return ""
 	}
@@ -112,14 +135,14 @@ func (s *supervision) placementDrift(issue, pod string) runtime.DriftReasons {
 // during it, cancellation runs the probe attempt's own Sandbox cleanup and boot goes on held.
 func publicPrivacyProbe(ctx context.Context, g *privacy.Gate, probe func(context.Context) (bootprobe.ImageReport, error)) (bootprobe.ImageReport, bool, error) {
 	read := g.Fresh(ctx)
-	if read.Err != nil || !read.Privacy.PublicReady() {
+	if g.Login(read).Login != privacy.LoginPublic {
 		return bootprobe.ImageReport{}, true, nil
 	}
-	return privacyProbe(ctx, g, func(r privacy.Read) bool { return r.Err == nil && r.Privacy.PublicReady() }, probe)
+	return privacyProbe(ctx, g, func(r privacy.Read) bool { return g.Login(r).Login == privacy.LoginPublic }, probe)
 }
 
 func privacyProbe(ctx context.Context, g *privacy.Gate, allowed func(privacy.Read) bool, probe func(context.Context) (bootprobe.ImageReport, error)) (bootprobe.ImageReport, bool, error) {
-	if !allowed(g.Last()) {
+	if !allowed(g.Current()) {
 		return bootprobe.ImageReport{}, true, nil
 	}
 	probing, cancel := context.WithCancel(ctx)
@@ -130,7 +153,7 @@ func privacyProbe(ctx context.Context, g *privacy.Gate, allowed func(privacy.Rea
 		defer close(done)
 		for {
 			signal := g.Changed()
-			if !allowed(g.Last()) {
+			if !allowed(g.Current()) {
 				changed.Store(true)
 				cancel()
 				return
@@ -143,7 +166,7 @@ func privacyProbe(ctx context.Context, g *privacy.Gate, allowed func(privacy.Rea
 		}
 	}()
 	report, err := probe(probing)
-	if !allowed(g.Last()) {
+	if !allowed(g.Current()) {
 		changed.Store(true)
 	}
 	cancel()
@@ -169,15 +192,8 @@ func (s *supervision) deferredPrivacyProbe(ctx context.Context, g *privacy.Gate,
 			unreadBoot = false
 			fatalPublic = r.Privacy.PublicReady()
 		}
-		allowed := func(r privacy.Read) bool {
-			if r.Err != nil {
-				return false
-			}
-			if r.Privacy.State == dispatch.PrivacyPublic {
-				return r.Privacy.PublicReady()
-			}
-			placer, ok := s.runtime.(privatePlacer)
-			return ok && placer.PlacesPrivate() && r.Privacy.PrivateReady()
+		allowed := func(next privacy.Read) bool {
+			return g.Login(next).Reason == "" && !privacy.StateChanged(r, next)
 		}
 		if g.PlacementHold(ctx) == "" && allowed(r) {
 			report, deferred, err := privacyProbe(ctx, g, allowed, func(probing context.Context) (bootprobe.ImageReport, error) { return probe(probing, s.runtime) })

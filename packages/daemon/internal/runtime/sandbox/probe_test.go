@@ -29,6 +29,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/legion/daemon/internal/privacy"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -1423,7 +1424,7 @@ func TestTheProbeNamesATokenShapedProviderVariableByNoText(t *testing.T) {
 	// Made up, and joined so that no scanner of this file reads an access key id in them.
 	for _, pasted := range []string{"AKIA" + "MADEUP0123456789", "AKIA" + "QWERTYUIOPASDFGH"} {
 		r := &Runtime{providerKeys: map[string]string{pasted: "shared", "OPENAI_API_KEY": "shared"}}
-		if got, want := r.providersEntries(), []string{shown, "provider_keys.OPENAI_API_KEY"}; !slices.Equal(got, want) {
+		if got, want := r.providersEntries(privacy.LoginPublic), []string{shown, "provider_keys.OPENAI_API_KEY"}; !slices.Equal(got, want) {
 			t.Errorf("providersEntries = %q, want %q", got, want)
 		}
 		if got, want := r.providersMountFault(missingSecretKey+"shared"), "the kubelet reports the Secret holds no key for "+shown+" and provider_keys.OPENAI_API_KEY"; got != want {

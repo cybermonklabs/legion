@@ -11,13 +11,14 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/privacy"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 // podMakingGate is held through each create or Running patch, never through the pod's boot.
 // Confirmation takes the same lock exclusively before its authoritative API census.
-func (r *Runtime) podMakingGate(ctx context.Context) (func(), error) {
+func (r *Runtime) podMakingGate(ctx context.Context, want privacy.Login) (func(), error) {
 	if r.placementLock != nil {
 		r.placementLock.RLock()
 	}
@@ -29,42 +30,81 @@ func (r *Runtime) podMakingGate(ctx context.Context) (func(), error) {
 	if r.privacy == nil {
 		return release, nil
 	}
-	if reason := r.privacy.PlacementHold(ctx); reason != "" {
+	if _, err := r.readiness(ctx); err != nil {
 		release()
-		return func() {}, fmt.Errorf("privacy: pod held: %s", reason)
+		return func() {}, err
+	}
+	decision := r.privacy.Login(r.privacy.Current())
+	if decision.Reason != "" || want != privacy.LoginNone && decision.Login != want {
+		release()
+		return func() {}, errors.New("privacy: pod login readiness changed before create")
 	}
 	return release, nil
 }
 
-// PlacementDrift adds the daemon-decided transition beside repository drift. Only the pod the
-// caller read contributes a reason, including a suspended pod still named by the API.
 func (r *Runtime) PlacementDrift(issue, podUID string) runtime.DriftReasons {
-	pod, read := r.IssuePod(issue)
-	if !read || pod == "" || pod != podUID {
+	if r.privacy == nil {
 		return nil
 	}
-	if r.privacy != nil && (r.privatePlacement || r.privacy.Last().Privacy.PublicSince != nil) {
-		r.launchers.mu.Lock()
-		defer r.launchers.mu.Unlock()
-		for _, session := range r.launchers.sessions {
-			if session.podUID == podUID && (r.privatePlacement && !session.holdsPrivateWork || !r.privatePlacement && !session.discardsCancelledReadiness) {
-				return runtime.DriftReasons{{Kind: runtime.DriftPlacement, Text: "the pod's launcher cannot enforce this placement's readiness; push before its update round replaces it"}}
-			}
+	read := r.privacy.Current()
+	if read.Err != nil {
+		return nil
+	}
+	uid, readable := r.IssuePod(issue)
+	if !readable || uid == "" || uid != podUID {
+		return nil
+	}
+	name, err := issueSandboxName(r.project, issue)
+	if err != nil {
+		return nil
+	}
+	pod := r.storedPod(name)
+	if pod == nil || string(pod.UID) != podUID {
+		return nil
+	}
+	actual := podSessionLogin(&pod.Spec)
+	old := oldLogin(read.Privacy)
+	if old == privacy.LoginUnknown {
+		return nil
+	}
+	if actual == old || actual == privacy.LoginUnknown {
+		return runtime.DriftReasons{{Kind: runtime.DriftLogin, Text: "the pod's session login no longer permits new project work; push before its update round replaces it"}}
+	}
+	r.launchers.mu.Lock()
+	defer r.launchers.mu.Unlock()
+	for _, session := range r.launchers.sessions {
+		if session.podUID == podUID && (actual == privacy.LoginPrivate && !session.holdsPrivateWork ||
+			actual == privacy.LoginPublic && read.Privacy.PublicSince != nil && !session.discardsCancelledReadiness) {
+			return runtime.DriftReasons{{Kind: runtime.DriftLogin, Text: "the pod's launcher cannot enforce login readiness; push before its update round replaces it"}}
 		}
 	}
 	return nil
 }
 
-// readiness reads once before the launch and once at the last send boundary. An epoch is never
-// silently replaced by another: the entire start must be retried under its new state.
+func oldLogin(p dispatch.Privacy) privacy.Login {
+	switch p.State {
+	case dispatch.PrivacyClosing, dispatch.PrivacyPrivate:
+		return privacy.LoginPublic
+	case dispatch.PrivacyPublic:
+		return privacy.LoginPrivate
+	default:
+		return privacy.LoginUnknown
+	}
+}
+
 func (r *Runtime) readiness(ctx context.Context) (dispatch.Privacy, error) {
 	if r.privacy == nil {
 		return dispatch.Privacy{State: dispatch.PrivacyPublic}, nil
 	}
-	if reason := r.privacy.PlacementHold(ctx); reason != "" {
-		return dispatch.Privacy{}, fmt.Errorf("privacy: start held: %s", reason)
+	read := r.privacy.Fresh(ctx)
+	decision := r.privacy.Login(read)
+	if decision.Reason != "" {
+		return dispatch.Privacy{}, fmt.Errorf("privacy: start held: %s", decision.Reason)
 	}
-	return r.privacy.Last().Privacy, nil
+	if decision.Login == privacy.LoginPrivate && r.privateSessionDSNClass == "" {
+		return dispatch.Privacy{}, errors.New("privacy: no private session login is configured")
+	}
+	return read.Privacy, nil
 }
 
 func (r *Runtime) startReadiness(command shimwire.LauncherStart) error {
@@ -73,15 +113,15 @@ func (r *Runtime) startReadiness(command shimwire.LauncherStart) error {
 	}
 	read := r.privacy.Current()
 	p := read.Privacy
-	if read.Err != nil {
+	if decision := r.privacy.Login(read); decision.Reason != "" {
 		return errors.New("privacy: start readiness was cancelled")
 	}
 	if p.State == dispatch.PrivacyClosing || p.State == dispatch.PrivacyPrivate {
 		want := command.PrivateReadiness
-		if want == nil || !p.PrivateReady() || want.State != string(p.State) || !sameEpoch(want.ClosingSince, p.ClosingSince) {
+		if command.PublicReadiness != nil || want == nil || !p.PrivateReady() || want.State != string(p.State) || !sameEpoch(want.ClosingSince, p.ClosingSince) {
 			return errors.New("privacy: private start readiness was cancelled")
 		}
-	} else if !p.PublicReady() || !sameEpoch(command.PublicReadiness, p.PublicSince) {
+	} else if command.PrivateReadiness != nil || !p.PublicReady() || !sameEpoch(command.PublicReadiness, p.PublicSince) {
 		return errors.New("privacy: return start readiness was cancelled")
 	}
 	return nil
@@ -116,7 +156,10 @@ func (r *Runtime) launchWithReadiness(ctx context.Context, command shimwire.Laun
 			}
 		}
 	}()
-	err := send(starting)
+	err := r.startReadiness(command)
+	if err == nil {
+		err = send(starting)
+	}
 	cancel()
 	<-done
 	if err == nil {
@@ -142,10 +185,9 @@ func privateSpec(spec runtime.SpawnSpec) runtime.SpawnSpec {
 	return spec
 }
 
-// DrainPlacement ends non-workspace pods and released disks in a placement no longer selected.
 // Active issue pods are exclusively their rounds': no clock or failed workspace read deletes one.
 func (r *Runtime) DrainPlacement(ctx context.Context) error {
-	if !r.wrongPlacement() {
+	if r.privacy == nil || r.privacy.Current().Err != nil {
 		return nil
 	}
 	list, err := r.sandboxClient().List(ctx, metav1.ListOptions{LabelSelector: labelProject + "=" + r.project})
@@ -172,8 +214,19 @@ func (r *Runtime) drainPlacementSandbox(ctx context.Context, u *unstructured.Uns
 	}
 	defer release()
 	s, err := r.readSandbox(ctx, u.GetName())
-	if err != nil || s == nil || !r.wrongPlacement() {
+	if err != nil || s == nil || r.privacy == nil {
 		return err
+	}
+	read := r.privacy.Current()
+	if read.Err != nil {
+		return read.Err
+	}
+	login := podSessionLogin(&s.Spec.PodTemplate.Spec)
+	if login == privacy.LoginUnknown {
+		return fmt.Errorf("privacy: sandbox %s has unknown session login", s.Name)
+	}
+	if login != oldLogin(read.Privacy) {
+		return nil
 	}
 	labels := s.Labels
 	issue := labels[labelIssue]
@@ -183,7 +236,9 @@ func (r *Runtime) drainPlacementSandbox(ctx context.Context, u *unstructured.Uns
 		}
 		// A released kept disk already passed the release's real workspace check. Any other
 		// kept disk with no live launcher is unknown and remains intact.
-		if (r.storedPod(s.Name) != nil || ownsKeptVolume(s)) && !releasedKept(u) {
+		kept := ownsKeptVolume(s)
+		released := kept && s.UID != "" && s.Annotations[secretsReleasedAnnotation] == string(s.UID)
+		if (r.storedPod(s.Name) != nil || kept) && !released {
 			work, err := r.PodWorkspaceWork(ctx, issue, true)
 			if err != nil || work.HoldsWork() {
 				return err
@@ -202,7 +257,6 @@ func (r *Runtime) drainPlacementSandbox(ctx context.Context, u *unstructured.Uns
 	return r.deleteStoredSandbox(ctx, s.Name)
 }
 
-// PlacementEmpty runs confirm only with the create lock exclusive and both API lists empty.
 // Terminating Sandboxes and pods, and probe pods, remain writers until the API removes them.
 func (r *Runtime) PlacementEmpty(ctx context.Context, private bool, confirm func(context.Context) error) (bool, error) {
 	if r.placementLock != nil {
@@ -218,8 +272,25 @@ func (r *Runtime) PlacementEmpty(ctx context.Context, private bool, confirm func
 	if err != nil {
 		return false, err
 	}
-	if len(sandboxes.Items) != 0 || len(pods.Items) != 0 {
-		return false, nil
+	want := privacy.LoginPublic
+	if private {
+		want = privacy.LoginPrivate
+	}
+	for i := range sandboxes.Items {
+		u := &sandboxes.Items[i]
+		s, err := decodeSandbox(u)
+		if err != nil {
+			return false, err
+		}
+		if login := podSessionLogin(&s.Spec.PodTemplate.Spec); login == want || login == privacy.LoginUnknown {
+			return false, nil
+		}
+	}
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		if login := podSessionLogin(&pod.Spec); login == want || login == privacy.LoginUnknown {
+			return false, nil
+		}
 	}
 	return true, confirm(ctx)
 }

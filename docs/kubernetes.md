@@ -1378,6 +1378,25 @@ runtime:
       writer_audience: //iam.googleapis.com/projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>
 ```
 
+**Private session login settings.**
+Two optional keys in the same mapping configure the private login:
+
+```yaml
+runtime:
+  kubernetes:
+    private_session_dsn_class: private-session-login
+    private_session_dsn_file: /var/run/legion/private-session-login/OMP_SESSION_SQL_DSN
+```
+
+`runtime.kubernetes.private_session_dsn_class` names a `SecretProviderClass` in the daemon's namespace.
+`runtime.kubernetes.private_session_dsn_file` is an absolute path in the daemon's own container, not a path propagated into child pods.
+The pods mount the class separately at their fixed private-login path.
+The loader accepts both keys together or neither, with either public store mode, `postgres` or `cloudsql-iam`.
+It refuses one key alone or a relative file, naming the missing or invalid key.
+The loader does not read the private URL from the file or copy it into configuration, state, logs or a Kubernetes Secret.
+With neither key, configuration loads without a private login and retains the public store settings.
+These keys change no namespace or ServiceAccount and disable no shared feature.
+
 `postgres` and `cloudsql-iam` both keep every pod agent's conversation, each role's and a daemon-launched controller's, in Oh My Pi's table;
 what differs is how a pod reaches that database and what it must hold to do so (`Store` and `Database`, `internal/ompsessions/store.go`), which for the second of them is [What `cloudsql-iam` puts in a pod](#what-cloudsql-iam-puts-in-a-pod), below.
 `pvc`, which kept each conversation a file in the `sessions` directory of the issue's disk, is refused, and so is an omitted `session_store`, which settles to it:
@@ -4301,6 +4320,8 @@ an operator who knows the root volume raises `ephemeral_storage_request` so the 
   At boot the daemon also refuses, under `postgres`, a `session_dsn_secret` that is the providers Secret's `NATS_NKEY_SEED` and a `provider_keys` entry that reads the same key (the shim would export the URL into Oh My Pi's environment)
   — neither can arise under `cloudsql-iam`, where no pod mounts a session key
   — and, under every store, an operator's `pod.env` or `provider_keys` naming `OMP_SESSION_STORAGE` or `OMP_SESSION_SQL_DSN_FILE`, or a `provider_keys` entry named `OMP_SESSION_SQL_DSN` ([Selecting the store](#selecting-the-store)).
+
+- a `private_session_dsn_class` without `private_session_dsn_file`, a file without its class, or a relative `private_session_dsn_file`.
 
 `legion config check` shows each of these before anything starts:
 a file carrying `tree_volume: 20Gi` is refused naming `issue_volume`; one carrying `resources: {issue: {limits:

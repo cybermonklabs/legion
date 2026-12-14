@@ -2,7 +2,10 @@ package privacy
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -10,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -180,21 +184,69 @@ func TestPrivacyLaunchHoldsIncludeTheProbeAndBothStoreFences(t *testing.T) {
 	}{
 		{name: "public", state: dispatch.Privacy{State: dispatch.PrivacyPublic}},
 		{name: "probe", state: dispatch.Privacy{State: dispatch.PrivacyPublic}, probe: true, want: ProbePending},
-		{name: "tmuxClosing", state: dispatch.Privacy{State: dispatch.PrivacyClosing, ClosingSince: &since}, want: PrivatePlacementUnavailable},
-		{name: "tmuxPrivate", state: dispatch.Privacy{State: dispatch.PrivacyPrivate}, want: PrivatePlacementUnavailable},
+		{name: "unconfiguredClosingBeforeFence", state: dispatch.Privacy{State: dispatch.PrivacyClosing, ClosingSince: &since}, want: StoreFencePending},
+		{name: "unconfiguredClosingAfterFence", state: dispatch.Privacy{State: dispatch.PrivacyClosing, ClosingSince: &since, Confirmations: []dispatch.PrivacyConfirmation{{Stopper: "store-fence", ClosingSince: since}}}, want: PrivateLoginUnconfigured},
+		{name: "unconfiguredPrivate", state: dispatch.Privacy{State: dispatch.PrivacyPrivate}, want: PrivateLoginUnconfigured},
 		{name: "closingFence", state: dispatch.Privacy{State: dispatch.PrivacyClosing, ClosingSince: &since}, private: true, want: StoreFencePending},
 		{name: "oldClosingFence", state: dispatch.Privacy{State: dispatch.PrivacyClosing, ClosingSince: &since, Confirmations: []dispatch.PrivacyConfirmation{{Stopper: "store-fence", ClosingSince: since.Add(-time.Second)}}}, private: true, want: StoreFencePending},
+		{name: "closingReady", state: dispatch.Privacy{State: dispatch.PrivacyClosing, ClosingSince: &since, Confirmations: []dispatch.PrivacyConfirmation{{Stopper: "store-fence", ClosingSince: since}}}, private: true},
 		{name: "private", state: dispatch.Privacy{State: dispatch.PrivacyPrivate}, private: true},
 		{name: "returnFence", state: dispatch.Privacy{State: dispatch.PrivacyPublic, PublicSince: &since}, want: ReturnPending},
-		{name: "returned", state: dispatch.Privacy{State: dispatch.PrivacyPublic, PublicSince: &since, ReturnConfirmations: []dispatch.PrivacyReturnConfirmation{{Stopper: "store-fence", PublicSince: since}}}},
+		{name: "returnMissingDaemon", state: dispatch.Privacy{State: dispatch.PrivacyPublic, PublicSince: &since, ReturnConfirmations: []dispatch.PrivacyReturnConfirmation{{Stopper: "store-fence", PublicSince: since}}}, want: ReturnPending},
+		{name: "returnMissingStoreFence", state: dispatch.Privacy{State: dispatch.PrivacyPublic, PublicSince: &since, ReturnConfirmations: []dispatch.PrivacyReturnConfirmation{{Stopper: "daemon", PublicSince: since}}}, want: ReturnPending},
+		{name: "oldDaemonReturnFence", state: dispatch.Privacy{State: dispatch.PrivacyPublic, PublicSince: &since, ReturnConfirmations: []dispatch.PrivacyReturnConfirmation{{Stopper: "daemon", PublicSince: since.Add(-time.Second)}, {Stopper: "store-fence", PublicSince: since}}}, want: ReturnPending},
+		{name: "oldStoreReturnFence", state: dispatch.Privacy{State: dispatch.PrivacyPublic, PublicSince: &since, ReturnConfirmations: []dispatch.PrivacyReturnConfirmation{{Stopper: "daemon", PublicSince: since}, {Stopper: "store-fence", PublicSince: since.Add(-time.Second)}}}, want: ReturnPending},
+		{name: "returned", state: dispatch.Privacy{State: dispatch.PrivacyPublic, PublicSince: &since, ReturnConfirmations: []dispatch.PrivacyReturnConfirmation{{Stopper: "daemon", PublicSince: since}, {Stopper: "store-fence", PublicSince: since}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			g := New("ACME", readerFunc(func(context.Context, string) (dispatch.Privacy, error) { return tc.state, nil }), Options{})
-			g.SetPrivatePlacement(tc.private)
+			g := New("ACME", readerFunc(func(context.Context, string) (dispatch.Privacy, error) { return tc.state, nil }), Options{PrivateLoginConfigured: tc.private})
 			g.SetProbePending(tc.probe)
 			if why := g.LaunchHold(t.Context()); why != tc.want {
 				t.Fatalf("hold = %q, want %q", why, tc.want)
 			}
 		})
+	}
+}
+
+func TestAnUnconfiguredPrivateLoginIsReportedOncePerState(t *testing.T) {
+	t.Parallel()
+	var output testlog.Buffer
+	state := dispatch.PrivacyClosing
+	since := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	g := New("ACME", readerFunc(func(context.Context, string) (dispatch.Privacy, error) {
+		return dispatch.Privacy{Project: "ACME", State: state, ClosingSince: &since, Confirmations: []dispatch.PrivacyConfirmation{{Stopper: "store-fence", ClosingSince: since}}}, nil
+	}), Options{Log: slog.New(slog.NewJSONHandler(&output, nil))})
+	for _, next := range []dispatch.PrivacyState{dispatch.PrivacyClosing, dispatch.PrivacyClosing, dispatch.PrivacyPrivate, dispatch.PrivacyPrivate} {
+		state = next
+		g.Refresh(t.Context())
+		if reason := g.PlacementHold(t.Context()); reason != PrivateLoginUnconfigured {
+			t.Fatalf("ready %s without a private login holds by %q", state, reason)
+		}
+	}
+	counts := map[dispatch.PrivacyState]int{}
+	for line := range strings.Lines(output.String()) {
+		var entry struct {
+			Code    string                `json:"code"`
+			Project string                `json:"project"`
+			State   dispatch.PrivacyState `json:"state"`
+		}
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("decode privacy diagnostic: %v", err)
+		}
+		if entry.Code != "privateLoginUnconfigured" {
+			continue
+		}
+		if entry.Project != "ACME" {
+			t.Fatalf("private-login diagnostic project = %q, want ACME", entry.Project)
+		}
+		if entry.State != dispatch.PrivacyClosing && entry.State != dispatch.PrivacyPrivate {
+			t.Fatalf("private-login diagnostic state = %q, want closing or private", entry.State)
+		}
+		counts[entry.State]++
+	}
+	for _, state := range []dispatch.PrivacyState{dispatch.PrivacyClosing, dispatch.PrivacyPrivate} {
+		if counts[state] != 1 {
+			t.Errorf("private-login diagnostics for %s = %d, want one", state, counts[state])
+		}
 	}
 }

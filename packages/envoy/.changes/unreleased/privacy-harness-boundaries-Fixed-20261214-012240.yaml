@@ -1,0 +1,9 @@
+kind: Fixed
+body: >
+  The test-only privacy switch harness mints tokens through its persistent external
+  issuer, including explicit signing controls. Its bucket fault controls intercept
+  real NATS publications from both writer APIs, retain direct raw writes, and use
+  the server's stream precondition for refusals without changing stored data.
+time: 2026-12-14T01:22:40.772675325Z
+custom:
+  Issue: pr7481

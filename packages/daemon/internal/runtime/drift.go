@@ -44,7 +44,7 @@ const (
 	DriftGhNoPairs              DriftKind = "gh_no_pairs"
 	DriftFloor                  DriftKind = "floor"
 	DriftRepository             DriftKind = "repository"
-	DriftPlacement              DriftKind = "placement"
+	DriftLogin                  DriftKind = "placement" // Keep existing drift records readable across rolling upgrades.
 	DriftMergedHeads            DriftKind = "merged_heads"
 )
 
@@ -132,7 +132,7 @@ var driftDeclarations = []DriftDeclaration{
 		"workspace once, and holds that repository's owner's gh directories and token for its whole " +
 		"life, so no role can move the work onto the repository the issue's record has moved to in " +
 		"it."},
-	{Kind: DriftPlacement, Drains: true, StartWaits: true, Reason: "A pod in the placement the project has left keeps its credentials and transcript until origin holds its work. New work waits for its replacement."},
+	{Kind: DriftLogin, Drains: true, StartWaits: true, Reason: "A pod with the login the project has left keeps its credentials and transcript until origin holds its work. New work waits for its replacement."},
 	{Kind: DriftMergedHeads, Reason: "A pod made below the workspace-merged-heads entry runs a shim and a " +
 		"launcher that ignore the merged heads of the workspace-work frame for its whole life, so its " +
 		"read of the workspace counts a squash-merged pull request's final head as work that origin " +

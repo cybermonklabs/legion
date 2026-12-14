@@ -89,6 +89,9 @@ type Kubernetes struct {
 	// under `runtime: kubernetes` and `pvc` is refused (readSessionStore), so the settled store
 	// always keeps sessions in a database (InDatabase): no issue disk holds a session.
 	SessionStore ompsessions.Store
+	// Pods mount the class separately, so the file's path is local to the daemon's container.
+	PrivateSessionDSNClass string
+	PrivateSessionDSNFile  string
 	// Plugins is `runtime.kubernetes.plugins`: the exact pi-legion/pi-envoy pair a stale-plugin
 	// relaunch installs into a kept pod, when the file names one. Nil when the file sets none and
 	// PluginsFromBinary is false: the daemon then knows no plugin source
@@ -891,6 +894,21 @@ func readKubernetes(value *yaml.Node) (*Kubernetes, error) {
 	}
 	if block.SessionStore, err = readSessionStore(fields["session_store"], fields["session_dsn_secret"], fields["session_database"]); err != nil {
 		return nil, err
+	}
+	if block.PrivateSessionDSNClass, err = optionalString(fields["private_session_dsn_class"], privateSessionDSNClassKey); err != nil {
+		return nil, err
+	}
+	if block.PrivateSessionDSNFile, err = optionalString(fields["private_session_dsn_file"], privateSessionDSNFileKey); err != nil {
+		return nil, err
+	}
+	switch {
+	case block.PrivateSessionDSNClass != "" && block.PrivateSessionDSNFile == "":
+		return nil, fmt.Errorf("%s needs %s", privateSessionDSNClassKey, privateSessionDSNFileKey)
+	case block.PrivateSessionDSNClass == "" && block.PrivateSessionDSNFile != "":
+		return nil, fmt.Errorf("%s needs %s", privateSessionDSNFileKey, privateSessionDSNClassKey)
+	}
+	if block.PrivateSessionDSNFile != "" && !path.IsAbs(block.PrivateSessionDSNFile) {
+		return nil, fmt.Errorf("%s must be an absolute path", privateSessionDSNFileKey)
 	}
 	if block.Scheduling, err = readScheduling(fields["scheduling"]); err != nil {
 		return nil, err
@@ -2374,9 +2392,11 @@ func requestsUnderLimits(prefix string, settled Reservation) error {
 var secretDataKey = regexp.MustCompile(`^[-._a-zA-Z0-9]+$`)
 
 const (
-	sessionStoreKey    = kubernetesKey + ".session_store"
-	sessionDSNKey      = kubernetesKey + ".session_dsn_secret"
-	sessionDatabaseKey = kubernetesKey + ".session_database"
+	sessionStoreKey           = kubernetesKey + ".session_store"
+	sessionDSNKey             = kubernetesKey + ".session_dsn_secret"
+	sessionDatabaseKey        = kubernetesKey + ".session_database"
+	privateSessionDSNClassKey = kubernetesKey + ".private_session_dsn_class"
+	privateSessionDSNFileKey  = kubernetesKey + ".private_session_dsn_file"
 )
 
 // readSessionStore reads `session_store` with the one key its kind carries: `session_dsn_secret`,

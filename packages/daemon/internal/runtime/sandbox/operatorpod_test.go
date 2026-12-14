@@ -272,6 +272,9 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 			{Name: "creds", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "legion-creds"}}},
 			{Name: "launcher-tester", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "a"}}},
 		}}, want: []string{"runtime.kubernetes.pod.volumes[1].name", "launcher-tester"}},
+		{name: "the private session login volume", pod: Pod{Volumes: []corev1.Volume{
+			{Name: "private-session-dsn", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+		}}, want: []string{"runtime.kubernetes.pod.volumes[0].name", "private-session-dsn"}},
 		{name: "an issue's own claim", pod: Pod{Volumes: []corev1.Volume{
 			{Name: "share", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: IssueClaimName("legion-acme-acme-7-architect")}}},
 		}}, want: claimed("issue-legion-acme-acme-7")},
@@ -296,6 +299,10 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 			{Name: "share", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "legion-shared-testpg-data"}}},
 		}}},
 		{name: "a mount at a path Legion mounts", pod: mountAt("/var/run/legion/launcher"), want: overlaps("/var/run/legion/launcher", "/var/run/legion/launcher")},
+		{name: "a mount at the private session login", pod: mountAt("/var/run/legion/private-session-dsn"),
+			want: overlaps("/var/run/legion/private-session-dsn", "/var/run/legion/private-session-dsn")},
+		{name: "a mount over the private session file", pod: mountAt("/var/run/legion/private-session-dsn/OMP_SESSION_SQL_DSN"),
+			want: overlaps("/var/run/legion/private-session-dsn/OMP_SESSION_SQL_DSN", "/var/run/legion/private-session-dsn")},
 		// This release refuses it: role-init binds the pod's test server log there.
 		{name: "a mount at the test server log's path", pod: mountAt("/var/run/legion/testpg.log"),
 			want: overlaps("/var/run/legion/testpg.log", "/var/run/legion/testpg.log")},

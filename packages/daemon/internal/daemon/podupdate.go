@@ -822,7 +822,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		// Ordinary draining drift does not open a round.
 		return nil
 	}
-	if open == "" && !drift.reasons.Breaks() && !slices.Contains(drift.reasons.Kinds(), runtime.DriftPlacement) {
+	if open == "" && !drift.reasons.Breaks() && !slices.Contains(drift.reasons.Kinds(), runtime.DriftLogin) {
 		// A start or a claim that waits on the pod opens this round (waitingStartDrift, rolesDrift: a
 		// role or slot the pod was built without, or a task's branch it cannot adopt for a start on
 		// that branch), and so does a slot its plan names that the pod was built without, with no
@@ -917,7 +917,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 	// built from (podDrift.repository). A new opening's line names each of its reasons by kind.
 	// The sweep opens none over a held pod whose waiting launch a read since the pause kept
 	// (podHolds.keptForWaitingLaunch). Placement transitions still need a safe drain round.
-	if len(clock.holds) > 0 && !slices.Contains(drift.reasons.Kinds(), runtime.DriftPlacement) &&
+	if len(clock.holds) > 0 && !slices.Contains(drift.reasons.Kinds(), runtime.DriftLogin) &&
 		clock.holds.keptForWaitingLaunch(declineView(issue, pod, group), clock.now) {
 		s.log.Info(keptForWaitingLaunchLine, "issue", issue, "pod", pod, "kinds", drift.reasons.Kinds(), "reasons", terms)
 		return nil

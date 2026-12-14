@@ -1182,6 +1182,11 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 			}
 		}()
 	}
+	// HoldsPrivateWorkForTheFence also applies when the start omits its proof.
+	env := mergeEnv(os.Environ(), command.Env)
+	if privateLogin(env) && command.PrivateReadiness == nil {
+		return refuse(fmt.Errorf("generation %d signs in with the private login and carries no privateReadiness", command.Generation))
+	}
 	readiness := command.PublicReadiness != nil || command.PrivateReadiness != nil
 	stopped := func() error {
 		select {
@@ -1202,7 +1207,6 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 			return refuse(err)
 		}
 	}
-	env := mergeEnv(os.Environ(), command.Env)
 	// The generation's own directory comes first, since everything else of the generation lives in
 	// it: the session database's connection file and the socket its proxy binds, which the resume
 	// lookup reaches the table through and which the child must find already bound.
@@ -1361,6 +1365,12 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	go m.wait(process.cmd, active)
 	_ = m.state()
 	return result
+}
+
+// The runtime reserves this mount for private-login generations.
+func privateLogin(env []string) bool {
+	file := filepath.Clean(strings.TrimSpace(shimwire.EnvValue(env, ompsessions.DSNFileVariable)))
+	return file == ompsessions.PrivateDSNDir || strings.HasPrefix(file, ompsessions.PrivateDSNDir+"/")
 }
 
 // holdRoleNamespace opens the user namespace of a microVM generation's role-init, which the

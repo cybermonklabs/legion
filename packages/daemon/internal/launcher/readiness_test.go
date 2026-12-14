@@ -138,3 +138,78 @@ func TestAStartWhoseReturnWasCancelledOpensNoSessionStore(t *testing.T) {
 		})
 	}
 }
+
+func TestAPrivateLoginStartIsHeldUntilItCarriesItsFenceReadiness(t *testing.T) {
+	t.Parallel()
+	since := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for name, tc := range map[string]struct {
+		file      string
+		public    bool
+		private   *shimwire.PrivateReadiness
+		stopFirst bool
+		want      string
+	}{
+		"missingReadiness":         {file: ompsessions.PrivateDSNFile, want: "privateReadiness"},
+		"anotherSpellingOfTheFile": {file: " " + ompsessions.PrivateDSNDir + "/./" + ompsessions.DSNFileName, want: "privateReadiness"},
+		"publicReadinessAlone":     {file: ompsessions.PrivateDSNFile, public: true, want: "privateReadiness"},
+		"unknownState":             {file: ompsessions.PrivateDSNFile, private: &shimwire.PrivateReadiness{State: "public"}, want: "privateReadiness"},
+		"closingWithoutItsState":   {file: ompsessions.PrivateDSNFile, private: &shimwire.PrivateReadiness{State: "closing"}, want: "privateReadiness"},
+		"stopBeforeStart":          {file: ompsessions.PrivateDSNFile, private: &shimwire.PrivateReadiness{State: "private"}, stopFirst: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var built atomic.Int64
+			g := newSessionRig(t, Config{SessionDatabase: testDatabase,
+				SessionDialer: func(context.Context, sessionproxy.Signer) (sessionproxy.Dialer, error) {
+					built.Add(1)
+					return nil, errors.New("a held private start reached the session store")
+				}})
+			marker := filepath.Join(t.TempDir(), "child")
+			start := g.childStart(1, marker, nil)
+			start.Env = append(start.Env, ompsessions.StorageVariable+"="+ompsessions.SQLStorage, ompsessions.DSNFileVariable+"="+tc.file)
+			start.ResumeFile = "/sessions/private.jsonl"
+			if tc.public {
+				start.PublicReadiness = &since
+			}
+			start.PrivateReadiness = tc.private
+			if tc.stopFirst {
+				g.stop(1)
+			}
+			got := g.start(start)
+			if got.OK || got.Error == "" || (tc.want != "" && !strings.Contains(got.Error, tc.want)) || got.Session != "" {
+				t.Fatalf("held private start = %#v, want a non-session refusal with field %q", got, tc.want)
+			}
+			if built.Load() != 0 {
+				t.Fatalf("a held private start built %d session dialers", built.Load())
+			}
+			for _, path := range []string{marker, g.generationDir(1)} {
+				if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("a held private start left %s: %v", path, err)
+				}
+			}
+			if again := g.start(start); again != got {
+				t.Fatalf("retried held private start = %#v, want %#v again", again, got)
+			}
+		})
+	}
+	for name, tc := range map[string]struct {
+		file    string
+		private *shimwire.PrivateReadiness
+	}{
+		"closingReady":            {file: ompsessions.PrivateDSNFile, private: &shimwire.PrivateReadiness{State: "closing", ClosingSince: &since}},
+		"privateReady":            {file: ompsessions.PrivateDSNFile, private: &shimwire.PrivateReadiness{State: "private"}},
+		"publicLoginNeedsNoProof": {file: filepath.Join(t.TempDir(), ompsessions.DSNFileName)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newRig(t)
+			marker := filepath.Join(t.TempDir(), "child")
+			start := g.childStart(1, marker, nil)
+			start.Env = append(start.Env, ompsessions.DSNFileVariable+"="+tc.file)
+			start.PrivateReadiness = tc.private
+			if got := g.start(start); !got.OK {
+				t.Fatalf("start = %#v, want generation 1 to run", got)
+			}
+			published(t, marker)
+			g.stop(1)
+		})
+	}
+}

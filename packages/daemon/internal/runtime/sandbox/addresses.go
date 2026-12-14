@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/privacy"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -1285,28 +1286,18 @@ func volumeFillName(volumes []corev1.Volume, name string) string {
 	return "volume " + name
 }
 
-// movedSessionStore compares the whole session store pod carries with the one a pod created now
-// would carry, so no pod outlives a change of store; ok is whether they differ. A generation
-// started under a database store names a URL file no pod created under another store has: the
-// providers volume's projection of the Secret key under postgres, the proxy the pod's launcher
-// serves under cloudsql-iam. A pod created under another store or key is drift (driftedInPod).
-// A role waits for its issue pod's update round instead of starting on the old store (relaunch).
-// The controller's pod has no update round and its next launch replaces it. Under
-// cloudsql-iam the instance, the database, the login, the service account the launcher
-// impersonates and the writer audience it impersonates that account with are all compared — an
-// account or an audience named where the pod has none, none where it has one, or another one —
-// since the pod's launcher was told them once, at its creation, and signs in to Cloud SQL as that
-// identity, with that credential, for the pod's life. A writer audience added or dropped changes
-// the controller's pod's layout too (controllerPod.launcherContainer), and this is what replaces
-// it. Each side is named from what a pod spec holds, the kubelet escaping included
-// (kubeletLiteral), as movedStream names the stream.
 func (r *Runtime) movedSessionStore(pod *corev1.Pod) (movedAddress, bool) {
-	proxy := r.sessionProxyFlags()
-	for i, value := range proxy {
-		proxy[i] = kubeletEscape(value)
-	}
 	held := sessionStoreInPod(&pod.Spec)
-	handed := sessionStoreName(r.sessionStore.Kind, r.sessionStore.DSNSecretKey(), proxy)
+	var handed string
+	if strings.HasPrefix(held, "private class=") {
+		handed = "private class=" + r.privateSessionDSNClass
+	} else {
+		proxy := r.sessionProxyFlags(privacy.LoginPublic)
+		for i, value := range proxy {
+			proxy[i] = kubeletEscape(value)
+		}
+		handed = sessionStoreName(r.sessionStore.Kind, r.sessionStore.DSNSecretKey(), proxy)
+	}
 	if held == handed {
 		return movedAddress{}, false
 	}
@@ -1317,6 +1308,13 @@ func (r *Runtime) movedSessionStore(pod *corev1.Pod) (movedAddress, bool) {
 // the specification itself (heldSessionStore, sessionStoreName). The Sandbox pod template and the
 // created Pod carry the same markers.
 func sessionStoreInPod(spec *corev1.PodSpec) string {
+	if podSessionLogin(spec) == privacy.LoginPrivate {
+		for i := range spec.Volumes {
+			if volume := &spec.Volumes[i]; volume.Name == privateSessionVolume {
+				return "private class=" + volume.CSI.VolumeAttributes["secretProviderClass"]
+			}
+		}
+	}
 	return sessionStoreName(heldSessionStore(*spec))
 }
 

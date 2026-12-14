@@ -3,6 +3,7 @@ package sandbox
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/privacy"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -41,6 +43,7 @@ const (
 	tempVolume                  = "tmp"
 	configVolume                = "config"
 	providersVolume             = "providers"
+	privateSessionVolume        = "private-session-dsn"
 	roleHomesVolume             = "role-homes"
 	roleProbeVolume             = "role-probe"
 	testPGVolume                = "testpg"
@@ -230,7 +233,7 @@ const sessionWriterAudienceFlag = "--session-writer-audience"
 func legionVolumeNames(roles []claim.Role, exchange bool) []string {
 	names := []string{
 		issueVolume, provisionVolume, tempVolume, configVolume, providersVolume, agentSecretsTokenVolume, workloadIdentityTokenVolume,
-		sessionWriterTokenVolume, roleHomesVolume, roleProbeVolume, testPGVolume,
+		sessionWriterTokenVolume, privateSessionVolume, roleHomesVolume, roleProbeVolume, testPGVolume,
 	}
 	if exchange {
 		names = append(names, agentSecretsExchangeVolume)
@@ -265,7 +268,7 @@ func legionMountPaths(exchange bool) []string {
 	paths := []string{
 		TreeRoot, LauncherDir, LauncherPrivateDir, StateDir, xdgConfigHome, ProvidersDir,
 		AgentSecretsKeyDir, AgentSecretsTokenDir, GHConfigDir, RolesDir, HomeMountsDir, RoleProbeDir,
-		ControllerWorkloadIdentityDir, TestPGLogFile,
+		ControllerWorkloadIdentityDir, TestPGLogFile, ompsessions.PrivateDSNDir,
 	}
 	if exchange {
 		paths = append(paths, AgentSecretsExchangeDir)
@@ -286,9 +289,10 @@ var roleReplacedPaths = []string{"/dev/mqueue", "/dev/ptmx", "/dev/pts", "/proc"
 
 // launch is one relaunch's inputs, checked and resolved before anything touches the cluster.
 type launch struct {
-	spec runtime.SpawnSpec
-	name string
-	kind podKind
+	spec  runtime.SpawnSpec
+	name  string
+	kind  podKind
+	login privacy.Login
 	// Nil for a gVisor pod; ignored when starting a role in a kept pod.
 	microVM *MicroVM
 	// The kind's roles and, for an issue pod, the slots issueSlots adds.
@@ -578,6 +582,20 @@ func (l launch) slot() claim.Agent {
 // A secret named for the provisioning token is refused here: it is the one key the runtime writes
 // whose pointer the worker container is never told, so the shared refusal does not cover it.
 func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
+	login := privacy.LoginPublic
+	if r.privacy != nil {
+		decision := r.privacy.Login(r.privacy.Current())
+		if decision.Reason != "" {
+			return launch{}, fmt.Errorf("privacy: start held: %s", decision.Reason)
+		}
+		login = decision.Login
+	}
+	if login == privacy.LoginPrivate {
+		if r.privateSessionDSNClass == "" {
+			return launch{}, errors.New("privacy: no private session login is configured")
+		}
+		spec = privateSpec(spec)
+	}
 	if err := runtime.ValidateSpawnSpec(spec, r.specOwned()); err != nil {
 		return launch{}, err
 	}
@@ -588,7 +606,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		return launch{}, refuse("secret %s is a key the runtime writes itself", provisionTokenKey)
 	}
 	slot, _ := spec.Claim.Slot()
-	l := launch{spec: spec, name: SandboxName(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
+	l := launch{spec: spec, name: SandboxName(spec.Claim), kind: podKindFor(spec.Role), login: login, gh: r.tools.GH}
 	if spec.Role != claim.RoleController {
 		l.cacheURL = r.cacheURL(CacheSandboxName(r.project, spec.Repository))
 	}
@@ -840,7 +858,7 @@ func (r *Runtime) sandboxManifest(l launch) sandbox {
 // labelSandbox on the template alone, so the Sandbox and its Secrets carry exactly the labels a
 // gVisor pod's do.
 func (r *Runtime) podTemplate(l launch) podTemplate {
-	_, providersMounts := r.providers()
+	providers, providersMounts := r.providers(l.login)
 	runtimeClass, selector, tolerations := r.placement(l)
 	spec := corev1.PodSpec{
 		RestartPolicy:                 corev1.RestartPolicyAlways,
@@ -859,7 +877,7 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 		NodeSelector:      selector,
 		Tolerations:       tolerations,
 		PriorityClassName: r.scheduling.PriorityClass,
-		Volumes:           r.volumes(l),
+		Volumes:           r.volumes(l, providers),
 		InitContainers:    l.kind.initContainers(r, l),
 		Containers:        []corev1.Container{r.launcherContainer(l, providersMounts)},
 	}
@@ -926,8 +944,7 @@ func kubeletEscape(text string) string {
 // with no directory gets an empty directory instead, the pairs file and the list included: a
 // Secret projection with no items would project every key of the Secret, the launcher token
 // among them.
-func (r *Runtime) volumes(l launch) []corev1.Volume {
-	providers, _ := r.providers()
+func (r *Runtime) volumes(l launch, providers []corev1.Volume) []corev1.Volume {
 	memory := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
 	roleVolumes := make([]corev1.Volume, 0, len(l.roles)*4)
 	ghItems := make([]corev1.KeyToPath, 0, 2*len(l.gitHubDirs)+2)
@@ -964,7 +981,7 @@ func (r *Runtime) volumes(l launch) []corev1.Volume {
 	volume := corev1.Volume{Name: issueVolume, VolumeSource: disk}
 	config := corev1.Volume{Name: configVolume, VolumeSource: memory}
 	return slices.Concat([]corev1.Volume{volume}, l.kind.initVolumes(r, l), []corev1.Volume{config}, roleVolumes,
-		l.kind.mainVolumes(r, l), r.agentSecretsVolumes(l.roles), workloadIdentityVolumes(l), r.sessionWriterVolumes(), providers, r.pod.Volumes)
+		l.kind.mainVolumes(r, l), r.agentSecretsVolumes(l.roles), workloadIdentityVolumes(l), r.sessionWriterVolumes(l.login), providers, r.pod.Volumes)
 }
 
 // The token volume is shared, since the admission policy permits one volume per audience. Every
@@ -1024,8 +1041,8 @@ func projectedTokenVolume(name, audience, path string) corev1.Volume {
 
 // The one reading of whether a pod carries the session writer token, whether its launcher is told
 // the audience, and whether the controller's pod runs the roles-dir form, so they never disagree.
-func (r *Runtime) sessionWriterAudience() string {
-	if r.sessionStore.Kind != ompsessions.StoreCloudSQLIAM {
+func (r *Runtime) sessionWriterAudience(login privacy.Login) string {
+	if login == privacy.LoginPrivate || r.sessionStore.Kind != ompsessions.StoreCloudSQLIAM {
 		return ""
 	}
 	return r.sessionStore.Database.WriterAudience
@@ -1033,8 +1050,8 @@ func (r *Runtime) sessionWriterAudience() string {
 
 // The proxy exchanges this token at Google's security token service and impersonates the session
 // database's service account with the federated token, never with the pod's own credentials.
-func (r *Runtime) sessionWriterVolumes() []corev1.Volume {
-	audience := r.sessionWriterAudience()
+func (r *Runtime) sessionWriterVolumes(login privacy.Login) []corev1.Volume {
+	audience := r.sessionWriterAudience(login)
 	if audience == "" {
 		return nil
 	}
@@ -1068,9 +1085,9 @@ func agentSecretsMounts(broker *AgentSecrets, role claim.Role) []corev1.VolumeMo
 
 // The session writer token is under RolesDir, which no role's namespace shows. No init container
 // mounts any of these tokens.
-func (r *Runtime) podTokenMounts() []corev1.VolumeMount {
+func (r *Runtime) podTokenMounts(login privacy.Login) []corev1.VolumeMount {
 	var mounts []corev1.VolumeMount
-	if r.sessionWriterAudience() != "" {
+	if r.sessionWriterAudience(login) != "" {
 		mounts = append(mounts, corev1.VolumeMount{Name: sessionWriterTokenVolume, MountPath: SessionWriterDir, ReadOnly: true})
 	}
 	if r.agentSecrets != nil {
@@ -1085,40 +1102,77 @@ func (r *Runtime) podTokenMounts() []corev1.VolumeMount {
 // file the shim skips, since the container's `<NAME>_FILE` points at it. Neither the providers
 // Secret's volume nor its mount exists without any of the three, so a deployment with none needs
 // no such Secret.
-func (r *Runtime) providers() ([]corev1.Volume, []corev1.VolumeMount) {
-	if !r.mountsProviders() {
-		return nil, nil
-	}
+func (r *Runtime) providers(login privacy.Login) ([]corev1.Volume, []corev1.VolumeMount) {
+	var volumes []corev1.Volume
+	var mounts []corev1.VolumeMount
 	var items []corev1.KeyToPath
 	for _, variable := range sortedKeys(r.providerKeys) {
-		items = append(items, corev1.KeyToPath{Key: r.providerKeys[variable], Path: variable})
+		key := r.providerKeys[variable]
+		if login == privacy.LoginPrivate && (envoyBearer(variable) || key == r.sessionStore.DSNSecretKey()) {
+			continue
+		}
+		items = append(items, corev1.KeyToPath{Key: key, Path: variable})
 	}
 	for _, name := range r.providersSecrets {
+		if login == privacy.LoginPrivate && (envoyBearer(name) || name == r.sessionStore.DSNSecretKey()) {
+			continue
+		}
 		items = append(items, corev1.KeyToPath{Key: name, Path: name})
 	}
-	if key := r.sessionStore.DSNSecretKey(); key != "" {
+	if key := r.sessionStore.DSNSecretKey(); key != "" && login != privacy.LoginPrivate {
 		items = append(items, corev1.KeyToPath{Key: key, Path: ompsessions.DSNFileName})
 	}
-	return []corev1.Volume{{Name: providersVolume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+	if len(items) > 0 {
+		volumes = append(volumes, corev1.Volume{Name: providersVolume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
 			SecretName: ProvidersSecretName(r.project), Items: items, DefaultMode: new(int32(0o440)),
-		}}}},
-		[]corev1.VolumeMount{{Name: providersVolume, MountPath: ProvidersDir, ReadOnly: true}}
+		}}})
+		mounts = append(mounts, corev1.VolumeMount{Name: providersVolume, MountPath: ProvidersDir, ReadOnly: true})
+	}
+	if login == privacy.LoginPrivate {
+		volumes = append(volumes, corev1.Volume{Name: privateSessionVolume, VolumeSource: corev1.VolumeSource{CSI: &corev1.CSIVolumeSource{
+			Driver: "secrets-store-gke.csi.k8s.io", ReadOnly: new(true),
+			VolumeAttributes: map[string]string{"secretProviderClass": r.privateSessionDSNClass},
+		}}})
+		mounts = append(mounts, corev1.VolumeMount{Name: privateSessionVolume, MountPath: ompsessions.PrivateDSNDir, ReadOnly: true})
+	}
+	return volumes, mounts
 }
 
-func (r *Runtime) mountsProviders() bool {
-	return len(r.providerKeys) > 0 || len(r.providersSecrets) > 0 || r.sessionStore.DSNSecretKey() != ""
+func envoyBearer(name string) bool {
+	return name == "ENVOY_TOKEN" || name == "ENVOY_TOKEN_FILE"
+}
+
+func (r *Runtime) mountsProviders(login privacy.Login) bool {
+	for variable, key := range r.providerKeys {
+		if login != privacy.LoginPrivate || !envoyBearer(variable) && key != r.sessionStore.DSNSecretKey() {
+			return true
+		}
+	}
+	for _, name := range r.providersSecrets {
+		if login != privacy.LoginPrivate || !envoyBearer(name) && name != r.sessionStore.DSNSecretKey() {
+			return true
+		}
+	}
+	return login != privacy.LoginPrivate && r.sessionStore.DSNSecretKey() != ""
 }
 
 // The image probe names these entries when the kubelet cannot mount one. A provider key is named by
 // its variable and the session database's URL by its setting, never by the key of the Secret that
 // holds it: a provider_keys value can be the provider's key itself, pasted where its name goes, and
 // that refusal is printed as it is.
-func (r *Runtime) providersEntries() []string {
-	entries := slices.Concat(slices.Collect(maps.Keys(r.providerKeys)), r.providersSecrets)
-	for i, entry := range entries[:len(r.providerKeys)] {
-		entries[i] = providerEntry(entry)
+func (r *Runtime) providersEntries(login privacy.Login) []string {
+	var entries []string
+	for variable, key := range r.providerKeys {
+		if login != privacy.LoginPrivate || !envoyBearer(variable) && key != r.sessionStore.DSNSecretKey() {
+			entries = append(entries, providerEntry(variable))
+		}
 	}
-	if r.sessionStore.DSNSecretKey() != "" {
+	for _, name := range r.providersSecrets {
+		if login != privacy.LoginPrivate || !envoyBearer(name) && name != r.sessionStore.DSNSecretKey() {
+			entries = append(entries, name)
+		}
+	}
+	if login != privacy.LoginPrivate && r.sessionStore.DSNSecretKey() != "" {
 		entries = append(entries, "runtime.kubernetes.session_dsn_secret")
 	}
 	slices.Sort(entries)
@@ -1154,7 +1208,10 @@ func providerEntry(variable string) string {
 
 // In the image probe's container this pointer is what keeps `legion probe-image`, which reads the
 // providers directory as the shim does, from exporting the URL into Oh My Pi's environment.
-func (r *Runtime) sessionDSNPointer() []corev1.EnvVar {
+func (r *Runtime) sessionDSNPointer(login privacy.Login) []corev1.EnvVar {
+	if login == privacy.LoginPrivate {
+		return []corev1.EnvVar{{Name: ompsessions.DSNFileVariable, Value: ompsessions.PrivateDSNFile}}
+	}
 	if r.sessionStore.DSNSecretKey() == "" {
 		return nil
 	}
@@ -1162,6 +1219,9 @@ func (r *Runtime) sessionDSNPointer() []corev1.EnvVar {
 }
 
 func (r *Runtime) sessionDSNFile(l launch) string {
+	if l.login == privacy.LoginPrivate {
+		return ompsessions.PrivateDSNFile
+	}
 	if r.sessionStore.Kind == ompsessions.StoreCloudSQLIAM {
 		return generationDir(l.spec.Generation) + "/" + ompsessions.DSNFileName
 	}
@@ -1170,8 +1230,8 @@ func (r *Runtime) sessionDSNFile(l launch) string {
 
 // No flag names an address: the launcher binds the socket in the generation's own private
 // directory.
-func (r *Runtime) sessionProxyFlags() []string {
-	if r.sessionStore.Kind != ompsessions.StoreCloudSQLIAM {
+func (r *Runtime) sessionProxyFlags(login privacy.Login) []string {
+	if login == privacy.LoginPrivate || r.sessionStore.Kind != ompsessions.StoreCloudSQLIAM {
 		return nil
 	}
 	database := r.sessionStore.Database
@@ -1183,7 +1243,7 @@ func (r *Runtime) sessionProxyFlags() []string {
 	if database.ImpersonateServiceAccount != "" {
 		flags = append(flags, sessionProxyAccountFlag, database.ImpersonateServiceAccount)
 	}
-	if audience := r.sessionWriterAudience(); audience != "" {
+	if audience := r.sessionWriterAudience(login); audience != "" {
 		flags = append(flags, sessionWriterAudienceFlag, audience)
 	}
 	return flags
@@ -1191,17 +1251,23 @@ func (r *Runtime) sessionProxyFlags() []string {
 
 // Set for every pod that mounts the Secret, whatever a spec carries, so the shim never exports the
 // secret.
-func (r *Runtime) providersPointers() []corev1.EnvVar {
+func (r *Runtime) providersPointers(login privacy.Login) []corev1.EnvVar {
 	var env []corev1.EnvVar
 	for _, name := range r.providersSecrets {
+		if login == privacy.LoginPrivate && (envoyBearer(name) || name == r.sessionStore.DSNSecretKey()) {
+			continue
+		}
 		env = append(env, corev1.EnvVar{Name: name + "_FILE", Value: ProvidersDir + "/" + name})
 	}
 	return env
 }
 
-func (r *Runtime) operatorEnv() []corev1.EnvVar {
+func (r *Runtime) operatorEnv(login privacy.Login) []corev1.EnvVar {
 	var env []corev1.EnvVar
 	for _, name := range sortedKeys(r.pod.Env) {
+		if login == privacy.LoginPrivate && envoyBearer(name) {
+			continue
+		}
 		env = append(env, corev1.EnvVar{Name: name, Value: r.pod.Env[name]})
 	}
 	return env
@@ -1229,7 +1295,7 @@ const settingsOverlays = "PI_CONFIG_FILES"
 func (r *Runtime) roleOperatorEnv(l launch) []corev1.EnvVar {
 	overlays, carried := l.overlays(r)
 	told := strings.Join(overlays, ":")
-	env := composeEntry(r.operatorEnv(), settingsOverlays, func(operator string) string {
+	env := composeEntry(r.operatorEnv(l.login), settingsOverlays, func(operator string) string {
 		switch {
 		case l.kept != nil, operator == "":
 			return told
@@ -1491,7 +1557,7 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	for _, name := range sortedKeys(l.secrets) {
 		add(name+"_FILE", generationDir(l.spec.Generation)+"/"+name)
 	}
-	env = append(env, r.providersPointers()...)
+	env = append(env, r.providersPointers(l.login)...)
 	// A Claude role is told Oh My Pi's two session variables too: Claude Code ignores them, and its
 	// launcher reaches the table through them to keep the Claude session's files. A launch cannot
 	// keep a pod whose session store differs from the configuration.

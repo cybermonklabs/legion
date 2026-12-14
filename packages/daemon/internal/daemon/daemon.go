@@ -575,7 +575,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			return err
 		}
 		plan.privacy = privacy.New(cfg.Project, daemonDispatchClient(cfg, privacyTransport, o.release, nil),
-			privacy.Options{Clock: privacyClock, Log: log})
+			privacy.Options{Clock: privacyClock, Log: log, PrivateLoginConfigured: cfg.Runtime.Name == "kubernetes" && cfg.Runtime.Kubernetes.PrivateSessionDSNClass != "" && cfg.Runtime.Kubernetes.PrivateSessionDSNFile != ""})
 		go plan.privacy.Run(privacyCtx)
 		if plan.bindPrivacy != nil {
 			plan.bindPrivacy(plan.privacy)
@@ -3456,7 +3456,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	}
 	if p.privacy != nil {
 		sup.deps.LaunchHold = privacyLaunchHold(p.privacy)
-		sup.deps.TaskHold = privacyTaskHold(p.privacy, cfg)
+		sup.deps.TaskHold = privacyTaskHold(p.privacy, rt)
 	}
 	stopping, beginStop := context.WithCancel(context.Background())
 	// The part the state route reads is newSupervision's, which the state fixtures build theirs

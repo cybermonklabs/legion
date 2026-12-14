@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -12,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -19,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/privacy"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -103,6 +107,122 @@ func TestTheUnreadListenerHoldPrecedesEveryPublicationExecutor(t *testing.T) {
 			err := runner.execute(t.Context(), row)
 			if !errors.Is(err, notify.ErrPublishHeld) || !errors.Is(err, wait.ErrWaiting) || errors.Is(err, notify.ErrNoHolder) || permanentRefusal(row, err) {
 				t.Fatalf("old publication row = %v, want a retryable hold", err)
+			}
+		})
+	}
+	t.Run("sendsAfterTheFirstRead", testEveryHeldPublicationExecutorSendsAfterTheFirstRead)
+	publicationCredentialRows(t)
+}
+
+func testEveryHeldPublicationExecutorSendsAfterTheFirstRead(t *testing.T) {
+	t.Parallel()
+	rows := []struct {
+		kind  record.OutboxKind
+		queue func(*testing.T, *listenerStandIn) (*outbox, int64, string)
+	}{
+		{record.OutboxKindNotice, func(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+			return queueNotice(t, listener, supervise.StateWorking, "ses_live")
+		}},
+		{record.OutboxKindControllerNotice, queueControllerNotice},
+		{record.OutboxKindRoleMessage, queueRoleMessage},
+		{record.OutboxKindPhaseEnded, queuePhaseEnded},
+		{record.OutboxKindHookPrompt, queueHookPrompt},
+		{record.OutboxKindUpdateAsk, queueUpdateAsk},
+		{record.OutboxKindMergeQueueRemoval, queueMergeQueueRemoval},
+		{record.OutboxKindMergeForward, queueMergeForward},
+	}
+	for _, payload := range []record.OutboxPayload{
+		record.StateChange{Project: "LEGION", Run: stateTestRun, Issue: "LEGION-208", Changes: []record.StateFieldChange{{Field: record.StateFieldSlot, Old: json.RawMessage(`null`), New: json.RawMessage(`0`)}}},
+		record.StateAdmission{Project: "LEGION", Run: stateTestRun, Admission: json.RawMessage(`{}`)},
+		record.StateBoot{Project: "LEGION", Run: stateTestRun, Settings: json.RawMessage(`{}`), SchemaVersion: 20261126163320},
+	} {
+		rows = append(rows, struct {
+			kind  record.OutboxKind
+			queue func(*testing.T, *listenerStandIn) (*outbox, int64, string)
+		}{payload.OutboxKind(), func(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+			r := newStateRig(t)
+			r.runner.notices = listener.publisher
+			ids := r.commit(t, r.records, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+				row, err := record.NewOutboxRow("LEGION", payload, time.Now())
+				if err != nil {
+					return err
+				}
+				return records.Enqueue(ctx, tx, row)
+			})
+			if len(ids) != 1 {
+				t.Fatalf("state fixture queued %d rows, want one", len(ids))
+			}
+			return r.runner, ids[0], notify.StateTopic("legion")
+		}})
+	}
+	for _, row := range rows {
+		t.Run(string(row.kind), func(t *testing.T) {
+			listener := newListenerStandIn(t, http.StatusOK, `{"holder":"ses_live"}`)
+			runner, id, _ := row.queue(t, listener)
+			gate := privacy.New("LEGION", privacyStateReader(func(context.Context, string) (dispatch.Privacy, error) {
+				return dispatch.Privacy{Project: "LEGION", State: dispatch.PrivacyPublic}, nil
+			}), privacy.Options{})
+			p := plan{privacy: gate, secrets: map[string]string{"ENVOY_TOKEN": "shared"}}
+			listener.publisher.AuthenticatesWith(p.envoyCredential(config.Config{DispatchURL: "https://dispatch.invalid"}, quietLogger()))
+			at := runner.now()
+			runner.now = func() time.Time { return at }
+			queued, found := outboxRowOf(t, runner.pool, id)
+			if !found || queued.Kind != row.kind {
+				t.Fatalf("queued row = %+v, found %v; want %s", queued, found, row.kind)
+			}
+			if err := runner.runRow(t.Context(), queued); err != nil {
+				t.Fatal(err)
+			}
+			if _, kept := outboxRowOf(t, runner.pool, id); !kept || len(listener.publishes()) != 0 {
+				t.Fatal("the pre-first-read hold dropped or published its row")
+			}
+			gate.Refresh(t.Context())
+			at = at.Add(record.RetryBackoffMost + time.Second)
+			if err := runner.runRow(t.Context(), queued); err != nil {
+				t.Fatal(err)
+			}
+			if _, kept := outboxRowOf(t, runner.pool, id); kept || len(listener.publishes()) != 1 {
+				t.Fatalf("released row kept %v, publishes %+v; want one delivery", kept, listener.publishes())
+			}
+		})
+	}
+}
+
+func publicationCredentialRows(t *testing.T) {
+	for _, name := range []string{"failedReadAfterTheFirstReadPublishes", "updateAskPublishesDuringClosing"} {
+		t.Run(name, func(t *testing.T) {
+			listener := newListenerStandIn(t, http.StatusOK, `{"holder":"ses_live"}`)
+			queue := queueControllerNotice
+			state := dispatch.PrivacyPublic
+			if name == "updateAskPublishesDuringClosing" {
+				queue, state = queueUpdateAsk, dispatch.PrivacyClosing
+			}
+			runner, id, _ := queue(t, listener)
+			var readErr error
+			since := time.Now().UTC()
+			gate := privacy.New("LEGION", privacyStateReader(func(context.Context, string) (dispatch.Privacy, error) {
+				return dispatch.Privacy{Project: "LEGION", State: state, ClosingSince: &since}, readErr
+			}), privacy.Options{})
+			gate.Refresh(t.Context())
+			if name == "failedReadAfterTheFirstReadPublishes" {
+				readErr = errors.New("state read unavailable")
+				gate.Refresh(t.Context())
+			}
+			if gate.LaunchHold(t.Context()) == "" {
+				t.Fatal("the control did not hold new work")
+			}
+			file := writeSecret(t, "platform-token", "platform")
+			p := plan{privacy: gate, secrets: map[string]string{"ENVOY_TOKEN": "shared"}}
+			listener.publisher.AuthenticatesWith(p.envoyCredential(config.Config{DispatchURL: "https://dispatch.invalid", EnvoyDaemonTokenFile: file}, quietLogger()))
+			queued, found := outboxRowOf(t, runner.pool, id)
+			if !found {
+				t.Fatal("the publication fixture queued no row")
+			}
+			if err := runner.runRow(t.Context(), queued); err != nil {
+				t.Fatal(err)
+			}
+			if _, kept := outboxRowOf(t, runner.pool, id); kept || len(listener.publishes()) != 1 {
+				t.Fatalf("a work hold held a credentialed publication: kept %v, publishes %+v", kept, listener.publishes())
 			}
 		})
 	}

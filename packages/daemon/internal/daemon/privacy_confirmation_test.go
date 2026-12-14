@@ -105,7 +105,7 @@ func TestTheDaemonConfirmsWithTheClosingStateItRead(t *testing.T) {
 			stampNow := time.Now().UTC()
 			rig := newTransitionRig(t, dispatch.PrivacyClosing, &stampNow, false)
 			round := newPodUpdateRig(t)
-			round.s.runtime = rig.router
+			round.s.runtime = rig.runtime
 			round.s.cfg.Project, round.s.cfg.DispatchTokenBroker = p.Project, true
 			var logged testlog.Buffer
 			round.s.log = slog.New(slog.NewJSONHandler(&logged, nil))

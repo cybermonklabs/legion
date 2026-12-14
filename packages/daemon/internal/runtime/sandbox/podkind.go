@@ -531,10 +531,10 @@ func (r *Runtime) rolesDirLauncher(k podKind, l launch, resolved []corev1.EnvVar
 		Name:  k.container(),
 		Image: r.image,
 		Command: slices.Concat([]string{r.tools.Legion, "launcher", connectFlag, r.streamURL, "--sandbox", l.name}, roles, flags,
-			[]string{"--stop-grace", r.terminationGrace.String()}, r.sessionProxyFlags()),
+			[]string{"--stop-grace", r.terminationGrace.String()}, r.sessionProxyFlags(l.login)),
 		Env:             resolved,
 		WorkingDir:      l.workspace,
-		VolumeMounts:    homeMountsView(slices.Concat(shared, own, extra, r.podTokenMounts(), providersMounts, r.pod.VolumeMounts)),
+		VolumeMounts:    homeMountsView(slices.Concat(shared, own, extra, r.podTokenMounts(l.login), providersMounts, r.pod.VolumeMounts)),
 		Resources:       k.resources(r),
 		SecurityContext: restrictedContainer(),
 	}
@@ -879,7 +879,7 @@ func (controllerPod) initContainers(*Runtime, launch) []corev1.Container { retur
 // Where the database names a writer audience, the container runs the roles-dir form instead
 // (rolesDirContainer).
 func (k controllerPod) launcherContainer(r *Runtime, l launch, resolved []corev1.EnvVar, providersMounts []corev1.VolumeMount) corev1.Container {
-	if r.sessionWriterAudience() != "" {
+	if r.sessionWriterAudience(l.login) != "" {
 		return k.rolesDirContainer(r, l, resolved, providersMounts)
 	}
 	role := claim.RoleController
@@ -901,7 +901,7 @@ func (k controllerPod) launcherContainer(r *Runtime, l launch, resolved []corev1
 	return corev1.Container{
 		Name:            k.container(),
 		Image:           r.image,
-		Command:         slices.Concat(command, []string{"--stop-grace", r.terminationGrace.String()}, r.sessionProxyFlags()),
+		Command:         slices.Concat(command, []string{"--stop-grace", r.terminationGrace.String()}, r.sessionProxyFlags(l.login)),
 		Env:             resolved,
 		WorkingDir:      l.workspace,
 		VolumeMounts:    slices.Concat(mounts, providersMounts, agentSecretsMounts(r.agentSecrets, role), r.pod.VolumeMounts),
@@ -938,8 +938,8 @@ func (k controllerPod) rolesDirContainer(r *Runtime, l launch, resolved []corev1
 // (issuePod.mainVolumes). Where the session database names a writer audience its launcher runs the
 // roles-dir form (rolesDirContainer), whose role homes volume holds the controller's home overlay,
 // temporary directories and own config home, as an issue pod's holds each of its roles'.
-func (controllerPod) mainVolumes(r *Runtime, _ launch) []corev1.Volume {
-	if r.sessionWriterAudience() == "" {
+func (controllerPod) mainVolumes(r *Runtime, l launch) []corev1.Volume {
+	if r.sessionWriterAudience(l.login) == "" {
 		return nil
 	}
 	return roleHomesVolumes()

@@ -175,6 +175,12 @@ const SocketName = ".s.PGSQL.5432"
 // its private directory under StoreCloudSQLIAM.
 const DSNFileName = "OMP_SESSION_SQL_DSN"
 
+// The launcher recognizes this directory so a private start cannot omit its readiness proof.
+const (
+	PrivateDSNDir  = "/var/run/legion/private-session-dsn"
+	PrivateDSNFile = PrivateDSNDir + "/" + DSNFileName
+)
+
 // Endpoint is one unix-socket session database as its two clients address it: the directory the
 // socket is bound in, the database, and the login. A login is an IAM login and holds an `@`, so
 // both spellings are built with net/url, which percent-encodes it wherever it lands.

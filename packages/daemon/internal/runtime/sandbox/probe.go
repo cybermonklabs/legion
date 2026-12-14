@@ -22,7 +22,9 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
+	"github.com/sjawhar/legion/daemon/internal/privacy"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -169,6 +171,7 @@ var digestHex = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // ImageProbe is how ProbeImage proves the runtime's worker image.
 type ImageProbe struct {
+	login privacy.Login
 	// Contract is the daemon API contract the image's plugin must declare: the daemon's own
 	// DaemonAPIVersion.
 	Contract int
@@ -378,6 +381,14 @@ func (r *Runtime) probeAttempt(ctx context.Context, p ImageProbe, name, digest s
 		now := r.now()
 		commandProbe := p
 		commandProbe.CommandBudget = p.commandBudget()
+		state, err := r.readiness(ctx)
+		if err != nil {
+			return nil, err
+		}
+		commandProbe.login = privacy.LoginPublic
+		if state.State == dispatch.PrivacyClosing || state.State == dispatch.PrivacyPrivate {
+			commandProbe.login = privacy.LoginPrivate
+		}
 		return encodeProbe(r.probeManifest(name, commandProbe, now.Add(p.startupBudgetDuration()+p.Budget+apiTimeout)))
 	}
 	uid, outcome, created := r.createProbe(ctx, name, digest, manifest, p.Budget)
@@ -559,7 +570,7 @@ func unlessStopped(ctx context.Context, err error, detail string) bootprobe.Outc
 // so neither ever meets the other's Sandbox here.
 func (r *Runtime) createProbe(ctx context.Context, name, digest string, manifest func() (*unstructured.Unstructured, error), budget time.Duration) (types.UID, bootprobe.Outcome, bool) {
 	create := func() (types.UID, error) {
-		releasePlacement, err := r.podMakingGate(ctx)
+		releasePlacement, err := r.podMakingGate(ctx, privacy.LoginNone)
 		if err != nil {
 			return "", err
 		}
@@ -717,7 +728,7 @@ func (r *Runtime) stuck(ctx context.Context, pod *corev1.Pod, name, digest strin
 	secret := ProvidersSecretName(r.project)
 	if failure := providersMountFailure(events, secret); failure != "" {
 		refused := bootprobe.Outcome{Refusal: fmt.Errorf("the probe pod %s cannot mount the providers Secret %s, whose keys every pod mounts (%s): %s",
-			name, secret, strings.Join(r.providersEntries(), ", "), r.providersMountFault(failure))}
+			name, secret, strings.Join(r.providersEntries(podSessionLogin(&pod.Spec)), ", "), r.providersMountFault(failure))}
 		return &refused
 	}
 	if volume, message := missingVolume(events); message != "" {
@@ -1510,7 +1521,7 @@ var probeOwned = map[string]bool{bootprobe.ImageProbeRunVariable: true}
 // are passed for a deployment that names neither.
 func (r *Runtime) probeManifest(name string, p ImageProbe, shutdown time.Time) probeSandbox {
 	labels := map[string]string{labelProject: r.project, labelProbe: "image"}
-	providers, providersMounts := r.providers()
+	providers, providersMounts := r.providers(p.login)
 	command := []string{r.tools.Legion, "probe-image", "--daemon-api-version", strconv.Itoa(p.Contract), "--plugin-root", legionPlugin, "--envoy-plugin-root", envoyPlugin, "--pod-safety"}
 	if p.CommandBudget > 0 {
 		command = append(command, "--probe-budget", p.CommandBudget.String())
@@ -1522,7 +1533,7 @@ func (r *Runtime) probeManifest(name string, p ImageProbe, shutdown time.Time) p
 	// pod signs in to Cloud SQL as itself, or as the service account it impersonates — so a
 	// deployment with no provider key and no providers secret has no such directory, and the probe
 	// is told none.
-	if r.mountsProviders() {
+	if r.mountsProviders(p.login) {
 		command = append(command, "--provider-env-dir", ProvidersDir)
 	}
 	command = append(command, "--role-references", p.RoleReferences.Encode(), "--role-namespaces", RoleProbeDir)
@@ -1548,7 +1559,7 @@ func (r *Runtime) probeManifest(name string, p ImageProbe, shutdown time.Time) p
 		Name:            probeContainer,
 		Image:           r.image,
 		Command:         command,
-		Env:             slices.Concat(r.operatorEnv(), r.providersPointers(), r.sessionDSNPointer(), []corev1.EnvVar{{Name: bootprobe.ImageProbeRunVariable, Value: bootprobe.ImageProbeRunBoot}}),
+		Env:             slices.Concat(r.operatorEnv(p.login), r.providersPointers(p.login), r.sessionDSNPointer(p.login), []corev1.EnvVar{{Name: bootprobe.ImageProbeRunVariable, Value: bootprobe.ImageProbeRunBoot}}),
 		VolumeMounts:    slices.Concat([]corev1.VolumeMount{{Name: roleProbeVolume, MountPath: RoleProbeDir}}, providersMounts, r.pod.VolumeMounts),
 		Resources:       p.Resources,
 		SecurityContext: restrictedContainer(),

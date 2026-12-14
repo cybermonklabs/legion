@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/privacy"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -25,19 +26,7 @@ import (
 
 func transitionTemplate(t *testing.T, r *transitionRig, loc runtime.Locator) corev1.PodTemplateSpec {
 	t.Helper()
-	object := r.api.sandbox(r.key(loc))
-	if object == nil {
-		t.Fatal("the launch made no Sandbox")
-	}
-	body, err := json.Marshal(object["spec"].(map[string]any)["podTemplate"])
-	if err != nil {
-		t.Fatal(err)
-	}
-	var template corev1.PodTemplateSpec
-	if err := json.Unmarshal(body, &template); err != nil {
-		t.Fatal(err)
-	}
-	return template
+	return transitionObjectTemplate(t, r.api.sandbox(r.key(loc)))
 }
 
 func TestTheDaemonPlacesNewWorkByItsProjectsState(t *testing.T) {
@@ -52,37 +41,37 @@ func TestTheDaemonPlacesNewWorkByItsProjectsState(t *testing.T) {
 			r := newTransitionRig(t, state, epoch, true)
 			loc := r.launch(claim.RoleReviewer, 1)
 			controller := r.launch(claim.RoleController, 1)
-			want, account, controllerAccount := "legion", "public-worker", "public-controller"
+			want := privacy.LoginPublic
 			if state != dispatch.PrivacyPublic {
-				want, account, controllerAccount = transitionPrivateNamespace, "private-worker", "private-controller"
+				want = privacy.LoginPrivate
 			}
-			if loc.Sandbox.Namespace != want || controller.Sandbox.Namespace != want {
-				t.Fatalf("placements = %s/%s, want %s", loc.Sandbox.Namespace, controller.Sandbox.Namespace, want)
+			r.requireLogin(loc, want)
+			r.requireLogin(controller, want)
+			if got := transitionTemplate(t, r, loc).Spec.ServiceAccountName; got != r.options.Pod.ServiceAccount {
+				t.Fatalf("issue account = %s, want configured %s", got, r.options.Pod.ServiceAccount)
 			}
-			if got := transitionTemplate(t, r, loc).Spec.ServiceAccountName; got != account {
-				t.Fatalf("issue account = %s, want %s", got, account)
+			if got := transitionTemplate(t, r, controller).Spec.ServiceAccountName; got != r.options.Pod.ControllerServiceAccount {
+				t.Fatalf("controller account = %s, want configured %s", got, r.options.Pod.ControllerServiceAccount)
 			}
-			if got := transitionTemplate(t, r, controller).Spec.ServiceAccountName; got != controllerAccount {
-				t.Fatalf("controller account = %s, want %s", got, controllerAccount)
-			}
-			caches := r.router.RepositoryCaches()
+			caches := r.runtime.RepositoryCaches()
 			if len(caches) != 1 {
 				t.Fatalf("cache count = %d, want the issue's namespace-local cache", len(caches))
 			}
-			if r.api.sandbox(kubeObjectKey(want, caches[0].Sandbox)) == nil {
-				t.Fatal("the repository cache was made in the other placement")
+			if object := r.api.sandbox(kubeObjectKey(sandboxNamespace, caches[0].Sandbox)); object == nil || transitionObjectLogin(t, object) != privacy.LoginNone {
+				t.Fatal("the repository cache did not stay login-free in the configured namespace")
 			}
 			completeTransitionProbes(r)
 			probe, err := imageProbe(r.cfg, prompts.RoleReferences())
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := r.router.ProbeImage(r.ctx, probe); err != nil {
-				t.Fatalf("the actual namespace-routed probe refused: %v", err)
+			if _, err := r.runtime.ProbeImage(r.ctx, probe); err != nil {
+				t.Fatalf("the actual gated probe refused: %v", err)
 			}
-			if !probeWasCreated(r, want) {
-				t.Fatal("the boot image probe was made in the other placement")
+			if !probeWasCreated(r, sandboxNamespace) {
+				t.Fatal("the boot image probe left the configured namespace")
 			}
+			r.requireProbeLogin(want)
 		})
 	}
 	t.Run("briefGoesPrivate", func(t *testing.T) {
@@ -98,9 +87,7 @@ func TestTheDaemonPlacesNewWorkByItsProjectsState(t *testing.T) {
 		if !strings.Contains(string(body), "placement sentinel brief") {
 			t.Fatal("the real private launcher received no brief")
 		}
-		if r.api.sandbox(loc.Sandbox.Name) != nil {
-			t.Fatal("a private brief created a public Sandbox")
-		}
+		r.requireLogin(loc, privacy.LoginPrivate)
 	})
 	t.Run("noSharedBearer", func(t *testing.T) {
 		r := newTransitionRig(t, dispatch.PrivacyPrivate, nil, true)
@@ -108,15 +95,26 @@ func TestTheDaemonPlacesNewWorkByItsProjectsState(t *testing.T) {
 		r.mu.Lock()
 		dir := r.dirs[r.key(loc)+"/reviewer"]
 		r.mu.Unlock()
-		for _, name := range []string{"ENVOY_TOKEN"} {
+		for _, name := range []string{"ENVOY_TOKEN", "ENVOY_TOKEN_FILE"} {
 			if _, err := os.Stat(filepath.Join(dir, shimwire.GenerationDir(1), name)); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("private generation carries shared %s: %v", name, err)
 			}
 		}
+		body, err := os.ReadFile(filepath.Join(dir, shimwire.GenerationDir(1), "NATS_NKEY_SEED"))
+		if err != nil || string(body) != "shared-seed-sentinel" {
+			t.Fatalf("private generation lost its supported NATS credential: %q, %v", body, err)
+		}
+		testwait.Eventually(t, "the private child to report its bearer environment", func() bool {
+			body, err = os.ReadFile(r.spec(claim.RoleReviewer, 1).Env["PLACEMENT_TEST_ENV_FILE"] + ".bearer")
+			return err == nil
+		})
+		if strings.TrimSpace(string(body)) != "" {
+			t.Fatal("the private child received a shared bearer or its file pointer")
+		}
 	})
 }
 
-func runPlacementDrain(t *testing.T, private, keep, writer bool) {
+func runPlacementDrain(t *testing.T, private, keep, writer bool) *transitionRig {
 	t.Helper()
 	state := dispatch.PrivacyPublic
 	if private {
@@ -189,10 +187,10 @@ func runPlacementDrain(t *testing.T, private, keep, writer bool) {
 		if len(r.board.confirmations()) != 0 {
 			t.Fatal("the daemon confirmed while an old writer was kept")
 		}
-		if _, err := r.router.Spawn(r.ctx, r.spec(claim.RoleTester, 2)); err == nil {
+		if _, err := r.runtime.Spawn(r.ctx, r.spec(claim.RoleTester, 2)); err == nil {
 			t.Fatal("a new role started in a retained wrong-placement pod")
 		}
-		if held := privacyTaskHold(r.gate, r.cfg)(r.ctx, round.claimOf(claim.RoleReviewer)); held == "" {
+		if held := privacyTaskHold(r.gate, r.runtime)(r.ctx, round.claimOf(claim.RoleReviewer)); held == "" {
 			t.Fatal("new tasks are not held after the keep ended its round")
 		}
 		if transcript != nil {
@@ -219,7 +217,7 @@ func runPlacementDrain(t *testing.T, private, keep, writer bool) {
 	if got.returning != private || !got.since.Equal(stamp) {
 		t.Fatalf("daemon confirmation = %+v, want return=%t at %s", got, private, stamp)
 	}
-	if _, err := r.router.Spawn(r.ctx, r.spec(claim.RoleController, 2)); err == nil {
+	if _, err := r.runtime.Spawn(r.ctx, r.spec(claim.RoleController, 2)); err == nil {
 		t.Fatal("the next controller started before the current store fence")
 	}
 	r.set(to, &stamp, true)
@@ -230,17 +228,14 @@ func runPlacementDrain(t *testing.T, private, keep, writer bool) {
 	} else {
 		next = r.launch(claim.RoleReviewer, 2)
 	}
-	want := transitionPrivateNamespace
+	want := privacy.LoginPrivate
 	if private {
-		want = sandboxNamespace
+		want = privacy.LoginPublic
 	}
-	if next.Sandbox.Namespace != want {
-		t.Fatalf("next work is in %s, want %s", next.Sandbox.Namespace, want)
-	}
+	r.requireLogin(next, want)
 	nextController := r.launch(claim.RoleController, 2)
-	if nextController.Sandbox.Namespace != want {
-		t.Fatal("the next controller stayed in the old placement")
-	}
+	r.requireLogin(nextController, want)
+	return r
 }
 
 func TestTheDaemonStopsItsPublicPodsAndConfirms(t *testing.T) {
@@ -270,23 +265,31 @@ func TestTheDaemonStopsPrivatePodsWhenItsProjectReadsPublic(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) { runPlacementDrain(t, true, tc.keep, tc.writer) })
 	}
+	t.Run("suspendedSandbox", func(t *testing.T) { testSuspendedLoginDrain(t, true) })
 }
 
 func testSuspendedPlacementDrain(t *testing.T) {
-	r := newTransitionRig(t, dispatch.PrivacyPublic, nil, true)
-	object := issueSandbox("legion-legion-legion-485", "suspended-old", "LEGION-485", "LEGION-485")
+	testSuspendedLoginDrain(t, false)
+}
+
+func testSuspendedLoginDrain(t *testing.T, private bool) {
+	state, target := dispatch.PrivacyPublic, dispatch.PrivacyClosing
+	if private {
+		state, target = dispatch.PrivacyPrivate, dispatch.PrivacyPublic
+	}
+	r := newTransitionRig(t, state, nil, true)
+	loc := r.launch(claim.RoleReviewer, 1)
+	object := kubeClone(r.api.sandbox(r.key(loc)))
 	object["spec"].(map[string]any)["operatingMode"] = "Suspended"
 	r.api.mu.Lock()
-	r.api.putLocked("sandboxes", "legion-legion-legion-485", object)
+	r.api.putLocked("sandboxes", r.key(loc), object)
 	r.api.mu.Unlock()
+	testwait.Eventually(t, "the suspended Sandbox's actual pod to stop", func() bool { return !r.api.pod(r.key(loc)) })
 	stamp := time.Now().UTC()
-	r.set(dispatch.PrivacyClosing, &stamp, false)
-	if err := r.router.DrainPlacement(r.ctx); err != nil {
-		t.Fatal(err)
-	}
-	if r.api.sandbox("legion-legion-legion-485") != nil {
-		t.Fatal("the suspended clean Sandbox remained in the public placement")
-	}
+	r.set(target, &stamp, false)
+	testwait.Eventually(t, "the suspended clean Sandbox to release its retired login", func() bool {
+		return r.runtime.DrainPlacement(r.ctx) == nil && r.api.sandbox(r.key(loc)) == nil
+	})
 }
 func testPlacementCreateInFlight(t *testing.T) {
 	r := newTransitionRig(t, dispatch.PrivacyPublic, nil, true)
@@ -302,17 +305,17 @@ func testPlacementCreateInFlight(t *testing.T) {
 	}
 	r.api.mu.Unlock()
 	started := make(chan error, 1)
-	go func() { _, err := r.router.Spawn(r.ctx, r.spec(claim.RoleReviewer, 1)); started <- err }()
+	go func() { _, err := r.runtime.Spawn(r.ctx, r.spec(claim.RoleReviewer, 1)); started <- err }()
 	r.awaitSpawnStep("an actual public Sandbox create inside the placement lock", entered, started)
-	if r.publicOptions.PlacementLock.TryLock() {
-		r.publicOptions.PlacementLock.Unlock()
+	if r.options.PlacementLock.TryLock() {
+		r.options.PlacementLock.Unlock()
 		t.Fatal("the public create held no shared placement lock")
 	}
 	stamp := time.Now().UTC()
 	r.set(dispatch.PrivacyClosing, &stamp, false)
 	confirmed := make(chan bool, 1)
 	go func() {
-		empty, _ := r.router.PlacementEmpty(r.ctx, false, func(context.Context) error { return nil })
+		empty, _ := r.runtime.PlacementEmpty(r.ctx, false, func(context.Context) error { return nil })
 		confirmed <- empty
 	}()
 	releaseCreate()
@@ -327,7 +330,7 @@ func testNewClosingEpoch(t *testing.T) {
 	stamp := time.Now().UTC()
 	r := newTransitionRig(t, dispatch.PrivacyClosing, &stamp, false)
 	round := newPodUpdateRig(t)
-	round.s.runtime = r.router
+	round.s.runtime = r.runtime
 	round.s.cfg.Runtime, round.s.cfg.DispatchTokenBroker = r.cfg.Runtime, true
 	go round.s.privacyReads(r.ctx, r.gate, r.client)
 	testwait.Eventually(t, "the first empty closing confirmation", func() bool { return len(r.board.confirmations()) == 1 })

@@ -91,3 +91,39 @@ func TestConfirmClosingSendsTheStateItReadWithTheClientsCredential(t *testing.T)
 		t.Fatal(err)
 	}
 }
+
+func TestPublicReadyRequiresBothCurrentReturnConfirmations(t *testing.T) {
+	t.Parallel()
+	since := time.Date(2026, 12, 1, 2, 3, 4, 0, time.UTC)
+	daemon := PrivacyReturnConfirmation{Stopper: "daemon", PublicSince: since}
+	fence := PrivacyReturnConfirmation{Stopper: "store-fence", PublicSince: since}
+	oldDaemon, oldFence := daemon, fence
+	oldDaemon.PublicSince = since.Add(-time.Second)
+	oldFence.PublicSince = since.Add(-time.Second)
+	for _, row := range []struct {
+		name   string
+		state  PrivacyState
+		since  *time.Time
+		proofs []PrivacyReturnConfirmation
+		want   bool
+	}{
+		{name: "initialPublic", state: PrivacyPublic, want: true},
+		{name: "neither", state: PrivacyPublic, since: &since},
+		{name: "daemonOnly", state: PrivacyPublic, since: &since, proofs: []PrivacyReturnConfirmation{daemon}},
+		{name: "storeFenceOnly", state: PrivacyPublic, since: &since, proofs: []PrivacyReturnConfirmation{fence}},
+		{name: "oldDaemon", state: PrivacyPublic, since: &since, proofs: []PrivacyReturnConfirmation{oldDaemon, fence}},
+		{name: "oldStoreFence", state: PrivacyPublic, since: &since, proofs: []PrivacyReturnConfirmation{daemon, oldFence}},
+		{name: "duplicateFence", state: PrivacyPublic, since: &since, proofs: []PrivacyReturnConfirmation{fence, fence}},
+		{name: "bothCurrent", state: PrivacyPublic, since: &since, proofs: []PrivacyReturnConfirmation{daemon, fence}, want: true},
+		{name: "reverseOrder", state: PrivacyPublic, since: &since, proofs: []PrivacyReturnConfirmation{fence, daemon}, want: true},
+		{name: "newClosing", state: PrivacyClosing, proofs: []PrivacyReturnConfirmation{daemon, fence}},
+		{name: "private", state: PrivacyPrivate, proofs: []PrivacyReturnConfirmation{daemon, fence}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			p := Privacy{State: row.state, PublicSince: row.since, ReturnConfirmations: row.proofs}
+			if got := p.PublicReady(); got != row.want {
+				t.Fatalf("PublicReady = %t, want %t", got, row.want)
+			}
+		})
+	}
+}

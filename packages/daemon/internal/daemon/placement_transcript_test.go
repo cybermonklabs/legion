@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"net/url"
 	"os"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -17,7 +20,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/privacy"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -27,9 +32,8 @@ import (
 const placementWriterEnv = "LEGION_PLACEMENT_WRITER_CHILD"
 const placementWriterPath = "/legion/sessions/placement-reviewer.jsonl"
 
-// TestPlacementTranscriptWriter is the real launcher's child in the transcript scenes. The fixture
-// maps the namespace's projected DSN file into this child's isolated filesystem. The child owns
-// the actual PostgreSQL connection and closes it on the same SIGTERM that ends the generation.
+// Each child owns its PostgreSQL connection, so stopping the real launcher generation must
+// close that connection before the daemon can confirm the drain.
 func TestPlacementTranscriptWriter(t *testing.T) {
 	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	if os.Getenv(placementWriterEnv) != "1" {
@@ -92,8 +96,10 @@ func TestPlacementTranscriptWriter(t *testing.T) {
 type placementTranscript struct {
 	t                            *testing.T
 	r                            *transitionRig
+	mu                           sync.Mutex
 	pools                        [2]*store.Pool
 	files, markers, applications [2]string
+	urls, logins                 [2]string
 	final                        [2]int
 }
 
@@ -113,27 +119,61 @@ func newPlacementTranscript(t *testing.T, r *transitionRig) *placementTranscript
 			t.Fatal(err)
 		}
 		dir := t.TempDir()
-		p.files[side], p.markers[side] = filepath.Join(dir, "SESSION_DSN"), filepath.Join(dir, "first-write")
+		p.files[side], p.markers[side] = filepath.Join(dir, ompsessions.DSNFileName), filepath.Join(dir, "first-write")
 		p.applications[side] = fmt.Sprintf("placement-%d-%s", side, uuid.NewString())
-		namespace := sandboxNamespace
+		p.logins[side] = fmt.Sprintf("placement_%d_%s", side, strings.ReplaceAll(uuid.NewString(), "-", ""))
+		password := uuid.NewString()
 		if side == 1 {
-			namespace = transitionPrivateNamespace
+			password = privateSessionURLSentinel + "-" + password
 		}
-		name := sandbox.ProvidersSecretName("legion")
-		projected := map[string]any{"apiVersion": "v1", "kind": "Secret", "metadata": map[string]any{"name": name, "namespace": namespace}, "data": map[string]any{"SESSION_DSN": base64.StdEncoding.EncodeToString([]byte(pool.Config().ConnString())), "GATEWAY_KEY": base64.StdEncoding.EncodeToString([]byte("fixture-private-gateway"))}}
-		r.api.mu.Lock()
-		r.api.putLocked("secrets", kubeObjectKey(namespace, name), projected)
-		r.api.mu.Unlock()
-		if err := os.WriteFile(p.files[side], []byte(pool.Config().ConnString()), 0o600); err != nil {
+		identifier := pgx.Identifier{p.logins[side]}.Sanitize()
+		if _, err := pool.Exec(r.ctx, "CREATE ROLE "+identifier+" LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '"+password+"'"); err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(func() {
+			ctx, cancel := testwait.TeardownContext(t)
+			defer cancel()
+			if _, err := pool.Exec(ctx, "DROP OWNED BY "+identifier); err != nil {
+				t.Error(err)
+			}
+			if _, err := pool.Exec(ctx, "DROP ROLE "+identifier); err != nil {
+				t.Error(err)
+			}
+		})
+		for _, grant := range []string{
+			"GRANT " + identifier + " TO CURRENT_USER WITH INHERIT FALSE",
+			"GRANT CONNECT ON DATABASE " + pgx.Identifier{pool.Config().ConnConfig.Database}.Sanitize() + " TO " + identifier,
+			"GRANT USAGE ON SCHEMA public TO " + identifier,
+			"GRANT SELECT, INSERT, UPDATE ON omp_session_files TO " + identifier,
+		} {
+			if _, err := pool.Exec(r.ctx, grant); err != nil {
+				t.Fatal(err)
+			}
+		}
+		dsn, err := url.Parse(pool.Config().ConnString())
+		if err != nil {
+			t.Fatal(err)
+		}
+		dsn.User = url.UserPassword(p.logins[side], password)
+		p.urls[side] = dsn.String()
+	}
+	name := sandbox.ProvidersSecretName("legion")
+	projected := map[string]any{"apiVersion": "v1", "kind": "Secret", "metadata": map[string]any{"name": name, "namespace": sandboxNamespace}, "data": map[string]any{"SESSION_DSN": base64.StdEncoding.EncodeToString([]byte(p.urls[0])), "GATEWAY_KEY": base64.StdEncoding.EncodeToString([]byte("configured-gateway-sentinel"))}}
+	r.api.mu.Lock()
+	r.api.putLocked("secrets", kubeObjectKey(sandboxNamespace, name), projected)
+	r.api.mu.Unlock()
+	for _, pods := range []*idleRigPods{r.publicPods, r.privatePods} {
+		pods.configure = p.projectSession
 	}
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	script := "#!/bin/sh\n[ -z \"$PLACEMENT_TEST_MARKER\" ] || : > \"$PLACEMENT_TEST_MARKER.started\"\nexport " + placementWriterEnv + "=1\nexport " + ompsessions.DSNFileVariable + "=\"$PLACEMENT_TEST_DSN_FILE\"\nexec " + shellQuote(self) + " -test.run='^TestPlacementTranscriptWriter$' -test.timeout=0 -test.count=1 \"$@\"\n"
-	if err := execfile.Write(r.publicOptions.Tools.Legion, []byte(script), 0o755); err != nil {
+	script := "#!/bin/sh\nif [ -z \"$PLACEMENT_TEST_MARKER\" ]; then exec sleep 600; fi\n: > \"$PLACEMENT_TEST_MARKER.started\"\nexport " + placementWriterEnv + "=1\ncase \"$" + ompsessions.DSNFileVariable + "\" in\n" +
+		shellQuote(path.Join(sandbox.ProvidersDir, ompsessions.DSNFileName)) + ") export " + ompsessions.DSNFileVariable + "=" + shellQuote(p.files[0]) + " ;;\n" +
+		shellQuote(ompsessions.PrivateDSNFile) + ") export " + ompsessions.DSNFileVariable + "=" + shellQuote(p.files[1]) + " ;;\n" +
+		"esac\nexec " + shellQuote(self) + " -test.run='^TestPlacementTranscriptWriter$' -test.timeout=0 -test.count=1 \"$@\"\n"
+	if err := execfile.Write(r.options.Tools.Legion, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	r.board.mu.Lock()
@@ -169,11 +209,17 @@ func (p *placementTranscript) launch(private bool, generation uint64) runtime.Lo
 	p.t.Helper()
 	side := placementSide(private)
 	spec := p.r.spec(claim.RoleReviewer, generation)
-	spec.Env = map[string]string{"PLACEMENT_TEST_DSN_FILE": p.files[side], "PLACEMENT_TEST_MARKER": p.markers[side], "PLACEMENT_TEST_APPLICATION": p.applications[side]}
-	loc, err := p.r.router.Spawn(p.r.ctx, spec)
+	spec.Env = map[string]string{"PLACEMENT_TEST_MARKER": p.markers[side], "PLACEMENT_TEST_APPLICATION": p.applications[side]}
+	loc, err := p.r.runtime.Spawn(p.r.ctx, spec)
 	if err != nil {
 		p.t.Fatal(err)
 	}
+	want := privacy.LoginPublic
+	if private {
+		want = privacy.LoginPrivate
+		requirePrivateSessionProjection(p.t, transitionTemplate(p.t, p.r, loc), p.r.options.PrivateSessionDSNClass)
+	}
+	p.r.requireLogin(loc, want)
 	// The wait ends at the marker or at the child's own end: a recorded failed step, or the test
 	// binary's exit line in its launcher's output. Only the marker continues the scene.
 	testwait.Eventually(p.t, "the real launcher's first transcript write or its child's end", func() bool {
@@ -191,8 +237,6 @@ func (p *placementTranscript) launch(private bool, generation uint64) runtime.Lo
 	return loc
 }
 
-// childEnded is whether a writer child's test binary printed its exit: a failed test, a panic, or
-// a run that ended without failing (the writer's body never runs to its marker and returns).
 func childEnded(log string) bool {
 	return strings.Contains(log, "--- FAIL: TestPlacementTranscriptWriter") || strings.Contains(log, "panic:") ||
 		strings.Contains(log, "\nPASS\n") || strings.HasPrefix(log, "PASS\n")
@@ -205,8 +249,6 @@ func (p *placementTranscript) launcherLog(side int) string {
 	return p.r.publicPods.log()
 }
 
-// childState says how far the side's writer child got: its script started, its test binary
-// recorded a failed step, or it wrote the first line.
 func (p *placementTranscript) childState(side int) string {
 	_, started := os.Stat(p.markers[side] + ".started")
 	_, written := os.Stat(p.markers[side])
@@ -237,6 +279,7 @@ func (p *placementTranscript) stillWriting(private bool) {
 	if count := p.connections(side); count != 1 {
 		p.t.Fatalf("kept pod has %d session connections, want its original one", count)
 	}
+	p.requireLoginConnections(private)
 }
 func (p *placementTranscript) closedBeforeConfirmation(private bool) {
 	p.t.Helper()
@@ -253,8 +296,75 @@ func (p *placementTranscript) firstWriteUses(private bool) {
 	if p.bytes(side) == 0 {
 		p.t.Fatal("the first post-fence transcript reached no session store")
 	}
+	p.requireLoginConnections(private)
 	old := 1 - side
 	if got := p.bytes(old); got != p.final[old] {
 		p.t.Fatalf("post-fence work wrote the retired session store: %d bytes, was %d", got, p.final[old])
+	}
+}
+
+func (p *placementTranscript) projectSession(pod, _ string, _ *launcher.Config) {
+	template := transitionObjectTemplate(p.t, p.r.api.sandbox(pod))
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, container := range template.Spec.Containers {
+		for _, mount := range container.VolumeMounts {
+			for _, volume := range template.Spec.Volumes {
+				if mount.Name != volume.Name {
+					continue
+				}
+				var body []byte
+				side := 0
+				if volume.Name == "private-session-dsn" {
+					csi := volume.CSI
+					if csi == nil || csi.Driver != "secrets-store-gke.csi.k8s.io" || csi.ReadOnly == nil || !*csi.ReadOnly || !mount.ReadOnly || mount.MountPath != ompsessions.PrivateDSNDir || csi.VolumeAttributes["secretProviderClass"] != p.r.options.PrivateSessionDSNClass {
+						p.t.Errorf("the CSI fixture has no URL for the pod's declared class")
+						return
+					}
+					side, body = 1, []byte(p.urls[1])
+				} else if volume.Secret != nil {
+					for _, item := range volume.Secret.Items {
+						if path.Join(mount.MountPath, item.Path) != path.Join(sandbox.ProvidersDir, ompsessions.DSNFileName) {
+							continue
+						}
+						p.r.api.mu.Lock()
+						object := p.r.api.objects["secrets"][kubeObjectKey(sandboxNamespace, volume.Secret.SecretName)]
+						body = secretData(object)[item.Key]
+						p.r.api.mu.Unlock()
+					}
+				}
+				if len(body) == 0 {
+					continue
+				}
+				if string(body) != p.urls[side] {
+					p.t.Errorf("the pod projected a different session login")
+					return
+				}
+				if _, err := os.Stat(p.files[side]); err == nil {
+					continue
+				}
+				if err := os.WriteFile(p.files[side], body, 0o600); err != nil {
+					p.t.Errorf("project the declared session login: %v", err)
+				}
+			}
+		}
+	}
+}
+
+func (p *placementTranscript) requireLoginConnections(private bool) {
+	p.t.Helper()
+	side := placementSide(private)
+	for current, pool := range p.pools {
+		var count, right int
+		if err := pool.QueryRow(p.r.ctx, "select count(*), count(*) filter (where usename=$2) from pg_stat_activity where datname=current_database() and application_name=any($1)", p.applications[:], p.logins[side]).Scan(&count, &right); err != nil {
+			p.t.Fatal(err)
+		}
+		want := 0
+		if current == side {
+			want = 1
+		}
+		if count != want || right != want {
+			p.t.Fatalf("session side %d: connections=%d with expected login=%d, want %d", current, count, right, want)
+		}
 	}
 }
