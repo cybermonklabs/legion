@@ -1,4 +1,4 @@
-import { expect, jest, type Mock, spyOn, test } from "bun:test";
+import { expect, jest, spyOn, test } from "bun:test";
 import type { RumEvent } from "@datadog/browser-rum-slim";
 import type { AgentStreamFrame } from "@legion/contracts";
 import { NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts/dispatch-api-constants";
@@ -11,12 +11,7 @@ import { elementPaint, mockFirstScreen } from "../__tests__/first-screen-timing"
 import { nextFrame } from "../__tests__/frames";
 import { createApiClient } from "../api/client";
 import { buildIssuePath } from "../features/refs/page-routes";
-import {
-  BrowserDraws,
-  type Draw,
-  type ElementPaint,
-  latestInboxPaint,
-} from "./browser-timing-draws";
+import { BrowserDraws, type Draw, latestInboxPaint } from "./browser-timing-draws";
 import type * as BrowserTimings from "./browser-timings";
 import {
   beginNamedPress,
@@ -1258,10 +1253,7 @@ let nativeOpenCase = 0;
 async function withNativeInboxOpen(
   body: (page: {
     timings: typeof BrowserTimings;
-    screen: {
-      readonly mark: Mock<typeof rum.rumMark>;
-      emit(entries: readonly Pick<ElementPaint, "element" | "identifier" | "renderTime">[]): void;
-    };
+    screen: ReturnType<typeof mockFirstScreen>;
     press: BrowserTimings.NamedInboxPress;
     result: HTMLElement;
     content: HTMLElement;
@@ -1826,10 +1818,14 @@ function markdownBody(
   }
   if (attached) result.append(body);
   let target: HTMLElement | undefined;
+  let eligibilityChecks = 0;
   renewInboxOpenContent({
-    current: () => true,
+    current: () => {
+      eligibilityChecks++;
+      return true;
+    },
     done: (fresh) => {
-      target?.removeAttribute("elementtiming");
+      if (target !== fresh) target?.removeAttribute("elementtiming");
       target = fresh;
     },
     identifier: "inbox-open:row-1:body:paint:1:text:0",
@@ -1837,7 +1833,7 @@ function markdownBody(
     renewed: () => {},
     root: body,
   });
-  return { body, target: () => target };
+  return { body, checks: () => eligibilityChecks, target: () => target };
 }
 
 /** The end of the task: the renewal batch queued in it has run. */
@@ -1930,6 +1926,231 @@ test("an Inbox open whose body was detached when its renewal ran renews the body
           },
         ],
       ]);
+    });
+  } finally {
+    restore();
+  }
+});
+
+test("a visible Inbox image ahead of offscreen text gets one target and a fresh paint after scroll-back", async () => {
+  const restore = layOutByTop();
+  try {
+    await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
+      const { body, target } = markdownBody(result, content, [["Offscreen paragraph", -100]]);
+      const image = document.createElement("img");
+      image.setAttribute("data-top", "0");
+      image.src = "https://example.test/image.png";
+      body.prepend(image);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
+      await batchesRun();
+      const first = target();
+      expect(first?.tagName).toBe("IMG");
+      for (const at of [216, 232, 248, 264, 280]) {
+        frame(at);
+        await batchesRun();
+        expect(target()).toBe(first);
+      }
+      first?.setAttribute("data-top", "-100");
+      to(290);
+      screen.emit([elementPaint(first as HTMLElement, 285)]);
+      first?.setAttribute("data-top", "0");
+      window.dispatchEvent(new Event("scroll"));
+      frame(306);
+      await batchesRun();
+      const fresh = target();
+      expect(fresh?.tagName).toBe("IMG");
+      expect(fresh).not.toBe(first);
+      expect(screen.mark).not.toHaveBeenCalled();
+      to(340);
+      screen.emit([elementPaint(fresh as HTMLElement, 330)]);
+      expect(screen.mark.mock.calls).toEqual([
+        [
+          "dispatch.inbox.open",
+          {
+            duration_ms: 230,
+            element_timing: "supported",
+            estimate_ms: 132,
+            press_to_mark_ms: 240,
+            render_source: "element",
+          },
+        ],
+      ]);
+    });
+  } finally {
+    restore();
+  }
+});
+
+test("an unchanged shown Inbox body with only clipped text does not renew forever and retries when shown", async () => {
+  const restore = layOutByTop();
+  try {
+    await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
+      const { target } = markdownBody(result, content, [["Clipped paragraph", -100]]);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
+      await batchesRun();
+      const first = target();
+      expect(first?.textContent).toBe("Clipped paragraph");
+      to(210);
+      screen.emit([elementPaint(first as HTMLElement, 205)]);
+      for (const at of [216, 232, 248, 264, 280]) {
+        frame(at);
+        await batchesRun();
+        expect(target()).toBe(first);
+      }
+      first?.setAttribute("data-top", "0");
+      window.dispatchEvent(new Event("scroll"));
+      frame(306);
+      await batchesRun();
+      const fresh = target();
+      expect(fresh).toBeDefined();
+      expect(fresh).not.toBe(first);
+      expect(screen.mark).not.toHaveBeenCalled();
+      to(340);
+      screen.emit([elementPaint(fresh as HTMLElement, 330)]);
+      expect(screen.mark.mock.calls).toEqual([
+        [
+          "dispatch.inbox.open",
+          {
+            duration_ms: 230,
+            element_timing: "supported",
+            estimate_ms: 132,
+            press_to_mark_ms: 240,
+            render_source: "element",
+          },
+        ],
+      ]);
+    });
+  } finally {
+    restore();
+  }
+});
+
+test.each(["selection", "focus"] as const)(
+  "a continuously shown protected Inbox list item renews when its %s is released",
+  async (protection) => {
+    const restore = layOutByTop();
+    try {
+      await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
+        const { body, checks, target } = markdownBody(result, content, []);
+        body.className = "dispatch-markdown";
+        body.innerHTML = '<ul><li data-top="0" tabindex="-1">Selected list words</li></ul>';
+        const item = body.querySelector("li") as HTMLLIElement;
+        const text = item.firstChild as Text;
+        const selection = document.getSelection();
+        if (protection === "focus") item.focus({ preventScroll: true });
+        else selection?.setBaseAndExtent(text, 2, text, 10);
+        try {
+          timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
+          await batchesRun();
+          for (const at of [216, 232, 248]) {
+            frame(at);
+            await batchesRun();
+            expect(target()).toBeUndefined();
+            expect(body.querySelector("li")).toBe(item);
+          }
+          const unchanged = checks();
+          document.dispatchEvent(new Event("selectionchange"));
+          document.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+          frame(266);
+          await batchesRun();
+          expect(checks()).toBe(unchanged);
+          expect(target()).toBeUndefined();
+          expect(screen.pendingFrame).toBeUndefined();
+          to(270);
+          if (protection === "focus") item.blur();
+          else selection?.removeAllRanges();
+          expect(screen.pendingFrame).toBeDefined();
+          frame(286);
+          await batchesRun();
+          const fresh = target();
+          expect(fresh?.tagName).toBe("LI");
+          expect(fresh).not.toBe(item);
+          expect(screen.mark).not.toHaveBeenCalled();
+          to(310);
+          screen.emit([elementPaint(fresh as HTMLElement, 300)]);
+          expect(screen.mark.mock.calls).toEqual([
+            [
+              "dispatch.inbox.open",
+              {
+                duration_ms: 200,
+                element_timing: "supported",
+                estimate_ms: 132,
+                press_to_mark_ms: 210,
+                render_source: "element",
+              },
+            ],
+          ]);
+          selection?.setBaseAndExtent(fresh?.firstChild as Text, 1, fresh?.firstChild as Text, 2);
+          expect(screen.pendingFrame).toBeUndefined();
+        } finally {
+          selection?.removeAllRanges();
+        }
+      });
+    } finally {
+      restore();
+    }
+  }
+);
+
+test("a focused selected Inbox paragraph reattaches after a clipped entry and completes at its fresh paint", async () => {
+  const restore = layOutByTop();
+  try {
+    await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
+      const { body, checks, target } = markdownBody(result, content, [
+        ["Selected paragraph words", 0],
+      ]);
+      body.className = "dispatch-markdown";
+      const paragraph = body.firstElementChild as HTMLElement;
+      paragraph.style.cssText = "display:block;float:none;position:static";
+      paragraph.tabIndex = -1;
+      paragraph.focus({ preventScroll: true });
+      const text = paragraph.firstChild as Text;
+      const selection = document.getSelection();
+      selection?.setBaseAndExtent(text, 2, text, 2);
+      try {
+        timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
+        await batchesRun();
+        expect(target()).toBe(paragraph);
+        frame(216);
+        frame(232);
+        paragraph.setAttribute("data-top", "-100");
+        to(250);
+        screen.emit([elementPaint(paragraph, 240)]);
+        paragraph.setAttribute("data-top", "0");
+        window.dispatchEvent(new Event("scroll"));
+        frame(266);
+        await batchesRun();
+        const unchanged = checks();
+        document.dispatchEvent(new Event("selectionchange"));
+        document.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+        frame(282);
+        await batchesRun();
+        expect(checks()).toBe(unchanged);
+        expect(target()).toBe(paragraph);
+        expect(paragraph).toHaveAttribute("elementtiming");
+        expect(document.activeElement).toBe(paragraph);
+        expect(selection?.anchorNode).toBe(text);
+        expect(selection?.anchorOffset).toBe(2);
+        expect(selection?.focusNode).toBe(text);
+        expect(selection?.focusOffset).toBe(2);
+        expect(screen.mark).not.toHaveBeenCalled();
+        to(310);
+        screen.emit([elementPaint(paragraph, 300)]);
+        expect(screen.mark.mock.calls).toEqual([
+          [
+            "dispatch.inbox.open",
+            {
+              duration_ms: 200,
+              element_timing: "supported",
+              estimate_ms: 132,
+              press_to_mark_ms: 210,
+              render_source: "element",
+            },
+          ],
+        ]);
+      } finally {
+        selection?.removeAllRanges();
+      }
     });
   } finally {
     restore();

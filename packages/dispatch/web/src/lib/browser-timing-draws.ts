@@ -280,17 +280,59 @@ export class BrowserDraws {
     const clipped =
       inboxOpen === undefined ? undefined : (inboxOpen.held?.clipped ?? new WeakSet<Element>());
     const renewalRequests =
-      inboxOpen === undefined ? undefined : new WeakMap<Element, Element | null>();
+      inboxOpen === undefined
+        ? undefined
+        : new WeakMap<
+            Element,
+            { target: Element | null; afterClipping: boolean; readerVersion: number }
+          >();
+    const owner = root.ownerDocument ?? document;
+    let readerVersion = 0;
+    let readerStart: Node | undefined;
+    let readerEnd: Node | undefined;
+    let readerStartOffset: number | undefined;
+    let readerEndOffset: number | undefined;
+    let readerFocus: Element | null | undefined;
     if (inboxOpen?.held !== undefined) inboxOpen.held.watchers++;
-    const renewBodies = (bodies: readonly Element[]) => {
+    const renewBodies = (bodies: readonly Element[], afterClipping = false) => {
       if (inboxOpen === undefined || renewalRequests === undefined) return;
+      const selection = owner.getSelection();
+      const range =
+        selection !== null && selection.rangeCount > 0 ? selection.getRangeAt(0) : undefined;
+      const start = range?.startContainer;
+      const end = range?.endContainer;
+      const startOffset = range?.startOffset;
+      const endOffset = range?.endOffset;
+      const focus = owner.activeElement;
+      // Releasing the reader's range or focus can free the same still-untagged holder, without
+      // any DOM mutation. Unchanged events and our own safe replacements are not progress.
+      if (
+        start !== readerStart ||
+        end !== readerEnd ||
+        startOffset !== readerStartOffset ||
+        endOffset !== readerEndOffset ||
+        focus !== readerFocus
+      ) {
+        readerStart = start;
+        readerEnd = end;
+        readerStartOffset = startOffset;
+        readerEndOffset = endOffset;
+        readerFocus = focus;
+        readerVersion++;
+      }
       const changed = bodies.filter((body) => {
         const target =
           [...body.querySelectorAll("[elementtiming]")].find((element) =>
             element.getAttribute("elementtiming")?.startsWith(inboxOpen.identifierPrefix)
           ) ?? null;
-        if (renewalRequests.has(body) && renewalRequests.get(body) === target) return false;
-        renewalRequests.set(body, target);
+        const previous = renewalRequests.get(body);
+        if (
+          previous?.target === target &&
+          previous.afterClipping === afterClipping &&
+          previous.readerVersion === readerVersion
+        )
+          return false;
+        renewalRequests.set(body, { afterClipping, readerVersion, target });
         return true;
       });
       if (changed.length > 0) inboxOpen.renew(changed);
@@ -298,6 +340,11 @@ export class BrowserDraws {
     const finish = (): boolean => {
       if (!watch.stop()) return false;
       clearTimeout(timeout);
+      if (inboxOpen !== undefined) {
+        owner.removeEventListener("selectionchange", watch.queue);
+        owner.removeEventListener("focusin", watch.queue, true);
+        owner.removeEventListener("focusout", watch.queue, true);
+      }
       if (inboxOpen?.held !== undefined) inboxOpen.held.watchers--;
       stopped();
       return true;
@@ -319,6 +366,7 @@ export class BrowserDraws {
         if (answer === undefined) {
           answer = body.closest(selector) !== null && visible(body, true);
           shown.set(body, answer);
+          if (!answer) renewalRequests?.delete(body);
         }
         return answer;
       };
@@ -372,7 +420,7 @@ export class BrowserDraws {
           const body = element.closest(INBOX_OPEN_BODIES);
           if (body !== null) rejected.push(body);
         }
-        if (rejected.length > 0) renewBodies(rejected);
+        if (rejected.length > 0) renewBodies(rejected, true);
         return false;
       }
       output({ at, context: { render_source: RENDER_SOURCE.element } });
@@ -452,6 +500,11 @@ export class BrowserDraws {
       }
     );
     let timeout = setTimeout(finish, untilBound(started));
+    if (inboxOpen !== undefined) {
+      owner.addEventListener("selectionchange", watch.queue);
+      owner.addEventListener("focusin", watch.queue, true);
+      owner.addEventListener("focusout", watch.queue, true);
+    }
     // No completion runs synchronously from replay: the first sample judges completeness, once
     // the caller has the watch's cancel handle. The commit's lower bound and all live checks apply.
     for (const entry of inboxOpen?.held?.entries ?? []) {

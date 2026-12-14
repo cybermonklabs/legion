@@ -161,7 +161,7 @@ function trackedRenewal(root: HTMLElement, current = () => true) {
   const renewal: InboxOpenRenewal = {
     current,
     done: (fresh) => {
-      handed.at(-1)?.removeAttribute("elementtiming");
+      if (handed.at(-1) !== fresh) handed.at(-1)?.removeAttribute("elementtiming");
       handed.push(fresh);
     },
     identifier: "inbox-open:thread:body",
@@ -283,6 +283,72 @@ test("a body renewed again takes its first visible block, unless its renewal was
     expect(handed).toHaveLength(2);
   } finally {
     restore();
+    root.remove();
+  }
+});
+
+for (const mode of ["selection", "focused caret"] as const) {
+  test(`completion reattaches the only paragraph's layout without moving its ${mode}`, async () => {
+    const restore = layOut();
+    const root = document.createElement("div");
+    root.className = "dispatch-markdown";
+    root.setAttribute("data-top", "0");
+    root.innerHTML = `<p tabindex="-1">Selected first words ${"<em>later</em> ".repeat(260)}</p>`;
+    document.body.append(root);
+    const paragraph = root.firstElementChild as HTMLElement;
+    paragraph.setAttribute("data-top", "0");
+    paragraph.style.cssText = "float:none;position:static;display:block !important";
+    const text = paragraph.firstChild as Text;
+    const original = root.innerHTML;
+    const selection = document.getSelection();
+    if (mode === "focused caret") paragraph.focus({ preventScroll: true });
+    selection?.setBaseAndExtent(text, 2, text, mode === "selection" ? 10 : 2);
+    const selected = selection?.toString();
+    const active = document.activeElement;
+    try {
+      const target = await renewed(root);
+      expect(target).toBe(paragraph);
+      expect(target?.textContent).toBe(`Selected first words ${"later ".repeat(260)}`);
+      expect(target?.getAttribute("elementtiming")).toBe("inbox-open:thread:body");
+      target?.removeAttribute("elementtiming");
+      expect(root.innerHTML).toBe(original);
+      expect(root.firstElementChild).toBe(paragraph);
+      expect(paragraph.firstChild).toBe(text);
+      expect(selection?.anchorNode).toBe(text);
+      expect(selection?.anchorOffset).toBe(2);
+      expect(selection?.focusNode).toBe(text);
+      expect(selection?.focusOffset).toBe(mode === "selection" ? 10 : 2);
+      expect(selection?.toString()).toBe(selected);
+      expect(document.activeElement).toBe(active);
+    } finally {
+      restore();
+      selection?.removeAllRanges();
+      root.remove();
+    }
+  });
+}
+
+test("a protected paragraph with an excluded layout keeps its DOM, style and reader state", async () => {
+  const root = document.createElement("div");
+  root.className = "dispatch-markdown";
+  root.innerHTML = '<p style="display:inline-block">Selected first words</p>';
+  document.body.append(root);
+  const paragraph = root.firstElementChild as HTMLElement;
+  const text = paragraph.firstChild as Text;
+  const selection = document.getSelection();
+  selection?.setBaseAndExtent(text, 2, text, 10);
+  const original = root.innerHTML;
+  try {
+    expect(await renewed(root)).toBeUndefined();
+    expect(root.innerHTML).toBe(original);
+    expect(paragraph.firstChild).toBe(text);
+    expect(selection?.anchorNode).toBe(text);
+    expect(selection?.anchorOffset).toBe(2);
+    expect(selection?.focusNode).toBe(text);
+    expect(selection?.focusOffset).toBe(10);
+    expect(selection?.toString()).toBe("lected f");
+  } finally {
+    selection?.removeAllRanges();
     root.remove();
   }
 });

@@ -1019,7 +1019,9 @@ export function useRenderedMarkdown(
     renewInboxOpenContent({
       current: () => completedIdentifier.current === textIdentifier,
       done: (fresh) => {
-        completedTarget.current?.removeAttribute("elementtiming");
+        if (completedTarget.current !== fresh) {
+          completedTarget.current?.removeAttribute("elementtiming");
+        }
         completedTarget.current = fresh;
         afterCompletion.current?.();
         afterCompletion.current = undefined;

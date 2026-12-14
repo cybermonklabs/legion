@@ -8,7 +8,11 @@ import { displayTree } from "../../__tests__/display-trees";
 import { stepPageTasks } from "../../__tests__/page-tasks";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
-import { InboxOpenInlinePaintOwner, InboxOpenPaintScope } from "../../lib/inbox-open-paint";
+import {
+  InboxOpenInlinePaintOwner,
+  InboxOpenPaintScope,
+  renewInboxOpenBodies,
+} from "../../lib/inbox-open-paint";
 import { AskChoiceRow } from "../ask-body/AskOptionRow";
 import { markdownText } from "../ask-body/ask-text";
 import { answeredAsk, thread } from "../inbox/ask-card-fixture";
@@ -392,6 +396,39 @@ test("a deleted standalone body keeps its line while previews and unscoped surfa
       view.getByTestId("preview").querySelector("[elementtiming], [data-inbox-open-body]")
     ).toBeNull();
   } finally {
+    view.unmount();
+  }
+});
+
+test("a same-element selected renewal keeps its own completed timing attribute", async () => {
+  const view = render(
+    <InboxOpenPaintScope threadId="thread-1">
+      <MarkdownBody markdown="Selected first words." />
+    </InboxOpenPaintScope>
+  );
+  const selection = document.getSelection();
+  const reads = spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 200, 40)
+  );
+  try {
+    await taskEnds();
+    const body = bodyOf(view.container);
+    const paragraph = witness(body);
+    const text = paragraph.firstChild as Text;
+    paragraph.style.cssText = "display:block;float:none;position:static";
+    selection?.setBaseAndExtent(text, 2, text, 10);
+    renewInboxOpenBodies([body]);
+    await taskEnds();
+    expect(witness(body)).toBe(paragraph);
+    expect(paragraph.firstChild).toBe(text);
+    expect(selection?.anchorNode).toBe(text);
+    expect(selection?.anchorOffset).toBe(2);
+    expect(selection?.focusNode).toBe(text);
+    expect(selection?.focusOffset).toBe(10);
+    expect(selection?.toString()).toBe("lected f");
+  } finally {
+    selection?.removeAllRanges();
+    reads.mockRestore();
     view.unmount();
   }
 });

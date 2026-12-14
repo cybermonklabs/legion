@@ -100,6 +100,12 @@ interface QueuedRenewal {
   readonly again: boolean;
 }
 
+interface RetainedText {
+  readonly retained: HTMLElement;
+}
+
+type PaintTarget = HTMLElement | RetainedText | undefined | null;
+
 let batch: QueuedRenewal[] | undefined;
 
 /** A root's renewal follows the root through detachment, without keeping an unmounted body alive. */
@@ -148,7 +154,7 @@ function renewBatch(): void {
     }
   }
   const targets = [...renewals.keys()].map((renewal) =>
-    paintTarget(renewal.root, renewal.portalHosts)
+    paintTarget(renewal.root, renewal.portalHosts, renewals.get(renewal) === true)
   );
   let index = 0;
   for (const [renewal, again] of renewals) {
@@ -161,49 +167,65 @@ function renewBatch(): void {
 const TEXT_BLOCKS = "p, li, pre, h1, h2, h3, h4, h5, h6, td, th";
 
 /** Only renderer-owned shells are renewed; their real children keep portal hosts and listeners.
- *  The body's first visible block of words, else its first such block, else its first visible
- *  image, else its first image; `undefined` to wrap the body's own children, and null where the
- *  body has nothing to time. Reads the page and moves no node. */
+ *  Recovery needs a visible target: replacing an offscreen fallback would queue another
+ *  ineffective recovery through its own mutation. `undefined` wraps the body's own children;
+ *  null leaves a body without available words or an image unchanged. Reads but never moves. */
 function paintTarget(
   root: HTMLElement,
-  portalHosts: readonly HTMLElement[]
-): HTMLElement | undefined | null {
+  portalHosts: readonly HTMLElement[],
+  again: boolean
+): PaintTarget {
   const selection = root.ownerDocument.getSelection();
   const range =
     selection !== null && selection.rangeCount > 0 ? selection.getRangeAt(0) : undefined;
   const active = root.ownerDocument.activeElement;
-  const available = (element: HTMLElement): boolean =>
+  const available = (element: HTMLElement, retain = false): boolean =>
     !portalHosts.some((host) => host === element || host.contains(element)) &&
     element.closest(".dispatch-mermaid") === null &&
     element.querySelector("[data-markdown-pending]") === null &&
     // A block fully between the selection's ends can move without moving either end. A block
     // that holds an end, or sits just before one, cannot: its replacement shifts that end.
-    (range === undefined ||
-      (!element.contains(range.startContainer) &&
-        !element.contains(range.endContainer) &&
-        range.startContainer.childNodes[range.startOffset - 1] !== element &&
-        range.endContainer.childNodes[range.endOffset - 1] !== element)) &&
-    (active === null || !element.contains(active));
+    (retain ||
+      ((range === undefined ||
+        (!element.contains(range.startContainer) &&
+          !element.contains(range.endContainer) &&
+          range.startContainer.childNodes[range.startOffset - 1] !== element &&
+          range.endContainer.childNodes[range.endOffset - 1] !== element)) &&
+        (active === null || !element.contains(active))));
   // A body off the screen paints nothing a press waits for, so its first block serves, and its
   // blocks take no visibility read each: a thread's hundreds of replies are mostly off it.
   const shown = visible(root, true);
   const texts = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   let first: HTMLElement | undefined;
+  let held: HTMLElement | undefined;
+  let inspected: HTMLElement | undefined;
   for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
     if (text.textContent?.trim() === "") continue;
     const holder = text.parentElement?.closest<HTMLElement>(TEXT_BLOCKS);
-    if (holder === undefined || holder === null || !root.contains(holder) || !available(holder))
+    if (holder === undefined || holder === null || holder === inspected || !root.contains(holder))
       continue;
+    inspected = holder;
+    if (!available(holder)) {
+      if (
+        held === undefined &&
+        shown &&
+        available(holder, true) &&
+        reattachable(root, holder) &&
+        visible(holder)
+      )
+        held = holder;
+      continue;
+    }
     first ??= holder;
     if (!shown || visible(holder)) return holder;
   }
-  if (first !== undefined) return first;
   for (const image of root.querySelectorAll("img")) {
     if (!available(image)) continue;
     first ??= image;
     if (!shown || visible(image)) return image;
   }
-  if (first !== undefined) return first;
+  if (held !== undefined) return { retained: held };
+  if (first !== undefined) return again && shown ? null : first;
   if (
     !available(root) ||
     root.querySelector(TEXT_BLOCKS) !== null ||
@@ -213,10 +235,42 @@ function paintTarget(
   return undefined;
 }
 
+/** The Markdown renderer's direct paragraphs have no float participants in their owned chain.
+ *  Inline-only, unstyled descendants give no child margins to collapse and no portal layout
+ *  to change. The paragraph's own inline style is restored exactly, before any paint. */
+function reattachable(root: HTMLElement, element: HTMLElement): boolean {
+  if (
+    !root.classList.contains("dispatch-markdown") ||
+    element.parentElement !== root ||
+    element.tagName !== "P" ||
+    element.querySelector(":not(a, strong, em, s, code, br), [style], [class]") !== null
+  )
+    return false;
+  const style = getComputedStyle(element);
+  return (
+    style.display === "block" &&
+    style.getPropertyValue("float") === "none" &&
+    style.position === "static"
+  );
+}
+
 function renew(
   { identifier, renewed, root }: InboxOpenRenewal,
-  target: HTMLElement | undefined
+  target: Exclude<PaintTarget, null>
 ): HTMLElement {
+  if (target !== undefined && "retained" in target) {
+    const element = target.retained;
+    const style = element.getAttribute("style");
+    element.setAttribute("elementtiming", identifier);
+    // Recreate the painted layout object, not its selected nodes. Restore the exact authored
+    // style before the browser can paint, including an inline display's priority.
+    element.style.setProperty("display", "flow-root", "important");
+    void element.offsetWidth;
+    if (style === null) element.removeAttribute("style");
+    else element.setAttribute("style", style);
+    renewed(element, element);
+    return element;
+  }
   const fresh =
     target === undefined
       ? root.ownerDocument.createElement("div")
