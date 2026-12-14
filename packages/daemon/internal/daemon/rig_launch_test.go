@@ -102,6 +102,47 @@ func TestRigLaunch(t *testing.T) {
 		}
 	})
 
+	// An owner's launch gives the owner the card the head daemon's notice gives it: the card of
+	// the launch's publish reads `from: agent` and offers no reply hint (rigCard), as the card of
+	// the same notice does when the daemon's own publisher (notify.HTTPPublisher) publishes it,
+	// the row's control. The two publishes name the same source and source session, none of
+	// either, so the two cards agree under any rule of envoy-client's that reads those two fields.
+	t.Run("the owner card reads from: agent with no reply hint, as the daemon card does", func(t *testing.T) {
+		t.Parallel()
+		launchAt, daemonAt := newLaunchListener(t), newLaunchListener(t)
+		rigLaunch(t, rigOwnLaunch(t, launchAt.URL))
+		launched := launchAt.publishes()
+		if len(launched) != 1 {
+			t.Fatalf("the listener received %+v, want the one publish of the launch's notice", launched)
+		}
+		sent := launched[0]
+		// A transport of its own, as rigPublishKept's: the listeners of the parallel subtests close
+		// beside this publish.
+		transport := &http.Transport{}
+		t.Cleanup(transport.CloseIdleConnections)
+		if _, err := notify.NewWithTransport(daemonAt.URL, transport).PublishKept(context.Background(), sent.Topic, sent.Message,
+			json.RawMessage(sent.Payload), sent.Key); err != nil {
+			t.Fatalf("publish the launch's notice with the daemon's publisher: %v", err)
+		}
+		daemons := daemonAt.publishes()
+		if len(daemons) != 1 {
+			t.Fatalf("the daemon's listener received %+v, want one publish", daemons)
+		}
+		const want = "from: agent, no reply hint"
+		for _, card := range []struct {
+			name    string
+			publish launchListenerPublish
+		}{{"the launch's", sent}, {"the daemon's", daemons[0]}} {
+			if got := rigCard(card.publish); got != want {
+				t.Errorf("%s publish gives the owner the card %q, want %q", card.name, got, want)
+			}
+		}
+		if sent.Source != daemons[0].Source || sent.SourceSession != daemons[0].SourceSession {
+			t.Errorf("the launch's publish names source %q and source session %q, want the daemon's, %q and %q",
+				sent.Source, sent.SourceSession, daemons[0].Source, daemons[0].SourceSession)
+		}
+	})
+
 	t.Run("a controller's launch", func(t *testing.T) {
 		t.Parallel()
 		listener := newLaunchListener(t)
@@ -489,11 +530,15 @@ func rigNoticeAudience(kind record.NoticeKind) (controller, architect bool) {
 //     PATH workerbin.Path makes;
 //   - each notice published to the claim's role topic as its outbox executor publishes it, using
 //     the row's role-specific payload and key: an architect's notice as the notice executor
-//     publishes it, under the rig's own source session (rigLaunchSession), and a controller's as
-//     outbox.controllerNotice publishes it, marked (markedNotice) and naming no source session,
-//     since a controller reads a daemon's notice back by its key only when the notice names no
-//     source session (pi-envoy's controllerInbound). The rig asks the listener to keep the notice
-//     because the launch comes after the publish.
+//     publishes it, and a controller's as outbox.controllerNotice publishes it, marked
+//     (markedNotice). Neither names a source session, as the daemon's publish names none
+//     (notify.HTTPPublisher): the owner's card then names the sender `agent` and offers no reply
+//     hint, as the daemon's does, and a controller reads a daemon's notice back by its key only
+//     when the notice names no source session (pi-envoy's controllerInbound). The rig asks the
+//     listener to keep the notice because the launch comes after the publish, where the daemon
+//     publishes only to a session that holds the role (deliverNotice, controllerNotice); the rig's
+//     listener keeps a role publish that names no source session (rig.sh's start_listener,
+//     ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1).
 func rigLaunch(t *testing.T, req rigLaunchRequest) rigLaunchAnswer {
 	t.Helper()
 	ctx := context.Background()
@@ -608,11 +653,10 @@ func rigLaunch(t *testing.T, req rigLaunchRequest) rigLaunchAnswer {
 			t.Fatalf("notice row %d: %v", queued.Row, err)
 		}
 		var (
-			kind          record.NoticeKind
-			published     any
-			key           string
-			sourceSession = rigLaunchSession
-			retained      json.RawMessage
+			kind      record.NoticeKind
+			published any
+			key       string
+			retained  json.RawMessage
 		)
 		switch notice := decoded.(type) {
 		case record.Notice:
@@ -629,7 +673,7 @@ func rigLaunch(t *testing.T, req rigLaunchRequest) rigLaunchAnswer {
 			if err != nil {
 				t.Fatalf("encode notice row %d: %v", queued.Row, err)
 			}
-			kind, published, sourceSession, retained = notice.Kind, marked, "", encoded
+			kind, published, retained = notice.Kind, marked, encoded
 		default:
 			t.Fatalf("notice row %d holds an unexpected payload type %T", queued.Row, decoded)
 		}
@@ -637,7 +681,7 @@ func rigLaunch(t *testing.T, req rigLaunchRequest) rigLaunchAnswer {
 			t.Fatalf("notice row %d holds %+v, want a notice of kind %s", queued.Row, decoded, queued.Kind)
 		}
 		topic, message := notify.RoleTopicPrefix+string(token), noticeSummary(kind, queued.Issue)
-		if err := rigPublishKept(ctx, req.EnvoyURL, envoyToken, topic, message, published, key, sourceSession); err != nil {
+		if err := rigPublishKept(ctx, req.EnvoyURL, envoyToken, topic, message, published, key); err != nil {
 			t.Fatalf("publish notice row %d: %v", queued.Row, err)
 		}
 		publish := rigLaunchPublish{Topic: topic, Message: message, Key: key}
@@ -649,23 +693,10 @@ func rigLaunch(t *testing.T, req rigLaunchRequest) rigLaunchAnswer {
 	return answer
 }
 
-// rigLaunchSession is the session the rig's launch publishes an architect's notices as. The
-// listener keeps a copy for a role nobody holds yet only for a publish that names its source
-// session, since the dead letter of a copy that expires goes to that session alone (#5412,
-// packages/envoy/listenerwire PublishRequest). The daemon's own kept role messages name none and
-// wait for a holder instead (publishKeptToRole), which a rig whose notice must already be waiting
-// when the owner's session starts cannot do: the owner is launched after this publish. A
-// controller's notice names none, as the daemon's does, because a controller reads a notice back
-// as the daemon's only when it names no source session, and takes one that names a session as
-// that session's message: the rig's listener keeps it all the same (rig.sh's start_listener,
-// ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1).
-const rigLaunchSession = "rig-launch"
-
-// rigPublishKept publishes one notice to a role's topic with keep and handoff: false, as
-// notify.HTTPPublisher does, under sourceSession (rigLaunchSession, or none for a controller's
-// notice). 200 and 202 are both taken: the first is a live holder's, the second the listener's
-// keep for the holder to come.
-func rigPublishKept(ctx context.Context, envoyURL, envoyToken, topic, message string, payload any, key, sourceSession string) error {
+// rigPublishKept publishes one notice to a role's topic with keep and handoff: false, naming no
+// source session, as notify.HTTPPublisher does. 200 and 202 are both taken: the first is a live
+// holder's, the second the listener's keep for the holder to come.
+func rigPublishKept(ctx context.Context, envoyURL, envoyToken, topic, message string, payload any, key string) error {
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("encode the notice payload for %s: %w", topic, err)
@@ -673,7 +704,7 @@ func rigPublishKept(ctx context.Context, envoyURL, envoyToken, topic, message st
 	text := string(encoded)
 	keep := true
 	body, err := json.Marshal(listenerwire.PublishRequest{
-		MessageBody: listenerwire.MessageBody{Message: message, Payload: &text, DedupeKey: key, SourceSession: sourceSession, Handoff: new(false)},
+		MessageBody: listenerwire.MessageBody{Message: message, Payload: &text, DedupeKey: key, Handoff: new(false)},
 		Topic:       topic,
 		Keep:        &keep,
 	})
@@ -714,8 +745,8 @@ type launchListener struct {
 }
 
 // launchListenerPublish is one publish a launchListener was given: its topic, whether it asked to
-// be kept, whether its body carried "handoff": false (OptedOut), its Authorization header and the
-// source session it named.
+// be kept, whether its body carried "handoff": false (OptedOut), its Authorization header, and the
+// source and the source session it named.
 type launchListenerPublish struct {
 	Topic         string
 	Keep          bool
@@ -724,6 +755,7 @@ type launchListenerPublish struct {
 	Message       string
 	Key           string
 	Payload       string
+	Source        string
 	SourceSession string
 }
 
@@ -743,7 +775,7 @@ func newLaunchListener(t *testing.T) *launchListener {
 		l.mu.Lock()
 		l.seen = append(l.seen, launchListenerPublish{Topic: body.Topic, Keep: body.Keep != nil && *body.Keep,
 			OptedOut: body.Handoff != nil && !*body.Handoff, Bearer: r.Header.Get("Authorization"),
-			Message: body.Message, Key: body.DedupeKey, Payload: payload, SourceSession: body.SourceSession})
+			Message: body.Message, Key: body.DedupeKey, Payload: payload, Source: body.Source, SourceSession: body.SourceSession})
 		l.mu.Unlock()
 		w.WriteHeader(http.StatusAccepted)
 	}))
@@ -755,4 +787,25 @@ func (l *launchListener) publishes() []launchListenerPublish {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.Clone(l.seen)
+}
+
+// rigCard is what the card of publish p says of its sender, as envoy-client renders the envelope
+// the listener makes of the publish. The listener sends a publish that names no source as `agent`
+// (listenerMessage, contracts.MessageEnvelope) and passes its source session on; the card names
+// the source session, else the source (senderLabel, packages/envoy-client/src/delivery.ts), and
+// offers a reply hint to the source session only for an `agent` envelope that names one
+// (replyWith). The listener adds a title to the sender only for a session that registered, and no
+// publish of TestRigLaunch names one.
+func rigCard(p launchListenerPublish) string {
+	source := p.Source
+	if source == "" {
+		source = "agent"
+	}
+	switch {
+	case p.SourceSession == "":
+		return "from: " + source + ", no reply hint"
+	case source != "agent":
+		return "from: " + p.SourceSession + ", no reply hint"
+	}
+	return "from: " + p.SourceSession + ", a reply hint to " + p.SourceSession
 }
