@@ -1350,7 +1350,8 @@ const unboundedWindowRows int64 = 1<<63 - 1
 // marker that listed the owner is settled in that same round trip, an item's and a document's
 // alike (clearItemWindowsOwed, documentWindowWriteState). It is the last statement of the
 // transaction that sends it, and everything it writes was decided before it, so the transaction
-// takes its transaction id here and holds it only to the commit. The windows go through
+// takes its transaction id here, or, in the window arm, at its try of the owner's window rows
+// after the owner lock (TryLockOwnerWindows), and holds it only to the commit. The windows go through
 // jsonb_to_recordset in two common table expressions, retained and enqueued, beside the bound,
 // the state update, the stamp of what it returns and the delete. Postgres runs a data-modifying
 // one (the state update, the stamp, the delete) exactly once and to completion whether or not the
@@ -1519,6 +1520,29 @@ func WriteChangedWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, 
 		return fmt.Errorf("prewrite the windows of %s %s: %w", kind, ownerKey, err)
 	}
 	return nil
+}
+
+// TryLockOwnerWindows locks every existing window row of the owner without waiting. The whole-set
+// write touches them all, including unchanged rows: ON CONFLICT locks a row even when its WHERE
+// rejects the update. Prewrites take the same set so a held row stops the owner before any chunk.
+// False leaves the owner owed; the caller must make no write in this transaction.
+// The literal kinds let both scans use embeddings_window_owner with a generic plan.
+func TryLockOwnerWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string) (bool, error) {
+	var free bool
+	err := tx.QueryRow(ctx, `
+		with taken as materialized (
+			select 1 from embeddings
+			where kind = $1 and kind in `+WindowKinds+` and split_part(id, '#', 1) = $2
+			for update skip locked
+		)
+		select (select count(*) from taken) =
+		       (select count(*) from embeddings
+		        where kind = $1 and kind in `+WindowKinds+` and split_part(id, '#', 1) = $2)
+	`, kind, ownerKey).Scan(&free)
+	if err != nil {
+		return false, fmt.Errorf("try the row locks of the windows of %s %s: %w", kind, ownerKey, err)
+	}
+	return free, nil
 }
 
 // WindowHNSWInserts is how many HNSW indexes hold a vector of kind, as embedqueue.hnswInserts

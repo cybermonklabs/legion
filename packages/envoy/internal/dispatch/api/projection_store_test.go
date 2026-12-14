@@ -531,7 +531,7 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.ItemIndexing.queueBlocks: insert into tables.texts":      {},
 	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.ItemIndexing.queueBlockRefs: delete from tables.refs":    {},
 	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.ItemIndexing.queueBlockRefs: insert into tables.refs":    {},
-	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.markItemBlocksOwed: update tables.state":                 {},
+	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.MarkItemBlocksOwed: update tables.state":                 {},
 	// The clear of the marker that listed an owner as owed its windows, in the one statement that
 	// writes them (refs.windowsStatement, which writeWindows sends and queueWindows queues), over
 	// the row the caller's blockState names: an item's state row (clearItemWindowsOwed:

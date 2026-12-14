@@ -262,7 +262,7 @@ var readsWithoutAViewer = map[string]string{
 	"ReadIndexedVersion":  serverWork + " - a version write's read phase reads the document's address and the version's writer",
 	"ReadItemIndex":       serverWork + " - a write's read phase reads the item's block index it plans against",
 	"ReadItemWindowSource": serverWork + " - the block-index tick's window arm reads the token of the item row, block rows and " +
-		"title its windows are prepared from, and reads it again under the item's owner lock before each write (CheckItemWindows)",
+		"title its windows are prepared from, and reads it again under the item's owner lock before each write (CheckItemWindowSource)",
 	"ReadItemWindows": serverWork + " - the block-index tick's window arm and the seed's window write (WriteItemWindows) prepare " +
 		"an item's windows from its stored text and its block rows",
 	"ReadQuestionMapRevisions": noNode + " - the kept revision of each question-map key a sealed validator holds, which a read " +

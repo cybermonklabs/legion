@@ -1494,7 +1494,7 @@ func ItemOwnerHold(ctx context.Context, q store.Queryer, kind ItemKind, itemID s
 // window. An item whose stored text no longer splits into the blocks the index holds - a parser
 // that reads the same body otherwise, a body written since by a build that did not index it -
 // is windowed by no shortcut: windows under those ids would cover blocks the item does not
-// hold, so it is marked owed a block index instead (markItemBlocksOwed) and the next tick's
+// hold, so it is marked owed a block index instead (MarkItemBlocksOwed) and the next tick's
 // owed arm indexes it whole, windows included.
 func WriteItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID string) (bool, error) {
 	found, err := LockItemOwner(ctx, tx, kind, itemID)
@@ -1505,17 +1505,17 @@ func WriteItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID stri
 	if err != nil || !found {
 		return false, err
 	}
-	tables, _ := kind.tables()
 	if !aligned {
-		return false, markItemBlocksOwed(ctx, tx, kind, tables, itemID)
+		return false, MarkItemBlocksOwed(ctx, tx, kind, itemID)
 	}
+	tables, _ := kind.tables()
 	return writeWindows(ctx, tx, kind.WindowKind(), kind.WindowOwnerKey(itemID), windows,
 		clearItemWindowsOwed(tables, itemID), unboundedWindowRows)
 }
 
 // ReadItemWindows prepares an item's windows without writing or taking a lock. found says the
 // item exists and aligned says its current text pairs with its indexed blocks. A split writer
-// re-checks all these inputs under the owner lock with CheckItemWindows before each write.
+// re-checks all these inputs under the owner lock with CheckItemWindowSource before each write.
 func ReadItemWindows(ctx context.Context, q store.Queryer, kind ItemKind, itemID string) ([]itemblocks.Window, bool, bool, error) {
 	tables, err := kind.tables()
 	if err != nil {
@@ -1535,7 +1535,7 @@ func ReadItemWindows(ctx context.Context, q store.Queryer, kind ItemKind, itemID
 // ItemWindowSource is the stored input token for a split window write. The item row version
 // covers its body or ask parts, the state row version covers every block-index write, and the
 // context covers a comment's or message's issue title. It is read before the separate text and
-// block reads, so any write between their snapshots makes CheckItemWindows stop.
+// block reads, so any write between their snapshots makes CheckItemWindowSource stop.
 type ItemWindowSource struct {
 	itemRow, blocksRow, context string
 }
@@ -1566,34 +1566,20 @@ func ReadItemWindowSource(ctx context.Context, q store.Queryer, kind ItemKind, i
 	return source, true, nil
 }
 
-// CheckItemWindows takes the item's owner lock and re-checks the input token read before its
-// windows were prepared. A changed or removed item stops the split write, leaving it owed. The
-// window arm holds that owner before each of its transactions begins (ItemOwnerHold), so the lock
-// taken here is granted at once.
-// aligned says the preparatory text paired with its indexed blocks; if not, a still-current
-// source is marked owed a block index, as WriteItemWindows marks it. The caller commits that
-// mark even when this returns false.
-func CheckItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID string, expected ItemWindowSource, aligned bool) (bool, error) {
-	found, err := LockItemOwner(ctx, tx, kind, itemID)
-	if err != nil || !found {
-		return false, err
-	}
+// CheckItemWindowSource re-checks, reading only, the input token read before the windows were
+// prepared. The caller holds the item's owner lock (LockItemOwner, with its legacy owner-row
+// check), so nothing it reads moves before the caller's window-row try and write. A changed or
+// removed item answers false and stops the split write, leaving it owed.
+func CheckItemWindowSource(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID string, expected ItemWindowSource) (bool, error) {
 	source, found, err := ReadItemWindowSource(ctx, tx, kind, itemID)
-	if err != nil || !found || source != expected {
-		return false, err
-	}
-	if !aligned {
-		tables, _ := kind.tables()
-		return false, markItemBlocksOwed(ctx, tx, kind, tables, itemID)
-	}
-	return true, nil
+	return found && source == expected, err
 }
 
 // WriteItemWindowSet is the window arm's last statement for an item, with the bound
 // WriteDocumentWindowSet takes: it writes windows as the item's whole set and clears the marker
 // that listed it, or, past one row retaining a vector (WindowStatementRows), writes nothing and
 // answers false. The caller holds the item's owner lock, where the item has one, and has checked
-// that windows still stand for source (CheckItemWindows). The state update also fences against
+// that windows still stand for source (CheckItemWindowSource). The state update also fences against
 // source's block-state row version: even an ownerless direct message can have its blocks repaired
 // by a concurrent reply. A moved state returns false without enqueuing, dropping, stamping or
 // clearing.
@@ -1680,9 +1666,15 @@ func currentItemBlockIDs(ctx context.Context, q store.Queryer, kind ItemKind, ta
 	return ids, true, nil
 }
 
-// markItemBlocksOwed marks the item owed a block index, keeping the time it has been owed since
-// when it already is, so the owed arm takes it oldest first as it takes every other.
-func markItemBlocksOwed(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTables, itemID string) error {
+// MarkItemBlocksOwed marks the item owed a block index, keeping the time it has been owed since
+// when it already is, so the owed arm takes it oldest first as it takes every other. The window arm
+// marks an item whose text no longer pairs with its blocks only after its window-row try, so a held
+// window row leaves the item unmarked for a later tick.
+func MarkItemBlocksOwed(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID string) error {
+	tables, err := kind.tables()
+	if err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `
 		update `+tables.state+` set owed_at = coalesce(owed_at, now()) where `+tables.item+` = $1::uuid
 	`, itemID); err != nil {

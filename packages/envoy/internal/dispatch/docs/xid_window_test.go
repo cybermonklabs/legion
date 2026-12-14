@@ -526,10 +526,12 @@ func TestXidWindowReconcileTaskProgress(t *testing.T) {
 
 // The block-index tick's window arm gives windows to the owners whose blocks carry none: a
 // document in a transaction of its own, which reads the document the server serves before it
-// takes the owner row (windowDocument), and a comment in one of its own, which reads the body
-// its blocks were split from under the owner's lock and takes no row lock (windowItem). Either
-// way the whole write is the one statement that writes the windows, so the window is that
-// statement and the commit after it.
+// takes the owner row (windowDocument), and a comment in one of its own, which reads the body its
+// blocks were split from under the owner's lock and takes no lock on the comment's row
+// (windowItem). Either way every read of the transaction comes before its try of the owner's window
+// rows (refs.TryLockOwnerWindows), which takes the rows the write touches without waiting and so
+// takes the transaction's xid where a row exists (a row lock takes one). So the window is that try,
+// the one statement that writes the owner's windows and the commit after it, and holds no read.
 func TestXidWindowBlockIndexWindowArm(t *testing.T) {
 	// Not parallel: it measures with the xid window rig (XidTracer.Measure), which sets the whole
 	// process's GOMAXPROCS and collector for its operation and fails a test that called t.Parallel
@@ -600,6 +602,7 @@ func TestXidWindowBlockIndexWindowArm(t *testing.T) {
 	if windows == 0 {
 		t.Fatalf("XID RIG PROBLEM (not a finding about the code): the arm left the document with no window")
 	}
-	storetest.AssertXidWindows(t, report, storetest.XidWindowOf(2,
-		"the one statement that writes the owner's windows and its COMMIT"))
+	storetest.AssertXidWindows(t, report, storetest.XidWindowOf(3,
+		"the try of the owner's window rows, which takes them without waiting and so takes the xid, "+
+			"the one statement that writes the owner's windows, and its COMMIT"))
 }

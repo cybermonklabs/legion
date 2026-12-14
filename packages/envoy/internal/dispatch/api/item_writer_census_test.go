@@ -189,8 +189,8 @@ var itemRowWriters = map[string]map[string]string{
 	},
 	"internal/dispatch/refs/blocks.go": {
 		"windowsStatement": "the item's owner lock, where the item has one, which every writer of an " +
-			"item's windows holds (LockItemOwner, taken by WriteItemWindows and by the window arm's " +
-			"CheckItemWindows before WriteItemWindowSet) and the post delete that queues TombstoneItem " +
+			"item's windows holds (LockItemOwner, taken by WriteItemWindows and by the window arm " +
+			"before its window-row try and WriteItemWindowSet) and the post delete that queues TombstoneItem " +
 			"holds (api's clearDeletedPostBody); a direct message has none, and the window arm's " +
 			"statement fences on its state row's version instead. A document's windows stamp " +
 			"document_block_versions, no item row",
@@ -202,7 +202,7 @@ var itemRowWriters = map[string]map[string]string{
 			"(docs' readEventsAfterCursor)",
 	},
 	"internal/dispatch/refs/item_blocks.go": {
-		"markItemBlocksOwed": "the item's owner lock, which the window arm takes (LockItemOwner)",
+		"MarkItemBlocksOwed": "the item's owner lock, which the window arm takes (LockItemOwner)",
 		"queueBlockRefs": "the item's owner lock, which the caller holds (LockItemOwner, " +
 			"readSourceUnderOwner, or the writing route's own); its tables are the item's block " +
 			"and block-ref tables, no item row",
@@ -593,7 +593,7 @@ var itemRowLockNoRow = map[string]map[string]string{
 	"internal/dispatch/refs/blocks.go":        {"windowsStatement": itemRowCallersTransaction},
 	"internal/dispatch/refs/comment_nodes.go": {"Queue": itemRowCallersTransaction},
 	"internal/dispatch/refs/item_blocks.go": {
-		"markItemBlocksOwed": itemRowCallersTransaction,
+		"MarkItemBlocksOwed": itemRowCallersTransaction,
 		"queueBlockRefs":     itemRowCallersTransaction,
 		"queueBlocks":        itemRowCallersTransaction,
 		"queueRecordIndexed": itemRowCallersTransaction,

@@ -591,7 +591,7 @@ func (s *Service) windowDrift(ctx context.Context, cursors map[string]string, ti
 // windowItem gives one comment, message or ask its windows without re-indexing any block or
 // reference. It reads a source token and prepares the windows outside a transaction, then
 // re-checks the token under the item's owner lock before every bounded prewrite and the last
-// whole-set write (refs.CheckItemWindows), a lock each of those transactions holds before it
+// whole-set write (refs.CheckItemWindowSource), a lock each of those transactions holds before it
 // begins (refs.ItemOwnerHold, windowTransaction). A moved or removed item stops the write and
 // stays owed; a stored text that no longer pairs with its blocks is marked owed a block index
 // instead.
@@ -620,7 +620,16 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string,
 	}
 	return s.writeWindowSet(ctx, kind.WindowKind(), kind.WindowOwnerKey(id), windows, budget, hold,
 		func(ctx context.Context, tx pgx.Tx) (bool, error) {
-			return refs.CheckItemWindows(ctx, tx, kind, id, source, aligned)
+			if found, err := refs.LockItemOwner(ctx, tx, kind, id); err != nil || !found {
+				return false, err
+			}
+			return refs.CheckItemWindowSource(ctx, tx, kind, id, source)
+		},
+		func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			if !aligned {
+				return false, refs.MarkItemBlocksOwed(ctx, tx, kind, id)
+			}
+			return true, nil
 		},
 		func(ctx context.Context, tx pgx.Tx) (bool, error) {
 			return refs.WriteItemWindowSet(ctx, tx, kind, id, windows, source)
@@ -684,9 +693,10 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string,
 // (refs.SettleUnindexedDocumentWindows), and the pass answers that it windowed nothing. The
 // unlocked read of the retirement only chooses whether that settle is tried: the settle and each
 // transaction of the write read the retirement and both conditions again under the lock, and a
-// transaction of the write settles the marker alone, and writes no window, where the document is
-// retired and holds neither by then. A retirement the unlocked read missed is settled so, or,
-// where the text read fails first, by a later pass before its read.
+// transaction of the write whose source still stands and whose window rows are free settles the
+// marker alone, and writes no window, where the document is retired and holds neither by then. A
+// retirement the unlocked read missed is settled so, or, where the source moved, a window row is
+// held or the text read fails first, by a later pass before its read.
 func (s *Service) windowDocument(ctx context.Context, artifactID string, budget *windowPrewriteBudget) (bool, error) {
 	switch retired, err := documentRetired(ctx, s.store.Pool, artifactID); {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -730,6 +740,7 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string, budget 
 	if err != nil {
 		return false, err
 	}
+	var retired bool
 	return s.writeWindowSet(ctx, refs.DocumentWindowKind, artifactID, windows, budget, hold,
 		func(ctx context.Context, tx pgx.Tx) (bool, error) {
 			owner, _, err := lockArtifactOwner(ctx, tx, artifactID)
@@ -739,19 +750,19 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string, budget 
 			case err != nil:
 				return false, err
 			}
-			if owner.Retired {
-				switch unindexed, err := refs.SettleUnindexedDocumentWindows(ctx, tx, artifactID); {
-				case err != nil:
-					return false, err
-				case unindexed:
-					return false, nil
-				}
-			}
+			retired = owner.Retired
 			current, _, err := readDocumentWindowSource(ctx, tx, artifactID, false)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return false, nil
 			}
 			return current == source, err
+		},
+		func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			if !retired {
+				return true, nil
+			}
+			unindexed, err := refs.SettleUnindexedDocumentWindows(ctx, tx, artifactID)
+			return !unindexed, err
 		},
 		func(ctx context.Context, tx pgx.Tx) (bool, error) {
 			return refs.WriteDocumentWindowSet(ctx, tx, artifactID, windows, source.blocksRow)
@@ -831,16 +842,30 @@ type windowPrewriteBudget struct {
 // writes nothing past refs.WindowStatementRows: a vector the queue committed after the
 // preparatory read cannot turn it into an unbounded write. That refusal leaves the owner owed
 // and marks the tick's budget cut, so the next tick comes after blockIndexStep and splits again.
-// hold holds the owner lock check takes first, before each of these transactions begins
-// (windowTransaction). A transaction the server's bound ended (errWindowPassedBound) rolled back
-// and leaves the owner owed for a later tick; it warns once for each row its prewrite carried, or
-// once for the owner where it was the whole-set statement, which carries every window of the owner.
+// hold takes the owner lock before BEGIN. stand takes it again inside the transaction, with any
+// legacy owner row, and compares the source token, reading only, before TryLockOwnerWindows tries
+// every existing window row without waiting. Beside no earlier build that try is the transaction's
+// first row lock, so the xid window it starts holds no read. Only after the try may settle write:
+// an unaligned item's owed marker or a retired document's settled window marker.
+// A held window row stops the owner with no write or failure log and leaves it owed for a later
+// tick; it must not add a wait before an HNSW insert that nothing interrupts.
+// A transaction the server's bound ended (errWindowPassedBound) rolled back and leaves the owner
+// owed; it warns once for each row its prewrite carried, or once for the whole-set statement.
 func (s *Service) writeWindowSet(ctx context.Context, kind, owner string, windows []itemblocks.Window, budget *windowPrewriteBudget,
-	hold store.HoldStep, check func(context.Context, pgx.Tx) (bool, error), finish func(context.Context, pgx.Tx) (bool, error),
+	hold store.HoldStep, stand, settle, finish func(context.Context, pgx.Tx) (bool, error),
 ) (bool, error) {
 	changed, err := refs.ChangedEmbeddedWindows(ctx, s.store.Pool, kind, owner, windows)
 	if err != nil {
 		return false, err
+	}
+	ready := func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		if stood, err := stand(ctx, tx); err != nil || !stood {
+			return false, err
+		}
+		if free, err := refs.TryLockOwnerWindows(ctx, tx, kind, owner); err != nil || !free {
+			return false, err
+		}
+		return settle(ctx, tx)
 	}
 	rowsPerChunk := int(refs.WindowStatementRows(kind))
 	for start := 0; start < len(changed); start += rowsPerChunk {
@@ -851,7 +876,7 @@ func (s *Service) writeWindowSet(ctx context.Context, kind, owner string, window
 		budget.left--
 		chunk := changed[start:min(start+rowsPerChunk, len(changed))]
 		stood, err := s.windowTransaction(ctx, hold, func(ctx context.Context, tx pgx.Tx) (bool, error) {
-			if stood, err := check(ctx, tx); err != nil || !stood {
+			if stood, err := ready(ctx, tx); err != nil || !stood {
 				return false, err
 			}
 			return true, refs.WriteChangedWindows(ctx, tx, kind, owner, chunk)
@@ -866,7 +891,7 @@ func (s *Service) writeWindowSet(ctx context.Context, kind, owner string, window
 		}
 	}
 	written, err := s.windowTransaction(ctx, hold, func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		if stood, err := check(ctx, tx); err != nil || !stood {
+		if stood, err := ready(ctx, tx); err != nil || !stood {
 			return false, err
 		}
 		written, err := finish(ctx, tx)
@@ -891,8 +916,9 @@ func (s *Service) writeWindowSet(ctx context.Context, kind, owner string, window
 // store.Pool.BeginHolding), in tries that are each an implicit transaction of their own, so the
 // lock write takes is granted at once and the transaction waits for no writer of the owner. The
 // zero step, the hold of an owner gone before its read, begins as a plain transaction does.
-// A false answer still commits: CheckItemWindows may have marked an unaligned item owed, and a
-// retired document's check may have settled its window marker (refs.SettleUnindexedDocumentWindows).
+// A false answer still commits: the settle step of writeWindowSet may have marked an unaligned item
+// owed (refs.MarkItemBlocksOwed) or settled a retired document's window marker
+// (refs.SettleUnindexedDocumentWindows).
 func (s *Service) windowTransaction(ctx context.Context, hold store.HoldStep, write func(context.Context, pgx.Tx) (bool, error)) (bool, error) {
 	started := time.Now()
 	ctx, cancel := context.WithDeadline(ctx, started.Add(windowClientDeadline))

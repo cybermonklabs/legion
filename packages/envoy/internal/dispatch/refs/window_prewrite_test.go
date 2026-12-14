@@ -150,11 +150,17 @@ func TestAnOwnerlessItemsFinalWindowStatementKeepsAConcurrentBlockRepairsDebt(t 
 		t.Fatal(err)
 	}
 	defer final.Rollback(ctx)
-	if stood, err := CheckItemWindows(ctx, final, kind, id, source, aligned); err != nil || !stood {
+	if found, err := LockItemOwner(ctx, final, kind, id); err != nil || !found {
+		t.Fatalf("lock the window owner = %t, %v", found, err)
+	}
+	if stood, err := CheckItemWindowSource(ctx, final, kind, id, source); err != nil || !stood {
 		t.Fatalf("check source before repair = %t, %v", stood, err)
 	}
+	if free, err := TryLockOwnerWindows(ctx, final, kind.WindowKind(), kind.WindowOwnerKey(id)); err != nil || !free {
+		t.Fatalf("try the window rows = %t, %v", free, err)
+	}
 	// There is no owner lock on this message. A different transaction can repair its blocks
-	// after CheckItemWindows returned, exactly as a delivery reply's parentIndex.Write does.
+	// after the window arm's checks returned, exactly as a delivery reply's parentIndex.Write does.
 	repair, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
