@@ -498,12 +498,12 @@ func TestAMergeWithAnIssueBeneathWaitsInVerifying(t *testing.T) {
 	rig.stands(waitRoot, phase.Verifying, "testing")
 
 	rig.ranOut(waitRoot, "close_read")
-	rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.updated", Status: "backlog", Title: waitChild, Parent: waitRoot, Rank: "V"})
+	rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.updated", Status: "icebox", Title: waitChild, Parent: waitRoot, Rank: "V"})
 	rig.stands(waitRoot, phase.Verifying, "testing")
 	if got := rig.rows(waitRoot, "close_read"); got != 1 {
 		t.Fatalf("the root's close_read rows after its child left = %d, want one", got)
 	}
-	rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "backlog"}}, passing("c-after", waitRootMerge)))
+	rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "icebox"}}, passing("c-after", waitRootMerge)))
 	closedOnChecks(t, rig, waitRoot)
 }
 

@@ -216,7 +216,7 @@ func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			return engine.leave(ctx, tx, *issue, "backlog", "a test")
+			return engine.leave(ctx, tx, *issue, "icebox", "a test")
 		})
 
 		if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskLeft {

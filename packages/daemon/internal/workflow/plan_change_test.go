@@ -467,7 +467,7 @@ func TestALaterVersionChangesAWaitingOrStoppedTask(t *testing.T) {
 			status, message string
 		}{
 			{record.TaskDone, "done", "task a of LEGION-208 is done, so nothing of it is left to change. This plan changed nothing."},
-			{record.TaskLeft, "backlog", "task a of LEGION-208 left the workflow with its issue before it was done, so nothing of it is left to change. This plan changed nothing."},
+			{record.TaskLeft, "icebox", "task a of LEGION-208 left the workflow with its issue before it was done, so nothing of it is left to change. This plan changed nothing."},
 		} {
 			t.Run(string(tc.state), func(t *testing.T) {
 				pool := migratedPool(t)

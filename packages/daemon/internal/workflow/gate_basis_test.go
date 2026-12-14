@@ -64,14 +64,14 @@ func seedLiveAncestor(t *testing.T, pool *pgxpool.Pool) {
 	seedTreeLifecycle(t, pool, basisAncestor)
 }
 
-// seedAncestorOnTheBacklog records LEGION-100 as a move to the backlog leaves a root (workflow's
-// leave, beginLinger): at phase done with its tree lingering, and with the status Dispatch showed,
-// backlog. R1 counts such an ancestor as not accepted.
-func seedAncestorOnTheBacklog(t *testing.T, pool *pgxpool.Pool) {
+// seedAncestorInIcebox records LEGION-100 as a move to icebox leaves a root (workflow's leave,
+// beginLinger): at phase done with its tree lingering, and with the status Dispatch showed,
+// icebox. R1 counts such an ancestor as not accepted.
+func seedAncestorInIcebox(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	until := basisEngineNow.Add(time.Hour)
 	seedAt(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: basisAncestor, Project: "LEGION", Title: "ancestor", Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog",
+		Tree: basisAncestor, Project: "LEGION", Title: "ancestor", Phase: phase.Done, Generation: 1, Status: "icebox", DispatchStatus: "icebox",
 		Rank: "T", HandedOver: true, LastDispatchSeq: 1, LingerUntil: &until}, phase.Done)
 }
 
@@ -396,7 +396,7 @@ func TestARegistrationOnABasisAnswersAWaitingRootAsItLeavesTheStep(t *testing.T)
 }
 
 // A resting-root notice is queued only where the daemon records the ancestor in a live tree: an
-// ancestor it does not record, and one moved out of the workflow to the backlog, get no row, while
+// ancestor it does not record, and one moved out of the workflow to icebox, get no row, while
 // the root's own opening is told as ever. Nothing is recorded as told then, so a registration once
 // the ancestor's tree runs tells its architect.
 func TestABasisOnAnAncestorInNoLiveTreeQueuesNoRestingRoot(t *testing.T) {
@@ -406,7 +406,7 @@ func TestABasisOnAnAncestorInNoLiveTreeQueuesNoRestingRoot(t *testing.T) {
 		seed func(t *testing.T, pool *pgxpool.Pool)
 	}{
 		{"an ancestor the daemon does not record", func(*testing.T, *pgxpool.Pool) {}},
-		{"an ancestor on the backlog", seedAncestorOnTheBacklog},
+		{"an ancestor in icebox", seedAncestorInIcebox},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)

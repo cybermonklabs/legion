@@ -68,7 +68,7 @@ func stopsAtTesting(t *testing.T, pool *pgxpool.Pool, engine *Engine, root recor
 // step 1 is written. The Dispatch status of step 1's phase is written over the todo Dispatch
 // shows. A todo on a root held for the issues beneath it leaves the hold, writes back over the todo
 // the status the record keeps, and one log line says why. A task that is done, or left the workflow
-// with its issue, after a person moved its stopped root to done or to backlog has nothing left to
+// with its issue, after a person moved its stopped root to done or to icebox has nothing left to
 // start: a todo on it is refused nothing and starts nothing. The twin: a todo on a root with no plan
 // rows that a failed claim holds puts back the phase the hold is from and starts its role, as today.
 func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
@@ -178,7 +178,7 @@ func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 	})
 
 	// A task done, or left the workflow with its issue, after its owner stopped it: a person's move
-	// of the root to done, or to backlog, ends the stopped task with its run where it stands
+	// of the root to done, or to icebox, ends the stopped task with its run where it stands
 	// (leave, leaveState), and a left task keeps its stop's reason (record.Store.MoveTask). A
 	// person's todo after it has nothing of that task to start: it is refused nothing, the root
 	// stays done at its generation (a closed root's re-admission is admission's, a stub here), the
@@ -190,7 +190,7 @@ func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 		reason       string
 	}{
 		{"a task that is done", "done", record.TaskDone, ""},
-		{"a task that left the workflow with its issue", "backlog", record.TaskLeft, stopsBy},
+		{"a task that left the workflow with its issue", "icebox", record.TaskLeft, stopsBy},
 	} {
 		t.Run(tc.name+" starts nothing at a todo", func(t *testing.T) {
 			pool := migratedPool(t)

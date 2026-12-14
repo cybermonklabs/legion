@@ -1301,7 +1301,7 @@ func TestABackwardMoveOfOneTaskReadsTheRoleOfItsOwnStep(t *testing.T) {
 // verifying and retires nobody (TestAMergedChildWaitsInVerifyingAndRetiresNobody), so each close
 // below comes after the merge: a merged child's close on its checks retires the checker's claim
 // with the six; a person's done of a merged child whose production check is still to open retires
-// it with the six but the tester, whose claim that check spares; a child moved to backlog suspends
+// it with the six but the tester, whose claim that check spares; a child moved to icebox suspends
 // it; and a root's close, a person's done after its merge, suspends it as its tree lingers.
 func TestAClosedIssueReachesItsDeploymentRolesClaim(t *testing.T) {
 	t.Parallel()
@@ -1319,13 +1319,13 @@ func TestAClosedIssueReachesItsDeploymentRolesClaim(t *testing.T) {
 			Seq: 2, Type: "issue.closed", Status: "done", Title: "child", Parent: "LEGION-208", Rank: "V"})
 		wantEachRole(t, superviseRequests(t, pool, "issue_close"), "LEGION-209", claim.RoleTester)
 	})
-	t.Run("a child moved to backlog", func(t *testing.T) {
+	t.Run("a child moved to icebox", func(t *testing.T) {
 		pool := migratedPool(t)
 		applyRefusingNothing(t, pool, closingTree(t, pool, ""), intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2,
-			Type: "issue.updated", Status: "backlog", Title: "child", Parent: "LEGION-208", Rank: "V"})
+			Type: "issue.updated", Status: "icebox", Title: "child", Parent: "LEGION-208", Rank: "V"})
 		wantEachRole(t, superviseRequests(t, pool, "suspend"), "LEGION-209", "")
 		if closed := superviseRequests(t, pool, "issue_close"); len(closed) != 0 {
-			t.Fatalf("issue_close rows %v, want none for a move to backlog", closed)
+			t.Fatalf("issue_close rows %v, want none for a move to icebox", closed)
 		}
 	})
 	t.Run("a root", func(t *testing.T) {

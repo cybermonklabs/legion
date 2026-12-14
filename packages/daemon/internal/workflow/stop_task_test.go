@@ -315,7 +315,7 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				return engine.leave(ctx, tx, *issue, "backlog", "a test")
+				return engine.leave(ctx, tx, *issue, "icebox", "a test")
 			})
 
 		}
@@ -370,8 +370,8 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 			want              string
 		}{
 			{name: "a child's task that is done", key: "LEGION-209", status: "done", state: record.TaskDone, want: "task a of LEGION-209 " + doneText},
-			{name: "a child's task that left the workflow with its issue", key: "LEGION-209", status: "backlog", state: record.TaskLeft, want: "task a of LEGION-209 " + leftText},
-			{name: "a root's task that left the workflow with its issue", key: "LEGION-208", status: "backlog", state: record.TaskLeft, want: "task a of LEGION-208 " + leftText},
+			{name: "a child's task that left the workflow with its issue", key: "LEGION-209", status: "icebox", state: record.TaskLeft, want: "task a of LEGION-209 " + leftText},
+			{name: "a root's task that left the workflow with its issue", key: "LEGION-208", status: "icebox", state: record.TaskLeft, want: "task a of LEGION-208 " + leftText},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				pool := migratedPool(t)

@@ -286,7 +286,7 @@ func TestTheHoldOfATaskThatDoesNotMergeReachesTheAgentOfItsOwnStep(t *testing.T)
 // A leave of an issue drops the merge forward of the pull request of each of its tasks: tasks a,
 // which merges, and b, which does not, of LEGION-208 each have a pull request whose record holds an
 // ask of the merge forward of its head that stands, owed in testing, where b stands (ownTaskIssue).
-// The issue moves to the backlog, and the record of neither pull request holds an ask after it.
+// The issue moves to icebox, and the record of neither pull request holds an ask after it.
 //
 // The fault it catches is a clear of the issue's one pull request (its control: clearMergeForward
 // writes the pull request on the issue's own branch alone, a's #42, and b's ask stands).
@@ -309,7 +309,7 @@ func TestALeaveClearsTheMergeForwardOfEachTasksPullRequest(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return engine.leave(ctx, tx, *issue, "backlog", "a test")
+		return engine.leave(ctx, tx, *issue, "icebox", "a test")
 	})
 
 	for _, task := range []string{"a", "b"} {
