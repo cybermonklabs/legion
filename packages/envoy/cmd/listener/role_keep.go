@@ -331,13 +331,18 @@ func (c *roleKeepLaneCursor) write(ctx context.Context, cursor bus.KeptRoleCurso
 // the copy is this walk's to report - with the error that ends the walk, if any.
 //
 // A write the stream refused because the cursor moved (bus.ErrCursorMoved) did not land, as write
-// says. Every other failure is read back once, because a publish can be stored with its answer
-// lost - a time-out, or a connection that dropped between the store and the answer - and a walk
-// that took such a write for one that failed would end before it reported the copy while the next
-// walk starts past it, so the copy would get no count and no line. The walk's claim of the copy
-// is still outstanding when it confirms, since the walk is bounded inside
-// bus.KeptRoleClaimWindow, so no other walk can have moved the cursor past the copy, and the
-// cursor read back says which it is:
+// says, and neither did one the bus refused unsent (bus.RequestUnsent): the walk runs under the
+// role's guard, which marks ctx (bus.WithLockHeld), so a write made while the connection is down
+// sends nothing and answers the loss at once. That one is the write left unsent
+// (unsentCursorWrite), which ends the walk with the loss; the handover lets the guard go, waits for
+// the connection, takes the guard again and sends the same write again, and reports the copy once
+// it lands (keptRoleGuard.awaitReconnect). Every other failure is read back once, because a
+// publish can be stored with its answer lost - a time-out, or a connection that dropped between
+// the store and the answer - and a walk that took such a write for one that failed would end
+// before it reported the copy while the next walk starts past it, so the copy would get no count
+// and no line. The walk's claim of the copy is still outstanding when it confirms, since the walk
+// is bounded inside bus.KeptRoleClaimWindow, so no other walk can have moved the cursor past the
+// copy, and the cursor read back says which it is:
 //
 //   - kept at cursor.Kept with nothing claimed is this write, or the release of a walk that
 //     started from this write, claimed the copy after it and gave that claim up
@@ -365,6 +370,9 @@ func (c *roleKeepLaneCursor) confirm(ctx context.Context, cursor bus.KeptRoleCur
 	}
 	if errors.Is(err, bus.ErrCursorMoved) {
 		return false, err
+	}
+	if bus.RequestUnsent(err) {
+		return false, &unsentCursorWrite{lane: c, cursor: cursor, err: err}
 	}
 	stored, readErr := c.cfg.client.ReadKeptRoleCursorAt(ctx, c.role, c.subject)
 	switch {
@@ -472,6 +480,141 @@ func settleConfirm(ctx context.Context, cfg listenerDeliveryHandlerConfig, err e
 	}
 }
 
+// unsentCursorWrite is a walk's cursor write that the bus refused unsent (bus.RequestUnsent): the
+// release of its claim of a copy (roleKeepLaneCursor.release) or its confirm of one
+// (roleKeepLaneCursor.confirm), made under the role's guard while the connection was down. The
+// stream holds nothing of it. Left so, a release would leave the walk's claim, and a confirm a copy
+// already forwarded or sent the dead letter of under that claim, and the claim holds the lane
+// against every walk until it is older than bus.KeptRoleClaimWindow. So the handover sends the
+// write again once the connection is back and it holds the guard again
+// (keptRoleGuard.awaitReconnect, sendAgain).
+//
+// lane is the hold that made the write, whose sequence still names the cursor the first send's
+// compare-and-swap named. failure is the walk's own failure that a release follows, the forward's,
+// and nil for a confirm, whose failure the write itself is. err is the write's last answer. report
+// is what a confirm reports for its copy once the write lands, set where the walk sets an
+// unsettledConfirm's, and landed is set once the write has landed: a confirm's failure then no
+// longer stands (keptLaneHandover.pass), while the walk of a release still failed. It unwraps to
+// failure and to err, so a caller reads it as the loss (bus.ErrRequestLostWithConnection) whatever
+// failure is, and waits for the connection naming the client that lost it (bus.Reconnected).
+type unsentCursorWrite struct {
+	lane    *roleKeepLaneCursor
+	cursor  bus.KeptRoleCursor
+	failure error
+	err     error
+	report  func()
+	landed  bool
+}
+
+func (e *unsentCursorWrite) Error() string {
+	if e.failure == nil {
+		return e.err.Error()
+	}
+	return fmt.Sprintf("%v; the release of its claim was not sent: %v", e.failure, e.err)
+}
+
+func (e *unsentCursorWrite) Unwrap() []error {
+	if e.failure == nil {
+		return []error{e.err}
+	}
+	return []error{e.failure, e.err}
+}
+
+// sendAgain sends the write again under the role's guard, which the handover holds again, under the
+// compare-and-swap of the sequence its first send named (roleKeepLaneCursor.write): that send stored
+// nothing, so this one lands where it would have, or the stream refuses it because another walk has
+// written the cursor since (bus.ErrCursorMoved) and it stores nothing either. A confirm is sent as
+// confirm sends one, read back where its answer is lost, and its copy is reported once it lands
+// (settle). sendAgain returns nil once the write is settled - landed, refused, or failed otherwise,
+// which leaves its copy to the next walk as that failure of the first send would have - and
+// otherwise the loss the handover waits out before it goes on: the write's own answer where the bus
+// refused it unsent again, so it is sent again after that wait, and a confirm's read back left
+// unsettled (unsettledConfirm), which settleConfirm reads again after it.
+func (e *unsentCursorWrite) sendAgain(ctx context.Context) error {
+	c := e.lane
+	if e.failure != nil {
+		err := c.write(ctx, e.cursor)
+		switch {
+		case err == nil:
+			e.landed = true
+			return nil
+		case bus.RequestUnsent(err):
+			e.err = err
+			return err
+		}
+		c.releaseFailed(err)
+		return nil
+	}
+	landed, err := c.confirm(ctx, e.cursor)
+	var (
+		unsent    *unsentCursorWrite
+		unsettled *unsettledConfirm
+	)
+	switch {
+	case landed:
+		e.settle()
+		return nil
+	case errors.As(err, &unsent):
+		e.err = unsent.err
+		return e.err
+	case errors.As(err, &unsettled):
+		unsettled.report = e.settle
+		return unsettled
+	}
+	c.cfg.logger.LogEvent(slog.LevelDebug, "listener kept role drain could not confirm its copy once the connection was back",
+		slog.String("role", c.role),
+		slog.String("session_id", c.holder),
+		slog.Uint64("kept", e.cursor.Kept),
+		slog.String("error", err.Error()))
+	return nil
+}
+
+// settle reports the copy of a confirm sent again that landed, and marks the write landed.
+func (e *unsentCursorWrite) settle() {
+	if e.report != nil {
+		e.report()
+	}
+	e.landed = true
+}
+
+// reportWhenSettled sets report as what the handover reports for a copy once the confirm that
+// answered err, a write left unsettled or unsent, is read back as stored (settleConfirm) or sent
+// again and seen to land (unsentCursorWrite.sendAgain).
+func reportWhenSettled(err error, report func()) {
+	var unsettled *unsettledConfirm
+	if errors.As(err, &unsettled) {
+		unsettled.report = report
+	}
+	var unsent *unsentCursorWrite
+	if errors.As(err, &unsent) {
+		unsent.report = report
+	}
+}
+
+// walkFailure is err, a walk's error, without the release of its claim that the bus refused unsent
+// (unsentCursorWrite): that release rides on the walk's failure only to be sent again once the
+// connection is back, and says nothing of how the walk failed.
+func walkFailure(err error) error {
+	var unsent *unsentCursorWrite
+	if errors.As(err, &unsent) && unsent.failure != nil {
+		return unsent.failure
+	}
+	return err
+}
+
+// cursorWriteSettled reports whether err, a walk's error, is its last cursor write of a copy that
+// the handover has since read back as stored (settleConfirm) or sent again and seen land
+// (unsentCursorWrite.sendAgain), so the walk left nothing unconfirmed and its failure no longer
+// stands.
+func cursorWriteSettled(err error) bool {
+	var unsettled *unsettledConfirm
+	if errors.As(err, &unsettled) && unsettled.landed {
+		return true
+	}
+	var unsent *unsentCursorWrite
+	return errors.As(err, &unsent) && unsent.failure == nil && unsent.landed
+}
+
 // end writes {Kept: kept} as the role's drain cursor, as write does, for the one write that
 // finishes a copy no walk claimed - a copy the walk sends nothing for, and one whose dead letter
 // the stream would refuse before its publish - and returns nil once the stream holds that write,
@@ -531,9 +674,12 @@ func (c *roleKeepLaneCursor) end(ctx context.Context, kept uint64) error {
 // release gives up the claim this walk holds on one copy, so the role's next walk reads that copy
 // again at once: it writes the cursor the claim replaced, kept where the lane was finished and
 // nothing claimed. It is the end of a walk that claimed a copy it will not forward after all, and
-// answers nobody: a release the cursor refused or failed leaves a claim the next walk takes over
-// once bus.KeptRoleClaimWindow has passed, so it is logged at debug and changes nothing the walk
-// says.
+// it returns that walk's error, failure. A release the cursor refused or failed leaves a claim the
+// next walk takes over once bus.KeptRoleClaimWindow has passed, so it is logged at debug and
+// changes nothing the walk says. One the bus refused unsent (bus.RequestUnsent), the walk holding
+// the role's guard while the connection was down, is returned with failure instead
+// (unsentCursorWrite), so the handover sends it again once the connection is back and it holds the
+// guard again.
 //
 // forwardUnconfirmed is the claimed copy's sequence where the stream may hold a forward of it, so
 // the copy may have reached the role's holder - the claim this walk took over was a forward's, or
@@ -543,13 +689,24 @@ func (c *roleKeepLaneCursor) end(ctx context.Context, kept uint64) error {
 // under a forward's claim (keptCopyClaimOf): its dead letter or its expiry notice, when its keep window
 // ends or the holder refuses its mode, says that it may have reached a holder, as the claim given
 // up would have made it say.
-func (c *roleKeepLaneCursor) release(ctx context.Context, kept, forwardUnconfirmed uint64) {
-	if err := c.write(ctx, bus.KeptRoleCursor{Kept: kept, ForwardUnconfirmed: forwardUnconfirmed}); err != nil {
-		c.cfg.logger.LogEvent(slog.LevelDebug, "listener kept role drain could not release its claim",
-			slog.String("role", c.role),
-			slog.String("session_id", c.holder),
-			slog.String("error", err.Error()))
+func (c *roleKeepLaneCursor) release(ctx context.Context, kept, forwardUnconfirmed uint64, failure error) error {
+	cursor := bus.KeptRoleCursor{Kept: kept, ForwardUnconfirmed: forwardUnconfirmed}
+	err := c.write(ctx, cursor)
+	if bus.RequestUnsent(err) {
+		return &unsentCursorWrite{lane: c, cursor: cursor, failure: failure, err: err}
 	}
+	if err != nil {
+		c.releaseFailed(err)
+	}
+	return failure
+}
+
+// releaseFailed logs a release of a claim that the cursor refused or that failed (release).
+func (c *roleKeepLaneCursor) releaseFailed(err error) {
+	c.cfg.logger.LogEvent(slog.LevelDebug, "listener kept role drain could not release its claim",
+		slog.String("role", c.role),
+		slog.String("session_id", c.holder),
+		slog.String("error", err.Error()))
 }
 
 // roleKeepWriteFailed is what a walk ends with when a cursor write failed, which every write of
@@ -726,21 +883,39 @@ func (g *keptRoleGuard) retake(ctx context.Context) bool {
 // awaitReconnect is what a handover does with err, a call it made under the guard that answered
 // the loss of the main client's connection (bus.ErrRequestLostWithConnection): it lets the guard
 // go, waits for that connection within ctx (bus.Reconnected), settles a cursor write the call left
-// unsettled (settleConfirm), and takes the guard again. It reports whether the connection is back
-// with the guard taken again, so the caller makes the call again. A handover goes on only while it
+// unsettled (settleConfirm), and takes the guard again. A cursor write the call left unsent
+// (unsentCursorWrite) it then sends again under the guard, and where the bus refuses that send
+// unsent too, or its read back answers the loss, it lets the guard go and waits again, so no wait
+// for the connection is made with the guard held. It reports whether the connection is back with
+// the guard taken again, so the caller makes the call again. A handover goes on only while it
 // holds the guard (held): one whose wait found no connection, its client stopped or its dial of a
 // replacement failed, goes on as after any failed call; one whose ctx ended, or a sweep's whose
 // guard another handover of the role took meanwhile, which hands the lanes over in its place, does
-// not take the guard again and ends. A handover with no guard of its own (nil, a test's) has
-// nothing to let go and reports false.
+// not take the guard again and ends, with an unsent write not sent. A handover with no guard of
+// its own (nil, a test's) has nothing to let go and reports false.
 func (g *keptRoleGuard) awaitReconnect(ctx context.Context, cfg listenerDeliveryHandlerConfig, err error) bool {
 	if g == nil {
 		return false
 	}
-	g.letGo()
-	back := bus.Reconnected(ctx, err)
-	settleConfirm(ctx, cfg, err)
-	return g.retake(ctx) && back
+	var unsent *unsentCursorWrite
+	errors.As(err, &unsent)
+	for {
+		g.letGo()
+		back := bus.Reconnected(ctx, err)
+		settleConfirm(ctx, cfg, err)
+		if !g.retake(ctx) || !back {
+			return false
+		}
+		if unsent == nil {
+			return true
+		}
+		if err = unsent.sendAgain(ctx); err == nil {
+			return true
+		}
+		if errors.As(err, new(*unsettledConfirm)) {
+			unsent = nil
+		}
+	}
 }
 
 // roleKeepable reports whether a resolution that found no live holder for a role is one the
@@ -849,14 +1024,17 @@ func keepRoleMessage(cfg listenerDeliveryHandlerConfig, role string, item contra
 // the sequence the stream gave. A clustered stream's refusal of an id still in process under
 // another publish (bus.ErrDuplicateInProcess) is published again until the answer names the copy
 // that publish stored (publishPastInProcess). A publish whose answer the connection's loss took
-// may have stored the copy; the bus sends it once (PublishStoredAck). The keep publishes it again
-// under the same id once the connection is back, within ctx (bus.Reconnected), and reads back
-// the copy a duplicate names. Every other failure, of a publish or a read, and a chain that runs
-// out of ctx, is a keep that failed.
+// may have stored the copy. The bus sends it again under the same id once the connection is back
+// and marks the answer Resent (PublishStoredAck), except under the role's guard (bus.WithLockHeld)
+// or when that second send is lost too; then the keep publishes it again under the same id once the
+// connection is back, within ctx (bus.Reconnected). Either way it reads back the copy a duplicate
+// names. Every other failure, of a publish or a read, and a chain that runs out of ctx, is a keep
+// that failed.
 //
 // A duplicate is a repeat unless an unanswered send under the same id may have stored the copy
-// (bus.ErrUnacknowledged or publishPastInProcess's Resent) and the copy carries this keep's event
-// id. A different event id belongs to another send, which made this keep's send a duplicate.
+// (bus.ErrUnacknowledged, or a Resent answer: the bus's second send or publishPastInProcess's) and
+// the copy carries this keep's event id. A different event id belongs to another send, which made
+// this keep's send a duplicate.
 //
 // A new copy's keep window counts from its store time, read back at its acknowledged sequence,
 // which is what the walk measures its age against. A read that fails counts it from the
@@ -1166,9 +1344,8 @@ func startHandover(cfg listenerDeliveryHandlerConfig, role string, run func(cont
 // claim and to the sweep, the hand-over a deploy relies on. So each such failure is logged once at
 // WARN, and the others at ERROR, in one line that says whether a walk it reports left a copy
 // unconfirmed, whether the handover's window ended it, and whether it holds a failure of the
-// discovery of the role's keep-time lanes, whose error need not say so
-// (bus.Client.KeptRoleForLaneSubjects returns its wait for the connection's error as it is). An
-// error of any other type is one failure at ERROR, of which nothing more is known.
+// discovery of the role's keep-time lanes. An error of any other type is one failure at ERROR, of
+// which nothing more is known.
 func reportKeptRoleDrain(cfg listenerDeliveryHandlerConfig, role string, err error) {
 	if err == nil {
 		return
@@ -1612,17 +1789,17 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			// this walk's own forward may have stored it (mayHaveStored), or the stream holds a
 			// frame under its id whose withdrawal could not be settled (duplicate). A release
 			// that cannot be written leaves the claim, which the next walk takes over once it
-			// is older than bus.KeptRoleClaimWindow; either way the copy is not lost, and
-			// neither is what its forward may have done.
+			// is older than bus.KeptRoleClaimWindow; one the bus refused unsent is sent again
+			// once the connection is back (unsentCursorWrite); either way the copy is not lost,
+			// and neither is what its forward may have done.
 			cfg.attemptCache.Clear(item.DedupeKey, holder)
 			var unconfirmed uint64
 			if duplicate || claim.forwardUnconfirmed() || mayHaveStored(forwarded) {
 				unconfirmed = stored.Sequence
 			}
-			lane.release(ctx, kept, unconfirmed)
 			result.unconfirmed = unconfirmed != 0
 			result.end = roleKeepDrainFailed
-			return result, fmt.Errorf("forward role %s's kept message %s to %s: %w", role, item.EventID, holder, forwarded)
+			return result, lane.release(ctx, kept, unconfirmed, fmt.Errorf("forward role %s's kept message %s to %s: %w", role, item.EventID, holder, forwarded))
 		}
 		landed, err := lane.confirm(ctx, bus.KeptRoleCursor{Kept: stored.Sequence})
 		// The copy reached the role's holder, the stream's acknowledgement of the forward being
@@ -1639,12 +1816,10 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 				slog.Int64("kept_at", keptAt))
 		}
 		if !landed {
-			// A confirm whose read back found the connection down is reported where the
-			// handover's caller settles it, once the connection is back (settleConfirm).
-			var unsettled *unsettledConfirm
-			if errors.As(err, &unsettled) {
-				unsettled.report = report
-			}
+			// A confirm whose read back found the connection down, or that the bus refused
+			// unsent, is reported where the handover's caller settles it, once the connection
+			// is back (settleConfirm, unsentCursorWrite.sendAgain).
+			reportWhenSettled(err, report)
 			result.unconfirmed = true
 			result.end, err = roleKeepWriteFailed(err)
 			return result, err
@@ -2473,12 +2648,10 @@ func endKeptCopyWithPublish(ctx context.Context, lane *roleKeepLaneCursor, kept 
 	}
 	landed, err := lane.confirm(ctx, bus.KeptRoleCursor{Kept: stored.Sequence})
 	if !landed {
-		// A confirm whose read back found the connection down is reported where the handover's
-		// caller settles it, once the connection is back (settleConfirm).
-		var unsettled *unsettledConfirm
-		if errors.As(err, &unsettled) {
-			unsettled.report = func() { reportKeptCopyEnd(lane.cfg, end.judged, end.report, published) }
-		}
+		// A confirm whose read back found the connection down, or that the bus refused unsent, is
+		// reported where the handover's caller settles it, once the connection is back
+		// (settleConfirm, unsentCursorWrite.sendAgain).
+		reportWhenSettled(err, func() { reportKeptCopyEnd(lane.cfg, end.judged, end.report, published) })
 		return false, true, err
 	}
 	reportKeptCopyEnd(lane.cfg, end.judged, end.report, published)

@@ -355,8 +355,12 @@ func (e *keptRoleDrainError) Unwrap() []error {
 // connection (bus.ErrRequestLostWithConnection) lets guard go while the pass waits for the
 // connection, and takes it again once the connection is back (keptRoleGuard.awaitReconnect): the
 // pass then goes on as after any other failure of that call, a read to retry, a walk to wait out,
-// and a walk whose cursor write that wait settled as stored no longer stands. A pass that could not
-// take the guard again ends with the loss, and so does the handover (handOverKeptLanes).
+// and a walk whose cursor write that wait settled as stored no longer stands. A cursor write of
+// the walk's that the bus refused unsent, its release of its claim or its confirm, is sent again
+// there with the guard taken again, so the claim holds the lane no longer than the outage; a
+// confirm that then lands no longer stands either, while a walk that released its claim still
+// failed. A pass that could not take the guard again ends with the loss, and so does the handover
+// (handOverKeptLanes).
 //
 // now is the clock a copy's age is measured against, the listener's own (cfg.now, which main.go
 // sets to time.Now) wherever the claim route, a registration, a keep or the sweep starts the
@@ -539,13 +543,14 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 		}
 	}
 	result, err := walkKeptRole(ctx, *cfg, s.lane, holder, entry, head, s.now)
-	s.err, s.unconfirmed = err, result.unconfirmed
+	failure := walkFailure(err)
+	s.err, s.unconfirmed = failure, result.unconfirmed
 	s.outcome.waiting = result.waiting
 	// A walk the listener's shutdown ended on its own failure is as quiet as a read it ended
 	// (retry), unless it left a copy it forwarded or sent the dead letter of unconfirmed, which the
 	// next walk forwards or sends again.
-	if err != nil && !result.unconfirmed && handoverShutDown(ctx) {
-		if shutdownOwnFailure(err) {
+	if failure != nil && !result.unconfirmed && handoverShutDown(ctx) {
+		if shutdownOwnFailure(failure) {
 			s.err = nil
 		}
 		return true
@@ -553,16 +558,18 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 	// A walk the grant refused ends the handover whatever else this pass found, a holder
 	// resolution that did not answer included: the grant refuses the walk again however often
 	// the lane is walked.
-	if errors.Is(err, bus.ErrPublishDenied) {
+	if errors.Is(failure, bus.ErrPublishDenied) {
 		return true
 	}
-	// A walk that lost its connection, or found it down, waits for it with the guard let go, and
-	// is then waited out as any failed walk is; one whose cursor write that wait found stored
-	// (settleConfirm) left nothing unconfirmed, so its failure no longer stands.
+	// A walk that lost its connection, or found it down, or whose release of its claim the bus
+	// refused unsent, waits for it with the guard let go, which sends that release again, and is
+	// then waited out as any failed walk is; one whose last cursor write that wait found stored
+	// (settleConfirm), or sent again and saw land (unsentCursorWrite), left nothing unconfirmed, so
+	// its failure no longer stands.
 	if !s.outlasts(ctx, err) {
 		return true
 	}
-	if unsettled := (*unsettledConfirm)(nil); errors.As(err, &unsettled) && unsettled.landed {
+	if cursorWriteSettled(err) {
 		s.err, s.unconfirmed = nil, false
 	}
 	if result.end == roleKeepLaneBusy && s.lane.keepFor != 0 {

@@ -647,44 +647,34 @@ func TestAHandoverRetryRetainsItsReadFailureAtBothShutdownExits(t *testing.T) {
 	}
 }
 
-// A walk that forwarded the copy and then could not confirm it, because the connection went down,
-// left that copy unconfirmed: the next walk forwards it again. An answer of the lane is no proof of
-// what became of it, so the failure still stands when the pass after the pause finds the lane
-// read past the copy, and the handover that then ends reports it at ERROR, saying so.
+// A walk that forwarded the copy and then could not confirm it, because the connection dropped with
+// the confirm sent and before the stream stored it, left that copy unconfirmed: the next walk
+// forwards it again. An answer of the lane is no proof of what became of it, so the failure still
+// stands when the pass after the pause finds the lane read past the copy, and the handover that
+// then ends reports it at ERROR, saying so. The relay holds the confirm's write once the walk has
+// sent it, so the stream never stores it, and then drops the connection, which the client dials
+// again at once (WithPromptReconnect): the write's answer is lost with its connection, and the
+// handover finds the cursor short of the copy whether it reads it back before the reconnect or
+// after. A confirm refused unsent while the connection is down would prove nothing here: the
+// handover sends that one again once the connection is back, and it lands.
+//
+// The control is this row with the relay holding nothing: the confirm lands, the copy is reported
+// and the lane drains, so the handover ends with no pause and nothing to report, and the row fails
+// at its check of the ERROR line.
 func TestAHandoverReportsAWalkThatLeftACopyUnconfirmedThoughTheLaneAnswers(t *testing.T) {
 	t.Parallel()
 	held := newPausedForward(t)
-	acks := newReleaseSignalClock()
-	rig := newReportRig(t, "kept-report-unconfirmed", held.forward, bus.WithPublishAcknowledgementClock(acks))
+	rig := newReportRig(t, "kept-report-unconfirmed", held.forward)
 	ended, _ := keepStart.run(t, rig)
 	testwait.Receive(t, "the walk's forward of the copy", held.made)
-	rig.takeDown(t)
-	acks.watch()
+	rig.relay.arm("PUB "+bus.KeptRoleCursorSubject(rig.role)+" ", 1)
 	held.letGo()
-	// The walk runs under the role's guard, which marks its calls as made with a lock held
-	// (bus.WithLockHeld), so its confirm of the copy, made while the connection is down, answers the
-	// loss at once rather than wait for the connection with the guard held. Its publish's bound on
-	// acks is then armed only while that call runs, so a wait for an armed bound can miss it, and
-	// the row waits for the confirm's publish to return (released) instead. A bound found armed
-	// meanwhile, as a confirm that waits for the connection within that bound would arm, is passed,
-	// so that confirm returns too. The relay is mended only once the confirm has returned, so the
-	// confirm cannot land.
-	testwait.Until(t, "the walk's confirm of the copy to return", func() (string, bool) {
-		select {
-		case <-acks.released:
-			return "returned", true
-		default:
-		}
-		if armed := acks.Armed(); len(armed) > 0 {
-			acks.Set(armed[0])
-			return "its publish's bound armed, and passed", false
-		}
-		return "no return, and no bound armed", false
-	})
-	mendRelay(rig.relay)
-	awaitHandoverPause(t, rig.clk, roleKeepDrainRetryPause)
-	rig.moveCursorPastTheCopy(t)
-	rig.clk.Advance(roleKeepDrainRetryPause)
+	testwait.Receive(t, "the relay to hold the walk's confirm of the copy", rig.relay.swallowed)
+	rig.relay.drop()
+	if rig.pausedBeforeItEnded(t, ended) {
+		rig.moveCursorPastTheCopy(t)
+		rig.clk.Advance(roleKeepDrainRetryPause)
+	}
 	testwait.Receive(t, "the handover to end on a lane read past the copy", ended)
 
 	rig.requireErrorLine(t, reportedError{unconfirmed: true, connection: true})
