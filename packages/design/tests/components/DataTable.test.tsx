@@ -694,7 +694,7 @@ test("the row keys pass over a group's heading line between two rows, both ways"
 
 /** The same words for a table whose next and previous answer from its own rows alone (`moveFrom:
  *  "row"`), for keys the page answers itself everywhere else, such as the arrows, which scroll it -
- *  the Delivery page's pull requests are walked that way (`features/delivery/PRList.tsx`): the same
+ *  the Delivery page's pull requests are walked that way (`packages/dispatch/web/src/features/delivery/PRList.tsx`): the same
  *  keys under the same ids, answered only while the focus stands in one of this table's rows. */
 const BESIDE_NAMES: DataTableNames = {
   ...DEPLOY_NAMES,

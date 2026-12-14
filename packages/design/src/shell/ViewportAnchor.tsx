@@ -303,7 +303,7 @@ function focusedControl(): Element | null {
 
 /** True where `rect` and `box` share some height: what `rect` bounds lies in the view `box`
  *  bounds, wholly or in part. The one rule for "in view" that this anchor and Details' landing
- *  hold (`details-more.tsx`) each keep a place by. */
+ *  hold (`packages/dispatch/web/src/features/issue-page/details-more.tsx`) each keep a place by. */
 export function overlaps(rect: Pick<DOMRect, "bottom" | "top">, box: View): boolean {
   return rect.bottom > box.top && rect.top < box.bottom;
 }
@@ -340,7 +340,7 @@ export interface OwnScrollMark {
  * that scroll raises is not taken for the reader moving the view: scroll events run before resize
  * observations in a frame, so the event of a put-back would otherwise record the place it just
  * corrected. Each anchor keeps one (`ViewportAnchor`), and so does Details' hold of the place a
- * key landed the focus at (`details-more.tsx`): the history's anchor and the hold both scroll
+ * key landed the focus at (`packages/dispatch/web/src/features/issue-page/details-more.tsx`): the history's anchor and the hold both scroll
  * Details' box, each while the other keeps no place there (`claimBox`), and the event of one's
  * scroll can reach the other in the frame after it. Each tells its own scroll by a mark of its
  * own, built by this one rule.
@@ -429,7 +429,7 @@ const claimHearers = new Set<(box: Element) => void>();
 /**
  * Claims `box`, the box that scrolls an anchor's rows, for another keeper of a place in it while
  * that keeper holds its place there: Details' hold of the place a key or an address landed the
- * focus at (`details-more.tsx`), in the box the history's anchor keeps a place in too. One keeper
+ * focus at (`packages/dispatch/web/src/features/issue-page/details-more.tsx`), in the box the history's anchor keeps a place in too. One keeper
  * keeps a box at a time, so no change of height is made good toward two places, and a box holds
  * one claim at a time: a hold claims its box once while it keeps a place, and Details ends a
  * running hold before it starts the next (`useLandedPlaceHold`). Each anchor whose box it is lets
@@ -554,7 +554,7 @@ export function claimBox(box: Element, end: () => void): () => void {
  *
  * Another keeper of a place in the box the host named can claim it while it holds its place
  * there (`claimBox`): Details' hold of the place a key or an address landed the focus at
- * (`details-more.tsx`). One keeper keeps a box at a time: the anchor lets its place go as the
+ * (`packages/dispatch/web/src/features/issue-page/details-more.tsx`). One keeper keeps a box at a time: the anchor lets its place go as the
  * claim starts, and while it lasts keeps no place there and moves the box for nothing, at a change
  * of height or at a commit, so no change is made good toward two places. An act of the reader's
  * takes the box back, as `takeBox` states, and the anchor keeps the place that act names from
@@ -588,7 +588,7 @@ export class ViewportAnchor extends Component<
   private hovered: HTMLElement | null = null;
   /** Set while the pointer left the hovered row for the hover card a reference in that row
    *  opened. The card is `fixed` and portaled into `document.body`
-   *  (`features/refs/RefPreview.tsx`), so no later boundary event on this root says where the
+   *  (`packages/dispatch/web/src/features/refs/RefPreview.tsx`), so no later boundary event on this root says where the
    *  pointer went from there, and the row is held as the reader's place only for as long as
    *  that card is open - once the pointer leaves it the card closes itself
    *  (`REF_PREVIEW_CLOSE_DELAY_MS`) and `interacted` lets the row go. */
@@ -1207,7 +1207,7 @@ export class ViewportAnchor extends Component<
    *  call that records it as the page's own place-keeping (`moveTheBox`,
    *  `@legion/design/shell/readers-place`): a row put back under the reader's hand is the page moving
    *  what it draws, so a landing correction watching the same box reads it as such rather than
-   *  as the reader taking the list over (`refocus-when-settled.ts`). The mark stays this
+   *  as the reader taking the list over (`packages/dispatch/web/src/features/doc/refocus-when-settled.ts`). The mark stays this
    *  component's own: it tells the anchor's own scroll listener, which hears the page's every
    *  box. */
   private moveBy(delta: number): void {
@@ -1280,7 +1280,7 @@ export class ViewportAnchor extends Component<
    *  own anchoring and another script's scroll record nothing: the place kept stays where the
    *  scroll left it, as far as the reader can still see it (`rebaseHeld`). Details' hold of the
    *  place a key landed the focus at scrolls the box in its own resize observation
-   *  (`details-more.tsx`), and recording the place at that scroll's event took the row the
+   *  (`packages/dispatch/web/src/features/issue-page/details-more.tsx`), and recording the place at that scroll's event took the row the
    *  pointer rested on then, or none, for the reader's. */
   private ownedScrolled(scroller: HTMLElement | null): void {
     const reader = this.readerScrolls() && (this.actedSinceClaim || !this.boxClaimed());

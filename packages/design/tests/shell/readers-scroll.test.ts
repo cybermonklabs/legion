@@ -30,7 +30,7 @@ afterAll(() => unregister?.());
 // An engine that animates the scroll a wheel asks for - WebKit does - stops it at the first
 // scroll a script makes, so a correction made while it is still moving ends the reader's scroll
 // wherever it stands: wheeled 2,000 px up, WebKit stopped 42 px in for a correction of 1.6 px
-// (`e2e/deep-links.e2e.ts`, "a press in the document while a comment link is still landing does
+// (`packages/dispatch/e2e/deep-links.e2e.ts`, "a press in the document while a comment link is still landing does
 // not end the hold").
 test("a growth above a reader whose own scroll is still moving leaves that scroll alone", () => {
   const page = pageOf(40, 0);
@@ -374,7 +374,7 @@ test("a key typed into a field moves the reader only where it leaves the field o
 // in both engines the arrows, Home and End scroll the page from a checkbox or an
 // `input[type=button]`, and Home and End from a radio, whose arrows step its group's checked
 // option and the focus with it. Space presses or ticks each, and scrolls nothing. A decision
-// block's options are these inputs (`AskOptionRow.tsx`).
+// block's options are these inputs (`packages/dispatch/web/src/features/ask-body/AskOptionRow.tsx`).
 test("from a checkbox, a radio or a button the keys that scroll the page move the reader, and Space does not", () => {
   const controls: Record<string, HTMLElement> = {
     "a button": document.createElement("button"),

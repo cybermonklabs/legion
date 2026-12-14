@@ -24,7 +24,7 @@ export interface SearchBoxProps {
   /** For a caller keeping a test id that a browser row already names. */
   readonly "data-testid"?: string;
   /** Hides the box and keeps it mounted, the words in it and the caret with it: the Inbox's,
-   *  while a reading view stands in the place of its list (`Inbox.tsx`'s header line). */
+   *  while a reading view stands in the place of its list (`packages/dispatch/web/src/features/inbox/Inbox.tsx`'s header line). */
   readonly hidden?: boolean;
   /** The key that puts the reader in the box, drawn inside the box at its end - the Inbox's `f`
    *  - and told to a screen reader as the box's shortcut (`aria-keyshortcuts`). The box keeps

@@ -305,7 +305,7 @@ function Dialog({
 
 /** A Filters panel its host opens from its trigger, noting each dismissal it is told of, on a page
  *  whose search bar `$mod+k` opens: a key that fires in a text field and in a panel, as the app's
- *  does (`app.tsx`). */
+ *  does (`packages/dispatch/web/src/app.tsx`). */
 function PanelUnderTheSearchKey({ dismissals }: { dismissals: PanelDismissal[] }) {
   const [open, setOpen] = useState(false);
   const [searching, setSearching] = useState(false);

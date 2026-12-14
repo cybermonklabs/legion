@@ -1011,7 +1011,7 @@ test("Enter, and Space on a control that takes no typed text, arm a component's 
 
 // (dr) Armed by a press whose action holds what answers it (`holdHandOff`), and whose control
 // stays held once that action is answered only because there is nothing left to do: the project
-// List's Move, whose own press leaves it no epic to move to (`issues-table-page.tsx`). A hold that
+// List's Move, whose own press leaves it no epic to move to (`packages/dispatch/web/src/features/project/issues-table-page.tsx`). A hold that
 // says only that keeps no press live: once the action's hold ends and a frame and a task pass,
 // the press is disarmed, and a re-render that then takes the focused control away - a live update
 // or a refetch - is no doing of the reader's. The focus stays on the page, and nothing scrolls.

@@ -4,7 +4,7 @@ import { fireEvent } from "@testing-library/react";
 // Every row that sends an input method's key takes its form from here (`COMPOSING`,
 // `KEY_CODE_229`). Most send it through `pressInputMethodKey` or `pressAsInputMethod`; the rows
 // that dispatch into an editor or fire a table of their own spread the constants
-// (`IssueTree.test.tsx`'s `pressIn` and `composingEscape`, `focus-place.test.ts`'s `ENTERS`,
+// (`packages/dispatch/web/src/features/issue-page/IssueTree.test.tsx`'s `pressIn` and `composingEscape`, `focus-place.test.ts`'s `ENTERS`,
 // `SelectionBar.test.tsx`).
 
 /** A key pressed in a composition, as Chromium and Firefox send it: marked `isComposing`. */

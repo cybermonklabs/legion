@@ -584,7 +584,7 @@ const TOKEN_DECLARATIONS: readonly ThemeTokenDeclaration[] = themeTokenDeclarati
 
 const tokenProblems = tokenProblemsIn(TOKEN_DECLARATIONS);
 
-/** The block `styles.css` declares the class-role token `token`'s light value in. */
+/** The block `packages/design/css/tokens.css` declares the class-role token `token`'s light value in. */
 function themeBlockOf(token: string): LightBlock {
   return STATIC_THEME_TOKENS.has(token) ? "@theme static" : "@theme";
 }

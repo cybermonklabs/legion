@@ -47,7 +47,7 @@ export interface ColorUse {
 const COLOR_PROPERTY_PATTERN =
   /^(?:color|background(?:-color)?|border(?:-(?:top|right|bottom|left|block|inline|block-start|block-end|inline-start|inline-end))?(?:-color)?|outline(?:-color)?|text-decoration(?:-color)?|column-rule(?:-color)?|caret-color|accent-color|fill|stroke|box-shadow|text-shadow)$/;
 
-/** A data URI under one of these paints a mask's alpha, not a colour (`styles.css`'s
+/** A data URI under one of these paints a mask's alpha, not a colour (`packages/dispatch/web/src/styles.css`'s
  * task-checkbox tick). */
 const MASK_PROPERTY_PATTERN = /^mask(?:-image)?$/;
 

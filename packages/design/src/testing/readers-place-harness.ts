@@ -9,7 +9,7 @@
  * `restoreTheBrowser` after each row.
  *
  * It also holds what both watches over the reader's place are read against - the keepers'
- * (`readers-scroll.test.ts`) and the landing correction's (`refocus-when-settled.test.ts`): one
+ * (`readers-scroll.test.ts`) and the landing correction's (`packages/dispatch/web/src/features/doc/refocus-when-settled.test.ts`): one
  * input of each entry of the table of the reader's inputs (`THE_READERS_CASES`) and the page's
  * shortcuts that table reads. Each suite delivers those inputs its
  * own way: through the listeners this harness holds (`hearTheReader`), or dispatched on the page.

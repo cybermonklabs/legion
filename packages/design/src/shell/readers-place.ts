@@ -5,7 +5,7 @@
  * reading, which is the Inbox's reading column where a column carries the document and the page
  * itself where nothing else does (`whatScrolls`, `whereTheReaderIs`, `scrollportTop`,
  * `scrollportHeight`), which a keeper reads rather than measuring the box itself, the Inbox's
- * answer keeper (`keepAnswerPlace`, `features/inbox/answer-place.ts`) among them. It is also the
+ * answer keeper (`keepAnswerPlace`, `packages/dispatch/web/src/features/inbox/answer-place.ts`) among them. It is also the
  * one place the page's own scrolls go through (`moveTheScroll`, `moveTheBox`, `putTheBoxAt`,
  * `placeInView`), each of which records where it left the box (`thePageLeftItThere`), so a watch
  * over the reader can tell the page's own move from the reader's.
@@ -19,7 +19,7 @@
  * answer (`keepTheReadersPlace`).
  *
  * A body whose Markdown formats after the commit that drew it is kept by that keeper
- * (`features/refs/useRenderedMarkdown.tsx`): it is one keeper and one name.
+ * (`packages/dispatch/web/src/features/refs/useRenderedMarkdown.tsx`): it is one keeper and one name.
  */
 
 import { designConfig } from "../config";
@@ -148,7 +148,7 @@ function scrollOffset(within: HTMLElement): number {
 /** Where the page's own place-keeping last left each box it scrolled, and where it last left
  *  the page itself. A keeper's correction is the page moving what it draws to hold the reader
  *  still, never the reader moving themselves, and the watch that reads a scroll as the reader
- *  taking the page over (`refocus-when-settled.ts`) has to tell the two apart. It is recorded
+ *  taking the page over (`packages/dispatch/web/src/features/doc/refocus-when-settled.ts`) has to tell the two apart. It is recorded
  *  in the calls the page scrolls through rather than by a flag each caller raises around its
  *  own write: a caller that moves a box through this module cannot forget to say that it did,
  *  and a caller that moves one any other way is not the page's place-keeping. The one scroll
@@ -203,7 +203,7 @@ export function thePageLeftIt(scroller: HTMLElement | null): void {
  *  section it was opened at put back at the top on every pass, and the start of the column
  *  written for an approval request - so that writing is the page holding the reader's place,
  *  and every landing correction watching the same column reads it as such rather than as the
- *  reader taking the column over (`refocus-when-settled.ts`). It can also move the box `across`
+ *  reader taking the column over (`packages/dispatch/web/src/features/doc/refocus-when-settled.ts`). It can also move the box `across`
  *  pixels, where a landing brings a control the box's side cuts into view (`focus-place.ts`'s
  *  `scrollAcross`). A move across moves no place a watch reads - a reader's place is how far
  *  down the box they are, which is what is recorded - so it is recorded as the block axis
@@ -253,7 +253,7 @@ export function putTheBoxAt(scroller: HTMLElement | null, top: number): void {
 /** The band of the page's own coordinates `scroller` - the page where null - places an element
  *  in: the scrollport (`scrollportTop`, `scrollportHeight`), less its `scroll-padding`, which is
  *  the part of the box a scroll is allowed to land content in (`html { scroll-padding-bottom:
- *  5rem }` under Tailwind's `xl`, `theme(--breakpoint-xl)`, 80rem, `styles.css`, which holds the
+ *  5rem }` under Tailwind's `xl`, `theme(--breakpoint-xl)`, 80rem, `packages/dispatch/web/src/styles.css`, which holds the
  *  fixed review sheet's height clear of whatever the page scrolls to). */
 function placingPort(scroller: HTMLElement | null): Pick<DOMRect, "bottom" | "top"> {
   const style = window.getComputedStyle(scroller ?? document.documentElement);
@@ -338,7 +338,7 @@ function howFarIntoView(
  * rather than asked for a delta it cannot answer - which is what the search palette's list is,
  * in a `fixed` wrapper over a page whose bottom `scroll-padding` the highlighted row's resting
  * edge falls in: every arrow press would scroll the page further behind the palette and leave
- * the row exactly where it stood (`features/search/SearchPalette.tsx`). A fixed box whose
+ * the row exactly where it stood (`packages/dispatch/web/src/features/search/SearchPalette.tsx`). A fixed box whose
  * containing block is a transformed ancestor does scroll with the page, and is one of the two
  * differences `placeInView` names.
  */
@@ -368,7 +368,7 @@ function boxesThatScroll(element: HTMLElement): (HTMLElement | null)[] {
  *  asks it to stand, as `Element.scrollIntoView` would, recording where that left each box as
  *  the page's own doing (above). The browser's own call writes the scroll itself and
  *  tells nobody, so a page that moves itself through it is read as the reader taking the page
- *  over by every landing correction watching the same box (`refocus-when-settled.ts`); this one
+ *  over by every landing correction watching the same box (`packages/dispatch/web/src/features/doc/refocus-when-settled.ts`); this one
  *  measures what that call would do and then writes it through `moveTheBox`, which says who
  *  did it.
  *
@@ -474,7 +474,7 @@ function contentUnder(element: HTMLElement, foot: number): Element | null {
  * holding nothing but its own text while the worker parses it, which has no block to hold at
  * all. Everything they are looking at sits under it, so what its formatting adds pushes all of
  * it down, and the line that has to stay put is the one that content starts on
- * (`features/refs/useRenderedMarkdown.tsx`). Whether the run is wholly above is read from its
+ * (`packages/dispatch/web/src/features/refs/useRenderedMarkdown.tsx`). Whether the run is wholly above is read from its
  * own bottom edge; the line held is the top edge of the first box laid out under it
  * (`contentUnder`), or the run's own bottom edge where none is. A run the reader can see, or one
  * still below them, is theirs to watch land and is held by neither rule.
@@ -532,7 +532,7 @@ function theirPlace(drawn: HTMLElement): TheirPlace | undefined {
  * wherever it stands: wheeled 2,000 px up a document whose blocks above the reader the browser
  * had skipped at `contain-intrinsic-size`'s estimate, WebKit moved 42 to 76 px and stopped
  * there, the rest of the wheel dropped for this module's correction of 1.6 px for one of those
- * blocks drawn at its own height (`e2e/deep-links.e2e.ts`, "a press in the document while a
+ * blocks drawn at its own height (`packages/dispatch/e2e/deep-links.e2e.ts`, "a press in the document while a
  * comment link is still landing does not end the hold"). A growth that lands meanwhile is the
  * browser's own scroll anchoring's to answer where it has any, and the reader is moving past it
  * where it has none; once their scroll has stopped, the place is taken afresh from wherever it

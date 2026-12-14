@@ -15,7 +15,7 @@ export const FRAME_WAIT_MS = 100;
  *  event makes, as a write's answer or a read's own bound does - runs its passive effects in a
  *  task of React's scheduler, which can come after this. A component whose effects must run in
  *  such a commit commits it synchronously, so they run with it: the project List's bar goes that
- *  way (`features/project/issues-table-actions.ts`). Once
+ *  way (`packages/dispatch/web/src/features/project/issues-table-actions.ts`). Once
  *  cancelled it does nothing, even where a timer it set fires after all: a cancel made under
  *  another clock than the one the timer was set on - a unit test's fake clock, installed or put
  *  back between the two - leaves that timer set, and a zero-delay timer set on the fake clock and

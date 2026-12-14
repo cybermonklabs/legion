@@ -19,7 +19,7 @@ import { holdHandOff, type WritePress } from "./focus-place";
  * and a press that does nothing then. The browser takes the focus off a control that disables
  * itself under the reader's press, dropping a keyboard reader onto the page, and a dialog the
  * press opened would hand the focus back to an opener that can no longer take it. Held, the
- * button keeps the focus and its Tab stop, and the `refused:` variant (`styles.css`) paints it
+ * button keeps the focus and its Tab stop, and the `refused:` variant (`packages/design/css/variants.css`) paints it
  * as it paints a disabled one.
  */
 export function heldPress(

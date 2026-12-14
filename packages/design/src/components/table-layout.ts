@@ -117,7 +117,7 @@ export interface TableLayoutModel {
    *  calls it right before each landing, once the foot's pass (`afterFootPass`) has given the
    *  page its room, and again right after a landing's scroll once `footPassNow()` runs, so the
    *  box the focus lands against is the box the reader keeps (`MarkedList`'s `fit`, given by
-   *  `features/project/IssuesTable.tsx`). The layout calls it itself each time the bar's foot
+   *  `packages/dispatch/web/src/features/project/IssuesTable.tsx`). The layout calls it itself each time the bar's foot
    *  inset changes the room the page keeps under the box (`FOOT_TOP_EVENT`). The widths are left
    *  to that observer: a change of them can draw the rows anew, which would take the focus the
    *  hand-off is about to land. */

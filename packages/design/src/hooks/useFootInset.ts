@@ -58,7 +58,7 @@ import { type RefObject, useLayoutEffect } from "react";
  *     screen; the rows laid out under it, the row of pickers and the switch lines, in the one box
  *     that holds both (`AgentConversationPage`); and the live thread's own `Jump to latest`, just
  *     above the composer while it shows. All three count only in the view in front.
- *   - The new issue page's box to write in (`slots/foot.tsx`): its wrapper, which `sticky
+ *   - The new issue page's box to write in (`packages/dispatch/web/src/features/issue-page/slots/foot.tsx`): its wrapper, which `sticky
  *     bottom-0` holds at the foot of the frame's column while the outline scrolls under it. The
  *     `MentionComposer` inside it is neither docked nor framed, so it registers nothing itself.
  *     The frame's column takes the end room for the outline above the wrapper, not below it
@@ -66,7 +66,7 @@ import { type RefObject, useLayoutEffect } from "react";
  * - `banner` (`--foot-banner-inset`): the update banner (`DeploymentResilience`), which reads the
  *   page layer's property and has no floor.
  * - `status` (`--foot-status-inset`): the shell's status corner - Pending changes, the note on
- *   drafts the tab cannot keep, and the connection pill (`app.tsx`). It reads the banner layer's
+ *   drafts the tab cannot keep, and the connection pill (`packages/dispatch/web/src/app.tsx`). It reads the banner layer's
  *   property, and its floor is 5rem below `xl` and 0 from `xl` up.
  * - `top` (no property): the Conversation's `Jump to latest` (`ConversationTab`) while it shows,
  *   with a floor of 5rem, 9rem from `sm` up and 6rem from `xl` up; and the chord indicator
@@ -130,8 +130,8 @@ import { type RefObject, useLayoutEffect } from "react";
  *   `main` from one the document scrolls, since a page that fits the window exactly - the issues
  *   table sizes its box to it - reads the same. So `data-document-scroll` is the page's
  *   statement that the document scrolls the content of the element that carries it: `main` on
- *   every page the document scrolls outside the new issue page's frame (`app.tsx`), and in the
- *   frame the frame's column (`IssueOutlinePage.tsx`), the tallest child of the row that holds
+ *   every page the document scrolls outside the new issue page's frame (`packages/dispatch/web/src/app.tsx`), and in the
+ *   frame the frame's column (`packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx`), the tallest child of the row that holds
  *   the Contents pane and the column. The room goes in that column, because the Contents pane is
  *   stuck in the row, which holds it within the row's content box, and that box ends where the
  *   column does: room in `main` lies below the row, and the row's own bottom padding lies outside
@@ -176,10 +176,10 @@ import { type RefObject, useLayoutEffect } from "react";
  * bottom margin that collapses out of a child's own last child, or an `::after` of the box's
  * own; such a box would take end room it grows by. No box under a float on any page today is
  * either, so no row reads one. The rows that read what the reader sees at the end of each
- * scroller the floats lie over are in `e2e/issues-table.e2e.ts`: the Review margin's column, the
+ * scroller the floats lie over are in `packages/dispatch/e2e/issues-table.e2e.ts`: the Review margin's column, the
  * live view's transcript and the Inbox reading pane each scroll their last content clear, the
  * table's last row scrolls clear, and an issue page scrolled to its end keeps the shell's
- * Navigation on the screen; and `e2e/foot-sweep.e2e.ts` reads every reviewed route and eight
+ * Navigation on the screen; and `packages/dispatch/e2e/foot-sweep.e2e.ts` reads every reviewed route and eight
  * pages, the frame's among them, at every combination of the floats.
  *
  * A scroller's foot is the lower edge of its box, clipped to the screen, as an offset up from the

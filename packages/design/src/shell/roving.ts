@@ -14,12 +14,12 @@ export function focusOnDocument(): boolean {
 
 /** Whether nothing holds the focus that `place` is to keep from it: it is on nothing, on the page
  *  itself, or on an element that holds `place`, where no move of the reader's away from `place`
- *  put it. The app focuses its main element at each page change but the first (`app.tsx`), so a
+ *  put it. The app focuses its main element at each page change but the first (`packages/dispatch/web/src/app.tsx`), so a
  *  page opened by a link starts with the focus there. And Safari's pointer press of a control
  *  inside `place` can put it on such an element: WebKit's press focuses the first element, from
  *  the pressed one up, that takes a mouse focus. On macOS and iOS a button takes none unless it
  *  has a `tabindex` of its own; an element with a `tabindex` takes one, and so does the root of an
- *  editable area. Where none does, the press takes the focus to the body. `e2e/safari-press.ts`
+ *  editable area. Where none does, the press takes the focus to the body. `packages/dispatch/e2e/safari-press.ts`
  *  makes this press for the e2e suite. */
 export function focusIsLoose(place: Element | null): boolean {
   return focusOnDocument() || (place !== null && document.activeElement?.contains(place) === true);

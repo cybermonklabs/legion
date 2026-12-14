@@ -15,7 +15,7 @@ interface ScrollEnds {
 /**
  * Whether a strip that scrolls sideways has something out of view past its trailing end: whether
  * it wears the trailing fade. A table's box that asks for it (`TableShell`'s `fadeTrailing`) wears
- * it (`fade`): the scroll box of each Steps table (`features/steps/StepsTab.tsx`), a data table
+ * it (`fade`): the scroll box of each Steps table (`packages/dispatch/web/src/features/steps/StepsTab.tsx`), a data table
  * the layout rule lets scroll sideways.
  *
  * The strip element is state rather than a ref, so this runs once per strip and not once per

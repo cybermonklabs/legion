@@ -3,9 +3,9 @@
  *
  * Three watches keep a reader's place while a document is drawn around them: the keepers
  * (`keepTheReadersPlace`, `readers-place.ts`), which answer a growth above the reader in the task
- * it is seen in; the landing correction (`refocusWhenSettled`, `refocus-when-settled.ts`), which
+ * it is seen in; the landing correction (`refocusWhenSettled`, `packages/dispatch/web/src/features/doc/refocus-when-settled.ts`), which
  * puts the reader back on a target in the frame after the drawing around it moved; and the Inbox's
- * answer keeper (`keepAnswerPlace`, `features/inbox/answer-place.ts`), which holds an open
+ * answer keeper (`keepAnswerPlace`, `packages/dispatch/web/src/features/inbox/answer-place.ts`), which holds an open
  * question's answer form still while its thread changes above it. Each must let go of the reader
  * the moment the reader moves on, and only then: an input means the reader has moved on when it
  * moves their place or their focus, and not otherwise. This module is the one answer to that, and
@@ -56,7 +56,7 @@ function keyOf(event: Event): string | undefined {
  *  answer (`thePageLeftItThere` and `thePageLeftIt`, `readers-place.ts`, which tells the table
  *  so when it loads). A held press whose box the page itself moves has not moved anybody. The
  *  browser's own scroll anchoring leaves no record: the landing correction reads it for itself
- *  before it asks the table (`scrolled()`, `refocus-when-settled.ts`), and the keepers, whose
+ *  before it asks the table (`scrolled()`, `packages/dispatch/web/src/features/doc/refocus-when-settled.ts`), and the keepers, whose
  *  window it opens while a press is held, take the place afresh from where it left them. */
 let thePagesOwnScroll: (scroll: Event) => boolean = () => false;
 
@@ -143,7 +143,7 @@ const INPUTS_SPACE_PRESSES: Record<string, true> = {
  * the box's edge (`followThePress`), and not a scroll the page made itself while it was held
  * (`thePagesOwnScroll`). A landing correction with a document of its own asks this of a scroll
  * only once that scroll is none of its own readings - its correction, a keeper's write, the
- * browser's scroll anchoring (`scrolled()`, `refocus-when-settled.ts`). What a press does to
+ * browser's scroll anchoring (`scrolled()`, `packages/dispatch/web/src/features/doc/refocus-when-settled.ts`). What a press does to
  * the focus is the landing correction's own stop - a focus moving out of the document, or a
  * selection changing inside it - and moves nobody's place for the keepers to give up. A wheel or
  * a trackpad's stroke asks to scroll; held with Control it zooms, and at the end of a page it
@@ -177,7 +177,7 @@ const INPUTS_SPACE_PRESSES: Record<string, true> = {
  * the browser's scroll anchoring, a find-in-page jump, an assistive tool. Each watch reads it for
  * itself as the place the reader now has - the keepers take the place afresh and correct
  * nothing for it, and the landing correction ends where it did not make it (`scrolled()`,
- * `refocus-when-settled.ts`).
+ * `packages/dispatch/web/src/features/doc/refocus-when-settled.ts`).
  *
  * The keys. A key the page binds is read by its binding, which says what it does where it is
  * bound: `s`, `p` and `e` focus a control of the issue's header, which scrolls the page to it,

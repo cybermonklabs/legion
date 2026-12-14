@@ -566,7 +566,7 @@ function countBefore(controls: readonly Element[], node: Node): number {
  *  next frame. The element that has left the page is checked as well, so an engine that names it
  *  until its focus fixup is read the same way. A list (`MultiSelect`), as it closes over its own
  *  text box and after a press on one of its rows, and the Inbox's hand-off of a focus its reading
- *  column's question took with it (`Inbox.tsx`) ask it. A component's hand-off (`useFocusPlace`),
+ *  column's question took with it (`packages/dispatch/web/src/features/inbox/Inbox.tsx`) ask it. A component's hand-off (`useFocusPlace`),
  *  ControlRow's chips hand-off and the selection bar's (`SelectionBar`), among others, ask
  *  `focusOnDocument()` instead, the body alone, which agrees with this after a removal, since
  *  every engine names the body at once then (measured above). */
@@ -1388,11 +1388,11 @@ export function pressOfWrite(): WritePress {
  *  (`useHeldThroughAnswer`), begun in the commit that draws the write; through the re-read that
  *  draws what the write changed (`useReadBound`) and until the update that carries the write is
  *  drawn (`useHoldUntilDrawn`), each begun as the write's answer comes, of the press the write
- *  began under; and through the whole run of a project List action (`issues-table-actions.ts`'s
+ *  began under; and through the whole run of a project List action (`packages/dispatch/web/src/features/project/issues-table-actions.ts`'s
  *  `perform`). So the row or the form that what answers the write takes away is still the
  *  press's doing (`causedByReader`). A refusal answers a press as a write does: a project List
  *  action refused with no write begins one and ends it at once with the refusal
- *  (`issues-table-actions.ts`'s `moveTo`), so the press's control, which its press leaves held
+ *  (`packages/dispatch/web/src/features/project/issues-table-actions.ts`'s `moveTo`), so the press's control, which its press leaves held
  *  with nothing to do, keeps it live no longer. Answers what ends the hold; ending it again does
  *  nothing. */
 export function holdHandOff(press?: WritePress): () => void {
@@ -1402,7 +1402,7 @@ export function holdHandOff(press?: WritePress): () => void {
 
 /** Counts the configured bound of `press` from now, as the action that holds it
  *  (`holdHandOff`) begins another write: the project List's actions say so before each write
- *  they send, of the press the action began under (`issues-table-actions.ts`'s `perform`). So a
+ *  they send, of the press the action began under (`packages/dispatch/web/src/features/project/issues-table-actions.ts`'s `perform`). So a
  *  press stays live while its action writes - Start next writes one step at a time, each step a
  *  write and its re-read within the bound - and ends that long after the last write its
  *  action began. No other write of the page moves it. A press that has ended, or whose bound has
@@ -1745,10 +1745,10 @@ function pressPlaces(element: Element): Element[] {
  * row's place (`controlsLikeRow`); and the issue page's Unpin (`IssuePins`), which hands the
  * focus to the next pin's link, else the one before, else the section's heading, in the press
  * itself, before its row goes. The pending-writes indicator
- * (`features/writes/PendingWritesIndicator.tsx`'s `usePanelFocusReturn`) reads this rule: a loss
+ * (`packages/dispatch/web/src/features/writes/PendingWritesIndicator.tsx`'s `usePanelFocusReturn`) reads this rule: a loss
  * the reader's press caused moves the focus, with no scroll, to the first button of the lost
  * control's row the reader can see now (`inSightNow`), else the panel's first such button, else
- * the element the focus came from where they can see it, else the page's main region (`app.tsx`'s
+ * the element the focus came from where they can see it, else the page's main region (`packages/dispatch/web/src/app.tsx`'s
  * `main-content`), and moves nothing once they had scrolled the lost control out of their sight
  * (`outOfSight`). A loss they did not cause, such as a late write that lands or is refused while
  * its Stop trying holds the focus, moves nothing. A hand-off to the lost control's own row, as
@@ -1979,7 +1979,7 @@ function walkBack(
  *  reaches it, and of its fallback too; so do the table's fallback for a heading line that left it,
  *  of each heading line's control it may name (`DataTable`'s `headingAtPlace`), and the
  *  pending-writes panel's hand-off, of each control it may land on
- *  (`features/writes/PendingWritesIndicator.tsx`). */
+ *  (`packages/dispatch/web/src/features/writes/PendingWritesIndicator.tsx`). */
 export function inSightNow(element: Element, clips: Map<Element, boolean>): boolean {
   return inSight(element, clippingBoxes(element, clips));
 }

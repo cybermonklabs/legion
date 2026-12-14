@@ -42,7 +42,7 @@ async function round(ms: number): Promise<void> {
  *  `jump(ms)` leaves the clock `ms` + 1 ms on, and `jump(0)` is that last round alone. That round
  *  fires, inside the same wait, whatever the jump's continuations scheduled at zero delay, so a
  *  product that should wait a timer of its own but follows up at once is caught: the retry row
- *  of `useDwell.test.tsx` fails if a failed write is retried without a new dwell. */
+ *  of `packages/dispatch/web/src/features/shell/useDwell.test.tsx` fails if a failed write is retried without a new dwell. */
 export async function jump(ms: number): Promise<void> {
   await tick(ms, Math.max(ms, 1));
 }

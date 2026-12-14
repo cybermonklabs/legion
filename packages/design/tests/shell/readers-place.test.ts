@@ -317,7 +317,7 @@ test("a row below the fold is brought to the bottom edge, and the page says it m
     expect(box.scrollTop).toBe(240);
     expect(row.getBoundingClientRect().bottom).toBe(LIST_TOP + LIST_HEIGHT);
     // Which is the whole point of the wrapper: the stop rule that tells the page's own move
-    // from the reader's reads this (`thePageLeftItThere`, `refocus-when-settled.ts`), and the
+    // from the reader's reads this (`thePageLeftItThere`, `packages/dispatch/web/src/features/doc/refocus-when-settled.ts`), and the
     // browser's own `scrollIntoView` leaves it saying nothing.
     expect(thePageLeftItThere(box)).toBe(true);
   } finally {
@@ -428,8 +428,8 @@ test("a message asked for the start of the box lands on its top edge", () => {
 });
 
 /** How thick the next row's scroller draws its top border: the slash list of the agent thread
- *  and the palette's dialog each carry one (`features/agent-view/AgentThread.tsx`,
- *  `features/search/SearchPalette.tsx`). */
+ *  and the palette's dialog each carry one (`packages/dispatch/web/src/features/agent-view/AgentThread.tsx`,
+ *  `packages/dispatch/web/src/features/search/SearchPalette.tsx`). */
 const LIST_BORDER = 10;
 
 /** The same list, drawn with a border around it. The border box is what
@@ -565,7 +565,7 @@ test("a row in a list the dialog around it clips is placed by moving both boxes"
     // is below what the dialog shows. Bringing the row to the list's own bottom edge leaves it
     // where nobody can see it, so the dialog is scrolled as well - which is what the browser's
     // own call does, walking every box that scrolls the element rather than the nearest one
-    // (`e2e/keyboard-palette.stub.e2e.ts`, the short-window row).
+    // (`packages/dispatch/e2e/keyboard-palette.stub.e2e.ts`, the short-window row).
     placeInView(row, { block: "nearest" });
 
     expect(list.scrollTop).toBe(500 + 40 - LIST_HEIGHT);

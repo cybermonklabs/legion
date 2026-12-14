@@ -308,7 +308,7 @@ test("from sm up the bar publishes how far above the screen's foot its top stand
 // Below `sm` the compact bar, the project List's, stands under the header, over the top of the
 // page, and is no foot element there: it publishes no band, so the List keeps no room at its end
 // for it. At the foot below `sm` it stood over the List's table at 390x844, which main's row "a
-// refused bulk write retries after reload…" (`e2e/issues-table.e2e.ts`) reads as the phone
+// refused bulk write retries after reload…" (`packages/dispatch/e2e/issues-table.e2e.ts`) reads as the phone
 // selection toolbar covering the working table.
 test("below sm the compact bar stands under the header and publishes no band while it is drawn", () => {
   const restoreWidth = windowWidth(390);
@@ -2160,7 +2160,7 @@ function parkOnLeaving(
 // A press of the reader's own on another row's own Dismiss while a landing is owed. Chromium and
 // Firefox move the focus onto that Dismiss as the button goes down, and the click its release
 // makes, about 100 ms later, is what names that row as leaving, as an Inbox row's own Dismiss does
-// (`features/inbox/useInboxSelection.ts`). A read a task after the `pointerdown` would find the
+// (`packages/dispatch/web/src/features/inbox/useInboxSelection.ts`). A read a task after the `pointerdown` would find the
 // focus on a control of a row no press has named, a control that stays, so nothing would be owed
 // again and the row's going would drop the focus onto the body. The read comes a task after the
 // `pointerup`, once that click has run: the focus stands in a row the list names as leaving, so
@@ -3897,7 +3897,7 @@ test.each([
 );
 
 /** One row drawn in a list's place as a view of its own, as the Inbox draws the row it opens below
- *  1280 px (`features/inbox/ReadingView.tsx`): a `<div>` around the row's mark, which carries the
+ *  1280 px (`packages/dispatch/web/src/features/inbox/ReadingView.tsx`): a `<div>` around the row's mark, which carries the
  *  row marker only where `marker` says so, and the bar over it with one action. The view is drawn
  *  for `open`, the one row the list holds, and is given to the hand-off as that row (`MarkedList`'s
  *  `row`) only where `gives` says so; the bar is handed what the hand-off answers of its rows

@@ -809,7 +809,7 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
 
 /** The application's registry; `KeymapProvider` binds it to `window`. Unit tests build their own.
  *  Strict in Vite's development build. A module loaded outside Vite has no `import.meta.env`:
- *  the browser rows import names from the app's control modules in Node (`e2e/issue-page-h.e2e.ts`
+ *  the browser rows import names from the app's control modules in Node (`packages/dispatch/e2e/issue-page-h.e2e.ts`
  *  imports `repoControlName`), and those modules reach this one through the shared list
  *  (`MultiSelect`) and the focus hand-offs (`components/focus-place.ts`). */
 export const appKeymap = createKeymap({ strict: import.meta.env?.DEV === true });

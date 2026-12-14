@@ -469,7 +469,7 @@ export function judgeReading(
 /** How many times a load is issued again after the browser cancels it with
  *  `net::ERR_NETWORK_CHANGED`. Chromium cancels every request in flight when it sees the host's
  *  network addresses change, which a busy host does as other jobs start containers: a lazy chunk
- *  it cancels makes the app reload itself (`features/shell/DeploymentResilience.tsx`), and a
+ *  it cancels makes the app reload itself (`packages/dispatch/web/src/features/shell/DeploymentResilience.tsx`), and a
  *  document it cancels fails `page.goto` before anything is drawn (both seen in traces of the
  *  agents row under load). Nothing was committed then, so loading again is the same load. */
 const NETWORK_CHANGE_RETRIES = 2;

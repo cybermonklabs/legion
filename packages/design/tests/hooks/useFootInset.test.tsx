@@ -212,7 +212,7 @@ test("a float over an element outside main and inside no scroller gives no eleme
 // the row's content box with the column, and the pane, held in that box, keeps its place at the
 // end of the document's scroll; room in `main`, below the row, would carry the pane off it.
 // happy-dom lays out no sticky box, so this case reads where the room goes, and the place itself
-// is read in a browser (`e2e/foot-sweep.e2e.ts`, the frame's `:stuck` cells).
+// is read in a browser (`packages/dispatch/e2e/foot-sweep.e2e.ts`, the frame's `:stuck` cells).
 test("a float over the frame's column gives the end room to the column that states the document scrolls it, beside its stuck Contents pane, and none to the row or main", async () => {
   const height = window.innerHeight;
   boxes = {

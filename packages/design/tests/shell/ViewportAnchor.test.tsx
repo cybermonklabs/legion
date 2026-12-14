@@ -502,7 +502,7 @@ test("the compensation in a scroller is the page's own move, and the reader's sc
     // the page moving what it draws, written through the one call that records it (`moveTheBox`,
     // `@legion/design/shell/readers-place`), so a landing correction watching the same box goes on
     // watching rather than reading the compensation as the reader taking the list over
-    // (`refocus-when-settled.ts`).
+    // (`packages/dispatch/web/src/features/doc/refocus-when-settled.ts`).
     view.rerender(<List rows={["new-a", "new-b", ...ids(12)]} scroller={scrollerRef} />);
 
     expect(scroller.scrollTop).toBe(200);
@@ -1935,7 +1935,7 @@ test("a row a commit draws between a focused row wholly outside the view and the
 
 // A host that takes its box over keeps the reader's place there, the pointer resting on a row,
 // while a hold of the page's own keeps a control outside the list where a key landed the focus:
-// Details' hold (`details-more.tsx`), which scrolls the box in its own resize observation, ahead
+// Details' hold (`packages/dispatch/web/src/features/issue-page/details-more.tsx`), which scrolls the box in its own resize observation, ahead
 // of the anchor's, as content above both grows. The anchor finds the box off the place it kept
 // and puts nothing back, and the event of that scroll records the place where the view now shows
 // it. Then the focus moves off the hold's control to another outside the list, which ends the
@@ -2198,7 +2198,7 @@ test("the browser's own anchoring scroll records nothing, and the box keeps its 
 
 // A host keeps r8's place (`keepRow`). Content above the rows grows by 100 px, and the anchor
 // puts r8 back in its frame's resize observation; another hold of the page's, Details' hold of
-// the place a key landed the focus at (`details-more.tsx`), scrolls the box 60 px more in its own
+// the place a key landed the focus at (`packages/dispatch/web/src/features/issue-page/details-more.tsx`), scrolls the box 60 px more in its own
 // observation after the anchor's. The next frame's scroll event reports that scroll, which no act
 // of the reader's made: taken for the reader's, it let the host's place go with no row under the
 // hand, and the next growth above moved r8 and every row in view down by as much.

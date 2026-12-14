@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 
 import { watchFocusLeaving } from "@legion/design/shell/roving";
 
-/** A page as the app draws one: its main element, which takes a focus (`app.tsx`), holding the
+/** A page as the app draws one: its main element, which takes a focus (`packages/dispatch/web/src/app.tsx`), holding the
  *  watched place with a button in it, and a button beside the place. */
 function page(): {
   readonly beside: HTMLButtonElement;

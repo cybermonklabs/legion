@@ -2180,7 +2180,7 @@ test("the search box's slot is never narrower than its placeholder, in the box's
     }
     expect(sizer).toHaveAttribute("aria-hidden", "true");
     expect(sizer.textContent).toBe(PLACEHOLDER);
-    // The box's own font at each width - `text-sm`, and the 16 px `styles.css` gives every field
+    // The box's own font at each width - `text-sm`, and the 16 px `packages/dispatch/web/src/styles.css` gives every field
     // below 1280 px - on one line, with the box's own side padding and border, seen by nobody.
     for (const name of ["text-sm", "max-xl:text-base", "whitespace-pre", "px-3", "border-x"]) {
       expect(sizer).toHaveClass(name);

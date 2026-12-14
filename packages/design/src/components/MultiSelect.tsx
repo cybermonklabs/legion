@@ -90,7 +90,7 @@ interface SharedProps {
    *  the trigger's text in front of it ending in an ellipsis where the trigger is too narrow for
    *  it. A trigger whose children are a look of their own passes `false` and draws them as they
    *  are: the tinted badge an ask card's hand-on and the issue header's Assignee show
-   *  (`badge-select.ts`), each of which replaced a badge over an invisible select, and a table
+   *  (`packages/dispatch/web/src/features/issue/badge-select.ts`), each of which replaced a badge over an invisible select, and a table
    *  header's funnel, whose text-filter twin is a `PanelTrigger` that draws none either. */
   readonly chevron?: boolean;
   /** The text of the row `onCreate` adds for a search that matches no option, drawn from the
@@ -174,11 +174,11 @@ interface SharedProps {
   readonly triggerClassName?: string;
   /** The id of an element whose words describe the trigger (`aria-describedby`), heard after its
    *  name: words the trigger does not show, as the priority's "P0, from ACME-1" for a level it
-   *  inherits, whose badge shows P0 alone (`PriorityControl.tsx`). */
+   *  inherits, whose badge shows P0 alone (`packages/dispatch/web/src/features/issue/PriorityControl.tsx`). */
   readonly triggerDescribedBy?: string;
   /** Classes for the element that holds the trigger's text, beside the chevron: where a trigger
    *  stands in a `<select>`'s place and has to take its box, the text's line is the place to
-   *  say so (`features/settings/classes.ts`, `settingsListText`). */
+   *  say so (`packages/dispatch/web/src/features/settings/classes.ts`, `settingsListText`). */
   readonly triggerTextClassName?: string;
   /** The `title` of the element that holds the trigger's text, beside the chevron, in place of
    *  a single pick's picked row text: for a host whose children mean more than that row says, as

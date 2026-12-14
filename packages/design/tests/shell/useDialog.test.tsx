@@ -275,7 +275,7 @@ test("Tab wraps from a dialog's last stop the keyboard reaches, past a control w
 });
 
 /** A sheet whose own Search closes it and opens another dialog in one handler, as the navigation
- *  sheet's Search and New issue do (`app.tsx`). With `staysMounted`, the closed sheet keeps its
+ *  sheet's Search and New issue do (`packages/dispatch/web/src/app.tsx`). With `staysMounted`, the closed sheet keeps its
  *  element and its Search, as the margin sheet's `aside` does; otherwise it is removed. With
  *  `withInner`, Search opens a second dialog inside the Search dialog, in a child component, in
  *  the same commit. With `withList`, the Search dialog holds its own Status list, open from the
@@ -959,7 +959,7 @@ function PanelThatOpensThePalette() {
 }
 
 // An open panel hears a dialog open through a listener its layout effect adds and its cleanup
-// takes away (`closeUnderDialogs`). Under React's StrictMode, as the app is drawn (`main.tsx`), the
+// takes away (`closeUnderDialogs`). Under React's StrictMode, as the app is drawn (`packages/dispatch/web/src/main.tsx`), the
 // panel's effect runs, is cleaned up and runs again as it mounts, so the listener that hears is the
 // one the second run added: the panel closes as the palette opens outside it, and again once the
 // reader has closed the palette and opened both a second time.
