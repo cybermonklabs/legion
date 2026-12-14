@@ -40,6 +40,8 @@ type rankGate struct {
 	completed chan error
 	snapshot  rankExchange
 	once      sync.Once
+	// skip is how many rank answers pass before the one this gate holds.
+	skip int
 }
 
 func (g *rankGate) open() { g.once.Do(func() { close(g.release) }) }
@@ -78,7 +80,12 @@ func newRankProxy(t *testing.T, base string, decorate func(*http.Request)) *rank
 		answer := rankExchange{resp.StatusCode, body}
 		p.mu.Lock()
 		gate := p.next
-		p.next = nil
+		if gate != nil && gate.skip > 0 {
+			gate.skip--
+			gate = nil
+		} else {
+			p.next = nil
+		}
 		p.mu.Unlock()
 		if gate != nil {
 			gate.arrived <- answer
@@ -137,12 +144,18 @@ func (p *rankProxy) refusing(value bool) { p.mu.Lock(); defer p.mu.Unlock(); p.r
 
 func (p *rankProxy) hold(t *testing.T) *rankGate {
 	t.Helper()
+	return p.holdAfter(t, 0)
+}
+
+// holdAfter arms a hold that lets skip rank answers pass and holds the next.
+func (p *rankProxy) holdAfter(t *testing.T, skip int) *rankGate {
+	t.Helper()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.next != nil {
 		t.Fatal("a rank answer hold is already armed")
 	}
-	g := &rankGate{arrived: make(chan rankExchange, 1), release: make(chan struct{}), completed: make(chan error, 1)}
+	g := &rankGate{arrived: make(chan rankExchange, 1), release: make(chan struct{}), completed: make(chan error, 1), skip: skip}
 	p.next = g
 	t.Cleanup(g.open)
 	return g
@@ -389,7 +402,7 @@ func (p *deliveryRankProof) unrelatedDuringRead() {
 	a.boot()
 	holder := a.putWorkerHolder("Slot holder")
 	first, second := a.file("First waiting issue", 2, nil), a.file("Second waiting issue", 2, nil)
-	held := p.holdForNewLine(a, proxy, holder, func() { a.todo(first, second) }, first.Key, second.Key)
+	held := p.holdForNewLine(a, proxy, holder, func() { a.todo(first, second) }, 0, first.Key, second.Key)
 	retry := proxy.hold(p.t)
 	original := p.rankDecision(held.snapshot).ReadAt
 	changed := a.patch(first.Key, asPerson, map[string]any{"title": "First waiting issue renamed"})
@@ -434,7 +447,7 @@ func (p *deliveryRankProof) legacyDuringRead() {
 	old.env = append(old.env, "DISPATCH_SIGNING_KEY="+strings.TrimSpace(string(key)))
 	old.start()
 	p.t.Cleanup(func() { old.stop() })
-	held := p.holdForNewLine(a, proxy, holder, func() { a.todo(first) }, first.Key)
+	held := p.holdForNewLine(a, proxy, holder, func() { a.todo(first) }, 0, first.Key)
 	retry := proxy.hold(p.t)
 	currentURL := a.baseURL
 	a.baseURL = old.base
@@ -486,7 +499,9 @@ func (p *deliveryRankProof) ancestorDuringRead() {
 	grand := foreign.file("Priority grandparent", 3, nil)
 	parent := foreign.create(asSession, "Priority parent", map[string]any{"parent": grand.Key, "force": true})
 	foreign.create(asSession, "Priority lender", map[string]any{"parent": parent.Key, "blocked_by": []string{second.Key}, "force": true})
-	held := p.holdForNewLine(a, proxy, holder, func() { a.todo(first, second) }, first.Key, second.Key)
+	// The line's first answered read names Q, which the reader does not hear yet, so the reader
+	// drops it and reads again once it hears Q (fetchWatchedDeliveryRank); the hold takes that read.
+	held := p.holdForNewLine(a, proxy, holder, func() { a.todo(first, second) }, 1, first.Key, second.Key)
 	retry := proxy.hold(p.t)
 	changed := foreign.patch(grand.Key, asPerson, map[string]any{"priority": 0})
 	var eventID string
@@ -561,7 +576,7 @@ func (p *deliveryRankProof) moveDuringRead() {
 	m := b.file("Beta line member", 2, nil)
 	b.todo(m)
 	b.line(rankBoard, m)
-	held := p.holdForNewLine(a, proxy, holder, func() { a.todo(n1, n2) }, n1.Key, n2.Key)
+	held := p.holdForNewLine(a, proxy, holder, func() { a.todo(n1, n2) }, 0, n1.Key, n2.Key)
 	retry := proxy.hold(p.t)
 	moved := a.before(n2.Key, n1.Key)
 	a.waitIssueApplied(moved)
@@ -617,7 +632,7 @@ func (p *deliveryRankProof) returnDuringRead() {
 	a.before(n1.Key, n2.Key)
 	b.todo(m)
 	b.line(rankBoard, m)
-	held := p.holdForNewLine(a, proxy, holder, func() { a.todo(n1, n2) }, n1.Key, n2.Key)
+	held := p.holdForNewLine(a, proxy, holder, func() { a.todo(n1, n2) }, 0, n1.Key, n2.Key)
 	retry := proxy.hold(p.t)
 	a.sendBack(returned)
 	held.open()
@@ -636,13 +651,13 @@ func (p *deliveryRankProof) returnDuringRead() {
 }
 
 // holdForNewLine frees the holder's slot while the line is empty, then holds the answer to the
-// read that the issues joining the line ask for. Each issue joins with a Dispatch write of its
-// own, and a read that answered for the first alone would start it, so the proxy refuses every
-// read until all of them wait; the stored decision ranks none of them
+// read that the issues joining the line ask for, after skip answered reads pass. Each issue joins
+// with a Dispatch write of its own, and a read that answered for the first alone would start it,
+// so the proxy refuses every read until all of them wait; the stored decision ranks none of them
 // (record.LineFacts.RankRanked), so none starts while the reads are refused or the answer is held,
 // and the slot stands free. The held answer lists no holder, so the freeing is no part of what
 // makes it stale.
-func (p *deliveryRankProof) holdForNewLine(a *rankProject, proxy *rankProxy, holder scratchIssue, join func(), order ...string) *rankGate {
+func (p *deliveryRankProof) holdForNewLine(a *rankProject, proxy *rankProxy, holder scratchIssue, join func(), skip int, order ...string) *rankGate {
 	p.t.Helper()
 	a.free(holder, "backlog")
 	a.wait("the freed slot with an empty line", func(s api.State) bool {
@@ -662,7 +677,7 @@ func (p *deliveryRankProof) holdForNewLine(a *rankProject, proxy *rankProxy, hol
 		}
 		return true
 	})
-	held := proxy.hold(p.t)
+	held := proxy.holdAfter(p.t, skip)
 	proxy.refusing(false)
 	answer := p.rankDecision(p.snapshot(held, order...))
 	if len(answer.Holders) != 0 {
