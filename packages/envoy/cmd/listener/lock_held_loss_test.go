@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
@@ -483,6 +484,10 @@ func TestARegistrationWhoseStoreWriteLostItsConnectionRePlansOnTheNewConnection(
 	// Not parallel: the registration must answer within sendRequestBudget's 3.5 s of its arrival,
 	// and that span holds the main connection's reconnect and a second pass.
 	rig, hold, _ := mainHeldRig(t, bus.WithPromptReconnect())
+	// The routes are put back on the real clock, which the rig holds: the registration recovers on
+	// the new connection within its own budget (sendRequestBudget) or answers 503, and only the
+	// clock ends that budget.
+	rig.deps.clock, rig.deps.consumers.clock = clock.Real(), clock.Real()
 	const sessionID = "ses_register_lost_write"
 	held := hold.Hold("$KV." + bus.InterestBucket + ".")
 	type answer struct {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -64,8 +65,10 @@ const (
 // The control is the same test with connWatch.bound returning ctx unchanged
 // (internal/bus/request_lost.go), main's counterpart of the lost-reply fix: the held relay restart
 // then keeps the session's lock until its read's own deadline (relayRestartCallBudget, 5 s), past
-// the budget of that session's registration, which answers 503 about 5 s after the restore, in
-// every trial; in some trials other sessions' registrations answer 503 as well.
+// the budget of that session's registration, which answers 503 at that budget's end, about 3.5 s
+// after the restore (the registrations reach their consumer calls just before it), in every trial;
+// in most trials other sessions' registrations answer 503 as well, another call having held their
+// session's lock for the consumer call's whole budget.
 func TestFirstRegistrationsAfterAHeldHubReconnectAnswer200(t *testing.T) {
 	// Not parallel: each registration must answer 200 within sendRequestBudget's 3.5 s of arrival.
 	// That span holds nats.go's one-second reconnect wait.
@@ -109,6 +112,9 @@ type heldRegistration struct {
 // their first registrations answered other than 200.
 func heldReconnectRun(t *testing.T, run int) int {
 	rig, hold, _, client := heldReplyListener(t)
+	// The routes are put back on the real clock, which the rig holds: the verdict is whether each
+	// registration answers 200 within its budget (sendRequestBudget), which only the clock ends.
+	rig.deps.clock, rig.deps.consumers.clock = clock.Real(), clock.Real()
 	relays, err := startSessionRelays(rig.deps.consumers, rig.harness.config)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)

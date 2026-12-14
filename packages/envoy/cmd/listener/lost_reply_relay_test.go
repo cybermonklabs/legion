@@ -191,9 +191,10 @@ func TestARegistrationsConfirmWhoseReadTheDropCutOffIsMadeAgainOnTheNewConnectio
 	}
 }
 
-// refusalWindow is how long the hub refuses the listener's connection in the row below: past the
-// registration's own budget (sendRequestBudget, 3.5 s), so the registrations sent inside the
-// window are answered 503 and the one answered 200 is one the admit let through.
+// refusalWindow is how long the hub refuses the listener's connection in the row below, longer
+// than a registration's budget on the machine's clock (sendRequestBudget, 3.5 s). The rig holds
+// that budget (holdRouteBounds), so the registration sent at the cut is not answered 503 at its
+// end: it waits out the window and is the one answered 200 once the admit lets the connection back.
 const refusalWindow = 4 * time.Second
 
 // A hub that refuses the listener's connection for a while and then admits it again has the
@@ -259,8 +260,8 @@ func TestARegistrationAfterARefusalWindowAnswersWithinAReconnectWaitOfTheAdmit(t
 		}
 	}()
 	// The refusal window's span is the row's subject, not a wait for a fact: the row measures how
-	// soon after an outage of that length a registration answers 200, and the window outlasts a
-	// registration's own budget, so it holds the proxy cut for it on the real clock.
+	// soon after an outage of that length a registration answers 200, so it holds the proxy cut for
+	// it on the real clock.
 	time.Sleep(refusalWindow)
 	admitted := time.Now()
 	proxy.Restore()
