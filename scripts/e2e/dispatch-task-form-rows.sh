@@ -190,7 +190,8 @@ if dispatch_task_form_selected task-form || dispatch_task_form_selected go-excer
     dispatch_task_form_go_rows go-excerpts ./internal/dispatch/api \
       TestEachCutOfATaskFormLeavesOutOnlyWhatItsWholeTextLeavesOut \
       TestACommentRunningToTheCutsEndIsDecidedOnlyOnAProvenWholeText \
-      TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides
+      TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides \
+      TestBodyGraphExcerptsLogOncePerReadWithoutWholeTexts
     dispatch_task_form_go_rows go-excerpts-display ./internal/dispatch/pmdoc \
       TestATaskFormReadingReadsTheCompleteParseAndNoneTheGuardStopped \
       TestADefinitionOfTheBoxAfterATaskReadsAsNoLink

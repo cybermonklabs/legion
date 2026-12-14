@@ -29,7 +29,7 @@ function report(...reads: readonly { node: string; cause: string | null }[]): un
   return evidenceReport(evidence);
 }
 
-function evidenceReport(evidence: unknown): unknown {
+function evidenceReport(evidence: unknown, title = "task drawing/excerpt-kept") {
   const body = Buffer.from(JSON.stringify(evidence)).toString("base64");
   return {
     suites: [
@@ -37,7 +37,7 @@ function evidenceReport(evidence: unknown): unknown {
         specs: [
           {
             tests: [{ results: [{ attachments: [{ body, contentType: "application/json" }] }] }],
-            title: "task drawing/excerpt-kept",
+            title,
           },
         ],
       },
@@ -108,24 +108,33 @@ const bodyEvidence = {
     per_read: true,
     reads: [
       {
+        endedAtMs: Date.parse("2026-12-12T23:21:24.999Z"),
         kind: null,
         node: bodyNode,
         node_kind: "block",
+        requestId: "read-1",
         startedAt: "2026-12-12T23:21:24.000Z",
+        startedAtMs: Date.parse("2026-12-12T23:21:24.000Z"),
         to: "dispatch://DRAW/artifact/target.md",
       },
       {
+        endedAtMs: Date.parse("2026-12-12T23:21:25.999Z"),
         kind: null,
         node: bodyNode,
         node_kind: "block",
+        requestId: "read-2",
         startedAt: "2026-12-12T23:21:25.000Z",
+        startedAtMs: Date.parse("2026-12-12T23:21:25.000Z"),
         to: "dispatch://DRAW/artifact/target.md",
       },
       {
+        endedAtMs: Date.parse("2026-12-12T23:21:26.999Z"),
         kind: "part_of",
         node: otherBodyNode,
         node_kind: "block",
+        requestId: "read-3",
         startedAt: "2026-12-12T23:21:26.000Z",
+        startedAtMs: Date.parse("2026-12-12T23:21:26.000Z"),
         to: "dispatch://DRAW-1/comment/c42ada09",
       },
     ],
@@ -137,28 +146,92 @@ const bodyLines = [
   `time=2026-12-12T23:21:26.859Z level=INFO msg="${COMMENT_EVENT}" node_kind=block node=${otherBodyNode} comments=2 hidden=0`,
 ] as const;
 
-describe("body excerpt event cardinality", () => {
-  test("matches each node's repeated reads once despite repeated evidence references", () => {
-    const repeated = evidenceReport([bodyEvidence, { reference: bodyEvidence }]);
+type BodyRead = (typeof bodyEvidence.owed_log.reads)[number];
+
+function withReads(reads: readonly Partial<BodyRead>[]) {
+  return { owed_log: { ...bodyEvidence.owed_log, reads } };
+}
+
+function separateRows(...evidence: unknown[]) {
+  return {
+    suites: evidence.flatMap((value, index) => evidenceReport(value, `row ${index + 1}`).suites),
+  };
+}
+
+interface StoredLines {
+  owed: {
+    expected?: number;
+    nodes: string[];
+    lines: string[];
+    reads?: BodyRead[];
+    records: { lineNumber: number; line: string }[];
+    ambiguous?: {
+      lineNumber: number;
+      line: string;
+      candidates: { requestId?: string }[];
+    }[];
+    problems?: string[];
+    owed: { attrs: Record<string, unknown> };
+  }[];
+  absent: { lines: string[] }[];
+}
+
+async function checkStoredLines(report: unknown, lines: readonly string[]) {
+  const scratch = mkdtempSync(join(tmpdir(), "excerpt-log-lines-"));
+  try {
+    const reportPath = join(scratch, "report.json");
+    const logPath = join(scratch, "server.log");
+    const outPath = join(scratch, "lines.json");
+    writeFileSync(reportPath, JSON.stringify(report));
+    writeFileSync(logPath, lines.join("\n"));
+    const result = await runBounded({
+      argv: [
+        process.execPath,
+        fileURLToPath(new URL("../tools/excerpt-log-lines.ts", import.meta.url)),
+        "--report",
+        reportPath,
+        "--log",
+        logPath,
+        "--out",
+        outPath,
+        "--require-events",
+      ],
+      bound: "short",
+      from: import.meta.url,
+    });
+    return { ...result, stored: JSON.parse(readFileSync(outPath, "utf8")) as StoredLines };
+  } finally {
+    rmSync(scratch, { force: true, recursive: true });
+  }
+}
+
+describe("body excerpt request attribution", () => {
+  test("deduplicates copied requests and exposes each request's own physical server record", () => {
+    const copied = JSON.parse(JSON.stringify(bodyEvidence));
+    const repeated = separateRows([bodyEvidence, { reference: copied }], copied);
     const seedLine = bodyLines[0].replace("23:21:24.859Z", "23:21:23.859Z");
     const matched = matchOwedLines(repeated, [seedLine, ...bodyLines].join("\n"));
-    expect(matched.map(({ expected, lines, nodes }) => ({ expected, lines, nodes }))).toEqual([
-      { expected: 2, lines: [bodyLines[0], bodyLines[1]], nodes: [bodyNode] },
-      { expected: 1, lines: [bodyLines[2]], nodes: [otherBodyNode] },
-    ]);
-  });
-
-  test("keeps separate reads whose ISO start times round to the same millisecond", () => {
-    const reads = [0.1, 0.2].map((fraction) => ({
-      ...bodyEvidence.owed_log.reads[0],
-      startedAtMs: Date.parse("2026-12-12T23:21:24.000Z") + fraction,
-    }));
-    const repeated = evidenceReport({
-      owed_log: { ...bodyEvidence.owed_log, reads: [reads[0], reads[1], reads[0]] },
-    });
-    const matched = matchOwedLines(repeated, [bodyLines[0], bodyLines[1]].join("\n"));
-    expect(matched.map(({ expected, lines, nodes }) => ({ expected, lines, nodes }))).toEqual([
-      { expected: 2, lines: [bodyLines[0], bodyLines[1]], nodes: [bodyNode] },
+    expect(
+      matched.map(({ expected, lines, nodes, reads }) => ({ expected, lines, nodes, reads }))
+    ).toEqual([
+      {
+        expected: 1,
+        lines: [bodyLines[0]],
+        nodes: [bodyNode],
+        reads: [bodyEvidence.owed_log.reads[0]],
+      },
+      {
+        expected: 1,
+        lines: [bodyLines[1]],
+        nodes: [bodyNode],
+        reads: [bodyEvidence.owed_log.reads[1]],
+      },
+      {
+        expected: 1,
+        lines: [bodyLines[2]],
+        nodes: [otherBodyNode],
+        reads: [bodyEvidence.owed_log.reads[2]],
+      },
     ]);
   });
 
@@ -182,13 +255,14 @@ describe("body excerpt event cardinality", () => {
   });
 
   test.each([
-    { code: 0, lines: [...bodyLines], name: "one event for each observed read" },
+    { code: 0, lines: [...bodyLines], name: "one event in each observed request interval" },
     { code: 1, lines: [bodyLines[0], bodyLines[2]], name: "a missing repeated read" },
     {
       code: 1,
-      lines: [...bodyLines, bodyLines[0]],
-      name: "a duplicated body event",
+      lines: [bodyLines[0], bodyLines[0], bodyLines[2]],
+      name: "duplicate first-read records and a missing second-read record",
     },
+    { code: 1, lines: [...bodyLines, bodyLines[0]], name: "a duplicated body event" },
     {
       code: 1,
       lines: [bodyLines[0], bodyLines[1], bodyLines[1]],
@@ -235,54 +309,258 @@ describe("body excerpt event cardinality", () => {
   ])(
     "the stored-line checker judges $name",
     async ({ code, lines }) => {
-      const scratch = mkdtempSync(join(tmpdir(), "excerpt-log-lines-"));
-      try {
-        const reportPath = join(scratch, "report.json");
-        const logPath = join(scratch, "server.log");
-        const outPath = join(scratch, "lines.json");
-        writeFileSync(reportPath, JSON.stringify(evidenceReport([bodyEvidence, bodyEvidence])));
-        writeFileSync(logPath, lines.join("\n"));
-        const result = await runBounded({
-          argv: [
-            process.execPath,
-            fileURLToPath(new URL("../tools/excerpt-log-lines.ts", import.meta.url)),
-            "--report",
-            reportPath,
-            "--log",
-            logPath,
-            "--out",
-            outPath,
-            "--require-events",
-          ],
-          bound: "short",
-          from: import.meta.url,
-        });
-        expect(result.code, result.stderr + result.stdout).toBe(code);
-        const stored = JSON.parse(readFileSync(outPath, "utf8")) as {
-          owed: {
-            expected: number;
-            nodes: string[];
-            lines: string[];
-            owed: { attrs: Record<string, unknown> };
-          }[];
-        };
-        expect(stored.owed.map(({ expected, nodes }) => ({ expected, nodes }))).toEqual([
-          { expected: 2, nodes: [bodyNode] },
-          { expected: 1, nodes: [otherBodyNode] },
-        ]);
-        expect(stored.owed.map(({ owed }) => owed.attrs)).toEqual([
-          { comments: 2, hidden: 0, node: bodyNode, node_kind: "block" },
-          { comments: 2, hidden: 0, node: otherBodyNode, node_kind: "block" },
-        ]);
-        if (code === 0) {
-          expect(stored.owed.map(({ lines: actual }) => actual)).toEqual([
-            [bodyLines[0], bodyLines[1]],
-            [bodyLines[2]],
-          ]);
-        }
-      } finally {
-        rmSync(scratch, { force: true, recursive: true });
+      const copied = JSON.parse(JSON.stringify(bodyEvidence));
+      const result = await checkStoredLines(evidenceReport([bodyEvidence, copied]), lines);
+      expect(result.code, result.stderr + result.stdout).toBe(code);
+      expect(
+        result.stored.owed.map(({ expected, nodes, reads }) => ({
+          expected,
+          nodes,
+          requests: reads?.map(({ requestId }) => requestId),
+        }))
+      ).toEqual([
+        { expected: 1, nodes: [bodyNode], requests: ["read-1"] },
+        { expected: 1, nodes: [bodyNode], requests: ["read-2"] },
+        { expected: 1, nodes: [otherBodyNode], requests: ["read-3"] },
+      ]);
+      expect(result.stored.owed.map(({ owed }) => owed.attrs)).toEqual([
+        { comments: 2, hidden: 0, node: bodyNode, node_kind: "block" },
+        { comments: 2, hidden: 0, node: bodyNode, node_kind: "block" },
+        { comments: 2, hidden: 0, node: otherBodyNode, node_kind: "block" },
+      ]);
+      if (code === 0) {
+        expect(
+          result.stored.owed.map(({ records }) =>
+            records.map(({ lineNumber, line }) => ({
+              line,
+              lineNumber,
+            }))
+          )
+        ).toEqual(bodyLines.map((line, index) => [{ line, lineNumber: index + 1 }]));
       }
+    },
+    rowLimit("short")
+  );
+
+  const first = bodyEvidence.owed_log.reads[0];
+  const second = bodyEvidence.owed_log.reads[1];
+  const sameInterval = { ...first, requestId: "another-actual-read" };
+  const atBoundary = bodyLines[1].replace("25.859Z", "25.000Z");
+  const adjacent = [{ ...first, endedAtMs: second.startedAtMs }, second];
+  const overlapping = [
+    first,
+    { ...second, startedAt: "2026-12-12T23:21:24.800Z", startedAtMs: first.startedAtMs + 800 },
+  ];
+  const submillisecond = [
+    { ...first, startedAtMs: first.startedAtMs + 0.1, endedAtMs: first.startedAtMs + 0.4 },
+    { ...sameInterval, startedAtMs: first.startedAtMs + 0.5, endedAtMs: first.startedAtMs + 0.8 },
+  ];
+
+  test.each([
+    {
+      code: 0,
+      evidence: separateRows(withReads([first]), withReads([second])),
+      lines: [bodyLines[0], bodyLines[1]],
+      name: "distinct groups with one unambiguous event in each interval",
+    },
+    {
+      code: 0,
+      evidence: evidenceReport({
+        owed_log: {
+          ...bodyEvidence.owed_log,
+          per_read: undefined,
+          reads: [{ node: bodyNode }],
+        },
+      }),
+      lines: [bodyLines[0]],
+      name: "legacy non-per-read evidence without request metadata",
+    },
+    {
+      code: 1,
+      evidence: separateRows(withReads([first]), {
+        owed_log: {
+          ...bodyEvidence.owed_log,
+          per_read: undefined,
+          reads: [{ node: bodyNode }],
+        },
+      }),
+      lines: [bodyLines[0]],
+      name: "one record claimed by both request-local and legacy groups",
+    },
+    {
+      code: 1,
+      evidence: separateRows(withReads([first]), withReads([sameInterval])),
+      lines: [bodyLines[0]],
+      name: "one physical record claimed by distinct groups",
+    },
+    {
+      code: 1,
+      evidence: evidenceReport(withReads([first, sameInterval])),
+      lines: [bodyLines[0], bodyLines[0]],
+      name: "equal request intervals even with two physical records",
+    },
+    {
+      code: 1,
+      evidence: evidenceReport(withReads(overlapping)),
+      lines: [bodyLines[0], bodyLines[1]],
+      name: "an event in overlapping request intervals",
+    },
+    {
+      code: 0,
+      evidence: evidenceReport(withReads(overlapping)),
+      lines: [bodyLines[0].replace("24.859Z", "24.500Z"), bodyLines[1]],
+      name: "overlapping requests with individually unambiguous events",
+    },
+    {
+      code: 0,
+      evidence: evidenceReport(withReads(adjacent)),
+      lines: [bodyLines[0], bodyLines[1]],
+      name: "adjacent intervals with interior events",
+    },
+    {
+      code: 1,
+      evidence: evidenceReport(withReads(adjacent)),
+      lines: [bodyLines[0], atBoundary],
+      name: "an event on the shared adjacent boundary",
+    },
+    {
+      code: 1,
+      evidence: evidenceReport(withReads(submillisecond)),
+      lines: [atBoundary.replace("25.000Z", "24.000Z"), atBoundary.replace("25.000Z", "24.000Z")],
+      name: "distinct same-millisecond reads unresolved by millisecond log precision",
+    },
+    {
+      code: 0,
+      evidence: evidenceReport(withReads(submillisecond)),
+      lines: [
+        bodyLines[0].replace("24.859Z", "24.000200Z"),
+        bodyLines[0].replace("24.859Z", "24.000600Z"),
+      ],
+      name: "same-millisecond reads resolved by finer log precision",
+    },
+    {
+      code: 1,
+      evidence: evidenceReport(withReads([{ ...first, startedAtMs: first.startedAtMs + 859.5 }])),
+      lines: [bodyLines[0]],
+      name: "a timestamp bucket that straddles the request start",
+    },
+    {
+      code: 1,
+      evidence: evidenceReport(withReads([{ ...first, endedAtMs: first.startedAtMs + 859.5 }])),
+      lines: [bodyLines[0]],
+      name: "a timestamp bucket that straddles the request end",
+    },
+    {
+      code: 0,
+      evidence: separateRows(withReads([first]), JSON.parse(JSON.stringify(withReads([first])))),
+      lines: [bodyLines[0]],
+      name: "copied evidence of the same captured request across groups",
+    },
+    {
+      code: 1,
+      evidence: evidenceReport([
+        withReads([first]),
+        withReads([{ ...first, endedAtMs: first.endedAtMs + 1000 }]),
+      ]),
+      lines: [bodyLines[0]],
+      name: "conflicting intervals under a copied request identity",
+    },
+    {
+      code: 1,
+      evidence: evidenceReport(withReads([{ ...first, endedAtMs: undefined }])),
+      lines: [bodyLines[0]],
+      name: "per-read evidence without an observed end",
+    },
+    {
+      code: 1,
+      evidence: evidenceReport(withReads([{ ...first, requestId: undefined }])),
+      lines: [bodyLines[0]],
+      name: "per-read evidence without a captured request identity",
+    },
+    {
+      code: 1,
+      evidence: evidenceReport(withReads([first])),
+      lines: [bodyLines[0], bodyLines[0].replace("24.859Z", "not-a-time")],
+      name: "an event with an unreadable timestamp",
+    },
+  ])(
+    "the CLI handles $name",
+    async ({ code, evidence, lines }) => {
+      const result = await checkStoredLines(evidence, lines);
+      expect(result.code, result.stderr + result.stdout).toBe(code);
+      const records = result.stored.owed.flatMap(({ records }) => records);
+      expect(new Set(records.map(({ lineNumber }) => lineNumber)).size).toBe(records.length);
+      if (code === 0) {
+        expect<readonly string[]>(result.stored.owed.flatMap(({ lines }) => lines)).toEqual(lines);
+      }
+    },
+    rowLimit("short")
+  );
+
+  test(
+    "stored ambiguity identifies the physical record and every competing request",
+    async () => {
+      const result = await checkStoredLines(
+        separateRows(withReads([first]), withReads([sameInterval])),
+        [bodyLines[0]]
+      );
+      expect(result.code, result.stderr + result.stdout).toBe(1);
+      expect(
+        result.stored.owed.map(({ lines, reads, ambiguous }) => ({
+          lines,
+          request: reads?.[0].requestId,
+          ambiguous: ambiguous?.map(({ lineNumber, line, candidates }) => ({
+            line,
+            lineNumber,
+            requests: candidates.map(({ requestId }) => requestId),
+          })),
+        }))
+      ).toEqual([
+        {
+          ambiguous: [
+            { line: bodyLines[0], lineNumber: 1, requests: ["read-1", "another-actual-read"] },
+          ],
+          lines: [],
+          request: "read-1",
+        },
+        {
+          ambiguous: [
+            { line: bodyLines[0], lineNumber: 1, requests: ["read-1", "another-actual-read"] },
+          ],
+          lines: [],
+          request: "another-actual-read",
+        },
+      ]);
+    },
+    rowLimit("short")
+  );
+
+  test("a body request's absence checks ignore misses outside its own observed interval", () => {
+    const missBefore = bodyLines[0]
+      .replace(COMMENT_EVENT, MISS_EVENT)
+      .replace("24.859Z", "23.859Z");
+    const missAfter = bodyLines[0].replace(COMMENT_EVENT, MISS_EVENT).replace("24.859Z", "25.859Z");
+    expect(
+      matchAbsentLines(evidenceReport(withReads([first])), [missBefore, missAfter].join("\n")).map(
+        ({ lines }) => lines
+      )
+    ).toEqual([[]]);
+  });
+
+  test(
+    "a miss owed elsewhere cannot hide a body miss in this request",
+    async () => {
+      const miss = bodyLines[0].replace(COMMENT_EVENT, MISS_EVENT);
+      const evidence = separateRows(withReads([first]), {
+        owed_log: {
+          events: { miss: { message: MISS_EVENT, attrs: { comments: 2 } } },
+          excerpt: "another read's miss",
+          reads: [{ node: bodyNode }],
+        },
+      });
+      const result = await checkStoredLines(evidence, [bodyLines[0], miss]);
+      expect(result.code, result.stderr + result.stdout).toBe(1);
+      expect(result.stored.absent.flatMap(({ lines }) => lines)).toEqual([miss]);
     },
     rowLimit("short")
   );

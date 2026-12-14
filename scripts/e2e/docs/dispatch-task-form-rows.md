@@ -27,15 +27,15 @@ The deployment supplies the Job's image, resources and result storage; this scri
   The driver installs the base from a Git archive and compares both builds without changing their writers.
   Each report's `fixtures` is an array of fixture paths, including a single-element array for an explicit `--fixtures`.
 
-- For `go-excerpts`, the three Go API tests `TestEachCutOfATaskFormLeavesOutOnlyWhatItsWholeTextLeavesOut`, `TestACommentRunningToTheCutsEndIsDecidedOnlyOnAProvenWholeText` and `TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides` run against real Postgres.
+- For `go-excerpts`, the four Go API tests `TestEachCutOfATaskFormLeavesOutOnlyWhatItsWholeTextLeavesOut`, `TestACommentRunningToTheCutsEndIsDecidedOnlyOnAProvenWholeText`, `TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides` and `TestBodyGraphExcerptsLogOncePerReadWithoutWholeTexts` run against real Postgres.
   Two pmdoc tests run beside them: `TestATaskFormReadingReadsTheCompleteParseAndNoneTheGuardStopped` proves that the display read of a whole text the weighed element limit refuses, or whose table row is wider than its header, shows the list as literal text, and `TestADefinitionOfTheBoxAfterATaskReadsAsNoLink` logs Go's reading of a `[x]: /url` and a `[ ]: /url` definition after a task.
   Each passed-check requires all its tests to pass and none to skip.
 
 `bun e2e/tools/check-slow-rows.ts` reads the task-form, drawing-one and drawing-two Playwright reports.
 The selected iPhone row does not decide the whole file's slow markers.
 `bun e2e/tools/excerpt-log-lines.ts` reads the drawing-one and drawing-two runs' output, where the server's log lines go, and writes `<report>-server-log.json`: for each event a drawing row's evidence owes under `owed_log`, the server's own lines of that event for the row's nodes, and for each event it names `absent` (a miss where none is owed, both events where a read owes none), the server's lines of that event for each of those nodes that no read of the report owes it for.
-For body-mode graph excerpts, it also records the expected read count and checks the excerpt events for each node, including `node_kind`, `comments` and `hidden`.
-It fails where an owed event has no agreeing line, where a body-mode excerpt's event count differs from its observed read count, where an absent event has a line, and, on a run no `--grep` narrows, where no row owes an event.
+For body-mode graph excerpts, it records each observed request's identity and start/end times and checks one excerpt event for that request and node, including `node_kind`, `comments` and `hidden`.
+It consumes each physical server-log record once and fails where request attribution is ambiguous, where an event is missing or duplicated, where its attributes disagree, where an absent event has a line, and, on a run no `--grep` narrows, where no row owes an event.
 Each browser command uses one worker, `--max-failures=0` and the list and JSON reporters.
 The reset and iPhone calls pass their fixed narrowing pattern as a fourth argument to `dispatch_task_form_playwright`.
 With a user-supplied `--grep`, that function intersects both patterns; without a fixed pattern, it passes the user's pattern unchanged.
