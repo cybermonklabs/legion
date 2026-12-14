@@ -1,0 +1,271 @@
+# dispatch-identifier-refusals.sh and dispatch-identifier-refusals-recovery.sh
+
+- `dispatch-identifier-refusals.sh`
+
+  Drives `TestIdentifierRefusalsLive` (`packages/envoy/cmd/dispatch/identifier_refusals_e2e_test.go`, build tag `e2e`) over real `envoy-dispatch` and native `envoy-listener` processes for the warning release `W`, the exact incorporated main control `B`, and the candidate head `H` (or unmodified production `P`).
+  Each role runs on an isolated PostgreSQL database (`storetest.Empty`), a real `nats-server` (`testnats.Start`) with provisioned buckets and stream, `dev-oidc-issuer` code-flow sign-in and verified Dispatch listener identity (`ENVOY_DISPATCH_PRINCIPAL`), a local TLS front door, a counting/fault-injecting listener HTTP proxy, a frame-safe NATS proxy between the listener and `nats-server`, a stub broker behind a front that counts token introspections apart from credential relays, a GitHub stand-in, and an isolated S3 stand-in.
+  Entries that call a test-hook route run on a separate NATS-less stack of the same role with `DISPATCH_TEST_HOOKS=1`.
+  Shared row stacks have no GitHub App key.
+  Builders that need the GitHub stand-in call `registerIdentifierGitHubEntries(ids ...string)` from `init()`.
+  Each declared entry gets fresh App-enabled stacks; the harness waits for the rate reading at startup, then fails any group that reaches its next 10-minute reading.
+  Before the first case, the harness holds each stack's real `architecture-import`, `delivery-reconcile`, `ci-reconcile`, and `webhook-redelivery` lease.
+  Quiesce waits for unsettled live documents, outbox work, in-flight GitHub stand-in calls, and the native listener durable to drain.
+  Probe diffs name each new stream message by stream, sequence, and subject, and each new GitHub call by method, path, and status.
+  Never boots `W` on a database migrated beyond `W`.
+  For `fetchHolderLiveness`'s nil-Envoy claim 503 branch where normal `cmd/dispatch` startup defaults an empty `ENVOY_URL` to `defaultEnvoyURL`, the wrapper also builds one separately labelled API-host harness executable per revision (from `packages/envoy/cmd/dispatch/testdata/identifier-refusals/apihost/main.go.txt` against that revision's own `routes.BuildAppContext`/`routes.New` production code with `EnvoyURL` empty); it is always labelled as an API-host harness against the named revision, never `cmd/dispatch` or a serving image.
+  Because first-stage `actorWithOriginLineFeeds` (`W` `internal/dispatch/api/server.go:1822,1886-1901`) already normalizes CRs in `actor.origin.session_title` to LF, complete and production modes also build a separately identified pre-first-stage seeding build (normal `cmd/dispatch` at `02efb736c39624d5fc8333c724dfe20a36082655`, where `bearerSessionActor` at `server.go:1745-1803` stored raw origin titles verbatim) to write historical CR-bearing origin-title claims through the real claim routes before `W` upgrades and writes the lone-CR holder-ID claims; in production mode, both seeders write only the isolated fixture database and are never compared roles.
+
+- `dispatch-identifier-refusals-recovery.sh`
+
+  Submits one reviewed `builds-linux` Job that runs `TestIdentifierRefusalsRecoveryLive` (`packages/envoy/cmd/dispatch/identifier_refusals_recovery_e2e_test.go`, build tag `e2e`) from the head checkout against the exact signed recovery image `R`, or an explicitly labelled recovery-route rehearsal image, which runs unmodified as a co-located container executing `/usr/local/bin/envoy-dispatch`.
+  [Recovery exercise](#recovery-exercise) says what it seeds, drives, asserts and uploads.
+
+## Invocation
+
+```sh
+LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  [DISPATCH_BIN=<envoy-dispatch>] [DISPATCH_COMMIT=<40-hex>] [DISPATCH_CLI=<bin/dispatch.ts>] \
+  [BASE_BIN=<envoy-dispatch>] [BASE_COMMIT=<40-hex>] [BASE_CLI=<bin/dispatch.ts>] \
+  [WARNING_BIN=<envoy-dispatch>] [WARNING_COMMIT=<40-hex>] [WARNING_CLI=<bin/dispatch.ts>] \
+  [LISTENER_BIN=<envoy-listener>] [BASE_LISTENER_BIN=<envoy-listener>] [WARNING_LISTENER_BIN=<envoy-listener>] \
+  [APIHOST_BIN=<apihost-harness>] [BASE_APIHOST_BIN=<apihost-harness>] [WARNING_APIHOST_BIN=<apihost-harness>] \
+  [PRESTAGE_SEED_BIN=<prestage-envoy-dispatch>] \
+  [ISSUER_BIN=<dev-oidc-issuer>] \
+  [WARNING_ONLY=1 | PRODUCTION_MODE=1] \
+  [IDENTIFIER_REFUSALS_GO_TEST_RUN=<anchored non-proof dev selector>] \
+  [IDENTIFIER_REFUSALS_GO_TEST_TIMEOUT=<positive Go duration>] \
+  [IDENTIFIER_REFUSALS_EVIDENCE_DIR=<dir>] \
+  [IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY=<absolute empty dir>] \
+  bash scripts/e2e/dispatch-identifier-refusals.sh
+```
+
+```sh
+bash scripts/e2e/dispatch-identifier-refusals-recovery.sh \
+  --recovery-image <repository>@sha256:<platform manifest digest> \
+  --recovery-commit <40-hex> \
+  --image-evidence <signature and provenance record> \
+  [--recovery-index-digest sha256:<64 hex> --index-manifest <signed index bytes>] \
+  --head-commit <40-hex> [--role recovery|rehearsal] \
+  --namespace <namespace> --node-selector <key=value>[,<key=value>...] \
+  [--label <key=value>]... [--annotation <key=value>]... \
+  --out gs://<bucket>/<prefix> \
+  [--kubeconfig <manager kubeconfig>] [--worker-kubeconfig <worker kubeconfig>] \
+  [--deadline <seconds>] [--dry-run]
+```
+
+## Remote commands
+
+Focused one-entry development loop (explicitly non-proof; builds `W` from `--second-ref` and `B`/`H` from the checkout):
+
+```sh
+bash "$REMOTE" --ref <sha> --second-ref 6cece6d2631cdcae657df24b08c873a9acc6e08d \
+  --namespace builds-linux --project linux \
+  --sh 'bun install --frozen-lockfile && IDENTIFIER_REFUSALS_GO_TEST_RUN="^TestIdentifierRefusalsLive$/(warning-build|refusal-build)/issue-labels-create-v1/" LEGION_TEST_PG_DSN="$DISPATCH_TEST_DATABASE_URL" bash scripts/e2e/dispatch-identifier-refusals.sh' \
+  --out "$TMPDIR/process/live-labels.log"
+```
+
+No-build-tag comparator, layered scanner, and fixture-parser tests (CI runs these on every pull request):
+
+```sh
+bash "$REMOTE" --ref <sha> --namespace builds-linux --project linux \
+  --go packages/envoy ./cmd/dispatch \
+  --run '^(TestIdentifierComparisonsRejectUnexplainedValues|TestIdentifierRefusalParsersReadCapturedOutput)$' \
+  --count 1 -v --out "$TMPDIR/process/unit-parsers-compare.log"
+```
+
+Warning-release prerequisite mode (`WARNING_ONLY=1`; default `go test -timeout 2h`, `--one-shot` on-demand with `--deadline 9000` for test plus build/setup):
+
+```sh
+bash "$REMOTE" --ref <tests-head> --second-ref 6cece6d2631cdcae657df24b08c873a9acc6e08d \
+  --namespace builds-linux --project linux --one-shot --deadline 9000 \
+  --sh 'bun install --frozen-lockfile && LEGION_TEST_PG_DSN="$DISPATCH_TEST_DATABASE_URL" WARNING_COMMIT=6cece6d2631cdcae657df24b08c873a9acc6e08d WARNING_ONLY=1 bash scripts/e2e/dispatch-identifier-refusals.sh' \
+  --out "$TMPDIR/process/warning-only.log"
+```
+
+Complete before-merge proof (no development selector; `--pr-base main` supplies `H`'s exact incorporated main as `B`; default `go test -timeout 9h`, `--one-shot` on-demand with `--deadline 36000` within the 43,200 s ceiling):
+
+```sh
+bash "$REMOTE" --ref <pushed-head> --second-ref 6cece6d2631cdcae657df24b08c873a9acc6e08d \
+  --namespace builds-linux --project linux --pr-base main --one-shot --deadline 36000 \
+  --sh 'bun install --frozen-lockfile && LEGION_TEST_PG_DSN="$DISPATCH_TEST_DATABASE_URL" bash scripts/e2e/dispatch-identifier-refusals.sh' \
+  --out "$TMPDIR/process/full-proof.log"
+```
+
+Production check against unmodified serving commit `P` (no `--pr-base`; default `go test -timeout 4h`, `--one-shot` on-demand with `--deadline 16200`):
+
+```sh
+bash "$REMOTE" --ref <P> --namespace builds-linux --project linux --one-shot --deadline 16200 \
+  --sh 'bun install --frozen-lockfile && LEGION_TEST_PG_DSN="$DISPATCH_TEST_DATABASE_URL" PRODUCTION_MODE=1 bash scripts/e2e/dispatch-identifier-refusals.sh' \
+  --out "$TMPDIR/process/production.log"
+```
+
+Collect-all `W`-to-`B` difference inventory (non-proof evidence for the compatibility-list amendment, dispatch://LINUX-3242/comment/37988f2b-9598-4e54-a18a-3949a93d0fcc): the complete before-merge case set with no development selector, `B` built from `H`'s exact incorporated main, and `--artifacts` storing the evidence directory, which holds the copied records:
+
+```sh
+bash "$REMOTE" --ref <tests-head> --second-ref 6cece6d2631cdcae657df24b08c873a9acc6e08d \
+  --namespace builds-linux --project linux --pr-base main --one-shot --deadline 36000 \
+  --artifacts /work/evidence \
+  --sh 'bun install --frozen-lockfile && LEGION_TEST_PG_DSN="$DISPATCH_TEST_DATABASE_URL" IDENTIFIER_REFUSALS_EVIDENCE_DIR=/work/evidence IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY=/work/difference-inventory bash scripts/e2e/dispatch-identifier-refusals.sh' \
+  --out "$TMPDIR/process/difference-inventory.log"
+```
+
+## Inputs and verdict contract
+
+- `LEGION_TEST_PG_DSN` — required loopback PostgreSQL server checked through [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh).
+
+- `DISPATCH_BIN`, `DISPATCH_COMMIT`, `DISPATCH_CLI`, `LISTENER_BIN`, `APIHOST_BIN` — head `H` (or production `P`) binaries, CLI, and separately labelled nil-Envoy API-host harness executable.
+  When omitted, the wrapper builds `envoy-dispatch`, `envoy-listener`, and the per-revision API-host harness from the checkout stamped with `main.buildCommit` and `internal/buildversion.commit`.
+  The API-host harness is labelled as an API-host harness against the named revision, never `cmd/dispatch` or a serving image.
+
+- `BASE_BIN`, `BASE_COMMIT`, `BASE_CLI`, `BASE_LISTENER_BIN`, `BASE_APIHOST_BIN` — exact incorporated main control `B` (including its per-revision API-host harness).
+  Never defaults to `W`; missing inputs fail before any test starts.
+
+- `WARNING_BIN`, `WARNING_COMMIT`, `WARNING_CLI`, `WARNING_LISTENER_BIN`, `WARNING_APIHOST_BIN` — historical warning release `W` (default `WARNING_COMMIT=6cece6d2631cdcae657df24b08c873a9acc6e08d`, including its per-revision API-host harness).
+  Built from `RT_SECOND_ROOT` when its `HEAD` matches or from `git archive`.
+
+- `PRESTAGE_SEED_BIN` — optional prebuilt pre-first-stage `envoy-dispatch` seeding binary at `02efb736c39624d5fc8333c724dfe20a36082655` (`4dd31079^1`).
+  When omitted in complete and production modes, the wrapper fetches that exact commit by SHA if not already local, builds `./cmd/dispatch`, and records it separately under `seeding_builds.pre_first_stage_dispatch` (never as W/B/H/P or a serving proof).
+  In production mode, the wrapper also builds `WARNING_APIHOST_BIN` at `WARNING_COMMIT` as an isolated fixture-DB writer only (`seeding_builds.warning_apihost_seeder`, with `roles.W` remaining `null`).
+
+- `IDENTIFIER_REFUSALS_GO_TEST_TIMEOUT` — positive Go duration passed to `go test -timeout`, printed in the run header and recorded in `manifest.json`.
+  Defaults by mode: `2h` (`warning-only`), `9h` (`complete`), `4h` (`production`); runs with `IDENTIFIER_REFUSALS_GO_TEST_RUN` follow the same per-mode defaults unless explicitly overridden.
+
+- `IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY` — an absolute directory that is absent or empty, where every `W`-to-`B` comparison records each unexplained difference and every case records whether it was compared.
+  The mode only adds records: every comparison result, assertion, failure and verdict stays as it is, and `B`-to-`H` comparisons are neither recorded nor filtered.
+  The wrapper refuses a directory that already holds files, records the path in `manifest.json` as `difference_inventory`, prints the summary's counts and largest difference groups, and copies the records into `<evidence>/difference-inventory/` (`IDENTIFIER_REFUSALS_EVIDENCE_DIR`, or the kept work directory's `evidence/`).
+
+- Verdict — [`lib/go-tests-passed.sh`](./lib/go-tests-passed.md#libgo-tests-passedsh) and [`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh) enforce that `TestIdentifierRefusalsLive` prints `--- PASS` and that zero `FAIL` or `SKIP` lines appear.
+
+Each HEAD is paired with a GET on the same stack.
+The HEAD body must be empty, its status must match the paired GET's status, and its `Content-Length` presence must equal the paired GET's `Content-Length` presence.
+When both carry `Content-Length`, the HEAD length must match the paired GET body length; a builder may declare `HeadVolatileTimestamps` for JSON paths whose server-time values the request cannot fix, each bound to a request-window timestamp inside the paired GET's operation window, recording `derived-head-content-length` with the declared paths and window.
+When both omit `Content-Length` (for responses that overflow Go's 2048-byte `bufferBeforeChunkingSize` before handler return, so the paired GET is chunked), the check records `head-content-length-absent` with the paired GET's body length and `Transfer-Encoding`.
+HEAD absent while GET carries `Content-Length`, or the reverse, fails, and cross-build comparison checks `Content-Length` presence.
+
+## Synthetic evidence output format
+
+Public logs and manifests print only synthetic case/field identifiers, statuses, counts, timings, approved compatibility-list version (`w-to-b-compatibility-list-md@v1`), and SHA-256 digests.
+Protected lone-CR identifier side tokens never appear in public output or leak summaries.
+
+Each run writes `manifest.json` holding:
+
+- `mode`, `non_proof_dev_selector`, `base_equals_head_dev_mode`, `w_to_b_compatibility_list`
+
+- `checkout_head`, `incorporated_main`, `build_seconds`, `go_test_timeout`, `issuer_sha256`
+
+- `roles.W`, `roles.B`, `roles.H_or_P`: each with `commit`, `archive_source`, `dispatch_sha256`, `listener_sha256`, `cli_sha256`, and `apihost_harness` (`label`, `source_sha256`, `harness_bytes_sha256`, `executable_path`, `executable_sha256`, `go_version_m_revision`)
+
+- `seeding_builds.pre_first_stage_dispatch` (and `seeding_builds.warning_apihost_seeder` in production mode): separately identified fixture seeders with `label`, `commit`, `archive_source`, `source_sha256`, `harness_bytes_sha256`, `executable_path`, `executable_sha256`, and `go_version_m_revision`
+
+Each leak finding summary prints only `[case=<id> field=<field> surface=<surface> loc=<path> layer=<layer> side=<left|right> sha256=<digest>]`.
+
+## Difference inventory records
+
+Every `W`-to-`B` comparison is recorded where it runs, whether a core entry or a family calls `compareIdentifierAnswers`, `compareR4WToB` or `compareR4Triple`, and the case it belongs to is the test whose goroutine called a core helper last.
+A comparison on a goroutine no case touched is kept under `unattributed/goroutine-<n>`, never dropped.
+
+With the inventory set, each complete-mode `refusal-build/<id>/<form>` case also compares, for the records alone, the `W` answer `warning-build` stored for that form (with its paired GET for a `HEAD`) to the `B` answer the case observed.
+It asserts nothing and fails no case: a declared ID path (the builder's, plus the paths its B-to-H binding declared) binds `W`'s value to `B`'s only where each side's database stores the value in the path's source column, a declared timestamp keeps `B`'s source value from the B-to-H binding and takes `W`'s value only where `W`'s database stores it, and a value the reads cannot verify stays a recorded difference.
+The builder's compatibility-list entries (`WToHCompatRules`, list v1 only) apply, and no R4 permission does.
+Effects are not compared, since `refusal-build` takes no `B` effect snapshot.
+`warning-build` runs `W` alone, so its cases are listed as not compared and point at the `refusal-build` case of the same form.
+
+- `differences.jsonl` holds one record per unexplained difference: `case_id`, `mode`, `compat_list`, `comparison` (its number within the case), `comparator` (`answers` or `r4-observations`), `area` (`status`, `header`, `body`, `table`, `log`, `storage`, `effect`, `answer`, `paired-get`), `kind`, `location` and `location_group`, a fixed `detail`, `left` (`W`) and `right` (`B`), and `message_sha256`.
+  Each side gives `observed`, `present`, `type` and a `class`: `absent`, `literal` (an exact value such as `[]`, `null`, a count, an error code, an enum word, an event name, or a header token list, printed in `literal`), `generated` (a bound ID, timestamp, digest or ETag), `fixture-bound` (a lone-CR slot or a registered fixture value), `text`, or `structure`.
+  A side that is not `literal` prints only its `length`, a 16-hex `sha256` and, for an object with plain member names, its `keys`.
+  A location keeps schema words, replaces each row key and each segment that is not a plain schema word by `#<sha256 prefix>`, and its `location_group` also folds array indexes, so records of many cases group.
+  A compatibility-list rule that did not hold is recorded as `kind=compat-rule` naming its entry (such as `WB-4`), and any other difference no check describes structurally as `kind=unclassified`, each with its location and message digest only.
+
+- `cases.jsonl` holds one record per case: `compared` (with `w_to_b_comparisons` and `unexplained_differences`) or `not-compared` with a `reason`: `not-built-at-head`, `unreachable-entry`, `did-not-run`, `ran-only-in-warning-build` (a `warning-build` form no `refusal-build` case ran), `w-answer-not-observed` (a `refusal-build` case whose form `warning-build` stored no answer for), `no-w-or-b-in-mode` (production), `ended-by-start-failure`, `ended-by-migration-failure`, `ended-by-sign-in-failure`, `ended-by-harness-failure` (with the last step), `skipped`, or `no-w-to-b-comparison-in-case` (with why, such as `warning-build` cases that run `W` alone).
+  A test whose subtests are cases is not listed itself.
+
+- `summary.json`, written after every subtest and cleanup ends, holds the run's mode and commits, the comparison, difference and case counts, the not-compared counts by reason, every difference group with its count, case count and first 50 case IDs, and the SHA-256 of both JSONL files.
+  A run stopped before its last cleanup has no summary; both JSONL files keep every record written before the stop.
+
+No record prints a compared value other than an exact literal, and the comparator self-test (`TestIdentifierComparisonsRejectUnexplainedValues/difference-inventory-records-without-protected-values`) runs the layered scanner over every record file.
+
+## Recovery exercise
+
+`dispatch-identifier-refusals-recovery.sh` runs from a checkout of the reviewed head `H` once `H` is pushed.
+Its harness fetches `H` and the warning release `W` (`6cece6d2631cdcae657df24b08c873a9acc6e08d`) by commit from GitHub, builds each one's `cmd/dispatch`, and records each binary's `go version -m` and SHA-256.
+It never builds, copies or extracts the recovery image's executable.
+
+The Job's one pod holds four containers on one loopback network:
+
+- `postgres`: the pinned `pgvector-textsearch` image, started with the command line that `.github/scripts/postgres-service-settings.sh --command` prints, as every CI Postgres service is.
+
+- `recovery-dispatch`: the recovery image with its own user and environment.
+  Its command waits for the harness, then runs `envoy-dispatch versions` and `envoy-dispatch` against the isolated database, with header identity, NATS disabled and no `DISPATCH_TEST_*` setting.
+
+- `harness`: the pinned Bun image with the Go toolchain, which runs the test.
+
+- `go-toolchain`: copies the pinned Go toolchain for the harness.
+
+The test seeds one isolated database (`storetest.Empty`), which it drops at its end:
+
+- `W` writes legacy keys: an object answer (an issue create whose label holds a lone CR, which `W` accepts and stores), a 204, an array, two recovery keys (an upload whose name holds a lone CR, and a comment), a re-read and an abandoned status change.
+
+- `H` migrates the same database, and the test asserts that every `W` request key row and stored identifier is unchanged.
+  `H` then writes object, 204 and array keys under each `Prefer` setting, recovery, re-read and finished status-change keys, and an abandoned status change.
+
+- The recovery container runs `versions` once against that database.
+  A nonzero exit, or a `/healthz` commit other than `--recovery-commit`, fails the run.
+
+Against the recovery image the test asserts:
+
+- Each replay of each `W` and `H` key, with no `Prefer`, with `return=minimal` and with the recipients preference, so with a preference change on retry: exact status, headers and body bytes, trailing newline included.
+  It compares against the stored answer, or against `H`'s own replay for the routes that rebuild their answer from the resource (the comment, the re-read and the finished status change).
+
+- Each replay writes nothing: the `captureEffectSnapshot` row digests of its default tables and of `artifacts`, `artifact_versions`, `comments`, `asks`, `ask_followers` and `architecture_sources` are equal before and after it.
+
+- Fresh object, 204 and array writes are each written once and replayed under every preference.
+
+- Each abandoned status change resumes once: one more `request_key_steps` row, both issues `in_progress`, and each later replay equal to the stored answer.
+
+- A fresh lone-CR label write is accepted and stored byte for byte, with one warning in the recovery log that does not hold the value.
+
+- Historical identity: each request key row that the exercise does not resume, and each stored lone-CR identifier, is byte for byte what it was after `H`, and reads return the exact spellings.
+
+- Negative controls: the comparator refuses a dropped trailing byte, a leaked internal header, an unknown member and a changed recipient, and the versions gate refuses a nonzero exit.
+
+The test holds the `architecture-import`, `delivery-reconcile`, `ci-reconcile`, `webhook-redelivery` and `settlement-resumption` duty leases for the whole run (`holdIdleDuties`), so `W`, `H` and the recovery image skip those background passes.
+Before each effect snapshot it waits for live-document settlements to finish (`quiesce`).
+Other background writers are not held: the leased fills, the parent-status fix, window reconcile, the merge window, the request key sweep, and any duty a later recovery image adds.
+A write by one of them inside a snapshot window fails the run; it cannot pass one.
+
+### Image identity
+
+`--recovery-image` names the platform manifest that the pod pulls by digest.
+`--image-evidence` is the signature and provenance record of the selected image: a JSON object whose `image`, `platform_digest`, `index_digest` (`""` without an index), `source_commit` and `role` equal the run's inputs.
+For `--role recovery` it holds non-empty `signature` and `provenance` records, and for `--role rehearsal` a non-empty `rehearsal_source` record.
+The launcher binds that record to the run and uploads it; it does not verify the signature itself.
+With `--recovery-index-digest`, `--index-manifest` names the signed index's bytes: the launcher refuses bytes whose SHA-256 is not that digest, and an index whose one `linux/amd64` member is not the platform digest.
+Once the recovery container runs, the launcher reads its `imageID` on the worker and refuses the run unless that digest is the platform digest or the verified index digest.
+
+### Evidence and verdict
+
+The harness uploads `<--out>/<run>/evidence.tar.gz`.
+It holds the inputs, the image record and index membership, both source archives' digests, both builds' `go version -m`, the `versions` output and exit code, the recovery, `W` and `H` process logs, the `go test -v` output, `recovery-exercise-report.json`, every request and response (`recovery-raw-exchanges.json`) and every stored request key (`recovery-request-keys.json`).
+The launcher uploads `<--out>/<run>/submitter.tar.gz`: the Job, the pod status with the running `imageID`, the followed harness log and the Job's final conditions.
+Neither upload replaces an object.
+The run passes only when `TestIdentifierRefusalsRecoveryLive` prints `--- PASS` with no `FAIL` or `SKIP` line, the report holds each passed assertion, the Job completes, the running image is bound, and both uploads succeed.
+Its last line comes from [`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh).
+With `--role rehearsal`, every line and both archives carry `recovery route rehearsed, not actual future image proved`, and the test labels its target `rehearsal`, never `W`, `R` or `T`.
+
+### Running it
+
+In a Legion issue pod, pass neither kubeconfig: the pod's `kubectl` sends the Job calls to the MultiKueue manager and the pod calls to the worker that runs the Job.
+Elsewhere, `--kubeconfig` names the manager and `--worker-kubeconfig` the worker.
+
+```sh
+bash scripts/e2e/dispatch-identifier-refusals-recovery.sh \
+  --recovery-image <repository>@sha256:<platform digest> --recovery-commit <R commit> \
+  --image-evidence <image-evidence.json> \
+  --recovery-index-digest sha256:<index digest> --index-manifest <index.json> \
+  --head-commit <pushed head> --namespace builds-linux \
+  --node-selector <class key>=<build class> \
+  --label <session label>=<session id> --annotation <session title annotation>=<title> \
+  --out gs://<bucket>/<output prefix> --dry-run
+```
+
+The same command without `--dry-run` submits the run.

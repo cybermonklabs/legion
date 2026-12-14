@@ -1,0 +1,1907 @@
+//go:build e2e
+
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/githubtest"
+)
+
+func init() {
+	registerR4Case(r4Case{
+		Name:  "github/workflow/all-failures",
+		PRow:  "P07",
+		DRows: []string{"D14", "D38"},
+		Run:   r4NativeCaseGitHubWorkflowAllFailures,
+	})
+	registerR4Case(r4Case{
+		Name:  "github/workflow/backfill",
+		PRow:  "P07",
+		DRows: []string{"D14"},
+		Run:   r4NativeCaseGitHubWorkflowBackfill,
+	})
+	registerR4Case(r4Case{
+		Name:  "github/response/all-contributions",
+		PRow:  "P07",
+		DRows: []string{"D15", "D38"},
+		Run:   r4NativeCaseGitHubResponseAllContributions,
+	})
+	registerR4Case(r4Case{
+		Name:  "github/named-vs-unlisted-shared-error",
+		PRow:  "P07",
+		DRows: []string{"D14", "D15"},
+		Run:   r4NativeCaseGitHubNamedVsUnlisted,
+	})
+	registerR4Case(r4Case{
+		Name:  "github/permanent-jobs/interior-and-split-crlf",
+		PRow:  "P08",
+		DRows: []string{"D16", "D38"},
+		Run:   r4NativeCaseGitHubPermanentJobs,
+	})
+	registerR4Case(r4Case{
+		Name:  "github/pr-unfetchable-unchanged",
+		PRow:  "P08",
+		DRows: []string{"D16"},
+		Run:   r4NativeCaseGitHubPRUnfetchableUnchanged,
+	})
+}
+
+type r4NativeGitHubStandIn struct {
+	URL    string
+	mu     sync.Mutex
+	custom func(w http.ResponseWriter, r *http.Request) bool
+	mints  atomic.Int64
+	calls  atomic.Int64
+	repo   string
+	perms  map[string]string
+	trace  []r4NativeGitHubExchange
+}
+
+func r4NativeStartGitHubStandIn(t *testing.T, repo string) *r4NativeGitHubStandIn {
+	t.Helper()
+	gh := &r4NativeGitHubStandIn{
+		repo:  repo,
+		perms: map[string]string{"contents": "read", "actions": "read", "pull_requests": "read"},
+	}
+	gh.URL = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		requestBody, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read stand-in request: %v", err)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(requestBody))
+		recording := &r4NativeGitHubResponse{ResponseWriter: w}
+		w = recording
+		defer func() {
+			gh.mu.Lock()
+			defer gh.mu.Unlock()
+			gh.trace = append(gh.trace, r4NativeGitHubExchange{
+				method: r.Method, target: r.URL.RequestURI(), headers: r.Header.Clone(),
+				request: bytes.Clone(requestBody), status: recording.status, body: bytes.Clone(recording.body.Bytes()),
+			})
+		}()
+		gh.calls.Add(1)
+		gh.mu.Lock()
+		fn := gh.custom
+		gh.mu.Unlock()
+		if fn != nil && fn(w, r) {
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/") && strings.HasSuffix(r.URL.Path, "/installation"):
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":          1,
+				"app_slug":    "r4-native-test",
+				"permissions": gh.perms,
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/"+gh.repo:
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":             11,
+				"full_name":      gh.repo,
+				"default_branch": "main",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/app/installations":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode([]map[string]any{{
+				"id":          1,
+				"app_slug":    "r4-native-test",
+				"account":     map[string]any{"login": "r4-account"},
+				"permissions": gh.perms,
+			}})
+		case r.Method == http.MethodGet && r.URL.Path == "/installation/repositories":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"total_count":  1,
+				"repositories": []map[string]any{{"full_name": gh.repo}},
+			})
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/app/installations/") && strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			n := gh.mints.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"token":      fmt.Sprintf("ghs_r4_%d", n),
+				"expires_at": time.Now().Add(time.Second).UTC().Format(time.RFC3339Nano),
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/graphql":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{
+					"search": map[string]any{
+						"issueCount": 0,
+						"pageInfo":   map[string]any{"hasNextPage": false, "endCursor": ""},
+						"nodes":      []any{},
+					},
+				},
+			})
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/actions/workflows/") && strings.HasSuffix(r.URL.Path, "/runs"):
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"total_count":   0,
+				"workflow_runs": []any{},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+		}
+	}})
+	return gh
+}
+
+func (gh *r4NativeGitHubStandIn) SetHandler(fn func(w http.ResponseWriter, r *http.Request) bool) {
+	gh.mu.Lock()
+	gh.custom = fn
+	gh.mu.Unlock()
+}
+
+type r4NativeGitHubExchange struct {
+	method, target string
+	headers        http.Header
+	request        []byte
+	status         int
+	body           []byte
+}
+
+type r4NativeGitHubResponse struct {
+	http.ResponseWriter
+	status int
+	body   bytes.Buffer
+}
+
+func (w *r4NativeGitHubResponse) WriteHeader(status int) {
+	w.status = status
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *r4NativeGitHubResponse) Write(body []byte) (int, error) {
+	if w.status == 0 {
+		w.WriteHeader(http.StatusOK)
+	}
+	_, _ = w.body.Write(body)
+	return w.ResponseWriter.Write(body)
+}
+
+func (w *r4NativeGitHubResponse) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	hijacker, ok := w.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, fmt.Errorf("stand-in connection cannot be hijacked")
+	}
+	return hijacker.Hijack()
+}
+
+func (gh *r4NativeGitHubStandIn) exchanges() []r4NativeGitHubExchange {
+	gh.mu.Lock()
+	defer gh.mu.Unlock()
+	return slices.Clone(gh.trace)
+}
+
+func r4NativeGitHubWireRows(t *testing.T, gh *r4NativeGitHubStandIn, start, end time.Time, selectCall func(r4NativeGitHubExchange) bool) []r4TableRow {
+	t.Helper()
+	seen := map[string]bool{}
+	var rows []r4TableRow
+	for _, call := range gh.exchanges() {
+		if !selectCall(call) {
+			continue
+		}
+		headers := call.headers.Clone()
+		auth := headers.Get("Authorization")
+		switch {
+		case strings.HasPrefix(auth, "Bearer ghs_r4_"):
+			n, err := strconv.ParseInt(strings.TrimPrefix(auth, "Bearer ghs_r4_"), 10, 64)
+			if err != nil || n < 1 || n > gh.mints.Load() {
+				t.Error("GitHub request used a token the stand-in did not mint")
+			}
+			headers.Set("Authorization", "<minted-installation-token>")
+		case strings.HasPrefix(auth, "Bearer ") && strings.Count(auth, ".") == 2:
+			headers.Set("Authorization", "<signed-app-jwt>")
+		default:
+			t.Error("GitHub request has no fixture-bound authorization")
+		}
+		var decoded struct {
+			Message string `json:"message"`
+		}
+		isJSON := json.Unmarshal(call.body, &decoded) == nil
+		names := make([]string, 0, len(headers))
+		for name := range headers {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		stable := map[string][]string{}
+		for _, name := range []string{"Accept", "Authorization", "Content-Type", "If-None-Match", "User-Agent", "X-Github-Api-Version"} {
+			if values, ok := headers[name]; ok {
+				stable[name] = values
+			}
+		}
+		stableJSON, _ := json.Marshal(stable)
+		columns := map[string]any{
+			"method": call.method, "target": r4NativeBindGitHubRunScoped(call.target, gh.URL, start, end),
+			"header_names": strings.Join(names, ","), "headers": string(stableJSON),
+			"request_sha256": sha256HexString(string(call.request)),
+			"status":         float64(call.status), "response_sha256": sha256HexString(string(call.body)),
+			"json": isJSON, "message_sha256": sha256HexString(decoded.Message),
+		}
+		raw, _ := json.Marshal(columns)
+		key := sha256HexString(string(raw))
+		if !seen[key] {
+			seen[key] = true
+			rows = append(rows, r4TableRow{Key: key, Columns: columns})
+		}
+	}
+	slices.SortFunc(rows, func(a, b r4TableRow) int { return strings.Compare(a.Key, b.Key) })
+	if len(rows) == 0 {
+		t.Fatal("no selected native GitHub exchanges were observed")
+	}
+	return rows
+}
+
+func r4NativeGitHubLiveError(t *testing.T, s *identifierRoleStack) string {
+	t.Helper()
+	header := s.credentialHeaders(t, credPersonalPerson, http.MethodGet, "/ws/live")
+	header.Set("Host", idRefCanonicalHost)
+	target := "ws" + strings.TrimPrefix(s.Process.url("/ws/live"), "http") + "?" + contracts.LiveSocketWebBuildParam + "=dev"
+	conn, response, err := gws.DefaultDialer.Dial(target, header)
+	if err != nil {
+		status := 0
+		if response != nil {
+			status = response.StatusCode
+		}
+		t.Fatalf("%s open delivery live socket: status=%d error=%v", s.Role, status, err)
+	}
+	defer conn.Close()
+	if err := conn.WriteJSON(map[string]any{"type": "subscribe", "sub": "r4-delivery", "view": map[string]any{
+		"kind": "timeline", "window": map[string]int{"preset": 7}, "query": "",
+	}}); err != nil {
+		t.Fatalf("%s subscribe delivery live socket: %v", s.Role, err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(15 * time.Second))
+	for {
+		var frame struct {
+			Type      string `json:"type"`
+			Freshness struct {
+				LastError *string `json:"last_error"`
+			} `json:"freshness"`
+		}
+		if err := conn.ReadJSON(&frame); err != nil {
+			t.Fatalf("%s read delivery live freshness: %v", s.Role, err)
+		}
+		if frame.Type == "freshness" && frame.Freshness.LastError != nil && *frame.Freshness.LastError != "" {
+			return *frame.Freshness.LastError
+		}
+	}
+}
+
+type r4NativeFreshnessListener struct {
+	conn *pgxpool.Conn
+}
+
+func r4NativeListenFreshness(t *testing.T, s *identifierRoleStack) *r4NativeFreshnessListener {
+	t.Helper()
+	conn, err := s.Pool.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("%s acquire freshness listener: %v", s.Role, err)
+	}
+	if _, err := conn.Exec(context.Background(), "LISTEN delivery_freshness"); err != nil {
+		conn.Release()
+		t.Fatalf("%s listen delivery_freshness: %v", s.Role, err)
+	}
+	return &r4NativeFreshnessListener{conn: conn}
+}
+
+func (l *r4NativeFreshnessListener) lastError(t *testing.T, role string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	for {
+		note, err := l.conn.Conn().WaitForNotification(ctx)
+		if err != nil {
+			t.Fatalf("%s wait for delivery_freshness last_error: %v", role, err)
+		}
+		var payload struct {
+			LastError *string `json:"last_error"`
+		}
+		if json.Unmarshal([]byte(note.Payload), &payload) == nil && payload.LastError != nil && *payload.LastError != "" {
+			return *payload.LastError
+		}
+	}
+}
+
+func (l *r4NativeFreshnessListener) close() {
+	_, _ = l.conn.Exec(context.Background(), "UNLISTEN *")
+	l.conn.Release()
+}
+
+// r4NativeBoundedWords are the words a bounded request view may keep beside its method, the path
+// words and numbers: the page-fetch producer's own fixed wording, which carries no target, cause
+// text or body.
+var r4NativeBoundedWords = map[string]bool{"page": true, "after": true, "attempts": true, "decode": true, "status": true}
+
+var r4NativeNumberRE = regexp.MustCompile(`\d+`)
+
+func r4NativeCheckBoundedView(b, h string) error {
+	if r4NativeHoldsLoneCR(h) || !strings.Contains(h, http.MethodGet+" "+r4NativeLoneCRPathWords) {
+		return fmt.Errorf("bounded request view is not the method followed by the path words")
+	}
+	allowed := map[string]bool{http.MethodGet: true}
+	for _, word := range strings.Fields(r4NativeLoneCRPathWords) {
+		allowed[word] = true
+	}
+	bNumbers := map[string]bool{}
+	for _, n := range r4NativeNumberRE.FindAllString(b, -1) {
+		bNumbers[n] = true
+	}
+	for _, token := range strings.FieldsFunc(h, func(r rune) bool { return strings.ContainsRune(" :()[],;", r) }) {
+		switch {
+		case allowed[token] || r4NativeBoundedWords[token]:
+		case r4NativeNumberRE.MatchString(token) && r4NativeNumberRE.FindString(token) == token:
+			if !bNumbers[token] {
+				return fmt.Errorf("bounded request view holds a number the source error did not")
+			}
+		default:
+			return fmt.Errorf("bounded request view holds text beyond method, path words and status or limit numbers")
+		}
+	}
+	if m := regexp.MustCompile(`status (\d{3})`).FindStringSubmatch(b); m != nil && !strings.Contains(h, m[1]) {
+		return fmt.Errorf("bounded request view dropped the source status")
+	}
+	return nil
+}
+
+// r4NativeWorkflowViewCheck permits on H only the workflow-scope path slot and, after the scope's
+// window, the bounded request view of the failure B rendered whole; windowCap failures are not
+// request failures and keep every byte but the slot.
+func r4NativeWorkflowViewCheck(wfPath, repo string, windowCap bool) func(left, right any) error {
+	scopeB := wfPath + " workflow runs for " + repo
+	scopeH := r4NativeLoneCRPathWords + " workflow runs for " + repo
+	return func(left, right any) error {
+		b, bok := left.(string)
+		h, hok := right.(string)
+		if !bok || !hok {
+			return fmt.Errorf("workflow diagnostic copy is not text on both sides")
+		}
+		at := strings.Index(b, scopeB)
+		if at < 0 {
+			return r4NativeCheckBoundedView(b, h)
+		}
+		if !strings.HasPrefix(h, b[:at]+scopeH) {
+			return fmt.Errorf("workflow scope differs from B outside its path slot")
+		}
+		bRest, hRest := b[at+len(scopeB):], h[at+len(scopeH):]
+		if windowCap {
+			if hRest != bRest {
+				return fmt.Errorf("window-cap diagnostic differs from B outside its path slot")
+			}
+			return nil
+		}
+		window := strings.Index(bRest, "]: ")
+		if window < 0 || !strings.HasPrefix(hRest, bRest[:window+3]) {
+			return fmt.Errorf("workflow scope window differs from B")
+		}
+		return r4NativeCheckBoundedView(bRest[window+3:], hRest[window+3:])
+	}
+}
+
+func r4NativePutDeliverySettings(t *testing.T, s *identifierRoleStack, deployRepo, deployWF, prWF string) httpAnswer {
+	t.Helper()
+	body, _ := json.Marshal(map[string]any{
+		"deploy_repo":             deployRepo,
+		"deploy_workflow_path":    deployWF,
+		"production_job_names":    []string{"prod-apply"},
+		"pr_checks_workflow_path": prWF,
+		"population_authors":      []string{"alice"},
+		"actor":                   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
+	})
+	ans, _, _ := s.sendBuilt(t, identifierBuiltRequest{
+		Method:     http.MethodPut,
+		Path:       "/api/v1/settings/delivery",
+		Body:       string(body),
+		Credential: credPersonalPerson,
+		UserAgent:  "r4-put-delivery-settings-" + s.Role,
+	})
+	return ans
+}
+
+var r4NativeRFC3339RE = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}(?::|%3A)\d{2}(?::|%3A)\d{2}(?:\.\d+)?Z`)
+
+func r4NativeBindGitHubRunScoped(s, baseURL string, start, end time.Time) string {
+	out := strings.ReplaceAll(s, baseURL, "http://github-stand-in")
+	lo := start.UTC().Add(-29 * 24 * time.Hour)
+	hi := end.UTC().Add(time.Minute)
+	return r4NativeRFC3339RE.ReplaceAllStringFunc(out, func(tok string) string {
+		norm := strings.ReplaceAll(tok, "%3A", ":")
+		if parsed, err := time.Parse(time.RFC3339Nano, norm); err == nil && !parsed.Before(lo) && !parsed.After(hi) {
+			return "<ts>"
+		}
+		return tok
+	})
+}
+
+func r4NativeNullableText(value *string) any {
+	if value == nil {
+		return nil
+	}
+	return *value
+}
+
+func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHarness) {
+	const (
+		repo     = "acme/r4widgets"
+		leftTok  = "GHWFAA"
+		rightTok = "GHWFBB"
+		wfCR     = ".github/workflows/" + leftTok + "\r" + rightTok + ".yml"
+		wfClean  = ".github/workflows/deploy.yml"
+		prClean  = ".github/workflows/pr-checks.yml"
+	)
+
+	type wfMode struct {
+		name           string
+		unsafePRChecks bool
+		wantCause      bool
+		wantBounded    []string
+		handler        func(w http.ResponseWriter, r *http.Request) bool
+	}
+	modes := []wfMode{
+		{
+			name:        "404-check-response",
+			wantCause:   true,
+			wantBounded: []string{"GET", r4NativeLoneCRPathWords, "404"},
+			handler: func(w http.ResponseWriter, r *http.Request) bool {
+				if strings.Contains(r.URL.RawPath, leftTok) || strings.Contains(r.URL.Path, leftTok) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = io.WriteString(w, `{"message":"workflow not found `+leftTok+`\r`+rightTok+`"}`)
+					return true
+				}
+				return false
+			},
+		},
+		{
+			name:        "json-decode-error",
+			wantCause:   true,
+			wantBounded: []string{r4NativeLoneCRPathWords},
+			handler: func(w http.ResponseWriter, r *http.Request) bool {
+				if strings.Contains(r.URL.RawPath, leftTok) || strings.Contains(r.URL.Path, leftTok) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusOK)
+					_, _ = io.WriteString(w, `{invalid-json-for-workflow`)
+					return true
+				}
+				return false
+			},
+		},
+		{
+			name:        "dropped-connection",
+			wantCause:   true,
+			wantBounded: []string{"GET", r4NativeLoneCRPathWords},
+			handler: func(w http.ResponseWriter, r *http.Request) bool {
+				if strings.Contains(r.URL.RawPath, leftTok) || strings.Contains(r.URL.Path, leftTok) {
+					if hj, ok := w.(http.Hijacker); ok {
+						if conn, _, err := hj.Hijack(); err == nil {
+							_ = conn.Close()
+							return true
+						}
+					}
+				}
+				return false
+			},
+		},
+		{
+			name:        "echo-502-escaped-path",
+			wantCause:   true,
+			wantBounded: []string{"GET", r4NativeLoneCRPathWords, "502"},
+			handler: func(w http.ResponseWriter, r *http.Request) bool {
+				if strings.Contains(r.URL.RawPath, leftTok) || strings.Contains(r.URL.Path, leftTok) {
+					w.Header().Set("Content-Type", "text/plain")
+					w.WriteHeader(http.StatusBadGateway)
+					_, _ = io.WriteString(w, "upstream 502 for "+leftTok+"%0D"+rightTok)
+					return true
+				}
+				return false
+			},
+		},
+		{
+			name:        "response-size-cap",
+			wantCause:   true,
+			wantBounded: []string{"GET", r4NativeLoneCRPathWords},
+			handler: func(w http.ResponseWriter, r *http.Request) bool {
+				if strings.Contains(r.URL.RawPath, leftTok) || strings.Contains(r.URL.Path, leftTok) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusOK)
+					_, _ = io.WriteString(w, `{"pad":"`+strings.Repeat("x", 1100*1024)+`"}`)
+					return true
+				}
+				return false
+			},
+		},
+		{
+			name:        "window-result-cap",
+			wantCause:   false,
+			wantBounded: []string{r4NativeLoneCRPathWords, "1001"},
+			handler: func(w http.ResponseWriter, r *http.Request) bool {
+				if strings.Contains(r.URL.RawPath, leftTok) || strings.Contains(r.URL.Path, leftTok) {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{"total_count":1001,"workflow_runs":[]}`)
+					return true
+				}
+				return false
+			},
+		},
+		{
+			name:           "pr-checks-unsafe-path",
+			unsafePRChecks: true,
+			wantCause:      true,
+			wantBounded:    []string{"GET", r4NativeLoneCRPathWords, "404"},
+			handler: func(w http.ResponseWriter, r *http.Request) bool {
+				if strings.Contains(r.URL.RawPath, leftTok) || strings.Contains(r.URL.Path, leftTok) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = io.WriteString(w, `{"message":"pr-checks workflow missing `+leftTok+`\r`+rightTok+`"}`)
+					return true
+				}
+				return false
+			},
+		},
+	}
+
+	type wfObs struct {
+		lastErr      string
+		cause        string
+		timelineErr  string
+		notified     string
+		liveErr      string
+		healthzCause string
+		settingsBody []byte
+		healthzAns   httpAnswer
+		allLogs      []string
+		obs          r4Observation
+	}
+
+	driveMode := func(t *testing.T, role string, input identifierRoleInput, mode wfMode) wfObs {
+		t.Helper()
+		start := time.Now()
+		gh := r4NativeStartGitHubStandIn(t, repo)
+		eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
+			Role:            role + "-d14-" + mode.name,
+			Input:           input,
+			Rig:             h.Rig,
+			CustomGitHubURL: gh.URL,
+			ExtraEnv: map[string]string{
+				"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s",
+			},
+		})
+		defer eph.stop(t)
+
+		if ans := r4NativePutDeliverySettings(t, eph.Stack, repo, wfClean, prClean); ans.status != http.StatusOK {
+			t.Fatalf("%s %s put clean delivery_settings status=%d", role, mode.name, ans.status)
+		}
+		listener := r4NativeListenFreshness(t, eph.Stack)
+		defer listener.close()
+		// No route stores a lone-CR workflow path on H, so a legacy one is seeded under every role.
+		col := "deploy_workflow_path"
+		step := "reconcile deploy workflow runs"
+		if mode.unsafePRChecks {
+			col = "pr_checks_workflow_path"
+			step = "reconcile PR-checks workflow runs"
+		}
+		gh.SetHandler(mode.handler)
+		if _, err := eph.Stack.Pool.Exec(context.Background(),
+			`UPDATE delivery_settings SET `+col+` = $1, last_error = NULL WHERE singleton`, wfCR); err != nil {
+			t.Fatalf("%s %s seed lone-CR %s: %v", role, mode.name, col, err)
+		}
+
+		var lastErr string
+		r4NativeWaitUntil(t, 25*time.Second, role+" delivery_settings.last_error populated for "+mode.name, func() bool {
+			var le *string
+			_ = eph.Stack.Pool.QueryRow(context.Background(), `SELECT last_error FROM delivery_settings WHERE singleton`).Scan(&le)
+			if le != nil && *le != "" {
+				lastErr = *le
+				return true
+			}
+			return false
+		})
+
+		var cause string
+		if mode.wantCause {
+			var cPtr *string
+			r4NativeWaitUntil(t, 10*time.Second, role+" github_read_attempts.cause populated for "+mode.name, func() bool {
+				err := eph.Stack.Pool.QueryRow(context.Background(),
+					`SELECT cause FROM github_read_attempts WHERE read = 'delivery_reconcile'`).Scan(&cPtr)
+				return err == nil && cPtr != nil && *cPtr != ""
+			})
+			cause = *cPtr
+		}
+		notified := listener.lastError(t, role)
+
+		setAns, _, setLogs := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+			Method: http.MethodGet, Path: "/api/v1/settings/delivery",
+			Credential: credPersonalPerson, UserAgent: h.nextUserAgent("d14-get-" + role + "-" + mode.name),
+		})
+		if setAns.status != http.StatusOK {
+			t.Fatalf("%s %s GET /api/v1/settings/delivery status=%d, want 200", role, mode.name, setAns.status)
+		}
+		var settingsRead struct {
+			DeployRepo       string  `json:"deploy_repo"`
+			DeployWorkflow   string  `json:"deploy_workflow_path"`
+			PRChecksWorkflow string  `json:"pr_checks_workflow_path"`
+			LastError        *string `json:"last_error"`
+		}
+		if err := json.Unmarshal(setAns.body, &settingsRead); err != nil || settingsRead.LastError == nil {
+			t.Fatalf("%s %s decode settings response: %v", role, mode.name, err)
+		}
+
+		now := time.Now().UTC()
+		tlAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+			Method:     http.MethodGet,
+			Path:       fmt.Sprintf("/api/v1/delivery/timeline?from=%s&to=%s", now.Add(-24*time.Hour).Format(time.RFC3339), now.Add(time.Hour).Format(time.RFC3339)),
+			Credential: credPersonalPerson,
+			UserAgent:  h.nextUserAgent("d14-tl-" + role + "-" + mode.name),
+		})
+		var tlResp struct {
+			Freshness struct {
+				LastError *string `json:"last_error"`
+			} `json:"freshness"`
+		}
+		if tlAns.status != http.StatusOK || json.Unmarshal(tlAns.body, &tlResp) != nil || tlResp.Freshness.LastError == nil || *tlResp.Freshness.LastError == "" {
+			t.Fatalf("%s %s GET /api/v1/delivery/timeline missing freshness.last_error (status=%d)", role, mode.name, tlAns.status)
+		}
+		liveErr := r4NativeGitHubLiveError(t, eph.Stack)
+
+		hzAns := doHTTPRequest(t, eph.Stack.DirectHTTP, http.MethodGet, eph.Stack.Process.url("/healthz"), "", http.Header{}, "")
+		var hz struct {
+			GitHub *struct {
+				DeliveryReconcile struct {
+					State string  `json:"state"`
+					Cause *string `json:"cause"`
+				} `json:"delivery_reconcile"`
+			} `json:"github"`
+		}
+		if err := json.Unmarshal(hzAns.body, &hz); err != nil || hz.GitHub == nil {
+			t.Fatalf("%s %s decode /healthz github member: %v", role, mode.name, err)
+		}
+		var healthzCause string
+		if hz.GitHub.DeliveryReconcile.Cause != nil {
+			healthzCause = *hz.GitHub.DeliveryReconcile.Cause
+		}
+		output := strings.Split(eph.Stack.Process.Output.String(), "\n")
+		var logErr string
+		for _, line := range output {
+			if strings.Contains(line, `msg="dispatch delivery: `+step+`"`) {
+				logErr = parseSlogTextLine(line)["error"]
+				break
+			}
+		}
+		if logErr == "" {
+			t.Fatalf("%s %s reconcile log line for %q not written", role, mode.name, step)
+		}
+		end := time.Now()
+		bind := func(s string) string { return r4NativeBindGitHubRunScoped(s, gh.URL, start, end) }
+		copies := []r4TableRow{
+			{Key: "copy=settings_response", Columns: map[string]any{"text": bind(*settingsRead.LastError)}},
+			{Key: "copy=timeline", Columns: map[string]any{"text": bind(*tlResp.Freshness.LastError)}},
+			{Key: "copy=notification", Columns: map[string]any{"text": bind(notified)}},
+			{Key: "copy=live_frame", Columns: map[string]any{"text": bind(liveErr)}},
+			{Key: "copy=reconcile_log", Columns: map[string]any{"text": bind(logErr)}},
+		}
+		if mode.wantCause {
+			copies = append(copies,
+				r4TableRow{Key: "copy=cause", Columns: map[string]any{"text": bind(cause)}},
+				r4TableRow{Key: "copy=healthz_cause", Columns: map[string]any{"text": bind(healthzCause)}})
+		}
+		first := true
+		wire := r4NativeGitHubWireRows(t, gh, start, end, func(call r4NativeGitHubExchange) bool {
+			selected := first && strings.Contains(call.target, leftTok)
+			first = first && !selected
+			return selected
+		})
+		return wfObs{
+			lastErr:      lastErr,
+			cause:        cause,
+			timelineErr:  *tlResp.Freshness.LastError,
+			notified:     notified,
+			liveErr:      liveErr,
+			healthzCause: healthzCause,
+			settingsBody: setAns.body,
+			healthzAns:   hzAns,
+			allLogs:      append(setLogs, output...),
+			obs: r4Observation{
+				Role: role,
+				Tables: map[string][]r4TableRow{
+					"delivery_settings": {{Key: "singleton", Columns: map[string]any{
+						"deploy_repo": settingsRead.DeployRepo, "deploy_workflow_path": settingsRead.DeployWorkflow,
+						"pr_checks_workflow_path": settingsRead.PRChecksWorkflow, "last_error": bind(lastErr),
+					}}},
+					"diagnostics":       copies,
+					"github_read_state": {{Key: "read=delivery_reconcile", Columns: map[string]any{"healthz_state": hz.GitHub.DeliveryReconcile.State}}},
+					"github_wire":       wire,
+				},
+			},
+		}
+	}
+
+	for _, mode := range modes {
+		t.Run(mode.name, func(t *testing.T) {
+			var wObs, bObs wfObs
+			if h.Inputs.Mode == idRefModeComplete {
+				wObs = driveMode(t, "W", h.Inputs.Warning, mode)
+				bObs = driveMode(t, "B", h.Inputs.Base, mode)
+				if !strings.Contains(bObs.lastErr, leftTok) && !strings.Contains(bObs.lastErr, rightTok) {
+					t.Errorf("B %s: expected baseline last_error to name raw/escaped lone-CR workflow path", mode.name)
+				}
+			}
+			hObs := driveMode(t, "H", h.Inputs.Head, mode)
+
+			for _, wantTok := range mode.wantBounded {
+				if !strings.Contains(hObs.lastErr, wantTok) {
+					t.Errorf("H %s: delivery_settings.last_error missing bounded view token %q", mode.name, wantTok)
+				}
+			}
+			if strings.Contains(hObs.lastErr, leftTok) || strings.Contains(hObs.lastErr, rightTok) || r4NativeHoldsLoneCR(hObs.lastErr) {
+				t.Errorf("H %s: delivery_settings.last_error leaked lone-CR workflow path token", mode.name)
+			}
+			if hObs.timelineErr != hObs.lastErr {
+				t.Errorf("H %s: timeline freshness.last_error does not match delivery_settings.last_error", mode.name)
+			}
+			notifiedWant := hObs.lastErr
+			if runes := []rune(notifiedWant); len(runes) > 1000 {
+				notifiedWant = string(runes[:1000])
+			}
+			if hObs.notified != notifiedWant || hObs.liveErr != notifiedWant {
+				t.Errorf("H %s: notification or live-frame last_error is not the stored value's first 1000 characters", mode.name)
+			}
+			if mode.wantCause {
+				if strings.Contains(hObs.cause, leftTok) || strings.Contains(hObs.cause, rightTok) || r4NativeHoldsLoneCR(hObs.cause) {
+					t.Errorf("H %s: github_read_attempts.cause leaked lone-CR workflow path token", mode.name)
+				}
+				if !strings.Contains(hObs.cause, r4NativeLoneCRPathWords) {
+					t.Errorf("H %s: github_read_attempts.cause missing LoneCRPathWords", mode.name)
+				}
+				if hObs.healthzCause != hObs.cause {
+					t.Errorf("H %s: /healthz delivery_reconcile cause differs from github_read_attempts.cause", mode.name)
+				}
+			}
+
+			var settingsRead struct {
+				DeployRepo         string   `json:"deploy_repo"`
+				DeployWorkflow     string   `json:"deploy_workflow_path"`
+				PRChecksWorkflow   string   `json:"pr_checks_workflow_path"`
+				ProductionJobNames []string `json:"production_job_names"`
+				PopulationAuthors  []string `json:"population_authors"`
+				LastError          *string  `json:"last_error"`
+			}
+			if err := json.Unmarshal(hObs.settingsBody, &settingsRead); err != nil {
+				t.Fatalf("H %s: decode settings response: %v", mode.name, err)
+			}
+			wantDeploy, wantPR := wfCR, prClean
+			if mode.unsafePRChecks {
+				wantDeploy, wantPR = wfClean, wfCR
+			}
+			if settingsRead.DeployRepo != repo || settingsRead.DeployWorkflow != wantDeploy || settingsRead.PRChecksWorkflow != wantPR {
+				t.Errorf("H %s: settings GET altered stored selectors", mode.name)
+			}
+			if len(settingsRead.ProductionJobNames) != 1 || settingsRead.ProductionJobNames[0] != "prod-apply" ||
+				len(settingsRead.PopulationAuthors) != 1 || settingsRead.PopulationAuthors[0] != "alice" {
+				t.Errorf("H %s: settings GET altered stored lists", mode.name)
+			}
+			if settingsRead.LastError == nil || *settingsRead.LastError != hObs.lastErr {
+				t.Errorf("H %s: settings GET last_error does not match stored delivery_settings.last_error", mode.name)
+			}
+			if h.Inputs.Mode == idRefModeComplete {
+				check := r4NativeWorkflowViewCheck(wfCR, repo, mode.name == "window-result-cap")
+				perms := []r4TablePermission{{RuleID: "D14", Location: r4TableLocation("delivery_settings", "singleton", "last_error"), Check: check}}
+				for _, row := range bObs.obs.Tables["diagnostics"] {
+					perms = append(perms, r4TablePermission{RuleID: "D14", Location: r4TableLocation("diagnostics", row.Key, "text"), Check: check})
+				}
+				r4NativeAssertCompareTriple(t, "r4/github/workflow/"+mode.name, &wObs.obs, bObs.obs, hObs.obs,
+					r4ComparisonConfig{}, r4ComparisonConfig{TablePermissions: perms})
+			}
+
+			tokens := []identifierSideTokenPair{{FieldID: "workflow_path", Left: leftTok, Right: rightTok}}
+			r4NativeAssertNoLeakOnH(t, "r4/github/workflow/"+mode.name+"/healthz", hObs.healthzAns.body, hObs.healthzAns.header, hObs.allLogs, tokens, nil)
+		})
+	}
+}
+
+func r4NativeCaseGitHubWorkflowBackfill(t *testing.T, h *identifierRefusalsHarness) {
+	const (
+		repo     = "acme/r4backfill"
+		leftTok  = "GHBFAA"
+		rightTok = "GHBFBB"
+		wfCR     = ".github/workflows/" + leftTok + "\r" + rightTok + ".yml"
+		wfClean  = ".github/workflows/deploy.yml"
+		prClean  = ".github/workflows/pr-checks.yml"
+	)
+
+	type bfObs struct {
+		warnLine string
+		allLogs  []string
+		obs      r4Observation
+	}
+	drive := func(t *testing.T, role string, input identifierRoleInput) bfObs {
+		t.Helper()
+		start := time.Now()
+		gh := r4NativeStartGitHubStandIn(t, repo)
+		var wfCalls atomic.Int64
+		eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
+			Role:            role + "-d14-bf",
+			Input:           input,
+			Rig:             h.Rig,
+			CustomGitHubURL: gh.URL,
+			ExtraEnv: map[string]string{
+				"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s",
+			},
+		})
+		defer eph.stop(t)
+
+		if ans := r4NativePutDeliverySettings(t, eph.Stack, repo, wfClean, prClean); ans.status != http.StatusOK {
+			t.Fatalf("%s backfill put delivery_settings status=%d", role, ans.status)
+		}
+		gh.SetHandler(func(w http.ResponseWriter, r *http.Request) bool {
+			if strings.Contains(r.URL.RawPath, leftTok) || strings.Contains(r.URL.Path, leftTok) {
+				if wfCalls.Add(1) == 1 {
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 0, "workflow_runs": []any{}})
+					return true
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, `{"message":"backfill 404 `+leftTok+`\r`+rightTok+`"}`)
+				return true
+			}
+			return false
+		})
+		if _, err := eph.Stack.Pool.Exec(context.Background(),
+			`UPDATE delivery_settings SET deploy_workflow_path = $1, last_error = NULL WHERE singleton`, wfCR); err != nil {
+			t.Fatalf("%s seed lone-CR deploy_workflow_path for backfill: %v", role, err)
+		}
+
+		var warnLine string
+		r4NativeWaitUntil(t, 25*time.Second, role+" backfill window warning logged", func() bool {
+			for _, line := range strings.Split(eph.Stack.Process.Output.String(), "\n") {
+				if strings.Contains(line, "dispatch delivery: backfill runs: window") {
+					warnLine = line
+					return true
+				}
+			}
+			return false
+		})
+
+		var lastErr, cause *string
+		_ = eph.Stack.Pool.QueryRow(context.Background(), `SELECT last_error FROM delivery_settings WHERE singleton`).Scan(&lastErr)
+		if lastErr != nil && *lastErr != "" {
+			t.Errorf("%s backfill unexpectedly populated delivery_settings.last_error", role)
+		}
+		_ = eph.Stack.Pool.QueryRow(context.Background(), `SELECT cause FROM github_read_attempts WHERE read = 'delivery_reconcile'`).Scan(&cause)
+
+		var step, scope string
+		var through time.Time
+		r4NativeWaitUntil(t, 10*time.Second, role+" delivery_reconcile_progress.scope recorded", func() bool {
+			err := eph.Stack.Pool.QueryRow(context.Background(),
+				`SELECT step, scope, through FROM delivery_reconcile_progress WHERE step = 'backfill/runs/deploy' AND scope = $1`,
+				repo+" "+wfCR).Scan(&step, &scope, &through)
+			return err == nil && scope != ""
+		})
+		if !strings.Contains(scope, wfCR) {
+			t.Errorf("%s backfill delivery_reconcile_progress.scope did not retain exact workflow path", role)
+		}
+		var exactMatches int
+		if err := eph.Stack.Pool.QueryRow(context.Background(),
+			`SELECT count(*) FROM delivery_reconcile_progress WHERE step = $1 AND scope = $2`, step, scope).Scan(&exactMatches); err != nil {
+			t.Fatalf("%s exact progress lookup: %v", role, err)
+		}
+		warn := parseSlogTextLine(warnLine)
+		if warn["window_start"] != through.UTC().Format(time.RFC3339) {
+			t.Errorf("%s backfill window_start is not the recorded progress", role)
+		}
+		end := time.Now()
+		bind := func(s string) string { return r4NativeBindGitHubRunScoped(s, gh.URL, start, end) }
+		calls := 0
+		wire := r4NativeGitHubWireRows(t, gh, start, end, func(call r4NativeGitHubExchange) bool {
+			if strings.Contains(call.target, leftTok) {
+				calls++
+				return calls == 2
+			}
+			return false
+		})
+		lines := strings.Split(eph.Stack.Process.Output.String(), "\n")
+		return bfObs{
+			warnLine: warnLine,
+			allLogs:  lines,
+			obs: r4Observation{
+				Role: role,
+				Tables: map[string][]r4TableRow{
+					"backfill_log": {{Key: "line=window", Columns: map[string]any{
+						"msg": warn["msg"], "step": warn["step"], "error": bind(warn["error"]),
+						"window_start": bind(warn["window_start"]), "window_end": bind(warn["window_end"]),
+					}}},
+					"delivery_reconcile_progress": {{Key: "step=" + step, Columns: map[string]any{
+						"scope": scope, "exact_matches": float64(exactMatches),
+					}}},
+					"freshness": {{Key: "singleton", Columns: map[string]any{
+						"last_error": r4NativeNullableText(lastErr), "cause": r4NativeNullableText(cause),
+					}}},
+					"github_wire": wire,
+				},
+			},
+		}
+	}
+
+	var wOut, bOut bfObs
+	if h.Inputs.Mode == idRefModeComplete {
+		wOut = drive(t, "W", h.Inputs.Warning)
+		bOut = drive(t, "B", h.Inputs.Base)
+	}
+	hOut := drive(t, "H", h.Inputs.Head)
+	if !strings.Contains(hOut.warnLine, r4NativeLoneCRPathWords) {
+		t.Errorf("H backfill window WARN line missing LoneCRPathWords")
+	}
+	if h.Inputs.Mode == idRefModeComplete {
+		r4NativeAssertCompareTriple(t, "r4/github/workflow/backfill", &wOut.obs, bOut.obs, hOut.obs,
+			r4ComparisonConfig{}, r4ComparisonConfig{TablePermissions: []r4TablePermission{{
+				RuleID: "D14", Location: r4TableLocation("backfill_log", "line=window", "error"),
+				Check: r4NativeWorkflowViewCheck(wfCR, repo, false),
+			}}})
+	}
+	r4NativeAssertNoLeakOnH(t, "r4/github/workflow/backfill", nil, nil, hOut.allLogs,
+		[]identifierSideTokenPair{{FieldID: "deploy_workflow_path", Left: leftTok, Right: rightTok}}, nil)
+}
+
+func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefusalsHarness) {
+	const (
+		repo    = "acme/r4resp"
+		deployW = ".github/workflows/deploy.yml"
+		prW     = ".github/workflows/pr-checks.yml"
+	)
+
+	type contribCase struct {
+		name      string
+		bodyText  string
+		hasLoneCR bool
+		wantCut   bool
+		wantSub   string
+		setup     func(gh *r4NativeGitHubStandIn, body string)
+	}
+	splitCRLF := strings.Repeat("a", 511) + "\r\n" + "tail"
+	cases := []contribCase{
+		{
+			name:      "workflow-page-404-lone-cr",
+			bodyText:  "WFPAGAA\rWFPAGBB",
+			hasLoneCR: true,
+			setup: func(gh *r4NativeGitHubStandIn, body string) {
+				gh.SetHandler(func(w http.ResponseWriter, r *http.Request) bool {
+					if strings.Contains(r.URL.Path, "deploy.yml") {
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusNotFound)
+						_, _ = io.WriteString(w, `{"message":"`+body+`"}`)
+						return true
+					}
+					return false
+				})
+			},
+		},
+		{
+			name:      "nonpermanent-jobs-422-lone-cr",
+			bodyText:  "JOB422AA\rJOB422BB",
+			hasLoneCR: true,
+			setup: func(gh *r4NativeGitHubStandIn, body string) {
+				gh.SetHandler(func(w http.ResponseWriter, r *http.Request) bool {
+					if strings.Contains(r.URL.Path, "deploy.yml") {
+						now := time.Now().UTC().Format(time.RFC3339)
+						w.Header().Set("Content-Type", "application/json")
+						_ = json.NewEncoder(w).Encode(map[string]any{
+							"total_count": 1,
+							"workflow_runs": []map[string]any{{
+								"id": 7001, "head_sha": strings.Repeat("a", 40),
+								"html_url": "https://github.com/" + repo + "/actions/runs/7001",
+								"status":   "completed", "conclusion": "success",
+								"head_branch": "main", "event": "push",
+								"created_at": now, "run_started_at": now, "updated_at": now,
+								"head_commit": map[string]any{"timestamp": now},
+							}},
+						})
+						return true
+					}
+					if strings.Contains(r.URL.Path, "/actions/runs/7001/jobs") {
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusUnprocessableEntity)
+						_, _ = io.WriteString(w, `{"message":"`+body+`"}`)
+						return true
+					}
+					return false
+				})
+			},
+		},
+		{
+			name:      "repository-token-500-lone-cr",
+			bodyText:  "TOK500AA\rTOK500BB",
+			hasLoneCR: true,
+			wantSub:   "mint installation token",
+			setup: func(gh *r4NativeGitHubStandIn, body string) {
+				gh.SetHandler(func(w http.ResponseWriter, r *http.Request) bool {
+					if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/access_tokens") {
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusInternalServerError)
+						_, _ = io.WriteString(w, `{"message":"`+body+`"}`)
+						return true
+					}
+					return false
+				})
+			},
+		},
+		{
+			name:      "repeated-502-last-try",
+			bodyText:  "R502AA\rR502BB",
+			hasLoneCR: true,
+			wantSub:   "try=3",
+			setup: func(gh *r4NativeGitHubStandIn, body string) {
+				var tries atomic.Int64
+				gh.SetHandler(func(w http.ResponseWriter, r *http.Request) bool {
+					if strings.Contains(r.URL.Path, "deploy.yml") {
+						n := tries.Add(1)
+						if n > 3 {
+							n = 3
+						}
+						w.Header().Set("Content-Type", "text/plain")
+						w.WriteHeader(http.StatusBadGateway)
+						_, _ = io.WriteString(w, fmt.Sprintf("try=%d %s", n, body))
+						return true
+					}
+					return false
+				})
+			},
+		},
+		{
+			name:      "workflow-page-split-crlf-512",
+			bodyText:  splitCRLF,
+			hasLoneCR: true,
+			setup: func(gh *r4NativeGitHubStandIn, body string) {
+				gh.SetHandler(func(w http.ResponseWriter, r *http.Request) bool {
+					if strings.Contains(r.URL.Path, "deploy.yml") {
+						w.Header().Set("Content-Type", "text/plain")
+						w.WriteHeader(http.StatusUnprocessableEntity)
+						_, _ = io.WriteString(w, body)
+						return true
+					}
+					return false
+				})
+			},
+		},
+		{
+			name:      "cause-1024-cut",
+			hasLoneCR: true,
+			wantCut:   true,
+			setup: func(gh *r4NativeGitHubStandIn, _ string) {
+				// 10 concluded 4-digit runs (7101..7110) with 420-byte 422 job bodies yield a 5049-byte joined
+				// reconcile error: byte 997 (githubreads.Cause 1024-byte cut, 26-byte marker) falls at run 7102
+				// body offset 360, and byte 3999 (reconcile.fail 4000-byte cut) falls at run 7108 body offset 368.
+				now := time.Now().UTC()
+				runs := make([]map[string]any, 0, 10)
+				for i := range 10 {
+					id := 7101 + i
+					runs = append(runs, map[string]any{
+						"id":          id,
+						"name":        "Deploy",
+						"head_sha":    fmt.Sprintf("dddddddddddddddddddddddddddddddddddd%04d", id),
+						"head_branch": "main",
+						"event":       "push",
+						"status":      "completed",
+						"conclusion":  "success",
+						"html_url":    fmt.Sprintf("https://github.com/%s/actions/runs/%d", repo, id),
+						"created_at":  now.Add(-5 * time.Minute).Format(time.RFC3339),
+						"updated_at":  now.Add(-4 * time.Minute).Format(time.RFC3339),
+					})
+				}
+				gh.SetHandler(func(w http.ResponseWriter, r *http.Request) bool {
+					if strings.Contains(r.URL.Path, "deploy.yml/runs") {
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusOK)
+						_ = json.NewEncoder(w).Encode(map[string]any{
+							"total_count":   len(runs),
+							"workflow_runs": runs,
+						})
+						return true
+					}
+					if strings.Contains(r.URL.Path, "/actions/runs/") && strings.HasSuffix(r.URL.Path, "/jobs") {
+						w.Header().Set("Content-Type", "text/plain")
+						w.WriteHeader(http.StatusUnprocessableEntity)
+						switch {
+						case strings.Contains(r.URL.Path, "/runs/7102/jobs"):
+							_, _ = io.WriteString(w, strings.Repeat("b", 360)+"\r\n"+strings.Repeat("c", 58))
+						case strings.Contains(r.URL.Path, "/runs/7108/jobs"):
+							_, _ = io.WriteString(w, strings.Repeat("d", 368)+"\r\n"+strings.Repeat("e", 50))
+						default:
+							_, _ = io.WriteString(w, strings.Repeat("a", 420))
+						}
+						return true
+					}
+					return false
+				})
+			},
+		},
+		{
+			name:      "workflow-page-rate-limit-429",
+			bodyText:  "RL429AA\rRL429BB",
+			hasLoneCR: true,
+			setup: func(gh *r4NativeGitHubStandIn, body string) {
+				gh.SetHandler(func(w http.ResponseWriter, r *http.Request) bool {
+					if strings.Contains(r.URL.Path, "deploy.yml") {
+						w.Header().Set("Content-Type", "application/json")
+						w.Header().Set("X-RateLimit-Remaining", "0")
+						w.Header().Set("X-RateLimit-Reset", "1900000000")
+						w.WriteHeader(http.StatusTooManyRequests)
+						_, _ = io.WriteString(w, `{"message":"`+body+`"}`)
+						return true
+					}
+					return false
+				})
+			},
+		},
+		{
+			name:      "workflow-page-mixed-cr-crlf",
+			bodyText:  "WFMXAA\rMID\r\nWFMXBB",
+			hasLoneCR: true,
+			setup: func(gh *r4NativeGitHubStandIn, body string) {
+				gh.SetHandler(func(w http.ResponseWriter, r *http.Request) bool {
+					if strings.Contains(r.URL.Path, "deploy.yml") {
+						w.Header().Set("Content-Type", "text/plain")
+						w.WriteHeader(http.StatusNotFound)
+						_, _ = io.WriteString(w, body)
+						return true
+					}
+					return false
+				})
+			},
+		},
+		{
+			name:      "workflow-page-ordinary-control",
+			bodyText:  "WFORDAA-clean-WFORDBB",
+			hasLoneCR: false,
+			setup: func(gh *r4NativeGitHubStandIn, body string) {
+				gh.SetHandler(func(w http.ResponseWriter, r *http.Request) bool {
+					if strings.Contains(r.URL.Path, "deploy.yml") {
+						w.Header().Set("Content-Type", "text/plain")
+						w.WriteHeader(http.StatusNotFound)
+						_, _ = io.WriteString(w, body)
+						return true
+					}
+					return false
+				})
+			},
+		},
+		{
+			name:      "workflow-page-lf-control",
+			bodyText:  "WFLFAA\nWFLFBB",
+			hasLoneCR: false,
+			setup: func(gh *r4NativeGitHubStandIn, body string) {
+				gh.SetHandler(func(w http.ResponseWriter, r *http.Request) bool {
+					if strings.Contains(r.URL.Path, "deploy.yml") {
+						w.Header().Set("Content-Type", "text/plain")
+						w.WriteHeader(http.StatusNotFound)
+						_, _ = io.WriteString(w, body)
+						return true
+					}
+					return false
+				})
+			},
+		},
+		{
+			name:      "workflow-page-crlf-control",
+			bodyText:  "WFCTRLAA\r\nWFCTRLBB",
+			hasLoneCR: false,
+			setup: func(gh *r4NativeGitHubStandIn, body string) {
+				gh.SetHandler(func(w http.ResponseWriter, r *http.Request) bool {
+					if strings.Contains(r.URL.Path, "deploy.yml") {
+						w.Header().Set("Content-Type", "text/plain")
+						w.WriteHeader(http.StatusNotFound)
+						_, _ = io.WriteString(w, body)
+						return true
+					}
+					return false
+				})
+			},
+		},
+		{
+			name:      "workflow-page-literal-backslash-control",
+			bodyText:  `WFLITAA\rWFLITBB`,
+			hasLoneCR: false,
+			setup: func(gh *r4NativeGitHubStandIn, body string) {
+				gh.SetHandler(func(w http.ResponseWriter, r *http.Request) bool {
+					if strings.Contains(r.URL.Path, "deploy.yml") {
+						w.Header().Set("Content-Type", "text/plain")
+						w.WriteHeader(http.StatusNotFound)
+						_, _ = io.WriteString(w, body)
+						return true
+					}
+					return false
+				})
+			},
+		},
+	}
+
+	observe := func(t *testing.T, role string, input identifierRoleInput, tc contribCase) (lastErr, cause string, wire []r4TableRow) {
+		t.Helper()
+		start := time.Now()
+		gh := r4NativeStartGitHubStandIn(t, repo)
+		eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
+			Role:            role + "-d15-" + tc.name,
+			Input:           input,
+			Rig:             h.Rig,
+			CustomGitHubURL: gh.URL,
+			ExtraEnv: map[string]string{
+				"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s",
+			},
+		})
+		defer eph.stop(t)
+
+		if ans := r4NativePutDeliverySettings(t, eph.Stack, repo, deployW, prW); ans.status != http.StatusOK {
+			t.Fatalf("%s %s put delivery settings status=%d", role, tc.name, ans.status)
+		}
+		tc.setup(gh, tc.bodyText)
+
+		r4NativeWaitUntil(t, 25*time.Second, role+" "+tc.name+" last_error populated", func() bool {
+			var le *string
+			_ = eph.Stack.Pool.QueryRow(context.Background(), `SELECT last_error FROM delivery_settings WHERE singleton`).Scan(&le)
+			if le != nil && *le != "" {
+				lastErr = *le
+				return true
+			}
+			return false
+		})
+		var cPtr *string
+		r4NativeWaitUntil(t, 10*time.Second, role+" "+tc.name+" github_read_attempts.cause populated", func() bool {
+			err := eph.Stack.Pool.QueryRow(context.Background(),
+				`SELECT cause FROM github_read_attempts WHERE read = 'delivery_reconcile'`).Scan(&cPtr)
+			return err == nil && cPtr != nil && *cPtr != ""
+		})
+		cause = *cPtr
+		end := time.Now()
+		wire = r4NativeGitHubWireRows(t, gh, start, end, func(call r4NativeGitHubExchange) bool { return call.status >= http.StatusBadRequest })
+		return r4NativeBindGitHubRunScoped(lastErr, gh.URL, start, end), r4NativeBindGitHubRunScoped(cause, gh.URL, start, end), wire
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var wLastErr, wCause, bLastErr, bCause string
+			var wWire, bWire []r4TableRow
+			if h.Inputs.Mode == idRefModeComplete {
+				wLastErr, wCause, wWire = observe(t, "W", h.Inputs.Warning, tc)
+				bLastErr, bCause, bWire = observe(t, "B", h.Inputs.Base, tc)
+			}
+			hLastErr, hCause, hWire := observe(t, "H", h.Inputs.Head, tc)
+			wObs := r4Observation{
+				Role: "W",
+				Tables: map[string][]r4TableRow{
+					"delivery_settings":    {{Key: "singleton=true", Columns: map[string]any{"last_error": wLastErr}}},
+					"github_read_attempts": {{Key: "read=delivery_reconcile", Columns: map[string]any{"cause": wCause}}},
+					"github_wire":          wWire,
+				},
+			}
+			if tc.wantSub != "" && !strings.Contains(hLastErr, tc.wantSub) {
+				t.Errorf("H %s: delivery_settings.last_error missing expected substring %q", tc.name, tc.wantSub)
+			}
+			if tc.wantCut {
+				if len(hCause) > 1024 || !utf8.ValidString(hCause) || !strings.Contains(hCause, "… (cut from ") {
+					t.Errorf("H %s: github_read_attempts.cause failed 1,024-byte UTF-8 cut contract (len=%d valid=%v)", tc.name, len(hCause), utf8.ValidString(hCause))
+				}
+				if !strings.Contains(hLastErr, "... (truncated from ") {
+					t.Errorf("H %s: delivery_settings.last_error missing 4,000-byte truncation marker (len=%d)", tc.name, len(hLastErr))
+				}
+			}
+			if tc.hasLoneCR {
+				if r4NativeHoldsLoneCR(hLastErr) {
+					t.Errorf("H %s: delivery_settings.last_error still holds raw lone CR", tc.name)
+				}
+				if r4NativeHoldsLoneCR(hCause) {
+					t.Errorf("H %s: github_read_attempts.cause still holds raw lone CR", tc.name)
+				}
+				if strings.Contains(hLastErr, r4NativeLoneCRPathWords) {
+					t.Errorf("H %s: clean workflow path must keep body text, not LoneCRPathWords", tc.name)
+				}
+				if h.Inputs.Mode == idRefModeComplete {
+					bObs := r4Observation{
+						Role: "B",
+						Tables: map[string][]r4TableRow{
+							"delivery_settings":    {{Key: "singleton=true", Columns: map[string]any{"last_error": bLastErr}}},
+							"github_read_attempts": {{Key: "read=delivery_reconcile", Columns: map[string]any{"cause": bCause}}},
+							"github_wire":          bWire,
+						},
+					}
+					hObs := r4Observation{
+						Role: "H",
+						Tables: map[string][]r4TableRow{
+							"delivery_settings":    {{Key: "singleton=true", Columns: map[string]any{"last_error": hLastErr}}},
+							"github_read_attempts": {{Key: "read=delivery_reconcile", Columns: map[string]any{"cause": hCause}}},
+							"github_wire":          hWire,
+						},
+					}
+					r4NativeAssertCompareTriple(t, "r4/github/response/"+tc.name, &wObs, bObs, hObs,
+						r4ComparisonConfig{},
+						r4ComparisonConfig{
+							Permitted: []r4PermittedTransform{
+								{RuleID: "D15", Location: r4TableLocation("delivery_settings", "singleton=true", "last_error"), Kind: r4TransformLoneCRToLF},
+								{RuleID: "D15", Location: r4TableLocation("github_read_attempts", "read=delivery_reconcile", "cause"), Kind: r4TransformLoneCRToLF},
+							},
+						})
+				}
+			} else if h.Inputs.Mode == idRefModeComplete {
+				bObs := r4Observation{
+					Role: "B",
+					Tables: map[string][]r4TableRow{
+						"delivery_settings":    {{Key: "singleton=true", Columns: map[string]any{"last_error": bLastErr}}},
+						"github_read_attempts": {{Key: "read=delivery_reconcile", Columns: map[string]any{"cause": bCause}}},
+						"github_wire":          bWire,
+					},
+				}
+				hObs := r4Observation{
+					Role: "H",
+					Tables: map[string][]r4TableRow{
+						"delivery_settings":    {{Key: "singleton=true", Columns: map[string]any{"last_error": hLastErr}}},
+						"github_read_attempts": {{Key: "read=delivery_reconcile", Columns: map[string]any{"cause": hCause}}},
+						"github_wire":          hWire,
+					},
+				}
+				r4NativeAssertCompareTriple(t, "r4/github/response/"+tc.name, &wObs, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{})
+			}
+		})
+	}
+
+	t.Run("recovered-502-clears-held-note", func(t *testing.T) {
+		gh := r4NativeStartGitHubStandIn(t, repo)
+		var tries atomic.Int64
+		eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
+			Role:            "H-d15-recover",
+			Input:           h.Inputs.Head,
+			Rig:             h.Rig,
+			CustomGitHubURL: gh.URL,
+			ExtraEnv: map[string]string{
+				"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s",
+			},
+		})
+		defer eph.stop(t)
+		if ans := r4NativePutDeliverySettings(t, eph.Stack, repo, deployW, prW); ans.status != http.StatusOK {
+			t.Fatalf("H recover put delivery settings status=%d", ans.status)
+		}
+		gh.SetHandler(func(w http.ResponseWriter, r *http.Request) bool {
+			if strings.Contains(r.URL.Path, "deploy.yml") && tries.Add(1) == 1 {
+				w.Header().Set("Content-Type", "text/plain")
+				w.WriteHeader(http.StatusBadGateway)
+				_, _ = io.WriteString(w, "transient 502 REC502AA\rREC502BB")
+				return true
+			}
+			return false
+		})
+		r4NativeWaitUntil(t, 20*time.Second, "H recovered pass advances last_reconcile_at", func() bool {
+			var ok bool
+			_ = eph.Stack.Pool.QueryRow(context.Background(),
+				`SELECT last_reconcile_at IS NOT NULL FROM delivery_settings WHERE singleton`).Scan(&ok)
+			return ok
+		})
+		var lastErr, cause *string
+		_ = eph.Stack.Pool.QueryRow(context.Background(), `SELECT last_error FROM delivery_settings WHERE singleton`).Scan(&lastErr)
+		_ = eph.Stack.Pool.QueryRow(context.Background(), `SELECT cause FROM github_read_attempts WHERE read = 'delivery_reconcile'`).Scan(&cause)
+		if (lastErr != nil && *lastErr != "") || (cause != nil && *cause != "") {
+			t.Errorf("H recovered 502 pass unexpectedly kept last_error or cause")
+		}
+	})
+}
+
+func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarness) {
+	const (
+		repo    = "acme/r4unlisted"
+		deployW = ".github/workflows/deploy.yml"
+		prW     = ".github/workflows/pr-checks.yml"
+	)
+	forms := []struct {
+		name      string
+		message   string
+		separator string
+		hasLoneCR bool
+	}{
+		{"lone-cr", "UNLISTAA", "\r", true},
+		{"ordinary", "UNLORDAA-clean-UNLORDBB", " ", false},
+		{"lf", "UNLLFAA", "\n", false},
+		{"crlf", "UNLCLAA", "\r\n", false},
+		{"mixed", "UNLMXAA", "\r \r\n", true},
+		{"literal", `UNLBSAA\\rUNLBSBB`, " ", false},
+	}
+
+	type bothObs struct {
+		namedLast  string
+		namedCause string
+		obs        r4Observation
+	}
+
+	observeBoth := func(t *testing.T, role string, input identifierRoleInput, body string) bothObs {
+		t.Helper()
+		start := time.Now()
+		gh := r4NativeStartGitHubStandIn(t, repo)
+		var failInstall, failMint atomic.Bool
+		gh.SetHandler(func(w http.ResponseWriter, r *http.Request) bool {
+			if (failInstall.Load() && strings.HasSuffix(r.URL.Path, "/installation")) ||
+				(failMint.Load() && r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/access_tokens")) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = io.WriteString(w, body)
+				return true
+			}
+			return false
+		})
+		eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
+			Role:            role + "-d15-scope",
+			Input:           input,
+			Rig:             h.Rig,
+			CustomGitHubURL: gh.URL,
+			ExtraEnv: map[string]string{
+				"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s",
+			},
+		})
+		defer eph.stop(t)
+		unlistedRow := func(consumer string, ans httpAnswer) r4TableRow {
+			code, message := r4NativeJSONErrorField(t, ans.body)
+			return r4TableRow{Key: "consumer=" + consumer, Columns: map[string]any{
+				"status": float64(ans.status), "code": code,
+				"error":        strings.ReplaceAll(message, gh.URL, "http://github-stand-in"),
+				"content_type": ans.header.Get("Content-Type"),
+			}}
+		}
+
+		failInstall.Store(true)
+		putBody, _ := json.Marshal(map[string]any{
+			"deploy_repo":             repo,
+			"deploy_workflow_path":    deployW,
+			"production_job_names":    []string{"prod-apply"},
+			"pr_checks_workflow_path": prW,
+			"population_authors":      []string{"alice"},
+			"actor":                   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
+		})
+		checkSource, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+			Method: http.MethodPut, Path: "/api/v1/settings/delivery", Body: string(putBody),
+			Credential: credPersonalPerson, UserAgent: h.nextUserAgent("d15-unlisted-" + role),
+		})
+		if checkSource.status < 400 {
+			t.Fatalf("%s unlisted CheckSource expected a refusal, got %d", role, checkSource.status)
+		}
+
+		failInstall.Store(false)
+		if okAns := r4NativePutDeliverySettings(t, eph.Stack, repo, deployW, prW); okAns.status != http.StatusOK {
+			t.Fatalf("%s configure clean settings status=%d", role, okAns.status)
+		}
+		failMint.Store(true)
+		var lastErr string
+		r4NativeWaitUntil(t, 20*time.Second, role+" named consumer last_error", func() bool {
+			var le *string
+			_ = eph.Stack.Pool.QueryRow(context.Background(), `SELECT last_error FROM delivery_settings WHERE singleton`).Scan(&le)
+			if le != nil && *le != "" {
+				lastErr = *le
+				return true
+			}
+			return false
+		})
+		var cPtr *string
+		r4NativeWaitUntil(t, 10*time.Second, role+" named consumer cause", func() bool {
+			err := eph.Stack.Pool.QueryRow(context.Background(), `SELECT cause FROM github_read_attempts WHERE read = 'delivery_reconcile'`).Scan(&cPtr)
+			return err == nil && cPtr != nil && *cPtr != ""
+		})
+		proxy, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+			Method: http.MethodGet, Path: "/api/github/rest/repos/" + repo + "/pulls/1",
+			Credential: credPersonalPerson, UserAgent: h.nextUserAgent("d15-proxy-" + role),
+		})
+		if proxy.status != http.StatusBadGateway {
+			t.Errorf("%s unlisted GitHub proxy token failure status=%d, want 502", role, proxy.status)
+		}
+		end := time.Now()
+		bind := func(s string) string { return r4NativeBindGitHubRunScoped(s, gh.URL, start, end) }
+		namedLast, namedCause := bind(lastErr), bind(*cPtr)
+		return bothObs{
+			namedLast:  namedLast,
+			namedCause: namedCause,
+			obs: r4Observation{
+				Role: role,
+				Tables: map[string][]r4TableRow{
+					"unlisted": {unlistedRow("check-source", checkSource), unlistedRow("github-proxy", proxy)},
+					"named":    {{Key: "read=delivery_reconcile", Columns: map[string]any{"last_error": namedLast, "cause": namedCause}}},
+					"github_wire": r4NativeGitHubWireRows(t, gh, start, end, func(call r4NativeGitHubExchange) bool {
+						return call.status == http.StatusInternalServerError
+					}),
+				},
+			},
+		}
+	}
+
+	for _, form := range forms {
+		t.Run(form.name, func(t *testing.T) {
+			body := `{"message":"` + form.message + `",` + form.separator + `"errors":[]}`
+			var wOut, bOut bothObs
+			if h.Inputs.Mode == idRefModeComplete {
+				wOut = observeBoth(t, "W", h.Inputs.Warning, body)
+				bOut = observeBoth(t, "B", h.Inputs.Base, body)
+			}
+			hOut := observeBoth(t, "H", h.Inputs.Head, body)
+			if r4NativeHoldsLoneCR(hOut.namedLast) || r4NativeHoldsLoneCR(hOut.namedCause) {
+				t.Errorf("H %s named delivery_reconcile consumer kept a raw lone CR", form.name)
+			}
+			if h.Inputs.Mode != idRefModeComplete {
+				return
+			}
+			var perms []r4PermittedTransform
+			if form.hasLoneCR {
+				perms = []r4PermittedTransform{
+					{RuleID: "D15", Location: r4TableLocation("named", "read=delivery_reconcile", "last_error"), Kind: r4TransformLoneCRToLF},
+					{RuleID: "D15", Location: r4TableLocation("named", "read=delivery_reconcile", "cause"), Kind: r4TransformLoneCRToLF},
+				}
+			}
+			r4NativeAssertCompareTriple(t, "r4/github/named-vs-unlisted-shared-error/"+form.name, &wOut.obs, bOut.obs, hOut.obs,
+				r4ComparisonConfig{}, r4ComparisonConfig{Permitted: perms})
+		})
+	}
+}
+
+func r4NativeCaseGitHubPermanentJobs(t *testing.T, h *identifierRefusalsHarness) {
+	const (
+		repo    = "acme/r4permjobs"
+		deployW = ".github/workflows/deploy.yml"
+		prW     = ".github/workflows/pr-checks.yml"
+	)
+
+	type permCase struct {
+		name      string
+		runID     int64
+		bodyText  string
+		hasLoneCR bool
+	}
+	splitCRLF := strings.Repeat("j", 511) + "\r\n" + "tail"
+	cases := []permCase{
+		{name: "interior-cr", runID: 8101, bodyText: "PERMJOBAA\rPERMJOBBB", hasLoneCR: true},
+		{name: "mixed-cr-crlf", runID: 8107, bodyText: "PERMMXAA\rMID\r\nPERMMXBB", hasLoneCR: true},
+		{name: "split-crlf-512", runID: 8102, bodyText: splitCRLF, hasLoneCR: true},
+		{name: "ordinary", runID: 8103, bodyText: "PERMORDAA-clean-PERMORDBB", hasLoneCR: false},
+		{name: "lf", runID: 8104, bodyText: "PERMLFAA\nPERMLFBB", hasLoneCR: false},
+		{name: "crlf", runID: 8105, bodyText: "PERMCLAA\r\nPERMCLBB", hasLoneCR: false},
+		{name: "literal", runID: 8106, bodyText: `PERMBSAA\rPERMBSBB`, hasLoneCR: false},
+	}
+
+	observe := func(t *testing.T, role string, input identifierRoleInput, tc permCase) (reason string, lastErr, cause *string, jobCalls int64, unlisted map[string]any) {
+		t.Helper()
+		gh := r4NativeStartGitHubStandIn(t, repo)
+		eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
+			Role:            role + "-d16-" + tc.name,
+			Input:           input,
+			Rig:             h.Rig,
+			CustomGitHubURL: gh.URL,
+			ExtraEnv: map[string]string{
+				"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s",
+			},
+		})
+		defer eph.stop(t)
+
+		if ans := r4NativePutDeliverySettings(t, eph.Stack, repo, deployW, prW); ans.status != http.StatusOK {
+			t.Fatalf("%s %s put delivery settings status=%d", role, tc.name, ans.status)
+		}
+
+		var jobsHit, wfHit atomic.Int64
+		gh.SetHandler(func(w http.ResponseWriter, r *http.Request) bool {
+			if strings.Contains(r.URL.Path, "deploy.yml") {
+				wfHit.Add(1)
+				now := time.Now().UTC().Format(time.RFC3339)
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"total_count": 1,
+					"workflow_runs": []map[string]any{{
+						"id": tc.runID, "head_sha": fmt.Sprintf("%040d", tc.runID),
+						"html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d", repo, tc.runID),
+						"status":   "completed", "conclusion": "success",
+						"head_branch": "main", "event": "push",
+						"created_at": now, "run_started_at": now, "updated_at": now,
+						"head_commit": map[string]any{"timestamp": now},
+					}},
+				})
+				return true
+			}
+			if strings.Contains(r.URL.Path, fmt.Sprintf("/actions/runs/%d/jobs", tc.runID)) {
+				jobsHit.Add(1)
+				w.Header().Set("Content-Type", "text/plain")
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, tc.bodyText)
+				return true
+			}
+			return false
+		})
+
+		r4NativeWaitUntil(t, 20*time.Second, role+" "+tc.name+" delivery_runs.jobs_unfetchable_reason recorded", func() bool {
+			var rPtr *string
+			err := eph.Stack.Pool.QueryRow(context.Background(),
+				`SELECT jobs_unfetchable_reason FROM delivery_runs WHERE repo = $1 AND run_id = $2`,
+				repo, tc.runID).Scan(&rPtr)
+			if err == nil && rPtr != nil && *rPtr != "" {
+				reason = *rPtr
+				return true
+			}
+			return false
+		})
+
+		// Wait for at least one more reconcile pass to confirm the permanent mark stops re-fetching the jobs endpoint.
+		firstWF := wfHit.Load()
+		r4NativeWaitUntil(t, 10*time.Second, role+" "+tc.name+" second reconcile pass skips marked run", func() bool {
+			return wfHit.Load() > firstWF
+		})
+
+		_ = eph.Stack.Pool.QueryRow(context.Background(), `SELECT last_error FROM delivery_settings WHERE singleton`).Scan(&lastErr)
+		_ = eph.Stack.Pool.QueryRow(context.Background(), `SELECT cause FROM github_read_attempts WHERE read = 'delivery_reconcile'`).Scan(&cause)
+		jobCalls = jobsHit.Load()
+
+		gh.SetHandler(func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Method == http.MethodGet && r.URL.Path == "/repos/"+repo {
+				w.Header().Set("Content-Type", "text/plain")
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = io.WriteString(w, tc.bodyText)
+				return true
+			}
+			return false
+		})
+		checkSource := r4NativePutDeliverySettings(t, eph.Stack, repo, deployW, prW)
+		code, message := r4NativeJSONErrorField(t, checkSource.body)
+		unlisted = map[string]any{
+			"status": float64(checkSource.status), "code": code,
+			"error": strings.ReplaceAll(message, gh.URL, "http://github-stand-in"),
+		}
+		return reason, lastErr, cause, jobCalls, unlisted
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var wReason, bReason string
+			var wLastErr, wCause, bLastErr, bCause *string
+			var wCalls, bCalls int64
+			var wUnlisted, bUnlisted map[string]any
+			if h.Inputs.Mode == idRefModeComplete {
+				wReason, wLastErr, wCause, wCalls, wUnlisted = observe(t, "W", h.Inputs.Warning, tc)
+				bReason, bLastErr, bCause, bCalls, bUnlisted = observe(t, "B", h.Inputs.Base, tc)
+			}
+			hReason, hLastErr, hCause, hCalls, hUnlisted := observe(t, "H", h.Inputs.Head, tc)
+			observation := func(role, reason string, lastErr, cause *string, calls int64, unlisted map[string]any) r4Observation {
+				return r4Observation{
+					Role: role,
+					Tables: map[string][]r4TableRow{
+						"delivery_runs": {{Key: "run=1", Columns: map[string]any{"jobs_unfetchable_reason": reason}}},
+						"nil_return": {{Key: "read=delivery_reconcile", Columns: map[string]any{
+							"last_error": r4NativeNullableText(lastErr), "cause": r4NativeNullableText(cause),
+						}}},
+						"unlisted_default_renderer": {{Key: "consumer=check-source", Columns: unlisted}},
+					},
+					Probes: map[string]int64{"jobs_requests": calls},
+				}
+			}
+			wObs := observation("W", wReason, wLastErr, wCause, wCalls, wUnlisted)
+			bObs := observation("B", bReason, bLastErr, bCause, bCalls, bUnlisted)
+			hObs := observation("H", hReason, hLastErr, hCause, hCalls, hUnlisted)
+			if hUnlisted["status"] == float64(http.StatusOK) || !strings.Contains(hUnlisted["error"].(string), "422") {
+				t.Errorf("H %s: unlisted CheckSource did not answer the 422 through its default renderer", tc.name)
+			}
+			if hLastErr != nil && *hLastErr != "" {
+				t.Errorf("H %s: permanent jobs 404 must not populate delivery_settings.last_error", tc.name)
+			}
+			if hCause != nil && *hCause != "" {
+				t.Errorf("H %s: permanent jobs 404 must not populate github_read_attempts.cause", tc.name)
+			}
+			if hCalls != 1 {
+				t.Errorf("H %s: permanent 404 run jobs endpoint called %d times, want 1 (skipped on later pass)", tc.name, hCalls)
+			}
+			if h.Inputs.Mode == idRefModeComplete && hCalls != bCalls {
+				t.Errorf("H %s: jobs call count=%d differs from B=%d", tc.name, hCalls, bCalls)
+			}
+			if tc.hasLoneCR {
+				if r4NativeHoldsLoneCR(hReason) {
+					t.Errorf("H %s: delivery_runs.jobs_unfetchable_reason still holds raw lone CR", tc.name)
+				}
+				if h.Inputs.Mode == idRefModeComplete {
+					r4NativeAssertCompareTriple(t, "r4/github/permanent-jobs/"+tc.name, &wObs, bObs, hObs,
+						r4ComparisonConfig{},
+						r4ComparisonConfig{
+							Permitted: []r4PermittedTransform{
+								{RuleID: "D16", Location: r4TableLocation("delivery_runs", "run=1", "jobs_unfetchable_reason"), Kind: r4TransformLoneCRToLF},
+							},
+						})
+				}
+			} else if h.Inputs.Mode == idRefModeComplete {
+				r4NativeAssertCompareTriple(t, "r4/github/permanent-jobs/"+tc.name, &wObs, bObs, hObs,
+					r4ComparisonConfig{}, r4ComparisonConfig{})
+			}
+		})
+	}
+}
+
+func r4NativeCaseGitHubPRUnfetchableUnchanged(t *testing.T, h *identifierRefusalsHarness) {
+	const (
+		repo        = "acme/r4prunfetch"
+		deletedRepo = "acme/r4deletedrepo"
+		deployW     = ".github/workflows/deploy.yml"
+		prW         = ".github/workflows/pr-checks.yml"
+		prNum404    = 9042
+		prNumNoInst = 9043
+	)
+
+	type prUnfObs struct {
+		reason404      string
+		reasonNoInst   string
+		apiReason404   string
+		apiReasonNoIns string
+	}
+
+	observe := func(t *testing.T, role string, input identifierRoleInput) prUnfObs {
+		t.Helper()
+		gh := r4NativeStartGitHubStandIn(t, repo)
+		eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
+			Role:            role + "-d16-pr",
+			Input:           input,
+			Rig:             h.Rig,
+			CustomGitHubURL: gh.URL,
+			ExtraEnv: map[string]string{
+				"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s",
+			},
+		})
+		defer eph.stop(t)
+
+		if ans := r4NativePutDeliverySettings(t, eph.Stack, repo, deployW, prW); ans.status != http.StatusOK {
+			t.Fatalf("%s put delivery settings status=%d", role, ans.status)
+		}
+
+		if _, err := eph.Stack.Pool.Exec(context.Background(), `
+			INSERT INTO delivery_pull_requests (repo, number, title, url, author, created_at, merged_at, partial)
+			VALUES
+				($1, $2, 'Partial PR 404', $3, 'alice', now() - interval '1 hour', now() - interval '30 minutes', true),
+				($4, $5, 'Partial PR deleted repo', $6, 'alice', now() - interval '1 hour', now() - interval '30 minutes', true)
+		`, repo, prNum404, fmt.Sprintf("https://github.com/%s/pull/%d", repo, prNum404),
+			deletedRepo, prNumNoInst, fmt.Sprintf("https://github.com/%s/pull/%d", deletedRepo, prNumNoInst)); err != nil {
+			t.Fatalf("%s seed partial delivery_pull_requests rows: %v", role, err)
+		}
+
+		gh.SetHandler(func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path == fmt.Sprintf("/repos/%s/pulls/%d", repo, prNum404) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, `{"message":"PR gone"}`)
+				return true
+			}
+			if r.URL.Path == "/repos/"+deletedRepo+"/installation" {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+				return true
+			}
+			return false
+		})
+
+		var out prUnfObs
+		r4NativeWaitUntil(t, 20*time.Second, role+" both delivery_pull_requests.unfetchable_reason rows recorded", func() bool {
+			var r1, r2 *string
+			err1 := eph.Stack.Pool.QueryRow(context.Background(),
+				`SELECT unfetchable_reason FROM delivery_pull_requests WHERE repo = $1 AND number = $2`,
+				repo, prNum404).Scan(&r1)
+			err2 := eph.Stack.Pool.QueryRow(context.Background(),
+				`SELECT unfetchable_reason FROM delivery_pull_requests WHERE repo = $1 AND number = $2`,
+				deletedRepo, prNumNoInst).Scan(&r2)
+			if err1 == nil && err2 == nil && r1 != nil && *r1 != "" && r2 != nil && *r2 != "" {
+				out.reason404 = *r1
+				out.reasonNoInst = *r2
+				return true
+			}
+			return false
+		})
+
+		now := time.Now().UTC()
+		tlAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+			Method:     http.MethodGet,
+			Path:       fmt.Sprintf("/api/v1/delivery/timeline?from=%s&to=%s", now.Add(-24*time.Hour).Format(time.RFC3339), now.Add(time.Hour).Format(time.RFC3339)),
+			Credential: credPersonalPerson,
+			UserAgent:  h.nextUserAgent("d16-pr-tl-" + role),
+		})
+		if tlAns.status != http.StatusOK {
+			t.Fatalf("%s GET /api/v1/delivery/timeline status=%d", role, tlAns.status)
+		}
+		var tlResp struct {
+			PRs []struct {
+				Repo              string  `json:"repo"`
+				Number            int     `json:"number"`
+				UnfetchableReason *string `json:"unfetchable_reason"`
+			} `json:"prs"`
+		}
+		if err := json.Unmarshal(tlAns.body, &tlResp); err != nil {
+			t.Fatalf("%s decode timeline response: %v", role, err)
+		}
+		for _, pr := range tlResp.PRs {
+			if pr.Repo == repo && pr.Number == prNum404 && pr.UnfetchableReason != nil {
+				out.apiReason404 = *pr.UnfetchableReason
+			}
+			if pr.Repo == deletedRepo && pr.Number == prNumNoInst && pr.UnfetchableReason != nil {
+				out.apiReasonNoIns = *pr.UnfetchableReason
+			}
+		}
+		if out.apiReason404 == "" || out.apiReasonNoIns == "" {
+			t.Fatalf("%s timeline missing unfetchable_reason for seeded PRs (404=%q noInst=%q)", role, out.apiReason404, out.apiReasonNoIns)
+		}
+		return out
+	}
+
+	var wOut, bOut prUnfObs
+	if h.Inputs.Mode == idRefModeComplete {
+		wOut = observe(t, "W", h.Inputs.Warning)
+		bOut = observe(t, "B", h.Inputs.Base)
+	}
+	hOut := observe(t, "H", h.Inputs.Head)
+	if hOut.reason404 == "" || hOut.reasonNoInst == "" {
+		t.Fatalf("H delivery_pull_requests.unfetchable_reason empty")
+	}
+	if hOut.apiReason404 != hOut.reason404 || hOut.apiReasonNoIns != hOut.reasonNoInst {
+		t.Errorf("H timeline API UnfetchableReason did not match stored delivery_pull_requests.unfetchable_reason")
+	}
+	if h.Inputs.Mode == idRefModeComplete {
+		wObs := r4Observation{
+			Role: "W",
+			Tables: map[string][]r4TableRow{
+				"delivery_pull_requests": {
+					{Key: "pr=404", Columns: map[string]any{"db_reason": wOut.reason404, "api_reason": wOut.apiReason404}},
+					{Key: "pr=no_inst", Columns: map[string]any{"db_reason": wOut.reasonNoInst, "api_reason": wOut.apiReasonNoIns}},
+				},
+			},
+		}
+		r4NativeAssertCompareTriple(t, "r4/github/pr-unfetchable-unchanged", &wObs,
+			r4Observation{
+				Role: "B",
+				Tables: map[string][]r4TableRow{
+					"delivery_pull_requests": {
+						{Key: "pr=404", Columns: map[string]any{"db_reason": bOut.reason404, "api_reason": bOut.apiReason404}},
+						{Key: "pr=no_inst", Columns: map[string]any{"db_reason": bOut.reasonNoInst, "api_reason": bOut.apiReasonNoIns}},
+					},
+				},
+			},
+			r4Observation{
+				Role: "H",
+				Tables: map[string][]r4TableRow{
+					"delivery_pull_requests": {
+						{Key: "pr=404", Columns: map[string]any{"db_reason": hOut.reason404, "api_reason": hOut.apiReason404}},
+						{Key: "pr=no_inst", Columns: map[string]any{"db_reason": hOut.reasonNoInst, "api_reason": hOut.apiReasonNoIns}},
+					},
+				},
+			},
+			r4ComparisonConfig{}, r4ComparisonConfig{})
+	}
+}

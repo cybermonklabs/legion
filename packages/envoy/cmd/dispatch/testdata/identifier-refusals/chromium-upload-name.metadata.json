@@ -1,0 +1,54 @@
+{
+  "source_commit": "ad08587431506ee51b3c8ec114654cde1a4d32a4",
+  "source_baseline": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+  "chromium_version": "156.0.8078.80",
+  "bun_version": "1.4.4",
+  "command": "bunx playwright test --config e2e/playwright.config.ts --project=stub --workers=1 --retries=0 e2e/capture-clients.stub.e2e.ts",
+  "operation": {
+    "input": "page.getByLabel('Upload artifact').setInputFiles(path)",
+    "path": "<testInfo.outputPath(synthetic-lone-cr-filename)>",
+    "confirmation": "page.getByRole('button', { exact: true, name: 'Upload' }).click()",
+    "capture": "page.route + request.postDataBuffer() followed by route.continue() to loopback HTTP capture server",
+    "note": "Chromium CDP request.postDataBuffer() omits disk-backed File payload bytes (0 bytes); the loopback HTTP endpoint receives Chromium's complete wire multipart body",
+    "hand_built_form_data": false
+  },
+  "fixture": "chromium-upload-name.multipart",
+  "raw_byte_sha256": "1831e054042d5d389860e7aff804f68e59661ba1796489e5508a17d38115d1a6",
+  "raw_byte_length": 330,
+  "content_type": "multipart/form-data; boundary=----WebKitFormBoundaryuSoKtVkryla6Brqu",
+  "expected_parsed_shape": {
+    "fields": [
+      "name",
+      "file"
+    ],
+    "name_sha256": "346e7c6eee616a9d603cb45ffffa2b0e01707ef2ba82c9bd02c319d0b0512de5",
+    "name_cr_count": 1,
+    "name_crlf_count": 1,
+    "name_has_lone_cr": false,
+    "file_bytes": 28,
+    "file_sha256": "9aab026021b3379b1d763d791e9e95dba40367ff75efc173a567773858c762ec",
+    "input_file_sha256": "9aab026021b3379b1d763d791e9e95dba40367ff75efc173a567773858c762ec",
+    "file_bytes_complete": true,
+    "filename_sha256": "827dc735344177dbaca9a22fa9d9cdfc8d1bdbf377e52c3afe9c99774aafb138",
+    "raw_wire_filename_has_percent_0D": true,
+    "file_content_type": "text/plain"
+  },
+  "cdp_post_data_buffer": {
+    "bytes": 302,
+    "sha256": "7c82387b24c35f803f11495bb913d34323353796f28de2f178452e80ff574cd4",
+    "content_type_equal": true,
+    "name_sha256_equal": true,
+    "file_bytes": 0
+  },
+  "input_filename_sha256": "827dc735344177dbaca9a22fa9d9cdfc8d1bdbf377e52c3afe9c99774aafb138",
+  "picked_filename_sha256": "827dc735344177dbaca9a22fa9d9cdfc8d1bdbf377e52c3afe9c99774aafb138",
+  "upload_attempts": 1,
+  "wrong_input_refused_before_upload": true,
+  "recording": "e2e/__recordings__/stub/project/an-issue-s-artifacts-tab-lists-its-reference-closure-and-a-document-page-lists-its-referrers-pr.har",
+  "recording_sha256": "b6a267f8868f0f6df3ccff426e821966ace475b1ed567d944b72b221196b470f",
+  "server_decision_observed": false,
+  "capture_evidence": {
+    "run_id": "20261213T165931Z-ad0858743150-33cd",
+    "object": "out/legion/20261213T165931Z-ad0858743150-33cd/artifacts.tar.gz"
+  }
+}
