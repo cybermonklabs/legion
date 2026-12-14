@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -223,6 +224,69 @@ func closedSampleGaps(samples []closedSnapshot, from, through time.Time) []strin
 		}
 	}
 	return unknown
+}
+
+// closedGapRecords records the gaps closedSampleGaps judges in from..through: each pair of
+// consecutive samples that reaches into it and is more than raceSampleBound apart or holds a failed
+// sample, where a gap runs from one sample's At, taken before its query, to the next's. When the
+// samples do not cover from..through, closedSampleGaps judges no pair, and the record is the open
+// gap at the uncovered end.
+func closedGapRecords(samples []closedSnapshot, from, through time.Time) sampleGaps {
+	var g sampleGaps
+	switch {
+	case len(samples) == 0 || from.IsZero() || through.IsZero():
+		g.Open = &sampleGap{Monitor: "closed", Start: from, End: through, Open: "no samples, or no window to judge"}
+		return g
+	case samples[0].At.After(from):
+		g.Open = &sampleGap{Monitor: "closed", Start: from, End: samples[0].At, Open: "no sample at or before the window's start", PhaseAtEnd: closedPhase(samples[0])}
+		return g
+	case samples[len(samples)-1].At.Before(through):
+		last := samples[len(samples)-1]
+		g.Open = &sampleGap{Monitor: "closed", Start: last.At, Open: "the monitor's last sample is before the window's end, " + through.Format(time.RFC3339Nano), PhaseAtStart: closedPhase(last)}
+		return g
+	}
+	for i := 1; i < len(samples); i++ {
+		previous, s := samples[i-1], samples[i]
+		if s.At.Before(from) || previous.At.After(through) {
+			continue
+		}
+		gap := s.At.Sub(previous.At)
+		if gap > nearMissGap {
+			g.NearMisses++
+		}
+		if gap > raceSampleBound || previous.Error || s.Error {
+			g.keep(closedGap(previous, s))
+		}
+	}
+	return g
+}
+
+// closedGap is the record of the gap between two consecutive closed-set samples.
+func closedGap(previous, s closedSnapshot) sampleGap {
+	gap := s.At.Sub(previous.At)
+	q := previous.clock
+	r := sampleGap{Monitor: "closed", Start: previous.At, End: s.At, Milliseconds: milliseconds(gap),
+		PhaseAtStart: closedPhase(previous), PhaseAtEnd: closedPhase(s), Split: splitOf(gap, s.At.Sub(q.read), q)}
+	for _, sample := range []closedSnapshot{previous, s} {
+		if sample.Error {
+			r.FailedSamples = append(r.FailedSamples, failedSample{Sent: sample.At, Milliseconds: milliseconds(sample.clock.read.Sub(sample.At)), Error: sample.clock.failure})
+		}
+	}
+	driver := driverDeltas{counterDeltas: q.driver.cgroup.deltas(s.clock.driver.cgroup)}
+	driver.addRuntime(s.clock.driver.runtime)
+	postgres := q.server.deltas(s.clock.server)
+	r.Driver, r.Postgres = &driver, &postgres
+	return r
+}
+
+// closedPhase is whether a closed-set build or cleanup statement ran in a sample.
+func closedPhase(s closedSnapshot) string {
+	for _, b := range s.Sessions {
+		if b.Build {
+			return "closed-set-build-or-cleanup"
+		}
+	}
+	return "no-closed-set-build-or-cleanup"
 }
 
 // closedBootObservation is the held head boot: its first closed-set build or cleanup statement, its
@@ -546,5 +610,49 @@ func TestClosedIdleRetryRequiresARefusedTryAndRejectsABlockingHold(t *testing.T)
 				t.Errorf("closed-set-idle-retry = %s, want %s; failed %q unknown %q absent %q", got, c.want, failed, unknown, absent)
 			}
 		})
+	}
+}
+
+// A closed-set gap runs from one sample's send to the next's, so its query is the one sent at its
+// start and its tick to send runs from that query's answer to the next send. Only pairs in the
+// judged window count, a failed sample on either side included, and an uncovered window is one
+// open record.
+func TestClosedGapRecordsSplitFromOneSendToTheNext(t *testing.T) {
+	t.Parallel()
+	at := time.Unix(4000, 0)
+	ms := func(n int) time.Time { return at.Add(time.Duration(n) * time.Millisecond) }
+	snapshot := func(sent int, build bool) closedSnapshot {
+		c := clockAt(ms(sent + 10))
+		s := closedSnapshot{At: ms(sent), clock: c}
+		if build {
+			s.Sessions = []closedBackend{{Build: true}}
+		}
+		return s
+	}
+	failed := snapshot(330, false)
+	failed.Error, failed.clock.failure = true, "ERROR: canceling statement due to user request (SQLSTATE 57014)"
+	samples := []closedSnapshot{snapshot(0, false), snapshot(20, true), snapshot(170, true), snapshot(190, false), failed, snapshot(350, false)}
+	got := closedGapRecords(samples, ms(10), ms(340))
+	if len(got.Records) != 3 || got.Unkept != 0 || got.Open != nil || got.NearMisses != 2 {
+		t.Fatalf("closed gaps = %+v; want the 150 ms gap, the 140 ms gap the failed sample ends, and the gap it starts", got)
+	}
+	first := got.Records[0]
+	want := &gapSplit{TickToSendMS: 140, SendToServerMS: new(1.0), ServerMS: new(6.0), BindToStatementMS: new(1.0), ReturnMS: new(3.0), Known: true}
+	if first.Milliseconds != 150 || !first.Start.Equal(ms(20)) || first.PhaseAtStart != "closed-set-build-or-cleanup" || !reflect.DeepEqual(first.Split, want) {
+		t.Errorf("the 150 ms gap = %+v with split %+v; want its query sent at its start and %+v", first, first.Split, want)
+	}
+	for _, r := range got.Records[1:] {
+		if len(r.FailedSamples) != 1 || r.FailedSamples[0].Error != failed.clock.failure {
+			t.Errorf("a gap beside the failed sample = %+v; want the failure's error", r)
+		}
+	}
+	if gaps := closedSampleGaps(samples, ms(10), ms(340)); len(gaps) == 0 {
+		t.Errorf("closedSampleGaps judged the recorded gaps covered")
+	}
+	if inside := closedGapRecords(samples, ms(200), ms(320)); len(inside.Records) != 1 || !inside.Records[0].Start.Equal(ms(190)) {
+		t.Errorf("the window 200..320 ms recorded %+v; want only the gap that reaches into it", inside.Records)
+	}
+	if open := closedGapRecords(samples, ms(10), ms(400)).Open; open == nil || !open.Start.Equal(ms(350)) {
+		t.Errorf("a window past the last sample recorded open gap %+v; want one from the last sample", open)
 	}
 }
