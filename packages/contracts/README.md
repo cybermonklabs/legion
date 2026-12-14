@@ -81,6 +81,7 @@ An invalid format or supported body throws a malformed-body error.
 A higher format throws `UnsupportedEnvelopeFormatError`, whose `format` tells the caller which reader it needs.
 Supported delivered envelopes still ignore unknown keys, including keys nested in `sender`.
 The Go twins, `DecodeEnvelope` and `UnsupportedEnvelopeFormatError`, are generated independently into `listenerwire` and `listenerwire/native` so neither imports the other.
+Go's typed JSON readers take `format` only by that exact key, leave case variants as unknown fields, and still encode the lowercase field when it is set.
 `EnvelopeSchema` and its inferred TypeScript type come from the same schema; no handwritten envelope validator remains.
 
 `statedSender(body)` and `native.StatedSender(body)` return `sender.session_id`, unchanged, only from a supported envelope as the generated `EnvelopeSchema` reads it.

@@ -86,7 +86,9 @@ body: |-
   `DecodeEnvelope` and its envelope types are schema-generated in both `listenerwire` and
   `listenerwire/native`, without a runtime import between them. They read optional `format`
   first, default absence to 1, and distinguish `UnsupportedEnvelopeFormatError` from malformed
-  supported bodies while ignoring unknown delivered fields. `StatedSender` reads the sender by the
+  supported bodies while ignoring unknown delivered fields.
+  Typed JSON readers ignore case variants of `format` and retain the lowercase field on output.
+  `StatedSender` reads the sender by the
   TypeScript `EnvelopeSchema`'s rules from the raw fields, never a typed `Envelope`, so it agrees
   with `statedSender` on zero, white space, numeric spellings and bounds, key case, repeated keys,
   reply values and text that is not UTF-8; `SourcePublicationID` falls back to the source position

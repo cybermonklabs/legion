@@ -212,7 +212,8 @@ export function listRead(param: string, value: string): (url: URL) => boolean {
   return (url) => url.pathname === "/api/v1/issues" && url.searchParams.get(param) === value;
 }
 
-/** The Inbox's read, `GET /api/v1/inbox`. */
+/** The Inbox's read, `GET /api/v1/inbox`, which only the Inbox page and its drawer send: the
+ *  number on the Inbox entry is the count reads' (`web/src/features/inbox/useInboxCount.ts`). */
 export const inboxRead = (url: URL): boolean => url.pathname === "/api/v1/inbox";
 
 /** Whether one of `reads` was sent at or after `since` and has been answered. */

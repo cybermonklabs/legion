@@ -25,7 +25,8 @@ It has no release of its own: the plugins inline it in their bundles.
 
 - `src/dispatch-http.ts`: the Dispatch HTTP client (`DispatchClient`).
 
-- `src/dispatch-command.ts`: the `dispatch` command's surface, one command per Dispatch tool spec and one flag per field, all derived from each spec's JSON schema; `bin/dispatch.ts` is the command's entry.
+- `src/dispatch-command.ts`: the `dispatch` command's surface, with flags and one-word command names derived from each Dispatch tool spec's JSON schema, and multiword names from `MULTI_WORD_COMMANDS`.
+  `bin/dispatch.ts` is the command's entry.
 
 - `src/session-answers.ts`: the list of what people wrote to a session in the last 72 hours, which every host carries on each model request.
 
@@ -40,7 +41,8 @@ It has no release of its own: the plugins inline it in their bundles.
 - NATS connections use nats.js v3's `@nats-io/transport-node` and `@nats-io/nats-core`; JetStream operations use `@nats-io/jetstream`.
   `@nats-io/kv` is a test-only dependency: a native session writes its permitted keys through their subjects rather than opening the store account's bucket.
 
-- Since every surface of the `dispatch` command comes from a spec, a new Dispatch tool or field needs no edit to `src/dispatch-command.ts`: its shape is a change to `packages/contracts`.
+- A new field or one-word Dispatch command needs no edit to `src/dispatch-command.ts`: its shape is a change to `packages/contracts`.
+  A command whose name has more than one word takes its words from `MULTI_WORD_COMMANDS` in `src/dispatch-command.ts`.
 
 ## Component notes
 

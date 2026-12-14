@@ -385,6 +385,10 @@ export const natsStandInConnect = async (options: {
   readonly authenticator?: unknown;
 }) => {
   const { name, servers, authenticator } = options;
+  // The row this connection is the work of: the one running when the dial starts, read before any
+  // await. A session that an unscoped row boots carries no row scope into its later callbacks, so a
+  // check read at each late call would take the row running then as its own.
+  const sameRow = rowCheck();
   // A CONNECT asks the authenticator for its credential over the server's nonce, as nats.js does
   // at every connect and reconnect.
   const connectWith = (nonce: string) => {
@@ -398,7 +402,7 @@ export const natsStandInConnect = async (options: {
   // real server) and is not counted among that row's connections. A dial parked by `heldConnect`
   // is asked again when it comes back: the row that started it can have ended while it waited, and
   // what it does from here is the new row's state.
-  let late = fromEndedRow();
+  let late = !sameRow();
   if (!late) {
     if (natsState.failConnects > 0) {
       natsState.failConnects -= 1;
@@ -410,7 +414,7 @@ export const natsStandInConnect = async (options: {
     // Parked only where a test asks for it: every other connect answers at once.
     if (natsState.heldConnect !== undefined) {
       await natsState.heldConnect;
-      late = fromEndedRow();
+      late = !sameRow();
     }
     if (!late && natsState.realConnect) {
       return realConnect(options as unknown as Parameters<typeof realConnect>[0]);
@@ -424,7 +428,7 @@ export const natsStandInConnect = async (options: {
     closed: () => ended.promise,
     close: async () => {
       closed = true;
-      if (fromEndedRow()) {
+      if (!sameRow()) {
         ended.resolve(undefined);
         return;
       }
@@ -432,17 +436,19 @@ export const natsStandInConnect = async (options: {
       ended.resolve(natsState.closeError);
     },
     drain: async () => {
-      if (fromEndedRow()) return;
+      if (!sameRow()) return;
       natsState.drainStarted = true;
       if (natsState.drainHangs) await Promise.withResolvers<never>().promise;
     },
     // nats.js's client-initiated reconnect: the connection drops and comes back with a CONNECT of
     // its own, which every reader of its status hears of once it is back.
     reconnect: async () => {
-      if (fromEndedRow()) return;
+      if (!sameRow()) return;
       natsState.timeline.push("reconnect");
       connectWith("stand-in-nonce-again");
-      setTimeout(() => pushNatsStatus("reconnect"), 0);
+      setTimeout(() => {
+        if (sameRow()) pushNatsStatus("reconnect");
+      }, 0);
     },
     // An async iterable of the connection's status events, which a test feeds through
     // `pushNatsStatus`; it ends once the connection is closed.
@@ -455,7 +461,7 @@ export const natsStandInConnect = async (options: {
         wake = undefined;
       };
       // An ended row's reader hears nothing of the running row's status pushes.
-      if (!fromEndedRow()) natsState.statusReaders.push(reader);
+      if (sameRow()) natsState.statusReaders.push(reader);
       return {
         [Symbol.asyncIterator]: () => ({
           next: async (): Promise<IteratorResult<Status>> => {
@@ -478,11 +484,11 @@ export const natsStandInConnect = async (options: {
       // An ended row's late flush takes nothing the running row armed: no failure, no hold. A
       // flush parked by `heldFlush` is asked again when it comes back, because the row that
       // started it can have ended while it waited.
-      if (fromEndedRow()) return;
+      if (!sameRow()) return;
       natsState.flushes.push([...natsState.subscriptions.keys()]);
       if (natsState.heldFlush !== undefined) {
         await natsState.heldFlush;
-        if (fromEndedRow()) return;
+        if (!sameRow()) return;
       }
       const failing = natsState.failFlushOnSubject;
       if (failing !== undefined && natsState.controls.has(failing)) {
@@ -492,14 +498,14 @@ export const natsStandInConnect = async (options: {
       }
     },
     publish: (subject: string, data?: Uint8Array) => {
-      if (fromEndedRow()) return;
+      if (!sameRow()) return;
       natsState.published.push({ subject, data });
       natsState.onPublish?.(subject);
     },
     subscribe: (topic: string) => {
       // An ended row's late subscribe takes nothing: not the failure the row running now armed,
       // and no place in that row's timeline or subscriptions.
-      if (fromEndedRow()) return endedRowSubscription();
+      if (!sameRow()) return endedRowSubscription();
       natsState.timeline.push(`subscribe ${topic}`);
       if (natsState.failSubscribes > 0) {
         natsState.failSubscribes -= 1;

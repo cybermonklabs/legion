@@ -379,7 +379,11 @@ function wordField<T extends string>(
 }
 
 function timeField(what: string, key: string, value: unknown): string {
-  if (typeof value !== "string" || value === GO_ZERO_TIME || !parseCanonicalTime(value)) {
+  if (
+    typeof value !== "string" ||
+    value === GO_ZERO_TIME ||
+    parseCanonicalTime(value) === undefined
+  ) {
     refuse(what, `${key} is not a canonical RFC 3339 time in UTC`);
   }
   return value;

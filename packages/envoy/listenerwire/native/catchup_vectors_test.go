@@ -339,6 +339,8 @@ func TestInheritedReadVectors(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a chain whose whole answer is one byte past the budget leaves its last entry to the next page",
+		inheritedReadPageOneBytePastTheBudget)
 }
 
 // TestInheritedReadFrameAcceptanceVectors isolates mailbox coverage from the request id and kind.
@@ -537,5 +539,45 @@ func TestCatchupAnswerRestoredThroughVectors(t *testing.T) {
 				t.Fatalf("restore boundary bytes = %s (%v), want %s", encoded, err, raw)
 			}
 		})
+	}
+}
+
+// inheritedReadPageOneBytePastTheBudget holds the page to R5's stored-read page budget itself: a
+// chain whose whole answer is one byte past the budget leaves its last entry to the next page.
+func inheritedReadPageOneBytePastTheBudget(t *testing.T) {
+	const sourceLimit = 87197
+	const request = "0f1e2d3c4b5a69788796a5b4c3d2e1f0"
+	budget, err := native.StoredReadPageBudgetBytes(sourceLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := func(covered []native.PredecessorSeq) int64 {
+		raw, err := native.EncodeInheritedReadAnswer(native.InheritedReadAnswer{Request: request, Covered: covered})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return int64(len(raw))
+	}
+	entry := func(i, length int) native.PredecessorSeq {
+		prefix := "ses_" + strconv.Itoa(i) + "_"
+		return native.PredecessorSeq{Session: prefix + strings.Repeat("x", length-len(prefix)), LastSeq: 1}
+	}
+	var chain []native.PredecessorSeq
+	for size(append(slices.Clip(chain), entry(len(chain), native.NativeSessionIDMaxBytes))) <= budget+1 {
+		chain = append(chain, entry(len(chain), native.NativeSessionIDMaxBytes))
+	}
+	last := entry(len(chain), 16)
+	last = entry(len(chain), 16+int(budget+1-size(append(slices.Clip(chain), last))))
+	chain = append(chain, last)
+	if size(chain) != budget+1 {
+		t.Fatalf("the whole chain's answer is %d bytes, want %d", size(chain), budget+1)
+	}
+	built, err := native.BuildInheritedReadAnswer(request, chain, sourceLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := native.EncodeInheritedReadAnswer(built); err != nil || int64(len(raw)) > budget ||
+		len(built.Covered) != len(chain)-1 || built.Next != last.Session {
+		t.Fatalf("page covers %d of %d predecessors in %d bytes (%v), want %d within %d bytes", len(built.Covered), len(chain), len(raw), err, len(chain)-1, budget)
 	}
 }

@@ -309,4 +309,11 @@ test("the largest legal committed, open and activated states fit their exported 
   ] as const) {
     expect(() => encodeEnvoyTransfer(over as EnvoyTransferCommitted), name).toThrow(/^transfer/);
   }
+  // A value of ENVOY_TRANSFER_MAX_BYTES, the largest legal activated state padded with the white
+  // space JSON allows, decodes, and one byte more is refused, as the Go twin's round trip holds.
+  const activated = encodeEnvoyTransfer({ ...committed, state: "activated", role_cut: cut });
+  const padded = activated + " ".repeat(ENVOY_TRANSFER_MAX_BYTES - utf8Bytes(activated));
+  expect(utf8Bytes(padded)).toBe(ENVOY_TRANSFER_MAX_BYTES);
+  expect(decodeEnvoyTransfer(padded)).toEqual(decodeEnvoyTransfer(activated));
+  expect(() => decodeEnvoyTransfer(`${padded} `)).toThrow(/^transfer/);
 });

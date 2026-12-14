@@ -29,6 +29,7 @@ import (
 //     revision its write answered and a stored time between the moments around that write;
 //   - a key whose last entry is a delete or a purge marker holds no entry, and a session whose one
 //     key's last entry is the delete a stopped StopIf wrote reads absent;
+//   - a session id at the native session-id bound reads its entry, and one a byte past it is refused;
 //   - a key that is no presence key of the session is refused, not read as some instance's;
 //   - the user's put and delete of a key are each refused naming the key's subject, and the key
 //     keeps its entry;
@@ -87,6 +88,23 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 			entry.StoredAt = time.Time{}
 			require.Equal(t, w.entry, entry, "the entries in the order the bucket stored them")
 		}
+	})
+
+	t.Run("a session id at the native session-id bound reads its entry, and one a byte past it is refused", func(t *testing.T) {
+		sid := "ses_" + strings.Repeat("b", native.NativeSessionIDMaxBytes-len("ses_"))
+		first, _, _ := instanceVectors(t)
+		record := first.record(t)
+		record.SessionID = sid
+		revision, err := presence.Write(ctx, r.conn, sid, record)
+		require.NoError(t, err)
+		session, err := readGranted(t, reader, errs, sid)
+		require.NoError(t, err, "the read of a session id of %d bytes", len(sid))
+		require.True(t, session.Present)
+		require.Len(t, session.Entries, 1)
+		require.Equal(t, revision, session.Entries[0].Revision)
+		_, err = readGranted(t, reader, errs, sid+"b")
+		var refused *presence.Refused
+		require.ErrorAs(t, err, &refused, "the read of a session id of %d bytes", len(sid)+1)
 	})
 
 	t.Run("a delete or purge marker is no entry", func(t *testing.T) {

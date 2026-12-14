@@ -5,6 +5,7 @@ import {
   advanceRowGeneration,
   natsStandInConnect,
   natsState,
+  pushNatsStatus,
   resetNatsStandIn,
   rowGeneration,
   runInRow,
@@ -118,6 +119,55 @@ test("a flush parked before its row ended leaves the failure the next row armed 
     expect(natsState.failFlushOnSubject).toBeUndefined();
   } finally {
     parked.resolve();
+    resetNatsStandIn();
+    advanceRowGeneration();
+  }
+});
+
+test("an ended row's connection publishes nothing into the next row, with or without that row's scope", async () => {
+  advanceRowGeneration();
+  resetNatsStandIn();
+  try {
+    // Dialled with no row scope around it, as a session that `extensions/envoy.test.ts` boots.
+    const ended = await natsStandInConnect({ name: "ended-row", servers });
+
+    advanceRowGeneration();
+    const current = rowGeneration;
+    const heard: string[] = [];
+    natsState.onPublish = (subject) => heard.push(subject);
+
+    ended.publish("ended.unscoped");
+    runInRow(current, () => ended.publish("ended.in-the-current-row"));
+    const own = await natsStandInConnect({ name: "current-row", servers });
+    own.publish("current.unexpected");
+
+    // The current row's own publish stays in view, expected or not.
+    expect(heard).toEqual(["current.unexpected"]);
+    expect(natsState.published.map(({ subject }) => subject)).toEqual(["current.unexpected"]);
+  } finally {
+    resetNatsStandIn();
+    advanceRowGeneration();
+  }
+});
+
+test("a reconnect of an ended row tells the next row's status readers nothing", async () => {
+  advanceRowGeneration();
+  resetNatsStandIn();
+  try {
+    const ended = await natsStandInConnect({ name: "ended-row", servers });
+    // The reconnect runs while its row is the current one; its status push waits on a timer.
+    await ended.reconnect();
+
+    advanceRowGeneration();
+    const own = await natsStandInConnect({ name: "current-row", servers });
+    const statuses = own.status()[Symbol.asyncIterator]();
+    // A timer set now runs after the reconnect's, which was set first with the same delay.
+    await new Promise((settled) => setTimeout(settled, 0));
+    // The ended row's reconnect pushes `reconnect`; this row's own push is the other status kind.
+    pushNatsStatus("disconnect");
+
+    expect((await statuses.next()).value).toEqual({ type: "disconnect", server: "stand-in" });
+  } finally {
     resetNatsStandIn();
     advanceRowGeneration();
   }
