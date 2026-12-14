@@ -8,12 +8,19 @@
 //
 // # Conventions
 //
-// Every list is a slice sorted by its key, and no map appears in a state, an event or an effect.
-// The zero value of every field is its empty value: "" no text, 0 no number or no time, false no.
-// Step returns nil for every list it empties. Time is the runner's monotone time in milliseconds,
-// carried by each event and never read; every event's At is above 0, so a Completed time of 0 reads
-// as not completed. An effect's id is minted from the state: LastEffect is the id of the last effect
-// minted, the next effect takes LastEffect+1, and 0 names no effect.
+// Every number is an int64. Every list is a slice sorted by its key, and no map appears in a state,
+// an event or an effect. The zero value of every field is its empty value: "" no text, 0 no number
+// or no time, false no. Step returns nil for every list it empties. Time (core.Time) is the runner's
+// monotone time in milliseconds, carried by each event and never read; every event's At is above 0,
+// so a Completed time of 0 reads as not completed. An effect's id (core.EffectID) is minted from the
+// state: LastEffect is the id of the last effect minted, the next effect takes LastEffect+1, and 0
+// names no effect.
+//
+// The core holds no deadline and no Limits. It tells the composed step of the waits it begins and
+// ends through three effects alone, open, close and moot (core.Open, core.Close, core.Moot); the
+// composed step holds the obligation table, the deadlines it computes from the core.Bound an open
+// names, and every notice of a wait past its work point. Every open of this core names its work
+// limit by its Bound, so its Until is 0.
 //
 // # State
 //
@@ -45,8 +52,8 @@
 //     DecisionHead it was given at, and the retro's Rating with its Reason.
 //   - Applied, by Key: each report key applied, with the report body it was applied with. The
 //     runner may load only the entry of the event's key: Step reads no other.
-//   - Owed, by Effect: each task owed to a claim and not yet delivered: the effect that owed it, the
-//     Claim, the Task, the Place and the Entry.
+//   - Owed, by Effect: each task owed to a claim whose wait is open: the effect that owed it (also
+//     its obligation's episode), the Claim, and the Task, Place, Role and Entry of the run it is for.
 //   - LastEffect.
 //
 // No field lives only in memory.
@@ -81,15 +88,27 @@
 //   - stop: a task stopped, or a report met its stop: Notice tells To (the Owner) of Kind
 //     "task-stopped" or "late-report" why, naming the Task and Place.
 //   - notice: Notice tells To of Kind "pull-request-at-another-head" or "review-stuck" why.
+//   - open: Open tells the composed step a wait began: Kind "step" for an owed task, Subject
+//     "<issue>/<task>/<place>/<role>/<entry>" of the run it is for, Episode the owe effect's id,
+//     Owner the issue's Owner, WorkLimit core.DeliverBound; or Kind "notice" for the notice of a stop
+//     that a failed step made, Subject "<issue>/<task>", Episode the stop effect's id, Owner the
+//     issue's Owner, WorkLimit core.NoticeBound. Until is 0. Each owe effect is followed by its open,
+//     and that stop by its open.
+//   - close: Close tells the composed step an owed task's wait ended in its work: Outcome
+//     "delivered" (its delivery was applied) or "advanced" (its step's report was taken first).
+//   - moot: Moot tells the composed step an owed task's wait was withdrawn: By "task stopped" (a
+//     failed step stopped its task) or "entry superseded" (its place was entered again).
 //   - refuse: the caller is answered Refuse: Status, Code and Words.
 //
-// A report already applied with the same body has no effect: the runner answers it
-// HANDOFF_ALREADY_RECORDED (Recorded).
+// Within one step the effects come in this order: closes, then moots, then what the step owes or
+// tells with its opens, then the answer to the caller, where there is one. A report already applied
+// with the same body has no effect: the runner answers it HANDOFF_ALREADY_RECORDED (Recorded).
 //
 // # Rules of Step
 //
-// Delivered drops the owed task of its Effect and emits nothing. Restart changes nothing and emits
-// nothing: no field lives only in memory, and the runner carries the effects it committed.
+// Delivered closes, as delivered, the wait of the owed task its Effect owed, and drops it; an
+// Effect no owed task holds changes nothing. Restart changes nothing and emits nothing: no field
+// lives only in memory, and the runner carries the effects it committed.
 //
 // A Report r at time t is judged by the first of these rules that answers. A refusal marked spent
 // adds (r.Key, r.Body) to Applied, so the same report again is already recorded; an unspent one does
@@ -120,8 +139,8 @@
 //     b. r.Entry is above entry's: refuse 409 HANDOFF_STALE_ENTRY (an entry no task carried);
 //     unspent.
 //     c. at ends with no handoff record, or entry was raised by a move back, or r.Commit is ""
-//     or is not PullRequest.Head: owe_entry of entry to r.Claim, unless Owed already holds that
-//     claim, task, place and entry, then refuse 409 HANDOFF_STALE_ENTRY; unspent.
+//     or is not PullRequest.Head: owe_entry of entry to r.Claim with its open, unless Owed already
+//     holds that claim, task, place and entry, then refuse 409 HANDOFF_STALE_ENTRY; unspent.
 //     Otherwise the report goes on.
 //  9. reported is the phase of r's run: the first run, in Runs' order, of r.Claim and r.Role at
 //     r.Entry where r.Entry is above 0, else the first run of r.Claim of the highest entry, at its
@@ -146,8 +165,9 @@
 //     PLAN_RATING_REQUIRED; any other with a Rating: refuse 400 PLAN_RATING_UNEXPECTED. Unspent.
 //  17. Taken: Applied gains (r.Key, r.Body); row takes r's Claim, Commit, Verdict, Summary, Record,
 //     Version, Body, Session and FailedTasks, Completed t, and the Rating and Reason where r ends the
-//     retro; MovedAt is t. Not current, the merger's report at verifying clears MergerOwed, and
-//     nothing moves. Current, by phase(T):
+//     retro; MovedAt is t; and the wait of a task still owed for entry, the run r reports on, closes
+//     as advanced. Not current, the merger's report at verifying clears MergerOwed, and nothing
+//     moves. Current, by phase(T):
 //     planning and retro move on;
 //     implementing moves on where PullRequest is open or merged, but where GitHubUnread and it is
 //     open at another head than r.Commit, notice (pull-request-at-another-head) to Owner;
@@ -159,12 +179,14 @@
 // To move on: past the last place T is done; otherwise T stands at the next place, which is entered.
 // To return: to place ReturnTo, else to the first step place before T's whose step Implements; T
 // stands there, Pass rises by one, and the place is entered moved back. With no such place T is
-// stopped, StoppedReason says why, and stop (task-stopped, T's place) tells Owner.
+// stopped and StoppedReason says why; every task still owed for T is mooted as task stopped; stop
+// (task-stopped, T's place) tells Owner; and the stop's notice is opened.
 // To enter a place: its role's entry rises to one above the highest that role holds on any run of the
 // issue; a run of the place's role and claim at that entry, given, is kept; that role's row there
 // loses its completion (Commit, Verdict, Summary, Record, Version, Report, Session, Completed,
-// FailedTasks, Decision, DecisionHead, Rating, Reason); and owe_task owes the step's task, carrying
-// the report row now holds, and Owed keeps it.
+// FailedTasks, Decision, DecisionHead, Rating, Reason); every task still owed for that place and role
+// is mooted as entry superseded; and owe_task owes the step's task, carrying the report row now
+// holds, with its open, and Owed keeps it.
 //
 // # Words
 //

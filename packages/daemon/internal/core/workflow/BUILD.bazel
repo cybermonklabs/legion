@@ -10,6 +10,7 @@ go_library(
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/core/workflow",
     visibility = ["//packages/daemon:__subpackages__"],
+    deps = ["//packages/daemon/internal/core"],
 )
 
 go_test(
@@ -21,6 +22,7 @@ go_test(
     embed = [":workflow"],
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/core",
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/record",
