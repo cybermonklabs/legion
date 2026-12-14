@@ -746,15 +746,15 @@ func TestABlockSeenFirstAtItsDocumentsFirstIndexingHasNoMaker(t *testing.T) {
 
 // R12 for a pinned block reference: a pin to a current block carries that block's facts; a pin to
 // a block no current version holds is made as the block was, last changed by the version that
-// removed it, and part of the latest version indexed before that, the last known to hold it.
+// removed it, and part of the latest version known to hold it.
 //
 // Version 3 is one an older build wrote, so each write after it leaves its blocks to the
-// block-index reconciliation, which indexes the owed versions in order. While the index is owed, a
-// pin reads the block as the owed version holds it, as the unpinned read does, never as the earlier
-// index rows leave it: changed where version 4 rewords it, and removed in version 5, part of
-// version 2, the latest indexed then. Once the reconciliation indexes versions 3 to 5, the pin
-// is removed in version 5 and part of version 4, the last version known to hold the block: R6's
-// answer, since the intervening versions the index did not read are read now.
+// block-index reconciliation, which indexes the owed versions in order. While the index is owed,
+// the references read and the lens read of a pin read the block as the owed version holds it, as
+// the unpinned read does, never as the earlier index rows leave it: changed where version 4
+// rewords it, and removed and gone in version 5, part of version 4, whose write's listing holds
+// it. Once the reconciliation indexes versions 3 to 5, both reads answer the same: R6's answer,
+// since the intervening versions the index did not read are read now.
 func TestAPinnedBlockCarriesItsFacts(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -795,34 +795,52 @@ func TestAPinnedBlockCarriesItsFacts(t *testing.T) {
 	requireFacts(t, "the pinned block version 4 rewords", pin, nodeFacts{
 		MadeBy: []string{"user:alice"}, MadeAt: &v1At, ChangedBy: []string{"user:bob"}, ChangedAt: &rewordedAt, Parent: ofSpec, ParentVersion: &reworded.Number,
 	})
+	// lensOn is the lens read's reading of the pinned block (GET /api/v1/lenses?on=).
+	lensOn := func(when string) reasoningEnd {
+		t.Helper()
+		return decodeBody[nodeLenses](t, wantStatus(t, when+", the lens read of the pin to version 2",
+			dispatchRequest(t, handler, http.MethodGet, "/api/v1/lenses?on="+url.QueryEscape(blockRef+"@v2"), nil, "alice"), http.StatusOK)).On
+	}
+	if on := lensOn("while the index owes version 4"); on.Address != blockRef || on.State != graphstore.StateLive {
+		t.Fatalf("while the index owes version 4, the lens read of the pin to version 2 is on %+v, want the current block %s, live", on, blockRef)
+	}
 
 	removed := editIssueDocumentAs(t, handler, issue.Key, "spec", "bob", []map[string]any{{"op": "delete", "block": "ship_it"}})
 	if removed.Number != 5 {
 		t.Fatalf("the deletion is version %d, want 5", removed.Number)
 	}
 	removedAt := versionOf(t, database, spec, removed.Number).CreatedAt
-	requireRemoved := func(when string, lastHeld int) {
+	requireRemoved := func(when string) {
 		t.Helper()
 		pin := readNode(t, handler, blockRef+"@v2")
 		if pin.Pin == nil || pin.Pin.State != "removed" || pin.Pin.RemovedVersion != removed.Number {
 			t.Fatalf("%s, the pin to version 2 = %#v, want removed in version %d", when, pin.Pin, removed.Number)
 		}
 		requireFacts(t, when+", the pin to the removed block", pin, nodeFacts{
-			MadeBy: []string{"user:alice"}, MadeAt: &v1At, ChangedBy: []string{"user:bob"}, ChangedAt: &removedAt, Parent: ofSpec, ParentVersion: &lastHeld,
+			MadeBy: []string{"user:alice"}, MadeAt: &v1At, ChangedBy: []string{"user:bob"}, ChangedAt: &removedAt, Parent: ofSpec, ParentVersion: &reworded.Number,
 		})
 	}
-	requireRemoved("while the index owes version 5", v2.Number)
+	requireRemoved("while the index owes version 5")
+	removedOn := blockRef + "@v" + strconv.Itoa(reworded.Number)
+	owedOn := lensOn("while the index owes version 5")
+	if owedOn.Address != removedOn || owedOn.State != graphstore.StateGone {
+		t.Fatalf("while the index owes version 5, the lens read of the pin to version 2 is on %+v, want %s, gone", owedOn, removedOn)
+	}
 
 	reconcileBlockIndexPass(t, deps)
 	requireIndexedAt(t, database, spec, removed.Number)
-	requireRemoved("once the reconciliation indexes version 5", reworded.Number)
+	requireRemoved("once the reconciliation indexes version 5")
+	if indexedOn := lensOn("once the reconciliation indexes version 5"); indexedOn != owedOn {
+		t.Fatalf("once the reconciliation indexes version 5, the lens read of the pin to version 2 is on %+v, want %+v, as while the index owed it", indexedOn, owedOn)
+	}
 }
 
 // R12 for a pinned reference to a block the index records removed and an owed version holds
-// again: while the index is owed, the pin reads the block as that version holds it, as
-// TestAPinnedBlockCarriesItsFacts' owed reads do, current with that version's text, made as the
-// block was first recorded, last changed by that version and part of it; never removed in the
-// earlier version the index rows record. The reconciliation then records the same facts.
+// again: while the index is owed, the references read and the lens read of the pin read the block
+// as that version holds it, as TestAPinnedBlockCarriesItsFacts' owed reads do, current and live,
+// with that version's text, made as the block was first recorded, last changed by that version
+// and part of it; never removed in the earlier version the index rows record. The reconciliation
+// then records the same.
 func TestAPinnedBlockAnOwedVersionRestoresReadsAsThatVersionHoldsIt(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -850,6 +868,11 @@ func TestAPinnedBlockAnOwedVersionRestoresReadsAsThatVersionHoldsIt(t *testing.T
 	restoredAt := versionOf(t, database, spec, restored.Number).CreatedAt
 	requireRestored := func(when string) {
 		t.Helper()
+		on := decodeBody[nodeLenses](t, wantStatus(t, when+", the lens read of the pin to version 1",
+			dispatchRequest(t, handler, http.MethodGet, "/api/v1/lenses?on="+url.QueryEscape(blockRef+"@v1"), nil, "alice"), http.StatusOK)).On
+		if on.Address != blockRef || on.State != graphstore.StateLive {
+			t.Fatalf("%s, the lens read of the pin to version 1 is on %+v, want the current block %s, live", when, on, blockRef)
+		}
 		pin := readNode(t, handler, blockRef+"@v1")
 		if pin.Pin == nil || pin.Pin.State != "changed" || pin.Text != shipIt("Ship it again.") {
 			t.Fatalf("%s, the pin to version 1 = %#v with text %q, want changed to version 4's text", when, pin.Pin, pin.Text)

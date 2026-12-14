@@ -2158,9 +2158,10 @@ func (f blockFirst) maker() ([]model.Actor, *time.Time, error) {
 // which no current version holds since version removedVersion deleted it, built as loadBlockNodes
 // builds a current block's but with no text or changed version: made as a current block is
 // (blockFirstVersion), last changed by that deletion, with its version's authors and time, part of
-// the document at the latest version a block-aware build indexed below removedVersion, the last
-// one known to hold it (null when none is), and at the state and visibility the store holds for
-// it (storedNode), which the index pass that deleted it stated gone. The caller adds its pin.
+// the document at the latest version below removedVersion known to hold it (null when none is):
+// one a block-aware build indexed, or one whose write's listing holds it while the block index
+// owes that version (document_version_listings), and at the state and visibility the store holds
+// for it (storedNode), which the index pass that deleted it stated gone. The caller adds its pin.
 // Authors that do not decode (storedActors) fail the read.
 func RemovedBlockNode(ctx context.Context, q store.Queryer, document model.GraphNode, nodeID, blockID string, removedVersion int) (model.GraphNode, error) {
 	var first blockFirst
@@ -2172,7 +2173,10 @@ func RemovedBlockNode(ctx context.Context, q store.Queryer, document model.Graph
 	storedJoin, storedColumns := storedNode(BlockNodeKind, "$4")
 	if err := q.QueryRow(ctx, `
 		select `+blockFirstColumns("first")+`, removed.authors, removed.created_at,
-		       `+indexedBelowSQL("b.artifact_id", "$3")+`,
+		       greatest(`+indexedBelowSQL("b.artifact_id", "$3")+`, (
+		           select max(listing.version) from document_version_listings listing
+		           where listing.artifact_id = b.artifact_id and listing.version < $3
+		             and jsonb_path_exists(listing.blocks, '$[*] ? (@.id == $id)', jsonb_build_object('id', b.block_id)))),
 		       `+storedColumns+`
 		from (select $1::uuid as artifact_id, $2::text as block_id) b
 		`+blockFirstVersion("first", "b.artifact_id", "b.block_id")+`

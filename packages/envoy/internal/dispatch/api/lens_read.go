@@ -26,6 +26,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -747,14 +748,14 @@ func lensChildrenBatch(ctx context.Context, q store.Queryer, viewer any, ids []s
 // than a statement for each depth, then their rows in batches (lensWalk.loadChain). Every
 // statement that binds a list of lenses or of registry targets binds at most lensReadBatch of
 // them, so either read answering more sends one such statement for each batch.
-func readLenses(ctx context.Context, q store.Queryer, who model.Actor, address string, wholeChain bool) (nodeLenses, error) {
+func readLenses(ctx context.Context, q store.Queryer, texts *refs.VersionTexts, who model.Actor, address string, wholeChain bool) (nodeLenses, error) {
 	ctx = refs.WithResultNodes(ctx)
 	notFound := errorf(apicode.NotFound, "no node %q", address)
 	kind, id, ok := decodeNodeAddress(address)
 	if !ok || !slices.Contains(lensStandsOnKinds, kind) || (wholeChain && kind != graphstore.KindLens) {
 		return nodeLenses{}, notFound
 	}
-	node, found, err := lensReadNode(ctx, q, who, kind, id, address)
+	node, found, err := lensReadNode(ctx, q, texts, who, kind, id, address)
 	if err != nil {
 		return nodeLenses{}, err
 	}
@@ -763,13 +764,19 @@ func readLenses(ctx context.Context, q store.Queryer, who model.Actor, address s
 	}
 	on := farEndOf(node, address)
 	named := node.Ref
-	if slices.Contains(pinnedKinds, on.kind) {
+	// A pinned block the owed version of its document holds is current there, and named as a
+	// current block is. One that version removed, which no index row records removed yet, is named
+	// at the latest indexed version below the removal, as PinnedParent names a recorded removal.
+	if slices.Contains(pinnedKinds, on.kind) && (node.Pin == nil || node.Pin.State == "removed") {
 		pinned, err := refs.PinnedParent(ctx, q, on.kind, on.id)
 		if err != nil {
 			return nodeLenses{}, err
 		}
-		if pinned != nil {
+		switch {
+		case pinned != nil:
 			named = pinned.Ref
+		case node.Pin != nil && node.ParentVersion != nil:
+			named = node.Ref + "@v" + strconv.Itoa(*node.ParentVersion)
 		}
 	}
 	walk := lensWalk{ctx: ctx, q: q, viewer: refs.VisibilityArg(who), rows: map[string]*lensRow{}, wholeChain: wholeChain}
@@ -915,10 +922,12 @@ var pinnedKinds = refs.PinnedKinds()
 // unpinned block of a document whose block index is owed is read as documentBlockNode reads it:
 // the node of a decision or a reading the store holds, or 409 BLOCK_INDEX_OWED. A pinned one is
 // read as any pinned address is, the block refs.Node finds or else the version it pins
-// (pinnedBlockNode): a pin at the owed version itself, which the index has not recorded, is no
-// node there, as a version with no record of its blocks is, until an index pass records that
-// version.
-func lensReadNode(ctx context.Context, q store.Queryer, who model.Actor, kind, id, address string) (model.GraphNode, bool, error) {
+// (pinnedBlockNode), and, while its document's block index is owed, as the owed version holds it
+// (owedPinOf, through texts): removed in that version where it no longer holds the block, and
+// current where it holds it again. A pin at the owed version itself, which the index has not
+// recorded, is no node there, as a version with no record of its blocks is, until an index pass
+// records that version.
+func lensReadNode(ctx context.Context, q store.Queryer, texts *refs.VersionTexts, who model.Actor, kind, id, address string) (model.GraphNode, bool, error) {
 	if kind == graphstore.KindArtifact {
 		return documentAtAddress(ctx, q, who, id)
 	}
@@ -927,29 +936,38 @@ func lensReadNode(ctx context.Context, q store.Queryer, who model.Actor, kind, i
 		return nodeOf(ctx, q, who, "", kind, id)
 	}
 	node, found, err := refs.Node(ctx, q, who, kind, id, true)
-	if err != nil || found || !slices.Contains(pinnedKinds, kind) {
+	if err != nil || !slices.Contains(pinnedKinds, kind) {
 		return node, found, err
 	}
-	var removed model.GraphNode
+	var owed *owedPin
+	if kind == refs.BlockNodeKind {
+		if owed, err = owedPinOf(ctx, q, texts, who, id, ref.Block); err != nil {
+			return model.GraphNode{}, false, err
+		}
+	}
+	if found && (owed == nil || owed.held) {
+		return node, true, nil
+	}
+	var pinned model.GraphNode
 	if kind == refs.BlockNodeKind {
 		documentKey, _, _ := strings.Cut(id, "#")
 		document, held, readErr := documentAtAddress(ctx, q, who, documentKey)
 		if readErr != nil || !held {
 			return model.GraphNode{}, false, readErr
 		}
-		removed, err = pinnedBlockNode(ctx, q, who, document, node, false, id, ref, nil)
+		pinned, err = pinnedBlockNode(ctx, q, who, document, node, found, id, ref, owed)
 	} else {
 		item, held, readErr := refs.Node(ctx, q, who, ref.Item, ref.ID, true)
 		if readErr != nil || !held {
 			return model.GraphNode{}, false, readErr
 		}
-		removed, err = pinnedItemBlockNode(ctx, q, who, item, node, false, id, ref)
+		pinned, err = pinnedItemBlockNode(ctx, q, who, item, node, false, id, ref)
 	}
 	var refusal *apiError
 	if errors.As(err, &refusal) && refusal.code.V1Status() == http.StatusNotFound {
 		return model.GraphNode{}, false, nil
 	}
-	return removed, err == nil, err
+	return pinned, err == nil, err
 }
 
 // parentAddress is the address of parent, null where there is none or it has none.
@@ -1003,7 +1021,7 @@ func (s *server) answerLenses(w http.ResponseWriter, r *http.Request, address st
 		writeError(w, r, apicode.InvalidQuery, missing)
 		return
 	}
-	answer, err := readLenses(r.Context(), s.deps.Store.Pool, actor.Recorded(), address, wholeChain)
+	answer, err := readLenses(r.Context(), s.deps.Store.Pool, &s.owedVersionTexts, actor.Recorded(), address, wholeChain)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
