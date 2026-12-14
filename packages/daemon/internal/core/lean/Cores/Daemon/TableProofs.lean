@@ -452,10 +452,13 @@ theorem step_cases (l : Limits) (t : Table) (e : TableEvent) :
     (e.kind = "open" ∧ stepTable l t e = stepOpen l t e.at_ e.open_) ∨
     (∃ id x, find? id t.entries = some x ∧ PermittedEnd x e ∧ stepTable l t e = prune t id) ∨
     (∃ id, find? id t.entries = none ∧
-      ((e.kind = "close" ∧ closeID e.close = id) ∨ (e.kind = "moot" ∧ mootID e.moot = id)) ∧
+      ((e.kind = "close" ∧ closeID e.close = id) ∨
+        (e.kind = "moot" ∧ mootID e.moot = id ∧ withdrawing e.moot.by_ = true)) ∧
       stepTable l t e = stepUnheld t id) ∨
     (e.kind = "point" ∧ stepTable l t e = stepPoint t e.at_ e.ref e.point) ∨
-    (e.kind = "owner_check" ∧ stepTable l t e = stepOwnerCheck t e.ref) := by
+    (e.kind = "owner_check" ∧ stepTable l t e = stepOwnerCheck t e.ref) ∨
+    (e.kind = "moot" ∧ withdrawing e.moot.by_ = false ∧
+      stepTable l t e = emit t [] { kind := "refuse_moot", ref := mootID e.moot }) := by
   by_cases hopen : e.kind = "open"
   · exact Or.inr (Or.inl ⟨hopen, by simp [stepTable, hopen]⟩)
   by_cases hclose : e.kind = "close"
@@ -469,16 +472,16 @@ theorem step_cases (l : Limits) (t : Table) (e : TableEvent) :
   by_cases hmoot : e.kind = "moot"
   · have hs : stepTable l t e = stepMoot t e.moot := by simp [stepTable, hmoot]
     unfold stepMoot at hs
-    split at hs
-    · rename_i x hx
-      by_cases hw : withdrawing e.moot.by_ = true
-      · simp only [hw, ↓reduceIte] at hs
+    by_cases hw : withdrawing e.moot.by_ = true
+    · simp only [hw, ↓reduceIte] at hs
+      split at hs
+      · rename_i x hx
         exact Or.inr (Or.inr (Or.inl ⟨_, x, hx,
           Or.inr (Or.inl ⟨hmoot, (find?_id hx).symm, hw⟩), hs⟩))
-      · simp only [hw] at hs
-        exact Or.inl hs
-    · rename_i hx
-      exact Or.inr (Or.inr (Or.inr (Or.inl ⟨_, hx, Or.inr ⟨hmoot, rfl⟩, hs⟩)))
+      · rename_i hx
+        exact Or.inr (Or.inr (Or.inr (Or.inl ⟨_, hx, Or.inr ⟨hmoot, rfl, hw⟩, hs⟩)))
+    · simp only [hw] at hs
+      exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨hmoot, by simpa using hw, hs⟩)))))
   by_cases hcarried : e.kind = "notice_carried"
   · have hs : stepTable l t e = stepCarried t e.ref := by simp [stepTable, hcarried]
     unfold stepCarried at hs
@@ -494,7 +497,8 @@ theorem step_cases (l : Limits) (t : Table) (e : TableEvent) :
   by_cases hpoint : e.kind = "point"
   · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hpoint, by simp [stepTable, hpoint]⟩))))
   by_cases hcheck : e.kind = "owner_check"
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨hcheck, by simp [stepTable, hcheck]⟩))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hcheck,
+      by simp [stepTable, hcheck]⟩)))))
   exact Or.inl (by simp [stepTable, hopen, hclose, hmoot, hcarried, hpoint, hcheck])
 
 theorem stepTable_open (l : Limits) (t : Table) (e : TableEvent) (h : e.kind = "open") :
@@ -522,7 +526,7 @@ theorem step_shape (l : Limits) (t : Table) (e : TableEvent) :
     (∃ id x, find? id t.entries = some x ∧ PermittedEnd x e ∧
       (stepTable l t e).1.entries = removeAll id t.entries) := by
   rcases step_cases l t e with h | ⟨hk, h⟩ | ⟨id, x, hx, hperm, h⟩ | ⟨id, _, _, h⟩ | ⟨hk, h⟩ |
-      ⟨_, h⟩
+      ⟨_, h⟩ | ⟨_, _, h⟩
   · exact Or.inl (by rw [h])
   · rw [h]
     rcases stepOpen_cases l t e.at_ e.open_ with ⟨_, h'⟩ | ⟨_, _, h'⟩ |
@@ -548,10 +552,12 @@ theorem step_shape (l : Limits) (t : Table) (e : TableEvent) :
     · rw [h']
       exact Or.inr (Or.inr (Or.inl ⟨_, x, { x with ownerTold := true }, hx, find?_id (x := x) hx,
         rfl, rfl, fun _ => rfl, fun hwd => Or.inl hwd⟩))
+  · exact Or.inl (by rw [h]; rfl)
 
 theorem step_highestKept (l : Limits) (t : Table) (e : TableEvent) :
     HighestKept t (stepTable l t e).1 := by
-  rcases step_cases l t e with h | ⟨_, h⟩ | ⟨id, _, _, _, h⟩ | ⟨id, _, _, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ <;>
+  rcases step_cases l t e with h | ⟨_, h⟩ | ⟨id, _, _, _, h⟩ | ⟨id, _, _, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ |
+      ⟨_, _, h⟩ <;>
     rw [h]
   · exact highestKept_refl t
   · rcases stepOpen_cases l t e.at_ e.open_ with ⟨_, h'⟩ | ⟨_, _, h'⟩ | ⟨habove, _, _, hhigh, _, _⟩
@@ -562,6 +568,7 @@ theorem step_highestKept (l : Limits) (t : Table) (e : TableEvent) :
   · exact highestKept_of_eq (stepUnheld_fst t id).2.1
   · exact highestKept_of_eq (stepPoint_highest t e.at_ e.ref e.point)
   · exact highestKept_of_eq (stepOwnerCheck_fst t e.ref).1
+  · exact highestKept_of_eq rfl
 
 /-! ## What every run from the empty table keeps -/
 
@@ -649,11 +656,22 @@ theorem kept_step (l : Limits) (t : Table) (e : TableEvent) (id : ID) (x : Entry
         fun h1 => Or.inl h1⟩
 
 theorem unheld_end (l : Limits) (t : Table) (e : TableEvent) (id : ID)
-    (he : (e.kind = "close" ∧ closeID e.close = id) ∨ (e.kind = "moot" ∧ mootID e.moot = id))
+    (he : (e.kind = "close" ∧ closeID e.close = id) ∨
+      (e.kind = "moot" ∧ mootID e.moot = id ∧ withdrawing e.moot.by_ = true))
     (hnone : find? id t.entries = none) : stepTable l t e = stepUnheld t id := by
-  rcases he with ⟨hk, rfl⟩ | ⟨hk, rfl⟩
+  rcases he with ⟨hk, rfl⟩ | ⟨hk, rfl, hw⟩
   · simp [stepTable, hk, stepClose, hnone]
-  · simp [stepTable, hk, stepMoot, hnone]
+  · simp [stepTable, hk, stepMoot, hnone, hw]
+
+theorem refuse_moot_step : ∀ (l : Limits) (t : Table) (e : TableEvent), e.kind = "moot" →
+    withdrawing e.moot.by_ = false →
+    (stepTable l t e).1.entries = t.entries ∧ (stepTable l t e).1.highest = t.highest ∧
+    (stepTable l t e).2 = [{ id := t.lastEffect + 1, kind := "refuse_moot", ref := mootID e.moot }] := by
+  intro l t e hk hw
+  have hs : stepTable l t e = emit t [] { kind := "refuse_moot", ref := mootID e.moot } := by
+    simp [stepTable, hk, stepMoot, hw]
+  rw [hs]
+  exact ⟨rfl, rfl, rfl⟩
 
 /-- A permitted end of an entry removes it. -/
 theorem permitted_prunes (l : Limits) (t : Table) (e : TableEvent) (id : ID) (x : Entry)
@@ -673,7 +691,8 @@ theorem permitted_prunes (l : Limits) (t : Table) (e : TableEvent) (id : ID) (x 
   exact find?_removeAll_same _ _
 
 theorem obligation_kept : Kept stepTable := by
-  refine ⟨?_, step_highestKept, ?_, fun l evs => (inv_run l evs Table.empty inv_empty).2⟩
+  refine ⟨?_, step_highestKept, refuse_moot_step, ?_,
+    fun l evs => (inv_run l evs Table.empty inv_empty).2⟩
   · intro l t e id x hx
     refine ⟨?_, permitted_prunes l t e id x hx⟩
     rcases kept_step l t e id x hx with ⟨x', hx', hfix, -, -⟩ | h
@@ -790,7 +809,8 @@ theorem obligation_created : Created stepTable := by
 theorem item_ends_when_none_left (l : Limits) (t : Table) (e : TableEvent) (h0 : t.outage ≠ 0)
     (hne : (stepTable l t e).1.outage ≠ t.outage) :
     ∀ y ∈ (stepTable l t e).1.entries, y.outage ≠ t.outage := by
-  rcases step_cases l t e with h | ⟨_, h⟩ | ⟨id, _, _, _, h⟩ | ⟨id, _, _, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ <;>
+  rcases step_cases l t e with h | ⟨_, h⟩ | ⟨id, _, _, _, h⟩ | ⟨id, _, _, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ |
+      ⟨_, _, h⟩ <;>
     rw [h] at hne ⊢
   · exact absurd rfl hne
   · rcases stepOpen_cases l t e.at_ e.open_ with ⟨_, h'⟩ | ⟨_, _, h'⟩ | ⟨_, _, _, _, h', _⟩
@@ -803,6 +823,7 @@ theorem item_ends_when_none_left (l : Limits) (t : Table) (e : TableEvent) (h0 :
   · exact absurd (stepUnheld_fst t id).2.2 hne
   · exact absurd (stepPoint_outage_of_ne t e.at_ e.ref e.point h0) hne
   · exact absurd (stepOwnerCheck_fst t e.ref).2 hne
+  · exact absurd rfl hne
 
 theorem stepPoint_inv (t : Table) (at_ : Time) (id : ID) (p : String) (hinv : OutageInv t) :
     OutageInv (stepPoint t at_ id p).1 := by
@@ -846,7 +867,8 @@ theorem stepOwnerCheck_inv (t : Table) (id : ID) (hinv : OutageInv t) :
 
 theorem outage_inv_step (l : Limits) (t : Table) (e : TableEvent) (hinv : OutageInv t) :
     OutageInv (stepTable l t e).1 := by
-  rcases step_cases l t e with h | ⟨_, h⟩ | ⟨id, _, _, _, h⟩ | ⟨id, _, _, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ <;>
+  rcases step_cases l t e with h | ⟨_, h⟩ | ⟨id, _, _, _, h⟩ | ⟨id, _, _, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ |
+      ⟨_, _, h⟩ <;>
     rw [h]
   · exact hinv
   · rcases stepOpen_cases l t e.at_ e.open_ with ⟨_, h'⟩ | ⟨_, _, h'⟩ | ⟨_, _, hent, _, hout, _⟩
@@ -871,6 +893,7 @@ theorem outage_inv_step (l : Limits) (t : Table) (e : TableEvent) (hinv : Outage
     exact hinv y hy hy0
   · exact stepPoint_inv t e.at_ e.ref e.point hinv
   · exact stepOwnerCheck_inv t e.ref hinv
+  · exact hinv
 
 theorem outage_inv_run (l : Limits) : ∀ (evs : List TableEvent) (t : Table), OutageInv t →
     OutageInv (runOf stepTable l t evs)
@@ -968,7 +991,8 @@ theorem ask_outage (l : Limits) (t : Table) (e : TableEvent) (a : TableEffect) (
     (ha : a ∈ (stepTable l t e).2) (hk : a.kind = "ask_point") (hp : a.point = pointOutage) :
     ∃ x, find? a.ref (stepTable l t e).1.entries = some x ∧ x.outagePoint = a.at_ ∧
       x.outagePoint = x.deadline - l.runner := by
-  rcases step_cases l t e with h | ⟨_, h⟩ | ⟨id, _, _, _, h⟩ | ⟨id, _, _, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ <;>
+  rcases step_cases l t e with h | ⟨_, h⟩ | ⟨id, _, _, _, h⟩ | ⟨id, _, _, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ |
+      ⟨_, _, h⟩ <;>
     rw [h] at ha ⊢
   · simp at ha
   · rcases stepOpen_cases l t e.at_ e.open_ with ⟨_, h'⟩ | ⟨_, _, h'⟩ |
@@ -995,6 +1019,8 @@ theorem ask_outage (l : Limits) (t : Table) (e : TableEvent) (a : TableEffect) (
     · simp at ha
     · simp only [emit, List.nil_append, List.mem_singleton] at ha
       rw [ha] at hk; simp at hk
+  · simp only [emit, List.nil_append, List.mem_singleton] at ha
+    rw [ha] at hk; simp at hk
 
 /-- A point event of the outage point, at or after it, leaves its entry in an outage item. -/
 theorem outage_point_lands (l : Limits) (t : Table) (e : TableEvent) (x : Entry)
@@ -1051,7 +1077,8 @@ theorem owner_notice_from_check (l : Limits) (t : Table) (e : TableEvent) (a : T
     (ha : a ∈ (stepTable l t e).2) (hk : a.kind = "owner_notice") :
     e.kind = "owner_check" ∧ e.ref = a.ref ∧
       ∃ x, find? a.ref t.entries = some x ∧ x.workDue = true := by
-  rcases step_cases l t e with h | ⟨_, h⟩ | ⟨id, _, _, _, h⟩ | ⟨id, _, _, h⟩ | ⟨_, h⟩ | ⟨hc, h⟩ <;>
+  rcases step_cases l t e with h | ⟨_, h⟩ | ⟨id, _, _, _, h⟩ | ⟨id, _, _, h⟩ | ⟨_, h⟩ | ⟨hc, h⟩ |
+      ⟨_, _, h⟩ <;>
     rw [h] at ha
   · simp at ha
   · rcases stepOpen_cases l t e.at_ e.open_ with ⟨_, h'⟩ | ⟨_, _, h'⟩ | ⟨_, _, _, _, _, heff⟩
@@ -1073,6 +1100,8 @@ theorem owner_notice_from_check (l : Limits) (t : Table) (e : TableEvent) (a : T
     · simp only [emit, List.nil_append, List.mem_singleton] at ha
       have href : a.ref = e.ref := by rw [ha]
       exact ⟨hc, href.symm, x, by rw [href]; exact hx, hdue⟩
+  · simp only [emit, List.nil_append, List.mem_singleton] at ha
+    rw [ha] at hk; simp at hk
 
 /-- An entry whose work point came either had it before the step, or the step is a point event of
 its work point at or after that point. -/
@@ -1157,6 +1186,28 @@ theorem owner_told_at_check : OwnerToldAtCheck stepTable := by
       cases hx
   · simp at ha
 
+/-! ## effects_emitted -/
+
+@[simp] theorem nextOutage_lastEffect (t : Table) : (nextOutage t).lastEffect = t.lastEffect := by
+  unfold nextOutage; split <;> rfl
+
+theorem effects_emitted : EffectsEmitted stepTable := by
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · intro l t e x hk hp hx hdue hat
+    rw [stepTable_point l t e hk, hp]
+    simp [stepPoint, hx, hdue, hat, emit]
+  · intro l t e x hk hx hdue htold
+    have hs : stepTable l t e = stepOwnerCheck t e.ref := by simp [stepTable, hk]
+    rw [hs]
+    simp [stepOwnerCheck, hx, hdue, htold, emit]
+  · intro l t e x hk hp hx hct hat
+    have hw : ¬ pointController = pointWork := by decide
+    rw [stepTable_point l t e hk, hp]
+    simp [stepPoint, hx, hw, hct, hat, emit]
+  · intro l t e x hk hp hx h0 hat
+    rw [stepTable_point l t e hk, hp, stepPoint_join t e.at_ e.ref x hx hat h0]
+    exact ⟨_, nextOutage_ne_zero t, rfl, by simp [emit]⟩
+
 /-! ## The axioms check: `lake build` fails when a theorem rests on any other axiom -/
 
 /-- info: 'Daemon.obligation_created' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -1169,5 +1220,8 @@ theorem owner_told_at_check : OwnerToldAtCheck stepTable := by
 #guard_msgs in #print axioms deadline_met
 /-- info: 'Daemon.owner_told_at_check' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms owner_told_at_check
+
+/-- info: 'Daemon.effects_emitted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms effects_emitted
 
 end Daemon

@@ -14,8 +14,9 @@ import (
 var comparisonSeeds = []uint64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
 
 // The tables each fixed sequence starts from: the empty one, and one at the edge of its counters,
-// where the outage item count passes the last int64 and wraps past 0, and effect identities wrap.
-var starts = []daemon.Table{{}, {LastOutage: -1, LastEffect: math.MaxInt64 - 3}}
+// where the outage item count passes the last int64 and wraps past 0, and effect identities wrap;
+// and one where the count is the last int64 itself, so the next item is the least int64.
+var starts = []daemon.Table{{}, {LastOutage: -1, LastEffect: math.MaxInt64 - 3}, {LastOutage: math.MaxInt64}}
 
 const sequenceLength = 400
 
@@ -25,8 +26,8 @@ var (
 	genOwners   = []string{"LEG-1/architect", "LEG-2/architect", ""}
 	genBounds   = []core.Bound{core.StartBound, core.DeliverBound, core.NoticeBound, "", "a bound no core names"}
 	genOutcomes = []string{"delivered", "advanced", "woke", ""}
-	genBys      = []string{daemon.MootTaskStopped, daemon.MootEntrySuperseded, daemon.MootTaskWithdrawn,
-		daemon.MootNoLongerWanted, daemon.MootBacklog, daemon.MootProjectPause, "the reviewer answered", ""}
+	genBys      = []core.Withdrawal{core.TaskStopped, core.EntrySuperseded, core.TaskWithdrawn, core.NoLongerWanted,
+		core.Backlog, core.ProjectPause, core.RunEnd, core.NothingToTell, "task stopped", "the reviewer answered", ""}
 	genPoints = []daemon.Point{daemon.PointWork, daemon.PointController, daemon.PointOutage, "a point no entry has"}
 )
 
@@ -177,6 +178,9 @@ func TestFixedSeedsReachEveryInput(t *testing.T) {
 				if tab.LastOutage == -1 && next.LastOutage == 1 {
 					seen["outage item count skips 0"] = true
 				}
+				if tab.LastOutage == math.MaxInt64 && next.LastOutage == math.MinInt64 {
+					seen["outage item count wraps past the last int64"] = true
+				}
 				tab = next
 			}
 		}
@@ -197,8 +201,9 @@ var everyInput = []string{
 	"owner check before the work point", "owner check of an identity with no entry",
 	"notice carried before any notice", "notice carried after a notice",
 	"restart with entries", "event no rule names", "outage item count skips 0",
+	"outage item count wraps past the last int64",
 	"effect ask_point", "effect work_point", "effect owner_notice", "effect controller_notice",
-	"effect outage_join", "effect outage_end", "effect refuse_open", "effect refuse_end",
+	"effect outage_join", "effect outage_end", "effect refuse_open", "effect refuse_end", "effect refuse_moot",
 }
 
 // casesOf names the inputs of everyInput that e is, applied to tab.
@@ -279,7 +284,7 @@ func aboveHighest(t daemon.Table, id daemon.ID) bool {
 	return true
 }
 
-func withdrawingBy(by string) bool {
-	return slices.Contains([]string{daemon.MootTaskStopped, daemon.MootEntrySuperseded, daemon.MootTaskWithdrawn,
-		daemon.MootNoLongerWanted, daemon.MootBacklog, daemon.MootProjectPause}, by)
+func withdrawingBy(by core.Withdrawal) bool {
+	return slices.Contains([]core.Withdrawal{core.TaskStopped, core.EntrySuperseded, core.TaskWithdrawn,
+		core.NoLongerWanted, core.Backlog, core.ProjectPause, core.RunEnd, core.NothingToTell}, by)
 }

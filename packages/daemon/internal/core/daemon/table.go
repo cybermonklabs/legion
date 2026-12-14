@@ -26,9 +26,10 @@
 //     So a wait that its core ends at its work point, such as a declared wait's wake, tells no one.
 //   - An entry ends, and leaves the table, only by a Close of its ID (its work outcome), a Moot of its
 //     ID whose By is a withdrawing event, or a NoticeCarried of its ID once a notice of it went. When
-//     the last entry of the open outage item ends, the item ends. A Close or Moot of an ID with no
-//     entry is late, and changes nothing, when its episode is at or below its Highest; above it, the
-//     table never opened the episode, and the step answers RefuseEnd.
+//     the last entry of the open outage item ends, the item ends. A Close, or a withdrawing Moot, of an
+//     ID with no entry is late, and changes nothing, when its episode is at or below its Highest;
+//     above it, the table never opened the episode, and the step answers RefuseEnd. A Moot whose By
+//     names no withdrawing event changes nothing, and the step answers RefuseMoot.
 //   - A restart changes nothing: no field lives only in memory.
 //
 // No event moves an entry's deadline or a point, and no event lowers a Highest, so an episode that
@@ -96,19 +97,11 @@ type ID struct {
 	Episode int64
 }
 
-// The withdrawing events a Moot's By may name.
-const (
-	MootTaskStopped     = "task stopped"
-	MootEntrySuperseded = "entry superseded"
-	MootTaskWithdrawn   = "task withdrawn"
-	MootNoLongerWanted  = "no longer wanted"
-	MootBacklog         = "backlog"
-	MootProjectPause    = "project pause"
-)
-
-func withdrawing(by string) bool {
+// withdrawing says whether a Moot's By is one of the shared leaf's withdrawals.
+func withdrawing(by core.Withdrawal) bool {
 	switch by {
-	case MootTaskStopped, MootEntrySuperseded, MootTaskWithdrawn, MootNoLongerWanted, MootBacklog, MootProjectPause:
+	case core.TaskStopped, core.EntrySuperseded, core.TaskWithdrawn, core.NoLongerWanted, core.Backlog,
+		core.ProjectPause, core.RunEnd, core.NothingToTell:
 		return true
 	}
 	return false
@@ -231,6 +224,8 @@ const (
 	// RefuseEnd answers a Close or Moot of Ref, an episode above its Highest: one the table never
 	// opened.
 	RefuseEnd TableEffectKind = "refuse_end"
+	// RefuseMoot answers a Moot of Ref whose By names no withdrawing event; it changes nothing.
+	RefuseMoot TableEffectKind = "refuse_moot"
 )
 
 type TableEffect struct {
@@ -250,9 +245,14 @@ func StepTable(l Limits, t Table, e TableEvent) (Table, []TableEffect) {
 	case TableOpen:
 		st.open(l, e.At, e.Open)
 	case TableClose:
-		st.end(ID{Kind: e.Close.Kind, Subject: e.Close.Subject, Episode: e.Close.Episode}, true)
+		st.end(ID{Kind: e.Close.Kind, Subject: e.Close.Subject, Episode: e.Close.Episode})
 	case TableMoot:
-		st.end(ID{Kind: e.Moot.Kind, Subject: e.Moot.Subject, Episode: e.Moot.Episode}, withdrawing(e.Moot.By))
+		id := ID{Kind: e.Moot.Kind, Subject: e.Moot.Subject, Episode: e.Moot.Episode}
+		if withdrawing(e.Moot.By) {
+			st.end(id)
+		} else {
+			st.emit(TableEffect{Kind: RefuseMoot, Ref: id})
+		}
 	case TableNoticeCarried:
 		if i := st.find(e.Ref); i >= 0 && (st.t.Entries[i].OwnerTold || st.t.Entries[i].ControllerTold) {
 			st.prune(e.Ref)
@@ -343,14 +343,12 @@ func (st *stepping) open(l Limits, at core.Time, o core.Open) {
 	st.emit(TableEffect{Kind: AskPoint, Ref: id, Point: PointOutage, At: e.OutagePoint})
 }
 
-// end applies a Close or a Moot of id: with an entry of id, it prunes the entry where ends says the
-// event may end it; with none, the event is late at or below id's Highest and refused above it.
-func (st *stepping) end(id ID, ends bool) {
+// end applies a Close, or a Moot by a withdrawing event, of id: it prunes id's entry; with none, the
+// event is late at or below id's Highest and refused above it.
+func (st *stepping) end(id ID) {
 	switch {
 	case st.find(id) >= 0:
-		if ends {
-			st.prune(id)
-		}
+		st.prune(id)
 	case st.above(id):
 		st.emit(TableEffect{Kind: RefuseEnd, Ref: id})
 	}

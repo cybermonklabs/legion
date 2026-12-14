@@ -69,7 +69,7 @@ def endings : List TableEvent :=
 theorem endings_reached :
     (List.range endings.length).map
         (fun i => (effectsAt stepTable defaultLimits endings i).map (·.kind)) =
-      [["ask_point", "ask_point", "ask_point"], [], [], [], ["refuse_open"],
+      [["ask_point", "ask_point", "ask_point"], [], ["refuse_moot"], [], ["refuse_open"],
        ["ask_point", "ask_point", "ask_point"], ["work_point"], ["owner_notice"], [], [],
        ["refuse_end"], []] ∧
     (stateAt stepTable defaultLimits endings 12).entries = [] ∧
@@ -88,6 +88,18 @@ theorem pastAllowance_breaks_deadline :
     (3881000 : Time) + defaultLimits.runner < 3901001 := by
   decide
 
+/-- The outage item count at the last `Int64`: the next item is the least `Int64`, as Go's `int64`
+wraps, and it is not 0, so it names an item. -/
+def wrapStart : Table := { Table.empty with lastOutage := 9223372036854775807 }
+
+def wrapRun : List TableEvent := [openEvent 1000 (deliver task), pointEvent 3881000 task pointOutage]
+
+theorem outageWrap_reached :
+    (runOf stepTable defaultLimits wrapStart wrapRun).outage = 9223372036854775807 + 1 ∧
+    (runOf stepTable defaultLimits wrapStart wrapRun).lastOutage = 9223372036854775807 + 1 ∧
+    (9223372036854775807 + 1 : Int64) ≠ 0 ∧ (9223372036854775807 + 1 : Int64) < 0 := by
+  decide
+
 /-- info: 'Daemon.Witness.everyPoint_reached' depends on axioms: [propext] -/
 #guard_msgs in #print axioms everyPoint_reached
 /-- info: 'Daemon.Witness.wakeAtWorkPoint_tells_no_one' depends on axioms: [propext] -/
@@ -96,5 +108,8 @@ theorem pastAllowance_breaks_deadline :
 #guard_msgs in #print axioms endings_reached
 /-- info: 'Daemon.Witness.pastAllowance_breaks_deadline' depends on axioms: [propext] -/
 #guard_msgs in #print axioms pastAllowance_breaks_deadline
+
+/-- info: 'Daemon.Witness.outageWrap_reached' depends on axioms: [propext] -/
+#guard_msgs in #print axioms outageWrap_reached
 
 end Daemon.Witness

@@ -37,7 +37,7 @@ func closing(at core.Time, id ID, outcome string) TableEvent {
 	return CloseEvent(at, core.Close{Kind: id.Kind, Subject: id.Subject, Episode: id.Episode, Outcome: outcome})
 }
 
-func mooting(at core.Time, id ID, by string) TableEvent {
+func mooting(at core.Time, id ID, by core.Withdrawal) TableEvent {
 	return MootEvent(at, core.Moot{Kind: id.Kind, Subject: id.Subject, Episode: id.Episode, By: by})
 }
 
@@ -143,7 +143,7 @@ func tableCases() []tableCase {
 			steps: []tableStep{
 				{closing(6_000, other, "delivered"), Table{Entries: open.Entries, Highest: hi, LastEffect: 4},
 					[]TableEffect{{ID: 4, Kind: RefuseEnd, Ref: other}}},
-				{mooting(7_000, lower, MootBacklog), Table{Entries: open.Entries, Highest: hi, LastEffect: 4}, nil},
+				{mooting(7_000, lower, core.Backlog), Table{Entries: open.Entries, Highest: hi, LastEffect: 4}, nil},
 				{closing(8_000, notice, "told"), Table{Entries: open.Entries, Highest: hi, LastEffect: 5},
 					[]TableEffect{{ID: 5, Kind: RefuseEnd, Ref: notice}}},
 			},
@@ -153,9 +153,10 @@ func tableCases() []tableCase {
 			control: "a moot whose By is no withdrawing event that ends the entry, or a late close that changes the table",
 			start:   open,
 			steps: []tableStep{
-				{mooting(6_000, task, "the reviewer answered"), open, nil},
-				{mooting(7_000, task, MootBacklog), ended, nil},
-				{closing(8_000, task, "delivered"), ended, nil},
+				{mooting(6_000, task, "the reviewer answered"), Table{Entries: open.Entries, Highest: hi, LastEffect: 4},
+					[]TableEffect{{ID: 4, Kind: RefuseMoot, Ref: task}}},
+				{mooting(7_000, task, core.Backlog), Table{Highest: hi, LastEffect: 4}, nil},
+				{closing(8_000, task, "delivered"), Table{Highest: hi, LastEffect: 4}, nil},
 			},
 		},
 		{
@@ -269,7 +270,7 @@ func outageCase(other ID) tableCase {
 				[]TableEffect{{ID: 11, Kind: OutageJoin, Ref: other, Item: 1}}},
 			{closing(outagePoint+2, task, "delivered"),
 				Table{Entries: []Entry{two, entryAt(third)}, Highest: hs, Outage: 1, LastOutage: 1, LastEffect: 11}, nil},
-			{mooting(outagePoint+3, other, MootTaskStopped),
+			{mooting(outagePoint+3, other, core.TaskStopped),
 				Table{Entries: []Entry{entryAt(third)}, Highest: hs, LastOutage: 1, LastEffect: 12},
 				[]TableEffect{{ID: 12, Kind: OutageEnd, Item: 1}}},
 			{PointEvent(outagePoint+4, third, PointOutage),
