@@ -24,11 +24,10 @@
 -- Only the rows of a source that still exists are relayed, by 20261126040100's predicate, which is
 -- the orphan sweep's (refs.sweepOrphans: an issue message needs its issue): a gone source owes no
 -- text, and the sweep's own delete from refs_forms_owed relays nothing. At this release the removal
--- of a document deleted its row of refs_forms_owed before the document's own row
--- (refs.ForgetDocument, in the release before too), so the relay wrote a row for it that this
--- release cleared in the same transaction and the release before left, which the drain settles as
--- a document that is gone. A later release removed that function: a document's delete deletes no
--- row (api.deleteArtifactAs).
+-- of a document deleted its row of refs_forms_owed before the document's own row, as the release
+-- before did (refs.ForgetDocument, removed in a later release), so the relay wrote a row for it
+-- that this release cleared in the same transaction and the release before left, which the drain
+-- settled as a document that was gone.
 -- The insert keeps an owed row's enqueued_at (`do nothing`), for 20261126040100's reasons.
 --
 -- Its own migration, so the transaction holds refs_forms_owed's lock alone: create trigger takes
@@ -61,6 +60,7 @@
 -- build settles, which a build that reads the store forms drains.
 -- replaces: 20261206140100_refs_forms_store_relay_trigger.up.sql sha256:05ac619f399f213016365f861a54fbc4fa6667a9eb83d2004c8ba5b59120c250
 -- replaces: 20261206140100_refs_forms_store_relay_trigger.up.sql sha256:4e7c8993d3611a94fc0cecee7073d372e9cb27c351b236e318af253ade7d8fe1
+-- replaces: 20261206140100_refs_forms_store_relay_trigger.up.sql sha256:0cc8796e0c012655effc2af5fdac1480ad2356172a69a541a05a82f12dbe8176
 
 create or replace function refs_store_forms_relay() returns trigger language plpgsql as $$
 begin

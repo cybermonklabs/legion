@@ -34,8 +34,8 @@
 --                   are.
 -- The columns after updated_at are the per-issue values the six Legion evals fold (R17): each is
 -- the part the metrics' window aggregation takes from one issue, computed once by
--- legion/metrics.ProjectFactsClosed and stored, so a fold of them recomputes no rule. No route
--- reads them: legionfacts.ReadClosedIn answers them, and no code but its test calls it.
+-- legion/metrics.ProjectFactsClosed and stored, so a fold of them recomputes no rule. This release
+-- stored no day rows of the evals.
 --   backlog_or_icebox_hours, queued_hours
 --                    the hours the work time took out of the issue's life for backlog or
 --                    icebox, and for standing admitted with no slot after its first worker
@@ -95,7 +95,7 @@
 -- Four indexes serve the reads that are not of one project's whole primary-key range:
 --   issue_facts_closed, (project_key, closed_at desc), is the read of the issues a project closed
 --     in a window (`... from issue_facts where project_key = $1 and closed_at >= $2 and
---     closed_at < $3`, legionfacts.ReadClosedIn, which no route calls): one
+--     closed_at < $3`, legionfacts.ReadClosedIn): one
 --     project, then its closes newest first, so one index range answers a window. The measurement
 --     of the root design read 111 rows of a 28-day window through it in 1.6 to 2.6 ms over 28,000
 --     rows (dispatch://INFRA-979/artifact/review-storage-measured-md, section 4). It is also the
@@ -145,6 +145,7 @@
 -- replaces: 20261117100000_issue_facts.up.sql sha256:c30b459b22eaf487316c2d622be6b61ef0ff27e78c70873050494d59a4266fa3
 -- replaces: 20261117100000_issue_facts.up.sql sha256:498fb6373c3a4aa861d6ff488e9b1366d3bfb66d955da8de87d04f68c6087aab
 -- replaces: 20261117100000_issue_facts.up.sql sha256:cb41e3ff648f2e5c0f9db3dbe9f9927151ea97d92747c56c044b35f85f9837cc
+-- replaces: 20261117100000_issue_facts.up.sql sha256:f503d80ce1534f0c81215b99597bc85a4cc71a552341d541b2444913cfafbf89
 --
 -- `internal/dispatch/legionfacts` also records `stamped_builds_roll` in `issue_facts_cursor`. Its
 -- `at` is the last moment a pass found at least two stamped builds serving at once.

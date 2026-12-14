@@ -26,9 +26,8 @@
 --   a delete carries the old row's closed_at and null,
 --   an update carries the old row's closed_at and the new row's,
 -- so an open issue's change carries null in both and names no day, though it is logged all the
--- same, since the Legion board serves every open issue's row (legionfacts.ReadOpen). No reader
--- uses the two days: no day rows are stored (legion/metrics/folds.go), and the live hub marks the
--- board of the change's project alone (api's deliveryView.touchedBy).
+-- same, since the Legion board serves every open issue's row (legionfacts.ReadOpen). No reader used
+-- the two days at this release, which stored no day rows.
 --
 -- An update that moves the row's repo also logs an issue_filings change for the issue's filing, if
 -- it has one, naming its filing day before and after, as that table's own trigger logs a change of
@@ -54,6 +53,7 @@
 -- replaces: 20261117100002_issue_facts_changes.up.sql sha256:6ec52bfff46f49edca4828994bc6bdd1eda10d673772adf4d75c897dddd807a7
 -- replaces: 20261117100002_issue_facts_changes.up.sql sha256:25e821abbd14f03f150712120f06716c7c45b4bfc85583fc89c5ce44ee14fc32
 -- replaces: 20261117100002_issue_facts_changes.up.sql sha256:36c02f3182f5f48dca91e71c243e6182d4276cf5f45d94f5740b82ccf813a57c
+-- replaces: 20261117100002_issue_facts_changes.up.sql sha256:c711e03abf55c7457238ec6311f87ff88368c8ffc738c8ad662528f4942bb896
 create function issue_facts_changed() returns trigger language plpgsql as $$
 declare
   ignored constant text[] := array['updated_at'];

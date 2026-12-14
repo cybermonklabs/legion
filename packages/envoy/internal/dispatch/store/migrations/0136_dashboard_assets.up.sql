@@ -15,13 +15,11 @@
 -- the database clock. The boot's prune keeps the builds a live process runs and the 20 started most
 -- recently (dashboard.Prune), so last_started_at is what a restart renews.
 --
--- dashboard_assets holds each file once by its path below the dist, with its size and sha256:
--- `assets/<relative path>`, the key the static handler asks for, or `source-maps/<chunk>.map`, a
--- hidden source map named for its chunk. Vite writes a changed file under a new name, so two builds
--- that hold one path hold one file, except a chunk's compressed copy or source map, which can
--- differ while the chunk does not; a path's bytes are written once and never updated. A path
--- stored with another hash is a collision the publish logs and leaves, unless it is such a
--- companion of an asset this build found stored with its own bytes (dashboard.storeAssets).
+-- At this release dashboard_assets held each file once by its path below the dist
+-- (`assets/<relative path>`, the key the static handler asked for), with its size and sha256: Vite
+-- wrote a changed file under a new name, so two builds that held one path held one file, and a
+-- path's bytes were written once and never updated. A path stored with another hash was a
+-- collision the publish logged and left.
 --
 -- dashboard_build_assets links each build to every file of its dist. A build row is written in the
 -- transaction that writes its links, so a build row present is a build complete, and a restart on
@@ -35,6 +33,7 @@
 --
 -- replaces: 0136_dashboard_assets.up.sql sha256:73b298f39e6b2c48a44f452158d436c9ade6fd94b0acf7becd52e4883b464df0
 -- replaces: 0136_dashboard_assets.up.sql sha256:b834477c101bf3615d628e3b13ecc826aa6b8d1ae2987e08f5c0351773e84a21
+-- replaces: 0136_dashboard_assets.up.sql sha256:7b35f616ece1d22a4e4189956693b9e9c72bd00bd1ce6ac8f8586bac05851c9a
 -- The preceding release still served its own pages from its image. An image
 -- rollback leaves these tables in place for the next release that uses them; that release's boot
 -- prunes unused assets subject to `dashboard.Prune`'s build retention rule.

@@ -23,9 +23,8 @@
 -- block index of it. So only a delete by a build that does not settle this table, or one this
 -- build's whole index has not yet followed, leaves its source owed.
 -- At this release a physical document removal settled this table after deleting the document's
--- reference rows and before deleting the document's row (refs.ForgetDocument). A later release
--- removed that function: a document's delete marks the document deleted and deletes no row
--- (api.deleteArtifactAs).
+-- reference rows and before deleting the document's row (refs.ForgetDocument, removed in a later
+-- release).
 --
 -- A statement trigger over the deleted rows rather than a row trigger: a write's re-index deletes
 -- its edges in one statement (refs.replaceRefs), and the source it owes is the same for every row
@@ -48,6 +47,7 @@
 -- replaces: 20261117025906_refs_forms_delete_trigger.up.sql sha256:80450488d3df474c0c79243070603b5273b54dffde0ae9a5876ceafb78537a81
 -- replaces: 20261117025906_refs_forms_delete_trigger.up.sql sha256:22c4d9d2e911ef6484bdb0ba9504931f8aa95c0395df9cf6fd1d8263d2a2392d
 -- replaces: 20261117025906_refs_forms_delete_trigger.up.sql sha256:c3228fa8c2f995d5380b995133fc8a6213f146c118478c829375886d2ff12aee
+-- replaces: 20261117025906_refs_forms_delete_trigger.up.sql sha256:902332e809c12f6e6ce32866b2c2214a891830a940124420ee532bd9890fbb75
 create or replace function refs_forms_owe_deleted() returns trigger language plpgsql as $$
 begin
   insert into refs_forms_owed (kind, id)

@@ -10,13 +10,12 @@
 --                   20261117100002's).
 --   eval_readings, eval_versions and eval_days
 --                   reserved for an eval's readings, the versions of its definitions and series,
---                   and its stored day rows. No migration creates those tables, and no trigger or
---                   writer records these kinds (delivery.PendingChangeKinds holds the two Legion
---                   kinds alone).
+--                   and its stored day rows. This release created none of those tables and had no
+--                   trigger or writer that recorded these kinds.
 --   issue_filings   a write of a stored filing (20261117100007; its trigger is 20261117100019's).
 --                   None of the Legion facts consumer's writes of a filing moves an issue_facts
 --                   row, so without a kind of their own no change would say that a filing day's
---                   input moved. No view acts on the kind (api's deliveryView.touchedBy).
+--                   input moved. At this release no view acted on the kind.
 --
 -- delivery_changes.kind carries its check inline, with no name of its own, so the check is dropped
 -- by the name Postgres generated for it, delivery_changes_kind_check, and added again under that
@@ -85,8 +84,9 @@
 -- new, and creating them locks no table that exists. It reads no row.
 -- replaces: 20261117100001_delivery_changes_pending.up.sql sha256:ebce374f3174ba1e82719cb80626ff8295c52412140bd0b87c54d93b4e13d6dd
 -- replaces: 20261117100001_delivery_changes_pending.up.sql sha256:7c3cb86513450e411a3b0a55baaa8b46bce75e71114d096979e93f6900c75f47
+-- replaces: 20261117100001_delivery_changes_pending.up.sql sha256:fe57b98bf805a2439618cfb47a21b77a8a569920012471a740947408b14be0b7
 --
--- No migration adds a trigger for the three eval kinds. The two statements dropping and
+-- This release added no trigger for the three eval kinds. The two statements dropping and
 -- adding `delivery_changes_kind_check` run in one transaction, so other writers never see a missing
 -- check. The tables' trigger functions call `delivery_change_log_pending`, which returns the
 -- pending row's id as a `bigint`.

@@ -1,9 +1,8 @@
 -- replaces: 0137_request_keys.up.sql sha256:a50e844ef0ba7898d1f2e29d356deaac4b83deccba07c64eda51404e0afba12f
 --
 -- INFRA-258: one row per write a caller named with an Idempotency-Key header, which every POST and
--- PATCH route takes unless declared NoRequestKey, and so does every PUT and DELETE route /api/v2's
--- rules bind (keyedMethod, api/request_keys.go). The dashboard and the agents' client mint one key
--- per intent and retry under it after a failed fetch, a timeout, a 5xx or a 429, none of which says
+-- PATCH route took (api/request_keys.go). The dashboard and the agents' client mint one key per
+-- intent and retry under it after a failed fetch, a timeout, a 5xx or a 429, none of which says
 -- whether the first attempt ran; this row is what makes that retry safe. A repeat of the key with
 -- the same request is answered the first request's stored status and body and runs nothing again;
 -- the key with another request is refused 422 KEY_REUSED; a repeat while the first still runs is
@@ -30,10 +29,9 @@
 -- refused. A null leased_at is a lease released at once (a 5xx after the request committed). status,
 -- headers and response are the stored answer: the headers its handler set (a Content-Type among
 -- them) and its body, response null with a status set being an answer larger than Dispatch keeps
--- (keyedAnswerKept), replayed as ANSWER_NOT_KEPT. A 401, 408 and 429 are never stored, and a 5xx
--- is stored only where the run kept its failure (storedStatus, keepKeyedFailure). The checks hold
--- the row to those states: an answered row holds no lease, and nothing of an answer is stored
--- without its status.
+-- (keyedAnswerKept), replayed as ANSWER_NOT_KEPT. At this release a 5xx, 401, 408 and 429 were
+-- never stored. The checks hold the row to those states: an answered row holds no lease, and
+-- nothing of an answer is stored without its status.
 --
 -- recovery is the recovery point a write that also delivers to sessions commits with its own rows,
 -- in the same transaction (Brandur Leach's "Implementing Stripe-like Idempotency Keys in
@@ -42,9 +40,9 @@
 -- owed resumed, then what it made read again - however its first request ended, so a send is never
 -- made twice and never left unmade when the process died between its commit and this row's answer.
 --
--- created_at bounds a key's life: the maintenance sweep's pass (api.RunMaintenanceSweep) deletes
--- every row older than IdempotencyKeyTTL, on the created_at index, and a repeat that finds an
--- older row not yet swept treats the key as unused.
+-- At this release created_at bounded a key's life: the suggestion-outcome sweep's pass deleted
+-- every row older than IdempotencyKeyTTL (24 hours), on the created_at index, and a repeat that
+-- found an older row not yet swept treated the key as unused.
 --
 -- request_keys_owed_sends holds the keys of the sends still in flight - a recovery point naming a
 -- message, and no answer yet - which the delivery sweep reads once a minute for a send whose
@@ -59,6 +57,7 @@
 -- `request_keys_owed_sends` index also keys `created_at`.
 -- replaces: 0137_request_keys.up.sql sha256:f045836a12bbdefb4188ea2e2ade0d173fda60e4f0445a893bbc19ed4d055ad0
 -- replaces: 0137_request_keys.up.sql sha256:5195c7defd6a5a8fc5bbf293699381038bdecead9ecc2c5dcbe4d00d8c9d3319
+-- replaces: 0137_request_keys.up.sql sha256:3b22f31fd08eebcacb9cfac56bac2f6c39658e6d248f7afbb4d6668822abb1bf
 --
 -- It follows `0129_document_edit_notices`, `0130_comments_written_version`,
 -- `0131_asks_written_version`, `0132_component_facts`, `0133_comments_written_version_backfill`,

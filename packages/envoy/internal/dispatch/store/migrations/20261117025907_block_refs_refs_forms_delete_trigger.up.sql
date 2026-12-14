@@ -33,12 +33,12 @@
 --
 -- A gone source's re-index settles its queue row after its delete. The `rebuild-refs` orphan sweep
 -- deletes every gone source's edges and then its queue row in one transaction.
--- At this release a document's removal (`refs.ForgetDocument`) settled the document after its
--- own delete. A later release removed that function: a document's delete marks the document
--- deleted and deletes no row (`api.deleteArtifactAs`).
+-- At this release a document's removal (`refs.ForgetDocument`, removed in a later release)
+-- settled the document after its own delete.
 --
 -- replaces: 20261117025907_block_refs_refs_forms_delete_trigger.up.sql sha256:63923418ea70d3158df49d1e16475ad3cf400ab16ec69c5871e61eec8e755a50
 -- replaces: 20261117025907_block_refs_refs_forms_delete_trigger.up.sql sha256:390c6d6b2d56af6399620ac5396cdf6f9f1aec511e766be131e08000a25206cd
+-- replaces: 20261117025907_block_refs_refs_forms_delete_trigger.up.sql sha256:00939c278b8aba5648e97fce0a02173a0c38badb50d9cb1526b7258dd1e29443
 -- Each migration touches no stored row. The server drains the queue in
 -- `docs.Service.RunRefsFormsReconciliation`, under `docs.RefsFormsLease` in
 -- `internal/dispatch/docs/refs_forms.go`. Edges for these forms in text stored before the release

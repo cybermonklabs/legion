@@ -36,8 +36,7 @@
 --     document turned image is no longer searched, and its row has to go.
 --   - document_search: every write. 20261101182454's trigger upserts its row inside each version
 --     write that holds markdown, so a new version of a document is a write here. At this release
---     the removal of a document deleted the row; a later release's delete of a document keeps it
---     and marks the document deleted (api/artifact_removal.go).
+--     the removal of a document deleted the row (api/artifact_removal.go).
 --   - comments: body, search, edited_at, issue_key, artifact_id and author.
 --   - asks: question, options, answer, search, edited_at, issue_key, artifact_id,
 --     block_artifact_id and author. answer is the one column an answer's transition names besides
@@ -70,6 +69,7 @@
 -- 20261117025900); the issues, messages and document_search triggers each have their own.
 -- replaces: 20261201082432_search_items_queue.up.sql sha256:2363c25ac430b559eb2e6a200062f7d980b04167de1e35222038bdfef654ece1
 -- replaces: 20261201082432_search_items_queue.up.sql sha256:372c7f31fc5992bf6b0755d17af4a060898f8d249814156a3bcfd12c0d3fab90
+-- replaces: 20261201082432_search_items_queue.up.sql sha256:03464928f3e9766676ab53dce092cd5b2a29a2099ef474af697360abdfddfdd9
 set local lock_timeout = '500ms';
 
 create table search_items_queue (

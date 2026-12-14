@@ -21,9 +21,7 @@
 --
 -- At this release `priority_members_recompute` was the table's one writer, for the triggers and
 -- for the boot fill (store.FillPriorityMembers); no Go code wrote a row and no script reconciled
--- it. Later releases update and delete rows outside it: the triggers of 20261206010101 and
--- 20261206095643, and store.FillPriorityMembersFields and store.FillPriorityMembersOrder. The
--- triggers that call it:
+-- it. The triggers that call it:
 --   - `issues` (here): after insert with a non-null `parent_key`, and after update of `parent_key`
 --     when `old.parent_key is distinct from new.parent_key`, recompute every priority for the moved
 --     issue's subtree. An event append's update of `issues` does not name `parent_key`, so the
@@ -93,6 +91,7 @@
 -- the rows current. When the newer release restarts, an interrupted fill resumes at its cursor.
 -- replaces: 20261203101732_priority_members.up.sql sha256:f82b80ad2566e8c65e4ade35025b7d8a9f7e49d68f1bb2cd07bab7e1f788a945
 -- replaces: 20261203101732_priority_members.up.sql sha256:d6eeb60f58d415a5f99ae468f78badd16ade9fb4d47ca74f7cbdfd5455526833
+-- replaces: 20261203101732_priority_members.up.sql sha256:d4847b8f5adf9c9fdd16fc485838deeda4cdd34613f86f2f684f3fda9c7c564b
 
 set local lock_timeout = '500ms';
 

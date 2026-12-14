@@ -1,5 +1,6 @@
 -- replaces: 20261211023100_refs_forms_result_relay_trigger.up.sql sha256:3da5722371e425911472e41aa54707d08cda4b26f0ca82b4c58ecd7195b52599
 -- replaces: 20261211023100_refs_forms_result_relay_trigger.up.sql sha256:0d2db67f772c34e6dff7eed48ad0b2a5ba62843388d07e9572f4d742efc2b06d
+-- replaces: 20261211023100_refs_forms_result_relay_trigger.up.sql sha256:fb90ad49d276e6aae87bdd553acf84630c75168405a631d76794c5d96944b34f
 -- 20261211023100_refs_forms_result_relay_trigger.up.sql
 -- Relay every deleted refs_forms_owed row for a surviving source into refs_result_forms_owed.
 -- The previous release settles that first queue and clears both the Decisions and store forms
@@ -9,8 +10,8 @@
 -- so a delete beside that first delete would run before the relay. That statement is the one that
 -- clears the Decisions and store forms queues (refs.settleRelayedFormsStatement, which
 -- refs.queueSettleSourceOwed and ItemIndexing.queueRecordIndexed run). At this release a physical
--- document removal cleared those queues and this one in one statement (refs.ForgetDocument); a
--- later release's delete of a document deletes no row (api.deleteArtifactAs).
+-- document removal cleared those queues and this one in one statement (refs.ForgetDocument,
+-- removed in a later release).
 -- As in 20261206140100, a gone source owes no text, an issue message needs its issue, and a row
 -- already owed keeps its enqueued_at. The statement trigger inserts once even for a bulk delete.
 -- The forms duty drains this queue in the order docs.newFormsDrains gives, indexing each document

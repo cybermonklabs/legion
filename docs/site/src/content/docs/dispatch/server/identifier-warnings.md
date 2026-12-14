@@ -17,5 +17,3 @@ So one server logs at most one such line per caller, a forwarded address and a U
 Holding a line back changes nothing else in the request.
 The log remembers at most `callerLogBound` callers and clears those whose window has passed once a window.
 A caller it cannot remember gets no line until a sweep makes room.
-
-The previous-shared-token line (`MatchesSharedAgentToken`) is limited by a `CallerLog` of its own, which logs a caller it cannot remember on each request while it is full.

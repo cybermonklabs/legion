@@ -4,10 +4,7 @@
 -- The issues Legion sessions filed, one row per filed issue (dispatch://INFRA-2916, D5), for the
 -- splitting eval to count by filing day and by class. The Legion facts consumer writes a row when
 -- the filing's `issue.created` event reaches it, classified by the rule legion/metrics classifies
--- a filing by, so a read of the filings walks no event log. legionfacts.ReadFilingsIn reads a
--- project's filings of a window for legion/metrics' day builder (metrics.SplittingDay), but no
--- code outside the tests calls either yet, and no route stores or reads day rows
--- (legion/metrics/folds.go).
+-- a filing by, so a read of the filings walks no event log.
 --   issue_key       the filed issue, and the row's identity.
 --   project_key     the project whose Legion session filed it: the project a phase worker's
 --                   issue belongs to, or the controller's own project (legion.SessionTitle's
@@ -32,7 +29,7 @@
 --                   filing of that project another build wrote (legionfacts.otherBuildsFilings),
 --                   as it does the rows of issue_facts.
 -- issue_filings_day, (project_key, filed_at), is the read of one project's filings of one window
--- (legionfacts.ReadFilingsIn), which the splitting eval's day rows are to count; none is stored yet.
+-- (legionfacts.ReadFilingsIn), for the splitting eval's day rows, which this release did not store.
 -- issue_filings_filer, (project_key,
 -- filer_issue) over the filings a phase worker made (a filer issue that is not the empty string;
 -- the controller's name none), is the Legion facts consumer's read of the stored filings whose
@@ -50,6 +47,7 @@
 -- write and no project read. Rolling back past it is an image rollback alone.
 -- replaces: 20261117100007_issue_filings.up.sql sha256:336df9a718e748cacad602d4590ded9a8c6d0b0b97307bf5439925fbd1ef4d01
 -- replaces: 20261117100007_issue_filings.up.sql sha256:673ad251efded64a9ce8e59c288bbeeee4ac994c5924b85e28b338f120be208b
+-- replaces: 20261117100007_issue_filings.up.sql sha256:245784d290b25ea468c5dca9723be06f9861d49862db318b524c03194ea969b3
 create table issue_filings (
     issue_key text primary key,
     project_key text not null references projects (key) on delete cascade,

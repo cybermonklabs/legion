@@ -47,9 +47,8 @@
 -- api/lock_level_test.go's ownerRowLockSites names, and TestNoForUpdateOnOwnerTables refuses any
 -- other row lock on `issues` and every `for update` of it. A recompute that waited on such a write
 -- would hold `priority_members_lock` while that write's own recompute waited for it at its commit.
--- `priority_members` declares no foreign key. At this release it kept a deleted issue's rows,
--- which its readers skipped by joining each row to its issue; 20261206010101's trigger
--- issues_priority_members_delete and store.FillPriorityMembersFields delete them.
+-- At this release `priority_members` declared no foreign key and kept a deleted issue's rows,
+-- which its readers skipped by joining each row to its issue.
 --
 -- `issue_resolved_recompute` is the table's one writer, for the triggers and for the boot fill
 -- (store.FillIssueResolved); no Go code writes a row and no script reconciles it. A row depends on
@@ -93,6 +92,7 @@
 --
 -- replaces: 20261205103100_issue_resolved.up.sql sha256:c9c322178fc99764936da9f413ae72400a056b0bf0e631b5e792fa43c4f84139
 -- replaces: 20261205103100_issue_resolved.up.sql sha256:fa87d0966a5cfac4b78d8698d577eec84be93fd6e72b3ba789fcf1224e29c7b1
+-- replaces: 20261205103100_issue_resolved.up.sql sha256:cfa6eec443bec29711a1f133448de4224d03d95675f77d40315c9c4c06f4bc06
 -- TestTheIssueResolvedMigrationsTakeNoAccessExclusiveLockOnReadTables in internal/dispatch/store
 -- checks the split locks. The recompute writes only rows it changes.
 -- Fill operation and logging: 20261205103102_issue_resolved_fill.up.sql.

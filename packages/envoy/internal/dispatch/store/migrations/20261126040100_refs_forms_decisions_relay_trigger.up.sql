@@ -26,10 +26,10 @@
 -- (refs.sweepOrphans: an issue message needs its issue), as 20261117025907-20261117025910 owe only
 -- an owner that exists: a gone source owes no text, and the sweep's own delete from
 -- refs_forms_owed relays nothing. At this release the removal of a document deleted its row of
--- refs_forms_owed before the document's own row (refs.ForgetDocument, in the release before too),
--- so the relay wrote a row for it that this release cleared in the same transaction and the
--- release before left, which the drain settles as a document that is gone. A later release
--- removed that function: a document's delete deletes no row (api.deleteArtifactAs).
+-- refs_forms_owed before the document's own row, as the release before did (refs.ForgetDocument,
+-- removed in a later release), so the relay wrote a row for it that this release cleared in the
+-- same transaction and the release before left, which the drain settled as a document that was
+-- gone.
 -- The insert keeps an owed row's enqueued_at (`do nothing`): a delete re-reads no text, it only
 -- says the text is owed, and every path that sends it holds the row its source's writers hold (the
 -- source row, or a document's owner row), so a drain that listed the row earlier either ran after
@@ -63,6 +63,7 @@
 -- clearing this queue can be in the fleet.
 -- replaces: 20261126040100_refs_forms_decisions_relay_trigger.up.sql sha256:6e999a39fa463b55bf734556b966549191dd97784f6aac6b3566d0eb32995fad
 -- replaces: 20261126040100_refs_forms_decisions_relay_trigger.up.sql sha256:5b7d16ec15cf1ff08186383e517bd0a2c2e1f3db7e0a36664ac873708a298419
+-- replaces: 20261126040100_refs_forms_decisions_relay_trigger.up.sql sha256:c455d64ff97de78f1017a5ce85b7b0cb8d54d6748d0039225bbf8765cb11c848
 
 create or replace function refs_decisions_forms_relay() returns trigger language plpgsql as $$
 begin

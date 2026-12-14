@@ -22,8 +22,7 @@
 --   an update carries both. An update that moves the filing to another project logs two rows,
 --   the old project's with the old time alone and the new project's with the new time alone,
 --   because one row names one project and both projects' days moved.
--- No reader acts on these rows: no day rows are stored (legion/metrics/folds.go), and no view
--- reads a filing (api's deliveryView.touchedBy).
+-- No reader acted on these rows at this release: it stored no day rows, and no view read a filing.
 --
 -- As the other triggers do, it writes no change row when nothing moved: the consumer's upsert
 -- rewrites a filing only where a value differs, and an update that rewrites a row to the values it
@@ -40,6 +39,7 @@
 -- release neither reads nor writes the new tables and writes only the kinds the old check admitted.
 -- replaces: 20261117100019_issue_filings_changes.up.sql sha256:2afce7d6605751cbca487dd2c0a88a57b52a1a47bc509cbfc49fcd0c5a1966fc
 -- replaces: 20261117100019_issue_filings_changes.up.sql sha256:1e089e0fee213e248d6a1719baf4022df80391d36ba074fff583252c2494435a
+-- replaces: 20261117100019_issue_filings_changes.up.sql sha256:f38820a6ad9ddddf2413908396251ced1547c4dd17d2e8981d7be6b05ff24f89
 create function issue_filings_changed() returns trigger language plpgsql as $$
 begin
   if tg_op = 'INSERT' then
