@@ -1300,10 +1300,12 @@ func (a HeadAnswers) args() []any {
 //
 // It is the one rule of which heads are an issue's. HeadsAttributedTo lists one issue's
 // (headsAttributedQuery), HeadAttributedTo asks whether a commit is one of them, and the copy of
-// intake's CI evidence keeps every issue's at any age (ci_head_retention.go). Every head the
-// results read selects is one of the rows of HeadsAttributedTo (api's ciHeadsOf), in every
-// repository scope and at every named commit, so the heads the results read can read and the
-// heads the copy keeps cannot come apart.
+// intake's CI evidence keeps every issue's stored heads at any age (ci_head_retention.go). Every
+// head the results read selects from the stored rows is one of the rows of HeadsAttributedTo (api's
+// ciHeadsOf), in every repository scope and at every named commit, so the copy keeps each head the
+// results read can read from the stored rows. A head a read selects only from its own request's
+// answers (HeadAnswers) holds no stored row, so the copy keeps it as it keeps any head no stored row
+// selects.
 const issueHeadsTerm = `issue_heads as (
 		select s.key as issue_key, h.repo, h.number, h.head_sha, h.state = 'open' as is_open, h.checked_at,
 			h.event_at, '' as linked_repo, h.merged_at, h.attribution_rule
