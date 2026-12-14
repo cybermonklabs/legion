@@ -1566,6 +1566,7 @@ var stepRules = []string{
 	"pull request event moves a held completion on", "pull request event tells another head",
 	"pull request event of another pull request", "pull request event changes nothing more",
 	"task held before its retro", "retro hold told already", "owner's retro owed to its own architect",
+	"reviewer's completion at the conflicting head, out of the workflow",
 }
 
 func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow.State, []workflow.Effect) {
@@ -1721,6 +1722,17 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 			}
 			if before.MergerOwed && !after.MergerOwed {
 				seen["taken, merger no longer owed"] = true
+			}
+			// technicalReadOwed's first test: out of the workflow, a reviewer's completion with no
+			// decision at the confirmed conflicting head owes no read of the merge state.
+			pr := before.PullRequest
+			if before.OutOfWorkflow && rep.Role == workflow.Reviewer && t.State == workflow.TaskRunning && t.At >= 1 &&
+				t.Line[t.At-1].Phase == workflow.Reviewing && pr.State == workflow.PullRequestOpen &&
+				pr.ConflictingHead != "" && pr.ConflictingHead == pr.Head && pr.MergeForward.Head == "" &&
+				rep.Commit == pr.Head && rep.Record != "" {
+				if old, _ := genRowOf(before.Rows, workflow.Row{Task: t.ID, Place: t.At, Role: workflow.Reviewer}); old.Decision.State == "" {
+					seen["reviewer's completion at the conflicting head, out of the workflow"] = true
+				}
 			}
 		}
 	}
