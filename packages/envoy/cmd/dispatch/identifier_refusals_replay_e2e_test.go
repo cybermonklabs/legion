@@ -439,6 +439,14 @@ func (r *famReplayRig) keyed(template, variant, wantCode string, build func() (f
 }
 
 func famReplayRecord(c famReplayCase) {
+	if c.SeedErr == "" {
+		var stored struct{ Error string }
+		if err := json.Unmarshal(c.StoredBody, &stored); err != nil || stored.Error == "" {
+			c.SeedErr = "stored replay has no readable error for its source metadata"
+		} else if _, err := famReplayReplaceSourceSlots(c, stored.Error, true); err != nil {
+			c.SeedErr = "stored replay source metadata: " + err.Error()
+		}
+	}
 	famReplayMu.Lock()
 	defer famReplayMu.Unlock()
 	famReplayCases = append(famReplayCases, c)
@@ -496,7 +504,7 @@ func famReplaySeedT1(r *famReplayRig) {
 		r.keyed("T1", "r1-actor-id-"+form.name, "DOCUMENT_WRITER_NOT_ARCHITECT", func() (famReplayExchange, famReplayOpts) {
 			key := r.newIssue(map[string]any{"labels": []string{"legion"}})
 			r.exec(`insert into project_role_holder_marks (project_key) values ($1)`, strings.Split(key, "-")[0])
-			opts := famReplayOpts{slotLoneCR: form.loneCR(), tokens: famReplayTok("actor.id", "FRTONERA", "FRTONERB")}
+			opts := famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{"FRTONERA" + form.insert + "FRTONERB"}, tokens: famReplayTok("actor.id", "FRTONERA", "FRTONERB")}
 			if form.loneCR() {
 				opts.early = r.field("r01-post-api-v1-issues-key-artifacts-actor-id-json")
 			}
@@ -509,7 +517,7 @@ func famReplaySeedT1(r *famReplayRig) {
 			r.exec(`insert into issue_role_session_holders (issue_key, role, session) values ($1, 'architect', $2)`, key, "FRTONESA"+form.insert+"FRTONESB")
 			return famReplayExchange{method: http.MethodPost, path: "/api/v1/issues/" + key + "/artifacts", credential: "agent",
 					body: famReplayMust(r.t, map[string]any{"name": "verification.md", "content": famReplayTwoChecks, "actor": famReplayActor("fam-replay-writer-session")})},
-				famReplayOpts{slotLoneCR: form.loneCR(), tokens: famReplayTok("architects", "FRTONESA", "FRTONESB")}
+				famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{"FRTONESA" + form.insert + "FRTONESB"}, tokens: famReplayTok("architects", "FRTONESA", "FRTONESB")}
 		})
 	}
 }
@@ -528,7 +536,7 @@ func famReplaySeedT2(r *famReplayRig) {
 			holder := r.newIssue(nil)
 			r.seed(http.MethodPatch, "/api/v1/issues/"+holder, map[string]any{"external_links": []map[string]string{{"url": link}}}, http.StatusOK)
 			key := r.newIssue(nil)
-			opts := famReplayOpts{slotLoneCR: form.loneCR, tokens: famReplayTok("external_links[].url", "FRTTWOA", "")}
+			opts := famReplayOpts{slotLoneCR: form.loneCR, slotValues: []string{link}, tokens: famReplayTok("external_links[].url", "FRTTWOA", "")}
 			if form.loneCR {
 				opts.early = r.field("r07-patch-api-v1-issues-key-external-links-url")
 			}
@@ -541,7 +549,7 @@ func famReplaySeedT2(r *famReplayRig) {
 func famReplaySeedT4(r *famReplayRig) {
 	for _, form := range famReplaySForms() {
 		r.keyed("T4", "r1-session-"+form.name, "BROADCAST_EMPTY", func() (famReplayExchange, famReplayOpts) {
-			opts := famReplayOpts{slotLoneCR: form.loneCR(), tokens: famReplayTok("session_ids[]", "FRTFOURA", "FRTFOURB")}
+			opts := famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{"FRTFOURA" + form.insert + "FRTFOURB"}, tokens: famReplayTok("session_ids[]", "FRTFOURA", "FRTFOURB")}
 			if form.loneCR() {
 				opts.early = r.field("r15-post-api-v1-broadcasts-session-ids")
 			}
@@ -567,28 +575,28 @@ func famReplaySeedUploads(r *famReplayRig) {
 			var precondition map[string]string
 			_ = json.Unmarshal([]byte(famReplayWrongToken), &precondition)
 			return r.uploadJSON(owner, map[string]any{"name": "FRTFIVEA" + form.insert + "FRTFIVEB.md", "content": "# T5\n", "precondition": precondition, "actor": actor}),
-				famReplayOpts{slotLoneCR: form.loneCR(), early: early(form, jsonName), tokens: famReplayTok("name", "FRTFIVEA", "FRTFIVEB")}
+				famReplayOpts{slotLoneCR: form.loneCR(), early: early(form, jsonName), slotValues: []string{"FRTFIVEA" + form.insert + "FRTFIVEB.md"}, tokens: famReplayTok("name", "FRTFIVEA", "FRTFIVEB")}
 		})
 		r.keyed("T6", "r2-name-"+form.name, "PRECONDITION_FAILED", func() (famReplayExchange, famReplayOpts) {
 			owner := "/api/v1/issues/" + r.newIssue(nil)
 			name := "FRTSIXA" + form.insert + "FRTSIXB.png"
 			r.issueImage(owner, name)
 			return r.uploadImageExchange(owner, map[string]string{"name": name, "precondition": famReplayWrongToken}),
-				famReplayOpts{slotLoneCR: form.loneCR(), early: early(form, formName), tokens: famReplayTok("form:name", "FRTSIXA", "FRTSIXB")}
+				famReplayOpts{slotLoneCR: form.loneCR(), early: early(form, formName), slotValues: []string{name}, tokens: famReplayTok("form:name", "FRTSIXA", "FRTSIXB")}
 		})
 		r.keyed("T8", "r1-s3-name-"+form.name, "ARTIFACT_KIND_MISMATCH", func() (famReplayExchange, famReplayOpts) {
 			owner := "/api/v1/issues/" + r.newIssue(nil)
 			name := "FRTEIGHTA" + form.insert + "FRTEIGHTB.png"
 			r.issueImage(owner, name)
 			return r.uploadJSON(owner, map[string]any{"name": name, "content": "# T8\n", "actor": actor}),
-				famReplayOpts{slotLoneCR: form.loneCR(), early: early(form, jsonName), tokens: famReplayTok("name", "FRTEIGHTA", "FRTEIGHTB")}
+				famReplayOpts{slotLoneCR: form.loneCR(), early: early(form, jsonName), slotValues: []string{name}, tokens: famReplayTok("name", "FRTEIGHTA", "FRTEIGHTB")}
 		})
 		r.keyed("T9", "r1-s3-name-"+form.name, "ARTIFACT_INPUT", func() (famReplayExchange, famReplayOpts) {
 			owner := "/api/v1/issues/" + r.newIssue(nil)
 			name := "FRTNINEA" + form.insert + "FRTNINEB.md"
 			r.document(owner, name, "# T9\n\nHeld.\n")
 			return r.uploadJSON(owner, map[string]any{"name": name, "actor": actor}),
-				famReplayOpts{slotLoneCR: form.loneCR(), early: early(form, jsonName), tokens: famReplayTok("name", "FRTNINEA", "FRTNINEB")}
+				famReplayOpts{slotLoneCR: form.loneCR(), early: early(form, jsonName), slotValues: []string{name}, tokens: famReplayTok("name", "FRTNINEA", "FRTNINEB")}
 		})
 	}
 	for _, form := range famReplaySForms() {
@@ -596,13 +604,13 @@ func famReplaySeedUploads(r *famReplayRig) {
 			owner := "/api/v1/issues/" + r.newIssue(nil)
 			image := r.issueImage(owner, "FRTEIGHTSA"+form.insert+"FRTEIGHTSB.png")
 			return r.uploadJSON(owner, map[string]any{"name": image.Artifact.Slug, "content": "# T8\n", "actor": actor}),
-				famReplayOpts{slotLoneCR: form.loneCR(), tokens: famReplayTok("stored name", "FRTEIGHTSA", "FRTEIGHTSB")}
+				famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{image.Artifact.Name}, tokens: famReplayTok("stored name", "FRTEIGHTSA", "FRTEIGHTSB")}
 		})
 		r.keyed("T9", "s3-name-"+form.name, "ARTIFACT_INPUT", func() (famReplayExchange, famReplayOpts) {
 			owner := "/api/v1/issues/" + r.newIssue(nil)
 			doc := r.document(owner, "FRTNINESA"+form.insert+"FRTNINESB.md", "# T9\n\nHeld.\n")
 			return r.uploadJSON(owner, map[string]any{"name": doc.Artifact.Slug, "actor": actor}),
-				famReplayOpts{slotLoneCR: form.loneCR(), tokens: famReplayTok("stored name", "FRTNINESA", "FRTNINESB")}
+				famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{doc.Artifact.Name}, tokens: famReplayTok("stored name", "FRTNINESA", "FRTNINESB")}
 		})
 		r.keyed("T21", "s1-name-"+form.name, "DOCUMENT_RETIRED", func() (famReplayExchange, famReplayOpts) {
 			owner := "/api/v1/issues/" + r.newIssue(nil)
@@ -610,7 +618,7 @@ func famReplaySeedUploads(r *famReplayRig) {
 			doc := r.document(owner, name, "# T21\n\nRetired.\n")
 			r.exec(`insert into artifact_retirements (artifact_id) values ($1::uuid)`, doc.Artifact.ID)
 			return r.uploadJSON(owner, map[string]any{"name": name, "content": "# T21\n\nAgain.\n", "actor": actor}),
-				famReplayOpts{slotLoneCR: form.loneCR(), early: early(form, jsonName), tokens: famReplayTok("name", "FRTTWONEA", "FRTTWONEB")}
+				famReplayOpts{slotLoneCR: form.loneCR(), early: early(form, jsonName), slotValues: []string{doc.Artifact.Name}, tokens: famReplayTok("name", "FRTTWONEA", "FRTTWONEB")}
 		})
 	}
 	for _, form := range famReplayCRForms() {
@@ -646,7 +654,7 @@ func famReplaySeedRenames(r *famReplayRig) {
 			name := "FRTTWELVEA" + form.insert + "FRTTWELVEB.md"
 			r.document(owner, name, "# Held\n")
 			other := r.document(owner, "fam-replay-t12-other.md", "# Other\n")
-			opts := famReplayOpts{slotLoneCR: form.loneCR(), tokens: famReplayTok("name", "FRTTWELVEA", "FRTTWELVEB")}
+			opts := famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{name}, tokens: famReplayTok("name", "FRTTWELVEA", "FRTTWELVEB")}
 			if form.loneCR() {
 				opts.early = r.field(renameEntry)
 			}
@@ -658,12 +666,12 @@ func famReplaySeedRenames(r *famReplayRig) {
 			owner := "/api/v1/issues/" + r.newIssue(nil)
 			held := r.document(owner, "FRTTWELVESA"+form.insert+"FRTTWELVESB.md", "# Held\n")
 			other := r.document(owner, "fam-replay-t12-other.md", "# Other\n")
-			return rename(other.Artifact.ID, held.Artifact.Slug), famReplayOpts{slotLoneCR: form.loneCR(), tokens: famReplayTok("stored name", "FRTTWELVESA", "FRTTWELVESB")}
+			return rename(other.Artifact.ID, held.Artifact.Slug), famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{held.Artifact.Name}, tokens: famReplayTok("stored name", "FRTTWELVESA", "FRTTWELVESB")}
 		})
 		r.keyed("T20", "s2-name-"+form.name, "ARTIFACT_KIND_MISMATCH", func() (famReplayExchange, famReplayOpts) {
 			owner := "/api/v1/issues/" + r.newIssue(nil)
 			image := r.issueImage(owner, "FRTTWENTYA"+form.insert+"FRTTWENTYB.png")
-			return rename(image.Artifact.ID, "fam-replay-t20-renamed.md"), famReplayOpts{slotLoneCR: form.loneCR(), tokens: famReplayTok("stored name", "FRTTWENTYA", "FRTTWENTYB")}
+			return rename(image.Artifact.ID, "fam-replay-t20-renamed.md"), famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{image.Artifact.Name}, tokens: famReplayTok("stored name", "FRTTWENTYA", "FRTTWENTYB")}
 		})
 	}
 	for _, form := range famReplayCRForms() {
@@ -744,7 +752,7 @@ func famReplaySeedGroups(r *famReplayRig) {
 		r.keyed("T18", "s1-member-"+form.name, "SESSION_IN_GROUP", func() (famReplayExchange, famReplayOpts) {
 			member := "FRTEIGHTEENMA" + form.insert + "FRTEIGHTEENMB" + rnd()
 			r.seed(http.MethodPost, "/api/v1/delivery/session-groups", map[string]any{"name": "fam-replay-t18-group-" + rnd(), "sessions": []string{member}}, http.StatusCreated)
-			opts := famReplayOpts{slotLoneCR: form.loneCR(), tokens: famReplayTok("member", "FRTEIGHTEENMA", "FRTEIGHTEENMB")}
+			opts := famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{member}, tokens: famReplayTok("member", "FRTEIGHTEENMA", "FRTEIGHTEENMB")}
 			if form.loneCR() {
 				opts.early = r.field(sessionsEntry)
 			}
@@ -754,19 +762,20 @@ func famReplaySeedGroups(r *famReplayRig) {
 			session := "FRTSIXTEENSA" + form.insert + "FRTSIXTEENSB" + rnd()
 			title := "fam-replay-t16-title-" + rnd()
 			r.seedPopulation(session, title)
-			return r.groupExchange(title, "fam-replay-t16-member-"+rnd()), famReplayOpts{slotLoneCR: form.loneCR(), tokens: famReplayTok("pull-request session", "FRTSIXTEENSA", "FRTSIXTEENSB")}
+			return r.groupExchange(title, "fam-replay-t16-member-"+rnd()), famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{session}, tokens: famReplayTok("pull-request session", "FRTSIXTEENSA", "FRTSIXTEENSB")}
 		})
 	}
 	for _, form := range famReplayQForms() {
 		r.keyed("T18", "s2-group-name-"+form.name, "SESSION_IN_GROUP", func() (famReplayExchange, famReplayOpts) {
 			member := "fam-replay-t18-member-" + rnd()
-			r.seed(http.MethodPost, "/api/v1/delivery/session-groups", map[string]any{"name": "FRTEIGHTEENGA" + form.insert + "FRTEIGHTEENGB" + rnd(), "sessions": []string{member}}, http.StatusCreated)
-			return r.groupExchange("fam-replay-t18-other-"+rnd(), member), famReplayOpts{slotLoneCR: form.loneCR(), tokens: famReplayTok("group name", "FRTEIGHTEENGA", "FRTEIGHTEENGB")}
+			name := "FRTEIGHTEENGA" + form.insert + "FRTEIGHTEENGB" + rnd()
+			r.seed(http.MethodPost, "/api/v1/delivery/session-groups", map[string]any{"name": name, "sessions": []string{member}}, http.StatusCreated)
+			return r.groupExchange("fam-replay-t18-other-"+rnd(), member), famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{name}, tokens: famReplayTok("group name", "FRTEIGHTEENGA", "FRTEIGHTEENGB")}
 		})
 		r.keyed("T19", "s1-group-name-"+form.name, "SESSION_GROUP_NAME_TAKEN", func() (famReplayExchange, famReplayOpts) {
 			name := "FRTNINETEENA" + form.insert + "FRTNINETEENB" + rnd()
 			r.seed(http.MethodPost, "/api/v1/delivery/session-groups", map[string]any{"name": name, "sessions": []string{"fam-replay-t19-member-" + rnd()}}, http.StatusCreated)
-			opts := famReplayOpts{slotLoneCR: form.loneCR(), tokens: famReplayTok("group name", "FRTNINETEENA", "FRTNINETEENB")}
+			opts := famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{name}, tokens: famReplayTok("group name", "FRTNINETEENA", "FRTNINETEENB")}
 			if form.loneCR() {
 				opts.early = r.field(nameEntry)
 			}
@@ -775,7 +784,7 @@ func famReplaySeedGroups(r *famReplayRig) {
 		r.keyed("T16", "r1-group-name-"+form.name, "SESSION_GROUP_NAME_IS_SESSION_TITLE", func() (famReplayExchange, famReplayOpts) {
 			title := "FRTSIXTEENRA" + form.insert + "FRTSIXTEENRB" + rnd()
 			r.seedPopulation("fam-replay-t16-session-"+rnd(), title)
-			opts := famReplayOpts{slotLoneCR: form.loneCR(), tokens: famReplayTok("name", "FRTSIXTEENRA", "FRTSIXTEENRB")}
+			opts := famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{title}, tokens: famReplayTok("name", "FRTSIXTEENRA", "FRTSIXTEENRB")}
 			if form.loneCR() {
 				opts.early = r.field(nameEntry)
 			}
@@ -790,13 +799,13 @@ func famReplaySeedRemovals(r *famReplayRig) {
 			owner := "/api/v1/issues/" + r.newIssue(nil)
 			doc := r.document(owner, "FRTTWTWOA"+form.insert+"FRTTWTWOB.md", "# T22\n\nIt holds text.\n")
 			return famReplayExchange{method: http.MethodDelete, path: "/api/v2/artifacts/" + doc.Artifact.ID, credential: "person",
-				body: famReplayMust(r.t, map[string]any{"actor": famReplayActor("fam-replay-remover-session")})}, famReplayOpts{slotLoneCR: form.loneCR(), tokens: famReplayTok("stored name", "FRTTWTWOA", "FRTTWTWOB")}
+				body: famReplayMust(r.t, map[string]any{"actor": famReplayActor("fam-replay-remover-session")})}, famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{doc.Artifact.Name}, tokens: famReplayTok("stored name", "FRTTWTWOA", "FRTTWTWOB")}
 		})
 		r.keyed("T23", "s2-name-"+form.name, "ARTIFACT_PROJECT_DOCUMENT", func() (famReplayExchange, famReplayOpts) {
 			owner := "/api/v1/projects/" + r.newProject()
 			doc := r.document(owner, "FRTTWTHREEA"+form.insert+"FRTTWTHREEB.md", "# T23\n")
 			return famReplayExchange{method: http.MethodDelete, path: "/api/v2/artifacts/" + doc.Artifact.ID, credential: "person",
-				body: famReplayMust(r.t, map[string]any{"actor": famReplayActor("fam-replay-remover-session")})}, famReplayOpts{slotLoneCR: form.loneCR(), tokens: famReplayTok("stored name", "FRTTWTHREEA", "FRTTWTHREEB")}
+				body: famReplayMust(r.t, map[string]any{"actor": famReplayActor("fam-replay-remover-session")})}, famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{doc.Artifact.Name}, tokens: famReplayTok("stored name", "FRTTWTHREEA", "FRTTWTHREEB")}
 		})
 	}
 }
@@ -809,7 +818,7 @@ func famReplaySeedReviews(r *famReplayRig) {
 			doc := r.document(owner, name, "# T24\n\nFirst.\n")
 			r.document(owner, name, "# T24\n\nSecond.\n")
 			return famReplayExchange{method: http.MethodPost, path: "/api/v1/artifacts/" + doc.Artifact.ID + "/versions/1/reviews", credential: "person",
-				body: famReplayMust(r.t, map[string]any{"state": "approved"})}, famReplayOpts{slotLoneCR: form.loneCR(), tokens: famReplayTok("stored name", "FRTTWFOURA", "FRTTWFOURB")}
+				body: famReplayMust(r.t, map[string]any{"state": "approved"})}, famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{doc.Artifact.Name}, tokens: famReplayTok("stored name", "FRTTWFOURA", "FRTTWFOURB")}
 		})
 		r.keyed("T25", "s1-name-"+form.name, "NO_VERSION", func() (famReplayExchange, famReplayOpts) {
 			created := famReplayDecode[famReplayCreated](r.t, r.seed(http.MethodPost, "/api/v1/issues", map[string]any{"project": r.newProject(), "title": "Replay T25", "spec": "A spec\n", "force": true}, http.StatusCreated))
@@ -818,14 +827,14 @@ func famReplaySeedReviews(r *famReplayRig) {
 			r.exec(`delete from artifact_versions where artifact_id = $1::uuid`, blank.Artifact.ID)
 			r.exec(`update artifacts set slug = 'verification-md', role = 'verification' where id = $1::uuid`, blank.Artifact.ID)
 			return famReplayExchange{method: http.MethodPost, path: "/api/v1/artifacts/" + created.PrimaryArtifactID + "/approval-requests", credential: "agent",
-				body: famReplayMust(r.t, map[string]any{"include_verification": true, "actor": famReplayActor("fam-replay-requester-session")})}, famReplayOpts{slotLoneCR: form.loneCR(), tokens: famReplayTok("stored name", "FRTTWFIVEA", "FRTTWFIVEB")}
+				body: famReplayMust(r.t, map[string]any{"include_verification": true, "actor": famReplayActor("fam-replay-requester-session")})}, famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{blank.Artifact.Name}, tokens: famReplayTok("stored name", "FRTTWFIVEA", "FRTTWFIVEB")}
 		})
 		r.keyed("T26", "s1-s4-name-"+form.name, "NOT_PLAN_DOCUMENT", func() (famReplayExchange, famReplayOpts) {
 			owner := "/api/v1/issues/" + r.newIssue(nil)
 			image := r.issueImage(owner, "FRTTWSIXA"+form.insert+"FRTTWSIXB.png")
 			r.exec(`update artifacts set slug = 'plan-md' where id = $1::uuid`, image.Artifact.ID)
 			return famReplayExchange{method: http.MethodPost, path: "/api/v1/artifacts/" + image.Artifact.ID + "/plan-reviews", credential: "agent",
-				body: famReplayMust(r.t, map[string]any{"version": 1, "actor": famReplayActor("fam-replay-reviewer-session")})}, famReplayOpts{slotLoneCR: form.loneCR(), tokens: famReplayTok("stored name", "FRTTWSIXA", "FRTTWSIXB")}
+				body: famReplayMust(r.t, map[string]any{"version": 1, "actor": famReplayActor("fam-replay-reviewer-session")})}, famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{image.Artifact.Name}, tokens: famReplayTok("stored name", "FRTTWSIXA", "FRTTWSIXB")}
 		})
 	}
 }
@@ -857,7 +866,7 @@ func famReplaySeedT27(r *famReplayRig) {
 			doc := r.document(owner, "FRTTWSEVENA"+form.insert+"FRTTWSEVENB.md", "# T27\n\nA paragraph that holds no decision.\n")
 			block := r.lastBlock(doc.Artifact.ID)
 			return famReplayExchange{method: http.MethodPost, path: "/api/v1/artifacts/" + doc.Artifact.ID + "/blocks/" + block + "/keep", credential: "person",
-				body: famReplayMust(r.t, map[string]any{"text_sha256": strings.Repeat("0", 64)})}, famReplayOpts{slotLoneCR: form.loneCR(), tokens: famReplayTok("stored name", "FRTTWSEVENA", "FRTTWSEVENB")}
+				body: famReplayMust(r.t, map[string]any{"text_sha256": strings.Repeat("0", 64)})}, famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{doc.Artifact.Name}, tokens: famReplayTok("stored name", "FRTTWSEVENA", "FRTTWSEVENB")}
 		})
 	}
 }
@@ -901,7 +910,7 @@ func famReplaySeedT31(r *famReplayRig) {
 	for _, form := range famReplayCRForms() {
 		r.keyed("T31", "r1-path-session-"+form.name, "INVALID_SESSION_ID", func() (famReplayExchange, famReplayOpts) {
 			return famReplayExchange{method: http.MethodPost, path: "/api/v1/agents/" + url.PathEscape("FRTTHONEA"+form.insert+"FRTTHONEB") + "/artifacts", credential: "person",
-				body: famReplayMust(r.t, map[string]any{"name": "fam-replay.md", "content": "# T31\n"})}, famReplayOpts{slotLoneCR: form.loneCR(), tokens: famReplayTok("path:session_id", "FRTTHONEA", "FRTTHONEB")}
+				body: famReplayMust(r.t, map[string]any{"name": "fam-replay.md", "content": "# T31\n"})}, famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{"FRTTHONEA" + form.insert + "FRTTHONEB"}, tokens: famReplayTok("path:session_id", "FRTTHONEA", "FRTTHONEB")}
 		})
 	}
 }
@@ -915,7 +924,7 @@ func famReplaySeedSlugReferences(r *famReplayRig) {
 	for _, form := range famReplayQForms() {
 		r.keyed("T33", "r1-path-slug-"+form.name, "ARTIFACT_NOT_FOUND", func() (famReplayExchange, famReplayOpts) {
 			key := r.newIssue(nil)
-			return r.edits(key, url.PathEscape("FRTTHTHREEA"+form.insert+"FRTTHTHREEB")), famReplayOpts{slotLoneCR: form.loneCR(), tokens: famReplayTok("path:slug", "FRTTHTHREEA", "FRTTHTHREEB")}
+			return r.edits(key, url.PathEscape("FRTTHTHREEA"+form.insert+"FRTTHTHREEB")), famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{"FRTTHTHREEA" + form.insert + "FRTTHTHREEB"}, tokens: famReplayTok("path:slug", "FRTTHTHREEA", "FRTTHTHREEB")}
 		})
 		r.keyed("T34", "r1-s5-name-"+form.name, "ARTIFACT_REFERENCE_AMBIGUOUS", func() (famReplayExchange, famReplayOpts) {
 			key := r.newIssue(nil)
@@ -924,19 +933,19 @@ func famReplaySeedSlugReferences(r *famReplayRig) {
 			first := r.document(owner, "fam-replay-t34-a.md", "# A\n\nbefore\n")
 			second := r.document(owner, "fam-replay-t34-b.md", "# B\n\nbefore\n")
 			r.exec(`update artifacts set name = $1 where id in ($2::uuid, $3::uuid)`, name, first.Artifact.ID, second.Artifact.ID)
-			return r.edits(key, url.PathEscape(name)), famReplayOpts{slotLoneCR: form.loneCR(), tokens: famReplayTok("path:slug", "FRTTHFOURA", "FRTTHFOURB")}
+			return r.edits(key, url.PathEscape(name)), famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{name}, tokens: famReplayTok("path:slug", "FRTTHFOURA", "FRTTHFOURB")}
 		})
 		r.keyed("T39", "r1-path-slug-"+form.name, "ARTIFACT_NOT_FOUND", func() (famReplayExchange, famReplayOpts) {
 			key := r.newIssue(nil)
 			return famReplayExchange{method: http.MethodPost, path: "/api/v1/issues/" + key + "/artifacts/" + url.PathEscape("FRTTHNINEA"+form.insert+"FRTTHNINEB") + "/premortem-convert", credential: "person",
-				body: famReplayMust(r.t, map[string]any{"prevented_by": []any{}, "actor": famReplayActor("fam-replay-converter-session")})}, famReplayOpts{slotLoneCR: form.loneCR(), tokens: famReplayTok("path:slug", "FRTTHNINEA", "FRTTHNINEB")}
+				body: famReplayMust(r.t, map[string]any{"prevented_by": []any{}, "actor": famReplayActor("fam-replay-converter-session")})}, famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{"FRTTHNINEA" + form.insert + "FRTTHNINEB"}, tokens: famReplayTok("path:slug", "FRTTHNINEA", "FRTTHNINEB")}
 		})
 	}
 	for _, form := range famReplaySForms() {
 		r.keyed("T33", "s3-label-"+form.name, "ARTIFACT_NOT_FOUND", func() (famReplayExchange, famReplayOpts) {
 			key := r.newIssue(nil)
-			r.document("/api/v1/issues/"+key, "FRTTHTHREESA"+form.insert+"FRTTHTHREESB.md", "# T33\n")
-			return r.edits(key, "fam-replay-missing-doc"), famReplayOpts{slotLoneCR: form.loneCR(), tokens: famReplayTok("label name", "FRTTHTHREESA", "FRTTHTHREESB")}
+			doc := r.document("/api/v1/issues/"+key, "FRTTHTHREESA"+form.insert+"FRTTHTHREESB.md", "# T33\n")
+			return r.edits(key, "fam-replay-missing-doc"), famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{doc.Artifact.Name}, tokens: famReplayTok("label name", "FRTTHTHREESA", "FRTTHTHREESB")}
 		})
 	}
 }
@@ -958,13 +967,9 @@ func famReplayT35Rows() []famReplayT35Row {
 	}
 }
 
-// famReplayT35Open opens a waiting approval request for the row on r's process and returns the
-// repeat exchange that answers APPROVAL_WAITS_ON_HUMAN, with the ask id it waits on. When
-// seedLegacyInDB is true (on H, which refuses lone-CR artifact names on upload), a lone-CR name is
-// written into artifacts and asks after opening under a clean name, as a legacy W row would hold.
-// The ask's approval record names the document too, and a renewal reads the summary out of the
-// question by that record's names (docs.ApprovalAskSummary), so the record is renamed with it.
-func (r *famReplayRig) famReplayT35Open(row famReplayT35Row, seedLegacyInDB bool) (famReplayExchange, string) {
+// H refuses lone-CR upload names, so its legacy fixture is renamed after creation.
+// Renewal locates the summary from the approval's document names, which must keep that name too.
+func (r *famReplayRig) famReplayT35Open(row famReplayT35Row, seedLegacyInDB bool) (famReplayExchange, string, string) {
 	r.t.Helper()
 	owner := "/api/v1/issues/" + r.newIssue(nil)
 	uploadName := row.name
@@ -998,14 +1003,14 @@ func (r *famReplayRig) famReplayT35Open(row famReplayT35Row, seedLegacyInDB bool
 		r.exec(`update asks set question = $2 where id = $1::uuid`, opened.Ask.ID, question)
 	}
 	return famReplayExchange{method: http.MethodPost, path: "/api/v1/artifacts/" + doc.Artifact.ID + "/approval-requests", credential: "agent",
-		body: famReplayMust(r.t, map[string]any{"summary": "A different summary.", "actor": famReplayActor("fam-replay-requester-session")})}, opened.Ask.ID
+		body: famReplayMust(r.t, map[string]any{"summary": "A different summary.", "actor": famReplayActor("fam-replay-requester-session")})}, opened.Ask.ID, question
 }
 
 func famReplaySeedT35(r *famReplayRig) {
 	for _, row := range famReplayT35Rows() {
 		r.keyed("T35", "s1-question-"+row.variant, "APPROVAL_WAITS_ON_HUMAN", func() (famReplayExchange, famReplayOpts) {
-			ex, _ := r.famReplayT35Open(row, false)
-			return ex, famReplayOpts{slotLoneCR: row.loneCR, question: true, tokens: famReplayTok("question", "FRTTHFIVEA", "FRTTHFIVEB")}
+			ex, _, question := r.famReplayT35Open(row, false)
+			return ex, famReplayOpts{slotLoneCR: row.loneCR, question: true, slotValues: []string{question}, tokens: famReplayTok("question", "FRTTHFIVEA", "FRTTHFIVEB")}
 		})
 	}
 }
@@ -1014,22 +1019,22 @@ func famReplaySeedMarks(r *famReplayRig) {
 	for _, form := range famReplaySForms() {
 		r.keyed("T40", "r2-session-"+form.name, "INVALID_JSON", func() (famReplayExchange, famReplayOpts) {
 			return famReplayExchange{method: http.MethodPatch, path: "/api/v2/me/marks", credential: "person",
-				body: famReplayMust(r.t, map[string]any{"items": []map[string]any{{"kind": "agent", "id": "FRTFORTYA" + form.insert + "FRTFORTYB", "pinned": "yes"}}})}, famReplayOpts{slotLoneCR: form.loneCR(), tokens: famReplayTok("items[].id", "FRTFORTYA", "FRTFORTYB")}
+				body: famReplayMust(r.t, map[string]any{"items": []map[string]any{{"kind": "agent", "id": "FRTFORTYA" + form.insert + "FRTFORTYB", "pinned": "yes"}}})}, famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{"FRTFORTYA" + form.insert + "FRTFORTYB"}, tokens: famReplayTok("items[].id", "FRTFORTYA", "FRTFORTYB")}
 		})
 		r.keyed("T41", "r2-session-"+form.name, "INVALID_QUERY", func() (famReplayExchange, famReplayOpts) {
 			item := map[string]any{"kind": "agent", "id": "FRTFONEA" + form.insert + "FRTFONEB", "pinned": true}
 			return famReplayExchange{method: http.MethodPatch, path: "/api/v2/me/marks", credential: "person",
-				body: famReplayMust(r.t, map[string]any{"items": []map[string]any{item, item}})}, famReplayOpts{slotLoneCR: form.loneCR(), tokens: famReplayTok("items[].id", "FRTFONEA", "FRTFONEB")}
+				body: famReplayMust(r.t, map[string]any{"items": []map[string]any{item, item}})}, famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{item["id"].(string)}, tokens: famReplayTok("items[].id", "FRTFONEA", "FRTFONEB")}
 		})
 	}
 	for _, form := range famReplayQForms() {
 		r.keyed("T44", "r1-path-session-"+form.name, "INVALID_STATE", func() (famReplayExchange, famReplayOpts) {
 			return famReplayExchange{method: http.MethodPatch, path: "/api/v2/me/marks/agent/" + url.PathEscape("FRTFFOURA"+form.insert+"FRTFFOURB"), credential: "person",
-				body: famReplayMust(r.t, map[string]any{"pinned": true})}, famReplayOpts{slotLoneCR: form.loneCR(), tokens: famReplayTok("path:id", "FRTFFOURA", "FRTFFOURB")}
+				body: famReplayMust(r.t, map[string]any{"pinned": true})}, famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{"FRTFFOURA" + form.insert + "FRTFFOURB"}, tokens: famReplayTok("path:id", "FRTFFOURA", "FRTFFOURB")}
 		})
 		r.keyed("T44", "r1-item-session-"+form.name, "INVALID_STATE", func() (famReplayExchange, famReplayOpts) {
 			return famReplayExchange{method: http.MethodPatch, path: "/api/v2/me/marks", credential: "person",
-				body: famReplayMust(r.t, map[string]any{"items": []map[string]any{{"kind": "agent", "id": "FRTFFOURIA" + form.insert + "FRTFFOURIB", "pinned": true}}})}, famReplayOpts{slotLoneCR: form.loneCR(), tokens: famReplayTok("items[].id", "FRTFFOURIA", "FRTFFOURIB")}
+				body: famReplayMust(r.t, map[string]any{"items": []map[string]any{{"kind": "agent", "id": "FRTFFOURIA" + form.insert + "FRTFFOURIB", "pinned": true}}})}, famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{"FRTFFOURIA" + form.insert + "FRTFFOURIB"}, tokens: famReplayTok("items[].id", "FRTFFOURIA", "FRTFFOURIB")}
 		})
 	}
 }
@@ -1043,7 +1048,7 @@ func famReplaySeedDaemonWrites(r *famReplayRig) {
 				body: famReplayMust(r.t, map[string]any{
 					"actor": daemon, "task": "default", "step": 2, "kind": "step", "role": "implementer", "type": "implementation", "generation": 1,
 					"agent": "legion-replay-implementer", "started_at": time.Now().UTC().Format(time.RFC3339), "session": "FRTFFIVEA" + form.insert + "FRTFFIVEB",
-				})}, famReplayOpts{slotLoneCR: form.loneCR(), tokens: famReplayTok("session", "FRTFFIVEA", "FRTFFIVEB")}
+				})}, famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{"FRTFFIVEA" + form.insert + "FRTFFIVEB"}, tokens: famReplayTok("session", "FRTFFIVEA", "FRTFFIVEB")}
 		})
 	}
 	for _, form := range famReplaySForms() {
@@ -1058,7 +1063,7 @@ func famReplaySeedDaemonWrites(r *famReplayRig) {
 			key := r.newIssue(nil)
 			daemon := famReplayActor("legion-daemon:" + strings.Split(key, "-")[0])
 			return famReplayExchange{method: http.MethodPut, path: "/api/v2/issues/" + key + "/role-holder-session-set", credential: "agent",
-				body: famReplayMust(r.t, map[string]any{"holders": []map[string]any{{"role": "implementer", "session": "fam-replay-holder-session", "claim": "FRTFSIXA" + form.insert + "FRTFSIXB"}}, "actor": daemon})}, famReplayOpts{slotLoneCR: form.loneCR(), tokens: famReplayTok("claim", "FRTFSIXA", "FRTFSIXB")}
+				body: famReplayMust(r.t, map[string]any{"holders": []map[string]any{{"role": "implementer", "session": "fam-replay-holder-session", "claim": "FRTFSIXA" + form.insert + "FRTFSIXB"}}, "actor": daemon})}, famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{"FRTFSIXA" + form.insert + "FRTFSIXB"}, tokens: famReplayTok("claim", "FRTFSIXA", "FRTFSIXB")}
 		})
 	}
 }
@@ -1109,7 +1114,7 @@ func famReplaySeedT49(r *famReplayRig) {
 			r.keyed("T49", route.name+"-"+prefer.name, "NOT_REMOVABLE", func() (famReplayExchange, famReplayOpts) {
 				ensure()
 				return famReplayExchange{method: http.MethodDelete, path: route.path(), credential: "cookie", prefer: prefer.value},
-					famReplayOpts{slotLoneCR: true, tokens: famReplayTok("topic", "FRTFNINEA", "FRTFNINEB")}
+					famReplayOpts{slotLoneCR: true, slotValues: []string{"notifications.dispatch.>.FRTFNINEA\rFRTFNINEB"}, tokens: famReplayTok("topic", "FRTFNINEA", "FRTFNINEB")}
 			})
 		}
 	}
@@ -1148,7 +1153,7 @@ func famReplaySeedSpecForm(r *famReplayRig) {
 		r.keyed("SPEC_FORM", "verification-name-"+form.name, "SPEC_FORM", func() (famReplayExchange, famReplayOpts) {
 			issue := child("Judged Verification", "# Spec\n\nThe judged spec.\n")
 			id := verification(issue.Key, "FRSFVA"+form.insert+"FRSFVB.md", brokenCheck("run-merge"))
-			return request(id), famReplayOpts{slotLoneCR: form.loneCR(), specForm: true, tokens: famReplayTok("document", "FRSFVA", "FRSFVB")}
+			return request(id), famReplayOpts{slotLoneCR: form.loneCR(), specForm: true, slotValues: []string{"FRSFVA" + form.insert + "FRSFVB.md"}, tokens: famReplayTok("document", "FRSFVA", "FRSFVB")}
 		})
 		r.keyed("T37", "s1-more-name-"+form.name, "SPEC_FORM", func() (famReplayExchange, famReplayOpts) {
 			issue := child("Many findings", "# Spec\n\nThe judged spec.\n")
@@ -1158,7 +1163,7 @@ func famReplaySeedSpecForm(r *famReplayRig) {
 				checks.WriteString("\n")
 			}
 			id := verification(issue.Key, "FRTTSEVENA"+form.insert+"FRTTSEVENB.md", checks.String())
-			return request(id), famReplayOpts{slotLoneCR: form.loneCR(), specForm: true, tokens: famReplayTok("refusal.more", "FRTTSEVENA", "FRTTSEVENB")}
+			return request(id), famReplayOpts{slotLoneCR: form.loneCR(), specForm: true, slotValues: []string{"FRTTSEVENA" + form.insert + "FRTTSEVENB.md"}, tokens: famReplayTok("refusal.more", "FRTTSEVENA", "FRTTSEVENB")}
 		})
 	}
 	r.keyed("SPEC_FORM", "free-text-entity-lone-cr", "SPEC_FORM", func() (famReplayExchange, famReplayOpts) {
@@ -1179,7 +1184,7 @@ func famReplaySeedSpecForm(r *famReplayRig) {
 			key := fmt.Sprintf("fam-replay-t28-%s-%d", form.name, r.counter)
 			ans, headers := r.send(ex, key, "")
 			c := famReplayCase{Name: "T28/s1-spec-terms-name-" + form.name, Template: "T28", Method: ex.method, Path: ex.path, Body: string(ex.body), Headers: headers,
-				Key: key, StoredStatus: ans.status, StoredBody: ans.body, SlotLoneCR: form.loneCR(), SpecForm: true, Tokens: famReplayTok("document name", "FRTTEIGHTA", "FRTTEIGHTB")}
+				Key: key, StoredStatus: ans.status, StoredBody: ans.body, SlotLoneCR: form.loneCR(), SpecForm: true, SlotValues: []string{"FRTTEIGHTA" + form.insert + "FRTTEIGHTB.md"}, Tokens: famReplayTok("document name", "FRTTEIGHTA", "FRTTEIGHTB")}
 			if ans.code() != "VERSION_NOT_FOUND" {
 				c.SeedErr = fmt.Sprintf("warning build answered %d %s, want stored refusal VERSION_NOT_FOUND", ans.status, ans.code())
 			} else {
@@ -1209,7 +1214,7 @@ func famReplaySeedSpecForm(r *famReplayRig) {
 			key := fmt.Sprintf("fam-replay-t38-%s-%d", form.name, r.counter)
 			ans, headers := r.send(ex, key, "")
 			c := famReplayCase{Name: "T38/s1-unread-name-" + form.name, Template: "T38", Method: ex.method, Path: ex.path, Body: string(ex.body), Headers: headers,
-				Key: key, StoredStatus: ans.status, StoredBody: ans.body, SlotLoneCR: form.loneCR(), SpecForm: true, Tokens: famReplayTok("notes name", "FRTTEIGHTUA", "FRTTEIGHTUB")}
+				Key: key, StoredStatus: ans.status, StoredBody: ans.body, SlotLoneCR: form.loneCR(), SpecForm: true, SlotValues: []string{"FRTTEIGHTUA" + form.insert + "FRTTEIGHTUB.md"}, Tokens: famReplayTok("notes name", "FRTTEIGHTUA", "FRTTEIGHTUB")}
 			if ans.code() != "SPEC_FORM" {
 				c.SeedErr = fmt.Sprintf("warning build answered %d %s, want stored refusal SPEC_FORM", ans.status, ans.code())
 			} else {

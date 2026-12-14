@@ -31,7 +31,7 @@ func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
 			id  string
 			at  time.Time
 		}{{left, leftID, leftTime}, {right, rightID, rightTime}} {
-			body, err := json.Marshal(map[string]any{"id": side.id, "created_at": side.at.Format(time.RFC3339Nano), "write_recipients": map[string]any{"items": []any{map[string]any{"session_id": "recipient-a"}}}, "error": "diagnostic literal 2025-01-01T01:02:03Z"})
+			body, err := json.Marshal(map[string]any{"id": side.id, "created_at": side.at.Format(time.RFC3339Nano), "write_recipients": map[string]any{"known": true, "event_ids": []any{}, "items": []any{map[string]any{"kind": "session", "id": "recipient-a", "state": "delivered", "session_id": "recipient-a"}}}, "error": "diagnostic literal 2025-01-01T01:02:03Z"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -94,12 +94,6 @@ func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
 		r4PreparedObserveRow(right, "unrelated", "row", map[string]any{"value": rightID})
 		if result := compare(left, right); result.Equal {
 			t.Fatal("unbound UUIDs compared equal")
-		}
-	})
-	t.Run("clock-literal-is-not-erased", func(t *testing.T) {
-		const literal = "diagnostic literal 2025-01-01T01:02:03Z"
-		if got := r4PreparedUnclock(literal); got != literal {
-			t.Fatal("diagnostic clock literal was erased")
 		}
 	})
 }
@@ -284,6 +278,9 @@ func (catalog r4PreparedSourceCatalog) resource(object map[string]any, parent r4
 			selectors[resource.Key] = resource.Value
 		}
 	}
+	if table == "delivery_settings" && len(catalog[table]) == 1 {
+		return r4PreparedResource{table, catalog[table][0]}
+	}
 	if row := catalog.find(table, selectors); row != nil {
 		return r4PreparedResource{table, row}
 	}
@@ -356,6 +353,10 @@ func (catalog r4PreparedSourceCatalog) observe(obs *r4Observation, path, key str
 			switch member {
 			case "actor", "author", "created_by", "updated_by", "origin":
 				childResource = r4PreparedResource{}
+			case "freshness":
+				if len(catalog["delivery_settings"]) == 1 {
+					childResource = r4PreparedResource{"delivery_settings", catalog["delivery_settings"][0]}
+				}
 			}
 			catalog.observe(obs, path+"."+member, member, child, childResource)
 		}

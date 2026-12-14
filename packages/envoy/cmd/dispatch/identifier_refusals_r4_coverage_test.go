@@ -7,7 +7,6 @@ import (
 	"testing"
 )
 
-// Plan v29 process-tests Step 9 and Verification v6 clause-to-case trace (P01-P17, D01-D38).
 var (
 	r4RequiredPRows = []string{
 		"P02", "P03", "P04", "P05", "P06", "P07", "P08", "P09",

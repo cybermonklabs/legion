@@ -467,7 +467,7 @@ func r4PreparedAssertFreshnessCopies(t *testing.T, s *r4PreparedStack, wantLastE
 		"/api/v2/delivery/measures",
 		"/api/v2/delivery/pipeline",
 	} {
-		ans := s.call(t, credPersonalPerson, http.MethodGet, path, "", nil)
+		ans := s.call(t, credPersonalPerson, http.MethodGet, r4PreparedDeliveryReadPath(t, path), "", nil)
 		if ans.status != http.StatusOK {
 			t.Fatalf("%s GET %s status=%d", s.Role, path, ans.status)
 		}
@@ -1281,9 +1281,7 @@ func r4PreparedObserveFreshnessAnswers(t *testing.T, obs *r4Observation, prefix 
 	} {
 		r4PreparedObserveCall(t, obs, prefix+path, stack, http.MethodGet, path)
 	}
-	snapshot := r4PreparedNewObservation(obs.Role)
-	r4PreparedObserveLiveTimeline(t, snapshot, stack)
-	obs.Answers[prefix+"live timeline"] = snapshot.Answers["live timeline"]
+	r4PreparedObserveLiveTimelineNamed(t, obs, stack, prefix+"live timeline")
 	r4PreparedObserveSources(t, obs, stack)
 }
 
