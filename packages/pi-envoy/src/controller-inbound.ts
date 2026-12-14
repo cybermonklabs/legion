@@ -1,4 +1,3 @@
-import { GITHUB_TOPIC_PREFIX } from "@legion/contracts";
 import type { RenderInboundResult } from "@legion/envoy-client/delivery";
 
 /**
@@ -13,19 +12,6 @@ import type { RenderInboundResult } from "@legion/envoy-client/delivery";
  *   event, whether or not it names the controller.
  */
 export type ControllerInbound = { readonly kind: "person" } | { readonly kind: "deliver" };
-
-/**
- * Whether `topic` is a GitHub branch push subject,
- * `notifications.github.<owner>.<repo>.push.branch.<branch>` (`githubSubject` with kind
- * `push.branch.<branch>`): owner, repository and branch are one segment each, since the listener
- * writes a dot in any of them as `_`. A tag push (`push.tag.<tag>`) and a repository-level
- * `push` are not. A controller keeps such a topic across a resume.
- */
-export function branchPushSubject(topic: string): boolean {
-  if (!topic.startsWith(GITHUB_TOPIC_PREFIX)) return false;
-  const rest = topic.slice(GITHUB_TOPIC_PREFIX.length).split(".");
-  return rest.length === 5 && rest[2] === "push" && rest[3] === "branch" && rest[4] !== "";
-}
 
 /** What `rendered`, one inbound event delivered to a Legion controller, is to that session. */
 export function controllerInbound(rendered: RenderInboundResult): ControllerInbound {

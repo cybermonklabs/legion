@@ -7270,17 +7270,17 @@ describe("envoy OMP extension", () => {
     expect(roleClaims).toEqual([{ session_id: "ses_omp", role: "legion-controller" }]);
   });
 
-  // Controllers do not restore GitHub interests other than a branch push subject. An older
-  // daemon's watched-workflow topic is one that the controller's plugin subscribed to for as long
-  // as the session held its controller role. The listener stores such a topic in the session's row
-  // all the same, and an edge listener judges every GitHub topic of that row at each registration:
-  // while it cannot read the project's repositories it refuses the whole registration 503, so a
-  // restored one would cost a relaunched controller its role claim and its notice lane. Every
-  // controller process sets `controllerProcess` (pi-legion's legion.ts), and its resumed session
-  // unregisters every GitHub topic of its stored row but a branch push subject before it restores
-  // the rest. The Slack topics follow their own flag, which only the daemon's controller sets: the
-  // operator's controller restores its stored Slack topic. The two rows after this one are the
-  // daemon's controller, with both flags, and the control, a session with neither.
+  // A resumed controller keeps every topic it subscribed to itself, which its ledger remembers, and
+  // retires the stale GitHub topics of its stored row it did not subscribe to. An older daemon's
+  // watched-workflow topic is one that the controller's plugin subscribed to for as long as the
+  // session held its controller role, so the ledger does not remember it. The listener stores such
+  // a topic in the session's row all the same, and an edge listener judges every GitHub topic of
+  // that row at each registration: while it cannot read the project's repositories it refuses the
+  // whole registration 503, so a restored one would cost a relaunched controller its role claim
+  // and its notice lane. Every controller process sets `controllerProcess` (pi-legion's
+  // legion.ts). The stale Slack topics follow their own flag, which only the daemon's controller
+  // sets: the operator's controller restores its stored Slack topic. The rows after this one are
+  // the daemon's controller, with both flags, and the control, a session with neither.
   const watchedTopic = githubDefaultBranchWorkflowSubject(
     "acme",
     "widgets",
@@ -7290,12 +7290,14 @@ describe("envoy OMP extension", () => {
   );
   const storedSlackTopic = "notifications.slack.T00000000.C00000000.mention";
   const storedIssueTopic = "notifications.github.acme.widgets.issue.91.>";
-  /** Resumes `ses_omp`, whose stored row holds the three topics above and `extra`, with the
-   * bridge's two flags as given, and answers every listener request it made, in order. */
+  /** Resumes `ses_omp`, whose stored row holds the three topics above and `extra`, and whose
+   * ledger remembers `own` as the topics it followed itself, with the bridge's two flags as given,
+   * and answers every listener request it made, in order. */
   const resumeController = async (
     label: string,
     owned: { readonly watched: boolean; readonly slack: boolean },
-    extra: readonly string[] = []
+    extra: readonly string[] = [],
+    own: readonly string[] = []
   ) => {
     const requests: { readonly path: string; readonly topics: readonly string[] }[] = [];
     globalThis.fetch = async (input, init) => {
@@ -7329,9 +7331,14 @@ describe("envoy OMP extension", () => {
     // As pi-legion's entry sets them at its load, before the Envoy entry's session_start.
     envoyPluginInterface().roleClaim.controllerProcess = owned.watched;
     envoyPluginInterface().roleClaim.slackRoleOwned = owned.slack;
+    const ledger = [{ type: "custom", customType: "envoy-replay-state", data: { topics: own } }];
     const resumed = {
       ...sessionContext(),
-      sessionManager: { ...sessionContext().sessionManager, getBranch: () => [{}] },
+      sessionManager: {
+        ...sessionContext().sessionManager,
+        getBranch: () => [{}],
+        getEntries: () => ledger,
+      },
     };
     await fixture.handlers.get("session_start")?.({}, resumed);
     const unregistered = requests.findIndex(({ path }) => path === "/v1/interests/unsubscribe");
@@ -7353,7 +7360,7 @@ describe("envoy OMP extension", () => {
     };
   };
 
-  test("a resumed controller unregisters its stored GitHub topics before it restores the rest", async () => {
+  test("a resumed controller unregisters the stale GitHub topics it did not subscribe to before it restores the rest", async () => {
     const resumed = await resumeController("watched-retired-operator", {
       watched: true,
       slack: false,
@@ -7378,24 +7385,49 @@ describe("envoy OMP extension", () => {
     expect(resumed.registered.at(-1)).toEqual(expect.arrayContaining([storedSlackTopic]));
   });
 
-  test("a resumed controller keeps a stored branch push topic and follows it, while it unregisters its other GitHub topics", async () => {
-    const lockPushes = "notifications.github.acme.widgets.push.branch.spec-locks";
-    const resumed = await resumeController("branch-push-kept", { watched: true, slack: true }, [
-      lockPushes,
-    ]);
-
-    for (const topics of resumed.unregistered) expect(topics).not.toContain(lockPushes);
-    expect(resumed.unregistered.flat()).toEqual(
-      expect.arrayContaining([watchedTopic, storedIssueTopic])
+  test("a resumed daemon controller keeps and follows the GitHub and Slack topics it subscribed to itself, and retires a stale one of each", async () => {
+    const ownIssue = "notifications.github.acme.widgets.issue.7.>";
+    const ownWorkflow = githubDefaultBranchWorkflowSubject(
+      "acme",
+      "widgets",
+      "ci.yaml",
+      "completed",
+      "push"
     );
+    const ownPush = "notifications.github.acme.widgets.push.branch.spec-locks";
+    const ownSlack = "notifications.slack.T00000000.C11111111.mention";
+    const stalePush = "notifications.github.acme.widgets.push.branch.old-locks";
+    const kept = [ownIssue, ownWorkflow, ownPush, ownSlack];
+    const resumed = await resumeController(
+      "own-topics-kept",
+      { watched: true, slack: true },
+      [...kept, stalePush],
+      [...kept, "notifications.github.acme.widgets.issue.7"]
+    );
+
+    expect(resumed.unregistered.flat().sort()).toEqual(
+      [
+        watchedTopic,
+        storedSlackTopic,
+        "notifications.github.acme.widgets.issue.91",
+        storedIssueTopic,
+        stalePush,
+      ].sort()
+    );
+    for (const topics of resumed.registered) {
+      for (const stale of [watchedTopic, storedSlackTopic, storedIssueTopic, stalePush]) {
+        expect(topics).not.toContain(stale);
+      }
+    }
     const followed = await resumed.followed();
-    expect(followed).toContain(lockPushes);
-    expect(followed).not.toContain(watchedTopic);
-    expect(followed).not.toContain(storedIssueTopic);
-    expect(resumed.registered.at(-1)).toEqual(expect.arrayContaining([lockPushes]));
+    expect(followed).toEqual(expect.arrayContaining(kept));
+    for (const stale of [watchedTopic, storedSlackTopic, storedIssueTopic, stalePush]) {
+      expect(followed).not.toContain(stale);
+    }
+    expect(resumed.registered.at(-1)).toEqual(expect.arrayContaining(kept));
   });
 
-  test("a resumed daemon controller unregisters its stored GitHub topics and its Slack topics together, and restores the rest", async () => {
+  test("a resumed daemon controller unregisters the stale GitHub and Slack topics it did not subscribe to together, and restores the rest", async () => {
     const resumed = await resumeController("watched-retired-daemon", {
       watched: true,
       slack: true,

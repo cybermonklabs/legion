@@ -286,7 +286,7 @@ import {
   STARTUP_TURN_CAP_MS,
   startupTurnCap,
 } from "../src/card-wake";
-import { branchPushSubject, controllerInbound } from "../src/controller-inbound";
+import { controllerInbound } from "../src/controller-inbound";
 import {
   COMMAND_RECEIPT_ENTRY,
   type CommandAddress,
@@ -5895,15 +5895,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // entry, and a listener outage must not fail session start.
     // The role lanes (`notifications.role.<role>`) are not followed here: role deliveries arrive
     // on the agent subject, and a pass claims a role back once registered (`settleRole`).
-    // In the daemon-launched controller (the bridge's `slackRoleOwned`), every registered Slack
-    // topic is unsubscribed from the listener and never restored: a restored topic would be
-    // followed for as long as the session runs, outliving the controller role, and the controller
-    // hears its listed channels through the topics its role owns (pi-legion's
-    // controller-session.ts). In a controller of either launch form (the bridge's
-    // `controllerProcess`), remove every stored GitHub interest but a branch push subject
-    // (`branchPushSubject`), which the controller subscribed to itself and is told the pushes of.
-    // An interest the edge cannot read would refuse the role claim and all other interests at
-    // registration.
+    // A resumed Legion controller keeps every topic it subscribed to itself, as any other session
+    // does, and retires only the stale topics of its stored row it did not subscribe to. The
+    // session's own topics are the ones the ledger remembers (`rememberedTopics`): the ledger
+    // records no subject the session followed only for its role (`registrationState.isRoleBound`),
+    // such as the controller notice lane and the Slack mention topics pi-legion's controller
+    // session subscribes through the bridge while it holds the role. In a controller of either
+    // launch form (the bridge's `controllerProcess`), a stored GitHub topic that is not its own is
+    // retired: an edge listener judges every GitHub topic of the row at each registration, so one
+    // the edge cannot read would refuse the role claim and all other interests. In the
+    // daemon-launched controller (the bridge's `slackRoleOwned`), a stored Slack topic that is not
+    // its own is retired too: followed as the session's own, it would outlive the controller role,
+    // and the controller hears its listed channels through the subscriptions its role owns.
     // The newest ledger state supplies remembered topics that an older listener reaped.
     // Current listeners can keep those interests for the next registration.
     //
@@ -5913,8 +5916,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     //    ledger does not remember as the session's own. A process that ended never closed it
     //    (`session_shutdown` deregisters, and a kill runs nothing), so the row still holds it.
     //    It is not followed as the session's own; the role this session wants opens it below.
-    //  - Retired: a Slack topic in the daemon-launched controller, or a GitHub topic other than a
-    //    branch push subject in a controller of either launch form.
+    //  - Retired: a GitHub topic in a controller of either launch form, or a Slack topic in the
+    //    daemon-launched controller, that the ledger does not remember as the session's own.
     //  - Followed again, so the registration that ends this pass carries it and the session's
     //    consumer relays what the stream kept for it.
     // A topic of the row the person unfollowed, whose release the ledger still owes
@@ -5932,12 +5935,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const fate = (topic: string): "lane" | "role" | "retired" | "follow" =>
       topic === agentSubject || topic.startsWith(ROLE_TOPIC_PREFIX)
         ? "lane"
-        : roleTopics.names(topic) && !own.has(topic)
-          ? "role"
-          : (slackRetired && slackTopicChannel(topic) !== undefined) ||
-              (githubRetired && topic.startsWith(GITHUB_TOPIC_PREFIX) && !branchPushSubject(topic))
-            ? "retired"
-            : "follow";
+        : own.has(topic)
+          ? "follow"
+          : roleTopics.names(topic)
+            ? "role"
+            : (slackRetired && slackTopicChannel(topic) !== undefined) ||
+                (githubRetired && topic.startsWith(GITHUB_TOPIC_PREFIX))
+              ? "retired"
+              : "follow";
     const fates = new Map(
       [...new Set([...registered, ...remembered])].map((topic) => [topic, fate(topic)] as const)
     );
@@ -5948,8 +5953,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // did not answer and one for any other failure.
     if (retired.length > 0)
       await handle.unregisterTopics(sessionID, retired, {
-        failed: "envoy: could not unregister a resumed controller's retired role-owned topics",
-        busUnanswered: busUnansweredRemoval("a resumed controller's retired role-owned topics"),
+        failed: "envoy: could not unregister a resumed controller's stale topics",
+        busUnanswered: busUnansweredRemoval("a resumed controller's stale topics"),
       });
     // The person's unfollows the entry still holds (`releasedOnResume`), released as a step of
     // this pass too. A release that lands forgets their records; one that fails keeps them, so

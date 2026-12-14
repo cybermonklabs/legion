@@ -95,9 +95,10 @@ export type LegionRoleClaimBridge = {
    * the controller role: the Legion entry's factory sets it from its environment, in that process
    * alone, so it is the same in every instance; false in any other process. While it is true, the
    * Envoy entry restores a resumed session's registered interests after unsubscribing every Slack
-   * topic among them (`slackTopicChannel`) from the listener and dropping it: a restored topic
-   * would be a plain subscription, which outlives the controller role, and the controller hears
-   * its listed channels only through the subscriptions its role owns, which it never registers.
+   * topic among them (`slackTopicChannel`) the session did not subscribe to itself from the
+   * listener and dropping it: such a topic would be a plain subscription, which outlives the
+   * controller role, and the controller hears its listed channels only through the subscriptions
+   * its role owns, which it never registers.
    */
   slackRoleOwned: boolean;
   /**
@@ -111,7 +112,7 @@ export type LegionRoleClaimBridge = {
    *   stored, before delivery, including side turns. Every event Envoy delivers reaches the
    *   session as it came.
    * - restores a resumed session's registered interests after unregistering every GitHub topic
-   *   among them but a branch push subject, in the same removal as the Slack topics
+   *   among them the session did not subscribe to itself, in the same removal as the Slack topics
    *   `slackRoleOwned` drops: an edge listener judges the GitHub topics of the session's stored row
    *   at each registration, so a restored one would refuse the role claim and every other topic
    *   while the edge cannot read the project's repositories.

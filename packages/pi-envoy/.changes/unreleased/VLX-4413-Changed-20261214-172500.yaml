@@ -6,11 +6,12 @@ body: |-
   or Dispatch event, whether or not it names the controller. The plugin no longer reads a daemon
   notice back from the daemon (`POST /legion/v1/controller/notice`) to show in place of the message.
   A person's targeted Dispatch request to the controller is still checked against the copy Dispatch
-  stored. A resumed controller keeps its stored branch push topics
-  (`notifications.github.<owner>.<repo>.push.branch.<branch>`) and still unregisters every other
-  stored GitHub topic. Plugin interface version 11: the role-claim bridge no longer carries
-  `readControllerNotice`, so the daemon's boot gate refuses this pi-envoy beside a pi-legion of an
-  earlier release.
+  stored. A resumed controller keeps and follows every topic it subscribed to itself, as any other
+  session does: a GitHub issue, workflow or branch push topic, and a Slack topic. It retires only
+  the stale topics of its stored row it did not subscribe to: a GitHub topic in a controller of
+  either launch form, and a Slack topic in the daemon-launched controller. Plugin interface version
+  11: the role-claim bridge no longer carries `readControllerNotice`, so the daemon's boot gate
+  refuses this pi-envoy beside a pi-legion of an earlier release.
 time: 2026-12-14T17:25:00Z
 custom:
   Issue: VLX-4413
