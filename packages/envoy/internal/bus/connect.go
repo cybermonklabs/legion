@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -302,6 +303,15 @@ func handshakeReadFailed(err error) bool {
 	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &readErr)
 }
 
+// peerClosedWrite says whether err is a write that failed because the peer closed or reset the
+// connection: the kernel answers such a write EPIPE or ECONNRESET, which nats.go's flusher reports
+// as the *net.OpError of its write.
+func peerClosedWrite(err error) bool {
+	var opErr *net.OpError
+	return errors.As(err, &opErr) && opErr.Op == "write" &&
+		(errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET))
+}
+
 // connectCallbacks are what a connection tells its client of its own events. nats.go runs every
 // callback of one connection on that connection's dispatcher goroutine, one at a time and in the
 // order of the events, so none of them may block: a callback that waits holds every later event of
@@ -494,7 +504,8 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 			// so it is logged as one, on the same throttle. Only that report is: the connection is
 			// still in that handshake (CONNECTING) or waiting for the next attempt (RECONNECTING)
 			// when the callback runs, and every other async error, the same read error on a
-			// connected connection included, stays an ERROR.
+			// connected connection included, stays an ERROR, but for a write the peer's close
+			// failed (below).
 			reconnectAttemptFailed(err)
 			if callbacks.asyncErr != nil {
 				callbacks.asyncErr(nc, err)
@@ -520,6 +531,17 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 			// disconnect logged above, once per watcher. The listener's durable carries no heartbeat
 			// as long as cmd/listener's startListenerSubscription bound it, since that refuses one that
 			// does; a replaced connection binds the same durable again without that check.
+			level = slog.LevelWarn
+		}
+		if sub == nil && peerClosedWrite(err) {
+			// nats.go's flusher writes what the client buffered and reports a failed write here
+			// (nats.go v1.55.0 flusher). A write the peer's close or reset of the connection failed
+			// is that connection's loss: its read loop sees the same close and reports it as the
+			// connection's disconnect, and the client reconnects. Whether this report runs before
+			// the read loop moves the connection to RECONNECTING is a race: after it, the branch
+			// above logs the write as a failed reconnect attempt at WARN; before it, the same drop
+			// logged an ERROR. It is a WARN either way: what the buffer held is lost, as with any
+			// drop. A write that failed otherwise, its deadline among them, stays an ERROR.
 			level = slog.LevelWarn
 		}
 		// The error by its class (natsconn.ConnectionClass), as every bus line names one: nats.go's

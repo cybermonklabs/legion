@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+    A NATS connection that its server closes or resets, or that a link between the two drops, no
+    longer logs `envoy nats async error` at ERROR for the write of what the client had buffered.
+    nats.go reports that failed write (`broken pipe` or `connection reset by peer`) to the async
+    error callback while its read loop reports the same loss as a disconnect, and which of the two
+    ran first decided the level: an ERROR, or a WARN `envoy nats reconnect attempt failed`. It is
+    now a WARN either way: `envoy nats async error` at WARN when the write's report runs first, and
+    `envoy nats reconnect attempt failed` as before when the read loop did. Every other async error
+    keeps its level, a write that failed for another reason, its deadline among them, staying an
+    ERROR.
+time: 2026-12-14T18:45:27Z
+custom:
+    Issue: INFRA-9096
