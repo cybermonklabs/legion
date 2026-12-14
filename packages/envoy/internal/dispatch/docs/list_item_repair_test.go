@@ -88,16 +88,18 @@ func (r *repairRoom) page(t *testing.T) *statusFramePage {
 
 // merge has page a delete the first paragraph of the first item and then page b delete its
 // second, b's frame made on base, without a's deletion: the two deletions the merged-item witness
-// records, which leave the item holding only its sublist. It answers b's frame and the state the
-// two deletions leave without any repair, as an older page that made the merge itself holds it.
-func (r *repairRoom) merge(t *testing.T) (second, merged []byte) {
+// records, which leave the item holding only its sublist, so the room repairs it, keeping its
+// checked state. It answers the state the two deletions leave without any repair, as an older
+// page that made the merge itself holds it.
+func (r *repairRoom) merge(t *testing.T, checked any) (merged []byte) {
 	t.Helper()
 	first := itemChildDeletion(t, r.base, 901, 0)
-	second = itemChildDeletion(t, r.base, 902, 1)
+	second := itemChildDeletion(t, r.base, 902, 1)
 	sendAnswered(t, r.a, first)
 	sendAnswered(t, r.b, second)
 	waitForLandedAppends(t, r.s, r.room)
-	return second, mergedWithout(t, r.base, first, second)
+	requireRepairedItem(t, "the room the merge left", roomCopy(t, r.s, r.room), checked, 1)
+	return mergedWithout(t, r.base, first, second)
 }
 
 // sendAnswered sends update in an Update frame and reads until the room answers it, failing
@@ -666,8 +668,7 @@ func listItemNode(t *testing.T, tree *pmdoc.Node) *pmdoc.Node {
 func TestARepairRecordHoldsAcrossACompactionAReloadAndARestart(t *testing.T) {
 	t.Parallel()
 	r := openRepairRoom(t, repairSeed(""))
-	_, merged := r.merge(t)
-	requireRepairedItem(t, "the room", roomCopy(t, r.s, r.room), nil, 1)
+	merged := r.merge(t, nil)
 	if _, err := NewPgVersioned(r.s.store).Compact(context.Background(), r.room, 1); err != nil {
 		t.Fatal(err)
 	}
@@ -702,7 +703,7 @@ func TestARepairRecordHoldsAcrossACompactionAReloadAndARestart(t *testing.T) {
 func TestTheGuardDropsAnOlderPagesCleanupOfARepairedItem(t *testing.T) {
 	t.Parallel()
 	r := openRepairRoom(t, repairSeed("[x] "))
-	_, merged := r.merge(t)
+	merged := r.merge(t, true)
 	older := r.page(t)
 	older.sendSync(ygsync.EncodeUpdate(itemDeletion(t, merged, 906)))
 	requireGuardClose(t, older)
@@ -719,7 +720,7 @@ func TestTheGuardDropsAnOlderPagesCleanupOfARepairedItem(t *testing.T) {
 func TestTheGuardJudgesAReconnectsSyncStep2AndItsResend(t *testing.T) {
 	t.Parallel()
 	r := openRepairRoom(t, repairSeed(""))
-	_, merged := r.merge(t)
+	merged := r.merge(t, nil)
 	offline := copyPageDocument(t, merged, 907)
 	fragment := offline.GetXmlFragment(fragmentName)
 	list := firstListOf(t, fragment)
@@ -758,7 +759,7 @@ func TestADeliberateDeletionOfARepairedItem(t *testing.T) {
 	t.Run("from a page that saw the repair", func(t *testing.T) {
 		t.Parallel()
 		r := openRepairRoom(t, repairSeed(""))
-		r.merge(t)
+		r.merge(t, nil)
 		pageBarrier(t, r.a)
 		requireRepairedItem(t, "the page", r.a.doc, nil, 1)
 		sendAnswered(t, r.a, itemDeletion(t, crdt.EncodeStateAsUpdateV1(r.a.doc, nil), 908))
@@ -773,7 +774,7 @@ func TestADeliberateDeletionOfARepairedItem(t *testing.T) {
 	t.Run("from a page before the repair", func(t *testing.T) {
 		t.Parallel()
 		r := openRepairRoom(t, repairSeed(""))
-		r.merge(t)
+		r.merge(t, nil)
 		early := r.page(t)
 		early.sendSync(ygsync.EncodeUpdate(itemDeletion(t, r.base, 909)))
 		requireGuardClose(t, early)
