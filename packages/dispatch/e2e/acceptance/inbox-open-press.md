@@ -185,6 +185,8 @@ The interval reported to each compositor is 1,000/60 ms.
 Each pair's paint frame count starts at that common release; recording a receipt never moves this origin.
 Frame commands wait for both native completions; records retain each command time, completion time, renderer `Performance.Timestamp` sample taken after completion, PNG hash and witness pixel.
 Slow capture/completion is therefore visible in the evidence; the tick count is not a wall-clock deadline.
+The retention row holds each page's first agent read mark with a `page.route` until both are checked, then removes both routes before the draft, so refresh and withdrawal run with no route on either page.
+The rename update installs the registry hold's route on both pages (`registryResponsePair`) and removes it after its measurement, so the rename's requests on both sides pass through Playwright's interception.
 The same MutationObserver code on both pages changes a red witness to green in the microtask that first sees the complete expected state and a visible changed element.
 Every measured update attaches before/paint PNG crops of that element and requires changed pixels in the witness frame.
 Unsupported control or missing PNGs fails with `comparative proof unavailable`; there is no DOM/rAF fallback.
@@ -238,6 +240,10 @@ The `decision-reply` fixture uses the answered decision's actual Reply row throu
 It is not the thread-only answered-ask presentation.
 For the document-hosted kinds (`decision`, `decision-reply` and `retired-decision`), both pages open the thread's earlier-replies fold with a real click before the measured write.
 Their reply list stays where placement put it until a reader acts, so without that click the witness's scroll does not bring the added reply into view on either build.
+On both pages of every reply pair, an init script in the page's own `fetch` holds each read-mark write (a non-GET of `/api/v1/me/threads/{id}/read`, `/api/v1/me/inbox/read`, `/api/v1/me/documents/{id}/read` or `/api/v1/me/agents/{session_id}/state`) until its signal aborts, so the reader's marks stay as seeded; every other request goes to the browser untouched.
+No `page.route` is installed there: with one, Playwright pauses every request of the page until the browser's UI thread hands it over, and that thread also encodes each frame capture, so a slow capture on one side delays that side's reads.
+`native-paint-stages.json` records each page's held marks as `<kind>/<fixture>/<side>/held-read-marks`, and the row fails with `a read mark left a reply-pair page` if either page sends one.
+`DISPATCH_E2E_THREAD_SEND_READ_MARKS=1` removes the hold and is that check's negative control: the row must then fail.
 
 For `retired-decision`, the candidate opens the actual document retired by the seed's pre-mortem conversion.
 Frozen B opens a separate, real, unretired decision with the same open/unanswered state, question, options, reader, reply bodies and targets, and read-through state.
@@ -389,8 +395,11 @@ For each page, from witness installation to the measured paint, it lists every p
 No verdict reads it: it shows whether the Inbox-open paint renewal ran on an update long after the open completed.
 
 With `DISPATCH_E2E_THREAD_PAINT_TRACE=1`, the selected-conversation retention row traces each side's browser from its draft step until its first measured update completes, or until the row fails, and attaches `retention-trace-selected.json.gz` and `retention-trace-control.json.gz`.
+Each reply-pair update is traced the same way, from before its write until its measurement ends, as `<update>-trace-selected.json.gz` and `<update>-trace-control.json.gz`.
 Chromium stops recording when its 64 MiB trace buffer fills.
-No verdict reads the traces: they show why a native frame command got no answer.
+Each reply-pair update also attaches `<update>-read-timing.json`: for every API read either page starts after the release, Playwright's request timing, the page's own Resource Timing phases (`fetchStart`, `connectStart`, `connectEnd`, `requestStart`, `responseStart`, `responseEnd`, matched by URL and start), the proxy's attribution, the `X-Dispatch-E2E-Process` pin, and how many of the page's fetches were open when the app called it, together with the reads still open when recording began.
+A wait before `requestStart` is the browser's own queue (six connections per origin over HTTP/1.1); a wait after it is the proxy's or the server's.
+No verdict reads the traces or the read timing: they show why a native frame command got no answer, or where a later read spent its time.
 
 For the old-client rows, `dispatch-e2e-page=b` takes each page and asset from the frozen base, and `dispatch-e2e-api=a` takes its API, sockets and `/auth` from the candidate.
 The spec checks those assignments in the proxy's request and socket records.
