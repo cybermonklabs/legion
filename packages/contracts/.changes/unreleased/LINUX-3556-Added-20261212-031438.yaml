@@ -5,7 +5,6 @@ body: |-
   other link of the issue. `UpdateIssueInput` and `PatchIssueV2Input` declare `needs_add` and
   `needs_remove`, and the answer of `PATCH /api/v1/issues/{key}` and `PATCH /api/v2/issues/{key}`
   declares the optional `needs_change` (`IssueNeedsChange`: `added` and `removed`).
-  Issue PATCH answers carry the dependency list in equal `needs` and `blocked_by` members.
 time: 2026-12-12T03:14:38Z
 custom:
     Issue: LINUX-3556
