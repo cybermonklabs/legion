@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
 func TestTheCommentAndMessageLoadersReadTheExcerptWindowAlone(t *testing.T) {
@@ -32,7 +33,7 @@ func TestTheCommentAndMessageLoadersReadTheExcerptWindowAlone(t *testing.T) {
 			values ('WINDOW-1', '{"kind":"user","id":"alice"}', $1) returning id::text`, body)
 		for kind, id := range map[string]string{"comment": comment, "message": message} {
 			insertReference(t, tx, kind, id, "issue", "WINDOW-1")
-			want[[2]string{kind, id}] = text.HeadRefs(body, excerptRunes, "", text.Origins{})
+			want[[2]string{kind, id}] = mentions.HeadRefs(body, excerptRunes, "", text.Origins{})
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {

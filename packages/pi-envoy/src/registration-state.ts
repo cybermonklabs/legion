@@ -3,6 +3,7 @@ import {
   EnvoyApiError,
   type EnvoyClient,
   newClientInstanceID,
+  type RoleClaimRetryState,
   roleHeldBy,
   type SubscribeInput,
   type SubscribeResult,
@@ -235,7 +236,12 @@ export interface TaskHandle {
    */
   readonly claimRole: (
     role: string,
-    options?: { readonly soft?: boolean; readonly previousSessionID?: string }
+    options?: {
+      readonly soft?: boolean;
+      readonly previousSessionID?: string;
+      readonly retryUnansweredConditionally?: boolean;
+      readonly retryState?: RoleClaimRetryState;
+    }
   ) => Promise<RoleClaimOutcome>;
   /**
    * Makes sure the listener still resolves this session as `role`'s holder: reads first, and a
@@ -262,16 +268,16 @@ export interface TaskHandle {
   /** The listener's registered interests for a session, and whether the read answered at all
    *  (`InterestRead`): a row that could not be read is not a session without one. */
   readonly readInterest: (sessionID: string) => Promise<InterestRead>;
-  /** Unregisters `topics` as `sessionID`'s interests at the listener. A failure is warned in the
-   *  caller's own words and swallowed: the next pass reads
-   *  the registry afresh. The warning is `busUnanswered` when the listener's message bus did not
-   *  answer (`isBusUnanswered`), since the listener can have written the record before that, and
-   *  `failed` for any other failure. */
+  /** Unregisters `topics` as `sessionID`'s interests at the listener, and answers whether the
+   *  listener released them. A failure is warned in the caller's own words and answered false:
+   *  the next pass reads the registry afresh. The warning is `busUnanswered` when the listener's
+   *  message bus did not answer (`isBusUnanswered`), since the listener can have written the record
+   *  before that, and `failed` for any other failure. */
   readonly unregisterTopics: (
     sessionID: string,
     topics: readonly string[],
     warnings: { readonly failed: string; readonly busUnanswered: string }
-  ) => Promise<void>;
+  ) => Promise<boolean>;
 
   // — the inbound connection —
   /**
@@ -631,7 +637,12 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
 
     const claimRole = async (
       role: string,
-      options: { readonly soft?: boolean; readonly previousSessionID?: string } = {}
+      options: {
+        readonly soft?: boolean;
+        readonly previousSessionID?: string;
+        readonly retryUnansweredConditionally?: boolean;
+        readonly retryState?: RoleClaimRetryState;
+      } = {}
     ): Promise<RoleClaimOutcome> => {
       const id = actingFor();
       guard();
@@ -643,6 +654,8 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         role,
         soft: options.soft,
         previousSessionID: options.previousSessionID,
+        retryUnansweredConditionally: options.retryUnansweredConditionally,
+        retryState: options.retryState,
         // The process making the claim: a role already held under this very session id is the
         // listener's to decide on, and it decides on this id — granted where the standing claim
         // names this same process, refused where another process still renews it.
@@ -682,6 +695,9 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
           refusal.claimAdopted = true;
         }
         refuse(`the session moved on while its claim of role ${role} was in flight`);
+      }
+      if (!result.claimed && result.conditioned === true) {
+        throw new Error(`role ${role} is held by session ${result.holder}`);
       }
       if (!result.claimed) {
         // A refusal naming this task's own session id is the standing claim of another process

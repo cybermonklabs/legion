@@ -149,10 +149,11 @@ func TestParseValueRefusesATypeNoMinterReads(t *testing.T) {
 }
 
 // TestParseValueLeavesTheOtherChecksInTheirPlace: the decoder is each minter's one reader of the
-// value, and no more. The Azure minter's gate on the configured human-tier secret comes before it,
-// so a release that gate refuses is refused whatever the value holds; the GitHub minter's refusal
-// of the profile's scope comes after it, so a bad value under a scope it refuses is the stored
-// value's.
+// value, and no more. The Azure minter's gates come before it: for the configured secret, its
+// gate on human tier, and for another secret, its gates on the stored name being a ServiceAccount
+// name and on the cluster's issuer being set. So a release such a gate refuses is refused
+// whatever the value holds; the GitHub minter's refusal of the profile's scope comes after it, so
+// a bad value under a scope it refuses is the stored value's.
 func TestParseValueLeavesTheOtherChecksInTheirPlace(t *testing.T) {
 	_, err := (secrets.AzureLogin{SecretName: "AZURE_LOGIN"}).Mint(t.Context(), secrets.MintRequest{Name: "OTHER", Source: "OTHER", HumanTier: true, Value: leak})
 	if got := secrets.MintErrorClass(err); got != "refused" {

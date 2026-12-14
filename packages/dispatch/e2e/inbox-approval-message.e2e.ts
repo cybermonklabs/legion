@@ -1,3 +1,4 @@
+/** @stack real the reading pane draws the document under review from its live room */
 import {
   answerAsk,
   createComment,

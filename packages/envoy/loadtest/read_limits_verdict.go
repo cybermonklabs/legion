@@ -276,8 +276,8 @@ func reconcileReadLimits(sum summary, report latencyReport, mix readLimitsMix, m
 		pattern := mix.Lines[name]
 		r := sum.Requests.Routes[name]
 		w := report.Window[name]
-		if r.Dropped != 0 {
-			return fmt.Errorf("%s dropped %d requests", name, r.Dropped)
+		if r.DroppedInflightCap != 0 {
+			return fmt.Errorf("%s dropped %d requests", name, r.DroppedInflightCap)
 		}
 		if r.Count < 0 || r.Count != r.Scheduled {
 			return fmt.Errorf("%s sent %d of %d scheduled requests", name, r.Count, r.Scheduled)
@@ -360,4 +360,46 @@ func printReadLimitsRoutes(w io.Writer, mix readLimitsMix, routes map[string]lat
 		}
 	}
 	return failed
+}
+
+// deliveredLatencyDecision judges one server pattern of the delivered load: the limits of
+// server-latency (latencyRow.judge), with failures the requests that failed of attempts it was
+// scheduled to answer.
+func deliveredLatencyDecision(route string, s latencyStats, onlyReport bool, failures, attempts int) string {
+	switch {
+	case onlyReport:
+		return "report-only"
+	case strings.HasSuffix(route, " "+unmatchedRoute):
+		return "not judged"
+	case s.Count == 0:
+		return "fail: no request lines"
+	}
+	var missed []string
+	if s.P95 > latencyP95LimitMs {
+		missed = append(missed, "p95")
+	}
+	if s.P99 > latencyP99LimitMs {
+		missed = append(missed, "p99")
+	}
+	if failures > attempts/1000 {
+		missed = append(missed, "errors")
+	}
+	decision := "pass"
+	if len(missed) > 0 {
+		decision = "fail: " + strings.Join(missed, ", ")
+	}
+	if s.Count < 100 {
+		decision += fmt.Sprintf(" (n=%d)", s.Count)
+	}
+	return decision
+}
+
+func writeLatencyCells(w io.Writer, route string, s latencyStats) {
+	_, _ = fmt.Fprintf(w, "| `%s` | %d |", route, s.Count)
+	if s.Count == 0 {
+		_, _ = fmt.Fprint(w, " — | — | — | — |")
+	} else {
+		_, _ = fmt.Fprintf(w, " %d | %d | %d | %d |", s.P50, s.P95, s.P99, s.Max)
+	}
+	_, _ = fmt.Fprintf(w, " %d | %d | %d |", s.Slow, s.ServerErrors, s.Unavailable)
 }

@@ -1,14 +1,14 @@
-// Package cputest reads CPU time, the measure every growth test in this module times a call by. A
+// Package cputest reads CPU time, for the tests in this module that time a call. A
 // call's wall time counts every moment the scheduler leaves the process off a core, so a loaded
 // machine stretches it on either side of a comparison without the call doing more work; CPU time
 // leaves that out. It is not immune to load: a busy machine still slows the process's own CPU time
 // through shared caches and clock frequency, so a comparison still samples each side more than
-// once. pmdoc's linear-time tests, the api's save ladders, the api's bounds on the judgment of the
-// form of The Spec, specgraph's linear-time rows and the docs package's chained-clients row time
-// calls this way, and pmdoc's process-clock windows and the docs row time them with the garbage
-// collector stopped (TimedWithoutCollections), so both live here once; it is an ordinary package
-// rather than a _test.go file because Go cannot share test-only code across packages (see
-// internal/stacktest's identical reasoning).
+// once. pmdoc's one timed growth row, the api's save ladders, the api's bounds on the judgment of
+// the form of The Spec, specgraph's linear-time rows and the docs package's chained-clients row
+// time calls this way, and the docs row times them with the garbage collector stopped
+// (TimedWithoutCollections), so both live here once; it is an ordinary package rather than a
+// _test.go file because Go cannot share test-only code across packages (see internal/stacktest's
+// identical reasoning).
 //
 // It reads two clocks. Process is the whole process's, every goroutine's and the garbage
 // collector's. OnThread is the clock of the one OS thread a call runs on, which counts that call's
@@ -21,28 +21,12 @@ import (
 	"runtime/debug"
 	"runtime/metrics"
 	"sync"
-	"syscall"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
-// Process is this process's total CPU time, user and system, since it started
-// (getrusage(RUSAGE_SELF)). It counts every goroutine, so a test that times one call by it runs
-// no other measured work beside that call: such a test does not call t.Parallel, and go test
-// starts a run's parallel tests only once every serial test of that run has ended, so none of them
-// runs beside it.
-func Process() time.Duration {
-	var usage syscall.Rusage
-	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
-		panic(fmt.Sprintf("getrusage(RUSAGE_SELF): %v", err))
-	}
-	return time.Duration(usage.Utime.Nano() + usage.Stime.Nano())
-}
-
 // OnThread runs op with the calling goroutine locked to its OS thread and returns the CPU time,
-// user and system, that thread spent while op ran (clock_gettime(CLOCK_THREAD_CPUTIME_ID)). It
-// counts op's own goroutine alone. Every other goroutine runs on other threads and is left out:
+// user and system, that thread spent while op ran (thread). It counts op's own goroutine alone.
+// Every other goroutine runs on other threads and is left out:
 // the garbage collector's mark workers, which mark the whole process's heap whenever a collection
 // falls due during op, and whatever other work the process runs. The collector work the runtime
 // does on op's own goroutine stays in: the mark assists its allocation is charged, the sweeping
@@ -56,16 +40,6 @@ func OnThread(op func()) time.Duration {
 	start := thread()
 	op()
 	return thread() - start
-}
-
-// thread is the CPU time of the OS thread the calling goroutine runs on; a caller that reads it
-// twice and subtracts holds the goroutine on that thread between the readings (OnThread).
-func thread() time.Duration {
-	var now unix.Timespec
-	if err := unix.ClockGettime(unix.CLOCK_THREAD_CPUTIME_ID, &now); err != nil {
-		panic(fmt.Sprintf("clock_gettime(CLOCK_THREAD_CPUTIME_ID): %v", err))
-	}
-	return time.Duration(now.Nano())
 }
 
 // resolution and threadResolution are the smallest steps Process and the thread clock move in on

@@ -41,9 +41,9 @@ export function countEngineParses(): EngineParses {
   const own = engine.parse;
   const counted: { parse: MarkdownEngine["parse"] } = engine;
   let parses = 0;
-  counted.parse = (markdown, softBreaks) => {
+  counted.parse = (...args) => {
     parses += 1;
-    return own.call(engine, markdown, softBreaks);
+    return own.apply(engine, args);
   };
   return {
     count: () => parses,

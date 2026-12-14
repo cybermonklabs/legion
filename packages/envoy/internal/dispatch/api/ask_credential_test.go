@@ -4,13 +4,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -33,18 +32,16 @@ func TestTheAskReadsBindTheReadersCredentialAsJSON(t *testing.T) {
 
 	document := createProjectDocument(t, handler, "ASKCRED", "Private note", "A note for the author.\n")
 	ctx := t.Context()
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, document.RefKey)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, document.RefKey)
 	if err != nil || !held {
 		t.Fatalf("read document node: held=%t err=%v", held, err)
 	}
 	author := model.Actor{Kind: "user", ID: "alice", Proven: true}
-	node.Visibility, err = graphstoretest.VisibilityFor(graphstore.VisibilityAuthor, graphstore.ProvesAuthor(author))
-	if err != nil {
-		t.Fatal(err)
-	}
-	node.MadeBy, node.MadeAt, node.SourceEvent = author, time.Now().UTC(), graphstore.NoEvent
+	// The store's writer takes no document reserved for its author (graphstore.AdmitAuthorOnly),
+	// while the backlink count's read of a citing document binds the predicate all the same, so
+	// the document is seeded reserved as a writer would have stored it.
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		if err := graphstore.Write(ctx, tx, []graphstore.Node{node}, nil); err != nil {
+		if err := graphseedtest.SeedAuthorOnly(ctx, tx, node); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `insert into refs (from_kind, from_id, kind, to_kind, to_id)

@@ -187,19 +187,13 @@ function beforeCounts(plans: ProjectPlans): ProjectPlans {
   };
 }
 
-/** The whole answer's lines as `dispatch plans` printed them, the line of the issue judged, the
- *  grouped answer's lines, and the lines of both as a Dispatch before the count of fixes answers
- *  them, and of the whole answer as a Dispatch before the counts answers it. */
 let whole: string[] = [];
 let line42 = "";
 let grouped: string[] = [];
 let noFixes: string[] = [];
 let noFixesGrouped: string[] = [];
 let noCounts: string[] = [];
-// read runs the script with args against the fake dispatch, which prints err on stderr and out on
-// stdout and exits exit, on path, which by default finds the fake first.
 const read = fakeDispatchRead(script, dir, [project, key]);
-/** plans as `dispatch plans` prints them: the command itself renders them, one line each. */
 async function render(plans: ProjectPlans): Promise<string[]> {
   const rendered = await executeDispatchTool({
     tool: "dispatch_plans",
@@ -228,10 +222,6 @@ beforeAll(async () => {
   line42 = whole.find((line) => line.startsWith(`${key} `)) ?? "";
 });
 
-/**
- * lines as the fake `dispatch` prints them, one per line and newline-ended: the whole answer by
- * default.
- */
 function printed(lines: string[] = whole): string {
   return `${lines.join("\n")}\n`;
 }
@@ -241,8 +231,6 @@ describe("plan-ratings-read.sh", () => {
     const { code, stdout, calls } = read(printed());
     expect(calls).toBe(`plans --project ${project} --since 1970-01-01T00:00:00Z\n`);
     expect(stdout).toContain(whole[0]);
-    // The printed line ends in the issue's step records counted against their set model, then its
-    // count of fixes.
     expect(line42).toEndWith(" time 2h20m failed steps 1 on set model 7 off 1 unknown 2 fixes 2");
     expect(stdout).toContain(
       `PASS: ${key}: ${plan}, ratings 4/5 "The plan fit the work; the review sent it back once.", time 2h20m, failed steps 1`
@@ -258,8 +246,6 @@ describe("plan-ratings-read.sh", () => {
     expect(code).toBe(0);
   });
 
-  // A Dispatch before the three counts sends none, and no count of fixes either: the command
-  // prints `-` for each count and leaves `fixes <n>` out.
   test("a line with no count from a Dispatch before the counts passes, exit 0", () => {
     const { code, stdout } = read(printed(noCounts));
     expect(stdout).toContain(" failed steps 1 on set model - off - unknown -\n");
@@ -267,8 +253,6 @@ describe("plan-ratings-read.sh", () => {
     expect(code).toBe(0);
   });
 
-  // A Dispatch before the count of fixes sends none, and the command leaves `fixes <n>` out: the
-  // line ends at its counts, or at its variant where it names one.
   test("a line with no count of fixes from a Dispatch before that count passes, exit 0, naming its variant where it has one", () => {
     const plain = read(printed(noFixes));
     expect(plain.stdout).toContain(" failed steps 1 on set model 7 off 1 unknown 2\n");
@@ -286,8 +270,6 @@ describe("plan-ratings-read.sh", () => {
     expect(drawnLine.code).toBe(0);
   });
 
-  // The command before the counts ended each line at its failed steps. A read of such a line
-  // would read no count, so it is no finished issue.
   test("a line of the command before the counts, ending at its failed steps, is UNKNOWN, exit 2, naming it", () => {
     const old = line42.replace(/ on set model \S+ off \S+ unknown \S+ fixes \S+$/, "");
     const { code, stdout } = read(changed(whole, /^INFRA-42 /, () => old));

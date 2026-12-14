@@ -27,7 +27,8 @@ import (
 // These are the registry kinds the route can address, in alphabetical order. The inventory
 // test checks this list against refs.VisibilityKinds and the reference grammar.
 var refsCensusKinds = [...]string{
-	"artifact", "ask", "ask_block", "block", "comment", "comment_block", "component", "issue", "message", "message_block",
+	"artifact", "ask", "ask_block", "block", "comment", "comment_block", "component", "constraint", "interaction", "issue",
+	"lens", "lens_block", "lens_kind", "message", "message_block", "result", "risk",
 }
 
 type refsCensusDraw struct {

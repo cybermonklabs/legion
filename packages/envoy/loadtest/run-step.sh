@@ -4,11 +4,11 @@
 #   run-step.sh <name> --events <per s> --sessions <n> --requests <per s>
 #     [--duration 180s] [--warmup 30s] [--grace 20s] [--event-mix <preset or kind=w,...>]
 #     [--route-mix <file>] [--human 0.1] [--live <n>] [--rng-seed <n>] [--xact-interval 10ms]
-#     [--readers <file>] [--preflight <command>] [--before-window <command>]
+#     [--readers <file>] [--preflight <command>] [--before-generators <command>]
 #     [--heap-samples] [--schedule <factor>x:<duration>,...] [--recovery-ref-p99 <ms>]
 #     [--out <dir>] [--live-resume 0|1] [--live-stale <n>] [--restart-at <duration>]
 #     [--mention-frac <0..1>] [--mentions <n>] [--envoy-rtt <duration>]
-#     [--editors 0] [--editor-rate 2] [--editor-docs 10]
+#     [--editors 0] [--editor-rate 2] [--editor-docs 10] [--before-window <script>]
 #
 # --schedule varies the load over the window: each factor multiplies --events and --requests for its
 # duration, and the window is the schedule's total (a --duration given must equal it). Both flags go
@@ -17,7 +17,7 @@
 #   run-step.sh <name> --replay [--rate F] [--reads RHO] [--read-mix M] [--uploads U]
 #     [--rng-seed N] [--from D --to D] [--roster N] [--keys-file FILE] [--warmup D]
 #     [--gomaxprocs N] [--dispatch-commit REV] [--manifest FILE] [--heap-samples] [--out <dir>]
-#     [--preflight <command>] [--before-window <command>]
+#     [--preflight <command>] [--before-generators <command>]
 #
 # From a fresh checkout it sets up, starts and seeds the stack (stack.sh). Then, every step that is
 # not part of a series: it rebuilds the binaries from this checkout (stack.sh setup, incremental) and
@@ -30,9 +30,11 @@
 # another (it must not exist or be empty). Dispatch's log is the step's dispatch.log. --envoy-rtt
 # starts Dispatch with ENVOY_URL through a latency proxy of that round trip in front of the
 # listener (stack.sh LOADTEST_ENVOY_RTT).
-# --preflight runs a Bash command after reset with the step directory appended as an argument.
-# --before-window runs a Bash command in loadgen after listener setup. A non-zero exit from
-# either stops the step before the window opens.
+# --preflight runs a Bash command after reset with the step directory appended as an argument, and
+# --before-window an executable script after reset with the step directory as its argument; one
+# that exits non-zero stops Dispatch and refuses the step. --before-generators runs a Bash command
+# in loadgen after listener setup, before the generators start. A non-zero exit from any of them
+# stops the step before the window opens.
 #
 # Every flag takes a value but --replay and --heap-samples, which take none. --heap-samples passes
 # -heap-samples to `loadgen run`: the sampler then reads Dispatch's heap profile every 15 s inside
@@ -217,7 +219,7 @@ trap finish EXIT
 args=()
 have_events=false have_sessions=false have_requests=false
 manifest="" gomaxprocs="" dispatch_rev=""
-preflight=""
+preflight="" before_window=""
 while [ $# -gt 0 ]; do
   flag=$1
   if [ "$flag" = --replay ]; then
@@ -242,6 +244,11 @@ while [ $# -gt 0 ]; do
     preflight=$value
     continue
   fi
+  if [ "$flag" = --before-window ]; then
+    before_window=$(abs_file --before-window "$value")
+    [ -x "$before_window" ] || die "--before-window names $before_window, which is not executable"
+    continue
+  fi
   if $replay; then
     case $flag in
       --events | --sessions | --requests | --duration | --grace | --event-mix | --route-mix | --readers | --human | --live | --editors | --editor-rate | --editor-docs)
@@ -252,7 +259,7 @@ while [ $# -gt 0 ]; do
         flag=--replay-keys-file
         value=$(abs_file --keys-file "$value")
         ;;
-      --warmup | --rng-seed | --before-window) ;;
+      --warmup | --rng-seed | --before-generators) ;;
       --gomaxprocs)
         [[ $value =~ ^[1-9][0-9]*$ ]] || die "--gomaxprocs '$value' is not a positive integer"
         gomaxprocs=$value
@@ -274,7 +281,7 @@ while [ $# -gt 0 ]; do
       --sessions) have_sessions=true ;;
       --requests) have_requests=true ;;
       --duration | --warmup | --grace | --event-mix | --human | --live | --rng-seed | --xact-interval | --schedule | --recovery-ref-p99 | --live-stale | --restart-at | --mention-frac | --mentions) ;;
-      --editors | --editor-rate | --editor-docs | --before-window) ;;
+      --editors | --editor-rate | --editor-docs | --before-generators) ;;
       --live-resume)
         case $value in
           1) args+=(-live-resume) ;;
@@ -368,6 +375,15 @@ else
 fi
 if [ -n "$preflight" ]; then
   bash -c "$preflight \"\$1\"" -- "$out" || die "--preflight command exited $?"
+fi
+if [ -n "$before_window" ]; then
+  bw_rc=0
+  "$before_window" "$out" || bw_rc=$?
+  if ((bw_rc != 0)); then
+    "$stack" stop dispatch envoy_proxy
+    not_run_dispatch_up=false
+    die "step $name refused before its window: --before-window script $before_window exited $bw_rc"
+  fi
 fi
 rc=0
 "$stack" loadgen run -name "$name" -out "$out" -build-commit "$commit" -build-dirty="$dirty" -box-busy-before "$box_busy" "${gate_args[@]}" "${args[@]}" || rc=$?

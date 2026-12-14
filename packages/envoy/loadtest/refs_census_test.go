@@ -38,6 +38,9 @@ func TestTheCensusDrawsEveryKindTheRouteAddresses(t *testing.T) {
 		"issue": "dispatch://CENS-1", "artifact": "dispatch://CENS-1/spec", "block": "dispatch://CENS-1/spec#b-body",
 		"ask": askRef, "ask_block": askRef + "#b-question", "comment": commentRef, "comment_block": commentRef + "#b-body",
 		"message": messageRef, "message_block": messageRef + "#b-body", "component": "dispatch://CENS/component/core",
+		"constraint": "dispatch://constraint/" + id, "interaction": "dispatch://interaction/" + id, "lens": "dispatch://lens/" + id,
+		"lens_block": "dispatch://lens/" + id + "#b-finding", "lens_kind": "dispatch://lens_kind/pre-mortem",
+		"result": "dispatch://result/" + id, "risk": "dispatch://risk/" + id,
 		"person": "dispatch://person/alice@example.com", "session": "dispatch://agent/" + id, "role": "dispatch://role/planner",
 		// These registry kinds do not have a dispatch:// spelling.
 		"page": "", "supertag": "", "attribute": "",
@@ -118,8 +121,11 @@ func TestTheCensusCountsANodesEdgesAsTheRouteAnswersThem(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select count(*) from graph_edges where from_kind = 'comment' and from_id = $1 and to_kind = 'comment' and to_id = $2`, publicReply, root).Scan(&graphRows); err != nil || graphRows != 2 {
 		t.Fatalf("graph replies_to and answers rows: got %d, err %v; want 2", graphRows, err)
 	}
-	privateTarget := comment("another root with a private reply", nil)
-	privateReply := comment("one private reply", &privateTarget)
+	// A comment is never reserved for its author (graphstore.AdmitAuthorOnly), so the private
+	// source is a constraint, which is. No pointer rule holds changed_by_run, so it may point at
+	// the comment.
+	privateTarget := comment("another root with a private source", nil)
+	const privateSource = "31313131-3131-4131-8131-313131313131"
 	author := model.Actor{Kind: "user", ID: "alice"}
 	visibility, err := graphstoretest.VisibilityFor(graphstore.VisibilityAuthor, graphstore.ProvesAuthor(author))
 	if err != nil {
@@ -130,10 +136,15 @@ func TestTheCensusCountsANodesEdgesAsTheRouteAnswersThem(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	now := time.Now()
 	if err := graphstore.Write(ctx, tx, []graphstore.Node{{
-		Kind: graphstore.KindComment, ID: privateReply, Supertag: graphstore.KindComment,
-		Visibility: visibility, State: graphstore.StateLive, MadeAt: time.Now(), MadeBy: author, SourceEvent: graphstore.NoEvent,
-	}}, nil); err != nil {
+		Kind: graphstore.KindConstraint, ID: privateSource, Supertag: graphstore.KindConstraint, Project: "CENS",
+		Attributes: graphstore.ConstraintAttributes{Standard: "Her own standard."},
+		Visibility: visibility, State: graphstore.StateLive, MadeAt: now, MadeBy: author, SourceEvent: graphstore.NoEvent,
+	}}, []graphstore.Tuple{{
+		FromKind: graphstore.KindConstraint, FromID: privateSource, Kind: graphstore.TupleChangedByRun,
+		ToKind: graphstore.KindComment, ToID: privateTarget, At: now, Who: author, SourceEvent: graphstore.NoEvent, Asserted: true,
+	}}); err != nil {
 		t.Fatalf("write author-private graph node: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {

@@ -4,6 +4,8 @@ import (
 	"context"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // resolveSessionTitlesQuery answers, for each id it is given, that session's stored title: one
@@ -33,9 +35,10 @@ const resolveSessionTitlesQuery = `select session_id, title from session_titles 
 // session that ever claimed an issue, posted a message/comment/ask, or wrote a document under a
 // title. A session that never stamped one is simply absent from the returned map, and nothing
 // here backfills a name for it; SessionTitle falls back to its bare id.
-func ResolveSessionTitles(ctx context.Context, q Querier, sessionIDs []string) (map[string]string, error) {
+func ResolveSessionTitles(ctx context.Context, q store.Queryer, sessionIDs []string) (map[string]string, error) {
+	titles := make(map[string]string, len(sessionIDs))
 	if len(sessionIDs) == 0 {
-		return map[string]string{}, nil
+		return titles, nil
 	}
 	// One statement for every id of the read, over the primary key, rather than one query per id:
 	// a Delivery timeline page can name hundreds of distinct sessions across its window.
@@ -44,20 +47,23 @@ func ResolveSessionTitles(ctx context.Context, q Querier, sessionIDs []string) (
 		return nil, err
 	}
 	defer rows.Close()
-	return scanSessionTitles(rows, sessionIDs)
+	return scanSessionTitles(rows, titles)
 }
 
-// QueueSessionTitles reads titles beside the other details of a page.
-func QueueSessionTitles(b *pgx.Batch, sessionIDs []string, titles *map[string]string) {
-	b.Queue(resolveSessionTitlesQuery, sessionIDs).Query(func(rows pgx.Rows) error {
-		var err error
-		*titles, err = scanSessionTitles(rows, sessionIDs)
+// QueueSessionTitles reads the same stored titles as ResolveSessionTitles in a caller's batch.
+// The returned map is populated when the batch runs and can be read after the batch closes. It
+// queues the statement for an empty list too, so a page's batch holds the same statements
+// whatever the number of sessions it names.
+func QueueSessionTitles(batch *pgx.Batch, sessionIDs []string) map[string]string {
+	titles := make(map[string]string, len(sessionIDs))
+	batch.Queue(resolveSessionTitlesQuery, sessionIDs).Query(func(rows pgx.Rows) error {
+		_, err := scanSessionTitles(rows, titles)
 		return err
 	})
+	return titles
 }
 
-func scanSessionTitles(rows pgx.Rows, sessionIDs []string) (map[string]string, error) {
-	titles := make(map[string]string, len(sessionIDs))
+func scanSessionTitles(rows pgx.Rows, titles map[string]string) (map[string]string, error) {
 	for rows.Next() {
 		var sessionID, title string
 		if err := rows.Scan(&sessionID, &title); err != nil {
@@ -75,7 +81,7 @@ func SessionTitle(titles map[string]string, session string) string {
 	return session
 }
 
-func ListPopulationSessionIDs(ctx context.Context, q Querier) ([]string, error) {
+func ListPopulationSessionIDs(ctx context.Context, q store.Queryer) ([]string, error) {
 	rows, err := q.Query(ctx, `select distinct unnest(sessions) from delivery_pull_requests order by 1`)
 	if err != nil {
 		return nil, err

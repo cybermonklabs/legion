@@ -61,6 +61,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import { appQueryClient } from "./__tests__/app-query-client";
+import { commentThreadPage } from "./__tests__/comment-fixture";
 import {
   commentA,
   commentB,
@@ -80,9 +81,9 @@ import { composerNameOf } from "./features/conversation/composer-names";
 import { threadReplySendKey } from "./features/conversation/usePhoneThread";
 import { issue } from "./features/margin/margin-fixture";
 import { buildIssuePath } from "./features/refs/page-routes";
-// The Agents page is a lazy page (`app.tsx`) that the rows reach on a held clock, whose waits
-// spend moments of that clock, which a load on the real one does not keep pace with. So the page
-// is loaded here, with the test file, and no row waits for its load.
+// The Agents page is a lazy page (`route-table.tsx`) that the rows reach on a held clock, whose
+// waits spend moments of that clock, which a load on the real one does not keep pace with. So the
+// page is loaded here, with the test file, and no row waits for its load.
 import "./features/agents/AgentsPage";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 
@@ -290,6 +291,7 @@ function answerIssueReads(): () => void {
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue([commentA, commentB]),
+    spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([commentA, commentB])),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue([]),

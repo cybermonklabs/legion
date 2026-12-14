@@ -1,0 +1,392 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+)
+
+// The routes of a person's confirmation that the workspace of an issue pod no path can read may go
+// (the workspace-release-confirmation entry). An idle release, the close of a left pod and an
+// update round over a drift that does not break the pod each read the issue's workspace before they
+// delete the pod's disk. Where no path of the pod can make that read, the daemon keeps the pod,
+// records the observation and tells the issue's architect and the project's controller once
+// (store's recordNoReader). The pod then stays until a person confirms that its workspace may go:
+// the controller records that confirmation with the person's name and the reference to their answer
+// (`POST /legion/v1/issues/pod-release-confirmation`, the `legion` tool's confirm_pod_release), and
+// the operator records it under the operator's bearer (`POST
+// /legion/v1/operator/issues/pod-release-confirmation`, `legion issue confirm-pod-release`). Both
+// go through one service (confirmPodRelease): it refuses a pod that is not the issue's pod in the
+// runtime now, then records the confirmation and reads the issue's records in one transaction. The
+// next act over that pod goes on under the confirmation while nothing of the issue started since
+// (pods.ReleaseConfirmation.Holds). A confirmation records consent and nothing else: it stops no
+// role and ends no turn. The two reads (`GET /legion/v1/issues/pod-release-records?issue=` and its
+// operator twin) answer the same records, and the state's issue carries them too
+// (Issue.PodReleaseRecords).
+
+// PodReleaseConfirmer is the store's record of a person's confirmation (store.Store) as the
+// confirmation routes write it: in the transaction the route opens, which ConfirmPodRelease joins.
+// recorded is whether the call wrote the record, false where it answers the one on file.
+type PodReleaseConfirmer interface {
+	ConfirmPodRelease(ctx context.Context, project string, request store.PodReleaseRequest) (confirmed store.PodReleaseConfirmation, recorded bool, err error)
+}
+
+// PodReleaseConfirmationRequest is the controller's POST /legion/v1/issues/pod-release-confirmation:
+// its grant, the issue, the exact uid of the pod a person lets go (podUid), why (reason), the person
+// (confirmedBy), and the reference to that person's word, such as the answered Dispatch ask
+// (source). Every field is required.
+type PodReleaseConfirmationRequest struct {
+	GrantID     string `json:"grantId"`
+	Issue       string `json:"issue"`
+	PodUID      string `json:"podUid"`
+	Reason      string `json:"reason"`
+	ConfirmedBy string `json:"confirmedBy"`
+	Source      string `json:"source"`
+}
+
+// OperatorPodReleaseConfirmationRequest is the operator's POST
+// /legion/v1/operator/issues/pod-release-confirmation (`legion issue confirm-pod-release`): the
+// controller's request with no grant, whose person and reference the operator may leave out. With
+// no person the record names `operator`.
+type OperatorPodReleaseConfirmationRequest struct {
+	Issue       string `json:"issue"`
+	PodUID      string `json:"podUid"`
+	Reason      string `json:"reason"`
+	ConfirmedBy string `json:"confirmedBy,omitempty"`
+	Source      string `json:"source,omitempty"`
+}
+
+// PodReleaseRecordsView is what the daemon holds of an issue's pods that no path could read
+// (store.WorkspaceReleaseRecords): each observation, newest first, with the record of its two
+// notices, and each confirmation, newest first. Both lists are never null. The confirmation routes
+// and the two reads answer it, and the state's issue carries it.
+type PodReleaseRecordsView struct {
+	Observations  []NoReaderObservationView    `json:"observations"`
+	Confirmations []PodReleaseConfirmationView `json:"confirmations"`
+}
+
+// NoReaderObservationView is one read of a pod that no path could read (store.NoReaderObservation):
+// the pod, the act that read it (`idle_release`, `left_pod_close` or `update_round`), the reader
+// evidence, one line for each path the read tried (never null), when the read began, the newest
+// later read of the same pod that found no reader again (lastReadAt, when it began, and
+// lastEvidence, its reader evidence, each absent until a second read of the pod found no reader,
+// and lastEvidence absent too where that read named no reader), and the record of the architect's
+// notice and of the controller's.
+type NoReaderObservationView struct {
+	PodUID           string             `json:"podUid"`
+	Operation        string             `json:"operation"`
+	Evidence         []string           `json:"evidence"`
+	ObservedAt       time.Time          `json:"observedAt"`
+	LastReadAt       *time.Time         `json:"lastReadAt,omitempty"`
+	LastEvidence     []string           `json:"lastEvidence,omitempty"`
+	ArchitectNotice  NoReaderNoticeView `json:"architectNotice"`
+	ControllerNotice NoReaderNoticeView `json:"controllerNotice"`
+}
+
+// NoReaderNoticeView is the record of one notice of an observation (store.NoReaderDelivery): its
+// outbox row; whether that row, or a copy the notice executor queued again, is still queued, with
+// its attempts, its last error and its next attempt (absent where none); and how the row ended,
+// `delivered` with the moment of the delivery or the reason it ended undelivered, absent while it
+// has not ended.
+type NoReaderNoticeView struct {
+	OutboxID    int64      `json:"outboxId"`
+	Queued      bool       `json:"queued"`
+	Attempts    int        `json:"attempts"`
+	LastError   string     `json:"lastError,omitempty"`
+	NextAt      *time.Time `json:"nextAt,omitempty"`
+	Outcome     string     `json:"outcome,omitempty"`
+	DeliveredAt *time.Time `json:"deliveredAt,omitempty"`
+}
+
+// PodReleaseConfirmationView is one confirmation on record (store.PodReleaseConfirmation): its id,
+// the pod, who recorded it (caller, a pause's actor view: the controller with its session, or the
+// operator), the person who confirmed (confirmedBy), the reference to that person's word (source,
+// absent where the operator gave none), why, when the daemon took it, and the fence it was taken at:
+// the newest start row of the issue's claims (startedRow) and their newest turn start (turnStart,
+// absent where no claim had a turn). usedAt and usedAct are the last act the confirmation let
+// through, recorded at that act's decision, absent where none was. They do not say that the act
+// took the pod: its teardown, its suspension or its replacement can still take nothing.
+type PodReleaseConfirmationView struct {
+	ID          int64          `json:"id"`
+	PodUID      string         `json:"podUid"`
+	Caller      PauseActorView `json:"caller"`
+	ConfirmedBy string         `json:"confirmedBy"`
+	Source      string         `json:"source,omitempty"`
+	Reason      string         `json:"reason"`
+	ConfirmedAt time.Time      `json:"confirmedAt"`
+	StartedRow  int64          `json:"startedRow"`
+	TurnStart   *time.Time     `json:"turnStart,omitempty"`
+	UsedAt      *time.Time     `json:"usedAt,omitempty"`
+	UsedAct     string         `json:"usedAct,omitempty"`
+}
+
+// PodReleaseRecordsViewOf is records on the wire: every time in UTC, a zero time absent, and each
+// list never null.
+func PodReleaseRecordsViewOf(records store.WorkspaceReleaseRecords) PodReleaseRecordsView {
+	view := PodReleaseRecordsView{
+		Observations:  make([]NoReaderObservationView, 0, len(records.Observations)),
+		Confirmations: make([]PodReleaseConfirmationView, 0, len(records.Confirmations)),
+	}
+	for _, o := range records.Observations {
+		evidence := o.Evidence
+		if evidence == nil {
+			evidence = []string{}
+		}
+		view.Observations = append(view.Observations, NoReaderObservationView{PodUID: o.PodUID, Operation: string(o.Operation),
+			Evidence: evidence, ObservedAt: o.ObservedAt.UTC(), LastReadAt: record.KnownTime(o.LastReadAt), LastEvidence: o.LastEvidence,
+			ArchitectNotice: noReaderNoticeViewOf(o.Architect), ControllerNotice: noReaderNoticeViewOf(o.Controller)})
+	}
+	for _, c := range records.Confirmations {
+		view.Confirmations = append(view.Confirmations, PodReleaseConfirmationView{ID: c.ID, PodUID: c.PodUID,
+			Caller:      pauseActorViewOf(c.By),
+			ConfirmedBy: c.ConfirmedBy, Source: c.Source, Reason: c.Reason, ConfirmedAt: c.ConfirmedAt.UTC(),
+			StartedRow: c.StartedRow, TurnStart: record.KnownTime(c.TurnStart), UsedAt: record.KnownTime(c.UsedAt), UsedAct: string(c.UsedAct)})
+	}
+	return view
+}
+
+// noReaderNoticeViewOf is the record of one notice on the wire.
+func noReaderNoticeViewOf(d store.NoReaderDelivery) NoReaderNoticeView {
+	return NoReaderNoticeView{OutboxID: d.OutboxID, Queued: d.Queued, Attempts: d.Attempts, LastError: d.LastError,
+		NextAt: record.KnownTime(d.NextAt), Outcome: d.Outcome, DeliveredAt: record.KnownTime(d.DeliveredAt)}
+}
+
+// The codes of the confirmation routes' own refusals. Each records nothing.
+const (
+	// podNotNoReader is a pod the daemon does not keep because no path can read its workspace: no
+	// read of it found that, or the decline on record is another, a read that found work or an
+	// ordinary failed read, or it keeps the work an earlier read of the same pod found, which a
+	// person's word never overrides (store.ErrPodReleaseNotNoReader).
+	podNotNoReader = "POD_NOT_NO_READER"
+	// podUIDMismatch is a pod that is not the issue's pod in the runtime now, or not the pod the
+	// decline on record names (store.ErrPodReleasePodMismatch): a confirmation is for one exact pod.
+	podUIDMismatch = "POD_UID_MISMATCH"
+	// podInTurn is a request while a role of the issue is in a turn, whose work can write to the
+	// disk after the person's word (store.ErrPodReleaseInTurn).
+	podInTurn = "POD_IN_TURN"
+	// podUnread is a request the runtime cannot answer which pod the issue has now.
+	podUnread = "POD_UNREAD"
+	// podReleaseUnavailable is a daemon given no store of these records (Options.PodReleases).
+	podReleaseUnavailable = "POD_RELEASE_UNAVAILABLE"
+	// podReleaseFailed is a store that failed the write or the read for another cause.
+	podReleaseFailed = "POD_RELEASE_FAILED"
+)
+
+// podReleaseNothing ends every refusal of a confirmation: what the refusal leaves.
+const podReleaseNothing = " Nothing is recorded."
+
+// issuePodReleaseConfirmation is the controller's confirm_pod_release: a controller grant, the
+// controller session's or one the operator's bearer minted, records that the person confirmedBy
+// let the workspace of the issue's pod podUid go, with the reference to that person's word and
+// why. Every field is required (400 MISSING_FIELD), and a grant that is no controller grant is
+// refused 403 CONTROLLER_REQUIRED (controllerActor). The confirmation is the operator's where the
+// operator's bearer minted the grant. Its answer is a plugin's (AnswerPodReleaseRecords).
+func (s *server) issuePodReleaseConfirmation(w http.ResponseWriter, r *http.Request) {
+	var req PodReleaseConfirmationRequest
+	if !s.readBody(w, r, &req, s.redeemIdentityCheck) {
+		return
+	}
+	if !s.podReleaseFields(w, r, req.Issue, req.PodUID, field{"grantId", req.GrantID}, field{"issue", req.Issue},
+		field{"podUid", req.PodUID}, field{"reason", req.Reason}, field{"confirmedBy", req.ConfirmedBy}, field{"source", req.Source}) {
+		return
+	}
+	by, ok := s.controllerActor(w, r, req.GrantID, "a confirmation of the release of an issue pod requires a controller grant. Nothing is recorded.")
+	if !ok {
+		s.log.Info("api: refused a confirmation of the release of an issue pod: its grant is no controller grant that redeems",
+			"issue", req.Issue, "pod", req.PodUID)
+		return
+	}
+	s.confirmPodRelease(w, r, AnswerPodReleaseRecords, store.PodReleaseRequest{Issue: req.Issue, PodUID: req.PodUID,
+		By: by, ConfirmedBy: req.ConfirmedBy, Source: req.Source, Reason: req.Reason})
+}
+
+// operatorIssuePodReleaseConfirmation is `legion issue confirm-pod-release <issue> --pod-uid <uid>
+// --reason <text> [--confirmed-by <person>] [--source <reference>]`: the operator's bearer records
+// the confirmation, as the operator's, naming `operator` as the person where the request names
+// none. Its answer is the `legion` command's, which no plugin parses (answerUnparsed).
+func (s *server) operatorIssuePodReleaseConfirmation(w http.ResponseWriter, r *http.Request) {
+	var req OperatorPodReleaseConfirmationRequest
+	if !s.readBody(w, r, &req, nil) {
+		return
+	}
+	if !s.podReleaseFields(w, r, req.Issue, req.PodUID, field{"issue", req.Issue}, field{"podUid", req.PodUID}, field{"reason", req.Reason}) {
+		return
+	}
+	s.confirmPodRelease(w, r, answerUnparsed, store.PodReleaseRequest{Issue: req.Issue, PodUID: req.PodUID,
+		By: store.PauseActor{Kind: store.PauseByOperator}, ConfirmedBy: req.ConfirmedBy, Source: req.Source, Reason: req.Reason})
+}
+
+// podReleaseFields refuses the first blank field 400 MISSING_FIELD (requireFailureFields), and
+// logs the refusal with the issue and the pod the request names.
+func (s *server) podReleaseFields(w http.ResponseWriter, r *http.Request, issue, pod string, fields ...field) bool {
+	for _, f := range fields {
+		if strings.TrimSpace(f.value) == "" {
+			s.log.Info("api: refused a confirmation of the release of an issue pod", "issue", issue, "pod", pod,
+				"code", "MISSING_FIELD", "field", f.name)
+			return s.requireFailureFields(w, r, f)
+		}
+	}
+	return true
+}
+
+// confirmPodRelease is the one service behind both confirmation routes. It refuses an issue key
+// it cannot read (400 INVALID_ISSUE) and an issue of another project (403
+// ISSUE_OF_ANOTHER_PROJECT), whose pods only that project's daemon keeps, and, on a daemon given no
+// store of the records, every request (503 POD_RELEASE_UNAVAILABLE). It then asks the runtime which
+// pod the issue's Sandbox holds now (Options.IssuePods), and refuses a pod that is not that one (409
+// POD_UID_MISMATCH), or a request the runtime cannot answer (503 POD_UNREAD). Only then does it
+// record the confirmation (store.Store.ConfirmPodRelease, at the database's clock) and read the
+// issue's records, in one transaction, and answer the records as answer. The store refuses a pod no
+// read found unreadable, one whose decline on record is a read that found work or an ordinary
+// failed read, and one whose decline keeps the work an earlier read of the same pod found (409
+// POD_NOT_NO_READER), a pod other than the one that decline names (409 POD_UID_MISMATCH), a
+// request while a role of the issue is in a turn (409 POD_IN_TURN), and a request that lacks what
+// consent needs (400 MISSING_FIELD). The same request for the same pod and fence answers the record
+// on file, its first person and moment kept. It stops no role and ends no turn.
+func (s *server) confirmPodRelease(w http.ResponseWriter, r *http.Request, answer AnswerID, request store.PodReleaseRequest) {
+	refuse := func(status int, code, message string, args ...any) {
+		s.log.Info("api: refused a confirmation of the release of an issue pod", append([]any{"issue", request.Issue,
+			"pod", request.PodUID, "caller", string(request.By.Kind), "caller_session", request.By.Session, "code", code}, args...)...)
+		s.writeFailure(w, r, status, code, message+podReleaseNothing)
+	}
+	if !s.podReleaseIssue(request.Issue, refuse) {
+		return
+	}
+	if s.podReleases == nil || s.pool == nil {
+		refuse(http.StatusServiceUnavailable, podReleaseUnavailable, "This daemon keeps no records of issue pods that no path can read.")
+		return
+	}
+	if s.issuePods == nil {
+		refuse(http.StatusConflict, podUIDMismatch, fmt.Sprintf(
+			"This daemon's runtime runs no issue pods, so %s is not a pod of %s.", request.PodUID, request.Issue))
+		return
+	}
+	current, read := s.issuePods.IssuePod(request.Issue)
+	switch {
+	case !read:
+		refuse(http.StatusServiceUnavailable, podUnread, fmt.Sprintf(
+			"The runtime cannot say which pod %s has now, so the daemon cannot make sure that %s is that pod. Ask again later.",
+			request.Issue, request.PodUID))
+		return
+	case current == "":
+		refuse(http.StatusConflict, podUIDMismatch, fmt.Sprintf(
+			"%s has no pod now, so %s is not its pod. A confirmation is for the one exact pod that the daemon keeps.",
+			request.Issue, request.PodUID), "current_pod", current)
+		return
+	case current != strings.TrimSpace(request.PodUID):
+		refuse(http.StatusConflict, podUIDMismatch, fmt.Sprintf(
+			"%s is not the pod of %s now: its pod is %s. A confirmation is for the one exact pod that the daemon keeps.",
+			request.PodUID, request.Issue, current), "current_pod", current)
+		return
+	}
+	var confirmed store.PodReleaseConfirmation
+	var recorded bool
+	var records store.WorkspaceReleaseRecords
+	err := store.Transact(r.Context(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if confirmed, recorded, err = s.podReleases.ConfirmPodRelease(ctx, s.project, request); err != nil {
+			return err
+		}
+		records, err = store.WorkspaceReleaseRecordsTx(ctx, tx, s.project, request.Issue)
+		return err
+	})
+	switch {
+	case errors.Is(err, store.ErrPodReleaseConsentMissing):
+		refuse(http.StatusBadRequest, "MISSING_FIELD", fmt.Sprintf(
+			"The confirmation of %s's pod %s needs the pod and a reason, and from the controller the person and the reference to that person's word.",
+			request.Issue, request.PodUID), "error", err)
+	case errors.Is(err, store.ErrPodReleaseOtherProject):
+		refuse(http.StatusForbidden, "ISSUE_OF_ANOTHER_PROJECT", fmt.Sprintf(
+			"%s is not an issue of this daemon's project, and only the daemon of its own project keeps its pods.", request.Issue), "error", err)
+	case errors.Is(err, store.ErrPodReleaseNotNoReader):
+		refuse(http.StatusConflict, podNotNoReader, fmt.Sprintf(
+			"A confirmation is only for a pod that the daemon keeps because no path can read its workspace, and whose decline names no work. "+
+				"The pod %s of %s is not such a pod. A read that found work keeps the pod, and so does a read that failed for another cause. "+
+				"Work that an earlier read of the same pod found also keeps the pod after a read that found no reader, until a role pushes that work. "+
+				"A person's word does not change that.",
+			request.PodUID, request.Issue), "error", err)
+	case errors.Is(err, store.ErrPodReleasePodMismatch):
+		refuse(http.StatusConflict, podUIDMismatch, fmt.Sprintf(
+			"%s is not the pod that the daemon keeps for %s: the decline on record names another pod. A confirmation is for the one exact pod that the daemon keeps.",
+			request.PodUID, request.Issue), "error", err)
+	case errors.Is(err, store.ErrPodReleaseInTurn):
+		refuse(http.StatusConflict, podInTurn, fmt.Sprintf(
+			"The confirmation of the pod %s of %s is refused because a role of %s is in a turn, and the work of that turn can write to the disk. Confirm once the pod is idle.",
+			request.PodUID, request.Issue, request.Issue), "error", err)
+	case err != nil:
+		s.logRequestFailure(r, err, "api: record a confirmation of the release of an issue pod", "issue", request.Issue,
+			"pod", request.PodUID, "caller", string(request.By.Kind), "caller_session", request.By.Session)
+		s.writeFailure(w, r, http.StatusInternalServerError, podReleaseFailed, fmt.Sprintf(
+			"The daemon did not record the confirmation of %s's pod %s: %v.", request.Issue, request.PodUID, err)+podReleaseNothing)
+	default:
+		// A repeat at the same fence records nothing: the answer is the record on file, its first
+		// person and moment kept, so its line says so and names who asked again.
+		line := "api: recorded a person's confirmation that the workspace of an issue pod may go"
+		if !recorded {
+			line = "api: answered a confirmation of the release of an issue pod with the record on file; nothing new is recorded"
+		}
+		s.log.Info(line, "issue", request.Issue,
+			"pod", confirmed.PodUID, "confirmation", confirmed.ID, "caller", string(confirmed.By.Kind),
+			"caller_session", confirmed.By.Session, "confirmed_by", confirmed.ConfirmedBy, "source", confirmed.Source,
+			"confirmed_at", confirmed.ConfirmedAt.UTC(), "requested_by", string(request.By.Kind), "requested_session", request.By.Session,
+			"requested_confirmed_by", request.ConfirmedBy, "requested_source", request.Source)
+		s.writeAnswer(w, r, answer, http.StatusOK, PodReleaseRecordsViewOf(records))
+	}
+}
+
+// podReleaseIssue refuses, through refuse, an issue key the daemon cannot read (400 INVALID_ISSUE)
+// and an issue of another Dispatch project than the daemon's (403 ISSUE_OF_ANOTHER_PROJECT), and
+// answers whether the issue is the daemon's to answer for.
+func (s *server) podReleaseIssue(issue string, refuse func(status int, code, message string, args ...any)) bool {
+	if !claim.IsIssueKey(issue) {
+		refuse(http.StatusBadRequest, "INVALID_ISSUE", fmt.Sprintf("%q is not a Dispatch issue key.", issue))
+		return false
+	}
+	if !s.ownDispatchIssue(issue) {
+		project, _, _ := strings.Cut(issue, "-")
+		refuse(http.StatusForbidden, "ISSUE_OF_ANOTHER_PROJECT", fmt.Sprintf(
+			"%s is an issue of the Dispatch project %s, and this daemon runs the Dispatch project %s. Only the daemon of that project keeps its pods.",
+			issue, project, s.dispatchProject))
+		return false
+	}
+	return true
+}
+
+// podReleaseRecords is `GET /legion/v1/issues/pod-release-records?issue=<key>`, under the read
+// policy `GET /legion/v1/state` has (it authenticates nobody), and its operator twin, `legion issue
+// pod-release-records <issue>`, under the operator's bearer: the records of the issue's pods that no
+// path could read, read in a read-only transaction of their own. An issue that holds none answers
+// two empty lists. Its body is one no plugin parses (answerUnparsed): the controller reads the same
+// records on the issue of the state. It refuses no issue (400 MISSING_FIELD), an issue key it cannot
+// read and an issue of another project, as a confirmation is refused, and answers 503
+// POD_RELEASE_UNAVAILABLE where it has no store.
+func (s *server) podReleaseRecords(w http.ResponseWriter, r *http.Request) {
+	issue := r.URL.Query().Get("issue")
+	refuse := func(status int, code, message string, _ ...any) { s.writeFailure(w, r, status, code, message) }
+	if !s.requireFailureFields(w, r, field{"issue", issue}) || !s.podReleaseIssue(issue, refuse) {
+		return
+	}
+	if s.pool == nil {
+		refuse(http.StatusServiceUnavailable, podReleaseUnavailable, "This daemon keeps no records of issue pods that no path can read.")
+		return
+	}
+	records, err := store.ReadOnly(r.Context(), s.pool, "read the records of "+issue+"'s pods that no path could read",
+		func(ctx context.Context, tx pgx.Tx) (store.WorkspaceReleaseRecords, error) {
+			return store.WorkspaceReleaseRecordsTx(ctx, tx, s.project, issue)
+		})
+	if err != nil {
+		s.logRequestFailure(r, err, "api: read the records of an issue's pods that no path could read", "issue", issue)
+		refuse(http.StatusInternalServerError, podReleaseFailed, fmt.Sprintf("The daemon did not read the records of %s's pods: %v.", issue, err))
+		return
+	}
+	s.writeUnparsedAnswer(w, r, http.StatusOK, PodReleaseRecordsViewOf(records))
+}

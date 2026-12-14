@@ -12,107 +12,347 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
-const latencyDataBlock = "\n```json\n"
+// loadgen server-latency reads the server's own time per route from Dispatch's request lines in a
+// step's dispatch.log: the one line each served request writes, msg="dispatch: request"
+// (internal/dispatch/accesslog, recorder.write), in slog's text form, as cmd/dispatch installs it.
+//
+//	loadgen server-latency --log <dispatch.log> (--from <RFC 3339> [--to <RFC 3339>] | --window <window-requests.txt>)
+//	  [--routes <file>] [--scheduled <summary.json>] [--subscribers judged|reported] [--out <file>]
+//
+// It reduces the request lines whose time is in [--from, --to] (--to defaults to the log's end) by
+// method and route pattern to their count, p50, p95 and p99 by nearest rank of elapsed_ms, the max,
+// the count of 1 s or more, the 5xx, 503 and 429 counts and the mean of db_ms, and judges each
+// route: p95 at most 300 ms, p99 at most 1,000 ms and 1,000 × (5xx + 429) at most the count.
+// --routes names the routes the run must cover, one `<METHOD> <route pattern>` a line, as the
+// request line names them; a listed route with no line fails the run, and a route it does not list
+// is reported and not judged. A route Dispatch matched to no pattern (route=unmatched) is not
+// judged, and with --subscribers reported neither are the issue and artifact subscriber routes of
+// /api/v1 and /api/v2 (reportOnly). A request line that does not parse is counted and named, and
+// fails the run. A line that is no request line is skipped. It exits non-zero when the run fails.
+//
+// --window reads the step's window-requests.txt (step.writeWindowRequests): each request the
+// generator sent in its window, by the sequence number its user agent carries, loadgen/1 <step>
+// <sequence>. The reduction then reads the request lines of those requests alone, whatever their
+// time, and needs --from only to narrow them further. A second line of one request, or a line of
+// another step, stops it with no report. A request of the window with no line takes the run's
+// verdict away, and the report ends with a JSON data block, each route's counts and each mix line's
+// matches, that loadgen read-limits-verdict reads (readLatencyReport).
+//
+// --scheduled reads the step's summary.json (routeSummary, keyed by the mix line's name
+// `<caller> GET <template>`) and needs --routes. Each mix line is credited to the one listed route
+// whose pattern its template's path (the template before its ?) matches segment by segment, a
+// {...} segment of either matching any one segment; a mix line that matches no listed route, or
+// more than one, fails the run, naming it, and is credited to none. Beside each listed route the
+// report gives the generator's scheduled, dropped, sent and answered counts (summed over its mix
+// lines) and the server's 200s and 304s, and the route fails where nothing was scheduled for it (no
+// mix line is credited to it, or those credited scheduled no arrival), where its 200s, the answers
+// that read its rows, are more than 5% below its scheduled count, where it answered any 304 (the
+// run sends no If-None-Match, so a 304 read no row), or where a sent request has no request line. A
+// step that summary.json sets aside (set_aside: its generator broke its schedule) takes no verdict:
+// each route's verdict is the set-aside reason, and the command exits non-zero.
 
+const (
+	latencyP95LimitMs = 300
+	latencyP99LimitMs = 1000
+	slowRequestMs     = 1000
+)
+
+// requestLineMarker is the request line's msg field, quotes and all, so that a message that starts
+// with the same words (the previous-shared-token warning, "dispatch: request closed by its client")
+// is no request line.
+const requestLineMarker = `msg="dispatch: request"`
+
+// unmatchedRoute is the route a request line names when no pattern of Dispatch's mux matched it.
+const unmatchedRoute = "unmatched"
+
+// routeKey is a request line's method and route pattern, which the reduction groups by.
+type routeKey struct{ method, route string }
+
+func (k routeKey) String() string { return k.method + " " + k.route }
+
+// requestLine is what the reduction reads of one request line; agent is its user_agent, "" for a
+// line that carries none.
+type requestLine struct {
+	at time.Time
+	routeKey
+	status    int
+	elapsedMs int64
+	dbMs      int64
+	agent     string
+}
+
+// isRequestLine reports whether line carries the request line's msg field whole.
+func isRequestLine(line string) bool {
+	for rest := line; ; {
+		i := strings.Index(rest, requestLineMarker)
+		if i < 0 {
+			return false
+		}
+		end := i + len(requestLineMarker)
+		if (i == 0 || rest[i-1] == ' ') && (end == len(rest) || rest[end] == ' ') {
+			return true
+		}
+		rest = rest[end:]
+	}
+}
+
+// eachField calls fn with each key=value field of a line slog's text handler wrote: a value is
+// bare up to the next space, or quoted as strconv.Quote quotes it, and then passed still quoted.
+func eachField(line string, fn func(key, value string, quoted bool) error) error {
+	rest := strings.TrimSpace(line)
+	for rest != "" {
+		eq := strings.IndexByte(rest, '=')
+		if sp := strings.IndexByte(rest, ' '); eq <= 0 || (sp >= 0 && sp < eq) {
+			return fmt.Errorf("%q is no key=value field", clipField(rest))
+		}
+		key, value := rest[:eq], rest[eq+1:]
+		var raw string
+		quoted := strings.HasPrefix(value, `"`)
+		if quoted {
+			q, err := strconv.QuotedPrefix(value)
+			if err != nil {
+				return fmt.Errorf("field %s has an unterminated quoted value", key)
+			}
+			raw = q
+		} else {
+			raw, _, _ = strings.Cut(value, " ")
+		}
+		rest = value[len(raw):]
+		if rest != "" && rest[0] != ' ' {
+			return fmt.Errorf("field %s runs into the next one", key)
+		}
+		if err := fn(key, raw, quoted); err != nil {
+			return err
+		}
+		rest = strings.TrimLeft(rest, " ")
+	}
+	return nil
+}
+
+func clipField(s string) string {
+	if len(s) > 40 {
+		return s[:40] + "..."
+	}
+	return s
+}
+
+// requestLineFields are the fields parseRequestLine needs, each one's bit in its mask its index.
+var requestLineFields = [...]string{"time", "method", "route", "status", "elapsed_ms", "db_ms"}
+
+// parseRequestLine reads a request line's time, method, route, status, elapsed_ms and db_ms, and
+// its user_agent where it has one. It returns the time it read even when the line fails, so that a
+// broken line outside the window is not counted as one in it; at is zero when the time itself did
+// not parse.
+func parseRequestLine(line string) (requestLine, error) {
+	var r requestLine
+	var have uint8
+	err := eachField(line, func(key, value string, quoted bool) error {
+		field := slices.Index(requestLineFields[:], key)
+		if field < 0 && key != "user_agent" {
+			return nil
+		}
+		if quoted {
+			unquoted, err := strconv.Unquote(value)
+			if err != nil {
+				return fmt.Errorf("field %s: %w", key, err)
+			}
+			value = unquoted
+		}
+		var err error
+		switch key {
+		case "time":
+			r.at, err = time.Parse(time.RFC3339Nano, value)
+		case "method":
+			r.method = value
+		case "route":
+			r.route = value
+		case "status":
+			r.status, err = strconv.Atoi(value)
+		case "elapsed_ms":
+			r.elapsedMs, err = strconv.ParseInt(value, 10, 64)
+		case "db_ms":
+			r.dbMs, err = strconv.ParseInt(value, 10, 64)
+		case "user_agent":
+			r.agent = value
+		}
+		if err != nil {
+			if key == "time" {
+				r.at = time.Time{}
+			}
+			return fmt.Errorf("%s=%q does not parse", key, clipField(value))
+		}
+		if field >= 0 {
+			have |= 1 << field
+		}
+		return nil
+	})
+	if err != nil {
+		return r, err
+	}
+	var missing []string
+	for field, key := range requestLineFields {
+		if have&(1<<field) == 0 {
+			missing = append(missing, key)
+		}
+	}
+	if len(missing) > 0 {
+		return r, fmt.Errorf("no %s", strings.Join(missing, ", no "))
+	}
+	if r.method == "" || r.route == "" {
+		return r, errors.New("an empty method or route")
+	}
+	return r, nil
+}
+
+// routeLatency is one method and route pattern's request lines in the window; elapsed is sorted
+// once the log is read.
+type routeLatency struct {
+	elapsed []int64
+	dbSum   int64
+	status  map[int]int
+	fiveXX  int
+	five03  int
+	slow    int
+}
+
+func (rl *routeLatency) add(r requestLine) {
+	rl.elapsed = append(rl.elapsed, r.elapsedMs)
+	rl.dbSum += r.dbMs
+	if rl.status == nil {
+		rl.status = map[int]int{}
+	}
+	rl.status[r.status]++
+	if r.status/100 == 5 {
+		rl.fiveXX++
+	}
+	if r.status == 503 {
+		rl.five03++
+	}
+	if r.elapsedMs >= slowRequestMs {
+		rl.slow++
+	}
+}
+
+// errorAnswers are the answers the route's error limit counts: its 5xx and its 429s.
+func (rl *routeLatency) errorAnswers() int { return rl.fiveXX + rl.status[429] }
+
+// stats is the route's row of the report's data block, once elapsed is sorted.
+func (rl *routeLatency) stats() latencyStats {
+	n := len(rl.elapsed)
+	s := latencyStats{Count: n, P50: int(nearestRank(rl.elapsed, 50)), P95: int(nearestRank(rl.elapsed, 95)),
+		P99: int(nearestRank(rl.elapsed, 99)), Max: int(rl.elapsed[n-1]), Slow: rl.slow,
+		ServerErrors: rl.fiveXX, Unavailable: rl.five03, Throttled: rl.status[429]}
+	for status, count := range rl.status {
+		if status/100 == 4 && status != 429 {
+			s.ClientErrors += count
+		}
+	}
+	return s
+}
+
+// nearestRank is the p-th percentile of sorted by nearest rank: the value at rank ⌈p/100 × n⌉.
+func nearestRank(sorted []int64, p int) int64 {
+	rank := (p*len(sorted) + 99) / 100
+	return sorted[max(rank, 1)-1]
+}
+
+// malformedLine is a request line in the window that did not parse, by its line number.
+type malformedLine struct {
+	line   int
+	reason string
+}
+
+// latencyLog is what a dispatch.log holds of the window.
+type latencyLog struct {
+	routes    map[routeKey]*routeLatency
+	inWindow  int
+	outside   int
+	other     int
+	malformed []malformedLine
+}
+
+// readLatencyLog reduces the request lines of r whose time is in [from, to] and, with a window,
+// that are one of its requests; a zero from reads from the log's start and a zero to to its end.
+// Each route's elapsed_ms come back sorted, and the window's mix lines hold their matches.
+func readLatencyLog(r io.Reader, from, to time.Time, window *requestWindow) (latencyLog, error) {
+	out := latencyLog{routes: map[routeKey]*routeLatency{}}
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 1<<16), 1<<22)
+	for n := 1; sc.Scan(); n++ {
+		line := sc.Text()
+		if !isRequestLine(line) {
+			out.other++
+			continue
+		}
+		req, err := parseRequestLine(line)
+		if !req.at.IsZero() && (req.at.Before(from) || (!to.IsZero() && req.at.After(to))) {
+			out.outside++
+			continue
+		}
+		if err != nil {
+			out.malformed = append(out.malformed, malformedLine{line: n, reason: err.Error()})
+			continue
+		}
+		if window != nil {
+			in, err := window.match(req)
+			if err != nil {
+				return out, fmt.Errorf("line %d: %w", n, err)
+			}
+			if !in {
+				out.outside++
+				continue
+			}
+		}
+		out.inWindow++
+		rl := out.routes[req.routeKey]
+		if rl == nil {
+			rl = &routeLatency{}
+			out.routes[req.routeKey] = rl
+		}
+		rl.add(req)
+	}
+	if err := sc.Err(); err != nil {
+		return out, err
+	}
+	for _, rl := range out.routes {
+		slices.Sort(rl.elapsed)
+	}
+	if window != nil {
+		window.finish()
+	}
+	return out, nil
+}
+
+// latencyStats is one route's row of the report's data block.
 type latencyStats struct {
 	Count, P50, P95, P99, Max, Slow                    int
 	ServerErrors, Unavailable, Throttled, ClientErrors int
 }
 
-// The window file has the sent requests, including those that got no HTTP answer. Keep the
-// match counts by mix line as well as the timings by server pattern: two lines that use the
-// same pattern must not be able to hide a missing or misrouted request in either line.
+// latencyWindowRoute is one mix line of the window: the requests it sent, including those that got
+// no HTTP answer, how many of them matched a line of each route pattern, and its first request with
+// no line (zero where each had one). The matches are kept by mix line as well as the timings by
+// pattern, so that two lines of one pattern cannot hide a missing or misrouted request of either.
 type latencyWindowRoute struct {
 	Sent    int
 	Matched map[string]int
-	Missing uint64 // first unmatched sequence, or zero if every sent request had a line
+	Missing uint64
 }
 
+// latencyReport is the report's data block: the step the window's lines name, each route's row by
+// `<METHOD> <pattern>`, and each mix line of the window.
 type latencyReport struct {
 	Step   string
 	Routes map[string]latencyStats
-	Window map[string]latencyWindowRoute // nil only for a reduction without a window
+	Window map[string]latencyWindowRoute
 }
 
-func runServerLatency(args []string, stderr io.Writer) int {
-	fs := flag.NewFlagSet("server-latency", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	log := fs.String("log", "", "Dispatch's text access log")
-	window := fs.String("window", "", "the step's window-requests.txt")
-	routes := fs.String("routes", "", "file of required routes, one METHOD /pattern per line")
-	mode := fs.String("subscribers", "judged", "judge subscriber routes or report them only (judged|reported)")
-	out := fs.String("out", "", "write the Markdown report to this file")
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
-		return 2
-	}
-	noVerdict := func(err error) int {
-		_, _ = fmt.Fprintf(stderr, "server-latency: no verdict: %v\n", err)
-		return 2
-	}
-	if fs.NArg() != 0 || *log == "" || *window == "" || *out == "" || !validSubscriberMode(*mode) {
-		return noVerdict(errors.New("give -log, -window and -out; -subscribers takes judged or reported"))
-	}
-	required, err := requiredLatencyRoutes(*routes)
-	if err != nil {
-		return noVerdict(err)
-	}
-	seq, err := readLatencyWindow(*window)
-	if err != nil {
-		return noVerdict(err)
-	}
-	f, err := os.Open(*log)
-	if err != nil {
-		return noVerdict(err)
-	}
-	defer func() { _ = f.Close() }()
-	report, err := reduceServerLatency(f, seq)
-	if err != nil {
-		return noVerdict(fmt.Errorf("%s: %w", *log, err))
-	}
-	for route := range required {
-		if _, ok := report.Routes[route]; !ok {
-			report.Routes[route] = latencyStats{}
-		}
-	}
-	code := 0
-	var md strings.Builder
-	md.WriteString("# Dispatch server latency\n\n| Route | Count | p50 ms | p95 ms | p99 ms | Max ms | ≥1 s | 5xx | 503 | Verdict |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |\n")
-	for _, route := range slices.Sorted(maps.Keys(report.Routes)) {
-		s := report.Routes[route]
-		decision := latencyDecision(route, s, reportOnly(route, *mode))
-		writeLatencyCells(&md, route, s)
-		fmt.Fprintf(&md, " %s |\n", decision)
-		if strings.HasPrefix(decision, "fail:") {
-			code = 1
-		}
-	}
-	var missing error
-	for _, name := range slices.Sorted(maps.Keys(report.Window)) {
-		if n := report.Window[name].Missing; n != 0 {
-			missing = fmt.Errorf("request %d (%s) has no request line", n, name)
-			fmt.Fprintf(&md, "\nNo verdict for the window: %s.\n", missing)
-			break
-		}
-	}
-	md.WriteString(latencyDataBlock)
-	if err := json.NewEncoder(&md).Encode(report); err != nil {
-		return noVerdict(err)
-	}
-	md.WriteString("```\n")
-	if err := os.WriteFile(*out, []byte(md.String()), 0o644); err != nil {
-		return noVerdict(err)
-	}
-	if missing != nil {
-		return noVerdict(missing)
-	}
-	return code
-}
+const latencyDataBlock = "\n```json\n"
 
+// readLatencyReport reads the data block of a report server-latency wrote with --window.
 func readLatencyReport(path string) (latencyReport, error) {
 	var report latencyReport
 	b, err := os.ReadFile(path)
@@ -130,8 +370,117 @@ func readLatencyReport(path string) (latencyReport, error) {
 	return report, nil
 }
 
+// requestWindow is a step's window-requests.txt as the reduction matches request lines to it:
+// each request by its sequence number, the step its lines name and each mix line's matches.
+type requestWindow struct {
+	requests map[uint64]windowRequest
+	step     string
+	lines    map[string]latencyWindowRoute
+}
+
+// windowRequest is one request of the window: the mix line that sent it, `<caller> GET
+// <template>`, and whether a request line matched it.
+type windowRequest struct {
+	name string
+	seen bool
+}
+
+// readLatencyWindow reads a window-requests.txt: one `<sequence> <caller> GET <template>` a line.
+func readLatencyWindow(path string) (*requestWindow, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	s := bufio.NewScanner(f)
+	w := &requestWindow{requests: make(map[uint64]windowRequest), lines: make(map[string]latencyWindowRoute)}
+	for i := 1; s.Scan(); i++ {
+		line := s.Text()
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		seq, name, _ := strings.Cut(line, " ")
+		n, err := strconv.ParseUint(seq, 10, 64)
+		fields := strings.Fields(name)
+		if err != nil || n == 0 || len(fields) != 3 || fields[1] != "GET" || !strings.HasPrefix(fields[2], "/") {
+			return nil, fmt.Errorf("%s line %d: want <sequence> <caller> GET <template>", path, i)
+		}
+		if _, exists := w.requests[n]; exists {
+			return nil, fmt.Errorf("%s line %d: duplicate request %d", path, i, n)
+		}
+		w.requests[n] = windowRequest{name: name}
+	}
+	return w, s.Err()
+}
+
+// match reports whether req is a request of the window, by the sequence number of its user agent,
+// and counts its pattern under the mix line that sent it. A second line of one request, or a line
+// of a step other than the one the window's earlier lines name, is an error.
+func (w *requestWindow) match(req requestLine) (bool, error) {
+	rest, ok := strings.CutPrefix(req.agent, "loadgen/1 ")
+	if !ok {
+		return false, nil
+	}
+	step, seqText, _ := strings.Cut(rest, " ")
+	seq, err := strconv.ParseUint(seqText, 10, 64)
+	r, wanted := w.requests[seq]
+	if err != nil || !wanted {
+		return false, nil
+	}
+	if r.seen {
+		return false, fmt.Errorf("duplicate request %d (%s)", seq, r.name)
+	}
+	if step == "" || (w.step != "" && w.step != step) {
+		return false, fmt.Errorf("request %d (%s) is from step %q, not %q", seq, r.name, step, w.step)
+	}
+	w.step = step
+	r.seen = true
+	w.requests[seq] = r
+	wr := w.lines[r.name]
+	if wr.Matched == nil {
+		wr.Matched = make(map[string]int)
+	}
+	wr.Matched[req.routeKey.String()]++
+	w.lines[r.name] = wr
+	return true, nil
+}
+
+// finish counts each mix line's requests and finds its first one with no line, once the log is read.
+func (w *requestWindow) finish() {
+	for n, r := range w.requests {
+		wr := w.lines[r.name]
+		wr.Sent++
+		if !r.seen && (wr.Missing == 0 || n < wr.Missing) {
+			wr.Missing = n
+		}
+		w.lines[r.name] = wr
+	}
+}
+
+// missing names the window's first mix line, by name, that has a request with no line, and "" where
+// every request had one.
+func (w *requestWindow) missing() string {
+	for _, name := range slices.Sorted(maps.Keys(w.lines)) {
+		if n := w.lines[name].Missing; n != 0 {
+			return fmt.Sprintf("request %d (%s) has no request line", n, name)
+		}
+	}
+	return ""
+}
+
+// report is the window's data block over the routes of lg.
+func (w *requestWindow) report(lg latencyLog) latencyReport {
+	out := latencyReport{Step: w.step, Routes: make(map[string]latencyStats, len(lg.routes)), Window: w.lines}
+	for key, rl := range lg.routes {
+		out.Routes[key.String()] = rl.stats()
+	}
+	return out
+}
+
 func validSubscriberMode(mode string) bool { return mode == "judged" || mode == "reported" }
 
+// reportOnly reports whether route, `<METHOD> <pattern>`, is reported and not judged under
+// --subscribers mode.
 func reportOnly(route, mode string) bool {
 	if mode != "reported" {
 		return false
@@ -144,273 +493,425 @@ func reportOnly(route, mode string) bool {
 	return false
 }
 
-func latencyDecision(route string, s latencyStats, onlyReport bool) string {
-	return deliveredLatencyDecision(route, s, onlyReport, s.ServerErrors+s.Throttled, s.Count)
-}
-
-func deliveredLatencyDecision(route string, s latencyStats, onlyReport bool, failures, attempts int) string {
-	switch {
-	case onlyReport:
-		return "report-only"
-	case strings.HasSuffix(route, " unmatched"):
-		return "not judged"
-	case s.Count == 0:
-		return "fail: no request lines"
-	}
-	var missed []string
-	if s.P95 > 300 {
-		missed = append(missed, "p95")
-	}
-	if s.P99 > 1000 {
-		missed = append(missed, "p99")
-	}
-	if failures > attempts/1000 {
-		missed = append(missed, "errors")
-	}
-	decision := "pass"
-	if len(missed) > 0 {
-		decision = "fail: " + strings.Join(missed, ", ")
-	}
-	if s.Count < 100 {
-		decision += fmt.Sprintf(" (n=%d)", s.Count)
-	}
-	return decision
-}
-
-func writeLatencyCells(w io.Writer, route string, s latencyStats) {
-	_, _ = fmt.Fprintf(w, "| `%s` | %d |", route, s.Count)
-	if s.Count == 0 {
-		_, _ = fmt.Fprint(w, " — | — | — | — |")
-	} else {
-		_, _ = fmt.Fprintf(w, " %d | %d | %d | %d |", s.P50, s.P95, s.P99, s.Max)
-	}
-	_, _ = fmt.Fprintf(w, " %d | %d | %d |", s.Slow, s.ServerErrors, s.Unavailable)
-}
-
-func requiredLatencyRoutes(path string) (map[string]bool, error) {
-	if path == "" {
-		return nil, nil
-	}
+// readLatencyRoutes reads a --routes file: one `<METHOD> <route pattern>` a line, blank lines and
+// lines that start with # skipped.
+func readLatencyRoutes(path string) ([]routeKey, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	required := map[string]bool{}
+	var routes []routeKey
 	for i, line := range strings.Split(string(b), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		f := strings.Fields(line)
-		if len(f) != 2 || !strings.HasPrefix(f[1], "/") || strings.Contains(f[1], "?") {
-			return nil, fmt.Errorf("%s line %d: want METHOD /pattern", path, i+1)
+		if len(f) != 2 || !strings.HasPrefix(f[1], "/") || strings.ToUpper(f[0]) != f[0] {
+			return nil, fmt.Errorf("%s line %d: %q is not `<METHOD> <route pattern>`", path, i+1, line)
 		}
-		required[f[0]+" "+f[1]] = true
+		key := routeKey{method: f[0], route: f[1]}
+		if slices.Contains(routes, key) {
+			return nil, fmt.Errorf("%s line %d: repeats %s", path, i+1, key)
+		}
+		routes = append(routes, key)
 	}
-	return required, nil
+	if len(routes) == 0 {
+		return nil, fmt.Errorf("%s lists no route", path)
+	}
+	return routes, nil
 }
 
-type latencyWindowRequest struct {
-	name string
-	seen bool
+// scheduledCounts is what the generator's mix lines credited to one listed route hold
+// (routeSummary): how many mix lines they are, the arrivals they scheduled in the window, those the
+// in-flight cap dropped, those they sent and those that got an HTTP status.
+type scheduledCounts struct {
+	lines, scheduled, dropped, sent, answered int
 }
 
-func readLatencyWindow(path string) (map[uint64]latencyWindowRequest, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
+// unscheduled is the reason a listed route fails when nothing was scheduled for it: a route the
+// step did not schedule is no route it measured, whatever request lines the log holds of it.
+func (c *scheduledCounts) unscheduled() string {
+	if c.lines == 0 {
+		return "nothing was scheduled for it (no mix line is credited to it)"
 	}
-	defer func() { _ = f.Close() }()
-	s := bufio.NewScanner(f)
-	requests := make(map[uint64]latencyWindowRequest)
-	for i := 1; s.Scan(); i++ {
-		line := s.Text()
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		seq, name, _ := strings.Cut(line, " ")
-		n, err := strconv.ParseUint(seq, 10, 64)
-		fields := strings.Fields(name)
-		if err != nil || n == 0 || len(fields) != 3 || fields[1] != "GET" || !strings.HasPrefix(fields[2], "/") {
-			return nil, fmt.Errorf("%s line %d: want <sequence> <caller> GET <template>", path, i)
-		}
-		if _, exists := requests[n]; exists {
-			return nil, fmt.Errorf("%s line %d: duplicate request %d", path, i, n)
-		}
-		requests[n] = latencyWindowRequest{name: name}
-	}
-	return requests, s.Err()
+	return fmt.Sprintf("nothing was scheduled for it (the %s credited to it scheduled no arrival)", plural(c.lines, "mix line"))
 }
 
-type latencySamples struct {
-	stats latencyStats
-	ms    []int
+// latencySummary is what --scheduled reads of a step's summary.json.
+type latencySummary struct {
+	Requests struct {
+		Routes map[string]routeSummary `json:"routes"`
+	} `json:"requests"`
+	SetAside *setAsideSummary `json:"set_aside"`
 }
 
-func reduceServerLatency(log io.Reader, window map[uint64]latencyWindowRequest) (latencyReport, error) {
-	out := latencyReport{Routes: make(map[string]latencyStats)}
-	if window != nil {
-		out.Window = make(map[string]latencyWindowRoute)
+// mixLineRoute is the method and the template's path of a mix line's name, `<caller> <METHOD>
+// <template>` (routes.go), and false for a name that is not one.
+func mixLineRoute(name string) (routeKey, bool) {
+	f := strings.Fields(name)
+	if len(f) != 3 {
+		return routeKey{}, false
 	}
-	byRoute := make(map[string]*latencySamples)
-	s := bufio.NewScanner(log)
-	// The request fields are clipped by accesslog; unrelated slog records may be larger.
-	s.Buffer(make([]byte, 64<<10), 4<<20)
-	for i := 1; s.Scan(); i++ {
-		line := s.Text()
-		if !strings.Contains(line, `msg="dispatch: request"`) {
-			continue
-		}
-		r, err := parseLatencyRequest(line)
-		if err != nil {
-			return out, fmt.Errorf("line %d: %w", i, err)
-		}
-		if r.route == "" { // a different message containing the same quoted words
-			continue
-		}
-		pattern := r.method + " " + r.route
-		if window != nil {
-			prefix, nText, _ := strings.Cut(strings.TrimPrefix(r.agent, "loadgen/1 "), " ")
-			n, err := strconv.ParseUint(nText, 10, 64)
-			request, wanted := window[n]
-			if !strings.HasPrefix(r.agent, "loadgen/1 ") || err != nil || !wanted {
-				continue
-			}
-			if request.seen {
-				return out, fmt.Errorf("line %d: duplicate request %d (%s)", i, n, request.name)
-			}
-			if prefix == "" || (out.Step != "" && out.Step != prefix) {
-				return out, fmt.Errorf("line %d: request %d (%s) is from step %q, not %q", i, n, request.name, prefix, out.Step)
-			}
-			out.Step = prefix
-			request.seen = true
-			window[n] = request
-			wr := out.Window[request.name]
-			if wr.Matched == nil {
-				wr.Matched = make(map[string]int)
-			}
-			wr.Matched[pattern]++
-			out.Window[request.name] = wr
-		}
-		rows := byRoute[pattern]
-		if rows == nil {
-			rows = new(latencySamples)
-			byRoute[pattern] = rows
-		}
-		rows.ms = append(rows.ms, r.ms)
-		if r.ms >= 1000 {
-			rows.stats.Slow++
-		}
-		switch {
-		case r.status >= 500:
-			rows.stats.ServerErrors++
-			if r.status == 503 {
-				rows.stats.Unavailable++
-			}
-		case r.status == 429:
-			rows.stats.Throttled++
-		case r.status >= 400:
-			rows.stats.ClientErrors++
-		}
-	}
-	if err := s.Err(); err != nil {
-		return out, err
-	}
-	for n, request := range window {
-		wr := out.Window[request.name]
-		wr.Sent++
-		if !request.seen && (wr.Missing == 0 || n < wr.Missing) {
-			wr.Missing = n
-		}
-		out.Window[request.name] = wr
-	}
-	for pattern, rows := range byRoute {
-		slices.Sort(rows.ms)
-		n := len(rows.ms)
-		rows.stats.Count = n
-		rows.stats.P50 = rows.ms[rankAt(50, n)-1]
-		rows.stats.P95 = rows.ms[rankAt(95, n)-1]
-		rows.stats.P99 = rows.ms[rankAt(99, n)-1]
-		rows.stats.Max = rows.ms[n-1]
-		out.Routes[pattern] = rows.stats
-	}
-	return out, nil
+	path, _, _ := strings.Cut(f[2], "?")
+	return routeKey{method: f[1], route: path}, strings.HasPrefix(path, "/")
 }
 
-type latencyRequestLine struct {
-	method, route, agent string
-	status, ms           int
+// patternsMatch reports whether two paths match segment by segment, a {...} segment of either
+// matching any one segment.
+func patternsMatch(a, b string) bool {
+	hole := func(s string) bool { return len(s) >= 2 && s[0] == '{' && s[len(s)-1] == '}' }
+	for {
+		sa, ra, moreA := strings.Cut(a, "/")
+		sb, rb, moreB := strings.Cut(b, "/")
+		if sa != sb && !hole(sa) && !hole(sb) {
+			return false
+		}
+		if !moreA || !moreB {
+			return moreA == moreB
+		}
+		a, b = ra, rb
+	}
 }
 
-// Dispatch uses slog's TextHandler. It quotes values with spaces or escapes, including
-// the User-Agent, so a split on spaces would not preserve sequence numbers.
-func parseLatencyRequest(line string) (latencyRequestLine, error) {
-	var r latencyRequestLine
-	var message string
-	r.ms = -1
-	var hasTimingTail bool
-	for line != "" {
-		line = strings.TrimLeft(line, " \t")
-		if line == "" {
-			break
-		}
-		end := strings.IndexAny(line, "= \t")
-		if end < 1 || line[end] != '=' {
-			return r, errors.New("incomplete access log field")
-		}
-		key, rest := line[:end], line[end+1:]
-		var value string
-		if strings.HasPrefix(rest, `"`) {
-			quoted, err := strconv.QuotedPrefix(rest)
-			if err != nil {
-				return r, fmt.Errorf("incomplete %s field", key)
-			}
-			value = quoted[1 : len(quoted)-1]
-			if strings.Contains(value, `\`) {
-				value, err = strconv.Unquote(quoted)
-				if err != nil {
-					return r, err
+// creditMixLines credits each mix line of sum to the one listed route its path matches. It answers
+// the counts by listed route, a line for each credit, and a refusal for each mix line that matches
+// none or several, in the order of the mix lines' names.
+func creditMixLines(sum latencySummary, listed []routeKey) (map[routeKey]*scheduledCounts, []string, []string) {
+	counts := map[routeKey]*scheduledCounts{}
+	for _, key := range listed {
+		counts[key] = &scheduledCounts{}
+	}
+	var credited, refused []string
+	names := slices.Sorted(maps.Keys(sum.Requests.Routes))
+	for _, name := range names {
+		line := sum.Requests.Routes[name]
+		var matches []string
+		var to routeKey
+		if mk, ok := mixLineRoute(name); ok {
+			for _, key := range listed {
+				if key.method == mk.method && patternsMatch(key.route, mk.route) {
+					matches = append(matches, key.String())
+					to = key
 				}
 			}
-			line = rest[len(quoted):]
-			if line != "" && line[0] != ' ' && line[0] != '\t' {
-				return r, fmt.Errorf("invalid %s field", key)
+		}
+		switch len(matches) {
+		case 0:
+			refused = append(refused, fmt.Sprintf("mix line %s matches no listed route", name))
+		case 1:
+			c := counts[to]
+			c.lines++
+			c.scheduled += line.Scheduled
+			c.dropped += line.DroppedInflightCap
+			c.sent += line.Count
+			c.answered += line.Count - line.Status["0"]
+			credited = append(credited, fmt.Sprintf("%s: %s (scheduled %s)", name, to, num(float64(line.Scheduled), 0)))
+		default:
+			none := "neither"
+			if len(matches) > 2 {
+				none = "none of them"
 			}
-		} else if end := strings.IndexAny(rest, " \t"); end >= 0 {
-			value, line = rest[:end], rest[end:]
-		} else {
-			value, line = rest, ""
-		}
-		var err error
-		switch key {
-		case "msg":
-			message = value
-		case "method":
-			r.method = value
-		case "route":
-			r.route = value
-		case "user_agent":
-			r.agent = value
-		case "status":
-			r.status, err = strconv.Atoi(value)
-		case "elapsed_ms":
-			r.ms, err = strconv.Atoi(value)
-		case "roster_wait_ms":
-			_, err = strconv.Atoi(value)
-			hasTimingTail = true
-		}
-		if err != nil {
-			return r, fmt.Errorf("invalid %s field: %w", key, err)
+			refused = append(refused, fmt.Sprintf("mix line %s matches %d listed routes (%s); it is credited to %s",
+				name, len(matches), strings.Join(matches, ", "), none))
 		}
 	}
-	if message != "dispatch: request" {
-		return latencyRequestLine{}, nil
+	return counts, credited, refused
+}
+
+// latencyRow is one route's row of the report and its verdict. unjudged is why the route takes no
+// verdict, "" for a judged route; sched is nil without --scheduled and for a route --routes does
+// not list; aside is the step's set_aside.
+type latencyRow struct {
+	key      routeKey
+	rl       *routeLatency
+	unjudged string
+	sched    *scheduledCounts
+	aside    *setAsideSummary
+	reasons  []string
+}
+
+func (row *latencyRow) lines() int {
+	if row.rl == nil {
+		return 0
 	}
+	return len(row.rl.elapsed)
+}
+
+func (row *latencyRow) judge() {
+	if row.unjudged != "" || row.aside != nil {
+		return
+	}
+	if row.sched != nil && row.sched.scheduled == 0 {
+		row.reasons = append(row.reasons, row.sched.unscheduled())
+	}
+	count := row.lines()
+	if count == 0 {
+		row.reasons = append(row.reasons, "no request line in the window")
+		return
+	}
+	sorted := row.rl.elapsed
+	if p95 := nearestRank(sorted, 95); p95 > latencyP95LimitMs {
+		row.reasons = append(row.reasons, fmt.Sprintf("p95 %d ms > %d ms", p95, latencyP95LimitMs))
+	}
+	if p99 := nearestRank(sorted, 99); p99 > latencyP99LimitMs {
+		row.reasons = append(row.reasons, fmt.Sprintf("p99 %d ms > %s ms", p99, num(latencyP99LimitMs, 0)))
+	}
+	if errs := row.rl.errorAnswers(); 1000*errs > count {
+		row.reasons = append(row.reasons, fmt.Sprintf("%s of %s answers are 5xx or 429, over 1 in 1,000", num(float64(errs), 0), num(float64(count), 0)))
+	}
+	if row.sched == nil {
+		return
+	}
+	if ok := row.rl.status[200]; 100*ok < 95*row.sched.scheduled {
+		row.reasons = append(row.reasons, fmt.Sprintf("%s answered 200 of %s scheduled, more than 5%% below the schedule",
+			num(float64(ok), 0), num(float64(row.sched.scheduled), 0)))
+	}
+	if n := row.rl.status[304]; n > 0 {
+		row.reasons = append(row.reasons, plural(n, "unexpected 304")+" (the run sends no If-None-Match)")
+	}
+	if missing := row.sched.sent - count; missing == 1 {
+		row.reasons = append(row.reasons, "1 sent request has no request line")
+	} else if missing > 1 {
+		row.reasons = append(row.reasons, num(float64(missing), 0)+" sent requests have no request line")
+	}
+}
+
+func (row *latencyRow) verdict() string {
 	switch {
-	case r.method == "" || r.route == "":
-		return r, errors.New("missing method or route")
-	case r.status < 100 || r.status >= 600 || r.ms < 0 || !hasTimingTail:
-		return r, errors.New("missing or invalid status or timings")
+	case row.unjudged != "":
+		return row.unjudged
+	case row.aside != nil:
+		return "no verdict: the step is set aside: " + mdEscape(row.aside.Why)
+	case len(row.reasons) == 0:
+		return "pass"
+	default:
+		return "FAIL: " + mdEscape(strings.Join(row.reasons, "; "))
 	}
-	return r, nil
+}
+
+// cells are the row's cells between its route and its verdict; withSchedule adds the generator's
+// counts and the server's 200s and 304s.
+func (row *latencyRow) cells(withSchedule bool) []string {
+	n := func(v int) string { return num(float64(v), 0) }
+	var out []string
+	if count := row.lines(); count == 0 {
+		out = []string{"0", "-", "-", "-", "-", "-", "-", "-", "-", "-"}
+	} else {
+		sorted := row.rl.elapsed
+		ms := func(v int64) string { return num(float64(v), 0) }
+		out = []string{n(count), ms(nearestRank(sorted, 50)), ms(nearestRank(sorted, 95)), ms(nearestRank(sorted, 99)),
+			ms(sorted[count-1]), n(row.rl.slow), n(row.rl.fiveXX), n(row.rl.five03), n(row.rl.status[429]),
+			num(float64(row.rl.dbSum)/float64(count), 1)}
+	}
+	if !withSchedule {
+		return out
+	}
+	if row.sched == nil {
+		return append(out, "-", "-", "-", "-", "-", "-")
+	}
+	var ok, notModified int
+	if row.rl != nil {
+		ok, notModified = row.rl.status[200], row.rl.status[304]
+	}
+	return append(out, n(row.sched.scheduled), n(row.sched.dropped), n(row.sched.sent), n(row.sched.answered), n(ok), n(notModified))
+}
+
+func runServerLatency(args []string) error {
+	return serverLatency(args, os.Stdout, os.Stderr)
+}
+
+// serverLatency runs the command with args, writes its report to stdout, or to --out, and answers
+// an error when the run fails or takes no verdict.
+func serverLatency(args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("server-latency", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	logPath := fs.String("log", "", "the step's dispatch.log (required)")
+	fromText := fs.String("from", "", "the window's start, RFC 3339: meta.json's window_start (required without --window)")
+	toText := fs.String("to", "", "the window's end, RFC 3339 (default: the log's end)")
+	windowPath := fs.String("window", "", "the step's window-requests.txt: the request lines of its requests alone, matched by the sequence number of their user agent (required without --from)")
+	routesPath := fs.String("routes", "", "the routes the run must cover, one `<METHOD> <route pattern>` a line; a route it does not list is not judged")
+	scheduledPath := fs.String("scheduled", "", "the step's summary.json: each listed route's schedule, summed over the mix lines whose path matches it, and set_aside (needs --routes)")
+	mode := fs.String("subscribers", "judged", "judge the issue and artifact subscriber routes or report them only (judged|reported)")
+	outPath := fs.String("out", "", "write the report to this file rather than to stdout")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected arguments %q", fs.Args())
+	}
+	if *logPath == "" || (*fromText == "" && *windowPath == "") {
+		return errors.New("--log, and --from or --window, are required")
+	}
+	if !validSubscriberMode(*mode) {
+		return fmt.Errorf("--subscribers takes judged or reported, not %q", *mode)
+	}
+	var from, to time.Time
+	var err error
+	if *fromText != "" {
+		if from, err = time.Parse(time.RFC3339Nano, *fromText); err != nil {
+			return fmt.Errorf("--from: %w", err)
+		}
+	}
+	if *toText != "" {
+		if to, err = time.Parse(time.RFC3339Nano, *toText); err != nil {
+			return fmt.Errorf("--to: %w", err)
+		}
+		if to.Before(from) {
+			return errors.New("--to is before --from")
+		}
+	}
+	var window *requestWindow
+	if *windowPath != "" {
+		if window, err = readLatencyWindow(*windowPath); err != nil {
+			return err
+		}
+	}
+	var listed []routeKey
+	if *routesPath != "" {
+		if listed, err = readLatencyRoutes(*routesPath); err != nil {
+			return err
+		}
+	}
+	withSchedule := *scheduledPath != ""
+	var (
+		sched             map[routeKey]*scheduledCounts
+		aside             *setAsideSummary
+		credited, refused []string
+	)
+	if withSchedule {
+		if listed == nil {
+			return errors.New("--scheduled needs --routes: each mix line is credited to the listed route its path matches")
+		}
+		var sum latencySummary
+		if err := readJSONFile(*scheduledPath, &sum); err != nil {
+			return err
+		}
+		if len(sum.Requests.Routes) == 0 {
+			return fmt.Errorf("%s holds no requests.routes", *scheduledPath)
+		}
+		aside = sum.SetAside
+		sched, credited, refused = creditMixLines(sum, listed)
+	}
+	f, err := os.Open(*logPath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	lg, err := readLatencyLog(f, from, to, window)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", *logPath, err)
+	}
+
+	unjudged := func(key routeKey, judged bool) string {
+		switch {
+		case reportOnly(key.String(), *mode):
+			return "report-only"
+		case key.route == unmatchedRoute:
+			return "not judged: no route matched"
+		case !judged:
+			return "not listed"
+		}
+		return ""
+	}
+	var rows []*latencyRow
+	seen := map[routeKey]bool{}
+	for _, key := range listed {
+		rows = append(rows, &latencyRow{key: key, rl: lg.routes[key], unjudged: unjudged(key, true), sched: sched[key], aside: aside})
+		seen[key] = true
+	}
+	var rest []routeKey
+	for key := range lg.routes {
+		if !seen[key] {
+			rest = append(rest, key)
+		}
+	}
+	slices.SortFunc(rest, func(a, b routeKey) int { return strings.Compare(a.String(), b.String()) })
+	for _, key := range rest {
+		rows = append(rows, &latencyRow{key: key, rl: lg.routes[key], unjudged: unjudged(key, listed == nil), aside: aside})
+	}
+
+	var failures []string
+	for _, row := range rows {
+		row.judge()
+		if len(row.reasons) > 0 {
+			failures = append(failures, row.key.String()+": "+strings.Join(row.reasons, "; "))
+		}
+	}
+	failures = append(failures, refused...)
+	if n := len(lg.malformed); n > 0 {
+		failures = append(failures, plural(n, "malformed request line"))
+	}
+	var missing string
+	if window != nil {
+		missing = window.missing()
+	}
+
+	var md markdown
+	end := "the log's end"
+	if !to.IsZero() {
+		end = to.Format(time.RFC3339Nano)
+	}
+	scope := fmt.Sprintf("request lines from %s to %s", from.Format(time.RFC3339Nano), end)
+	if window != nil {
+		times := ""
+		if *fromText != "" {
+			times = fmt.Sprintf(" from %s to %s", from.Format(time.RFC3339Nano), end)
+		}
+		scope = fmt.Sprintf("request lines of the %s requests of %s%s", num(float64(len(window.requests)), 0), *windowPath, times)
+	}
+	md.line("server-latency: %s, %s: %s in the window, %s outside it, %s malformed; %s that are no request line.\n",
+		*logPath, scope, num(float64(lg.inWindow), 0), num(float64(lg.outside), 0),
+		num(float64(len(lg.malformed)), 0), plural(lg.other, "line"))
+	if aside != nil {
+		md.line("The step is set aside (%s set_aside), so no route takes a verdict: %s\n", *scheduledPath, aside.Why)
+	}
+	header := []string{"route", "count", "p50 ms", "p95 ms", "p99 ms", "max ms", "≥ 1 s", "5xx", "503", "429", "mean db_ms"}
+	if withSchedule {
+		header = append(header, "scheduled", "dropped", "sent", "answered", "200s", "304s")
+	}
+	md.header(append(header, "verdict")...)
+	for _, row := range rows {
+		md.row(append(append([]string{mdEscape(row.key.String())}, row.cells(withSchedule)...), row.verdict())...)
+	}
+	md.line("")
+	if withSchedule {
+		md.line("Mix lines of %s, each credited to the listed route its path matches:", *scheduledPath)
+		for _, line := range append(credited, refused...) {
+			md.line("- %s", line)
+		}
+		md.line("")
+	}
+	for _, m := range lg.malformed {
+		md.line("malformed request line %d: %s", m.line, m.reason)
+	}
+	var verdict error
+	switch {
+	case aside != nil:
+		verdict = fmt.Errorf("no verdict: the step is set aside (%s set_aside): %s", *scheduledPath, aside.Why)
+		md.line("verdict: none: the step is set aside: %s", aside.Why)
+	case missing != "":
+		verdict = fmt.Errorf("no verdict: %s", missing)
+		md.line("verdict: none: %s (%s)", missing, *windowPath)
+	case len(failures) > 0:
+		verdict = fmt.Errorf("the run fails: %s", strings.Join(failures, "; "))
+		md.line("verdict: FAIL: %s", strings.Join(failures, "; "))
+	default:
+		md.line("verdict: pass")
+	}
+	if window != nil {
+		md.WriteString(latencyDataBlock)
+		if err := json.NewEncoder(&md).Encode(window.report(lg)); err != nil {
+			return err
+		}
+		md.WriteString("```\n")
+	}
+	if *outPath != "" {
+		if err := os.WriteFile(*outPath, []byte(md.String()), 0o644); err != nil {
+			return err
+		}
+	} else if _, err := io.WriteString(stdout, md.String()); err != nil {
+		return err
+	}
+	return verdict
 }

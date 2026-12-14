@@ -420,7 +420,7 @@ func TestPacingCountsWhatTheGeneratorsSent(t *testing.T) {
 		t.Errorf("the request generator sent %d requests; its pacer recorded %+v, want all %d scheduled and sent", n, reqs, n)
 	}
 	var scheduled, dropped int
-	for _, counts := range p.reqs.arrivals {
+	for _, counts := range p.reqs.routes {
 		scheduled += counts.scheduled
 		dropped += counts.dropped
 	}

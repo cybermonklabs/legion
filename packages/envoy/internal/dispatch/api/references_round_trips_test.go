@@ -113,6 +113,11 @@ func requireReferenceFarBatch(t *testing.T, pass string, trips []storetest.Round
 			case strings.Contains(statement.SQL, "r.excerpt_text"):
 				runs = append(runs, "excerpts")
 				after = i
+			case statement.SQL == "rollback":
+				// The end of the list read's own transaction (inReferencesListRead), the exchange
+				// after its last stage, the stored excerpts on an inbound read.
+				runs = append(runs, "rollback")
+				after = min(after, i)
 			case referenceNodeLoadKind(statement.SQL) != "":
 				runs = append(runs, "root "+referenceNodeLoadKind(statement.SQL))
 			default:
@@ -142,11 +147,14 @@ func requireReferenceFarBatch(t *testing.T, pass string, trips []storetest.Round
 			t.Errorf("unexpected exchange %d after far-end batch: kind=%s statements=%d prepares=%d closes=%d", i, trip.Kind, len(trip.Statements), len(trip.Prepared), trip.Closes)
 		}
 	}
-	if inbound && !slices.Equal(stages, []string{"root issue", "edges", strings.Join(want, ","), "excerpts"}) {
-		t.Errorf("inbound executing stages = %v, want root, edges, one far-end batch, and excerpts", stages)
+	// The list read runs in a transaction of its own whose first statement sets jit off
+	// (inReferencesListRead), so its begin, that setting and its rollback are exchanges of their own.
+	wantStages := []string{"root issue", "begin", "set local jit = off", "edges", strings.Join(want, ","), "excerpts", "rollback"}
+	if inbound && !slices.Equal(stages, wantStages) {
+		t.Errorf("inbound executing stages = %v, want %v", stages, wantStages)
 	}
-	if inbound && pass == "warm" && len(trips) != 4 {
-		t.Errorf("warm inbound read took %d exchanges, want exactly four", len(trips))
+	if inbound && pass == "warm" && len(trips) != len(wantStages) {
+		t.Errorf("warm inbound read took %d exchanges, want exactly %d", len(trips), len(wantStages))
 	}
 }
 
@@ -269,7 +277,7 @@ func TestTheClosureKeepsItsBoundForEachNodeLoad(t *testing.T) {
 	}
 	fake := clocktest.New(time.Now())
 	trace := &closureLoadClock{fake: fake}
-	rig := newReadWireRig(t, database, 1, testServerOptions{clock: fake, tracer: trace})
+	rig := newReadWireRig(t, database, 1, testServerOptions{clock: fake, tracer: trace, referencesBound: referencesClosureBound})
 	response, trips := rig.request(t, "/api/v1/issues/RLOAD-1/references", false)
 	if response.Code != http.StatusServiceUnavailable || decodeBody[apiErrorBody](t, response).Code != "REFERENCES_TIMEOUT" {
 		t.Errorf("closure answered %d %s, want 503 REFERENCES_TIMEOUT", response.Code, response.Body.String())

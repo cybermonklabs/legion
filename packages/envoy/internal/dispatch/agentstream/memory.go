@@ -2,28 +2,43 @@ package agentstream
 
 import (
 	"context"
+	"slices"
 	"sync"
 )
 
 // Memory is an in-process Source. The e2e harness runs Dispatch with NATS disabled, so a browser
 // test of the conversation view has no bus to take frames from; a test hook publishes into this
-// instead. It is mounted only where Deps.TestHooksEnabled is set, and it holds a session's
-// frames no longer than the session's viewers are attached.
+// instead. It is mounted only where Deps.TestHooksEnabled is set. It keeps no published frame:
+// Publish hands each one to the viewers attached at that moment. The replay, history and
+// responder answers a test hook seeds, and the interrupt answers SetInterrupt seeds, stay until
+// the next browser reset clears them with ResetAnswers; SetResponder(sessionID, false) also
+// clears one session's replay and history.
 type Memory struct {
-	mu        sync.Mutex
-	next      int
-	viewers   map[string]map[int]func(Frame)
-	replay    map[string]Frame
-	responder map[string]bool
-	watchSeen map[string]int
+	mu            sync.Mutex
+	next          int
+	viewers       map[string]map[int]func(Frame)
+	replay        map[string]Frame
+	history       map[historyKey]Frame
+	responder     map[string]bool
+	watchSeen     map[string]int
+	interrupt     map[string]Frame
+	interruptSeen map[string][]string
+}
+
+type historyKey struct {
+	sessionID string
+	before    string
 }
 
 func NewMemory() *Memory {
 	return &Memory{
-		replay:    make(map[string]Frame),
-		responder: make(map[string]bool),
-		viewers:   make(map[string]map[int]func(Frame)),
-		watchSeen: make(map[string]int),
+		replay:        make(map[string]Frame),
+		history:       make(map[historyKey]Frame),
+		responder:     make(map[string]bool),
+		viewers:       make(map[string]map[int]func(Frame)),
+		watchSeen:     make(map[string]int),
+		interrupt:     make(map[string]Frame),
+		interruptSeen: make(map[string][]string),
 	}
 }
 
@@ -56,6 +71,68 @@ func (m *Memory) Replay(_ context.Context, sessionID string) (Frame, error) {
 	return m.replay[sessionID], nil
 }
 
+func (m *Memory) History(_ context.Context, sessionID, before string) (Frame, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	page, ok := m.history[historyKey{sessionID, before}]
+	if !ok {
+		return nil, ErrNoResponder
+	}
+	return page, nil
+}
+
+// SetHistory seeds a page for one cursor. An empty frame removes the answer.
+func (m *Memory) SetHistory(sessionID, before string, frame Frame) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := historyKey{sessionID, before}
+	if len(frame) == 0 {
+		delete(m.history, key)
+		return
+	}
+	m.history[key] = frame
+}
+
+// ResetAnswers clears fixture history, replay, responder and interrupt answers so each browser row
+// starts with no session answering, as on a fresh stack. It leaves the attached viewers and the
+// watch and interrupt counts (Watches, Interrupts) as they are.
+func (m *Memory) ResetAnswers() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	clear(m.history)
+	clear(m.replay)
+	clear(m.responder)
+	clear(m.interrupt)
+}
+
+func (m *Memory) Interrupt(send, _ context.Context, sessionID, turnID string) (Frame, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := send.Err(); err != nil {
+		return nil, err
+	}
+	m.interruptSeen[sessionID] = append(m.interruptSeen[sessionID], turnID)
+	frame, ok := m.interrupt[sessionID]
+	if !ok {
+		return nil, ErrNoResponder
+	}
+	return frame, nil
+}
+
+// SetInterrupt supplies the next and subsequent interrupt answers for sessionID.
+func (m *Memory) SetInterrupt(sessionID string, frame Frame) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.interrupt[sessionID] = frame
+}
+
+// Interrupts reports which turn IDs were requested for sessionID, in order.
+func (m *Memory) Interrupts(sessionID string) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.interruptSeen[sessionID])
+}
+
 func (m *Memory) Watch(sessionID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -68,6 +145,12 @@ func (m *Memory) Watches(sessionID string) int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.watchSeen[sessionID]
+}
+
+// Disconnected never closes: an in-process source has no connection to lose, and nil is a channel
+// a select never picks. Drop is how the e2e suite ends a viewer.
+func (m *Memory) Disconnected() <-chan struct{} {
+	return nil
 }
 
 // Viewers reports how many viewers are subscribed to sessionID's frames now.
@@ -95,6 +178,11 @@ func (m *Memory) SetResponder(sessionID string, responding bool) {
 	m.responder[sessionID] = responding
 	if !responding {
 		delete(m.replay, sessionID)
+		for key := range m.history {
+			if key.sessionID == sessionID {
+				delete(m.history, key)
+			}
+		}
 	}
 }
 

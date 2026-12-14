@@ -43,7 +43,6 @@ git -C "$repo" config user.name "release test"
 git -C "$repo" config user.email "release-test@example.com"
 mkdir -p "$repo/pkg" "$repo/other"
 
-# commit <dir> <message>: one commit changing a file in <dir>; echoes its hash.
 commit() {
   printf '%s\n' "$2" >> "$repo/$1/file"
   git -C "$repo" add -A
@@ -58,8 +57,6 @@ breaking=$(commit pkg "feat!: three")
 docs=$(commit pkg "docs: four")
 other=$(commit other "fix: elsewhere")
 
-# bump <prev-version> <range>: runs the script under test in the repository over pkg/; leaves
-# its exit code in rc, its stdout in out and its stderr in err.
 bump() {
   set +e
   out=$(cd "$repo" && "$release_bump" "$1" "$2" -- pkg/ 2>"$work/err")
@@ -119,8 +116,6 @@ GIT
 chmod +x "$work/git-bin/git"
 REAL_GIT=$(command -v git)
 export REAL_GIT
-# patch_bump <range> <arg>...: runs the script under test from 1.2.3 over <range>, with the <arg>s
-# (its --patch-path options and paths) and the stub git first on PATH; leaves rc, out and err.
 patch_bump() {
   local range=$1
   shift

@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  GitHub App profiles can select `github.operations: webhook-deliveries` with
+  `github.value: app`. The proxy then permits only the exact webhook-delivery list
+  GET and bodyless redelivery POST on the GitHub API host. List queries accept only
+  `per_page`, `cursor` and `status`; redelivery accepts a decimal delivery id and no
+  query or body. The selector replaces the default App scope rather than extending
+  it. Approval pages and profile reports show the selection, and changing it ends
+  stale grants. Profiles without the selector retain GET and HEAD under `/app`.
+  For rollback to a broker without selector support, remove every profile entry
+  that sets `github.operations` in the same deployment change. Removing only
+  `operations` restores the default GET and HEAD scope under `/app`.
+time: 2026-12-08T03:41:57Z
+custom:
+  Issue: proxy-app-webhook-deliveries

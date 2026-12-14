@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -37,7 +38,7 @@ func TestAskReadsAtProductionSize(t *testing.T) {
 			where type = 'ask.edited' group by payload->>'id'
 			union all
 			select 'answers', id, count(*) from (`+
-		answerEventsQuery(`e.payload->>'id' as id`, `true`)+`
+		answerEventsQuery(`e.payload->>'id' as id`, `events e`, `true`)+`
 			) answers group by id
 			union all
 			select 'backlinks', to_id, count(*) from graph_edges
@@ -130,14 +131,15 @@ func (b *readSize) ids(what, sql string, args ...any) []string {
 }
 
 func (b *readSize) singleAsk(call askSizeCall) {
+	ctx := b.t.Context()
 	id := call.subject
 	ids := []string{id}
-	b.stage(call, "askRowQuery", askRowQuery, id)
-	b.askDetails(call, ids)
+	b.stage(call, "askRowStatement", askRowStatement(ctx), id)
+	b.askCountsAndParts(call, ids)
 	sql := fmt.Sprintf(replyChainQuery, "ask_id")
 	b.stage(call, "replyChainQuery(ask_id)", sql, id)
-	b.stage(call, "askEditsQuery", askEditsQuery, id)
-	b.stage(call, "askAnswersQuery", askAnswersQuery(), ids)
+	b.stage(call, "askEditsAndRewriteStatement", askEditsAndRewriteStatement, id, intervalOf(askRewriteBound()))
+	b.stage(call, "askAnswersStatement", askAnswersStatement(ctx), ids)
 	var followers pgx.Batch
 	asks.QueueFollowers(&followers, id, nil)
 	q := followers.QueuedQueries[0]
@@ -219,12 +221,20 @@ func (b *readSize) askDetails(call askSizeCall, ids []string) {
 		return // No detail stage until the row read has drawn an ask.
 	}
 	var batch pgx.Batch
-	events.QueueOpenedEventIDs(&batch, ids, nil)
+	events.QueueOpenedEventIDs(b.t.Context(), &batch, ids, nil)
+	q := batch.QueuedQueries[0]
+	b.stage(call, "openedEventIDsStatement", q.SQL, q.Arguments...)
+	b.askCountsAndParts(call, ids)
+	b.stage(call, "askRewritesStatement", askRewritesStatement, ids, intervalOf(askRewriteBound()))
+}
+
+func (b *readSize) askCountsAndParts(call askSizeCall, ids []string) {
+	var batch pgx.Batch
 	if err := refs.QueueBacklinkCounts(b.t.Context(), &batch, call.who, "ask", ids, refs.AskBacklinkExclusions, nil); err != nil {
 		b.t.Fatal(err)
 	}
 	refs.QueueAskPartRows(&batch, ids)
-	for i, name := range []string{"openedEventIDsStatement", "backlinkCountSQL", "askPartRowsStatement"} {
+	for i, name := range []string{"backlinkCountSQL", "askPartRowsStatement"} {
 		q := batch.QueuedQueries[i]
 		b.stage(call, name, q.SQL, q.Arguments...)
 	}
@@ -234,12 +244,13 @@ func (b *readSize) listedAskThreads(call askSizeCall, ids []string, answers bool
 	if len(ids) == 0 {
 		return
 	}
+	ctx := b.t.Context()
 	b.stage(call, "inboxAskReplyChainsQuery", inboxAskReplyChainsQuery, ids)
-	b.stage(call, "inboxAskEditsQuery", inboxAskEditsQuery, ids)
+	b.stage(call, "askEditsStatement", askEditsStatement(ctx), ids)
 	b.stage(call, "inboxAskFollowersQuery", inboxAskFollowersQuery, ids)
 	b.stage(call, "askReachQuery", askReachQuery, ids)
 	if answers {
-		b.stage(call, "askAnswersQuery", askAnswersQuery(), ids)
+		b.stage(call, "askAnswersStatement", askAnswersStatement(ctx), ids)
 	}
 	b.replySides(call, b.replyRows(inboxAskReplyChainsQuery, true, ids))
 }
@@ -276,8 +287,7 @@ func (b *readSize) replySides(call askSizeCall, replies []model.Comment) {
 			blocks[owner] = append(blocks[owner], reply.ID)
 		}
 	}
-	b.stage(call, "commentMentionsQuery", commentMentionsQuery, ids)
-	b.stage(call, "commentDeliveriesQuery", commentDeliveriesQuery, ids)
+	b.stage(call, "commentSideTablesQuery", commentSideTablesQuery, ids)
 	var batch pgx.Batch
 	for _, kind := range []refs.ItemKind{refs.ItemAsk, refs.ItemComment} {
 		if err := refs.QueueReplyBlocks(&batch, call.who, kind, blocks[kind], nil); err != nil {
@@ -301,6 +311,17 @@ func (b *readSize) inboxReads(call askSizeCall, open []string) {
 	call.subject = fmt.Sprintf("%d sampled open asks", len(open))
 	b.askDetails(call, open)
 	b.listedAskThreads(call, open, false)
+	// The Inbox reads the approval gates of its rows' issues in the same stage.
+	keys := b.ids("the open asks' issues",
+		`select distinct issue_key from asks where id = any($1::uuid[]) and issue_key is not null`, open)
+	var gates pgx.Batch
+	queueApprovalGates(b.t.Context(), &gates, keys)
+	for i, name := range []string{"gateReviewsStatement", "gateOpenAsksStatement", "gateVersionsStatement"} {
+		if i < gates.Len() {
+			q := gates.QueuedQueries[i]
+			b.stage(call, name, q.SQL, q.Arguments...)
+		}
+	}
 	// The roster is optional and shared by all threads. Bind a cold server's empty cached stamp.
 	b.stage(call, "routeRosterQuery", routeRosterQuery, (*time.Time)(nil))
 
@@ -388,7 +409,7 @@ func (b *readSize) personalReplies(call askSizeCall) {
 		b.t.Fatalf("read agent replies for %s: %v", call.reader, err)
 	}
 	rows = append(rows, agent...)
-	slices.SortFunc(rows, func(left, right model.MyReplyRow) int {
+	slices.SortFunc(rows, func(left, right displaymodel.MyReplyRow) int {
 		return cmp.Or(right.Reply.CreatedAt.Compare(left.Reply.CreatedAt), cmp.Compare(right.ThreadID, left.ThreadID))
 	})
 	page := rows[:min(reach, len(rows))]

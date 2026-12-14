@@ -138,7 +138,7 @@ if $dry; then
   print_command mkdir -- "$run"
   route_indexes
   step_args read-limits "$mix" "$rate" "$judged"
-  print_command "${step[@]}" --before-window "$cold"
+  print_command "${step[@]}" --before-generators "$cold"
   printf '# After reset, before the window:\n'
   run_preflight print_command "$mix" "$readers" "$mode"
   print_command "$stack" cold-restart
@@ -173,7 +173,7 @@ preflight_refusals() {
 
 step_args read-limits "$mix" "$rate" "$judged"
 step_status=0
-"${step[@]}" --before-window "$cold" || step_status=$?
+"${step[@]}" --before-generators "$cold" || step_status=$?
 rc=2
 stats_status=0
 if [ -s "$judged/window-requests.txt" ]; then

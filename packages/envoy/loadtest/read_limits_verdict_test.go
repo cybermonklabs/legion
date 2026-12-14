@@ -119,7 +119,8 @@ func (v *verdictWitness) run(mode string) (int, string) {
 	writeLatencyInput(v.t, v.mix, v.mixText)
 	writeLatencyInput(v.t, v.window, v.windowText.String())
 	writeLatencyInput(v.t, v.log, v.logText.String())
-	runServerLatency([]string{"--log", v.log, "--window", v.window, "--out", v.latency}, io.Discard)
+	// The verdict reads the report whatever the reduction's own verdict was.
+	_ = serverLatency([]string{"--log", v.log, "--window", v.window, "--out", v.latency}, io.Discard, io.Discard)
 	var output strings.Builder
 	code := runReadLimitsVerdict([]string{"--summary", v.sum, "--latency", v.latency, "--mix", v.mix, "--readers", v.readers,
 		"--routes-v1", v.v1, "--routes-v2", v.v2, "--subscribers", mode}, &output, &output)
@@ -165,13 +166,13 @@ func TestTheReadLimitsVerdictNeedsTheDeliveredLoad(t *testing.T) {
 		{"set aside", func(v *verdictWitness) { good(v); v.summary.SetAside = new(setAsideSummary) }, "judged", 2, []string{"no verdict", "set_aside"}},
 		{"dropped", func(v *verdictWitness) {
 			good(v)
-			changeCounts(v, func(r *routeSummary) { r.Scheduled++; r.Dropped++ })
+			changeCounts(v, func(r *routeSummary) { r.Scheduled++; r.DroppedInflightCap++ })
 		}, "judged", 2, []string{"no verdict", "dropped", askMixName}},
 		{"sent fewer than scheduled", func(v *verdictWitness) {
 			good(v)
 			// Two arrivals reached the generator; only one became a sent request.
-			v.summary.Requests = summarizeRequests([]reqRec{{route: askMixName, status: 200}},
-				map[string]routeArrivals{askMixName: {scheduled: 2}}, 1, readLimitsWindowS)
+			v.summary.Requests = summarizeRequests([]reqRec{{route: askMixName, status: 200}}, 0,
+				map[string]routeSchedule{askMixName: {scheduled: 2}}, 1, readLimitsWindowS)
 		}, "judged", 2, []string{"no verdict", "sent 1 of 2 scheduled", askMixName}},
 		{"log count not answered count", func(v *verdictWitness) { good(v); changeCounts(v, func(r *routeSummary) { r.Answered-- }) }, "judged", 2, []string{"no verdict", "answered", askMixName}},
 		{"all routes within limits", func(v *verdictWitness) { ask(v, 999, 200, 300); ask(v, 1, 503, 300) }, "judged", 0, []string{"Verdict: pass", askPattern}},

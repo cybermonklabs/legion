@@ -90,6 +90,7 @@ func (s *server) issueAtTheCut(ctx context.Context, read *issueDetail, trees boo
 			approvalAtTheCut(ctx, &approval.ArtifactApproval, artifact(index))
 		}
 	}
+	approvalGateAtTheCut(ctx, read.ApprovalGate, "")
 	_, err = s.askFieldsAtTheCut(ctx, asks, elementsOf("/open_asks"), trees)
 	return err
 }
@@ -164,7 +165,7 @@ func (s *server) tasksAtTheCut(ctx context.Context, keys []string) (map[string]*
 		counted, err := pmdoc.CountTasksMarkdown(markdown)
 		if err != nil {
 			slog.Warn("dispatch: the issue read at a cut cannot read the spec's version at the cut; counting no task",
-				"issue", key, "error", err)
+				"issue", key, "error", docs.LoggedError(err))
 			counted = pmdoc.TaskProgress{}
 		}
 		tasks[key] = nil
@@ -180,12 +181,12 @@ func (s *server) tasksAtTheCut(ctx context.Context, keys []string) (map[string]*
 //   - referenced_by_count, which the reference graph gives now (reason G);
 //   - revision, each option's id and the answer's id, the ask's parts as the present tables hold
 //     them, of every ask (reason P, leaveOutAskParts). A read at a cut reads none of them
-//     (queueAskDetailsByID);
+//     (queueAskCountsAndParts);
 //   - the question, the options, multiple and the urgency, and the question's tree where the
 //     answer carries display trees (trees), for an ask whose wording at the cut no record gives:
 //     a restore changed it with no event, at a time no record gives (reason E,
 //     asof.AsksWordingUnknownStatement);
-//   - waiting_on_person where the records at the cut give no person: no one handed the ask on,
+//   - waiting_on_person where the records at the cut give no person: the ask named no recipient,
 //     its issue held nobody, and its project's default assignee is unknown at the cut, which the
 //     projects shadow gives as null (reason D); the read then gives no person;
 //   - approval.documents of an approval request whose state at the cut names no document, written
@@ -193,7 +194,11 @@ func (s *server) tasksAtTheCut(ctx context.Context, keys []string) (map[string]*
 //   - the block id of the ask's anchor, where the shadow gives an anchor that names no block and
 //     the backfill of anchor blocks may have written its block id before the cut with no event
 //     (reason E, asof.AskAnchorBlocksNotGivenStatement). The statement is sent only where an ask
-//     holds such an anchor.
+//     holds such an anchor;
+//   - rewrite, of every ask: a Rewrite that runs or failed is read from ask_rewrites, which keeps
+//     each ask's newest run alone, and whether that run still goes on is a read of the present
+//     (reason E). A read at a cut reads no rewrite (queueAskReadDetails, queueAskListDetails,
+//     queueAskEditsAndRewrite).
 //
 // It answers the ids of the asks whose anchor's block id it left out: the read of one ask leaves
 // out the place of that ask's block too (getAsk, anchorAtTheCut). A request at no cut leaves out
@@ -229,7 +234,7 @@ func (s *server) askFieldsAtTheCut(ctx context.Context, asks []model.Ask, at fun
 }
 
 func applyAskFieldsAtTheCut(ctx context.Context, ask *model.Ask, place string, trees, wordingUnknown, undatedBlock bool) {
-	leaveOut(ctx, place+"/"+model.ReferencedByCountKey)
+	leaveOut(ctx, place+"/"+model.ReferencedByCountKey, place+"/rewrite")
 	leaveOutAskParts(ctx, place, len(ask.Options), ask.Answer != nil)
 	if wordingUnknown {
 		leaveOutAskWording(ctx, place, trees)

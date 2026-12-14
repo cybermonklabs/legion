@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -21,13 +22,21 @@ import (
 // recursion over `comments`, so the two can be read against each other; query_plan_test.go pins
 // both from there.
 
-const inboxAskEditsQuery = `
-		select payload->>'id', payload->'previous', payload->'edited_by', created_at
-		from events
-		where type = 'ask.edited' and payload->>'id' = any($1::text[])
-		order by payload->>'id', id
+// askEditsStatement reads every rewording of the asks whose ids $1 holds (text[]) from their
+// ask.edited events, oldest first by ask, from the events askEventsSource gives at the time ctx
+// carries, so a read at a cut reads each ask's events through that ask's own index.
+func askEditsStatement(ctx context.Context) string {
+	from, filter := askEventsSource(ctx)
+	return `
+		select e.payload->>'id', e.payload->'previous', e.payload->'edited_by', e.created_at
+		from ` + from + `
+		where e.type = 'ask.edited' and ` + filter + `
+		order by e.payload->>'id', e.id
 	`
+}
 
+// scanListedAskEdits reads askEditsStatement's rows keyed by ask id; an ask never edited gets an
+// empty slice.
 func scanListedAskEdits(rows pgx.Rows, askIDs []string) (map[string][]model.AskEdit, error) {
 	edits := make(map[string][]model.AskEdit, len(askIDs))
 	for _, askID := range askIDs {
@@ -38,22 +47,32 @@ func scanListedAskEdits(rows pgx.Rows, askIDs []string) (map[string][]model.AskE
 		var previous, editedBy []byte
 		var at time.Time
 		if err := rows.Scan(&askID, &previous, &editedBy, &at); err != nil {
-			return nil, fmt.Errorf("scan inbox ask edit: %w", err)
+			return nil, fmt.Errorf("scan ask edit: %w", err)
 		}
-		var edit model.AskEdit
-		if err := json.Unmarshal(previous, &edit.Previous); err != nil {
-			return nil, fmt.Errorf("decode inbox ask edit previous: %w", err)
+		edit, err := askEditOf(previous, editedBy, at)
+		if err != nil {
+			return nil, err
 		}
-		if err := json.Unmarshal(editedBy, &edit.EditedBy); err != nil {
-			return nil, fmt.Errorf("decode inbox ask edit editor: %w", err)
-		}
-		edit.At = timestampValue(at)
 		edits[askID] = append(edits[askID], edit)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("load inbox ask edits: %w", err)
+		return nil, fmt.Errorf("load ask edits: %w", err)
 	}
 	return edits, nil
+}
+
+// askEditOf decodes one rewording of an ask from its ask.edited event: the wording the edit
+// replaced, who edited, and when.
+func askEditOf(previous, editedBy []byte, at time.Time) (model.AskEdit, error) {
+	var edit model.AskEdit
+	if err := json.Unmarshal(previous, &edit.Previous); err != nil {
+		return model.AskEdit{}, fmt.Errorf("decode ask edit previous: %w", err)
+	}
+	if err := json.Unmarshal(editedBy, &edit.EditedBy); err != nil {
+		return model.AskEdit{}, fmt.Errorf("decode ask edit editor: %w", err)
+	}
+	edit.At = timestampValue(at)
+	return edit, nil
 }
 
 const inboxAskFollowersQuery = `
@@ -94,9 +113,9 @@ type listedAskThreadRows struct {
 
 // queueListedAskThreads reads all threads on a page together. The Inbox does not
 // read answers: it lists open asks and has always given them an empty answer list.
-func queueListedAskThreads(b *pgx.Batch, ids []string, thread *listedAskThreadRows) {
+func queueListedAskThreads(ctx context.Context, b *pgx.Batch, ids []string, thread *listedAskThreadRows) {
 	b.Queue(inboxAskReplyChainsQuery, ids).Query(thread.scanReplies)
-	b.Queue(inboxAskEditsQuery, ids).Query(func(rows pgx.Rows) error {
+	b.Queue(askEditsStatement(ctx), ids).Query(func(rows pgx.Rows) error {
 		var err error
 		thread.edits, err = scanListedAskEdits(rows, ids)
 		return err
@@ -108,7 +127,7 @@ func queueListedAskThreads(b *pgx.Batch, ids []string, thread *listedAskThreadRo
 	})
 	queueAskReaches(b, ids, &thread.reaches)
 	if thread.includeAnswers {
-		queueAskAnswersByAsk(b, ids, &thread.answers)
+		queueAskAnswersByAsk(ctx, b, ids, &thread.answers)
 	}
 }
 
@@ -136,7 +155,7 @@ func (rows *listedAskThreadRows) shape(id string, reader *displayTreeReader) ask
 	if span[0] != span[1] {
 		replies = shapedComments(rows.replies[span[0]:span[1]], reader)
 	}
-	answers := []model.AskAnswerWithTree{}
+	answers := []displaymodel.AskAnswerWithTree{}
 	if rows.answers != nil {
 		answers = askAnswerReads(rows.answers[id], reader)
 	}
@@ -149,21 +168,23 @@ func (rows *listedAskThreadRows) shape(id string, reader *displayTreeReader) ask
 	}
 }
 
-// singleAskThreadRows holds the data from the two stages of a single-ask thread.
+// singleAskThreadRows holds the data from the two stages of a single-ask thread, and the ask's
+// rewrite, which the statement that reads its edits gives (queueAskEditsAndRewrite).
 type singleAskThreadRows struct {
 	replies   []model.Comment
 	edits     []model.AskEdit
+	rewrite   *model.TextRewrite
 	answers   map[string][]model.AskAnswer
 	followers []model.AskFollower
 	reaches   map[string]askReach
 }
 
-func queueSingleAskThread(b *pgx.Batch, id string, thread *singleAskThreadRows) {
+func queueSingleAskThread(ctx context.Context, b *pgx.Batch, id string, thread *singleAskThreadRows) {
 	ids := []string{id}
 	thread.replies = []model.Comment{}
 	queueReplyChain(b, "ask_id", id, &thread.replies)
-	queueAskEdits(b, id, &thread.edits)
-	queueAskAnswersByAsk(b, ids, &thread.answers)
+	queueAskEditsAndRewrite(ctx, b, id, &thread.edits, &thread.rewrite)
+	queueAskAnswersByAsk(ctx, b, ids, &thread.answers)
 	asks.QueueFollowers(b, id, &thread.followers)
 	queueAskReaches(b, ids, &thread.reaches)
 }

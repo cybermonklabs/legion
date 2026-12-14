@@ -28,6 +28,7 @@
               "architect"
             ],
             "blocked_by": [],
+            "needs": [],
             "waiting_on": null,
             "slot_use": "working",
             "waiting": null,
@@ -59,6 +60,7 @@
               "implementer"
             ],
             "blocked_by": [],
+            "needs": [],
             "waiting_on": null,
             "slot_use": "working",
             "waiting": null,
@@ -98,6 +100,11 @@
         "cards": []
       },
       {
+        "id": "verifying",
+        "label": "Verifying",
+        "cards": []
+      },
+      {
         "id": "awaiting_children",
         "label": "Waiting on children",
         "cards": [
@@ -115,12 +122,18 @@
             "blocked_by": [
               "ACME-2"
             ],
+            "needs": [
+              "ACME-2"
+            ],
             "waiting_on": null,
             "slot_use": null,
             "waiting": {
               "reason": "blocked",
               "since": "2026-10-02T20:00:00Z",
               "blocked_by": [
+                "ACME-2"
+              ],
+              "needs": [
                 "ACME-2"
               ]
             },
@@ -193,7 +206,7 @@
       }
     },
     "fields": {
-      "columns": "8cb7785e458412bd",
+      "columns": "89a49bf6dff67ac9",
       "header": "3465a82e58eabecb"
     }
   }

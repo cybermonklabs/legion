@@ -12,6 +12,7 @@
     "labels": [],
     "parent": null,
     "blocked_by": [],
+    "needs": [],
     "advances": [],
     "advances_revision": 0,
     "assignee": "alice",
@@ -27,15 +28,16 @@
     "route": null,
     "repo": null,
     "resolved_repo": null,
+    "due_date": null,
     "created_by": {
       "kind": "user",
       "id": "alice",
       "proven": true
     },
-    "created_at": "2026-11-27T19:29:56.398426Z",
-    "updated_at": "2026-11-27T19:29:56.398426Z",
+    "created_at": "2026-12-12T20:52:13.080276Z",
+    "updated_at": "2026-12-12T20:52:13.080276Z",
     "closed_at": null,
-    "primary_artifact_id": "a72f6825-4d7c-4d63-a7d5-40b4d37acaf7",
+    "primary_artifact_id": "b524038a-77ca-4bac-a997-bd415ab58bd0",
     "verification_artifact_id": "",
     "plan_artifact_id": "",
     "decisions_artifact_id": "",
@@ -50,6 +52,13 @@
         "search_note": "meaning search is off on this server",
         "related": []
       }
+    },
+    "write_recipients": {
+      "known": true,
+      "items": [],
+      "event_ids": [
+        2
+      ]
     }
   },
   "bravo": {
@@ -65,6 +74,7 @@
     "labels": [],
     "parent": null,
     "blocked_by": [],
+    "needs": [],
     "advances": [],
     "advances_revision": 0,
     "assignee": "alice",
@@ -80,15 +90,16 @@
     "route": null,
     "repo": null,
     "resolved_repo": null,
+    "due_date": null,
     "created_by": {
       "kind": "user",
       "id": "alice",
       "proven": true
     },
-    "created_at": "2026-11-27T19:29:56.451618Z",
-    "updated_at": "2026-11-27T19:29:56.451618Z",
+    "created_at": "2026-12-12T20:52:13.113679Z",
+    "updated_at": "2026-12-12T20:52:13.113679Z",
     "closed_at": null,
-    "primary_artifact_id": "baa8322e-1383-47f5-adf2-200f2c50653e",
+    "primary_artifact_id": "0483d177-e788-4c3c-ab1d-90377451a29a",
     "verification_artifact_id": "",
     "plan_artifact_id": "",
     "decisions_artifact_id": "",
@@ -103,6 +114,13 @@
         "search_note": "meaning search is off on this server",
         "related": []
       }
+    },
+    "write_recipients": {
+      "known": true,
+      "items": [],
+      "event_ids": [
+        4
+      ]
     }
   },
   "charlie": {
@@ -118,6 +136,7 @@
     "labels": [],
     "parent": null,
     "blocked_by": [],
+    "needs": [],
     "advances": [],
     "advances_revision": 0,
     "assignee": "alice",
@@ -133,15 +152,16 @@
     "route": null,
     "repo": null,
     "resolved_repo": null,
+    "due_date": null,
     "created_by": {
       "kind": "user",
       "id": "alice",
       "proven": true
     },
-    "created_at": "2026-11-27T19:29:56.477192Z",
-    "updated_at": "2026-11-27T19:29:56.477192Z",
+    "created_at": "2026-12-12T20:52:13.146069Z",
+    "updated_at": "2026-12-12T20:52:13.146069Z",
     "closed_at": null,
-    "primary_artifact_id": "01452f89-112b-4cda-9a19-e72dd70f7a85",
+    "primary_artifact_id": "610a42ed-1c67-4bcb-a41b-56f41a249b60",
     "verification_artifact_id": "",
     "plan_artifact_id": "",
     "decisions_artifact_id": "",
@@ -156,6 +176,13 @@
         "search_note": "meaning search is off on this server",
         "related": []
       }
+    },
+    "write_recipients": {
+      "known": true,
+      "items": [],
+      "event_ids": [
+        6
+      ]
     }
   },
   "delta": {
@@ -171,6 +198,7 @@
     "labels": [],
     "parent": null,
     "blocked_by": [],
+    "needs": [],
     "advances": [],
     "advances_revision": 0,
     "assignee": "alice",
@@ -186,15 +214,16 @@
     "route": null,
     "repo": null,
     "resolved_repo": null,
+    "due_date": null,
     "created_by": {
       "kind": "user",
       "id": "alice",
       "proven": true
     },
-    "created_at": "2026-11-27T19:29:56.50072Z",
-    "updated_at": "2026-11-27T19:29:56.50072Z",
+    "created_at": "2026-12-12T20:52:13.175618Z",
+    "updated_at": "2026-12-12T20:52:13.175618Z",
     "closed_at": null,
-    "primary_artifact_id": "9a18cdd4-e4f4-4735-b94f-87533ccaa246",
+    "primary_artifact_id": "de0639ef-e19e-4acd-a637-b9e9653ccf23",
     "verification_artifact_id": "",
     "plan_artifact_id": "",
     "decisions_artifact_id": "",
@@ -209,6 +238,13 @@
         "search_note": "meaning search is off on this server",
         "related": []
       }
+    },
+    "write_recipients": {
+      "known": true,
+      "items": [],
+      "event_ids": [
+        8
+      ]
     }
   },
   "echo": {
@@ -224,6 +260,7 @@
     "labels": [],
     "parent": null,
     "blocked_by": [],
+    "needs": [],
     "advances": [],
     "advances_revision": 0,
     "assignee": "alice",
@@ -239,15 +276,16 @@
     "route": null,
     "repo": null,
     "resolved_repo": null,
+    "due_date": null,
     "created_by": {
       "kind": "user",
       "id": "alice",
       "proven": true
     },
-    "created_at": "2026-11-27T19:29:56.524526Z",
-    "updated_at": "2026-11-27T19:29:56.524526Z",
+    "created_at": "2026-12-12T20:52:13.20308Z",
+    "updated_at": "2026-12-12T20:52:13.20308Z",
     "closed_at": null,
-    "primary_artifact_id": "8beab57f-6803-4389-8c8e-9578fa4b0285",
+    "primary_artifact_id": "87113ae8-e160-4b5a-8820-d12df4a41ec3",
     "verification_artifact_id": "",
     "plan_artifact_id": "",
     "decisions_artifact_id": "",
@@ -262,6 +300,13 @@
         "search_note": "meaning search is off on this server",
         "related": []
       }
+    },
+    "write_recipients": {
+      "known": true,
+      "items": [],
+      "event_ids": [
+        10
+      ]
     }
   },
   "foxtrot": {
@@ -277,6 +322,7 @@
     "labels": [],
     "parent": null,
     "blocked_by": [],
+    "needs": [],
     "advances": [],
     "advances_revision": 0,
     "assignee": "alice",
@@ -292,15 +338,16 @@
     "route": null,
     "repo": null,
     "resolved_repo": null,
+    "due_date": null,
     "created_by": {
       "kind": "user",
       "id": "alice",
       "proven": true
     },
-    "created_at": "2026-11-27T19:29:56.555051Z",
-    "updated_at": "2026-11-27T19:29:56.555051Z",
+    "created_at": "2026-12-12T20:52:13.232839Z",
+    "updated_at": "2026-12-12T20:52:13.232839Z",
     "closed_at": null,
-    "primary_artifact_id": "8f6029cc-0cab-480b-be5b-0e2ff8a8900b",
+    "primary_artifact_id": "72f9bf46-13cf-41a1-8397-ab0ac0f65270",
     "verification_artifact_id": "",
     "plan_artifact_id": "",
     "decisions_artifact_id": "",
@@ -315,6 +362,13 @@
         "search_note": "meaning search is off on this server",
         "related": []
       }
+    },
+    "write_recipients": {
+      "known": true,
+      "items": [],
+      "event_ids": [
+        12
+      ]
     }
   }
 }

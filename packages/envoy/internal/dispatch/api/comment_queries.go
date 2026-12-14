@@ -8,13 +8,16 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -271,6 +274,15 @@ func commentHasOwner(comment model.Comment, owner owner) bool {
 type commentRead struct {
 	Comment shapedComment   `json:"comment"`
 	Replies []shapedComment `json:"replies"`
+	// ReplacedSession names the first recipient only for the requested role attempt.
+	ReplacedSession string `json:"replaced_session,omitempty"`
+}
+
+type commentReadQuery struct {
+	AsOf            string `query:"as_of"`
+	DeliverySession string `query:"delivery_session"`
+	DeliveryTarget  string `query:"delivery_target"`
+	DeliveryAttempt int    `query:"delivery_attempt"`
 }
 
 func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
@@ -286,7 +298,75 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	read.ReplacedSession, err = s.commentDeliveryPredecessor(r, read.Comment)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, read)
+}
+
+// commentDeliveryPredecessor reads the authority for one accepted attempt at the current time.
+// The attempt keeps its original recipient. Holding its role now is not proof of a handover.
+func (s *server) commentDeliveryPredecessor(r *http.Request, comment shapedComment) (string, error) {
+	if r.URL.RawQuery == "" {
+		return "", nil
+	}
+	if _, historical := asof.CutFrom(r.Context()); historical {
+		return "", nil
+	}
+	query := r.URL.Query()
+	session, target := query.Get("delivery_session"), query.Get("delivery_target")
+	attempt, err := strconv.Atoi(query.Get("delivery_attempt"))
+	if session == "" || target == "" || err != nil || attempt < 1 {
+		return "", nil
+	}
+	route, err := model.ParseRoute(target)
+	if err != nil || route.Kind != "role" {
+		return "", nil
+	}
+	actor, _, err := s.optionalActor(r)
+	if err != nil || !actor.Proven || actor.Kind != "session" || actor.ID != session {
+		return "", err
+	}
+	principal := s.callerPrincipal(r)
+	if principal == "" {
+		return "", nil
+	}
+	for _, delivery := range comment.Deliveries {
+		old := delivery.SessionID
+		if delivery.Target != target || delivery.Attempt != attempt {
+			continue
+		}
+		if delivery.State == model.DeliveryStatePending {
+			return "", errorf(apicode.EnvoyUnavailable, "Dispatch is still recording delivery attempt %d", attempt)
+		}
+		if old == nil || *old == session || !model.DeliveryTaken(delivery.State) {
+			return "", nil
+		}
+		holder, err := s.lookUpRoleHolderReply(r.Context(), target, old, actor, principal)
+		if err != nil {
+			return "", err
+		}
+		if !holder.allows(target) {
+			// The role may have moved after the relay chose this session. Retry so the
+			// relay can send the kept frame to the new holder.
+			return "", errorf(apicode.EnvoyUnavailable, "the listener does not name this session as the current role holder")
+		}
+		successors, err := s.deps.Envoy.Successors(r.Context(), *old)
+		if errors.Is(err, dispatchenvoy.ErrUnavailable) || successors.ReadPending {
+			return "", errorf(apicode.EnvoyUnavailable, "the listener could not yet confirm the role delivery handover")
+		}
+		if err != nil || (successors.Principal != "" && successors.Principal != principal) {
+			return "", nil
+		}
+		if !slices.Contains(successors.Successors, session) || successors.Principal == "" {
+			// A role's kept frames may arrive before the same-principal handover record.
+			return "", errorf(apicode.EnvoyUnavailable, "the listener has not confirmed the role delivery handover")
+		}
+		return *old, nil
+	}
+	return "", nil
 }
 
 type commentThreadOptions struct {
@@ -298,6 +378,13 @@ type commentThreadOptions struct {
 // readCommentThread reads a comment and its replies with mentions, deliveries and
 // reply blocks. It reads the root's anchor position and, when requested, its indexed
 // blocks. A missing root returns pgx.ErrNoRows in v1 or COMMENT_NOT_FOUND in v2.
+//
+// With the blocks, the first stage runs in one read-only transaction at repeatable read, so the
+// body the answer carries is the body its revision and its blocks are of. A client that edits
+// from this answer sends that revision back as base_revision beside the block ids it carries:
+// read apart, a save that committed between the two reads paired the body from before it with
+// the save's revision, and the ids carried at that revision were placed on a body their editor
+// never read. GET /api/v2/comments/{id}/body reads its body the same way (readCommentBody).
 func (s *server) readCommentThread(ctx context.Context, who model.Actor, id string, opts commentThreadOptions) (commentRead, *model.ItemBlocks, error) {
 	var first pgx.Batch
 	comments := make([]model.Comment, 1)
@@ -310,11 +397,18 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 		return err
 	})
 	queueCommentThreadReplies(&first, id, &comments)
+	pool := s.deps.Store.Pool
+	send := func() error { return pool.SendBatchInOneTrip(ctx, &first).Close() }
 	var blockRead *queuedCommentBlocks
 	if opts.includeBlocks {
 		blockRead = queueCommentBlocks(&first, who, id)
+		send = func() error {
+			return pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+				return pool.SendTxBatchInOneTrip(ctx, tx, &first).Close()
+			})
+		}
 	}
-	if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &first).Close(); err != nil && !blockRead.embeddingFailedWith(err) {
+	if err := send(); err != nil && !blockRead.embeddingFailedWith(err) {
 		return commentRead{}, nil, err
 	}
 	blocks, err := blockRead.answer()
@@ -333,7 +427,7 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 		}
 		return reply(index - 1)
 	}, opts.trees)
-	if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &second).Close(); err != nil {
+	if err := pool.SendBatchInOneTrip(ctx, &second).Close(); err != nil {
 		return commentRead{}, nil, err
 	}
 	applySides()
@@ -353,11 +447,10 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 	return read, blocks, nil
 }
 
-// replyChainQuery is every comment transitively replying to the row(s) matching
-// "<seedColumn> = $1", oldest first; %s is that seed column. comments.reply_to has no
-// acyclicity constraint, so the walk unions on the visited row: a cycle repeats a row already
-// in the set and adds nothing, rather than spinning the request. query_plan_test.go plans
-// this exact text, so the plan it checks is the one the server runs.
+// replyChainQuery returns comments matching "<seedColumn> = $1" and all their descendants,
+// oldest first. It carries comment rows through the walk rather than fetching them again.
+// UNION keeps each row once, even when a cycle or multiple paths reach it.
+// query_plan_test.go explains this exact statement.
 const replyChainQuery = `
 		with recursive replies as (
 			select ` + commentThreadColumns + `
@@ -556,21 +649,24 @@ func scanComment(row pgx.Row, extra ...any) (model.Comment, error) {
 	return comment, nil
 }
 
-// hydrateCommentSideTables loads mentions, delivery attempts and the block each reply answers once
-// per comment page, avoiding a per-comment query while keeping all reads of a Comment's visible
-// delivery state consistent.
+// hydrateCommentSideTables reads a page's mentions and delivery attempts in one statement,
+// then loads the blocks its replies answer for who.
 func (s *server) hydrateCommentSideTables(ctx context.Context, q queryer, who model.Actor, comments []model.Comment) ([]model.Comment, error) {
+	if len(comments) == 0 {
+		return comments, nil
+	}
 	ids := make([]string, len(comments))
 	replies := make([]*model.Comment, len(comments))
 	for index := range comments {
 		ids[index] = comments[index].ID
 		replies[index] = &comments[index]
 	}
-	mentions, err := s.loadCommentMentions(ctx, q, ids)
+	rows, err := q.Query(ctx, commentSideTablesQuery, ids)
 	if err != nil {
 		return nil, err
 	}
-	deliveries, err := s.loadCommentDeliveries(ctx, q, ids)
+	sides, err := scanCommentSideTables(rows)
+	rows.Close()
 	if err != nil {
 		return nil, err
 	}
@@ -578,29 +674,32 @@ func (s *server) hydrateCommentSideTables(ctx context.Context, q queryer, who mo
 		return nil, err
 	}
 	for index := range comments {
-		comments[index].Mentions = mentions[comments[index].ID]
-		comments[index].Deliveries = deliveries[comments[index].ID]
+		comment := &comments[index]
+		side := sides[comment.ID]
+		comment.Mentions, comment.Deliveries = side.mentions, side.deliveries
+		if comment.Mentions == nil {
+			comment.Mentions = []model.Mention{}
+		}
+		if comment.Deliveries == nil {
+			comment.Deliveries = []model.CommentDelivery{}
+		}
 	}
 	return comments, nil
 }
 
-// queueCommentSideTables reads the same data as hydrateCommentSideTables, and applies
-// it only after the stage has released its connection.
+// queueCommentSideTables queues in b the reads hydrateCommentSideTables makes, its one statement
+// of mentions and delivery attempts (commentSideTablesQuery) and the blocks the replies answer,
+// and answers the apply that stamps them onto comments once the stage has released its
+// connection.
 func queueCommentSideTables(b *pgx.Batch, who model.Actor, comments []model.Comment) (func(), error) {
 	ids := make([]string, len(comments))
 	for index := range comments {
 		ids[index] = comments[index].ID
 	}
-	var mentions map[string][]model.Mention
-	b.Queue(commentMentionsQuery, ids).Query(func(rows pgx.Rows) error {
+	var sides map[string]commentSideRows
+	b.Queue(commentSideTablesQuery, ids).Query(func(rows pgx.Rows) error {
 		var err error
-		mentions, err = scanCommentMentions(rows, ids)
-		return err
-	})
-	var deliveries map[string][]model.CommentDelivery
-	b.Queue(commentDeliveriesQuery, ids).Query(func(rows pgx.Rows) error {
-		var err error
-		deliveries, err = scanCommentDeliveries(rows, ids)
+		sides, err = scanCommentSideTables(rows)
 		return err
 	})
 	applyBlocks, err := queueCommentReplyBlocks(b, who, comments)
@@ -610,8 +709,15 @@ func queueCommentSideTables(b *pgx.Batch, who model.Actor, comments []model.Comm
 	return func() {
 		applyBlocks()
 		for index := range comments {
-			comments[index].Mentions = mentions[comments[index].ID]
-			comments[index].Deliveries = deliveries[comments[index].ID]
+			comment := &comments[index]
+			side := sides[comment.ID]
+			comment.Mentions, comment.Deliveries = side.mentions, side.deliveries
+			if comment.Mentions == nil {
+				comment.Mentions = []model.Mention{}
+			}
+			if comment.Deliveries == nil {
+				comment.Deliveries = []model.CommentDelivery{}
+			}
 		}
 	}, nil
 }
@@ -696,71 +802,69 @@ func (s *server) rereadDeletedComment(w http.ResponseWriter, r *http.Request, id
 	s.writeRefreshed(w, r, status, stored, comment)
 }
 
-const commentMentionsQuery = `
-		select comment_id::text, target, delivery, resolved_session_id
-		from comment_mentions
-		where comment_id = any($1::uuid[])
-		order by comment_id, target
-	`
+// commentSideTablesQuery reads the mentions and the delivery attempts of the comments $1 names, in
+// one statement. Both tables can have rows without a match in the other. Keep them separate so an
+// attempt neither duplicates a mention nor needs one to be returned: an attempt's row selects
+// commentDeliveryColumns and a mention's commentMentionColumns, and each ends with its kind, the
+// column named mention, false for an attempt and true for a mention, which scanCommentSideTables
+// finds by that name.
+const commentSideTablesQuery = `
+	select ` + commentDeliveryColumns + `, false as mention
+	from comment_deliveries
+	where comment_id = any($1::uuid[])
+	union all
+	select ` + commentMentionColumns + `, true
+	from comment_mentions
+	where comment_id = any($1::uuid[])
+	order by comment_id, target, attempt
+`
 
-func (s *server) loadCommentMentions(ctx context.Context, q queryer, commentIDs []string) (map[string][]model.Mention, error) {
-	if len(commentIDs) == 0 {
-		return map[string][]model.Mention{}, nil
-	}
-	rows, err := q.Query(ctx, commentMentionsQuery, commentIDs)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	return scanCommentMentions(rows, commentIDs)
+type commentSideRows struct {
+	mentions   []model.Mention
+	deliveries []model.CommentDelivery
 }
 
-func scanCommentMentions(rows pgx.Rows, commentIDs []string) (map[string][]model.Mention, error) {
-	mentions := make(map[string][]model.Mention, len(commentIDs))
-	for _, id := range commentIDs {
-		mentions[id] = []model.Mention{}
+// scanCommentSideTables reads commentSideTablesQuery's rows into each comment's mentions and
+// delivery attempts. It reads each row's kind first, from the column it finds by the name mention,
+// and then the row as that kind: a mention's comment id, target, delivery and resolved session id
+// from commentMentionColumns, or an attempt by scanCommentDelivery, whose nil extra destination
+// skips the kind after commentDeliveryColumns. pgx's Scan decodes the row Next read each time it
+// is called and skips a nil destination, so one row is scanned twice.
+func scanCommentSideTables(rows pgx.Rows) (map[string]commentSideRows, error) {
+	fields := rows.FieldDescriptions()
+	kindColumn := slices.IndexFunc(fields, func(field pgconn.FieldDescription) bool { return field.Name == "mention" })
+	var isMention bool
+	kind := make([]any, len(fields))
+	if kindColumn >= 0 {
+		kind[kindColumn] = &isMention
 	}
+	sides := make(map[string]commentSideRows)
 	for rows.Next() {
-		var commentID string
-		var mention model.Mention
-		if err := rows.Scan(&commentID, &mention.Target, &mention.Delivery, &mention.SessionID); err != nil {
+		if kindColumn < 0 {
+			return nil, errors.New("read comment side tables: no column is named mention")
+		}
+		if err := rows.Scan(kind...); err != nil {
 			return nil, err
 		}
-		mentions[commentID] = append(mentions[commentID], mention)
-	}
-	return mentions, rows.Err()
-}
-
-const commentDeliveriesQuery = `
-		select ` + commentDeliveryColumns + `
-		from comment_deliveries
-		where comment_id = any($1::uuid[])
-		order by comment_id, target, attempt
-	`
-
-func (s *server) loadCommentDeliveries(ctx context.Context, q queryer, commentIDs []string) (map[string][]model.CommentDelivery, error) {
-	if len(commentIDs) == 0 {
-		return map[string][]model.CommentDelivery{}, nil
-	}
-	rows, err := q.Query(ctx, commentDeliveriesQuery, commentIDs)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	return scanCommentDeliveries(rows, commentIDs)
-}
-
-func scanCommentDeliveries(rows pgx.Rows, commentIDs []string) (map[string][]model.CommentDelivery, error) {
-	deliveries := make(map[string][]model.CommentDelivery, len(commentIDs))
-	for _, id := range commentIDs {
-		deliveries[id] = []model.CommentDelivery{}
-	}
-	for rows.Next() {
-		delivery, err := scanCommentDelivery(rows)
+		if isMention {
+			var commentID string
+			var mention model.Mention
+			if err := rows.Scan(&commentID, &mention.Target, nil, &mention.Delivery, &mention.SessionID,
+				nil, nil, nil, nil, nil, nil, nil, nil); err != nil {
+				return nil, err
+			}
+			side := sides[commentID]
+			side.mentions = append(side.mentions, mention)
+			sides[commentID] = side
+			continue
+		}
+		delivery, err := scanCommentDelivery(rows, nil)
 		if err != nil {
 			return nil, err
 		}
-		deliveries[delivery.CommentID] = append(deliveries[delivery.CommentID], delivery)
+		side := sides[delivery.CommentID]
+		side.deliveries = append(side.deliveries, delivery)
+		sides[delivery.CommentID] = side
 	}
-	return deliveries, rows.Err()
+	return sides, rows.Err()
 }

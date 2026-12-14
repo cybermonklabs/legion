@@ -168,12 +168,13 @@ func (r *ownerStepsRig) processEnds(c *stepClaimant, method string) {
 // still holds "Text one" as its start wrote it, does. The implementer's session is then lost, and
 // the fresh session's first task holds "Text two". The process ends again and resumes
 // its session, and the task sent to it again holds "Text two". So do the first reviewer's task, the
-// implementer's after the review's return, the second reviewer's and the retro's, and none holds
-// "Text one". While the second reviewer works, version 3 changes the steps of a, and Legion refuses
-// it PLAN_REFUSED, naming task a and saying it runs. The step records count the starts of a run
-// with no version 2. Issue B runs the project's default steps, and while its planner works the
-// owner gives a plan.md whose one block, default, names no steps and holds "Text three":
-// register_plan answers 200, and B's implementer's task holds "Text three" and the default steps.
+// implementer's after the review's return, the second reviewer's and the retro's, which the second
+// approval gives beside the merge, and none holds "Text one". While the second reviewer works,
+// version 3 changes the steps of a, and Legion refuses it PLAN_REFUSED, naming task a and saying it
+// runs. The step records count the starts of a run with no version 2. Issue B runs the project's
+// default steps, and while its planner works the owner gives a plan.md whose one block, default,
+// names no steps and holds "Text three": register_plan answers 200, and B's implementer's task holds
+// "Text three" and the default steps.
 func TestALaterVersionChangesTheTextOfARunningTaskForEveryLaterStart(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 2, config.Project{})
@@ -256,18 +257,19 @@ func TestALaterVersionChangesTheTextOfARunningTaskForEveryLaterStart(t *testing.
 	}
 	reviewer.endTurn()
 	r.approve(reviewer, r.number)
-	r.waitPhase(phase.Retro)
+	r.waitPhase(phase.Merging)
 	holdsText(t, "retro", takeText(fresh), two, one)
 
 	// The step records in Dispatch count the starts and attempts of a run with no version 2: each
-	// step of a twice, its first attempt and the one after the review's return, and the retro once.
-	// The lost session and the resume start no attempt.
+	// step of a twice, its first attempt and the one after the review's return, and the merge and
+	// the retro once, which the approval starts together. The lost session and the resume start no
+	// attempt.
 	r.waitSteps("task a's step records", func(read stepRecordsRead) error {
 		want := []struct {
 			kind          string
 			step, attempt int
 			role          string
-		}{{"step", 1, 1, "implementer"}, {"step", 2, 1, "reviewer"}, {"step", 1, 2, "implementer"}, {"step", 2, 2, "reviewer"}, {"retro", 0, 1, "implementer"}}
+		}{{"step", 1, 1, "implementer"}, {"step", 2, 1, "reviewer"}, {"step", 1, 2, "implementer"}, {"step", 2, 2, "reviewer"}, {"merge", 0, 1, "merger"}, {"retro", 0, 1, "implementer"}}
 		for _, w := range want {
 			if got := read.find(w.kind, w.step, w.attempt); got.ID == "" || got.Task != "a" || got.Role != w.role {
 				return fmt.Errorf("the read holds %+v for %s %d attempt %d, want task a's record of the %s", got, w.kind, w.step, w.attempt, w.role)

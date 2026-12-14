@@ -51,6 +51,10 @@ type runConfig struct {
 	// without the flag, where every path is seed.json's.
 	loopSeedPath string
 	loop         *loopSeed
+	// pollsSeedPath is -polls-seed (or $LOADTEST_ROOT/polls-seed.json when the route mix names a
+	// polls placeholder) and polls what it holds.
+	pollsSeedPath string
+	polls         *pollsSeed
 	// bothSeeds says the step drives both populations: production's own load, drawn from
 	// seed.json's issues with mix and the production routes loadgen holds embedded
 	// (baselineRoutes), and the spec loop's, drawn from the loop seed with loopMix and routes.
@@ -89,7 +93,7 @@ type runConfig struct {
 	routes             routeMix
 	readersPath        string
 	readers            []string
-	beforeWindow       string
+	beforeGenerators   string
 	listenerPopulation *listenerPopulation
 	human              float64
 	live               int
@@ -181,7 +185,7 @@ func runLoad(args []string) error {
 	loopMixFlag := fs.String("loop-event-mix", loopEventMix, "event mix of the loop population, drawn from the loop seed, when the step drives both (-seed with -loop-seed): a preset ("+eventMixPresetNames()+") or kind=weight,...; it applies only with -loop-seed")
 	routeFlag := fs.String("route-mix", "", "route-mix file of the loop population's reads (default: the committed "+defaultRouteMixName+"); the baseline population reads the production routes loadgen holds embedded")
 	readersPath := fs.String("readers", "", "file of reader logins, one per line (default: person-0 through person-6)")
-	beforeWindow := fs.String("before-window", "", "Bash command to run after listener setup, before the generators start; a non-zero exit refuses the step")
+	beforeGenerators := fs.String("before-generators", "", "Bash command to run after listener setup, before the generators start; a non-zero exit refuses the step")
 	listenerCensusPath := fs.String("listener-census", os.Getenv("LOADTEST_LISTENER_CENSUS"), "counts-only listener census for a local, read-only step without request warmup")
 	preflightMix := fs.String("preflight-mix", "", "send one request per -route-mix line and exit (judged|reported subscriber mode)")
 	human := fs.Float64("human", 0.1, "share of writes made by a person")
@@ -200,6 +204,7 @@ func runLoad(args []string) error {
 	name := fs.String("name", "", "step name (default: the -out directory's name)")
 	seedPath := fs.String("seed", "", "seed.json path (default $LOADTEST_ROOT/seed.json)")
 	loopSeedPath := fs.String("loop-seed", "", "the Verified Linux spec loop's own seed (loadgen loop-seed-export): the step's issues are its proposals, and a read or a write lands on one in proportion to its requirement ids")
+	pollsSeedPath := fs.String("polls-seed", "", "polls-seed.json path (default $LOADTEST_ROOT/polls-seed.json when -route-mix uses a polls placeholder)")
 	baselineEvents := fs.Float64("baseline-events", -1, "the portion of -events the baseline population sends, drawn from seed.json's issues with -event-mix; the remainder is the loop's. Required with -seed and -loop-seed together, and refused without them")
 	baselineRequests := fs.Float64("baseline-requests", -1, "the portion of -requests the baseline population sends, over the production routes loadgen holds embedded; the remainder is the loop's, over -route-mix. Required with -seed and -loop-seed together, and refused without them")
 	unitStarts := fs.Float64("unit-starts", 0, "unit sessions started per second: the spec loop's short-lived sessions, each following one proposal for -unit-life (0 runs the flat -sessions population alone, as a step always has)")
@@ -319,6 +324,10 @@ func runLoad(args []string) error {
 		return fmt.Errorf("-loop-seed applies only to -source %s: a replay sends the bundle's own writes", sourceRequests)
 	case replay && *readersPath != "":
 		return fmt.Errorf("-readers applies only to -source %s: a replay uses the bundle's own callers", sourceRequests)
+	case replay && *pollsSeedPath != "":
+		return fmt.Errorf("-polls-seed applies only to -source %s: a replay sends the bundle's own writes", sourceRequests)
+	case *loopSeedPath != "" && !bothSeeds && *pollsSeedPath != "":
+		return fmt.Errorf("-polls-seed cannot be used with -loop-seed alone: polls placeholders read from seed.json's stack")
 	case !bothSeeds && len(baselineOnly) > 0:
 		applies := "applies"
 		if len(baselineOnly) > 1 {
@@ -403,6 +412,7 @@ func runLoad(args []string) error {
 	}
 	var sf seedFile
 	var loop *loopSeed
+	var polls *pollsSeed
 	var rs *replaySetup
 	var readers []string
 	switch {
@@ -461,6 +471,17 @@ func runLoad(args []string) error {
 			if err := bindRouteSeedIDs(baselineRoutes, *seedPath); err != nil {
 				return err
 			}
+			if baselineRoutes.usesPolls() || *pollsSeedPath != "" {
+				if *pollsSeedPath == "" {
+					*pollsSeedPath = filepath.Join(loadtestRoot(), "polls-seed.json")
+				}
+				if polls, err = readPollsSeed(*pollsSeedPath); err != nil {
+					return err
+				}
+			}
+			if err := checkRouteMixPolls(baselineRoutes, polls); err != nil {
+				return err
+			}
 		}
 		if !bothSeeds && loop != nil {
 			// The loop is the step's one population: its proposals are the step's issues.
@@ -490,11 +511,12 @@ func runLoad(args []string) error {
 	return execute(runConfig{
 		ep: ep, allowForeign: ef.allowForeign, name: *name, out: *out, seedPath: *seedPath,
 		loopSeedPath: *loopSeedPath, loop: loop,
+		pollsSeedPath: *pollsSeedPath, polls: polls,
 		bothSeeds: bothSeeds, loopMix: loopMix, baselineRoutes: baselineRoutes,
 		baselineEvents: *baselineEvents, baselineRequests: *baselineRequests,
 		sessions: *sessions, events: *events, requests: *requests,
 		warmup: *warmup, duration: *duration, grace: *grace, mix: mix, routes: routes,
-		readersPath: *readersPath, readers: readers, beforeWindow: *beforeWindow,
+		readersPath: *readersPath, readers: readers, beforeGenerators: *beforeGenerators,
 		listenerPopulation: listenerPlan,
 		loopFactor:         *loopFactor, generatorRole: *generatorRole,
 		human: *human, live: *live, liveResume: *liveResume, liveStale: *liveStale,
@@ -604,11 +626,13 @@ type reqRec struct {
 }
 
 type routeSummary struct {
-	Count     int `json:"count"`
-	Failures  int `json:"failures"` // non-2xx or transport error, tolerated answers apart
-	Scheduled int `json:"scheduled"`
-	Dropped   int `json:"dropped"`
-	Answered  int `json:"answered"` // received an HTTP status, even if the body read failed
+	Count int `json:"count"`
+	// Scheduled counts the route's in-window arrivals the generator drew, before the in-flight
+	// cap (routeSchedule), and DroppedInflightCap those of them the cap dropped.
+	Scheduled          int `json:"scheduled"`
+	DroppedInflightCap int `json:"dropped_inflight_cap"`
+	Failures           int `json:"failures"` // non-2xx or transport error, tolerated answers apart
+	Answered           int `json:"answered"` // received an HTTP status, even if the body read failed
 	// Tolerated counts the non-2xx answers the action expected (reqRec.tolerated).
 	Tolerated int            `json:"tolerated,omitempty"`
 	LatencyMs stat           `json:"latency_ms"`
@@ -664,6 +688,7 @@ type summaryConfig struct {
 	// which seed it ran against. Both are absent without the flag.
 	LoopSeed   string `json:"loop_seed,omitempty"`
 	LoopPlanID string `json:"loop_plan_id,omitempty"`
+	PollsSeed  string `json:"polls_seed,omitempty"`
 	// LoopFactor is -loop-factor, the load factor of its series' grid this step stands at: the
 	// curves draw the step at it rather than at its rates over the cluster series' baseline
 	// (configFactor). GeneratorRole is -generator-role, the cgroup.json role of the machine that
@@ -964,9 +989,9 @@ func execute(cfg runConfig, sf seedFile) error {
 			stopLoop()
 		}()
 	}
-	if cfg.beforeWindow != "" {
-		lg.Print("running -before-window command")
-		if err := runBeforeWindow(ctx, cfg.beforeWindow, lg.Writer()); err != nil {
+	if cfg.beforeGenerators != "" {
+		lg.Print("running -before-generators command")
+		if err := runBeforeGenerators(ctx, cfg.beforeGenerators, lg.Writer()); err != nil {
 			cancel()
 			return err
 		}
@@ -975,7 +1000,7 @@ func execute(cfg runConfig, sf seedFile) error {
 			stack, err := loadStack(cfg.ep.stack)
 			if err != nil {
 				cancel()
-				return fmt.Errorf("read stack after -before-window: %w", err)
+				return fmt.Errorf("read stack after -before-generators: %w", err)
 			}
 			pids := stack.PIDs.byName()
 			for _, name := range []string{"dispatch", "postgres"} {
@@ -1113,11 +1138,11 @@ func execute(cfg runConfig, sf seedFile) error {
 	return nil
 }
 
-func runBeforeWindow(ctx context.Context, command string, output io.Writer) error {
+func runBeforeGenerators(ctx context.Context, command string, output io.Writer) error {
 	cmd := exec.CommandContext(ctx, "bash", "-c", command)
 	cmd.Stdout, cmd.Stderr = output, output
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("-before-window: %w", err)
+		return fmt.Errorf("-before-generators: %w", err)
 	}
 	return nil
 }
@@ -1248,6 +1273,7 @@ type population struct {
 	// loop is the exported loop seed for the spec loop's population, nil for a population drawn
 	// from seed.json: it holds the records the loop's kinds and read routes address.
 	loop   *loopSeed
+	polls  *pollsSeed
 	mix    eventMix
 	routes routeMix
 	// events and requests are this population's own rates, which with one population are the
@@ -1312,9 +1338,11 @@ func newStep(cfg runConfig, sf seedFile, lg *log.Logger, nonce int64) *step {
 		st.ids[i] = sessionID(i)
 	}
 	if cfg.bothSeeds {
+		basePop := newPopulation(populationBaseline, cfg.seedPath, sf, nil, cfg.mix, cfg.baselineRoutes,
+			cfg.baselineEvents, cfg.baselineRequests, eventStream, requestStream, cfg.sessions)
+		basePop.polls = cfg.polls
 		st.pops = []*population{
-			newPopulation(populationBaseline, cfg.seedPath, sf, nil, cfg.mix, cfg.baselineRoutes,
-				cfg.baselineEvents, cfg.baselineRequests, eventStream, requestStream, cfg.sessions),
+			basePop,
 			newPopulation(populationLoop, cfg.loopSeedPath, cfg.loop.seedFile(), cfg.loop, cfg.loopMix, cfg.routes,
 				cfg.events-cfg.baselineEvents, cfg.requests-cfg.baselineRequests, loopEventStream, loopRequestStream, cfg.sessions),
 		}
@@ -1324,8 +1352,12 @@ func newStep(cfg runConfig, sf seedFile, lg *log.Logger, nonce int64) *step {
 	if cfg.loop != nil {
 		name, seedPath = populationLoop, cfg.loopSeedPath
 	}
-	st.pops = []*population{newPopulation(name, seedPath, sf, cfg.loop, cfg.mix, cfg.routes,
-		cfg.events, cfg.requests, eventStream, requestStream, stable)}
+	pop := newPopulation(name, seedPath, sf, cfg.loop, cfg.mix, cfg.routes,
+		cfg.events, cfg.requests, eventStream, requestStream, stable)
+	if cfg.loop == nil {
+		pop.polls = cfg.polls
+	}
+	st.pops = []*population{pop}
 	return st
 }
 
@@ -1518,24 +1550,35 @@ func (st *step) planWrites(p *population, fn func(plan eventPlan, in bool)) {
 	})
 }
 
-// requestLoad holds the scheduled arrivals, cap drops and sent requests in the window,
-// and when the generator reached each arrival against its schedule (pace).
-type requestLoad struct {
-	recs *collector[reqRec]
-	// The generator alone writes arrivals; the summary reads after done closes.
-	arrivals map[string]routeArrivals
-	pace     *pacer
+// routeSchedule counts one route's in-window arrivals and how many of them the in-flight cap
+// dropped, keyed by route.Name on requestLoad.
+type routeSchedule struct {
+	scheduled int
+	dropped   int
 }
 
-type routeArrivals struct{ scheduled, dropped int }
+// requestLoad is what the request generator sent in the window, what the in-flight cap dropped,
+// each route's in-window schedule and drops, and when the generator reached each arrival against
+// its schedule (pace).
+type requestLoad struct {
+	recs    *collector[reqRec]
+	dropped atomic.Int64
+	// routes is written only by runRequests's single openLoop goroutine before done closes, and
+	// read only after done closes.
+	routes map[string]routeSchedule
+	pace   *pacer
+}
 
 // runRequests starts one population's request generator at its own route mix, open-loop on its
 // own stream; done closes once every request it sent has returned. The in-flight cap is the
 // step's, over both populations: it bounds the requests one loadgen holds open at once. An
 // arrival the cap drops is paced as sent when the generator reached it, as every other is.
 func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *requestLoad, done <-chan struct{}) {
-	load = &requestLoad{recs: newCollector[reqRec](1 << 16), pace: newPacer(st.start, st.winStart, st.winEnd),
-		arrivals: make(map[string]routeArrivals, len(p.routes.Routes))}
+	load = &requestLoad{
+		recs:   newCollector[reqRec](1 << 16),
+		routes: make(map[string]routeSchedule, len(p.routes.Routes)),
+		pace:   newPacer(st.start, st.winStart, st.winEnd),
+	}
 	closed := make(chan struct{})
 	go func() {
 		defer close(closed)
@@ -1548,12 +1591,13 @@ func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *r
 			id := rt.reader(st.cfg.readers, r)
 			send := st.takeRequestSlot()
 			if in {
-				counts := load.arrivals[rt.Name]
-				counts.scheduled++
+				rs := load.routes[rt.Name]
+				rs.scheduled++
 				if !send {
-					counts.dropped++
+					rs.dropped++
+					load.dropped.Add(1)
 				}
-				load.arrivals[rt.Name] = counts
+				load.routes[rt.Name] = rs
 			}
 			if !send {
 				return
@@ -1616,7 +1660,11 @@ func (st *step) requestPath(p *population, r *rand.Rand) (*route, string) {
 	if p.loop != nil {
 		return rt, rt.renderLoop(p.loop, p.loop.pick(rt.need, r.Float64()), r)
 	}
-	return rt, rt.render(p.sf.Issues[r.IntN(p.active)], p.sf.Projects[r.IntN(len(p.sf.Projects))], r)
+	is, project := p.sf.Issues[r.IntN(p.active)], p.sf.Projects[r.IntN(len(p.sf.Projects))]
+	if rt.usesPolls() {
+		return rt, rt.renderPolls(is, project, p.polls, r)
+	}
+	return rt, rt.render(is, project, r)
 }
 
 // probes are the 5 s sampler, the lock probe (1 s), the ungranted-lock sampler (1 s), the
@@ -1752,7 +1800,7 @@ func (st *step) profile(ctx context.Context) {
 // latencies under populations, joined from that population's writes alone.
 func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar, live *dashboard, ed *editorWorkload, pr *probes) summary {
 	cfg := st.cfg
-	ws, reqs, routeSchedule := st.sent()
+	ws, reqs, dropped := st.sent()
 	frames := live.frames.snapshot()
 	pr.ls.resolveRelations(cfg.ep.pg)
 
@@ -1787,6 +1835,7 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 			EventMix:  cfg.mix, RouteMix: cfg.routes.Source, Human: cfg.human, WarmupS: cfg.warmup.Seconds(),
 			Readers: cfg.readersPath, ReaderCount: len(cfg.readers),
 			LoopSeed: cfg.loopSeedPath, LoopPlanID: cfg.loopPlanID(),
+			PollsSeed:  cfg.pollsSeedPath,
 			LoopFactor: cfg.loopFactor, GeneratorRole: cfg.generatorRole,
 			DurationS: durS, GraceS: cfg.grace.Seconds(), RNGSeed: cfg.rngSeed, NATSConns: cfg.natsConns,
 			Schedule:   cfg.schedule,
@@ -1797,7 +1846,7 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 			ServerCPUs: cfg.serverCPUs, GeneratorCPUs: cfg.generatorCPUs,
 		},
 		Events:   events,
-		Requests: summarizeRequests(reqs, routeSchedule, cfg.requests*cfg.schedule.meanFactor(), durS),
+		Requests: summarizeRequests(reqs, dropped, st.routeSchedules(), cfg.requests*cfg.schedule.meanFactor(), durS),
 		Sessions: sessionsSummary{
 			Registered: int(reg.ok.Load()), RegisterErrors: int(reg.errs.Load()), HeartbeatErrors: reg.heartbeatErrs.Load(),
 			NATSSubscriptions: ns.subs, NATSConnections: len(ns.conns), StreamConsumers: st.consumers,
@@ -1912,26 +1961,37 @@ func (st *step) paceTargets() paceTargets {
 // the step's totals over them: every write record, every request record and the requests the
 // in-flight cap dropped. With one population the totals are that population's own slices,
 // without a copy.
-func (st *step) sent() (writes []writeRec, reqs []reqRec, arrivals map[string]routeArrivals) {
+func (st *step) sent() (writes []writeRec, reqs []reqRec, dropped int) {
 	for _, p := range st.pops {
 		p.ws, p.rs = p.writes.snapshot(), p.reqs.recs.snapshot()
+		dropped += int(p.reqs.dropped.Load())
 	}
 	if len(st.pops) == 1 {
-		p := st.pops[0]
-		return p.ws, p.rs, p.reqs.arrivals
+		return st.pops[0].ws, st.pops[0].rs, dropped
 	}
 	for _, p := range st.pops {
 		writes = append(writes, p.ws...)
 		reqs = append(reqs, p.rs...)
-		for name, n := range p.reqs.arrivals {
-			if arrivals == nil {
-				arrivals = make(map[string]routeArrivals)
-			}
-			total := arrivals[name]
-			arrivals[name] = routeArrivals{scheduled: total.scheduled + n.scheduled, dropped: total.dropped + n.dropped}
+	}
+	return writes, reqs, dropped
+}
+
+// routeSchedules sums every population's per-route in-window arrival and drop counts once the
+// generators have returned.
+func (st *step) routeSchedules() map[string]routeSchedule {
+	if len(st.pops) == 1 {
+		return st.pops[0].reqs.routes
+	}
+	out := map[string]routeSchedule{}
+	for _, p := range st.pops {
+		for name, sc := range p.reqs.routes {
+			cur := out[name]
+			cur.scheduled += sc.scheduled
+			cur.dropped += sc.dropped
+			out[name] = cur
 		}
 	}
-	return writes, reqs, arrivals
+	return out
 }
 
 // populationSummaries is each population's own share of the step, in the order the step drives
@@ -1956,7 +2016,7 @@ func (st *step) populationSummaries(commits []commitRow, receipts []receipt, wat
 			Name: p.name, Seed: p.seedPath, EventMix: p.mix, RouteMix: p.routes.Source,
 			EventsPerS: p.events, RequestsPerS: p.requests,
 			Events:   events,
-			Requests: summarizeRequests(p.rs, p.reqs.arrivals, p.requests*st.cfg.schedule.meanFactor(), durS),
+			Requests: summarizeRequests(p.rs, int(p.reqs.dropped.Load()), p.reqs.routes, p.requests*st.cfg.schedule.meanFactor(), durS),
 		})
 	}
 	return out
@@ -2044,14 +2104,13 @@ func errStreamConsumers(s sessionsSummary) error {
 		bus.Stream, gained, *start, *end, bound, s.Registered)
 }
 
-// summarizeRequests reduces the requests sent in the window; target is the requests per second
-// the generator aimed at over the window: the 1x rate times the schedule's mean factor.
-func summarizeRequests(reqs []reqRec, arrivals map[string]routeArrivals, target, durationS float64) requestsSummary {
-	out := requestsSummary{TargetPerS: target, Sent: len(reqs), Routes: map[string]routeSummary{}}
-	for route, counts := range arrivals {
-		out.Routes[route] = routeSummary{Scheduled: counts.scheduled, Dropped: counts.dropped}
-		out.DroppedInflightCap += counts.dropped
-	}
+// summarizeRequests reduces the requests sent in the window alongside each route's in-window
+// scheduled and dropped counts, which it reads in place; target is the requests per second the
+// generator aimed at over the window: the 1x rate times the schedule's mean factor. A route whose
+// every arrival was dropped at the cap still appears in out.Routes with its scheduled and dropped
+// counts.
+func summarizeRequests(reqs []reqRec, dropped int, routes map[string]routeSchedule, target, durationS float64) requestsSummary {
+	out := requestsSummary{TargetPerS: target, Sent: len(reqs), DroppedInflightCap: dropped, Routes: map[string]routeSummary{}}
 	refusals := newRefusalTally()
 	byRoute := map[string][]float64{}
 	var all, wait []float64
@@ -2096,11 +2155,16 @@ func summarizeRequests(reqs []reqRec, arrivals map[string]routeArrivals, target,
 		}
 		out.Routes[r.route] = rs
 	}
-	for name, rs := range out.Routes {
-		if arrivals == nil {
-			// Replay records completed actions, not open-loop route arrivals.
-			rs.Scheduled = rs.Count
+	for name, sc := range routes {
+		rs := out.Routes[name]
+		if rs.Status == nil {
+			rs.Status = map[string]int{}
 		}
+		rs.Scheduled += sc.scheduled
+		rs.DroppedInflightCap += sc.dropped
+		out.Routes[name] = rs
+	}
+	for name, rs := range out.Routes {
 		rs.LatencyMs = mkStat(byRoute[name])
 		out.Routes[name] = rs
 	}

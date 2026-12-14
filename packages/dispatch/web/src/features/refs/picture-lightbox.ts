@@ -13,6 +13,10 @@ export function isPlainClick(event: MouseEvent): boolean {
   return event.button === 0 && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
 }
 
+export function opensInThisTab(anchor: HTMLAnchorElement): boolean {
+  return (anchor.target === "" || anchor.target === "_self") && !anchor.hasAttribute("download");
+}
+
 /**
  * Opens the picture at `src` at full size over the page, in a modal `<dialog>` appended to the
  * body: as large as its own pixels, never larger than the screen. A click anywhere or Escape

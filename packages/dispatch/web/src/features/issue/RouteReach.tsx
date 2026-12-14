@@ -102,7 +102,7 @@ export function UnresponsiveRouteMarker({
   issue: RoutedIssue;
   showRoute?: boolean;
 }): ReactNode {
-  const text = useAgentText();
+  const text = useAgentText(issue.route_holder, issue.route, issue.route_status);
   const tooltips = useTooltips();
   if (issue.route === null || issue.route_status !== "holder_unresponsive") {
     return null;
@@ -149,7 +149,7 @@ function UnreachableRoute({
   showRoute: boolean;
   testId: string;
 }): ReactNode {
-  const text = useAgentText();
+  const text = useAgentText(route);
   const tooltips = useTooltips();
   const sessionId = sessionOfAddress(route);
   // The words name the session as `AgentName` draws it on this surface.

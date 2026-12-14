@@ -14,7 +14,6 @@ const e2e = join(import.meta.dir, "..");
 const fn = scriptFunctions(join(e2e, "nats-callout-sessions.sh"));
 const pin = readFileSync(join(e2e, "..", "..", ".omp-pin"), "utf8").trim();
 
-/** What omp_install_refusal prints for PIN and the resolved binary OMP: empty where it holds. */
 function refusal(pinned: string, omp: string): string {
   const ran = Bun.spawnSync(
     [
@@ -57,7 +56,6 @@ test("the directory follows the pin's owner, so a fork that moves needs no edit 
   expect(
     refusal(moved, `${installs}/github-someone-else-oh-my-pi/18.0.0-sami.20261231-000000/bin/omp`)
   ).toContain("github:someone-else/oh-my-pi at 18.0.0-sami.20261231-000000");
-  // An install of the fork's old owner is no install of the pinned tool, whatever its build.
   expect(
     refusal(moved, `${installs}/github-cybermonklabs-oh-my-pi/18.0.0-sami.20261231-000000/bin/omp`)
   ).toBe("");

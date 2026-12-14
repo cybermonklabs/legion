@@ -88,8 +88,9 @@ func requireV2InboxPageReads(t *testing.T, trips []storetest.RoundTrip, names ma
 	reads := map[string]int{
 		counts:                     0,
 		"inboxAskReplyChainsQuery": 0,
-		"inboxAskEditsQuery":       0,
-		"askAnswersQuery":          0,
+		"askEditsStatement":        0,
+		"askAnswersStatement":      0,
+		"askRewritesStatement":     0,
 		"inboxAskFollowersQuery":   0,
 		"askReachQuery":            0,
 	}

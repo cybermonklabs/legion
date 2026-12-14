@@ -6,6 +6,8 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import {
+  LegionControllerRegisterResponse,
+  type LegionControllerRegistration,
   LegionGrantResponse,
   LegionRegisterResponse,
   type LegionRegistration,
@@ -82,10 +84,15 @@ export async function withStandin(
   }
 }
 
-/** The stand-in's exit and stderr for a command line it must refuse before it listens. */
-export function refused(dir: string, args: readonly string[]): { code: number; stderr: string } {
-  const bootFile = path.join(dir, "boot");
-  writeFileSync(bootFile, `${fixtureSecret("boot")}\n`, { mode: 0o600 });
+/** The stand-in's exit and stderr for a command line it must refuse before it listens, with `boot`
+ *  as its boot token file, else a fresh one that holds a token. */
+export function refused(
+  dir: string,
+  args: readonly string[],
+  boot?: string
+): { code: number; stderr: string } {
+  const bootFile = boot ?? path.join(dir, "boot");
+  if (boot === undefined) writeFileSync(bootFile, `${fixtureSecret("boot")}\n`, { mode: 0o600 });
   const result = Bun.spawnSync(
     [process.execPath, STANDIN, "0", path.join(dir, "daemon.log"), bootFile, ...args],
     { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 50_000 }
@@ -117,24 +124,38 @@ export function lineOf(standin: Standin, route: string): StandinLogLine {
   return line;
 }
 
-/** The claim the stand-in registers for the boot token, as the plugin's boot registers it. */
-export async function register(standin: Standin): Promise<LegionRegistration> {
+async function registrationBody(standin: Standin): Promise<unknown> {
   const response = await post(standin, "/legion/v1/claims/register", {
     bootToken: standin.bootToken,
   });
   expect(response.status).toBe(200);
-  return LegionRegisterResponse.parse(await response.json());
+  return response.json();
+}
+
+/** The tree claim the stand-in registers for the boot token. */
+export async function register(standin: Standin): Promise<LegionRegistration> {
+  return LegionRegisterResponse.parse(await registrationBody(standin));
+}
+
+/** The project's controller claim, which carries neither tree field. */
+export async function registerController(standin: Standin): Promise<LegionControllerRegistration> {
+  const raw = await registrationBody(standin);
+  expect(raw).not.toHaveProperty("tree");
+  expect(raw).not.toHaveProperty("issue");
+  return LegionControllerRegisterResponse.parse(raw);
 }
 
 export const SESSION = "rig-session-1";
 
 /** A grant of the claim, as the `legion` tool mints one before each daemon call. */
-export async function grant(standin: Standin, claim: LegionRegistration): Promise<string> {
+export async function grant(
+  standin: Standin,
+  claim: LegionRegistration | LegionControllerRegistration
+): Promise<string> {
   const response = await post(standin, "/legion/v1/grants", {
     sessionId: SESSION,
     secret: claim.secret,
-    tree: claim.tree,
-    issue: claim.issue,
+    ...("tree" in claim ? { tree: claim.tree, issue: claim.issue } : {}),
   });
   expect(response.status).toBe(200);
   return LegionGrantResponse.parse(await response.json()).grantId;
@@ -148,7 +169,15 @@ export async function grant(standin: Standin, claim: LegionRegistration): Promis
  *  given as `request-seen.json` beside itself, then: with `planted-no-answer` beside it, prints
  *  its PASS line and exits 0 with no answer file; with `planted-answer.json`, answers that; and
  *  otherwise fails as a run whose test did not pass: lines on stderr, the last of them
- *  `planted-failure.txt`'s, and exit 1. */
+ *  `planted-failure.txt`'s, and exit 1. With `planted-feature-answers.json` beside it, the stub
+ *  logs each request to `feature-requests.jsonl` and answers the feature reader instead
+ *  (label-features.test.ts): a `plan-check` with the planted answer of the identical request, and
+ *  a `launch` with the planted prompt, refusing a request field `roles` as an unknown field unless
+ *  the file's `roles` is true; a `launch` of a sub-owner's claim it refuses as an unknown field
+ *  `task` unless the file's `subOwners` maps roles to prompts, and then answers the prompt of the
+ *  role its task's block names as its owner, the agent `sub-owner-<task>`, and the start text
+ *  `Write the parts of task <task>.`, and fails naming the role where the map holds no prompt of
+ *  it. */
 export function plantLabel(
   dir: string,
   contract: number | { readonly released: readonly number[]; readonly entries: number }
@@ -186,11 +215,35 @@ export function plantLabel(
     [
       "#!/usr/bin/env bash",
       "set -euo pipefail",
+      'here=$(cd "$(dirname "$0")" && pwd)',
+      'features="$here/planted-feature-answers.json"',
+      'if [ "$#" -eq 3 ] && [ -f "$features" ]; then',
+      '  jq -c . "$2" >>"$here/feature-requests.jsonl"',
+      '  if [ "$1" = plan-check ]; then',
+      '    jq -e --slurpfile request "$2" \'first(.plans[] | select(.request == $request[0])).answer\' "$features" >"$3"',
+      '  elif [ "$1" = launch ]; then',
+      '    if jq -e \'.claim.role == "sub-owner"\' "$2" >/dev/null; then',
+      '      if ! jq -e .subOwners "$features" >/dev/null; then',
+      "        echo 'rig_launch_test.go:56: the launch request: json: unknown field \"task\"' >&2",
+      "        exit 1",
+      "      fi",
+      '      jq -r --slurpfile request "$2" \'($request[0] | .claim.task as $task | .plan.blocks[] | select(.id == $task) | .attributes.owner) as $role | .subOwners[$role] // error("rig_launch_test.go:90: no sub-owner prompt of \\($role)")\' "$features" >"$here/prompt.txt"',
+      '      jq -n --arg prompt "$here/prompt.txt" --slurpfile request "$2" \'{systemPromptFile: $prompt, env: {}, published: [], agent: "sub-owner-\\($request[0].claim.task)", task: "Write the parts of task \\($request[0].claim.task)."}\' >"$3"',
+      "      exit 0",
+      "    fi",
+      '    if jq -e \'has("roles")\' "$2" >/dev/null && ! jq -e .roles "$features" >/dev/null; then',
+      "      echo 'rig_launch_test.go:58: json: unknown field \"roles\"' >&2",
+      "      exit 1",
+      "    fi",
+      '    jq -r .prompt "$features" >"$here/prompt.txt"',
+      '    jq -n --arg prompt "$here/prompt.txt" \'{systemPromptFile: $prompt, env: {}, published: []}\' >"$3"',
+      "  else exit 2; fi",
+      "  exit 0",
+      "fi",
       'if [ "$#" -ne 3 ] || [ "$1" != plan-check ]; then',
       '  echo "usage: label-texts.sh plan-check <request> <answer>" >&2',
       "  exit 2",
       "fi",
-      'here=$(cd "$(dirname "$0")" && pwd)',
       'cp "$2" "$here/request-seen.json"',
       'if [ -f "$here/planted-no-answer" ]; then',
       '  echo "--- PASS: TestRigPlanCheck"',

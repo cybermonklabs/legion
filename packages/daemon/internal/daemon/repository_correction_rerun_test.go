@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -41,7 +42,7 @@ func (r *correctionRig) childStatusWrite(seq int64, status, resolved string) {
 	parent := correctionKey
 	written := dispatch.Issue{Key: rerunChildKey, Project: correctionProject, Title: rerunChildTitle, Status: status, Parent: &parent,
 		Rank: rerunChildRank, LastSeq: seq, ResolvedRepo: resolved}
-	event := intake.OwnStatusWrite(written)
+	event := intake.OwnStatusWrite(written, claim.RoleArchitect, "")
 	fact := r.prepared(intake.ObservedIssue(written))
 	fact.Delivered = &event
 	applyFact(r.t, r.pool, "api", fmt.Sprintf("status/own-write-%d", seq), fact, r.engine, r.admission)
@@ -123,7 +124,7 @@ func TestRepositoryCorrectionFollowsRerunChildIntoTheFirstLaunch(t *testing.T) {
 	launches := specs{
 		stateDir: t.TempDir(), project: project, prompts: composer,
 		repository: w.issueLaunchRepository,
-		appOwners:  func(claim.Role) []string { return []string{"acme"} },
+		appOwners:  func(appauth.AppRole, claim.Role) []string { return []string{"acme"} },
 	}
 	token, err := claim.NewToken(project, rerunChildKey, claim.RolePlanner)
 	if err != nil {

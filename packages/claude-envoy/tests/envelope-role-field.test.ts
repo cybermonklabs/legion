@@ -15,6 +15,7 @@ import { SessionIdentity } from "../src/session-identity"
 import {
   FakeNats,
   FakeNotifier,
+  openDelivery,
   sessionOptions,
   useScratchState,
   waitFor,
@@ -36,7 +37,6 @@ const AGENT = `notifications.agent.${SESSION}`
 const ROLE = "legion-legion-legion-1-architect"
 const ROLE_TOPIC = `notifications.role.${ROLE}`
 
-/** Every field `EnvelopeSchema` names except `role`, each one set, on `SESSION`'s own subject. */
 const withoutRole = {
   ...(envelopeWithoutRole as Omit<Envelope, "role">),
   topic: AGENT,
@@ -58,7 +58,9 @@ test("createChannelDelivery (envoy-channel-server.ts enqueue: renderInbound, the
       },
       stderr: (line) => void process.stderr.write(line),
     })
-    expect(await delivery.enqueue({ subject: AGENT, raw: JSON.stringify(envelope) })).toBe(true)
+    expect(
+      await delivery.enqueue({ subject: AGENT, raw: JSON.stringify(envelope) }, openDelivery),
+    ).toBe(true)
     return { notifications: notifier.notifications, inbox: delivery.inbox(), replies }
   }
   const before = await written(withoutRole)
@@ -134,8 +136,8 @@ test("the channel session's relay (channel-topics.ts deliveryIdentity, consumer-
 const toolSession: ChannelSession = {
   delivery: { enqueue: async () => true, inbox: () => [] },
   topics: () => [AGENT],
-  follow: async () => [],
-  unfollow: async () => [],
+  follow: async () => ({ added: [], warnings: [] }),
+  unfollow: async () => ({ removed: [] }),
   rememberRole: async () => undefined,
   stopping: () => false,
   onRoleRegained: () => undefined,
@@ -145,7 +147,6 @@ const toolSession: ChannelSession = {
   shutdown: async () => undefined,
 }
 
-/** A runtime whose listener answers every send and publish with `answer` and `status`. */
 function runtimeAnswering(answer: object, status = 200): ChannelToolRuntime {
   return {
     identity: new SessionIdentity(SESSION, process.cwd()),

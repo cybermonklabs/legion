@@ -1,6 +1,7 @@
 package refs
 
 import (
+	"encoding/json"
 	"maps"
 	"slices"
 	"strings"
@@ -15,7 +16,7 @@ import (
 func TestEveryNodeKindLoadsInTheOneBatch(t *testing.T) {
 	t.Parallel()
 	database, edges := nodeLoadFixture(t)
-	ctx := t.Context()
+	ctx := WithResultNodes(t.Context())
 	recorder := &storetest.SentStatements{}
 	pool := storetest.SentStore(t, database, recorder, storetest.SentStoreWithMaxConns(1)).Pool
 	conn, err := pool.Acquire(ctx)
@@ -32,7 +33,7 @@ func TestEveryNodeKindLoadsInTheOneBatch(t *testing.T) {
 		{otherKind: "attribute", otherID: "not-loaded"},
 		{otherKind: "future_kind", otherID: "not-loaded"},
 	})
-	nodes, err := resolveNodes(ctx, pool, model.Actor{}, false, input)
+	nodes, err := resolveNodes(ctx, pool, privateAuthor, false, input)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,25 +41,29 @@ func TestEveryNodeKindLoadsInTheOneBatch(t *testing.T) {
 		t.Fatalf("resolved %d nodes, want %d", len(nodes), len(edges))
 	}
 	slices.Reverse(edges)
+	// The reader is alice, whom the run is reserved for; her credential names her, so it is left
+	// out of the count of the arguments that bind a key, which the person alice is too.
+	credential, _ := VisibilityArg(privateAuthor).(json.RawMessage)
 	trips := recorder.RoundTrips()[before:]
-	if len(trips) != 1 || len(trips[0].Statements) != len(edges) {
-		t.Fatalf("node loads sent %d exchanges and %d statements, want one exchange of %d statements", len(trips), len(recorder.Statements()), len(edges))
-	}
+	requireNodeLoadExchanges(t, trips, edges)
 	for i, edge := range edges {
 		if _, found := nodes[[2]string{edge.otherKind, edge.otherID}]; !found {
 			t.Errorf("no resolved node for %s %s", edge.otherKind, edge.otherID)
 		}
 		sent := trips[0].Statements[i]
 		capture := &statementRecorder{Queryer: database.Pool}
-		if _, err := resolveNodes(ctx, capture, model.Actor{}, false, []edgeRow{edge}); err != nil {
+		if _, err := resolveNodes(ctx, capture, privateAuthor, false, []edgeRow{edge}); err != nil {
 			t.Fatal(err)
 		}
-		if len(capture.statements) != 1 || sent.SQL != capture.statements[0].sql || sent.Rows != 1 {
+		if len(capture.statements) == 0 || sent.SQL != capture.statements[0].sql || sent.Rows != 1 {
 			t.Errorf("statement %d was not the single %s loader returning one row: %#v", i, edge.otherKind, sent)
 		}
 		keyBinds := 0
 		for at := range 4 {
 			value, _ := sent.Text(at)
+			if value == string(credential) {
+				continue
+			}
 			keyBinds += strings.Count(value, edge.otherID)
 		}
 		if keyBinds != 1 {
@@ -70,8 +75,26 @@ func TestEveryNodeKindLoadsInTheOneBatch(t *testing.T) {
 	}
 }
 
-// nodeLoadFixture supplies one real projection row per loader, and checks the inventory against
-// the registry so adding a kind cannot silently leave it out of the wire tests.
+// requireNodeLoadExchanges fails unless trips are the exchanges of one resolveNodes of edges: the
+// first holds the one loader statement of each kind, and a second, where one comes, holds the
+// loads of the parents the lenses it read stand on (placeReasoningNodes), which only a statement
+// of the first names.
+func requireNodeLoadExchanges(t *testing.T, trips []storetest.RoundTrip, edges []edgeRow) {
+	t.Helper()
+	if len(trips) == 0 || len(trips) > 2 || len(trips[0].Statements) != len(edges) {
+		statements := 0
+		for _, trip := range trips {
+			statements += len(trip.Statements)
+		}
+		t.Fatalf("node loads sent %d exchanges and %d statements, want one exchange of %d statements and at most one more for the lenses' parents",
+			len(trips), statements, len(edges))
+	}
+}
+
+// nodeLoadFixture supplies one real row per loader, and checks the inventory against the registry
+// so adding a kind cannot silently leave it out of the wire tests. The store's own kinds come from
+// the census seed (SeedStoreThroughItsWriters), and the result from a check result recorded here;
+// a read resolves a result only once it opts in (WithResultNodes).
 func nodeLoadFixture(t *testing.T) (*store.Store, []edgeRow) {
 	t.Helper()
 	database := newBacklinkFixture(t).database
@@ -91,6 +114,17 @@ func nodeLoadFixture(t *testing.T) (*store.Store, []edgeRow) {
 		"person":        `select id from graph_nodes where kind = 'person' and state = 'live' order by id limit 1`,
 		"role":          `select id from graph_nodes where kind = 'role' and state = 'live' order by id limit 1`,
 		"session":       `select id from graph_nodes where kind = 'session' and state = 'live' order by id limit 1`,
+		"constraint":    `select id from graph_nodes where kind = 'constraint' and state = 'live' order by id limit 1`,
+		"interaction":   `select id from graph_nodes where kind = 'interaction' and state = 'live' order by id limit 1`,
+		"lens":          `select id from graph_nodes where kind = 'lens' and state = 'live' order by id limit 1`,
+		"lens_block":    `select id from graph_nodes where kind = 'block' and id like 'lens/%' and state = 'live' order by id limit 1`,
+		"lens_kind":     `select id from graph_nodes where kind = 'lens_kind' and state = 'live' order by id limit 1`,
+		"risk":          `select id from graph_nodes where kind = 'risk' and state = 'live' order by id limit 1`,
+		ResultNodeKind: `insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version,
+			check_sha256, role, commit_sha, verdict, actor)
+			select 'CORE-1', 'CORE-1', a.id, 'k1', 1, 'sha', 'tester', repeat('a', 40), 'pass', '{"kind":"user","id":"alice"}'
+			from artifacts a order by a.ref_key limit 1
+			returning id::text`,
 	}
 	kinds := slices.Sorted(maps.Keys(ids))
 	if !slices.Equal(kinds, nodeKinds) {

@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -383,7 +383,8 @@ func dismissedScaleOver(ratio, bound float64) bool {
 // reads, 245 for the dismissal, 2,576 for Mark all read). Besides the reads the test names, every
 // read request sends the caller's identity upsert (`insert into people … on conflict do nothing`,
 // counted as a change), `select now()` and the read of the page's session names
-// (126 rows and 18 accesses at the pile, 60 and 20 at one page dismissed).
+// (delivery.QueueSessionTitles, on the page's second stage: 126 rows and 18 accesses at the pile,
+// 60 and 20 at one page dismissed).
 //
 //   - state=inbox: 1.10x and 1.38x (1.09x and 1.34x), held to twice in both.
 //   - The Inbox count: 1.06x and 1.55x to 1.57x (1.05x and 1.90x), held to twice in both. Its
@@ -561,22 +562,28 @@ func timeDismissedScaleRequest(
 	return taken, response
 }
 
-func decodeDismissedScaleReplies(t *testing.T, response *httptest.ResponseRecorder) model.MyRepliesResponse {
+func decodeDismissedScaleReplies(t *testing.T, response *httptest.ResponseRecorder) displaymodel.MyRepliesResponse {
 	t.Helper()
-	var page model.MyRepliesResponse
+	var page displaymodel.MyRepliesResponse
 	if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
 		t.Fatalf("decode the Inbox read: %v", err)
 	}
 	return page
 }
 
+// decodeDismissedScaleCount reads the count field of a write's answer, which also carries members
+// of other types, such as its write_recipients.
 func decodeDismissedScaleCount(t *testing.T, response *httptest.ResponseRecorder, field string) int {
 	t.Helper()
-	counted := map[string]int{}
-	if err := json.Unmarshal(response.Body.Bytes(), &counted); err != nil {
+	var answer map[string]json.RawMessage
+	var counted int
+	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
 		t.Fatalf("decode the write's answer: %v", err)
 	}
-	return counted[field]
+	if err := json.Unmarshal(answer[field], &counted); err != nil {
+		t.Fatalf("decode the write's %s: %v in %s", field, err, response.Body.String())
+	}
+	return counted
 }
 
 // dismissedScaleAsOf is the as_of of one list read, which is what the page sends a Mark all read

@@ -8,12 +8,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // The Agent rows of GET /api/v1/me/replies and GET /api/v2/me/threads: the statements each state
-// reads them through, the statement picker, the row read and the session names the page shows. The
+// reads them through, the statement picker, and the row read.
 // /api/v1 route's handler (v2_logs.go holds the /api/v2 one's), the Reply rows and everything both
 // halves share - the kinds, the states, the paging, the cursor and readMyReplies, which merges the
 // two - are api/replies.go's.
@@ -22,7 +23,7 @@ import (
 // user_threads row read through one of three partial indexes; an Agent row is built from the
 // messages themselves, one walk per root, under unread_replies.go's definition of an unread reply,
 // and the pair of them in one file ran to twelve hundred lines of which no reader needed both.
-// What the split costs is that a change to the answer's shape (model.MyReplyRow) touches two
+// What the split costs is that a change to the answer's shape (displaymodel.MyReplyRow) touches two
 // files, which is what the route's own comment on the two blocks already says of its two reads.
 
 // The Agent half of every Inbox state, read one root at a time.
@@ -332,13 +333,15 @@ func myAgentPageQuery(state string, from *myRepliesCursor, counted bool) string 
 	}
 }
 
-// scanMyAgentRows reads one state's Agent rows and, when counted, the state's
-// total from the same column on every row.
-func (s *server) scanMyAgentRows(rows pgx.Rows, counted bool) ([]model.MyReplyRow, int, error) {
-	read := []model.MyReplyRow{}
+// scanMyAgentRows reads one state's Agent rows and, when counted, the state's own total, the same
+// number on every row of the page and 0 when the page holds none - the read having matched no
+// root at all, since the route cuts the offset itself and the statement takes none. readMyReplies
+// names the sessions once the merged page is cut (queueAgentSessionNames).
+func (s *server) scanMyAgentRows(rows pgx.Rows, counted bool) ([]displaymodel.MyReplyRow, int, error) {
+	read := []displaymodel.MyReplyRow{}
 	total := 0
 	for rows.Next() {
-		row := model.MyReplyRow{Kind: myReplyKindAgent, Reply: model.MyReplyReply{Kind: "reply"}}
+		row := displaymodel.MyReplyRow{Kind: myReplyKindAgent, Reply: model.MyReplyReply{Kind: "reply"}}
 		var session, subject, body string
 		var author []byte
 		var repliedAt time.Time
@@ -357,8 +360,8 @@ func (s *server) scanMyAgentRows(rows pgx.Rows, counted bool) ([]model.MyReplyRo
 			return nil, 0, fmt.Errorf("decode my agent reply author: %w", err)
 		}
 		row.Ref = "/agents/" + session + "/live"
-		row.Subject = refs.FirstLine(subject, s.deps.Origins)
-		row.Reply.FirstLine = refs.FirstLine(body, s.deps.Origins)
+		row.Subject, row.SubjectPiece = refs.FirstLine(subject, s.deps.Origins)
+		row.Reply.FirstLine, _ = refs.FirstLine(body, s.deps.Origins)
 		row.Unread = row.UnreadCount > 0
 		row.Session = &model.MyReplySession{ID: session}
 		read = append(read, row)
@@ -369,18 +372,18 @@ func (s *server) scanMyAgentRows(rows pgx.Rows, counted bool) ([]model.MyReplyRo
 	return read, total, nil
 }
 
-// queueAgentSessionNames names each Agent row after the page has been cut. A
-// session that never stamped a title is named by its id.
-func queueAgentSessionNames(b *pgx.Batch, rows []model.MyReplyRow) func() {
+// queueAgentSessionNames queues in b the names of the sessions of the Agent rows of the cut page,
+// and answers the apply that names each row once b has been sent. A session's name is the newest
+// title it stamped on anything it wrote (delivery.QueueSessionTitles, the Delivery page's own
+// read), which outlives the session; one it never stamped is named by its id.
+func queueAgentSessionNames(b *pgx.Batch, rows []displaymodel.MyReplyRow) func() {
 	sessions := []string{}
 	for i := range rows {
-		row := &rows[i]
-		if row.Session != nil {
-			sessions = append(sessions, row.Session.ID)
+		if session := rows[i].Session; session != nil {
+			sessions = append(sessions, session.ID)
 		}
 	}
-	var titles map[string]string
-	delivery.QueueSessionTitles(b, sessions, &titles)
+	titles := delivery.QueueSessionTitles(b, sessions)
 	return func() {
 		for index := range rows {
 			if session := rows[index].Session; session != nil {

@@ -1,7 +1,10 @@
+/** @stack real each operator form and each chip narrows a list the server answers */
 import { createComment, createIssue, createProject, patchIssue } from "./api";
 import { controlRow, openFilterPanel } from "./filters";
 import { usesFakeEmbedder } from "./harness-embedder";
 import { sql } from "./psql";
+import { searchable } from "./search";
+import { REMOVE_CHIP } from "./table-controls";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -11,8 +14,9 @@ import { asUser } from "./users";
 // narrowing that list and each reading back in the words they chose.
 
 /** The titles the operator rows are asserted on. Each form of the query holds a different set
- *  of them: `brass astrolabe` all but the sextant one, the phrase all but `Astrolabe of brass`,
- *  the `OR` only the two naming a sextant or a theodolite, and `-steel` only the first. */
+ *  of them: `brass astrolabe` every one, since each holds one of its words or both, the phrase
+ *  all but `Astrolabe of brass` and `Brass sextant`, the `OR` only the two of those naming a
+ *  sextant or a theodolite, and `-steel` only the first. */
 const operatorTitles = [
   "Brass astrolabe sextant case",
   "Brass astrolabe theodolite steel mount",
@@ -54,19 +58,30 @@ test("the operator forms are offered as the words are typed, and each narrows th
   // of this reports each miss, which takes longer than one row's default budget.
   test.setTimeout(120_000);
   await createProject({ key: "INFRA", name: "INFRA work" });
+  const keys = new Map<string, string>();
   for (const title of operatorTitles) {
     // These titles share their words on purpose, which is what the related-item check refuses.
-    await createIssue({ force: true, project: "INFRA", title });
+    keys.set(title, (await createIssue({ force: true, project: "INFRA", title })).key);
   }
+  // Every issue holds `brass`, so each is searchable before the row types its words.
+  for (const key of keys.values()) {
+    await searchable("brass", "issue", key);
+  }
+  /** The option ids of the issues with these titles, in this order. */
+  const rowsOf = (...titles: string[]) =>
+    titles.map((title) => `search-option-issue-${keys.get(title) ?? title}`);
   const context = await asUser(browser, "alice");
 
   try {
     const page = await context.newPage();
     await page.goto("/");
+    // Wait for the authenticated Inbox title so the global `/` listener is attached.
+    await expect(page).toHaveTitle("Inbox · Dispatch");
     await openSearch(page);
     const dialog = page.getByRole("dialog", { name: "Search" });
     const search = page.getByRole("combobox", { name: "Search" });
     const options = dialog.getByRole("option");
+    const rows = () => options.evaluateAll((all) => all.map((option) => option.id));
     const forms = dialog.getByTestId("search-operators");
     const inUse = (name: string) => forms.locator(`[data-operator="${name}"][data-in-use="true"]`);
 
@@ -81,26 +96,52 @@ test("the operator forms are offered as the words are typed, and each narrows th
       .toContainText(['"two words"', "this OR that", "-word"]);
     await expect.soft(inUse("phrase")).toHaveCount(0);
 
-    // The words as they stand: every issue holding both of them.
+    // The words as they stand: every issue holding any of them, best first. BM25 places an issue
+    // holding both words above `Brass sextant`, which holds one, and of two that hold both the
+    // one with the shorter title above the longer.
     await search.fill("brass astrolabe");
-    await expect(options).toHaveCount(4);
+    await expect
+      .poll(rows)
+      .toEqual(
+        rowsOf(
+          "Astrolabe of brass",
+          "Brass astrolabe mirror",
+          "Brass astrolabe sextant case",
+          "Brass astrolabe theodolite steel mount",
+          "Brass sextant"
+        )
+      );
 
     // The quotes narrow that list to the issues whose words are that phrase.
     await search.fill('"brass astrolabe"');
-    await expect(options).toHaveCount(3);
+    await expect
+      .poll(rows)
+      .toEqual(
+        rowsOf(
+          "Brass astrolabe mirror",
+          "Brass astrolabe sextant case",
+          "Brass astrolabe theodolite steel mount"
+        )
+      );
     await expect.soft(inUse("phrase")).toHaveCount(1);
 
     // `OR` narrows it again: of those three, the two that also name a sextant or a theodolite.
+    // Their order is not asserted: the rarer `theodolite` stands in the longer title, and which of
+    // the two BM25 weighs more depends on the average length of every item in the database, which
+    // the other specs of the run change.
     await search.fill('"brass astrolabe" sextant OR theodolite');
-    await expect(options).toHaveCount(2);
+    await expect
+      .poll(async () => [...(await rows())].sort())
+      .toEqual(
+        rowsOf("Brass astrolabe theodolite steel mount", "Brass astrolabe sextant case").sort()
+      );
     await expect.soft(inUse("or")).toHaveCount(1);
     await expect.soft(inUse("phrase")).toHaveCount(1);
 
     // `-word` narrows it to the one of those two that does not name steel.
     await search.fill('"brass astrolabe" sextant OR theodolite -steel');
-    await expect(options).toHaveCount(1);
+    await expect.poll(rows).toEqual(rowsOf("Brass astrolabe sextant case"));
     await expect.soft(inUse("exclude")).toHaveCount(1);
-    await expect(options.first()).toContainText("sextant case");
 
     // Under the switch nearly every spec runs with, the server embeds nowhere, so every search
     // here is the keyword half alone and the bar says so above the hits it still shows
@@ -131,12 +172,33 @@ test("each chip narrows the same list and reads back in the words the person cho
   await patchIssue(kept.key, { status: "todo" });
   await patchIssue(elsewhere.key, { status: "todo" });
   await patchIssue(started.key, { status: "in_progress" });
-  await createComment(kept.key, { body: "The astrolabe case is ready." });
-  await createComment(elsewhere.key, { body: "The kernel astrolabe demo runs." });
-  await createComment(started.key, { body: "This astrolabe is retired." });
-  await createComment(kept.key, { body: "I polished the astrolabe mirror." }, { login: "bob" });
+  const ready = await createComment(kept.key, { body: "The astrolabe case is ready." });
+  const kernel = await createComment(elsewhere.key, { body: "The kernel astrolabe demo runs." });
+  const retired = await createComment(started.key, { body: "This astrolabe is retired." });
+  const polished = await createComment(
+    kept.key,
+    { body: "I polished the astrolabe mirror." },
+    { login: "bob" }
+  );
   const older = await createComment(kept.key, { body: "The astrolabe arrived last week." });
-  await sql(`update comments set created_at = now() - interval '10 days' where id = '${older.id}'`);
+  // The search copies a comment's time from its row when the search items worker reads it, and
+  // an update of created_at alone queues no read, so the update also names edited_at, which does.
+  await sql(
+    `update comments set created_at = now() - interval '10 days', edited_at = edited_at where id = '${older.id}'`
+  );
+  // The five comments are the rows `astrolabe` finds, so each is searchable before the row types
+  // it, and the copy of the older one holds its older time before the date chip narrows by it.
+  for (const comment of [ready, kernel, retired, polished, older]) {
+    await searchable("astrolabe", "comment", comment.id);
+  }
+  await expect
+    .poll(() =>
+      sql(
+        `select count(*) from search_items
+         where kind = 'comment' and id = '${older.id}' and written_at < now() - interval '9 days'`
+      )
+    )
+    .toBe("1");
   // The chip's words are the reader's own: this context reads dates as `3 November`.
   const context = await asUser(browser, "alice", { locale: "en-GB", timezoneId: "UTC" });
   const since = threeDaysBack();
@@ -144,16 +206,20 @@ test("each chip narrows the same list and reads back in the words the person cho
   try {
     const page = await context.newPage();
     await page.goto("/");
+    // Wait for the authenticated Inbox title so the global `/` listener is attached.
+    await expect(page).toHaveTitle("Inbox · Dispatch");
     await openSearch(page);
     const dialog = page.getByRole("dialog", { name: "Search" });
     const search = page.getByRole("combobox", { name: "Search" });
     const options = dialog.getByRole("option");
-    // The chips stand in the bar's own control row, beside the box the words are typed in.
-    const chips = controlRow(dialog);
+    // The chips stand in the bar's own control bar, beside the box the words are typed in, as
+    // many as its line has room for and the rest behind one `+N more`; the Filter panel lists
+    // every one at its top, with its remove control, whatever the line holds (R8).
+    const bar = controlRow(dialog);
 
-    // The row the four chips are added from, before any of them is used: a bar without it
+    // The bar the four chips are added from, before any of them is used: a bar without it
     // fails here rather than at a click on a control that does not exist.
-    await expect(chips).toBeVisible();
+    await expect(bar).toBeVisible();
     await search.fill("astrolabe");
     await expect(options).toHaveCount(5);
 
@@ -183,16 +249,18 @@ test("each chip narrows the same list and reads back in the words the person cho
     await expect(options.first()).toContainText("case is ready");
 
     // Each chip says what it narrowed by in the words it was chosen with, and none of them was
-    // written into the words the person typed.
-    await expect(chips).toContainText("Project INFRA");
-    await expect(chips).toContainText("Status Todo");
-    await expect(chips).toContainText("Author alice");
-    await expect(chips).toContainText(`Updated since ${since.text}`);
-    await expect(chips).not.toContainText("project:INFRA");
+    // written into the words the person typed. The panel, still open, lists them all at its top.
+    const chips = narrow.getByRole("button", { name: REMOVE_CHIP });
+    await expect(chips).toHaveCount(4);
+    await expect(chips.filter({ hasText: "Project INFRA" })).toHaveCount(1);
+    await expect(chips.filter({ hasText: "Status Todo" })).toHaveCount(1);
+    await expect(chips.filter({ hasText: "Author alice" })).toHaveCount(1);
+    await expect(chips.filter({ hasText: `Updated since ${since.text}` })).toHaveCount(1);
+    await expect(chips.filter({ hasText: "project:INFRA" })).toHaveCount(0);
     await expect(search).toHaveValue("astrolabe");
 
     // A chip comes off on its own, and the rows it was holding back come back.
-    await dialog.getByRole("button", { name: "Remove Author alice filter" }).click();
+    await narrow.getByRole("button", { name: "Remove Author alice filter" }).click();
     await expect(options).toHaveCount(2);
     await expect((await openFilterPanel(page, dialog)).getByLabel("Author")).toBeVisible();
   } finally {

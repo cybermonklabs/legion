@@ -27,7 +27,7 @@ func TestTheRouteCountsKeepTheirReaders(t *testing.T) {
 		{route: name, status: 200, latency: 5 * time.Millisecond},
 		{route: name, status: 503, latency: 8 * time.Millisecond},
 		{route: name, transport: true, latency: 4 * time.Millisecond},
-	}, map[string]routeArrivals{name: {scheduled: 4, dropped: 1}}, 2, 2)
+	}, 1, map[string]routeSchedule{name: {scheduled: 4, dropped: 1}}, 2, 2)
 	b, err := json.Marshal(summary{Requests: counts})
 	if err != nil {
 		t.Fatal(err)
@@ -37,7 +37,7 @@ func TestTheRouteCountsKeepTheirReaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := current.Requests.Routes[name]
-	if got.Scheduled != 4 || got.Dropped != 1 || got.Answered != 2 || got.TransportErrors != 1 {
+	if got.Scheduled != 4 || got.DroppedInflightCap != 1 || got.Answered != 2 || got.TransportErrors != 1 {
 		t.Fatalf("route counters: %+v", got)
 	}
 	table := func(s summary) string {
