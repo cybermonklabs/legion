@@ -507,6 +507,49 @@ test("unknown outcome: a reply a reload interrupted after its request went out s
   }
 });
 
+// The build before this one sent a reply trimmed, so a reply it kept carries the reader's draft
+// trimmed. A reload of this build that lands its Retry lets the draft go all the same: the draft
+// and the text sent are each read without whitespace at their ends.
+test("a reply the build before kept, which it sent trimmed, lets its draft go once its Retry lands", async () => {
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const before = signedInClient();
+  const first = render(replyPage(before));
+  const draft = "Shipped on Friday.\n";
+  let key = "";
+  let kept: Record<string, unknown> = {};
+  try {
+    await pressReply(first, draft);
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    key = posted.mock.calls[0]?.[2].key ?? "";
+    const own = keptWriteOf(key);
+    const request = own.request as { body: CreateCommentInput };
+    kept = { ...own, request: { ...request, body: { ...request.body, body: draft.trim() } } };
+  } finally {
+    first.unmount();
+    writesOf(before).clear();
+  }
+
+  const { client, writes } = reloadWith(key, kept);
+  const second = render(replyPage(client));
+  try {
+    const note = await screen.findByText(S3_REPLY);
+    const field = screen.getByRole("textbox", { name: "Reply" }) as HTMLTextAreaElement;
+    expect(field.value).toBe(draft);
+    const landed = Promise.withResolvers<Comment>();
+    posted.mockImplementation(() => landed.promise);
+    await userEvent
+      .setup()
+      .click(within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
+    expect(posted.mock.calls[1]?.[1]).toEqual({ ask_id: "ask-1", body: draft.trim() });
+    await act(async () => landed.resolve({ ...reply, body: draft.trim() }));
+    await waitFor(() => expect(field.value).toBe(""));
+  } finally {
+    second.unmount();
+    writes.clear();
+  }
+});
+
 // A kept reply the composer made again is the composer's own send in all but name while it is
 // out: the field is held (read-only, `aria-disabled`, never `disabled`, as for the composer's own
 // send) and Reply says Replying… and takes no press, so the same words never go out a second time

@@ -53,9 +53,11 @@ export const REPLY_DRAFTS: DraftKind<ReplyDraft> = {
  */
 const store = draftStore("reply", REPLY_DRAFTS);
 
-/** Drops an ask's draft once its reply is sent, only while its text is still the text sent. */
+/** Drops an ask's draft once its reply is sent, only while its text is still the text sent. Both
+ *  are read without whitespace at their ends: the build before this one sent a reply trimmed, so
+ *  a reply it kept that lands from a reload of this one carries the draft trimmed. */
 export function clearReplyDraft(askId: string, sent: string): void {
-  if (store.read(askId).text === sent) store.set(askId, EMPTY_REPLY_DRAFT);
+  if (store.read(askId).text.trim() === sent.trim()) store.set(askId, EMPTY_REPLY_DRAFT);
 }
 
 /**

@@ -69,6 +69,7 @@ import {
   sendAttempt,
   sendKind,
   sendMethod,
+  sentBody,
   unedited,
 } from "./send-request";
 
@@ -130,9 +131,11 @@ interface KeptEditSave {
 }
 
 /** A send's request as it is kept across a reload: an edit by what it saves, not how, with what a
- *  save held to the body its editor read sends beside the body (`editSave`), and its draft as the
- *  shape an older record may still hold (`KeptDraft`). */
-type KeptSentRequest = Omit<SentRequest, "draft" | "edit"> & {
+ *  save held to the body its editor read sends beside the body (`editSave`), its draft as the
+ *  shape an older record may still hold (`KeptDraft`), and the mark of a send that goes as
+ *  written (`asWritten`), which a record of the build before this one lacks. */
+type KeptSentRequest = Omit<SentRequest, "draft" | "edit" | "trimsBody"> & {
+  readonly asWritten?: true;
   readonly draft: KeptDraft;
   readonly edit: KeptEdit | null;
   readonly editSave?: KeptEditSave;
@@ -387,6 +390,10 @@ export const keptStatement = shape.record({
 
 const keptRequest = shape.record({
   anchor: shape.optional(keptAnchor),
+  // Written on every send this build keeps, which sends an edit's body and an ask's question as
+  // written. A record without it is one the build before this one kept, which sent them trimmed,
+  // and it comes back as a send that still does (`SentRequest.trimsBody`).
+  asWritten: shape.optional(shape.oneOf(true)),
   ask: keptAsk,
   draft: keptDraft,
   edit: shape.nullable(keptEdit),
@@ -455,8 +462,10 @@ function restoredEdit(edit: KeptEdit, kept: KeptEditSave | undefined): SentEdit 
 /** `request` as it is kept across a reload: its edit by what it saves, and, for a save held to
  *  the body its editor read, its `If-Match` and its block ids beside the edit (`KeptEditSave`).
  *  An edit an older build kept is kept with neither, though its own record is never written again
- *  (`Entry.takenUpFrom`). */
-function keptRequestOf({ edit, ...request }: SentRequest): KeptSentRequest {
+ *  (`Entry.takenUpFrom`). A send of the build before this one is kept again without the mark of
+ *  one that goes as written (`asWritten`), so it stays that build's after another reload. */
+function keptRequestOf({ edit, trimsBody, ...sent }: SentRequest): KeptSentRequest {
+  const request = trimsBody === true ? sent : { ...sent, asWritten: true as const };
   if (edit === undefined) return { ...request, edit: null };
   const { base, blocks, id, ifMatch } = edit;
   const kept = { ...request, edit: { base, id } };
@@ -481,10 +490,19 @@ function keptRequestOf({ edit, ...request }: SentRequest): KeptSentRequest {
  *  composer's name itself, as it was kept. */
 const HELD_EDIT_NAME = "comment-body-save";
 
-/** A kept request as the send it belongs to makes it again (`restoredEdit`, `restoredDraft`). */
-function restoredRequest({ draft, edit, editSave, ...request }: KeptSentRequest): SentRequest {
+/** A kept request as the send it belongs to makes it again (`restoredEdit`, `restoredDraft`): one
+ *  without the mark of a send that goes as written is the build before's, and goes trimmed as that
+ *  build sent it (`SentRequest.trimsBody`). */
+function restoredRequest({
+  asWritten,
+  draft,
+  edit,
+  editSave,
+  ...request
+}: KeptSentRequest): SentRequest {
   return {
     ...request,
+    ...(asWritten === true ? {} : { trimsBody: true as const }),
     draft: restoredDraft(draft),
     edit: edit === null ? undefined : restoredEdit(edit, editSave),
   };
@@ -971,9 +989,10 @@ export class HeldSends {
     }
     const method = sendMethod(request);
     const { edit, owner } = request;
-    const body = request.draft.body;
     const save =
-      edit?.ifMatch === undefined ? undefined : { edit, request: commentEditRequest(edit, body) };
+      edit?.ifMatch === undefined
+        ? undefined
+        : { edit, request: commentEditRequest(edit, sentBody(request)) };
     this.#writes
       .run({
         detail: {
@@ -998,7 +1017,7 @@ export class HeldSends {
             ? `session:${owner.sessionId}`
             : undefined,
         ...(save !== undefined
-          ? { request: save.request, write: editAttempt(save.edit, save.request, body) }
+          ? { request: save.request, write: editAttempt(save.edit, save.request, request) }
           : wire === undefined
             ? { method, write: sendAttempt(request) }
             : { request: wire }),

@@ -934,7 +934,7 @@ export function MentionComposer({
       edit !== undefined &&
       held.status === "refused" &&
       offeredBesideComment(held.request, held.refusal)
-        ? offerRefused(held.draft.draft)
+        ? offerRefused(held.draft.draft, held.request)
         : replaceDraft(held.draft.draft),
   });
   const inInbox = outgoing.inboxThreadId !== undefined;

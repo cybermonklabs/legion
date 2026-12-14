@@ -423,6 +423,132 @@ test("a comment edit's save sends its text as written", async () => {
   }
 });
 
+/** An edit's text with whitespace at both ends, which the build before this one saved trimmed. */
+const WRITTEN = "  \nAlpha\n\nBeta \n\n";
+
+/** `editSend` under `sendKey`, saving `WRITTEN` with the ids its press carried at `blocks`. */
+function writtenSend(sendKey: string, blocks: SentEdit["blocks"]): SentRequest {
+  const { edit } = editSend;
+  if (edit === undefined) throw new Error("expected the edit editSend saves");
+  return {
+    ...editSend,
+    draft: { body: WRITTEN, replacement: "" },
+    edit: { ...edit, blocks },
+    sendKey,
+  };
+}
+
+/** Writes the send `tab` keeps under `key` again as the build before this one kept it: without
+ *  the mark of a send that goes as written (`asWritten`), which that build never wrote. */
+function keptByTheBuildBefore(tab: KeptTab, key: string): void {
+  const kept = tab.kept(key) as { detail: { request: Record<string, unknown> } };
+  const { asWritten: _mark, ...request } = kept.detail.request;
+  tab.storage.setItem(
+    `dispatch.write:${key}`,
+    JSON.stringify({ ...kept, detail: { ...kept.detail, request } })
+  );
+}
+
+/** The mark of a send that goes as written on the send `tab` keeps under `key`, if any. */
+function markOf(tab: KeptTab, key: string): unknown {
+  // The record as this build's keep writes it (`keptComposerSend`).
+  const kept = tab.kept(key) as { detail: { request: { asWritten?: unknown } } };
+  return kept.detail.request.asWritten;
+}
+
+// The build before this one saved an edit's text trimmed, and measured the ids its save carried in
+// that trimmed text. Its record lacks the mark this build writes on each send it keeps, so a
+// reload makes its save again as that build made it, trimmed with the ids it kept, and keeps its
+// record again without the mark. A save this build kept goes again as written.
+test("a reload makes a save the build before kept again trimmed with the ids it kept, and one this build kept as written", async () => {
+  const tab = keptTab();
+  const saveCommentBody = spyOn(api, "saveCommentBody").mockReturnValue(
+    Promise.withResolvers<never>().promise
+  );
+  const sends = {
+    // Alpha and Beta's starts in the text trimmed, and in the text as written.
+    "send-before": writtenSend("send-before", [
+      { from: 0, id: "b1" },
+      { from: 7, id: "b2" },
+    ]),
+    "send-this": writtenSend("send-this", [
+      { from: 3, id: "b1" },
+      { from: 10, id: "b2" },
+    ]),
+  };
+  try {
+    const pressed = heldOf(tab).held;
+    for (const [sendKey, sent] of Object.entries(sends)) {
+      pressed.send(["comment-composer", sendKey], sent);
+    }
+    await settle();
+    keptByTheBuildBefore(tab, "send-before");
+    saveCommentBody.mockReset();
+    // Refused, so the take-up keeps each record again.
+    saveCommentBody.mockRejectedValue(new ApiError(422, { code: "INVALID", error: "no" }));
+    heldOf(tab).writes.resume("alice");
+    await settle();
+    expect({
+      marks: { "send-before": markOf(tab, "send-before"), "send-this": markOf(tab, "send-this") },
+      saves: saveCommentBody.mock.calls.map(([made]) => made),
+    }).toEqual({
+      marks: { "send-before": undefined, "send-this": true },
+      saves: [
+        commentBodyRequest(
+          "comment-1",
+          { blocks: sends["send-before"].edit?.blocks, body: WRITTEN.trim() },
+          READ_ETAG
+        ),
+        commentBodyRequest(
+          "comment-1",
+          { blocks: sends["send-this"].edit?.blocks, body: WRITTEN },
+          READ_ETAG
+        ),
+      ],
+    });
+  } finally {
+    saveCommentBody.mockRestore();
+    tab.close();
+  }
+});
+
+// A save that landed and lost its answer meets the revision it wrote on its next attempt, which
+// Dispatch refuses 409, and the read that follows tells its own landing from another save's. The
+// build before this one saved the text trimmed, so a reload of its record reads the trimmed text
+// as that save, which ends as made. A record this build kept of the same text saved it as
+// written, so the trimmed text is another save's, and the save is refused.
+test("a 409 on a save the build before kept reads the trimmed text it saved as that save, and on one this build kept as another's", async () => {
+  const tab = keptTab();
+  const saveCommentBody = spyOn(api, "saveCommentBody").mockReturnValue(
+    Promise.withResolvers<never>().promise
+  );
+  const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue(bodyRead(WRITTEN.trim()));
+  try {
+    const pressed = heldOf(tab).held;
+    for (const sendKey of ["send-before", "send-this"]) {
+      pressed.send(["comment-composer", sendKey], writtenSend(sendKey, undefined));
+    }
+    await settle();
+    keptByTheBuildBefore(tab, "send-before");
+    saveCommentBody.mockRejectedValue(
+      new ApiError(409, { code: "PRECONDITION_FAILED", error: "the comment changed" })
+    );
+    const page = heldOf(tab);
+    const outcomes: Record<string, string> = {};
+    const stop = page.held.onOutcome((outcome) => {
+      outcomes[outcome.send.request.sendKey] = outcome.kind;
+    });
+    page.writes.resume("alice");
+    await settle();
+    stop();
+    expect(outcomes).toEqual({ "send-before": "landed", "send-this": "refused" });
+  } finally {
+    getCommentBody.mockRestore();
+    saveCommentBody.mockRestore();
+    tab.close();
+  }
+});
+
 /** A kept edit as the build before every save carried a revision reads it (git c3c2dfd1), and
  *  so as a page of a build that saved edits over `PATCH /api/v1/comments/{id}` loaded over this
  *  tab - a rollback, or that build's assets still cached - reads it: the comment's id alone, or
@@ -804,6 +930,7 @@ test("a kept save of an edit is kept as a write the build before lists in its Pe
           draft: { ask, draft },
           mutationKey: ["comment-body-save", "comment-composer", "comment-1"],
           request: {
+            asWritten: true,
             ask,
             draft,
             edit: { base: "Alpha", id: "comment-1" },
