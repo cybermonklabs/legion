@@ -36,6 +36,9 @@ func (*Engine) Reads() uint64 { return 0 }
 // Calls is 0: a build without cgo sends no call.
 func (*Engine) Calls() uint64 { return 0 }
 
+// FillYoungGenerationForTest answers ErrUnavailable.
+func (*Engine) FillYoungGenerationForTest(int) error { return ErrUnavailable }
+
 func (*Engine) ReadGeneration() (int, error) { return 0, ErrUnavailable }
 
 // Write answers ErrUnavailable.

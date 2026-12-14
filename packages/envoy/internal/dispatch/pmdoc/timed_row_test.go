@@ -8,6 +8,7 @@ package pmdoc
 import (
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"runtime/debug"
 	"strings"
@@ -178,6 +179,23 @@ const engineCostSamples = 3
 // one call, and the least of a few calls at the smaller size can miss a collection that every call
 // at the larger size holds. gVisor's 10 ms clock steps already make windows this long.
 const engineCostWindow = 500 * time.Millisecond
+
+// engineYoungGeneration is the young generation an engine isolate grows to under the default heap
+// limit: V8's --trace-gc-verbose reports a 32 MiB new space. Identical calls repeated at one size
+// put the collector at the same point in every call, so a window would carry the cost of that one
+// point, cheap or dear, rather than each call's expected share. So before each timed call the
+// window fills the young generation by an amount drawn from a sequence with a fixed seed
+// (engineFillSeed), the same in every run, outside the call's time (cputest.MeasureThreadEach);
+// a collection that starts inside a call stays in that call's time. A window of at most
+// engineFillCalls calls draws each fill from the whole young generation. A longer window, whose
+// calls each allocate less, draws from a share of it that keeps its fills together near
+// engineFillCalls halves of the young generation, while the calls' own allocation carries the
+// fill level around it.
+const (
+	engineYoungGeneration = 32 << 20
+	engineFillCalls       = 16
+	engineFillSeed        = 0x5eed
+)
 
 // engineCostRows holds each engine cost row's leaves, which its child finds by shape and
 // operation. Each leaf's operation calls the editor's engine through the server's adapter.
@@ -356,37 +374,52 @@ func engineCostSeries(t *testing.T, leaf countedShape, control bool) string {
 }
 
 // engineCPU is the thread CPU time of size/step runs of the leaf's operation on its input of size
-// units, one run where step is size, and the elapsed time of the same runs in the window
-// cputest.MeasureThreadFor kept, which lasts at least engineCostWindow. It answers the refusal of
-// the operation's own bound where one run met it. Where the operation reads, each measured call
-// must have made an engine read.
+// units, one run where step is size, and the elapsed time of the same runs, in the window
+// cputest.MeasureThreadEach kept: at least engineCostWindow, each call timed apart, with the young
+// generation filled before each call as engineYoungGeneration says. It answers the refusal of the
+// operation's own bound where one run met it. Where the operation reads, each measured call must
+// have made an engine read.
 func engineCPU(t *testing.T, leaf countedShape, size, step int, reads bool) (time.Duration, time.Duration, error) {
 	t.Helper()
+	e, err := engine()
+	if err != nil {
+		t.Fatal(err)
+	}
 	var capped error
 	executed := 0
-	var elapsed time.Duration
+	var wall time.Duration
+	windowRuns := 0
+	var fills *rand.Rand
 	before := engineReads(t)
-	cpu := cputest.MeasureThreadFor(engineCostWindow, func(runs int) func() {
-		var calls []func() countedResult
-		for range runs * (size / step) {
+	cpu := cputest.MeasureThreadEach(engineCostWindow, func(runs int) []func() {
+		wall, windowRuns = 0, runs
+		fills = rand.New(rand.NewPCG(engineFillSeed, engineFillSeed))
+		calls := make([]func(), runs*(size/step))
+		for index := range calls {
 			_, _, call := leaf.prepare(t, size)
-			calls = append(calls, call)
-		}
-		return func() {
-			start := time.Now()
-			for _, call := range calls {
+			calls[index] = func() {
+				start := time.Now()
 				if result := call(); result.capped != nil {
 					capped = result.capped
 				}
+				wall += time.Since(start)
 				executed++
 			}
-			elapsed = time.Since(start) / time.Duration(runs)
+		}
+		return calls
+	}, func(calls, _ int) {
+		spread := engineYoungGeneration
+		if calls > engineFillCalls {
+			spread = engineYoungGeneration * engineFillCalls / calls
+		}
+		if err := e.FillYoungGenerationForTest(int(fills.Float64() * float64(spread))); err != nil {
+			t.Fatal(err)
 		}
 	})
 	if got := engineReads(t) - before; reads && got < uint64(executed) {
 		t.Fatalf("%s at %d units: %d measured calls made %d engine reads, want at least one each", leaf.name, size, executed, got)
 	}
-	return cpu, elapsed, capped
+	return cpu, wall / time.Duration(windowRuns), capped
 }
 
 // checkEnginePerUnitBounds measures leaf across its two recorded sizes in this isolated child
