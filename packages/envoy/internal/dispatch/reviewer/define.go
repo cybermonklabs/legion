@@ -37,7 +37,7 @@ var ErrNoWords = errors.New("reviewer: define names no words")
 // Defined then still carries the calls made. A reply with an item whose words or meaning is empty
 // or white space alone defines nothing: it is FaultMalformed, and none of its definitions is kept.
 // Unlike a reply that defines none of the words, it is not asked again, so a Define asks its model
-// once for an answer the model gave.
+// once for such a reply.
 func Define(ctx context.Context, m Model, rules []RuleSet, record Record, words []string, answer Answer) (Defined, error) {
 	selected := make([]string, 0, len(words))
 	for _, word := range words {

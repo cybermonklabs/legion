@@ -199,8 +199,8 @@ export function useAskCardKeys(
     },
     {
       // The popover takes Escape before this registry hears it (`DefinePopover`), so this line
-      // is the help's for that key. As a fallback it is never a second binding of the press that
-      // the Inbox's own Escape back to the row takes.
+      // is the help's for that key. `fallback` keeps it out of `conflicts()` in the Inbox's drawer,
+      // whose dialog scope also holds the drawer's Escape back to the row.
       effect: "moves nothing",
       fallback: true,
       id: "close-definition",
