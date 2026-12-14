@@ -2,9 +2,11 @@ package leancodec
 
 import (
 	"math"
+	"math/bits"
 	"math/rand/v2"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -111,27 +113,51 @@ func TestCodecAgreesWithLean(t *testing.T) {
 	}
 }
 
-// A Go writer and reader of Open that agree with each other and swap Kind and Subject: only the
-// marks tell them from the copy, and the round trip names the first value.
+// Go writers and readers that agree with each other and differ from the copy: only the marks tell
+// them from it, and the round trip names the first value.
 func TestCodecAgreesWithLean_PlantedFault(t *testing.T) {
 	linked(t)
-	put := func(w *Writer, o core.Open) {
-		o.Kind, o.Subject = o.Subject, o.Kind
-		PutOpen(w, o)
-	}
-	get := func(r *Reader) core.Open {
-		o := GetOpen(r)
-		o.Kind, o.Subject = o.Subject, o.Kind
-		return o
-	}
-	opens := []core.Open{{Kind: "step", Subject: "T1", Episode: 4, Owner: "arch", WorkLimit: core.DeliverBound}}
-	err := RoundTrip(leancopy.Copy, kindOpen, opens, put, get, MarkOpen)
-	if err == nil {
-		t.Fatal("the round trip passed an Open writer and reader that swap Kind and Subject")
-	}
-	if want := "value 0 of type 5"; !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "Kind:step#2") {
-		t.Fatalf("the round trip failed as %q, want it to name %q and the swapped field", err, want)
-	}
+	t.Run("swapped_fields", func(t *testing.T) {
+		put := func(w *Writer, o core.Open) {
+			o.Kind, o.Subject = o.Subject, o.Kind
+			PutOpen(w, o)
+		}
+		get := func(r *Reader) core.Open {
+			o := GetOpen(r)
+			o.Kind, o.Subject = o.Subject, o.Kind
+			return o
+		}
+		opens := []core.Open{{Kind: "step", Subject: "T1", Episode: 4, Owner: "arch", WorkLimit: core.DeliverBound}}
+		err := RoundTrip(leancopy.Copy, kindOpen, opens, put, get, MarkOpen)
+		if err == nil || !strings.Contains(err.Error(), "value 0 of type 5") || !strings.Contains(err.Error(), "Kind:step#3") {
+			t.Fatalf("the round trip answered %v, want a failure naming value 0 and the swapped Kind", err)
+		}
+	})
+	t.Run("reversed_list", func(t *testing.T) {
+		put := func(w *Writer, xs []int64) {
+			xs = slices.Clone(xs)
+			slices.Reverse(xs)
+			List(w, xs, (*Writer).Int64)
+		}
+		get := func(r *Reader) []int64 {
+			xs := ReadList(r, (*Reader).Int64)
+			slices.Reverse(xs)
+			return xs
+		}
+		err := RoundTrip(leancopy.Copy, kindInt64s, [][]int64{{17, 29}}, put, get, markList(MarkInt64))
+		if err == nil || !strings.Contains(err.Error(), "value 0 of type 3") {
+			t.Fatalf("the round trip answered %v, want a failure naming value 0", err)
+		}
+	})
+	t.Run("big_endian_int64", func(t *testing.T) {
+		swap := func(v int64) int64 { return int64(bits.ReverseBytes64(uint64(v))) }
+		put := func(w *Writer, v int64) { w.Int64(swap(v)) }
+		get := func(r *Reader) int64 { return swap(r.Int64()) }
+		err := RoundTrip(leancopy.Copy, kindInt64, []int64{258}, put, get, MarkInt64)
+		if err == nil || !strings.Contains(err.Error(), "value 0 of type 0") {
+			t.Fatalf("the round trip answered %v, want a failure naming value 0", err)
+		}
+	})
 }
 
 func TestLeanRefusesInvalidUTF8(t *testing.T) {
