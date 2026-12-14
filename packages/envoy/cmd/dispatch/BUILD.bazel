@@ -257,6 +257,7 @@ go_test(
         "identifier_refusals_r4_native_e2e_test.go",
         "identifier_refusals_r4_native_github_e2e_test.go",
         "identifier_refusals_r4_native_outputs_e2e_test.go",
+        "identifier_refusals_r4_native_reply_e2e_test.go",
         "identifier_refusals_r4_nats_e2e_test.go",
         "identifier_refusals_r4_prepared_arch_e2e_test.go",
         "identifier_refusals_r4_prepared_arch_failure_e2e_test.go",

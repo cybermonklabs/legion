@@ -3,13 +3,16 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -204,9 +207,11 @@ func fieldRowBuildFollowerPath(t *testing.T, env *identifierCaseEnv, entry ident
 		ExpectedWarningField: "session_id",
 		AfterComparison:      fieldRowBindDynamicResponse,
 	}
-	if entry.Version == 1 && slices.ContainsFunc(entry.Compat, func(c identifierInventoryCompat) bool { return c.Form == form }) {
+	if entry.Version == 1 && !fieldRowV1AwaitsV2(t, entry.Method, entry.Pattern) &&
+		slices.ContainsFunc(entry.Compat, func(c identifierInventoryCompat) bool { return c.Form == form }) {
 		// A v1 refusal whose path value holds a lone CR answers the route's unfilled successor Link
-		// (api/v1_successor.go successorWriter, unfilledFor) where B fills it with the value.
+		// (api/v1_successor.go successorWriter, unfilledFor) where B fills it with the value. A route
+		// that awaits its /api/v2 route names no successor, so B and H both link GET /api/v2.
 		req.R4Permissions = append(req.R4Permissions, identifierR4TransformPermission("header:Link", r4PermittedTransform{
 			RuleID: "R4/unfilled-successor-link", Kind: r4TransformUnfilledSuccessorLink,
 			Expected: `</api/v2>; rel="successor-version"; title="` + entry.Method + " " + strings.Replace(entry.Pattern, "/api/v1/", "/api/v2/", 1) + `"`,
@@ -245,6 +250,34 @@ func fieldRowBuildFollowerPath(t *testing.T, env *identifierCaseEnv, entry ident
 		}
 	}
 	return req
+}
+
+// fieldRowAwaitingV2 is the routes of internal/dispatch/api's v1-awaiting-v2-routes.txt, which
+// TestAwaitingV2RoutesMatchTheAwaitingList holds to the route files that name no Successor.
+var fieldRowAwaitingV2 = sync.OnceValues(func() (map[string]bool, error) {
+	file, err := os.Open("../../internal/dispatch/api/testdata/v1-awaiting-v2-routes.txt")
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	routes := map[string]bool{}
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		line, _, _ := strings.Cut(scanner.Text(), "#")
+		if route := strings.Join(strings.Fields(line), " "); route != "" {
+			routes[route] = true
+		}
+	}
+	return routes, scanner.Err()
+})
+
+func fieldRowV1AwaitsV2(t *testing.T, method, pattern string) bool {
+	t.Helper()
+	routes, err := fieldRowAwaitingV2()
+	if err != nil {
+		t.Fatalf("read the routes that await /api/v2: %v", err)
+	}
+	return routes[method+" "+pattern]
 }
 
 func fieldRowBuildIssueLabelsCreateV2(t *testing.T, env *identifierCaseEnv, entry identifierInventoryEntry, form string) identifierBuiltRequest {
