@@ -358,9 +358,9 @@ func requireRecorded(t *testing.T, what string, recorder *httptest.ResponseRecor
 
 // notReadyRefusals is the row of a listener whose /v1 gate is closed: its NATS address refuses
 // every dial, so it opens nothing in the seconds it tries before it exits, and its /metrics
-// answers all the while.
+// answers all the while. No server answers there, so nothing is provisioned.
 func notReadyRefusals(t *testing.T, binary string, rows *refusalRows) {
-	started := listenertest.Start(t, listenertest.Options{Binary: binary, NATSURL: "nats://" + testport.Refused(t), MachineID: "refusals-not-ready", Token: listenerTestToken})
+	started := listenertest.Start(t, listenertest.Options{Binary: binary, NATSURL: "nats://" + testport.Refused(t), MachineID: "refusals-not-ready", Token: listenerTestToken, Unprovisioned: true})
 	listeningAddr(t, started.Process)
 	rows.on(t, processMetrics(started.Port))
 	rows.row(t, refusedNotReady, func(t *testing.T) map[registrationRefusal]int {
@@ -704,7 +704,9 @@ func grantRefusals(t *testing.T, binary string, rows *refusalRows) {
 		t.Fatalf("the listener's grant does not hold each of %q once: %q", sessionCreates, grant.Publish.Allow)
 	}
 	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant})
-	listener := startListenerProcess(t, binary, granted.URL(), machineID, bus.NkeySeedEnvVar+"="+seed)
+	// The listener's grant may not create the buckets it copies, so the admin provisions them.
+	listenertest.Provision(t, granted.AdminURL, nil)
+	listener := startListenerProcessAsIs(t, binary, granted.URL(), machineID, bus.NkeySeedEnvVar+"="+seed)
 	listener.waitHealthy(t)
 	rows.on(t, processMetrics(listener.port))
 	rows.row(t, refusedNoGrant, func(t *testing.T) map[registrationRefusal]int {

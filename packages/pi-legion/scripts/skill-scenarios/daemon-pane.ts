@@ -6,12 +6,13 @@
  * handoff words, its resolution of the real gh, its write of the claim's gh bundle, its rule that
  * the launcher directory leads a pane's PATH, its join and write of a system prompt, the parts of
  * a step of a role of the deployment (`stepPromptPaths`), the sentence that tells an architect
- * the roles of its deployment (`deploymentRolesLine`), the sentence of its production check
+ * the roles of its deployment (`deploymentRolesLine`), the sentence that tells it the models a role
+ * of its plan can name (`modelsFragmentCopy`), the sentence of its production check
  * (`productionCheckLine`), and its rule of an owner's launch and its read and copy of a plan
  * guidance. The program carries these because one program runs against each label's checkout of
  * the daemon module, and an older one names them otherwise or lacks them; each one's comment says
- * so. `daemon-pane_test.go` holds the step parts, the role and production check sentences, the
- * owner rule, the read, the copy and the join to the daemon's at this checkout
+ * so. `daemon-pane_test.go` holds the step parts, the role, models and production check sentences,
+ * the owner rule, the read, the copy and the join to the daemon's at this checkout
  * (`goInDaemonModule` compiles it with the program under `go test -c`).
  * `workerPane` builds a phase worker's whole pane environment over it, `composeRolePrompt` the
  * prompt a launch of any role starts with, and `composeStepPrompt` the prompt a launch of a step
@@ -109,14 +110,15 @@ export function runDaemonPane(module: string, args: readonly string[], input?: s
 
 /** The prompt a launch of `role` starts with, as the daemon in `module` composes it (daemon-pane.go
  * `prompt`): the role's parts, a blank line, then its addressing, which for an architect goes on
- * with the roles of the rig's deployment where the module's daemon has the key `roles`, for the
- * architect of a tree's root (`root`) then with the design gate steps, and for every architect ends
- * with the production check where the module's daemon has the key `production_check`, byte for
- * byte as the daemon writes the prompt file. The claim is the rig's: its issue is the root of its
- * tree, or a child under that root, in the world's repository (`RIG_WORLD`). `planGuidance` is the
- * path of a deployment's plan guidance file: an owner's prompt then ends with a blank line and
- * the daemon's copy of that file, and any other role's is unchanged; a checkout whose daemon has
- * no key `plan_guidance` refuses it. */
+ * with the roles of the rig's deployment where the module's daemon has the key `roles`, then with
+ * the models sentence of a deployment that lists none where it has the key `models`, for the
+ * architect of a tree's root then with the design gate steps, and for every architect ends with
+ * the production check where the module's daemon has the key `production_check`, byte for byte as
+ * the daemon writes the prompt file. The claim is the rig's: its issue is the root of its tree, or
+ * a child under that root, in the world's repository (`RIG_WORLD`). `planGuidance` is the path of
+ * a deployment's plan guidance file: an owner's prompt then ends with a blank line and the daemon's
+ * copy of that file, and any other role's is unchanged; a checkout whose daemon has no key
+ * `plan_guidance` refuses it. */
 export function composeRolePrompt(
   module: string,
   role: LegionRole,
