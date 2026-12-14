@@ -86,7 +86,7 @@ func TestAMergeEventEndsAHeldMergeStep(t *testing.T) {
 			apply := applyFacts(t, pool, engine)
 			if lingering {
 				apply("park-root", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
-					Status: "backlog", Title: "root", Rank: "U"})
+					Status: "icebox", Title: "root", Rank: "U"})
 			}
 			apply("merge-held", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, HeadSHA: "head-43", MergeSHA: "merge-43"})
 			writes := stepWrites(t, pool, "LEGION-209")
@@ -140,7 +140,7 @@ func TestALingerCloseEndsAMergeThatItDoesNotHandOver(t *testing.T) {
 			}
 			apply := applyFacts(t, pool, engine)
 			apply("park-root", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
-				Status: "backlog", Title: "root", Rank: "U"})
+				Status: "icebox", Title: "root", Rank: "U"})
 			if tc.closedPR {
 				apply("close-unmerged", intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 43, HeadSHA: "head-43"})
 			}
@@ -233,8 +233,8 @@ func TestAHeldIssueThatLeavesEndsItsHeldStep(t *testing.T) {
 	root := stepRoot(t, pool, phase.Held)
 	root.Hold = &record.Hold{From: phase.Testing}
 	seedAt(t, pool, root, phase.Held)
-	applyFacts(t, pool, stepEngine(nil))("backlog", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
-		Status: "backlog", Title: "root", Rank: "U"})
+	applyFacts(t, pool, stepEngine(nil))("icebox", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
+		Status: "icebox", Title: "root", Rank: "U"})
 	writes := stepWrites(t, pool, "LEGION-208")
 	if len(writes) != 1 {
 		t.Fatalf("step rows = %+v, want one end", writes)
@@ -280,8 +280,8 @@ func TestAnOperatorsTreeLeavesNoStepRecord(t *testing.T) {
 			} else {
 				seedTreeLifecycle(t, pool, root.Tree)
 			}
-			applyFacts(t, pool, stepEngine(nil))("backlog", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
-				Status: "backlog", Title: "root", Rank: "U"})
+			applyFacts(t, pool, stepEngine(nil))("icebox", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
+				Status: "icebox", Title: "root", Rank: "U"})
 			var counted int
 			if err := pool.QueryRow(t.Context(), `select count(*) from step_starts`).Scan(&counted); err != nil {
 				t.Fatalf("count the step_starts rows: %v", err)

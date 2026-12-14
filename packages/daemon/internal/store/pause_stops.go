@@ -220,25 +220,28 @@ func OpenPauseStopsTx(ctx context.Context, tx pgx.Tx, pause int64) ([]PauseStop,
 // as the stops and the issues table hold it. outOfWorkflow is record.OutOfWorkflowStatuses, which
 // the store does not restate.
 func (s *Store) PauseStoppedClaims(ctx context.Context, held Pause, outOfWorkflow []string) ([]claim.Token, error) {
-	var tokens []string
-	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `select distinct s.claim from project_pause_stops s
-			join claims c on c.token = s.claim
-			left join issues i on i.key = s.issue and i.project = s.project
-			left join issues root on root.key = i.tree
-			where s.project = $1 and (s.pause_id = $2 or s.ended_at >= $3) and s.ended_as = $4
-				and c.state = $5 and c.suspended_by = $6 and not c.step_suspended
-				and ((i.key is null and s.launch_owed) or
-					(i.status <> all($7) and i.phase <> 'done' and i.linger_until is null
-					and root.status <> all($7) and root.phase <> 'done' and root.linger_until is null))
-			order by s.claim`, held.Project, held.ID, held.Since, string(PauseStopStopped),
-			string(supervise.StateSuspended), string(supervise.SuspendedByDaemon), outOfWorkflow)
-		if err != nil {
-			return err
-		}
-		tokens, err = pgx.CollectRows(rows, pgx.RowTo[string])
-		return err
+	return ReadOnly(ctx, s.pool, "read the claims a pause stopped", func(ctx context.Context, tx pgx.Tx) ([]claim.Token, error) {
+		return PauseStoppedClaimsTx(ctx, tx, held, outOfWorkflow)
 	})
+}
+
+// PauseStoppedClaimsTx reads PauseStoppedClaims through the caller's transaction.
+func PauseStoppedClaimsTx(ctx context.Context, tx pgx.Tx, held Pause, outOfWorkflow []string) ([]claim.Token, error) {
+	rows, err := tx.Query(ctx, `select distinct s.claim from project_pause_stops s
+		join claims c on c.token = s.claim
+		left join issues i on i.key = s.issue and i.project = s.project
+		left join issues root on root.key = i.tree
+		where s.project = $1 and (s.pause_id = $2 or s.ended_at >= $3) and s.ended_as = $4
+			and c.state = $5 and c.suspended_by = $6 and not c.step_suspended
+			and ((i.key is null and s.launch_owed) or
+				(i.status <> all($7) and i.phase <> 'done' and i.linger_until is null and i.backlog_paused_at is null
+				and root.status <> all($7) and root.phase <> 'done' and root.linger_until is null and root.backlog_paused_at is null))
+		order by s.claim`, held.Project, held.ID, held.Since, string(PauseStopStopped),
+		string(supervise.StateSuspended), string(supervise.SuspendedByDaemon), outOfWorkflow)
+	if err != nil {
+		return nil, fmt.Errorf("read the claims pause %d stopped: %w", held.ID, err)
+	}
+	tokens, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return nil, fmt.Errorf("read the claims pause %d stopped: %w", held.ID, err)
 	}

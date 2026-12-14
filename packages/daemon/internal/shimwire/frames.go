@@ -1010,6 +1010,11 @@ type WorkspaceWork struct {
 	// the field off the wire, and a shim or launcher built before the field ignores it, as JSON
 	// decoding ignores a member it does not know.
 	MergedHeads []string `json:"mergedHeads,omitempty"`
+	// Save asks the role's shim to push each working copy's unsaved work to origin under the
+	// issue's saved refs before it answers (workspace.SaveWork), with the role's git credential:
+	// the save a move to backlog makes before the pod goes. A shim built before the field ignores
+	// it and answers a read, whose result does not affirm the save (WorkspaceWorkResult.Save).
+	Save bool `json:"save,omitempty"`
 }
 
 // MaxWorkspaceWorkMergedHeads is the most merged heads one WorkspaceWork carries. A hundred merged
@@ -1034,6 +1039,20 @@ type WorkspaceWorkResult struct {
 	Changed bool     `json:"changed"`
 	Commits []string `json:"commits,omitempty"`
 	Count   int      `json:"count"`
+	// Save affirms that the shim made the save WorkspaceWork.Save asked for, and Saved is each ref
+	// it pushed, at the working-copy commit it holds; a copy with nothing unsaved has none.
+	Save  bool       `json:"save,omitempty"`
+	Saved []SavedRef `json:"saved,omitempty"`
+}
+
+// MaxWorkspaceSavedRefs is the most saved refs one WorkspaceWorkResult names: one for the issue's
+// own working copy and one for each task's.
+const MaxWorkspaceSavedRefs = 100
+
+// SavedRef is one working copy's saved work on origin (workspace.SavedCopy).
+type SavedRef struct {
+	Ref    string `json:"ref"`
+	Commit string `json:"commit"`
 }
 
 // LauncherRestored is the report an earlier launcher sends, unasked, once it has restored a
@@ -1380,13 +1399,38 @@ func (f WorkspaceWorkResult) Validate() error {
 		return fmt.Errorf("%w: workspace-work-result lists %d commits, limit %d", ErrMalformedFrame, len(f.Commits), MaxWorkspaceWorkCommits)
 	case f.Count < len(f.Commits):
 		return fmt.Errorf("%w: workspace-work-result counts %d commits and lists %d", ErrMalformedFrame, f.Count, len(f.Commits))
+	case f.Save && !f.OK:
+		return fmt.Errorf("%w: workspace-work-result refuses and says it saved", ErrMalformedFrame)
+	case len(f.Saved) > 0 && !f.Save:
+		return fmt.Errorf("%w: workspace-work-result names saved refs and no save", ErrMalformedFrame)
+	case len(f.Saved) > MaxWorkspaceSavedRefs:
+		return fmt.Errorf("%w: workspace-work-result names %d saved refs, limit %d", ErrMalformedFrame, len(f.Saved), MaxWorkspaceSavedRefs)
 	}
 	for i, commit := range f.Commits {
 		if !commitIDShape.MatchString(commit) {
 			return fmt.Errorf("%w: workspace-work-result commit %d, %q, is not a commit id", ErrMalformedFrame, i, cutForError(commit))
 		}
 	}
+	for i, saved := range f.Saved {
+		if !savedRefOfItsIssue(saved.Ref) || !commitIDShape.MatchString(saved.Commit) {
+			return fmt.Errorf("%w: workspace-work-result saved ref %d, %q at %q, is not a working copy's saved ref at a commit id", ErrMalformedFrame, i, cutForError(saved.Ref), cutForError(saved.Commit))
+		}
+	}
 	return nil
+}
+
+// savedRefShape is refs/heads/legion-saved/<KEY>/<working copy's name> (workspace.SavedRef).
+var savedRefShape = regexp.MustCompile(`^refs/heads/legion-saved/([A-Z][A-Z0-9]*-[0-9]+)/([a-z0-9-]+(?:\.[a-z0-9][a-z0-9-]*)*)$`)
+
+// savedRefOfItsIssue is whether ref is a saved ref whose working copy is its issue's own or one of
+// its tasks': the name Location gives the key lower-cased, alone or before a dot.
+func savedRefOfItsIssue(ref string) bool {
+	parts := savedRefShape.FindStringSubmatch(ref)
+	if parts == nil {
+		return false
+	}
+	key := strings.ToLower(parts[1])
+	return parts[2] == key || strings.HasPrefix(parts[2], key+".")
 }
 
 // commitIDShape is a commit id as jj prints one for a git repository: 40 lowercase hexadecimal

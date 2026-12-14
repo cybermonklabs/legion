@@ -138,7 +138,7 @@ func TestAMembersMergeRunsOnThroughARootReadmittedAcrossARollback(t *testing.T) 
 	move(t, pool, engine, "LEGION-209", TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
 	apply := applyFacts(t, pool, engine)
 	apply("park-root", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
-		Status: "backlog", Title: "root", Rank: "U"})
+		Status: "icebox", Title: "root", Rank: "U"})
 	writes := stepWrites(t, pool, "LEGION-209")
 	if len(writes) != 2 || !isStart(writes[1]) || writes[1].Kind != "merge" {
 		t.Fatalf("the member's writes before the rollback = %+v, want the retro's end and the merge's start, open", writes)

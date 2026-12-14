@@ -157,8 +157,9 @@ type Config struct {
 	// head, named by its repository and its number (PullRequestKey): a fact that leaves a review
 	// round waiting on GitHub's answer, which is what moves an approved issue on to its task's next
 	// step; a technical review recorded on a confirmed conflicting head; a CI settlement of the head
-	// that settlementRedecidesConflict owes a read for; or a head move of an issue still in the
-	// workflow. Nil asks for none, which is the API-only daemon and a test that drives the reads
+	// that readDecidesConflict owes a read for; a head move of an issue still in the workflow; or
+	// the restart of a stopped task whose place the read decides a conflict at (readConflictAgain).
+	// Nil asks for none, which is the API-only daemon and a test that drives the reads
 	// itself.
 	ReadMergeState func(pr PullRequestKey)
 	// ReadBaseMergeStates is asked, on the commit of a push to base of repo (basePush), to read
@@ -495,7 +496,7 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.DaemonBooted:
 		return e.booted(ctx, tx, fact)
 	case intake.ProjectResumed:
-		return e.projectResumed(ctx, tx)
+		return e.projectResumed(ctx, tx, fact)
 	case intake.OwnersAcceptanceRepair:
 		return intake.Result{}, e.ownersAcceptanceRepair(ctx, tx)
 	case intake.CheckReport:
@@ -518,6 +519,12 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.waitNews(ctx, tx, fact)
 	case intake.WaitDue:
 		return e.waitDue(ctx, tx, fact)
+	case intake.BacklogSaved:
+		return e.backlogSaved(ctx, tx, fact)
+	case intake.BacklogSaveFailed:
+		return e.backlogSaveFailed(ctx, tx, fact)
+	case intake.BacklogReleased:
+		return e.backlogReleased(ctx, tx, fact)
 	case intake.VolumeNearFull:
 		return e.volumeNearFull(ctx, tx, fact)
 	case intake.WorkerSilent:
@@ -775,6 +782,9 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		}
 		return intake.Result{}, e.leave(ctx, tx, *issue, fact.Status, movedBy(fact))
 	}
+	if fact.Status == "todo" && issue.Backlog != nil {
+		return intake.Result{}, e.returnFromBacklog(ctx, tx, *issue)
+	}
 	// A todo written on a held root whose tree does not linger releases the hold
 	// (releaseHeldRoot). Its test is the complement of admission's own, by construction and not
 	// by a reader's care: both ask record.Issue.Readmittable, so the two can never both fire. A
@@ -988,8 +998,8 @@ func (e *Engine) retireSupersededSetBacks(ctx context.Context, tx pgx.Tx, fact i
 // daemon re-asserts its own status through the outbox. A person's move and the daemon's own write
 // carry no session (intake.DispatchIssue.ActorSession): they are the workflow's to act on.
 //
-// One write of a session of the tree is not set back: the owning architect's done, backlog,
-// icebox or triage on a child of its tree (owningArchitectsMove). The architect decides that the
+// One write of a session of the tree is not set back: the owning architect's done, icebox or
+// triage on a child of its tree (owningArchitectsMove). The architect decides that the
 // work of a child is done, folded into another issue or no longer needed, and the child's status
 // in Dispatch is the one field that records that decision (dispatch://INFRA-3178). For that write
 // the function answers that it did not handle it, so dispatchIssue takes the move as it takes a
@@ -1049,6 +1059,9 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 	if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(issue.Status, fact.Status, fact.Seq)); err != nil {
 		return false, err
 	}
+	if agent && fact.Status == record.BacklogStatus {
+		return true, e.notice(ctx, tx, issue.Key, backlogRefused(issue, fact.ActorSession))
+	}
 	if agent {
 		return true, nil
 	}
@@ -1059,7 +1072,8 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 // owningArchitectsMove says whether fact, the write of a session that holds a claim in issue's
 // tree, is the owning architect's move of issue out of the workflow, which sessionStatusWrite does
 // not set back. Four conditions make it one:
-//   - The status is done, backlog, icebox or triage (record.OutOfWorkflow).
+//   - The status is done, icebox or triage (record.OutOfWorkflow). A backlog pauses the work,
+//     which only a person or the project controller does (backlogRefused).
 //   - The issue is not the tree root, which leaves the workflow only by the architect's sign-off
 //     or close_root.
 //   - A done is of a child whose current generation's work has not merged: a merged child closes
@@ -1070,7 +1084,7 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 //
 // A move that stands writes its own log line, which names the architect's issue.
 func (e *Engine) owningArchitectsMove(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
-	if !record.OutOfWorkflow(fact.Status) || claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if !record.OutOfWorkflow(fact.Status) || fact.Status == record.BacklogStatus || claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return false, nil
 	}
 	if fact.Status == record.DoneStatus {

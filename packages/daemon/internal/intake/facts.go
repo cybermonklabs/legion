@@ -1225,10 +1225,11 @@ func (OwedPass) namedIssue() (string, bool) { return "", false }
 // nothing; the resume's notice tells the controller of that capacity. Where the pass fails, the
 // next pass the rule runs promotes the line, and any other fact that writes nothing runs none.
 //
-// It carries nothing, as EntrySweep carries nothing: the pass reads the whole project. Its event
-// is keyed on the pause the resume ended (internal/daemon's applyResumePass), so a resume applies
-// its pass once.
-type ProjectResumed struct{}
+// Pause names the ended pause whose stopped claims the workflow may start. Its event is keyed on
+// that pause (internal/daemon's applyResumePass), so a resume applies its pass once.
+type ProjectResumed struct {
+	Pause int64
+}
 
 func (ProjectResumed) namedIssue() (string, bool) { return "", false }
 

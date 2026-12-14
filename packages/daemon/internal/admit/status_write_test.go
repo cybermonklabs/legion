@@ -44,7 +44,7 @@ const (
 // another tree's agent, or one outside Legion that took the issue for its own — cannot end or park
 // the tree either: the daemon re-asserts its status, and the tree's architect is told who wrote what.
 // The tree's own architect is a session of the tree too. A root leaves the workflow only by the
-// architect's sign-off or close_root, so its done or backlog on its own root is set back as well.
+// architect's sign-off or close_root, so its done or icebox on its own root is set back as well.
 func TestWhoseStatusWriteTakesARunningRootOutOfTheWorkflow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -55,13 +55,12 @@ func TestWhoseStatusWriteTakesARunningRootOutOfTheWorkflow(t *testing.T) {
 	}{
 		{name: "the tree's implementer closes it", actor: "ses-impl", status: "done", outcome: setBack},
 		{name: "the tree's architect closes it", actor: "ses-arch", status: "done", outcome: setBack},
-		{name: "the tree's architect moves it to backlog", actor: "ses-arch", status: "backlog", outcome: setBack},
+		{name: "the tree's architect ices it", actor: "ses-arch", status: "icebox", outcome: setBack},
 		{name: "another tree's session closes it", actor: "ses-other", status: "done", outcome: setBackAndTold},
 		{name: "a session outside Legion closes it", actor: "ses-outsider", status: "done", outcome: setBackAndTold},
 		{name: "a session outside Legion parks it", actor: "ses-outsider", status: "backlog", outcome: setBackAndTold},
 		{name: "a session outside Legion ices it", actor: "ses-outsider", status: "icebox", outcome: setBackAndTold},
 		{name: "a person closes it", actor: "", status: "done", outcome: takesTheTreeOut},
-		{name: "a person parks it", actor: "", status: "backlog", outcome: takesTheTreeOut},
 		{name: "a person ices it", actor: "", status: "icebox", outcome: takesTheTreeOut},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -159,18 +158,18 @@ func TestAnOutsideSessionsWriteWhereNoTreeRunsIsAPersonsMove(t *testing.T) {
 		// taken says what the person's write did, so the comparison is not of two no-ops.
 		taken func(t *testing.T, pool *pgxpool.Pool)
 	}{
-		{name: "a running tree's child parked", key: "LEGION-2", status: "backlog",
+		{name: "a running tree's child parked", key: "LEGION-2", status: "icebox",
 			issues: []record.Issue{
 				{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-1", Tree: "LEGION-1", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 1},
 				{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-2", Tree: "LEGION-1", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1},
 			},
 			slots: []string{"LEGION-1"},
 			taken: func(t *testing.T, pool *pgxpool.Pool) {
-				if got := issue(t, pool, "LEGION-2"); got.Phase != phase.Done || got.Status != "backlog" {
-					t.Fatalf("child after a person's backlog = %#v, want it parked", got)
+				if got := issue(t, pool, "LEGION-2"); got.Phase != phase.Done || got.Status != "icebox" {
+					t.Fatalf("child after a person's icebox = %#v, want it parked", got)
 				}
 			}},
-		{name: "a root waiting for its slot parked", key: "LEGION-5", status: "backlog",
+		{name: "a root waiting for its slot parked", key: "LEGION-5", status: "icebox",
 			issues: []record.Issue{
 				{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-1", Tree: "LEGION-1", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 1},
 				{Key: "LEGION-5", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-5", Tree: "LEGION-5", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "B", HandedOver: true, LastDispatchSeq: 1},
@@ -293,10 +292,10 @@ func TestOnlyAChangeFromTheStatusDispatchLastShowedIsAStatusWrite(t *testing.T) 
 			steps: []step{{"ses-outsider", "backlog", "renamed"}},
 			rows:  []record.StatusWrite{*inFlight, record.ReassertStatusWrite("testing", "backlog", 3)}, notices: 1},
 		{name: "a person parks the tree after two outside writes were set back",
-			steps: []step{{"ses-outsider", "backlog", "LEGION-1"}, {"ses-outsider", "icebox", "LEGION-1"}, {"", "backlog", "renamed"}},
+			steps: []step{{"ses-outsider", "icebox", "LEGION-1"}, {"ses-outsider", "backlog", "LEGION-1"}, {"", "icebox", "renamed"}},
 			ends:  true, notices: 2},
 		{name: "a person parks the tree after the set-back landed and before its row finished",
-			steps: []step{{"ses-outsider", "backlog", "LEGION-1"}, {"", "in_progress", "LEGION-1"}, {"", "backlog", "renamed"}},
+			steps: []step{{"ses-outsider", "backlog", "LEGION-1"}, {"", "in_progress", "LEGION-1"}, {"", "icebox", "renamed"}},
 			ends:  true, notices: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -422,7 +421,7 @@ func TestAnEditReachesTheSameOutcomeWhetherOrNotTheSetBackHasFinished(t *testing
 }
 
 // A person parks a tree the daemon has just admitted, while the promotion's in_progress is still on
-// its way to Dispatch, and sets it back to todo: that todo changes Dispatch's status from the backlog
+// its way to Dispatch, and sets it back to todo: that todo changes Dispatch's status from the icebox
 // before it, so it re-admits the tree, and the promotion's write, queued over the todo Dispatch showed
 // then, does not land over the park.
 func TestAParkAndATodoWhileThePromotionsWriteIsOnItsWayRunTheTreeAgain(t *testing.T) {
@@ -438,7 +437,7 @@ func TestAParkAndATodoWhileThePromotionsWriteIsOnItsWayRunTheTreeAgain(t *testin
 	if got := issue(t, pool, "LEGION-1"); got.Status != "in_progress" || got.Generation != 1 {
 		t.Fatalf("root after promotion = %#v, want generation 1 promoted to in_progress", got)
 	}
-	write(3, "backlog")
+	write(3, "icebox")
 	write(4, "todo")
 	got := issue(t, pool, "LEGION-1")
 	if got.Generation != 2 || got.LingerUntil != nil || got.Phase != phase.Admitted {

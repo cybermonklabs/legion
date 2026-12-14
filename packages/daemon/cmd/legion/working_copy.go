@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -95,7 +96,10 @@ func startWorkingCopy(ctx context.Context, stdout io.Writer, ws workspaceProcess
 // of its CodeGraph index, which a role queries in place of reading the tree. The issue's own
 // branch is the issue's own working copy, which the role's launch made, so it is printed and
 // nothing runs. The lock waits and the commands before the checkout share one slow-command budget;
-// the checkout gets workspace.CheckoutTimeout, since a whole checkout outlives that budget.
+// the checkout gets workspace.CheckoutTimeout, since a whole checkout outlives that budget. In a
+// launch that asks for the restore of a backlog's saved work (shimwire.RestoreSavedWorkEnv), the
+// copy is then put back on the work its saved branch holds (workspace.RestoreSaved): the launch's
+// own restore leaves a copy its budget does not reach to this command.
 //
 // The build runs detached (`legion worker-shim host warm-codegraph-run`), with its log in the
 // role's TMPDIR, so the role waits on no index: a build that cannot start is said on stderr and
@@ -122,6 +126,17 @@ func makeTaskWorkingCopy(cmd *cobra.Command, stdout io.Writer, ws workspaceProce
 	})
 	if err != nil {
 		return fmt.Errorf("make the working copy of %s: %w", branch, err)
+	}
+	if ws.getenv(shimwire.RestoreSavedWorkEnv) == "1" {
+		restoring, cancel := context.WithTimeout(cmd.Context(), budget)
+		defer cancel()
+		started := time.Now()
+		runIn := func(at string, args ...string) (string, error) {
+			return workspace.RunCommand(restoring, procgroup.NoReaper, budget, started, ws.environ, at, nil, args)
+		}
+		if _, err := workspace.RestoreSaved(runIn, jj, git, task.Dir, ws.getenv("LEGION_ISSUE")); err != nil {
+			return fmt.Errorf("put the saved work of %s back: %w", task.Dir, err)
+		}
 	}
 	if err := startTheCodegraphBuild(paneuser.WarmCodegraphRequest{Dir: task.Dir, LogDir: ws.tempDir()}); err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "%s: the CodeGraph index of %s is not built: %v\n", cmd.CommandPath(), task.Dir, err)

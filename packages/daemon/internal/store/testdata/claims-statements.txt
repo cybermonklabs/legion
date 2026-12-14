@@ -57,6 +57,7 @@ internal/record parkedDecisions 1 same token
 internal/record readRoleClaims 1 same token
 internal/store ClaimTx 1 same token
 internal/store MarkClaimMessageTx 1 same token
+internal/store PauseStoppedClaimsTx 1 changed token
 internal/store PodRecords.ClaimBySession 1 changed session
 internal/store PodRecords.ClaimByToken 1 same token
 internal/store ReadPhaseCompletion 1 changed token
@@ -83,7 +84,6 @@ internal/store Store.LeftPodTurned 1 same issue
 internal/store Store.LeftPods 1 same issue-probe
 internal/store Store.LiveClaimsTx 1 changed live
 internal/store Store.MergedHeads 1 changed issue
-internal/store Store.PauseStoppedClaims 1 changed token
 internal/store Store.PlanAgents 1 changed token
 internal/store Store.PodKeepOf 1 changed token
 internal/store Store.PutClaimActivity 1 same token

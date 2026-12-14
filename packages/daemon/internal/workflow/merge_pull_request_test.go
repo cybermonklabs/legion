@@ -325,12 +325,12 @@ func mergingFinished(t *testing.T, m mergingIssue) bool {
 }
 
 // handedOver is the keys of the members of LEGION-208's tree that the close of its linger hands
-// over (unfinishedHandOvers) under the root parked in the backlog.
+// over (unfinishedHandOvers) under the root parked in icebox.
 func handedOver(t *testing.T, m mergingIssue) []string {
 	t.Helper()
 	var keys []string
 	m.on(t, func(ctx context.Context, tx pgx.Tx, root, child record.Issue) error {
-		root.Status = "backlog"
+		root.Status = "icebox"
 		handed, err := m.engine.unfinishedHandOvers(ctx, tx, root, []record.Issue{root, child})
 		for _, member := range handed {
 			keys = append(keys, member.Key)

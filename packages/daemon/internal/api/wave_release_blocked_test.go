@@ -315,7 +315,7 @@ func TestWaveReleaseRecordsABacklogChildFromItsOwnWrite(t *testing.T) {
 	}
 }
 
-// A parked child — its record at done, Dispatch at backlog — released again is re-entered by the
+// A parked child — its record at done, Dispatch at icebox — released again is re-entered by the
 // release's own write, as its todo event would re-enter it: a new run, held at admitted while it
 // waits on an unfinished issue, or started at planning by the rank read after the response.
 // Before, the record stayed parked at done until that event came back through the consumer. The
@@ -336,8 +336,10 @@ func TestWaveReleaseReentersAParkedChildFromItsOwnWrite(t *testing.T) {
 			h, statuses := releaseHarness(t, true)
 			child, parent := "LEGION-210", releaseRoot
 			h.recordIssue(record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: releaseRoot, Parent: &parent,
-				Project: testDispatchProject, Title: child, Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", LastDispatchSeq: 7})
-			statuses.issues[child] = backlogChild(child, tc.waits...)
+				Project: testDispatchProject, Title: child, Phase: phase.Done, Generation: 1, Status: "icebox", DispatchStatus: "icebox", LastDispatchSeq: 7})
+			parked := backlogChild(child, tc.waits...)
+			parked.Status = "icebox"
+			statuses.issues[child] = parked
 			seedMirrorRow(t, h, "LEGION-300", "in_progress")
 			architect := newLiveClaim(t, h, releaseRoot, claim.RoleArchitect)
 

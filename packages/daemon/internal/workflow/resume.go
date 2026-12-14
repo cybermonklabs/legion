@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -92,16 +93,37 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 	return intake.Result{}, nil
 }
 
-// projectResumed starts, at the resume of the project's pause (intake.ProjectResumed), each
-// claim that owns its issue's phase and that the daemon suspended, as the boot does
-// (startSuspendedOwners): a pause's stop is the daemon's suspension, which retires the phase task
-// the claim held, so each start carries its phase's work. An issue out of the workflow, backlog
-// among them, has no phase owner (suspendedPhaseOwners), so the resume starts none of its claims.
-func (e *Engine) projectResumed(ctx context.Context, tx pgx.Tx) (intake.Result, error) {
+// projectResumed queues work only for phase owners the ended project pause stopped.
+func (e *Engine) projectResumed(ctx context.Context, tx pgx.Tx, fact intake.ProjectResumed) (intake.Result, error) {
+	if fact.Pause == 0 {
+		return intake.Result{}, nil
+	}
+	held, err := store.LockPauseTx(ctx, tx, fact.Pause)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if held.Project != e.cfg.Project || !held.Ended() {
+		return intake.Result{}, fmt.Errorf("pause %d is not an ended pause of %s", fact.Pause, e.cfg.Project)
+	}
+	stopped, err := store.PauseStoppedClaimsTx(ctx, tx, held, record.OutOfWorkflowStatuses)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if len(stopped) == 0 {
+		return intake.Result{}, nil
+	}
+	allowed := make(map[claim.Token]struct{}, len(stopped))
+	for _, token := range stopped {
+		allowed[token] = struct{}{}
+	}
 	owners, err := e.suspendedPhaseOwners(ctx, tx)
 	if err != nil {
 		return intake.Result{}, err
 	}
+	owners.suspended = slices.DeleteFunc(owners.suspended, func(owner suspendedOwner) bool {
+		_, ok := allowed[owner.token]
+		return !ok
+	})
 	return intake.Result{}, e.startSuspendedOwners(ctx, tx, owners, "resume")
 }
 

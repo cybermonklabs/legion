@@ -206,9 +206,9 @@ func (p *deliveryRankProof) ownEvent() {
 		}
 		p.note("%s's reason after the event (no restart): %q", issue.Key, line.Reason)
 	}
-	a.free(ha, "backlog")
+	a.free(ha, "icebox")
 	a.newWinner(n1)
-	b.free(hb, "backlog")
+	b.free(hb, "icebox")
 	b.newWinner(m2)
 	b.line(rankPriority, m1)
 }
@@ -344,8 +344,8 @@ func (p *deliveryRankProof) refusal() {
 		p.t.Fatal("the proxy did not answer a rank read with HTTP 503")
 	}
 	p.checkUncountedSlots(a)
-	a.free(other, "backlog")
-	b.free(bh, "backlog")
+	a.free(other, "icebox")
+	b.free(bh, "icebox")
 	b.newWinner(m)
 	a.wait("free slot after refusal, with its worker still slotted and no candidate admitted", func(s api.State) bool {
 		return slices.Equal(holders(s), []string{working.Key}) && s.Issues[working.Key].Phase == phase.Planning && s.Admission.Rank != nil && s.Admission.Rank.Unread != nil && slices.Contains(s.Admission.Waiting, n1.Key) && slices.Contains(s.Admission.Waiting, n2.Key)
@@ -417,7 +417,7 @@ func (p *deliveryRankProof) returnDuringRead() {
 func (p *deliveryRankProof) holdAfterFree(a *rankProject, proxy *rankProxy, holder scratchIssue, order ...string) *rankGate {
 	p.t.Helper()
 	held := proxy.hold(p.t)
-	a.free(holder, "backlog")
+	a.free(holder, "icebox")
 	answer := p.rankDecision(p.snapshot(held, order...))
 	if len(answer.Holders) != 0 {
 		p.t.Fatalf("held answer lists holders %+v, want none after freeing %s", answer.Holders, holder.Key)

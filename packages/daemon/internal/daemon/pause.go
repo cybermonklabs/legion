@@ -314,7 +314,7 @@ func (p *projectPause) resumeStoppedClaims(ctx context.Context, ended store.Paus
 // (resumeStoppedClaims), whose ready sends it its owed work.
 func (p *projectPause) applyResumePass(ctx context.Context, ended store.Pause, eventID string) {
 	w := p.workflow
-	if _, err := intake.ApplyFact(ctx, w.pool, "pause", eventID, intake.ProjectResumed{}, w.handlers...); err != nil {
+	if _, err := intake.ApplyFact(ctx, w.pool, "pause", eventID, intake.ProjectResumed{Pause: ended.ID}, w.handlers...); err != nil {
 		p.log.Error("pause: the resume's fact failed; the next admission pass promotes the line",
 			"pause", ended.ID, "error", err)
 	}

@@ -416,14 +416,18 @@ func othersRun(key string, stored *record.StoredPlan, task string) bool {
 // out of its merge ends the open retro beside that merge (endRetroAtReturn). After the start, the
 // restart does what a move does after its start: it queues the reconcile of the tree's news
 // (queueMovedNews), and it acts on the pull request's merge forward as a move into the phase of
-// its place does (mergeForwardOnEntry). The act is task_restarted, which the log line names.
+// its place does (mergeForwardOnEntry). Then, where a read would decide a conflict the record
+// holds, which no read decided while the task was stopped, it asks GitHub's merge state again
+// (readConflictAgain). The act is task_restarted, which the log line names.
 //
 // The start is a phase start like any other (dispatch://INFRA-3320 R9): where a Dispatch child of
 // the issue is open and its pull request has not merged, the task moves to its place all the same,
 // and the issue waits in awaiting_children holding that start, with the task its worker would have
 // been given and the restart's reason as its cause (awaitChildren), in place of the start, so no
-// role is started and Dispatch is written the status of awaiting_children over the one it shows.
-// The return starts it once no child is open (ReturnFromChildren).
+// role is started, and Dispatch is written the status of awaiting_children over the one it shows.
+// The wait drops the merge forward of the task's pull request (awaitChildren) in place of the
+// entry rule, and no conflict read is asked, here or at the return (ReturnFromChildren), which
+// starts the task once no child is open.
 //
 // Its callers hand it a stopped task, or the new task of a later version, waiting: a stopped task
 // is never done or left.
@@ -533,16 +537,20 @@ func (e *Engine) restartTask(ctx context.Context, tx pgx.Tx, s TaskScope, before
 }
 
 // readConflictAgain asks GitHub's merge state of s's pull request again, once the transaction
-// commits, where the record holds a conflict confirmed at its head: no read decided it while the
-// task was stopped (mergeability), and the entry rule asks only in merging or for an ask already
-// open (mergeForwardOnEntry), so the read decides it at the place the task starts again, with the
-// base's rules, as a confirming read decides it for a running task.
+// commits, where a read would decide a conflict confirmed at its head that the record holds: no
+// read decided it while the task was stopped (mergeability), and the entry rule asks only in
+// merging or for an ask already open (mergeForwardOnEntry), so the read decides it where the task
+// starts again, as a confirming read decides it for a running task. A first conflict read not yet
+// confirmed is left to the ConflictConfirm row's own read, which runs whatever the task's state
+// (record.ConflictConfirm, the daemon's conflictConfirm). The task runs by now, so the standing readDecidesConflict reads is the
+// restart's place, and its reviewer row is the one the restart left: none at a review, which the
+// restart clears (clearHandoff).
 func (e *Engine) readConflictAgain(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 	if e.cfg.ReadMergeState == nil {
 		return nil
 	}
 	pr, err := e.scopePullRequest(ctx, tx, s)
-	if err != nil || pr == nil || pr.State != record.PullRequestOpen || !classify.ConflictRound(*pr) {
+	if err != nil || pr == nil || pr.State != record.PullRequestOpen || !classify.ConflictRound(*pr) || !readDecidesConflict(s, nil, *pr) {
 		return err
 	}
 	read := keyOf(*pr)

@@ -35,7 +35,7 @@ func TestTheResumesPassIsAFactOfItsOwnAppliedOnce(t *testing.T) {
 	p.applyResumePass(context.Background(), store.Pause{ID: 7}, "project-resumed:LEGION:7")
 	p.applyResumePass(context.Background(), store.Pause{ID: 8}, "project-resumed:LEGION:8")
 
-	if len(collector.facts) != 2 || collector.facts[0] != (intake.ProjectResumed{}) || collector.facts[1] != (intake.ProjectResumed{}) {
+	if len(collector.facts) != 2 || collector.facts[0] != (intake.ProjectResumed{Pause: 7}) || collector.facts[1] != (intake.ProjectResumed{Pause: 8}) {
 		t.Fatalf("facts applied = %#v, want one ProjectResumed for pause 7 and one for pause 8", collector.facts)
 	}
 }

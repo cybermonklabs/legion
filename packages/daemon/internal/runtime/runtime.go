@@ -841,6 +841,40 @@ type PodWorkspaceReader interface {
 	PodWorkspaceWork(ctx context.Context, issue string, mergedHeads []string) (WorkspaceWork, error)
 }
 
+// WorkspaceSaver has the shim of token's process, a live claim of issue, push each working copy
+// of issue's workspace that holds work origin does not hold to origin under the issue's saved refs
+// (workspace.SaveWork), with that role's git credential, leaving out mergedHeads as
+// WorkspaceWorkReader's read does: the save a move to backlog makes before the pod goes. The
+// answer names each ref pushed and the pod it was saved from. A shim that answers without
+// affirming the save is older than it, which is an error, as every other failure is. A runtime
+// whose processes delete no disk implements nothing here: its workspace outlives every stop.
+type WorkspaceSaver interface {
+	SaveWorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (SavedWork, error)
+}
+
+// SavedWork is what one save of an issue's workspace pushed (WorkspaceSaver): each working copy's
+// ref and commit, none where no copy held anything unsaved, and the pod it was saved from.
+type SavedWork struct {
+	Copies []shimwire.SavedRef
+	PodUID string
+}
+
+// SavedWorkOf is the save a shim's answer to a `workspace-work` request that asked for one carries.
+// An answer the wire refuses is err, a refusal is refused, and an answer that does not affirm the
+// save, a shim's built before it, is err.
+func SavedWorkOf(answer shimwire.WorkspaceWorkResult) (saved SavedWork, refused string, err error) {
+	if err := answer.Validate(); err != nil {
+		return SavedWork{}, "", err
+	}
+	if !answer.OK {
+		return SavedWork{}, answer.Error, nil
+	}
+	if !answer.Save {
+		return SavedWork{}, "", errors.New("the role's shim answered the save with a read: it is older than the save")
+	}
+	return SavedWork{Copies: answer.Saved}, "", nil
+}
+
 // ErrShimCannotReadWorkspace is a role's shim that cannot read the issue workspace. The shim was
 // built before the read, so it sent the `workspace-work` frame on to Oh My Pi, and Oh My Pi
 // refused the frame in a `response` frame with `success: false`. The type of that frame is the
@@ -1171,6 +1205,9 @@ func (k Known) Validate() error {
 // A runtime.PodWorkspaceReader receives them before replacing the issue pod, so its
 // workspace-taken notice does not count merged heads as work taken by the replacement.
 // Other runtimes carry none.
+// RestoreSavedWork is whether the launch puts each working copy back on the work a move to
+// backlog saved (shimwire.RestoreSavedWorkEnv): set for an issue brought back at the generation it
+// was saved at (internal/daemon's specs).
 type SpawnSpec struct {
 	Claim             claim.Token
 	Project           string
@@ -1198,6 +1235,7 @@ type SpawnSpec struct {
 	Model             string
 	MergedHeads       []string
 	PlanRole          bool
+	RestoreSavedWork  bool
 }
 
 // OhMyPiDefaultModel is `@default`, Oh My Pi's own name for its `default` model role: the model an

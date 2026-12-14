@@ -3593,6 +3593,26 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				// why this round is read again below (record.Waiting).
 				a.logOnCommit(ctx, "admission gives a slot back to an issue whose wait ended", "issue", issue.Key, "phase", issue.Phase)
 				resumed = true
+			case record.LineReturnedFromBacklog:
+				// The slot above is the admission a return from backlog needs. The pause ends, and
+				// each claim of the issue starts again on its session where it stopped.
+				back, err := a.engine.ResumeFromBacklog(ctx, tx, issue)
+				if err != nil {
+					return admitted, released, err
+				}
+				root := back
+				if !claim.IsTreeRoot(back.Key, back.Tree) {
+					for _, member := range issues {
+						if member.Key == back.Tree {
+							root = member
+						}
+					}
+				}
+				if err := a.startMidPhaseMembers(ctx, tx, root, issues, facts.OwedRows, false, now, back.Key); err != nil {
+					return admitted, released, err
+				}
+				a.logOnCommit(ctx, "admission gives a slot back to an issue a todo brought back from backlog", "issue", issue.Key, "phase", issue.Phase)
+				resumed = true
 			case record.LineAnswered:
 				awaiting := issue.Awaiting
 				// An answered root keeps the status it ran with, so its resume writes none,
@@ -4327,7 +4347,7 @@ func (a *Admission) markSlotWaits(ctx context.Context, tx pgx.Tx, issues []recor
 func (a *Admission) returnOwedMembers(ctx context.Context, tx pgx.Tx, root record.Issue, issues []record.Issue,
 	owedRows []record.OwedStart, carriedSlot bool, now time.Time,
 ) error {
-	if err := a.startMidPhaseMembers(ctx, tx, root, issues, owedRows, carriedSlot, now); err != nil {
+	if err := a.startMidPhaseMembers(ctx, tx, root, issues, owedRows, carriedSlot, now, ""); err != nil {
 		return err
 	}
 	if err := a.reenterStrandedChildren(ctx, tx, root, issues); err != nil {
@@ -4503,14 +4523,22 @@ func promotedByEarlierRelease(root record.Issue, holds bool) bool {
 // root is the tree's root as returnOwedMembers has it, and issues the pass's own records, which
 // carry that root as the pass read it. The caller passes both and appends nothing: the root is
 // read from the parameter and its copy among the records is passed over.
+//
+// only, where it is set, is the one member brought back: an issue a move to backlog paused that a
+// todo returned (returnFromBacklog). Its claims resume on their sessions where they stopped, with
+// no branch row, no hold notice and no re-admission, since its generation and branch are its own.
 func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root record.Issue, issues []record.Issue,
-	owedRows []record.OwedStart, carriedSlot bool, now time.Time,
+	owedRows []record.OwedStart, carriedSlot bool, now time.Time, only string,
 ) error {
 	project, err := claim.ProjectToken(a.project)
 	if err != nil {
 		return err
 	}
-	if root.Phase == phase.Held && root.Hold != nil {
+	readmission := root.Readmitted()
+	if only != "" {
+		readmission = nil
+	}
+	if only == "" && root.Phase == phase.Held && root.Hold != nil {
 		notice, err := workflow.HeldNotice(ctx, a.store, tx, root)
 		if err != nil {
 			return err
@@ -4630,15 +4658,17 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		return nil
 	}
 	for _, member := range issues {
-		if member.Key == root.Key {
+		if member.Key == root.Key || (only != "" && member.Key != only) {
 			continue
 		}
 		if err := walk(member, false); err != nil {
 			return err
 		}
 	}
-	if err := walk(root, carriedSlot); err != nil {
-		return err
+	if only == "" || only == root.Key {
+		if err := walk(root, carriedSlot); err != nil {
+			return err
+		}
 	}
 	// A member whose key yields no claim token names no role run, and its branch row is still
 	// the promotion's to queue, so the read is skipped rather than the pass.
@@ -4653,7 +4683,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 	owed := owedStartsByIssue(owedRows)
 	for _, standing := range members {
 		member := standing.issue
-		if member.Key != root.Key {
+		if member.Key != root.Key && only == "" {
 			if err := a.enqueue(ctx, tx, member.Key, record.IssueBranch{Generation: member.Generation}, now); err != nil {
 				return err
 			}
@@ -4666,7 +4696,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 				continue
 			}
 			started = true
-			if held, err = a.engine.StartPromotedWorker(ctx, tx, owner.Scope, owner.Step.Role, standing.carriedSlot, root.Readmitted()); err != nil {
+			if held, err = a.engine.StartPromotedWorker(ctx, tx, owner.Scope, owner.Step.Role, standing.carriedSlot, readmission); err != nil {
 				return err
 			}
 		}
@@ -4719,7 +4749,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 				readOpen = true
 			}
 			start := record.SuperviseRequest{Op: "start", Tree: member.Tree, Role: other.role, Claim: named,
-				Generation: member.GenerationOf("start", other.role), Readmission: root.Readmitted()}
+				Generation: member.GenerationOf("start", other.role), Readmission: readmission}
 			// The start names the phase of the step the member stands at only where the claim runs
 			// that step's open run (standingRunPhase), as the member's own architect runs its
 			// acceptance's: the fence of a start that names a phase asks whether the claim's run of

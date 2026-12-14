@@ -567,7 +567,7 @@ func fixtureRows(t *testing.T) []planRow {
 				return err
 			}),
 		},
-		one("internal/store Store.PauseStoppedClaims 1", stoppedClaims, func(ctx context.Context, f *planFixture) error {
+		one("internal/store PauseStoppedClaimsTx 1", stoppedClaims, func(ctx context.Context, f *planFixture) error {
 			var held Pause
 			held.Project = "LEGION"
 			if err := f.st.pool.QueryRow(ctx, `select id, began_at from project_pauses where project = $1`, held.Project).Scan(&held.ID, &held.Since); err != nil {

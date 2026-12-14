@@ -349,6 +349,12 @@ type Issue struct {
 	// reaches (workflow's leave), and the re-admission of its tree's root, for every issue of the
 	// tree (admit's releaseTreeSlots). PutStanding keeps the stored value.
 	ReleasedForWaitAt *time.Time
+	// Backlog is the pause a move to backlog made of the issue at its generation, nil where none
+	// stands (BacklogPause), and SavedWorkGeneration the generation whose working copies the last
+	// save pushed to origin, 0 for none. Only the pause's own writes set them (Store.PauseForBacklog,
+	// BacklogSaved, BacklogSaveFailed, EndBacklogPause): PutStanding keeps the stored values.
+	Backlog             *BacklogPause
+	SavedWorkGeneration uint64
 	// SlotBinding records the effective review approval of this task. PutStanding keeps the stored
 	// value; the binding is internal to admission and is not part of an API response.
 	SlotBinding *SlotBinding `json:"-"`
@@ -4940,6 +4946,24 @@ type Store interface {
 	// ClearReleasedForWait sets Issue.ReleasedForWaitAt back to null: the issue holds a slot
 	// again, or holds none for a reason that is not a wait.
 	ClearReleasedForWait(ctx context.Context, tx pgx.Tx, issue string) error
+	// PauseForBacklog records the move to backlog of issue at at as its pause (Issue.Backlog),
+	// with nothing saved yet.
+	PauseForBacklog(ctx context.Context, tx pgx.Tx, issue string, at time.Time) error
+	// BacklogSaved records that every working copy of issue holds nothing origin does not hold,
+	// at at, and clears the last failure; heads are the working-copy commits the save pushed, and
+	// where it pushed any, Issue.SavedWorkGeneration then names generation. A pause that is no
+	// longer there records nothing.
+	BacklogSaved(ctx context.Context, tx pgx.Tx, issue string, generation uint64, heads []string, at time.Time) error
+	// BacklogSaveFailed records why issue's pause could not make its work safe — its save failed,
+	// or its pod holds work made after the save — and answers whether the pause held no failure
+	// before, which is the failure its owner is told of.
+	BacklogSaveFailed(ctx context.Context, tx pgx.Tx, issue, failure string) (bool, error)
+	// BacklogReleased records that the close of issue's pod found nothing unsaved, at at: the
+	// pause gives its slot back (Issue.PauseHoldsSlot) and shows no failure. A pause not saved, or
+	// already released, records nothing.
+	BacklogReleased(ctx context.Context, tx pgx.Tx, issue string, at time.Time) error
+	// EndBacklogPause clears issue's pause: a todo returned it, or took it back before its save.
+	EndBacklogPause(ctx context.Context, tx pgx.Tx, issue string) error
 	// ReleaseTreeSlots frees the slot of every issue of tree and clears Issue.ReleasedForWaitAt
 	// from every issue of it, and answers the issues whose slot it freed, in slot order: the
 	// re-admission of the tree's own root, which ends the generation those rows and marks were of

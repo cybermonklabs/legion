@@ -150,9 +150,11 @@ func (r SlotRule) KeepsSlotAt(issue Issue, at phase.Phase) bool {
 // daemon's own: issue is in the workflow (InWorkflow), its work has not stopped at its tasks'
 // stops (Issue.TasksStopped), and it stands, as StandsAt reads it, where r keeps a slot
 // (KeepsSlotAt). A failed claim's hold stands at the phase it failed in. A stopped task holds no
-// slot: its start again waits for one where its issue holds none (workflow.StartOrOwe).
+// slot: its start again waits for one where its issue holds none (workflow.StartOrOwe). An issue
+// a move to backlog paused keeps its slot until the close of its pod has found nothing unsaved
+// (Issue.PauseHoldsSlot): until then its work may not be safe (R36).
 func (r SlotRule) KeepsSlot(issue Issue) bool {
-	return InWorkflow(issue) && !issue.TasksStopped && r.KeepsSlotAt(issue, StandsAt(issue))
+	return (InWorkflow(issue) && !issue.TasksStopped && r.KeepsSlotAt(issue, StandsAt(issue))) || issue.PauseHoldsSlot()
 }
 
 // NeedsSlot says whether issue must hold one of the cap's slots now under r, as the package's

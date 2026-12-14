@@ -680,9 +680,39 @@ A confirmed miss closes its give-up record as `no fact`, with `replay` on the wa
 A failed read drops nothing: the delivery fails with `read the Dispatch event back` and comes again
 ([A message the intake gave up](#a-message-the-intake-gave-up)).
 
+## Find the work a pause saved
+
+A move to `backlog` pauses an issue whose run started ([Pause, stop or rerun](/legion/legion/using-legion/#pause-stop-or-rerun)).
+Under Kubernetes the pause first pushes each working copy's unpushed commits and edits to origin, one branch for each working copy that holds any: `legion-saved/<KEY>/<copy>`, where `<copy>` is the name of the working copy's directory, the issue's key in lower case for the issue's own working copy.
+Under tmux the pause pushes nothing, since the working copies stay on the daemon's disk.
+List the saved branches from any clone of the issue's repository:
+
+```sh
+git ls-remote origin 'refs/heads/legion-saved/<KEY>/*'
+```
+
+`legion state --json` shows the pause as `issues.<KEY>.backlog`: `pausedAt` is the move, `savedAt` is when the save succeeded, after which the issue's agents stop, and `saveFailure` is why its work is not yet safe on origin.
+While the save fails, the issue keeps its slot, its pod and its running agents, Legion tries the save again, and the issue's architect is told at the first failure.
+The issue keeps its slot until its work is safe: until the close of its pod, after every agent has stopped, reads nothing that origin does not hold.
+The save fails, for example, when the pod holds work and no role process runs there to push it with its credential, when origin lacks work that no working copy reaches, such as a commit under a local bookmark alone, or when a saved branch from an earlier pause holds work that was never put back, which the save does not push over.
+Once every agent has stopped, the pod's launcher reads the workspace a last time; work an agent made after the save keeps the pod, with `saveFailure` naming it, until a read finds nothing that origin does not hold.
+Push the work the failure names, or set the issue to `todo` so its roles run, then to `backlog` again.
+
+A `todo` before the save succeeded ends the pause at once, and a `todo` after it brings the issue back at the same generation: at once, on the slot it still holds while its pod stays, or, once its pod is gone, on the slot admission gives it.
+Once admission gives it a slot, each launch of its roles puts the working copies back on their saved branches before the role starts, and then deletes those branches from origin.
+A launch that cannot put the issue's own working copy back fails, and the daemon counts and retries it as any failed launch; the branch stays on origin.
+A task's working copy that the launch's restore budget does not reach, or whose restore fails, is put back by the role's own `legion working-copy` of that task, which a role runs before it changes a file there; a copy that holds work of its own is refused with a message naming the branch and how to merge the saved work by hand.
+A close of the issue while it is paused leaves its branches on origin.
+Delete each one once nobody needs its work:
+
+```sh
+git push origin --delete legion-saved/<KEY>/<copy>
+```
+
 ## A parked tree did not come back after a decision
 
-A root in `backlog` or `icebox` runs again when a person sets it to `todo` with its `legion` label
+A root paused in `backlog` is not parked: a `todo` from a person or the controller, or a person's approval of its spec as below, brings it back where it stopped ([Find the work a pause saved](#find-the-work-a-pause-saved)).
+A root in `icebox` runs again when a person sets it to `todo` with its `legion` label
 on, when a person asks the controller to start it, when a person approves its spec and it keeps its
 `legion` label and has no parent or a parent of another project (the daemon then sets it to `todo`
 itself; an approval Dispatch
@@ -1055,7 +1085,7 @@ plan that changes the task starts it again at its place. A root's
 architect that failed (`architect.state` is `failed` on the root) leaves nobody to act on the
 notices that come to it, and the controller is woken. Unless the root's `phase` is `done`, the
 controller relaunches the architect with `retry`, which keeps its session.
-When the failure's cause stays, it moves the tree to the backlog and names it in the daily view.
+When the failure's cause stays, it asks a person whether to park the tree.
 A child's own architect
 that failed holds nothing and wakes no controller: the architect above it is told with a
 `worker-died` and takes the child's notices, and the child's next phase start starts it again.
@@ -1066,20 +1096,22 @@ What brings a root's architect back depends on where its tree stands:
   restart](#a-tree-does-not-move-after-a-restart) shows: the daemon relaunches it on the session
   it kept, or on a new one once supervise's `forgetSession` has dropped that, with fresh budgets,
   and the tree carries on at the generation and phase it stands at.
-- **Its root is parked or lingers, or the controller restarted the tree** (`backlog`, then `todo`
+- **Its root is paused** (`backlog`): leave the claim as it is.
+  Legion starts none of a paused issue's agents until a `todo` brings it back.
+- **Its root is parked or lingers, or the controller restarted the tree** (`icebox`, then `todo`
   once the root's claims have stopped, in that turn or at a later walk of the parked roots):
   leave the claim as it is. The tree's re-admission retries
   it at a new generation; a retry by hand would run it outside the admission cap, and it would be
   sent no catch-up. To restart the tree by hand, write
-  the same pair, each at the `last_seq` of a reading made right before it: the `backlog` write
+  the same pair, each at the `last_seq` of a reading made right before it: the `icebox` write
   moves the root's `last_seq`, and so do the tree's roles as they stop, so read it again before the
   `todo`, once `legion state` shows the root's claims stopped.
 
   ```sh
   dispatch api --path /api/v1/issues/<KEY> | jq .last_seq
-  legion issue status <KEY> backlog --sequence <last_seq> --config legion.yaml --operator-token-file operator-token
+  legion issue status <KEY> icebox --sequence <last_seq> --config legion.yaml --operator-token-file operator-token
   dispatch api --path /api/v1/issues/<KEY> | jq .last_seq
-  legion issue status <KEY> todo    --sequence <last_seq> --config legion.yaml --operator-token-file operator-token
+  legion issue status <KEY> todo   --sequence <last_seq> --config legion.yaml --operator-token-file operator-token
   ```
 
 `legion claims retry --claim <token>` relaunches a failed architect on its session with fresh
@@ -1299,7 +1331,7 @@ Read the `cause` on its line,
 `supervise: this claim's launches failed launch_failure_limit times within the hour; …`, fix it,
 and retry the claim (`legion claims retry --claim <token>`): a retry by a person or the
 controller, or a person's re-admission of its issue (a move of it or of its tree's root back to
-`todo`), clears the count and launches the claim at once.
+`todo`, but not the `todo` that ends a `backlog` pause), clears the count and launches the claim at once.
 
 A claim whose process the daemon found dead before the restart is on that list as well.
 Its record says the death was charged, and the boot raises the relaunch that death raised again, in
@@ -1512,9 +1544,9 @@ something will still start: a worker whose phase is not its own is started again
 comes, a parked tree's claims wait for its re-admission, and an issue whose start waits for a free
 slot has that start queued already. A root in
 `awaiting_person` is different: its architect stays live while it waits for the person's answer,
-and the answer's task is delivered on the pass that reads the answer, which takes no slot for it. Never resume or retry by hand a
-claim of a lingering tree or of an issue parked out of the workflow; re-admission or the issue's
-return to `todo` starts it.
+and the answer's task is delivered on the pass that reads the answer, which takes no slot for it.
+Never resume or retry by hand a claim of a lingering tree, of an issue parked out of the workflow,
+or of an issue paused in `backlog`; re-admission or the issue's return to `todo` starts it.
 The list never names a child's own architect: while that architect does not hold its role, the
 architect above it takes the child's notices, and a later start of the role brings it back, as the
 daemon's supervise table decides for the state the claim stands in. The workflow's own starts of
@@ -1772,7 +1804,7 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   the claim's `wake` as `launch-held`, due at `until`, and not under `wakesWaiting`. The
   workflow's own retries start the launch budget over but do not clear the hour; the agent's
   ready, a retry by a person or the controller, or a person's re-admission of the issue (a move
-  of it or its root back to `todo`) does, once. Fix the `cause`, then
+  of it or its root back to `todo`, but not the `todo` that ends a `backlog` pause) does, once. Fix the `cause`, then
   `legion claims retry --claim <token>` launches the claim at once.
 - **`supervise: the tree's cleanup is reserved and the retired process is stopped; suspending the
   claim for the tree's close`** means the tree's cleanup was reserved while a retirement was
@@ -2417,14 +2449,15 @@ moment of the move, which `legion state --json` also shows on the issue as `repo
 ## A status change did not stick
 
 The daemon owns a running tree's status. A status an agent session writes on a running root is set
-back, and the tree's architect is told who wrote it. A person's move in the Dispatch dashboard, the
-controller's `set_status`, or `legion issue status` from an operator's shell, is what takes a
-tree out.
+back, and the tree's architect is told who wrote it.
+An architect's `backlog` on a child it owns is set back too, and the architect is told that only a person or the project controller pauses work.
+A person's move in the Dispatch dashboard, the controller's `set_status`, or `legion issue status` from an operator's shell, is what pauses an issue or takes a tree out.
 
 A person's move between the workflow's own statuses on a running issue does not stick either. The
 daemon's status repair runs at each boot and then every `controller_wake_interval_seconds` (an
-hour by default), and writes back the status of the phase the issue stands in. `backlog` or
-`icebox` takes the tree out of the workflow, and the repair leaves it there.
+hour by default), and writes back the status of the phase the issue stands in.
+`backlog` pauses the issue and `icebox` takes the tree out of the workflow, and the repair leaves both.
+A paused issue keeps the status a person gave it, `backlog` or the `todo` that brings it back, until admission gives it a slot again and Legion writes the status of the step it stands at.
 
 When the daemon's own status writes to Dispatch are failing, `legion state` says so on its
 `pending Dispatch status writes` line:

@@ -481,6 +481,38 @@ func (c *Conn) WorkspaceWork(ctx context.Context, issue string, timeout time.Dur
 	return runtime.WorkspaceWork{}, fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeWorkspaceWork, answer.FrameType())
 }
 
+// SaveWorkspaceWork asks the shim to push each working copy's unsaved work to origin under the
+// issue's saved refs (shimwire.WorkspaceWork.Save), within timeout, awaited for that plus the RPC
+// timeout. A shim that answers with a read, or forwards the frame to OMP, is older than the save,
+// and that answer is an error, as the shim's own refusal is.
+func (c *Conn) SaveWorkspaceWork(ctx context.Context, issue string, timeout time.Duration, mergedHeads []string) (runtime.SavedWork, error) {
+	id := rand.Text()
+	frame := shimwire.WorkspaceWork{ID: id, Issue: issue, TimeoutMs: int(timeout.Milliseconds()), MergedHeads: mergedHeads, Save: true}
+	if err := frame.Validate(); err != nil {
+		return runtime.SavedWork{}, fmt.Errorf("worker-stream: %s: %w", c.claim, err)
+	}
+	answer, err := c.request(ctx, frame, id, "", timeout+c.rpcTimeout)
+	if err != nil {
+		return runtime.SavedWork{}, err
+	}
+	switch answer := answer.(type) {
+	case shimwire.WorkspaceWorkResult:
+		saved, refused, err := runtime.SavedWorkOf(answer)
+		switch {
+		case err != nil:
+			return runtime.SavedWork{}, fmt.Errorf("worker-stream: %s: %w", c.claim, err)
+		case refused != "":
+			return runtime.SavedWork{}, c.refusal(shimwire.TypeWorkspaceWork, refused, "")
+		}
+		return saved, nil
+	case shimwire.Response:
+		if !answer.Success {
+			return runtime.SavedWork{}, c.refusal(shimwire.TypeWorkspaceWork, answer.Error, answer.Code)
+		}
+	}
+	return runtime.SavedWork{}, fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeWorkspaceWork, answer.FrameType())
+}
+
 // takeWorkspaceRead waits until a workspace read may send its frame (WorkspaceWork), and answers
 // what gives its turn back once its answer is read. A read on a connection whose shim answered a
 // read in its own result frame goes at once. Until then the read in flight holds the connection's

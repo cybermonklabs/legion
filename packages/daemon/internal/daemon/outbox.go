@@ -329,6 +329,7 @@ type outboxNotices interface {
 type outboxTrees interface {
 	Pool() *store.Pool
 	IssueSuspension(ctx context.Context, project string, closing store.IssueClose, outOfWorkflow func(status string) bool) (bool, error)
+	IssueStopsLanded(ctx context.Context, project string, closing store.IssueClose) (bool, error)
 	IssueRelease(ctx context.Context, project string, release store.IssueReleased, outOfWorkflow func(status string) bool) (store.ReleaseDecision, error)
 	CommitIssueRelease(ctx context.Context, project string, release store.IssueReleased, outOfWorkflow func(status string) bool) (store.ReleaseDecision, error)
 	IssueReleaseCheck(ctx context.Context, project, issue string, row int64) (store.ReleaseDecision, error)
@@ -4062,9 +4063,21 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// resume between looks (checkWaitStart) and the starts of the retro after a close
 		// (afterCloseStart), which run after the close too: the check or the retro record that
 		// fenced the row above holds it to an issue out of the workflow.
+		//
+		// An issue a move to backlog paused starts nothing until the pause ends. While its save runs
+		// every start waits: a todo before the save succeeds ends the pause with nothing stopped and
+		// no promotion to queue the start again (workflow's returnFromBacklog). Once the save has
+		// stopped the issue, a production check's look and a checker's resume still wait, since no
+		// promotion queues them again, and a workflow start finishes: the promotion that ends the
+		// pause (workflow's ResumeFromBacklog) queues the starts its claims need, whatever the
+		// issue's status meanwhile. admit's finishFencedStarts keeps a held start of such an issue:
+		// that row waits for the slot the promotion grants.
+		if issue.Backlog != nil && (issue.SavingForBacklog() || !workflowStart(payload)) {
+			return routineWaiting{err: wait.Errorf("the %s start on %s waits for its backlog pause to end", payload.Role, issue.Key)}
+		}
 		if workflowStart(payload) {
-			if record.OutOfWorkflow(issue.Status) {
-				r.log.Info("outbox start of an issue that has left the workflow; finished without acting", "row", row.ID,
+			if record.OutOfWorkflow(issue.Status) || issue.Backlog != nil {
+				r.log.Info("outbox start of an issue that has left the workflow or is paused; finished without acting", "row", row.ID,
 					"issue", issue.Key, "status", issue.Status, "role", payload.Role)
 				return nil
 			}
@@ -5258,22 +5271,47 @@ func (r *outbox) stopWithoutMachine(ctx context.Context, row record.OutboxRow, t
 // suspendIssue is the issue_suspend executor, the durable effect of a close, a park, a linger or
 // the close of an issue's last production check: the runtime suspends the issue's Sandbox under
 // its pod lock once the store authorizes the close (store.IssueSuspension), waits its pod out and
-// deletes it (runtime.IssueSuspender). A pod whose close the store did not refuse ends (endPods).
+// deletes it (runtime.IssueSuspender). A backlog's pod is read a last time first
+// (pausedPodHoldsWork), and an authorized close gives the backlog pause's slot back
+// (intake.BacklogReleased). A runtime that closes no pod gives it back once every stop has landed.
 func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value record.IssueSuspend) error {
 	if r.supervisor == nil {
 		return errors.New("issue suspension executor has no claim supervisor")
 	}
-	suspender, ok := r.supervisor.deps.Runtime.(runtime.IssueSuspender)
-	if !ok {
-		return nil
-	}
 	closing := store.IssueClose{Issue: row.Issue, Tree: value.Tree, IssueGeneration: value.Generation,
 		TreeGeneration: value.TreeGeneration, Row: row.ID, TurnStart: value.TurnStart}
-	// ended is the store's answer under the runtime's pod lock. A close the store refused finishes
-	// without acting and may leave the pod standing, so it turns false. The end of the pod also
-	// follows a runtime that stops the pod without asking the store, its nil return being the
-	// stop: ended starts true.
-	ended := true
+	issue, err := r.recordedIssue(ctx, row.Issue)
+	if err != nil {
+		return err
+	}
+	// A paused issue a todo has brought back into the workflow (ReturnsFromBacklog) is on its way to
+	// resume on the slot and pod its pause still holds: the close waits until its promotion ends
+	// the pause, which drains this row as a no-op, or a backlog takes it out of the workflow again,
+	// which this row then closes. Without the wait the row would finish here having closed nothing,
+	// since the store authorizes no close of an issue in the workflow, and a backlog before the
+	// promotion would leave the pod and the slot with no row to release them.
+	if issue != nil && issue.ReturnsFromBacklog() {
+		return routineWaiting{err: wait.Errorf("the close of %s waits for its todo to resume it or a backlog to take it out of the workflow", row.Issue)}
+	}
+	paused := issue != nil && issue.StoppedForBacklog()
+	suspender, ok := r.supervisor.deps.Runtime.(runtime.IssueSuspender)
+	if !ok {
+		if !paused {
+			return nil
+		}
+		landed, err := r.trees.IssueStopsLanded(ctx, r.project, closing)
+		if err != nil || !landed {
+			return err
+		}
+		return r.releasePause(ctx, *issue)
+	}
+	if paused {
+		if err := r.pausedPodHoldsWork(ctx, *issue, closing); err != nil {
+			return err
+		}
+	}
+	// Only a store-authorized close gives a backlog pause's slot back.
+	ended, authorized := true, false
 	if err := suspender.SuspendIssue(ctx, row.Issue, value.Tree, func(ctx context.Context) (bool, error) {
 		// A close takes the pod its check read, or was queued over, or nothing
 		// (record.IssueSuspend.PodUID): the pod a clean read found clean, or the pod a person's
@@ -5287,10 +5325,15 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
 			return false, nil
 		}
 		act, err := r.trees.IssueSuspension(ctx, r.project, closing, record.OutOfWorkflow)
-		ended = act
+		ended, authorized = act, act && err == nil
 		return act, err
 	}); err != nil {
 		return err
+	}
+	if authorized && paused {
+		if err := r.releasePause(ctx, *issue); err != nil {
+			return err
+		}
 	}
 	if ended {
 		r.endPods(ctx, row.Issue)
@@ -5298,16 +5341,80 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
 	return nil
 }
 
-// releaseIssue is the last act of the release of a pod no role can use (workflow.UnownedPodRelease),
-// whose every claim is already failed, retired or suspended: it asks the runtime's release
-// (runtime.IssueReleaser), which suspends the issue's Sandbox and waits its pod out. The issue stays
-// in the workflow, so the runtime keeps a Sandbox that owns the issue's kept volume, Suspended,
-// with that volume, for the issue's next pod, and deletes the Secrets that the next launch writes
-// again. It deletes every other Sandbox with the role Secrets it owns, and nothing of such a pod's
-// disk survives that. Where the release deletes the disk, the check before it is the pod's
-// launcher's read (checkIssueWorkspace, record.IssueWorkspaceCheck's Launcher), and this teardown
-// runs only once that read found nothing that origin does not hold (store.IssueRelease). It logs a
-// line naming the Sandbox it released and the state every claim of the issue stood in.
+// releasePause records that issue's pause gave its slot back, its work safe
+// (intake.BacklogReleased). The fact is keyed by the pause's moment, not the generation, since a
+// todo restores the issue at the same generation and a second pause's release would otherwise
+// reuse the first's event id and be dropped as a duplicate, so the second pause would never give
+// its slot back.
+func (r *outbox) releasePause(ctx context.Context, issue record.Issue) error {
+	_, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("backlog-released:%s:%d", issue.Key, issue.Backlog.At.UnixNano()),
+		intake.BacklogReleased{Issue: issue.Key, Generation: issue.Generation}, r.handlers...)
+	return err
+}
+
+// pausedPodHoldsWork is a backlog's last read of its pod, once every stop of the issue has landed
+// and no agent can write again (store.IssueStopsLanded): the save ran while the agents still ran,
+// so work an agent made in its turn after the save is on the pod's disk alone. The pod's launcher
+// reads it, leaving out the merged heads and the commits the save pushed (record.BacklogPause.
+// SavedHeads), which origin holds. A pod that holds other work stays: the pause shows what it
+// holds and the owner is told (intake.BacklogSaveFailed), and the close waits for a read that
+// finds nothing, which a person's push of the work brings. A read that cannot be made keeps the
+// pod the same way and says why. A runtime that holds no pod for the issue has no disk left to
+// read, unless the issue's Sandbox keeps its volume across pods (runtime.IssueVolumeReader): that
+// volume holds the work no launcher can read without a pod, and the close, which would delete it,
+// waits and says so; a todo brings the issue back onto it. A stop that has not landed is the
+// close's wait, and a reserved cleanup is the close's to decline.
+func (r *outbox) pausedPodHoldsWork(ctx context.Context, issue record.Issue, closing store.IssueClose) error {
+	var failure string
+	if pods, ok := r.supervisor.deps.Runtime.(runtime.IssuePodReader); ok {
+		if pod, read := pods.IssuePod(issue.Key); read && pod == "" {
+			volumes, keeps := r.supervisor.deps.Runtime.(runtime.IssueVolumeReader)
+			if !keeps || !volumes.IssueKeepsVolume(issue.Key, r.now()) {
+				return nil
+			}
+			failure = "its pod is gone and its kept volume, which no launcher can read without a pod, may hold work made after the save; a todo brings the issue back onto it"
+		}
+	}
+	if failure == "" {
+		var err error
+		if failure, err = r.lastReadFailure(ctx, issue, closing); err != nil || failure == "" {
+			return err
+		}
+	}
+	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("backlog-pod-holds-work:%s:%d", issue.Key, r.now().UnixNano()),
+		intake.BacklogSaveFailed{Issue: issue.Key, Generation: issue.Generation, Failure: failure}, r.handlers...); err != nil {
+		return err
+	}
+	return routineWaiting{err: wait.Errorf("the close of %s waits: %s", issue.Key, failure)}
+}
+
+// lastReadFailure is pausedPodHoldsWork's read of a pod that is there, once every stop has
+// landed: why the pod must stay, "" for a pod that holds nothing unsaved or a runtime with no
+// launcher to read it.
+func (r *outbox) lastReadFailure(ctx context.Context, issue record.Issue, closing store.IssueClose) (string, error) {
+	reader, ok := r.supervisor.deps.Runtime.(runtime.PodWorkspaceReader)
+	if !ok {
+		return "", nil
+	}
+	landed, err := r.trees.IssueStopsLanded(ctx, r.project, closing)
+	if err != nil || !landed {
+		return "", err
+	}
+	work, err := readWithMergedHeads(ctx, r.trees, r.project, issue.Key, func(heads []string) (runtime.WorkspaceWork, error) {
+		return reader.PodWorkspaceWork(ctx, issue.Key, append(heads, issue.Backlog.SavedHeads...))
+	})
+	switch {
+	case err != nil:
+		return "its pod's workspace could not be read before the pod goes: " + readError(err), nil
+	case work.Changed || work.Count > 0:
+		return "its pod holds work made after the save (" + declineReason(work) + ")", nil
+	default:
+		return "", nil
+	}
+}
+
+// releaseIssue tears down the pod no claim owns. Where the release deletes its disk, its preceding
+// launcher check must first find no work that origin lacks (checkIssueWorkspace).
 //
 // A release the store no longer authorizes — one whose issue has left the workflow since, or one
 // whose pod has been given work again — is cancelled: the pod stays. The authorization the

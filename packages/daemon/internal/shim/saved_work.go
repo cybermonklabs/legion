@@ -1,0 +1,140 @@
+package shim
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
+)
+
+// saveWorkspaceWork answers a `workspace-work` frame that asks for the save: it pushes each
+// working copy's unsaved work to origin under the issue's saved refs (workspace.SaveWork) with the
+// role's own environment, so with its git credential, and names each ref it pushed.
+func (s *shim) saveWorkspaceWork(request shimwire.WorkspaceWork) {
+	result, refused := shimwire.AnswerWorkspaceSave(request, func() (string, []shimwire.SavedRef, error) {
+		return s.runSave(request)
+	})
+	if refused != nil {
+		s.log.Printf("[worker-shim] refusing a workspace-work save frame: %v", refused)
+		return
+	}
+	s.toDaemon(result)
+}
+
+func (s *shim) runSave(request shimwire.WorkspaceWork) (string, []shimwire.SavedRef, error) {
+	opened, done, err := s.openWorkspace(time.Duration(request.TimeoutMs) * time.Millisecond)
+	if err != nil {
+		return "", nil, err
+	}
+	defer done()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		return "", nil, fmt.Errorf("worker-shim: git is not on PATH (%s); no git to save the workspace with", os.Getenv("PATH"))
+	}
+	runIn := func(dir string, args ...string) (string, error) { return opened.runIn(dir, nil, args...) }
+	copies, err := workspace.SaveWork(runIn, opened.jj, git, opened.dir, request.Issue, request.MergedHeads)
+	if err != nil {
+		return "", nil, err
+	}
+	head, err := runIn(opened.dir, opened.jj, "log", "-R", opened.dir, "--ignore-working-copy", "-r", "@", "--no-graph", "-T", "commit_id")
+	if err != nil {
+		return "", nil, err
+	}
+	saved := make([]shimwire.SavedRef, len(copies))
+	for i, copy := range copies {
+		saved[i] = shimwire.SavedRef{Ref: copy.Ref, Commit: copy.Commit}
+	}
+	return head, saved, nil
+}
+
+func (s *shim) restoreCopy(opened openedWorkspace, git, issue, dir string) error {
+	runIn := func(at string, args ...string) (string, error) { return opened.runIn(at, nil, args...) }
+	restored, err := workspace.RestoreSaved(runIn, opened.jj, git, dir, issue)
+	if err != nil {
+		return fmt.Errorf("worker-shim: restore the saved work of %s: %w", dir, err)
+	}
+	if restored {
+		s.log.Printf("[worker-shim] the working copy %s is back on its saved work", dir)
+	}
+	return nil
+}
+
+// restoreAtLaunchBudget is the issue's own working copy's part of a launch's restore, a fetch of
+// its saved branch and a jj edit; the launch's workspace commands are bounded by it and
+// Config.RestoreBudget together.
+const restoreAtLaunchBudget = 2 * time.Minute
+
+// DefaultRestoreBudget is Config.RestoreBudget's zero: with restoreAtLaunchBudget, it keeps a
+// restoring launch under the six minutes a daemon gives a launch to register by default
+// (worker_boot_timeout_seconds times worker_boot_registration_deadline_intervals), with the agent's
+// own start besides.
+const DefaultRestoreBudget = 3 * time.Minute
+
+// restoreAtLaunch puts each working copy back on its saved work before the shim says hello and
+// starts the agent: a role that resumes mid-task must not work on a copy without its work. It runs
+// once for the launch, whatever the stream's reconnects, and while the daemon still counts the
+// launch as provisioning. The issue's own copy comes back within the launch's restore bounds, or the
+// launch ends with the restore's failure, which the daemon reads as a failed launch; its saved
+// branch stays on origin, and no save pushes over it (workspace.SaveWork). Each task's copy that a
+// save names is then made again on its task's branch (workspace.ProvisionTask, as `legion
+// working-copy` makes it) and put back, within Config.RestoreBudget, since a checkout's time follows
+// the repository's size. A copy the budget does not reach, or whose restore fails, is put back by
+// the role's own `legion working-copy` of that task, which a role runs before it changes a file
+// there.
+func (s *shim) restoreAtLaunch() error {
+	if shimwire.EnvValue(s.cfg.Env, shimwire.RestoreSavedWorkEnv) != "1" || shimwire.EnvValue(s.cfg.Env, "LEGION_WORKSPACE") == "" {
+		return nil
+	}
+	issue := shimwire.EnvValue(s.cfg.Env, "LEGION_ISSUE")
+	if issue == "" {
+		return errors.New("worker-shim: LEGION_ISSUE is not set, so the saved work of this launch cannot be named")
+	}
+	git, err := exec.LookPath("git")
+	if err != nil {
+		return fmt.Errorf("worker-shim: git is not on PATH (%s); no git to restore the saved work with", os.Getenv("PATH"))
+	}
+	budget := cmp.Or(s.cfg.RestoreBudget, DefaultRestoreBudget)
+	opened, done, err := s.openWorkspace(restoreAtLaunchBudget + budget)
+	if err != nil {
+		return err
+	}
+	defer done()
+	if err := s.restoreCopy(opened, git, issue, opened.dir); err != nil {
+		return err
+	}
+	runIn := func(at string, args ...string) (string, error) { return opened.runIn(at, nil, args...) }
+	copies, err := workspace.SavedCopies(runIn, opened.jj, git, opened.dir, issue)
+	if err != nil {
+		s.log.Printf("[worker-shim] list the saved working copies of %s: %v; each task's `legion working-copy` restores its own", issue, err)
+		return nil
+	}
+	tasks, cancel := context.WithTimeout(opened.ctx, budget)
+	defer cancel()
+	for _, copy := range copies {
+		slug, task := strings.CutPrefix(copy, strings.ToLower(issue)+".")
+		if !task {
+			continue
+		}
+		if tasks.Err() != nil {
+			s.log.Printf("[worker-shim] the launch's restore budget of %s is spent; the saved working copy %s waits for its task's `legion working-copy`", budget, copy)
+			continue
+		}
+		run := workspace.NewRunner(s.children.Starter(), budget, map[string]string{"git": git, "jj": opened.jj})
+		made, err := workspace.ProvisionTask(tasks, tasks, run, opened.dir, claim.TaskBranch(issue, slug), func(line string) { s.log.Printf("[worker-shim] %s", line) })
+		if err == nil {
+			err = s.restoreCopy(opened, git, issue, made.Dir)
+		}
+		if err != nil {
+			s.log.Printf("[worker-shim] restore the saved working copy %s: %v; its task's `legion working-copy` asks again", copy, err)
+		}
+	}
+	return nil
+}

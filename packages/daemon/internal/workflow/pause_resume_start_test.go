@@ -19,15 +19,19 @@ import (
 func TestTheResumeStartsEachStoppedPhaseOwnerOnItsPhasesWork(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		status string
-		given  int64
-		want   string
-		starts int
+		name          string
+		status        string
+		given         int64
+		want          string
+		starts        int
+		notStopped    bool
+		backlogPaused bool
 	}{
 		{name: "behind the entry its run names", status: "in_progress", given: seededEntry - 1, want: seededEntryTask, starts: 1},
 		{name: "level with the entry its run names", status: "in_progress", given: seededEntry, starts: 1},
+		{name: "not stopped by this pause", status: "in_progress", given: seededEntry, notStopped: true},
 		{name: "of an issue in backlog", status: "backlog", given: seededEntry - 1},
+		{name: "returned to todo but its backlog pause remains", status: "todo", given: seededEntry, backlogPaused: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -51,10 +55,26 @@ func TestTheResumeStartsEachStoppedPhaseOwnerOnItsPhasesWork(t *testing.T) {
 				string(token), project); err != nil {
 				t.Fatalf("seed the implementer the pause stopped: %v", err)
 			}
+			if tc.backlogPaused {
+				if _, err := pool.Exec(ctx, `update issues set backlog_paused_at = now(), backlog_saved_at = now() where key = $1`, entryIssue); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var pauseID int64
+			if err := pool.QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, reason, ended_at, ended_by_kind, ended_by_session)
+				values ('LEGION', now() - interval '1 minute', 'operator', 'test pause', now(), 'operator', '') returning id`).Scan(&pauseID); err != nil {
+				t.Fatal(err)
+			}
+			if !tc.notStopped {
+				if _, err := pool.Exec(ctx, `insert into project_pause_stops (pause_id, project, claim, issue, role, asked_at, ended_at, ended_as)
+					values ($1, 'LEGION', $2, $3, 'implementer', now(), now(), 'stopped')`, pauseID, string(token), entryIssue); err != nil {
+					t.Fatal(err)
+				}
+			}
 			seedGivenEntry(t, pool, token, tc.given)
 
 			engine := testEngine(config.DesignGateRootIssues, nil)
-			if _, err := intake.ApplyFact(ctx, pool, "pause", "project-resumed:LEGION:1", intake.ProjectResumed{}, engine, admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(ctx, pool, "pause", "project-resumed:LEGION:1", intake.ProjectResumed{Pause: pauseID}, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply the resume: %v", err)
 			}
 
