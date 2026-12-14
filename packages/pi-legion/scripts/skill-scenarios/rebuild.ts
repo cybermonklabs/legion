@@ -265,7 +265,7 @@ const WHOAMI = "/api/v1/whoami";
  * reference graph, coverage, the agents' liveness), which no capture at a cut can read. No write
  * command reads whoami, so sending a write does not depend on that read.
  */
-function cutWhoami(at: string): CapturedRead {
+export function cutWhoami(at: string): CapturedRead {
   return {
     path: WHOAMI,
     status: 200,

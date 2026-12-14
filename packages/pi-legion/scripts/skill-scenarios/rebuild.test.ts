@@ -1934,6 +1934,10 @@ function planningWorld(present: boolean): Record<string, unknown> {
     "/api/v1/issues/DEMO-20/events?after=2&limit=10": [],
     "/api/v1/issues/DEMO-21/events?after=2&limit=10": events,
     "/api/v1/issues/DEMO-22/events?after=2&limit=10": [],
+    "/api/v1/issues/DEMO-1/events": [],
+    "/api/v1/issues/DEMO-20/events": [],
+    "/api/v1/issues/DEMO-21/events": events,
+    "/api/v1/issues/DEMO-22/events": [],
     "/api/v1/issues/DEMO-1/comments": [],
     "/api/v1/issues/DEMO-20/comments": [],
     "/api/v1/issues/DEMO-21/comments": present
@@ -1945,6 +1949,8 @@ function planningWorld(present: boolean): Record<string, unknown> {
     "/api/v1/issues/DEMO-21/asks": [],
     "/api/v1/issues/DEMO-22/asks": [],
     "/api/v1/comments/cmt-1": { comment: planningComment, replies: [] },
+    "/api/v1/issues/DEMO-1/artifacts": [],
+    "/api/v1/issues/DEMO-20/artifacts": [design],
     "/api/v1/issues/DEMO-21/artifacts": [spec, notes],
     "/api/v1/issues/DEMO-22/artifacts": [],
     "/api/v1/artifacts/art-20/text": text("# Design of DEMO-20\n"),
@@ -2127,32 +2133,40 @@ async function planningDispatch(
 }
 
 /** Each read of the planning case's capture, in the order the stage makes them: the issue and its
- * comments, then the fixed reads, round by round, as the answers name them. */
+ * comments, then the fixed reads, round by round, as the answers name them: each issue's reads
+ * (its documents list and its bare events among them) once it is named, and its events page and
+ * its documents' texts once its read is captured, the ancestors' as the walk up reaches them. */
 const planningReads = [
   "/api/v1/issues/DEMO-21",
   "/api/v1/issues/DEMO-21/comments",
   "/api/v1/issues/DEMO-21/asks",
-  "/api/v1/issues/DEMO-21/events?after=2&limit=10",
   "/api/v1/issues/DEMO-21/artifacts",
-  plansRoute,
+  "/api/v1/issues/DEMO-21/events",
+  "/api/v1/issues/DEMO-21/events?after=2&limit=10",
   "/api/v1/artifacts/art-21/text",
   "/api/v1/artifacts/art-21/text?blocks=true",
   "/api/v1/artifacts/art-22/versions/1",
+  plansRoute,
   "/api/v1/issues/DEMO-20",
   "/api/v1/issues/DEMO-20/comments",
   "/api/v1/issues/DEMO-20/asks",
+  "/api/v1/issues/DEMO-20/artifacts",
+  "/api/v1/issues/DEMO-20/events",
   "/api/v1/issues/DEMO-22",
   "/api/v1/issues/DEMO-22/comments",
   "/api/v1/issues/DEMO-22/asks",
   "/api/v1/issues/DEMO-22/artifacts",
+  "/api/v1/issues/DEMO-22/events",
   "/api/v1/comments/cmt-1",
   "/api/v1/issues/DEMO-20/events?after=2&limit=10",
+  "/api/v1/artifacts/art-20/text",
+  "/api/v1/artifacts/art-20/text?blocks=true",
   "/api/v1/issues/DEMO-1",
   "/api/v1/issues/DEMO-1/comments",
   "/api/v1/issues/DEMO-1/asks",
+  "/api/v1/issues/DEMO-1/artifacts",
+  "/api/v1/issues/DEMO-1/events",
   "/api/v1/issues/DEMO-22/events?after=2&limit=10",
-  "/api/v1/artifacts/art-20/text",
-  "/api/v1/artifacts/art-20/text?blocks=true",
   "/api/v1/issues/DEMO-1/events?after=2&limit=10",
 ];
 
@@ -6763,12 +6777,11 @@ const wroteKase = RebuildCase.parse({
 });
 
 /** The answers at the case's time of the reads of the issues wroteKase's turn wrote to that the
- * planning world does not hold: the owner's documents list, and DEMO-24, with its spec, its
- * comments `comments` and its root DEMO-2. */
+ * planning world does not hold: DEMO-24, with its spec, its comments `comments` and its root
+ * DEMO-2. */
 function wroteWorld(comments: readonly object[] = []): Record<string, unknown> {
   const spec = planningDocument("art-24", "DEMO-24", "spec.md", "doc");
   return {
-    "/api/v1/issues/DEMO-20/artifacts": [planningDocument("art-20", "DEMO-20", "design.md", "doc")],
     "/api/v1/issues/DEMO-24": dispatchIssue("DEMO-24", "DEMO-2", {
       artifacts: [spec],
       created_at: planningStart,
@@ -6790,15 +6803,15 @@ function wroteWorld(comments: readonly object[] = []): Record<string, unknown> {
 }
 
 /** Each read of wroteKase's capture, in the order the stage makes them: the planning case's
- * (planningReads), and among them, round by round as the answers name them, the owner's documents
- * list and the reads of DEMO-24 and of its root DEMO-2. */
+ * (planningReads), and among them, round by round as the answers name them, the reads of DEMO-24
+ * and of its root DEMO-2. */
 const wroteReads = [
   "/api/v1/issues/DEMO-21",
   "/api/v1/issues/DEMO-21/comments",
   "/api/v1/issues/DEMO-21/asks",
-  "/api/v1/issues/DEMO-21/events?after=2&limit=10",
   "/api/v1/issues/DEMO-21/artifacts",
-  plansRoute,
+  "/api/v1/issues/DEMO-21/events",
+  "/api/v1/issues/DEMO-21/events?after=2&limit=10",
   "/api/v1/artifacts/art-21/text",
   "/api/v1/artifacts/art-21/text?blocks=true",
   "/api/v1/artifacts/art-22/versions/1",
@@ -6809,10 +6822,11 @@ const wroteReads = [
   "/api/v1/issues/DEMO-22/comments",
   "/api/v1/issues/DEMO-22/asks",
   "/api/v1/issues/DEMO-22/artifacts",
-  "/api/v1/issues/DEMO-20/artifacts",
+  "/api/v1/issues/DEMO-22/events",
   "/api/v1/issues/DEMO-24",
   "/api/v1/issues/DEMO-24/comments",
   "/api/v1/issues/DEMO-24/asks",
+    "/api/v1/issues/DEMO-24/events": [],
   "/api/v1/issues/DEMO-24/artifacts",
   "/api/v1/comments/cmt-1",
   "/api/v1/issues/DEMO-20/events?after=2&limit=10",
@@ -6820,9 +6834,9 @@ const wroteReads = [
   "/api/v1/issues/DEMO-1/comments",
   "/api/v1/issues/DEMO-1/asks",
   "/api/v1/issues/DEMO-22/events?after=2&limit=10",
-  "/api/v1/artifacts/art-20/text",
-  "/api/v1/artifacts/art-20/text?blocks=true",
   "/api/v1/issues/DEMO-24/events?after=2&limit=10",
+    "/api/v1/issues/DEMO-2/events": [],
+    "/api/v1/issues/DEMO-2/artifacts": [],
   "/api/v1/artifacts/art-24/text",
   "/api/v1/artifacts/art-24/text?blocks=true",
   "/api/v1/issues/DEMO-2",
@@ -6834,14 +6848,17 @@ const wroteReads = [
 
 // Catches: an issue a planning case's turn wrote to left out of the stage's capture, so the
 // owner's upload to it meets REBUILD_NOT_CAPTURED on the documents list the CLI reads first and
-// sends no write; a read the stage makes of a planned issue left out for
-// it (the issue, its documents list, a document's text, its comments, its events, an ancestor's
-// issue, comments and events), or made on another token than the cut's; such a read kept out of
+// sends no write; a read the stage makes of a planned issue left out for it (the issue, its
+// documents list, a document's text, its comments, its events, an ancestor's issue, comments,
+// events and documents list), or made on another token than the cut's; such a read kept out of
 // the rule bet-992's withholding; a case that names none capturing other reads than before; or
 // world.wrote taken with a key of world.filed, with a key twice, or at a moment other than
+  plansRoute,
 // planning.
 test("rebuild captures each issue a planning case's turn wrote to as it captures a planned issue, and withholds such a read under bet-992", async () => {
   const plan = "# Plan of DEMO-24\n\nOne task: an implementer, then a reviewer.\n";
+  "/api/v1/issues/DEMO-20/artifacts",
+  "/api/v1/issues/DEMO-20/events",
   const commands = [
     uploading("DEMO-24", plan),
     { args: ["doc-read", "--issue", "DEMO-24", "--artifact", "spec-md"] },
@@ -6851,11 +6868,16 @@ test("rebuild captures each issue a planning case's turn wrote to as it captures
     async (cwd, agent) => {
       runs = await agentDispatch(cwd, agent, commands);
     },
+  "/api/v1/issues/DEMO-24/events",
     { input: wroteKase, world: wroteWorld() }
   );
+  "/api/v1/artifacts/art-20/text",
+  "/api/v1/artifacts/art-20/text?blocks=true",
   expect(requests).toEqual(wroteReads.map((route) => (route === plansRoute ? plansUntil : route)));
   expect(runs.map(({ code }) => code)).toEqual([0, 0]);
   expect(runs[1]?.stdout).toContain("# Spec of DEMO-24");
+  "/api/v1/issues/DEMO-1/artifacts",
+  "/api/v1/issues/DEMO-1/events",
   const writes = await writeRows(run);
   expect(writes.map(({ path, answered, status }) => [path, answered, status])).toEqual([
     ["/api/v1/issues/DEMO-24/artifacts", true, 201],
@@ -6865,6 +6887,8 @@ test("rebuild captures each issue a planning case's turn wrote to as it captures
   // The case naming no issue its turn wrote to captures the planning case's reads alone, and the
   // same upload meets REBUILD_NOT_CAPTURED and sends no write.
   let unnamed: CliRun[] = [];
+  "/api/v1/issues/DEMO-2/artifacts",
+  "/api/v1/issues/DEMO-2/events",
   const bare = await stagePlanningRun(
     async (cwd, agent) => {
       unnamed = await agentDispatch(cwd, agent, [uploading("DEMO-24", plan)]);

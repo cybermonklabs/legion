@@ -172,21 +172,20 @@ Optional `world.owner` is the issue whose architect the owner is, when it is not
 Optional `world.plans` lists the planned issues, the issues the turn plans, each once; it must hold `issue.key`, and is `[issue.key]` when absent.
 Optional `world.wrote` lists the issues the turn sent a write to, each once: an upload or an edit of a document, a comment, a filing under it, an approval request, or a change of its status or of a field; an issue the turn filed is one of `world.filed`, never of `world.wrote`, and only a planning case may name it.
 Optional `world.served` names the commit production Dispatch served at the case's time, which only a planning case may name: the stage stages the case's block schema from it, checks that an answered-write case's parser builds there, and a run builds that parser there again (below, and "The served commit").
-For a planning case the tool also captures, at the cut, the reads an owner can make at the turn's start, for each issue of `world.plans`, for each issue of `world.wrote` and for `world.owner`.
+For a planning case the tool also captures, at the cut, the reads an owner can make at the turn's start, for each issue of `world.plans`, for each issue of `world.wrote`, for `world.owner`, and for each ancestor of theirs, following `parent` up to an issue that has none.
 Each path is the one this repository's `dispatch` command sends:
 
 - `dispatch read --issue <KEY>`: the issue, the page of its 10 newest events (`/events?after=<last_seq-10>&limit=10`), and each comment (`/api/v1/comments/<id>`) or issue message (`/api/v1/issues/<KEY>/messages/<id>`) that an event carries in part.
+- The issue's events as `dispatch api --path` reads them, with no query (`/api/v1/issues/<KEY>/events`).
 - The issue's comments (`/api/v1/issues/<KEY>/comments`).
 - The issue's asks (`/api/v1/issues/<KEY>/asks`), which `dispatch request-approval` reads before asking approval of a document that holds an ask block.
+- The issue's documents list (`/api/v1/issues/<KEY>/artifacts`), which `dispatch artifact` reads before an upload and `dispatch api --path` reads as it is.
 - `dispatch doc-read --issue <KEY> --artifact <slug>` for each document the issue lists: a document's text (`/api/v1/artifacts/<id>/text`) and its text with its blocks (`/api/v1/artifacts/<id>/text?blocks=true`), both read with `Dispatch-Asks: 1` as the command reads them, or a file's or a picture's latest version (`/api/v1/artifacts/<id>/versions/<n>`).
-- `dispatch plans --project <PROJECT>`, its project taken from the key (`/api/v1/projects/<PROJECT>/plans?planned_or_rated=true&limit=20`).
-- For an issue of `world.plans` or of `world.wrote`, its documents list (`/api/v1/issues/<KEY>/artifacts`), which `dispatch artifact` reads before an upload.
-- The issue read, comments and asks (`/api/v1/issues/<KEY>/asks`) of each ancestor, following `parent` up to an issue that has none.
-  An ancestor that is not an issue at the cut refuses the case.
+- For an issue of `world.plans` or of `world.wrote` and for `world.owner`, `dispatch plans --project <PROJECT>`, its project taken from the key (`/api/v1/projects/<PROJECT>/plans?planned_or_rated=true&limit=20`).
 
-The fixed document set is the text documents listed by the existing planned issues, the owner's issue and the issues the turn wrote to.
-An ancestor's documents are not followed unless that ancestor is also one of those issues.
-The fixed issue set also includes their walked ancestors.
+An ancestor that is not an issue at the cut refuses the case.
+The fixed issue set is the existing planned issues, the owner's issue, the issues the turn wrote to and their walked ancestors, so a child owner's read of its root's spec is captured.
+The fixed document set is the documents those issues list.
 The stage adds the same companion reads for identities already named by `dispatchReads` or captured routes (`caseWorldReads` in `planning-capture.ts`).
 An issue-scoped route identifies its issue and adds `/api/v1/issues/<key>/asks`.
 An artifact-id text or blocks route identifies its document and adds `/api/v1/artifacts/<id>/text?blocks=true`; an artifact metadata read does so when it says `kind: "doc"`, and a version read does so when existing captured metadata identifies that artifact as a document.

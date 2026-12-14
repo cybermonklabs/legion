@@ -17,7 +17,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { LegionPlanRegisterRequest } from "@legion/contracts/legion-api";
-import { spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
+import { spawnWithin, spawnWithinAsync, type Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { BLOCK_SCHEMA_FILE, blockSchemaRead } from "./block-schema";
@@ -31,8 +31,10 @@ import {
   plansPath,
   repositoryParser,
 } from "./dispatch-fixtures";
+import { dispatchReplayStandIn } from "./dispatch-replay";
 import { checkLabelPlan } from "./label-features";
 import {
+  type CapturedRead,
   type OwnerCase,
   OwnerCasesRun,
   StandInFault,
@@ -49,6 +51,9 @@ import {
   SUB_OWNERS_FEATURES_FIXTURE,
 } from "./owner-cases-fixture";
 import { takePlans } from "./owner-cases-run";
+import { caseWorldReads, PLANS_ROUTE } from "./planning-capture";
+import { cutWhoami } from "./rebuild";
+import { StagedCase } from "./rebuild-case";
 import { OWNER_CASES } from "./run-names";
 import { clauseOf, planOf, sha256 } from "./scored-run-fixtures";
 import {
@@ -57,7 +62,7 @@ import {
   RunRow,
   WorldRequest,
 } from "./scored-runs-contracts";
-import { RIG_STEP, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
+import { RIG_STEP, rowWithLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
 // Parser builds and waits for their lock happen at module load, outside any row's guard.
 const parser = repositoryParser();
@@ -293,8 +298,52 @@ function bundleOf(commit: string, world: Record<string, unknown> = {}): string {
   });
 }
 
-/** A staged bundle for another entry, using the same planning fixture and the entry's issue tree,
- * whose catch-up record holds the issues its owner owns, the owner's issue in planning. */
+/** What the stage stages of a planning case's reads (rebuild.ts rebuild) for the case `staged`
+ * names: the fixed reads (planning-capture.ts caseWorldReads), from the case's issue and its
+ * comments on, followed round by round through their answers as the capture follows them
+ * (dispatch-capture.ts captureDispatch), and the whoami of a read-only token cut at the case's time
+ * (rebuild.ts cutWhoami). Dispatch answers them over the tree `parentOf` gives: an issue's read
+ * with the whole issue under its parent, in progress, its newest event #2; the plans read with no
+ * finished issue; and every other read (comments, asks, documents lists, events) with an empty
+ * list. */
+function stagedReads(
+  staged: Pick<StagedCase, "issue" | "world" | "at">,
+  parentOf: (key: string) => string | null
+): CapturedRead[] {
+  const answer = (route: string): CapturedRead => {
+    const key = /^\/api\/v1\/issues\/([^/?]+)$/.exec(route)?.[1];
+    if (key !== undefined) {
+      return capturedAnswer(
+        route,
+        dispatchIssue(key, parentOf(key), {
+          title: `The title of ${key}`,
+          status: "in_progress",
+          last_seq: 2,
+          created_at: "2026-11-01T00:00:00Z",
+        })
+      );
+    }
+    if (PLANS_ROUTE.test(route)) {
+      const project = route.split("/")[4];
+      return capturedAnswer(route, { project, issues: [], total: 0, finished_total: 0 });
+    }
+    return capturedAnswer(route, []);
+  };
+  const issue = `/api/v1/issues/${staged.issue.key}`;
+  const answers = [issue, `${issue}/comments`].map(answer);
+  const input = { issue: staged.issue, world: staged.world, dispatchReads: [] };
+  for (;;) {
+    const read = new Set(answers.map(({ path: route }) => route));
+    const next = caseWorldReads(input, answers).filter((route) => !read.has(route));
+    if (next.length === 0) return [...answers, cutWhoami(staged.at)];
+    answers.push(...next.map(answer));
+  }
+}
+
+/** A staged bundle for another entry, using the same planning fixture, whose reads are those the
+ * stage stages for its case (stagedReads) over the entry's issue tree, its issue under its owner's
+ * issue under its tree's root and each other planned issue under the owner's issue, and whose
+ * catch-up record holds the issues its owner owns, the owner's issue in planning. */
 function bundleFor(kase: OwnerCase, commit: string, fact: string | undefined): string {
   const bundle = JSON.parse(
     bundleOf(commit, {
@@ -307,7 +356,12 @@ function bundleFor(kase: OwnerCase, commit: string, fact: string | undefined): s
   bundle.id = kase.case;
   bundle.issue.key = kase.issue;
   const keys = [...new Set([kase.issue, kase.owner, kase.tree])];
-  bundle.dispatch = keys.map((key, index) => issueRead(key, keys[index + 1] ?? null));
+  bundle.dispatch = stagedReads(bundle, (key) => {
+    const at = keys.indexOf(key);
+    if (at >= 0) return keys[at + 1] ?? null;
+    if (kase.plans.includes(key)) return kase.owner;
+    throw new Error(`the issue tree of ${kase.case} holds no ${key}`);
+  });
   const owned = keys.slice(0, keys.indexOf(kase.owner) + 1);
   bundle.catchUp = {
     issues: owned.map((key, index) => ({
@@ -1047,6 +1101,71 @@ describe("run_owner_cases", () => {
     }
   }
 });
+
+// Catches: a bundle of bundleFor that holds less than the stage stages for its case (rebuild.ts
+// rebuild): no cut whoami, so each read command of the dispatch CLI, which reads whoami first,
+// fails in the replay, as every `dispatch read` and `dispatch search` of run (b) at b42a587f did
+// on a bundle built so; or an issue read with none of the fixed reads beside it, which the CLI's
+// read of the owner's issue meets uncaptured.
+test(
+  "a bundleFor bundle answers the owner's `dispatch read --issue` in the replay's Dispatch stand-in, each read captured",
+  ...rowWithLimit(async () => {
+    // A child's owner, INFRA-4117, under the root INFRA-3570, as run (b)'s INFRA-6452 is.
+    const kase = OWNER_CASES.find((each) => each.case === "infra6498");
+    if (kase === undefined) throw new Error("the tests' case list holds no infra6498");
+    const staged = StagedCase.parse(JSON.parse(bundleFor(kase, "c".repeat(40), kase.fact)));
+    const directory = fresh("replay");
+    const server = await dispatchReplayStandIn(directory, {
+      reads: staged.dispatch,
+      withheld: staged.withheld,
+      at: staged.at,
+      session: REPLAY_SESSION,
+      issueReadCounts: true,
+      onFault(fault) {
+        throw new Error(fault.fault);
+      },
+    });
+    try {
+      const read = await spawnWithinAsync(
+        { ...SCRIPT_RUN, part: `dispatch read --issue ${kase.owner}` },
+        [
+          process.execPath,
+          path.join(root, "packages/envoy-client/bin/dispatch.ts"),
+          "read",
+          "--issue",
+          kase.owner,
+        ],
+        {
+          cwd: directory,
+          env: {
+            PATH: process.env.PATH ?? "",
+            HOME: fresh("home"),
+            DISPATCH_URL: server.url.origin,
+            DISPATCH_TOKEN: "local",
+            DISPATCH_HOST: "omp",
+            DISPATCH_SESSION_ID: REPLAY_SESSION,
+          },
+        }
+      );
+      const reads = readFileSync(path.join(directory, "dispatch-reads.jsonl"), "utf8")
+        .split("\n")
+        .filter((line) => line !== "")
+        .map((line) => JSON.parse(line) as { path: string; status: number; captured: boolean });
+      expect({
+        code: read.exitCode,
+        stderr: read.stderr,
+        uncaptured: reads.filter((each) => !each.captured),
+      }).toEqual({ code: 0, stderr: "", uncaptured: [] });
+      // The control on an empty log: the CLI read whoami and the owner's issue through the
+      // stand-in.
+      expect(reads.map(({ path: route }) => route.split("?")[0])).toEqual(
+        expect.arrayContaining(["/api/v1/whoami", `/api/v1/issues/${kase.owner}`])
+      );
+    } finally {
+      server.stop(true);
+    }
+  }, SCRIPT_RUN)
+);
 
 describe("owner_cases_session", () => {
   /** The batch's Postgres as a batch given SKILL_SCENARIOS_POSTGRES_URL writes it for its runs
