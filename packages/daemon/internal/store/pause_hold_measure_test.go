@@ -328,6 +328,11 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 	seed(1000+base, 999+10*base)
 	checkFixtureProjects()
 	afterSweep, afterFiltered, afterView, afterHeld, after := measure()
+	// Control: the grown idle statement reads a second heap page as well as VM block 0.
+	after[2] = measurePauseStatement(t, st, pauseStatement{
+		SQL:  `select q.*, (select count(*) from project_pause_pod_holds where ctid = '(1,1)'::tid) from (` + after[2].SQL + `) q`,
+		Args: after[2].Args,
+	})
 	afterLevels := levels(after)
 	afterCounts := counts()
 	if !reflect.DeepEqual(beforeSweep, afterSweep) || !reflect.DeepEqual(beforeFiltered, afterFiltered) ||
