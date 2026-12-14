@@ -70,7 +70,9 @@ func TestTreeLockMigrationWayBackAndRollForward(t *testing.T) {
 		}
 		return got
 	}
+	// legion_take_exclusive(text) stays for the daemons of the release before (20261213092936's header).
 	withProjects := []string{
+		"legion_take_exclusive(text)",
 		"legion_take_exclusive(text,text[])",
 		"legion_take_trees(text,text[],text[],text[],text[],integer[],text[],text[],text[],text[],text[])",
 		"legion_tree_project(text)",
