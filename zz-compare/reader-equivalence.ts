@@ -31,19 +31,31 @@
 // `--control raw` reads one chain text, `CONTROL_WITNESS`, with the checkout's `readerBlocks` in
 // place of its `boxBlocks`, a reading that leaves out the box's empty item, against both
 // references' `boxBlocks`, and nothing else: it must find that the text reads otherwise.
+// `--control line12` reads each text of `LINE12_PINS` with the current reference's reader, which
+// predates table v36 line 12, against its line-12 pin: it must find that every one reads otherwise.
+//
+// Plan v241 moves the pins of exactly the 43 texts whose box reading the application's line-12
+// reader change alters (intent table v36 line 12): `LINE12_PINS` holds those readings, from the
+// checkout's reader at the blob it records, each with the model's box reader agreeing on its chain
+// lines. Wherever a set reads one of those texts, the checkout must match its pin instead of the
+// references; a pin no set reads stays unused and the report lists it. `--write-line12
+// <texts.jsonl>` writes that file from the checkout's reader, one `{id, text}` per line, and
+// refuses where the model's reader disagrees.
 //
 // Exit 0: every text reads the same and no family grows. Exit 1: some text reads otherwise, the
 // first printed and written with both readings, or some family grows, or the checkout's reader
 // throws while counted. Exit 2: the run could not judge, for a bad argument, a reference that is
 // not the pinned one or that throws, a failed import, a set that is empty or not wholly compared,
-// or a family with no whole-text read counted.
+// a missing line-12 pin file, or a family with no whole-text read counted.
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { spyOn } from "bun:test";
 import { generateTexts } from "./cases.ts";
+import { boxMarkerLines } from "./named.ts";
 
 const SOURCE = "packages/dispatch/web/src/features/conversation/textarea-list-source.ts";
+const LINE12_PINS = join(import.meta.dir, "reader-equivalence-line12.json");
 
 const REFERENCES = {
   sequential: {
@@ -64,8 +76,9 @@ type ReaderName = "head" | ReferenceName;
 const AUDIT_TEXTS = 51_864;
 
 const USAGE =
-  "usage: bun reader-equivalence.ts --root <checkout> --reference-sequential <file> --reference-current <file> --out <report.json> [--control raw]";
-const FLAGS = ["--root", "--reference-sequential", "--reference-current", "--out", "--control"];
+  "usage: bun reader-equivalence.ts --root <checkout> --reference-sequential <file> --reference-current <file> --out <report.json> [--control raw|line12]\n" +
+  "       bun reader-equivalence.ts --root <checkout> --write-line12 <texts.jsonl>";
+const FLAGS = ["--root", "--reference-sequential", "--reference-current", "--out", "--control", "--write-line12"];
 
 /** A failure that leaves the readings unjudged, which must never read as a verdict on them. */
 class SetupError extends Error {}
@@ -79,10 +92,10 @@ interface Args {
   readonly sequential: string;
   readonly current: string;
   readonly out: string;
-  readonly control: "raw" | undefined;
+  readonly control: "raw" | "line12" | undefined;
 }
 
-function parseArgs(argv: readonly string[]): Args {
+function parseArgs(argv: readonly string[]): Args | { readonly root: string; readonly write: string } {
   const values = new Map<string, string>();
   for (let index = 0; index < argv.length; index += 2) {
     const flag = argv[index];
@@ -97,8 +110,13 @@ function parseArgs(argv: readonly string[]): Args {
     if (value === undefined) throw new SetupError(`${flag} is required; ${USAGE}`);
     return resolve(value);
   };
+  const write = values.get("--write-line12");
+  if (write !== undefined) {
+    if (values.size !== 2) throw new SetupError(`--write-line12 takes only --root; ${USAGE}`);
+    return { root: required("--root"), write: resolve(write) };
+  }
   const control = values.get("--control");
-  if (control !== undefined && control !== "raw") throw new SetupError(`--control takes only raw, not ${control}`);
+  if (control !== undefined && control !== "raw" && control !== "line12") throw new SetupError(`--control takes raw or line12, not ${control}`);
   return {
     control,
     current: required("--reference-current"),
@@ -413,7 +431,7 @@ interface Mismatch {
   readonly corpus: string;
   readonly index: number;
   readonly id: string;
-  readonly reference: ReferenceName;
+  readonly reference: ReferenceName | "line12";
   readonly text: string;
   readonly fact: string;
 }
@@ -421,8 +439,26 @@ interface Mismatch {
 interface Run {
   readonly readers: Record<ReaderName, Reader>;
   readonly raw: boolean;
+  /** The line-12 pins by text, and the ids of those a set read. */
+  readonly line12: ReadonlyMap<string, Line12Pin>;
+  readonly used: Set<string>;
   firstDifference: (Mismatch & Record<string, unknown>) | undefined;
   readonly mismatches: Mismatch[];
+}
+
+/** A text whose pin plan v241 moved to its line-12 reading. */
+interface Line12Pin {
+  readonly id: string;
+  readonly text: string;
+  readonly reading: Reading;
+  readonly modelChainLines: readonly number[];
+  readonly modelAgrees: true;
+}
+
+interface Line12Pins {
+  readonly plan: string;
+  readonly source: { readonly path: string; readonly blob: string };
+  readonly texts: readonly Line12Pin[];
 }
 
 const KEPT_MISMATCHES = 20;
@@ -434,8 +470,8 @@ interface CorpusResult {
   readonly policy: string;
   readonly texts: number;
   readonly distinct: number;
-  readonly compared: Record<ReferenceName, number>;
-  readonly mismatches: Record<ReferenceName, number>;
+  readonly compared: Record<ReferenceName | "line12", number>;
+  readonly mismatches: Record<ReferenceName | "line12", number>;
   readonly chainLines: Record<ReaderName, number>;
   lines: number;
   textsWithChains: number;
@@ -468,11 +504,11 @@ function compareCorpus(run: Run, name: string, source: string, texts: readonly T
   const started = performance.now();
   const result: CorpusResult = {
     chainLines: { current: 0, head: 0, sequential: 0 },
-    compared: { current: 0, sequential: 0 },
+    compared: { current: 0, line12: 0, sequential: 0 },
     distinct: new Set(texts.map(({ text }) => text)).size,
     headThrows: 0,
     lines: 0,
-    mismatches: { current: 0, sequential: 0 },
+    mismatches: { current: 0, line12: 0, sequential: 0 },
     name,
     policy: READING_POLICY,
     referencesDisagree: 0,
@@ -490,6 +526,29 @@ function compareCorpus(run: Run, name: string, source: string, texts: readonly T
     readonly head: Facts;
   }>();
   for (const [index, { id, text, editor }] of texts.entries()) {
+    const pin = run.line12.get(text);
+    if (pin !== undefined) {
+      run.used.add(pin.id);
+      const starts = lineStarts(text);
+      const head = factsOf(run.readers.head, text, starts, run.raw);
+      result.lines += starts.length;
+      if ("throws" in head) result.headThrows++;
+      else {
+        result.chainLines.head += head.chains.length;
+        if (head.chains.length > 0) result.textsWithChains++;
+      }
+      expected.current--;
+      expected.sequential--;
+      result.compared.line12++;
+      if (!("throws" in head) && sameReading(pin.reading, head)) continue;
+      result.mismatches.line12++;
+      if (run.mismatches.length === KEPT_MISMATCHES) continue;
+      const found = difference(pin.reading, head, starts);
+      const mismatch = { corpus: name, fact: found.fact, id, index, reference: "line12" as const, text };
+      run.mismatches.push(mismatch);
+      run.firstDifference ??= { ...mismatch, ...found };
+      continue;
+    }
     let reading = readings.get(text);
     if (reading === undefined) {
       const starts = lineStarts(text);
@@ -646,7 +705,18 @@ async function main(args: Args) {
     rmSync(copies, { force: true, recursive: true });
   }
 
-  const run: Run = { firstDifference: undefined, mismatches: [], raw: args.control === "raw", readers };
+  if (!existsSync(LINE12_PINS)) throw new SetupError(`no line-12 pin file at ${LINE12_PINS}; write it with --write-line12`);
+  const line12Pins = JSON.parse(readFileSync(LINE12_PINS, "utf8")) as Line12Pins;
+  // The line12 control reads the pinned texts with a reader from before line 12.
+  const controlReaders = args.control === "line12" ? { ...readers, head: readers.current } : readers;
+  const run: Run = {
+    firstDifference: undefined,
+    line12: new Map(line12Pins.texts.map((pin) => [pin.text, pin])),
+    mismatches: [],
+    raw: args.control === "raw",
+    readers: controlReaders,
+    used: new Set(),
+  };
   let corpora: CorpusResult[];
   let measured: Work | null = null;
   if (run.raw) {
@@ -656,6 +726,15 @@ async function main(args: Args) {
         "control-raw-witness",
         "one chain text, read by the checkout's readerBlocks in place of its boxBlocks; not the audit or generated set",
         [CONTROL_WITNESS]
+      ),
+    ];
+  } else if (args.control === "line12") {
+    corpora = [
+      compareCorpus(
+        run,
+        "control-line12-old-reader",
+        "the line-12 pinned texts, read by the current reference's reader in place of the checkout's",
+        line12Pins.texts.map(({ id, text }) => ({ id, text }))
       ),
     ];
   } else {
@@ -684,11 +763,13 @@ async function main(args: Args) {
       ),
     ];
   }
-  const failures = [
-    ...(corpora.some(({ mismatches }) => mismatches.sequential + mismatches.current > 0) ? ["reading"] : []),
-    ...(measured !== null && measured.growing.length > 0 ? ["growth"] : []),
-    ...(measured !== null && measured.throwing.length > 0 ? ["throws-while-measured"] : []),
-  ];
+  const failures = args.control === "line12"
+    ? corpora[0].mismatches.line12 === line12Pins.texts.length ? ["reading"] : []
+    : [
+      ...(corpora.some(({ mismatches }) => mismatches.sequential + mismatches.current + mismatches.line12 > 0) ? ["reading"] : []),
+      ...(measured !== null && measured.growing.length > 0 ? ["growth"] : []),
+      ...(measured !== null && measured.throwing.length > 0 ? ["throws-while-measured"] : []),
+    ];
   return {
     control: args.control ?? null,
     corpora,
@@ -697,6 +778,13 @@ async function main(args: Args) {
     firstDifference: run.firstDifference ?? null,
     head: { blob: headBlob, blobIsCurrent: headBlob === REFERENCES.current.blob, path: headPath },
     known: run.raw ? null : { inputs: KNOWN, policy: READING_POLICY },
+    line12: {
+      plan: line12Pins.plan,
+      pinned: line12Pins.texts.length,
+      read: line12Pins.texts.flatMap(({ id }) => (run.used.has(id) ? [id] : [])),
+      source: line12Pins.source,
+      unused: line12Pins.texts.flatMap(({ id }) => (run.used.has(id) ? [] : [id])),
+    },
     mismatches: run.mismatches,
     references: pins,
     verdict: failures.length > 0 ? "fails" : "equal",
@@ -704,18 +792,59 @@ async function main(args: Args) {
   };
 }
 
+/** Writes `LINE12_PINS` from the checkout's reader at `root`: the facts of each `{id, text}` of
+ *  `from`, read as the run reads them, and the model's box reader's chain lines, which must equal
+ *  the reader's on every text. */
+async function writeLine12(root: string, from: string): Promise<number> {
+  const headPath = `${root}/${SOURCE}`;
+  if (!existsSync(headPath)) throw new SetupError(`the checkout has no ${SOURCE}: ${headPath}`);
+  const head = await load(headPath);
+  const tests = join(root, "packages/dispatch/web/src/__tests__");
+  const { fromMarkdown } = await import(Bun.resolveSync("mdast-util-from-markdown", tests));
+  const { gfm } = await import(Bun.resolveSync("micromark-extension-gfm", tests));
+  const { gfmFromMarkdown } = await import(Bun.resolveSync("mdast-util-gfm", tests));
+  const parse = (text: string) => fromMarkdown(text, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
+  const texts = readFileSync(from, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { id: string; text: string });
+  const pins = texts.map(({ id, text }) => {
+    const starts = lineStarts(text);
+    const reading = factsOf(head, text, starts, false);
+    if ("throws" in reading) throw new SetupError(`the checkout's reader throws on ${id}: ${reading.throws}`);
+    const modelChainLines = [...boxMarkerLines(text, parse).keys()].sort((a, b) => a - b);
+    const readerLines = reading.chains.map((start) => starts.indexOf(start));
+    return { id, modelChainLines, readerLines, reading, text };
+  });
+  const disagreeing = pins.filter(({ modelChainLines, readerLines }) => modelChainLines.join() !== readerLines.join());
+  if (disagreeing.length > 0) {
+    throw new SetupError(`the model's box reader disagrees on the chain lines of ${disagreeing.map(({ id, modelChainLines, readerLines }) =>
+      `${id} (model ${JSON.stringify(modelChainLines)}, reader ${JSON.stringify(readerLines)})`).join(", ")}`);
+  }
+  const file: Line12Pins = {
+    plan: "v241",
+    source: { blob: blobId(headPath), path: SOURCE },
+    texts: pins.map(({ id, modelChainLines, reading, text }) => ({ id, modelAgrees: true, modelChainLines, reading, text })),
+  };
+  writeFileSync(LINE12_PINS, `${JSON.stringify(file, null, 1)}\n`);
+  return pins.length;
+}
+
 const argv = process.argv.slice(2);
 const outAt = argv.indexOf("--out");
 const out = outAt === -1 || argv[outAt + 1] === undefined ? undefined : resolve(argv[outAt + 1]);
 try {
-  const report = await main(parseArgs(argv));
+  const parsed = parseArgs(argv);
+  if ("write" in parsed) {
+    console.log(`LINE12_PINS wrote ${await writeLine12(parsed.root, parsed.write)} texts to ${LINE12_PINS}`);
+    process.exit(0);
+  }
+  const report = await main(parsed);
+  console.log(`LINE12 plan=${report.line12.plan} pinned=${report.line12.pinned} read=${report.line12.read.length} source=${report.line12.source.blob} unused=${JSON.stringify(report.line12.unused)}`);
   if (out !== undefined) writeFileSync(out, `${JSON.stringify(report, null, 1)}\n`);
   for (const [name, pin] of Object.entries(report.references)) console.log(`PIN ${name} ${pin.commit} blob ${pin.blob}`);
   console.log(`HEAD ${report.head.path} blob ${report.head.blob}${report.head.blobIsCurrent ? " (3b38c073's own)" : ""}`);
   for (const corpus of report.corpora) {
     const { chainLines, compared, mismatches } = corpus;
     console.log(
-      `CORPUS ${corpus.name} texts=${corpus.texts} distinct=${corpus.distinct} compared.sequential=${compared.sequential} compared.current=${compared.current} lines=${corpus.lines} textsWithChains=${corpus.textsWithChains} chainLines=${chainLines.head}/${chainLines.sequential}/${chainLines.current} headThrows=${corpus.headThrows} referencesDisagree=${corpus.referencesDisagree} mismatches.sequential=${mismatches.sequential} mismatches.current=${mismatches.current} seconds=${corpus.seconds}`
+      `CORPUS ${corpus.name} texts=${corpus.texts} distinct=${corpus.distinct} compared.sequential=${compared.sequential} compared.current=${compared.current} compared.line12=${compared.line12} lines=${corpus.lines} textsWithChains=${corpus.textsWithChains} chainLines=${chainLines.head}/${chainLines.sequential}/${chainLines.current} headThrows=${corpus.headThrows} referencesDisagree=${corpus.referencesDisagree} mismatches.sequential=${mismatches.sequential} mismatches.current=${mismatches.current} mismatches.line12=${mismatches.line12} seconds=${corpus.seconds}`
     );
     for (const each of corpus.referenceDisagreements) {
       console.log(`EDITOR_CHOICE ${corpus.name} ${each.id} reference=${each.editor.reference} reading=${JSON.stringify(each.editor.reading)} text=${JSON.stringify(each.text)}`);

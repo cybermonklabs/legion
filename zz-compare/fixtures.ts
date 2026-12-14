@@ -5115,7 +5115,11 @@ want("an ordinary two-marker line with real words still splits as O3", [
   plainNewlineAt(ordinaryTwoMarkers, parse, adHoc(ordinaryTwoMarkers).items, enterAt(ordinaryTwoMarkers, 4)),
 ], [{ operation: "O3", form: 1 }, { text: "- - \n  - Bravo", caret: 9 }]);
 // One witness of each case of the key sweep (33,835 Enter keys, tools 49e2032f) that the analysts
-// decided against the model, with the result intent tables v32 and v33 require.
+// decided against the model, with the result intent tables v32 and v33 require, and of each group
+// of census set 2's newline keys that tables v36 to v38 decide (plans v233 to v238).
+const alternatingChains = "- - a\n  - - \n    - -\n  a\n  a\n      -\n  - - \n    - -\n  a\n  a\n      -\n  - - \n    - -\n  a\n  a\n      -\n- end 8ae57144-c018-4a7c-af0e-454ec738a79b";
+const heldCodeQuote = "- a\n  -\n\n      code\n  - > - \n    > - b";
+const heldCodeParagraph = "   - a\n      - 1.\n    -\n       code\n   1)\n\t- 1.\n   1. a\n  # h";
 for (const [name, text, caret, operation, form, after, afterCaret] of [
   ["B-C a tab after a moved line's marker is written as spaces", "9. a\n   -\tb\n\n\t\t```\n\t\tcode\n\t\t```", 0, "O3", 1, "9. \n10. a\n    -    b\n\n         ```\n         code\n         ```", 8],
   ["B-D a moved empty item's tab after its marker becomes one space", "9. a\n\n   -\t\n     kid", 0, "O3", 1, "9. \n10. a\n\n    - \n      kid", 8],
@@ -5185,6 +5189,31 @@ for (const [name, text, caret, operation, form, after, afterCaret] of [
   ["v33 control: an inner item's words leave the outer marker's line, written with spaces", "- -\tBravo", 4, "O3", 1, "- - \n  - Bravo", 9],
   ["v33 the new empty inner item after an outer marker gets one space, not the inner marker's tab", "- z\n- a\n  - -\tb\n\n\t\t    code", 13, "O3", 2, "- z\n- a\n\n  - - \n    -   b\n\n\t\t    code", 24],
   ["control: a quote between two markers ends the two markers, so a line start is the inner item's", "para\n- > - b", 5, "O3", 2, "para\n\n- > - \n  > - b", 19],
+  ["v39 line 54: a sublist joins the new marker line where that form passes every check, each item at the new content column", "- Zed\n\n    2. Kid\n   3. Next\n- Charlie", 5, "O1", 1, "- Zed\n\n- 2. Kid\n  3. Next\n- Charlie", 9],
+  ["v39 line 54: a sublist indented with a tab joins at the new content column", "- Alpha\n\n\t- \n\t- Bravo\n- Charlie", 7, "O1", 1, "- Alpha\n\n- - \n  - Bravo\n- Charlie", 11],
+  ["v39 line 54: a joined item's own lines move with its marker", "-  Zed\n\n      2. Kid\n         - Deep\n- Charlie", 6, "O1", 1, "-  Zed\n\n- 2. Kid\n     - Deep\n- Charlie", 10],
+  ["v39 line 54: where the join fails a check, the new marker takes a line of its own above the moved sublist", "* a\n*  b\n\n\n     - \n         - [ ] t\n      <div>\n- [ ] t", 8, "O1", 1, "* a\n*  b\n\n\n* \n    - \n        - [ ] t\n     <div>\n- [ ] t", 13],
+  ["v36 line 12: a marker line under a quoted item's words and a lazy line is an empty item", ">   1.\n> a\n  > - a\n    - -\n>   -\n> 1.\n  > - a\n    [ ]\n>   -\n> - -", 18, "O2", 3, ">   1.\n> a\n  > - a\n  > - \n  >   \\- -\n>\n>   -\n> 1.\n  > - a\n    [ ]\n>   -\n> - -", 25],
+  ["a lazy line outside the split item's quote opens the new item's words inside it", "> - a\nb", 5, "O2", 1, "> - a\n> - \n>   b", 10],
+  ["a lazy marker line outside the split item's quote is escaped inside it", "> - a\n    - -", 5, "O2", 1, "> - a\n> - \n>   \\- -", 10],
+  ["v36 line 27: check 2 skips the block before the new item that Dispatch read in held-open code", heldCodeQuote, 35, "O3", 2, "- a\n  -\n\n      code\n  - > - \n    >\n    > - \n    > - b", 52],
+  ["v36 line 27: the split at the end of the words after that block", heldCodeQuote, 38, "O1", 1, "- a\n  -\n\n      code\n  - > - \n    > - b\n    > - ", 47],
+  ["v36 line 27: the block before the split item is a paragraph that Dispatch reads as an item and code", heldCodeParagraph, 51, "O3", 2, "   - a\n      - 1.\n    -\n       code\n   1)\n\t- 1.\n\n   1. \n   2. a\n  # h", 62],
+  ["v36 line 37: form 3 puts a blank line before the marker line that a lift leaves under words", "- Parent\n- First\n  - - [ ] \n  - Tail", 23, "O5", 3, "- Parent\n- First\n\n  -\n  - [ ] \n  - Tail", 30],
+  ["v36 line 12: a split at the start of alternating chains leaves their markers unescaped", alternatingChains, 0, "O3", 1, `- \n${alternatingChains}`, 5],
+  ["v36 line 12: a split before the paragraph after the first chain gives each later chain a blank line", alternatingChains, 23, "O2", 3, "- - a\n  - - \n    - -\n- a\n  a\n      -\n\n  - - \n    - -\n  a\n  a\n      -\n\n  - - \n    - -\n  a\n  a\n      -\n- end 8ae57144-c018-4a7c-af0e-454ec738a79b", 23],
+  ["v36 line 12: a split before the paragraph after the second chain", alternatingChains, 54, "O2", 3, "- - a\n  - - \n    - -\n  a\n  a\n      -\n  - - \n    - -\n- a\n  a\n      -\n\n  - - \n    - -\n  a\n  a\n      -\n- end 8ae57144-c018-4a7c-af0e-454ec738a79b", 54],
+  ["v36 line 12: a caret at the start of a chain's second line splits its outer item", alternatingChains, 79, "O3", 1, "- - a\n  - - \n    - -\n  a\n  a\n      -\n  - - \n    - -\n  a\n  a\n      -\n  - - \n    - \n    - -\n  a\n  a\n      -\n- end 8ae57144-c018-4a7c-af0e-454ec738a79b", 88],
+  ...[48, 49, 50].map((caret) => [
+    `v39 line 37 (plan v242): splitting chain 2's second line at ${caret}, form 3 also spaces chain 3, under the paragraph Dispatch took into item 48's heading`,
+    alternatingChains, caret, "O3", 3,
+    "- - a\n  - - \n    - -\n  a\n  a\n      -\n\n  - - \n    - \n    - -\n  a\n  a\n      -\n\n  - - \n    - -\n  a\n  a\n      -\n- end 8ae57144-c018-4a7c-af0e-454ec738a79b", 58,
+  ] as const),
+  ["v39 line 37: form 3 spaces a run right under a new task's box line, which a blank line does not end (audit/12)", " # h\n  b\n   - [ ]\n\t-\n        1. -\n        -\t", 20, "O1", 3, " # h\n  b\n   - [ ]\n\t-\n   - [ ] \n\n        1. -\n        -\t", 30],
+  ...[42, 45, 47].map((caret) => [
+    `v39 line 27: check 2 compares the block just before the new item at ${caret} though Dispatch read it otherwise before the key, so form 3 (audit/256)`,
+    "  - 1.\n-\n* a\n    1.\n        -\n      - [ ]\n   - -", caret, "O3", 3, "  - 1.\n-\n* a\n\n    1.\n        -\n      - [ ]\n   - \n   - -", 54,
+  ] as const),
 ] as const) {
   const plan = adHoc(text);
   const spec = enterAt(text, caret);
@@ -5197,6 +5226,7 @@ for (const [name, text, caret, operation, form, after, afterCaret] of [
 for (const [name, text, caret, operation] of [
   ["H-2 removing a lone + item would join the lists around it (X1)", "- Alpha\n+ \n- Charlie", 10, "O7"],
   ["H-3 lifting dash-chain's inner item would change a later block (X2)", "- A\n  - -\n    2. C", 9, "O5"],
+  ["v36 line 12: lifting a chain's outer item whose holder holds a paragraph after its sublist (X2)", alternatingChains, 70, "O4"],
 ] as const) {
   const plan = adHoc(text);
   const spec = enterAt(text, caret);
@@ -5208,6 +5238,24 @@ want("sweep H-6 a marker line that holds a link reference definition takes no ne
   const items = adHoc(definitionLine).items;
   return [newlineIntentAt(definitionLine, parse, items, spec), plainNewlineAt(definitionLine, parse, items, spec), readBackRefusalAt(definitionLine, parse, items, spec)];
 }), [[undefined, undefined, undefined], [undefined, undefined, undefined]]);
+const ownLineTyped = "- a b\n  1. Zed\n\n  Zed\n\n   2. c\n     * c\n     [ ] x";
+want("v39 line 54: where the join fails a check and the own-line form fails check 4, the key takes X3", [
+  newlineIntentAt(ownLineTyped, parse, adHoc(ownLineTyped).items, enterAt(ownLineTyped, 21))?.operation,
+  readBackRefusalAt(ownLineTyped, parse, adHoc(ownLineTyped).items, enterAt(ownLineTyped, 21))?.reason,
+  plainNewlineAt(ownLineTyped, parse, adHoc(ownLineTyped).items, enterAt(ownLineTyped, 21)),
+], ["O1", "typed-word-changes-later-block", { text: "- a b\n  1. Zed\n\n  Zed\n\n- \n   2. c\n     * c\n     [ ] x", caret: 25 }]);
+want("a marker that the box reads into a paragraph after indented code takes no newline key", [39, 41].map((caret) => {
+  const spec = enterAt(heldCodeParagraph, caret);
+  const items = adHoc(heldCodeParagraph).items;
+  return [newlineIntentAt(heldCodeParagraph, parse, items, spec), plainNewlineAt(heldCodeParagraph, parse, items, spec), readBackRefusalAt(heldCodeParagraph, parse, items, spec)];
+}), [[undefined, undefined, undefined], [undefined, undefined, undefined]]);
+// Plan v235: table v36 line 12 reads the quoted cascade's last `+` as an empty item under `a`,
+// whatever stands above it, so the reading is the same at every cascade length.
+const quotedCascade = (units: number) =>
+  `> - a\n${Array.from({ length: units }, () => ">   - -\n>    a").join("\n")}\n>* a\n\t- 1.\n>     + a\n>         +`;
+want("v36 line 12: the quoted cascade's last + is an empty item under a at 10, 20 and 40 units",
+  [10, 20, 40].map((units) => boxRead(quotedCascade(units)).slice(-3)),
+  [10, 20, 40].map(() => [["a\n- 1.", null, 1, null], ["a", "a\n- 1.", 2, null], ["", "a", 3, null]]));
 const quotedPipe = "> - [Bold|\n> ](https://x.y)";
 const quotedPipeAfter = "> - [B](https://x.y)\n> - [old|\n> ](https://x.y)";
 const quotedPipePlan = adHoc(quotedPipe);

@@ -351,15 +351,16 @@ export function markerLinesUnderWords(
 
 /** The lines that the box reads as difference (2)'s empty items, each holding the next (spec v93,
  *  R7), each with how many items the box's reading started on it before it was read so. Such a
- *  line holds only list markers and stands, at the same quote depth, directly under an item's
- *  words as the box reads the text: it continues a paragraph that an item holds, on the item's
- *  marker line or later, or it underlines that paragraph as a setext heading. Its markers alone
- *  read as a chain of empty items (`emptyItemChain`), the reading starts fewer items on it than it
- *  holds markers, and a blank line before it, which ends that paragraph, makes the reading start
- *  one item at each of its markers; a line that this blank line turns into code is none. A line
- *  that the reading already starts as all items stays so and takes no blank line. A blank line
- *  changes how the lines after it read, never the lines before it, so the text is read again after
- *  each one, from the next line down, until no line changes. */
+ *  line holds only list markers and stands directly under an item's words as the box reads the
+ *  text, at the quote depth of those words, whatever stands above it among them, a lazy line
+ *  included (table v36 line 12): it continues a paragraph that an item holds, on the item's marker
+ *  line or later, or it underlines that paragraph as a setext heading. Its markers alone read as a
+ *  chain of empty items (`emptyItemChain`), the reading starts fewer items on it than it holds
+ *  markers, and a blank line before it, which ends that paragraph, makes the reading start one
+ *  item at each of its markers; a line that this blank line turns into code is none. A line that
+ *  the reading already starts as all items stays so and takes no blank line. A blank line changes
+ *  how the lines after it read, never the lines before it, so the text is read again after each
+ *  one, from the next line down, until no line changes. */
 export function boxMarkerLines(text: string, parse: (text: string) => MdNode): ReadonlyMap<number, number> {
   const lines = text.split("\n");
   const found = new Map<number, number>();
@@ -377,8 +378,8 @@ export function boxMarkerLines(text: string, parse: (text: string) => MdNode): R
     const starts: number[] = [];
     for (let at = 0, index = 0; index < box.length; at += box[index].length + 1, index++) starts.push(at);
     const items: number[] = [];
-    const words: [start: number, end: number, heading: boolean][] = [];
-    const visit = (node: MdNode, parent: MdNode | undefined) => {
+    const words: [start: number, end: number, heading: boolean, quotes: number][] = [];
+    const visit = (node: MdNode, parent: MdNode | undefined, quotes: number) => {
       const start = node.position?.start.offset;
       const end = node.position?.end?.offset;
       if (node.type === "listItem" && start !== undefined) items.push(start);
@@ -386,11 +387,11 @@ export function boxMarkerLines(text: string, parse: (text: string) => MdNode): R
         // GFM starts a task's words that open on the line under its box there; the box, which the
         // box reads as the task's own, stands where those words start.
         const box = typeof parent.checked === "boolean" && parent.children?.[0] === node ? parent.position?.start.offset ?? start : start;
-        words.push([Math.min(start, box), end, node.type === "heading"]);
+        words.push([Math.min(start, box), end, node.type === "heading", quotes]);
       }
-      for (const child of node.children ?? []) visit(child, node);
+      for (const child of node.children ?? []) visit(child, node, quotes + Number(node.type === "blockquote"));
     };
-    visit(parse(box.join("\n")), undefined);
+    visit(parse(box.join("\n")), undefined, 0);
     const startedOn = (line: number) => items.filter((at) => at >= starts[line] && at <= starts[line] + box[line].length).length;
     return { box, sources, starts, startedOn, words };
   };
@@ -400,10 +401,10 @@ export function boxMarkerLines(text: string, parse: (text: string) => MdNode): R
     const source = sources[line];
     const run = markerRun.exec(box[line].slice(quotePrefix(box[line]).length))?.[1];
     const above = box[line - 1];
-    if (source === undefined || run === undefined || above.slice(quotePrefix(above).length).trim() === "" || quoteDepth(above) !== quoteDepth(box[line]))
-      continue;
+    if (source === undefined || run === undefined || above.slice(quotePrefix(above).length).trim() === "") continue;
     const last = starts[line] - 2 - (above.length - above.trimEnd().length);
-    if (!words.some(([start, end, heading]) => start <= last && (heading ? end > starts[line] : last < end))) continue;
+    const depth = quoteDepth(box[line]);
+    if (!words.some(([start, end, heading, quotes]) => quotes === depth && start <= last && (heading ? end > starts[line] : last < end))) continue;
     const markers = run.split(/[ \t]+/).length;
     const started = reading.startedOn(line);
     if (started >= markers || !emptyItemChain(run, markers, parse)) continue;
