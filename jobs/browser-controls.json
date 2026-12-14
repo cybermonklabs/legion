@@ -821,13 +821,13 @@
   },
   {
     "label": "control-intent-o2-hard-break-carrier",
-    "entry": "e2e/container-boundaries.e2e.ts::^newline preserves a completed hard-break run: O2-hard-break-carrier$",
+    "entry": "e2e/container-boundaries.e2e.ts::newline preserves a completed hard-break run: O2-hard-break-carrier$",
     "dist": "dist-pre-intent-contract",
     "expect": 1
   },
   {
     "label": "control-intent-o7-closing-fence",
-    "entry": "e2e/container-boundaries.e2e.ts::^newline closes a prior fence without dropping separators: O7-closing-fence$",
+    "entry": "e2e/container-boundaries.e2e.ts::newline closes a prior fence without dropping separators: O7-closing-fence$",
     "dist": "dist-pre-intent-contract",
     "expect": 1
   }
