@@ -1378,3 +1378,111 @@ func TestARestoredBlockWithAnOlderRendererStampTakesTheNewVersion(t *testing.T) 
 			version, changedAt, sum, texts, at)
 	}
 }
+
+func TestARestoredBlockWithTheSameBytesTakesTheNewVersion(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tx := windowFixture(t)
+	artifact, refKey := createReferenceArtifact(t, tx, "WIND-1", "WIND", "same-byte-restored-gap-md")
+	tree, err := pmdoc.ParseRendering("- a\n- b\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	markdown, blocks := renderedBlocks(t, tree)
+	list := blocks[0].ID
+	insertRenderedVersion(t, tx, artifact, 1, markdown, pmdoc.RendererVersion, versionOneAt)
+	if _, won, _, err := IndexBlocks(ctx, tx, artifact, 1, versionOneAt, markdown, blocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil || !won {
+		t.Fatalf("index version 1: won %t, %v", won, err)
+	}
+	citation := Target{Kind: "block", ID: refKey + "#" + list}
+	citing := createReferenceComment(t, tx, "WIND-1")
+	insertReference(t, tx, "comment", citing, citation.Kind, citation.ID)
+	itemB := tree.Children[0].Children[1].Children[0].Children[0]
+	itemB.Text = "c"
+	changed, _ := renderedBlocks(t, tree)
+	insertRenderedVersion(t, tx, artifact, 2, changed, pmdoc.RendererVersion, versionOneAt.Add(time.Hour))
+	itemB.Text = "b"
+	restored, restoredBlocks := renderedBlocks(t, tree)
+	if restored != markdown || restoredBlocks[0].ID != list {
+		t.Fatal("the restore must retain version 1's exact bytes and native list identity")
+	}
+	at := versionOneAt.Add(2 * time.Hour)
+	plan := planVersion(t, tx, artifact, 3, pmdoc.RendererVersion, at, restored, restoredBlocks)
+	if err := plan.KeepRespelled(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
+	cited, err := plan.Cited(ctx, tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(cited, citation) {
+		t.Errorf("the same-byte restored list's citation did not move: %+v", cited)
+	}
+	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+		plan.Queue(batch)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	body := restored[restoredBlocks[0].From:restoredBlocks[0].To]
+	if version, changedAt, sum, texts := indexedChange(t, tx, artifact, list, 3); version != 3 || !changedAt.Equal(at) ||
+		sum != BlockTextSum(body) || !slices.Equal(texts, []string{body}) {
+		t.Errorf("the same-byte restored list stands at version %d (%s), sum %s, texts %q; want version 3 (%s), its sum and changed text",
+			version, changedAt, sum, texts, at)
+	}
+}
+
+func TestUnavailableOrAmbiguousHistoryCannotKeepALegacyVersion(t *testing.T) {
+	t.Parallel()
+	for _, history := range []struct {
+		name, markdown string
+		ambiguous      int
+	}{
+		{name: "missing"},
+		{name: "unreadable", markdown: ":::unknown{#b1}\nBody.\n:::\n"},
+		{name: "ambiguous siblings", markdown: "- a\n- b\n\n---\n\n- a\n- b\n", ambiguous: 1},
+	} {
+		t.Run(history.name, func(t *testing.T) {
+			ctx := context.Background()
+			tx := windowFixture(t)
+			artifact, refKey := createReferenceArtifact(t, tx, "WIND-1", "WIND", "unknown-history-md")
+			spell := bulletSpeller(t)
+			before := spell("{o} a\n{o} b\n")
+			cuts := []struct{ nodeType, text string }{
+				{"bullet_list", spell("{o} a\n{o} b")}, {"paragraph", "a"}, {"paragraph", "b"},
+			}
+			tree, stored := indexOtherRendererVersionOne(t, tx, artifact, before, cuts)
+			list := stored[0].ID
+			citation := Target{Kind: "block", ID: refKey + "#" + list}
+			citing := createReferenceComment(t, tx, "WIND-1")
+			insertReference(t, tx, "comment", citing, citation.Kind, citation.ID)
+			if history.markdown != "" {
+				insertRenderedVersion(t, tx, artifact, 2, history.markdown, pmdoc.RendererVersion, versionOneAt.Add(time.Hour))
+			}
+			markdown, blocks := renderedBlocks(t, tree)
+			plan := planVersion(t, tx, artifact, 3, pmdoc.RendererVersion, versionOneAt.Add(2*time.Hour), markdown, blocks)
+			if err := plan.KeepRespelled(ctx, tx); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := plan.ReadingCounts(), (ReadingCounts{Unknown: 1, Ambiguous: history.ambiguous}); got != want {
+				t.Errorf("the unavailable history counts %+v, want %+v", got, want)
+			}
+			cited, err := plan.Cited(ctx, tx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Contains(cited, citation) {
+				t.Errorf("the list's unproved continuity kept its citation unchanged: %+v", cited)
+			}
+			if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+				plan.Queue(batch)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if version, _, _, _ := indexedChange(t, tx, artifact, list, 3); version == 1 {
+				t.Error("the unavailable history kept the legacy changed version without continuity")
+			}
+		})
+	}
+}
