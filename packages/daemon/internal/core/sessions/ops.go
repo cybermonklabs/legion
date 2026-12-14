@@ -356,18 +356,20 @@ func (st *stepping) movedTo(i int, live Target) {
 }
 
 // recapture moves issue i's op on from a fenced result that found live in place of its target. A
-// live pod is drained again, to fix it as the target. A volume kept with no pod may hold work no
-// good save covers, so before that save it is never released: the owner is told, and the op drains
-// again until a pod holds the volume or a person releases it (release_kept). Otherwise the op
-// releases what is left, telling the owner when the work it had not saved went with the pod.
+// live pod is drained again, to fix it as the target. A releasing op's cover is its Target's volume
+// alone (its good save, or release_kept, named that one). A volume kept with no pod and no such cover
+// may hold work no good save covers, so the core never releases it: the owner is told, and the op
+// drains again until a pod holds the volume or release_kept comes. Otherwise the op releases what
+// is left, telling the owner when work it had not saved went with the pod.
 func (st *stepping) recapture(i int, live Target) {
-	unsaved := beforeStopping(st.s.Issues[i].Op.Phase)
-	st.movedTo(i, live)
 	op := &st.s.Issues[i].Op
+	unsaved := beforeStopping(op.Phase)
+	covered := !unsaved && live.Volume == op.Target.Volume
+	st.movedTo(i, live)
 	switch {
 	case live.Pod != "":
 		op.Phase = PhaseDraining
-	case live.Volume != "" && unsaved:
+	case live.Volume != "" && !covered:
 		st.failedTry(i)
 		st.tellSave(i, "no live pod holds its volume")
 		op.Phase = PhaseDraining
@@ -387,7 +389,8 @@ func keepsVolume(is Issue) bool {
 }
 
 // releaseKept releases, on By's word, the volume issue's operation keeps, once no effect of the
-// operation is in flight; work no good save covered is lost with it.
+// operation is in flight. A kept volume holds work no good save covers, whatever an older save left
+// in Manifest, so its owner is told that work is lost.
 func (st *stepping) releaseKept(ev ReleaseKept) {
 	i, ok := st.issueAt(ev.Issue)
 	if !ok || !keepsVolume(st.s.Issues[i]) || st.s.Issues[i].Op.Effect != 0 {
@@ -396,9 +399,7 @@ func (st *stepping) releaseKept(ev ReleaseKept) {
 	is := &st.s.Issues[i]
 	is.Op.Target, is.Op.Phase = Target{Volume: is.Volume}, PhaseReleasing
 	st.emitPhase(i)
-	if len(is.Op.Manifest) == 0 {
-		st.tellUnsaved(i, "work on the kept volume released unsaved by "+ev.By)
-	}
+	st.tellUnsaved(i, "work on the kept volume released unsaved by "+ev.By)
 }
 
 func (st *stepping) frozen(ev Frozen) {

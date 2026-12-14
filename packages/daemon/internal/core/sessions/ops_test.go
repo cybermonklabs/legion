@@ -918,6 +918,86 @@ func opSequences() []sequence {
 			l, kept[2].state,
 			link{NewReleaseKept(122500, issueKey, "operator"), nil, nil},
 		),
+		seq("a release that finds the pod gone and another volume kept keeps that volume, which no save covered, until a save of it, then releases it",
+			"a releasing op takes its good save as cover for whatever volume it finds, so a volume no save covered is released",
+			l, park[5].state,
+			link{NewReleased(66000, Released{Effect: 20, Outcome: ReleaseMoved, Live: Target{Volume: "vol-2"}}), func(s *State) {
+				i := &s.Issues[0]
+				i.Pod, i.PodUID, i.Volume = "", "", "vol-2"
+				op := &i.Op
+				op.Frozen, op.Effect, op.Attempts, op.RetryAt, op.Phase, op.SaveTold = false, 0, 1, 126000, PhaseDraining, true
+				agentIn(s, impl).Told = backlogged(false, false)
+				s.Pending = nil
+			}, []Effect{
+				tellEff(22, "save:LEG-7:2", arch, issueKey, "save failed: no live pod holds its volume"),
+				factsEff(23, impl, backlogged(false, false)), alarmEff(24, 126000),
+			}},
+			link{NewTick(126000), func(s *State) {
+				op := &s.Issues[0].Op
+				op.Target, op.Phase, op.Effect = Target{Volume: "vol-2"}, PhaseSaving, 25
+				s.Pending = []Pending{{ID: 25, Kind: EffectSaveWork}}
+			}, []Effect{targetEff(25, EffectSaveWork, 2, Target{Volume: "vol-2"}), alarmEff(26, 0)}},
+			link{NewSaved(127000, Saved{Effect: 25, OK: true, Manifest: []SavedCopy{{Ref: "refs/legion/LEG-7/2", Commit: "c2"}}}), func(s *State) {
+				op := &s.Issues[0].Op
+				op.Manifest, op.Attempts, op.Phase, op.Effect = []SavedCopy{{Ref: "refs/legion/LEG-7/2", Commit: "c2"}}, 0, PhaseReleasing, 27
+				s.Pending = []Pending{{ID: 27, Kind: EffectReleasePod}}
+			}, []Effect{targetEff(27, EffectReleasePod, 2, Target{Volume: "vol-2"})}},
+			link{NewReleased(128000, Released{Effect: 27, Outcome: ReleaseReleased}), func(s *State) {
+				i := &s.Issues[0]
+				i.Volume = ""
+				i.Op.Phase, i.Op.Effect = PhaseReleased, 0
+				s.Pending = nil
+			}, []Effect{slotEff(28, 5)}},
+		),
+		seq("release_kept of a volume whose newer work no save covered tells the owner, though an older save left a manifest",
+			"release_kept reads any manifest as cover, so the work written after the last good save is released with no word to the owner",
+			l, park[5].state,
+			link{NewReleased(66000, Released{Effect: 20, Outcome: ReleaseUnsaved}), func(s *State) {
+				op := &s.Issues[0].Op
+				op.Phase, op.Final, op.Effect = PhaseSaving, true, 22
+				s.Pending = []Pending{{ID: 22, Kind: EffectSaveWork}}
+			}, []Effect{podEff(22, EffectSaveWork, 2, true)}},
+			link{NewSaved(67000, Saved{Effect: 22, Moved: true, Live: Target{Volume: "vol-1"}}), func(s *State) {
+				i := &s.Issues[0]
+				i.Pod, i.PodUID = "", ""
+				op := &i.Op
+				op.Frozen, op.Effect, op.Attempts, op.RetryAt, op.Phase, op.SaveTold = false, 0, 1, 127000, PhaseDraining, true
+				agentIn(s, impl).Told = backlogged(false, false)
+				s.Pending = nil
+			}, []Effect{
+				tellEff(23, "save:LEG-7:2", arch, issueKey, "save failed: no live pod holds its volume"),
+				factsEff(24, impl, backlogged(false, false)), alarmEff(25, 127000),
+			}},
+			link{NewReleaseKept(68000, issueKey, "controller"), func(s *State) {
+				op := &s.Issues[0].Op
+				op.Target, op.Phase, op.Effect, op.UnsavedTold = Target{Volume: "vol-1"}, PhaseReleasing, 26, true
+				s.Pending = []Pending{{ID: 26, Kind: EffectReleasePod}}
+			}, []Effect{
+				targetEff(26, EffectReleasePod, 2, Target{Volume: "vol-1"}),
+				tellEff(27, "unsaved:LEG-7:2", arch, issueKey, "work on the kept volume released unsaved by controller"),
+				alarmEff(28, 0),
+			}},
+			link{NewReleased(69000, Released{Effect: 26, Outcome: ReleaseReleased}), func(s *State) {
+				i := &s.Issues[0]
+				i.Volume = ""
+				i.Op.Phase, i.Op.Effect = PhaseReleased, 0
+				s.Pending = nil
+			}, []Effect{slotEff(29, 5), alarmEff(30, 127000)}},
+		),
+		seq("release_kept of a kept volume still releases it after issue_facts names the pod again, with no live pod",
+			"the kept test reads the pod's name, which issue_facts sets with no live pod, so release_kept is refused",
+			l, kept[1].state,
+			link{issueFacts(63000, Backlog), func(s *State) { s.Issues[0].Pod = podName }, nil},
+			link{NewReleaseKept(64000, issueKey, "operator"), func(s *State) {
+				op := &s.Issues[0].Op
+				op.Target, op.Phase, op.Effect, op.UnsavedTold = Target{Volume: "vol-1"}, PhaseReleasing, 18, true
+				s.Pending = []Pending{{ID: 18, Kind: EffectReleasePod}}
+			}, []Effect{
+				targetEff(18, EffectReleasePod, 2, Target{Volume: "vol-1"}),
+				tellEff(19, "unsaved:LEG-7:2", arch, issueKey, "work on the kept volume released unsaved by operator"),
+				alarmEff(20, 0),
+			}},
+		),
 	}
 }
 

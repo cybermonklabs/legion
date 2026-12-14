@@ -63,13 +63,16 @@
 // A result of freeze_pod, save_work, release_pod or thaw_pod may say the executor found another pod
 // than the Target (Moved, or the outcome moved, with Live): the operation takes Live as the issue's
 // pod and, when a pod is live, drains again to fix it as the Target. With no pod live:
-//   - a kept volume (Live.Volume) before a good save is never released by the core: the operation
-//     counts a failed try, tells save: once and drains again, so it saves once a pod_seen names a
-//     pod for the volume, or releases it on release_kept (a person's or the controller's word,
-//     refused unless the operation keeps a volume with no effect in flight), which tells unsaved:
-//     once when no good save was made; the park's allocation stays counted meanwhile;
-//   - a kept volume after the good save, or no volume at all, is released; before a good save the
-//     loss is told as unsaved: once.
+//   - a kept volume (Live.Volume) that no good save covers is never released by the core: the
+//     operation counts a failed try, tells save: once and drains again, so it saves once a pod_seen
+//     names a pod for the volume (a live pod has a PodUID; issue_facts names a pod without one), or
+//     releases it on release_kept (a person's or the controller's word, refused unless the
+//     operation keeps a volume with no effect in flight), which tells unsaved: once, whatever an
+//     older save left in Manifest; the park's allocation stays counted meanwhile. A good save
+//     covers only the volume of the Target it saved: a releasing operation that finds another
+//     volume keeps it the same way;
+//   - the Target's own volume after its good save, or no volume at all, is released; before a
+//     good save the loss is told as unsaved: once.
 //
 // A released park of a closed issue gets no admission: once an agent of the issue is wanted, it
 // restores the pod, and its drop ends the park.
