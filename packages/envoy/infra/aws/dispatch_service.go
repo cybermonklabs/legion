@@ -154,7 +154,6 @@ func (b *dispatchBuild) newService() error {
 		},
 		Tags: b.tags(""),
 	}
-	disableExec(serviceArgs, args.EcsExec)
 	serviceWaits := []pulumi.Resource{b.assetCopy, b.bootstrap}
 	if rule != nil {
 		serviceArgs.HealthCheckGracePeriodSeconds = pulumi.Int(120)
@@ -329,6 +328,7 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 			}},
 			{Key: "logConfiguration", Value: awslogs(group, region, s.name)},
 		}}
+		containers[0] = append(containers[0], rendering.EcsExecLabels(args.EcsExec)...)
 		if br := args.Broker; br != nil {
 			containers = append(containers, core.Object{
 				{Key: "name", Value: brokerCallerContainer},
@@ -479,6 +479,14 @@ func (b *dispatchBuild) newAlarms(logs *cloudwatch.LogGroup) error {
 			args.DatapointsToAlarm = pulumi.Int(a.datapoints)
 		}
 		if err := b.alarm(a.alarm, args); err != nil {
+			return err
+		}
+	}
+	if b.args.Tailnet != nil && s.runningTaskAlarm {
+		description := b.service.Name.ApplyT(func(name string) string {
+			return runningTaskAlarmDescription("Dispatch's service "+name, logGroup, true)
+		}).(pulumi.StringOutput)
+		if err := b.alarm("no-running-task", noRunningTaskAlarm(s.physical("no-running-task"), description, b.cluster, b.service.Name)); err != nil {
 			return err
 		}
 	}
