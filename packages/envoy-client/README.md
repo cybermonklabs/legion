@@ -1087,10 +1087,11 @@ A final refusal is one of these:
   `KEY_COMMITTED` and `KEY_REUSED`: a handler answered under the key's claim, and Dispatch keeps
   that answer for the key;
 - a fresh `503 CHECK_STATES_UNSETTLED` (`isStoredKeyAnswer`): a test handoff whose wait for the
-  check states its issue's results changed ran out, which records nothing. It is the one 5xx
-  Dispatch keeps for the key (`storedAnswer` in `request_keys.go`), so it is not asked again, and
-  a repeat under the key, such as the poll after an attempt cut off for silence, is answered it
-  again, replayed, rather than writing the handoff once the states settle later.
+  check states its issue's results changed ran out, which records nothing. Dispatch keeps it for
+  the key on every route, as it keeps another 5xx only of a run that keeps its failure
+  (`storedAnswer` in `request_keys.go`), so it is not asked again, and a repeat under the key,
+  such as the poll after an attempt cut off for silence, is answered it again, replayed, rather
+  than writing the handoff once the states settle later.
   `dispatch handoff-write` prints it as `CHECK_STATES_UNSETTLED: …` and exits 1; a second
   `dispatch handoff-write` mints a new key and records the handoff once the states are published.
 

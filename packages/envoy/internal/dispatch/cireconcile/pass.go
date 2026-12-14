@@ -425,10 +425,12 @@ func (r *Reconciler) stillCurrent(ctx context.Context, q rowQuerier, head unread
 // write, read in the lock's own transaction, answers true; and answers whether write ran. So a
 // head move and the write of a read of the head it moved from come one after the other: either the
 // write ends while the head is still current, before the move can commit, or the move commits
-// first and nothing is written. The lock is let go once write returns; a write the caller gave up
-// on that still lands on the NATS server after it returned is the one write it does not order (the
-// accepted boundary of this serialization: such a write lands on the former head as a late webhook
-// does). No GitHub request is made while it is held.
+// first and nothing is written. That holds for a check that reads the rows; the verify loop's
+// check answers true with no read where it could read the rows neither before GitHub was asked nor
+// under the lock (Verify), as a process with no rows writes. The lock is let go once write
+// returns; a write the caller gave up on that still lands on the NATS server after it returned is
+// the one write it does not order (the accepted boundary of this serialization: such a write lands
+// on the former head as a late webhook does). No GitHub request is made while it is held.
 func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number int, sha string, check func(pgx.Tx) (bool, error), write func()) (bool, error) {
 	tx, err := r.Pool.Begin(ctx)
 	if err != nil {

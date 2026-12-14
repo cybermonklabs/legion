@@ -870,24 +870,29 @@ func TestAClearRefusesAStopItDidNotRead(t *testing.T) {
 // leader read of the record. An old record may keep the old stream as its fence, which the clear
 // refuses; it must never be labelled with the new stream, since its generation and three stop
 // values can all repeat there. The new record's overflow flag makes a fresh read distinguishable
-// from the old record without changing any of the clear's guard values.
+// from the old record without changing any of the clear's guard values. CarriesHead also makes no
+// plain Get of the record: it reads each record from the stream's leader, as its doc says; at main
+// CarriesHead is ReadHead, whose first read of the record is a plain Get.
 func TestCarriesHeadDoesNotPairAnOldStopWithARecreatedStream(t *testing.T) {
 	for _, reader := range []struct {
 		name string
-		wrap func(base bus.KeyValue, replace func(key string)) natsgo.KeyValue
-		read func(w *Writer) (Carriage, error)
+		// wrap is the legacy handle the reader reads through, which runs replace once, at the
+		// point of its read the row names, and got after each plain Get that answers.
+		wrap      func(base bus.KeyValue, replace, got func(key string)) natsgo.KeyValue
+		read      func(w *Writer) (Carriage, error)
+		plainGets bool
 	}{
-		{"ReadHead, after its record Get", func(base bus.KeyValue, replace func(key string)) natsgo.KeyValue {
-			return &interleavingKV{KeyValue: base.Legacy(), afterGet: replace}
+		{"ReadHead, after its record Get", func(base bus.KeyValue, replace, got func(key string)) natsgo.KeyValue {
+			return &interleavingKV{KeyValue: base.Legacy(), afterGet: func(key string) { got(key); replace(key) }}
 		}, func(w *Writer) (Carriage, error) {
 			record, err := w.ReadHead(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
 			return record.Carriage, err
-		}},
-		{"CarriesHead, before its leader read of the record", func(base bus.KeyValue, replace func(key string)) natsgo.KeyValue {
-			return &afterLeaderKV{KeyValue: base.Legacy(), leader: base, before: replace}
+		}, true},
+		{"CarriesHead, before its leader read of the record", func(base bus.KeyValue, replace, got func(key string)) natsgo.KeyValue {
+			return &afterLeaderKV{KeyValue: &interleavingKV{KeyValue: base.Legacy(), afterGet: got}, leader: base, before: replace}
 		}, func(w *Writer) (Carriage, error) {
 			return w.CarriesHead(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
-		}},
+		}, false},
 	} {
 		t.Run(reader.name, func(t *testing.T) {
 			h := retiringHead(t, time.Hour, 0)
@@ -907,6 +912,7 @@ func TestCarriesHeadDoesNotPairAnOldStopWithARecreatedStream(t *testing.T) {
 			}
 			recreated := false
 			var madeRevision uint64
+			plainGets := 0
 			wrapped := reader.wrap(base, func(key string) {
 				if key != verifyRecordKey || recreated {
 					return
@@ -926,6 +932,10 @@ func TestCarriesHeadDoesNotPairAnOldStopWithARecreatedStream(t *testing.T) {
 				if err != nil {
 					t.Fatalf("store the new stream's matching stop: %v", err)
 				}
+			}, func(key string) {
+				if key == verifyRecordKey {
+					plainGets++
+				}
 			})
 			h.writer.store.kv = func() bus.KeyValue {
 				return bus.NewKeyValue(wrapped, base.WatchHandle(), base.Streams())
@@ -935,6 +945,9 @@ func TestCarriesHeadDoesNotPairAnOldStopWithARecreatedStream(t *testing.T) {
 
 			if !recreated {
 				t.Fatal("the schedule never replaced the bucket between record and stream reads")
+			}
+			if !reader.plainGets && plainGets != 0 {
+				t.Fatalf("the reader made %d plain Gets of the record, want none: it reads each record from the stream's leader", plainGets)
 			}
 			h.writer.store.kv = func() bus.KeyValue { return base }
 			stream, err := base.ReadStreamState(testnats.Context(t))

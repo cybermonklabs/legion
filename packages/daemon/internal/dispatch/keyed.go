@@ -104,8 +104,9 @@ func retriesUnderKey(status int, code string) bool {
 }
 
 // storedKeyAnswer is whether the keyed layer stores an answer of this status and code as the
-// key's answer: a 4xx but a 401, a 408 and a 429, and 503 CheckStatesUnsettled, the one 5xx it
-// stores (packages/envoy-client/src/dispatch-http.ts, isStoredKeyAnswer).
+// key's answer on every route: a 4xx but a 401, a 408 and a 429, and 503 CheckStatesUnsettled
+// (packages/envoy-client/src/dispatch-http.ts, isStoredKeyAnswer). A route whose run keeps its
+// failure stores its other 5xx too (storedAnswer), which no write of the daemon's is.
 func storedKeyAnswer(status int, code string) bool {
 	return status >= 400 && status < 500 && status != http.StatusUnauthorized &&
 		status != http.StatusRequestTimeout && status != http.StatusTooManyRequests ||

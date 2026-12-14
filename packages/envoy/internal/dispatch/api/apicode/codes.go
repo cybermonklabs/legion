@@ -555,9 +555,10 @@ var (
 	// not declare (QueryKeyUnknown).
 	AsOfNotServed = both(contracts.DispatchAsOfNotServed, http.StatusBadRequest)
 	// CheckStatesUnsettled is a test handoff whose issue still owes, past the handoff's wait, a
-	// check state its results changed (awaitCheckStatesSettled): nothing is recorded. It is the one
-	// 5xx the keyed layer stores under the request's Idempotency-Key (storedAnswer), so a repeat
-	// under that key is answered it again and never writes the handoff after a later settle.
+	// check state its results changed (awaitCheckStatesSettled): nothing is recorded. The keyed
+	// layer stores it under the request's Idempotency-Key on every route, as it stores the other
+	// 5xx only of a run that keeps its failure (storedAnswer), so a repeat under that key is
+	// answered it again and never writes the handoff after a later settle.
 	CheckStatesUnsettled = both(contracts.CheckStatesUnsettled, http.StatusServiceUnavailable)
 	// The refusals of a write of a step record (steps.go), which the Legion daemon reads to end a
 	// row on.

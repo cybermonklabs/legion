@@ -217,8 +217,8 @@ func abbreviated(commits []string) []string {
 }
 
 // TestAFormerHeadIsAHeadAPushEventNamed holds which heads become former heads of an open pull
-// request (D2 of INFRA-7090): the head a delivered `synchronize` names as its `before`, and nothing
-// else. A push records its `before` and not the head stored before it; a push delivered after the
+// request: the head a delivered `synchronize` names as its `before`, and nothing else. A push
+// records its `before` and not the head stored before it; a push delivered after the
 // delivery reconcile learned a newer head records its `before` alone, and the push's own head is
 // never one; a same-second force push back keeps both heads it replaced, also once the reconcile
 // reads the head back; a duplicate delivery records once and marks nothing more; a head the
@@ -336,8 +336,8 @@ func TestAFormerHeadIsAHeadAPushEventNamed(t *testing.T) {
 }
 
 // TestAPullRequestsFormerHeadsEndWithItsOpenLifetime holds the end of a pull request's former
-// heads to its open lifetime (D2 of INFRA-7090): a merge and a close end them, a reopen ends those
-// of the lifetime before it, and a push belongs to the lifetime only when it is strictly after the
+// heads to its open lifetime: a merge and a close end them, a reopen ends those of the lifetime
+// before it, and a push belongs to the lifetime only when it is strictly after the
 // later of the close and the reopen, in whatever order the events arrive. A reopen that ends a
 // former head another pull request's open head shares marks the issue from the reopen alone, and a
 // close of a pull request an issue links marks that issue; each publishes the head's new state
