@@ -1,0 +1,15 @@
+2026-12-14T02:28:44Z head=35c6abfc82f7a08a3c7faf0069d9d4bcd23008f2 previous=bd820770ac4475b2a67483b2efa509722a8e97ec witness=17fa038b1437d9bb00e53545cd3ea037b6c3922c evidence=2d591b7bd7e41b4d75f0e71a59e298550a93ac1d shard=2/4
+2026-12-14T02:29:15Z llvm exit 0
+2026-12-14T02:29:19Z fetch witness and evidence exit 0
+2026-12-14T02:29:19Z witness file exit 0 sha256 c36d18ee0cbcc21b
+2026-12-14T02:29:19Z shard file exit 0
+2026-12-14T02:31:18Z history fetch exit 0
+2026-12-14T02:31:19Z previous is an ancestor exit 0
+2026-12-14T02:31:19Z previous descends from legion-envoy-v30.11.0 exit 0
+2026-12-14T02:31:24Z install exit 0
+2026-12-14T02:31:24Z engine bundle exit 0
+2026-12-14T02:36:06Z previous build exit 0 commit bd820770ac4475b2a67483b2efa509722a8e97ec
+2026-12-14T02:36:58Z vet exit 0
+2026-12-14T02:43:06Z TestAWriterChangeCrossesWhileBothBuildsServe exit 1
+2026-12-14T02:47:29Z TestAWriterChangeCrossesACutover exit 1
+2026-12-14T02:47:30Z done

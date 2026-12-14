@@ -1,0 +1,2745 @@
+{
+ "change_marker": "lists-after-indented-code.md",
+ "admitted": [],
+ "inputs": [
+  {
+   "name": "quote",
+   "seed": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "blockquote",
+      "content": [
+       {
+        "type": "code_block",
+        "attrs": {
+         "language": null
+        },
+        "content": [
+         {
+          "type": "text",
+          "text": "code"
+         }
+        ]
+       },
+       {
+        "type": "bullet_list",
+        "attrs": {
+         "spread": false
+        },
+        "content": [
+         {
+          "type": "list_item",
+          "attrs": {
+           "checked": null,
+           "label": "\u2022",
+           "listType": "bullet",
+           "spread": false
+          },
+          "content": [
+           {
+            "type": "paragraph"
+           },
+           {
+            "type": "bullet_list",
+            "attrs": {
+             "spread": false
+            },
+            "content": [
+             {
+              "type": "list_item",
+              "attrs": {
+               "checked": null,
+               "label": "\u2022",
+               "listType": "bullet",
+               "spread": false
+              },
+              "content": [
+               {
+                "type": "paragraph"
+               }
+              ]
+             }
+            ]
+           },
+           {
+            "type": "paragraph",
+            "content": [
+             {
+              "type": "text",
+              "text": "text"
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "blockquote",
+      "content": [
+       {
+        "type": "code_block",
+        "attrs": {
+         "language": null
+        },
+        "content": [
+         {
+          "type": "text",
+          "text": "code"
+         }
+        ]
+       },
+       {
+        "type": "bullet_list",
+        "attrs": {
+         "spread": false
+        },
+        "content": [
+         {
+          "type": "list_item",
+          "attrs": {
+           "checked": null,
+           "label": "\u2022",
+           "listType": "bullet",
+           "spread": false
+          },
+          "content": [
+           {
+            "type": "paragraph"
+           },
+           {
+            "type": "bullet_list",
+            "attrs": {
+             "spread": false
+            },
+            "content": [
+             {
+              "type": "list_item",
+              "attrs": {
+               "checked": null,
+               "label": "\u2022",
+               "listType": "bullet",
+               "spread": false
+              },
+              "content": [
+               {
+                "type": "paragraph"
+               }
+              ]
+             }
+            ]
+           },
+           {
+            "type": "paragraph",
+            "content": [
+             {
+              "type": "text",
+              "text": "text"
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "previous_writings": {
+    "bd820770ac4475b2a67483b2efa509722a8e97ec": {
+     "live": "> ```\n> code\n> ```\n>\n> -\n>   -\n>   text\n",
+     "headless": "> ```\n> code\n> ```\n>\n> -\n>   -\n>   text\n"
+    }
+   },
+   "current_writings": {
+    "35c6abfc82f7a08a3c7faf0069d9d4bcd23008f2": {
+     "live": "> ```\n> code\n> ```\n>\n> -\n>   -\n>   text\n",
+     "headless": "> ```\n> code\n> ```\n>\n> -\n>   -\n>   text\n"
+    }
+   }
+  },
+  {
+   "name": "footnote",
+   "seed": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "x"
+       },
+       {
+        "type": "footnote_reference",
+        "attrs": {
+         "label": "f"
+        }
+       }
+      ]
+     },
+     {
+      "type": "footnote_definition",
+      "attrs": {
+       "label": "f"
+      },
+      "content": [
+       {
+        "type": "paragraph",
+        "content": [
+         {
+          "type": "text",
+          "text": "a"
+         }
+        ]
+       },
+       {
+        "type": "code_block",
+        "attrs": {
+         "language": null
+        },
+        "content": [
+         {
+          "type": "text",
+          "text": "code"
+         }
+        ]
+       },
+       {
+        "type": "bullet_list",
+        "attrs": {
+         "spread": false
+        },
+        "content": [
+         {
+          "type": "list_item",
+          "attrs": {
+           "checked": null,
+           "label": "\u2022",
+           "listType": "bullet",
+           "spread": true
+          },
+          "content": [
+           {
+            "type": "paragraph"
+           },
+           {
+            "type": "bullet_list",
+            "attrs": {
+             "spread": false
+            },
+            "content": [
+             {
+              "type": "list_item",
+              "attrs": {
+               "checked": null,
+               "label": "\u2022",
+               "listType": "bullet",
+               "spread": false
+              },
+              "content": [
+               {
+                "type": "paragraph"
+               }
+              ]
+             }
+            ]
+           },
+           {
+            "type": "paragraph",
+            "content": [
+             {
+              "type": "text",
+              "text": "text"
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "x"
+       },
+       {
+        "type": "footnote_reference",
+        "attrs": {
+         "label": "f"
+        }
+       }
+      ]
+     },
+     {
+      "type": "footnote_definition",
+      "attrs": {
+       "label": "f"
+      },
+      "content": [
+       {
+        "type": "paragraph",
+        "content": [
+         {
+          "type": "text",
+          "text": "a"
+         }
+        ]
+       },
+       {
+        "type": "code_block",
+        "attrs": {
+         "language": null
+        },
+        "content": [
+         {
+          "type": "text",
+          "text": "code"
+         }
+        ]
+       },
+       {
+        "type": "bullet_list",
+        "attrs": {
+         "spread": false
+        },
+        "content": [
+         {
+          "type": "list_item",
+          "attrs": {
+           "checked": null,
+           "label": "\u2022",
+           "listType": "bullet",
+           "spread": true
+          },
+          "content": [
+           {
+            "type": "paragraph"
+           },
+           {
+            "type": "bullet_list",
+            "attrs": {
+             "spread": false
+            },
+            "content": [
+             {
+              "type": "list_item",
+              "attrs": {
+               "checked": null,
+               "label": "\u2022",
+               "listType": "bullet",
+               "spread": false
+              },
+              "content": [
+               {
+                "type": "paragraph"
+               }
+              ]
+             }
+            ]
+           },
+           {
+            "type": "paragraph",
+            "content": [
+             {
+              "type": "text",
+              "text": "text"
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "previous_writings": {
+    "bd820770ac4475b2a67483b2efa509722a8e97ec": {
+     "live": "x[^f]\n\n[^f]: a\n\n    ```\n    code\n    ```\n\n    -\n      -\n      text\n",
+     "headless": "x[^f]\n\n[^f]: a\n\n    ```\n    code\n    ```\n\n    -\n      -\n      text\n"
+    }
+   },
+   "current_writings": {
+    "35c6abfc82f7a08a3c7faf0069d9d4bcd23008f2": {
+     "live": "x[^f]\n\n[^f]: a\n\n    ```\n    code\n    ```\n\n    -\n      -\n      text\n",
+     "headless": "x[^f]\n\n[^f]: a\n\n    ```\n    code\n    ```\n\n    -\n      -\n      text\n"
+    }
+   }
+  },
+  {
+   "name": "upstream-blank",
+   "seed": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "code_block",
+      "attrs": {
+       "language": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "code"
+       }
+      ]
+     },
+     {
+      "type": "bullet_list",
+      "attrs": {
+       "spread": false
+      },
+      "content": [
+       {
+        "type": "list_item",
+        "attrs": {
+         "checked": null,
+         "label": "\u2022",
+         "listType": "bullet",
+         "spread": false
+        },
+        "content": [
+         {
+          "type": "paragraph",
+          "content": [
+           {
+            "type": "text",
+            "text": "word"
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "code_block",
+      "attrs": {
+       "language": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "code"
+       }
+      ]
+     },
+     {
+      "type": "bullet_list",
+      "attrs": {
+       "spread": false
+      },
+      "content": [
+       {
+        "type": "list_item",
+        "attrs": {
+         "checked": null,
+         "label": "\u2022",
+         "listType": "bullet",
+         "spread": false
+        },
+        "content": [
+         {
+          "type": "paragraph",
+          "content": [
+           {
+            "type": "text",
+            "text": "word"
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "previous_writings": {
+    "bd820770ac4475b2a67483b2efa509722a8e97ec": {
+     "live": "```\ncode\n```\n\n- word\n",
+     "headless": "```\ncode\n```\n\n- word\n"
+    }
+   },
+   "current_writings": {
+    "35c6abfc82f7a08a3c7faf0069d9d4bcd23008f2": {
+     "live": "```\ncode\n```\n\n- word\n",
+     "headless": "```\ncode\n```\n\n- word\n"
+    }
+   }
+  },
+  {
+   "name": "bullet-item-nocode",
+   "seed": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "bullet_list",
+      "attrs": {
+       "spread": false
+      },
+      "content": [
+       {
+        "type": "list_item",
+        "attrs": {
+         "checked": null,
+         "label": "\u2022",
+         "listType": "bullet",
+         "spread": true
+        },
+        "content": [
+         {
+          "type": "paragraph",
+          "content": [
+           {
+            "type": "text",
+            "text": "a"
+           }
+          ]
+         },
+         {
+          "type": "bullet_list",
+          "attrs": {
+           "spread": false
+          },
+          "content": [
+           {
+            "type": "list_item",
+            "attrs": {
+             "checked": null,
+             "label": "\u2022",
+             "listType": "bullet",
+             "spread": true
+            },
+            "content": [
+             {
+              "type": "paragraph"
+             },
+             {
+              "type": "bullet_list",
+              "attrs": {
+               "spread": false
+              },
+              "content": [
+               {
+                "type": "list_item",
+                "attrs": {
+                 "checked": null,
+                 "label": "\u2022",
+                 "listType": "bullet",
+                 "spread": false
+                },
+                "content": [
+                 {
+                  "type": "paragraph"
+                 }
+                ]
+               }
+              ]
+             },
+             {
+              "type": "paragraph",
+              "content": [
+               {
+                "type": "text",
+                "text": "text"
+               }
+              ]
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "bullet_list",
+      "attrs": {
+       "spread": false
+      },
+      "content": [
+       {
+        "type": "list_item",
+        "attrs": {
+         "checked": null,
+         "label": "\u2022",
+         "listType": "bullet",
+         "spread": true
+        },
+        "content": [
+         {
+          "type": "paragraph",
+          "content": [
+           {
+            "type": "text",
+            "text": "a"
+           }
+          ]
+         },
+         {
+          "type": "bullet_list",
+          "attrs": {
+           "spread": false
+          },
+          "content": [
+           {
+            "type": "list_item",
+            "attrs": {
+             "checked": null,
+             "label": "\u2022",
+             "listType": "bullet",
+             "spread": true
+            },
+            "content": [
+             {
+              "type": "paragraph"
+             },
+             {
+              "type": "bullet_list",
+              "attrs": {
+               "spread": false
+              },
+              "content": [
+               {
+                "type": "list_item",
+                "attrs": {
+                 "checked": null,
+                 "label": "\u2022",
+                 "listType": "bullet",
+                 "spread": false
+                },
+                "content": [
+                 {
+                  "type": "paragraph"
+                 }
+                ]
+               }
+              ]
+             },
+             {
+              "type": "paragraph",
+              "content": [
+               {
+                "type": "text",
+                "text": "text"
+               }
+              ]
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "previous_writings": {
+    "bd820770ac4475b2a67483b2efa509722a8e97ec": {
+     "live": "- a\n\n  -\n    -\n    text\n",
+     "headless": "- a\n\n  -\n    -\n    text\n"
+    }
+   },
+   "current_writings": {
+    "35c6abfc82f7a08a3c7faf0069d9d4bcd23008f2": {
+     "live": "- a\n\n  -\n    -\n\n    text\n",
+     "headless": "- a\n\n  -\n    -\n\n    text\n"
+    }
+   }
+  },
+  {
+   "name": "typed-in-quote-nocode",
+   "seed": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "blockquote",
+      "content": [
+       {
+        "type": "callout",
+        "attrs": {
+         "blockId": "typed-in-quote-nocode-1",
+         "kind": "note",
+         "title": "T"
+        },
+        "content": [
+         {
+          "type": "bullet_list",
+          "attrs": {
+           "spread": false
+          },
+          "content": [
+           {
+            "type": "list_item",
+            "attrs": {
+             "checked": null,
+             "label": "\u2022",
+             "listType": "bullet",
+             "spread": false
+            },
+            "content": [
+             {
+              "type": "paragraph"
+             },
+             {
+              "type": "bullet_list",
+              "attrs": {
+               "spread": true
+              },
+              "content": [
+               {
+                "type": "list_item",
+                "attrs": {
+                 "checked": null,
+                 "label": "\u2022",
+                 "listType": "bullet",
+                 "spread": false
+                },
+                "content": [
+                 {
+                  "type": "paragraph"
+                 }
+                ]
+               }
+              ]
+             },
+             {
+              "type": "paragraph",
+              "content": [
+               {
+                "type": "text",
+                "text": "text"
+               }
+              ]
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "blockquote",
+      "content": [
+       {
+        "type": "callout",
+        "attrs": {
+         "blockId": "typed-in-quote-nocode-1",
+         "kind": "note",
+         "title": "T"
+        },
+        "content": [
+         {
+          "type": "bullet_list",
+          "attrs": {
+           "spread": false
+          },
+          "content": [
+           {
+            "type": "list_item",
+            "attrs": {
+             "checked": null,
+             "label": "\u2022",
+             "listType": "bullet",
+             "spread": false
+            },
+            "content": [
+             {
+              "type": "paragraph"
+             },
+             {
+              "type": "bullet_list",
+              "attrs": {
+               "spread": true
+              },
+              "content": [
+               {
+                "type": "list_item",
+                "attrs": {
+                 "checked": null,
+                 "label": "\u2022",
+                 "listType": "bullet",
+                 "spread": false
+                },
+                "content": [
+                 {
+                  "type": "paragraph"
+                 }
+                ]
+               }
+              ]
+             },
+             {
+              "type": "paragraph",
+              "content": [
+               {
+                "type": "text",
+                "text": "text"
+               }
+              ]
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "previous_writings": {
+    "bd820770ac4475b2a67483b2efa509722a8e97ec": {
+     "live": "> :::callout{#typed-in-quote-nocode-1 kind=\"note\" title=\"T\"}\n> -\n>   -\n>   text\n> :::\n",
+     "headless": "> :::callout{#typed-in-quote-nocode-1 kind=\"note\" title=\"T\"}\n> -\n>   -\n>   text\n> :::\n"
+    }
+   },
+   "current_writings": {
+    "35c6abfc82f7a08a3c7faf0069d9d4bcd23008f2": {
+     "live": "> :::callout{#typed-in-quote-nocode-1 kind=\"note\" title=\"T\"}\n> -\n>   -\n>\n>   text\n> :::\n",
+     "headless": "> :::callout{#typed-in-quote-nocode-1 kind=\"note\" title=\"T\"}\n> -\n>   -\n>\n>   text\n> :::\n"
+    }
+   }
+  },
+  {
+   "name": "blank-top",
+   "seed": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "code_block",
+      "attrs": {
+       "language": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "code"
+       }
+      ]
+     },
+     {
+      "type": "bullet_list",
+      "attrs": {
+       "spread": false
+      },
+      "content": [
+       {
+        "type": "list_item",
+        "attrs": {
+         "checked": null,
+         "label": "\u2022",
+         "listType": "bullet",
+         "spread": true
+        },
+        "content": [
+         {
+          "type": "paragraph"
+         },
+         {
+          "type": "bullet_list",
+          "attrs": {
+           "spread": false
+          },
+          "content": [
+           {
+            "type": "list_item",
+            "attrs": {
+             "checked": null,
+             "label": "\u2022",
+             "listType": "bullet",
+             "spread": false
+            },
+            "content": [
+             {
+              "type": "paragraph"
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "type": "paragraph",
+          "content": [
+           {
+            "type": "text",
+            "text": "text"
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "code_block",
+      "attrs": {
+       "language": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "code"
+       }
+      ]
+     },
+     {
+      "type": "bullet_list",
+      "attrs": {
+       "spread": false
+      },
+      "content": [
+       {
+        "type": "list_item",
+        "attrs": {
+         "checked": null,
+         "label": "\u2022",
+         "listType": "bullet",
+         "spread": true
+        },
+        "content": [
+         {
+          "type": "paragraph"
+         },
+         {
+          "type": "bullet_list",
+          "attrs": {
+           "spread": false
+          },
+          "content": [
+           {
+            "type": "list_item",
+            "attrs": {
+             "checked": null,
+             "label": "\u2022",
+             "listType": "bullet",
+             "spread": false
+            },
+            "content": [
+             {
+              "type": "paragraph"
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "type": "paragraph",
+          "content": [
+           {
+            "type": "text",
+            "text": "text"
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "previous_writings": {
+    "bd820770ac4475b2a67483b2efa509722a8e97ec": {
+     "live": "```\ncode\n```\n\n-\n  -\n  text\n",
+     "headless": "```\ncode\n```\n\n-\n  -\n  text\n"
+    }
+   },
+   "current_writings": {
+    "35c6abfc82f7a08a3c7faf0069d9d4bcd23008f2": {
+     "live": "```\ncode\n```\n\n-\n  -\n\n  text\n",
+     "headless": "```\ncode\n```\n\n-\n  -\n\n  text\n"
+    }
+   }
+  },
+  {
+   "name": "blank-top-ordered-inner",
+   "seed": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "code_block",
+      "attrs": {
+       "language": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "code"
+       }
+      ]
+     },
+     {
+      "type": "bullet_list",
+      "attrs": {
+       "spread": false
+      },
+      "content": [
+       {
+        "type": "list_item",
+        "attrs": {
+         "checked": null,
+         "label": "\u2022",
+         "listType": "bullet",
+         "spread": true
+        },
+        "content": [
+         {
+          "type": "paragraph"
+         },
+         {
+          "type": "ordered_list",
+          "attrs": {
+           "order": 2,
+           "spread": false
+          },
+          "content": [
+           {
+            "type": "list_item",
+            "attrs": {
+             "checked": null,
+             "label": "\u2022",
+             "listType": "bullet",
+             "spread": false
+            },
+            "content": [
+             {
+              "type": "paragraph"
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "type": "paragraph",
+          "content": [
+           {
+            "type": "text",
+            "text": "text"
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "code_block",
+      "attrs": {
+       "language": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "code"
+       }
+      ]
+     },
+     {
+      "type": "bullet_list",
+      "attrs": {
+       "spread": false
+      },
+      "content": [
+       {
+        "type": "list_item",
+        "attrs": {
+         "checked": null,
+         "label": "\u2022",
+         "listType": "bullet",
+         "spread": true
+        },
+        "content": [
+         {
+          "type": "paragraph"
+         },
+         {
+          "type": "ordered_list",
+          "attrs": {
+           "order": 2,
+           "spread": false
+          },
+          "content": [
+           {
+            "type": "list_item",
+            "attrs": {
+             "checked": null,
+             "label": "\u2022",
+             "listType": "bullet",
+             "spread": false
+            },
+            "content": [
+             {
+              "type": "paragraph"
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "type": "paragraph",
+          "content": [
+           {
+            "type": "text",
+            "text": "text"
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "previous_writings": {
+    "bd820770ac4475b2a67483b2efa509722a8e97ec": {
+     "live": "```\ncode\n```\n\n-\n  2.\n  text\n",
+     "headless": "```\ncode\n```\n\n-\n  2.\n  text\n"
+    }
+   },
+   "current_writings": {
+    "35c6abfc82f7a08a3c7faf0069d9d4bcd23008f2": {
+     "live": "```\ncode\n```\n\n-\n  2.\n\n  text\n",
+     "headless": "```\ncode\n```\n\n-\n  2.\n\n  text\n"
+    }
+   }
+  },
+  {
+   "name": "blank-quote",
+   "seed": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "blockquote",
+      "content": [
+       {
+        "type": "code_block",
+        "attrs": {
+         "language": null
+        },
+        "content": [
+         {
+          "type": "text",
+          "text": "code"
+         }
+        ]
+       },
+       {
+        "type": "bullet_list",
+        "attrs": {
+         "spread": false
+        },
+        "content": [
+         {
+          "type": "list_item",
+          "attrs": {
+           "checked": null,
+           "label": "\u2022",
+           "listType": "bullet",
+           "spread": false
+          },
+          "content": [
+           {
+            "type": "paragraph"
+           },
+           {
+            "type": "bullet_list",
+            "attrs": {
+             "spread": false
+            },
+            "content": [
+             {
+              "type": "list_item",
+              "attrs": {
+               "checked": null,
+               "label": "\u2022",
+               "listType": "bullet",
+               "spread": false
+              },
+              "content": [
+               {
+                "type": "paragraph"
+               }
+              ]
+             }
+            ]
+           },
+           {
+            "type": "paragraph",
+            "content": [
+             {
+              "type": "text",
+              "text": "text"
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "blockquote",
+      "content": [
+       {
+        "type": "code_block",
+        "attrs": {
+         "language": null
+        },
+        "content": [
+         {
+          "type": "text",
+          "text": "code"
+         }
+        ]
+       },
+       {
+        "type": "bullet_list",
+        "attrs": {
+         "spread": false
+        },
+        "content": [
+         {
+          "type": "list_item",
+          "attrs": {
+           "checked": null,
+           "label": "\u2022",
+           "listType": "bullet",
+           "spread": false
+          },
+          "content": [
+           {
+            "type": "paragraph"
+           },
+           {
+            "type": "bullet_list",
+            "attrs": {
+             "spread": false
+            },
+            "content": [
+             {
+              "type": "list_item",
+              "attrs": {
+               "checked": null,
+               "label": "\u2022",
+               "listType": "bullet",
+               "spread": false
+              },
+              "content": [
+               {
+                "type": "paragraph"
+               }
+              ]
+             }
+            ]
+           },
+           {
+            "type": "paragraph",
+            "content": [
+             {
+              "type": "text",
+              "text": "text"
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "previous_writings": {
+    "bd820770ac4475b2a67483b2efa509722a8e97ec": {
+     "live": "> ```\n> code\n> ```\n>\n> -\n>   -\n>   text\n",
+     "headless": "> ```\n> code\n> ```\n>\n> -\n>   -\n>   text\n"
+    }
+   },
+   "current_writings": {
+    "35c6abfc82f7a08a3c7faf0069d9d4bcd23008f2": {
+     "live": "> ```\n> code\n> ```\n>\n> -\n>   -\n>   text\n",
+     "headless": "> ```\n> code\n> ```\n>\n> -\n>   -\n>   text\n"
+    }
+   }
+  },
+  {
+   "name": "blank-bullet-item",
+   "seed": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "bullet_list",
+      "attrs": {
+       "spread": false
+      },
+      "content": [
+       {
+        "type": "list_item",
+        "attrs": {
+         "checked": null,
+         "label": "\u2022",
+         "listType": "bullet",
+         "spread": true
+        },
+        "content": [
+         {
+          "type": "paragraph",
+          "content": [
+           {
+            "type": "text",
+            "text": "a"
+           }
+          ]
+         },
+         {
+          "type": "code_block",
+          "attrs": {
+           "language": null
+          },
+          "content": [
+           {
+            "type": "text",
+            "text": "code"
+           }
+          ]
+         },
+         {
+          "type": "bullet_list",
+          "attrs": {
+           "spread": false
+          },
+          "content": [
+           {
+            "type": "list_item",
+            "attrs": {
+             "checked": null,
+             "label": "\u2022",
+             "listType": "bullet",
+             "spread": true
+            },
+            "content": [
+             {
+              "type": "paragraph"
+             },
+             {
+              "type": "bullet_list",
+              "attrs": {
+               "spread": false
+              },
+              "content": [
+               {
+                "type": "list_item",
+                "attrs": {
+                 "checked": null,
+                 "label": "\u2022",
+                 "listType": "bullet",
+                 "spread": false
+                },
+                "content": [
+                 {
+                  "type": "paragraph"
+                 }
+                ]
+               }
+              ]
+             },
+             {
+              "type": "paragraph",
+              "content": [
+               {
+                "type": "text",
+                "text": "text"
+               }
+              ]
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "bullet_list",
+      "attrs": {
+       "spread": false
+      },
+      "content": [
+       {
+        "type": "list_item",
+        "attrs": {
+         "checked": null,
+         "label": "\u2022",
+         "listType": "bullet",
+         "spread": true
+        },
+        "content": [
+         {
+          "type": "paragraph",
+          "content": [
+           {
+            "type": "text",
+            "text": "a"
+           }
+          ]
+         },
+         {
+          "type": "code_block",
+          "attrs": {
+           "language": null
+          },
+          "content": [
+           {
+            "type": "text",
+            "text": "code"
+           }
+          ]
+         },
+         {
+          "type": "bullet_list",
+          "attrs": {
+           "spread": false
+          },
+          "content": [
+           {
+            "type": "list_item",
+            "attrs": {
+             "checked": null,
+             "label": "\u2022",
+             "listType": "bullet",
+             "spread": true
+            },
+            "content": [
+             {
+              "type": "paragraph"
+             },
+             {
+              "type": "bullet_list",
+              "attrs": {
+               "spread": false
+              },
+              "content": [
+               {
+                "type": "list_item",
+                "attrs": {
+                 "checked": null,
+                 "label": "\u2022",
+                 "listType": "bullet",
+                 "spread": false
+                },
+                "content": [
+                 {
+                  "type": "paragraph"
+                 }
+                ]
+               }
+              ]
+             },
+             {
+              "type": "paragraph",
+              "content": [
+               {
+                "type": "text",
+                "text": "text"
+               }
+              ]
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "previous_writings": {
+    "bd820770ac4475b2a67483b2efa509722a8e97ec": {
+     "live": "- a\n\n  ```\n  code\n  ```\n\n  -\n    -\n    text\n",
+     "headless": "- a\n\n  ```\n  code\n  ```\n\n  -\n    -\n    text\n"
+    }
+   },
+   "current_writings": {
+    "35c6abfc82f7a08a3c7faf0069d9d4bcd23008f2": {
+     "live": "- a\n\n  ```\n  code\n  ```\n\n  -\n    -\n\n    text\n",
+     "headless": "- a\n\n  ```\n  code\n  ```\n\n  -\n    -\n\n    text\n"
+    }
+   }
+  },
+  {
+   "name": "blank-ordered-item",
+   "seed": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "ordered_list",
+      "attrs": {
+       "order": 1,
+       "spread": false
+      },
+      "content": [
+       {
+        "type": "list_item",
+        "attrs": {
+         "checked": null,
+         "label": "\u2022",
+         "listType": "bullet",
+         "spread": true
+        },
+        "content": [
+         {
+          "type": "paragraph",
+          "content": [
+           {
+            "type": "text",
+            "text": "a"
+           }
+          ]
+         },
+         {
+          "type": "code_block",
+          "attrs": {
+           "language": null
+          },
+          "content": [
+           {
+            "type": "text",
+            "text": "code"
+           }
+          ]
+         },
+         {
+          "type": "bullet_list",
+          "attrs": {
+           "spread": false
+          },
+          "content": [
+           {
+            "type": "list_item",
+            "attrs": {
+             "checked": null,
+             "label": "\u2022",
+             "listType": "bullet",
+             "spread": true
+            },
+            "content": [
+             {
+              "type": "paragraph"
+             },
+             {
+              "type": "bullet_list",
+              "attrs": {
+               "spread": false
+              },
+              "content": [
+               {
+                "type": "list_item",
+                "attrs": {
+                 "checked": null,
+                 "label": "\u2022",
+                 "listType": "bullet",
+                 "spread": false
+                },
+                "content": [
+                 {
+                  "type": "paragraph"
+                 }
+                ]
+               }
+              ]
+             },
+             {
+              "type": "paragraph",
+              "content": [
+               {
+                "type": "text",
+                "text": "text"
+               }
+              ]
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "ordered_list",
+      "attrs": {
+       "order": 1,
+       "spread": false
+      },
+      "content": [
+       {
+        "type": "list_item",
+        "attrs": {
+         "checked": null,
+         "label": "\u2022",
+         "listType": "bullet",
+         "spread": true
+        },
+        "content": [
+         {
+          "type": "paragraph",
+          "content": [
+           {
+            "type": "text",
+            "text": "a"
+           }
+          ]
+         },
+         {
+          "type": "code_block",
+          "attrs": {
+           "language": null
+          },
+          "content": [
+           {
+            "type": "text",
+            "text": "code"
+           }
+          ]
+         },
+         {
+          "type": "bullet_list",
+          "attrs": {
+           "spread": false
+          },
+          "content": [
+           {
+            "type": "list_item",
+            "attrs": {
+             "checked": null,
+             "label": "\u2022",
+             "listType": "bullet",
+             "spread": true
+            },
+            "content": [
+             {
+              "type": "paragraph"
+             },
+             {
+              "type": "bullet_list",
+              "attrs": {
+               "spread": false
+              },
+              "content": [
+               {
+                "type": "list_item",
+                "attrs": {
+                 "checked": null,
+                 "label": "\u2022",
+                 "listType": "bullet",
+                 "spread": false
+                },
+                "content": [
+                 {
+                  "type": "paragraph"
+                 }
+                ]
+               }
+              ]
+             },
+             {
+              "type": "paragraph",
+              "content": [
+               {
+                "type": "text",
+                "text": "text"
+               }
+              ]
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "previous_writings": {
+    "bd820770ac4475b2a67483b2efa509722a8e97ec": {
+     "live": "1. a\n\n   ```\n   code\n   ```\n\n   -\n     -\n     text\n",
+     "headless": "1. a\n\n   ```\n   code\n   ```\n\n   -\n     -\n     text\n"
+    }
+   },
+   "current_writings": {
+    "35c6abfc82f7a08a3c7faf0069d9d4bcd23008f2": {
+     "live": "1. a\n\n   ```\n   code\n   ```\n\n   -\n     -\n\n     text\n",
+     "headless": "1. a\n\n   ```\n   code\n   ```\n\n   -\n     -\n\n     text\n"
+    }
+   }
+  },
+  {
+   "name": "blank-ordered-item-quote",
+   "seed": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "ordered_list",
+      "attrs": {
+       "order": 1,
+       "spread": false
+      },
+      "content": [
+       {
+        "type": "list_item",
+        "attrs": {
+         "checked": null,
+         "label": "\u2022",
+         "listType": "bullet",
+         "spread": true
+        },
+        "content": [
+         {
+          "type": "paragraph",
+          "content": [
+           {
+            "type": "text",
+            "text": "a"
+           }
+          ]
+         },
+         {
+          "type": "code_block",
+          "attrs": {
+           "language": null
+          },
+          "content": [
+           {
+            "type": "text",
+            "text": "code"
+           }
+          ]
+         },
+         {
+          "type": "blockquote",
+          "content": [
+           {
+            "type": "bullet_list",
+            "attrs": {
+             "spread": false
+            },
+            "content": [
+             {
+              "type": "list_item",
+              "attrs": {
+               "checked": null,
+               "label": "\u2022",
+               "listType": "bullet",
+               "spread": false
+              },
+              "content": [
+               {
+                "type": "paragraph"
+               },
+               {
+                "type": "bullet_list",
+                "attrs": {
+                 "spread": false
+                },
+                "content": [
+                 {
+                  "type": "list_item",
+                  "attrs": {
+                   "checked": null,
+                   "label": "\u2022",
+                   "listType": "bullet",
+                   "spread": false
+                  },
+                  "content": [
+                   {
+                    "type": "paragraph"
+                   }
+                  ]
+                 }
+                ]
+               },
+               {
+                "type": "paragraph",
+                "content": [
+                 {
+                  "type": "text",
+                  "text": "text"
+                 }
+                ]
+               }
+              ]
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "ordered_list",
+      "attrs": {
+       "order": 1,
+       "spread": false
+      },
+      "content": [
+       {
+        "type": "list_item",
+        "attrs": {
+         "checked": null,
+         "label": "\u2022",
+         "listType": "bullet",
+         "spread": true
+        },
+        "content": [
+         {
+          "type": "paragraph",
+          "content": [
+           {
+            "type": "text",
+            "text": "a"
+           }
+          ]
+         },
+         {
+          "type": "code_block",
+          "attrs": {
+           "language": null
+          },
+          "content": [
+           {
+            "type": "text",
+            "text": "code"
+           }
+          ]
+         },
+         {
+          "type": "blockquote",
+          "content": [
+           {
+            "type": "bullet_list",
+            "attrs": {
+             "spread": false
+            },
+            "content": [
+             {
+              "type": "list_item",
+              "attrs": {
+               "checked": null,
+               "label": "\u2022",
+               "listType": "bullet",
+               "spread": false
+              },
+              "content": [
+               {
+                "type": "paragraph"
+               },
+               {
+                "type": "bullet_list",
+                "attrs": {
+                 "spread": false
+                },
+                "content": [
+                 {
+                  "type": "list_item",
+                  "attrs": {
+                   "checked": null,
+                   "label": "\u2022",
+                   "listType": "bullet",
+                   "spread": false
+                  },
+                  "content": [
+                   {
+                    "type": "paragraph"
+                   }
+                  ]
+                 }
+                ]
+               },
+               {
+                "type": "paragraph",
+                "content": [
+                 {
+                  "type": "text",
+                  "text": "text"
+                 }
+                ]
+               }
+              ]
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "previous_writings": {
+    "bd820770ac4475b2a67483b2efa509722a8e97ec": {
+     "live": "1. a\n\n   ```\n   code\n   ```\n\n   > -\n   >   -\n   >   text\n",
+     "headless": "1. a\n\n   ```\n   code\n   ```\n\n   > -\n   >   -\n   >   text\n"
+    }
+   },
+   "current_writings": {
+    "35c6abfc82f7a08a3c7faf0069d9d4bcd23008f2": {
+     "live": "1. a\n\n   ```\n   code\n   ```\n\n   > -\n   >   -\n   >   text\n",
+     "headless": "1. a\n\n   ```\n   code\n   ```\n\n   > -\n   >   -\n   >   text\n"
+    }
+   }
+  },
+  {
+   "name": "blank-footnote",
+   "seed": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "x"
+       },
+       {
+        "type": "footnote_reference",
+        "attrs": {
+         "label": "f"
+        }
+       }
+      ]
+     },
+     {
+      "type": "footnote_definition",
+      "attrs": {
+       "label": "f"
+      },
+      "content": [
+       {
+        "type": "paragraph",
+        "content": [
+         {
+          "type": "text",
+          "text": "a"
+         }
+        ]
+       },
+       {
+        "type": "code_block",
+        "attrs": {
+         "language": null
+        },
+        "content": [
+         {
+          "type": "text",
+          "text": "code"
+         }
+        ]
+       },
+       {
+        "type": "bullet_list",
+        "attrs": {
+         "spread": false
+        },
+        "content": [
+         {
+          "type": "list_item",
+          "attrs": {
+           "checked": null,
+           "label": "\u2022",
+           "listType": "bullet",
+           "spread": true
+          },
+          "content": [
+           {
+            "type": "paragraph"
+           },
+           {
+            "type": "bullet_list",
+            "attrs": {
+             "spread": false
+            },
+            "content": [
+             {
+              "type": "list_item",
+              "attrs": {
+               "checked": null,
+               "label": "\u2022",
+               "listType": "bullet",
+               "spread": false
+              },
+              "content": [
+               {
+                "type": "paragraph"
+               }
+              ]
+             }
+            ]
+           },
+           {
+            "type": "paragraph",
+            "content": [
+             {
+              "type": "text",
+              "text": "text"
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "x"
+       },
+       {
+        "type": "footnote_reference",
+        "attrs": {
+         "label": "f"
+        }
+       }
+      ]
+     },
+     {
+      "type": "footnote_definition",
+      "attrs": {
+       "label": "f"
+      },
+      "content": [
+       {
+        "type": "paragraph",
+        "content": [
+         {
+          "type": "text",
+          "text": "a"
+         }
+        ]
+       },
+       {
+        "type": "code_block",
+        "attrs": {
+         "language": null
+        },
+        "content": [
+         {
+          "type": "text",
+          "text": "code"
+         }
+        ]
+       },
+       {
+        "type": "bullet_list",
+        "attrs": {
+         "spread": false
+        },
+        "content": [
+         {
+          "type": "list_item",
+          "attrs": {
+           "checked": null,
+           "label": "\u2022",
+           "listType": "bullet",
+           "spread": true
+          },
+          "content": [
+           {
+            "type": "paragraph"
+           },
+           {
+            "type": "bullet_list",
+            "attrs": {
+             "spread": false
+            },
+            "content": [
+             {
+              "type": "list_item",
+              "attrs": {
+               "checked": null,
+               "label": "\u2022",
+               "listType": "bullet",
+               "spread": false
+              },
+              "content": [
+               {
+                "type": "paragraph"
+               }
+              ]
+             }
+            ]
+           },
+           {
+            "type": "paragraph",
+            "content": [
+             {
+              "type": "text",
+              "text": "text"
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "previous_writings": {
+    "bd820770ac4475b2a67483b2efa509722a8e97ec": {
+     "live": "x[^f]\n\n[^f]: a\n\n    ```\n    code\n    ```\n\n    -\n      -\n      text\n",
+     "headless": "x[^f]\n\n[^f]: a\n\n    ```\n    code\n    ```\n\n    -\n      -\n      text\n"
+    }
+   },
+   "current_writings": {
+    "35c6abfc82f7a08a3c7faf0069d9d4bcd23008f2": {
+     "live": "x[^f]\n\n[^f]: a\n\n    ```\n    code\n    ```\n\n    -\n      -\n      text\n",
+     "headless": "x[^f]\n\n[^f]: a\n\n    ```\n    code\n    ```\n\n    -\n      -\n      text\n"
+    }
+   }
+  },
+  {
+   "name": "blank-typed",
+   "seed": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "callout",
+      "attrs": {
+       "blockId": "blank-typed-1",
+       "kind": "note",
+       "title": "T"
+      },
+      "content": [
+       {
+        "type": "code_block",
+        "attrs": {
+         "language": null
+        },
+        "content": [
+         {
+          "type": "text",
+          "text": "code"
+         }
+        ]
+       },
+       {
+        "type": "bullet_list",
+        "attrs": {
+         "spread": false
+        },
+        "content": [
+         {
+          "type": "list_item",
+          "attrs": {
+           "checked": null,
+           "label": "\u2022",
+           "listType": "bullet",
+           "spread": true
+          },
+          "content": [
+           {
+            "type": "paragraph"
+           },
+           {
+            "type": "bullet_list",
+            "attrs": {
+             "spread": false
+            },
+            "content": [
+             {
+              "type": "list_item",
+              "attrs": {
+               "checked": null,
+               "label": "\u2022",
+               "listType": "bullet",
+               "spread": false
+              },
+              "content": [
+               {
+                "type": "paragraph"
+               }
+              ]
+             }
+            ]
+           },
+           {
+            "type": "paragraph",
+            "content": [
+             {
+              "type": "text",
+              "text": "text"
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "callout",
+      "attrs": {
+       "blockId": "blank-typed-1",
+       "kind": "note",
+       "title": "T"
+      },
+      "content": [
+       {
+        "type": "code_block",
+        "attrs": {
+         "language": null
+        },
+        "content": [
+         {
+          "type": "text",
+          "text": "code"
+         }
+        ]
+       },
+       {
+        "type": "bullet_list",
+        "attrs": {
+         "spread": false
+        },
+        "content": [
+         {
+          "type": "list_item",
+          "attrs": {
+           "checked": null,
+           "label": "\u2022",
+           "listType": "bullet",
+           "spread": true
+          },
+          "content": [
+           {
+            "type": "paragraph"
+           },
+           {
+            "type": "bullet_list",
+            "attrs": {
+             "spread": false
+            },
+            "content": [
+             {
+              "type": "list_item",
+              "attrs": {
+               "checked": null,
+               "label": "\u2022",
+               "listType": "bullet",
+               "spread": false
+              },
+              "content": [
+               {
+                "type": "paragraph"
+               }
+              ]
+             }
+            ]
+           },
+           {
+            "type": "paragraph",
+            "content": [
+             {
+              "type": "text",
+              "text": "text"
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "previous_writings": {
+    "bd820770ac4475b2a67483b2efa509722a8e97ec": {
+     "live": ":::callout{#blank-typed-1 kind=\"note\" title=\"T\"}\n```\ncode\n```\n\n-\n  -\n  text\n:::\n",
+     "headless": ":::callout{#blank-typed-1 kind=\"note\" title=\"T\"}\n```\ncode\n```\n\n-\n  -\n  text\n:::\n"
+    }
+   },
+   "current_writings": {
+    "35c6abfc82f7a08a3c7faf0069d9d4bcd23008f2": {
+     "live": ":::callout{#blank-typed-1 kind=\"note\" title=\"T\"}\n```\ncode\n```\n\n-\n  -\n\n  text\n:::\n",
+     "headless": ":::callout{#blank-typed-1 kind=\"note\" title=\"T\"}\n```\ncode\n```\n\n-\n  -\n\n  text\n:::\n"
+    }
+   }
+  },
+  {
+   "name": "blank-typed-in-quote",
+   "seed": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "blockquote",
+      "content": [
+       {
+        "type": "callout",
+        "attrs": {
+         "blockId": "blank-typed-in-quote-1",
+         "kind": "note",
+         "title": "T"
+        },
+        "content": [
+         {
+          "type": "code_block",
+          "attrs": {
+           "language": null
+          },
+          "content": [
+           {
+            "type": "text",
+            "text": "code"
+           }
+          ]
+         },
+         {
+          "type": "bullet_list",
+          "attrs": {
+           "spread": false
+          },
+          "content": [
+           {
+            "type": "list_item",
+            "attrs": {
+             "checked": null,
+             "label": "\u2022",
+             "listType": "bullet",
+             "spread": false
+            },
+            "content": [
+             {
+              "type": "paragraph"
+             },
+             {
+              "type": "bullet_list",
+              "attrs": {
+               "spread": true
+              },
+              "content": [
+               {
+                "type": "list_item",
+                "attrs": {
+                 "checked": null,
+                 "label": "\u2022",
+                 "listType": "bullet",
+                 "spread": false
+                },
+                "content": [
+                 {
+                  "type": "paragraph"
+                 }
+                ]
+               }
+              ]
+             },
+             {
+              "type": "paragraph",
+              "content": [
+               {
+                "type": "text",
+                "text": "text"
+               }
+              ]
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "blockquote",
+      "content": [
+       {
+        "type": "callout",
+        "attrs": {
+         "blockId": "blank-typed-in-quote-1",
+         "kind": "note",
+         "title": "T"
+        },
+        "content": [
+         {
+          "type": "code_block",
+          "attrs": {
+           "language": null
+          },
+          "content": [
+           {
+            "type": "text",
+            "text": "code"
+           }
+          ]
+         },
+         {
+          "type": "bullet_list",
+          "attrs": {
+           "spread": false
+          },
+          "content": [
+           {
+            "type": "list_item",
+            "attrs": {
+             "checked": null,
+             "label": "\u2022",
+             "listType": "bullet",
+             "spread": false
+            },
+            "content": [
+             {
+              "type": "paragraph"
+             },
+             {
+              "type": "bullet_list",
+              "attrs": {
+               "spread": true
+              },
+              "content": [
+               {
+                "type": "list_item",
+                "attrs": {
+                 "checked": null,
+                 "label": "\u2022",
+                 "listType": "bullet",
+                 "spread": false
+                },
+                "content": [
+                 {
+                  "type": "paragraph"
+                 }
+                ]
+               }
+              ]
+             },
+             {
+              "type": "paragraph",
+              "content": [
+               {
+                "type": "text",
+                "text": "text"
+               }
+              ]
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "previous_writings": {
+    "bd820770ac4475b2a67483b2efa509722a8e97ec": {
+     "live": "> :::callout{#blank-typed-in-quote-1 kind=\"note\" title=\"T\"}\n> ```\n> code\n> ```\n>\n> -\n>   -\n>   text\n> :::\n",
+     "headless": "> :::callout{#blank-typed-in-quote-1 kind=\"note\" title=\"T\"}\n> ```\n> code\n> ```\n>\n> -\n>   -\n>   text\n> :::\n"
+    }
+   },
+   "current_writings": {
+    "35c6abfc82f7a08a3c7faf0069d9d4bcd23008f2": {
+     "live": "> :::callout{#blank-typed-in-quote-1 kind=\"note\" title=\"T\"}\n> ```\n> code\n> ```\n>\n> -\n>   -\n>\n>   text\n> :::\n",
+     "headless": "> :::callout{#blank-typed-in-quote-1 kind=\"note\" title=\"T\"}\n> ```\n> code\n> ```\n>\n> -\n>   -\n>\n>   text\n> :::\n"
+    }
+   }
+  },
+  {
+   "name": "ordered-item-quote-nocode",
+   "seed": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "ordered_list",
+      "attrs": {
+       "order": 1,
+       "spread": false
+      },
+      "content": [
+       {
+        "type": "list_item",
+        "attrs": {
+         "checked": null,
+         "label": "\u2022",
+         "listType": "bullet",
+         "spread": true
+        },
+        "content": [
+         {
+          "type": "paragraph",
+          "content": [
+           {
+            "type": "text",
+            "text": "a"
+           }
+          ]
+         },
+         {
+          "type": "blockquote",
+          "content": [
+           {
+            "type": "bullet_list",
+            "attrs": {
+             "spread": false
+            },
+            "content": [
+             {
+              "type": "list_item",
+              "attrs": {
+               "checked": null,
+               "label": "\u2022",
+               "listType": "bullet",
+               "spread": false
+              },
+              "content": [
+               {
+                "type": "paragraph"
+               },
+               {
+                "type": "bullet_list",
+                "attrs": {
+                 "spread": false
+                },
+                "content": [
+                 {
+                  "type": "list_item",
+                  "attrs": {
+                   "checked": null,
+                   "label": "\u2022",
+                   "listType": "bullet",
+                   "spread": false
+                  },
+                  "content": [
+                   {
+                    "type": "paragraph"
+                   }
+                  ]
+                 }
+                ]
+               },
+               {
+                "type": "paragraph",
+                "content": [
+                 {
+                  "type": "text",
+                  "text": "text"
+                 }
+                ]
+               }
+              ]
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "ordered_list",
+      "attrs": {
+       "order": 1,
+       "spread": false
+      },
+      "content": [
+       {
+        "type": "list_item",
+        "attrs": {
+         "checked": null,
+         "label": "\u2022",
+         "listType": "bullet",
+         "spread": true
+        },
+        "content": [
+         {
+          "type": "paragraph",
+          "content": [
+           {
+            "type": "text",
+            "text": "a"
+           }
+          ]
+         },
+         {
+          "type": "blockquote",
+          "content": [
+           {
+            "type": "bullet_list",
+            "attrs": {
+             "spread": false
+            },
+            "content": [
+             {
+              "type": "list_item",
+              "attrs": {
+               "checked": null,
+               "label": "\u2022",
+               "listType": "bullet",
+               "spread": false
+              },
+              "content": [
+               {
+                "type": "paragraph"
+               },
+               {
+                "type": "bullet_list",
+                "attrs": {
+                 "spread": false
+                },
+                "content": [
+                 {
+                  "type": "list_item",
+                  "attrs": {
+                   "checked": null,
+                   "label": "\u2022",
+                   "listType": "bullet",
+                   "spread": false
+                  },
+                  "content": [
+                   {
+                    "type": "paragraph"
+                   }
+                  ]
+                 }
+                ]
+               },
+               {
+                "type": "paragraph",
+                "content": [
+                 {
+                  "type": "text",
+                  "text": "text"
+                 }
+                ]
+               }
+              ]
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "previous_writings": {
+    "bd820770ac4475b2a67483b2efa509722a8e97ec": {
+     "live": "1. a\n\n   > -\n   >   -\n   >   text\n",
+     "headless": "1. a\n\n   > -\n   >   -\n   >   text\n"
+    }
+   },
+   "current_writings": {
+    "35c6abfc82f7a08a3c7faf0069d9d4bcd23008f2": {
+     "live": "1. a\n\n   > -\n   >   -\n   >   text\n",
+     "headless": "1. a\n\n   > -\n   >   -\n   >   text\n"
+    }
+   }
+  }
+ ]
+}

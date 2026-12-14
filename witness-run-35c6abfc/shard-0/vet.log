@@ -1,0 +1,5 @@
+go: downloading golang.org/x/exp v0.0.0-20261113113407-e3970619a1a4
+go: downloading github.com/nats-io/jwt/v2 v2.8.2
+go: downloading github.com/nats-io/nats-server/v2 v2.15.1
+go: downloading github.com/minio/highwayhash v1.0.4
+go: downloading github.com/antithesishq/antithesis-sdk-go v0.8.0-default-no-op
