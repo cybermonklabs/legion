@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/fold"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 const (
@@ -295,7 +296,7 @@ func (s *server) replayUpload(buildBody func(context.Context, *http.Request, mod
 		if !found {
 			err := pgx.ErrNoRows
 			if requestAPIVersion(r) == apiV2 {
-				err = errorf(apicode.VersionNotFound, "%s has no version %d", artifact.Name, point.Version)
+				err = errorf(apicode.VersionNotFound, "%s has no version %d", lonecr.Diagnostic(artifact.Name), point.Version)
 			}
 			s.writeHandlerError(w, r, err)
 			return
@@ -2621,7 +2622,7 @@ func documentReferenceError(version apiVersion, target artifactTarget, reference
 		return errorf(
 			apicode.ArtifactNotFound,
 			`document %q not found by slug; %s documents: %s`,
-			reference,
+			lonecr.Diagnostic(reference),
 			scope,
 			documentReferenceLabels(documents),
 		)
@@ -2629,7 +2630,7 @@ func documentReferenceError(version apiVersion, target artifactTarget, reference
 	return errorf(
 		apicode.ArtifactNotFound,
 		`document %q not found by slug; %s %d documents include: %s; GET %s lists them all`,
-		reference,
+		lonecr.Diagnostic(reference),
 		scope,
 		len(documents),
 		documentReferenceLabels(documentsNearest(reference, documents)),
@@ -2741,7 +2742,7 @@ func ambiguousDocumentReferenceError(target artifactTarget, reference string, do
 	return errorf(
 		apicode.ArtifactReferenceAmbiguous,
 		`%q names %d documents on this %s; use a slug: %s`,
-		reference,
+		lonecr.Diagnostic(reference),
 		len(documents),
 		scope,
 		documentReferenceLabels(documents),
@@ -2754,7 +2755,7 @@ func documentReferenceLabels(documents []model.Artifact) string {
 		if index == documentHintLimit {
 			break
 		}
-		labels = append(labels, fmt.Sprintf("%s (%s)", artifact.Slug, artifact.Name))
+		labels = append(labels, fmt.Sprintf("%s (%s)", artifact.Slug, lonecr.Diagnostic(artifact.Name)))
 	}
 	if len(labels) == 0 {
 		return "none"
@@ -3101,7 +3102,7 @@ func decisionsAreNodes(target artifactTarget, name string) error {
 	}
 	return errorf(apicode.DecisionsAreNodes,
 		"%q names a decisions document, and decisions are nodes now: write each decision as a `decision` block in the `## Decisions` part of the issue's spec (dispatch://%s/spec), with shaped, from_ask and uncertainty as it needs",
-		name, *target.IssueKey)
+		lonecr.Diagnostic(name), *target.IssueKey)
 }
 
 // retiredDocumentRefusal is the 409 refusing a write of new text to artifact, a retired document
@@ -3163,7 +3164,7 @@ func refuseRetiredUnderOwnerLock(ctx context.Context, tx pgx.Tx, artifact model.
 func documentRetiredRefusal(artifact model.Artifact, latest int) error {
 	return errorf(apicode.DocumentRetired,
 		"%s (%s, %s) was retired: it takes no new text and is in no list of its documents, though its versions stay readable, the latest at /api/v1/artifacts/%s/versions/%d; write a document of another name",
-		artifact.Name, artifact.Slug, artifact.ID, artifact.ID, latest)
+		lonecr.Diagnostic(artifact.Name), artifact.Slug, artifact.ID, artifact.ID, latest)
 }
 
 // artifactKindMismatch is the 400 refusing an upload under name, of kind, as the next version of
@@ -3171,7 +3172,7 @@ func documentRetiredRefusal(artifact model.Artifact, latest int) error {
 func artifactKindMismatch(name string, artifact model.Artifact, kind string) error {
 	return errorf(apicode.ArtifactKindMismatch,
 		"%q names artifact %s (%s), whose kind is %s; this upload's kind is %s, so it cannot be its next version: give it another name",
-		name, artifact.Slug, artifact.Name, artifact.Kind, kind)
+		lonecr.Diagnostic(name), artifact.Slug, lonecr.Diagnostic(artifact.Name), artifact.Kind, kind)
 }
 
 // blankWriteToADocumentThatExists is the 400 refusing a write with no content under name, which
@@ -3181,7 +3182,7 @@ func artifactKindMismatch(name string, artifact model.Artifact, kind string) err
 func blankWriteToADocumentThatExists(name string, artifact model.Artifact) error {
 	return errorf(apicode.ArtifactInput,
 		"%q names artifact %s (%s), which exists; a write with no content makes no document and writes no version: edit it with dispatch doc-edit, or give the new document another name",
-		name, artifact.Slug, artifact.Name)
+		lonecr.Diagnostic(name), artifact.Slug, lonecr.Diagnostic(artifact.Name))
 }
 
 // createRoleNameRefusal is the 400 refusing a create with no content whose minted slug is the

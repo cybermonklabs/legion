@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/legionclaim"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // An issue's role holders are the sessions that hold each of its Legion roles, held by session with
@@ -566,23 +567,23 @@ func putIssueRoleHoldersFrom[A any](
 		if !legionclaim.IsRole(holder.Role) {
 			writeError(w, r, apicode.InvalidRoleHolder, fmt.Sprintf(
 				"%s is no role of an issue. A role is a name of %s other than controller: one of %s, a role the deployment defines, or a role the issue's plan defines.",
-				holder.Role, legionclaim.RolePattern, strings.Join(legionclaim.Roles, ", ")))
+				lonecr.Diagnostic(holder.Role), legionclaim.RolePattern, strings.Join(legionclaim.Roles, ", ")))
 			return
 		}
 		if shape.oneSessionPerRole && slices.ContainsFunc(entries[:index], func(e issueRoleHolderSetEntry) bool { return e.Role == holder.Role }) {
 			writeError(w, r, apicode.InvalidRoleHolder, fmt.Sprintf(
-				"%s is named twice. Name each role once.", holder.Role))
+				"%s is named twice. Name each role once.", lonecr.Diagnostic(holder.Role)))
 			return
 		}
 		if holder.Claim != "" {
 			if _, claimed, _, ok := legionclaim.CutClaimToken(holder.Claim); !ok || claimed != key {
 				writeError(w, r, apicode.InvalidRoleHolder, fmt.Sprintf(
-					"%s is no claim of %s. A claim is the Legion claim token of an agent of the issue.", holder.Claim, key))
+					"%s is no claim of %s. A claim is the Legion claim token of an agent of the issue.", lonecr.Diagnostic(holder.Claim), key))
 				return
 			}
 			if slices.ContainsFunc(entries[:index], func(e issueRoleHolderSetEntry) bool { return e.Claim == holder.Claim }) {
 				writeError(w, r, apicode.InvalidRoleHolder, fmt.Sprintf(
-					"claim %s is named twice. A claim holds one role of an issue.", holder.Claim))
+					"claim %s is named twice. A claim holds one role of an issue.", lonecr.Diagnostic(holder.Claim)))
 				return
 			}
 		} else if holder.WorksStep {
@@ -603,7 +604,7 @@ func putIssueRoleHoldersFrom[A any](
 		}
 		if slices.ContainsFunc(entries[:index], func(e issueRoleHolderSetEntry) bool { return e.Session == holder.Session }) {
 			writeError(w, r, apicode.InvalidRoleHolder, fmt.Sprintf(
-				"session %s is named twice. A session holds one role of an issue.", holder.Session))
+				"session %s is named twice. A session holds one role of an issue.", lonecr.Diagnostic(holder.Session)))
 			return
 		}
 	}

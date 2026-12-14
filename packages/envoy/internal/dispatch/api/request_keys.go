@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // One keyed path for every write (INFRA-258). A caller names the intent behind a write with an
@@ -1290,7 +1291,7 @@ func (s *server) answerHeldKey(
 		// Nothing ran under this request, and the row's point is another request's: it names none.
 		s.refuseKeyed(w, r, route, errorf(apicode.KeyReused,
 			"%s %q was already used for %s %s with different content; this request was not run: a changed request needs a new key",
-			contracts.IdempotencyKeyHeader, key, held.method, held.path), nil)
+			contracts.IdempotencyKeyHeader, key, held.method, shownKeyPath(held.path)), nil)
 	case keyRecovered:
 		// A route that resumes answers from its point (replayStatusChange), whose answer holds no
 		// post, so no delete is read for its stored answer: the replay takes from that answer
@@ -1488,7 +1489,14 @@ func (s *server) writeUnjudgedKeyInFlight(w http.ResponseWriter, r *http.Request
 func (s *server) writeKeyCommitted(w http.ResponseWriter, r *http.Request, route keyedRoute, key string, held heldRequestKey) {
 	s.refuseKeyed(w, r, route, errorf(apicode.KeyCommitted,
 		"the write under %s %q (%s %s) landed, but Dispatch lost its answer, so it is not run again and has no answer to replay: read what it wrote",
-		contracts.IdempotencyKeyHeader, key, held.method, held.path), nil)
+		contracts.IdempotencyKeyHeader, key, held.method, shownKeyPath(held.path)), nil)
+}
+
+func shownKeyPath(path string) string {
+	if lonecr.HoldsALoneCR(path) {
+		return lonecr.LoneCRPathWords
+	}
+	return path
 }
 
 // replayAnswer answers a repeat whose key holds its first request's answer (keyAnswered). A kept

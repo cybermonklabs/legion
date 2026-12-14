@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // The list of terms of The Spec (R50): what the approved covered documents under a root define,
@@ -220,9 +221,9 @@ func (f SpecForm) approvedSpecTexts(ctx context.Context, q queryer, root string)
 	for _, each := range versions {
 		document := each.document
 		if each.stored == nil {
-			return approvedSpec{}, errorf(apicode.VersionNotFound, "%s has no version %d", document.name, document.version)
+			return approvedSpec{}, errorf(apicode.VersionNotFound, "%s has no version %d", lonecr.Diagnostic(document.name), document.version)
 		}
-		extracted, err := specform.ExtractDocument(document.name, document.version, each.markdown)
+		extracted, err := specform.ExtractDocument(lonecr.Diagnostic(document.name), document.version, each.markdown)
 		if unreadable := (*specform.UnreadableError)(nil); errors.As(err, &unreadable) {
 			approved.unread = append(approved.unread, unreadApproved(document, document.version, err, false))
 			continue
@@ -335,14 +336,14 @@ func orderDefinitions(documents []approvedSpecDocument, definers map[string][]de
 // holds a definition refuses the latest one (specform.UnreadListFinding).
 func unreadApproved(document approvedSpecDocument, version int, err error, older bool) specFormUnread {
 	slog.Warn("dispatch: the form of The Spec compares no text with an approved version that it cannot read",
-		"artifact", document.id, "document", document.name, "issue", document.issue, "version", version, "older", older, "error", docs.LoggedError(err))
+		"artifact", document.id, "document", lonecr.Diagnostic(document.name), "issue", document.issue, "version", version, "older", older, "error", docs.LoggedError(err))
 	cause := err.Error()
 	if unreadable := (*specform.UnreadableError)(nil); errors.As(err, &unreadable) {
 		cause = unreadable.Err.Error()
 	}
-	line := specform.UnreadLine(document.name, version, document.issue)
+	line := specform.UnreadLine(lonecr.Diagnostic(document.name), version, document.issue)
 	if older {
-		line = specform.UnreadOlderLine(document.name, version, document.issue)
+		line = specform.UnreadOlderLine(lonecr.Diagnostic(document.name), version, document.issue)
 	}
 	return specFormUnread{
 		Document: document.name, ArtifactID: document.id, Issue: document.issue, Version: version,
@@ -477,7 +478,7 @@ func definitionJoins(ctx context.Context, q queryer, root string, roots []string
 		}
 		approvals[id] = append(approvals[id], one)
 		if markdown != nil {
-			extracted, err := specform.ExtractDocument(byID[id].name, one.version, *markdown)
+			extracted, err := specform.ExtractDocument(lonecr.Diagnostic(byID[id].name), one.version, *markdown)
 			if unreadable := (*specform.UnreadableError)(nil); errors.As(err, &unreadable) {
 				unread = append(unread, unreadApproved(byID[id], one.version, err, true))
 				return nil
@@ -584,7 +585,7 @@ func firstGoverning(definitions []approvedTerm, named []requestTerm, skip map[st
 	for _, definition := range definitions {
 		if !skip[definition.artifactID] {
 			return requestTerm{artifactID: definition.artifactID, Term: specform.Term{
-				Name: definition.Term, Definition: definition.Definition, Where: listedWhere(definition.Document, definition.Version, definition.Issue),
+				Name: definition.Term, Definition: definition.Definition, Where: listedWhere(lonecr.Diagnostic(definition.Document), definition.Version, definition.Issue),
 			}}, true
 		}
 		if at := slices.IndexFunc(named, func(term requestTerm) bool { return term.artifactID == definition.artifactID }); at >= 0 {

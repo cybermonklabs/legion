@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // renameArtifactInput is the body of PATCH /api/v1/artifacts/{id} and of PATCH
@@ -153,7 +154,7 @@ func (s *server) renameArtifactTo(w http.ResponseWriter, r *http.Request, actor 
 func artifactNameTakenRefusal(name string, artifact model.Artifact) error {
 	return errorf(apicode.ArtifactNameTaken,
 		"%q names artifact %s (%s) of this owner; a document's name is its own here: give it another name",
-		name, artifact.Slug, artifact.Name)
+		lonecr.Diagnostic(name), artifact.Slug, lonecr.Diagnostic(artifact.Name))
 }
 
 // renameRoleNameRefusal is the 400 refusing a correction whose new name gives slug, the slug of
@@ -163,7 +164,7 @@ func artifactNameTakenRefusal(name string, artifact model.Artifact) error {
 func renameRoleNameRefusal(name, slug, role string) error {
 	return errorf(apicode.ArtifactRoleName,
 		"%q gives the slug %s, the slug of the issue's %s document, which this document is not; give it another name",
-		name, slug, role)
+		lonecr.Diagnostic(name), slug, role)
 }
 
 // specNameRefusal is the 400 refusing a correction of the issue's primary document, its spec.
@@ -179,5 +180,5 @@ func specNameRefusal() error {
 func artifactIsNoDocumentRefusal(artifact model.Artifact) error {
 	return errorf(apicode.ArtifactKindMismatch,
 		"artifact %s (%s) is a %s; only a document's name changes",
-		artifact.Slug, artifact.Name, artifact.Kind)
+		artifact.Slug, lonecr.Diagnostic(artifact.Name), artifact.Kind)
 }

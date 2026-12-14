@@ -29,6 +29,8 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // successorValues is the holder a /api/v1 request carries for the values its handler resolves: a
@@ -220,8 +222,9 @@ func templateParts(template string, value func(name string) []linkPart) []linkPa
 // values is the Link header of an answer of status to r, whose handler recorded recorded: one
 // value per value the handler resolved, or the one the request's own values fill.
 func (link *successorLink) values(r *http.Request, recorded map[string][]string, status int) []string {
+	refusal := status >= http.StatusBadRequest
 	if link.resolves == "" {
-		if filled, ok := link.fill(r, ""); ok {
+		if filled, ok := link.fill(r, "", refusal); ok {
 			return []string{filled}
 		}
 		return link.unfilledFor(status)
@@ -232,7 +235,7 @@ func (link *successorLink) values(r *http.Request, recorded map[string][]string,
 	}
 	links := make([]string, 0, len(resolved))
 	for _, value := range resolved {
-		filled, ok := link.fill(r, value)
+		filled, ok := link.fill(r, value, refusal)
 		if !ok {
 			return link.unfilledFor(status)
 		}
@@ -251,16 +254,17 @@ func (link *successorLink) unfilledFor(status int) []string {
 }
 
 // fill is the link with r's values and resolved, the handler's value, in place; false when one of
-// them is empty, since a link with an empty segment names no route.
-func (link *successorLink) fill(r *http.Request, resolved string) (string, bool) {
+// them is empty, since a link with an empty segment names no route, or when refusal is set and one
+// holds a lone carriage return, which a refusal's Link may not repeat.
+func (link *successorLink) fill(r *http.Request, resolved string, refusal bool) (string, bool) {
 	var text strings.Builder
 	text.WriteString("</api/v2")
-	if !writeParts(&text, link.path, r, resolved) {
+	if !writeParts(&text, link.path, r, resolved, refusal) {
 		return "", false
 	}
 	if len(link.query) > 0 {
 		text.WriteByte('?')
-		if !writeParts(&text, link.query, r, resolved) {
+		if !writeParts(&text, link.query, r, resolved, refusal) {
 			return "", false
 		}
 	}
@@ -268,8 +272,9 @@ func (link *successorLink) fill(r *http.Request, resolved string) (string, bool)
 	return text.String(), true
 }
 
-// writeParts writes parts to text, each value escaped; false at the first value that is empty.
-func writeParts(text *strings.Builder, parts []linkPart, r *http.Request, resolved string) bool {
+// writeParts writes parts to text, each value escaped; false at the first value that is empty, or
+// that holds a lone carriage return when refusal is set.
+func writeParts(text *strings.Builder, parts []linkPart, r *http.Request, resolved string, refusal bool) bool {
 	for _, part := range parts {
 		var value string
 		switch part.source {
@@ -283,7 +288,7 @@ func writeParts(text *strings.Builder, parts []linkPart, r *http.Request, resolv
 		case fromHandler:
 			value = resolved
 		}
-		if value == "" {
+		if value == "" || refusal && lonecr.HoldsALoneCR(value) {
 			return false
 		}
 		if part.inQuery {

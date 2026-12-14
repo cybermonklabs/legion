@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // knownSession is one session GET /api/v1/agents/known and GET /api/v2/known-sessions found a
@@ -139,7 +140,7 @@ func (s *server) knownSessionsOf(ctx context.Context, asked []string) ([]knownSe
 		if !text.IsSessionID(id) {
 			return nil, errorf(apicode.InvalidQuery,
 				"id %q is not a session id: one is not empty and holds no whitespace, no control "+
-					"character and none of the characters that end a reference in text", id)
+					"character and none of the characters that end a reference in text", lonecr.Diagnostic(id))
 		}
 		if !slices.Contains(ids, id) {
 			ids = append(ids, id)

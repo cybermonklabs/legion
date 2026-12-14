@@ -633,7 +633,7 @@ func (s *server) unsubscribeSession(
 	if len(exact) == 0 {
 		writeError(
 			w, r, apicode.NotRemovable,
-			"session is subscribed only via a broader topic ("+matched[0]+"); removing it would affect every other issue and document",
+			"session is subscribed only via a broader topic ("+lonecr.Diagnostic(matched[0])+"); removing it would affect every other issue and document",
 		)
 		return
 	}

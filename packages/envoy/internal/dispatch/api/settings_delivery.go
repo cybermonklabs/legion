@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // getDeliverySettings answers GET /api/v1/settings/delivery and GET /api/v2/settings/delivery with
@@ -155,7 +156,7 @@ func trimmedProductionJobNames(raw []string) ([]string, string) {
 			return nil, fmt.Sprintf("production_job_names[%d] is blank", i)
 		}
 		if slices.Contains(names[:i], names[i]) {
-			return nil, fmt.Sprintf("production_job_names names %q twice", names[i])
+			return nil, fmt.Sprintf("production_job_names names %q twice", lonecr.Diagnostic(names[i]))
 		}
 	}
 	return names, ""

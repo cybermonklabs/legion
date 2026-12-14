@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/lonecr"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -215,7 +216,7 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 	switch {
 	case refusal != nil:
 	case !roles.Valid(notice.Role):
-		refusal = fmt.Errorf("its role %q is no role name", notice.Role)
+		refusal = fmt.Errorf("its role %q is no role name", lonecr.Diagnostic(notice.Role))
 	case stored.Subject != bus.KeptExpiredSubject(notice.Role):
 		refusal = fmt.Errorf("it was stored on %s, not on role %s's expiry subject", stored.Subject, notice.Role)
 	default:
@@ -255,7 +256,7 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 		}
 		if refusal != nil {
 			slog.Error("dispatch outbox: an expiry notice names no copy this outbox answers for on a role; it is passed over",
-				"sequence", stored.Sequence, "subject", stored.Subject, "event_id", notice.EventID, "role", notice.Role,
+				"sequence", stored.Sequence, "subject", stored.Subject, "event_id", notice.EventID, "role", lonecr.Diagnostic(notice.Role),
 				"copy_sequence", notice.Sequence, "error", refusal)
 		}
 		// The cursor names the identity keptExpiryStart read it under, which set back a cursor of

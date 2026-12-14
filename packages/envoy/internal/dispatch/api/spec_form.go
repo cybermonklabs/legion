@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // The form of The Spec (R49) and its list of terms (R50) as the server holds them. A setting names
@@ -346,7 +347,7 @@ func (r specFormResult) refusal(act specform.Act) *specFormRefusal {
 	for _, document := range r.documents {
 		if document.artifact.ID == findings[0].ArtifactID && document.artifact.IssueKey != nil {
 			refusal.more = fmt.Sprintf("dispatch spec-form --issue %s --artifact %s --version %d %s",
-				*document.artifact.IssueKey, document.artifact.Name, document.version, lists)
+				*document.artifact.IssueKey, lonecr.Diagnostic(document.artifact.Name), document.version, lists)
 			break
 		}
 	}
@@ -586,10 +587,10 @@ func (j *specFormJudge) read(ctx context.Context, document *specFormDocument) (s
 	if err != nil {
 		return specform.Extracted{}, err
 	}
-	extracted, err := specform.ExtractDocument(document.artifact.Name, document.version, markdown)
+	extracted, err := specform.ExtractDocument(lonecr.Diagnostic(document.artifact.Name), document.version, markdown)
 	if unreadable := (*specform.UnreadableError)(nil); errors.As(err, &unreadable) {
 		document.unreadable = &specFormFinding{
-			Document: document.artifact.Name, ArtifactID: document.artifact.ID, Version: document.version, Finding: unreadable.Finding(),
+			Document: lonecr.Diagnostic(document.artifact.Name), ArtifactID: document.artifact.ID, Version: document.version, Finding: unreadable.Finding(),
 		}
 		return specform.Extracted{Counts: map[specform.Kind]int{}}, nil
 	}
@@ -597,7 +598,7 @@ func (j *specFormJudge) read(ctx context.Context, document *specFormDocument) (s
 		return specform.Extracted{}, err
 	}
 	if document.root != nil {
-		where := listedWhere(document.artifact.Name, document.version, *document.artifact.IssueKey)
+		where := listedWhere(lonecr.Diagnostic(document.artifact.Name), document.version, *document.artifact.IssueKey)
 		for _, term := range extracted.Terms {
 			term.Where = where
 			j.defined[*document.root] = append(j.defined[*document.root], requestTerm{artifactID: document.artifact.ID, Term: term})
@@ -656,7 +657,7 @@ func (j *specFormJudge) judge(ctx context.Context, document *specFormDocument, e
 	}
 	for _, finding := range found {
 		document.findings = append(document.findings, specFormFinding{
-			Document: document.artifact.Name, ArtifactID: document.artifact.ID, Version: document.version, Finding: finding,
+			Document: lonecr.Diagnostic(document.artifact.Name), ArtifactID: document.artifact.ID, Version: document.version, Finding: finding,
 		})
 	}
 	// R50 is a gate: a definition that no rule can compare with the terms of an approved document
@@ -664,8 +665,8 @@ func (j *specFormJudge) judge(ctx context.Context, document *specFormDocument, e
 	if len(extracted.Terms) > 0 {
 		for _, unread := range refusing {
 			document.findings = append(document.findings, specFormFinding{
-				Document: document.artifact.Name, ArtifactID: document.artifact.ID, Version: document.version,
-				Finding: specform.UnreadListFinding(unread.Document, unread.Version, unread.Issue, unread.cause),
+				Document: lonecr.Diagnostic(document.artifact.Name), ArtifactID: document.artifact.ID, Version: document.version,
+				Finding: specform.UnreadListFinding(lonecr.Diagnostic(unread.Document), unread.Version, unread.Issue, unread.cause),
 			})
 		}
 	}
@@ -725,10 +726,10 @@ func specFormMarkdown(ctx context.Context, q queryer, artifact model.Artifact, v
 	var markdown string
 	err := q.QueryRow(ctx, `select coalesce(markdown, '') from artifact_versions where artifact_id = $1 and number = $2`, artifact.ID, version).Scan(&markdown)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", errorf(apicode.VersionNotFound, "%s has no version %d", artifact.Name, version)
+		return "", errorf(apicode.VersionNotFound, "%s has no version %d", lonecr.Diagnostic(artifact.Name), version)
 	}
 	if err != nil {
-		return "", fmt.Errorf("read version %d of %s: %w", version, artifact.Name, err)
+		return "", fmt.Errorf("read version %d of %s: %w", version, lonecr.Diagnostic(artifact.Name), err)
 	}
 	return markdown, nil
 }
