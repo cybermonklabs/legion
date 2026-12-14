@@ -276,6 +276,34 @@ func TestRestoreSavedRefusesACopyThatHoldsWorkOfItsOwn(t *testing.T) {
 	}
 }
 
+// A save never pushes over saved work that no restore put back: a pod whose copy holds other work
+// than the branch's is refused naming the branch, which keeps its commit. A pod that stands on
+// that saved work and adds to it moves the branch on.
+func TestSaveWorkRefusesToOverwriteSavedWorkNotPutBack(t *testing.T) {
+	t.Parallel()
+	f := newSavedFixture(t)
+	a := f.pod("pod-a")
+	a.unsavedWork()
+	first, err := a.save()
+	if err != nil {
+		t.Fatalf("SaveWork: %v", err)
+	}
+	b := f.pod("pod-b")
+	writeFileIn(t, b.ws, "other.txt")
+
+	if _, err := b.save(); err == nil || !strings.Contains(err.Error(), "legion-saved/WIDGETS-42/widgets-42") {
+		t.Fatalf("SaveWork over saved work not put back = %v, want a refusal naming the saved ref", err)
+	}
+	if got := f.remoteRefs(); !strings.Contains(got, first[0].Ref+" "+first[0].Commit) {
+		t.Fatalf("the remote's saved refs are %q, want %s still at %s", got, first[0].Ref, first[0].Commit)
+	}
+
+	writeFileIn(t, a.ws, "later.txt")
+	if _, err := a.save(); err != nil {
+		t.Fatalf("SaveWork of later work on the saved copy = %v, want the branch moved on", err)
+	}
+}
+
 // A copy a restore already put back on its saved work, whose ref is still on origin (a restore that
 // stopped before its delete), keeps its working copy, and the ref goes.
 func TestRestoreSavedOfACopyAlreadyBackDeletesTheRef(t *testing.T) {

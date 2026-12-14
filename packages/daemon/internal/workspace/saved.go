@@ -3,6 +3,7 @@ package workspace
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -40,7 +41,8 @@ func SavedRef(issue, copy string) string {
 // answers the refs it pushed. Work that no working copy reaches, such as a commit under a local
 // bookmark alone, is refused naming its commits, since no copy's ref would carry it; so is a
 // merged head that is not a commit id (CheckMergedHeads). mergedHeads are left out as ReadWork
-// leaves them out.
+// leaves them out. A saved branch whose commit the copy's working copy does not reach is saved work
+// a restore has not put back, and the save is refused naming it rather than push over it.
 func SaveWork(run func(dir string, args ...string) (string, error), jj, git, dir, issue string, mergedHeads []string) ([]SavedCopy, error) {
 	if err := CheckMergedHeads(mergedHeads); err != nil {
 		return nil, err
@@ -75,8 +77,23 @@ func SaveWork(run func(dir string, args ...string) (string, error), jj, git, dir
 		return nil, err
 	}
 	if len(saved) > 0 {
+		onOrigin, err := savedRefs(run, git, dir, gitDir, issue)
+		if err != nil {
+			return nil, err
+		}
 		push := []string{git, "--git-dir=" + gitDir, "push", "--quiet", "origin"}
 		for _, copy := range saved {
+			if old := onOrigin[copy.Ref]; old != "" && old != copy.Commit {
+				copyDir := filepath.Join(filepath.Dir(dir), strings.TrimPrefix(copy.Ref, SavedRef(issue, "")))
+				back, err := savedWorkBack(run, jj, copyDir, old)
+				if err != nil {
+					return nil, err
+				}
+				if !back {
+					return nil, fmt.Errorf("the branch %s of origin holds saved work (commit %s) that no restore put back in this working copy, so the save does not push over it: put it back with `jj new %s` in %s, or delete the branch, then save again",
+						strings.TrimPrefix(copy.Ref, "refs/heads/"), old, old, copyDir)
+				}
+			}
 			push = append(push, "+"+copy.Commit+":"+copy.Ref)
 		}
 		if _, err := run(dir, push...); err != nil {
@@ -101,6 +118,19 @@ func SaveWork(run func(dir string, args ...string) (string, error), jj, git, dir
 	return saved, nil
 }
 
+// savedWorkBack is whether the working copy dir stands on the saved commit old: old's change, as
+// the copy has since amended it, is the working copy or under it. A working-copy commit is
+// rewritten at each snapshot, so the commit a save pushed is no longer in ::@ once the copy is
+// edited again, while its change is. A copy whose clone has never held old has not put it back.
+func savedWorkBack(run func(dir string, args ...string) (string, error), jj, dir, old string) (bool, error) {
+	change, err := run(dir, jj, "log", "-R", dir, "--ignore-working-copy", "-r", "present(commit_id("+old+"))", "--no-graph", "-T", "change_id")
+	if err != nil || change == "" {
+		return false, err
+	}
+	reached, err := run(dir, jj, "log", "-R", dir, "--ignore-working-copy", "-r", "present(change_id("+change+")) & ::@", "--no-graph", "-T", "commit_id")
+	return reached != "", err
+}
+
 // SavedCopies names each working copy of issue that a save pushed work for (SavedRef), as origin
 // lists the branches, read from the working copy dir with the git credential of the environment
 // run runs in.
@@ -109,18 +139,31 @@ func SavedCopies(run func(dir string, args ...string) (string, error), jj, git, 
 	if err != nil {
 		return nil, err
 	}
-	prefix := SavedRef(issue, "")
-	listed, err := run(dir, git, "--git-dir="+gitDir, "ls-remote", "origin", prefix+"*")
+	refs, err := savedRefs(run, git, dir, gitDir, issue)
 	if err != nil {
 		return nil, err
 	}
-	var copies []string
+	copies := make([]string, 0, len(refs))
+	for ref := range refs {
+		copies = append(copies, strings.TrimPrefix(ref, SavedRef(issue, "")))
+	}
+	slices.Sort(copies)
+	return copies, nil
+}
+
+// savedRefs is each saved branch of issue on origin, by ref, with the commit it holds.
+func savedRefs(run func(dir string, args ...string) (string, error), git, dir, gitDir, issue string) (map[string]string, error) {
+	listed, err := run(dir, git, "--git-dir="+gitDir, "ls-remote", "origin", SavedRef(issue, "")+"*")
+	if err != nil {
+		return nil, err
+	}
+	refs := map[string]string{}
 	for _, line := range OutputLines(listed) {
-		if _, ref, ok := strings.Cut(line, "\t"); ok {
-			copies = append(copies, strings.TrimPrefix(ref, prefix))
+		if commit, ref, ok := strings.Cut(line, "\t"); ok {
+			refs[ref] = commit
 		}
 	}
-	return copies, nil
+	return refs, nil
 }
 
 // RestoreSaved puts the working copy dir of issue back on the work a save pushed for it
