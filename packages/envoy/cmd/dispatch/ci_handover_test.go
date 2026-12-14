@@ -540,12 +540,17 @@ func coverageGrants(t *testing.T) map[string]natsgrant.Permissions {
 	if err != nil {
 		t.Fatal(err)
 	}
+	frontier, err := natsgrant.ProofFrontier([]string{"PRIV"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	grants := map[string]natsgrant.Permissions{
 		"SessionPattern()":    natsgrant.SessionPattern(),
 		"Session(ses_a)":      session,
 		"Daemon()":            natsgrant.Daemon(),
 		"Measure()":           natsgrant.Measure(),
 		"JSRead()":            natsgrant.JSRead(),
+		"ProofFrontier(PRIV)": frontier,
 		"StepDown()":          natsgrant.StepDown(),
 		"OSSVFind()":          natsgrant.OSSVFind(),
 		"OSSVFindConsumers()": natsgrant.OSSVFindConsumers(),
