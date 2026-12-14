@@ -80,7 +80,7 @@ func TestLateReceiptsWaitForTheUndecidedMarkerAndDecisionSyncs(t *testing.T) {
 	files := &journalFiles{}
 	files.holdSyncs(t)
 	r := journalRig(t, files, nil, readAhead, nil, "-p", "--resume", sessionID)
-	heldSync(t, files, "the journal's open").free()
+	journalStarts(t, files)
 	inbox := r.dialInbox()
 	inbox.writeLine(marked("send", dispatchUUID, "script queued,started,init,completed,result:other:1,gate:late,echo"))
 	heldSync(t, files, "the handover's sync").free()

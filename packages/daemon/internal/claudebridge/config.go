@@ -194,6 +194,9 @@ type Config struct {
 	// readProc, where set, reads a file of /proc in place of os.ReadFile, so a test can fail
 	// the read of a process's identity (processLives).
 	readProc func(path string) ([]byte, error)
+	// rewriteEvery, where set, is the journal's rewriteEvery (JournalOptions), so a test can
+	// have the journal rewrite itself between two of its records.
+	rewriteEvery int
 }
 
 // Clock hands out the bridge's stop timers: After answers a channel that receives once d has

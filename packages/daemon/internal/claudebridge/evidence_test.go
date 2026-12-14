@@ -3,6 +3,8 @@ package claudebridge
 import (
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -20,8 +22,9 @@ const otherUUID = "55555555-5555-4555-8555-555555555555"
 // queued_command attachment whose source_uuid is its UUID, and foldid one whose delivery_id alone
 // is; removed:<reason>[:other] the transcript's queue-operation that removes it, or with :other
 // another input, from Claude Code's queue with reason, or with none where reason is empty;
-// assistant an assistant line; gate:<name> waits
-// for the test's release of name; and result:<names>:<turns>[:pc] a result whose
+// assistant an assistant line; gate:<name> waits for the test's release of name; model a model
+// call to ANTHROPIC_BASE_URL (modelCall), model:hold one whose answer it leaves unread until
+// readmodel; flood:<n> n assistant lines of 1 KiB each; result:<names>:<turns>[:pc] a result whose
 // user_message_uuids lists self, other, both or empty (an empty list), or carries no list at all
 // (none), with num_turns turns, and with :pc the prompt_check error of a turn stopped before its
 // prompt was checked; and rec:<n> writes line n of native.stdout.3.jsonl of the E6 soak recording
@@ -77,6 +80,29 @@ func playScript(spec string, msg fakeClaudeInput, emit func(any), released func(
 				"content": []map[string]any{{"type": "text", "text": "done"}}}})
 		case "gate":
 			released(arg)
+		case "model":
+			if !modelCall(arg == "hold") {
+				return false
+			}
+		case "readmodel":
+			n, err := io.Copy(io.Discard, heldModel)
+			_ = heldModel.Close()
+			if err != nil || fakeRecord(fmt.Sprintf("model read %d", n)) != nil {
+				return false
+			}
+		case "flood":
+			n, err := strconv.Atoi(arg)
+			if err != nil {
+				return false
+			}
+			text := strings.Repeat("x", 1024)
+			for range n {
+				emit(map[string]any{"type": "assistant", "message": map[string]any{"role": "assistant",
+					"content": []map[string]any{{"type": "text", "text": text}}}})
+			}
+			if fakeRecord(fmt.Sprintf("flooded %d", n)) != nil {
+				return false
+			}
 		case "result":
 			names, rest, _ := strings.Cut(arg, ":")
 			turnsText, refused, _ := strings.Cut(rest, ":")
@@ -108,6 +134,39 @@ func playScript(spec string, msg fakeClaudeInput, emit func(any), released func(
 		}
 	}
 	return true
+}
+
+// heldModel is the body of the model answer a "model:hold" step left unread.
+var heldModel io.ReadCloser
+
+// modelCall makes a model call as Claude Code does, to ANTHROPIC_BASE_URL, and records its
+// status and body, or with hold records its status alone and leaves the body unread (heldModel).
+func modelCall(hold bool) bool {
+	resp, err := http.Post(os.Getenv("ANTHROPIC_BASE_URL")+"/v1/messages", "application/json", strings.NewReader(`{"model":"fake"}`))
+	if err != nil {
+		_ = fakeRecord("model failed " + err.Error())
+		return false
+	}
+	if hold {
+		heldModel = resp.Body
+		return fakeRecord(fmt.Sprintf("model %d held", resp.StatusCode)) == nil
+	}
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	return err == nil && fakeRecord(fmt.Sprintf("model %d %s", resp.StatusCode, body)) == nil
+}
+
+// fakeRecord appends line to the fake's record, as the fake's own lines are.
+func fakeRecord(line string) error {
+	file, err := os.OpenFile(os.Getenv("FAKE_CLAUDE_RECORD"), os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(file, line)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	return err
 }
 
 // appendTranscript appends row to fakeTranscript as one whole line.
@@ -152,10 +211,9 @@ func marked(id, uuid, content string) map[string]any {
 	return map[string]any{"id": id, "uuid": uuid, "message": "dispatch-" + id, "content": content, "take_receipts": true}
 }
 
-// soakRecording is lines 32 to 58 of matrix/soak-legion-e6hold-2.1.310/soak-hold-2.1.310/
-// native.stdout.3.jsonl of gs://theorem-build-io/out/legion/linux-2471/e6-20261213-crbf/
-// e6-matrix.tar.gz (sha256 aed7a93d…; the file's own eac91fc6…): Claude Code 2.1.310's stdout
-// around attempt ec5de65a, as it wrote it. soakFirstLine is the first one's number there.
+// soakRecording is lines 32 to 58 of the native.stdout.3.jsonl of a recorded soak of Claude Code
+// 2.1.310 (that file's sha256 eac91fc6…): its stdout around attempt ec5de65a, as it wrote it.
+// soakFirstLine is the first one's number there.
 const (
 	soakRecording = "e6-soak-310.jsonl"
 	soakFirstLine = 32

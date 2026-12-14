@@ -221,7 +221,7 @@ func TestARestartTakeWaitsForItsDecisionToBeDurable(t *testing.T) {
 	r := restartRig(t, files, nil, readAhead, seed, func(config string) {
 		writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), nativeRow(dispatchUUID))
 	}, "-p", "--resume", sessionID)
-	heldSync(t, files, "the restart's journal open").free()
+	journalStarts(t, files)
 	decision := heldSync(t, files, "the restart's take decision")
 	inbox := r.dialInbox()
 	inbox.writeLine(marked("send", dispatchUUID, sendScript))

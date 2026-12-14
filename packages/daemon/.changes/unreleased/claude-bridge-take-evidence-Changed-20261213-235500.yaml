@@ -11,9 +11,12 @@ body: >-
   queued. Lines marked take_receipts (LEGION_CLAUDE_INBOX_RECEIPTS) get the
   undecided, take_unrecorded and frame_unrecorded codes and a receipts
   connection; the bridge records each handover and take in its journal before
-  writing or answering it. A restarted bridge hands an earlier frame over again
-  only on the capture's witness that no model response followed it, and decides
-  nothing while the Claude Code that took it may still run.
+  writing or answering it. Claude Code's model calls go through a capture the
+  bridge starts (ANTHROPIC_BASE_URL, with 127.0.0.1 added to NO_PROXY and
+  no_proxy), which records each answer in the journal before Claude Code reads
+  it. A restarted bridge hands an earlier frame over again only on the capture's
+  witness that no model response followed it, and decides nothing while the
+  Claude Code that took it may still run.
 time: 2026-12-13T23:55:00Z
 custom:
     Issue: claude-bridge-take-evidence

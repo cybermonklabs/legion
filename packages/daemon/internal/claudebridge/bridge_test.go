@@ -218,6 +218,9 @@ func fakeClaude() int {
 	fmt.Fprintf(record, "inbox-stop %s\n", os.Getenv("LEGION_CLAUDE_INBOX_STOP"))
 	fmt.Fprintf(record, "inbox-attempt-rows %s\n", os.Getenv("LEGION_CLAUDE_INBOX_ATTEMPT_ROWS"))
 	fmt.Fprintf(record, "pid %d\n", os.Getpid())
+	for _, name := range []string{"ANTHROPIC_BASE_URL", "NO_PROXY", "no_proxy"} {
+		fmt.Fprintf(record, "env %s=%s\n", name, os.Getenv(name))
+	}
 	out := json.NewEncoder(os.Stdout)
 	emit := func(v any) { _ = out.Encode(v) }
 	// released waits for the test to create name beside the record, and takes it.

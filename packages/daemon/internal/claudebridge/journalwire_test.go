@@ -112,6 +112,14 @@ func heldSync(t *testing.T, files *journalFiles, what string) journalHeld {
 	return testwait.Receive(t, what, files.held)
 }
 
+// journalStarts frees the syncs of the bridge's start, in order: the journal's open, and the
+// capture's start record (StartCapture), both before Claude Code starts.
+func journalStarts(t *testing.T, files *journalFiles) {
+	t.Helper()
+	heldSync(t, files, "the journal's open").free()
+	heldSync(t, files, "the capture's start").free()
+}
+
 const sendScript = "script queued,started,init,echo,assistant,completed,result:self:1"
 
 // B: a frame with a native UUID reaches Claude Code only once its handover record is durable,
@@ -122,7 +130,7 @@ func TestAFrameIsWrittenOnlyOnceItsHandoverIsDurable(t *testing.T) {
 			files := &journalFiles{}
 			files.holdSyncs(t)
 			r := journalRig(t, files, nil, readAhead, nil, "-p", "--resume", sessionID)
-			heldSync(t, files, "the journal's open").free()
+			journalStarts(t, files)
 			inbox := r.dialInbox()
 			line := map[string]any{"id": "send", "uuid": dispatchUUID, "message": "dispatch-send", "content": sendScript}
 			if marked {
@@ -158,7 +166,7 @@ func TestAResubmissionWhileItsHandoverIsRecordedIsNotWrittenTwice(t *testing.T) 
 	files := &journalFiles{}
 	files.holdSyncs(t)
 	r := journalRig(t, files, nil, readAhead, nil, "-p", "--resume", sessionID)
-	heldSync(t, files, "the journal's open").free()
+	journalStarts(t, files)
 	first := r.dialInbox()
 	first.writeLine(marked("send", dispatchUUID, sendScript))
 	handover := heldSync(t, files, "the handover's sync")
@@ -185,7 +193,7 @@ func TestATakeIsAnsweredOnlyOnceItsRecordIsDurable(t *testing.T) {
 	files := &journalFiles{}
 	files.holdSyncs(t)
 	r := journalRig(t, files, nil, readAhead, nil, "-p", "--resume", sessionID)
-	heldSync(t, files, "the journal's open").free()
+	journalStarts(t, files)
 	inbox := r.dialInbox()
 	inbox.writeLine(marked("send", dispatchUUID, sendScript))
 	heldSync(t, files, "the handover's sync").free()
@@ -229,7 +237,7 @@ func TestAPreexistingTranscriptTakeWaitsForItsRecord(t *testing.T) {
 	r := restartRig(t, files, nil, readAhead, nil, func(config string) {
 		writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), nativeRow(dispatchUUID))
 	}, "-p", "--resume", sessionID)
-	heldSync(t, files, "the journal's open").free()
+	journalStarts(t, files)
 	inbox := r.dialInbox()
 	inbox.writeLine(marked("send", dispatchUUID, sendScript))
 	take := heldSync(t, files, "the preexisting row's take sync")

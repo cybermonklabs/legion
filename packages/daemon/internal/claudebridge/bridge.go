@@ -278,8 +278,10 @@ type bridge struct {
 	// the store has not confirmed, which a Flush makes durable (journalFlushing), journalDone each
 	// batch's end, journalRetry the wait after a failure, journalDown whether the newest batch
 	// failed and journalErr why. rows is what the transcript's reads found, which the journal's
-	// rewrites read. recording is a handover record being made durable, which holds the loop's
-	// reading of Claude Code's output and every other hand-over.
+	// rewrites read. recording is a handover record being made durable: what Claude Code writes
+	// meanwhile is read into backlog, backlogBytes long, and not acted on, so Claude Code never
+	// blocks on its stdout while the capture's gate waits for it to read a model answer
+	// (WithForwardPaused).
 	journal         *Journal
 	journalOpening  <-chan journalOpened
 	journalOps      []*journalOp
@@ -295,6 +297,8 @@ type bridge struct {
 	// recordingUUID is the native UUID of the frame whose handover record recording waits for:
 	// that frame is in no queue or list until its record is durable or fails.
 	recordingUUID string
+	backlog       [][]byte
+	backlogBytes  int
 	// attempts is what the durable journal holds of each attempt and what the restart decided of
 	// it (indexJournal, recoverJournal); recovered is the restart's decisions made, and
 	// recoverRetry the wait for an earlier Claude Code to end before they are.
@@ -351,12 +355,17 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	stop := make(chan struct{})
 	defer close(stop)
 	b.stop, b.expiries, b.journalDone = stop, make(chan frameExpiry), make(chan error)
-	b.openJournal(context.WithoutCancel(ctx))
+	// The capture records in the journal and Claude Code's environment names it, so the journal
+	// is opened, and the capture started, before Claude Code starts. What the open decides
+	// (journalOpenEnded) waits for Claude Code to start, as every later open's does.
+	opened := b.openJournalNow(context.WithoutCancel(ctx))
 	defer func() {
 		if b.journal != nil {
 			_ = b.journal.Close()
 		}
 	}()
+	captureEnv, stopCapture := b.startCapture(ctx, opened.journal)
+	defer stopCapture()
 	b.toShim = newOutput("the shim", cfg.Stdout, stop, b.log)
 	events := make(chan event)
 	// inboxStop releases sends blocked on the loop and closes every inbox connection.
@@ -374,6 +383,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	cmd := exec.Command(cfg.Argv[0], cfg.Argv[1:]...)
 	cmd.Env = append(slices.Clone(cfg.Env), InboxVariable+"="+inbox.path, InboxStopVariable+"="+inbox.path,
 		InboxAttemptRowsVariable+"="+inbox.path, InboxReceiptsVariable+"="+inbox.path)
+	cmd.Env = append(cmd.Env, captureEnv...)
 	cmd.Stderr = logOut
 	setParentDeathSignal(cmd)
 	stdin, err := cmd.StdinPipe()
@@ -435,6 +445,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		b.initializeBound = cfg.clock().After(initializeTimeout)
 		b.writeControl(initializeID, "initialize")
 	}
+	b.journalOpenEnded(opened)
 
 	// Claude Code is done once it has exited and its stdout has been read to its end, or
 	// drainTimeout after the exit when something it started still holds the pipe: every line it
@@ -449,7 +460,16 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		drainBound, flushBound         <-chan time.Time
 	)
 	for {
-		if !claudeDone && b.claudeExited && drained == nil {
+		if !b.recording && len(b.backlog) > 0 {
+			line := b.backlog[0]
+			b.backlog[0] = nil
+			b.backlog = b.backlog[1:]
+			b.backlogBytes -= len(line)
+			b.expireStopIfReady()
+			b.fromClaude(line)
+			continue
+		}
+		if !claudeDone && b.claudeExited && drained == nil && len(b.backlog) == 0 {
 			b.log.Printf("Claude Code exited with status %d", status)
 			claudeDone = true
 		}
@@ -480,9 +500,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		switch {
 		case claudeDone:
 			claudeIn = nil
-		case b.recording:
-			// A handover record is being made durable: nothing Claude Code writes is acted on
-			// before its frame is written or held back.
+		case b.recording && b.backlogBytes >= recordingBacklogLimit:
 			claudeIn = nil
 		case !b.claudeExited && b.toShim.waiting() >= framesHighWater:
 			claudeIn = nil
@@ -494,7 +512,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		}
 		b.expireStopIfReady()
 		var claudeSettled <-chan struct{}
-		if p := b.pendingStop; p != nil && p.deferred && claudeIn != nil && !b.claudeExited {
+		if p := b.pendingStop; p != nil && p.deferred && claudeIn != nil && !b.claudeExited && !b.recording {
 			// A ready line takes precedence. Otherwise the reader and the pipe must both be
 			// empty before an interrupt delayed behind the shim can be sent.
 			select {
@@ -521,6 +539,11 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		}
 		select {
 		case line := <-claudeIn:
+			if b.recording {
+				b.backlog = append(b.backlog, line)
+				b.backlogBytes += len(line)
+				continue
+			}
 			b.expireStopIfReady()
 			b.fromClaude(line)
 		case e := <-b.expiries:

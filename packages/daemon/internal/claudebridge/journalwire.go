@@ -111,7 +111,7 @@ func (b *bridge) openJournal(ctx context.Context) {
 	opened := make(chan journalOpened)
 	b.journalOpening = opened
 	path, err := b.cfg.JournalPath()
-	opts := JournalOptions{Path: path, Sink: b.cfg.JournalSink, Holds: b.rows.holds, openFile: b.cfg.journalFile}
+	opts := b.journalOptions(path)
 	stop := b.stop
 	go func() {
 		var j *Journal
@@ -126,6 +126,24 @@ func (b *bridge) openJournal(ctx context.Context) {
 			}
 		}
 	}()
+}
+
+// openJournalNow opens the journal before Claude Code starts, for the capture to record in. Run
+// takes the outcome as any open's (journalOpenEnded) once Claude Code has started; the journal
+// is the bridge's at once, so Run's end closes it whatever happens before.
+func (b *bridge) openJournalNow(ctx context.Context) journalOpened {
+	path, err := b.cfg.JournalPath()
+	var j *Journal
+	if err == nil {
+		j, err = OpenJournal(ctx, b.journalOptions(path))
+	}
+	b.journal = j
+	return journalOpened{journal: j, err: err}
+}
+
+func (b *bridge) journalOptions(path string) JournalOptions {
+	return JournalOptions{Path: path, Sink: b.cfg.JournalSink, Holds: b.rows.holds, openFile: b.cfg.journalFile,
+		rewriteEvery: b.cfg.rewriteEvery}
 }
 
 // journalOpenEnded takes the end of the open: an open journal is the bridge's from now on, and a

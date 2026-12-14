@@ -95,7 +95,7 @@ func TestAnUnrecordedTakeStaysPendingOrOwesASettledReceipt(t *testing.T) {
 			files.holdSyncs(t)
 			clock := &stopClock{}
 			r := journalRig(t, files, clock, readAhead, nil, "-p", "--resume", sessionID)
-			heldSync(t, files, "the journal's open").free()
+			journalStarts(t, files)
 			inbox := r.dialInbox()
 			inbox.writeLine(InboxDelivery{ID: "send", UUID: dispatchUUID, Content: sendScript, TakeReceipts: marked})
 			heldSync(t, files, "the handover's sync").free()

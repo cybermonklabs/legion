@@ -31,8 +31,9 @@ package claudebridge
 // JournalOptions.Holds, and Rewrite rewrites it now with another predicate. A rewrite keeps every
 // record of an unsettled delivery whole, its handover records with their exact stdin line
 // among them, and every output, sealed and failed_write record that names one. It keeps each
-// response record after the handover of an unsettled delivery, and each capture_start that the
-// handover of an unsettled delivery names. A delivery is settled when the restored transcript
+// response record after the handover of an unsettled delivery, each capture_start that the
+// handover of an unsettled delivery names, and the newest capture_start, whose capture may
+// still be running and hand over later. A delivery is settled when the restored transcript
 // holds it (the predicate answers true) or a decided record says taken or not_taken; a replay's
 // decided record (written) and an owed record settle nothing.
 // A delivery handed over with receipt_required that an owed or undecided record marks stays
@@ -284,6 +285,9 @@ type JournalOptions struct {
 	Holds JournalHolds
 
 	openFile func(name string, flag int, perm os.FileMode) (journalFile, error)
+	// rewriteEvery, where above zero, replaces journalRewriteEvery, so a test can make the
+	// journal compact itself after a few appends.
+	rewriteEvery int
 }
 
 // journalFile is what the journal writes through: an *os.File, or a test's file whose syncs it
@@ -341,9 +345,11 @@ type Journal struct {
 	sink     JournalSink
 	holds    JournalHolds
 	openFile func(name string, flag int, perm os.FileMode) (journalFile, error)
-	ctx      context.Context
-	cancel   context.CancelFunc
-	done     chan struct{}
+	// rewriteEvery is how many appends the writer makes between its own rewrites.
+	rewriteEvery int
+	ctx          context.Context
+	cancel       context.CancelFunc
+	done         chan struct{}
 
 	mu      sync.Mutex
 	wake    *sync.Cond
@@ -364,7 +370,10 @@ type Journal struct {
 // OpenJournal opens the journal at opts.Path, restores from opts.Sink what the file lacks, and
 // rewrites it with opts.Holds.
 func OpenJournal(ctx context.Context, opts JournalOptions) (*Journal, error) {
-	j := &Journal{path: opts.Path, sink: opts.Sink, holds: opts.Holds, openFile: opts.openFile, done: make(chan struct{})}
+	j := &Journal{path: opts.Path, sink: opts.Sink, holds: opts.Holds, openFile: opts.openFile, rewriteEvery: opts.rewriteEvery, done: make(chan struct{})}
+	if j.rewriteEvery <= 0 {
+		j.rewriteEvery = journalRewriteEvery
+	}
 	if j.openFile == nil {
 		j.openFile = openJournalFile
 	}
@@ -563,6 +572,12 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 	}
 	var firstHandover uint64
 	captures := make(map[string]bool)
+	newestCapture := -1
+	for i, entry := range entries {
+		if entry.record.Kind == JournalCaptureStart {
+			newestCapture = i
+		}
+	}
 	for _, entry := range entries {
 		if r := entry.record; r.Kind == JournalHandover && !settled[JournalAttempt{ID: r.ID, UUID: r.UUID}] {
 			if firstHandover == 0 {
@@ -574,7 +589,7 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 		}
 	}
 	var kept []journalEntry
-	for _, entry := range entries {
+	for i, entry := range entries {
 		r := entry.record
 		switch r.Kind {
 		case JournalResponse:
@@ -582,7 +597,7 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 				kept = append(kept, entry)
 			}
 		case JournalCaptureStart:
-			if captures[r.CaptureID] {
+			if captures[r.CaptureID] || i == newestCapture {
 				kept = append(kept, entry)
 			}
 		default:
@@ -702,7 +717,7 @@ func (j *Journal) write() {
 		for _, w := range rewrites {
 			w.done <- j.rewrite(w.holds)
 		}
-		if j.appended >= journalRewriteEvery {
+		if j.appended >= j.rewriteEvery {
 			_ = j.rewrite(j.holds)
 		}
 	}
