@@ -710,17 +710,14 @@ func TestAKeptCommentListSeesADeleteUnderADisabledTrigger(t *testing.T) {
 // data-only restore with --disable-triggers leaves it (ENABLE TRIGGER ALL), leaves the stamp no
 // storage, and writes may then move no watermark (commentListStamp.settle): every read builds the
 // list whole, under a validator no other read is given, and neither the list nor its answer is
-// kept for a read that could not take them. In the second state a delete and an edit under
-// session_replication_role = replica pass the trigger, and the read after them answers the
-// database's rows.
+// kept for a read that could not take them. In each state a comment is then deleted and another
+// edited under session_replication_role = replica, which the second state's trigger passes, and
+// the read after them answers the database's rows.
 func TestACommentListWithATriggerMissingOrNotAlwaysOnBuildsEveryReadWhole(t *testing.T) {
 	t.Parallel()
-	for _, state := range []struct {
-		name, statement string
-		replicaWrites   bool
-	}{
-		{"a trigger missing", `drop trigger comment_list_marks_guard on comment_list_marks`, false},
-		{"a trigger firing in ordinary sessions only", `alter table comments enable trigger comments_watermark`, true},
+	for _, state := range []struct{ name, statement string }{
+		{"a trigger missing", `drop trigger comment_list_marks_guard on comment_list_marks`},
+		{"a trigger firing in ordinary sessions only", `alter table comments enable trigger comments_watermark`},
 	} {
 		t.Run(state.name, func(t *testing.T) {
 			t.Parallel()
@@ -731,13 +728,11 @@ func TestACommentListWithATriggerMissingOrNotAlwaysOnBuildsEveryReadWhole(t *tes
 			world.settle(t)
 			plainExec(t, world.served, state.statement)
 			etag := listETagOf(t, listRead(t, world.handler, list.target, browserListRead), "GET "+list.target+" in that state")
-			if state.replicaWrites {
-				if err := execAs(world.served, "replica", `delete from comments where id = $1`, gone); err != nil {
-					t.Fatalf("delete a comment under the replica role: %v", err)
-				}
-				if err := execAs(world.served, "replica", `update comments set body = 'Changed under the replica role.' where id = $1`, edited); err != nil {
-					t.Fatalf("edit a comment under the replica role: %v", err)
-				}
+			if err := execAs(world.served, "replica", `delete from comments where id = $1`, gone); err != nil {
+				t.Fatalf("delete a comment under the replica role: %v", err)
+			}
+			if err := execAs(world.served, "replica", `update comments set body = 'Changed under the replica role.' where id = $1`, edited); err != nil {
+				t.Fatalf("edit a comment under the replica role: %v", err)
 			}
 			again := listRead(t, world.handler, list.target, listReadOptions{trees: true, gzip: true, etag: etag})
 			if again.Code != http.StatusOK {
@@ -766,8 +761,12 @@ func TestACommentListWithATriggerMissingOrNotAlwaysOnBuildsEveryReadWhole(t *tes
 // from the kept list and answers the rows the database holds.
 func TestAKeptCommentListSeesWritesUnderTheReplicaRole(t *testing.T) {
 	t.Parallel()
-	for _, sequence := range []string{"deletes, a refused rewind, then posts", "a delete and an edit alone"} {
-		t.Run(sequence, func(t *testing.T) {
+	for _, sequence := range []struct {
+		name string
+		// alone is the second sequence: a delete and an edit are the only writes.
+		alone bool
+	}{{"deletes, a refused rewind, then posts", false}, {"a delete and an edit alone", true}} {
+		t.Run(sequence.name, func(t *testing.T) {
 			t.Parallel()
 			world, list := newRestoredCommentList(t, "REPLI", false)
 			list.comment("Kept.")
@@ -785,7 +784,7 @@ func TestAKeptCommentListSeesWritesUnderTheReplicaRole(t *testing.T) {
 				}
 				return err
 			}
-			if sequence == "a delete and an edit alone" {
+			if sequence.alone {
 				if replica("delete a comment", `delete from comments where id = $1`, written[0]) != nil ||
 					replica("edit a comment", `update comments set body = 'Changed under the replica role.' where id = $1`, written[1]) != nil {
 					t.Fatal("a delete or an edit of a comment under the replica role was refused")
@@ -813,8 +812,8 @@ func TestAKeptCommentListSeesWritesUnderTheReplicaRole(t *testing.T) {
 
 // continuedBy takes a reading as the kept list's history only under the same epoch and storage,
 // at the kept watermark raised by the same transaction, or past it where the raise to the new
-// watermark marked a comment. A raise that marked nothing, such as a hand-written UPDATE of the
-// watermark, is refused, and the list is built whole.
+// watermark marked a comment. It refuses a raise that marked nothing, such as a hand-written
+// UPDATE of the watermark.
 func TestACommentListContinuesOnlyThroughARaiseThatMarked(t *testing.T) {
 	t.Parallel()
 	kept := newCommentList(commentListStamp{watermark: 5, raisedBy: 100, epoch: 1, storage: "s"}, time.Time{}, nil, nil)
@@ -952,7 +951,7 @@ func TestReadOwnerCommentsAmongEmptyIDsReadsNoCommentList(t *testing.T) {
 		for index, comment := range comments {
 			read[index] = comment.ID
 		}
-		if !slices.Equal(read, ids) && !(len(read) == 0 && len(ids) == 0) {
+		if !slices.Equal(read, ids) {
 			t.Errorf("read among %v returned the comments %v, want those ids alone", ids, read)
 		}
 	}

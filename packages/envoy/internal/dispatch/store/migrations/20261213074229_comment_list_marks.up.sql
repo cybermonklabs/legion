@@ -16,6 +16,19 @@
 -- moved between lists marks both, so the list it left drops it too. No foreign key, for the
 -- reason comment_watermarks has none: the triggers run at commit, after a delete of the comment or
 -- its owner in the same transaction.
+--
+-- The migration takes SHARE ROW EXCLUSIVE on comments, comment_mentions and comment_deliveries
+-- (ENABLE ALWAYS below) and on comment_watermarks (the guard's create trigger), each held to its
+-- commit, and a comment write holds ROW EXCLUSIVE on each table it writes. It takes the comment
+-- tables first and comment_watermarks after them, the order a write takes them in, since the
+-- deferred triggers write the watermark at the write's commit. A write that takes the comment
+-- tables in another order, such as a mention written before its comment is edited, can still
+-- close a cycle with it. Under the runner's five-second bound either side can then lose: Postgres
+-- checks a session for a deadlock once, deadlock_timeout (1 s by default) after it starts to
+-- wait. Half a second makes this migration give up first instead, with 55P03, applying nothing;
+-- the write commits, and the runner tries the migration again.
+set local lock_timeout = '500ms';
+
 create table comment_list_marks (
   issue_key text,
   artifact_id uuid,
@@ -102,6 +115,18 @@ begin
   return null;
 end $$;
 
+-- A write the marking triggers miss, or a rewind or delete the guards miss, hides a change from a
+-- kept list, so all five fire in every session, session_replication_role = replica included
+-- (ENABLE ALWAYS). A data-only restore with --disable-triggers turns them back on with ENABLE
+-- TRIGGER ALL, which leaves each of them firing in ordinary sessions only, and a replica-role write
+-- after it would pass them again; so the comment lists keep nothing while any of the five is not
+-- in this mode (api's commentListStorageSQL), until this migration's five ENABLE ALWAYS statements
+-- run again. The three on the comment tables come before the guards, which lock
+-- comment_watermarks (the lock order above).
+alter table comments enable always trigger comments_watermark;
+alter table comment_mentions enable always trigger comment_mentions_watermark;
+alter table comment_deliveries enable always trigger comment_deliveries_watermark;
+
 -- A reader that kept a list at watermark W reads only the comments marked past W, so it holds only
 -- while a watermark never goes back and a mark never goes away or down: a watermark set back lets
 -- later writes land at values the reader already read past, and a mark deleted or lowered hides
@@ -137,14 +162,6 @@ end $$;
 create trigger comment_list_marks_guard before update or delete on comment_list_marks
   for each row execute function comment_list_marks_guard();
 
--- A write the marking triggers miss, or a rewind or delete the guards miss, hides a change from a
--- kept list, so all five fire in every session, session_replication_role = replica included
--- (ENABLE ALWAYS). A data-only restore with --disable-triggers turns them back on with ENABLE
--- TRIGGER ALL, which leaves each of them firing in ordinary sessions only, and a replica-role write
--- after it would pass them again; so the comment lists keep nothing while any of the five is not
--- in this mode (api's commentListStorageSQL), until these five statements run again.
-alter table comments enable always trigger comments_watermark;
-alter table comment_mentions enable always trigger comment_mentions_watermark;
-alter table comment_deliveries enable always trigger comment_deliveries_watermark;
+-- The two guards take the same mode as the marking triggers, now that they exist.
 alter table comment_watermarks enable always trigger comment_watermarks_guard;
 alter table comment_list_marks enable always trigger comment_list_marks_guard;
