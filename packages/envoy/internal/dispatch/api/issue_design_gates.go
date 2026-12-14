@@ -116,9 +116,10 @@ func (s *server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 	}
 	_, openPresent := fields["open"]
 	// The actor is resolved as every write's is, so a caller that names none is turned away
-	// here; no row and no event records it, since what the record holds is the deployment's
-	// gate and not who published it.
-	if _, ok := s.requireActor(w, r, input.Actor); !ok {
+	// here, and the publication records it.
+	writer, err := s.requestWriter(r, input.Actor)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	if input.Gates == nil {
@@ -131,6 +132,10 @@ func (s *server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	key := r.PathValue("key")
+	publication := designGatePublication{
+		by: writer.actor, daemon: provesIssueDaemon(writer.credential, key, s.isIssueDaemon(r, writer.actor, key)), open: input.Open, carried: openPresent,
 	}
 
 	tx, err := s.begin(r.Context())
@@ -166,12 +171,12 @@ func (s *server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := writeDesignGates(r.Context(), tx, issue, gates, input.Open, openPresent); err != nil {
+	if err := writeDesignGates(r.Context(), tx, issue, gates, publication); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	var publishedAt time.Time
-	if err := tx.QueryRow(r.Context(), `select published_at from design_gate_publications where issue=$1`, issue).Scan(&publishedAt); err != nil {
+	var stored issueDesignGates
+	if err := tx.QueryRow(r.Context(), `select published_at, open from design_gate_publications where issue=$1`, issue).Scan(&stored.PublishedAt, &stored.Open); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -179,7 +184,8 @@ func (s *server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, issueDesignGates{Issue: issue, Gates: gates, Open: input.Open, PublishedAt: &publishedAt})
+	stored.Issue, stored.Gates = issue, gates
+	WriteJSON(w, http.StatusOK, stored)
 }
 
 // validDesignGates is a published set of design gates held to what design_gates keeps - each
@@ -222,11 +228,22 @@ func validDesignGates(r *http.Request, published []issueDesignGateInput) ([]issu
 	return gates, nil
 }
 
+// designGatePublication is what a write of an issue's design gates says beside the set. carried
+// tells a body that named open, null included, from one that did not, as a daemon of the release
+// before publishes.
+type designGatePublication struct {
+	by      model.Actor
+	daemon  bool
+	open    *bool
+	carried bool
+}
+
 // writeDesignGates stores gates, a set validDesignGates holds, as the issue's whole set: the
 // rows the set does not name are deleted and the ones it does upserted, so the stored set is
-// what was published and nothing older survives beside it. Both versions' writes of the set
-// call it, PUT /api/v1/issues/{key}/design-gates and PATCH /api/v2/issues/{key}.
-func writeDesignGates(ctx context.Context, tx pgx.Tx, issue string, gates []issueDesignGate, open *bool, openPresent bool) error {
+// what was published and nothing older survives beside it. It records the publication too, with
+// its writer. Both versions' writes of the set call it, PUT /api/v1/issues/{key}/design-gates and
+// PATCH /api/v2/issues/{key}, whose body carries no open.
+func writeDesignGates(ctx context.Context, tx pgx.Tx, issue string, gates []issueDesignGate, publication designGatePublication) error {
 	steps := make([]string, len(gates))
 	documents := make([]string, len(gates))
 	holds := make([]*bool, len(gates))
@@ -257,8 +274,19 @@ func writeDesignGates(ctx context.Context, tx pgx.Tx, issue string, gates []issu
 			return err
 		}
 	}
-	if _, err := tx.Exec(ctx, `insert into design_gate_publications(issue,published_at,open,open_present) values($1,clock_timestamp(),$2,$3)
-		on conflict(issue) do update set published_at=excluded.published_at,open=excluded.open,open_present=excluded.open_present`, issue, open, openPresent); err != nil {
+	// The merge bot admits a head by the stored open (mergebotstore.DesignGate), and the verdict is
+	// the daemon's gate's, so open is kept only from the daemon's own broker token
+	// (provesIssueDaemon); anyone else's publication is stored as one that carried none.
+	open, carried := publication.open, publication.carried
+	if !publication.daemon {
+		open, carried = nil, false
+	}
+	by, err := encodeJSON(publication.by)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `insert into design_gate_publications(issue,published_at,open,open_present,published_by) values($1,clock_timestamp(),$2,$3,$4)
+		on conflict(issue) do update set published_at=excluded.published_at,open=excluded.open,open_present=excluded.open_present,published_by=excluded.published_by`, issue, open, carried, by); err != nil {
 		return err
 	}
 	return nil
