@@ -340,11 +340,12 @@ func r4NativeGitHubWireRows(t *testing.T, gh *r4NativeGitHubStandIn, record *ide
 // (duty.RunJittered).
 const r4NativeOnePassInterval = "24h"
 
-// r4NativeReconcilePass restarts eph's Dispatch process so its delivery reconcile runs its at-start
-// pass over the settings the case stored, and answers that pass's record. Every pass the stopped
-// process ran must have found delivery not configured, so it wrote no diagnostic the case reads. A
-// restarted process's at-start pass skips a served lease period without reading GitHub, so the
-// served period is forgotten first.
+// r4NativeReconcilePass restarts eph's Dispatch process with its delivery reconcile's at-start
+// pass turned on (DISPATCH_TEST_RECONCILE_AT_START, which the process reads only at boot), so that
+// pass runs over the settings the case stored, and answers that pass's record. Every pass the
+// stopped process ran must have found delivery not configured, so it wrote no diagnostic the case
+// reads. A restarted process's at-start pass skips a served lease period without reading GitHub,
+// so the served period is forgotten first.
 func r4NativeReconcilePass(t *testing.T, eph *r4NativeEphemeralStack, gh *r4NativeGitHubStandIn, role string) *identifierPassRecord {
 	t.Helper()
 	s := eph.Stack
@@ -358,6 +359,7 @@ func r4NativeReconcilePass(t *testing.T, eph *r4NativeEphemeralStack, gh *r4Nati
 		if _, err := s.Pool.Exec(context.Background(), `delete from duty_passes where lease like 'delivery-reconcile%'`); err != nil {
 			t.Fatalf("%s forget the served delivery-reconcile period: %v", s.Role, err)
 		}
+		eph.env["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
 		record = identifierReconcilePassStart(t, s, identifierPassScopes{SearchRepo: gh.repo, Shown: r4NativeShownWorkflowPath(role), Backfills: true}, gh)
 	})
 	record.launched(s)
