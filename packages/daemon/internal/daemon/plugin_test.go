@@ -590,7 +590,7 @@ func TestTheBootsStalePluginPassReadsThePlanOnceTheBootsBudgetIsSpent(t *testing
 
 	supervising, stop := context.WithCancel(context.Background())
 	rt := fake.NewRuntime()
-	sup := newSupervisor(supervising, st, project, t.TempDir(), quietLogger())
+	sup := newSupervisor(supervising, st, project, cfg.Project, t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
