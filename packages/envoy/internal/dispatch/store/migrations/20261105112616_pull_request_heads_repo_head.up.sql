@@ -10,10 +10,13 @@
 -- `delivery.CommitPullReads` cache bounds when a writer may apply an answer; it uses
 -- `delivery.CommitPullReadStaleAfter` for claim deadlines. Speculative fetches can precede the
 -- claim (`comparisonReader.prefetchCommitPulls`), so this does not bound all GitHub requests.
--- The stored-head lookup suppresses read-through for an open or merged row, whatever its issue.
+-- The stored-head lookup suppresses read-through for an open or merged row, except a row an
+-- incomplete write left crediting another issue than the asking one, or none
+-- (`attribution_complete` false), which may be the asking issue's pull request.
 -- Pull request events update that row; `delivery.ListStalePullRequestHeads` defines the
 -- reconcile's rereads and their limits, with no elapsed-time rereads. A child's result on its
--- parent's tab therefore needs no read-through for the child's already-stored head.
+-- parent's tab asks as the child, so a stored head row that credits the child needs no
+-- read-through.
 -- A closed-unmerged row does not suppress read-through: the reconcile skips it, and another
 -- pull request can open at the same head.
 --
@@ -39,6 +42,7 @@
 -- replaces: 20261105112616_pull_request_heads_repo_head.up.sql sha256:fd7b07c096b9a3963dee80b7d1125d42193de5733d2b87778509588db38cd483
 -- replaces: 20261105112616_pull_request_heads_repo_head.up.sql sha256:a9769bcc29852cad4e52ee5c2dee29ff8ae5c384b81013138a8a6e14989a670e
 -- replaces: 20261105112616_pull_request_heads_repo_head.up.sql sha256:c959b4d016b19179a2f86c8e92959555db15114405c4d484b549434cd654bbb8
+-- replaces: 20261105112616_pull_request_heads_repo_head.up.sql sha256:bbb1e39efc09344f604c7df934d94dae9dd03f7ef1bb09ec949c036b66c569f9
 --
 -- The index is `pull_request_heads_repo_head`. Pull request events update the row. A
 -- closed-unmerged row is no basis for a result. Counting it would prevent a later pull request at

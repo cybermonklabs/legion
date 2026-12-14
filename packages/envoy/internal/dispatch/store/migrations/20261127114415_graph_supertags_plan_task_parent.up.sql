@@ -1,6 +1,7 @@
 -- 20261127114415_graph_supertags_plan_task_parent.up.sql
 -- replaces: 20261127114415_graph_supertags_plan_task_parent.up.sql sha256:4e32b759bbe38e842c42b27c39682a58688d9c9d5362069bd3a388a018fad21c
 -- replaces: 20261127114415_graph_supertags_plan_task_parent.up.sql sha256:6e5975d596939f60606fc313a8e8d522d8e01d42cfba890f72c204af9e940ff6
+-- replaces: 20261127114415_graph_supertags_plan_task_parent.up.sql sha256:712ed011c1c081d3f490bb5c62a4dfc5ae8f1586bd9067d9d6d75a57fb2a5574
 --
 -- The block schema moves to version 7. `pmdoc/schema/blocks.json` gave the `plan_task` type a
 -- fourth attribute, `parent`, a `block[]` declared after `steps` that a build reads from version 7
@@ -57,7 +58,7 @@
 -- builds for an attribute of the file: the attribute's own JSON, `{"kind": "block[]", "since":
 -- 7, "creatable_since": 8}`, with its name, its store name and its position beside it. `parent`
 -- is the name of no base attribute, so its store name is its own name
--- (pmdoc/schemanodes/schemanodestest.StoreName). The position is its place among the type's
+-- (pmdoc/schemanodes.StoreName). The position is its place among the type's
 -- attributes, counted from 0: serves, needs and steps hold 0 to 2, so parent holds 3.
 insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 values ('attribute', 'plan_task/parent', 'attribute', 'project', 'live',

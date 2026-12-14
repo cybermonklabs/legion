@@ -54,12 +54,13 @@
 -- Apply `20261115130000` first. Each update sets its type node's whole `attributes` to the
 -- earlier type migrations' values with the version moved to 5.
 -- replaces: 20261123080000_graph_supertags_plan_task_steps.up.sql sha256:bfed178763a3fee6a73fcc9022f57215c008cf501ef6d176e0190b9ce08d315f
+-- replaces: 20261123080000_graph_supertags_plan_task_steps.up.sql sha256:933b00f2b69abbc692934e8eb0786523801f2443791223cd6f3bedf356f4cec6
 
 -- The attribute node. Its id is `<supertag>/<store name>`, and its attributes are what the seed
 -- builds for an attribute of the file: the attribute's own JSON, `{"kind": "string", "since": 5,
 -- "creatable_since": 5}`, with its name, its store name and its position beside it. `steps` is the
 -- name of no base attribute, so its store name is its own name
--- (pmdoc/schemanodes/schemanodestest.StoreName). The position is its place among the type's
+-- (pmdoc/schemanodes.StoreName). The position is its place among the type's
 -- attributes, counted from 0: serves and needs hold 0 and 1, so steps holds 2.
 insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 values ('attribute', 'plan_task/steps', 'attribute', 'project', 'live',

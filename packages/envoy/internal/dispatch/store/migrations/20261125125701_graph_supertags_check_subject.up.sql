@@ -1,6 +1,7 @@
 -- 20261125125701_graph_supertags_check_subject.up.sql
 -- replaces: 20261125125701_graph_supertags_check_subject.up.sql sha256:62571a5dda3b5be584c7ffc092a1403686b5d8a0cd047c34f1aa2dff80547c2d
 -- replaces: 20261125125701_graph_supertags_check_subject.up.sql sha256:631287242fe76770f4ed3794e10ecd6b970b04610ce42393dcf515f0f09fc7c0
+-- replaces: 20261125125701_graph_supertags_check_subject.up.sql sha256:6d6eaa92e4a0a45857f51519b4b162d568bc133dacf7030720449da1f96ab183
 --
 -- The block schema moves to version 6. `pmdoc/schema/blocks.json` gave the `check` type two
 -- attributes after `ci_check`: `subject`, an enum of `code`, `production` and `graph` that says
@@ -55,7 +56,7 @@
 -- The attribute nodes. Each id is `<supertag>/<store name>`, and each node's attributes are what
 -- the seed builds for an attribute of the file: the attribute's own JSON, with its name, its store
 -- name and its position beside it. Neither `subject` nor `program` is the name of a base
--- attribute, so each store name is its own name (pmdoc/schemanodes/schemanodestest.StoreName). The
+-- attribute, so each store name is its own name (pmdoc/schemanodes.StoreName). The
 -- position is the attribute's place among the type's attributes, counted from 0: serves, surface,
 -- run, when, negative_control and ci_check hold 0 to 5, so subject holds 6 and program 7.
 insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
