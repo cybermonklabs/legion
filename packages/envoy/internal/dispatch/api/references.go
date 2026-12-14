@@ -888,9 +888,9 @@ func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query 
 // earlier version's typed-node pass left standing, where the owed version's write ran none (refs'
 // writeStatedBlock) - is 409 BLOCK_INDEX_OWED (blockIndexOwed), as any other block of that version
 // the store holds no node of is, where its node alone would answer it with no text. So is a block
-// whose last change would need more of the versions the index skipped than the cache of owed
-// versions holds (refs.ErrOwedHistoryPastCache): reading them on every request would parse each of
-// them again.
+// whose last change would need more of the versions the index skipped than one request reads - more
+// than the cache of owed versions holds, or more uncached bytes than one document may hold
+// (refs.ErrHistoryPastBudget): the reconciliation reads that history once, out of the request.
 func (s *server) blockWithText(ctx context.Context, who model.Actor, address string) (model.GraphNode, bool, error) {
 	pool := s.deps.Store.Pool
 	node, found, owed, err := documentBlockNode(ctx, pool, who, "", address)
@@ -910,7 +910,7 @@ func (s *server) blockWithText(ctx context.Context, who model.Actor, address str
 	}
 	node.Text = text
 	err = refs.KeepUnchangedVersion(ctx, pool, &node, &s.owedVersionTexts)
-	if errors.Is(err, refs.ErrOwedHistoryPastCache) {
+	if errors.Is(err, refs.ErrHistoryPastBudget) {
 		return model.GraphNode{}, false, blockIndexOwed(node.Document, node.Ref, node.ChangedVersion)
 	}
 	return node, true, err

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/singleflight"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mdengine"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -27,12 +28,22 @@ import (
 // gave leaves with it.
 const versionTextsHeld = 32
 
-// ErrOwedHistoryPastCache is KeepUnchangedVersion's answer for a block whose read needs more
-// versions than a VersionTexts holds - the version the index stands at, each version it skipped and
-// the owed one: each would evict another before the next read came back to it, so every read would
-// parse them all again. Its caller answers the block owed, as it answers any block the owed version
-// alone cannot settle, and the reconciliation, out of the request, reads that history once.
-var ErrOwedHistoryPastCache = errors.New("refs: the owed version's skipped history is longer than the cache of owed versions holds")
+// RequestHistoryBytes is the most bytes of stored versions one request parses to follow blocks
+// through versions no pass indexed: the most one markdown document may hold
+// (contracts.MarkdownDocumentMaxBytes), so a request parses at most one more largest document's
+// worth of history than the version it writes or reads. A version a cache already holds costs
+// nothing; the reconciliation, out of any request, has no such bound.
+const RequestHistoryBytes = contracts.MarkdownDocumentMaxBytes
+
+// ErrHistoryPastBudget is the answer of a request's read that would cross more of a document's
+// history than one request reads, before it reads any: PlanBlocks', where the versions no pass
+// indexed hold more than VersionBlocks.HistoryBudget bytes to parse, and KeepUnchangedVersion's,
+// where the versions it needs and its cache does not hold hold more than RequestHistoryBytes, or
+// need more entries than its cache holds (the version the index stands at, each skipped one and the
+// owed one), so that each would evict another before a read came back to it. A write leaves its
+// blocks to the reconciliation and the owed read answers the block owed; the reconciliation reads
+// that history once, out of the request.
+var ErrHistoryPastBudget = errors.New("refs: the versions no pass indexed are more than one request reads")
 
 // versionKey names one stored version: the artifacts row of its document and its number.
 type versionKey struct {
@@ -132,6 +143,31 @@ func (c *VersionTexts) unchangedThrough(ctx context.Context, q store.Queryer, ar
 
 // errVersionUnstored is a version with no artifact_versions row or no markdown in it.
 var errVersionUnstored = errors.New("the version holds no stored markdown")
+
+// uncachedBytes is how many bytes of stored markdown the versions first through owed-1 of
+// artifactID hold that c does not hold now: what reading them through c would parse. It reads
+// only their lengths.
+func (c *VersionTexts) uncachedBytes(ctx context.Context, q store.Queryer, artifactID string, first, owed int) (int64, error) {
+	var numbers []int
+	c.mu.Lock()
+	for number := first; number < owed; number++ {
+		if _, held := c.entries[versionKey{artifactID: artifactID, version: number}]; !held {
+			numbers = append(numbers, number)
+		}
+	}
+	c.mu.Unlock()
+	if len(numbers) == 0 {
+		return 0, nil
+	}
+	var bytes int64
+	if err := q.QueryRow(ctx, `
+		select coalesce(sum(octet_length(markdown)), 0) from artifact_versions
+		where artifact_id = $1::uuid and number = any($2::integer[])
+	`, artifactID, numbers).Scan(&bytes); err != nil {
+		return 0, fmt.Errorf("read the size of the versions of %s before %d: %w", artifactID, owed, err)
+	}
+	return bytes, nil
+}
 
 // read is what the one parse of version of artifactID gave, held or parsed now (parse).
 func (c *VersionTexts) read(ctx context.Context, q store.Queryer, artifactID string, version int) (*historicalRead, error) {

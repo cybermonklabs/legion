@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"regexp"
 	"slices"
@@ -99,6 +100,72 @@ func TestAnUnrenderedSupportedWriteLeavesAnInterveningVersionUnindexed(t *testin
 	}
 	if indexedTwo {
 		t.Error("the next supported write replayed the missing block index instead of leaving version 2 unindexed")
+	}
+}
+
+// A supported write over versions no pass indexed whose markdown is more than a write reads in its
+// own request (refs.RequestHistoryBytes) leaves its blocks to the block-index reconciliation, as a
+// version past the block bound does, and the reconciliation indexes it over those versions: the
+// quoted list, which no version changed, keeps version 1 and its time, and the closing paragraph,
+// which each skipped version reworded and the write restored, takes the write's version. Each
+// skipped version is stored by its row alone, padded, and differs from the one before it, so the
+// pass would parse every one.
+func TestAWriteOverMoreHistoryThanARequestReadsLeavesItsBlocksToTheReconciliation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, service := blockIndexService(t)
+	document := writeDocumentThroughTheRequestPath(t, service, database, "long-history",
+		"> - alpha\n> - bravo\n>\n> Para.\n\nClosing paragraph.\n")
+	settle(t, database, document)
+	blocks := containerBlocks(t, database, document)
+	list, closing := blocks.only(t, "bullet_list"), blocks.paragraph(t, "Closing paragraph.")
+	canonical := storedVersionMarkdown(t, database, document, 1)
+	// Ten skipped versions of an eighth of refs.RequestHistoryBytes each pass it.
+	const skipped = 10
+	padding := "\n" + strings.Repeat("A paragraph pads the skipped version. ", refs.RequestHistoryBytes/(38*8)) + "\n"
+	for number := 2; number <= skipped+1; number++ {
+		reworded := strings.Replace(canonical, "Closing paragraph.", fmt.Sprintf("Closing paragraph, reworded at version %d.", number), 1) + padding
+		if _, err := database.Pool.Exec(ctx, `
+			insert into artifact_versions (artifact_id, number, markdown, authors)
+			select artifact_id, $2::integer, $3::text, authors from artifact_versions where artifact_id = $1::uuid and number = 1
+		`, document, number, reworded); err != nil {
+			t.Fatalf("store version %d by its row alone: %v", number, err)
+		}
+	}
+	next := skipped + 2
+	uploadDocumentVersion(t, database, service, document, strings.Replace(canonical, "Para.", "Para, edited.", 1))
+	if indexed := blockIndexAt(t, database, document); indexed != nil {
+		t.Fatalf("the write over more history than a request reads indexed version %d, want its blocks owed", *indexed)
+	}
+	if owed := owedVersionOfDocument(t, database, document); owed != next {
+		t.Fatalf("the write over more history than a request reads owes version %d, want %d", owed, next)
+	}
+	drainBlockIndex(t, service, "the write over more history than a request reads")
+	if indexed := blockIndexAt(t, database, document); indexed == nil || *indexed != next {
+		t.Fatalf("the reconciliation indexed version %v, want %d", indexed, next)
+	}
+	if got := containerBlocks(t, database, document).only(t, "bullet_list"); got != list {
+		t.Fatalf("the quoted list's identity moved from %s to %s", list, got)
+	}
+	changeOf := func(block string) (version int, original bool, texts int) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `
+			select b.changed_version, b.changed_at = v.created_at,
+			       (select count(*) from document_block_texts t
+			        where t.artifact_id = b.artifact_id and t.block_id = b.block_id and t.version > 1)
+			from document_blocks b
+			join artifact_versions v on v.artifact_id = b.artifact_id and v.number = 1
+			where b.artifact_id = $1 and b.block_id = $2
+		`, document, block).Scan(&version, &original, &texts); err != nil {
+			t.Fatalf("read the change of block %s: %v", block, err)
+		}
+		return version, original, texts
+	}
+	if version, original, texts := changeOf(list); version != 1 || !original || texts != 0 {
+		t.Errorf("the quoted list stands at version %d, original time %t, new texts %d; want 1, true, 0", version, original, texts)
+	}
+	if version, _, _ := changeOf(closing); version != next {
+		t.Errorf("the restored closing paragraph stands at version %d, want %d, the write that restored it", version, next)
 	}
 }
 

@@ -188,6 +188,35 @@ type blockDate struct {
 	at            time.Time
 }
 
+// gapFrom is the version i stands at where a pass at version crosses versions no pass indexed and i
+// holds rows to carry across them (gapReadings), and false otherwise: an index one version behind
+// is compared as movedReadings compares it, and one that recorded no indexing, or stands at or past
+// version, keeps the byte rule.
+func (i BlockIndex) gapFrom(version int) (int, bool) {
+	if i.stand.latestIndexed == nil || *i.stand.latestIndexed >= version-1 || len(i.blocks) == 0 {
+		return 0, false
+	}
+	return *i.stand.latestIndexed, true
+}
+
+// historyBytes is how many bytes of stored markdown a pass at version over the versions from first
+// parses (gapReadings): each version's markdown, but for one that repeats the version right before
+// it, whose parse the pass takes again. It reads only their lengths.
+func historyBytes(ctx context.Context, q store.Queryer, artifactID string, first, version int) (int64, error) {
+	var bytes int64
+	if err := q.QueryRow(ctx, `
+		select coalesce(sum(octet_length(markdown)), 0) from (
+			select number, markdown, lag(number) over byNumber as before, lag(markdown) over byNumber as previous
+			from artifact_versions where artifact_id = $1::uuid and number >= $2 and number < $3
+			window byNumber as (order by number)
+		) history
+		where markdown is not null and (previous is null or number <> before + 1 or markdown <> previous)
+	`, artifactID, first, version).Scan(&bytes); err != nil {
+		return 0, fmt.Errorf("read the size of the versions of %s no pass indexed before %d: %w", artifactID, version, err)
+	}
+	return bytes, nil
+}
+
 // gapReadings answers every block of this version that the index holds a row of, for a pass over
 // versions no pass indexed (the index stands at latestIndexed, below the version before this one):
 // a version that changed a block and one that restored its bytes leave the row's sum as it was, so
@@ -209,7 +238,9 @@ type blockDate struct {
 // planTextSince), so no version is parsed twice: a version is parsed with its syntax tree while some
 // row is still carried and without it once none is. Only the version before and the version being
 // read stay in memory. An engine failure on any version is the error, so the reconciliation tries
-// the pass again rather than taking that version as one that proves nothing.
+// the pass again rather than taking that version as one that proves nothing. A writer's own request
+// runs this pass only over history within its budget (VersionBlocks.HistoryBudget, historyBytes),
+// which PlanBlocks checks before any of it is read.
 func (b *BlockIndexing) gapReadings(ctx context.Context, q store.Queryer, index BlockIndex, source *indexedSource,
 	nodes []model.ArtifactBlock, parents []int, moved []movedBlock) ([]blockReading, error) {
 	first := *index.stand.latestIndexed

@@ -31,34 +31,48 @@ func TestASecondReferencesReadOfAnOwedVersionParsesItNoMore(t *testing.T) {
 }
 
 // A references read of an owed decision whose last change would need more of the versions the
-// index skipped than the cache holds is 409 BLOCK_INDEX_OWED and reads none of those versions:
-// the spec's owed version, d0 and all, is written again pastTheCache times as an older build writes
-// one, by its row alone, so d0's row, which version 1 wrote, would need every one of them. The read
-// parses the newest version alone, to cut d0's text, and a second read parses nothing.
+// index skipped than one request reads is 409 BLOCK_INDEX_OWED and reads none of those versions:
+// more versions than the cache holds, or versions within it whose markdown is more than one
+// document may hold (refs.RequestHistoryBytes). The spec's owed version, d0 and all, is written
+// again as an older build writes one, by its row alone - padded copies first, where the row pads
+// them, then plain ones - so d0's row, which version 1 wrote, would need every one of them. The
+// read parses the newest version alone, to cut d0's text, and a second read parses nothing.
 func TestAnOwedReadPastTheCachedHistoryIsOwedAndParsesNoHistory(t *testing.T) {
 	t.Parallel()
-	// pastTheCache is more versions than refs.VersionTexts holds (32).
-	const pastTheCache = 40
-	rig := newOwedSpecRig(t)
-	newest := rig.owed + pastTheCache
-	if _, err := rig.database.Pool.Exec(context.Background(), `
-		insert into artifact_versions (artifact_id, number, markdown, authors)
-		select artifact_id, n, markdown, authors
-		from artifact_versions, generate_series($3::integer, $4::integer) as n
-		where artifact_id = $1::uuid and number = $2::integer
-	`, rig.specID, rig.owed, rig.owed+1, newest); err != nil {
-		t.Fatalf("write versions %d to %d of the spec as an older build would: %v", rig.owed+1, newest, err)
-	}
-	version := strconv.Itoa(newest)
-	before := rig.served.owedVersionTexts.Parses()
-	requireRefusedNaming(t, "?to= d0 past the cached history", referencesAt(t, rig.handler, "to", rig.address("d0"), "alice"),
-		http.StatusConflict, "BLOCK_INDEX_OWED", rig.spec, version)
-	if parses := rig.served.owedVersionTexts.Parses() - before; parses != 1 {
-		t.Fatalf("the read past the cached history parsed %d versions, want 1: the owed version %s alone, to cut d0's text", parses, version)
-	}
-	requireRefusedNaming(t, "?to= d0 past the cached history again", referencesAt(t, rig.handler, "to", rig.address("d0"), "alice"),
-		http.StatusConflict, "BLOCK_INDEX_OWED", rig.spec, version)
-	if parses := rig.served.owedVersionTexts.Parses() - before; parses != 1 {
-		t.Fatalf("a second read past the cached history parsed %d more versions, want none", parses-1)
+	// padding makes 20 copies more than refs.RequestHistoryBytes, a mebibyte, of markdown.
+	padding := "\n" + strings.Repeat("A paragraph pads the version past what a request reads. ", 1<<20/(57*16)) + "\n"
+	for _, row := range []struct {
+		name          string
+		padded, plain int
+	}{
+		// 40 copies are more versions than refs.VersionTexts holds (32).
+		{name: "more versions than the cache holds", plain: 40},
+		{name: "more bytes than one document holds", padded: 20, plain: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newOwedSpecRig(t)
+			newest := rig.owed + row.padded + row.plain
+			if _, err := rig.database.Pool.Exec(context.Background(), `
+				insert into artifact_versions (artifact_id, number, markdown, authors)
+				select artifact_id, n, case when n <= $4::integer then markdown || $5::text else markdown end, authors
+				from artifact_versions, generate_series($3::integer, $6::integer) as n
+				where artifact_id = $1::uuid and number = $2::integer
+			`, rig.specID, rig.owed, rig.owed+1, rig.owed+row.padded, padding, newest); err != nil {
+				t.Fatalf("write versions %d to %d of the spec as an older build would: %v", rig.owed+1, newest, err)
+			}
+			version := strconv.Itoa(newest)
+			before := rig.served.owedVersionTexts.Parses()
+			requireRefusedNaming(t, "?to= d0 past what a request reads", referencesAt(t, rig.handler, "to", rig.address("d0"), "alice"),
+				http.StatusConflict, "BLOCK_INDEX_OWED", rig.spec, version)
+			if parses := rig.served.owedVersionTexts.Parses() - before; parses != 1 {
+				t.Fatalf("the read past what a request reads parsed %d versions, want 1: the owed version %s alone, to cut d0's text", parses, version)
+			}
+			requireRefusedNaming(t, "?to= d0 past what a request reads again", referencesAt(t, rig.handler, "to", rig.address("d0"), "alice"),
+				http.StatusConflict, "BLOCK_INDEX_OWED", rig.spec, version)
+			if parses := rig.served.owedVersionTexts.Parses() - before; parses != 1 {
+				t.Fatalf("a second read past what a request reads parsed %d more versions, want none", parses-1)
+			}
+		})
 	}
 }
