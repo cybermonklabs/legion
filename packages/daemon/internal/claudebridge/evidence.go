@@ -86,7 +86,7 @@ func (b *bridge) handOver(d delivery) {
 	}
 	h := &handedFrame{}
 	b.handed[d.uuid] = h
-	if b.lifecycleSeen {
+	if b.lifecycleSeen && false {
 		b.armFrame(d.uuid, h)
 	}
 }
