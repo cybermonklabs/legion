@@ -380,6 +380,11 @@
           "violates": "readsOnEachPush"
         },
         {
+          "name": "publish-without-dedupe",
+          "patch": "tests/models/stall-notice-envoy/faults/publish-without-dedupe.patch",
+          "violates": "onceWithinDuplicateWindow"
+        },
+        {
           "name": "read-without-subscriber",
           "patch": "tests/models/stall-notice-envoy/faults/read-without-subscriber.patch",
           "violates": "owedOnlySubscribed"
@@ -417,7 +422,7 @@
       ],
       "depths": {
         "ci": {
-          "limit": "5m",
+          "limit": "100s",
           "legs": [
             { "name": "quint", "stages": ["typecheck", "test", "simulate", "exhaustive"] },
             { "name": "go-tests", "stages": ["go-tests"] }
