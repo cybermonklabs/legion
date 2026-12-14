@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -396,8 +397,8 @@ func r4NativeReplyReadRefresh(t *testing.T, ans httpAnswer) bool {
 }
 
 // r4NativeReplyHolderChecks is what H's answer to a reply whose kept-role holder read failed must
-// hold, and what the case's negative control requires B's raw answer to break: the 503
-// ENVOY_UNAVAILABLE, whose error holds no lone CR and no part of a lone-CR holder.
+// hold: the 503 ENVOY_UNAVAILABLE whose error names the failed session read with the holder as R4
+// shows it (form.shown), and holds no lone CR and no part of a lone-CR holder.
 func r4NativeReplyHolderChecks(form r4NativeIdentifierForm, ans identifierObservedAnswer) []string {
 	var problems []string
 	if ans.Status != http.StatusServiceUnavailable {
@@ -413,10 +414,39 @@ func r4NativeReplyHolderChecks(form r4NativeIdentifierForm, ans identifierObserv
 	if body.Code != "ENVOY_UNAVAILABLE" {
 		problems = append(problems, fmt.Sprintf("code=%q, want ENVOY_UNAVAILABLE", body.Code))
 	}
+	if !strings.Contains(body.Error, "read role holder session: read session "+form.shown()+" from the bucket: bus: NATS is reconnecting:") {
+		problems = append(problems, "error does not name the failed session read of the holder as R4 shows it")
+	}
 	if r4NativeHoldsLoneCR(form.value) && (r4NativeHoldsLoneCR(body.Error) || strings.Contains(body.Error, form.left) || strings.Contains(body.Error, form.right)) {
 		problems = append(problems, fmt.Sprintf("error holds a lone CR or a part of the lone-CR holder (sha256=%s len=%d)", sha256HexString(body.Error)[:16], len(body.Error)))
 	}
 	return problems
+}
+
+// r4NativeReplyWithError is ans with its refusal's error replaced by text, for a control to check.
+func r4NativeReplyWithError(ans identifierObservedAnswer, text string) identifierObservedAnswer {
+	var body map[string]any
+	if json.Unmarshal(ans.Body, &body) != nil || body == nil {
+		body = map[string]any{}
+	}
+	body["error"] = text
+	ans.Body, _ = json.Marshal(body)
+	return ans
+}
+
+// r4NativeReplyByteChanged is obs with one byte of answer's error changed outside the holder: the
+// f of the "from the bucket" that follows the holder's slot. The body keeps its length, so its
+// Content-Length and its access line's bytes still bind.
+func r4NativeReplyByteChanged(obs r4Observation, answer string) (r4Observation, bool) {
+	ans := obs.Answers[answer]
+	body := bytes.Replace(ans.Body, []byte(" from the bucket:"), []byte(" From the bucket:"), 1)
+	if bytes.Equal(body, ans.Body) {
+		return obs, false
+	}
+	ans.Body = body
+	obs.Answers = maps.Clone(obs.Answers)
+	obs.Answers[answer] = ans
+	return obs, true
 }
 
 func r4NativeTargetReadReplyRoleHolderForm(t *testing.T, h *identifierRefusalsHarness, form r4NativeIdentifierForm) {
@@ -541,6 +571,24 @@ func r4NativeTargetReadReplyRoleHolderForm(t *testing.T, h *identifierRefusalsHa
 		if r4NativeHoldsLoneCR(holderID) {
 			ans := hSide.answers[name]
 			r4NativeAssertNoLeakOnH(t, label, ans.Body, ans.Header, hSide.lines[name], tokens, nil)
+			// Without the listener's Refresh protection the error reads one of two ways: with the raw
+			// holder at its slot, or, where the client's reason view (listenerReasonView) meets that
+			// lone CR, with the client's wording before the whole listener reason as LoneCRWords.
+			_, hErr := r4NativeJSONErrorField(t, ans.Body)
+			const reasonFrom = "listener returned 503: "
+			at := strings.Index(hErr, reasonFrom)
+			if at < 0 || !strings.Contains(hErr, r4NativeLoneCRWords) {
+				t.Errorf("H %s: its error holds no %q or no LoneCRWords to build the unprotected controls from", label, reasonFrom)
+			} else {
+				for control, text := range map[string]string{
+					"the raw holder at its slot":   strings.ReplaceAll(hErr, r4NativeLoneCRWords, holderID),
+					"the client's opaque fallback": hErr[:at+len(reasonFrom)] + r4NativeLoneCRWords,
+				} {
+					if len(r4NativeReplyHolderChecks(form, r4NativeReplyWithError(ans, text))) == 0 {
+						t.Errorf("%s control failed: H's checks pass its error with %s", label, control)
+					}
+				}
+			}
 		}
 	}
 	if !complete {
@@ -559,20 +607,30 @@ func r4NativeTargetReadReplyRoleHolderForm(t *testing.T, h *identifierRefusalsHa
 	binder := r4NativeReplyBinder(t, bSide, hSide)
 	bh := r4ComparisonConfig{IDBinder: binder}
 	r4OutputsRequestLogConfig(&bh, bSide.reqLogs, hSide.reqLogs, true)
-	r4NativeAssertCompareTriple(t, caseID+"/"+form.name, wObs, bSide.observation(), hSide.observation(), wb, bh)
+	if r4NativeHoldsLoneCR(holderID) {
+		for _, kind := range r4NativePostKinds {
+			bh.Permitted = append(bh.Permitted, r4PermittedTransform{
+				RuleID: "D05", Location: r4JSONLocation(kind.name+"_reply", "$.error"), Kind: r4TransformWholeIdentifier, Slot: holderID,
+			})
+		}
+	}
+	bObs, hObs := bSide.observation(), hSide.observation()
+	r4NativeAssertCompareTriple(t, caseID+"/"+form.name, wObs, bObs, hObs, wb, bh)
 	r4OutputsLogControls(t, caseID+"/"+form.name, bSide.reqLogs, hSide.reqLogs, binder)
 	r4NativeCompareAttemptSets(t, caseID+"/"+form.name+"/attempts", wAttempts, bSide.attempts, hSide.attempts, "", "", "")
 	for _, kind := range r4NativePostKinds {
 		name := kind.name + "_reply"
+		if changed, ok := r4NativeReplyByteChanged(hObs, name); !ok {
+			t.Errorf("%s/%s/%s: H's error holds no %q to change a byte of", caseID, form.name, name, " from the bucket:")
+		} else if compareR4BToH(bObs, changed, bh).Equal {
+			t.Errorf("%s/%s/%s comparator control failed: H's error with one byte outside the holder changed was not rejected", caseID, form.name, name)
+		}
 		var wLogs *r4NativeLogs
 		if !wSide.absent {
 			logs := wSide.logs[name]
 			wLogs = &logs
 		}
 		r4NativeLogCompare(t, caseID+"/"+form.name+"/"+name, wLogs, bSide.logs[name], hSide.logs[name], nil)
-		if r4NativeHoldsLoneCR(holderID) && len(r4NativeReplyHolderChecks(form, bSide.answers[name])) == 0 {
-			t.Errorf("%s/%s/%s negative control failed: B's answer, whose holder no owner protects, passes H's checks", caseID, form.name, name)
-		}
 	}
 }
 
