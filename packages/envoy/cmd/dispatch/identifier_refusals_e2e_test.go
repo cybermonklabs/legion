@@ -200,21 +200,12 @@ type identifierBuiltRequest struct {
 	// AfterBaseWrite runs on B's answer to a control or answered-by form in refusal-build, as
 	// AfterWarningWrite runs on W's answer in warning-build.
 	AfterBaseWrite func(t *testing.T, stack *identifierRoleStack, ans httpAnswer)
-	// RefusalTables are tables the head's refusal of a control, answered-by or compat form must leave
-	// unchanged beside ExtraTables. Only that no-effect assertion snapshots them: the inventory
-	// capture and the cross-build comparisons read ExtraTables alone.
-	RefusalTables []string
 	// AfterComparison binds the generated values of one comparison's two answers to each side's own
 	// rows. It runs on B and H, and on W and B under a soft handle (identifierRunSoftly), where a
 	// check that fails leaves values unbound rather than failing the case.
 	AfterComparison     func(t testing.TB, req *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder)
 	AfterWToHComparison func(t *testing.T, req *identifierBuiltRequest, wStack, hStack *identifierRoleStack, wAns, hAns identifierObservedAnswer, binder *identifierIDBinder)
 	inventoryEffects    *identifierRequestEffectDelta
-}
-
-// refusalSnapshotTables are the tables the head's no-effect assertion snapshots for this request.
-func (r identifierBuiltRequest) refusalSnapshotTables() []string {
-	return append(slices.Clone(r.ExtraTables), r.RefusalTables...)
 }
 
 type identifierCaseEnv struct {
@@ -1030,17 +1021,6 @@ func (p *identifierExternalProbes) recordGitHubCall(c githubProxyCall) {
 	p.githubCalls = append(p.githubCalls, c)
 }
 
-var defaultSnapshotTables = []string{
-	"issues",
-	"near_copy_checks",
-	"events",
-	"graph_tuples",
-	"graph_nodes",
-	"request_keys",
-	"request_key_steps",
-	"message_send_request_keys",
-}
-
 func captureEffectSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.Pool, probes *identifierExternalProbes, extraTables []string) identifierEffectSnapshot {
 	t.Helper()
 	identifierInventoryPhase(t, "snapshot")
@@ -1051,99 +1031,13 @@ func captureEffectSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 	return snap
 }
 
-// Inventory collection returns errors instead of changing the caller's test verdict.
+// captureEffectSnapshotResult is captureEffectTables with the probes' counters and, where calls,
+// their call logs and the notification stream's messages. Inventory collection returns errors
+// instead of changing the caller's test verdict.
 func captureEffectSnapshotResult(ctx context.Context, pool *pgxpool.Pool, probes *identifierExternalProbes, extraTables []string, calls bool) (identifierEffectSnapshot, error) {
-	tableSet := map[string]struct{}{}
-	for _, tbl := range defaultSnapshotTables {
-		tableSet[tbl] = struct{}{}
-	}
-	for _, tbl := range extraTables {
-		if tbl != "" && isSafeSQLIdent(tbl) {
-			tableSet[tbl] = struct{}{}
-		}
-	}
-	tables := make([]string, 0, len(tableSet))
-	for tbl := range tableSet {
-		tables = append(tables, tbl)
-	}
-	slices.Sort(tables)
-
-	snap := identifierEffectSnapshot{
-		Tables: map[string]string{},
-		Counts: map[string]int{},
-		Probes: map[string]int64{},
-		Rows:   map[string]identifierSnapshotTable{},
-		At:     time.Now(),
-	}
-
-	for _, tbl := range tables {
-		var exists bool
-		err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = $1)`, tbl).Scan(&exists)
-		if err != nil {
-			return identifierEffectSnapshot{}, fmt.Errorf("check table %s existence: %w", tbl, err)
-		}
-		if !exists {
-			continue
-		}
-		pkRows, err := pool.Query(ctx, `
-			SELECT a.attname
-			FROM pg_index i
-			JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
-			WHERE i.indrelid = (quote_ident('public') || '.' || quote_ident($1))::regclass
-			  AND i.indisprimary
-			ORDER BY array_position(i.indkey, a.attnum)`, tbl)
-		if err != nil {
-			return identifierEffectSnapshot{}, fmt.Errorf("read primary key of %s: %w", tbl, err)
-		}
-		var pkCols []string
-		for pkRows.Next() {
-			var col string
-			if err := pkRows.Scan(&col); err != nil {
-				pkRows.Close()
-				return identifierEffectSnapshot{}, fmt.Errorf("scan primary key column of %s: %w", tbl, err)
-			}
-			pkCols = append(pkCols, col)
-		}
-		pkRows.Close()
-		if err := pkRows.Err(); err != nil {
-			return identifierEffectSnapshot{}, fmt.Errorf("iterate primary key columns of %s: %w", tbl, err)
-		}
-
-		rows, err := pool.Query(ctx, fmt.Sprintf(`SELECT row_to_json(r)::text FROM %s r ORDER BY 1`, tbl))
-		if err != nil {
-			return identifierEffectSnapshot{}, fmt.Errorf("snapshot table %s: %w", tbl, err)
-		}
-		h := sha256.New()
-		count := 0
-		rowMap := map[string]map[string]json.RawMessage{}
-		for rows.Next() {
-			var line string
-			if err := rows.Scan(&line); err != nil {
-				rows.Close()
-				return identifierEffectSnapshot{}, fmt.Errorf("scan snapshot row of %s: %w", tbl, err)
-			}
-			_, _ = h.Write([]byte(line))
-			_, _ = h.Write([]byte{'\n'})
-			count++
-			var cols map[string]json.RawMessage
-			if err := json.Unmarshal([]byte(line), &cols); err != nil {
-				rows.Close()
-				return identifierEffectSnapshot{}, fmt.Errorf("decode snapshot row of %s: %w", tbl, err)
-			}
-			rowKey, err := identifierSnapshotRowKey(pkCols, cols)
-			if err != nil {
-				rows.Close()
-				return identifierEffectSnapshot{}, fmt.Errorf("key snapshot row of %s: %w", tbl, err)
-			}
-			rowMap[rowKey] = cols
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return identifierEffectSnapshot{}, fmt.Errorf("iterate snapshot rows of %s: %w", tbl, err)
-		}
-		snap.Tables[tbl] = hex.EncodeToString(h.Sum(nil))
-		snap.Counts[tbl] = count
-		snap.Rows[tbl] = identifierSnapshotTable{PrimaryKey: pkCols, Rows: rowMap}
+	snap, err := captureEffectTables(ctx, pool, extraTables)
+	if err != nil {
+		return identifierEffectSnapshot{}, err
 	}
 	if probes != nil {
 		if probes.ListenerProxy != nil {
@@ -2627,7 +2521,11 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 	if req.inventoryEffects != nil {
 		capture := s.beginInventoryEffectCapture(req.ExtraTables, req.Credential == credBrokerPerson)
 		defer func() {
-			*req.inventoryEffects = *s.finishInventoryEffectCapture(capture, req.ExtraTables)
+			delta, guard := s.finishInventoryEffectCapture(capture, req.ExtraTables)
+			*req.inventoryEffects = *delta
+			if len(guard) > 0 {
+				t.Errorf("%s %s: tables outside the compared set changed in the request's capture window:\n  %s", s.Role, req.Method, strings.Join(guard, "\n  "))
+			}
 		}()
 	}
 	h := s.credentialHeaders(t, req.Credential, req.Method, req.Path)
@@ -3629,9 +3527,9 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 							switch spec.Class {
 							case formClassControl, formClassAnsweredBy:
 								targetHead.quiesce(t, targetHead.Role+" before "+id+"/"+form)
-								before := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.refusalSnapshotTables())
+								before := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
 								ans, headWindow, logLines := targetHead.sendBuilt(t, req)
-								after := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.refusalSnapshotTables())
+								after := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
 								if ans.status != spec.HeadStatus {
 									t.Errorf("%s %s (%s, class=%s): status=%d, want refusal status %d", req.Method, req.Path, form, spec.Class, ans.status, spec.HeadStatus)
 								}
@@ -3716,9 +3614,9 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 
 							case formClassCompat:
 								targetHead.quiesce(t, targetHead.Role+" before "+id+"/"+form)
-								before := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.refusalSnapshotTables())
+								before := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
 								ansHead, _, winHead, logLines, headClocks := targetHead.sendBuiltWitnessed(t, req)
-								after := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.refusalSnapshotTables())
+								after := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
 								if ansHead.status != spec.Compat.Status {
 									t.Errorf("%s %s (%s, compat): status=%d, want %d", req.Method, req.Path, form, ansHead.status, spec.Compat.Status)
 								}
@@ -4319,36 +4217,38 @@ func (s *identifierRoleStack) beginInventoryEffectCapture(tables []string, intro
 }
 
 // finishInventoryEffectCapture reads the after snapshot once Dispatch's work and the listener's
-// wakes have settled, and answers the request's effects. A listener_ready report, which the
-// listener publishes on its own schedule (cmd/listener/wake.go startListenerReadyReports) and no
-// request causes, makes the capture a failure where it falls inside the window: the effects are
-// then reported unexamined, never compared with it.
-func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventoryEffectCapture, tables []string) *identifierRequestEffectDelta {
+// wakes have settled, and answers the request's effects and the table guard's findings for the
+// window (identifierTableGuard). A listener_ready report, which the listener publishes on its own
+// schedule (cmd/listener/wake.go startListenerReadyReports) and no request causes, makes the
+// capture a failure where it falls inside the window: the effects are then reported unexamined,
+// never compared with it, and the guard's findings stand.
+func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventoryEffectCapture, tables []string) (*identifierRequestEffectDelta, []string) {
 	if c.failure != nil {
-		return c.failure
+		return c.failure, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 	// Inside the window a wait for the next listener_ready report could only bring it in.
 	if err := s.quiesceResult(ctx, "inventory after request", true, 0); err != nil {
-		return identifierFailedEffects("after-quiesce", err)
+		return identifierFailedEffects("after-quiesce", err), nil
 	}
 	if err := s.settleListenerWakes(ctx); err != nil {
-		return identifierFailedEffects("wake-settle", err)
+		return identifierFailedEffects("wake-settle", err), nil
 	}
 	after, err := captureEffectSnapshotResult(ctx, s.Pool, s.Probes, tables, true)
 	if err != nil {
-		return identifierFailedEffects("after-snapshot", err)
+		return identifierFailedEffects("after-snapshot", err), nil
 	}
+	guard := identifierTableGuard(c.before, after)
 	if ready := s.listenerReadyReports(); ready != c.readyReports {
-		return identifierFailedEffects("listener-ready-in-window", fmt.Errorf("%s listener logged %d listener_ready reports inside the window", s.Role, ready-c.readyReports))
+		return identifierFailedEffects("listener-ready-in-window", fmt.Errorf("%s listener logged %d listener_ready reports inside the window", s.Role, ready-c.readyReports)), guard
 	}
 	delta, err := identifierRequestEffectsDelta(c.before, after)
 	if err != nil {
-		return identifierFailedEffects("delta", err)
+		return identifierFailedEffects("delta", err), guard
 	}
 	delta.Endpoints = s.effectEndpoints()
-	return delta
+	return delta, guard
 }
 
 // listenerReadyReports counts the listener_ready reports s's listener has logged.

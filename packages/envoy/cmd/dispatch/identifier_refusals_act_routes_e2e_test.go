@@ -494,7 +494,6 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 		req.Headers = headers
 	}
 	if strings.HasSuffix(pattern, "/definitions") {
-		req.RefusalTables = []string{"word_questions"}
 		stored := actRowDefineUseStored(env.Project)
 		req.AfterWarningWrite, req.AfterBaseWrite = stored, stored
 	}

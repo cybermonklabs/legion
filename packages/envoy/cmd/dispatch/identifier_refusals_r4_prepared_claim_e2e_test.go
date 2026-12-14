@@ -588,6 +588,9 @@ func r4PreparedClaimEffects(t *testing.T, label string, before, after identifier
 			}
 		}
 	}
+	for _, finding := range identifierTableGuard(before, after) {
+		t.Errorf("%s: %s", label, finding)
+	}
 }
 
 // r4PreparedClaimLines are the lines Dispatch logs on a claim route's path: the keyed route's own
