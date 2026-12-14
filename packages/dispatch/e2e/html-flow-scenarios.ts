@@ -28,6 +28,7 @@ import type {} from "../web/src/features/doc/editor";
 import { baseUrl, createPriority, listPriorities, patchPriority } from "./api";
 import { documentEditor, placeCaretIn, selectTextIn } from "./editor";
 import type { DispatchProcess } from "./harness-processes";
+import { watchFrameTexts } from "./live-socket-watch";
 import { pauseClock } from "./page-clock";
 import {
   attachPriorityConsumer,
@@ -2129,6 +2130,30 @@ const ORDERED = new Set([...INTERRUPTIONS, CONSUMER_RECEIPT, CONSUMER_EFFECTS, P
 /** The read `spendPageClock` makes after its jump (`requestRoundTrip` of `e2e/round-trips.ts`). */
 const ROUND_TRIP_READ = "/api/v1/me/state";
 
+/** Whether a frame of the page's live socket is the `priority.updated` of priority `id` that a
+ *  write of `login` appended: the Go server appends one to each write it answers 200
+ *  (`priorityEvent`, `internal/dispatch/api/priorities.go`), and the page reads the priorities
+ *  again on it through a batch timer of its own clock (`BATCH_WINDOW_MS`). */
+function priorityUpdateBy(frame: string, id: string, login: string): boolean {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(frame);
+  } catch {
+    return false;
+  }
+  if (typeof parsed !== "object" || parsed === null) return false;
+  const { type, event } = parsed as {
+    type?: unknown;
+    event?: { type?: unknown; actor?: { id?: unknown }; payload?: { id?: unknown } };
+  };
+  return (
+    type === "event" &&
+    event?.type === "priority.updated" &&
+    event.payload?.id === id &&
+    event.actor?.id === login
+  );
+}
+
 function caretOf(event: RecordedEvent): { from: number; to: number } | undefined {
   const { from, to, selection } = event;
   if (from !== undefined && to !== undefined) return { from, to };
@@ -2486,6 +2511,16 @@ export async function priorityScenario(
         );
     }
   });
+  // The feed starts at the page's own event head (`whoami`), so each such frame is the event of a
+  // write made once the page is open; a jump of the page's clock before a write's event reaches
+  // the page fires none of the read that event schedules.
+  const frames = watchFrameTexts(page);
+  const hear = (login: string, count: number, label: string) =>
+    expect
+      .poll(() => frames.filter((frame) => priorityUpdateBy(frame, priority.id, login)).length, {
+        message: `${label}: the live event of the write never reached the page`,
+      })
+      .toBeGreaterThanOrEqual(count);
   await preparePage(page);
   await page.clock.install();
   await observePriorityDelivery(page, priority.id);
@@ -2753,10 +2788,13 @@ export async function priorityScenario(
         ).toBe(true);
       }
     };
+    let peerWrites = 0;
     const peer = async (text: string, label: string) => {
       firstPeerAt ??= Date.now();
       const from = (await deliveryRecords(page)).length;
       await patchPriority(priority.id, { description: text }, { ...on, login: "bob" });
+      peerWrites += 1;
+      await hear("bob", peerWrites, label);
       evidence.add(label, { text, stored: await stored() });
       if (host) {
         const textWhileWaiting = (await flowEditorSnapshot(editor)).doc;
@@ -2834,6 +2872,11 @@ export async function priorityScenario(
             .poll(() => writes.some((write) => write.text === ownText && write.status === 200))
             .toBe(true);
         const own = (await stored())?.description;
+        await hear(
+          "alice",
+          writes.filter((write) => write.status === 200).length,
+          "own write read back during composition"
+        );
         await page.clock.runFor(MIN_REFETCH_INTERVAL_MS + BATCH_WINDOW_MS);
         if (repaired) await expect.poll(() => observations.at(-1)?.text).toBe(own);
         evidence.add("own write read back during composition", { text: own });
