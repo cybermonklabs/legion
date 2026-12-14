@@ -1489,7 +1489,9 @@ test("a margin on another tab is drawn no further time as its pinned events' rea
   const marker = pinnedItemMarker(eventItemId(pinnedEvent));
   const spies = [
     spyOn(api, "getInbox"),
-    spyOn(api, "getMyState").mockResolvedValue({ "CORE-1": { dismissed: [marker] } }),
+    spyOn(api, "getMyState").mockResolvedValue({
+      "CORE-1": { dismissed: [marker], last_read_seq: 0, pinned: false, seq: 0 },
+    }),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue([]),
   ];

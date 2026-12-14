@@ -481,7 +481,9 @@ test("the second section waits for the first one's frame, then commits inside th
       expect(tasks.posted.map(({ priority }) => priority)).toEqual(["user-blocking"]);
       expect(hold.held().opening?.history, "history committed inside the rows' frame").toBe(false);
       await act(async () => tasks.posted[0]?.run());
-      expect(hold.held().opening?.history, "history committed in a task, before a frame").toBe(false);
+      expect(hold.held().opening?.history, "history committed in a task, before a frame").toBe(
+        false
+      );
       expect(frames.asked(), "the release asked for no frame to commit in").toHaveLength(1);
       await frames.run();
       expect(hold.held().opening?.history).toBe(true);
