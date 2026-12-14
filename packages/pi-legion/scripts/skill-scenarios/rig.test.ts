@@ -3633,14 +3633,14 @@ scored_attempt forward-only head retro-defect 1`,
     const name = "owner-cases-infra6680-h-claude-head-1";
     const id = "0123456789abcdef";
     const dir = path.join(pod, "runs", id);
-    const secret = "NATS_URLS=nats://user:secret@nats.invalid:4222\n";
+    const { url: natsUrl } = natsWithToken();
     for (const session of ["", "sub-owners/INFRA-6680/build", "question"]) {
       mkdirSync(path.join(dir, session, "texts"), { recursive: true });
-      writeFileSync(path.join(dir, session, "pane.env"), secret);
+      writeFileSync(path.join(dir, session, "pane.env"), `NATS_URLS=${natsUrl}\n`);
       for (const text of ["launch-request.json", "launch-answer.json"])
         writeFileSync(
           path.join(dir, session, "texts", text),
-          `{"natsUrls":["${secret.trim()}"]}\n`
+          `{"natsUrls":["${natsUrl}"]}\n`
         );
       writeFileSync(path.join(dir, session, "texts", "world-request.json"), "{}\n");
       writeFileSync(path.join(dir, session, "out.txt"), "exit=0\n");
