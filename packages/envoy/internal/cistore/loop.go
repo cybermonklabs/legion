@@ -300,8 +300,9 @@ func schedule(st cachedRecord, now int64, debounce time.Duration) (scheduleReaso
 		return reasonIdle, 0
 	}
 	if verifyStopped(st, now) {
-		// The settlement episode was given up unanswered (giveUp): the next starts once its
-		// backoff runs out, and after a give-up for good only a change of the record starts one.
+		// The settlement episode was given up unanswered (giveUp, Writer.RetireVerify): the next
+		// starts once its backoff runs out, and after a give-up for good only a change of the
+		// record, a clear of the stop among them (Writer.ClearVerifyStop), starts one.
 		if st.VerifyRetryAt == 0 {
 			return reasonIdle, 0
 		}

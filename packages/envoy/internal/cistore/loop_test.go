@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -1861,56 +1862,89 @@ func TestTheSettlementStateTable(t *testing.T) {
 	// A verify-off holder may have published before it died. A verifying listener renews that
 	// claim with an ID and publishing mark before asking, so a deleted unanswered request can
 	// leave a standing mark without an answer. Reusing its ID after backoff must protect the
-	// published identity even from a verify-off listener during a mixed-setting rollout.
+	// published identity even from a verify-off listener during a mixed-setting rollout. Dispatch's
+	// retirement of the request (Writer.RetireVerify) writes the same stop as the listener's
+	// give-up (stopEpisode), so it keeps the generation, the mark and the derived record's schema
+	// and Ext too.
 	t.Run("verify on, a give-up of a marked claim's request", func(t *testing.T) {
-		for _, verifyOff := range []bool{false, true} {
-			t.Run(fmt.Sprintf("verify-off-recovery=%v", verifyOff), func(t *testing.T) {
-				r := newBridgeRig(t)
-				readyHead(t, r.store)
-				za := testSummarizer(r.store, 0)
-				now := r.fake.Now().UnixMilli()
-				crashed := runStuck(t, func(pub Publisher) { za.pass(pub, logger, now) })
-				claimed, _ := recordRunsStored(t, r.store)
-				b := r.verifyingStore(t)
-				v := &verifyOnRow{r: r, a: r.store, b: b, claimed: claimed, zb: testSummarizer(b, 0), pubB: &recPub{},
-					later: r.fake.Now().Add(time.Minute)}
-				requestB := v.renewedBy(t, logger, b, v.zb, v.pubB, v.later, 0)
-				renewed, _ := recordRunsStored(t, b)
-				if renewed.Claim.ID == "" || !renewed.publishingMarked() {
-					t.Fatalf("the verify-on renewal left claim %+v and mark %+v; want a minted ID that the mark names", renewed.Claim, renewed.Ext.Publishing)
-				}
-				claimID := renewed.Claim.ID
-				if err := r.writer.DoneVerifying(t.Context(), verifyHead, requestB); err != nil {
-					t.Fatalf("delete B's request unanswered: %v", err)
-				}
-				timedOut := v.later.Add(verifyTimeout)
-				r.fake.Set(timedOut)
-				v.zb.pass(v.pubB, logger, timedOut.UnixMilli())
-				stopped, _ := recordRunsStored(t, b)
-				if stopped.Claim != nil || stopped.Generation != claimed.Generation || !stopped.markStands(stopped.Hash()) ||
-					stopped.Ext.Publishing.ClaimID != claimID || stopped.VerifyRetryAt <= timedOut.UnixMilli() || v.pubB.count() != 0 {
-					t.Fatalf("B's give-up left %+v and published %d settlements; want no claim, the generation %d and mark for %s kept, a backoff ahead, and none",
-						stopped, v.pubB.count(), claimed.Generation, claimID)
-				}
-				retry := time.UnixMilli(stopped.VerifyRetryAt)
-				r.fake.Set(retry)
-				v.zb.pass(v.pubB, logger, retry.UnixMilli())
-				next, _ := recordRunsStored(t, b)
-				if next.Claim == nil || next.Generation != claimed.Generation || !next.publishingMarked() || next.Claim.ID != claimID {
-					t.Fatalf("the claim after the backoff is %+v at generation %d (marked %v); want claim %s of generation %d the mark counts for",
-						next.Claim, next.Generation, next.publishingMarked(), claimID, claimed.Generation)
-				}
-				if verifyOff {
-					v.renewedByVerifyOff(t, logger, crashed)
-					return
-				}
-				answer(t, r.writer, asked(t, v.zb), b)
-				v.zb.pass(v.pubB, logger, retry.UnixMilli())
-				if v.pubB.count() != 1 {
-					t.Fatalf("the answer to the next claim's request published %d settlements, want one", v.pubB.count())
-				}
-				v.sameIdentity(t, crashed, v.pubB.last())
-			})
+		for _, retire := range []bool{false, true} {
+			for _, verifyOff := range []bool{false, true} {
+				t.Run(fmt.Sprintf("retired=%v/verify-off-recovery=%v", retire, verifyOff), func(t *testing.T) {
+					r := newBridgeRig(t)
+					readyHead(t, r.store)
+					za := testSummarizer(r.store, 0)
+					now := r.fake.Now().UnixMilli()
+					crashed := runStuck(t, func(pub Publisher) { za.pass(pub, logger, now) })
+					claimed, _ := recordRunsStored(t, r.store)
+					b := r.verifyingStore(t)
+					v := &verifyOnRow{r: r, a: r.store, b: b, claimed: claimed, zb: testSummarizer(b, 0), pubB: &recPub{},
+						later: r.fake.Now().Add(time.Minute)}
+					requestB := v.renewedBy(t, logger, b, v.zb, v.pubB, v.later, 0)
+					renewed, _ := recordRunsStored(t, b)
+					if renewed.Claim.ID == "" || !renewed.publishingMarked() || renewed.Schema != derivedSchema || renewed.Ext.EvidenceSeq == 0 {
+						t.Fatalf("the verify-on renewal left claim %+v, mark %+v, schema %d and Ext %+v; want a minted ID that the mark names on a derived record of schema %d",
+							renewed.Claim, renewed.Ext.Publishing, renewed.Schema, renewed.Ext, derivedSchema)
+					}
+					claimID := renewed.Claim.ID
+					stoppedAt := v.later.Add(verifyTimeout)
+					if retire {
+						request := listedRequest(t, r.writer, requestB)
+						outcome, _, err := r.writer.RetireVerify(t.Context(), request)
+						if err != nil || outcome != RetirementStopped {
+							t.Fatalf("Dispatch's retirement of B's request %+v = %v, %v; want it stopped", request, outcome, err)
+						}
+						stoppedAt = r.fake.Now()
+					} else {
+						if err := r.writer.DoneVerifying(t.Context(), verifyHead, requestB); err != nil {
+							t.Fatalf("delete B's request unanswered: %v", err)
+						}
+						r.fake.Set(stoppedAt)
+						v.zb.pass(v.pubB, logger, stoppedAt.UnixMilli())
+					}
+					stopped, _ := recordRunsStored(t, b)
+					if stopped.Claim != nil || stopped.Generation != claimed.Generation || !stopped.markStands(stopped.Hash()) ||
+						stopped.Ext.Publishing.ClaimID != claimID || stopped.VerifyRetryAt <= stoppedAt.UnixMilli() || v.pubB.count() != 0 ||
+						stopped.Schema != derivedSchema || stopped.Ext.EvidenceSeq != renewed.Ext.EvidenceSeq {
+						t.Fatalf("the stop left %+v and published %d settlements; want no claim, the generation %d and mark for %s kept, a backoff ahead, schema %d and Ext kept, and none",
+							stopped, v.pubB.count(), claimed.Generation, claimID, derivedSchema)
+					}
+					if retire {
+						if err := r.writer.DoneVerifying(t.Context(), verifyHead, requestB); err != nil {
+							t.Fatalf("delete B's retired request: %v", err)
+						}
+						read, err := r.writer.CarriesHead(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
+						if err != nil || !read.Stopped {
+							t.Fatalf("CarriesHead of the retired record = %+v, %v; want it stopped", read, err)
+						}
+						if cleared, err := r.writer.ClearVerifyStop(t.Context(), verifyHead, read.Stop, read.Stream); err != nil || !cleared {
+							t.Fatalf("clear the retired record's stop = %v, %v; want it cleared", cleared, err)
+						}
+						want := stopped
+						want.VerifyStopped, want.VerifyStops, want.VerifyRetryAt = "", 0, 0
+						if after, _ := recordRunsStored(t, b); !reflect.DeepEqual(after, want) {
+							t.Fatalf("the clear of a derived record wrote %+v, want %+v: only the three stop fields cleared, schema %d, Ext and the mark kept", after, want, derivedSchema)
+						}
+					}
+					retry := time.UnixMilli(stopped.VerifyRetryAt)
+					r.fake.Set(retry)
+					v.zb.pass(v.pubB, logger, retry.UnixMilli())
+					next, _ := recordRunsStored(t, b)
+					if next.Claim == nil || next.Generation != claimed.Generation || !next.publishingMarked() || next.Claim.ID != claimID {
+						t.Fatalf("the claim after the backoff is %+v at generation %d (marked %v); want claim %s of generation %d the mark counts for",
+							next.Claim, next.Generation, next.publishingMarked(), claimID, claimed.Generation)
+					}
+					if verifyOff {
+						v.renewedByVerifyOff(t, logger, crashed)
+						return
+					}
+					answer(t, r.writer, asked(t, v.zb), b)
+					v.zb.pass(v.pubB, logger, retry.UnixMilli())
+					if v.pubB.count() != 1 {
+						t.Fatalf("the answer to the next claim's request published %d settlements, want one", v.pubB.count())
+					}
+					v.sameIdentity(t, crashed, v.pubB.last())
+				})
+			}
 		}
 	})
 

@@ -132,24 +132,24 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			// The default logger also carries records unrelated to this setting.
 			slog.Warn("dispatch: unrelated setting warning", "value", value)
 			records := logged.Records()[start:]
+			// Count every record that names the setting before checking its fields, so a second
+			// diagnostic with a wrong level or value fails rather than being skipped.
 			matches := 0
 			for _, record := range records {
 				if !strings.Contains(record.Message, "DISPATCH_REVIEWER_APP_ID") {
 					continue
 				}
-				matchesValue := false
+				matches++
+				var got slog.Value
 				record.Attrs(func(attribute slog.Attr) bool {
-					if attribute.Key == "value" && attribute.Value.Equal(slog.StringValue(value)) {
-						matchesValue = true
+					if attribute.Key == "value" {
+						got = attribute.Value
+						return false
 					}
 					return true
 				})
-				if !matchesValue {
-					continue
-				}
-				matches++
-				if record.Level != slog.LevelWarn {
-					t.Errorf("invalid legacy value %q: log level = %v, want %v", value, record.Level, slog.LevelWarn)
+				if record.Level != slog.LevelWarn || !got.Equal(slog.StringValue(value)) {
+					t.Errorf("invalid legacy value %q: record level = %v, value = %v, want %v and %q", value, record.Level, got, slog.LevelWarn, value)
 				}
 			}
 			if matches != 1 {

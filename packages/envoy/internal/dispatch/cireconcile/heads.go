@@ -28,14 +28,14 @@ const maxPages = 100
 // count, and RecordRuns writes every check run of one head in one compare-and-swap (recordRuns).
 // ReadHead is what the pass asks before it reads a head and after, and CarriesHead answers that
 // read's Carriage alone; ReadMarks is what the pass asks as it begins, to tell the listener it runs
-// beside (Pass). VerifyRequests,
-// MarkVerified and DoneVerifying are the verify loop's answer to a listener holding a settlement
-// until a GitHub read, and ReadRequests and DoneReading its answer to a listener holding a head on
-// a run whose end may be lost or a workflow run waiting for approval (Reconciler.Verify). Asks,
-// EvidenceSeq, RecordAnswer, RecordPartialAnswer, RecordUnreadable and DoneAsking are its answer
-// to a read request of the contract, for a head of any age (Reconciler.ask): the head's evidence
-// record is written by the read answer alone, at the boundary EvidenceSeq read before the read of
-// GitHub began.
+// beside (Pass). VerifyRequests, MarkVerified and DoneVerifying answer a listener holding a
+// settlement until a GitHub read. RetireVerify stops an obsolete request's episode without
+// answering it, and ClearVerifyStop restores a stopped head proved current after a whole read.
+// ReadRequests and DoneReading answer a listener holding a head on a run whose end may be lost or
+// a workflow run waiting for approval (Reconciler.Verify). Asks, EvidenceSeq, RecordAnswer,
+// RecordPartialAnswer, RecordUnreadable and DoneAsking are its answer to a read request of the
+// contract, for a head of any age (Reconciler.ask): the head's evidence record is written by the
+// read answer alone, at the boundary EvidenceSeq read before the read of GitHub began.
 type Writer interface {
 	RecordRuns(context.Context, []contracts.CIObservation) (bool, error)
 	RecordSuite(context.Context, contracts.CIObservation) (bool, error)
@@ -46,6 +46,8 @@ type Writer interface {
 	VerifyRequests(context.Context) ([]contracts.CIVerifyRequest, error)
 	MarkVerified(context.Context, contracts.CIHead, uint64, int64) (bool, error)
 	DoneVerifying(context.Context, contracts.CIHead, uint64) error
+	RetireVerify(context.Context, contracts.CIVerifyRequest) (cistore.Retirement, uint64, error)
+	ClearVerifyStop(context.Context, contracts.CIHead, cistore.VerifyStop, int64) (bool, error)
 	ReadRequests(context.Context) ([]contracts.CIReadRequest, error)
 	DoneReading(context.Context, contracts.CIHead, uint64) error
 	Asks(context.Context) ([]askedRead, error)
@@ -56,19 +58,29 @@ type Writer interface {
 	DoneAsking(context.Context, cievidence.Head, uint64) error
 }
 
-// headRecord and bucketMarks are what the Writer's ReadHead and ReadMarks answer (cistore's
-// HeadRecord and Marks). These boundary aliases keep cistore's package import in heads.go beside
-// Writer, so pass.go and start.go stay inside the boundary linter's allow list
-// (packages/envoy/.golangci-boundaries.yml) without widening it.
+// headRecord, bucketMarks and headCarriage are what the Writer's ReadHead, ReadMarks and
+// CarriesHead answer (cistore's HeadRecord, Marks and Carriage), and the two functions below read
+// cistore's retirement outcomes and stream refusal. These boundary helpers keep cistore's package
+// import in heads.go beside Writer, so pass.go, start.go and verify.go stay inside the boundary
+// linter's allow list (packages/envoy/.golangci-boundaries.yml) without widening it.
 type (
-	headRecord  = cistore.HeadRecord
-	bucketMarks = cistore.Marks
+	headRecord   = cistore.HeadRecord
+	bucketMarks  = cistore.Marks
+	headCarriage = cistore.Carriage
 )
 
 // askedRead is a read request of the contract (cievidence.ReadRequest, at cievidence.AskKey) as the
 // CI store lists it, with the revision it holds it at, which its answer deletes it at
 // (Writer.DoneAsking).
 type askedRead = cistore.AskedRead
+
+func retirementEndsEpisode(outcome cistore.Retirement) bool {
+	return outcome == cistore.RetirementStopped || outcome == cistore.RetirementEnded
+}
+
+func streamChanged(err error) bool {
+	return cistore.IsStreamChanged(err)
+}
 
 // object is one GitHub check run, check suite or commit status as its listing answers it, the
 // shape contracts.GithubCIObservation or contracts.GithubStatusObservation maps.
