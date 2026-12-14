@@ -35,6 +35,9 @@ run_case() {
   mv "$repository/packages/envoy-client/client.go.txt" "$repository/packages/envoy-client/client.go"
   if [ "$name" = repeated-scalar ]; then
     cp "$fixtures/repeated-scalar.ts.txt" "$repository/packages/dispatch/web/src/client.ts"
+  elif [ "$name" = outside-packages ]; then
+    mkdir -p "$repository/tools/client"
+    mv "$repository/packages/envoy-client/client.go" "$repository/tools/client/client.go"
   fi
   mkdir -p "$repository/packages/dispatch/e2e/acceptance" "$repository/packages/contracts/scripts"
   cp "$script_dir/query-census.sh" "$script_dir/lib.sh" "$repository/packages/dispatch/e2e/acceptance/"
@@ -55,7 +58,7 @@ run_case() {
     "$(is "$(grep -Ec '^command [1-4] found 1 files$' <<<"$output" || true)" 4)"
   check "$name: no skipped check" "$(is "$(grep -c '^SKIP' <<<"$output" || true)" 0)"
   case "$name" in
-    pass)
+    pass | outside-packages)
       expected="PASS: census at $commit: each of the 2 files the four commands found (command 1: 1, command 2: 1, command 3: 1, command 4: 1) is named by a row of the 2 rows of the table, and the 1 rows that send a key more than once send only keys the committed OpenAPI document declares lists on the routes they name (1 keys on routes)"
       ;;
     missing-client)
@@ -77,6 +80,7 @@ run_case() {
 }
 
 run_case pass 0
+run_case outside-packages 0
 run_case missing-client 1
 run_case repeated-scalar 1
-summary "query-census.sh: complete census, missing client and repeated scalar"
+summary "query-census.sh: complete census, a client outside packages/, missing client and repeated scalar"

@@ -39,10 +39,11 @@
 # table there whose header row is `| Client | Site | Where the query goes | Sends a key twice? |`,
 # and each row under that header has those four cells, none holding a `|`. Of each row it reads:
 #
-#   - Site: each backticked span starting `packages/` names a file by its repository path, cut at
-#     its first `:` (`packages/x/y.ts:110-122` names packages/x/y.ts). A row may name several files
-#     and a file may be named by several rows; a row whose Site names no such span (a summary row)
-#     names no file.
+#   - Site: each backticked span that, cut at its first `:`, is a relative repository path of two or
+#     more segments names that file (`packages/x/y.ts:110-122` names packages/x/y.ts), wherever it
+#     lives, since the third command searches every Go file outside the server. A row may name
+#     several files and a file may be named by several rows; a row whose Site names no such span (a
+#     summary row) names no file.
 #   - Sends a key twice?: a cell that starts with the word `No` (after any `*` or `_` of emphasis)
 #     says the row's client sends no key the contract declares one value more than once. Any other
 #     cell says it sends keys more than once, and each backticked span in it is one of those keys,
@@ -412,7 +413,7 @@ for index in "${!rows[@]}"; do
 
   spans_of "$site"
   for span in "${spans[@]}"; do
-    if [[ "$span" == packages/* ]]; then
+    if [[ "${span%%:*}" =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+$ ]]; then
       named[${span%%:*}]=1
     fi
   done
