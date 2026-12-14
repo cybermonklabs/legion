@@ -252,8 +252,9 @@ func (o closedBootObservation) lockCauses() (failed, unknown []string) {
 }
 
 // releaseCauses judges closed-set-boot-release. A sample less than raceSampleBound after the last
-// record decides nothing unless it is the first post-health sample.
-func (o closedBootObservation) releaseCauses() (failed, unknown []string) {
+// record decides nothing unless it is the first post-health sample. absent holds the causes that
+// only withhold a PASS (withAbsent).
+func (o closedBootObservation) releaseCauses() (failed, unknown, absent []string) {
 	post := o.postHealth()
 	unknown = closedSampleGaps(o.Samples, o.FirstStatement, post)
 	if o.LastRecord.IsZero() {
@@ -280,44 +281,58 @@ func (o closedBootObservation) releaseCauses() (failed, unknown []string) {
 	} else if !o.RecordedBootServed {
 		unknown = append(unknown, "the boot on the fully recorded database did not reach health 200")
 	}
-	if o.RecordedBootVersionStatements == 0 && len(failed) == 0 {
-		unknown = append(unknown, "the boot on the fully recorded database has no version-table statement in its record")
+	if o.RecordedBootVersionStatements == 0 {
+		absent = append(absent, "the boot on the fully recorded database has no version-table statement in its record")
 	}
-	return failed, unknown
+	return failed, unknown, absent
 }
 
-// closedIdleCauses judges closed-set-idle-retry. A sampled ungranted 8330002 fails it; otherwise no
-// refused try leaves it UNKNOWN, as does either root fact being false. Without a failure, a
-// version-table insert of unknown file in its windows, or no predecessor 0061 record to start its
-// after-record clause, also leaves it UNKNOWN: neither may hide a cause the samples or records show.
-func closedIdleCauses(refused, waiting, busy, changes, unnamed int, complete, tableCorrect, prefixCompatible, oldRecorded bool) (failed, unknown []string) {
-	if waiting > 0 {
+// closedIdleFacts are closed-set-idle-retry's observations: explicit migrate's refused tries,
+// sampled waits on 8330002, busy samples between tries, 0061 statements and unknown-file version
+// inserts in its windows, whether the processes completed, the held index's table and state,
+// whether explicit migrate reached its 8330002 attempt, whether the predecessor recorded 0061, and
+// whether the in-progress index was removed during the hold.
+type closedIdleFacts struct {
+	Refused, Waiting, Busy, Changes, Unnamed                            int
+	Complete, TableCorrect, PrefixCompatible, OldRecorded, IndexRemoved bool
+}
+
+// closedIdleCauses judges closed-set-idle-retry. A sampled ungranted 8330002, an open statement
+// between tries, 0061 work, or the removal of the in-progress index fails it; no refused try, or
+// either root fact being false, leaves it UNKNOWN. absent holds the causes that only withhold a
+// PASS (withAbsent): a version-table insert of unknown file in its windows, no predecessor 0061
+// record to start its after-record clause, and processes that did not complete.
+func closedIdleCauses(f closedIdleFacts) (failed, unknown, absent []string) {
+	if f.Waiting > 0 {
 		failed = append(failed, "a sample during the held old build shows explicit migrate's ungranted 8330002")
-	} else if refused == 0 {
+	} else if f.Refused == 0 {
 		unknown = append(unknown, "explicit migrate recorded no refused try of 8330002 during the hold")
 	}
-	if busy > 0 {
+	if f.Busy > 0 {
 		failed = append(failed, "explicit migrate keeps an open statement or transaction between tries")
 	}
-	if changes > 0 {
+	if f.Changes > 0 {
 		failed = append(failed, "explicit migrate sends 0061 build, cleanup or version work during the old build or after finding 0061 recorded")
 	}
-	if unnamed > 0 && len(failed) == 0 {
-		unknown = append(unknown, "explicit migrate sends a version-table insert of unknown file during the old build or after its 0061 record")
+	if f.IndexRemoved {
+		failed = append(failed, "the in-progress INVALID 0061 index was removed during the hold")
 	}
-	if !oldRecorded && len(failed) == 0 {
-		unknown = append(unknown, "the predecessor's record shows no committed 0061 version record")
-	}
-	if !tableCorrect {
+	if !f.TableCorrect {
 		unknown = append(unknown, "the held 0061 index is not an in-progress index on oauth_access_tokens")
 	}
-	if !prefixCompatible {
+	if !f.PrefixCompatible {
 		unknown = append(unknown, "explicit migrate did not reach its 8330002 attempt during the hold")
 	}
-	if !complete && len(failed) == 0 {
-		unknown = append(unknown, "the processes did not complete the observation")
+	if f.Unnamed > 0 {
+		absent = append(absent, "explicit migrate sends a version-table insert of unknown file during the old build or after its 0061 record")
 	}
-	return failed, unknown
+	if !f.OldRecorded {
+		absent = append(absent, "the predecessor's record shows no committed 0061 version record")
+	}
+	if !f.Complete {
+		absent = append(absent, "the processes did not complete the observation")
+	}
+	return failed, unknown, absent
 }
 
 // runnerLockOrderCauses judges runner-lock-order: a sample in which a backend whose last statement
@@ -419,9 +434,9 @@ func TestClosedBootSamplesRequireCoverageAndSeparateReleaseGrace(t *testing.T) {
 				failed, unknown := o.lockCauses()
 				t.Errorf("closed-set-boot-lock = %s, want %s; failed %q unknown %q", got, c.lock, failed, unknown)
 			}
-			if got := raceVerdict(o.releaseCauses()); got != c.release {
-				failed, unknown := o.releaseCauses()
-				t.Errorf("closed-set-boot-release = %s, want %s; failed %q unknown %q", got, c.release, failed, unknown)
+			failed, unknown, absent := o.releaseCauses()
+			if got := raceVerdict(failed, withAbsent(failed, unknown, absent)); got != c.release {
+				t.Errorf("closed-set-boot-release = %s, want %s; failed %q unknown %q absent %q", got, c.release, failed, unknown, absent)
 			}
 		})
 	}
@@ -468,29 +483,32 @@ func TestRunnerLockOrderReadsOnlyRunnerBRetrySamples(t *testing.T) {
 
 func TestClosedIdleRetryRequiresARefusedTryAndRejectsABlockingHold(t *testing.T) {
 	t.Parallel()
+	idle := closedIdleFacts{Refused: 2, Complete: true, TableCorrect: true, PrefixCompatible: true, OldRecorded: true}
 	for _, c := range []struct {
-		name                                          string
-		refused, waiting, busy, changes, unnamed      int
-		complete, tableCorrect, prefixReady, recorded bool
-		want                                          auditStatus
+		name   string
+		change func(*closedIdleFacts)
+		want   auditStatus
 	}{
-		{"idle retries", 2, 0, 0, 0, 0, true, true, true, true, auditPass},
-		{"blocking hold", 0, 1, 0, 0, 0, false, true, true, true, auditFail},
-		{"no refused try", 0, 0, 0, 0, 0, true, true, true, true, auditUnknown},
-		{"open transaction between tries", 1, 0, 1, 0, 0, true, true, true, true, auditFail},
-		{"cleanup during the old build", 1, 0, 0, 1, 0, true, true, true, true, auditFail},
-		{"version insert of unknown file", 2, 0, 0, 0, 1, true, true, true, true, auditUnknown},
-		{"no predecessor 0061 record", 2, 0, 0, 0, 0, true, true, true, false, auditUnknown},
-		{"blocking hold, no predecessor 0061 record", 0, 1, 0, 0, 0, true, true, true, false, auditFail},
-		{"a cleanup beside a version insert of unknown file", 1, 0, 0, 1, 1, true, true, true, true, auditFail},
-		{"process failure alone", 1, 0, 0, 0, 0, false, true, true, true, auditUnknown},
-		{"wrong held table", 1, 1, 0, 0, 0, true, false, true, true, auditUnknown},
-		{"prefix blocked", 1, 0, 0, 0, 0, true, true, false, true, auditUnknown},
+		{"idle retries", func(*closedIdleFacts) {}, auditPass},
+		{"blocking hold", func(f *closedIdleFacts) { f.Refused, f.Waiting, f.Complete = 0, 1, false }, auditFail},
+		{"no refused try", func(f *closedIdleFacts) { f.Refused = 0 }, auditUnknown},
+		{"open transaction between tries", func(f *closedIdleFacts) { f.Busy = 1 }, auditFail},
+		{"cleanup during the old build", func(f *closedIdleFacts) { f.Changes = 1 }, auditFail},
+		{"version insert of unknown file", func(f *closedIdleFacts) { f.Unnamed = 1 }, auditUnknown},
+		{"no predecessor 0061 record", func(f *closedIdleFacts) { f.OldRecorded = false }, auditUnknown},
+		{"blocking hold, no predecessor 0061 record", func(f *closedIdleFacts) { f.Refused, f.Waiting, f.OldRecorded = 0, 1, false }, auditFail},
+		{"a cleanup beside a version insert of unknown file", func(f *closedIdleFacts) { f.Changes, f.Unnamed = 1, 1 }, auditFail},
+		{"in-progress index removed, no predecessor 0061 record", func(f *closedIdleFacts) { f.IndexRemoved, f.OldRecorded = true, false }, auditFail},
+		{"process failure alone", func(f *closedIdleFacts) { f.Complete = false }, auditUnknown},
+		{"wrong held table", func(f *closedIdleFacts) { f.Waiting, f.TableCorrect = 1, false }, auditUnknown},
+		{"prefix blocked", func(f *closedIdleFacts) { f.PrefixCompatible = false }, auditUnknown},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			failed, unknown := closedIdleCauses(c.refused, c.waiting, c.busy, c.changes, c.unnamed, c.complete, c.tableCorrect, c.prefixReady, c.recorded)
-			if got := raceVerdict(failed, unknown); got != c.want {
-				t.Errorf("closed-set-idle-retry = %s, want %s; failed %q unknown %q", got, c.want, failed, unknown)
+			f := idle
+			c.change(&f)
+			failed, unknown, absent := closedIdleCauses(f)
+			if got := raceVerdict(failed, withAbsent(failed, unknown, absent)); got != c.want {
+				t.Errorf("closed-set-idle-retry = %s, want %s; failed %q unknown %q absent %q", got, c.want, failed, unknown, absent)
 			}
 		})
 	}

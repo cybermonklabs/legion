@@ -97,10 +97,11 @@ func runClosedBuilderOrder(t *testing.T, module, binary string, prior mixedPrede
 			read := !record.IsZero() && closedRead61After(second, record)
 			found = &read
 		}
-		failed, unknown, summary := closedExclusionCauses(first, second, completed, found)
+		failed, unknown, absent, summary := closedExclusionCauses(first, second, completed, found)
 		if !builder.Build {
 			unknown = append(unknown, "no progress row of the first builder's held 0061 build")
 		}
+		unknown = withAbsent(failed, unknown, absent)
 		exclusion = raceVerdict(failed, unknown)
 		observed["exclusion"] = summary
 		judgeObservation(e, "closed-set-builder-exclusion", order, "the second builder's complete statement record holds no 0061 build, cleanup or version statement while the first builder's held 0061 build is active; in the explicit-first order the predecessor then reads 0061 recorded", failed, unknown, observed)
@@ -146,14 +147,13 @@ func runClosedBuilderOrder(t *testing.T, module, binary string, prior mixedPrede
 		unnamed += closedUnnamedRecords(second, oldRecord, time.Time{})
 	}
 	tableCorrect := held.Table == indexes[0].table && indexes[0].table == "oauth_access_tokens" && held.Invalid
-	failed, unknown := closedIdleCauses(refused, waiting, busy, changes, unnamed, completed, tableCorrect, reached, !oldRecord.IsZero())
-	if held.OID != heldAtEnd.OID {
-		failed = append(failed, "the in-progress INVALID 0061 index was removed during the hold")
-	}
+	failed, unknown, absent := closedIdleCauses(closedIdleFacts{Refused: refused, Waiting: waiting, Busy: busy, Changes: changes, Unnamed: unnamed,
+		Complete: completed, TableCorrect: tableCorrect, PrefixCompatible: reached, OldRecorded: !oldRecord.IsZero(), IndexRemoved: held.OID != heldAtEnd.OID})
 	unknown = append(unknown, closedSampleGaps(samples, start, holdEnd)...)
 	if !builder.Build {
 		unknown = append(unknown, "no progress row of the predecessor's held 0061 build")
 	}
+	unknown = withAbsent(failed, unknown, absent)
 	observed["idle_retry"] = map[string]any{"refused_tries_during_hold": refused, "waiting_8330002_samples": waiting, "busy_between_tries_samples": busy,
 		"explicit_blocked_by_predecessor_samples": blocked, "explicit_0061_statements_during_hold_or_after_old_record": changes,
 		"explicit_version_inserts_of_unknown_file_during_hold_or_after_old_record": unnamed, "old_0061_record": oldRecord,

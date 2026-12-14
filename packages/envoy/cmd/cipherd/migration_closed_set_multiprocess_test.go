@@ -321,8 +321,8 @@ func runClosedSetBootLock(t *testing.T, module, binary string, e *auditEvidence,
 		judgeObservation(e, "closed-set-boot-lock", "held-head-boot", "from the boot's first 0061/0062 build or cleanup statement through the first sample after its health 200, samples at most 100 ms apart, at least one during a held build with its progress row, each sample during such a statement showing the boot's granted 8330002 and no granted 8330001", failed, unknown, observed)
 	}
 	if selected["closed-set-boot-release"] {
-		failed, unknown := o.releaseCauses()
-		judgeObservation(e, "closed-set-boot-release", "held-head-boot-and-recorded-boot", "each sample at least 100 ms after the boot's last 0061/0062 version record, and the first sample after its health 200, shows no head-boot backend holding granted 8330002; the next boot on the fully recorded database, whose record holds its version-table statements, sends no advisory-lock statement on 8330002 in any form", failed, unknown, observed)
+		failed, unknown, absent := o.releaseCauses()
+		judgeObservation(e, "closed-set-boot-release", "held-head-boot-and-recorded-boot", "each sample at least 100 ms after the boot's last 0061/0062 version record, and the first sample after its health 200, shows no head-boot backend holding granted 8330002; the next boot on the fully recorded database, whose record holds its version-table statements, sends no advisory-lock statement on 8330002 in any form", failed, withAbsent(failed, unknown, absent), observed)
 	}
 }
 
@@ -347,11 +347,11 @@ func runClosedSetRecheck(t *testing.T, module, binary string, e *auditEvidence) 
 	health := closedHealth(t, boot)
 	stopClosedBoot(t, boot)
 	explicitStatements, bootStatements := closedStatements(explicitCapture, indexes), closedStatements(bootCapture, indexes)
-	failed, unknown, summary := closedRecheckCauses(explicitStatements, bootStatements, exit == 0 && !health.IsZero())
+	failed, unknown, absent, summary := closedRecheckCauses(explicitStatements, bootStatements, exit == 0 && !health.IsZero())
 	if !builder.Build {
 		unknown = append(unknown, "no progress row of explicit migrate's held 0061 build")
 	}
-	judgeObservation(e, "closed-set-recheck", "explicit-records-while-head-boot-waits", "the head boot's statement record shows a refused try of 8330002 while explicit migrate holds it around its held 0061 build, no 0061 build, cleanup or version statement during that hold, explicit's 0061 record before its unlock, and no head-boot 0061 statement after that record", failed, unknown,
+	judgeObservation(e, "closed-set-recheck", "explicit-records-while-head-boot-waits", "the head boot's statement record shows a refused try of 8330002 while explicit migrate holds it around its held 0061 build, no 0061 build, cleanup or version statement during that hold, explicit's 0061 record before its unlock, and no head-boot 0061 statement after that record", failed, withAbsent(failed, unknown, absent),
 		map[string]any{"explicit_progress": builder, "explicit_statements": explicitStatements, "boot_statements": bootStatements, "recheck": summary, "migrate_exit": exit, "boot_health_200_at": health})
 }
 

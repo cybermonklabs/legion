@@ -599,6 +599,16 @@ func raceVerdict(failed, unknown []string) auditStatus {
 	return auditPass
 }
 
+// withAbsent adds absent, the causes that only withhold a PASS because the run left a piece of
+// evidence missing, to unknown once every failure of the property is in failed: unlike an unjudged
+// part of the scenario, a missing piece of evidence never hides a failure the run did show.
+func withAbsent(failed, unknown, absent []string) []string {
+	if len(failed) > 0 {
+		return unknown
+	}
+	return append(unknown, absent...)
+}
+
 // judgeObservation records property's raceVerdict, with the failed and unjudged parts in the
 // observation.
 func judgeObservation(e *auditEvidence, property auditProperty, caseName, expected string, failed, unknown []string, observed map[string]any) {

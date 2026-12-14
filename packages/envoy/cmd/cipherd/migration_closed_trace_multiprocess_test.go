@@ -281,8 +281,8 @@ func closedMixedHold(statements []closedStatement, version int) (acquired, relea
 }
 
 // closedRecheckCauses judges closed-set-recheck from explicit migrate's and the head boot's
-// statement records alone.
-func closedRecheckCauses(explicit, boot []closedStatement, completed bool) (failed, unknown []string, summary map[string]any) {
+// statement records alone. absent holds the causes that only withhold a PASS (withAbsent).
+func closedRecheckCauses(explicit, boot []closedStatement, completed bool) (failed, unknown, absent []string, summary map[string]any) {
 	acquired, released := closedMixedHold(explicit, 61)
 	_, _, record := closedBuildWindow(explicit, 61)
 	refused := closedRefused(boot, acquired, released)
@@ -308,13 +308,13 @@ func closedRecheckCauses(explicit, boot []closedStatement, completed bool) (fail
 	if refused == 0 {
 		unknown = append(unknown, "the head boot's record shows no refused try of 8330002 while explicit migrate holds it")
 	}
-	if unnamed > 0 && len(failed) == 0 {
-		unknown = append(unknown, "the head boot sends a version-table insert of unknown file while explicit migrate holds 8330002 or after its 0061 record")
+	if unnamed > 0 {
+		absent = append(absent, "the head boot sends a version-table insert of unknown file while explicit migrate holds 8330002 or after its 0061 record")
 	}
-	if !completed && len(failed) == 0 {
-		unknown = append(unknown, "the processes did not complete the observation")
+	if !completed {
+		absent = append(absent, "the processes did not complete the observation")
 	}
-	return failed, unknown, map[string]any{"explicit_holds_8330002_from": acquired, "explicit_releases_8330002_at": released, "explicit_0061_record_at": record,
+	return failed, unknown, absent, map[string]any{"explicit_holds_8330002_from": acquired, "explicit_releases_8330002_at": released, "explicit_0061_record_at": record,
 		"boot_refused_tries_during_hold": refused, "boot_0061_statements_during_hold": during, "boot_0061_statements_after_record": after,
 		"boot_version_inserts_of_unknown_file": unnamed}
 }
@@ -322,8 +322,9 @@ func closedRecheckCauses(explicit, boot []closedStatement, completed bool) (fail
 // closedExclusionCauses judges one start order of closed-set-builder-exclusion: the second
 // builder's 0061 statements while the first builder's 0061 build runs, and, once that build ends,
 // whether the second finds 0061 recorded. found is the second builder's read of a 0061 record
-// after the first recorded it, or nil where that order does not read it.
-func closedExclusionCauses(first, second []closedStatement, completed bool, found *bool) (failed, unknown []string, summary map[string]any) {
+// after the first recorded it, or nil where that order does not read it. absent holds the causes
+// that only withhold a PASS (withAbsent).
+func closedExclusionCauses(first, second []closedStatement, completed bool, found *bool) (failed, unknown, absent []string, summary map[string]any) {
 	start, end, record := closedBuildWindow(first, 61)
 	overlap, unnamed := 0, 0
 	if !start.IsZero() {
@@ -333,20 +334,18 @@ func closedExclusionCauses(first, second []closedStatement, completed bool, foun
 	if overlap > 0 {
 		failed = append(failed, "a builder sends a 0061 build, cleanup or version statement while the other builder's 0061 build is active")
 	}
-	if unnamed > 0 && len(failed) == 0 {
-		unknown = append(unknown, "a builder sends a version-table insert of unknown file while the other builder's 0061 build is active")
+	if unnamed > 0 {
+		absent = append(absent, "a builder sends a version-table insert of unknown file while the other builder's 0061 build is active")
 	}
 	if start.IsZero() || end.IsZero() {
 		unknown = append(unknown, "the first builder's record shows no complete 0061 build")
 	}
-	if len(failed) == 0 {
-		if record.IsZero() || !completed {
-			unknown = append(unknown, "the builders did not complete the recorded-file witness")
-		} else if found != nil && !*found {
-			unknown = append(unknown, "the second builder's record shows no read of the recorded 0061")
-		}
+	if record.IsZero() || !completed {
+		absent = append(absent, "the builders did not complete the recorded-file witness")
+	} else if found != nil && !*found {
+		absent = append(absent, "the second builder's record shows no read of the recorded 0061")
 	}
-	return failed, unknown, map[string]any{"first_0061_build_start": start, "first_0061_build_end": end, "first_0061_record": record, "second_0061_statements_during_build": overlap,
+	return failed, unknown, absent, map[string]any{"first_0061_build_start": start, "first_0061_build_end": end, "first_0061_record": record, "second_0061_statements_during_build": overlap,
 		"second_version_inserts_of_unknown_file_during_build": unnamed}
 }
 
@@ -530,9 +529,9 @@ func TestClosedRecheckIsDecidedByTheBootsStatementRecord(t *testing.T) {
 		{"version insert of unknown file after the record", explicit, []closedStatement{wait, {Conn: 2, UnnamedRecord: true, Start: tick(120)}}, true, auditUnknown},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			failed, unknown, _ := closedRecheckCauses(c.explicit, c.boot, c.done)
-			if got := raceVerdict(failed, unknown); got != c.want {
-				t.Errorf("closed-set-recheck = %s, want %s; failed %q unknown %q", got, c.want, failed, unknown)
+			failed, unknown, absent, _ := closedRecheckCauses(c.explicit, c.boot, c.done)
+			if got := raceVerdict(failed, withAbsent(failed, unknown, absent)); got != c.want {
+				t.Errorf("closed-set-recheck = %s, want %s; failed %q unknown %q absent %q", got, c.want, failed, unknown, absent)
 			}
 		})
 	}
@@ -566,9 +565,9 @@ func TestClosedExclusionIsDecidedByTheSecondBuildersStatementRecord(t *testing.T
 		{"version insert of unknown file after the first build", []closedStatement{{UnnamedRecord: true, Start: tick(150)}}, true, &yes, auditPass},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			failed, unknown, _ := closedExclusionCauses(first, c.second, c.done, c.found)
-			if got := raceVerdict(failed, unknown); got != c.want {
-				t.Errorf("closed-set-builder-exclusion = %s, want %s; failed %q unknown %q", got, c.want, failed, unknown)
+			failed, unknown, absent, _ := closedExclusionCauses(first, c.second, c.done, c.found)
+			if got := raceVerdict(failed, withAbsent(failed, unknown, absent)); got != c.want {
+				t.Errorf("closed-set-builder-exclusion = %s, want %s; failed %q unknown %q absent %q", got, c.want, failed, unknown, absent)
 			}
 		})
 	}
