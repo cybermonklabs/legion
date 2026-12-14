@@ -954,13 +954,13 @@ The ci configuration reuses a test result whose action inputs match.
 The Go, shell and Bun test macros add `external` to every `no-sandbox` or `requires-network` target, so those tests execute on every invocation.
 This also covers the network-only image-package check, both moves-tool suites, the sessions Bun suite and envoy-client's long suite, whose remote dependencies are not represented by the sandbox.
 `.github/actions/bazel-test` supplies `LEGION_TEST_RUNTIME_ID`, and `.bazelrc` passes it through `--test_env`, so the job's runtime identity is an input of every test action the ci configuration runs.
-Each caller passes its `job.workflow_file_path` through the required `workflow` input, so the file is the one GitHub says defines the calling job, also in a step copied from another workflow.
-The action refuses a missing or empty workflow file, then hashes that file plus `.github/ci-images.yaml` and `.github/ci-tools.yaml`, which contain the service images' immutable digests and runtime-tool versions.
+The identity is the hash of `.github/ci-images.yaml` and `.github/ci-tools.yaml`, which contain the service images' immutable digests and runtime-tool versions.
 Thus changing a service image, even at the same connection address, changes the test action key.
-Editing a workflow changes the runtime identity only for jobs that call the action from that file; changes to the central image/tool pins change it for every caller.
+The calling workflow file is not part of it: a workflow edit changes a test's key only through an input of that test (the file in its data, a `--test_env` value, a pin of those two files).
+A change to either pin file changes the identity of every caller.
 The identity includes no run id or service container id that changes on every run.
 Linked NATS server code and its version are already Go dependencies in the test action key.
-Job-managed NATS services use the image digest in the workflow hash.
+A job-managed NATS service's image is a digest its workflow names, which this identity does not hold, so the tests of such a service stay `external`.
 Tests that install or reach a standalone server outside those declared inputs remain `external`; no installed server is run or silently substituted while forming the key.
 The service addresses, normal test environment, flags, sources, dependencies and declared data are Bazel inputs too.
 These inputs invalidate a result when a pin changes.
@@ -1146,7 +1146,7 @@ bazel-remote's private process log is not printed or uploaded, since its lines n
 The cache is the pinned `bazel-remote` row for the runner's architecture, fetched by `.github/scripts/ci-tools.sh`.
 It listens on loopback, keeps each blob Bazel writes in its own directory, and queues the blob for the bucket; 16 uploaders send the queue to S3 over HTTPS in the background.
 Its check of an action result's outputs stays on (its default; no `--disable_grpc_ac_deps_check`): it answers a lookup with a result only when every output blob the result names is in its directory or the bucket, so a result whose outputs did not all upload is a miss.
-Bazel gets `--remote_upload_local_results=true`, a 10-second timeout, one retry with at most a one-second delay, and the failure circuit breaker: once at least 10 remote calls were made in 60 seconds and more than 10 percent of them failed, Bazel rejects every later remote call of the command.
+Bazel gets `--remote_upload_local_results=true`, a 120-second timeout for each remote call (the read of one blob is one call), three retries with at most a one-second delay, and the failure circuit breaker: once at least 10 remote calls were made in 60 seconds and more than 10 percent of them failed, Bazel rejects every later remote call of the command.
 
 A failing cache does not always leave a job to run its actions on the runner.
 A lookup that misses or fails runs the action on the runner (`RemoteSpawnCache.lookup`).

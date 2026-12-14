@@ -6,7 +6,7 @@ load("//bazel/sh:defs.bzl", "job_steps_test")
 # request that source unit whole before measured placement.
 # Native callers retain the same declarations without attaching prepared targets to execution.
 # Each data list holds local actions, scripts, their imported modules and their own file reads.
-# Each bazel-test caller declares its own workflow here for the runtime identity it hashes.
+# Each bazel-test caller declares its own workflow here, so an edit to it reaches its _steps target.
 # The test (bazel/sh/job-steps.sh) checks each file: an action parses and names files that exist,
 # a shell script passes bash -n, and a Python script compiles.
 #

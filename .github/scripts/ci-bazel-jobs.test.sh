@@ -64,7 +64,7 @@
 #                              no node_modules and reads none of them. bazel-diff's
 #                              answers (bazel/testdata/f1) for a go.sum change and a
 #                              MODULE.bazel.lock change name each Go test target that reads them.
-#   pin-inputs                 .bazelversion and .bazelrc are inputs of every test target,
+#   pin-inputs                 .bazelversion is an input of every test target,
 #                              .bun-version of every Bun test target; each of the pins only shell
 #                              steps read is an input of a target of the units of each job whose
 #                              step files name it (its _steps target among them, which starts it
@@ -343,6 +343,9 @@ TOKEN = re.compile(r"[A-Za-z0-9_.@%+/-]+")
 OWN_DIRECTORY = re.compile(
     r"\$\{\{\s*github\.action_path\s*\}\}|\$\{GITHUB_ACTION_PATH\}|\$GITHUB_ACTION_PATH\b|\$\{script_dir\}|\$script_dir\b"
 )
+# A path under a directory outside the checkout: the runner's home (setup-bazel writes
+# $HOME/.bazelrc, which is not the checkout's .bazelrc), its temporary directories.
+OUTSIDE_CHECKOUT = re.compile(r"(?:\$\{?(?:HOME|RUNNER_TEMP|TMPDIR|TEST_TMPDIR)\}?|~)/[A-Za-z0-9_.@%+/-]*")
 
 
 def named_paths(text, directory=None, working_dir=None):
@@ -353,9 +356,10 @@ def named_paths(text, directory=None, working_dir=None):
     packages/envoy/internal/dispatch/pmdoc names packages/envoy/internal/dispatch/pmdoc/gen/differential.sh).
     Any other path-like word names the longest end of it, cut at a slash, that git tracks (so
     ../../.github/scripts/x.py names .github/scripts/x.py), and a tracked dot-file at the root
-    named alone names itself."""
+    named alone names itself; a path under a directory outside the checkout names nothing."""
     if directory is not None:
         text = OWN_DIRECTORY.sub(lambda _: directory, text)
+    text = OUTSIDE_CHECKOUT.sub(" ", text)
     tracked_files = tracked()
     found = set()
     for match in TOKEN.finditer(text):
@@ -764,7 +768,7 @@ def pin_inputs():
     _, _, modelled = ci_context()
     units_by_job = ci_units()
     native = ci_native()
-    held_by([".bazelversion", ".bazelrc"], "tests(//...)", "every test target")
+    held_by([".bazelversion"], "tests(//...)", "every test target")
     if bun_targets() is not None:
         held_by([".bun-version"], BUN_TARGETS, "every Bun test target")
     # Each pin's holders among the targets of every unit of the jobs that read it, in one query a

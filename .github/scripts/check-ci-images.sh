@@ -443,8 +443,9 @@ IMAGE_FROM = {
         "which this check reads in that file"
     ),
     (".github/workflows/ci-job-envoy-smoke.yaml", "ENVOY_SMOKE_IMAGE"): (
-        "the local tag the envoy-smoke job's own build loaded (the job sets it to "
-        "legion-envoy-smoke:<sha>); no registry holds it, so the run fetches nothing"
+        "the local tag the envoy-smoke job's own build loaded (a step of the job sets it to "
+        "legion-envoy-smoke:<the digest of the image target's declared inputs>); no registry holds "
+        "it, so the run fetches nothing"
     ),
 }
 

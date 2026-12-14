@@ -38,13 +38,14 @@ load("//bazel/sh:defs.bzl", "step_test")
 # gazelle:exclude scripts/red-at-base
 gazelle(name = "gazelle")
 
-# The pins no rule reads as a label: every test target holds them through its macro.
+# The Bazel version no rule reads as a label: every test target holds it through its macro, and a
+# test that runs in the checkout finds the checkout where its runfile links to
+# (bazel/sh/checkout.sh). .bazelrc is not a pin: an option that changes what a test runs (a
+# --test_env value, a configuration) is in that test's key already, and only a test that reads the
+# whole tree (//:tree) holds the file.
 filegroup(
     name = "bazel_pins",
-    srcs = [
-        ".bazelrc",
-        ".bazelversion",
-    ],
+    srcs = [".bazelversion"],
     visibility = ["//visibility:public"],
 )
 
