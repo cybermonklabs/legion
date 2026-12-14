@@ -1001,7 +1001,7 @@ const asPlanner = { actor: plannerActor, as: "agent" as const };
 
 /** The session that records the seeded result: an Envoy session id is a UUID, which the page
  *  must never draw in an author's place, and it stamps no title at all. */
-export const recorderActor: Actor = {
+const recorderActor: Actor = {
   id: "019a1c0a-6d4b-7e8a-bf39-4a1b5c8d9e07",
   kind: "session",
 };

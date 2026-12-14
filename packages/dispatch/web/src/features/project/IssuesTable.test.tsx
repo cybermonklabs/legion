@@ -1905,6 +1905,102 @@ test("the List's box fits its height again each time its selection bar's band ch
   expect(boxPx()).toBe(withRoomOf96);
 });
 
+// A float at the screen's foot - the status corner's Pending changes, its connection pill - gives
+// `main` end room so the page's last content can scroll clear of it (`hooks/useFootInset.ts`).
+// From `sm` up the List's section keeps 96 px empty at its end for the selection bar, and a float
+// that stands within that band covers nothing the List draws: the box keeps its height, and gives
+// way only to the room a float takes beyond the band. Taking both cut the List's box at 1440x900
+// from 430 px to its 400 px floor as the bar went with Take out of epic's Pending changes still up,
+// and the bar's hand-off then passed over the row at the place of the row marked last, which the
+// cut had hidden (builds Job `r1b-plantb-lsvdl`).
+test("a float at the foot whose room lies within the band the List keeps for its selection bar takes no height from the List's box, and a taller one takes only its room beyond the band", async () => {
+  restores.push(windowWidth(1440));
+  const innerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
+  Object.defineProperty(window, "innerHeight", { configurable: true, value: 900 });
+  restores.push(() => {
+    if (innerHeight === undefined) Reflect.deleteProperty(window, "innerHeight");
+    else Object.defineProperty(window, "innerHeight", innerHeight);
+  });
+  // happy-dom lays nothing out, so the case gives the boxes: the List's box 200 px down the window
+  // at the height the List gives it, and its pager's 20 px right under it.
+  const ownRect = Element.prototype.getBoundingClientRect;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const box = tableBox();
+    const boxHeight = Number.parseFloat(box?.style.height ?? "");
+    if (this === box) return new DOMRect(0, 200, 1440, boxHeight);
+    if (this.getAttribute("data-testid") === "issues-table-pager") {
+      return new DOMRect(0, 200 + boxHeight, 1440, 20);
+    }
+    return ownRect.call(this);
+  });
+  restores.push(() => rect.mockRestore());
+  // The section's bottom padding as a browser computes its rule from `sm` up with no bar drawn:
+  // 96 px. happy-dom's own reads empty with that rule.
+  const ownStyle = window.getComputedStyle;
+  const style = spyOn(window, "getComputedStyle").mockImplementation(
+    (element: Element, pseudo?: string | null) => {
+      const computed = ownStyle.call(window, element, pseudo);
+      if (
+        element.tagName !== "SECTION" ||
+        element.getAttribute("aria-label") !== "Project issues"
+      ) {
+        return computed;
+      }
+      return new Proxy(computed, {
+        get: (target, key) => (key === "paddingBottom" ? "96px" : Reflect.get(target, key)),
+      });
+    }
+  );
+  restores.push(() => style.mockRestore());
+  table([issue("CORE-1"), issue("CORE-2")], "", { inMain: true });
+  await screen.findByRole("checkbox", { name: "Select CORE-1" });
+  const box = tableBox();
+  const main = document.querySelector("main");
+  if (box === null || main === null) throw new Error("The List drew no box in main");
+  main.setAttribute(DOCUMENT_SCROLL_ATTRIBUTE, "");
+  const boxPx = () => Number.parseFloat(box.style.height);
+  // The page's last line, which the foot's pass finds under the float (`clearScrollers`): happy-dom
+  // has no hit test, so the case answers it, under the float while the float stands.
+  const line = document.createElement("p");
+  line.getBoundingClientRect = () => new DOMRect(0, 880, 1440, 20);
+  main.append(line);
+  let floatNode: HTMLElement | null = null;
+  Object.defineProperty(document, "elementsFromPoint", {
+    configurable: true,
+    value: () => (floatNode === null ? [line] : [floatNode, line]),
+  });
+  restores.push(() => Reflect.deleteProperty(document, "elementsFromPoint"));
+  // With no float the box takes the window's 900 px less its own top, its pager and the band.
+  const withBand = 900 - 200 - 20 - 96;
+  act(() => window.dispatchEvent(new Event("resize")));
+  expect(boxPx()).toBe(withBand);
+  // A float 48 px tall, 16 px above the screen's bottom edge: the pass gives main 80 px of end
+  // room, its band and the 1rem it keeps clear, which the section's 96 px already hold.
+  const float = render(<FootFloat />);
+  floatNode = screen.getByTestId("foot-float");
+  restores.push(() => {
+    floatNode = null;
+    float.unmount();
+    footPassNow();
+  });
+  await afterFrameAndTasks();
+  expect(main).toHaveAttribute(MARK_ATTRIBUTE, "padding");
+  expect(main.style.paddingBottom).toBe("80px");
+  act(() => window.dispatchEvent(new Event("resize")));
+  expect(boxPx()).toBe(withBand);
+  // A float 100 px tall needs 132 px, 36 more than the band: the box gives up those 36 alone.
+  float.rerender(<FootFloat boxHeight={100} />);
+  floatNode = screen.getByTestId("foot-float");
+  act(() => {
+    footPassNow();
+  });
+  expect(main.style.paddingBottom).toBe("132px");
+  act(() => window.dispatchEvent(new Event("resize")));
+  expect(boxPx()).toBe(withBand - 36);
+});
+
 // With a float at the foot, the foot pass is still to come as the bar goes. Main holds 100 px of
 // end room while the bar is drawn and none after that pass. The List fits its box after the pass
 // and before landing on the last marked checkbox, so the box's own read after landing finds the
