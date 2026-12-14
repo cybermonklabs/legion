@@ -441,7 +441,10 @@ test("register_plan answers 500 naming the entry's exit and its stderr's last li
           ...body,
           issue: worldIssueKey(40),
         });
-        expect({ status: unread.status, ...(await unread.json()) }).toEqual({
+        expect({
+          status: unread.status,
+          ...LegionErrorResponse.parse(await unread.json()),
+        }).toEqual({
           status: 500,
           code: "DISPATCH_UNAVAILABLE",
           error: "Dispatch is unavailable",
@@ -618,13 +621,19 @@ test("register_plan refuses another issue's document 404 ARTIFACT_NOT_ON_ISSUE, 
         // An issue another tree's record holds, and one the stand-in records nothing of, which it
         // reads from Dispatch, whose stub holds no issue.
         const outside = await registerPlan(worldIssueKey(30));
-        expect({ status: outside.status, ...(await outside.json()) }).toEqual({
+        expect({
+          status: outside.status,
+          ...LegionErrorResponse.parse(await outside.json()),
+        }).toEqual({
           status: 403,
           code: "ISSUE_OUTSIDE_TREE",
           error: "issue is outside the architect tree",
         });
         const missing = await registerPlan(worldIssueKey(40));
-        expect({ status: missing.status, ...(await missing.json()) }).toEqual({
+        expect({
+          status: missing.status,
+          ...LegionErrorResponse.parse(await missing.json()),
+        }).toEqual({
           status: 404,
           code: "ISSUE_NOT_FOUND",
           error: `${worldIssueKey(40)} is not a Dispatch issue`,
@@ -817,7 +826,10 @@ test("register_plan refuses an issue the run filed outside the claim's tree 403 
     const answers = [];
     for (const key of keys) {
       const response = await registerPlan(key);
-      answers.push({ status: response.status, ...(await response.json()) });
+      answers.push({
+        status: response.status,
+        ...LegionErrorResponse.parse(await response.json()),
+      });
     }
     expect(answers).toEqual([
       {
@@ -882,7 +894,7 @@ test("register_plan takes the plan of an issue it records nothing of while Dispa
     const seen = path.join(entryDir, "request-seen.json");
     rmSync(seen);
     const refused = await registerPlan(planned);
-    expect({ status: refused.status, ...(await refused.json()) }).toEqual({
+    expect({ status: refused.status, ...LegionErrorResponse.parse(await refused.json()) }).toEqual({
       status: 409,
       code: "ISSUE_ALREADY_RELEASED",
       error: `${planned} is in_progress in Dispatch and the daemon holds no record of it; register_plan takes a plan for an issue the daemon has not recorded only while it is triage, backlog, icebox or todo`,
