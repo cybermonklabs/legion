@@ -64,7 +64,6 @@ export function fromEntry(entry: DecisionEntry): CardDecision {
               created_at: link.created_at,
               ref: link.to.ref,
               stale: link.stale,
-              text: link.to.text,
             },
           ]
     ),
@@ -81,25 +80,21 @@ export function fromEntry(entry: DecisionEntry): CardDecision {
   };
 }
 
-/** `card` with each statement it shaped read from the caller's one batched read of the
- *  statements' names (`statementOf`: `useStatementExcerpts`, or Dashboard's names read): the
- *  decisions read gives a statement's stored text but never the server's reading of it, so the
- *  reading always comes from the names read, and the words too where the decisions read held
- *  none. That read gives nothing until it answers for one, so the card reads no statement of its
- *  own and draws the card's word for a statement it shaped (`DECISION_LINK_WORDS.statement`)
- *  until then. */
+/** `card` with the words of each statement it shaped and the server's reading of them, from the
+ *  caller's one batched read of the statements' names (`statementOf`: `useStatementExcerpts`, or
+ *  Dashboard's names read). The decisions read gives a statement's stored text with no reading
+ *  of it, so a line drawn from that text would parse it; the names read gives both, or nothing
+ *  until it answers for one, so the card reads no statement of its own and draws the card's word
+ *  for a statement it shaped (`DECISION_LINK_WORDS.statement`) until then. */
 export function withStatementTexts(
   card: CardDecision,
   statementOf: (reference: string) => StatementWords
 ): CardDecision {
   return {
     ...card,
-    links: card.links.map((link) => {
-      if (link.ref === undefined || link.text_tree !== undefined) return link;
-      const named = statementOf(link.ref);
-      if (link.text === undefined) return { ...link, ...named };
-      return named.text_tree === undefined ? link : { ...link, text_tree: named.text_tree };
-    }),
+    links: card.links.map((link) =>
+      link.ref === undefined ? link : { ...link, ...statementOf(link.ref) }
+    ),
   };
 }
 

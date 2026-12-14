@@ -112,14 +112,14 @@ export interface CardLink {
   readonly created_at: string;
   /** Whether the decision changed after the tie. */
   readonly stale: boolean;
-  /** The statement's own `dispatch://` address, by which the caller reads its reading, and its
-   *  words where the read of the decision holds none (`withStatementTexts`). */
+  /** The statement's own `dispatch://` address, by which the caller reads its words and their
+   *  reading (`withStatementTexts`). */
   readonly ref?: string;
-  /** The statement's words, whose first line is the link: the read of the decision's, else the
-   *  caller's batched read of the statements' names; none, or `""`, draws the card's word for a
-   *  statement it shaped (`DECISION_LINK_WORDS.statement`) as the link. */
+  /** The statement's words, whose first line is the link, from the caller's batched read of the
+   *  statements' names; none, or `""`, draws the card's word for a statement it shaped
+   *  (`DECISION_LINK_WORDS.statement`) as the link. */
   readonly text?: string;
-  /** The server's reading of `text`, from the batched read of the statements' names. */
+  /** The server's reading of `text`, from the same read. */
   readonly text_tree?: DisplayTree;
 }
 
