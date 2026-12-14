@@ -54,7 +54,8 @@ type runAt struct {
 // move of the table names for the run it leaves, and the trees whose linger it closed. unrested is
 // each ancestor a root stopped resting on in the fact (restEnded), which writes no record of the
 // ancestor's tree. settled says the fact's runs are settled already: an engine and the admission
-// that holds it share one fact.
+// that holds it share one fact. entered is the phase entry the fact keeps for each issue whose
+// phase one of its writes changed, by the issue's key (keepEntered), nil until it keeps one.
 type factRuns struct {
 	ends          map[runAt]StepEnd
 	closed        map[string]bool
@@ -62,6 +63,7 @@ type factRuns struct {
 	settled       bool
 	owesSlot      bool
 	parentChanged bool
+	entered       map[string]*enteredEntry
 }
 
 // factRunsKey is the context key of a fact's factRuns.
@@ -330,6 +332,32 @@ func (e *Engine) restEnded(ctx context.Context, ancestor string) {
 	if runs, ok := ctx.Value(factRunsKey{}).(*factRuns); ok && !slices.Contains(runs.unrested, ancestor) {
 		runs.unrested = append(runs.unrested, ancestor)
 	}
+}
+
+// keepEntered keeps entered as the phase entry of the write of issue in this fact that changed
+// its phase, which that write's PhaseEntryConflictLine reads once the fact commits and the start
+// of the role that works the phase entered fills in (enteredOf, enter). A later such write of
+// issue in the fact replaces it. A transaction no fact opened keeps nothing, so its line names no
+// entry, as a line does where no start follows its write.
+func keepEntered(ctx context.Context, issue string, entered *enteredEntry) {
+	runs, ok := ctx.Value(factRunsKey{}).(*factRuns)
+	if !ok {
+		return
+	}
+	if runs.entered == nil {
+		runs.entered = map[string]*enteredEntry{}
+	}
+	runs.entered[issue] = entered
+}
+
+// enteredOf is the phase entry this fact keeps for issue's last write that changed its phase
+// (keepEntered), and nil where it keeps none, as a transaction no fact opened does.
+func enteredOf(ctx context.Context, issue string) *enteredEntry {
+	runs, ok := ctx.Value(factRunsKey{}).(*factRuns)
+	if !ok {
+		return nil
+	}
+	return runs.entered[issue]
 }
 
 // settleStart ends, before a start of place on issue, each of the issue's runs that is over, the

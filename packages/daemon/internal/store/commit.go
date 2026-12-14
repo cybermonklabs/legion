@@ -227,7 +227,8 @@ type commitHooksKey struct{}
 // transaction, its pool and its options, whether its body still runs, and the error of each joined
 // write whose savepoint was neither rolled back nor released (savepointNotEnded), which keeps the
 // transaction from committing. A TransactWith called on a context whose scope's body still runs
-// joins that transaction (join).
+// joins that transaction (join). It also holds the moment its first OnCommitAt hook ran (ranAt),
+// zero until one has.
 type commitScope struct {
 	hooks             []func()
 	unknown           []func()
@@ -236,6 +237,7 @@ type commitScope struct {
 	options           pgx.TxOptions
 	writing           atomic.Bool
 	savepointNotEnded error
+	ranAt             time.Time
 }
 
 // scopeOf is ctx's commit scope, or nil for a context no TransactWith scopes or one an outcome
@@ -303,6 +305,24 @@ func writingScope(ctx context.Context, caller string) *commitScope {
 		panic(caller + " on a transaction whose write has returned (store.Transact): the hook would never run")
 	}
 	return scope
+}
+
+// OnCommitAt is OnCommit for a hook that writes a line which must carry the same moment as the
+// other lines of its commit: fn is handed the moment the first such hook of the transaction ran,
+// so every hook registered with OnCommitAt on one transaction reads one time, a joined write's
+// among them, and a reader joins the lines of one commit by it. The moment is taken when that
+// first hook runs, after the commit, and never at registration, so it is no earlier than what it
+// stamps. A scope's hooks run on one goroutine, one after the other, on the commit's path and on
+// the watcher's late one alike (runHooks, runWatchedHooks), so the moment needs no lock. It panics
+// where OnCommit panics.
+func OnCommitAt(ctx context.Context, fn func(at time.Time)) {
+	scope := scopeOf(ctx)
+	OnCommit(ctx, func() {
+		if scope.ranAt.IsZero() {
+			scope.ranAt = time.Now()
+		}
+		fn(scope.ranAt)
+	})
 }
 
 // CommitScoped reports whether ctx is within a transaction's commit scope (TransactWith) whose

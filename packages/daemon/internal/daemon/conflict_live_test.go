@@ -12,7 +12,8 @@
 // then; the merge-forward messages the daemon logged; the wait for the outbox to have published
 // every message of an issue; the read of a role's connection that must stay silent; the pull
 // request's record of its conflict and its merge forward; and what GitHub answers of the base
-// branch for a head it answers conflicting. What one proof alone drives stays in its driver.
+// branch for a head it answers conflicting, with the front that answers one read of it 404
+// (rulesRefusal). What one proof alone drives stays in its driver.
 package daemon
 
 import (
@@ -20,16 +21,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"strings"
+	"sync"
+	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -66,6 +73,13 @@ type conflictLive struct {
 	// logged is the daemon's own log, kept in memory as it is written, which the steps read the
 	// daemon's decisions of a conflicting head from.
 	logged *recordingLog
+	// decisions is the same log as production's JSON handler writes it, beneath logged, which the
+	// steps read the conflict rule's lines and the conflict state at each move from
+	// (decision_lines_live_test.go).
+	decisions *decisionLines
+	// rulesHeld is the place among decisions' lines of each ConflictRuleLine a step has held to its
+	// keys (wantReadRule, wantEntryRule), which everyRuleLineHeld reads.
+	rulesHeld map[int]bool
 	// heard is how many messages each role topic of the issue had taken at the baseline a step set.
 	heard map[claim.Role]int
 	// refused is how many publishes the listener had refused on each role topic of the issue at
@@ -80,6 +94,8 @@ type conflictLive struct {
 // (noticeListener's refuseUnheldRoles), and records each such refusal (refusalsOn): a held message
 // waits until a session holds its role (the daemon's deliverHeld), and the holder the stand-in
 // names is the session liveIssueProof.register registered.
+// The recording log hands each record to slog's JSON handler with the production handler's
+// options, at debug, which writes it into decisions, and to the evidence file's handler.
 func (r *conflictLive) bootLogged() {
 	r.t.Helper()
 	r.rt.InPod = true
@@ -87,7 +103,9 @@ func (r *conflictLive) bootLogged() {
 	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github.url
-	r.logged = newRecordingLog(r.log())
+	r.decisions = &decisionLines{}
+	r.logged = newRecordingLog(slog.New(slog.NewMultiHandler(
+		slog.NewJSONHandler(r.decisions, redact.HandlerOptions(&slog.HandlerOptions{Level: slog.LevelDebug})), r.log().Handler())))
 	r.d = startDaemonLogging(r.t, r.cfg, o, slog.New(r.logged))
 }
 
@@ -235,10 +253,10 @@ func (r *conflictLive) pullRequestOf(issue string) record.PullRequest {
 }
 
 // conflictRulesFor is GitHub's answer for base: a ruleset that requires ci and, when strict, a
-// pull request current with base, on a branch otherwise unprotected. A 404 would instead leave the
-// rules unread (record.ConflictRulesUnread). Each answer is keyed by its path under
-// /repos/acme/widgets, as liveGitHub's also holds it, and a driver adds its own answers to the map
-// it is given.
+// pull request current with base, on a branch otherwise unprotected. GitHub's 404 instead leaves
+// the rules unread (record.BaseRules.Unread), which rulesRefusal answers to one read of them. Each
+// answer is keyed by its path under /repos/acme/widgets, as liveGitHub's also holds it, and a
+// driver adds its own answers to the map it is given.
 func conflictRulesFor(base string, strict bool) map[string]any {
 	return map[string]any{
 		"/rules/branches/" + base: []map[string]any{
@@ -250,4 +268,58 @@ func conflictRulesFor(base string, strict bool) map[string]any {
 		},
 		"/branches/" + base: map[string]any{"name": base, "protected": false},
 	}
+}
+
+// rulesRefusal stands in front of GitHub's stand-in (liveGitHub) and answers GitHub's 404 for a
+// branch it does not know to one read of the rules of conflictBase, the next one once refuseNext
+// asks it to, and every other request as the stand-in answers it. The daemon reads the rules of
+// that conflicting read as unread (readBaseRules: record.BaseRules.Unread names GitHub's answer)
+// and logs that read of the rules with why (rulesReadLine). The read of the rules after it gets the
+// stand-in's ruleset again: the stand-in names no ETag, so the daemon's conditional reads of the
+// rules (readBaseRules) keep no tag to send, and each asks afresh.
+type rulesRefusal struct {
+	answer  http.HandlerFunc
+	mu      sync.Mutex
+	armed   bool
+	refused int
+}
+
+// refuseRulesOnce puts a rulesRefusal in front of g, the stand-in serveGitHub started, and names
+// the front's address as g's, the address the boot hands the daemon (bootLogged): the daemon then
+// reaches the stand-in through the front alone.
+func refuseRulesOnce(t *testing.T, g *liveGitHub) *rulesRefusal {
+	t.Helper()
+	front := &rulesRefusal{answer: g.ServeHTTP}
+	g.url = githubtest.Server(t, githubtest.Spec{Handle: front.ServeHTTP})
+	return front
+}
+
+// refuseNext has the front answer the next read of the base's rules 404.
+func (f *rulesRefusal) refuseNext() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.armed = true
+}
+
+// refusals is how many reads of the base's rules the front has answered 404.
+func (f *rulesRefusal) refusals() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.refused
+}
+
+func (f *rulesRefusal) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	f.mu.Lock()
+	refuse := f.armed && req.Method == http.MethodGet && req.URL.Path == "/repos/"+liveRepo+"/rules/branches/"+conflictBase
+	if refuse {
+		f.armed = false
+		f.refused++
+	}
+	f.mu.Unlock()
+	if !refuse {
+		f.answer(w, req)
+		return
+	}
+	w.WriteHeader(http.StatusNotFound)
+	_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 }

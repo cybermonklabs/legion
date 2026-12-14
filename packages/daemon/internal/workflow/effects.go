@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -427,6 +428,25 @@ func (e *Engine) noticeWithController(ctx context.Context, tx pgx.Tx, issue stri
 // fact rolled back writes nothing and one retried after a failed commit writes it once.
 func (e *Engine) logOnCommit(ctx context.Context, msg string, args ...any) {
 	store.OnCommit(ctx, func() { e.log.Info(msg, args...) })
+}
+
+// logOnCommitAt is logOnCommit for a line that carries the moment of its commit
+// (store.OnCommitAt): every line of one commit written this way is stamped with one time, so a
+// reader joins a move's line and the phase-entry line of the same commit (PhaseEntryConflictLine)
+// by it.
+func (e *Engine) logOnCommitAt(ctx context.Context, msg string, args ...any) {
+	store.OnCommitAt(ctx, func(at time.Time) { e.infoAt(at, msg, args) })
+}
+
+// infoAt writes one Info record of msg with args stamped at, through the engine's handler, as
+// slog.Logger.Info writes one stamped with the time of its call.
+func (e *Engine) infoAt(at time.Time, msg string, args []any) {
+	if !e.log.Enabled(context.Background(), slog.LevelInfo) {
+		return
+	}
+	r := slog.NewRecord(at, slog.LevelInfo, msg, 0)
+	r.Add(args...)
+	_ = e.log.Handler().Handle(context.Background(), r)
 }
 
 // warnOnCommit is logOnCommit at Warn, for a committed fact that stalls a round and tells nobody
@@ -1788,6 +1808,13 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	}
 	if !worker {
 		return row.Entry, row.EntryTask, nil
+	}
+	// The first entry of the entered phase's role raised after a write that changed the issue's
+	// phase is the one that write's line names (logPhaseEntry, enteredEntry), which the fact keeps
+	// (enteredOf); a later start leaves it, and nothing decides on it. The line names the time as
+	// the store holds it, which keeps a timestamptz to the microsecond.
+	if kept := enteredOf(ctx, issue.Key); kept != nil && kept.role == role && kept.entry == 0 {
+		kept.entry, kept.raisedAt = row.Entry, row.EntryRaisedAt.Truncate(time.Microsecond)
 	}
 	// A phase worker's entry that moves the step's worker to a different claim republishes the
 	// issue's role holders, so Dispatch's fold, which picks the holder by works_step, reaches the
