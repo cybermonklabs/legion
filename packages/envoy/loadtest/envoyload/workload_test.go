@@ -3401,15 +3401,15 @@ func TestAConsumerSampleNoReadAnswersEndsAtTheRequestTimeoutAsAMiss(t *testing.T
 	})
 }
 
-// A slow STREAM.INFO teaches the next sample one learned limit, but neither that limit nor a page's
-// wait for its own answer removes the whole-sample bound, including a final read off the cadence.
+// A STREAM.INFO answered within a second is waited for, not sent again, but no request's wait for
+// its own answer removes the whole-sample bound, including a final read off the cadence.
 func TestConsumerSamplesBoundEachRequestWithinTheWholeSample(t *testing.T) {
 	t.Parallel()
-	t.Run("a slow stream read teaches the next sample", func(t *testing.T) {
+	t.Run("a stream read answered within a second is sent once", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			const delay = 800 * time.Millisecond // Longer than the initial 630 ms read limit.
+			const delay = 800 * time.Millisecond
 			server := &sampledConsumerServer{script: map[string][]sampledReply{
-				"STREAM.INFO": {{delay: delay, total: 3}, {delay: delay, total: 3}, {delay: delay, total: 3}},
+				"STREAM.INFO": {{delay: delay, total: 3}, {delay: delay, total: 3}},
 				"CONSUMER.LIST offset 0": {
 					{delay: delay, names: []string{"load-a", "load-b", "load-c"}, total: 3},
 					{delay: delay, names: []string{"load-a", "load-b", "load-c"}, total: 3},
@@ -3421,8 +3421,8 @@ func TestConsumerSamplesBoundEachRequestWithinTheWholeSample(t *testing.T) {
 			first, err := w.sampleConsumers(firstCtx, time.Time{})
 			firstTook := time.Since(first)
 			cancelFirst() // A completed step's context must not cancel the next sample's reads.
-			if err != nil || firstTook >= bus.RequestTimeout {
-				t.Fatalf("first sample = %v after %v, want a complete sample within %v", err, firstTook, bus.RequestTimeout)
+			if err != nil || firstTook != 2*delay {
+				t.Fatalf("first sample = %v after %v, want two first-send answers in %v", err, firstTook, 2*delay)
 			}
 			second, err := w.sampleConsumers(t.Context(), first)
 			secondTook := time.Since(second)
@@ -3440,12 +3440,8 @@ func TestConsumerSamplesBoundEachRequestWithinTheWholeSample(t *testing.T) {
 					t.Fatalf("sample %d = %+v, want all three consumers, two requests and no error", i, record)
 				}
 				for j, request := range record.Requests {
-					want := 1
-					if i == 0 && j == 0 {
-						want = 2
-					}
-					if request.Sends != want || request.AnsweredAt == nil {
-						t.Fatalf("sample %d request %d = %+v, want %d sends and an answer", i, j, request, want)
+					if request.Sends != 1 || request.AnsweredAt == nil {
+						t.Fatalf("sample %d request %d = %+v, want one send and its answer", i, j, request)
 					}
 				}
 				for _, consumer := range record.Values {
@@ -3454,8 +3450,8 @@ func TestConsumerSamplesBoundEachRequestWithinTheWholeSample(t *testing.T) {
 					}
 				}
 			}
-			if made := server.sentRequests(); len(made) != 5 {
-				t.Fatalf("made %+v, want three sends then two first-send answers", made)
+			if made := server.sentRequests(); len(made) != 4 {
+				t.Fatalf("made %+v, want each request of each sample sent once", made)
 			}
 			if w.consumerReads.Reads != 2 || w.consumerReads.Missed != 0 || w.consumerReads.MaxGapS == nil || *w.consumerReads.MaxGapS != second.Sub(first).Seconds() {
 				t.Fatalf("consumer_reads = %+v, want two miss-free reads and their actual start-to-start gap %v", w.consumerReads, second.Sub(first))
@@ -3499,14 +3495,13 @@ func TestConsumerSamplesBoundEachRequestWithinTheWholeSample(t *testing.T) {
 				if took != bound || !errors.Is(err, wantErr) {
 					t.Fatalf("next sample = %v after %v, want its caller's %v after %v", err, took, wantErr, bound)
 				}
-				limits := w.consumerLimit
 				nextCtx, stopNext := context.WithTimeout(t.Context(), 3*bound)
 				defer stopNext()
 				next, nextErr := w.sampleConsumers(nextCtx, start)
 				nextTook := time.Since(next)
-				if nextErr != nil || nextTook != 2*bound || nextCtx.Err() != nil || w.consumerLimit != limits {
-					t.Fatalf("reused sample = %v after %v, caller error %v, shared limits %t; want success after %v under its own live caller with the same run",
-						nextErr, nextTook, nextCtx.Err(), w.consumerLimit == limits, 2*bound)
+				if nextErr != nil || nextTook != 2*bound || nextCtx.Err() != nil {
+					t.Fatalf("reused sample = %v after %v, caller error %v; want success after %v under its own live caller",
+						nextErr, nextTook, nextCtx.Err(), 2*bound)
 				}
 				if !errors.Is(ctx.Err(), wantErr) || !errors.Is(err, wantErr) {
 					t.Fatalf("the ended caller and sample errors became %v and %v, want %v", ctx.Err(), err, wantErr)
@@ -3566,8 +3561,8 @@ func TestConsumerSamplesBoundEachRequestWithinTheWholeSample(t *testing.T) {
 				}
 				last := record.Requests[2]
 				made := server.sentRequests()
-				if last.Name != "CONSUMER.LIST offset 256" || last.AnsweredAt != nil || last.Sends != 1 || len(made) != 3 {
-					t.Fatalf("last request = %+v, sends = %+v; want the unanswered later page sent once and waited for to the bound", last, made)
+				if last.Name != "CONSUMER.LIST offset 256" || last.AnsweredAt != nil || last.Sends != 2 || len(made) != 4 || !made[3].began.Equal(start.Add(5*time.Second)) {
+					t.Fatalf("last request = %+v, sends = %+v; want the unanswered later page sent once more five seconds in and waited for to the bound", last, made)
 				}
 				if record.Requests[0].Sends != 1 || record.Requests[0].AnsweredAt == nil || record.Requests[1].Sends != 1 || record.Requests[1].AnsweredAt == nil {
 					t.Fatalf("earlier requests = %+v, want each answered once", record.Requests[:2])
