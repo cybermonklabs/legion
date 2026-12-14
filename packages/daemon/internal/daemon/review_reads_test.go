@@ -170,7 +170,7 @@ func seedReviewerSession(t *testing.T, pool *store.Pool, project, issue, session
 	}
 }
 
-// completedReviewer is CAPTURE-1's reviewer having completed its round naming handoff record
+// completedReviewer is CAPTURE-1's reviewer having completed its round with the handoff record
 // handoff, no review recorded as deciding it. Its row names the claim its completion carried, the
 // claim the daemon starts the reviewer under (captureReviewClaim).
 func completedReviewer(handoff string) record.PhaseRow {

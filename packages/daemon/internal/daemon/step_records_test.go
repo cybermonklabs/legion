@@ -720,7 +720,8 @@ func TestACompletionNamesTheModelItsStreamReadAheadOfIt(t *testing.T) {
 	planner := r.worker(claim.RolePlanner)
 	planner.model = "stand-in/planner-first"
 	planner.take()
-	req := api.HandoffCompleteRequest{Summary: "planned", Report: r.report(planner.session, "plan")}
+	req := api.HandoffCompleteRequest{Summary: "planned"}
+	req.Report = r.report(planner.session, "plan")
 	req.GrantID = planner.grant()
 	if status, body := r.heldRequest(planner, "stand-in/planner-second", "/legion/v1/handoff/complete", req); status != http.StatusOK {
 		t.Fatalf("the planner's completion = %d %s, want 200", status, body)

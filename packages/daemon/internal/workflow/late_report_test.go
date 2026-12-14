@@ -53,13 +53,11 @@ func assertLateReport(t *testing.T, pool *pgxpool.Pool, engine *Engine, role cla
 }
 
 // For an issue with plan rows, the first report of a run an event ended is taken: it moves
-// nothing, and the next run of the step cannot complete on its handoff record (HANDOFF_NOT_NEW).
-// A report of a step whose task was stopped there is refused, and the answer says why and what to
-// do (TASK_STOPPED, by its owner or because a failed step had no step to return to). The refusal
-// moves nothing and writes only the report's handoff record as the role's last one, so the next
-// run of the step cannot complete on it either. Its text does not name how the run ended: the
-// step record Dispatch holds does (dispatch steps). A report of a task whose issue left the
-// workflow is refused HANDOFF_NOT_CURRENT_PHASE, and a report of another run
+// nothing, and is recorded on the role's row. A report of a step whose task was stopped there is
+// refused, and the answer says why and what to do (TASK_STOPPED, by its owner or because a failed
+// step had no step to return to). The refusal moves nothing and writes nothing. Its text does not
+// name how the run ended: the step record Dispatch holds does (dispatch steps). A report of a task
+// whose issue left the workflow is refused HANDOFF_NOT_CURRENT_PHASE, and a report of another run
 // HANDOFF_STALE_GENERATION.
 func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
 	t.Parallel()
@@ -83,17 +81,6 @@ func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
 		assertWalksAt(t, pool, engine, root.Key, phase.Implementing, implementing)
 		if row := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer); row.HandoffRecord != "review-1" {
 			t.Fatalf("the reviewer's row = %+v, want the taken report recorded on it", row)
-		}
-
-		// Round 2: the reviewer's completion naming the record of the taken report is refused as
-		// a handoff not written anew.
-		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-		move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
-		assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 3})
-		result := apply("round-2", reportOf(claim.RoleReviewer, reviewer, "review-1"))
-		want := "the reviewer named handoff record review-1 for its previous phase of LEGION-208; write this phase's handoff with `dispatch handoff-write --issue LEGION-208 --phase review --body-file <file>` before completing"
-		if result.Refusal == nil || result.Refusal.Code != "HANDOFF_NOT_NEW" || result.Refusal.Message != want {
-			t.Fatalf("round 2's completion naming the taken report's record = %+v, want HANDOFF_NOT_NEW %q", result.Refusal, want)
 		}
 	})
 

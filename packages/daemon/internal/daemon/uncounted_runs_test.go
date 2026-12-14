@@ -50,7 +50,8 @@ func TestABootOpensTheRunTheReleaseBeforeStartedSoItsAgentsCompletionWaitsForIts
 			planner.answer()
 			planner.send(shimwire.AgentStart{})
 			planner.waitState(supervise.StateWorking)
-			req := api.HandoffCompleteRequest{Summary: "planned", Report: r.report(planner.session, "plan")}
+			req := api.HandoffCompleteRequest{Summary: "planned"}
+			req.Report = r.report(planner.session, "plan")
 			req.GrantID = planner.grant()
 			if status, body := r.heldRequest(planner, "stand-in/planner-second", "/legion/v1/handoff/complete", req); status != http.StatusOK {
 				t.Fatalf("the planner's completion = %d %s, want 200", status, body)
