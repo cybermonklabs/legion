@@ -3,11 +3,14 @@ package leakguard
 import (
 	"fmt"
 	"maps"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
@@ -150,14 +153,15 @@ func TestPushRereadsEachSourceShape(t *testing.T) {
 	}
 }
 
-// The refs a push's sources can match are read by name for a few sources and by one listing of
-// every ref for many (pushSourcePatternLimit), and either read keeps exactly the refs that exist
-// among those a source can match: neither refs/tags/x/y, which a read of the name refs/tags/x
-// lists for a source x, nor a ref no source can match, refs/heads/other. Through the reread, a
-// push of 4,000 tags by their short names clears where none moved; its last tag, moved, is
-// refused; and a last source two strong refs match, refs/heads/both and refs/tags/both, is refused
-// as ambiguous, which a read that left either out would miss, since rev-parse reads both as the
-// tag.
+// The refs a push's sources can match are read by one git: by name for a few sources, the names
+// on its standard input, and by one listing of every ref, with no name, for many
+// (pushSourcePatternLimit), which a git first on the guard's PATH records; and either read keeps
+// exactly the refs that exist among those a source can match: neither refs/tags/x/y, which a
+// read of the name refs/tags/x lists for a source x, nor a ref no source can match,
+// refs/heads/other. Through the reread, a push of 4,000 tags by their short names clears where
+// none moved; its last tag, moved, is refused; and a last source two strong refs match,
+// refs/heads/both and refs/tags/both, is refused as ambiguous, which a read that left either out
+// would miss, since each of them names the checked object.
 func TestPushRereadsTheSourcesOfAPushOfFewOrManyRefs(t *testing.T) {
 	repo := t.TempDir()
 	git := fixturegit.Isolated(t, t.TempDir())
@@ -183,9 +187,30 @@ func TestPushRereadsTheSourcesOfAPushOfFewOrManyRefs(t *testing.T) {
 	if out, err := update.CombinedOutput(); err != nil {
 		t.Fatalf("git update-ref --stdin of the refs: %v\n%s", err, out)
 	}
-	guard := New(Options{Env: fixtureenv.Isolated(t.TempDir())})
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin, record := t.TempDir(), t.TempDir()
+	argvFile, stdinFile := filepath.Join(record, "argv"), filepath.Join(record, "stdin")
+	if err := testexec.WriteFile(filepath.Join(bin, "git"), []byte(`#!/bin/sh
+case " $* " in
+*" for-each-ref "*)
+	printf '%s\n' "$*" >>`+shQuote(argvFile)+`
+	: >`+shQuote(stdinFile)+`
+	case " $* " in *" --stdin "*)
+		cat >`+shQuote(stdinFile)+`
+		exec `+shQuote(realGit)+` "$@" <`+shQuote(stdinFile)+`
+	esac
+esac
+exec `+shQuote(realGit)+` "$@"
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	guard := New(Options{Env: append(fixtureenv.Isolated(t.TempDir()), pathWith(bin))})
 	x := Update{LocalRef: "x", LocalSHA: sha, RemoteRef: "refs/heads/x", RemoteSHA: noSHA}
 	both := Update{LocalRef: "both", LocalSHA: sha, RemoteRef: "refs/heads/both", RemoteSHA: noSHA}
+	const listing = "for-each-ref --format=%(objectname) %(refname)"
 	for _, tc := range []struct {
 		name    string
 		updates []Update
@@ -195,8 +220,12 @@ func TestPushRereadsTheSourcesOfAPushOfFewOrManyRefs(t *testing.T) {
 		{"a few sources, read by name", []Update{tags[0], x, both}, false, map[string]string{"refs/tags/t0": sha, "refs/heads/both": sha, "refs/tags/both": sha}},
 		{"many sources, read by one listing", append(slices.Clone(tags), x, both), true, want},
 	} {
-		if names, _ := pushSourceRefNames(tc.updates); (len(names) > pushSourcePatternLimit) != tc.many {
+		names, _ := pushSourceRefNames(tc.updates)
+		if (len(names) > pushSourcePatternLimit) != tc.many {
 			t.Fatalf("%s: %d names against the limit of %d", tc.name, len(names), pushSourcePatternLimit)
+		}
+		if err := os.RemoveAll(argvFile); err != nil {
+			t.Fatal(err)
 		}
 		got, err := guard.pushSourceRefs(bound(t), repo, tc.updates)
 		if err != nil || !maps.Equal(got, tc.want) {
@@ -207,6 +236,22 @@ func TestPushRereadsTheSourcesOfAPushOfFewOrManyRefs(t *testing.T) {
 				}
 			}
 			t.Errorf("%s: read %d refs (%v), want the %d that exist; of those read, no source can match %q", tc.name, len(got), err, len(tc.want), extra)
+		}
+		read := func(path string) string {
+			t.Helper()
+			text, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(text)
+		}
+		argv, stdin := read(argvFile), read(stdinFile)
+		wantArgv, wantStdin := listing+"\n", ""
+		if !tc.many {
+			wantArgv, wantStdin = listing+" --stdin\n", strings.Join(names, "\n")+"\n"
+		}
+		if !strings.HasSuffix(argv, wantArgv) || strings.Count(argv, "\n") != 1 || stdin != wantStdin {
+			t.Errorf("%s: git ran %q with standard input %q; want one for-each-ref ending %q, with standard input %q", tc.name, argv, stdin, wantArgv, wantStdin)
 		}
 	}
 	push := func(updates []Update) error {
