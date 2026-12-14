@@ -5500,9 +5500,10 @@ type RoleClaim struct {
 	// writes it, a relaunch's included (supervise's ready). Its readers are the first stall arm
 	// (admit's architectTookNothing): a task waits for an agent that is up to take it, so while
 	// the claim is ready, working or idle the arm counts the task from the later of its entry's
-	// first queueing and this moment; and a production check's look bound after a project's
-	// pause (internal/daemon's lookBoundAfterPause), which counts from no earlier than this moment
-	// where it is after the pause's end.
+	// first queueing and this moment; the third stall arm (admit's architectSlowBeforeGate), which
+	// counts from no earlier than this moment where it is after a pause's end; and a production
+	// check's look bound after a project's pause (internal/daemon's lookBoundAfterPause), which
+	// counts from no earlier than this moment where it is after the pause's end.
 	LastReady time.Time
 	// Handshake is the claim's handshake of the last entry it was queued a task of
 	// (supervise.Claim.Handshake): that entry, the run its task was of, when a task of it was

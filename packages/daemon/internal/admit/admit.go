@@ -4821,8 +4821,7 @@ const (
 // for every stall, and a quiet project's controller would hear of the stall only at the next fact
 // of the project, which can be its own hourly tick. The gate reads the project's pause once,
 // before anything else, and that read gives the arms their floor (readStallFloor). Past it the
-// arms add, after a pause, one read of the launches the pause held for architects
-// (readPauseLetOuts), and two statements, the read of the controller's registration and the read
+// arms add two statements, the read of the controller's registration and the read
 // of their marks, only where an arm holds: the one arm that reads the record for a root itself
 // (architectTookNothing) reads it only for a root its own terms already hold. While no
 // controller is registered the pass tells nobody of a stall (wakeStalledArchitects), so the gate

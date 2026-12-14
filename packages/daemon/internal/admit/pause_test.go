@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -351,22 +350,21 @@ func TestTheTookNothingArmCountsNoTimeBeforeTheArchitectsLetOut(t *testing.T) {
 	}
 }
 
-// The slow-before-gate arm counts no time before its architect's let-out from the wake pacing once
-// the architect has confirmed a task of its entry. A root the resume's own pass admits, and a root
-// whose architect the pause stopped owing a launch, wait for that launch in the pacing, about
-// eleven minutes for an architect about ninety launches back, and that wait is not the
-// architect's. So the arm counts its 90 minutes from the latest of the root's admission or raised
-// entry, the end of the latest pause, the let-out of the launch the pause held for the architect
-// (the stuck clock of that pause's resume of it, pod_resumes.clock_at), and the moment the
-// architect first confirmed a task of the root's entry (the claim's handshake), where it has
-// confirmed one:
+// The slow-before-gate arm counts no time before its architect's agent is up again after a pause
+// once the architect has confirmed a task of its entry. A root the resume's own pass admits, and a
+// root whose architect the pause stopped, wait for that launch in the wake pacing, about eleven
+// minutes for an architect about ninety launches back, and that wait is not the architect's. So
+// the arm counts its 90 minutes from the latest of the root's admission or raised entry, the end of
+// the latest pause, the architect's last ready where it is after that pause's end (the claim's
+// last_ready, which the ready of every launch writes), and the moment the architect first
+// confirmed a task of the root's entry (the claim's handshake), where it has confirmed one:
 //
 //   - a root admitted at the pause's end, whose architect stood launching until 11m30s after it,
 //     was ready then and confirmed its entry's task at 12 minutes: no arm 91 minutes after the
 //     pause's end, and the arm 91 minutes after the confirmation, naming it;
-//   - a root whose architect confirmed its entry before the pause and was stopped by it owing a
-//     launch, whose resume of that pause was let out 11 minutes after its end: no arm 91 minutes
-//     after the pause's end, and the arm 91 minutes after the let-out, naming it.
+//   - a root whose architect confirmed its entry before the pause and was stopped by it, whose
+//     agent was up again 11m30s after its end: no arm 91 minutes after the pause's end, and the arm
+//     91 minutes after that ready, naming it.
 func TestTheGateArmCountsNoTimeBeforeTheArchitectsLetOut(t *testing.T) {
 	t.Parallel()
 	began, ended := fixedNow.Add(-2*time.Hour), fixedNow
@@ -375,12 +373,10 @@ func TestTheGateArmCountsNoTimeBeforeTheArchitectsLetOut(t *testing.T) {
 		name   string
 		change func(*architectWakeFixture)
 		// queued and confirmed are the claim's handshake of the root's entry: when a task of it
-		// was first queued to the architect's claim and when a turn first confirmed one.
-		queued, confirmed time.Time
-		// letOut is the stuck clock of the architect's resume the pause held, none where it is
-		// the zero time, and from the moment the arm counts from, which its reason names.
-		letOut, from time.Time
-		why          string
+		// was first queued to the architect's claim and when a turn first confirmed one; from is
+		// the moment the arm counts from, which its reason names.
+		queued, confirmed, from time.Time
+		why                     string
 	}{
 		{
 			name: "a root the resume's pass admitted",
@@ -398,8 +394,8 @@ func TestTheGateArmCountsNoTimeBeforeTheArchitectsLetOut(t *testing.T) {
 				f.state, f.lastReady, f.task = supervise.StateWorking, ready, false
 			},
 			queued: began.Add(-time.Hour), confirmed: began.Add(-time.Hour + time.Minute),
-			letOut: ended.Add(11 * time.Minute), from: ended.Add(11 * time.Minute),
-			why: "the architect the pause stopped could take no turn before the pacing let out the launch the pause owed it",
+			from: ready,
+			why:  "the architect the pause stopped could take no turn before its agent was up again after the pause",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -408,27 +404,12 @@ func TestTheGateArmCountsNoTimeBeforeTheArchitectsLetOut(t *testing.T) {
 			admission := quiet(t, 1)
 			now := ended.Add(91 * time.Minute)
 			admission.now = func() time.Time { return now }
-			pause := pauseTestProject(t, pool, began)
-			endTestPause(t, pool, pause, ended)
+			endTestPause(t, pool, pauseTestProject(t, pool, began), ended)
 			const root = "LEGION-881"
 			fixture := architectWakeRoot(root)
 			tc.change(&fixture)
 			seedArchitectWakeRoot(t, pool, fixture)
 			putArchitectHandshake(t, pool, architectToken(t, root), seededEntry, architectWakeGeneration, tc.queued, tc.confirmed)
-			if !tc.letOut.IsZero() {
-				// The resume the pause's stop took for the launch it owed the architect
-				// (store.PodRecords.TakePodWake), whose stuck clock the reservation of that
-				// launch moved to its let-out (store.Store.SetResumeClock).
-				project, err := claim.ProjectToken(testProject)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := pool.Exec(context.Background(), `insert into pod_resumes (release_id, project, issue, role, claim, kind, at, clock_at, pause_id)
-					values (0, $1, $2, $3, $8, $4, $5, $6, $7)`, project, root, string(claim.RoleArchitect), pods.WakePause,
-					began.Add(time.Minute), tc.letOut, pause, string(architectToken(t, root))); err != nil {
-					t.Fatalf("record the architect's resume pause %d held: %v", pause, err)
-				}
-			}
 
 			if arms := architectStallArmsOf(t, pool, admission, root); len(arms) != 0 {
 				t.Fatalf("the state's reading of %s 91 minutes after the pause's end names the arms %v, want none: %s", root, arms, tc.why)
