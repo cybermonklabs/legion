@@ -3,6 +3,7 @@ package sessions
 import (
 	"cmp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -19,9 +20,15 @@ func (st *stepping) waitOf(agent string) (int, bool) {
 	return slices.BinarySearchFunc(st.s.Waits, agent, func(w Wait, a string) int { return cmp.Compare(w.Agent, a) })
 }
 
-// waitSubject is the Subject of w's obligation and the key of its wake task: two agents may declare
-// one wait id. A wait id holds no "/", so the last "/" splits the subject into agent key and id.
+// waitSubject is the Subject of w's obligation: two agents may declare one wait id. A wait id holds
+// no "/", so the last "/" splits the subject into agent key and id.
 func waitSubject(w Wait) string { return w.Agent + "/" + w.ID }
+
+// wakeTask is the task a wake of w names: its subject and number n, so no two wakes of an agent name
+// one task, which the delivery core would take as a repeat while it still holds the first.
+func wakeTask(w Wait, n int64) string {
+	return "wait:" + waitSubject(w) + ":" + strconv.FormatInt(n, 10)
+}
 
 func (st *stepping) waitDeclared(ev WaitDeclared) {
 	if ev.For <= 0 || strings.Contains(ev.Wait, "/") {
@@ -86,8 +93,9 @@ func (st *stepping) moot(w Wait, by core.Withdrawal) {
 	}
 }
 
-// workPoint wakes a wanted agent whose wait reached its work point. The wait of an agent not wanted
-// stays open, so the composed step tells its owner, and is woken once the agent is wanted again.
+// workPoint wakes a wanted, unblocked agent whose wait reached its work point. The wait of any other
+// agent stays open, so the composed step tells its owner, and is woken once the agent is wanted and
+// unblocked again.
 func (st *stepping) workPoint(ev WorkPoint) {
 	if ev.Kind != KindWait || ev.Episode == 0 {
 		return
@@ -101,7 +109,7 @@ func (st *stepping) workPoint(ev WorkPoint) {
 	}
 }
 
-// wakeDue wakes each due wait whose agent is wanted again, in agent order.
+// wakeDue wakes each due wait whose agent is wanted and unblocked again, in agent order.
 func (st *stepping) wakeDue() {
 	for j := 0; j < len(st.s.Waits); {
 		if st.s.Waits[j].Due && st.wake(j) {
@@ -111,14 +119,23 @@ func (st *stepping) wakeDue() {
 	}
 }
 
-// wake ends wait j with a wake task when its agent is wanted, and says whether it did.
+// wake ends wait j with a wake task when its agent is wanted and not blocked, and says whether it did.
+// A blocked agent, its task stopped, gets no deliver obligation for the task, so a wake then would
+// close the wait with nothing owed in its place.
 func (st *stepping) wake(j int) bool {
 	w := st.s.Waits[j]
 	i, ok := st.agentAt(w.Agent)
-	if !ok || !st.wanted(st.s.Agents[i]) {
+	if !ok || !st.wanted(st.s.Agents[i]) || st.blocked(st.s.Agents[i]) != "" {
 		return false
 	}
-	st.emit(Effect{Kind: EffectWake, Wake: Wake{Task: "wait:" + waitSubject(w), Agent: w.Agent, Run: w.Run, Wait: w.ID}})
+	// The wake's number is the episode it closes; a wake with no open episode takes a number of its
+	// own, which opens and closes nothing.
+	n := w.Episode
+	if n == 0 {
+		st.s.LastEpisode++
+		n = st.s.LastEpisode
+	}
+	st.emit(Effect{Kind: EffectWake, Wake: Wake{Task: wakeTask(w, n), Agent: w.Agent, Run: w.Run, Wait: w.ID}})
 	st.endWait(j, waitWoken)
 	return true
 }

@@ -9,8 +9,8 @@
 // Every number is an int64; every time is the runner's milliseconds, carried by each event. Every
 // list is sorted by its key and holds no map; Step returns nil for every list it empties. 0 means
 // none for every time, id, launch and episode, and a deadline d is due at t when d != 0 and t >= d.
-// Each effect takes LastEffect+1 as its ID; each obligation episode takes LastEpisode+1; each place
-// in the launch line takes LastSeq+1.
+// Each effect takes LastEffect+1 as its ID; each obligation episode, and each wake of a wait with no
+// open episode, takes LastEpisode+1; each place in the launch line takes LastSeq+1.
 //
 // # State
 //
@@ -38,7 +38,8 @@
 //     (each to Until).
 //   - Waits, by Agent: each agent's declared wait (ID, Run), its Until (the time its obligation
 //     opens with, again at a re-open after a backlog or a pause), Due (that time came while the
-//     agent was not wanted) and the Episode of its open obligation (0 while none is open).
+//     agent was not wanted, or was blocked) and the Episode of its open obligation (0 while none is
+//     open).
 //   - RateTAT, ReplaceTAT: the start bucket and the replacement-opening bucket.
 //   - Pending, by ID: each effect whose result is awaited, Begun once an executor claimed it, Cancel
 //     once withdrawn after that.
@@ -81,7 +82,11 @@
 // pod_seen or desired included) to backlog opens a park when the issue has an allocation, a pod, or
 // an agent live or stopping; an operation restoring or dropping schedules that park (Then); a
 // replacement before that becomes the park; a park that a new admission set Back on goes on, giving
-// back the allocation that admission replaced.
+// back the allocation that admission replaced. That move also withdraws the open waits of the
+// issue's agents (moot by Backlog), and a pause withdraws every agent's (moot by ProjectPause); each
+// is kept, due once its Until has passed. Every move of the issue out of backlog (to workflow or to
+// closed), and the resume, opens each kept wait again with its own Until, unless the other cause
+// still holds.
 //
 // # Effects
 //
@@ -93,15 +98,17 @@
 // carries its reason as Cause), facts (an agent's computed Facts when they differ from Told), tell
 // (a notice to an owner: failed:<agent>:<launch>, and save:<issue>:<epoch> and
 // unsaved:<issue>:<epoch> with the operation's Epoch, each at most once in an operation), wake
-// (task wait:<agent key>/<wait id>, once a wait's work point finds its agent wanted, or its agent
-// is wanted again after that point).
+// (task wait:<agent key>/<wait id>:<n>, n the episode the wake closes, or, with none open, a number
+// of its own taken as LastEpisode+1 that opens and closes nothing, so no two wakes of an agent name
+// one task; once a wait's work point finds its agent wanted and not blocked, or its agent is so
+// again after that point; a stopped task blocks its agent).
 //
 // # Order of a step
 //
 // Copy the state; Now = max(Now, At); expire due deadlines by (time, order, key): 3 a launch not
 // registered or ready by its Deadline, 4 a refused stop to send again, 5 a hold's Until; apply the
 // event; run Reconcile (each issue's operation in key order, replacement openings in (Rank, Key)
-// order, each agent's first rule R0 to R5 in key order, the line, then the due waits of wanted
-// agents in agent order) until a round changes nothing, at most 3·agents + 2·issues + 2 rounds; emit
-// facts per agent in key order; then the alarm.
+// order, each agent's first rule R0 to R5 in key order, the line, then the due waits of agents
+// wanted and not blocked, in agent order) until a round changes nothing, at most 3·agents +
+// 2·issues + 2 rounds; emit facts per agent in key order; then the alarm.
 package sessions

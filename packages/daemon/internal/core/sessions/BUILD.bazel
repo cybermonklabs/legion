@@ -37,6 +37,8 @@ go_test(
         "step_test.go",
         "wait_subject_lean_test.go",
         "waits_test.go",
+        "wake_stopped_task_test.go",
+        "wake_task_id_test.go",
     ],
     embed = [":sessions"],
     deps = [

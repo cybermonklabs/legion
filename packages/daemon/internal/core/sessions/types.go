@@ -235,7 +235,7 @@ type PodHold struct {
 
 // Wait is a worker's declared wait. Until is its obligation's time, which a re-open after a backlog
 // or a pause opens with again; Episode is 0 while no obligation of it is open. Due says its time came
-// while the agent was not wanted: the agent is woken once it is wanted again.
+// while the agent was not wanted or was blocked: the agent is woken once it is wanted and unblocked.
 type Wait struct {
 	ID      string
 	Agent   string
