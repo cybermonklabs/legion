@@ -7,7 +7,7 @@ The root `BUILD.bazel`'s `gazelle:exclude` paths and doublestar globs are outsid
 The `lint / lint` job runs `bazel run --config=ci //:gazelle -- -mode=diff` over the whole tree in each merge group and on the daily run.
 It fails on a generator error, a missing `BUILD.bazel`, or any difference from the files Gazelle writes, including in packages the change did not touch.
 It prints the difference and the command that fixes it: `bazel run //:gazelle`.
-A pull request skips `lint / lint`, and `lint / lint-fast`, the part of lint a pull request runs, has no Gazelle diff, so a stale `BUILD.bazel` first fails the merge group: run Gazelle before you push.
+A pull request skips `lint / lint`, and `lint / lint-fast`, the part of lint a pull request runs, has no Gazelle diff, so the Gazelle diff first runs in the merge group: run Gazelle before you push.
 `.github/ci-notes/ci-job-lint.md` describes the check.
 
 Tests that read files from another package need explicit `data` dependencies.

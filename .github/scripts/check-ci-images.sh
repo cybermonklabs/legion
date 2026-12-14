@@ -396,8 +396,8 @@ REACH = (
     "scripts/e2e/lib/kind-sandbox.sh",
     "scripts/e2e/tar-pin.sh",
     "scripts/e2e/broker-boot-recovery.sh",
-    # The quality report's two image constants, ShellCheckImage and SqruffImage, which the lint
-    # job's report runs with docker.
+    # The quality report's two image constants, ShellCheckImage and SqruffImage, which the report
+    # runs with docker.
     "tools/quality/internal/tools/shellcheck.go",
     "tools/quality/internal/tools/sqruff.go",
 )

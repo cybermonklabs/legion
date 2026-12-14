@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Writes the THIRD_PARTY_NOTICES of every Go release archive this repository ships, and
-# cross-builds the commands no other pull-request job builds for each of their targets, into the
+# cross-builds the commands no other ci.yaml job builds for each of their targets, into the
 # directory it is given; it prints the line count of each file it wrote.
 #
 # Two jobs run it, and that is why it is one script: ci.yaml's lint job (its notices step), in
@@ -26,8 +26,8 @@
 # every envoy-infra command are compiled here as well, each with its release build's CGO_ENABLED (0)
 # and -buildvcs, and `legion`, for each of its release targets, is built and linked through
 # release-build-legion.sh's link mode, with the release build's environment, -buildvcs and -X list
-# (placeholder values): a compile error on one platform, or an -X the linker refuses, fails the pull
-# request rather than the release after the merge.
+# (placeholder values): a compile error on one platform, or an -X the linker refuses, fails the
+# merge group rather than the release after the merge.
 #
 # Run from anywhere: .github/scripts/go-release-notices.sh <directory to write the notices into>
 set -euo pipefail

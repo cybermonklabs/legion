@@ -292,14 +292,14 @@ jobs:
       # the build's own GOOS, GOARCH and CGO_ENABLED (release.yaml's legion_build job and
       # release-envoy-listener.yaml, whose targets .github/go-release-targets.json lists for all of
       # them, and release-envoy-infra.yaml, whose targets .github/envoy-infra-targets.json lists).
-      # Writing them here for each of those builds fails the pull request that brings in a module
+      # Writing them here for each of those builds fails the merge group that brings in a module
       # whose license cannot be determined, before a release does. Writing notices loads packages
       # without type-checking them, so the darwin agent-secrets client and every command of the
-      # envoy-infra module, which no other pull-request job builds for each of their targets, are
+      # envoy-infra module, which no other ci.yaml job builds for each of their targets, are
       # also compiled here, with their release builds' CGO_ENABLED and -buildvcs, and `legion`, for
       # each of its release targets, is built and linked as the release does, its -X list included,
       # through .github/scripts/release-build-legion.sh's link mode: a compile error on one
-      # platform, or an -X the linker refuses, fails the pull request rather than the release after
+      # platform, or an -X the linker refuses, fails the merge group rather than the release after
       # the merge. It runs when `go_notices` is true (Bazel reached its targets: a Go package it
       # loads, a module file, a target list or the notices script changed), and whenever `changes`
       # did not succeed.

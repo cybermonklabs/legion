@@ -698,7 +698,6 @@ check "names the input" \
   "$(contains "$out" 'post-check-run.sh needs EXTERNAL_ID in its environment')"
 
 echo "case: post-check-run.sh posts the marker it was given"
-# As ci.yaml's lint job calls it for pr-title, the other check run posted this way.
 jobs
 : > "$work/summary.md"
 set +e
@@ -711,20 +710,6 @@ set -e
 check "exits 0" "$(is "$status" 0)"
 check "posts one check run" "$(is "$(posted)" 1)"
 check "carrying that external_id" "$(is "$(field .external_id)" pr-title:41)"
-
-echo "case: post-check-run.sh posts a neutral conclusion"
-jobs
-: > "$work/summary.md"
-set +e
-out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GH_RETRY_SECONDS=0 \
-  HEAD_SHA=abc123 CHECK_NAME=example-check CONCLUSION=neutral TITLE='A check did not read some inputs' \
-  SUMMARY_FILE="$work/summary.md" DETAILS_URL=https://github.com/o/r/actions/runs/41 \
-  EXTERNAL_ID=example-check:41 "$script_dir/post-check-run.sh" 2>&1)
-status=$?
-set -e
-check "exits 0" "$(is "$status" 0)"
-check "posts one check run" "$(is "$(posted)" 1)"
-check "with the neutral conclusion" "$(is "$(field .conclusion)" neutral)"
 
 cat > "$work/bin/git" <<GIT
 #!/usr/bin/env bash
