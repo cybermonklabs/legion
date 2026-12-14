@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -19,9 +20,13 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type famMiscSeeds struct {
@@ -562,7 +567,10 @@ func famMiscAssertRenameToLegacySlug(t *testing.T, h *identifierRefusalsHarness,
 // famMiscRunMixedBuild runs H and migration-compatible B against the same migrated database
 // (upgraded.DatabaseURL): W cannot boot on a newer schema, so B serves the warning-only side. An
 // entry whose route upgraded cannot serve runs on a pair of its own, H migrating that pair's
-// database and B serving it beside H.
+// database and B serving it beside H. The harness's long-lived stacks hold most of the Dispatch
+// process slots (testlimits.MaxProcessesAtOnce), so the cases run in phases and each phase stops
+// the processes it started before the next starts its own: at most two of this family's run
+// beside the harness's.
 func famMiscRunMixedBuild(t *testing.T, h *identifierRefusalsHarness) {
 	upgraded := h.ensureUpgradedFromWarning(t)
 	baseOnUpgraded := h.ensureBaseOn(t, upgraded.DatabaseURL)
@@ -577,103 +585,139 @@ func famMiscRunMixedBuild(t *testing.T, h *identifierRefusalsHarness) {
 	maps.Copy(builders, idRefEntryBuilders)
 	githubEntries := maps.Clone(idRefGitHubEntries)
 	idRefRegistryMu.Unlock()
+	m := famMiscMixed{h: h, builders: builders, settler: newFamKeyedSettler(t), warningCodes: famKeyedWarningCodes(t)}
 
-	warningCodes := famKeyedWarningCodes(t)
-	settler := newFamKeyedSettler(t)
-	hookHead, hookBase := famMiscMixedHookPair(t, h, headProject, baseProject)
-	defer hookHead.stop(t)
-	defer hookBase.stop(t)
-	groupHead, groupBase, groupRequests := famMiscMixedGroupPair(t, h, builders, headProject)
-	defer groupHead.stop(t)
-	defer groupBase.stop(t)
-	var noControl []identifierInventoryEntry
+	var plain, hooked, grouped, apps, noControl []identifierInventoryEntry
 	for _, entry := range h.Inventory.Entries {
-		if entry.Class != "refuses" {
-			continue
-		}
-		if entry.Control == nil {
+		switch {
+		case entry.Class != "refuses":
+		case entry.Control == nil:
 			noControl = append(noControl, entry)
-			continue
+		case githubEntries[entry.ID]:
+			apps = append(apps, entry)
+		case entry.TestHook:
+			hooked = append(hooked, entry)
+		case famMiscMixedGroupEntries[entry.ID]:
+			grouped = append(grouped, entry)
+		default:
+			plain = append(plain, entry)
 		}
-		entry := entry
-		t.Run(entry.ID, func(t *testing.T) {
-			reg, ok := builders[entry.ID]
-			if !ok {
-				t.Fatalf("no registered builder for mixed-build refuses entry %s (%s %s field=%s branch=%s)",
-					entry.ID, entry.Method, entry.Pattern, entry.Field, entry.Branch)
-			}
-			controlForm := famKeyedControlForm(entry)
-			if controlForm == "" || !slices.Contains(reg.Forms, controlForm) {
-				t.Fatalf("builder for %s does not register control form %q (registered=%v)", entry.ID, controlForm, reg.Forms)
-			}
+	}
 
-			head, base := upgraded, baseOnUpgraded
-			switch {
-			case githubEntries[entry.ID]:
-				// The route, or the seed its builder writes, reads the repository through the GitHub
-				// App, which upgraded and its B serve none of (409 SOURCE_ACCESS).
-				head = h.startGitHubEntryStack(t, entry.ID, h.Inputs.Head, entry.TestHook)
-				base = famMiscStartGitHubBaseOn(t, h, entry.ID, head.DatabaseURL, entry.TestHook)
-				famKeyedCreateProject(t, head, headProject)
-				famKeyedCreateProject(t, base, baseProject)
-			case entry.TestHook:
-				head, base = hookHead, hookBase
-			case famMiscMixedGroupEntries[entry.ID]:
-				head, base = groupHead, groupBase
-			}
-			seeded, shared := groupRequests[entry.ID]
-			if famMiscMixedGroupEntries[entry.ID] && !shared {
-				t.Fatalf("mixed-build/%s: no warning-build seed of the session group the request names", entry.ID)
-			}
-
-			// Snapshot H before B writes, so B's intentional write stays outside H's no-effect boundary.
-			seq := h.caseCounter.Add(1)
-			hReq := seeded
-			if !shared {
-				hEnv := &identifierCaseEnv{Stack: head, Project: headProject, Form: controlForm, Seq: seq}
-				hReq = reg.Builder(t, hEnv, entry, controlForm)
-			}
-			hReq.UserAgent = h.nextUserAgent("mixed-h-" + entry.ID)
-			if entry.Keyed {
-				hReq.IdempotencyKey = fmt.Sprintf("fam-mixed-h-%s-%d", entry.ID, seq)
-			}
-			settler.settle(t, "mixed-build/"+entry.ID+"/head", head, famKeyedBuiltAuthorization(head, hReq), hReq.ExtraTables, base)
-			before := captureEffectSnapshot(t, context.Background(), head.Pool, head.Probes, hReq.ExtraTables)
-			hAns, _, hLogs := head.sendBuilt(t, hReq)
-			after := captureEffectSnapshot(t, context.Background(), head.Pool, head.Probes, hReq.ExtraTables)
-
-			famKeyedAssertPreClaimRefusal(t, "mixed-build/"+entry.ID+"/head", entry.Status, entry.Code, entry.Field, hReq.SideTokens, hAns, hLogs)
-			assertEffectSnapshotEqual(t, "mixed-build/"+entry.ID+"/head", before, after)
-
-			// H's refusal left the seeded group as W wrote it, so B is sent the same request.
-			bReq := seeded
-			if !shared {
-				bEnv := &identifierCaseEnv{Stack: base, Project: baseProject, Form: controlForm, Seq: h.caseCounter.Add(1)}
-				bReq = reg.Builder(t, bEnv, entry, controlForm)
-			}
-			bReq.UserAgent = h.nextUserAgent("mixed-b-" + entry.ID)
-			bAns, _, bRawLogs := base.sendBuilt(t, bReq)
-			if entry.Control != nil && bAns.status != entry.Control.WarningStatus {
-				t.Errorf("mixed-build/%s/base: status=%d, want warning status %d", entry.ID, bAns.status, entry.Control.WarningStatus)
-			}
-			if code := warningCodes[entry.ID]; code != "" {
-				if bAns.code() != code {
-					t.Errorf("mixed-build/%s/base: code=%q, want the warning build's refusal %s", entry.ID, bAns.code(), code)
-				}
-				t.Logf("mixed-build/%s/base: B refuses the control form %d %s, which is no acceptance", entry.ID, bAns.status, code)
-			}
-			bLogs, err := parseDispatchLogOutput([]byte(strings.Join(bRawLogs, "\n")))
-			if err != nil {
-				t.Errorf("mixed-build/%s/base parse logs: %v", entry.ID, err)
-			} else {
-				assertWarningLogCount(t, "B-mixed", entry.ID, controlForm, bLogs, bReq)
-			}
-		})
+	head := famMiscBuild{name: "H", stack: upgraded, beside: []*identifierRoleStack{baseOnUpgraded}, project: headProject}
+	base := famMiscBuild{name: "B", stack: baseOnUpgraded, beside: []*identifierRoleStack{upgraded}, project: baseProject}
+	for _, entry := range plain {
+		t.Run(entry.ID, func(t *testing.T) { m.runEntry(t, entry, head, base, nil) })
 	}
 	if len(noControl) > 0 {
 		t.Run("no-control", func(t *testing.T) {
-			famMiscRunNoControl(t, h, builders, settler, upgraded, baseOnUpgraded, headProject, baseProject, noControl)
+			famMiscRunNoControl(t, m, head, base, noControl)
 		})
+	}
+	// No case below reads the upgraded database, so its B gives its slot to the pairs below;
+	// ensureBaseOn starts it again for a later family that asks for it.
+	baseOnUpgraded.stop(t)
+
+	if len(hooked) > 0 {
+		hookHead, hookBase := famMiscMixedHookPair(t, h, headProject, baseProject)
+		for _, entry := range hooked {
+			t.Run(entry.ID, func(t *testing.T) { m.runEntry(t, entry, hookHead, hookBase, nil) })
+		}
+		hookBase.stack.stop(t)
+		hookHead.stack.stop(t)
+	}
+	if len(grouped) > 0 {
+		groupHead, groupBase, requests := famMiscMixedGroupPair(t, h, builders, headProject, baseProject, grouped)
+		for _, entry := range grouped {
+			t.Run(entry.ID, func(t *testing.T) {
+				seeded, ok := requests[entry.ID]
+				if !ok {
+					t.Fatalf("mixed-build/%s: no warning-build seed of the session group the request names", entry.ID)
+				}
+				m.runEntry(t, entry, groupHead, groupBase, &seeded)
+			})
+		}
+		groupBase.stack.stop(t)
+		groupHead.stack.stop(t)
+	}
+	for _, entry := range apps {
+		t.Run(entry.ID, func(t *testing.T) {
+			// The route, or the seed its builder writes, reads the repository through the GitHub
+			// App, which upgraded and its B serve none of (409 SOURCE_ACCESS). Both stacks stop
+			// with this subtest.
+			appHead := h.startGitHubEntryStack(t, entry.ID, h.Inputs.Head, entry.TestHook)
+			appBase := famMiscStartGitHubBaseOn(t, h, entry.ID, appHead.DatabaseURL, entry.TestHook)
+			famKeyedCreateProject(t, appHead, headProject)
+			famKeyedCreateProject(t, appBase, baseProject)
+			m.runEntry(t, entry,
+				famMiscBuild{name: "H", stack: appHead, beside: []*identifierRoleStack{appBase}, project: headProject},
+				famMiscBuild{name: "B", stack: appBase, beside: []*identifierRoleStack{appHead}, project: baseProject}, nil)
+		})
+	}
+}
+
+// famMiscMixed is what every mixed-build case reads.
+type famMiscMixed struct {
+	h            *identifierRefusalsHarness
+	builders     map[string]registeredEntryBuilder
+	settler      *famKeyedSettler
+	warningCodes map[string]string
+}
+
+// runEntry judges entry's control form on head and on base, which serve one database: H must
+// refuse it before its key claim with no effect, and B must answer it as the warning build does.
+// seeded is the request both builds are sent, for an entry whose builder can seed its state on that
+// database once only; otherwise each build's request is built on it.
+func (m famMiscMixed) runEntry(t *testing.T, entry identifierInventoryEntry, head, base famMiscBuild, seeded *identifierBuiltRequest) {
+	reg, ok := m.builders[entry.ID]
+	if !ok {
+		t.Fatalf("no registered builder for mixed-build refuses entry %s (%s %s field=%s branch=%s)",
+			entry.ID, entry.Method, entry.Pattern, entry.Field, entry.Branch)
+	}
+	controlForm := famKeyedControlForm(entry)
+	if controlForm == "" || !slices.Contains(reg.Forms, controlForm) {
+		t.Fatalf("builder for %s does not register control form %q (registered=%v)", entry.ID, controlForm, reg.Forms)
+	}
+
+	// Snapshot H before B writes, so B's intentional write stays outside H's no-effect boundary.
+	seq := m.h.caseCounter.Add(1)
+	var hReq identifierBuiltRequest
+	if seeded != nil {
+		hReq = *seeded
+	} else {
+		hReq = reg.Builder(t, &identifierCaseEnv{Stack: head.stack, Project: head.project, Form: controlForm, Seq: seq}, entry, controlForm)
+	}
+	hReq.UserAgent = m.h.nextUserAgent("mixed-h-" + entry.ID)
+	if entry.Keyed {
+		hReq.IdempotencyKey = fmt.Sprintf("fam-mixed-h-%s-%d", entry.ID, seq)
+	}
+	hAns, hLogs, before, after := famMiscSendSettled(t, m.settler, head, "mixed-build/"+entry.ID+"/head", hReq)
+	famKeyedAssertPreClaimRefusal(t, "mixed-build/"+entry.ID+"/head", entry.Status, entry.Code, entry.Field, hReq.SideTokens, hAns, hLogs)
+	assertEffectSnapshotEqual(t, "mixed-build/"+entry.ID+"/head", before, after)
+
+	// A seeded request's state is as W wrote it after H's refusal, so B is sent the same request.
+	var bReq identifierBuiltRequest
+	if seeded != nil {
+		bReq = *seeded
+	} else {
+		bReq = reg.Builder(t, &identifierCaseEnv{Stack: base.stack, Project: base.project, Form: controlForm, Seq: m.h.caseCounter.Add(1)}, entry, controlForm)
+	}
+	bReq.UserAgent = m.h.nextUserAgent("mixed-b-" + entry.ID)
+	bAns, _, bRawLogs := base.stack.sendBuilt(t, bReq)
+	if bAns.status != entry.Control.WarningStatus {
+		t.Errorf("mixed-build/%s/base: status=%d, want warning status %d", entry.ID, bAns.status, entry.Control.WarningStatus)
+	}
+	if code := m.warningCodes[entry.ID]; code != "" {
+		if bAns.code() != code {
+			t.Errorf("mixed-build/%s/base: code=%q, want the warning build's refusal %s", entry.ID, bAns.code(), code)
+		}
+		t.Logf("mixed-build/%s/base: B refuses the control form %d %s, which is no acceptance", entry.ID, bAns.status, code)
+	}
+	bLogs, err := parseDispatchLogOutput([]byte(strings.Join(bRawLogs, "\n")))
+	if err != nil {
+		t.Errorf("mixed-build/%s/base parse logs: %v", entry.ID, err)
+	} else {
+		assertWarningLogCount(t, "B-mixed", entry.ID, controlForm, bLogs, bReq)
 	}
 }
 
@@ -698,20 +742,16 @@ func famMiscStartGitHubBaseOn(t *testing.T, h *identifierRefusalsHarness, id, db
 // famMiscMixedHookPair serves the mixed-build test-hook entries. Their routes answer only where the
 // agent stream is the in-memory relay a hook stack runs (DISPATCH_TEST_HOOKS without NATS); a
 // NATS-backed H or B answers them 503 STREAM_UNAVAILABLE. H's hook stack migrates a database of its
-// own and B's hook stack serves it beside H. Both are nil when no such entry has a control.
-func famMiscMixedHookPair(t *testing.T, h *identifierRefusalsHarness, headProject, baseProject string) (head, base *identifierRoleStack) {
+// own and B's hook stack serves it beside H.
+func famMiscMixedHookPair(t *testing.T, h *identifierRefusalsHarness, headProject, baseProject string) (head, base famMiscBuild) {
 	t.Helper()
-	if !slices.ContainsFunc(h.Inventory.Entries, func(entry identifierInventoryEntry) bool {
-		return entry.Class == "refuses" && entry.TestHook && entry.Control != nil
-	}) {
-		return nil, nil
-	}
 	db := storetest.Empty(t)
-	head = startIdentifierRoleStackWith(t, h.Inputs.Head.Role+"-mixed-hook", h.Inputs.Head, h.Rig, identifierStackOptions{DatabaseURL: db, DisableNATS: true})
-	base = startIdentifierRoleStackWith(t, h.Inputs.Base.Role+"-mixed-hook", h.Inputs.Base, h.Rig, identifierStackOptions{DatabaseURL: db, DisableNATS: true})
-	famKeyedCreateProject(t, head, headProject)
-	famKeyedCreateProject(t, base, baseProject)
-	return head, base
+	headStack := startIdentifierRoleStackWith(t, h.Inputs.Head.Role+"-mixed-hook", h.Inputs.Head, h.Rig, identifierStackOptions{DatabaseURL: db, DisableNATS: true})
+	baseStack := startIdentifierRoleStackWith(t, h.Inputs.Base.Role+"-mixed-hook", h.Inputs.Base, h.Rig, identifierStackOptions{DatabaseURL: db, DisableNATS: true})
+	famKeyedCreateProject(t, headStack, headProject)
+	famKeyedCreateProject(t, baseStack, baseProject)
+	return famMiscBuild{name: "H", stack: headStack, beside: []*identifierRoleStack{baseStack}, project: headProject},
+		famMiscBuild{name: "B", stack: baseStack, beside: []*identifierRoleStack{headStack}, project: baseProject}
 }
 
 // famMiscMixedGroupEntries are the mixed-build entries whose builder names the session group it
@@ -728,21 +768,11 @@ var famMiscMixedGroupEntries = map[string]bool{
 	"r12-patch-api-v2-session-groups-id-remove":          true,
 }
 
-// famMiscMixedGroupPair builds each group entry's control-form request once, on W and on a database
+// famMiscMixedGroupPair builds each of entries' control-form request once, on W and on a database
 // of its own, which writes each group as the warning release wrote it. W then stops, H migrates the
-// database and B serves it beside H. The requests are by entry ID; the stacks are nil when no group
-// entry has a control.
-func famMiscMixedGroupPair(t *testing.T, h *identifierRefusalsHarness, builders map[string]registeredEntryBuilder, project string) (head, base *identifierRoleStack, requests map[string]identifierBuiltRequest) {
+// database and B serves it beside H. The requests are by entry ID.
+func famMiscMixedGroupPair(t *testing.T, h *identifierRefusalsHarness, builders map[string]registeredEntryBuilder, headProject, baseProject string, entries []identifierInventoryEntry) (head, base famMiscBuild, requests map[string]identifierBuiltRequest) {
 	t.Helper()
-	var entries []identifierInventoryEntry
-	for _, entry := range h.Inventory.Entries {
-		if famMiscMixedGroupEntries[entry.ID] && entry.Class == "refuses" && entry.Control != nil {
-			entries = append(entries, entry)
-		}
-	}
-	if len(entries) == 0 {
-		return nil, nil, nil
-	}
 	db := storetest.Empty(t)
 	w := startIdentifierRoleStackWith(t, h.Inputs.Warning.Role+"-mixed-groups", h.Inputs.Warning, h.Rig, identifierStackOptions{DatabaseURL: db})
 	defer w.stop(t)
@@ -754,15 +784,16 @@ func famMiscMixedGroupPair(t *testing.T, h *identifierRefusalsHarness, builders 
 			continue
 		}
 		t.Run(entry.ID+"/w-seed", func(t *testing.T) {
-			env := &identifierCaseEnv{Stack: w, Project: project, Form: form, Seq: h.caseCounter.Add(1)}
+			env := &identifierCaseEnv{Stack: w, Project: headProject, Form: form, Seq: h.caseCounter.Add(1)}
 			requests[entry.ID] = reg.Builder(t, env, entry, form)
 		})
 	}
 	w.quiesce(t, "mixed-build group W seeds")
 	w.stop(t)
-	head = startIdentifierRoleStackWith(t, h.Inputs.Head.Role+"-mixed-groups", h.Inputs.Head, h.Rig, identifierStackOptions{DatabaseURL: db})
-	base = startIdentifierRoleStackWith(t, h.Inputs.Base.Role+"-mixed-groups", h.Inputs.Base, h.Rig, identifierStackOptions{DatabaseURL: db})
-	return head, base, requests
+	headStack := startIdentifierRoleStackWith(t, h.Inputs.Head.Role+"-mixed-groups", h.Inputs.Head, h.Rig, identifierStackOptions{DatabaseURL: db})
+	baseStack := startIdentifierRoleStackWith(t, h.Inputs.Base.Role+"-mixed-groups", h.Inputs.Base, h.Rig, identifierStackOptions{DatabaseURL: db})
+	return famMiscBuild{name: "H", stack: headStack, beside: []*identifierRoleStack{baseStack}, project: headProject},
+		famMiscBuild{name: "B", stack: baseStack, beside: []*identifierRoleStack{headStack}, project: baseProject}, requests
 }
 
 // famMiscBuild is one process the no-control cases send to, with the processes serving its database
@@ -782,15 +813,16 @@ type famMiscBuild struct {
 // that credential first: W, B and H must each answer the gate's refusal with no effect, and a
 // credential the gate admits on the same route is the answer those assertions must fail against.
 // An entry that is neither has no disposition, and fails.
-func famMiscRunNoControl(t *testing.T, h *identifierRefusalsHarness, builders map[string]registeredEntryBuilder, settler *famKeyedSettler, head, base *identifierRoleStack, headProject, baseProject string, entries []identifierInventoryEntry) {
+func famMiscRunNoControl(t *testing.T, m famMiscMixed, head, base famMiscBuild, entries []identifierInventoryEntry) {
+	h, builders, settler := m.h, m.builders, m.settler
 	w := startIdentifierRoleStackWith(t, h.Inputs.Warning.Role, h.Inputs.Warning, h.Rig, identifierStackOptions{})
 	defer w.stop(t)
 	const warningProject = "FMXW"
 	famKeyedCreateProject(t, w, warningProject)
 	builds := map[string]famMiscBuild{
 		"W": {name: "W", stack: w, project: warningProject},
-		"B": {name: "B", stack: base, beside: []*identifierRoleStack{head}, project: baseProject},
-		"H": {name: "H", stack: head, beside: []*identifierRoleStack{base}, project: headProject},
+		"B": base,
+		"H": head,
 	}
 	for _, entry := range entries {
 		t.Run(entry.ID, func(t *testing.T) {
@@ -969,11 +1001,175 @@ func famMiscAgentTokenWrite(t *testing.T, stack *identifierRoleStack, entry iden
 // snapshots of every table and probe.
 func famMiscSendSettled(t *testing.T, settler *famKeyedSettler, b famMiscBuild, label string, req identifierBuiltRequest) (httpAnswer, []string, identifierEffectSnapshot, identifierEffectSnapshot) {
 	t.Helper()
-	settler.settle(t, label, b.stack, famKeyedBuiltAuthorization(b.stack, req), req.ExtraTables, b.beside...)
+	auth := famKeyedBuiltAuthorization(b.stack, req)
+	settler.settle(t, label, b.stack, auth, req.ExtraTables, b.beside...)
+	if famMiscAwaitSessionReaps(t, label, b.stack) {
+		settler.settle(t, label, b.stack, auth, req.ExtraTables, b.beside...)
+	}
 	before := captureEffectSnapshot(t, context.Background(), b.stack.Pool, b.stack.Probes, req.ExtraTables)
 	ans, _, logLines := b.stack.sendBuilt(t, req)
 	after := captureEffectSnapshot(t, context.Background(), b.stack.Pool, b.stack.Probes, req.ExtraTables)
 	return ans, logLines, before, after
+}
+
+// famMiscReapLead bounds what follows a wait for the session reaper before a case's second
+// snapshot: the settle that runs again after the wait (quiesce, a listener_ready heartbeat it waits
+// out, the decisions step's backfill) and the case's own request.
+const famMiscReapLead = 2 * time.Minute
+
+type famMiscReapTiming struct{ horizon, interval time.Duration }
+
+// famMiscReapTimings are the session windows each stack's listener logged at its start, by stack.
+var famMiscReapTimings sync.Map
+
+// famMiscAwaitSessionReaps waits until the session reaper of stack's listener owes no reap within
+// famMiscReapLead. A session registered once and never refreshed, as each session a case or the
+// stack's start registers is, reaches the listener's gone horizon that long after it registered,
+// and the reaper's next pass deletes its record and then its consumer, recording the consumer's
+// resume floor on notifications.envoy.resume.<session id> before that delete: a publish on the
+// stack's notification stream that no request made (session.ReapSessions, cmd/listener's
+// sessionDelivery.deleteConsumer, bus.SessionConsumers.Delete). Each session whose record is within
+// the lead of the horizon is waited for until it registered again, or until its record and its
+// consumer are both gone, which leaves the floor recorded. It answers whether it waited, so the
+// caller settles the stack's other writers again.
+func famMiscAwaitSessionReaps(t *testing.T, label string, stack *identifierRoleStack) bool {
+	t.Helper()
+	if stack.Listener == nil || stack.Probes == nil || stack.Probes.NATSJetStream == nil {
+		return false
+	}
+	timing := famMiscListenerReapTiming(t, stack)
+	owed := famMiscReapsOwed(t, stack, timing.horizon)
+	if len(owed) == 0 {
+		return false
+	}
+	began := time.Now()
+	testwait.Until(t, label+": the session reaper of "+stack.Role+"'s listener to make the reaps it owes", func() (string, bool) {
+		for id := range owed {
+			if !famMiscReapOwed(t, stack, timing.horizon, id) {
+				delete(owed, id)
+			}
+		}
+		if len(owed) == 0 {
+			if owed = famMiscReapsOwed(t, stack, timing.horizon); len(owed) == 0 {
+				return "no reap owed", true
+			}
+		}
+		if waited := time.Since(began); waited > famMiscReapLead+2*timing.interval+30*time.Second {
+			t.Fatalf("%s: %s's listener still owes %d session reap(s) after %s, two reaper passes past the lead",
+				label, stack.Role, len(owed), waited.Round(time.Second))
+		}
+		return fmt.Sprintf("%d reap(s) owed", len(owed)), false
+	})
+	return true
+}
+
+// famMiscListenerReapTiming is the gone horizon and the reaper's interval stack's listener runs
+// with, as it logs them at its start.
+func famMiscListenerReapTiming(t *testing.T, stack *identifierRoleStack) famMiscReapTiming {
+	t.Helper()
+	if cached, ok := famMiscReapTimings.Load(stack); ok {
+		return cached.(famMiscReapTiming)
+	}
+	for line := range strings.SplitSeq(stack.Listener.Output.String(), "\n") {
+		if !strings.Contains(line, "gone_horizon") {
+			continue
+		}
+		fields := parseSlogTextLine(line)
+		if trimmed := strings.TrimSpace(line); strings.HasPrefix(trimmed, "{") {
+			var record map[string]any
+			if json.Unmarshal([]byte(trimmed), &record) != nil {
+				continue
+			}
+			fields = map[string]string{}
+			for key, value := range record {
+				if s, ok := value.(string); ok {
+					fields[key] = s
+				}
+			}
+		}
+		horizon, horizonErr := time.ParseDuration(fields["gone_horizon"])
+		interval, intervalErr := time.ParseDuration(fields["reap_interval"])
+		if horizonErr != nil || intervalErr != nil {
+			continue
+		}
+		timing := famMiscReapTiming{horizon: horizon, interval: interval}
+		famMiscReapTimings.Store(stack, timing)
+		return timing
+	}
+	t.Fatalf("%s's listener logged no session windows (gone_horizon, reap_interval) at its start", stack.Role)
+	return famMiscReapTiming{}
+}
+
+// famMiscReapsOwed is each session of stack's listener the reaper owes a reap (famMiscReapOwed).
+func famMiscReapsOwed(t *testing.T, stack *identifierRoleStack, horizon time.Duration) map[string]bool {
+	t.Helper()
+	kv := famMiscSessionBucket(t, stack)
+	if kv == nil {
+		return nil
+	}
+	keys, err := kv.Keys()
+	if errors.Is(err, natsgo.ErrNoKeysFound) {
+		return nil
+	}
+	if err != nil {
+		t.Fatalf("list %s's session records: %v", stack.Role, err)
+	}
+	owed := map[string]bool{}
+	for _, id := range keys {
+		if famMiscReapOwed(t, stack, horizon, id) {
+			owed[id] = true
+		}
+	}
+	return owed
+}
+
+// famMiscReapOwed reports whether the reaper owes a reap of session id: its record is within
+// famMiscReapLead of the gone horizon or past it, or the record is gone while the session's
+// consumer stands, which the reaper deletes only once it has recorded the consumer's floor.
+func famMiscReapOwed(t *testing.T, stack *identifierRoleStack, horizon time.Duration, id string) bool {
+	t.Helper()
+	kv := famMiscSessionBucket(t, stack)
+	if kv == nil {
+		return false
+	}
+	entry, err := kv.Get(id)
+	switch {
+	case errors.Is(err, natsgo.ErrKeyNotFound):
+		name, ok := bus.SessionConsumerName(id)
+		if !ok {
+			return false
+		}
+		_, err := stack.Probes.NATSJetStream.ConsumerInfo(bus.Stream, name)
+		if errors.Is(err, natsgo.ErrConsumerNotFound) {
+			return false
+		}
+		if err != nil {
+			t.Fatalf("read %s's session consumer: %v", stack.Role, err)
+		}
+		return true
+	case err != nil:
+		t.Fatalf("read %s's session record: %v", stack.Role, err)
+	}
+	var record struct {
+		UpdatedAt int64 `json:"updated_at"`
+	}
+	if err := json.Unmarshal(entry.Value(), &record); err != nil {
+		t.Fatalf("decode %s's session record: %v", stack.Role, err)
+	}
+	return record.UpdatedAt <= 0 || time.Since(time.UnixMilli(record.UpdatedAt)) >= horizon-famMiscReapLead
+}
+
+// famMiscSessionBucket is the session bucket of stack's listener, nil while it holds none.
+func famMiscSessionBucket(t *testing.T, stack *identifierRoleStack) natsgo.KeyValue {
+	t.Helper()
+	kv, err := stack.Probes.NATSJetStream.KeyValue(bus.SessionBucket)
+	if errors.Is(err, natsgo.ErrBucketNotFound) {
+		return nil
+	}
+	if err != nil {
+		t.Fatalf("open %s's session bucket: %v", stack.Role, err)
+	}
+	return kv
 }
 
 // famMiscCheck is one assertion on an answer, as data, so that the same assertion can be required
