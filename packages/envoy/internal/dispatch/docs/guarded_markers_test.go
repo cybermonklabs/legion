@@ -516,6 +516,114 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 	}
 }
 
+// The catch-up's read is written twice: once in the function doc_catch_up_rows (migration
+// 20261213131500), which catchUpStatement calls, and once in guardedCatchUpStatement, which joins
+// the markers. For each history, read from every cursor and from past the head, the two give the
+// same bounds and the same rows, version for version and byte for byte, and the function's fifth
+// column says whether the room holds a guarded range. A change to one of the two that the other
+// does not take fails here, whichever reader readCatchUp would pick for the history.
+func TestTheCatchUpFunctionReadsTheRowsTheGuardedStatementReads(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	ordinary := func(t *testing.T) (*store.Store, *PgVersioned, string) {
+		t.Helper()
+		db := storetest.Open(t)
+		room := createDocument(t, db, "Earlier.")
+		p := NewPgVersioned(db)
+		f := makeGuardedHistory(t, false)
+		appendUpdates(t, p, room, f.base)
+		appendUpdates(t, p, room, f.predecessor)
+		appendUpdates(t, p, room, f.update)
+		return db, p, room
+	}
+	cases := []struct {
+		name  string
+		build func(t *testing.T) (*store.Store, *PgVersioned, string)
+	}{
+		{"no stored row", func(t *testing.T) (*store.Store, *PgVersioned, string) {
+			db := storetest.Open(t)
+			return db, NewPgVersioned(db), createDocument(t, db, "Earlier.")
+		}},
+		{"no guarded range", ordinary},
+		{"a prune's checkpoint standing", func(t *testing.T) (*store.Store, *PgVersioned, string) {
+			db, p, room := ordinary(t)
+			strandPruneCheckpoint(t, db, room, 2)
+			return db, p, room
+		}},
+		{"a pending guarded range", func(t *testing.T) (*store.Store, *PgVersioned, string) {
+			db, p, room, _ := storeGuardedHistory(t, false, true)
+			return db, p, room
+		}},
+		{"a pending guarded range compacted", func(t *testing.T) (*store.Store, *PgVersioned, string) {
+			db, p, room, _ := storeGuardedHistory(t, false, true)
+			if compactAged(t, p, db, room).outcome != compactCompacted {
+				t.Fatal("the compaction folded nothing")
+			}
+			return db, p, room
+		}},
+		{"a landed range", func(t *testing.T) (*store.Store, *PgVersioned, string) {
+			db, p, room, _ := storeGuardedHistory(t, false, true)
+			s := newTestServiceOn(t, db)
+			s.settle = time.Hour
+			if err := s.warmLiveDocument(ctx, room); err != nil {
+				t.Fatal(err)
+			}
+			waitForLandedAppends(t, s, room)
+			return db, p, room
+		}},
+		{"a refused range", func(t *testing.T) (*store.Store, *PgVersioned, string) {
+			db, p, room, f := storeGuardedHistory(t, true, true)
+			if won, err := p.RefuseGuarded(ctx, room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership")); err != nil || len(won) != 1 {
+				t.Fatalf("refusal = %v, %v", won, err)
+			}
+			return db, p, room
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			db, p, room := c.build(t)
+			stored := storedRows(t, db, room)
+			throughs := []int64{0}
+			for _, row := range stored {
+				throughs = append(throughs, row.version)
+			}
+			if len(stored) > 0 {
+				throughs = append(throughs, stored[len(stored)-1].version+1)
+			}
+			holds := guardedMarkerCount(t, db, room) > 0
+			for _, through := range throughs {
+				var guarded bool
+				low, high, rows, err := queryCatchUp(ctx, p.pool(), catchUpStatement, room, through, func(*storedRow) any { return &guarded })
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantLow, wantHigh, want, err := queryCatchUp(ctx, p.pool(), guardedCatchUpStatement, room, through, func(row *storedRow) any { return &row.markers })
+				if err != nil {
+					t.Fatal(err)
+				}
+				if guarded != holds {
+					t.Fatalf("through %d: the function says the room holds a guarded range: %t; the room holds %d", through, guarded, guardedMarkerCount(t, db, room))
+				}
+				equal := low == wantLow && high == wantHigh && len(rows) == len(want)
+				for i := 0; equal && i < len(rows); i++ {
+					equal = rows[i].version == want[i].version && bytes.Equal(rows[i].update, want[i].update)
+				}
+				if !equal {
+					versions := func(rows []storedRow) []int64 {
+						out := make([]int64, len(rows))
+						for i, row := range rows {
+							out[i] = row.version
+						}
+						return out
+					}
+					t.Fatalf("through %d: the function read low %d, high %d, versions %v; the guarded statement read low %d, high %d, versions %v",
+						through, low, high, versions(rows), wantLow, wantHigh, versions(want))
+				}
+			}
+		})
+	}
+}
+
 func TestALandedPartLosesItsMarkerInTheTransactionThatStoresIt(t *testing.T) {
 	t.Parallel()
 	for _, joined := range []bool{false, true} {

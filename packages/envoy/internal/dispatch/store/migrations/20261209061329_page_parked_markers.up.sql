@@ -16,9 +16,11 @@
 --                      named ranges out of the named rows and lands them only through the check
 --                      (docs.guardedCuts). The append that stores a commit landing them moves the
 --                      landed bytes out of the named rows, leaving a skip, and deletes their
---                      rows, in its own transaction (docs.landedGuardRewrites); a rebuild, a
---                      deletion, a prune and an artifact's removal delete them with the history
---                      they mark.
+--                      rows, in its own transaction (docs.landedGuardRewrites); a refusal deletes
+--                      the rows of the clocks it refuses (docs.PgVersioned.RefuseGuarded); a
+--                      rebuild, a prune and a deletion of the room's stored history
+--                      (docs.PgVersioned.Delete) delete them with the history they mark. A
+--                      document's delete and its restore keep them, as they keep that history.
 --
 --   doc_refused_clients
 --                      one row per document and Yjs client whose guarded part the check refused,
@@ -27,7 +29,10 @@
 --                      past that clock out of every doc_updates row, doc_checkpoints.state and
 --                      doc_snapshots.state of the document, in the same transaction, under the
 --                      document's advisory lock; a later append under that lock stores none of
---                      those clocks. Nothing deletes a row but its document's delete.
+--                      those clocks. No statement deletes a row: a document's delete and its
+--                      restore keep it.
+--
+-- A row of either table goes with the artifacts row it names (on delete cascade).
 --
 -- Both tables are new: the release before this one neither reads nor writes them, and loads,
 -- compacts and serves the stored rows as it did, a page's held-back structs among them, so it
