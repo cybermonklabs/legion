@@ -194,6 +194,7 @@ func TestDeclaredWaitSendGuardDistinguishesTakenWorkFromNewWork(t *testing.T) {
 	}{
 		{"same taken entry", supervise.Delivery{ID: "outbox:old", Entry: silenceEntry}, true},
 		{"death in the taken task's first turn", supervise.Delivery{ID: "outbox:taken", Entry: silenceEntry, Interrupted: true}, true},
+		{"the taken task of no entry sent again", supervise.Delivery{ID: "taken-delivery"}, true},
 		{"relaunch sentence", supervise.Delivery{ID: "relaunch:notice"}, true},
 		{"owed newer entry", supervise.Delivery{ID: "outbox:new", Entry: silenceEntry + 1}, false},
 		{"operator task with no entry", supervise.Delivery{ID: "operator-task"}, false},

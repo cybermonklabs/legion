@@ -60,13 +60,13 @@ type WaitResponse struct {
 
 func (s *server) wait(w http.ResponseWriter, r *http.Request) {
 	var req WaitRequest
-	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireFields(w, r,
+	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.waitFields(w, r, req.ClaimToken,
 		field{"claimToken", string(req.ClaimToken)}, field{"sessionId", req.SessionID}, field{"secret", req.Secret}, field{"wakeAt", req.WakeAt}) {
 		return
 	}
 	wakeAt, err := time.Parse(time.RFC3339, req.WakeAt)
 	if err != nil {
-		s.writeFailure(w, r, http.StatusBadRequest, "WAIT_TIME_INVALID", "wakeAt must be an RFC 3339 time with seconds")
+		s.refuseWait(w, r, req.ClaimToken, http.StatusBadRequest, "WAIT_TIME_INVALID", "wakeAt must be an RFC 3339 time with seconds")
 		return
 	}
 	held, ok := s.waitClaim(w, r, req.ClaimToken, req.SessionID, req.Secret)
@@ -81,11 +81,12 @@ func (s *server) wait(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 	if err != nil {
+		s.logRequestFailure(r, err, "api: a wait request failed", "route", r.URL.Path, "claim", held.Token, "code", "WAIT_READ_FAILED")
 		s.writeFailure(w, r, http.StatusInternalServerError, "WAIT_READ_FAILED", "could not read the claim's stored run")
 		return
 	}
 	if !found {
-		s.writeFailure(w, r, http.StatusConflict, "WAIT_NOT_OPEN_PHASE", "this claim works no stored phase run; nothing was recorded")
+		s.refuseWait(w, r, held.Token, http.StatusConflict, "WAIT_NOT_OPEN_PHASE", "this claim works no stored phase run; nothing was recorded")
 		return
 	}
 	entry, delivery := takenWaitWork(held, run.Role)
@@ -95,6 +96,7 @@ func (s *server) wait(w http.ResponseWriter, r *http.Request) {
 		WakeAt: wakeAt.UTC().Truncate(time.Microsecond), At: s.now().UTC().Truncate(time.Microsecond),
 		TakenEntry: entry, TakenDelivery: delivery})
 	if err != nil {
+		s.logRequestFailure(r, err, "api: a wait request failed", "route", r.URL.Path, "claim", held.Token, "code", "FACT_APPLY_FAILED")
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply the wait")
 		return
 	}
@@ -103,6 +105,7 @@ func (s *server) wait(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if result.Wait == nil {
+		s.logFailure("api: a wait request failed", "route", r.URL.Path, "claim", held.Token, "code", "WAIT_NOT_RECORDED")
 		s.writeFailure(w, r, http.StatusInternalServerError, "WAIT_NOT_RECORDED", "the declaration returned no stored wait")
 		return
 	}
@@ -124,7 +127,7 @@ type WaitNewsResponse struct {
 
 func (s *server) waitNews(w http.ResponseWriter, r *http.Request) {
 	var req WaitNewsRequest
-	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireFields(w, r,
+	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.waitFields(w, r, req.ClaimToken,
 		field{"claimToken", string(req.ClaimToken)}, field{"sessionId", req.SessionID}, field{"secret", req.Secret}, field{"waitId", req.WaitID}) {
 		return
 	}
@@ -139,6 +142,7 @@ func (s *server) waitNews(w http.ResponseWriter, r *http.Request) {
 	result, err := s.apply(r.Context(), "api", "wait-news:"+string(held.Token)+":"+req.WaitID, intake.WaitNews{
 		Issue: held.Issue, Claim: held.Token, Session: held.Session, ID: req.WaitID})
 	if err != nil {
+		s.logRequestFailure(r, err, "api: a wait request failed", "route", r.URL.Path, "claim", held.Token, "code", "FACT_APPLY_FAILED")
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply the news report")
 		return
 	}
@@ -148,6 +152,7 @@ func (s *server) waitNews(w http.ResponseWriter, r *http.Request) {
 func (s *server) waitClaim(w http.ResponseWriter, r *http.Request, token claim.Token, session, secret string) (supervise.Claim, bool) {
 	_, held, ok := s.authenticated(token, secret)
 	if !ok {
+		s.logWaitRefusal(r, token, claim.InvalidSecret.Status, "", claim.InvalidSecret.Message)
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 		return supervise.Claim{}, false
 	}
@@ -155,17 +160,50 @@ func (s *server) waitClaim(w http.ResponseWriter, r *http.Request, token claim.T
 		return supervise.Claim{}, false
 	}
 	if !held.HoldsSession(session) {
+		s.logWaitRefusal(r, token, claim.SameAgentRefusal.Status, "", claim.SameAgentRefusal.Message)
 		s.writeAnswer(w, r, AnswerRefusal, claim.SameAgentRefusal.Status, claim.SameAgentRefusal)
 		return supervise.Claim{}, false
 	}
 	if s.pool == nil || len(s.handlers) == 0 {
-		s.writeFailure(w, r, http.StatusInternalServerError, "FACTS_UNAVAILABLE", "this daemon runs no workflow, so it records no wait")
+		s.refuseWait(w, r, token, http.StatusInternalServerError, "FACTS_UNAVAILABLE", "this daemon runs no workflow, so it records no wait")
 		return supervise.Claim{}, false
 	}
 	return held, true
 }
 
-// takenWaitWork reads only work confirmed for this run's immutable role.
+// waitFields refuses the first blank field of a wait route by its wire name, as requireFields
+// does, and logs the refusal (logWaitRefusal).
+func (s *server) waitFields(w http.ResponseWriter, r *http.Request, token claim.Token, fields ...field) bool {
+	for _, f := range fields {
+		if strings.TrimSpace(f.value) == "" {
+			s.logWaitRefusal(r, token, http.StatusBadRequest, "", f.name+" is required")
+			return s.requireFields(w, r, f)
+		}
+	}
+	return true
+}
+
+// refuseWait answers a refusal of a wait route in the Failure shape and logs it (logWaitRefusal).
+func (s *server) refuseWait(w http.ResponseWriter, r *http.Request, token claim.Token, status int, code, message string) {
+	s.logWaitRefusal(r, token, status, code, message)
+	s.writeFailure(w, r, status, code, message)
+}
+
+// logWaitRefusal is the one log line of a refusal of a wait route that no workflow judges: the
+// route, the claim the request names, and the refusal's code beside its sentence, where it has
+// one. The workflow logs each refusal of a declaration it judges (workflow's waitDeclared), and an
+// undecodable body and a stale plugin log their own line (refuseBadBody, logStaleRefusal).
+func (s *server) logWaitRefusal(r *http.Request, token claim.Token, status int, code, reason string) {
+	args := []any{"route", r.URL.Path, "claim", token, "status", status, "reason", reason}
+	if code != "" {
+		args = append(args, "code", code)
+	}
+	s.log.Info("api: refused a wait request", args...)
+}
+
+// takenWaitWork reads only work confirmed for this run's immutable role. A confirmed task of no
+// entry, such as a wake's or a wait time's, leaves the worker on the entry its role last served,
+// so that entry stays the one the declaration took.
 func takenWaitWork(c supervise.Claim, role claim.Role) (int64, string) {
 	entry := c.RoleEntries[role].Served
 	if supervise.OwnRole(c.Role, role) {
@@ -177,7 +215,7 @@ func takenWaitWork(c supervise.Claim, role claim.Role) (int64, string) {
 			pendingRole = c.Role
 		}
 		if pendingRole == role {
-			return pending.Entry, pending.ID
+			return max(entry, pending.Entry), pending.ID
 		}
 	}
 	return entry, ""
