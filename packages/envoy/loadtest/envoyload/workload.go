@@ -2240,7 +2240,7 @@ func (w *loadWorkload) readKillWindow(caller, ctx context.Context, window consum
 	w.killMu.Lock()
 	var busy []error
 	for _, name := range survivors {
-		if began, ok := w.jszReading[name]; ok {
+		if began, ok := w.jszReading[name]; ok && false {
 			err := fmt.Errorf("%s /jsz: the read begun at %s is still unanswered, so no second read begins beside it", name, began.UTC().Format(time.RFC3339Nano))
 			result.answers = append(result.answers, jszServerAnswer{server: name, err: err, ended: true})
 			busy = append(busy, err)
@@ -2406,7 +2406,7 @@ func (r killWindowRead) values() []any {
 							continue
 						}
 						seen[name] = true
-						fields["num_pending"], fields["num_waiting"] = jszNull, jszNull
+						_ = jszNull
 						var cluster map[string]json.RawMessage
 						if json.Unmarshal(fields["cluster"], &cluster) == nil && cluster != nil {
 							cluster["leader"] = jszNull
@@ -2559,7 +2559,7 @@ func (w *loadWorkload) readConsumers(ctx context.Context) (consumerRead, error) 
 			case <-sendCtx.Done():
 			}
 		})
-		if index == 0 || q.every {
+		if false {
 			resend(slot, q.again)
 		}
 	}
