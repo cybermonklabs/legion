@@ -6039,6 +6039,32 @@ A store table holding fewer than ten thousand rows is too small to measure a byt
 the output says so on the line that uses it.
 `--sizing` without `--store` is a usage error: it is that census's growth pass and not a census of its own.
 
+### The version capture census and the capture walker
+
+Each Markdown version, each current decision Keep and each carried review records its capture in the transaction that writes it: the version's native source and content digest (`artifact_version_sources`), the Keep's consumed input (`decision_keep_inputs`), and the carry's mechanism, compared version and witness (`artifact_review_capture`, `artifact_review_carry_witness`).
+Database triggers keep each capture row while its owner row stands, owe a Keep its input when a build without capture writes it (`decision_keep_owed`), and copy the `doc_updates`, `doc_snapshots` and committed `request_keys` rows an uncaptured version still needs into the `capture_retention_*` tables before any build rewrites or deletes them.
+No read decides anything from these records in this release.
+
+`envoy-dispatch census --versions` reports them, reading `DATABASE_URL` and writing nothing.
+It takes none of `--store`, `--sizing` and `--verbose`, and refuses them before it opens the database.
+It walks every document, marked-deleted ones included, 100 to a page in id order, each page under a 5-second read deadline, and reads each document in a read-only repeatable-read transaction of its own.
+It prints no text of a document: only identities, groups and counts.
+For each document it read it prints `census: versions document artifact=<id> cut=<snapshot>` and one `census: versions group=<group> artifact=<id> …` line for each version or Keep, naming its version (and renderer for a stamped leading mark) or its block (with the Keep's basis and transfer outcome).
+A document the deadline cut prints `census: versions unknown artifact=<id> reason=read_cut`, and each page ends with `census: versions page documents= unknown= next= complete=`.
+After the last page it prints one `census: versions total group=<group> count=<n>` line for each group, then `census: versions markdown_versions= documents= unknown= outcome=complete|incomplete_with_unknowns`.
+The groups separate each source basis (`source_written`, the tree its writer held; `source_auth_direct_cut`, a tree rebuilt through the version's history cursor and proved against its render stamp; `source_upload_positive_origin`, the qualified reading of a committed upload's own bytes), each classification of a version no route recovered (`classified_pre_migration`, written before the capture's migration; `classified_b_to_bprime_window`, written after it by an earlier build, which captures nothing), `unrecorded`, `file_version` (outside the Markdown count), each leading-mark state, and each Keep class (`keep_native`, `keep_recorded_text`, `keep_unconfirmed_shown_changed`, `keep_owed`, `keep_no_input`).
+It exits 0 whenever it reads, backlog and unknowns included, and 2 when it cannot read.
+
+Every server also runs the same census as a log runner (`version_census_logs.go`) that takes no lease: each pass claims the one `capture_census_log_state` row `for update skip locked` under a 30-second claim, reads one page, records the page's cursor and totals only while its claim still holds the row, and then logs it.
+It logs `dispatch: version census page`, an `unknown` line for each document it could not read, and `dispatch: version census units` lines that name at most 100 units each, and once a walk passes every document, `dispatch: version census walk completed` with the totals.
+It walks once a UTC day: a finished walk waits for the next UTC midnight.
+
+The capture walker (`docs.Service.RunCaptureBootstrap`) also takes no lease: each page claims the one `capture_bootstrap_state` row `for update skip locked`, selects at most 100 documents that owe a Keep its input, and visits each in bounded batches under the document's owner lock.
+A visit records a Keep's input where the bytes the Keep summed are found again in the document, and otherwise the terminal `unconfirmed` class; a batch that runs past its 5-second bound records the unit in `capture_over_bound_attempts` and retries it alone after 5 minutes.
+Every 5 minutes a retirement page removes the capture rows and retention copies of documents and reviews a build without capture removed.
+The walker logs `dispatch: the capture walker claimed a page`, `dispatch: a capture visit committed a batch`, `dispatch: a capture unit is over its bound and stays owed` and `dispatch: the capture walker retired capture rows`.
+`DISPATCH_TEST_HOLD_CAPTURE_WALKER=1`, which only a test process takes, keeps the walker from claiming any page, so a test drives each visit through the `POST /api/v1/artifacts/{id}/_test/capture-visit` hook.
+
 ### Backfilling the node and tuple store
 
 `envoy-dispatch backfill-graph-store` writes the nodes and tuples of the comments, document blocks and block references written before the store existed — every row of the three projected tables that names no node, since migration `20261109022248` added the columns and filled none of them.
