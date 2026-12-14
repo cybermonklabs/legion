@@ -57,6 +57,7 @@ go_test(
         "outside_test.go",
         "proof_test.go",
         "relation_braces_test.go",
+        "relation_cgo_test.go",
         "relation_marks_test.go",
         "relation_refused_escape_test.go",
         "relation_test.go",
