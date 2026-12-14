@@ -679,9 +679,10 @@ func (st *stepping) waitAttestation(ti int) {
 
 // returnAttested returns, for the task at index ti that implements nothing and attests inputs, the
 // work of each input its failure failed to that input's last implementation step, telling the tasks
-// that need the input, and holds the task in its attestation wait until the inputs pass again;
-// false where the task returns as any step does.
-func (st *stepping) returnAttested(ti int, carried Handoff) bool {
+// that need the input and counting a review round on the input where round says the return counts
+// one, and holds the task in its attestation wait until the inputs pass again; false where the task
+// returns as any step does.
+func (st *stepping) returnAttested(ti int, carried Handoff, round bool) bool {
 	t := st.s.Tasks[ti]
 	if !st.s.Attests || implements(t) || len(attestedInputs(st.s, t, t.At)) == 0 {
 		return false
@@ -706,18 +707,31 @@ func (st *stepping) returnAttested(ti int, carried Handoff) bool {
 			continue
 		}
 		why := FailedInput{Task: t.ID, Place: t.At, Input: id, Head: input.PassedHead, ReviewHead: row.Decision.Head, ReviewBody: row.Decision.Body}
+		from := input.At
 		input.At, input.State, input.Wait, input.Pass = place, TaskRunning, "", input.Pass+1
+		var tells []Effect
+		if round {
+			input, tells = countRound(st.s, input, ownPull(input), from)
+		}
 		st.s.Tasks = putTask(st.s.Tasks, ii, input)
-		from := len(st.effects)
+		owed := len(st.effects)
 		st.enter(input, true, carried, "", Notice{})
-		for i := len(st.effects) - 1; i >= from; i-- {
+		for i := len(st.effects) - 1; i >= owed; i-- {
 			if st.effects[i].Kind == EffectOweTask && st.effects[i].Owe.Task == id {
 				st.effects[i].Owe.Failed = why
 				break
 			}
 		}
+		for _, e := range tells {
+			st.emit(e)
+		}
 	}
 	return true
+}
+
+// ownPull is the pull request of t's own branch, which a review round counted on t reads.
+func ownPull(t Task) PullRequest {
+	return PullRequest{State: t.PullState, Head: t.PullHead, MergeForward: t.PullMergeForward}
 }
 
 // tellInputHead tells the worker of each task that implements and needs input, directly or through

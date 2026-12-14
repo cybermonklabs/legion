@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -255,6 +256,54 @@ func attestSequences() []sequence {
 	implA := Report{Key: "a-impl", Claim: cImplA, Role: Implementer, Task: "a", Generation: 3, Serving: 3, Entry: 3, Commit: "a2",
 		Summary: "implemented", Body: implBody, Write: WriteWritten, Record: "rec-a", Version: 2, Session: "s-impl-a"}
 
+	// criticizing is attesting with c's step run by the deployment's critic, a role of the type
+	// review, and criticFails its fail of a.
+	criticizing := with(attesting(), func(s *State) {
+		s.Tasks[2].Line = []LineStep{{Phase: StepPhase, Role: trCritic, Claim: trClaim, Attests: true, Type: TypeReview}}
+		s.Runs[2] = Run{Task: "c", Place: 1, Role: trCritic, Claim: trClaim, Entry: 1, Given: true}
+	})
+	criticFails := cReport(func(r *Report) {
+		cFail(r)
+		r.Key, r.Claim, r.Role, r.FailedTasks = "critic-fail", trClaim, trCritic, []string{"a"}
+		r.Body, r.Write, r.Record, r.Version = "", WriteNone, "", 0
+	})
+	criticReturned := func(start State, rounds, conflictRounds int64) State {
+		return with(start, func(s *State) {
+			s.Applied = []Applied{{Key: "critic-fail"}}
+			s.Rows = []Row{{Task: "c", Place: 1, Role: trCritic, Claim: trClaim, Commit: "c1", Verdict: VerdictFail, Summary: "tests fail",
+				Session: "s-tester", Completed: 200, FailedTasks: []string{"a"}}}
+			s.MovedAt = 200
+			s.Evidence = []Attestation{
+				{Task: "a", Attester: "c", Position: 1, Entry: 1, Attempt: 1, SourceHead: "a1", ReadHead: "c1", Verdict: VerdictFail},
+				{Task: "b", Attester: "c", Position: 1, Entry: 1, Attempt: 1, SourceHead: "b1", ReadHead: "c1", Verdict: VerdictPass},
+			}
+			s.Tasks[0].State, s.Tasks[0].Pass, s.Tasks[0].Rounds, s.Tasks[0].ConflictRounds = TaskRunning, 1, rounds, conflictRounds
+			s.Tasks[2].Wait, s.Tasks[2].JoinedHead, s.Tasks[2].JoinedInputs = WaitAttestation, "c1", bothInputs
+			s.Runs = []Run{s.Runs[0], {Task: "a", Place: 1, Role: Implementer, Claim: cImplA, Entry: 3, MovedBack: true, Given: true}, s.Runs[1], s.Runs[2]}
+			s.Owed = []Owed{{Effect: 1, Claim: cImplA, Task: "a", Place: 1, Role: Implementer, Entry: 3}}
+			s.LastEffect = 2
+		})
+	}
+	criticOwesA := []Effect{
+		{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cImplA, Role: Implementer, Task: "a", Place: 1, Phase: Implementing, Entry: 3, MovedBack: true,
+			Report: Handoff{Role: trCritic, Session: "s-tester", Head: "c1", Verdict: VerdictFail, Summary: "tests fail"},
+			Failed: FailedInput{Task: "c", Place: 1, Input: "a", Head: "a1"}}},
+		openStep(2, "LEG-7/a/1/implementer/3", 1),
+	}
+	aMergeForward := func(s *State) {
+		s.Tasks[0].PullState, s.Tasks[0].PullHead, s.Tasks[0].PullMergeForward = PullRequestOpen, "a1", MergeForward{Head: "a1", Base: "main"}
+	}
+	aCapped := func(s *State) {
+		s.RoundCap = 1
+		s.Tasks[0].Line[0].Type = TypeImplementation
+	}
+	aCapMessage := "Issue reached review_round_cap=1: 1 rounds counted, 0 conflict rounds not counted. " +
+		"Legion prompted the implementer of task a to revise the plan and finish it together on Envoy, in place of another review round."
+	aCapPrompt := "Task a of LEG-7 reached review_round_cap=1 with 1 counted review rounds. Legion prompts each agent of the task's planning, implementation, testing and review steps: " +
+		"the implementer at `notifications.role.LEG-7/impl-a`. The task has no planner step, so the architect, who writes its plan, takes the planner's part. " +
+		"The architect writes a revised plan that applies its choice of remedy and answers every finding. " +
+		"Then the implementer finishes it on Envoy, in place of another review round. This prompt moves no phase and holds no step."
+
 	defaultWords := "the tester's completion of phase testing of LEG-7 is at head h1, and a merge of main forward replaced that head with head h2. " +
 		"Pull request #12 stands at head h2 now. Read what the merge changed with `git show --remerge-diff h2`, do the phase's work at head h2, " +
 		"then complete again with this phase's test report, its `head` set to that head; this completion changed nothing"
@@ -453,6 +502,31 @@ func attestSequences() []sequence {
 					Report: failCarried, Failed: FailedInput{Task: "c", Place: 1, Input: "a", Head: "a1"}}},
 				openStep(3, "LEG-7/a/1/implementer/4", 2),
 			}}},
+		},
+		{
+			name:    "an attester of the type review that fails an input counts a review round on that input",
+			control: "a return of the inputs counts no review round",
+			start:   criticizing,
+			steps:   []step{{NewReport(200, criticFails), criticReturned(criticizing, 1, 0), criticOwesA}},
+		},
+		{
+			name:    "an attester of the type review that fails an input whose own pull request owes a merge forward of its head counts a conflict round on it",
+			control: "a review round on a returned input reads no merge forward of its own pull request",
+			start:   with(criticizing, aMergeForward),
+			steps:   []step{{NewReport(200, criticFails), criticReturned(with(criticizing, aMergeForward), 1, 1), criticOwesA}},
+		},
+		{
+			name:    "a review round an attester of the type review counts on an input it fails tells the input's cap, after the input's task is owed",
+			control: "the cap of a round counted on a returned input is told before the input's task is owed, or of the attesting task",
+			start:   with(criticizing, aCapped),
+			steps: []step{{NewReport(200, criticFails), with(criticReturned(with(criticizing, aCapped), 1, 0), func(s *State) {
+				s.Tasks[0].CapTold = 1
+				s.LastEffect = 5
+			}), append(slices.Clone(criticOwesA),
+				Effect{ID: 3, Kind: EffectPost, Message: Message{Body: aCapMessage + " Task: a."}},
+				Effect{ID: 4, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticePullRequestBlocked, Task: "a", Place: 1,
+					Why: "task a: " + aCapMessage + " " + stalledWorkWords}},
+				Effect{ID: 5, Kind: EffectTell, Tell: Tell{Claim: cImplA, Role: Implementer, Task: "a", Why: aCapPrompt}})}},
 		},
 		{
 			name:    "a reviewer's first report after its request for changes returned the inputs reaches the inputs' workers and moves nothing",
