@@ -606,6 +606,9 @@ func (rig *keyedRefusalRig) cleanValueOf(entry identifierEntry, request tourRequ
 		return fmt.Sprintf("keyed-notes-%d.md", n)
 	case "actor.id", "form:actor", "?actor":
 		if entry.Row == 1 {
+			if entry.Pattern == "/api/v1/agents/{session_id}/artifacts" {
+				return fmt.Sprintf("keyed-upload-actor-%d", n)
+			}
 			return tourSession
 		}
 	}
