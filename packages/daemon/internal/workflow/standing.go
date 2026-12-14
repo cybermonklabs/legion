@@ -624,25 +624,30 @@ func stepsLine(words []string, besideMerge bool) string {
 	return fmt.Sprintf(" %s: %s then %s.", stepsLabel, strings.Join(named, ", "), after)
 }
 
-// reportsBefore is one ` Step <j> (<role>) reported: <word> version <v>.` for each step of w's
-// task before the step at place whose row holds a handoff record: the record that role's
-// completion of that step named, which `dispatch handoff-read --phase <word> --version <v>` reads.
-// Each step is named as its plan writes it, its word of words (plan.Words). The run of each step
-// keeps a row of its own, its role's row of its task's step at its place (record.StepRowOf, which
-// reads a role's row of no step, one that ran before the plan's rows, as its step's until the
-// step's own row stands), and each step before a running one completed in the run that led to it:
-// a step that runs again after a return writes its new record on its row before the step after it
-// starts. A step whose role writes no handoff record has no line: the owner's acceptance, the
-// architect's, and a step of a role the deployment defines, which runs as step, the phase RoleFor
-// names no role for.
+// reportsBefore is one report line for each step of w's task before the step at place. A step of
+// Legion's own roles is ` Step <j> (<step>) reported: <word> version <v>.`, the handoff record its
+// completion named, which `dispatch handoff-read --phase <word> --version <v>` reads. A step of a role
+// the deployment defines writes no record, so its line is its verdict and summary
+// (deploymentStepReport). Each step is named as its plan writes it, its word of words (plan.Words), and
+// its role is the one its stored step names: every role the deployment defines runs as phase.Step,
+// which names no role. Its report is that role's row of the task's step at its place
+// (record.StepRowOf, which reads a role's row of no step, written before the plan's rows, as the step's
+// until the step's own row stands), so a later start reads that step's report and not another step's
+// or another task's newer report of the same role. A step with no report yet has no line, and neither
+// has the owner's acceptance, which writes no report.
 func reportsBefore(rows []record.PhaseRow, w Walk, words []string, place int) string {
 	var text strings.Builder
 	for j := 1; j < place; j++ {
-		role := phase.RoleFor(w.Line[j-1])
-		if role == "" || role == claim.RoleArchitect {
+		role := claim.Role(w.Steps[j-1].Role)
+		if role == "" || phase.RoleFor(w.Line[j-1]) == claim.RoleArchitect {
 			continue
 		}
-		if row, _ := record.StepRowOf(rows, role, w.Task, j); row.HandoffRecord != "" {
+		row, _ := record.StepRowOf(rows, role, w.Task, j)
+		if claim.IsDeploymentRole(role) {
+			if row.Verdict != "" {
+				text.WriteString(deploymentStepReport(j, words[j-1], row.Verdict, row.Summary))
+			}
+		} else if row.HandoffRecord != "" {
 			fmt.Fprintf(&text, " Step %d (%s) %s: %s version %d.", j, words[j-1], reportedLabel, handoffWord(role), row.HandoffVersion)
 		}
 	}

@@ -168,6 +168,106 @@ func TestADeploymentRoleOfAnyTypeStartsAndReports(t *testing.T) {
 	}
 }
 
+// In `implementer checker linter reviewer`, each later step's task names every earlier step's report.
+// The linter's, before it completes, names the implementer's handoff record and the checker's verdict
+// and summary. The reviewer's, at its start and at a resume, names the checker's report two steps back
+// and the linter's, each once, with the implementer's record as before.
+func TestEveryEarlierDeploymentStepReportReachesALaterStep(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := deploymentEngine()
+	root := stepRoot(t, pool, phase.Implementing)
+	seedStepsAt(t, pool, root.Key, root.Generation, 1, map[string]string{"checker": "testing", "linter": "testing"},
+		"implementer", "checker", "linter", "reviewer")
+
+	stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "Built the widget.", "impl-1")
+	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
+	stepVerdict(t, pool, engine, root.Key, "checker", "pass", "Checker verified the rollback path.")
+	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(3))
+	linterTask := lastStart(t, pool, root.Key, "linter")
+	for _, report := range []string{
+		" Step 2 (checker) reported: pass. Checker verified the rollback path.",
+		" Step 1 (implementer) reported: implement version 1.",
+	} {
+		if count := strings.Count(linterTask, report); count != 1 {
+			t.Fatalf("the linter's task carries report %q %d times, want once: %q", report, count, linterTask)
+		}
+	}
+	stepVerdict(t, pool, engine, root.Key, "linter", "pass", "Linter checked every changed file.")
+	assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, stepPlace(4))
+
+	for _, resumed := range []bool{false, true} {
+		if resumed {
+			forward := roleStartsOf(t, pool, root.Key, claim.RoleReviewer)
+			before := forward[len(forward)-1]
+			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				issue, err := engine.store.Issue(ctx, tx, root.Key)
+				if err != nil {
+					return err
+				}
+				return engine.startPromotedOn(ctx, tx, *issue, claim.RoleReviewer)
+			})
+			// The resume's start takes the place of the forward start the task still owes
+			// (Store.EnqueueStart), so it is the newest start, a resume task at the entry it raised.
+			starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer)
+			if after := starts[len(starts)-1]; !after.ResumeTask || after.Entry <= before.Entry {
+				t.Fatalf("the reviewer's newest start after the resume is entry %d, resume task %t; want a resume task above entry %d: the resume wrote no start of its own",
+					after.Entry, after.ResumeTask, before.Entry)
+			}
+		}
+		told := lastStart(t, pool, root.Key, claim.RoleReviewer)
+		checker := " Step 2 (checker) reported: pass. Checker verified the rollback path."
+		if !strings.Contains(told, checker) {
+			t.Fatalf("the reviewer's task (resumed %t) lacks the non-adjacent checker's verdict and summary %q: %q", resumed, checker, told)
+		}
+		for _, report := range []string{checker, " Step 3 (linter) reported: pass. Linter checked every changed file."} {
+			if count := strings.Count(told, report); count != 1 {
+				t.Fatalf("the reviewer's task (resumed %t) carries report %q %d times, want once: %q", resumed, report, count, told)
+			}
+		}
+		if !strings.Contains(told, " Task: a. Step 4 of 4: reviewer.") ||
+			!strings.Contains(told, " Step 1 (implementer) reported: implement version 1.") {
+			t.Fatalf("the reviewer's task (resumed %t) lost its task, step or builtin handoff version: %q", resumed, told)
+		}
+		lacks(t, "reviewer", told, testerVerdictLabel)
+	}
+}
+
+// The checker's fail returns the task to the implementer, whose task names the failed report. After the
+// implementer, the checker and the linter run again and pass, the reviewer's task names the new
+// verdicts and summaries once each and nothing of the failed attempt. The first assertion is the fail
+// that this four-step replacement needs, not a second test of the return report.
+func TestADeploymentStepReportIsReplacedAfterAReturn(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := deploymentEngine()
+	root := stepRoot(t, pool, phase.Step)
+	seedStepsAt(t, pool, root.Key, root.Generation, 2, map[string]string{"checker": "testing", "linter": "testing"},
+		"implementer", "checker", "linter", "reviewer")
+
+	stepVerdict(t, pool, engine, root.Key, "checker", "fail", "The first attempt missed rollback.")
+	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(1))
+	if told := lastStart(t, pool, root.Key, claim.RoleImplementer); !strings.Contains(told,
+		" Step 2 (checker) reported: fail. The first attempt missed rollback.") {
+		t.Fatalf("the returned implementer's task lost the failed checker's report: %q", told)
+	}
+
+	stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "Added rollback.", "impl-2")
+	stepVerdict(t, pool, engine, root.Key, "checker", "pass", "The second attempt includes rollback.")
+	stepVerdict(t, pool, engine, root.Key, "linter", "pass", "The fixed files pass lint.")
+	assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, stepPlace(4))
+	told := lastStart(t, pool, root.Key, claim.RoleReviewer)
+	for _, report := range []string{
+		" Step 2 (checker) reported: pass. The second attempt includes rollback.",
+		" Step 3 (linter) reported: pass. The fixed files pass lint.",
+	} {
+		if count := strings.Count(told, report); count != 1 {
+			t.Fatalf("the reviewer's task after the return carries report %q %d times, want once: %q", report, count, told)
+		}
+	}
+	lacks(t, "reviewer after the return", told, "The first attempt missed rollback.", "reported: fail.")
+}
+
 // The fail of a step of a role the deployment defines that names an earlier step (returnTo)
 // returns the work there, as a tester's fail does: in `planner implementer checker`, the
 // checker's fail naming step 1 returns the task to the planner's step, which no row of the table
