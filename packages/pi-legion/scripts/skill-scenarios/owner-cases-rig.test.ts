@@ -1066,12 +1066,13 @@ describe("owner_cases_session", () => {
    * run starts no sub-owner). The batch's Postgres is BATCH_POSTGRES, the server the batch was
    * given, or with POSTGRES `container`, the container whose socket is BATCH_SOCKET. With
    * PROBE_PLAN_ISSUE among EXTRA, the RPC session registers the owner's claim with the stand-in,
-   * mints a grant and calls register_plan on that issue, and keeps the answer in plan-probe. The
-   * run directory R starts empty: a sub-owner's holds only its sub-owner.json when its session
-   * starts (owner-cases-run.ts subOwnerSessions), and the session makes each directory it writes
-   * in. With QUESTION, it is the owner's question turn: SKILL_SCENARIOS_REPLAY_QUESTION names the
-   * run's questions.txt, which holds QUESTION, no act is named, and R is the run's question/, which
-   * does not exist yet. */
+   * mints a grant and calls register_plan on that issue, and keeps the answer in plan-probe, then
+   * the stand-in's state in probe-state and its record route's answer of that issue, its body and
+   * its status, in probe-record. The run directory R starts empty: a sub-owner's holds only its
+   * sub-owner.json when its session starts (owner-cases-run.ts subOwnerSessions), and the session
+   * makes each directory it writes in. With QUESTION, it is the owner's question turn:
+   * SKILL_SCENARIOS_REPLAY_QUESTION names the run's questions.txt, which holds QUESTION, no act is
+   * named, and R is the run's question/, which does not exist yet. */
   function session(
     arm: string,
     guidance: string,
@@ -1189,7 +1190,8 @@ describe("owner_cases_session", () => {
 }`,
       `launch_rpc() { printf "%s\\n" "$rpc_cwd" "$rpc_session" "$@" >"$R/rpc-args"; printf "%s\\n" "$rpc_sessions" >"$R/rpc-sessions"; printf "%s\\n" "\${rpc_part_done[@]}" >"$R/part-check"; cp "$R/pane.env" "$R/pane-at-launch"; curl -sS "http://127.0.0.1:$port/legion/v1/issues/INFRA-5535/record" >"$R/owner-record" 2>/dev/null || :; if [ -f "$rpc_cwd/packages/daemon/internal/prompts/roles/architect.md" ]; then sha256sum <"$rpc_cwd/packages/daemon/internal/prompts/roles/architect.md" | cut -d" " -f1; else echo none; fi >"$R/owner-text-at-launch"; [ -z "\${PROBE_PLAN_ISSUE:-}" ] || probe_plan; echo exit=0 >>"$R/out.txt"; }`,
       // register_plan of PROBE_PLAN_ISSUE as the owner calls it: its claim registered with the
-      // stand-in's boot token, a grant minted with the registration's secret, then the call.
+      // stand-in's boot token, a grant minted with the registration's secret, then the call; then
+      // the two reads the owner has of what the stand-in records of the issue.
       String.raw`probe_plan() {
   local daemon=http://127.0.0.1:$port/legion/v1 secret grant
   secret=$(jq -n --rawfile boot "$R/secrets/boot" '{bootToken: ($boot | rtrimstr("\n"))}' |
@@ -1199,6 +1201,8 @@ describe("owner_cases_session", () => {
   jq -n --arg grant "$grant" --arg issue "$PROBE_PLAN_ISSUE" \
     '{grantId: $grant, issue: $issue, artifactId: "5d1e0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80", version: 1}' |
     curl -sS -H 'Content-Type: application/json' --data-binary @- -w '\n%{http_code}\n' "$daemon/plans/register" >"$R/plan-probe"
+  curl -sS "$daemon/state" >"$R/probe-state"
+  curl -sS -w '\n%{http_code}\n' "$daemon/issues/$PROBE_PLAN_ISSUE/record" >"$R/probe-record"
 }`,
       `trap 'stop_tree "\${daemon_pid:-}"' EXIT`,
       'owner_cases_session "$6" "$7"',
@@ -1350,12 +1354,15 @@ describe("owner_cases_session", () => {
     }
   });
 
-  // Catches: an owner's stand-in that holds the catch-up record's issues alone, so that it answers
-  // register_plan of a planned issue the owner's turn filed after the moment with 403
-  // ISSUE_OUTSIDE_TREE, which the daemon does not once it observes the filing; or one that records
-  // such an issue, which the daemon at the moment did not. Control: the owner's issues.json of the
-  // record's issues alone.
-  test("the owner's stand-in holds each planned issue its catch-up record lacks, unrecorded, so its register_plan passes the tree", () => {
+  // Catches: an owner's stand-in that holds more than the catch-up record's issues, a planned issue
+  // the record lacks among them, so that it decides that issue's register_plan by its --issues
+  // file, where the daemon's planOwner reads the issue from Dispatch at the call
+  // (daemon-standin-plan.test.ts holds the rows of that rule); or one that records such an issue in
+  // its state or its record route, where the daemon at the moment recorded nothing of it. The
+  // probe's register_plan of the planned issue reads it from the replay's Dispatch, which the
+  // harness names on a port nothing serves, so that read's failure is the answer. Control:
+  // owner_cases_issues adding each planned issue the record lacks to the owner's tree.
+  test("the owner's stand-in holds the catch-up record's issues alone, and reads a planned issue the record lacks from the replay's Dispatch at its register_plan", () => {
     const guidance = path.join(fresh("guidance"), "guidance.md");
     writeFileSync(guidance, "# Plan guidance\n");
     const filedRecord = path.join(fresh("record"), "catch-up-record.json");
@@ -1371,17 +1378,21 @@ describe("owner_cases_session", () => {
       PROBE_PLAN_ISSUE: "INFRA-6680",
     });
     expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
-    // Past the tree, the route reads the plan from the replay's Dispatch, which the harness names
-    // on a port nothing serves: that read's failure is the answer.
     const [body = "", status] = read("plan-probe").trimEnd().split("\n");
-    expect({ status, code: JSON.parse(body).code }).toEqual({
+    expect({ status, ...JSON.parse(body) }).toEqual({
       status: "502",
       code: "DISPATCH_FAILED",
+      error: expect.stringContaining("the read of GET /api/v1/issues/INFRA-6680 failed"),
     });
     expect(JSON.parse(read("texts/issues.json"))).toEqual([
       { key: "INFRA-5535", tree: "INFRA-4896", phase: "planning", status: "in_progress" },
-      { key: "INFRA-6680", tree: "INFRA-4896", phase: null, status: "backlog" },
     ]);
+    expect(Object.keys(JSON.parse(read("probe-state")).issues)).toEqual(["INFRA-5535"]);
+    const [record = "", recordStatus] = read("probe-record").trimEnd().split("\n");
+    expect({ status: recordStatus, code: JSON.parse(record).code }).toEqual({
+      status: "404",
+      code: "RECORD_NOT_FOUND",
+    });
   });
 
   // Catches: the owner's planning part ended at an act read from the run label's feature record,
@@ -1579,9 +1590,14 @@ describe("owner_cases_session", () => {
   // from the case list's entry in place of the case's catch-up record's, which the owner's holds:
   // the record's issues with their phases, any the entry does not name among them, and the planned
   // issue whose task the sub-owner plans at planning and in_progress, whether the record holds it or
-  // the owner's turn filed it. The controls: the owner's session of the first test of this
-  // describe; and, in owner_cases_session, the sub-owner's `$held` made empty in place of the
-  // record's issues. The real daemon stand-in serves the sub-owner's claim, in a run directory that
+  // the owner's turn filed it; and a sub-owner's stand-in that holds the owner's issue at
+  // generation 1, where the owner's own stand-in holds it at the record's generation, so a
+  // sub-owner's read_record of the owner's issue would state another generation than the owner's
+  // does. The controls: the owner's session of the first test of this
+  // describe; and, in owner_cases_session, the sub-owner's issues.json made of its issue alone in
+  // place of the record's issues, or of the record's issues alone where the record lacks the
+  // sub-owner's issue, and `--generation` taken off the sub-owner's claim. The real daemon stand-in
+  // serves the sub-owner's claim, in a run directory that
   // starts empty as a sub-owner's does, so a session that does not make its own logs directory
   // fails before the stand-in starts.
   test("a sub-owner's session launches the claim of its task with the plan the label took, and starts with the label's text alone", () => {
@@ -1609,8 +1625,11 @@ describe("owner_cases_session", () => {
     });
     expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
     expect(read("started")).toBe(
-      `daemon bun ${scenarios}/daemon-standin.ts 0 ${R}/daemon.log ${R}/secrets/boot infra INFRA-6680 sub-owner cybermonklabs/legion main planning --tree INFRA-4896 --issues ${R}/texts/issues.json --label ${root} --dispatch http://127.0.0.1:9 --agent-file ${R}/texts/agent\n`
+      `daemon bun ${scenarios}/daemon-standin.ts 0 ${R}/daemon.log ${R}/secrets/boot infra INFRA-6680 sub-owner cybermonklabs/legion main planning --tree INFRA-4896 --issues ${R}/texts/issues.json --label ${root} --dispatch http://127.0.0.1:9 --agent-file ${R}/texts/agent --generation 2 INFRA-5535\n`
     );
+    // The owner's issue stands at the record's generation here as it does under the owner's own
+    // stand-in, and the sub-owner's claim's issue at 1, as every other issue does.
+    expect(JSON.parse(read("owner-record"))).toMatchObject({ key: "INFRA-5535", generation: 2 });
     expect(read("texts/agent")).toBe("sub-owner-of-build\n");
     const atItsParts = {
       key: "INFRA-6680",
