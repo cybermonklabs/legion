@@ -185,18 +185,10 @@ func reviewHistoryRow(ctx context.Context, tx pgx.Tx, store record.Store, issue 
 
 // reviewHistoryRows prepares only snapshots read by this task and role's history lookup.
 func reviewHistoryRows(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue, task string, role claim.Role, rows []record.PhaseRow, runs []record.Run) error {
-	read := runs != nil
 	for i, row := range rows {
 		if row.Issue != issue.Key || row.Role != role || row.StepTask != task && row.StepTask != "" ||
 			len(row.Reviews) != 0 || row.ReviewedHead == "" {
 			continue
-		}
-		if !read && store != nil && row.Role == claim.RoleReviewer && row.Decision != nil {
-			var err error
-			if runs, err = store.EntryRuns(ctx, tx, []string{issue.Key}); err != nil {
-				return err
-			}
-			read = true
 		}
 		prepared, err := reviewHistoryRow(ctx, tx, store, issue, task, row, runs)
 		if err != nil {

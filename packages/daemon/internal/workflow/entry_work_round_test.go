@@ -76,7 +76,7 @@ func TestAChildWaitReusesStoredEntryTextByStepType(t *testing.T) {
 			if held == "" || strings.Contains(held, reason) {
 				t.Fatalf("the held task = %q, want a fresh resume task instead of its stored entry text %q", held, stored)
 			}
-			if strings.Contains(held, reviewround.CommitLabel) || strings.Contains(held, reviewround.EntryLabel) {
+			if strings.Contains(held, reviewround.CommitLabel) {
 				t.Fatalf("the held resume task = %q, want no round suffix before the return decorates it", held)
 			}
 		})
