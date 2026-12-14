@@ -1454,8 +1454,5 @@ func (s *server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 const loneCRApprovalQuestionWords = "a question that holds a lone carriage return"
 
 func shownApprovalQuestion(question string) string {
-	if lonecr.HoldsALoneCR(question) {
-		return loneCRApprovalQuestionWords
-	}
-	return question
+	return loneCRApprovalQuestionWords
 }

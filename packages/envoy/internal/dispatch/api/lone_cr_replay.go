@@ -245,7 +245,7 @@ func storedIdentifierList(text, separator string, templates ...storedRefusalTemp
 // the route the request reached, shown as lonecr.LoneCRWords, and every other byte as stored. The
 // stored row itself is never rewritten.
 func replayedRefusal(r *http.Request, status int, body []byte) []byte {
-	if status < http.StatusBadRequest || status >= http.StatusInternalServerError || !bytes.Contains(body, []byte(`\r`)) {
+	if status < http.StatusBadRequest || status >= http.StatusInternalServerError || !bytes.Contains(body, []byte(`\r`)) && !bytes.Contains(body, []byte(`"`+apicode.ApprovalWaitsOnHuman.Name()+`"`)) {
 		return body
 	}
 	mounted, ok := mountedRoute(r.Context())
@@ -331,23 +331,7 @@ func storedApprovalQuestion(message string) string {
 	if quoted, ok = strings.CutSuffix(quoted, tail); !ok || len(quoted) < 2 || quoted[0] != '"' || quoted[len(quoted)-1] != '"' {
 		return message
 	}
-	shown := head + strconv.Quote(loneCRApprovalQuestionWords) + tail
-	if question, err := strconv.Unquote(quoted); err == nil {
-		if lonecr.HoldsALoneCR(question) {
-			return shown
-		}
-		return message
-	}
-	for index := 1; index < len(quoted)-1; index++ {
-		if quoted[index] != '\\' {
-			continue
-		}
-		index++
-		if quoted[index] == 'r' && !strings.HasPrefix(quoted[index+1:], `\n`) {
-			return shown
-		}
-	}
-	return message
+	return head + strconv.Quote(loneCRApprovalQuestionWords) + tail
 }
 
 // replayedSpecForm is body, a stored SPEC_FORM refusal, as specFormWithoutLoneCRNames shows it,
