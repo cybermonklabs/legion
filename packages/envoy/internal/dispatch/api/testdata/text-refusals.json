@@ -116,7 +116,7 @@
   },
   {
     "name": "markdown whose rendering no reader reads back",
-    "text": [{ "text": "2. [^N]:\n       12. *\n       --\n" }],
+    "text": [{ "text": "[](https://x.test)<div>x</div> bar\n" }],
     "sent": ["inline", "file"],
     "status": 400,
     "code": "INVALID_MARKDOWN",
@@ -130,7 +130,7 @@
         "text": ":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich database?\n\n- Postgres\n- SQLite\n\nPick one by Friday.\n:::\n"
       },
       { "text": "\n" },
-      { "text": "2. [^N]:\n       12. *\n       --\n" }
+      { "text": "[](https://x.test)<div>x</div> bar\n" }
     ],
     "sent": ["inline", "file"],
     "status": 400,
@@ -190,7 +190,7 @@
         "text": ":::check{#c1 when=\"before_merge\" negative_control=\"Break the build and watch the run fail.\"}\nThe server builds at the head.\n:::\n"
       },
       { "text": "\n" },
-      { "text": "2. [^N]:\n       12. *\n       --\n" }
+      { "text": "[](https://x.test)<div>x</div> bar\n" }
     ],
     "sent": ["inline", "file"],
     "status": 400,
