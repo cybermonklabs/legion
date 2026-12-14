@@ -150,7 +150,7 @@ func (p *catchUpPacing) join(ctx context.Context, id int64, issue string) (bool,
 		p.mu.Unlock()
 		return false, err
 	}
-	place := p.pacer.Join(wakepace.Second)
+	place := p.pacer.Join(wakepace.Second, wakepace.Rank{})
 	p.places[id] = place
 	p.mu.Unlock()
 

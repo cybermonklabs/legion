@@ -70,10 +70,10 @@ controller: operator                   # who runs the controller: operator (legi
 #                                      # its phase's task again; 30 by default, and a value under 16 is
 #                                      # refused, since a healthy worker that says it is waiting stays
 #                                      # quiet for 15 minutes before its own reminder comes again
-# worker_background_hours: 4           # age of a running activity report or a turn/send hold on
-#                                      # working-copy adoption before the daemon tells the architect.
-#                                      # The notice does not release the hold. Default 4.
-#                                      # The value must exceed worker_silence_minutes.
+# worker_background_hours: 4           # how long a worker's own report of background work may stand
+#                                      # before the daemon tells the issue's architect; it prompts
+#                                      # nobody. Default 4. The value must exceed
+#                                      # worker_silence_minutes.
 
 operator_token_file: ./operator-token  # the operator's bearer, in a file only you can read
 dispatch_url: https://dispatch.example.com
