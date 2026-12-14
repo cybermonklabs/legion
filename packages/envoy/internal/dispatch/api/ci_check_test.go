@@ -451,7 +451,7 @@ func TestThisBuildHoldsTheCIRepoRulesInADocumentThatHoldsOne(t *testing.T) {
 // scope, a malformed repository is removed, and removing broken CI derivation leaves
 // valid scope intact. A second settlement repairs nothing again.
 func TestSettlementRefusesEachBrokenCIRepoABrowserPeerWrites(t *testing.T) {
-	// Not parallel: browser-document seeding temporarily swaps the process-global schema manifest.
+	t.Parallel()
 	documents, handler, _ := browserDocumentService(t)
 	issue := createInteractionIssue(t, handler, "CIU", "CI repositories", "A spec\n")
 	verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckOrdinary))
@@ -486,14 +486,12 @@ func TestSettlementRefusesEachBrokenCIRepoABrowserPeerWrites(t *testing.T) {
 		}
 	}
 
-	seedRepositoryApplicability(t, func() {
-		writeBrowserDocument(t, documents, id, strings.Join([]string{
-			ciCheckBlock("c1", ciCheckOrdinary+" "+ciRepoWidgets),
-			ciCheckBlock("c2", ciCheckKept+` ci_repo="acme"`),
-			ciCheckBlock("c3", ciCheckBreaks[0].markdown+" "+ciRepoWidgets),
-			ciCheckBlock("c4", ciCheckKept+" "+ciRepoWidgets),
-		}, "\n"))
-	})
+	writeBrowserDocument(t, documents, id, strings.Join([]string{
+		ciCheckBlock("c1", ciCheckOrdinary+" "+ciRepoWidgets),
+		ciCheckBlock("c2", ciCheckKept+` ci_repo="acme"`),
+		ciCheckBlock("c3", ciCheckBreaks[0].markdown+" "+ciRepoWidgets),
+		ciCheckBlock("c4", ciCheckKept+" "+ciRepoWidgets),
+	}, "\n"))
 	settle("the browser's write")
 	assertSettled("the browser's write settled")
 
