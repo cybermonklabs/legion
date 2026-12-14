@@ -208,7 +208,7 @@ func actRowBuildRead(t *testing.T, env *identifierCaseEnv, entry identifierInven
 	path = actRowAppendQueryParam(path, "session", session)
 	req := identifierBuiltRequest{Method: entry.Method, Path: path, SideTokens: tokens}
 	hasAsOf := entry.Pattern == "/api/v1/me/replies" || entry.Pattern == "/api/v2/me/threads" || entry.Pattern == "/api/v2/asks"
-	is403 := strings.HasSuffix(entry.Branch, "broker-other-session") || (strings.HasSuffix(entry.Branch, "broker-own-session") && form == "interior")
+	is403 := (strings.HasSuffix(entry.Branch, "broker-other-session") && form != "only") || (strings.HasSuffix(entry.Branch, "broker-own-session") && form == "interior")
 	if hasAsOf && !is403 {
 		req.TimestampPaths = map[string]identifierTimestampBinding{
 			"$.as_of": {SourceColumn: "response.as_of"},
@@ -256,8 +256,11 @@ func actRowSeedReadBaselines(t *testing.T, w *identifierRoleStack) {
 	})
 }
 
+// The only form names no session, so on every route it reaches the token's own-session answer,
+// not the other-session branch. It runs for that branch only where W does not mount the route,
+// since there B's answer to it is the whole baseline H must keep.
 func actRowReadCRForms(entry identifierInventoryEntry) []string {
-	if strings.HasSuffix(entry.Branch, "broker-other-session") {
+	if strings.HasSuffix(entry.Branch, "broker-other-session") && entry.warningBuildMode() != "absent" {
 		return []string{"leading", "interior", "trailing"}
 	}
 	return []string{"leading", "interior", "trailing", "only"}
@@ -273,6 +276,9 @@ func actRowObserveRead(t *testing.T, stack *identifierRoleStack, entry identifie
 	cleanForm := "ordinary"
 	if cred == actRowCredBrokerOwn && form == "interior" {
 		cleanValue, want, cleanForm = actRowOtherSession, http.StatusForbidden, form
+	}
+	if cred == actRowCredBrokerOther && form == "only" {
+		cleanValue, want, cleanForm = "", http.StatusOK, form
 	}
 	clean := actRowBuildRead(t, env, entry, cleanForm, cred, cleanValue, nil)
 	dirty := actRowBuildRead(t, env, entry, form, cred, dirtyValue, nil)
