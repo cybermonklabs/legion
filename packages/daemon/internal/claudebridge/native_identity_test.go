@@ -6,8 +6,6 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -17,7 +15,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
+// recordedInput is the input UUID of the recorded lines below (stop-310/stdout.jsonl), which
+// identityLine replaces with the UUID the bridge wrote.
 const recordedInput = "0547e889-7355-4a40-ac5b-51e618223ee9"
+
+const backgroundFailure = `{"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error","api_error_status":529,"errors":["background-provider-failure"],"user_message_uuids":["background-input"]}`
+
+var finalStates = []string{"completed", "cancelled", "discarded", "refused"}
 
 func identityBridge() *bridge {
 	b := &bridge{log: log.New(io.Discard, "", 0), cfg: Config{Clock: &stopClock{}}}
@@ -40,16 +44,25 @@ func identitySend(b *bridge, id string) (string, <-chan InboxAnswer) {
 }
 
 func identityLine(b *bridge, uuid, recorded string) {
-	if uuid != "" {
-		recorded = strings.ReplaceAll(recorded, recordedInput, uuid)
-	}
-	b.fromClaude([]byte(recorded))
+	b.fromClaude([]byte(strings.ReplaceAll(recorded, recordedInput, uuid)))
+}
+
+func identityRow(b *bridge, uuid, state string) {
+	b.fromClaude([]byte(`{"type":"command_lifecycle","command_uuid":"` + uuid + `","state":"` + state + `"}`))
+}
+
+func identityEcho(b *bridge, uuid string) {
+	b.fromClaude([]byte(`{"type":"user","isReplay":true,"uuid":"` + uuid + `","message":{"content":[{"type":"text","text":"same text"}]}}`))
+}
+
+func identityOwnResult(b *bridge, uuid string) {
+	b.fromClaude([]byte(`{"type":"result","subtype":"success","num_turns":1,"user_message_uuids":["` + uuid + `"]}`))
 }
 
 func identityStart(b *bridge, uuid string) {
-	identityLine(b, uuid, `{"type":"command_lifecycle","command_uuid":"0547e889-7355-4a40-ac5b-51e618223ee9","state":"queued"}`)
-	identityLine(b, uuid, `{"type":"command_lifecycle","command_uuid":"0547e889-7355-4a40-ac5b-51e618223ee9","state":"started"}`)
-	identityLine(b, uuid, `{"type":"system","subtype":"init","user_message_uuids":["0547e889-7355-4a40-ac5b-51e618223ee9"]}`)
+	identityRow(b, uuid, "queued")
+	identityRow(b, uuid, "started")
+	b.fromClaude([]byte(`{"type":"system","subtype":"init","user_message_uuids":["` + uuid + `"]}`))
 }
 
 func identityAnswer(t *testing.T, ch <-chan InboxAnswer, wantOK bool) {
@@ -73,17 +86,72 @@ func identityPending(t *testing.T, ch <-chan InboxAnswer) {
 	}
 }
 
+// identityReports points b's turn reports at a stub daemon and returns what it receives.
+func identityReports(t *testing.T, b *bridge) <-chan claim.TurnOutcomeRequest {
+	t.Helper()
+	reports := make(chan claim.TurnOutcomeRequest, 4)
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var report claim.TurnOutcomeRequest
+		if err := json.NewDecoder(r.Body).Decode(&report); err != nil {
+			t.Errorf("decode turn outcome: %v", err)
+			return
+		}
+		reports <- report
+		_ = json.NewEncoder(w).Encode(claim.TurnOutcomeResponse{})
+	}))
+	t.Cleanup(daemon.Close)
+	b.reports = &turnReports{url: daemon.URL, client: daemon.Client(), clock: b.cfg.clock(), log: b.log}
+	return reports
+}
+
+func identityReport(t *testing.T, reports <-chan claim.TurnOutcomeRequest) claim.TurnOutcomeRequest {
+	t.Helper()
+	select {
+	case report := <-reports:
+		return report
+	case <-time.After(deadlineWait(t)):
+		t.Fatal("no turn reported")
+		return claim.TurnOutcomeRequest{}
+	}
+}
+
+// identityFrames is every frame b wrote for the shim.
+func identityFrames(t *testing.T, b *bridge) []map[string]any {
+	t.Helper()
+	var frames []map[string]any
+	for _, line := range b.toShim.pending {
+		var frame map[string]any
+		if err := json.Unmarshal(line.data, &frame); err != nil {
+			t.Fatal(err)
+		}
+		frames = append(frames, frame)
+	}
+	return frames
+}
+
+func stopReasons(frames []map[string]any) map[string]int {
+	counts := make(map[string]int)
+	for _, frame := range frames {
+		if message, ok := frame["message"].(map[string]any); ok && frame["type"] == "message_end" {
+			if reason, ok := message["stopReason"].(string); ok {
+				counts[reason]++
+			}
+		}
+	}
+	return counts
+}
+
 func TestNativeInputsHaveDistinctIdentities(t *testing.T) {
 	b := identityBridge()
 	uuid, answer := identitySend(b, "first")
 	if !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(uuid) {
 		t.Errorf("native input UUID = %q, want a version 4 UUID", uuid)
 	}
-	b.fromClaude([]byte(`{"type":"user","isReplay":true,"uuid":"different-input","message":{"content":[{"type":"text","text":"same text"}]}}`))
+	identityEcho(b, "different-input")
 	identityPending(t, answer)
-	identityLine(b, uuid, `{"type":"user","isReplay":true,"uuid":"0547e889-7355-4a40-ac5b-51e618223ee9","message":{"content":[{"type":"text","text":"different text after hooks"}]}}`)
+	b.fromClaude([]byte(`{"type":"user","isReplay":true,"uuid":"` + uuid + `","message":{"content":[{"type":"text","text":"different text after hooks"}]}}`))
 	identityAnswer(t, answer, true)
-	identityLine(b, uuid, `{"type":"result","subtype":"success","user_message_uuids":["0547e889-7355-4a40-ac5b-51e618223ee9"]}`)
+	identityOwnResult(b, uuid)
 	next, _ := identitySend(b, "second")
 	if next == uuid {
 		t.Fatal("two native inputs have the same UUID")
@@ -96,8 +164,8 @@ func TestNativeNamingResultsDistinguishPromptCheck(t *testing.T) {
 		name, result string
 		taken        bool
 	}{
-		{"stopped before prompt check", `{"type":"result","is_error":true,"subtype":"error_during_execution","terminal_reason":"aborted_streaming","num_turns":0,"errors":["prompt_check: the turn was stopped before its prompt was checked"],"user_message_uuid":"0547e889-7355-4a40-ac5b-51e618223ee9","user_message_uuids":["0547e889-7355-4a40-ac5b-51e618223ee9"]}`, false},
-		{"taken without echo before cancellation", `{"type":"result","is_error":true,"subtype":"error_during_execution","terminal_reason":"aborted_streaming","num_turns":2,"errors":["[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=null"],"user_message_uuid":"0547e889-7355-4a40-ac5b-51e618223ee9","user_message_uuids":["0547e889-7355-4a40-ac5b-51e618223ee9"]}`, true},
+		{"stopped before prompt check", `{"type":"result","is_error":true,"subtype":"error_during_execution","terminal_reason":"aborted_streaming","num_turns":0,"errors":["prompt_check: the turn was stopped before its prompt was checked"],"user_message_uuid":"` + recordedInput + `","user_message_uuids":["` + recordedInput + `"]}`, false},
+		{"taken without echo before cancellation", `{"type":"result","is_error":true,"subtype":"error_during_execution","terminal_reason":"aborted_streaming","num_turns":2,"errors":["[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=null"],"user_message_uuid":"` + recordedInput + `","user_message_uuids":["` + recordedInput + `"]}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := identityBridge()
@@ -105,7 +173,7 @@ func TestNativeNamingResultsDistinguishPromptCheck(t *testing.T) {
 			identityStart(b, uuid)
 			identityLine(b, uuid, tc.result)
 			identityAnswer(t, answer, tc.taken)
-			identityLine(b, uuid, `{"type":"command_lifecycle","command_uuid":"0547e889-7355-4a40-ac5b-51e618223ee9","state":"cancelled"}`)
+			identityRow(b, uuid, "cancelled")
 			identityPending(t, answer)
 			if b.turn != "" {
 				t.Fatal("the input's own result did not end its turn")
@@ -114,23 +182,22 @@ func TestNativeNamingResultsDistinguishPromptCheck(t *testing.T) {
 	}
 }
 
-// fold-withheld-310 and fold-withheld-311 have the same order: kept echo at :21,
-// started at :22, completed at :24, result at :25; dropped started/completed at :47-48.
+// A kept fold's echo precedes its final lifecycle row, but its consuming result follows it.
 func TestNativeFinalLifecycleSettlesOnlyItsDroppedInput(t *testing.T) {
 	for _, kept := range []bool{false, true} {
 		t.Run(map[bool]string{false: "hook dropped", true: "kept fold control"}[kept], func(t *testing.T) {
 			b := identityBridge()
 			uuid, answer := identitySend(b, "fold")
-			identityLine(b, uuid, `{"type":"command_lifecycle","command_uuid":"0547e889-7355-4a40-ac5b-51e618223ee9","state":"queued"}`)
-			b.fromClaude([]byte(`{"type":"command_lifecycle","command_uuid":"unrelated","state":"completed"}`))
+			identityRow(b, uuid, "queued")
+			identityRow(b, "unrelated", "completed")
 			identityPending(t, answer)
 			if kept {
-				identityLine(b, uuid, `{"type":"user","isReplay":true,"uuid":"0547e889-7355-4a40-ac5b-51e618223ee9","message":{"content":[{"type":"text","text":"same text"}]}}`)
+				identityEcho(b, uuid)
 				identityAnswer(t, answer, true)
 			}
 			_, next := identitySend(b, "next")
-			identityLine(b, uuid, `{"type":"command_lifecycle","command_uuid":"0547e889-7355-4a40-ac5b-51e618223ee9","state":"started"}`)
-			identityLine(b, uuid, `{"type":"command_lifecycle","command_uuid":"0547e889-7355-4a40-ac5b-51e618223ee9","state":"completed"}`)
+			identityRow(b, uuid, "started")
+			identityRow(b, uuid, "completed")
 			identityPending(t, answer)
 			identityPending(t, next)
 			if b.turn == "" || len(b.toClaude.pending) != 1 {
@@ -138,9 +205,9 @@ func TestNativeFinalLifecycleSettlesOnlyItsDroppedInput(t *testing.T) {
 			}
 			result := `{"type":"result","subtype":"success","num_turns":2,"user_message_uuids":["earlier-input"]}`
 			if kept {
-				result = `{"type":"result","subtype":"success","num_turns":2,"user_message_uuids":["earlier-input","0547e889-7355-4a40-ac5b-51e618223ee9"]}`
+				result = `{"type":"result","subtype":"success","num_turns":2,"user_message_uuids":["earlier-input","` + uuid + `"]}`
 			}
-			identityLine(b, uuid, result)
+			b.fromClaude([]byte(result))
 			if !kept {
 				identityAnswer(t, answer, false)
 			}
@@ -161,7 +228,7 @@ func TestNativeStartedInputWithNoEndStaysPending(t *testing.T) {
 	if b.turn == "" || len(b.taking) != 1 {
 		t.Fatal("a started input with no end must stay pending")
 	}
-	identityLine(b, uuid, `{"type":"user","isReplay":true,"uuid":"0547e889-7355-4a40-ac5b-51e618223ee9","message":{"content":[{"type":"text","text":"same text"}]}}`)
+	identityEcho(b, uuid)
 	identityAnswer(t, answer, true)
 }
 
@@ -182,18 +249,18 @@ func TestNativeBackgroundResultReleasesQueuedInput(t *testing.T) {
 func TestNativeStopIgnoresAnotherTurnsResult(t *testing.T) {
 	b := identityBridge()
 	uuid, answer := identitySend(b, "stopped")
-	identityLine(b, uuid, `{"type":"command_lifecycle","command_uuid":"0547e889-7355-4a40-ac5b-51e618223ee9","state":"queued"}`)
+	identityRow(b, uuid, "queued")
 	stopped := make(chan InboxAnswer, 1)
 	b.requestStop(stopRequest{id: "stop", turn: b.turn, answer: stopped}, false)
-	identityLine(b, uuid, e6Recorded[43])
-	identityLine(b, uuid, e6Recorded[45])
+	b.fromClaude([]byte(e6Recorded[43]))
+	b.fromClaude([]byte(e6Recorded[45]))
 	identityPending(t, answer)
 	identityPending(t, stopped)
 	if b.pendingStop == nil {
 		t.Fatal("background result settled the input's Stop")
 	}
 	identityStart(b, uuid)
-	identityLine(b, uuid, `{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0,"terminal_reason":"aborted_streaming","errors":["prompt_check: the turn was stopped before its prompt was checked"],"user_message_uuids":["0547e889-7355-4a40-ac5b-51e618223ee9"]}`)
+	b.fromClaude([]byte(`{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0,"terminal_reason":"aborted_streaming","errors":["prompt_check: the turn was stopped before its prompt was checked"],"user_message_uuids":["` + uuid + `"]}`))
 	identityAnswer(t, answer, false)
 	select {
 	case got := <-stopped:
@@ -208,19 +275,16 @@ func TestNativeStopIgnoresAnotherTurnsResult(t *testing.T) {
 func TestNativePromptResultBelongsToItsInput(t *testing.T) {
 	b := identityBridge()
 	b.prompt(shimwire.Prompt{ID: "task", Message: "task"})
-	var in struct {
-		UUID string `json:"uuid"`
-	}
-	_ = json.Unmarshal(b.toClaude.pending[0].data, &in)
-	identityLine(b, in.UUID, `{"type":"command_lifecycle","command_uuid":"0547e889-7355-4a40-ac5b-51e618223ee9","state":"queued"}`)
+	input := b.native.uuid
+	identityRow(b, input, "queued")
 	b.fromClaude([]byte(e6Recorded[43]))
 	b.fromClaude([]byte(e6Recorded[45]))
 	if b.promptRun != "task" || b.turn == "" || b.native.initialized {
 		t.Fatal("background turn ended or initialized the daemon's pending prompt")
 	}
 	b.commandLifecycle("plugin-command", "started")
-	identityLine(b, in.UUID, `{"type":"system","subtype":"init","user_message_uuids":["0547e889-7355-4a40-ac5b-51e618223ee9"]}`)
-	identityLine(b, in.UUID, `{"type":"result","subtype":"success","num_turns":1,"user_message_uuids":["0547e889-7355-4a40-ac5b-51e618223ee9"]}`)
+	b.fromClaude([]byte(`{"type":"system","subtype":"init","user_message_uuids":["` + input + `"]}`))
+	identityOwnResult(b, input)
 	if b.promptRun != "" || b.turn != "" {
 		t.Fatal("the input's named result was mistaken for a plugin command's result")
 	}
@@ -247,7 +311,7 @@ func TestNativeBackgroundResultBeforeQueuedLifecycle(t *testing.T) {
 		t.Fatal("a background turn initialized or ended an input native has not started")
 	}
 	identityStart(b, uuid)
-	identityLine(b, uuid, `{"type":"user","isReplay":true,"uuid":"0547e889-7355-4a40-ac5b-51e618223ee9","message":{"content":[{"type":"text","text":"same text"}]}}`)
+	identityEcho(b, uuid)
 	identityAnswer(t, answer, true)
 }
 
@@ -277,12 +341,12 @@ func TestNativeResultTakesOnlyItsSoleNamedInput(t *testing.T) {
 		name, fields string
 		taken        bool
 	}{
-		{"plural alone", `"num_turns":2,"user_message_uuids":["0547e889-7355-4a40-ac5b-51e618223ee9"]`, true},
-		{"zero turn plural alone", `"num_turns":0,"user_message_uuids":["0547e889-7355-4a40-ac5b-51e618223ee9"]`, false},
-		{"singular only", `"num_turns":2,"user_message_uuid":"0547e889-7355-4a40-ac5b-51e618223ee9"`, false},
-		{"plural and singular name only this input", `"num_turns":2,"user_message_uuid":"0547e889-7355-4a40-ac5b-51e618223ee9","user_message_uuids":["0547e889-7355-4a40-ac5b-51e618223ee9"]`, true},
-		{"own input listed first", `"num_turns":2,"user_message_uuid":"other-input","user_message_uuids":["0547e889-7355-4a40-ac5b-51e618223ee9","other-input"]`, false},
-		{"own input listed second", `"num_turns":2,"user_message_uuid":"0547e889-7355-4a40-ac5b-51e618223ee9","user_message_uuids":["other-input","0547e889-7355-4a40-ac5b-51e618223ee9"]`, false},
+		{"plural alone", `"num_turns":2,"user_message_uuids":["` + recordedInput + `"]`, true},
+		{"zero turn plural alone", `"num_turns":0,"user_message_uuids":["` + recordedInput + `"]`, false},
+		{"singular only", `"num_turns":2,"user_message_uuid":"` + recordedInput + `"`, false},
+		{"plural and singular name only this input", `"num_turns":2,"user_message_uuid":"` + recordedInput + `","user_message_uuids":["` + recordedInput + `"]`, true},
+		{"own input listed first", `"num_turns":2,"user_message_uuid":"other-input","user_message_uuids":["` + recordedInput + `","other-input"]`, false},
+		{"own input listed second", `"num_turns":2,"user_message_uuid":"` + recordedInput + `","user_message_uuids":["other-input","` + recordedInput + `"]`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, queued := range []bool{false, true} {
@@ -293,16 +357,13 @@ func TestNativeResultTakesOnlyItsSoleNamedInput(t *testing.T) {
 				t.Run(name, func(t *testing.T) {
 					b := identityBridge()
 					input, answer := identitySend(b, "first")
-					if input != "" {
-						identityStart(b, input)
-					}
+					identityStart(b, input)
 					var next <-chan InboxAnswer
 					if queued {
 						_, next = identitySend(b, "next")
 					}
-					line := `{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming",` + tc.fields + `}`
-					identityLine(b, input, line)
-					identityAnswer(t, answer, tc.taken && input != "")
+					identityLine(b, input, `{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming",`+tc.fields+`}`)
+					identityAnswer(t, answer, tc.taken)
 					identityPending(t, answer)
 					if queued {
 						identityPending(t, next)
@@ -318,70 +379,203 @@ func TestNativeResultTakesOnlyItsSoleNamedInput(t *testing.T) {
 	}
 }
 
-func TestNativeFinalStateCompletesUnstartedDeferredResult(t *testing.T) {
-	for _, state := range []string{"completed", "cancelled", "discarded", "refused"} {
-		t.Run(state, func(t *testing.T) {
-			b := identityBridge()
-			input, answer := identitySend(b, "unstarted")
-			_, next := identitySend(b, "next")
-			b.fromClaude([]byte(e6Recorded[45]))
-			baseline := input == ""
-			if baseline {
-				identityAnswer(t, answer, false)
-			} else {
+// A result of another turn is held while the input has not ended: before the input starts, after
+// it starts, or before it starts with the start coming after it. The input's own final row ends
+// the step there with errNotTaken and writes the next Send, whatever its final state.
+func TestNativeOwnFinalRowEndsStepWithHeldResult(t *testing.T) {
+	for _, order := range []string{"never_started", "started_after_held", "held_after_started"} {
+		for _, state := range finalStates {
+			t.Run(order+"/"+state, func(t *testing.T) {
+				b := identityBridge()
+				input, answer := identitySend(b, "first")
+				_, next := identitySend(b, "next")
+				held := e6Recorded[45]
+				if order == "held_after_started" {
+					identityStart(b, input)
+					held = `{"type":"result","subtype":"success","num_turns":1,"user_message_uuids":["other-input"]}`
+				}
+				b.fromClaude([]byte(held))
 				identityPending(t, answer)
-			}
-			identityLine(b, input, `{"type":"command_lifecycle","command_uuid":"0547e889-7355-4a40-ac5b-51e618223ee9","state":"`+state+`"}`)
-			if !baseline {
+				if order == "started_after_held" {
+					identityStart(b, input)
+				}
+				identityRow(b, input, state)
 				identityAnswer(t, answer, false)
-			}
-			identityPending(t, next)
-			if len(b.toClaude.pending) != 2 {
-				t.Fatal("final state did not release the next Send using the deferred result")
-			}
-		})
+				identityPending(t, next)
+				if len(b.toClaude.pending) != 2 || b.turn == "" {
+					t.Fatal("the input's own final row did not write the next Send")
+				}
+			})
+		}
 	}
 }
 
-func TestNativeDeferredFailureReachesPaneOnce(t *testing.T) {
+// An echoed input's consuming result follows its final row, so the final row must not release
+// the next Send even when another turn's result is already held.
+func TestNativeEchoedInputWaitsPastItsFinalRowForItsResult(t *testing.T) {
+	for _, order := range []string{"held_before_start", "held_after_echo"} {
+		for _, state := range finalStates {
+			t.Run(order+"/"+state, func(t *testing.T) {
+				b := identityBridge()
+				input, answer := identitySend(b, "first")
+				_, next := identitySend(b, "next")
+				if order == "held_before_start" {
+					b.fromClaude([]byte(e6Recorded[45]))
+				}
+				identityStart(b, input)
+				identityEcho(b, input)
+				identityAnswer(t, answer, true)
+				if order == "held_after_echo" {
+					b.fromClaude([]byte(`{"type":"result","subtype":"success","num_turns":1,"user_message_uuids":["other-input"]}`))
+				}
+				identityRow(b, input, state)
+				if len(b.toClaude.pending) != 1 || b.turn == "" {
+					t.Fatal("the echoed input's final row ended its step before its consuming result")
+				}
+				b.fromClaude([]byte(`{"type":"result","subtype":"success","num_turns":2,"user_message_uuids":["earlier-input","` + input + `"]}`))
+				identityPending(t, answer)
+				identityPending(t, next)
+				if len(b.toClaude.pending) != 2 {
+					t.Fatal("the consuming result did not write the next Send")
+				}
+			})
+		}
+	}
+}
+
+// A turn of Claude Code's own that started after the held result, and took the input in, is still
+// running when the input's own final row ends the step: it goes on as a turn, and its result is
+// reported rather than ignored.
+func TestNativeTurnRunningAtOwnFinalRowGoesOn(t *testing.T) {
+	b := identityBridge()
+	reports := identityReports(t, b)
+	input, answer := identitySend(b, "first")
+	b.fromClaude([]byte(e6Recorded[43]))
+	b.fromClaude([]byte(e6Recorded[45]))
+	if report := identityReport(t, reports); !report.Unprompted || report.Sequence != 1 {
+		t.Fatalf("held result report: %+v", report)
+	}
+	b.fromClaude([]byte(`{"type":"system","subtype":"init","session_id":"s"}`))
+	identityRow(b, input, "started")
+	identityRow(b, input, "completed")
+	identityAnswer(t, answer, false)
+	if b.turn == "" {
+		t.Fatal("the turn still running was left outside any turn")
+	}
+	b.fromClaude([]byte(`{"type":"result","subtype":"success","num_turns":1,"origin":{"kind":"task-notification"}}`))
+	if report := identityReport(t, reports); !report.Unprompted || report.Sequence != 2 || report.Outcome != claim.TurnClean {
+		t.Fatalf("running turn report: %+v", report)
+	}
+	if b.turn != "" {
+		t.Fatal("the running turn's result did not end it")
+	}
+}
+
+// A background provider failure is shown once and reported once, unprompted; ending the step
+// with it at the input's final row repeats neither.
+func TestNativeHeldFailureIsShownAndReportedOnce(t *testing.T) {
 	b := identityBridge()
 	var logText strings.Builder
 	b.log = log.New(&logText, "", 0)
+	reports := identityReports(t, b)
 	input, answer := identitySend(b, "waiting")
-	b.fromClaude([]byte(`{"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error","api_error_status":529,"errors":["background-provider-failure"],"user_message_uuids":["background-input"]}`))
-	baseline := input == ""
-	if baseline {
-		identityAnswer(t, answer, false)
-	} else {
-		identityPending(t, answer)
-	}
-	fields := []string{"success", "background-provider-failure"}
-	if !baseline {
-		fields = append(fields, "background-input")
-	}
-	for _, field := range fields {
+	b.fromClaude([]byte(backgroundFailure))
+	identityPending(t, answer)
+	for _, field := range []string{"success", "background-provider-failure", "background-input"} {
 		if !strings.Contains(logText.String(), field) {
-			t.Fatalf("ignored result log lost %q: %s", field, logText.String())
+			t.Fatalf("held result log lost %q: %s", field, logText.String())
 		}
 	}
-	shown := func() int {
-		count := 0
-		for _, line := range b.toShim.pending {
-			if strings.Contains(string(line.data), "background-provider-failure") {
-				count++
+	if report := identityReport(t, reports); report.Outcome != claim.TurnRefused || report.HTTPStatus != 529 || !report.Unprompted || report.Sequence != 1 {
+		t.Fatalf("background outcome: %+v", report)
+	}
+	if got := stopReasons(identityFrames(t, b)); got["error"] != 1 || b.refusal != "" {
+		t.Fatalf("background failure shown %v, refusal %q", got, b.refusal)
+	}
+	identityRow(b, input, "cancelled")
+	identityAnswer(t, answer, false)
+	if got := stopReasons(identityFrames(t, b)); got["error"] != 1 || b.reports.sequence.Load() != 1 {
+		t.Fatalf("ending the step repeated the failure: shown %v, reports %d", got, b.reports.sequence.Load())
+	}
+}
+
+// The daemon's prompt whose step ends at its own final row, with no echo, on another turn's
+// failure ran no turn: it is refused busy, so the daemon sends it again, and the failure is judged
+// once, by its unprompted report.
+func TestNativePromptEndedAtItsFinalRowIsRefusedBusy(t *testing.T) {
+	for _, started := range []bool{false, true} {
+		for _, state := range finalStates {
+			t.Run(map[bool]string{false: "never_started", true: "started"}[started]+"/"+state, func(t *testing.T) {
+				b := identityBridge()
+				reports := identityReports(t, b)
+				b.prompt(shimwire.Prompt{ID: "task", Message: "task"})
+				input := b.native.uuid
+				b.fromClaude([]byte(backgroundFailure))
+				if report := identityReport(t, reports); !report.Unprompted || report.Outcome != claim.TurnRefused || report.HTTPStatus != 529 {
+					t.Fatalf("background report: %+v", report)
+				}
+				if started {
+					identityRow(b, input, "started")
+				}
+				identityRow(b, input, state)
+				busy := 0
+				for _, frame := range identityFrames(t, b) {
+					if frame["type"] == "prompt_result" {
+						t.Fatalf("a prompt that ran no turn received a result: %v", frame)
+					}
+					if frame["id"] == "task" && frame["success"] == false && frame["code"] == shimwire.CodeSessionBusy {
+						busy++
+					}
+				}
+				if busy != 1 || b.turn != "" || b.promptRun != "" || b.reports.sequence.Load() != 1 {
+					t.Fatalf("busy=%d turn=%q prompt=%q reports=%d", busy, b.turn, b.promptRun, b.reports.sequence.Load())
+				}
+			})
+		}
+	}
+}
+
+// A result of another turn an interrupt ended is shown once. With the Stop still pending when the
+// input's final row ends the step on it, it shows as that Stop's aborted end and the Stop is
+// stopped; with the Stop answered at its bound before then, or with no Stop, as the failure.
+func TestNativeHeldInterruptedResultIsShownOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name, stop     string
+		error, aborted int
+	}{
+		{"stop pending at the end", "stopped", 0, 1},
+		{"stop answered at its bound first", "not_taken", 1, 0},
+		{"no stop", "", 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := identityBridge()
+			input, answer := identitySend(b, "waiting")
+			stopped := make(chan InboxAnswer, 1)
+			if tc.stop != "" {
+				b.requestStop(stopRequest{id: "stop", turn: b.turn, answer: stopped}, false)
 			}
-		}
-		return count
-	}
-	if shown() != 1 || b.refusal != "" {
-		t.Fatal("background failure was hidden or attributed to the waiting input")
-	}
-	identityLine(b, input, `{"type":"command_lifecycle","command_uuid":"0547e889-7355-4a40-ac5b-51e618223ee9","state":"cancelled"}`)
-	if !baseline {
-		identityAnswer(t, answer, false)
-	}
-	if shown() != 1 {
-		t.Fatal("finishing the deferred result repeated its pane failure")
+			b.fromClaude([]byte(`{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","errors":["interrupted background"],"user_message_uuids":["background-input"]}`))
+			identityPending(t, answer)
+			identityPending(t, stopped)
+			if tc.stop == "not_taken" {
+				b.answerStop("not_taken", nil, nil)
+			}
+			identityRow(b, input, "cancelled")
+			identityAnswer(t, answer, false)
+			if tc.stop != "" {
+				select {
+				case got := <-stopped:
+					if !got.OK || got.Outcome != tc.stop {
+						t.Fatalf("Stop: %+v, want %s", got, tc.stop)
+					}
+				default:
+					t.Fatal("Stop was not answered")
+				}
+			}
+			if got := stopReasons(identityFrames(t, b)); got["error"] != tc.error || got["aborted"] != tc.aborted {
+				t.Fatalf("pane endings: %v, want error %d aborted %d", got, tc.error, tc.aborted)
+			}
+		})
 	}
 }
 
@@ -390,10 +584,10 @@ func TestNativeMalformedResultFieldDoesNotDropCompletion(t *testing.T) {
 		name, fields string
 		taken        bool
 	}{
-		{"singular", `"user_message_uuid":{},"user_message_uuids":["0547e889-7355-4a40-ac5b-51e618223ee9"],"num_turns":1`, true},
-		{"plural", `"user_message_uuid":"0547e889-7355-4a40-ac5b-51e618223ee9","user_message_uuids":{},"num_turns":1`, false},
-		{"turn count", `"user_message_uuids":["0547e889-7355-4a40-ac5b-51e618223ee9"],"num_turns":"unknown"`, false},
-		{"frame uuid", `"uuid":42,"user_message_uuids":["0547e889-7355-4a40-ac5b-51e618223ee9"],"num_turns":1`, true},
+		{"singular", `"user_message_uuid":{},"user_message_uuids":["` + recordedInput + `"],"num_turns":1`, true},
+		{"plural", `"user_message_uuid":"` + recordedInput + `","user_message_uuids":{},"num_turns":1`, false},
+		{"turn count", `"user_message_uuids":["` + recordedInput + `"],"num_turns":"unknown"`, false},
+		{"frame uuid", `"uuid":42,"user_message_uuids":["` + recordedInput + `"],"num_turns":1`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := identityBridge()
@@ -408,92 +602,19 @@ func TestNativeMalformedResultFieldDoesNotDropCompletion(t *testing.T) {
 	}
 }
 
-func TestNativeDeferredFailureReportsUnpromptedOnce(t *testing.T) {
-	b := identityBridge()
-	reports := make(chan claim.TurnOutcomeRequest, 2)
-	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var report claim.TurnOutcomeRequest
-		if err := json.NewDecoder(r.Body).Decode(&report); err != nil {
-			t.Errorf("decode turn outcome: %v", err)
-			return
-		}
-		reports <- report
-		_ = json.NewEncoder(w).Encode(claim.TurnOutcomeResponse{})
-	}))
-	t.Cleanup(daemon.Close)
-	b.reports = &turnReports{url: daemon.URL, client: daemon.Client(), clock: b.cfg.clock(), log: b.log}
-	input, answer := identitySend(b, "waiting")
-	b.fromClaude([]byte(`{"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error","api_error_status":529,"errors":["background-provider-failure"],"user_message_uuids":["background-input"]}`))
-	if b.reports.sequence.Load() != 1 {
-		t.Fatal("the background result did not produce exactly one outcome")
-	}
-	select {
-	case report := <-reports:
-		if report.Outcome != claim.TurnRefused || report.HTTPStatus != 529 || !report.Unprompted || report.Sequence != 1 {
-			t.Fatalf("background outcome: %+v", report)
-		}
-	case <-time.After(deadlineWait(t)):
-		t.Fatal("background failure was not reported")
-	}
-	baseline := input == ""
-	if baseline {
-		identityAnswer(t, answer, false)
-	} else {
-		identityPending(t, answer)
-	}
-	identityLine(b, input, `{"type":"command_lifecycle","command_uuid":"0547e889-7355-4a40-ac5b-51e618223ee9","state":"cancelled"}`)
-	if !baseline {
-		identityAnswer(t, answer, false)
-	}
-	if b.reports.sequence.Load() != 1 {
-		t.Fatal("the deferred result was reported again when the unstarted input ended")
-	}
-}
-
-func TestNativeForeignResultSettlesAtFinalState(t *testing.T) {
-	for _, started := range []bool{false, true} {
-		name := "never_started"
-		if started {
-			name = "already_started"
-		}
-		t.Run(name, func(t *testing.T) {
-			b := identityBridge()
-			input, answer := identitySend(b, "waiting")
-			if started && input != "" {
-				identityStart(b, input)
-			}
-			_, next := identitySend(b, "next")
-			b.fromClaude([]byte(`{"type":"result","subtype":"success","num_turns":1,"user_message_uuids":["other-input"]}`))
-			if input == "" {
-				identityAnswer(t, answer, false)
-			} else {
-				identityPending(t, answer)
-			}
-			identityLine(b, input, `{"type":"command_lifecycle","command_uuid":"0547e889-7355-4a40-ac5b-51e618223ee9","state":"completed"}`)
-			if input != "" {
-				identityAnswer(t, answer, false)
-			}
-			identityPending(t, next)
-			if len(b.toClaude.pending) != 2 {
-				t.Fatal("final lifecycle did not release the next Send after a foreign result")
-			}
-		})
-	}
-}
-
 func TestNativeLateRowsAndStopDoNotAffectNextTurn(t *testing.T) {
 	b := identityBridge()
 	first, a := identitySend(b, "first")
 	turn := b.turn
-	identityLine(b, first, `{"type":"user","isReplay":true,"uuid":"0547e889-7355-4a40-ac5b-51e618223ee9","message":{"content":[{"type":"text","text":"same text"}]}}`)
+	identityEcho(b, first)
 	identityAnswer(t, a, true)
-	identityLine(b, first, `{"type":"result","subtype":"success","num_turns":1,"user_message_uuids":["0547e889-7355-4a40-ac5b-51e618223ee9"]}`)
+	identityOwnResult(b, first)
 	if b.turn != "" {
 		t.Fatal("first turn did not end")
 	}
 	second, answer := identitySend(b, "second")
 	current := b.turn
-	identityLine(b, first, `{"type":"command_lifecycle","command_uuid":"0547e889-7355-4a40-ac5b-51e618223ee9","state":"completed"}`)
+	identityRow(b, first, "completed")
 	b.fromClaude([]byte(`{"type":"tool_progress","tool_use_id":"old-tool","elapsed_time_seconds":10}`))
 	stopped := make(chan InboxAnswer, 1)
 	b.requestStop(stopRequest{id: "late-stop", turn: turn, answer: stopped}, false)
@@ -511,53 +632,10 @@ func TestNativeLateRowsAndStopDoNotAffectNextTurn(t *testing.T) {
 		t.Fatal("late native progress ended the next turn")
 	}
 	b.fromClaude([]byte(`{"type":"result","subtype":"success","num_turns":1,"user_message_uuids":["other-input"]}`))
-	if second == "" {
-		identityAnswer(t, answer, false)
-		return
-	}
 	identityPending(t, answer)
 	identityStart(b, second)
 	b.fromClaude([]byte(`{"type":"result","subtype":"success","num_turns":1}`))
 	identityAnswer(t, answer, false)
-}
-
-func TestNativeWrittenRowDoesNotMakeMultiMemberResultATake(t *testing.T) {
-	for _, members := range []string{
-		`["0547e889-7355-4a40-ac5b-51e618223ee9","other-input"]`,
-		`["other-input","0547e889-7355-4a40-ac5b-51e618223ee9"]`,
-	} {
-		t.Run(members, func(t *testing.T) {
-			home := t.TempDir()
-			t.Setenv("CLAUDE_CONFIG_DIR", home)
-			b := identityBridge()
-			b.cfg.SessionID = sessionID
-			input, answer := identitySend(b, "written")
-			if input != "" {
-				identityStart(b, input)
-			}
-			rowUUID := input
-			if rowUUID == "" {
-				rowUUID = recordedInput
-			}
-			path := filepath.Join(home, "projects", "project", sessionID+".jsonl")
-			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			row, err := json.Marshal(map[string]any{"type": "user", "uuid": rowUUID, "sessionId": sessionID, "message": map[string]any{"role": "user", "content": "same text"}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(path, append(row, '\n'), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			identityLine(b, input, `{"type":"result","subtype":"success","num_turns":2,"user_message_uuids":`+members+`}`)
-			identityAnswer(t, answer, false)
-			identityPending(t, answer)
-			if b.turn != "" {
-				t.Fatal("multi-member result did not close the step despite the written row")
-			}
-		})
-	}
 }
 
 func TestNativeTakeAndStopWithdrawalAreExclusive(t *testing.T) {
@@ -571,19 +649,15 @@ func TestNativeTakeAndStopWithdrawalAreExclusive(t *testing.T) {
 			b := identityBridge()
 			answer := make(chan InboxAnswer, 2)
 			b.deliver(delivery{id: "person", message: "dispatch-person", content: "same text", answer: answer})
-			var user fakeClaudeInput
-			_ = json.Unmarshal(b.toClaude.pending[0].data, &user)
-			if user.UUID != "" {
-				identityStart(b, user.UUID)
-			}
+			input := b.native.uuid
+			identityStart(b, input)
 			stopped := make(chan InboxAnswer, 1)
 			b.requestStop(stopRequest{id: "stop", turn: b.turn, answer: stopped}, false)
-			identityLine(b, user.UUID, `{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","num_turns":`+turns+`,"user_message_uuids":["0547e889-7355-4a40-ac5b-51e618223ee9"]}`)
-			taken := positive && user.UUID != ""
+			b.fromClaude([]byte(`{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","num_turns":` + turns + `,"user_message_uuids":["` + input + `"]}`))
 			select {
 			case got := <-answer:
-				if got.OK != taken || !taken && got.Code != "withdrawn" {
-					t.Fatalf("delivery answer: %+v, want taken=%t", got, taken)
+				if got.OK != positive || !positive && got.Code != "withdrawn" {
+					t.Fatalf("delivery answer: %+v, want taken=%t", got, positive)
 				}
 			default:
 				t.Fatal("delivery was neither taken nor withdrawn")
@@ -593,21 +667,23 @@ func TestNativeTakeAndStopWithdrawalAreExclusive(t *testing.T) {
 				if !got.OK || got.Outcome != "stopped" || got.Withdrawn == nil {
 					t.Fatalf("Stop answer: %+v", got)
 				}
-				if taken && len(*got.Withdrawn) != 0 || !taken && (len(*got.Withdrawn) != 1 || (*got.Withdrawn)[0] != "dispatch-person") {
-					t.Fatalf("taken=%t but withdrawn=%v", taken, got.Withdrawn)
+				if positive && len(*got.Withdrawn) != 0 || !positive && (len(*got.Withdrawn) != 1 || (*got.Withdrawn)[0] != "dispatch-person") {
+					t.Fatalf("taken=%t but withdrawn=%v", positive, got.Withdrawn)
 				}
 			default:
 				t.Fatal("Stop was not answered")
 			}
-			identityLine(b, user.UUID, `{"type":"user","isReplay":true,"uuid":"0547e889-7355-4a40-ac5b-51e618223ee9","message":{"content":[{"type":"text","text":"same text"}]}}`)
+			identityEcho(b, input)
 			identityPending(t, answer)
 			identityPending(t, stopped)
 		})
 	}
 }
 
+// Through Run, on Config.Clock: a result of another turn ends no step, the Stop is answered
+// not_taken at its 3 s bound, the Send stays pending past 5 minutes, and its own echo takes it.
 func TestNativeForeignResultsAndStopBoundThroughRun(t *testing.T) {
-	for _, body := range []string{"review-hold-unstarted-named", "review-hold-unstarted-unnamed", "review-hold-started-named"} {
+	for _, body := range []string{"foreign-result-queued-named", "foreign-result-queued-unnamed", "foreign-result-started-named"} {
 		t.Run(body, func(t *testing.T) {
 			clock := &stopClock{}
 			r := newRigOn(t, clock, "-p", "--resume", sessionID)
@@ -617,46 +693,142 @@ func TestNativeForeignResultsAndStopBoundThroughRun(t *testing.T) {
 			turn := watch.turnState("watch", true)
 			r.expect("agent_start", nil)
 			r.sawInput(body)
-			nativeInput := ""
-			for _, line := range strings.Split(r.recorded(), "\n") {
-				if !strings.HasPrefix(line, "in ") {
-					continue
-				}
-				var input fakeClaudeInput
-				if json.Unmarshal([]byte(strings.TrimPrefix(line, "in ")), &input) == nil && input.Type == "user" {
-					nativeInput = input.UUID
-				}
-			}
-			stopped := r.requestStop("review-stop", turn)
+			stopped := r.requestStop("stop", turn)
 			r.waitInterrupts(1)
-			r.release("review-result")
-			r.waitFor("the foreign result", func() bool { return strings.Contains(r.recorded(), "out review-foreign-result") })
-			if nativeInput == "" {
-				delivery.deliveryAnswer("waiting", errNotTaken.Error(), "")
-				stopped.stopAnswer("review-stop", "nothing")
-				r.expect("agent_end", nil)
-				t.Log("main: foreign result refused the Send and ended its turn; Stop answered nothing")
-			} else {
-				delivery.noAnswer()
-				r.logged("another turn's result subtype=success")
-				clock.raise(3*time.Second - time.Nanosecond)
-				stopped.noAnswer()
-				delivery.noAnswer()
-				clock.raise(3 * time.Second)
-				stopped.stopAnswer("review-stop", "not_taken")
-				delivery.noAnswer()
-				clock.raise(5 * time.Minute)
-				delivery.noAnswer()
-				t.Log("head: foreign result decided no take; Stop answered not_taken at its 3s Config.Clock bound; Send remained pending at +5min without own evidence")
-			}
-			r.release("review-own")
-			if nativeInput == "" {
-				r.expect("agent_start", nil)
-				delivery.noAnswer()
-			} else {
-				delivery.deliveryAnswer("waiting", "", "")
-			}
+			r.release("foreign-result")
+			r.waitFor("the foreign result", func() bool { return strings.Contains(r.recorded(), "out foreign-result") })
+			r.logged("another turn's result subtype=success")
+			delivery.noAnswer()
+			clock.raise(3*time.Second - time.Nanosecond)
+			stopped.noAnswer()
+			delivery.noAnswer()
+			clock.raise(3 * time.Second)
+			stopped.stopAnswer("stop", "not_taken")
+			delivery.noAnswer()
+			clock.raise(5 * time.Minute)
+			delivery.noAnswer()
+			r.release("own-result")
+			delivery.deliveryAnswer("waiting", "", "")
 			r.expect("agent_end", nil)
 		})
 	}
+}
+
+// Through Run, on Config.Clock that never moves: a background result before the Send starts, then
+// the Send's own start and final row with no result of its own. The final row ends the step with
+// errNotTaken and writes the next Send; a Stop pending meanwhile is answered there, not at its
+// bound.
+func TestNativeOwnFinalRowEndsStepThroughRun(t *testing.T) {
+	for _, final := range []string{"completed", "cancelled"} {
+		for _, stop := range []bool{false, true} {
+			t.Run(final+map[bool]string{false: "", true: "_with_stop"}[stop], func(t *testing.T) {
+				clock := &stopClock{}
+				r := newRigOn(t, clock, "-p", "--resume", sessionID)
+				watch := r.idleWatch()
+				d := r.dialInbox()
+				body := "background-first success started " + final
+				if stop {
+					body += " stop"
+				}
+				d.deliver("waiting", body)
+				turn := watch.turnState("watch", true)
+				r.expect("agent_start", nil)
+				d.deliver("next", "say next")
+				r.logged("Envoy delivery next waits")
+				var stopped *inboxClient
+				if stop {
+					stopped = r.requestStop("stop", turn)
+					r.waitInterrupts(1)
+				}
+				r.release("background")
+				r.logged("another turn's result subtype=success")
+				d.noAnswer()
+				r.release("own")
+				d.deliveryAnswer("waiting", errNotTaken.Error(), "")
+				if stop {
+					stopped.stopAnswer("stop", "stopped")
+				}
+				r.sawInput("say next")
+				d.deliveryAnswer("next", "", "")
+			})
+		}
+	}
+}
+
+// Through Run: the daemon's prompt waits behind a background provider failure (one unprompted
+// refused report). When its own final row comes with no turn of its own, it is refused busy and
+// gets no prompt_result; when it runs its own clean turn, it gets a clean completed result.
+func TestNativePromptAfterBackgroundFailureThroughRun(t *testing.T) {
+	for _, own := range append(append([]string(nil), finalStates...), "runs") {
+		t.Run(own, func(t *testing.T) {
+			r := newReportingRig(t, "-p", "--resume", sessionID)
+			body := "background-first failure queued " + own
+			if own == "runs" {
+				body = "background-first failure runs completed"
+			}
+			r.prompt("p1", body)
+			r.expect("agent_start", nil)
+			r.release("background")
+			failure := r.expect("message_end", nil)
+			message, _ := failure["message"].(map[string]any)
+			errorMessage, _ := message["errorMessage"].(string)
+			if message["stopReason"] != "error" || !strings.Contains(errorMessage, "background-provider-failure") {
+				t.Fatalf("background failure frame: %v", failure)
+			}
+			if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnRefused || report.HTTPStatus != 529 || report.Sequence != 1 {
+				t.Fatalf("background report: %+v", report)
+			}
+			r.release("own")
+			if own != "runs" {
+				r.expect("response", map[string]any{"id": "p1", "command": "prompt", "success": false, "code": shimwire.CodeSessionBusy})
+			}
+			r.expect("agent_end", nil)
+			if own == "runs" {
+				result := r.expect("prompt_result", map[string]any{"id": "p1", "status": shimwire.PromptStatusCompleted})
+				if result["error"] != nil {
+					t.Fatalf("clean prompt result carries an error: %v", result)
+				}
+				if report := r.reported(); report.Unprompted || report.Outcome != claim.TurnClean || report.Sequence != 2 {
+					t.Fatalf("prompt's own report: %+v", report)
+				}
+				return
+			}
+			r.quiet()
+			select {
+			case report := <-r.reports:
+				t.Fatalf("a second report: %+v", report)
+			default:
+			}
+		})
+	}
+}
+
+// Through Run: a Stop pending when the Send's own final row ends the step on a background result
+// an interrupt ended. The stop shows once, as aborted, with no error frame; it is stopped and
+// withdraws both person deliveries.
+func TestNativeStopAtHeldInterruptedResultThroughRun(t *testing.T) {
+	clock := &stopClock{}
+	r := newRigOn(t, clock, "-p", "--resume", sessionID)
+	watch := r.idleWatch()
+	d := r.dialInbox()
+	d.person("waiting", "dispatch-waiting", "background-first aborted queued cancelled stop")
+	turn := watch.turnState("watch", true)
+	r.expect("agent_start", nil)
+	d.person("next", "dispatch-next", "say next")
+	r.logged("Envoy delivery next waits")
+	stop := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	r.release("background")
+	r.logged("another turn's result subtype=error_during_execution")
+	r.release("own")
+	frame := r.expect("message_end", nil)
+	if message, _ := frame["message"].(map[string]any); message["stopReason"] != "aborted" {
+		t.Fatalf("the step's end: %v", frame)
+	}
+	r.expect("agent_end", nil)
+	stop.stopAnswer("stop", "stopped", "dispatch-waiting", "dispatch-next")
+	withdrawn := "withdrawn by a stop of turn " + turn
+	d.deliveryAnswer("waiting", withdrawn, "withdrawn")
+	d.deliveryAnswer("next", withdrawn, "withdrawn")
+	r.quiet()
 }

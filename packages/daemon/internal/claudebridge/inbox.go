@@ -22,10 +22,10 @@ const InboxVariable = "LEGION_CLAUDE_INBOX"
 // lines. An inherited value naming an older bridge's parent socket does not advertise support.
 const InboxStopVariable = "LEGION_CLAUDE_INBOX_STOP"
 
-// InboxDelivery is one rendered Envoy delivery written to the inbox. InboxAnswer acknowledges take
-// on an echo of the bridge-written UUID or a positive-turn result naming that UUID alone. Otherwise
-// the step's end retains the existing refusal, process exit returns an error, and Stop may withdraw
-// it. Absence of take evidence is not proof that the delivery was never consumed.
+// InboxDelivery is one rendered Envoy delivery written to the inbox. InboxAnswer is ok once Claude
+// Code has taken the delivery (the bridge's echoed); otherwise it carries the error of the step's
+// end, the process's exit or a Stop's withdrawal. An error does not prove the delivery was never
+// taken.
 type InboxDelivery struct {
 	ID      string `json:"id"`
 	Content string `json:"content"`

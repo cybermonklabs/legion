@@ -192,6 +192,15 @@ func TestACopyStartedAsTheFakeClaudeRunsAsTheFake(t *testing.T) {
 //     Code stream, written as they were recorded, the last held back until the gate opens;
 //   - "stoppable <file>": replays a recorded interrupt, waiting for the control requests at the
 //     recorded boundaries and for the test's "stop-result" release before the result;
+//   - "foreign-result-<queued|started>-<named|unnamed>": the input queued (and started), then,
+//     after the bridge's interrupt and the test's "foreign-result" release, a result of another
+//     turn, naming another input or none; after the "own-result" release, the input's own start,
+//     init, re-emission and result;
+//   - "background-first <success|failure|aborted> <queued|started|runs> <final state> [stop]": the
+//     input queued, a background turn's init (and, with stop, the bridge's interrupt answered),
+//     and after the test's "background" release that turn's result: clean, a provider's 529, or
+//     interrupted. After the "own" release, the input's own rows: its final state alone, its start
+//     and final state, or (runs) a whole turn of its own;
 //   - anything else: an assistant message "done".
 func fakeClaude() int {
 	// The test binary's main under Bazel (rules_go's RegisterTimeoutHandler, which every process of
@@ -383,31 +392,73 @@ func fakeClaude() int {
 		body := user.Content[0].Text
 		if msg.UUID != "" {
 			emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "queued"})
-			if !strings.HasPrefix(body, "review-hold-unstarted-") {
+			if !strings.HasPrefix(body, "foreign-result-queued-") && !strings.HasPrefix(body, "background-first ") {
 				emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "started"})
 			}
 		}
-		if strings.HasPrefix(body, "review-hold-") {
+		if strings.HasPrefix(body, "foreign-result-") {
 			interrupt, err := read()
 			if err != nil || !interrupt.isInterrupt() {
 				return 3
 			}
 			fakeClaudeReply(write, stopFixture("interrupt-idle.jsonl")[0], interrupt.RequestID)
-			released("review-result")
+			released("foreign-result")
 			foreign := map[string]any{"type": "result", "subtype": "success", "num_turns": 1}
 			if strings.HasSuffix(body, "-named") {
 				foreign["user_message_uuids"] = []string{"other-input"}
 			}
 			emit(foreign)
-			fmt.Fprintln(record, "out review-foreign-result")
-			released("review-own")
-			if msg.UUID != "" && strings.HasPrefix(body, "review-hold-unstarted-") {
+			fmt.Fprintln(record, "out foreign-result")
+			released("own-result")
+			if msg.UUID != "" && strings.HasPrefix(body, "foreign-result-queued-") {
 				emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "started"})
 			}
 			emit(named(map[string]any{"type": "system", "subtype": "init", "session_id": "s"}))
 			emit(map[string]any{"type": "user", "isReplay": true, "uuid": msg.UUID, "message": msg.Message})
 			result("success", false)
-			fmt.Fprintln(record, "out review-own-result")
+			fmt.Fprintln(record, "out own-result")
+			continue
+		}
+		if spec, ok := strings.CutPrefix(body, "background-first "); ok {
+			fields := strings.Fields(spec)
+			if len(fields) < 3 || msg.UUID == "" {
+				return 3
+			}
+			emit(map[string]any{"type": "system", "subtype": "init", "session_id": "s"})
+			if len(fields) == 4 && fields[3] == "stop" {
+				interrupt, err := read()
+				if err != nil || !interrupt.isInterrupt() {
+					return 3
+				}
+				fakeClaudeReply(write, stopFixture("interrupt-idle.jsonl")[0], interrupt.RequestID)
+			}
+			released("background")
+			background := map[string]any{"type": "result", "subtype": "success", "num_turns": 1,
+				"origin": map[string]any{"kind": "task-notification"}}
+			switch fields[0] {
+			case "failure":
+				background = map[string]any{"type": "result", "subtype": "success", "is_error": true, "num_turns": 1,
+					"terminal_reason": "api_error", "api_error_status": 529, "errors": []string{"background-provider-failure"},
+					"user_message_uuids": []string{"background-input"}}
+			case "aborted":
+				background = map[string]any{"type": "result", "subtype": "error_during_execution", "is_error": true,
+					"num_turns": 1, "terminal_reason": "aborted_streaming", "errors": []string{"background-interrupted"},
+					"origin": map[string]any{"kind": "task-notification"}}
+			}
+			emit(background)
+			fmt.Fprintln(record, "out background-result")
+			released("own")
+			if fields[1] != "queued" {
+				emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "started"})
+			}
+			if fields[1] == "runs" {
+				emit(named(map[string]any{"type": "system", "subtype": "init", "session_id": "s"}))
+				emit(map[string]any{"type": "user", "isReplay": true, "uuid": msg.UUID, "message": msg.Message})
+				assistant(text("ran"))
+				result("success", false)
+			}
+			emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": fields[2]})
+			fmt.Fprintln(record, "out own-final")
 			continue
 		}
 		if title, ok := strings.CutPrefix(body, "/rename "); ok {
