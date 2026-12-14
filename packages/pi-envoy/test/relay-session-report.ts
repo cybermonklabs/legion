@@ -3,8 +3,9 @@
 // read the report. That script and the rows of `extensions/envoy-relay-socket.test.ts` both read it
 // here: the script runs as it loads, so the rows cannot import it (as `test/session-pod-report.ts`
 // is to `test/session-pod-process.ts`).
+import { join } from "node:path";
+import { runReportingProcess } from "@legion/pi-shared/test/report-process";
 import { timeLeft } from "@legion/test-fixtures/wait";
-import { runReportingProcess } from "./report-process";
 
 /** What the process prints before its report, which is one JSON line. */
 export const RELAY_SESSION_REPORT = "relay-session-report ";
@@ -36,7 +37,7 @@ export async function runRelaySession(options: {
 }): Promise<RelaySessionReport> {
   const deadline = String(Date.now() + Math.floor(timeLeft() / 2));
   return (await runReportingProcess({
-    script: "relay-session-process.ts",
+    script: join(import.meta.dir, "relay-session-process.ts"),
     args: [
       options.session,
       options.waitFor ?? "",

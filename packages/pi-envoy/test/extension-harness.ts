@@ -52,13 +52,17 @@ const clipboardState = {
   error: undefined as Error | undefined,
 };
 
-mock.module("@oh-my-pi/pi-coding-agent", () => ({
+// The two host modules the extension reads, which no package in this workspace provides: the
+// clipboard `/whoami` copies to, which a row makes fail with `clipboardError`, and the agent
+// registry, which `@legion/pi-shared/subagent-session` imports once, as it loads, so it is
+// stood in before the entry loads below (`@legion/pi-shared/test/host-registry`).
+mock.module("@oh-my-pi/pi-coding-agent/utils/clipboard", () => ({
   copyToClipboard: async (text: string) => {
     if (clipboardState.error !== undefined) throw clipboardState.error;
     clipboardState.copiedSessionIDs.push(text);
   },
-  ...hostAgentRegistryMock,
 }));
+mock.module("@oh-my-pi/pi-coding-agent/registry/agent-registry", () => hostAgentRegistryMock);
 // The host's built-in slash commands, which our fork lists beside `sendUserInput`
 // (`listUserInputBuiltinCommands`): a test fills this list, and `afterEach` empties it. No package
 // in this workspace provides the module, so without this stand-in the extension lists no
@@ -210,13 +214,14 @@ export let configDirectory = "";
 
 // Hands the NATS stand-in (`natsStandInConnect`) to every instance of the Envoy entry either
 // suite loads: the setter keeps it on `globalThis`, since each `import("./envoy.ts?<row>")` is a
-// module of its own. The import cannot be static, as the entry reads `@oh-my-pi/pi-coding-agent`
-// and so must load below the stand-ins for it; it carries a query of its own so no row's instance
-// is this one; and it sits below the `original*` captures because loading the entry sets `PATH`,
-// `DISPATCH_HOST` and `ENVOY_CONFIG_FILE`, as every row's own load does, which `afterEach` puts
-// back to what was captured. Loading it here changes those three names whether or not a row of
-// either suite runs, so the capture below puts them back as soon as the entry is loaded; every
-// row's own load changes them again.
+// module of its own. The import cannot be static, as the entry reads the host's agent registry
+// when it loads (`@legion/pi-shared/subagent-session`) and so must load below the stand-in for
+// it; it carries a query of its own so no row's instance is this one; and it sits below the
+// `original*` captures because loading the entry sets `PATH`, `DISPATCH_HOST` and
+// `ENVOY_CONFIG_FILE`, as every row's own load does, which `afterEach` puts back to what was
+// captured. Loading it here changes those three names whether or not a row of either suite runs,
+// so the capture below puts them back as soon as the entry is loaded; every row's own load
+// changes them again.
 const restoreEntryLoad = captureEnvironment(["PATH", "DISPATCH_HOST", "ENVOY_CONFIG_FILE"]);
 // TypeScript resolves no specifier that carries a query, so the import names it through a value
 // and the instance is typed as the entry it loads.

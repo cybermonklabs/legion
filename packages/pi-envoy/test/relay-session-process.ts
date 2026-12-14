@@ -5,8 +5,9 @@
  * `extensions/envoy-relay-socket.test.ts` (`runRelaySession`, `test/relay-session-report.ts`).
  *
  * Run it as `bun --preload <dir>/host-stub.ts relay-session-process.ts <session id> <wait for>
- * <epoch file> <epochs>` with an environment that names the relay socket's listener and the
- * broker it trades at, both the row's stand-in (`@legion/envoy-client/test/relay-socket-stand-in`).
+ * <epoch file> <epochs>` (the preload is `@legion/pi-shared/test/host-stub`) with an environment
+ * that names the relay socket's listener and the broker it trades at, both the row's stand-in
+ * (`@legion/envoy-client/test/relay-socket-stand-in`).
  * It loads the real `extensions/envoy.ts`, hands it the suite's stand-in host
  * (`createStandInHost`), answers the listener's HTTP routes in `globalThis.fetch`
  * (`standInListenerFetch`: every registration accepted, no role held) and hands the broker's token

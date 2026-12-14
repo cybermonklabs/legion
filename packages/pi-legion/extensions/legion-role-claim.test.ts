@@ -52,10 +52,9 @@ const natsStandInConnect = async () => ({
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
 import { hostAgentRegistryMock } from "@legion/pi-shared/test/host-registry";
 
-mock.module("@oh-my-pi/pi-coding-agent", () => ({
-  copyToClipboard: async () => undefined,
-  ...hostAgentRegistryMock,
-}));
+// The host's agent registry, which `@legion/pi-shared/subagent-session` imports once, as it
+// loads: stood in before either entry loads (`@legion/pi-shared/test/host-registry`).
+mock.module("@oh-my-pi/pi-coding-agent/registry/agent-registry", () => hostAgentRegistryMock);
 // The Envoy entry picks its envoy.json when its module loads, and both entries read it on each use:
 // a file that holds no section, so the panes here take Dispatch and Envoy from the variables the
 // test sets, never from the caller's own envoy.json or Oh My Pi profile. The directory's path is
