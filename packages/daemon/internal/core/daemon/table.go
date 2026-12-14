@@ -24,11 +24,11 @@
 //     core that opened the entry, applies the Close or Moot that core answers, and then gives the
 //     table an owner check; an owner check of an entry whose work point came tells its owner, once.
 //     So a wait that its core ends at its work point, such as a declared wait's wake, tells no one.
-//   - A notice obligation ("notice") ends only when carried or withdrawn; Close is refused.
-//     Other entries end by Close, a withdrawing Moot, or a NoticeCarried after a notice was sent.
-//     When the last entry of an outage ends, the item ends. A Close of an unheld non-notice ID,
-//     or a withdrawing Moot of any unheld ID, is late at or below its Highest and refused above it.
-//     A Moot whose By names no withdrawing event is refused.
+//   - A Close must have an outcome valid for its kind; invalid outcomes are refused. Notice
+//     obligations have no valid Close: they end on carry or withdrawal. Other entries can end
+//     by a valid Close, a withdrawing Moot, or a carry after a notice was sent. When the last
+//     entry of an outage ends, the item ends. A valid Close or withdrawing Moot of an unheld ID
+//     is late at or below its Highest and refused above it. An invalid Moot is refused.
 //   - A restart changes nothing: no field lives only in memory.
 //
 // No event moves an entry's deadline or a point, and no event lowers a Highest, so an episode that
@@ -228,7 +228,7 @@ const (
 	RefuseEnd TableEffectKind = "refuse_end"
 	// RefuseMoot answers a Moot of Ref whose By names no withdrawing event; it changes nothing.
 	RefuseMoot TableEffectKind = "refuse_moot"
-	// RefuseClose rejects a generic Close for a notice obligation.
+	// RefuseClose rejects a Close whose outcome is invalid for its obligation kind.
 	RefuseClose TableEffectKind = "refuse_close"
 )
 
@@ -250,7 +250,7 @@ func StepTable(l Limits, t Table, e TableEvent) (Table, []TableEffect) {
 		st.open(l, e.At, e.Open)
 	case TableClose:
 		id := ID{Kind: e.Close.Kind, Subject: e.Close.Subject, Episode: e.Close.Episode}
-		if id.Kind == NoticeKind {
+		if !core.ValidOutcome(id.Kind, e.Close.Outcome) {
 			st.emit(TableEffect{Kind: RefuseClose, Ref: id})
 		} else {
 			st.end(id)

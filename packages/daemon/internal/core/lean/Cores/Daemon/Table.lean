@@ -197,7 +197,7 @@ def closeID (c : Core.Close) : ID := ⟨c.kind, c.subject, c.episode⟩
 def mootID (m : Core.Moot) : ID := ⟨m.kind, m.subject, m.episode⟩
 
 def stepClose (t : Table) (c : Core.Close) : Table × List TableEffect :=
-  if c.kind = noticeKind then emit t [] { kind := "refuse_close", ref := closeID c }
+  if validOutcome c.kind c.outcome = false then emit t [] { kind := "refuse_close", ref := closeID c }
   else
     match find? (closeID c) t.entries with
     | some _ => prune t (closeID c)

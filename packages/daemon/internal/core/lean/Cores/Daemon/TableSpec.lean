@@ -34,10 +34,10 @@ deadline. -/
 def Entry.fixed (x : Entry) : ID × String × Time × Time × Time × Time × Time :=
   (x.id, x.owner, x.created, x.workPoint, x.controllerPoint, x.outagePoint, x.deadline)
 
-/-- A non-notice Close, a withdrawing Moot, or a carry of a notice (or of an escalated
-non-notice) can end an entry. -/
+/-- A Close with a valid kind-specific outcome, a withdrawing Moot, or a carry of a notice (or of
+an escalated non-notice) can end an entry. -/
 def PermittedEnd (x : Entry) (e : TableEvent) : Prop :=
-  (e.kind = "close" ∧ closeID e.close = x.id ∧ x.id.kind ≠ noticeKind) ∨
+  (e.kind = "close" ∧ closeID e.close = x.id ∧ validOutcome x.id.kind e.close.outcome = true) ∨
     (e.kind = "moot" ∧ mootID e.moot = x.id ∧ withdrawing e.moot.by_ = true) ∨
     (e.kind = "notice_carried" ∧ e.ref = x.id ∧
       (x.id.kind = noticeKind ∨ x.ownerTold = true ∨ x.controllerTold = true))
@@ -61,9 +61,15 @@ def HighestKept (t t' : Table) : Prop :=
 def EpisodesBelow (t : Table) : Prop :=
   ∀ x ∈ t.entries, ∃ h, highestOf x.id.kind x.id.subject t.highest = some h ∧ x.id.episode ≤ h
 
+/-- An invalid Close is refused without changing the entries or their episode records. -/
+def InvalidCloseRefused (step : StepFn) : Prop :=
+  ∀ l t e, e.kind = "close" → validOutcome e.close.kind e.close.outcome = false →
+    (step l t e).1.entries = t.entries ∧ (step l t e).1.highest = t.highest ∧
+    (step l t e).2 = [{ id := t.lastEffect + 1, kind := "refuse_close", ref := closeID e.close }]
+
 /-- `obligation_kept`. An entry stays with its fixed fields unless a permitted end names it,
-and a permitted end removes it. Highest never decreases. A non-notice Close or withdrawing Moot
-with no entry is late or refused according to its Highest. A restart removes no entry. -/
+and a permitted end removes it. Highest never decreases. An invalid Close is refused; a valid Close
+or withdrawing Moot with no entry is late or refused according to its Highest. A restart removes no entry. -/
 def Kept (step : StepFn) : Prop :=
   (∀ l t e id x, find? id t.entries = some x →
     ((∃ x', find? id (step l t e).1.entries = some x' ∧ x'.fixed = x.fixed) ∨
@@ -73,7 +79,8 @@ def Kept (step : StepFn) : Prop :=
   (∀ l t e, e.kind = "moot" → withdrawing e.moot.by_ = false →
     (step l t e).1.entries = t.entries ∧ (step l t e).1.highest = t.highest ∧
     (step l t e).2 = [{ id := t.lastEffect + 1, kind := "refuse_moot", ref := mootID e.moot }]) ∧
-  (∀ l t e id, ((e.kind = "close" ∧ closeID e.close = id ∧ id.kind ≠ noticeKind) ∨
+  InvalidCloseRefused step ∧
+  (∀ l t e id, ((e.kind = "close" ∧ closeID e.close = id ∧ validOutcome id.kind e.close.outcome = true) ∨
       (e.kind = "moot" ∧ mootID e.moot = id ∧ withdrawing e.moot.by_ = true)) →
     find? id t.entries = none →
     (above t.highest id = false → step l t e = (t, [])) ∧
@@ -162,7 +169,7 @@ def OwnerToldAtCheck (step : StepFn) : Prop :=
         ∃ i ep, i < k ∧ evs[i]? = some ep ∧ ep.kind = "point" ∧ ep.ref = a.ref ∧
           ep.point = pointWork ∧ x.workPoint ≤ ep.at_) ∧
       ∀ i ei, i < k → evs[i]? = some ei →
-        ((ei.kind = "close" ∧ closeID ei.close = a.ref ∧ a.ref.kind ≠ noticeKind) ∨
+        ((ei.kind = "close" ∧ closeID ei.close = a.ref ∧ validOutcome a.ref.kind ei.close.outcome = true) ∨
           (ei.kind = "moot" ∧ mootID ei.moot = a.ref ∧ withdrawing ei.moot.by_ = true)) →
         find? a.ref (stateAt step l evs i).entries = none
 

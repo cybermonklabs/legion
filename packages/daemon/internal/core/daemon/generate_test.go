@@ -25,7 +25,7 @@ var (
 	genSubjects = []string{"LEG-1", "LEG-2", "LEG-3"}
 	genOwners   = []string{"LEG-1/architect", "LEG-2/architect", ""}
 	genBounds   = []core.Bound{core.StartBound, core.DeliverBound, core.NoticeBound, "", "a bound no core names"}
-	genOutcomes = []string{"delivered", "advanced", "woke", ""}
+	genOutcomes = []core.Outcome{core.Started, core.Delivered, core.Advanced, core.Woken, core.Task, core.News, core.NewWait, core.Saved, "", "published"}
 	genBys      = []core.Withdrawal{core.TaskStopped, core.EntrySuperseded, core.TaskWithdrawn, core.NoLongerWanted,
 		core.Backlog, core.ProjectPause, core.RunEnd, core.NothingToTell, "task stopped", "the reviewer answered", ""}
 	genPoints = []daemon.Point{daemon.PointWork, daemon.PointController, daemon.PointOutage, "a point no entry has"}
@@ -195,7 +195,7 @@ func TestFixedSeedsReachEveryInput(t *testing.T) {
 var everyInput = []string{
 	"fresh open of a start bound", "fresh open of a deliver bound", "fresh open of a notice bound", "fresh open with Until",
 	"open of no work limit", "open at or below its Highest", "first open of an episode at or below 0",
-	"close of an open entry", "late close", "close of an episode never opened",
+	"close of an open entry", "late close", "close of an episode never opened", "invalid close of an open entry",
 	"moot by a withdrawing event", "moot by another event", "moot of an episode never opened",
 	"early point", "point of an identity with no entry", "late outage point",
 	"owner check before the work point", "owner check of an identity with no entry",
@@ -203,7 +203,7 @@ var everyInput = []string{
 	"restart with entries", "event no rule names", "outage item count skips 0",
 	"outage item count wraps past the last int64",
 	"effect ask_point", "effect work_point", "effect owner_notice", "effect controller_notice",
-	"effect outage_join", "effect outage_end", "effect refuse_open", "effect refuse_end", "effect refuse_moot",
+	"effect outage_join", "effect outage_end", "effect refuse_open", "effect refuse_end", "effect refuse_moot", "effect refuse_close",
 }
 
 // casesOf names the inputs of everyInput that e is, applied to tab.
@@ -229,9 +229,11 @@ func casesOf(l daemon.Limits, tab daemon.Table, e daemon.TableEvent) []string {
 		add(!above, "open at or below its Highest")
 		add(above && e.Open.Episode <= 0, "first open of an episode at or below 0")
 	case daemon.TableClose:
-		add(held, "close of an open entry")
-		add(!held && !above, "late close")
-		add(!held && above, "close of an episode never opened")
+		valid := core.ValidOutcome(e.Close.Kind, e.Close.Outcome)
+		add(held && valid, "close of an open entry")
+		add(!held && !above && valid, "late close")
+		add(!held && above && valid, "close of an episode never opened")
+		add(held && !valid, "invalid close of an open entry")
 	case daemon.TableMoot:
 		add(held && withdrawingBy(e.Moot.By), "moot by a withdrawing event")
 		add(held && !withdrawingBy(e.Moot.By), "moot by another event")
