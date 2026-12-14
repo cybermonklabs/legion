@@ -114,6 +114,7 @@ func newClosedRootChildLive(t *testing.T) *parentWaitsCloseLive {
 	p.child, p.childPR, p.seq = p.cfg.Project+"-2", p.number+1, 1
 	p.serveGitHub(&liveGitHub{sha: parentWaitsHead})
 	p.seed()
+	p.seedRootRunStart()
 	ctx := context.Background()
 	p.board.place(p.child, "done", p.key, false)
 	p.write("the closed child that ran as a tree of its own", func(tx pgx.Tx) error {

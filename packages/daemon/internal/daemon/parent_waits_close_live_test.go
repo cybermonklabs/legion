@@ -71,6 +71,7 @@ func newParentWaitsCloseLive(t *testing.T) *parentWaitsCloseLive {
 	p.child, p.childPR, p.seq = p.cfg.Project+"-2", p.number+1, 1
 	p.serveGitHub(&liveGitHub{sha: parentWaitsHead, also: map[string]any{}})
 	p.seed()
+	p.seedRootRunStart()
 	// The merge advances the stored task and run, not an issue's phase copy.
 	ctx := context.Background()
 	var mergeRun record.Run
@@ -172,6 +173,18 @@ func newParentWaitsCloseLive(t *testing.T) *parentWaitsCloseLive {
 	t.Cleanup(r.releaseClose)
 	r.apply = <-r.appliers
 	return r
+}
+
+// seedRootRunStart writes the start of the root's run as its own first phase writes it for a run
+// of this release (workflow's markRunStarted), an hour before the fixture's moment. seedGatedRoot
+// writes none, and without it the first phase of a child beneath the root writes it mid-run,
+// which switches the root's completion rules to task attestations under a task with no passed
+// head: the tester's next completion is then refused ATTESTATION_INPUT_RUNNING.
+func (p *parentWaitsLive) seedRootRunStart() {
+	p.t.Helper()
+	p.write("the start of the root's run", func(tx pgx.Tx) error {
+		return p.records.MarkRunStarted(context.Background(), tx, p.key, 1, p.key, time.Now().Add(-time.Hour).UTC(), true)
+	})
 }
 
 // parentWaitsWork is the persisted identity of the parent's current work, not just its API phase:

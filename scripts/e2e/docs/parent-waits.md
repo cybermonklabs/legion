@@ -75,6 +75,7 @@ In the released-child case, child C is on the Dispatch stand-in alone, unlabelle
 the stand-in lists no issue at boot, so the daemon has no record and no mirror row of C until the architect's `set_child_todo` of it.
 The close-echo, testing-echo, late-echo, reopen, four restart, three held-listing and two retry-after-close cases instead seed C at `merging`, with its merger's phase row, an open pull request at `pw-child` into `main`, and its slot.
 Each drives GitHub's merge from that phase to `verifying`, rather than assuming a merge moves a still-planning child there.
+Every test but the released-child one also seeds the start of R's run an hour back, as R's own first phase writes it for a run of this release, so R's completions follow the task-attestation rules from the first: with no row, the first phase of a child beneath R would write it mid-run, and R's tester's next completion would be refused `ATTESTATION_INPUT_RUNNING`, since no implementation pass of R was recorded under those rules.
 Facts enter only as production's do:
 C's moves as `notifications.dispatch.issue.…` envelopes on the `ENVOY_NOTIFICATIONS` stream, and the opening and the merge of C's pull request as `notifications.github.….pr.<n>` envelopes on the same stream;
 the daemon's own HTTP routes for each role's registration, readiness and grants, the architect's `set_child_todo` (`POST /legion/v1/children/todo`) and the implementer's and the tester's completions;
@@ -245,7 +246,7 @@ The parent-waits and [held-merge-close](./held-merge-close.md#held-merge-closesh
 `seedGatedRoot` records only the running root, its approved design gate and its interrupted claims; each parent-waits constructor supplies the child its case needs.
 The two Apps' tokens are placeholders, and no agent runs:
 every claim is launched by the package's fake runtime, which provisions its own workspace so the daemon clones nothing, and each role the proof acts as is driven over the daemon's own worker stream and HTTP routes.
-R, its pull request, its slot, its design gate and the two claims the boot relaunches are seeded through the store, as every daemon test seeds its fixture;
+R, its pull request, its slot, its design gate, the two claims the boot relaunches and, past the first test, its run's start are seeded through the store, as every daemon test seeds its fixture;
 C is recorded by the daemon from the architect's `set_child_todo` of it and its envelope in the first test, seeded at merging with its open pull request, merger's row and slot in the second to fifth, seventh to tenth and twelfth to nineteenth, and seeded done as a tree of its own in the sixth and eleventh.
 In the second to fifth, seventh to tenth and twelfth to nineteenth runs, no checks result or close is seeded in the daemon.
 GitHub's merge enters verifying through the real workflow, and the outbox reads the real close handler's external stand-ins.
