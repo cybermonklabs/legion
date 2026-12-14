@@ -42,6 +42,12 @@ in ci-job-dispatch-ui.yaml says why it runs there. dispatch-ui runs the check th
 lint baselines only shrink, "Check the baselines only shrink", right after `bun install`, and the
 comment of that step says what it holds.
 
+The "Check the baselines only shrink" step runs in `dispatch-ui` just after `bun install`.
+The "Check module rules" step runs the import checks and every structure census group in
+`dispatch-ui-harness`, after "Typecheck dispatch dashboard" and before the harness tests.
+Both steps take their base from
+[the commit the change is measured against](ci.md#the-commit-a-change-is-measured-against).
+
 What a run of the split costs and gains, read from the jobs API for each pair of jobs (the
 three attempts of run 46036413948 and run 46045442090), every reading:
 

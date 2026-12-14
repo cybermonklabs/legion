@@ -1,5 +1,5 @@
 /**
- * The `ratchets` command (INFRA-7726's R5 and its D9, which INFRA-7727 writes by INFRA-7111's
+ * The `ratchets` command (INFRA-7726's R5 and its D9, shared with INFRA-7727 by INFRA-7111's
  * decision): `bun run ratchets -- --base <ref>` in `packages/dispatch` holds each lint baseline of
  * the repository to what it holds at the commit `<ref>` names, so a baseline may only shrink.
  *
@@ -32,10 +32,12 @@
  * one rule and key more than once over either side while an entry of them has a size, since a size
  * is held to its base only where its rule and key name one entry; and on a git command that fails.
  */
-import { type Dirent, existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { type Dirent, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { withoutGitVariables } from "../census/git";
+import { movesOf } from "../moves";
 
 /** One entry of a baseline, which a reader gives. Equal entries have the same rule and key. */
 export interface RatchetEntry {
@@ -102,7 +104,12 @@ function counted(count: number, one: string, many: string): string {
 /** Runs git in `cwd`; throws where it does not start. */
 function spawnGit(cwd: string, args: readonly string[]) {
   try {
-    return Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+    return Bun.spawnSync(["git", ...args], {
+      cwd,
+      env: withoutGitVariables(process.env),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
   } catch (error) {
     throw new Error(`git ${args.join(" ")} did not start: ${messageOf(error)}`);
   }
@@ -186,22 +193,6 @@ async function entriesOf(reader: RatchetReader, root: string, side: Side) {
     }
   }
   return entries;
-}
-
-/** The directories directly under the registry that the head adds: each holds a file git tracks
- *  there that exists, and the base commit `base` holds none of them. */
-function movesOf(head: string, base: string): string[] {
-  const atBase = new Set(
-    git(head, ["ls-tree", "-z", "-d", "--name-only", base, "--", REGISTRY]).split("\0")
-  );
-  const added = new Set<string>();
-  for (const path of git(head, ["ls-files", "-z", "--cached", "--", REGISTRY]).split("\0")) {
-    const slash = path.indexOf("/", REGISTRY.length);
-    if (!path.startsWith(REGISTRY) || slash === -1) continue;
-    const directory = path.slice(0, slash);
-    if (!atBase.has(directory) && existsSync(join(head, path))) added.add(directory);
-  }
-  return [...added].sort();
 }
 
 /** The rows of one reader, over both sides, in the table's order. */

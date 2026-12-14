@@ -390,3 +390,230 @@ test(
   },
   rowLimit("short", "short", "short", "short", "short")
 );
+
+test(
+  "an empty readers directory in the working repository prints UNKNOWN",
+  async () => {
+    const marker = `${readersDirectory}/README.md`;
+    const repository = await ratchetRepository(import.meta.url, scratch, { [marker]: "Empty.\n" });
+    repository.write({ [marker]: null });
+    const run = await repository.ratchets();
+    expect([run.code, run.stdout.split("\n").at(-2)]).toEqual([
+      2,
+      `ratchets: UNKNOWN, no reader file in ${repository.root}/${readersDirectory}`,
+    ]);
+  },
+  rowLimit("short", "short")
+);
+
+test(
+  "the head reader reads the root it receives and no readers from the command's checkout run",
+  async () => {
+    const repository = await ratchetRepository(import.meta.url, scratch, {
+      ...reader("only-fixture"),
+      ...entries("only-fixture", of("A/k")),
+    });
+    repository.write(entries("only-fixture", []));
+    const run = await repository.ratchets();
+    expect([
+      run.code,
+      tableOf(run.stdout),
+      run.stdout.split("\n").find((line) => line.startsWith("readers:")),
+    ]).toEqual([0, [["only-fixture", "r", "A", "1", "0", "fewer"]], "readers: only-fixture"]);
+  },
+  rowLimit("short", "short")
+);
+
+test(
+  "a reader added at the head still compares its input against the base",
+  async () => {
+    const repository = await ratchetRepository(
+      import.meta.url,
+      scratch,
+      entries("new-code", of("A/k"))
+    );
+    repository.write({ ...reader("new-code"), ...entries("new-code", of("A/k", "A/added")) });
+    const run = await repository.ratchets();
+    expect([run.code, tableOf(run.stdout), failuresOf(run.stdout)]).toEqual([
+      1,
+      [["new-code", "r", "A", "1", "2", "more"]],
+      [
+        "fail (count above the base): new-code | r | A: base 1, head 2",
+        "fail (entry with no equal at the base): new-code | r | added: base 0, head 1",
+      ],
+    ]);
+  },
+  rowLimit("short", "short")
+);
+
+test(
+  "a second copy of an unsized key needs another equal at the base except on a move",
+  async () => {
+    const repository = await countsRepository(of("A/A", "A/B"));
+    repository.write(entries("counts", of("A/A", "A/A")));
+    const plain = await repository.ratchets();
+    repository.write(move);
+    await repository.git("add", movePath);
+    const moved = await repository.ratchets();
+    const row = [["counts", "r", "A", "2", "2", "same"]];
+    expect(
+      [plain, moved].map((run) => [run.code, tableOf(run.stdout), failuresOf(run.stdout)])
+    ).toEqual([
+      [1, row, ["fail (entry with no equal at the base): counts | r | A: base 1, head 2"]],
+      [0, row, []],
+    ]);
+  },
+  rowLimit("short", "short", "short", "short")
+);
+
+test(
+  "a move does not allow a count to grow for one owner or a size to grow for one key",
+  async () => {
+    const repository = await countsRepository(of("A/k1/400", "A/k2/500", "B/k3/300"));
+    repository.write({ ...entries("counts", of("A/k1/401", "B/k2/499", "B/k3/300")), ...move });
+    await repository.git("add", movePath);
+    const run = await repository.ratchets();
+    expect([run.code, tableOf(run.stdout), failuresOf(run.stdout)]).toEqual([
+      1,
+      [
+        ["counts", "r", "A", "2", "1", "fewer"],
+        ["counts", "r", "B", "1", "2", "more"],
+      ],
+      [
+        "fail (count above the base): counts | r | B: base 1, head 2",
+        "fail (size above the base): counts | r | k1: base 400, head 401",
+      ],
+    ]);
+  },
+  rowLimit("short", "short", "short")
+);
+
+const sized = of("A/a/400", "A/a/500");
+const mixed = of("A/a", "A/a/400");
+const single = of("A/a");
+const duplicateSizeCases = [
+  ["both sides repeat sizes", sized, of("A/a/401", "A/a/500"), "head"],
+  ["base alone mixes sized and unsized", mixed, single, "base"],
+  ["head alone mixes sized and unsized", single, mixed, "head"],
+  ["head repeats sizes, base is null", null, sized, "head"],
+  ["base repeats sizes, head is null", sized, null, "base"],
+  ["head mixes sized and unsized, base is null", null, mixed, "head"],
+  ["base mixes sized and unsized, head is null", mixed, null, "base"],
+] as const;
+
+for (const [name, base, head, side] of duplicateSizeCases) {
+  test(
+    `a repeated sized key is refused on and off a move: ${name}`,
+    async () => {
+      const repository = await countsRepository(base);
+      repository.write(entries("counts", head));
+      const plain = await repository.ratchets();
+      repository.write(move);
+      await repository.git("add", movePath);
+      const moved = await repository.ratchets();
+      const error = `ratchets: the reader counts gave 2 entries of the rule r and the key a over the ${side}, and a rule and key with a size may have only one`;
+      expect(
+        [plain, moved].map((run) => [run.code, tableOf(run.stdout), run.output.split("\n").at(-2)])
+      ).toEqual([
+        [2, [], error],
+        [2, [], error],
+      ]);
+    },
+    rowLimit("short", "short", "short", "short")
+  );
+}
+
+const violations = ".dependency-cruiser-known-violations.json";
+const cycles = ".dependency-cruiser-known-feature-cycles.json";
+const baselineOwner = "INFRA-123";
+
+function violation(from: string, to: string) {
+  return {
+    type: "cycle",
+    from,
+    to,
+    unresolvedTo: to,
+    dependencyTypes: ["local", "import"],
+    rule: { name: "no-circular", severity: "error" },
+    cycle: [to, from].map((name) => ({ name, dependencyTypes: ["local", "import"] })),
+    owner: baselineOwner,
+  };
+}
+
+async function knownRepository(files: Files) {
+  const actualReader = new URL(
+    "../../web/scripts/ratchets/readers/known-violations.ts",
+    import.meta.url
+  );
+  const knownFiles = new URL("../../web/scripts/known-files.ts", import.meta.url);
+  return ratchetRepository(import.meta.url, scratch, {
+    [`${readersDirectory}/known-violations.ts`]: await Bun.file(actualReader).text(),
+    "packages/dispatch/web/scripts/known-files.ts": await Bun.file(knownFiles).text(),
+    ...files,
+  });
+}
+
+for (const present of [true, false]) {
+  test(
+    `the real known reader compares an empty baseline and introduces an absent one (${present ? "empty" : "absent"})`,
+    async () => {
+      const repository = await knownRepository(
+        present ? { [violations]: "[]", [cycles]: "[]" } : {}
+      );
+      repository.write({ [violations]: JSON.stringify([violation("a.ts", "b.ts")]) });
+      const plain = await repository.ratchets();
+      repository.write(move);
+      await repository.git("add", movePath);
+      const moved = await repository.ratchets();
+      const row = [
+        "known-violations",
+        "no-circular",
+        baselineOwner,
+        present ? "0" : "-",
+        "1",
+        present ? "more" : "new",
+      ];
+      expect([plain, moved].map((run) => [run.code, tableOf(run.stdout)])).toEqual([
+        [present ? 1 : 0, [row]],
+        [present ? 1 : 0, [row]],
+      ]);
+      expect(failuresOf(moved.stdout)).toEqual(
+        present
+          ? [
+              `fail (count above the base): known-violations | no-circular | ${baselineOwner}: base 0, head 1`,
+            ]
+          : []
+      );
+    },
+    rowLimit("short", "short", "short", "short")
+  );
+}
+
+const singleFileBaselines = [
+  [violations, "no-circular", violation("a.ts", "b.ts"), violation("c.ts", "d.ts")],
+  [
+    cycles,
+    "no-feature-cycle",
+    { from: "a", to: "b", owner: baselineOwner },
+    { from: "b", to: "a", owner: baselineOwner },
+  ],
+] as const;
+
+for (const [file, rule, first, second] of singleFileBaselines) {
+  test(
+    `the real known reader holds counts when the base has only ${file}`,
+    async () => {
+      const repository = await knownRepository({ [file]: JSON.stringify([first]) });
+      repository.write({ [file]: JSON.stringify([first, second]) });
+      const run = await repository.ratchets();
+      expect([run.code, tableOf(run.stdout)]).toEqual([
+        1,
+        [["known-violations", rule, baselineOwner, "1", "2", "more"]],
+      ]);
+      expect(failuresOf(run.stdout)).toContain(
+        `fail (count above the base): known-violations | ${rule} | ${baselineOwner}: base 1, head 2`
+      );
+    },
+    rowLimit("short", "short")
+  );
+}

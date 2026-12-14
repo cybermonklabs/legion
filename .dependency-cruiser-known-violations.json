@@ -1,0 +1,1612 @@
+[
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/web/src/api/read-bound.ts",
+    "to": "packages/dispatch/web/src/components/focus-place.ts",
+    "unresolvedTo": "../components/focus-place",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "data-draws-nothing",
+      "severity": "error"
+    },
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/api/live-socket.ts",
+    "to": "packages/dispatch/web/src/features/delivery/lib/freshness.ts",
+    "unresolvedTo": "../features/delivery/lib/freshness",
+    "dependencyTypes": ["local", "type-only", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/delivery/lib/freshness.ts",
+        "dependencyTypes": ["local", "type-only", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/api/live-socket.ts",
+        "dependencyTypes": ["local", "type-only", "import"]
+      }
+    ],
+    "owner": "INFRA-7103"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/api/queries.ts",
+    "to": "packages/dispatch/web/src/features/project/issues-table-data.ts",
+    "unresolvedTo": "../features/project/issues-table-data",
+    "dependencyTypes": ["local", "type-only", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/project/issues-table-data.ts",
+        "dependencyTypes": ["local", "type-only", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/api/queries.ts",
+        "dependencyTypes": ["local", "import"]
+      }
+    ],
+    "owner": "INFRA-7103"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/components/ColumnFilter.tsx",
+    "to": "packages/dispatch/web/src/components/DataTable.tsx",
+    "unresolvedTo": "./DataTable",
+    "dependencyTypes": ["local", "type-only", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/components/DataTable.tsx",
+        "dependencyTypes": ["local", "type-only", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/components/ColumnFilter.tsx",
+        "dependencyTypes": ["local", "import"]
+      }
+    ],
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/components/DataTable.tsx",
+    "to": "packages/dispatch/web/src/components/Pager.tsx",
+    "unresolvedTo": "./Pager",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/components/Pager.tsx",
+        "dependencyTypes": ["local", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/components/DataTable.tsx",
+        "dependencyTypes": ["local", "type-only", "import"]
+      }
+    ],
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/artifacts/ArtifactHeader.tsx",
+    "to": "packages/dispatch/web/src/features/doc/ProofDocument.tsx",
+    "unresolvedTo": "../doc/ProofDocument",
+    "dependencyTypes": ["local", "type-only", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/doc/ProofDocument.tsx",
+        "dependencyTypes": ["local", "type-only", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/artifacts/ArtifactHeader.tsx",
+        "dependencyTypes": ["local", "import"]
+      }
+    ],
+    "owner": "INFRA-7133"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/inbox/InboxBar.tsx",
+    "to": "packages/dispatch/web/src/features/inbox/mark-all.ts",
+    "unresolvedTo": "./mark-all",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/inbox/mark-all.ts",
+        "dependencyTypes": ["local", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/inbox/InboxBar.tsx",
+        "dependencyTypes": ["local", "type-only", "import"]
+      }
+    ],
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/inbox/list-row.ts",
+    "to": "packages/dispatch/web/src/features/refs/routes.ts",
+    "unresolvedTo": "../refs/routes",
+    "dependencyTypes": ["local", "type-only", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/refs/routes.ts",
+        "dependencyTypes": ["local", "type-only", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/inbox/list-row.ts",
+        "dependencyTypes": ["local", "import"]
+      }
+    ],
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/inbox/mark-all.ts",
+    "to": "packages/dispatch/web/src/features/inbox/write-scope.ts",
+    "unresolvedTo": "./write-scope",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/inbox/write-scope.ts",
+        "dependencyTypes": ["local", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/inbox/InboxBar.tsx",
+        "dependencyTypes": ["local", "type-only", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/inbox/mark-all.ts",
+        "dependencyTypes": ["local", "import"]
+      }
+    ],
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/inbox/sections.ts",
+    "to": "packages/dispatch/web/src/features/inbox/list-row.ts",
+    "unresolvedTo": "./list-row",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/inbox/list-row.ts",
+        "dependencyTypes": ["local", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/refs/routes.ts",
+        "dependencyTypes": ["local", "type-only", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/inbox/sections.ts",
+        "dependencyTypes": ["local", "import"]
+      }
+    ],
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/issue-page/IssueTree.tsx",
+    "to": "packages/dispatch/web/src/features/issue-page/outline-request.tsx",
+    "unresolvedTo": "./outline-request",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/outline-request.tsx",
+        "dependencyTypes": ["local", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/IssueTree.tsx",
+        "dependencyTypes": ["local", "type-only", "import"]
+      }
+    ],
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/issue-page/check-node-facts.ts",
+    "to": "packages/dispatch/web/src/features/issue-page/issue-tree.ts",
+    "unresolvedTo": "./issue-tree",
+    "dependencyTypes": ["local", "type-only", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/issue-tree.ts",
+        "dependencyTypes": ["local", "type-only", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/tree-drafts.ts",
+        "dependencyTypes": ["local", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/check-node-facts.ts",
+        "dependencyTypes": ["local", "import"]
+      }
+    ],
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/issue-page/decision-review.ts",
+    "to": "packages/dispatch/web/src/features/issue-page/issue-tree.ts",
+    "unresolvedTo": "./issue-tree",
+    "dependencyTypes": ["local", "type-only", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/issue-tree.ts",
+        "dependencyTypes": ["local", "type-only", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/tree-drafts.ts",
+        "dependencyTypes": ["local", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/decision-review.ts",
+        "dependencyTypes": ["local", "import"]
+      }
+    ],
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/issue-page/history-model.ts",
+    "to": "packages/dispatch/web/src/features/issue-page/history-runs.ts",
+    "unresolvedTo": "./history-runs",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/history-runs.ts",
+        "dependencyTypes": ["local", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/history-model.ts",
+        "dependencyTypes": ["local", "type-only", "import"]
+      }
+    ],
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/issue-page/issue-tree.ts",
+    "to": "packages/dispatch/web/src/features/issue-page/target-naming.ts",
+    "unresolvedTo": "./target-naming",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/target-naming.ts",
+        "dependencyTypes": ["local", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/issue-tree.ts",
+        "dependencyTypes": ["local", "type-only", "import"]
+      }
+    ],
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/issue-page/issue-tree.ts",
+    "to": "packages/dispatch/web/src/features/issue-page/tree-drafts.ts",
+    "unresolvedTo": "./tree-drafts",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/tree-drafts.ts",
+        "dependencyTypes": ["local", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/issue-tree.ts",
+        "dependencyTypes": ["local", "type-only", "import"]
+      }
+    ],
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/issue-page/page-words-dashboard.ts",
+    "to": "packages/dispatch/web/src/features/issue-page/page-words-parts.ts",
+    "unresolvedTo": "./page-words-parts",
+    "dependencyTypes": ["local", "type-only", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/page-words-parts.ts",
+        "dependencyTypes": ["local", "type-only", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/page-words-dashboard.ts",
+        "dependencyTypes": ["local", "import"]
+      }
+    ],
+    "owner": "INFRA-7731"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/issue-page/page-words-j.ts",
+    "to": "packages/dispatch/web/src/features/issue-page/page-words-parts.ts",
+    "unresolvedTo": "./page-words-parts",
+    "dependencyTypes": ["local", "type-only", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/page-words-parts.ts",
+        "dependencyTypes": ["local", "type-only", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/page-words-j.ts",
+        "dependencyTypes": ["local", "import"]
+      }
+    ],
+    "owner": "INFRA-7731"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/issue-page/page-words-l.ts",
+    "to": "packages/dispatch/web/src/features/issue-page/page-words-parts.ts",
+    "unresolvedTo": "./page-words-parts",
+    "dependencyTypes": ["local", "type-only", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/page-words-parts.ts",
+        "dependencyTypes": ["local", "type-only", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/page-words-l.ts",
+        "dependencyTypes": ["local", "import"]
+      }
+    ],
+    "owner": "INFRA-7731"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/issue-page/page-words-m.ts",
+    "to": "packages/dispatch/web/src/features/issue-page/page-words-parts.ts",
+    "unresolvedTo": "./page-words-parts",
+    "dependencyTypes": ["local", "type-only", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/page-words-parts.ts",
+        "dependencyTypes": ["local", "type-only", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/page-words-m.ts",
+        "dependencyTypes": ["local", "import"]
+      }
+    ],
+    "owner": "INFRA-7731"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/issue-page/page-words-n.ts",
+    "to": "packages/dispatch/web/src/features/issue-page/page-words-parts.ts",
+    "unresolvedTo": "./page-words-parts",
+    "dependencyTypes": ["local", "type-only", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/page-words-parts.ts",
+        "dependencyTypes": ["local", "type-only", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/page-words-n.ts",
+        "dependencyTypes": ["local", "import"]
+      }
+    ],
+    "owner": "INFRA-7731"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/issue-page/page-words-parts.ts",
+    "to": "packages/dispatch/web/src/features/issue-page/page-words-s.ts",
+    "unresolvedTo": "./page-words-s",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/page-words-s.ts",
+        "dependencyTypes": ["local", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/page-words-parts.ts",
+        "dependencyTypes": ["local", "type-only", "import"]
+      }
+    ],
+    "owner": "INFRA-7731"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/issue-page/page-words-parts.ts",
+    "to": "packages/dispatch/web/src/features/issue-page/page-words-t.ts",
+    "unresolvedTo": "./page-words-t",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/page-words-t.ts",
+        "dependencyTypes": ["local", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/page-words-parts.ts",
+        "dependencyTypes": ["local", "type-only", "import"]
+      }
+    ],
+    "owner": "INFRA-7731"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/issue-page/page-words-parts.ts",
+    "to": "packages/dispatch/web/src/features/issue-page/page-words-threads.ts",
+    "unresolvedTo": "./page-words-threads",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/page-words-threads.ts",
+        "dependencyTypes": ["local", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/page-words-parts.ts",
+        "dependencyTypes": ["local", "type-only", "import"]
+      }
+    ],
+    "owner": "INFRA-7731"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/issue-page/page-words-parts.ts",
+    "to": "packages/dispatch/web/src/features/issue-page/page-words-u.ts",
+    "unresolvedTo": "./page-words-u",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/page-words-u.ts",
+        "dependencyTypes": ["local", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/page-words-parts.ts",
+        "dependencyTypes": ["local", "type-only", "import"]
+      }
+    ],
+    "owner": "INFRA-7731"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/issue-page/page-words-parts.ts",
+    "to": "packages/dispatch/web/src/features/issue-page/page-words-w.ts",
+    "unresolvedTo": "./page-words-w",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/page-words-w.ts",
+        "dependencyTypes": ["local", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/page-words-parts.ts",
+        "dependencyTypes": ["local", "type-only", "import"]
+      }
+    ],
+    "owner": "INFRA-7731"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/issue-page/page-words-parts.ts",
+    "to": "packages/dispatch/web/src/features/issue-page/page-words-x.ts",
+    "unresolvedTo": "./page-words-x",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/page-words-x.ts",
+        "dependencyTypes": ["local", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/page-words-parts.ts",
+        "dependencyTypes": ["local", "type-only", "import"]
+      }
+    ],
+    "owner": "INFRA-7731"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/issue-page/page-words-parts.ts",
+    "to": "packages/dispatch/web/src/features/issue-page/page-words-y.ts",
+    "unresolvedTo": "./page-words-y",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/page-words-y.ts",
+        "dependencyTypes": ["local", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/page-words-parts.ts",
+        "dependencyTypes": ["local", "type-only", "import"]
+      }
+    ],
+    "owner": "INFRA-7731"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/issue-page/page-words-parts.ts",
+    "to": "packages/dispatch/web/src/features/issue-page/page-words-z.ts",
+    "unresolvedTo": "./page-words-z",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/page-words-z.ts",
+        "dependencyTypes": ["local", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/page-words-parts.ts",
+        "dependencyTypes": ["local", "type-only", "import"]
+      }
+    ],
+    "owner": "INFRA-7731"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/issue-page/slots/refused-reads.ts",
+    "to": "packages/dispatch/web/src/features/issue-page/slots/stage.tsx",
+    "unresolvedTo": "./stage",
+    "dependencyTypes": ["local", "type-only", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/slots/stage.tsx",
+        "dependencyTypes": ["local", "type-only", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/slots/view-decisions.tsx",
+        "dependencyTypes": ["local", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/slots/refused-reads.ts",
+        "dependencyTypes": ["local", "import"]
+      }
+    ],
+    "owner": "INFRA-7731"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/issue-page/slots/stage.tsx",
+    "to": "packages/dispatch/web/src/features/issue-page/slots/view-dashboard.tsx",
+    "unresolvedTo": "./view-dashboard",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/slots/view-dashboard.tsx",
+        "dependencyTypes": ["local", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/slots/stage.tsx",
+        "dependencyTypes": ["local", "type-only", "import"]
+      }
+    ],
+    "owner": "INFRA-7731"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/issue-page/slots/stage.tsx",
+    "to": "packages/dispatch/web/src/features/issue-page/slots/view-decisions.tsx",
+    "unresolvedTo": "./view-decisions",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/slots/view-decisions.tsx",
+        "dependencyTypes": ["local", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/slots/stage.tsx",
+        "dependencyTypes": ["local", "type-only", "import"]
+      }
+    ],
+    "owner": "INFRA-7731"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/issue-page/slots/stage.tsx",
+    "to": "packages/dispatch/web/src/features/issue-page/slots/view-plan.tsx",
+    "unresolvedTo": "./view-plan",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/slots/view-plan.tsx",
+        "dependencyTypes": ["local", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/slots/stage.tsx",
+        "dependencyTypes": ["local", "type-only", "import"]
+      }
+    ],
+    "owner": "INFRA-7731"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/issue-page/slots/stage.tsx",
+    "to": "packages/dispatch/web/src/features/issue-page/slots/view-spec.tsx",
+    "unresolvedTo": "./view-spec",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/slots/view-spec.tsx",
+        "dependencyTypes": ["local", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/slots/stage.tsx",
+        "dependencyTypes": ["local", "type-only", "import"]
+      }
+    ],
+    "owner": "INFRA-7731"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/issue-page/slots/stage.tsx",
+    "to": "packages/dispatch/web/src/features/issue-page/slots/view-threads.tsx",
+    "unresolvedTo": "./view-threads",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/slots/view-threads.tsx",
+        "dependencyTypes": ["local", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/slots/stage.tsx",
+        "dependencyTypes": ["local", "type-only", "import"]
+      }
+    ],
+    "owner": "INFRA-7731"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/issue-page/slots/stage.tsx",
+    "to": "packages/dispatch/web/src/features/issue-page/slots/view-verification.tsx",
+    "unresolvedTo": "./view-verification",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/slots/view-verification.tsx",
+        "dependencyTypes": ["local", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/slots/stage.tsx",
+        "dependencyTypes": ["local", "type-only", "import"]
+      }
+    ],
+    "owner": "INFRA-7731"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/issue-page/slots/view-plan.tsx",
+    "to": "packages/dispatch/web/src/features/issue-page/slots/refused-reads.ts",
+    "unresolvedTo": "./refused-reads",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/slots/refused-reads.ts",
+        "dependencyTypes": ["local", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/slots/stage.tsx",
+        "dependencyTypes": ["local", "type-only", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/slots/view-plan.tsx",
+        "dependencyTypes": ["local", "import"]
+      }
+    ],
+    "owner": "INFRA-7731"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/issue-page/slots/view-spec.tsx",
+    "to": "packages/dispatch/web/src/features/issue-page/slots/refused-reads.ts",
+    "unresolvedTo": "./refused-reads",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/slots/refused-reads.ts",
+        "dependencyTypes": ["local", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/slots/stage.tsx",
+        "dependencyTypes": ["local", "type-only", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/slots/view-spec.tsx",
+        "dependencyTypes": ["local", "import"]
+      }
+    ],
+    "owner": "INFRA-7731"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/issue-page/slots/view-verification.tsx",
+    "to": "packages/dispatch/web/src/features/issue-page/slots/refused-reads.ts",
+    "unresolvedTo": "./refused-reads",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/slots/refused-reads.ts",
+        "dependencyTypes": ["local", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/slots/stage.tsx",
+        "dependencyTypes": ["local", "type-only", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/slots/view-verification.tsx",
+        "dependencyTypes": ["local", "import"]
+      }
+    ],
+    "owner": "INFRA-7731"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/issue-page/tree-drafts.ts",
+    "to": "packages/dispatch/web/src/features/issue-page/target-naming.ts",
+    "unresolvedTo": "./target-naming",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/target-naming.ts",
+        "dependencyTypes": ["local", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/issue-tree.ts",
+        "dependencyTypes": ["local", "type-only", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue-page/tree-drafts.ts",
+        "dependencyTypes": ["local", "import"]
+      }
+    ],
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/issue/issue-field-looks.ts",
+    "to": "packages/dispatch/web/src/features/issue/issue-field-writes.ts",
+    "unresolvedTo": "./issue-field-writes",
+    "dependencyTypes": ["local", "type-only", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/issue/issue-field-writes.ts",
+        "dependencyTypes": ["local", "type-only", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/issue/issue-field-looks.ts",
+        "dependencyTypes": ["local", "import"]
+      }
+    ],
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/margin/useAnsweredAsks.ts",
+    "to": "packages/dispatch/web/src/features/margin/useMarginItems.ts",
+    "unresolvedTo": "./useMarginItems",
+    "dependencyTypes": ["local", "type-only", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/margin/useMarginItems.ts",
+        "dependencyTypes": ["local", "type-only", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/margin/useAnsweredAsks.ts",
+        "dependencyTypes": ["local", "import"]
+      }
+    ],
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/refs/block-reference.ts",
+    "to": "packages/dispatch/web/src/features/refs/routes.ts",
+    "unresolvedTo": "./routes",
+    "dependencyTypes": ["local", "type-only", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/refs/routes.ts",
+        "dependencyTypes": ["local", "type-only", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/refs/block-reference.ts",
+        "dependencyTypes": ["local", "import"]
+      }
+    ],
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/refs/markdown-engine.ts",
+    "to": "packages/dispatch/web/src/features/refs/markdown-serializer.ts",
+    "unresolvedTo": "./markdown-serializer",
+    "dependencyTypes": ["local", "dynamic-import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/refs/markdown-serializer.ts",
+        "dependencyTypes": ["local", "dynamic-import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/refs/markdown-engine.ts",
+        "dependencyTypes": ["local", "type-only", "import"]
+      }
+    ],
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/refs/page-routes.ts",
+    "to": "packages/dispatch/web/src/features/inbox/sections.ts",
+    "unresolvedTo": "../inbox/sections",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/inbox/sections.ts",
+        "dependencyTypes": ["local", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/inbox/list-row.ts",
+        "dependencyTypes": ["local", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/refs/routes.ts",
+        "dependencyTypes": ["local", "type-only", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/refs/page-routes.ts",
+        "dependencyTypes": ["local", "import"]
+      }
+    ],
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/refs/page-routes.ts",
+    "to": "packages/dispatch/web/src/features/refs/block-reference.ts",
+    "unresolvedTo": "./block-reference",
+    "dependencyTypes": ["local", "type-only", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/refs/block-reference.ts",
+        "dependencyTypes": ["local", "type-only", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/refs/routes.ts",
+        "dependencyTypes": ["local", "type-only", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/refs/page-routes.ts",
+        "dependencyTypes": ["local", "import"]
+      }
+    ],
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/refs/page-routes.ts",
+    "to": "packages/dispatch/web/src/features/refs/routes.ts",
+    "unresolvedTo": "./routes",
+    "dependencyTypes": ["local", "type-only", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/refs/routes.ts",
+        "dependencyTypes": ["local", "type-only", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/refs/page-routes.ts",
+        "dependencyTypes": ["local", "import"]
+      }
+    ],
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/refs/party-mention.ts",
+    "to": "packages/dispatch/web/src/features/refs/routes.ts",
+    "unresolvedTo": "./routes",
+    "dependencyTypes": ["local", "type-only", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/refs/routes.ts",
+        "dependencyTypes": ["local", "type-only", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/refs/party-mention.ts",
+        "dependencyTypes": ["local", "import"]
+      }
+    ],
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/refs/routes.ts",
+    "to": "packages/dispatch/web/src/features/refs/target-id.ts",
+    "unresolvedTo": "./target-id",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/refs/target-id.ts",
+        "dependencyTypes": ["local", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/refs/routes.ts",
+        "dependencyTypes": ["local", "type-only", "import"]
+      }
+    ],
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/dispatch/web/src/features/refs/target-id.ts",
+    "to": "packages/dispatch/web/src/features/refs/block-reference.ts",
+    "unresolvedTo": "./block-reference",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
+      {
+        "name": "packages/dispatch/web/src/features/refs/block-reference.ts",
+        "dependencyTypes": ["local", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/refs/routes.ts",
+        "dependencyTypes": ["local", "type-only", "import"]
+      },
+      {
+        "name": "packages/dispatch/web/src/features/refs/target-id.ts",
+        "dependencyTypes": ["local", "import"]
+      }
+    ],
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/e2e/read-token-live.ts",
+    "to": "packages/cipher-client/src/dpop.ts",
+    "unresolvedTo": "../../cipher-client/src/dpop",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "no-relative-package-exit",
+      "severity": "error"
+    },
+    "owner": "INFRA-7728"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/e2e/read-token-live.ts",
+    "to": "packages/cipher-client/src/environment.ts",
+    "unresolvedTo": "../../cipher-client/src/environment",
+    "dependencyTypes": ["local", "type-only", "import"],
+    "rule": {
+      "name": "no-relative-package-exit",
+      "severity": "error"
+    },
+    "owner": "INFRA-7728"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/e2e/read-token-live.ts",
+    "to": "packages/cipher-client/src/source.ts",
+    "unresolvedTo": "../../cipher-client/src/source",
+    "dependencyTypes": ["local", "type-only", "import"],
+    "rule": {
+      "name": "no-relative-package-exit",
+      "severity": "error"
+    },
+    "owner": "INFRA-7728"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/e2e/read-token-live.ts",
+    "to": "packages/cipher-client/src/token-client.ts",
+    "unresolvedTo": "../../cipher-client/src/token-client",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "no-relative-package-exit",
+      "severity": "error"
+    },
+    "owner": "INFRA-7728"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/e2e/read-token-live.ts",
+    "to": "packages/cipher-client/src/wire.ts",
+    "unresolvedTo": "../../cipher-client/src/wire",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "no-relative-package-exit",
+      "severity": "error"
+    },
+    "owner": "INFRA-7728"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/web/src/features/doc/schema.ts",
+    "to": "packages/envoy/internal/dispatch/pmdoc/schema/blocks.json",
+    "unresolvedTo": "../../../../../envoy/internal/dispatch/pmdoc/schema/blocks.json",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "no-relative-package-exit",
+      "severity": "error"
+    },
+    "owner": "INFRA-6472"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/web/src/api/corrected-post.ts",
+    "to": "packages/dispatch/web/src/features/refs/post-marks.ts",
+    "unresolvedTo": "../features/refs/post-marks",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "shared-imports-no-feature",
+      "severity": "error"
+    },
+    "owner": "INFRA-7103"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/web/src/api/event-feed.ts",
+    "to": "packages/dispatch/web/src/features/credentials/pending.ts",
+    "unresolvedTo": "../features/credentials/pending",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "shared-imports-no-feature",
+      "severity": "error"
+    },
+    "owner": "INFRA-7103"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/web/src/api/event-feed.ts",
+    "to": "packages/dispatch/web/src/features/inbox/ask-thread-freshness.ts",
+    "unresolvedTo": "../features/inbox/ask-thread-freshness",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "shared-imports-no-feature",
+      "severity": "error"
+    },
+    "owner": "INFRA-7103"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/web/src/api/event-refresh.ts",
+    "to": "packages/dispatch/web/src/features/inbox/list-row.ts",
+    "unresolvedTo": "../features/inbox/list-row",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "shared-imports-no-feature",
+      "severity": "error"
+    },
+    "owner": "INFRA-7103"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/web/src/api/event-refresh.ts",
+    "to": "packages/dispatch/web/src/features/refs/block-reference.ts",
+    "unresolvedTo": "../features/refs/block-reference",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "shared-imports-no-feature",
+      "severity": "error"
+    },
+    "owner": "INFRA-7103"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/web/src/api/event-refresh.ts",
+    "to": "packages/dispatch/web/src/features/refs/routes.ts",
+    "unresolvedTo": "../features/refs/routes",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "shared-imports-no-feature",
+      "severity": "error"
+    },
+    "owner": "INFRA-7103"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/web/src/api/live-socket.ts",
+    "to": "packages/dispatch/web/src/features/delivery/lib/applyDelta.ts",
+    "unresolvedTo": "../features/delivery/lib/applyDelta",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "shared-imports-no-feature",
+      "severity": "error"
+    },
+    "owner": "INFRA-7103"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/web/src/api/live-socket.ts",
+    "to": "packages/dispatch/web/src/features/delivery/lib/freshness.ts",
+    "unresolvedTo": "../features/delivery/lib/freshness",
+    "dependencyTypes": ["local", "type-only", "import"],
+    "rule": {
+      "name": "shared-imports-no-feature",
+      "severity": "error"
+    },
+    "owner": "INFRA-7103"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/web/src/api/queries.ts",
+    "to": "packages/dispatch/web/src/features/inbox/ask-thread-freshness.ts",
+    "unresolvedTo": "../features/inbox/ask-thread-freshness",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "shared-imports-no-feature",
+      "severity": "error"
+    },
+    "owner": "INFRA-7103"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/web/src/api/queries.ts",
+    "to": "packages/dispatch/web/src/features/project/issues-table-data.ts",
+    "unresolvedTo": "../features/project/issues-table-data",
+    "dependencyTypes": ["local", "type-only", "import"],
+    "rule": {
+      "name": "shared-imports-no-feature",
+      "severity": "error"
+    },
+    "owner": "INFRA-7103"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/web/src/api/query-client.ts",
+    "to": "packages/dispatch/web/src/features/writes/keyed-write.ts",
+    "unresolvedTo": "../features/writes/keyed-write",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "shared-imports-no-feature",
+      "severity": "error"
+    },
+    "owner": "INFRA-7103"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/web/src/components/AnchoredPanel.tsx",
+    "to": "packages/dispatch/web/src/features/doc/readers-place.ts",
+    "unresolvedTo": "../features/doc/readers-place",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "shared-imports-no-feature",
+      "severity": "error"
+    },
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/web/src/components/AnchoredPanel.tsx",
+    "to": "packages/dispatch/web/src/features/issue-page/focus-keeper.ts",
+    "unresolvedTo": "../features/issue-page/focus-keeper",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "shared-imports-no-feature",
+      "severity": "error"
+    },
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/web/src/components/AnchoredPanel.tsx",
+    "to": "packages/dispatch/web/src/features/shell/keymap.ts",
+    "unresolvedTo": "../features/shell/keymap",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "shared-imports-no-feature",
+      "severity": "error"
+    },
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/web/src/components/ControlRow.tsx",
+    "to": "packages/dispatch/web/src/features/shell/roving.ts",
+    "unresolvedTo": "../features/shell/roving",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "shared-imports-no-feature",
+      "severity": "error"
+    },
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/web/src/components/CopyButton.tsx",
+    "to": "packages/dispatch/web/src/features/shell/roving.ts",
+    "unresolvedTo": "../features/shell/roving",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "shared-imports-no-feature",
+      "severity": "error"
+    },
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/web/src/components/DataTable.tsx",
+    "to": "packages/dispatch/web/src/features/doc/readers-place.ts",
+    "unresolvedTo": "../features/doc/readers-place",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "shared-imports-no-feature",
+      "severity": "error"
+    },
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/web/src/components/DataTable.tsx",
+    "to": "packages/dispatch/web/src/features/shell/ViewportAnchor.tsx",
+    "unresolvedTo": "../features/shell/ViewportAnchor",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "shared-imports-no-feature",
+      "severity": "error"
+    },
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/web/src/components/MultiSelect.tsx",
+    "to": "packages/dispatch/web/src/features/shell/keymap.ts",
+    "unresolvedTo": "../features/shell/keymap",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "shared-imports-no-feature",
+      "severity": "error"
+    },
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/web/src/components/SelectionBar.tsx",
+    "to": "packages/dispatch/web/src/features/shell/roving.ts",
+    "unresolvedTo": "../features/shell/roving",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "shared-imports-no-feature",
+      "severity": "error"
+    },
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/web/src/components/SelectionBar.tsx",
+    "to": "packages/dispatch/web/src/features/shell/useDialog.ts",
+    "unresolvedTo": "../features/shell/useDialog",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "shared-imports-no-feature",
+      "severity": "error"
+    },
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/web/src/components/StatusGlyph.tsx",
+    "to": "packages/dispatch/web/src/features/project/board-model.ts",
+    "unresolvedTo": "../features/project/board-model",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "shared-imports-no-feature",
+      "severity": "error"
+    },
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/web/src/components/focus-place.ts",
+    "to": "packages/dispatch/web/src/features/doc/readers-place.ts",
+    "unresolvedTo": "../features/doc/readers-place",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "shared-imports-no-feature",
+      "severity": "error"
+    },
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/web/src/components/focus-place.ts",
+    "to": "packages/dispatch/web/src/features/shell/keymap.ts",
+    "unresolvedTo": "../features/shell/keymap",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "shared-imports-no-feature",
+      "severity": "error"
+    },
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/web/src/components/focus-place.ts",
+    "to": "packages/dispatch/web/src/features/shell/roving.ts",
+    "unresolvedTo": "../features/shell/roving",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "shared-imports-no-feature",
+      "severity": "error"
+    },
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/web/src/components/focus-place.ts",
+    "to": "packages/dispatch/web/src/features/writes/keyed-write.ts",
+    "unresolvedTo": "../features/writes/keyed-write",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "shared-imports-no-feature",
+      "severity": "error"
+    },
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/web/src/components/status-glyph.ts",
+    "to": "packages/dispatch/web/src/features/project/board-model.ts",
+    "unresolvedTo": "../features/project/board-model",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "shared-imports-no-feature",
+      "severity": "error"
+    },
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/web/src/components/table-keys.ts",
+    "to": "packages/dispatch/web/src/features/shell/keymap.ts",
+    "unresolvedTo": "../features/shell/keymap",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "shared-imports-no-feature",
+      "severity": "error"
+    },
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/web/src/components/table-keys.ts",
+    "to": "packages/dispatch/web/src/features/shell/roving.ts",
+    "unresolvedTo": "../features/shell/roving",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "shared-imports-no-feature",
+      "severity": "error"
+    },
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/web/src/components/table-layout.ts",
+    "to": "packages/dispatch/web/src/features/doc/readers-place.ts",
+    "unresolvedTo": "../features/doc/readers-place",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "shared-imports-no-feature",
+      "severity": "error"
+    },
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/web/src/components/QueryError.tsx",
+    "to": "packages/dispatch/web/src/api/client.ts",
+    "unresolvedTo": "../api/client",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "shared-ui-reads-no-data",
+      "severity": "error"
+    },
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/web/src/components/focus-place.ts",
+    "to": "packages/dispatch/web/src/api/client.ts",
+    "unresolvedTo": "../api/client",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "shared-ui-reads-no-data",
+      "severity": "error"
+    },
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/web/src/components/focus-place.ts",
+    "to": "packages/dispatch/web/src/features/writes/keyed-write.ts",
+    "unresolvedTo": "../features/writes/keyed-write",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "shared-ui-reads-no-data",
+      "severity": "error"
+    },
+    "owner": "INFRA-7732"
+  }
+]

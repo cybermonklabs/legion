@@ -8,10 +8,10 @@ name: CI job dispatch-ui
 # these steps selects this job alone, where a change to ci.yaml selects every job.
 #
 # The file holds two jobs, and both run under ci.yaml's dispatch-ui at once, each on a runner of
-# its own: dispatch-ui runs the check that the dashboard's lint baselines only shrink, the proof
-# editor's checks, the dashboard's web lane, its build and its asset checks; dispatch-ui-harness
-# runs the contracts build, the dashboard's typecheck, the lint of the dashboard and the proof
-# editor, and its e2e/__tests__ lane. The caller's result is the result of both.
+# its own: dispatch-ui runs "Check the baselines only shrink", the proof editor's checks, the
+# dashboard's web lane, its build and its asset checks; dispatch-ui-harness runs the contracts
+# build, the dashboard's typecheck, the lint of the dashboard and the proof editor, "Check module
+# rules" and its e2e/__tests__ lane. The caller's result is the result of both.
 # why: .github/ci-notes/ci-job-dispatch-ui.md#why-the-checks-run-as-two-jobs
 #
 # Each job's last step reports ci-ok for the caller: on a merge-group run this job's own result
@@ -30,10 +30,10 @@ on:
       migration-base:
         description: >-
           On a workflow_dispatch run, the commit main pointed at before the push the run tests
-          (ci.yaml's input of the same name, which main-bypass-check.yaml passes). The step
-          "Check the baselines only shrink" uses it as its base. A dispatch on main must name it;
-          a dispatch on another branch that names none compares with the branch's merge base with
-          main.
+          (ci.yaml's input of the same name, which main-bypass-check.yaml passes). The steps
+          "Check the baselines only shrink" and "Check module rules" use it as their base. A
+          dispatch on main must name it; a dispatch on another branch that names none compares
+          with the branch's merge base with main.
         type: string
         required: false
 
@@ -222,6 +222,27 @@ jobs:
       # why: .github/ci-notes/ci.md#why-every-biome-step-prints-every-warning-and-error
       - name: Lint dispatch dashboard and proof editor
         run: bun run lint
+        working-directory: packages/dispatch
+      # This step holds the module rules of packages/dispatch and packages/proof-editor:
+      # `bun run check:modules` runs dependency-cruiser once over their tracked script files with
+      # the root .dependency-cruiser.json, and fails on a breach that
+      # .dependency-cruiser-known-violations.json or .dependency-cruiser-known-feature-cycles.json
+      # does not hold, on an entry with no owner, and on a stale entry or public file unless the
+      # head adds a directory under tools/moves/registry/ against the base. Then
+      # `bun run census:structure`, with no `--group`, runs every group of
+      # web/scripts/census/groups/. Neither command reads a build, so the step runs right after the
+      # typecheck, before the harness lane. Its base is the one "Check the baselines only shrink"
+      # takes in dispatch-ui, from the same script, for the same reasons that step's comment gives;
+      # the assignment is a line of its own, so under bash -e the script's exit, 2 included, is the
+      # step's.
+      # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
+      - name: Check module rules
+        env:
+          MIGRATION_BASE: ${{ inputs.migration-base }}
+        run: |
+          base=$(../../.github/scripts/edited-migrations-base.sh)
+          bun run check:modules --base "$base"
+          bun run census:structure
         working-directory: packages/dispatch
       # e2e/__tests__/outside-path-reach-input.test.ts runs the path-reach driver under zsh, and
       # outside-edge-refusals-input.test.ts the edge-refusal check, each of which must refuse to run
