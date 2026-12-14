@@ -450,7 +450,7 @@ func wordsPlan(t *testing.T, words map[string]string, tasks ...textTask) *record
 // exampleTextPlan is a plan of five tasks as the store holds it (wordsPlan): a and b need
 // nothing and run `implementer reviewer`, c needs b, d needs a and c, c and d run `implementer:cd
 // reviewer:r`, and e, which needs d, runs `tester` alone, so e is the one task no task needs, the
-// task that merges (record.StoredPlan.MergingTask).
+// task that merges (record.StoredPlan.Merges).
 func exampleTextPlan(t *testing.T) *record.StoredPlan {
 	t.Helper()
 	return wordsPlan(t, map[string]string{"a": "implementer reviewer", "b": "implementer reviewer", "c": "implementer:cd reviewer:r",

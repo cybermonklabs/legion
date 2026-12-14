@@ -57,7 +57,7 @@ func stepText(t *testing.T, stored *record.StoredPlan, id string, place int) str
 // placeText is the daemon's lines of the task of the worker of place of task id of stored, as the
 // engine composes them (standingText, over what the plan tells the task, planToldOf), with the
 // task's working copy under /work: the walk of the task as the engine reads it from the plan
-// (walkOfTask, with the task that merges, record.StoredPlan.MergingTask), at place, in the phase
+// (walkOfTask, with the tasks that merge, record.StoredPlan.Merging), at place, in the phase
 // place derives (record.PhaseAt).
 func placeText(t *testing.T, stored *record.StoredPlan, id string, place record.TaskPlace) string {
 	t.Helper()
