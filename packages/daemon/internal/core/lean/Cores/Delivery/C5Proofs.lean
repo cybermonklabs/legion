@@ -871,4 +871,67 @@ theorem step_ext (l : Limits) (s : State) (e : Event) :
   rw [St.expire_owed] at ho
   exact ho
 
+/-- The effects of one step: each allowed at the event, given what the state held; the Opens of the
+next episodes; and each obligation the state held kept, by its key, or ended by one of them. -/
+theorem step_new (l : Limits) (s : State) (e : Event) :
+    (∀ x ∈ (step l s e).2, Allowed s.owed e x) ∧
+    Consecutive s.lastEpisode ((opens (step l s e).2).map (·.«open».episode)) (step l s e).1.lastEpisode ∧
+    ∀ o ∈ s.owed, (∃ o' ∈ (step l s e).1.owed, oKey o' = oKey o) ∨ ∃ x ∈ (step l s e).2, Ends x o := by
+  obtain ⟨st', hstep, new, heff, hall, hcons, -, hkept⟩ := step_ext l s e
+  have hnew : st'.effects = new := by simpa using heff
+  rw [hstep]
+  exact ⟨fun x hx => hall x (hnew ▸ hx), hnew ▸ hcons, fun o ho => by
+    rcases hkept o ho with h | ⟨x, hx, h⟩
+    · exact Or.inl h
+    · exact Or.inr ⟨x, hnew ▸ hx, h⟩⟩
+
+theorem delivery_opens_shaped : OpensShaped step := by
+  intro l s e _
+  obtain ⟨st', hstep, new, heff, hall, hcons, -, -⟩ := step_ext l s e
+  have hnew : st'.effects = new := by simpa using heff
+  rw [hstep]
+  refine ⟨fun x hx hk => (hall x (hnew ▸ hx)).1 hk, ?_⟩
+  show Consecutive s.lastEpisode ((opens st'.effects).map (·.«open».episode)) st'.s.lastEpisode
+  rw [hnew]
+  exact hcons
+
+theorem delivery_close_at_outcome : CloseAtOutcome step := by
+  intro l s e _ x hx hk
+  exact ((step_new l s e).1 x hx).2.1 hk
+
+theorem delivery_moot_at_withdrawing : MootAtWithdrawing step := by
+  intro l s e _ x hx hk
+  exact ((step_new l s e).1 x hx).2.2.1 hk
+
+theorem delivery_carried_only_at_show : CarriedOnlyAtShow step := by
+  intro l s e _ x hx hk
+  exact ((step_new l s e).1 x hx).2.2.2 hk
+
+theorem delivery_work_point_keeps : WorkPointKeeps step := by
+  intro l s e _ hk
+  have hnc : ∀ x ∈ (step l s e).2, x.kind ≠ EffectClose ∧ x.kind ≠ EffectMoot := by
+    intro x hx
+    have ha := (step_new l s e).1 x hx
+    refine ⟨fun hc => ?_, fun hm => ?_⟩
+    · rcases (ha.2.1 hc).1 with ⟨-, -, h | h | h⟩ | ⟨-, -, h, -⟩ <;> rw [hk] at h <;> exact absurd h (by decide)
+    · rcases (ha.2.2.1 hm).1 with ⟨-, h, -⟩ | ⟨-, h, -⟩ | ⟨-, h, -⟩ | ⟨-, h, -⟩ <;> rw [hk] at h <;>
+        exact absurd h (by decide)
+  refine ⟨hnc, fun o ho => ?_⟩
+  rcases (step_new l s e).2.2 o ho with ⟨o', ho', hkey⟩ | ⟨x, hx, h | h⟩
+  · simp only [oKey, Prod.mk.injEq] at hkey
+    exact ⟨o', ho', hkey.1, hkey.2.1, hkey.2.2⟩
+  · exact absurd h.1 (hnc x hx).1
+  · exact absurd h.1 (hnc x hx).2
+
+/-- info: 'Delivery.delivery_opens_shaped' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms delivery_opens_shaped
+/-- info: 'Delivery.delivery_close_at_outcome' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms delivery_close_at_outcome
+/-- info: 'Delivery.delivery_moot_at_withdrawing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms delivery_moot_at_withdrawing
+/-- info: 'Delivery.delivery_carried_only_at_show' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms delivery_carried_only_at_show
+/-- info: 'Delivery.delivery_work_point_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms delivery_work_point_keeps
+
 end Delivery

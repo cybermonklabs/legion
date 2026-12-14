@@ -77,20 +77,16 @@ def OpenShape (o : Core.Open) : Prop :=
     ((o.kind = KindDeliver ∧ (o.workLimit = Core.DeliverBound ∨ o.workLimit = Core.StartBound)) ∨
       (o.kind = KindNotice ∧ o.workLimit = Core.NoticeBound))
 
-/-- `delivery_opens_once`. Every Open the step emits has the shape of `OpenShape`. Each names the
-next episode, one after another from the state's last, and the next state's last episode is the
-last one opened, so no episode is ever opened twice. The triggering events: a `task_ready` of a new
-task for an agent the sessions core told of, not blocked and not waiting, holding no task and no
-obligation of that subject, opens first the task's deliver obligation, owed by the agent's owner,
-under the deliver bound when the agent's session is up and the start bound when it is not; a
-`notice_ready` of a new notice that tells no obligation opens first the notice's obligation, owed by
-its recipient, under the notice bound; and a `notice_ready` of a notice the state holds, or of a
-telling notice, opens no notice obligation. -/
-def OpensOnce (f : StepFn) : Prop :=
+/-- `delivery_opens_at_trigger`. The triggering events: a `task_ready` of a new task for an agent
+the sessions core told of, not blocked and not waiting, holding no task and no obligation of that
+subject, opens first the task's deliver obligation, owed by the agent's owner, under the deliver
+bound when the agent's session is up and the start bound when it is not; a `notice_ready` of a new
+notice that tells no obligation opens first the notice's obligation, owed by its recipient, under
+the notice bound; and a `notice_ready` of a notice the state holds, or of a telling notice, opens
+no notice obligation. -/
+def OpensAtTrigger (f : StepFn) : Prop :=
   ∀ l s e, Reach f l s →
     let r := f l s e
-    (∀ x ∈ r.2, x.kind = EffectOpen → OpenShape x.«open») ∧
-    Consecutive s.lastEpisode ((opens r.2).map (·.«open».episode)) r.1.lastEpisode ∧
     (e.kind = EventTaskReady → (∀ u ∈ s.tasks, u.id ≠ e.taskReady.task ∧ u.agent ≠ e.taskReady.agent) →
       (∀ o ∈ s.owed, o.kind = KindDeliver → o.subject ≠ e.taskReady.task) →
       (s.sessOf e.taskReady.agent).known = true → (s.sessOf e.taskReady.agent).facts.blocked = "" →
@@ -104,6 +100,13 @@ def OpensOnce (f : StepFn) : Prop :=
         ⟨KindNotice, e.noticeReady.notice, s.lastEpisode + 1, e.noticeReady.to, Core.NoticeBound, 0⟩) ∧
     (e.kind = EventNoticeReady → (e.noticeReady.telling = true ∨ ∃ n ∈ s.notices, n.id = e.noticeReady.notice) →
       ∀ x ∈ r.2, x.kind = EffectOpen → x.«open».kind ≠ KindNotice)
+
+/-- `delivery_opens_shaped`: every Open the step emits has the shape of `OpenShape`, and the Opens
+name the next episodes, one after another from the state's last, so no episode is opened twice. -/
+def OpensShaped (f : StepFn) : Prop :=
+  ∀ l s e, Reach f l s →
+    (∀ x ∈ (f l s e).2, x.kind = EffectOpen → OpenShape x.«open») ∧
+    Consecutive s.lastEpisode ((opens (f l s e).2).map (·.«open».episode)) (f l s e).1.lastEpisode
 
 /-- The work outcome of each kind: a deliver obligation is met when a turn of its task starts (a
 turn start, an accepted answer to a prompt whose turn was seen, or a prompt's result), and a notice
@@ -153,26 +156,32 @@ def MootAtWithdrawing (f : StepFn) : Prop :=
     ∀ x ∈ (f l s e).2, x.kind = EffectMoot → MootAt e x.moot ∧
       ∃ o ∈ s.owed, o.kind = x.moot.kind ∧ o.subject = x.moot.subject ∧ o.episode = x.moot.episode
 
-/-- `delivery_notice_carried`: a `notice_shown` of the attempt a notice's recipient accepted, by that
-recipient's launch, emits `notice_carried` for it, and the notice leaves the state; and the step
-emits `notice_carried` only for such a report. -/
-def NoticeCarriedOnCarry (f : StepFn) : Prop :=
+/-- `delivery_carried_only_at_show`: the step emits `notice_carried` only for a recipient's report
+that a turn showed the notice, naming that notice, agent and launch. -/
+def CarriedOnlyAtShow (f : StepFn) : Prop :=
+  ∀ l s e, Reach f l s →
+    ∀ x ∈ (f l s e).2, x.kind = EffectNoticeCarried →
+      e.kind = EventNoticeShown ∧ x.noticeCarried.notice = e.noticeShown.notice ∧
+        x.noticeCarried.agent = e.noticeShown.agent ∧ x.noticeCarried.launch = e.noticeShown.launch
+
+/-- `delivery_show_carries`: a `notice_shown` of the attempt a notice's recipient accepted, by that
+recipient's launch, emits `notice_carried` for it, and the notice leaves the state. -/
+def ShowCarries (f : StepFn) : Prop :=
   ∀ l s e, Reach f l s →
     let r := f l s e
-    (∀ x ∈ r.2, x.kind = EffectNoticeCarried →
-      e.kind = EventNoticeShown ∧ x.noticeCarried.notice = e.noticeShown.notice ∧
-        x.noticeCarried.agent = e.noticeShown.agent ∧ x.noticeCarried.launch = e.noticeShown.launch) ∧
-    (e.kind = EventNoticeShown → ∀ n, s.notices.find? (·.id == e.noticeShown.notice) = some n →
+    e.kind = EventNoticeShown → ∀ n, s.notices.find? (·.id == e.noticeShown.notice) = some n →
       n.phase = NoticeAccepted → n.attempt.n = e.noticeShown.attempt →
       n.attempt.recipient = e.noticeShown.agent → n.attempt.launch = e.noticeShown.launch →
       (∃ x ∈ r.2, x.kind = EffectNoticeCarried ∧
         x.noticeCarried = ⟨n.id, e.noticeShown.agent, e.noticeShown.launch⟩) ∧
-      ∀ m ∈ r.1.notices, m.id ≠ n.id)
+      ∀ m ∈ r.1.notices, m.id ≠ n.id
 
 /-- `delivery_work_point_keeps`: at a `work_point` the core may send again, but ends no obligation:
-the step emits no Close and no Moot, and every obligation the core held stays held. -/
+the step emits no Close and no Moot, and every obligation the core held, by its kind, subject and
+episode, stays held. -/
 def WorkPointKeeps (f : StepFn) : Prop :=
   ∀ l s e, Reach f l s → e.kind = EventWorkPoint →
-    (∀ x ∈ (f l s e).2, x.kind ≠ EffectClose ∧ x.kind ≠ EffectMoot) ∧ ∀ o ∈ s.owed, o ∈ (f l s e).1.owed
+    (∀ x ∈ (f l s e).2, x.kind ≠ EffectClose ∧ x.kind ≠ EffectMoot) ∧
+    ∀ o ∈ s.owed, ∃ o' ∈ (f l s e).1.owed, o'.kind = o.kind ∧ o'.subject = o.subject ∧ o'.episode = o.episode
 
 end Delivery

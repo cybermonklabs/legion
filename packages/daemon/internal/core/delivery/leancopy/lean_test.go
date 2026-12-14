@@ -47,3 +47,60 @@ func TestLean_held_send_breaks_send_not_held_by_other_claim(t *testing.T) {
 func TestLean_unchanged_copy_sends_where_the_fault_holds(t *testing.T) {
 	faultL14.Check(t, "Delivery.Faults.L14.valid")
 }
+
+// The delivery core's part of contract C5, over the copy for every Limits and every state.
+var c5 = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Delivery.C5Proofs", Names: []string{
+	"Delivery.delivery_opens_shaped", "Delivery.delivery_close_at_outcome", "Delivery.delivery_moot_at_withdrawing",
+	"Delivery.delivery_carried_only_at_show", "Delivery.delivery_work_point_keeps",
+}}
+
+func TestLean_delivery_opens_shaped(t *testing.T)    { c5.Check(t, "Delivery.delivery_opens_shaped") }
+func TestLean_delivery_close_at_outcome(t *testing.T) { c5.Check(t, "Delivery.delivery_close_at_outcome") }
+func TestLean_delivery_moot_at_withdrawing(t *testing.T) {
+	c5.Check(t, "Delivery.delivery_moot_at_withdrawing")
+}
+func TestLean_delivery_carried_only_at_show(t *testing.T) {
+	c5.Check(t, "Delivery.delivery_carried_only_at_show")
+}
+func TestLean_delivery_work_point_keeps(t *testing.T) { c5.Check(t, "Delivery.delivery_work_point_keeps") }
+
+// c5Fault is a planted fault of a C5 theorem: its refutation, and the unchanged copy's case at the
+// same event, in the same module.
+func c5Fault(module string) *leanlink.Theorems {
+	prefix := "Delivery.Faults." + module + "."
+	return &leanlink.Theorems{Project: "../../lean", Module: "Cores.Delivery.Faults." + module,
+		Names: []string{prefix + "refutes", prefix + "valid"}}
+}
+
+var (
+	openUnderNoticeBound = c5Fault("OpenUnderNoticeBound")
+	closeAtWithdrawal    = c5Fault("CloseAtWithdrawal")
+	mootAtDown           = c5Fault("MootAtDown")
+	carriedAtAcceptance  = c5Fault("CarriedAtAcceptance")
+	closeAtWorkPoint     = c5Fault("CloseAtWorkPoint")
+)
+
+func TestLean_open_under_notice_bound_breaks_delivery_opens_shaped(t *testing.T) {
+	openUnderNoticeBound.Check(t, openUnderNoticeBound.Names[0])
+	openUnderNoticeBound.Check(t, openUnderNoticeBound.Names[1])
+}
+
+func TestLean_close_at_withdrawal_breaks_delivery_close_at_outcome(t *testing.T) {
+	closeAtWithdrawal.Check(t, closeAtWithdrawal.Names[0])
+	closeAtWithdrawal.Check(t, closeAtWithdrawal.Names[1])
+}
+
+func TestLean_moot_at_down_breaks_delivery_moot_at_withdrawing(t *testing.T) {
+	mootAtDown.Check(t, mootAtDown.Names[0])
+	mootAtDown.Check(t, mootAtDown.Names[1])
+}
+
+func TestLean_carried_at_acceptance_breaks_delivery_carried_only_at_show(t *testing.T) {
+	carriedAtAcceptance.Check(t, carriedAtAcceptance.Names[0])
+	carriedAtAcceptance.Check(t, carriedAtAcceptance.Names[1])
+}
+
+func TestLean_close_at_work_point_breaks_delivery_work_point_keeps(t *testing.T) {
+	closeAtWorkPoint.Check(t, closeAtWorkPoint.Names[0])
+	closeAtWorkPoint.Check(t, closeAtWorkPoint.Names[1])
+}
