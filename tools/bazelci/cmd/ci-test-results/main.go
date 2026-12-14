@@ -76,9 +76,10 @@ func main() {
 
 func command(ctx context.Context, args []string) (int, error) {
 	if len(args) == 0 {
-		return 2, fmt.Errorf("use proof, diagnose or profiles")
+		return 2, fmt.Errorf("use proof, diagnose, record, profiles, train-lines or reading-report")
 	}
-	if args[0] == "profiles" {
+	switch args[0] {
+	case "profiles":
 		if len(args) != 1 {
 			return 2, fmt.Errorf("profiles takes no arguments")
 		}
@@ -86,14 +87,31 @@ func command(ctx context.Context, args []string) (int, error) {
 			Supported []string             `json:"supported"`
 			Pins      map[string]readerPin `json:"pins"`
 			Race      []readerPin          `json:"race_pins"`
-		}{supportedProfiles, readerPins, racePins})
-	}
-	if args[0] != "proof" && args[0] != "diagnose" {
+			Readings  map[string]readerPin `json:"reading_pins"`
+		}{supportedProfiles, readerPins, racePins, readingPins})
+	case "replay-call", "record-call":
+		// A reading's gh or dispatch shim runs these; nobody runs them by hand.
+		if len(args) < 2 {
+			return 2, fmt.Errorf("%s needs a tool", args[0])
+		}
+		if args[0] == "replay-call" {
+			return replay(args[1], args[2:]), nil
+		}
+		return record(ctx, args[1], args[2:]), nil
+	case "train-lines":
+		return trainLinesCommand(ctx, args[1:])
+	case "reading-report":
+		return readingReportCommand(ctx, args[1:])
+	case "proof", "diagnose", "record":
+	default:
 		return 2, fmt.Errorf("unknown command %q", args[0])
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	manifest := flags.String("manifest", "", "local submitted manifest (diagnose only)")
-	capturesPath := flags.String("captures", "", "JSON map of source key to captured archive/log path (diagnose only)")
+	capturesPath := flags.String("captures", "", "JSON map of source key to captured archive/log path (diagnose and record only)")
+	session := flags.String("session", "", "the recorded gh session of a reading, appended to when it exists (record only)")
+	cacheDir := flags.String("cache-dir", "", "a reading's persistent cache directory, from which a stopped recording resumes (record only)")
+	limit := flags.Duration("reading-limit", 0, "how long a window reading may run before it stops and fails (a window reading in proof needs it; no other profile takes it)")
 	digest := flags.String("manifest-sha256", "", "exact submitted manifest SHA256")
 	output := flags.String("output", "", "retained report directory, separate from input captures")
 	commit := flags.String("source-commit", "", "exact same-repository manifest commit (proof only)")
@@ -110,18 +128,27 @@ func command(ctx context.Context, args []string) (int, error) {
 	if err != nil {
 		return 2, err
 	}
-	if args[0] == "diagnose" {
+	if *session != "" {
+		// The reading's shims run in its own directory, so they need the session's whole path.
+		if *session, err = filepath.Abs(*session); err != nil {
+			return 2, err
+		}
+	}
+	if args[0] != "proof" {
 		if _, err := os.Stat(absolute); !errors.Is(err, os.ErrNotExist) {
-			return 2, fmt.Errorf("diagnose requires a new output directory, separate from all captures")
+			return 2, fmt.Errorf("%s requires a new output directory, separate from all captures", args[0])
 		}
 	}
 	if err := os.MkdirAll(absolute, 0o700); err != nil {
 		return 1, err
 	}
 	r := &invocation{Schema: 1, Mode: "diagnostic-only", State: "incomplete", Incomplete: true, StartedAt: time.Now().UTC().Format(time.RFC3339Nano), output: absolute}
-	if args[0] == "proof" {
+	switch args[0] {
+	case "proof":
 		r.Mode, r.ProviderSHA = "actions-own-token", os.Getenv("GITHUB_SHA")
 		r.RunID, r.Attempt, r.WorkflowRef = os.Getenv("GITHUB_RUN_ID"), os.Getenv("GITHUB_RUN_ATTEMPT"), os.Getenv("GITHUB_WORKFLOW_REF")
+	case "record":
+		r.Mode = "diagnostic-recording"
 	}
 	r.SourceCommit, r.SourcePath, r.ExpectedManifestSHA256, r.IndependentOfRun = *commit, *path, *digest, *independent
 	if err := r.save(); err != nil {
@@ -132,10 +159,15 @@ func command(ctx context.Context, args []string) (int, error) {
 			return 1, err
 		}
 	}
-	return execute(ctx, args[0], *manifest, *capturesPath, *sourceRepository, *digest, r)
+	if *cacheDir != "" {
+		if *cacheDir, err = filepath.Abs(*cacheDir); err != nil {
+			return 2, err
+		}
+	}
+	return execute(ctx, args[0], *manifest, *capturesPath, *session, *sourceRepository, *digest, readingOptions{limit: *limit, cacheDir: *cacheDir}, r)
 }
 
-func execute(ctx context.Context, mode, manifestPath, capturesPath, sourceRepository, expectedDigest string, r *invocation) (status int, err error) {
+func execute(ctx context.Context, mode, manifestPath, capturesPath, sessionPath, sourceRepository, expectedDigest string, o readingOptions, r *invocation) (status int, err error) {
 	status = 1
 	var scratch string
 	defer func() {
@@ -154,7 +186,7 @@ func execute(ctx context.Context, mode, manifestPath, capturesPath, sourceReposi
 	}
 	var runID uint64
 	if mode == "proof" {
-		if manifestPath != "" || capturesPath != "" || sourceRepository != "" {
+		if manifestPath != "" || capturesPath != "" || sessionPath != "" || sourceRepository != "" {
 			return 2, fmt.Errorf("proof refuses local manifests, diagnostic captures and local source repositories")
 		}
 		if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("GITHUB_REPOSITORY") != proofRepository || os.Getenv("GITHUB_EVENT_NAME") != "workflow_dispatch" || os.Getenv("GITHUB_REF") != "refs/heads/main" || r.WorkflowRef != proofRepository+"/.github/workflows/ci-proof-reader.yaml@refs/heads/main" || !commitPattern.MatchString(r.ProviderSHA) {
@@ -173,8 +205,12 @@ func execute(ctx context.Context, mode, manifestPath, capturesPath, sourceReposi
 		if !commitPattern.MatchString(r.SourceCommit) || !validMember(r.SourcePath) {
 			return 2, fmt.Errorf("source commit/path must identify one immutable manifest blob")
 		}
-	} else if manifestPath == "" || capturesPath == "" || r.SourceCommit != "" || r.SourcePath != "" || r.IndependentOfRun != "" {
-		return 2, fmt.Errorf("diagnose needs local manifest and captures, and refuses live-source/independence claims")
+	} else if manifestPath == "" || r.SourceCommit != "" || r.SourcePath != "" || r.IndependentOfRun != "" {
+		return 2, fmt.Errorf("%s needs a local manifest, and refuses live-source/independence claims", mode)
+	} else if mode == "diagnose" && (capturesPath == "" || sessionPath != "") {
+		return 2, fmt.Errorf("diagnose needs local captures and takes no session")
+	} else if mode == "record" && sessionPath == "" {
+		return 2, fmt.Errorf("record needs a new session file")
 	}
 	if r.IndependentOfRun != "" {
 		id, err := strconv.ParseUint(r.IndependentOfRun, 10, 64)
@@ -213,6 +249,49 @@ func execute(ctx context.Context, mode, manifestPath, capturesPath, sourceReposi
 	if err := m.validate(); err != nil {
 		return 2, err
 	}
+	if err := o.refuse(mode, m.Profile); err != nil {
+		return 2, err
+	}
+	if isReadingProfile(m.Profile) {
+		status, err = runReading(ctx, mode, &m, capturesPath, sessionPath, scratch, o, r)
+	} else {
+		status, err = runSourceProfile(ctx, mode, &m, capturesPath, sourceRepository, scratch, r)
+	}
+	if status >= 0 {
+		r.ExitCode = &status
+	}
+	if err != nil {
+		return status, err
+	}
+	if status < 0 {
+		return 1, fmt.Errorf("reader did not return an exit status")
+	}
+	if m.Profile == "race-api-976" {
+		info, statErr := os.Stat(filepath.Join(r.output, "race.json"))
+		if statErr != nil || info.Size() == 0 {
+			return status, errors.Join(fmt.Errorf("race reader did not produce a complete timing/parity result; see reader.stderr"), statErr)
+		}
+		if err := r.inventory("race-model", "", "race.json", filepath.Join(r.output, "race.json")); err != nil {
+			return status, err
+		}
+	}
+	if err := r.inventory("reader-stdout", "", "report.txt", filepath.Join(r.output, "report.txt")); err != nil {
+		return status, err
+	}
+	if err := r.inventory("reader-stderr", "", "reader.stderr", filepath.Join(r.output, "reader.stderr")); err != nil {
+		return status, err
+	}
+	r.Incomplete = false
+	if mode != "proof" {
+		r.State = "diagnostic-complete"
+	} else {
+		r.State = "reader-complete"
+	}
+	return status, nil
+}
+
+// runSourceProfile reads a profile's bound sources and reports and runs its pinned reader.
+func runSourceProfile(ctx context.Context, mode string, m *proofManifest, capturesPath, sourceRepository, scratch string, r *invocation) (status int, err error) {
 	var captures map[string]string
 	if mode == "diagnose" {
 		raw, err := os.ReadFile(capturesPath)
@@ -240,7 +319,7 @@ func execute(ctx context.Context, mode, manifestPath, capturesPath, sourceReposi
 			captures[s.Key] = p
 		}
 	}
-	files, err := acquireSources(ctx, &m, scratch, captures, r)
+	files, err := acquireSources(ctx, m, scratch, captures, r)
 	if err != nil {
 		return 1, err
 	}
@@ -248,14 +327,14 @@ func execute(ctx context.Context, mode, manifestPath, capturesPath, sourceReposi
 	if err != nil {
 		return 1, err
 	}
-	reports, err := prepareReports(ctx, &m, files, src, scratch, r)
+	reports, err := prepareReports(ctx, m, files, src, scratch, r)
 	if err != nil {
 		return 1, err
 	}
 	work := filepath.Join(scratch, "reader")
 	switch m.Profile {
 	case "kept-go-v9":
-		base, head, populationErr := keptPopulation(ctx, &m, reports, src, r)
+		base, head, populationErr := keptPopulation(ctx, m, reports, src, r)
 		if populationErr != nil {
 			return 1, populationErr
 		}
@@ -279,43 +358,13 @@ func execute(ctx context.Context, mode, manifestPath, capturesPath, sourceReposi
 		for _, p := range reports {
 			head = append(head, p.path)
 		}
-		status, err = runRaceReader(ctx, &m, files, head, work, r.output, r)
+		status, err = runRaceReader(ctx, m, files, head, work, r.output, r)
 	case "same-suite-v1":
-		status, err = runSameSuite(ctx, &m, files, reports, src, r.output, r)
+		status, err = runSameSuite(ctx, m, files, reports, src, r.output, r)
 	case "runs-recorded-v1":
-		status, err = runRunsRecorded(ctx, &m, files, reports, src, mode == "proof", r.output, r)
+		status, err = runRunsRecorded(ctx, m, files, reports, src, mode == "proof", r.output, r)
 	}
-	if status >= 0 {
-		r.ExitCode = &status
-	}
-	if err != nil {
-		return status, err
-	}
-	if status < 0 {
-		return 1, fmt.Errorf("reader did not return an exit status")
-	}
-	if m.Profile == "race-api-976" {
-		info, statErr := os.Stat(filepath.Join(r.output, "race.json"))
-		if statErr != nil || info.Size() == 0 {
-			return status, errors.Join(fmt.Errorf("race reader did not produce a complete timing/parity result; see reader.stderr"), statErr)
-		}
-		if err := r.inventory("race-model", "", "race.json", filepath.Join(r.output, "race.json")); err != nil {
-			return status, err
-		}
-	}
-	if err := r.inventory("reader-stdout", "", "report.txt", filepath.Join(r.output, "report.txt")); err != nil {
-		return status, err
-	}
-	if err := r.inventory("reader-stderr", "", "reader.stderr", filepath.Join(r.output, "reader.stderr")); err != nil {
-		return status, err
-	}
-	r.Incomplete = false
-	if mode == "diagnose" {
-		r.State = "diagnostic-complete"
-	} else {
-		r.State = "reader-complete"
-	}
-	return status, nil
+	return status, err
 }
 
 func manifestBlob(ctx context.Context, scratch, commit, path string) ([]byte, error) {

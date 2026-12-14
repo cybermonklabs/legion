@@ -1,0 +1,20 @@
+kind: Fixed
+body: |-
+  The listener's kept-role handover no longer logs `listener kept role drain failed` at ERROR
+  for a failure that no longer stands, or for a failure its NATS connection caused when the
+  listener's shutdown ends the handover. A pass whose read of the lane answers now drops the
+  failure of the walk before it, unless that walk left a copy unconfirmed. At a shutdown, a read
+  or walk that met a reconnect and left no copy unconfirmed is logged once at WARN (`listener
+  kept role drain stopped at the listener's shutdown on a failure of its NATS connection`, with
+  `role`, `failed` and `error`). Each ERROR line now carries `unconfirmed`, `window_ended` and
+  `discovery`, which say whether a walk it reports left a copy unconfirmed, whether the
+  handover's window ended it, and whether it holds a failure of the discovery of the role's
+  keep-time lanes. The same classification applies when shutdown meets an active read or
+  walk; a failure the shutdown made itself, its cancellation or a publish it left unconfirmed,
+  remains quiet. A walk that the shutdown ends after its failed forward leaves the copy named
+  forward-unconfirmed in the lane's cursor (its forward may have reached the holder, or it took
+  over such a forward's claim) is now logged at ERROR with `unconfirmed` true, where the shutdown
+  used to keep it quiet.
+time: 2026-12-12T19:45:00Z
+custom:
+    Issue: kept-role-drain-report

@@ -139,6 +139,7 @@ function Harness({
     <AssistantRuntimeProvider runtime={runtime}>
       <AgentThread
         commands={commands}
+        composer={runtime.thread.composer}
         contentIds={[]}
         empty="Nothing yet."
         front
