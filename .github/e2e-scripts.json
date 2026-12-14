@@ -759,6 +759,10 @@
       "needs": "what its Job (scripts/e2e/admission-pass-load.yaml) gives it, one pod of 8 CPUs and 32 GiB in the build farm's builds namespace: PostgreSQL 18's server programs with pg_stat_statements, psql, tmux, jj, git, Go, tar and jq, and gcloud where LOAD_OUT_URL is set"
     },
     {
+      "script": "next-change-reasons.sh",
+      "needs": "an isolated external Job, never an issue pod: NEXT_CHANGE_REASONS_EXTERNAL=1, loopback PostgreSQL 18 with pgvector and database creation rights, separate real NATS client and monitoring endpoints, Go, Bun with this checkout's node_modules, git, jj >= 0.38, compiled gh, tmux, python3, curl, psql and awk; a supplied normal daemon binary or a released-image container sharing an absolute fixture directory and loopback networking"
+    },
+    {
       "script": "trees-in-flight-judge.sh",
       "needs": "the JSON array that gcloud logging read --format=json prints for the daemon's per-minute tree lines, on its standard input, with its --revision, --from and --to, and jq"
     },

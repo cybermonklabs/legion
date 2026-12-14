@@ -794,7 +794,7 @@
       "id": "T9",
       "reads": "pi-envoy, which renders through T8 and runs the envoy-client CLI",
       "anchors": [
-        ["pi-envoy/extensions/envoy.ts", "renderInbound(relayed.data, session, relayed.subject"]
+        ["pi-envoy/extensions/envoy.ts", "renderInbound(raw, session, subject, wholeBody"]
       ],
       "mode": "zod passthrough",
       "held": [],
