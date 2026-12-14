@@ -21,6 +21,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/githubapp",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/cievidence",
         "//packages/envoy/githubrate",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/clock",
@@ -46,7 +47,6 @@ go_test(
         "client_test.go",
         "close_token_test.go",
         "commits_test.go",
-        "conclusion_test.go",
         "contents_token_test.go",
         "deliveries_link_test.go",
         "deliveries_test.go",

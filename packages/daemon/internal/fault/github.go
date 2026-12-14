@@ -37,6 +37,7 @@ const (
 	GitHubVisibility               Op = "read_github_visibility"
 	GitHubForkRepository           Op = "read_fork_repository"
 	GitHubCacheStore               Op = "store_github_response"
+	GitHubRoleFile                 Op = "read_repository_role_file"
 	ReviewsAtCompletion            Op = "reviews_at_completion"
 )
 
@@ -257,6 +258,9 @@ var githubRows = [...]ruleRow[githubAnswer]{
 	// The relay cache of `legion gh` stores an answer only on a 200. The rules
 	// read the status alone; the caller reads the answer's cache headers.
 	{GitHubCacheStore, Log, []rule[githubAnswer]{githubOK, {input: "other answer", class: Transient}}},
+	// A repository's role file at a commit: a 404 is no file. Any other failure falls back to the
+	// last good copy, and nobody is told.
+	{GitHubRoleFile, Log, githubHTTPRules(githubMissing)},
 	// A failed review read never refuses the completion.
 	{ReviewsAtCompletion, Architect, []rule[githubAnswer]{githubRate, github2xx, githubUnread}},
 }

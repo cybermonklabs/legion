@@ -97,7 +97,7 @@ func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 			// From reads as an ancestor of To, so the rev-list of the range runs, at an option-like
 			// base.
 			git.plant(t, plantedAnswer{pattern: "merge-base\x1f--is-ancestor"})
-			_, _, _ = r.forwardMergeOnly(t.Context(), "", planted2, ForwardMergePair{From: planted, To: other})
+			_, _ = r.forwardMergeOnly(t.Context(), "", planted2, ForwardMergePair{From: planted, To: other})
 			afterMarker(t, git.calls(t), "rev-list", planted, planted2)
 		}},
 		{"gitrepo.go/forwardMergeOnly/rev-list of what To adds", func(t *testing.T) {
@@ -109,7 +109,7 @@ func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 				plantedAnswer{pattern: "merge-base\x1f--is-ancestor"},
 				plantedAnswer{pattern: "rev-list\x1f--no-commit-header", stdout: other + " " + sha + " " + sha + " " + other + "\n"},
 			)
-			_, _, _ = r.forwardMergeOnly(t.Context(), "", planted2, ForwardMergePair{From: sha, To: planted})
+			_, _ = r.forwardMergeOnly(t.Context(), "", planted2, ForwardMergePair{From: sha, To: planted})
 			// The range's rev-list carries To and the base too, and has a row of its own.
 			calls := slices.DeleteFunc(git.calls(t), func(args []string) bool { return slices.Contains(args, "--no-commit-header") })
 			afterMarker(t, calls, "rev-list", planted, planted2)
@@ -125,7 +125,7 @@ func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 				plantedAnswer{pattern: "rev-list\x1f--no-commit-header", stdout: other + " " + sha + " " + planted + " " + planted2 + "\n"},
 				plantedAnswer{pattern: "rev-list"},
 			)
-			_, _, _ = r.forwardMergeOnly(t.Context(), "", sha, ForwardMergePair{From: sha, To: other})
+			_, _ = r.forwardMergeOnly(t.Context(), "", sha, ForwardMergePair{From: sha, To: other})
 			afterMarker(t, git.calls(t), "merge-tree", planted, planted2)
 		}},
 		{"gitrepo.go/writeRollUp/pack-objects", func(t *testing.T) {

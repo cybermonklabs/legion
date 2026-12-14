@@ -22,11 +22,17 @@ import { TIMING_MARK } from "../lib/timing-contract";
 import { commentThreadPage } from "./comment-fixture";
 import { fakeDocumentRuntime } from "./document-runtime";
 import { realClock } from "./fake-clock";
-import { elementPaint, elementTimingObserver, spyOnRum } from "./first-screen-timing";
+import {
+  elementPaint,
+  elementTimingObserver,
+  observeWithListeners,
+  spyOnRum,
+} from "./first-screen-timing";
 import { type GraphNode, graphNode } from "./graph-fixture";
 import { answerIssuePageReads } from "./issue-page-reads";
 import { installFakeLiveSockets } from "./live-socket-harness";
 import { messageCorrectionFields } from "./message-fixture";
+import { answerRegistry } from "./registry-states";
 import { answerAgentStates } from "./send-answers";
 // The live view's page, the issue page and the margin are lazy parts of the shell. They load with
 // the file, so no row waits for their first compile or sees it land outside `act`.
@@ -184,7 +190,7 @@ async function onTimedShell(
   const liveViewsReport = window.__dispatchLiveViews;
   const sockets = installFakeLiveSockets();
   const spies: { mockRestore: () => void }[] = [];
-  const listeners: Parameters<typeof window.addEventListener>[] = [];
+  let removeListeners: (() => void) | undefined;
   let queryClient: QueryClient | undefined;
 
   jest.useFakeTimers();
@@ -200,7 +206,7 @@ async function onTimedShell(
       spyOn(api, "getMyAgentState").mockResolvedValue({}),
       spyOn(api, "getMyState").mockResolvedValue({}),
       spyOn(api, "listAgentMessages").mockResolvedValue(conversation),
-      spyOn(api, "listAgents").mockResolvedValue([...(held.agents ?? [agent])]),
+      ...Object.values(answerRegistry([...(held.agents ?? [agent])])),
       spyOn(api, "listIssues").mockResolvedValue([]),
       spyOn(api, "listMyReplies").mockImplementation(async (query) => ({
         as_of: "2026-10-12T00:00:00Z",
@@ -262,18 +268,7 @@ async function onTimedShell(
     );
     history.replaceState(null, "", at);
 
-    const addListener = window.addEventListener.bind(window);
-    const listen = spyOn(window, "addEventListener").mockImplementation(
-      (...args: Parameters<typeof window.addEventListener>) => {
-        listeners.push(args);
-        addListener(...args);
-      }
-    );
-    try {
-      observeBrowserTimings();
-    } finally {
-      listen.mockRestore();
-    }
+    removeListeners = observeWithListeners(observeBrowserTimings);
 
     queryClient = new QueryClient({
       defaultOptions: { queries: { gcTime: 0, retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -317,7 +312,7 @@ async function onTimedShell(
     cleanup();
     if (queryClient !== undefined) liveSocketFor(queryClient).close();
     identifyBrowserUser(undefined);
-    for (const args of listeners) window.removeEventListener(...args);
+    removeListeners?.();
     realClock();
     for (const spy of spies.splice(0)) spy.mockRestore();
     sockets.restore();
@@ -562,12 +557,12 @@ test("on today's page an item's link under another issue's key, its read answeri
   );
 });
 
-test("a load of the old Replies address times the Inbox's Reply rows from the load", async () => {
+test("a load of the old Replies address times the Inbox's Comment and Message rows from the load", async () => {
   await onTimedShell(
     "/replies",
     async ({ mark, paint, startView }) => {
       const content = await inboxContent();
-      expect(`${location.pathname}${location.search}`).toBe("/?type=reply");
+      expect(`${location.pathname}${location.search}`).toBe("/?type=comment%2Cmessage");
       expect(startView).toHaveBeenLastCalledWith("/");
       expect(firstScreenMarks(mark)).toEqual([]);
 

@@ -24,7 +24,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     It builds the editor a batch of top-level blocks at a time through `./progressive-build`: `constructProofEditor` builds it hidden and empty, its construction's `bind` fills it, `createProofEditor` runs the two back to back, and the options and handle members that build needs (`beforeBuild`, `betweenBatches`, `onBatch`, `reveal`) are new; the peer cursors go in a task of their own once the binding has adopted the build.
     Right after the view exists it puts the editable in the box of `./view-container` (`keepTheEditableInItsBox`), so a change of the plugin set leaves the editable, and the reader's focus, where they are.
 
-8. `src/lib.ts` installs `trailingNewlineInputPlugin` from `./trailing-newline-input`.
+8. `src/lib.ts` installs `trailingNewlineInputPlugin` from `./trailing-newline-input`, with a comment naming the typing it takes from the browser.
 
 9. `src/lib.ts` installs `recordMarkHistoryPlugin` from `./record-mark-history`.
 
@@ -64,7 +64,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 22. `src/lib-remark-directive-plugin.ts` registers `directiveContainerSyntax` from `./directive-container` in place of micromark-extension-directive's flow container; `containerDirectiveSyntax`, that package's import and the `micromark-util-types` import it needed are gone, and the plugin's doc comment says which construct it registers.
 
-23. `src/block-schema.ts`'s default mode refuses a `:::name{...}` paragraph line standing inside `maxDirectiveNesting` directives (imported from `./directive-container`), an opener the tokenizer left as text: `rejectUnsupportedDirectiveSyntax` counts the `containerDirective` nodes around each paragraph, and `unsupportedDirectiveReason` takes that count.
+23. `src/block-schema.ts`'s default mode refuses a `:::name{...}` paragraph line standing inside `maxDirectiveNesting` directives (imported from `./directive-container`), an opener the tokenizer left as text: `unsupportedDirectiveReason` takes the count of `containerDirective` nodes around the line, which the walk that `rejectUnsupportedDirectiveSyntax` calls (75) counts for each paragraph.
 
 24. `src/directive-factories.ts` joins micromark-extension-directive 4.0.0's `lib/factory-name.js`, `lib/factory-label.js` and `lib/factory-attributes.js` into one module, in that order, each after a comment naming its file, under the package's MIT notice, with the three files' imports in one block at the top and each JSDoc `@import` an `import type`.
 
@@ -80,7 +80,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 27. The manifest's `since` and `creatable_since`, read by `src/block-schema.ts`, `src/typed-block-commands.ts` and `src/lib.ts`.
     The `BlockSchema` types name the manifest's nodes and marks and each element's numbers.
     A block the editor makes takes no default of an attribute the editor may not create yet (`typedBlockSpec`'s `version`).
-    Such an attribute holds `null`, which y-prosemirror leaves out of the element it writes, where `undefined` would be written as a key with no value, and so does a staged attribute (one whose `creatable_since` is above its `since`) with no default once the editor may create it, so that a build which does not read it is given no key for it (`writtenDefault`, read by `schemaAttrs` and `directiveAttrs`).
+    Such an attribute holds `null`, which y-prosemirror leaves out of the element it writes, where `undefined` would be written as a key with no value, and so does an attribute with no default that manifest version 6 or a later one added (`absentAsNullSince`), staged (its `creatable_since` above its `since`) or read and created from one version, once the editor may create it, so that a build which does not read it is given no key for it (`writtenDefault`, read by `schemaAttrs` and `directiveAttrs`).
+    An attribute with no default introduced below version 6 keeps its unset key.
     The markdown a block writes leaves out an attribute that holds `null` (`markdownAttrs`).
     The commands offer, insert, retype into and write only the typed blocks, attributes and enum values the editor may create (`creatable`, `creatableValue`).
     `src/lib.ts`'s `installCreationGate` makes a markdown parse through `parserCtx` (a text/plain paste, a suggestion's accept) and an editable editor's `setMarkdown` throw for content holding a node, mark, typed block, attribute or enum value the editor may not create yet (`assertCreatable`), and puts `creatableDomParser` in `schema.cached`, so an HTML paste or drop reads no such node or mark, and `parsedDomAttrs` reads no typed block's section holding such an attribute or value.
@@ -224,14 +225,17 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 68. `src/lib.ts` installs `sublistOnMarkerLineSchema` from `./empty-list-paragraph` right after the block-id plugins, and `src/lib-headless.ts` gets it right after the block-id schemas through `createProofSchema` (`./proof-schema.ts`).
     `sublistOnMarkerLineSchema` keeps block ids and writes a list item that opens with an empty paragraph and holds a heading or a sublist next without that paragraph, so the heading or the sublist's first line goes on the item's marker line, as the Go renderer writes it.
     It does so for a heading of any level, and for a sublist only where that line can interrupt a paragraph: the sublist is a bullet list or an ordered list starting at 1, and the first line of its first item holds more than list markers.
-    It writes a task whose first child is an empty paragraph and whose second child is a bullet list, an ordered list or a heading as a plain item, which that rule then takes as any other item: a task's box cannot stand before a line break, no Markdown reads an empty task back as a task, and the Go renderer writes an empty task as a plain empty item and refuses one that holds more.
+    It writes a task that holds another block after a first paragraph written as nothing as a plain item, whatever that block is, which the rules here then take as any other item: a task's box cannot stand before a line break, no Markdown reads an empty task back as a task, and the Go renderer writes a task whose first paragraph is empty as a plain item, whatever follows that paragraph.
     It writes every other task as the preset writes it.
-    It also writes a spread first sub-item that stands right after a paragraph of words and holds an empty paragraph and then a block other than a paragraph or a list, and that is not a task, without that paragraph, so the block's first line goes on the sub-item's marker line, as the Go renderer writes it.
-    Otherwise remark would write the empty paragraph as nothing, which leaves the marker alone on its line, and put a blank line after it.
-    CommonMark lets an item begin with at most one blank line, and the bare marker's line is that one, so the blank line after it ends the item at its marker and the block reads back outside it.
-    Both files also give their markdown writer that module's `nonInterruptingSublistJoin` as a `join` rule beside its `handlers`: `src/lib.ts` in `remarkStringifyOptionsCtx`, `src/lib-headless.ts` in `serializeProcessor`'s remark-stringify options.
-    It writes one blank line after a list item's paragraph that holds text, when the block right after that paragraph is a list that cannot interrupt it: an ordered list starting at a number other than 1, or a list whose first item still opens with an empty paragraph followed by nothing, by a list, or, in an item that is not a task, by any block but a paragraph (an item that `sublistOnMarkerLineSchema` writes on its marker's line reaches remark without that paragraph).
-    The block before the list must be that paragraph itself, not a list or a quote that ends in one, which the Go renderer's `blockEndsInParagraph` also takes.
+    It also writes a spread first sub-item that stands right after a paragraph of words and holds an empty paragraph and then a block other than a paragraph or a list, without that paragraph, so the block's first line goes on the sub-item's marker line, as the Go renderer writes it, and stays right after the words.
+    It writes the first item of a list that stands right after a table in a tight list item, where that item opens with an empty paragraph and then another block, without that paragraph too (`opensListRightAfterTable`), so that no marker stands alone on the line right after the table's last row, which Go's reader would take as a row of the table.
+    Both files take their Markdown writer's handlers and `join` rules from `./markdown-writer-options` (74), which includes `nonInterruptingSublistJoin`.
+    It changes the lines between a list item's blocks in five places.
+    It writes no blank line after an item's empty first paragraph, before any block: that paragraph is written as nothing, the marker stands alone on its line, and CommonMark lets an item begin with at most one blank line, so a blank line there would end the item at its marker and every later block would read back outside it.
+    It writes one blank line between a quote or a list that ends in a paragraph holding text and a block that cannot open on the line after it, and between two quotes, so that block does not read back as a lazy line of that paragraph or as more of the quote.
+    It writes no blank line between a list that ends in an empty item, written as its marker alone, and the next block of the item that holds the list, as the Go renderer's `blanksAfterList` gives: goldmark, whose block parser Go's reader keeps, ends the item at a blank line after an empty item inside it, so Go's reader refuses that Markdown, while on the next line every block opens as the item's next block, since the list ends in no paragraph.
+    It writes one blank line between a table and a block whose first line would read as one more row of it: a paragraph, another table, a heading written setext, an ordered list starting at a number other than 1, and a list whose first item holds only an empty paragraph, as the Go renderer's `continuesTable` gives.
+    It writes one blank line after a list item's paragraph that holds text, when the block right after that paragraph is a list that cannot interrupt it: an ordered list starting at a number other than 1, or a list whose first item still opens with an empty paragraph followed by nothing or by any block (an item that `sublistOnMarkerLineSchema` writes on its marker's line reaches remark without that paragraph).
     The blank line makes the sublist read back as a list and not as more of the paragraph.
 
 69. `src/lib.ts` installs `codeHighlightingPlugin` from `./code-highlighting-plugin`, passes the host's optional `highlightCode`, and re-exports only the `CodeHighlighter` and `CodeToken` types from `./code-highlighting`.
@@ -248,20 +252,17 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 73. `src/dispatch-action-bar.ts` offers Define beside Comment, Suggest and Ask where the host passes `onDefine`, on every access and only for a selection that holds text: it writes no mark, calls `onDefine` through `ActionBarController.act` and keeps the bar hidden over that selection until it changes, while on a view only read its `mousedown` listener on the editable takes a press inside that selection as a press on words (`pressOnDefinedWords` from `./define-press`); `positionBar` keeps the bar inside the editor's own column where it fits there; and its exported `defineSelection`, which `src/lib.ts` exposes on the handle beside its `onDefine` option, reads the page's selection first (`selectionToDefine` from `./define-press`) and takes the same path, with `tests/define-selection.test.ts` holding both.
 
-74. `src/lib.ts` and `src/lib-headless.ts` import `hardBreakHandlers` from `./hard-break-before-html` and spread it in their markdown writer's `handlers`, as its `root`, `break` and `html` handlers, beside `proofMark` and `dispatchMark`, with a comment naming the module: `src/lib.ts` in `remarkStringifyOptionsCtx`, `src/lib-headless.ts` in `serializeProcessor`'s remark-stringify options.
-    In a paragraph outside a table cell, and in a heading of level 1 or 2, which remark writes setext, its lines as a paragraph's, they write a hard break that stands right before inline HTML as the Go renderer writes it: a backslash, a line ending, then the HTML, four spaces past the paragraph's content where either reader opens a block of HTML at the start of the line (micromark, or goldmark's block parser, which Go's reader keeps).
-    In a heading of level 3 to 6 and in a table cell, where the default writes a hard break as a space, both handlers write a break before inline HTML, and the HTML, as the defaults do.
-    After text that ends in a backslash, where the default writes a hard break with a line ending, they write two spaces in place of its backslash, as the Go renderer writes it.
+74. `src/lib.ts` and `src/lib-headless.ts` import `markdownWriterOptions` from `./markdown-writer-options`, with a comment naming the module, in place of their own handler and join lists and the imports those lists used.
+    `src/lib.ts` gives it to `ctx.update(remarkStringifyOptionsCtx, …)`; `src/lib-headless.ts` gives its answer to remark-stringify in `serializeProcessor`.
+    It preserves the writer's other options and handlers, adds `proofMark`, whose handler is `proofMarkHandler` from `./proof-mark-writer` (80), and `dispatchMark`, `hardBreakHandlers` (`root`, `break`, `html`), `autolinkHandlers` (`link`, 83) and `nonInterruptingSublistJoin` (68), uses the standard strong and emphasis handlers for marks of spaces or tabs alone and for word marks whose selected delimiter needs flanking encoding in a run containing such a mark, and wraps GFM's delete handler for space-only marks alone.
+    The shared writer's behavior is described in `src/markdown-writer-options.ts`.
 
 75. A paragraph's lines, a task item's first paragraph, and source lines.
-    `src/block-schema.ts`'s `rejectUnsupportedDirectiveSyntax` keeps an `ancestors` stack of the nodes around each paragraph.
-    It builds the document's LF view once per call with `lineFeedText` from `./line-feeds`, Legion's own module.
-    Beside it, once per call too, it makes the view's paragraph line reader with `paragraphLineReader` from `./paragraph-lines`, Legion's own module, from the view and `unsupportedDirectiveReason` itself.
-    For each paragraph it calls that reader once, with the paragraph's start and end offsets in the tree, the ancestors, whether the paragraph opens with a checkbox and the count of directives around it.
-    That call judges the paragraph's lines as the document service reads them and gives the first it refuses, in document order: that line's offset in the view and its reason, or nothing.
-    Where it gives a line, the copy throws an error whose message is `line <n>: ` then the reason, where n is the line that `lineNumber` from `./line-feeds` gives for that offset.
-    It calls `lineNumber` only when throwing, so the reported line does not depend on the task extension's line number and costs one document-prefix scan at most.
-    `MarkdownNode` carries a list item's `checked`, by which `reject` finds a task item's first paragraph, the one paragraph it marks as opening with a checkbox.
+    `src/block-schema.ts`'s `rejectUnsupportedDirectiveSyntax` calls `firstRefusedParagraphLine` from `./paragraph-lines`, Legion's own module, once, with the tree, the markdown it was given and `unsupportedDirectiveReason`, and with no filter of reasons.
+    That function walks the tree in document order and judges each paragraph's lines as the document service reads them, given the nodes around the paragraph, the count of directives around it and whether the paragraph opens with a checkbox.
+    It gives the first line it refuses as the message `line <n>: ` then the reason, or nothing.
+    n is that line's number in the document's LF view, counted from the line's offset rather than from the tree's line numbers, which the task extension can leave stale.
+    Where it gives a message, the copy throws an error with that message.
 
 76. `src/block-schema.ts` exports `unsupportedDirectiveReason`, the refusal of a paragraph line that `rejectUnsupportedDirectiveSyntax` throws, so that the Markdown writer's escape (`./directive-like-lines`, Legion's own) decides which lines a reader refuses through the reader's own grammar, at no directive around a line.
 
@@ -279,7 +280,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     Right after `liveTableCellSchemas` it installs that module's `noneInHeaderCells`, with a comment saying why: a header cell over a body cell a change makes or replaces stores `"none"` too, so an editor of an earlier release, which reads a cell with no alignment as `"left"`, reads the column as this one does.
 
 80. Text under a mark span takes the Markdown writer's own escapes, through legion's own `./proof-mark-writer`.
-    `src/lib.ts` and `src/lib-headless.ts` import `proofMarkHandler` from `./proof-mark-writer` in place of the fork's `proof-sdk-upstream/src/formats/remark-proof-marks`, with a comment naming `./proof-mark-writer.ts` above each writer's `proofMark` and `dispatchMark` handlers.
+    Both writers take `proofMarkHandler` from `./proof-mark-writer`, in place of the fork's `proof-sdk-upstream/src/formats/remark-proof-marks`, through `markdownWriterOptions` (74): `./markdown-writer-options` imports it, with a comment naming `./proof-mark-writer.ts` above its `proofMark` entry, and `src/lib.ts` and `src/lib-headless.ts` import neither the fork's handler nor this one themselves.
     `src/dispatch-marks.ts` imports `writeSpanMark` and `spanMarkPeek` from `./proof-mark-writer` and the `State` and `Info` types from `mdast-util-to-markdown`; its `dispatchMarkHandler`'s doc comment names `./proof-mark-writer` as the module of the `proofMarkHandler` registered beside it, and the handler names its `state` and `info` parameters with those types, writes an ask through `writeSpanMark` when the writer passes them, with a comment naming `./proof-mark-writer.ts`, and takes `spanMarkPeek` as its `peek`.
     Called without the writer's state, it answers `renderDispatchMarkNode` as before, so the inline renderer's call of the fork's `proofMarkHandler`, which passes no state, still works.
     `src/dispatch-marks.ts` drops the fork's comment above that call, the inline renderer's `proofMark` case, which said a Proof mark inside an ask is written through the fork's `proofMarkHandler`, and that an ask inside a Proof mark loses its span for want of an edit of the fork's own renderer.
@@ -289,6 +290,22 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     An inner emphasis or strong does not change the character after the span: the writer's own phrasing drops its request to encode the character after it, which follows the closing tag.
     `spanMarkPeek` answers a span's first character, `<`, so the writer does not write a nested span again to peek at it.
     `proofMarkHandler` writes an ask inside a Proof mark as the ask's words alone, without its span, as the fork's inline renderer writes it.
+
+81. The selection bar's frame read.
+    `src/dispatch-action-bar.ts` imports `createFrameRead` from legion's own `./frame-read` and schedules one position read in the next animation frame instead of reading coordinates inside each `update`.
+    The read takes the current view and range, skips a hidden or destroyed bar, a touch selection or an invalid range, and reuses no coordinates from earlier frames.
+    `hideBar` and `destroy` cancel a pending read; the scroll and resize handlers keep their own reads.
+    `src/tests/dispatch-action-bar-position.test.ts` holds and runs the frame callbacks to check coalescing, the current view and range, fresh coordinates, cancellation and invalid ranges.
+    Its cancellation row hides the bar by turning the view read-only with `'read'` access, so the range stays valid and a late callback meets the check for a hidden bar.
+    Its existing fine-pointer, two-editor selectionchange and mouse-overrides-coarse rows run the frame before reading the position.
+    The fine-pointer row's name, "fine-pointer selections still appear immediately above their selection", becomes "fine-pointer selections show immediately and are positioned above their selection in the next frame", since the position now comes in the next frame.
+
+82. `src/lib.ts` takes `scrollerLabels` (`ScrollerLabels`, re-exported from `./scroller-names`), passes it to `mermaidCodeBlockPlugin`, and installs `scrollerNamesPlugin(opts.scrollerLabels)` so overflowing Mermaid previews, code blocks and tables carry the host's accessible names.
+
+83. Both copied entries receive `autolinkHandlers` through the shared writer options (74), which import it from `./autolink-address`, legion's own, and spread it in `handlers` right after `hardBreakHandlers`, as the `link` handler, with a comment naming the module.
+    A link that mdast-util-to-markdown's own handler writes as an autolink is written `<`, its address and `>`, with no backslash escape, since neither reader reads one inside `<…>`.
+    In a table cell, one whose address holds `|` is written in upstream's bracketed form, where the pipe is escaped, as the Go renderer writes it.
+    Upstream's handler writes every link and decides which are autolinks; each writer's own `text` handler writes the text of every other link.
 
 ## The two micromark copies
 

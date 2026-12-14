@@ -267,13 +267,19 @@ func exemptBoundaryPackage(path string) bool {
 // Exempt only these audited functions, and only for those three errnos.
 // ESRCH and ECHILD are process-only even in an exempt function.
 var fileErrnoFunctions = map[string]string{
+	daemonModule + "/cmd/legion.deniedRead":                           "read faccessat's answer for a path the pane user may not read",
 	daemonModule + "/cmd/legion.openSessionFileBeneath":               "open a session file on the tree volume",
 	daemonModule + "/cmd/legion.wrapperStartFailure":                  "report a missing executable or interpreter from exec",
 	daemonModule + "/internal/launcher.prepareRoleNamespace":          "open the optional test database log",
 	daemonModule + "/internal/launcher.mountPointBeneath":             "make a missing file or directory for a mount point",
 	"(*" + daemonModule + "/internal/launcher.treeRemoval).remove":    "unlink or reopen a volume entry that may already be gone",
 	"(*" + daemonModule + "/internal/launcher.treeRemoval).removeDir": "unlink a directory that may already be gone",
-	daemonModule + "/internal/rolefile.removeAt":                      "unlink an entry or try removing it as a directory",
+	daemonModule + "/internal/paneuser.cloneBelow":                    "stat a state-directory clone's .git with no link followed",
+	daemonModule + "/internal/paneuser.directoryBelow":                "stat a state-directory entry removed since its directory was read",
+	daemonModule + "/internal/paneuser.makeDirOnce":                   "stat a directory's name before making it",
+	daemonModule + "/internal/paneuser.renameNoFollow":                "stat a name before a rename replaces it",
+	daemonModule + "/internal/paneuser.renameUnlessThere":             "stat a rename's destination before taking it",
+	"(*" + daemonModule + "/internal/rolefile.walk).removeAt":         "unlink an entry or try removing it as a directory",
 	daemonModule + "/internal/workspace.removeCheckoutMarker":         "unlink an optional checkout marker",
 }
 

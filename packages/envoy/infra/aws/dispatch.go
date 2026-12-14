@@ -83,6 +83,9 @@ type DispatchArgs struct {
 
 	ClusterArn pulumi.StringInput `pulumi:"clusterArn,optional"`
 
+	// EcsExec enables ECS Exec and its task-role policy.
+	EcsExec bool `pulumi:"ecsExec,optional"`
+
 	// Database: a server the operator runs, in which the bootstrap makes Dispatch's database and
 	// login; unset, the component makes an Aurora PostgreSQL Serverless v2 cluster.
 	ExistingDatabaseServer *DispatchDatabaseServerArgs `pulumi:"existingDatabaseServer,optional"`
@@ -90,6 +93,10 @@ type DispatchArgs struct {
 	DatabaseUser           string                      `pulumi:"databaseUser,optional"` // unset: dispatch
 	DatabaseMinCapacity    *float64                    `pulumi:"databaseMinCapacity,optional"`
 	DatabaseMaxCapacity    *float64                    `pulumi:"databaseMaxCapacity,optional"`
+	// DatabaseTls verifies RDS endpoints by default; require keeps encrypted, unverified connections.
+	DatabaseTls string `pulumi:"databaseTls,optional"`
+	// DatabaseMasterSecretProtection selects key-and-policy (default), policy, or none.
+	DatabaseMasterSecretProtection string `pulumi:"databaseMasterSecretProtection,optional"`
 
 	// The way in: exactly one.
 	Listener *DispatchListenerArgs `pulumi:"listener,optional"`
@@ -115,12 +122,11 @@ type DispatchArgs struct {
 	// The description of the task's security group; unset, a Legion sentence. EC2 replaces a group
 	// whose description changes, so an adopted deployment passes its own.
 	TaskSecurityGroupDescription string `pulumi:"taskSecurityGroupDescription,optional"`
-	CensusReportOnly             bool   `pulumi:"censusReportOnly,optional"`
-	// StartService (unset: true) registers Dispatch's service, its pre-deploy census and the
-	// backup's first run. False holds exactly those back, with the start command and the alarms on
-	// the service, and registers everything else, the sign-in client included: a deployment whose
-	// secrets the operator has not seeded yet, whose tasks would fail to start, applies once with
-	// it false, seeds them, and applies again with it true.
+	// StartService (unset: true) registers Dispatch's service and the backup's first run. False holds
+	// exactly those back, with the start command and the alarms on the service, and registers
+	// everything else, the sign-in client included: a deployment whose secrets the operator has not
+	// seeded yet, whose tasks would fail to start, applies once with it false, seeds them, and applies
+	// again with it true.
 	StartService *bool `pulumi:"startService,optional"`
 }
 
@@ -220,7 +226,6 @@ type Dispatch struct {
 	Url                          pulumi.StringOutput      `pulumi:"url"`
 	Image                        pulumi.StringOutput      `pulumi:"image"`
 	ServiceName                  pulumi.StringOutput      `pulumi:"serviceName"`
-	CensusReport                 pulumi.StringOutput      `pulumi:"censusReport"`
 	ClusterArn                   pulumi.StringOutput      `pulumi:"clusterArn"`
 	VpcId                        pulumi.StringOutput      `pulumi:"vpcId"`
 	SubnetIds                    pulumi.StringArrayOutput `pulumi:"subnetIds"`
@@ -284,6 +289,16 @@ var (
 func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) {
 	if err := seededPlainInput(*args); err != nil {
 		return dispatchSettings{}, err
+	}
+	if args.DatabaseTls != "" && args.DatabaseTls != "verify" && args.DatabaseTls != "require" {
+		return dispatchSettings{}, core.InputErrorf("databaseTls", "databaseTls must be verify or require")
+	}
+	if args.DatabaseMasterSecretProtection != "" && args.DatabaseMasterSecretProtection != "key-and-policy" &&
+		args.DatabaseMasterSecretProtection != "policy" && args.DatabaseMasterSecretProtection != "none" {
+		return dispatchSettings{}, core.InputErrorf("databaseMasterSecretProtection", "databaseMasterSecretProtection must be key-and-policy, policy, or none")
+	}
+	if args.ExistingDatabaseServer != nil && args.DatabaseMasterSecretProtection != "" {
+		return dispatchSettings{}, core.InputErrorf("databaseMasterSecretProtection", "databaseMasterSecretProtection applies only to a database the component makes")
 	}
 	if !dispatchImageShape.MatchString(args.Image) {
 		return dispatchSettings{}, core.InputErrorf("image", "image %q is not an image by digest, <repository>@sha256:<64 hex>: a tag can move under a running Dispatch", args.Image)
@@ -503,11 +518,10 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 	// outputs: an optional output of a component plans as not known until apply under preview,
 	// which a consumer exporting it would see as a change on every preview.
 	held := pulumi.String("").ToStringOutput()
-	comp.ServiceName, comp.CensusReport = held, held
+	comp.ServiceName = held
 	comp.BackupTaskDefinitionArn, comp.BackupLogGroupName, comp.BackupAlarmName = held, held, held
 	if s.startService {
 		comp.ServiceName = b.service.Name
-		comp.CensusReport = b.census.Stdout
 		comp.BackupTaskDefinitionArn = b.backupTask.Arn
 		comp.BackupLogGroupName = b.backupLogs.Name
 		comp.BackupAlarmName = b.backupAlarm.Name

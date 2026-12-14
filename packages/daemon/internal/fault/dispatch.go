@@ -42,6 +42,7 @@ const (
 	DispatchClaimHeld       Op = "read_claim_holder"
 	DispatchClaimContended  Op = "read_claim_contention"
 	DispatchAdmissionBlocks Op = "read_admission_blocks"
+	DispatchKeyReused       Op = "read_key_reused"
 )
 
 const DispatchChildStatusRefusal Op = "read_child_status_refusal"
@@ -54,6 +55,12 @@ type dispatchAnswer interface {
 
 type dispatchNoAnswer interface {
 	DispatchNoAnswer()
+}
+
+// dispatchKeyedAnswer names the keyed layer's codes from the client's generated constants
+// (DispatchKeyedCodes), so the write rules can read them with no copy of their spellings.
+type dispatchKeyedAnswer interface {
+	DispatchKeyedCodes() DispatchKeyedCodes
 }
 
 // DispatchIssueChanged identifies a conditional status write whose issue
@@ -119,6 +126,7 @@ const (
 	DispatchClaimHeldCode        = "claim_held"
 	DispatchClaimContendedResult = "claim_contended"
 	DispatchLeftOutOfListing     = "left_out_of_listing"
+	DispatchKeyReusedCode        = "key_reused"
 )
 
 func DispatchAccepted(status int) bool { return accepted(status) }
@@ -193,6 +201,7 @@ type dispatchInput struct {
 	status        int
 	code, message string
 	tls, noAnswer bool
+	keys          DispatchKeyedCodes
 }
 
 func (a dispatchInput) missingIssue() bool {
@@ -362,6 +371,14 @@ var dispatchRows = [...]ruleRow[dispatchInput]{
 		{input: "200", matches: func(a dispatchInput) bool { return a.status == http.StatusOK }},
 		dispatchOther,
 	}},
+	// A keyed message post Dispatch refused under KEY_REUSED: an earlier attempt under the key may
+	// have posted before the body changed, so the caller reads its marker again rather than drop it.
+	{DispatchKeyReused, Log, []rule[dispatchInput]{
+		{input: "KEY_REUSED", class: Transient, code: DispatchKeyReusedCode, matches: func(a dispatchInput) bool {
+			return a.code != "" && a.code == a.keys.Reused
+		}},
+		dispatchUnrecognized,
+	}},
 }
 
 // Dispatch sorts the same refusal differently for each operation. In
@@ -379,6 +396,9 @@ func Dispatch(op Op, err error) *Error {
 			input.noAnswer = true
 		} else if errors.As(err, &answer) {
 			input.status, input.code, input.message = answer.DispatchResponse()
+			if keyed, ok := answer.(dispatchKeyedAnswer); ok {
+				input.keys = keyed.DispatchKeyedCodes()
+			}
 		} else {
 			return Unknown(DispatchBoundary, op, err)
 		}
@@ -406,12 +426,15 @@ func dispatchTLSFailure(err error) bool {
 // A 401/403 says nothing about the write: an operator can restore the token.
 // A codeless 4xx is from whatever stands in front of Dispatch. ISSUE_CHANGED
 // and PARENT_CONTENDED applied nothing, and retry after a fresh read or once
-// concurrent reparents stop. Unknown-field refusals for labels_add or
-// expected_sequence let either side deploy first.
+// concurrent reparents stop. KEY_IN_FLIGHT is the key's first request still
+// running, and KEY_COMMITTED an outcome the write's own contract reads, not a
+// refusal. Unknown-field refusals for labels_add or expected_sequence let
+// either side deploy first.
 func dispatchWriteFinal(a dispatchInput) bool {
 	return !(a.code == DispatchIssueChanged || a.code == "" || a.status < http.StatusBadRequest || httpoutage.Is(a.status) ||
 		a.status == http.StatusUnauthorized || a.status == http.StatusForbidden ||
 		a.status == http.StatusConflict && a.code == DispatchParentContended ||
+		a.status == http.StatusConflict && (a.code == a.keys.InFlight || a.code == a.keys.Committed) ||
 		a.status == http.StatusBadRequest && a.code == DispatchInvalidJSON &&
 			(strings.Contains(a.message, `unknown field "labels_add"`) || strings.Contains(a.message, `unknown field "expected_sequence"`)))
 }

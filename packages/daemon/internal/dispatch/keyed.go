@@ -51,6 +51,18 @@ const (
 	Committed Verdict = Verdict(fault.DispatchKeyCommitted)
 )
 
+// keyedCodes is the keyed layer's codes as packages/contracts generates them, handed to the
+// Dispatch policy (fault.DispatchKeyedCodes), which keeps no copy of their spellings.
+var keyedCodes = fault.DispatchKeyedCodes{
+	Reused:    IdempotencyKeyReused,
+	InFlight:  IdempotencyKeyInFlight,
+	Committed: IdempotencyKeyCommitted,
+}
+
+// DispatchKeyedCodes names the keyed layer's codes to the Dispatch policy, whose write rules read
+// a KEY_IN_FLIGHT or KEY_COMMITTED answer as no refusal (fault.Dispatch).
+func (e *Error) DispatchKeyedCodes() fault.DispatchKeyedCodes { return keyedCodes }
+
 // KeyedVerdict reads the answer to a keyed write as the agents' client reads one
 // (packages/envoy-client/src/dispatch-http.ts, answerEvent), for the answers a daemon write can
 // meet: status is the answer's HTTP status, 0 where no answer came back; code its error code;
@@ -59,11 +71,7 @@ const (
 // key back, so an answer that names none, or another request's, is no verdict of it, whatever its
 // status says: a layer before the claim answered it, or a build without the keyed layer.
 func KeyedVerdict(status int, code string, echoed, replayed bool) Verdict {
-	return Verdict(fault.DispatchKeyedAnswer(status, code, echoed, replayed, fault.DispatchKeyedCodes{
-		Reused:    IdempotencyKeyReused,
-		InFlight:  IdempotencyKeyInFlight,
-		Committed: IdempotencyKeyCommitted,
-	}))
+	return Verdict(fault.DispatchKeyedAnswer(status, code, echoed, replayed, keyedCodes))
 }
 
 // VerdictOf is the verdict of err, the error a keyed write answered (HTTPClient.SetAcceptanceStatus):

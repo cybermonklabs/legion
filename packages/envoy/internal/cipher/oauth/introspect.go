@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"authelia.com/provider/oauth2"
 
@@ -62,7 +63,49 @@ import (
 // reads it live only while its own row, the launcher credential it names and the machine login's
 // token it was traded from are (oauthstore.Store.GetAccessTokenSession), so a revoke or a retire
 // any broker build made ends it, and the library then reports it inactive.
+//
+// Every active answer, a held one included, says how long it holds (ValidFor, validFor), counted
+// on the broker's clock once the token's checks and the hold's are done, so the not-held deadline
+// the hold answered bounds it: at most oauthwire.MaxValidFor, no later than a second before the
+// token expires or than that deadline, rounded down, and 0 for an answer that names no expiry. A
+// hold revokes nothing, so a held answer is counted as any other. An answer that is not active,
+// and a failure, carry none.
 func (p *Provider) Introspect(ctx context.Context, token string) (oauthwire.Introspection, error) {
+	answer, err := p.introspect(ctx, token)
+	if err != nil || !answer.Active {
+		return answer, err
+	}
+	answer.ValidFor = new(validFor(answer, time.Now()))
+	return answer, nil
+}
+
+// validForSkew is the margin a live answer keeps under its token's expiry: it holds until one
+// second before the token expires and no later.
+const validForSkew = time.Second
+
+// validFor is how long answer, an active answer every check has passed, holds from now, in whole
+// seconds: until the soonest of oauthwire.MaxValidFor from now, validForSkew before the token's
+// expiry, and the person's not-held deadline, rounded down and never below 0. It reads the expiry
+// and the deadline as the answer writes them (exp and not_held_until, whole seconds rounded down),
+// so it never runs past either of them. An absent expiry and the gate's passed-deadline sentinel
+// each grant zero validity, regardless of now.
+func validFor(answer oauthwire.Introspection, now time.Time) int64 {
+	if answer.ExpiresAt == 0 || answer.NotHeldUntil == oauthwire.NotHeldUntilPassed {
+		return 0
+	}
+	left := min(oauthwire.MaxValidFor, time.Unix(answer.ExpiresAt, 0).Add(-validForSkew).Sub(now))
+	if answer.NotHeldUntil != 0 {
+		left = min(left, time.Unix(answer.NotHeldUntil, 0).Sub(now))
+	}
+	if left <= 0 {
+		return 0
+	}
+	return int64(left / time.Second)
+}
+
+// introspect is Introspect's answer before its ValidFor: every check of the token and of its
+// person's hold.
+func (p *Provider) introspect(ctx context.Context, token string) (oauthwire.Introspection, error) {
 	if p.strategy.Enigma.Validate(ctx, token) != nil {
 		return oauthwire.Introspection{}, nil
 	}

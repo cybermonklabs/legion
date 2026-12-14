@@ -149,50 +149,45 @@ func TestAnIssuePodProvisionMintRefusalTellsTheControllerOnce(t *testing.T) {
 func TestAHostProvisionMintRefusalTellsTheControllerOnce(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
-	for _, name := range []string{"issue workspace", "review clone"} {
-		t.Run(name, func(t *testing.T) {
+	for _, row := range []struct{ name, mint string }{
+		{"issue workspace", "mint the implement App"},
+		{"review objects", "mint the read token for"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
 			pool := isolatedOutboxPool(t)
-			git, err := exec.LookPath("git")
-			if err != nil {
-				t.Fatal(err)
-			}
-			run := workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, map[string]string{"git": git})
-			r := &outbox{
-				log: quietLogger(), stateDir: t.TempDir(),
-				tokens:     struct{ appauth.Tokens }{refusingImplementMint(t, pool)},
-				supervisor: &supervisor{deps: supervise.Deps{Runtime: fake.NewRuntime()}},
-				provision: func(ctx context.Context, request workspace.Request) (workspace.Workspace, error) {
-					return workspace.Provision(ctx, run, request)
-				},
-				provisionReview: func(ctx context.Context, request workspace.ReviewRequest) error {
-					_, err := workspace.ProvisionReviewClone(ctx, run, request)
-					return err
-				},
-			}
+			r := hostProvisioner(t, refusingImplementMint(t, pool))
 			repo := ghrepo.MustParse("acme/widgets")
 			var provision func() error
-			switch name {
+			switch row.name {
 			case "issue workspace":
 				provision = func() error { return r.ensureWorkspace(ctx, issue, repo, "main") }
-			case "review clone":
+			case "review objects":
+				git, err := exec.LookPath("git")
+				if err != nil {
+					t.Fatal(err)
+				}
 				located, err := workspace.Location(r.stateDir, repo, issue)
 				if err != nil {
 					t.Fatal(err)
 				}
-				// An empty shared clone forces the review to ask GitHub for the head.
+				// A shared clone that holds neither commit forces the preparation to fetch them from
+				// GitHub, which mints the implement App's read token.
 				if err := os.MkdirAll(filepath.Dir(located.Clone), 0o700); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := workspace.RunChecked(ctx, run, []string{"git", "init", "--bare", located.Clone}, nil, r.stateDir); err != nil {
+				run := workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, map[string]string{"git": git})
+				if _, err := workspace.RunChecked(ctx, run, []string{"git", "init", "--quiet", located.Clone}, nil, r.stateDir); err != nil {
 					t.Fatal(err)
 				}
-				provision = func() error { return r.ensureReviewClone(ctx, issue, repo, "main", strings.Repeat("a", 40)) }
+				provision = func() error {
+					return r.ensureReviewObjects(ctx, issue, repo, git, strings.Repeat("b", 40), strings.Repeat("a", 40))
+				}
 			}
 			for range 2 {
-				if err := provision(); err == nil || !strings.Contains(err.Error(), "mint the implement App") || !strings.Contains(err.Error(), "installation cannot mint a token") {
-					t.Fatalf("%s provision = %v, want the refused provisioning mint", name, err)
+				if err := provision(); err == nil || !strings.Contains(err.Error(), row.mint) || !strings.Contains(err.Error(), "installation cannot mint a token") {
+					t.Fatalf("%s provision = %v, want the refused provisioning mint", row.name, err)
 				}
 			}
 			checkControllerBoundaryRefusal(t, pool, "github", fault.GitHubExchange, "403")
@@ -600,14 +595,11 @@ func hostProvisioner(t *testing.T, tokens appauth.Tokens) *outbox {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run := workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, map[string]string{"git": git})
 	return &outbox{
 		log: quietLogger(), stateDir: t.TempDir(),
 		tokens:     struct{ appauth.Tokens }{tokens},
 		supervisor: &supervisor{deps: supervise.Deps{Runtime: fake.NewRuntime()}},
-		provision: func(ctx context.Context, request workspace.Request) (workspace.Workspace, error) {
-			return workspace.Provision(ctx, run, request)
-		},
+		acts:       ownActs{tools: map[string]string{"git": git}},
 	}
 }
 

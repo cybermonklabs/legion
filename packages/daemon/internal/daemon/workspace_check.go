@@ -678,7 +678,8 @@ func noReaderArchitectSteps(issue, pod string, shows noReaderCase) string {
 			"Ask no person whether the pod may go.",
 			fmt.Sprintf("Tell a role of %s in this pod, other than the reviewer, to push that work to legion/%s.", issue, issue),
 			"If no such role runs, ask the project's controller to resume one.",
-			fmt.Sprintf("Ask it in a Dispatch comment on %s that mentions the controller's role.", issue),
+			"Ask it with the `legion` tool's `escalate`.",
+			fmt.Sprintf("Name issue %s and pod %s in the reason.", issue, pod),
 			"Ask a person only after a later read finds that work gone.",
 			noReaderCarryWork,
 		}
@@ -686,7 +687,8 @@ func noReaderArchitectSteps(issue, pod string, shows noReaderCase) string {
 		steps = []string{
 			"Ask no person whether the pod may go.",
 			fmt.Sprintf("If no role of %s other than the reviewer runs in this pod, ask the project's controller to resume one.", issue),
-			fmt.Sprintf("Ask it in a Dispatch comment on %s that mentions the controller's role.", issue),
+			"Ask it with the `legion` tool's `escalate`.",
+			fmt.Sprintf("Name issue %s and pod %s in the reason.", issue, pod),
 			"The shim of that role then reads the workspace.",
 		}
 	default:
@@ -695,9 +697,9 @@ func noReaderArchitectSteps(issue, pod string, shows noReaderCase) string {
 		steps = append(steps,
 			"If an architect is above you in the tree, open no ask.",
 			"Send the question to that architect.",
-			fmt.Sprintf("On `Done`, post a Dispatch comment on %s that mentions the controller's role.", issue),
-			"Make `Pod release answered` its first line.",
-			fmt.Sprintf("Put the reference of the ask and pod %s on its next lines.", pod),
+			"On `Done`, tell the controller with the `legion` tool's `escalate`.",
+			"Make `Pod release answered` the reason's first line.",
+			fmt.Sprintf("Name issue %s, pod %s and the reference of the ask on its next lines.", issue, pod),
 			"On `Can't`, tell nobody.")
 	}
 	return strings.Join(append(steps, "Do not confirm the release yourself.", "Do not delete the pod or its Sandbox.", noReaderRules), " ")
@@ -746,7 +748,9 @@ func noReaderControllerSteps(issue, pod string, shows noReaderCase) string {
 			"Read " + observation + ".",
 			"If its architectNotice.outcome starts with `not delivered`, ask the person yourself, in one dispatch ask on the root issue of the tree.",
 		}, noReaderAsk(issue, pod, "the failed read from this notice")...)
-		steps = append(steps, fmt.Sprintf("Otherwise, after a `Done`, the architect posts a `Pod release answered` comment on %s that names its ask.", issue))
+		steps = append(steps,
+			"Otherwise, after a `Done`, the architect uses the `legion` tool's `escalate`.",
+			fmt.Sprintf("The reason starts with `Pod release answered` and names issue %s, pod %s and its ask.", issue, pod))
 		steps = append(steps, noReaderDaily(issue, pod)...)
 		steps = append(steps, fmt.Sprintf("If its architectNotice.outcome then starts with `not delivered`, and you have opened no ask about pod %s, ask the person yourself as above.", pod))
 		steps = append(steps, noReaderConfirm(issue, pod)...)

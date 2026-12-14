@@ -86,6 +86,7 @@ func TestTheDispatchPolicySortsEachAnswerItsFixturesHold(t *testing.T) {
 		{&dispatch.Error{Status: 401, Code: "UNAUTHORIZED"}, true},
 		{&dispatch.Error{Status: 403, Code: "FORBIDDEN"}, true},
 		{&dispatch.Error{Status: 409, Code: "PARENT_CONTENDED"}, true},
+		{&dispatch.Error{Status: 409, Code: dispatch.IdempotencyKeyInFlight}, true},
 		{&dispatch.Error{Status: 409, Code: "ISSUE_CLOSED"}, false},
 		{&dispatch.Error{Status: 404, Code: "NOT_FOUND"}, false},
 		{&dispatch.Error{Status: 400, Code: "BAD_REQUEST"}, false},
@@ -112,6 +113,11 @@ func TestTheDispatchPolicySortsEachAnswerItsFixturesHold(t *testing.T) {
 		{fault.DispatchStatus, 400, "INVALID_JSON", `unknown field "labels_add"`, fault.Transient},
 		{fault.DispatchStatus, 400, "INVALID_JSON", `unknown field "expected_sequence"`, fault.Transient},
 		{fault.DispatchStatus, 400, "INVALID_JSON", `unknown field "other"`, fault.Permanent},
+		{fault.DispatchStatus, 409, dispatch.IdempotencyKeyInFlight, "the key's first request runs", fault.Transient},
+		{fault.DispatchMessage, 409, dispatch.IdempotencyKeyInFlight, "the key's first request runs", fault.Transient},
+		{fault.DispatchMessage, 409, dispatch.IdempotencyKeyCommitted, "the key's request committed", fault.Transient},
+		{fault.DispatchMessage, 422, dispatch.IdempotencyKeyReused, "the key names another request", fault.Permanent},
+		{fault.DispatchMessage, 400, dispatch.IdempotencyKeyInFlight, "not a conflict", fault.Permanent},
 		{fault.DispatchStatus, 401, "UNAUTHORIZED", "denied", fault.Transient},
 		{fault.DispatchRecord, 403, steprecord.CodeWriter, "denied", fault.Permanent},
 		{fault.DispatchStatus, 403, steprecord.CodeWriter, "denied", fault.Transient},
@@ -253,6 +259,9 @@ func TestDispatchRecordsTheCodeOfTheOperationThatMatched(t *testing.T) {
 		{fault.DispatchListedEvents, 429, "RATE_LIMITED", "", fault.Transient, "RATE_LIMITED"},
 		{fault.DispatchListedEvents, 408, "", "", fault.Transient, "408"},
 		{fault.DispatchListedEvents, 404, "ISSUE_NOT_FOUND", "", fault.Transient, "ISSUE_NOT_FOUND"},
+		{fault.DispatchKeyReused, 422, dispatch.IdempotencyKeyReused, "", fault.Transient, fault.DispatchKeyReusedCode},
+		{fault.DispatchKeyReused, 409, "ISSUE_CLOSED", "", fault.Transient, fault.UnknownCode},
+		{fault.DispatchKeyReused, 422, "", "", fault.Transient, fault.UnknownCode},
 	} {
 		err := &dispatch.Error{Status: row.status, Code: row.code, Message: row.message}
 		checkFault(t, fault.Dispatch(row.op, err), fault.DispatchBoundary, row.op, row.wantClass, row.wantCode, err)
@@ -412,6 +421,13 @@ func TestTheGitHubPolicyMatchesWhatTheCallerDoes(t *testing.T) {
 		{"relay cache stores no 204", fault.GitHubCacheStore, 204, nil, `{}`, fault.Transient},
 		{"relay cache stores no 304", fault.GitHubCacheStore, 304, nil, `{}`, fault.Transient},
 		{"installation lookup remints on refusal", fault.GitHubInstallationRepositories, 401, nil, `{}`, fault.CallerFault},
+		{"REST call waits out an outage", fault.GitHubREST, 503, nil, `{}`, fault.Transient},
+		{"REST call ends on a 404", fault.GitHubREST, 404, nil, `{"message":"Not Found"}`, fault.Permanent},
+		{"role file read finds no file in a 404", fault.GitHubRoleFile, 404, nil, `{"message":"Not Found"}`, fault.Gone},
+		{"role file read ends on a 403", fault.GitHubRoleFile, 403, nil, `{}`, fault.Permanent},
+		{"role file read leaves a rate-limited 403 to its retry", fault.GitHubRoleFile, 403, http.Header{"X-Ratelimit-Remaining": {"0"}}, `{}`, fault.Transient},
+		{"role file read waits out an outage", fault.GitHubRoleFile, 502, nil, `{}`, fault.Transient},
+		{"role file read takes the file", fault.GitHubRoleFile, 200, nil, `{}`, fault.NoFault},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if got := fault.GitHub(row.op, row.status, row.header, row.body); got != row.want {

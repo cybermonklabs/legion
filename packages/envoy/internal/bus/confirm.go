@@ -132,14 +132,20 @@ func confirmFlushed(ctx context.Context, conn *nats.Conn, subject string, before
 
 // flushWithin uses FlushTimeout in production. Its timeout starts once the flush
 // holds nats.go's connection lock. With a window clock, the timeout starts before
-// waiting for the lock and ends when that clock's timer fires or ctx ends.
+// waiting for the lock and ends when that clock's timer fires or ctx ends: the
+// flush's own window timeout answers nats.ErrTimeout, while a caller's
+// cancellation or deadline keeps its own error.
 func (c *Client) flushWithin(ctx context.Context, conn *nats.Conn, timeout time.Duration) error {
 	if c.windowClock == nil {
 		return conn.FlushTimeout(timeout)
 	}
 	flushing, cancel := clock.WithShownTimeout(c.windowClock, ctx, timeout)
 	defer cancel()
-	return conn.FlushWithContext(flushing)
+	err := conn.FlushWithContext(flushing)
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		return nats.ErrTimeout
+	}
+	return err
 }
 
 // errWindowElapsed is the error of a core publish to subject whose window ran out before it could
