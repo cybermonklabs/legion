@@ -11,7 +11,12 @@ import { elementPaint, mockFirstScreen } from "../__tests__/first-screen-timing"
 import { nextFrame } from "../__tests__/frames";
 import { createApiClient } from "../api/client";
 import { buildIssuePath } from "../features/refs/page-routes";
-import { type ElementPaint, latestInboxPaint } from "./browser-timing-draws";
+import {
+  BrowserDraws,
+  type Draw,
+  type ElementPaint,
+  latestInboxPaint,
+} from "./browser-timing-draws";
 import type * as BrowserTimings from "./browser-timings";
 import {
   beginNamedPress,
@@ -1717,11 +1722,11 @@ test.each(["pending", "untagged", "never eligible"] as const)(
 
 const OPEN_RESULT = '#inbox-pane [data-inbox-thread="row-1"]';
 
-// An open whose result watch arms after its content's entry came, as when the result's commit
-// arms it again, still judges that entry: kept when it is of the current element, painted after
-// the press and shown when it came, by every check a live entry meets.
-test.each(["after the press", "before the press", "clipped when it arrived"] as const)(
-  "an Inbox open armed after its content's paint arrived judges that paint, painted %s",
+// A readiness commit can leave the same element connected with the same identifier. Its earlier
+// paint is not the completed result's paint, even when it was after the press and delivered while
+// no result watcher was registered.
+test.each(["previous readiness stage", "before the press", "clipped when it arrived"] as const)(
+  "an Inbox open armed after an earlier paint rejects it, painted %s",
   async (paint) => {
     await withNativeInboxOpen(({ timings, press, content, screen, frame, to }) => {
       if (paint === "clipped when it arrived") {
@@ -1733,20 +1738,6 @@ test.each(["after the press", "before the press", "clipped when it arrived"] as 
       timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
       frame(266);
       frame(282);
-      if (paint === "after the press") {
-        expect(screen.mark.mock.calls).toEqual([
-          [
-            "dispatch.inbox.open",
-            {
-              duration_ms: 50,
-              element_timing: "supported",
-              press_to_mark_ms: 166,
-              render_source: "element",
-            },
-          ],
-        ]);
-        return;
-      }
       to(1_282);
       expect(screen.mark.mock.calls).toEqual([
         [
@@ -1763,6 +1754,43 @@ test.each(["after the press", "before the press", "clipped when it arrived"] as 
     });
   }
 );
+
+test("a delayed registration replays a current element's post-commit paint by the unchanged live checks", async () => {
+  await withNativeInboxOpen(({ result, content, screen, frame, to }) => {
+    const draws = new BrowserDraws();
+    screen.observe("/", () => draws.observe());
+    const held = draws.holdInboxPaints();
+    const completed: Draw[] = [];
+    to(250);
+    screen.emit([elementPaint(content, 240)]);
+    to(300);
+    const stop = draws.waitForDraw(
+      () => true,
+      220,
+      result.parentNode as HTMLElement,
+      OPEN_RESULT,
+      (draw) => completed.push(draw),
+      {
+        inboxOpen: {
+          estimated: () => {},
+          held,
+          identifierPrefix: "inbox-open:row-1:",
+          renew: () => {},
+          support: "supported",
+        },
+        started: 100,
+        stopped: () => {},
+      }
+    );
+    try {
+      frame(316);
+      expect(completed).toEqual([{ at: 240, context: { render_source: "element" } }]);
+    } finally {
+      stop();
+      draws.releaseInboxPaints(held);
+    }
+  });
+});
 
 /** A page laid out by each element's `data-top`, 40 px tall there; an element with none keeps its
  *  own layout. A renewal's fresh element copies its target's attributes, so it keeps its place. */

@@ -636,9 +636,10 @@ function answeredFields(
   if (press.attempts > 1 && !replayed) return { request_route: route };
 }
 
-/** A reused node's paint before this commit belongs to the previous selection or readiness stage. */
 let armingLate = false;
+let delayedCommitAt: number | undefined;
 
+/** A reused node's paint before this commit belongs to the previous selection or readiness stage. */
 export function drawInboxOpenResult(
   press: NamedInboxPress,
   selector: string,
@@ -647,6 +648,7 @@ export function drawInboxOpenResult(
   selectionId: string
 ): (() => void) | undefined {
   const diagnostics = window.__INBOX_OPEN_DIAG;
+  const committedAt = delayedCommitAt ?? performance.now();
   const delay =
     diagnostics === undefined || armingLate ? undefined : window.__INBOX_OPEN_DIAG_ARM_DELAY_MS;
   if (delay !== undefined) {
@@ -654,10 +656,12 @@ export function drawInboxOpenResult(
     let cancel: (() => void) | undefined;
     const timer = setTimeout(() => {
       armingLate = true;
+      delayedCommitAt = committedAt;
       try {
         cancel = drawInboxOpenResult(press, selector, isCurrent, matchesResponse, selectionId);
       } finally {
         armingLate = false;
+        delayedCommitAt = undefined;
       }
     }, delay);
     return () => {
@@ -672,7 +676,6 @@ export function drawInboxOpenResult(
   let estimated = false;
   const current = () =>
     !press.marked && stillHere(press.visit) && isCurrent() && (estimated || pressInTime(press));
-  const committedAt = performance.now();
   diagnostics?.push({
     at: committedAt,
     committedAt,
