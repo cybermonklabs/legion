@@ -888,14 +888,15 @@ func (r *durableReceiver) receive(ctx, termCtx context.Context) bool {
 // queue and the message in hand stay, so nothing waits for the switch, and the term is the
 // lease's from here (receiveTerm.leaseTerm), which the receive loop serves (run, adopt). The
 // relays that followed the term with no loss deadline (begin) are bounded by the lease's loss
-// deadline here, so they stop acting on a session's consumer once the lease may be lost, before
-// the adopt serves the term again (sessionRelays.setOwned). The holder-only loops the term ran
-// without a lease have been told to stop, and start again under the lease's term. So does a lease
-// whose first rounds met a dead holder's record, one nobody renews whatever its age: they took it
-// once it had stood unchanged for the ttl, as any standby takes it, and the term, which must settle
-// then, holds what it receives from the adopt on until every message outstanding is in this pod's
-// hands, so what that holder received and never acked comes before what reached this pod after the
-// adopt (adopt).
+// deadline here, before the adopt serves the term again (sessionRelays.setOwned): each act they
+// check from here on, and every pull and frame publish, stops once the lease may be lost, while
+// an act that passed its check before the join ends as sessionRelays.termContext says. The
+// holder-only loops the term ran without a lease have been told to stop, and start again under the
+// lease's term. So does a lease whose first rounds met a dead holder's record, one nobody renews
+// whatever its age: they took it once it had stood unchanged for the ttl, as any standby takes it,
+// and the term, which must settle then, holds what it receives from the adopt on until every
+// message outstanding is in this pod's hands, so what that holder received and never acked comes
+// before what reached this pod after the adopt (adopt).
 //
 // A lease another pod holds - one whose write of the record the first rounds read, a renewal or a
 // take: the pod that took the lease while this one delivered without it and waits for this pod's
@@ -925,9 +926,9 @@ func (r *durableReceiver) joinTerm(ctx context.Context) {
 	if status.Holding {
 		r.adopted = status
 		// Bound the relays by the joined lease's loss deadline at once, in place of the term with
-		// no loss deadline they followed while this pod held no lease (begin), so they stop acting
-		// on a session's consumer once the lease may be lost, before the adopt serves the term
-		// again (sessionRelays.setOwned).
+		// no loss deadline they followed while this pod held no lease (begin), so what they check
+		// from here on stops once the lease may be lost, before the adopt serves the term again
+		// (sessionRelays.setOwned, sessionRelays.termContext).
 		r.relays.setOwned(&relayTerm{ctx: ctx, untilLoss: func() time.Duration { return l.UntilLoss(status.Term) }})
 		r.logger.Info(leaseJoinedHolderLine,
 			slog.String("consumer", r.consumer), slog.String("lease", status.How.String()), slog.Uint64("term", status.Term))

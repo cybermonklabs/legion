@@ -454,10 +454,11 @@ type relayTerm struct {
 	untilLoss func() time.Duration
 }
 
-// relayFence is what each act of a relay set on a session's consumer follows under the term it
+// relayFence is what each act a relay set starts on a session's consumer follows under the term it
 // serves (sessionRelays.termContext, whose doc has the rule). setOwned makes one when the relays
 // gain a term, a child of that term's context, keeps it across each term that replaces another,
-// and ends it when it clears the term.
+// and ends it when it clears the term or when the context of a term that replaced the gained one
+// ends.
 type relayFence struct {
 	ctx context.Context
 	end context.CancelFunc
@@ -485,9 +486,10 @@ const (
 	// run or of the set leaves behind; the word keeps the log field readable rather than empty.
 	relayCancelUnknown relayCancelReason = iota
 	// relayCancelNotOurs: the session is no longer this listener's to relay, because it
-	// registered again through another listener, its entry left consumer delivery, or this
-	// machine's receive term ended. Its record stands and so does its consumer, so the messages
-	// the run gives back go to that consumer's next pull at once rather than after its ack wait.
+	// registered again through another listener or its entry left consumer delivery; the end of
+	// this machine's receive term is relayCancelTermEnded. Its record stands and so does its
+	// consumer, so the messages the run gives back go to that consumer's next pull at once rather
+	// than after its ack wait.
 	relayCancelNotOurs
 	// relayCancelSessionGone: the session has no record in the cache, so no listener relays it
 	// (sessionRelays.wanted). A clean stop (sessionDelivery.deleteAfterAnswer,
@@ -868,15 +870,18 @@ func (m *sessionRelays) clk() clock.Clock {
 // nil. Gaining one starts the relay of every session the cache holds for this machine, each
 // restarted at its ack floor; losing it stops every relay. A term that replaces another, as a
 // lease that joins takes the term over (durableReceiver.joinTerm, durableReceiver.adopt), starts and
-// stops nothing, and each relay goes on pulling. It keeps the fence each act on a session's
-// consumer follows (termContext): a term gained makes it, a replace keeps it, and a clear ends it.
+// stops nothing, and each relay goes on pulling. It keeps the fence each act a relay starts on a
+// session's consumer follows (termContext): a term gained makes it, a replace keeps it, and a
+// clear ends it.
 //
-// A term whose context has already ended is not taken and changes nothing: it ended after the
-// receive loop prepared the durable and before its receiving began (durableReceiver.begin), so
-// this task relays nothing for it and starts no relay. The check is made under eventsMu, where the
-// term is set and where every restart reads it (termContext). A term that ends just after the
-// check is taken all the same: each restart under it finds its context ended and acts on no
-// consumer, and the term's end then stops every relay (durableReceiver.end).
+// A term whose context has already ended is not taken and changes nothing: one that ended after
+// the receive loop prepared the durable and before its receiving began (durableReceiver.begin), so
+// this task relays nothing for it and starts no relay, or the term an adopt hands over once a
+// shutdown has come (durableReceiver.run, durableReceiver.adopt), so the relays keep the term they
+// had. The check is made under eventsMu, where the term is set and where every restart reads it
+// (termContext). A term that ends just after the check is taken all the same: each restart under
+// it finds its context ended and acts on no consumer, and the term's end then stops every relay
+// (durableReceiver.end).
 func (m *sessionRelays) setOwned(term *relayTerm) {
 	if m == nil {
 		return
@@ -1458,21 +1463,29 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 // whose claim read and copy run under it and whose ack or give-back acts on the consumer
 // (takeOverFrame).
 //
-// This is the rule of every act of the relays on a session's consumer under a term, which the
-// other docs cite: it ends when ctx does, when the term's fence does, or at the lease's loss
-// deadline (lease.UntilLoss), whichever comes first. The fence (relayFence) ends when setOwned
-// clears the term, as a term's end clears it (durableReceiver.end) and as the standby decision of
-// a pod that received without a lease does (durableReceiver.joinTerm), and when the context of the
-// term it serves ends. A term that replaces another keeps the fence, so an act begun under the term
-// a lease takes over goes on (durableReceiver.adopt). The clear ends the fence itself, not through
-// the relay loop, which cancels the runs (stopAll) only once it hears of the change: so an act that
-// passed this check before the clear sends nothing after it, though the term's context lives on,
-// as a pod without a lease's does. The same fence ends each pull's waits and a frame publish's wait
-// for its connection (relayNATS), and the loss deadline bounds those through pullBound. So none
-// acts once another pod may hold the lease, as each step of a dispatch intake's take-over ends at
-// its hold's loss deadline (heldDurable.retryHeld). The deadline is the lease's at the check, 3 to
-// 4 s ahead on a holder whose renewals land, so it can also come before the restart's call timeout
-// (sessionConsumerCallTimeout).
+// This is the rule of every act a relay starts on a session's consumer under a term - a restart, a
+// delete, a pull, a frame publish, and the judgement of a role message, whose claim read and copy
+// run under it and whose ack or give-back acts on the consumer - which the other docs cite: it
+// ends when ctx does, when the term's fence does, or at the lease's loss deadline
+// (lease.UntilLoss), whichever comes first: the deadline as it stood at the check for a call this
+// bounds, and as each read of pullBound finds it for a pull or a publish. The fence
+// (relayFence) ends when setOwned clears the term, as a term's end clears it (durableReceiver.end)
+// and as the standby decision of a pod that received without a lease does
+// (durableReceiver.joinTerm), and when the context of the term it serves ends. A term that
+// replaces another keeps the fence, so an act begun under the term a lease takes over goes on
+// (durableReceiver.adopt); one that passed its check under the unbounded term of a pod without a
+// lease, before the join, has no loss deadline and ends at the clear, at the end of the context of
+// the term the adopt gives (a moment after that lease's loss), or at its own call timeout. The
+// clear ends the fence itself, not through the relay loop, which cancels the runs (stopAll) only
+// once it hears of the change: so an act that passed this check before the clear sends nothing
+// after it, though the term's context lives on, as a pod without a lease's does. The same fence
+// ends each pull's waits and a frame publish's wait for its connection (relayNATS). So no act
+// checked under a lease's term acts once another pod may hold the lease, as each step of a
+// dispatch intake's take-over ends at its hold's loss deadline (heldDurable.retryHeld). The
+// deadline at the check is 3 to 4 s ahead on a holder whose renewals land, so it can also come
+// before the restart's call timeout (sessionConsumerCallTimeout). What the relays pass on from the
+// session (onReply: done, nak, progress), a stopped relay's settle (settleStoppedFrames) and a
+// hand-over's naks (release) follow no term, by design.
 //
 // It answers false, and no context, when no term is current: this task serves none, the term's
 // context or its fence has ended, or the loss deadline has passed. The lease ends a term
@@ -1656,9 +1669,10 @@ func (m *sessionRelays) restartFailed(ctx context.Context, sessionID string, err
 // relay acknowledges that message, logs one WARN and goes on to the next message, which carries
 // the Envoy-Gap header, and the Envoy-Gap-Reason header, the refused frame carried, if any
 // (passTooLarge). A restart at the ack floor would only meet the same refusal and hold back every
-// later message of the session. A publish the pull's bound refused, or one the term's fence or the
-// run's end cut, sends nothing more until this task serves a term again (pastTerm, below); any
-// other failed publish restarts at the ack floor after the relay's retry wait (relayRetry).
+// later message of the session. A publish the pull's bound or the term's fence refused sends
+// nothing more until this task serves a term again (pastTerm, below); one the run's end cut ends
+// the run, which hands its frames over (handOver); any other failed publish restarts at the ack
+// floor after the relay's retry wait (relayRetry).
 //
 // The pull is held to this task's receive term (pullBound). Its requests wait the pull's own 30 s
 // at the server, but once the term is cleared, its context has ended or the lease's loss deadline

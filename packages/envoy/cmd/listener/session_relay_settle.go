@@ -33,12 +33,13 @@ const (
 
 // endFrames ends the frames a run that lost its session left outstanding and hands them back to
 // its caller, which returns them to the server with a nak (handOver, release). A run that lost its
-// session to the term's end settles them first and hands back what the settle leaves unanswered
+// session to the term's clear settles them first and hands back what the settle leaves unanswered
 // (settleStoppedFrames, whose doc has that rule); any other loss forgets them at once. The rule
-// reads the term alone, so the settle holds whenever the term has ended, even while the run's
-// context is still live: a run whose own lookup finds the term ended hands its kept pull over
-// before the loop cancels it (relay, wanted), and its frames are owed the settle as much as those
-// of a run the term's end cancelled.
+// reads whether the term is cleared (owned: durableReceiver.end, or the standby decision in
+// durableReceiver.joinTerm), so the settle holds whenever it is, even while the run's context is
+// still live: a run whose own lookup finds the term cleared hands its kept pull over before the
+// loop cancels it (relay, wanted), and its frames are owed the settle as much as those of a run the
+// clear cancelled.
 func (m *sessionRelays) endFrames(run *relayRun) []*relayFrame {
 	if !m.owned.Load() {
 		return m.settleStoppedFrames(run)

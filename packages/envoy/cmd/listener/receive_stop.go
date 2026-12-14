@@ -16,9 +16,10 @@ import (
 // and one without a lease drains (endWithoutLease).
 //
 // The term stops electing this pod the relayer of its machine's session consumers before any of
-// that (sessionRelays.setOwned, set by durableReceiver.begin): every relay stops here, so the
-// pod that takes over is the only one pulling each session's consumer, and each consumer's
-// position in the stream is left for it.
+// that (sessionRelays.setOwned, set by durableReceiver.begin): every relay's act on a session's
+// consumer ends here (sessionRelays.termContext), and the relay loop then cancels every run
+// (sessionRelays.stopAll), so the pod that takes over is the only one pulling each session's
+// consumer, and each consumer's position in the stream is left for it.
 func (r *durableReceiver) end(ctx context.Context) {
 	r.mu.Lock()
 	t := r.term

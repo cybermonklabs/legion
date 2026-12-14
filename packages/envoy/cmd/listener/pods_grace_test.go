@@ -194,9 +194,9 @@ func (kv *heldRoleDeleteKV) Delete(key string, opts ...natsgo.DeleteOpt) error {
 // once the term has ended and the session that holds the role next has claimed it, leaves that
 // session's claim standing. The reaper runs on the lease holder alone (holderLoops, main.go),
 // under the context the receive loop makes for the term's loops from context.Background() and
-// cancels only once it hears the term has ended (durableReceiver.serve), and the pass sends each
-// release on that context (store.Registry.ReapRoleClaims): nothing holds the release to the term
-// or to the lease's loss deadline, as a session consumer's delete is held
+// cancels once it hears the term has ended, or at a lease's join (durableReceiver.receive), and
+// the pass sends each release on that context (store.Registry.ReapRoleClaims): nothing holds the
+// release to the term or to the lease's loss deadline, as a session consumer's delete is held
 // (sessionRelays.termContext). So the release reaches the bucket. Here the pass has judged the
 // claim's holder gone and called the delete, which is held before it is sent while the lease
 // steps down, its loss deadline passes and the next holder claims the role, the loop's context
