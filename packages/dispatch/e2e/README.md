@@ -1230,9 +1230,6 @@ The engine's native typed-key replacement inside one text block:
 The engine's native one-piece replacement of text sharing a selected prefix or suffix:
 the two `whole-text-input` rows `a whole input with a shared selected prefix` and `a whole input with a shared selected prefix and suffix` keep the whole input's delimiters literal even where the DOM diff keeps that shared text.
 These ten rows and the eighteen inserted-text rows above make twenty-eight `whole-text-input` rows in WebKit.
-Native replacement of selected task-paragraph words while the item holds a following block:
-`markdown-writers-keep-lists`'s two task rows, one with a code block and one with a sublist,
-each keeping the box and the block's content inside the item before save and after reload.
 A closed select's `change` dispatched inside the key's own task, which the live header
 pickers' keyboard-step rule rests on: all five rows of `keyboard-session-pickers`.
 The keys a text box takes, and how the engine takes the focus out of one on Tab, which the
@@ -1515,9 +1512,6 @@ These ten rows and the six inserted-text rows above make sixteen `whole-text-inp
 Playwright's `keyboard.insertText` sends text with a line break to Firefox as one composition.
 The file covers only compositions with no line break, so its line-break inserted-text rows run
 in Chromium and WebKit alone.
-Native replacement of selected task-paragraph words while the item holds a following block:
-`markdown-writers-keep-lists`'s two task rows, one with a code block and one with a sublist,
-each keeping the box and the block's content inside the item before save and after reload.
 The engine's focus rule for a click on a link inside the editor, where Firefox focuses the
 editing host rather than the link: `picture-link-click`'s one row.
 A closed select's `change` dispatched inside the key's own task, which the live header
