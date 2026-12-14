@@ -246,7 +246,10 @@ func (m *acceptanceMintTransport) RoundTrip(r *http.Request) (*http.Response, er
 func TestTheAcceptanceCarryUsesOnlyARepositoryContentsToken(t *testing.T) {
 	t.Parallel()
 	r, h := newAcceptanceGateRig(t, true)
-	head := h.Origin.SHA("m_apart")
+	// m_dep merges main into x_one, which forked before main's edits: a real merge of the base, which
+	// carries the acceptance of x_one. A merge whose base parent the accepted head already holds
+	// merges nothing and carries nothing (conflicts.ForwardMergeAnswer).
+	head := h.Origin.SHA("m_dep")
 	accepted := h.Origin.Git(t, h.Origin.Clone(t), "rev-parse", head+"^2")
 	passOwnerAcceptance(t, r, accepted)
 	writeHead(t, r.served.deps.Store, r.repo, 70, head, "open", r.issue)
