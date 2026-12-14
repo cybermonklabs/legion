@@ -308,40 +308,47 @@ export function acceptedAsUserTurn(
 /** A confirmed native write, without claiming that the session stored an answer. */
 export const nativeWrittenText = "Delivered to the session's conversation.";
 
+/** The waiting line: an accepted attempt whose transcript write or reply has not come yet. */
+const waitingText = "Waiting for the session to confirm a transcript write or store a reply.";
+
 /** Presentation text for native outcomes, shared by cards, Inbox and the live transcript.
  *  A new Send is a new stored message, not a Retry of an accepted one. */
 export function nativeWriteNotice(outcome: AttemptOutcome): string | undefined {
   if (outcome === "written") return nativeWrittenText;
-  if (outcome === "pending")
-    return "Waiting for the session to confirm a transcript write or store a reply.";
+  if (outcome === "pending") return waitingText;
   if (outcome === "unconfirmed")
     return "Not delivered: the session ended without confirming a transcript write or storing a reply. It may still arrive if the session resumes. You can send a new message, including to a new session; if this session resumes, both messages may arrive.";
   return undefined;
 }
 
-/** What an attempt whose arrival cannot be told reads in place of the waiting line: the live
- *  undecided input, and an attempt whose session's reply says so (`not-yet-known`). It is the
- *  words of that reply (claude-envoy's `NATIVE_WRITE_UNKNOWN_REPLY`). */
+/** The words of the session's reply that whether it has the message cannot be told
+ *  (`not-yet-known`), claude-envoy's `NATIVE_WRITE_UNKNOWN_REPLY`. */
 export const notYetKnownText =
   "Claude Code cannot tell whether this message reached the session. It may already have arrived, so it was not sent again. If you send it again, it may run twice.";
 
-/** The outcome line of an attempt: not yet known where its session's reply says so, and for the
- *  undecided input while its session lives, and `nativeWriteNotice` otherwise, so once its
- *  session is gone an undecided input with no such reply reads unconfirmed as every other held
- *  attempt does. */
-export function attemptNotice(
+/** The lines an attempt reads as on the card and the live row, the first in the waiting line's
+ *  place: the undecided input's held line where the attempt is the undecided input and its session
+ *  has not left, else `nativeWriteNotice`; then a not-yet-known reply's words, and the held line
+ *  of any other hold while the attempt waits or its session left. Empty for an outcome the surface
+ *  words itself. */
+export function attemptLines(
   outcome: AttemptOutcome,
   heldReason: MessageDelivery["held_reason"] | undefined
-): string | undefined {
-  if (outcome === "not-yet-known") return notYetKnownText;
-  if (outcome === "pending" && heldReason === "undecided_input") return notYetKnownText;
-  return nativeWriteNotice(outcome);
-}
-
-/** Whether an attempt with `outcome` shows its held line (`heldNotice`): one still waiting, one
- *  whose session left, and one whose arrival cannot be told. */
-export function showsHold(outcome: AttemptOutcome): boolean {
-  return outcome === "pending" || outcome === "unconfirmed" || outcome === "not-yet-known";
+): string[] {
+  const held = heldNotice(heldReason ?? null);
+  const undecided = heldReason === "undecided_input";
+  if (outcome === "not-yet-known") {
+    if (undecided && held !== undefined) return [held, notYetKnownText];
+    return held === undefined
+      ? [waitingText, notYetKnownText]
+      : [waitingText, notYetKnownText, held];
+  }
+  if (outcome === "pending" && undecided && held !== undefined) return [held];
+  const notice = nativeWriteNotice(outcome);
+  if (notice === undefined) return [];
+  return (outcome === "pending" || outcome === "unconfirmed") && held !== undefined
+    ? [notice, held]
+    : [notice];
 }
 
 export function heldNotice(reason: MessageDelivery["held_reason"]): string | undefined {

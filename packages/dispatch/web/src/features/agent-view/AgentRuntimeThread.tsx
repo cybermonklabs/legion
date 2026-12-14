@@ -26,13 +26,7 @@ import {
 } from "../../lib/dispatch-turn-id";
 import { compareTimestamps } from "../../lib/timestamps";
 import { latestAttemptTo, withdrawnFromSession } from "../agents/attempts";
-import {
-  attemptNotice,
-  attemptOutcome,
-  deliveryOutcome,
-  heldNotice,
-  showsHold,
-} from "../conversation/delivery";
+import { attemptLines, attemptOutcome, deliveryOutcome } from "../conversation/delivery";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { isViewer } from "../refs/actor";
 import { postDeletion } from "../refs/post-marks";
@@ -264,11 +258,8 @@ function storedDeliveryNotice(
   if (latest === undefined) return undefined;
   const outcome = attemptOutcome({ ...deliveryOutcome(latest), sessionGone });
   if (outcome === "refused") return `Failed: ${latest.error ?? "delivery failed"}`;
-  const notice = attemptNotice(outcome, latest.held_reason);
-  if (latest.held_reason != null && showsHold(outcome)) {
-    return [notice, heldNotice(latest.held_reason)].filter(Boolean).join("\n");
-  }
-  return notice;
+  const lines = attemptLines(outcome, latest.held_reason);
+  return lines.length === 0 ? undefined : lines.join("\n");
 }
 
 /** `storedDeliveryNotice` of each message against `stored`, the session's stored reads. A read

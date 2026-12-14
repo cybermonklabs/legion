@@ -4,8 +4,8 @@ body: |-
   held-reports routes. An attempt can be held as the undecided input itself (undecided_input).
   Session reports also accept output_unsaved for blocked output and output_and_messages for
   blocked output while messages are held. A migration widens both stored reason checks without
-  rewriting a row. The live view reads a live undecided input as not yet known, with no Retry,
-  and shows the held messages beside held output.
+  rewriting a row. The live view shows a live undecided input's held line in place of the
+  waiting line, with no Retry, and shows the held messages beside held output.
   Only the recipient session may write either report. A project that records proven sessions
   requires a credential proving that session. Dispatch stores the reports for conversation
   reloads without changing delivery outcomes or receipt evidence. A stored reply, host refusal,

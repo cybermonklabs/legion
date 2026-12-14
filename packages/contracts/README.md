@@ -94,7 +94,7 @@ Dispatch never derives the session's held count from these outcomes; only the br
 Current attempt reads carry `held_reason` and `held_at`, both null when not held; receipt events may omit them, and older servers omit them.
 Both agent-list reads carry `held_count` and nullable `held_reason`; a session with no hold reads `held_count: 0` and `held_reason: null`.
 The live view replays these fields on reload and shows `Output held: the session record cannot be saved yet` separately from each attempt's delivery explanation, followed by `N messages held.` under `output_and_messages`.
-A live attempt held `undecided_input` reads that Claude Code cannot tell whether the message reached the session in place of the waiting line, with its held line under it.
+A live attempt held `undecided_input` reads its held line alone, in place of the waiting line.
 Clearing the session count or changing its reason never hides an unresolved attempt hold.
 A gone or expired attempt keeps its held explanation beside the late-resume warning, not Delivered or Retry.
 Older clients report nothing and keep their existing behavior.

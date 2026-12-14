@@ -15,18 +15,16 @@ import { Timestamp } from "../refs/Timestamp";
 import type { DwellRef } from "../shell/useDwell";
 import {
   acceptedAsUserTurn,
-  attemptNotice,
+  attemptLines,
   attemptOutcome,
   type DeliveryOutcome,
   duplicateText,
   endedByDeleteText,
   failureGuidance,
-  heldNotice,
   isSafeRetry,
   MODE_LABELS,
   queuedAttemptParts,
   resendable,
-  showsHold,
   withGuidance,
 } from "./delivery";
 import { ReplyButton } from "./ReplyButton";
@@ -113,7 +111,7 @@ function deliveryHeadline(
       asking: false,
     };
   }
-  const notice = attemptNotice(outcome, delivery?.heldReason);
+  const [notice] = attemptLines(outcome, delivery?.heldReason);
   if (notice !== undefined) return { parts: [notice], asking: false };
   if (outcome === "refused" && delivery !== undefined) {
     const cause = failedText(delivery);
@@ -177,15 +175,23 @@ export function DeliveryStatus({
 }): ReactNode {
   const delivery = deliveries.at(-1);
   const headline = deliveryHeadline(answeredBy, delivery, targetName, retryRow);
-  const outcome = attemptOutcome(delivery);
-  const hold = showsHold(outcome) ? heldNotice(delivery?.heldReason ?? null) : undefined;
+  // The lines after the headline's own (`attemptLines`): a not-yet-known reply's words and a held
+  // line, which a session's answer leaves out.
+  const details =
+    answeredBy === undefined
+      ? attemptLines(attemptOutcome(delivery), delivery?.heldReason).slice(1)
+      : [];
   return (
     <>
       <p className={`mt-2 text-sm font-semibold ${textPrimaryOnSurface}`}>
         <AgentParts parts={headline.parts} />
         {headline.asking ? <Timestamp at={delivery?.createdAt ?? ""} /> : null}
       </p>
-      {hold === undefined ? null : <p className={`mt-2 text-sm ${textMutedOnSurface}`}>{hold}</p>}
+      {details.map((line) => (
+        <p className={`mt-2 text-sm ${textMutedOnSurface}`} key={line}>
+          {line}
+        </p>
+      ))}
       {deliveries.length > 1 ? (
         <div className={`mt-2 flex flex-col gap-1 text-xs ${textMutedOnSurface}`}>
           {deliveries.slice(0, -1).map((attempt) => (

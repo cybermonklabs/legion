@@ -248,8 +248,11 @@ const NOT_YET_KNOWN =
   "Claude Code cannot tell whether this message reached the session. It may already have arrived, so it was not sent again. If you send it again, it may run twice.";
 const UNDECIDED_INPUT =
   "Held: the session has not confirmed whether this message arrived. Sending it again may run it twice.";
+const WAITING = "Waiting for the session to confirm a transcript write or store a reply.";
 
-test("the live view shows the undecided input as not yet known with its own held line, and replays it", async () => {
+// The live undecided input shows one line, its held line in the waiting line's place, on the
+// first read and after a reload.
+test("the live view shows the undecided input as its held line alone, and replays it", async () => {
   const read = withdrawnSend(false, {
     withdrawn_at: undefined,
     write_receipt: "pending",
@@ -259,14 +262,9 @@ test("the live view shows the undecided input as not yet known with its own held
   try {
     for (const pass of ["first read", "reload"]) {
       openLiveView(structuredClone(read));
-      expect(await screen.findByText(NOT_YET_KNOWN), pass).toBeInTheDocument();
-      expect(screen.getByText(UNDECIDED_INPUT), pass).toBeInTheDocument();
-      expect(
-        screen.queryByText(
-          "Waiting for the session to confirm a transcript write or store a reply."
-        ),
-        pass
-      ).not.toBeInTheDocument();
+      expect(await screen.findByText(UNDECIDED_INPUT), pass).toBeInTheDocument();
+      expect(screen.queryByText(NOT_YET_KNOWN), pass).not.toBeInTheDocument();
+      expect(screen.queryByText(WAITING), pass).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Retry" }), pass).not.toBeInTheDocument();
       cleanup();
     }
@@ -284,7 +282,7 @@ test("a gone session's undecided input keeps today's late-resume words in the li
   });
   try {
     const client = openLiveView(read);
-    expect(await screen.findByText(NOT_YET_KNOWN)).toBeInTheDocument();
+    expect(await screen.findByText(UNDECIDED_INPUT)).toBeInTheDocument();
     await act(async () => {
       seedChunk(client, [`session:${SESSION}`], []);
     });
@@ -313,6 +311,7 @@ test("a cannot-tell reply keeps the live row not yet known with its held line, a
     const client = openLiveView(read);
     expect(await screen.findByText(NOT_YET_KNOWN)).toBeInTheDocument();
     expect(screen.getByText(UNDECIDED_INPUT)).toBeInTheDocument();
+    expect(screen.queryByText(WAITING)).not.toBeInTheDocument();
     await act(async () => {
       seedChunk(client, [`session:${SESSION}`], []);
     });
@@ -342,6 +341,7 @@ for (const coded of [true, false]) {
       openLiveView(read);
       if (coded) {
         expect(await screen.findByText(NOT_YET_KNOWN)).toBeInTheDocument();
+        expect(screen.getByText(WAITING)).toBeInTheDocument();
         expect(screen.queryByText(/^Failed:/)).not.toBeInTheDocument();
         expect(screen.queryByText(/^Held:/)).not.toBeInTheDocument();
       } else {

@@ -182,8 +182,10 @@ const UNDECIDED_INPUT =
   "Held: the session has not confirmed whether this message arrived. Sending it again may run it twice.";
 const WAITING = "Waiting for the session to confirm a transcript write or store a reply.";
 
+// The live undecided input shows one line, its held line in the waiting line's place. Control: the
+// same pending attempt with no hold reads the waiting line.
 for (const receipt of ["pending", "legacy"] as const) {
-  test(`a live ${receipt} attempt held as the undecided input reads not yet known with its own held line and no Retry`, () => {
+  test(`a live ${receipt} attempt held as the undecided input reads its held line alone in place of the waiting line, with no Retry`, () => {
     const held = row({
       withdrawn_at: undefined,
       write_receipt: receipt === "legacy" ? undefined : receipt,
@@ -191,15 +193,18 @@ for (const receipt of ["pending", "legacy"] as const) {
     });
     const view = render(card(deliveryAttempts([held], "planner", "session:planner")));
     try {
-      expect(screen.getByText(NOT_YET_KNOWN)).toBeInTheDocument();
       expect(screen.getByText(UNDECIDED_INPUT)).toBeInTheDocument();
-      expect(
-        screen.queryByText(
-          "Waiting for the session to confirm a transcript write or store a reply."
-        )
-      ).not.toBeInTheDocument();
+      expect(screen.queryByText(NOT_YET_KNOWN)).not.toBeInTheDocument();
+      expect(screen.queryByText(WAITING)).not.toBeInTheDocument();
       expect(screen.queryByText(/Delivered to/)).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+      if (receipt === "pending") {
+        view.rerender(
+          card(deliveryAttempts([{ ...held, held_reason: null }], "planner", "session:planner"))
+        );
+        expect(screen.getByText(WAITING)).toBeInTheDocument();
+        expect(screen.queryByText(/^Held:/)).not.toBeInTheDocument();
+      }
     } finally {
       view.unmount();
     }
@@ -256,6 +261,7 @@ test("a cannot-tell reply with no hold reads not yet known from its code alone; 
   const view = render(card(deliveryAttempts([unheld], "planner", "session:planner")));
   try {
     expect(screen.getByText(NOT_YET_KNOWN)).toBeInTheDocument();
+    expect(screen.getByText(WAITING)).toBeInTheDocument();
     expect(screen.queryByText(/^Held:/)).not.toBeInTheDocument();
     expect(screen.queryByText(/^Failed:/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();

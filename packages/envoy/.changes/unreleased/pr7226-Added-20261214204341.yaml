@@ -7,10 +7,11 @@ body: |-
   plugin hands nothing over again. A later written receipt, reply, host refusal or withdrawal
   still decides the attempt. A reason on anything but an error reply without a command outcome is
   400 INVALID_MESSAGE. A migration adds the nullable reply_reason column with a not-valid check,
-  rewriting no row. The agent card and the live view read such an attempt as not yet known, with
-  no "Failed:" headline and no Retry, with its held line where it is held, above a gone session
-  and Dispatch's own expiry and below every decided outcome. The not-yet-known words and the
-  undecided input's held line now say that sending the message again may run it twice.
+  rewriting no row. The agent card and the live view add the reply's words, with no "Failed:"
+  headline and no Retry, under the undecided input's held line where it is held so and under
+  the waiting line otherwise, above a gone session and Dispatch's own expiry and below every
+  decided outcome. The not-yet-known words and the undecided input's held line now say that
+  sending the message again may run it twice.
 time: 2026-12-14T20:43:41Z
 custom:
   Issue: pr7226
