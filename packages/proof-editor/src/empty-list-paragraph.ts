@@ -408,10 +408,10 @@ function isEmptyMdastParagraph(
 }
 
 /**
- * Whether `block`, a list, a list item or a quote, ends in a paragraph that holds text, directly
- * or in a list or a quote it ends in, or, for a list item and a footnote definition `separatesDefinition`
- * takes, in a definition it ends in: a line of text right after it would be a lazy line of that
- * paragraph, since a definition's indentation does not close it in either reader.
+ * Whether `block`, a list, a list item, a quote or a footnote definition, ends in a paragraph that
+ * holds text, directly or in a list, a quote or a definition it ends in: a line of text right after
+ * it would be a lazy line of that paragraph, since a definition's indentation does not close it in
+ * either reader. A quote that ends in a definition is not one, so its writing stays main's.
  * It copies `blockEndsInParagraph` in the Go renderer (render_list_spacing.go).
  */
 function endsInParagraph(block: FlowNode): boolean {
@@ -431,19 +431,6 @@ function endsInParagraph(block: FlowNode): boolean {
     default:
       return false;
   }
-}
-
-// Whether `parent` is a list item whose first paragraph is written as nothing or as an empty link:
-// only there does a footnote definition ending in a paragraph take a blank line before the item's
-// next block, as Go's `separatesDefinition` gives. After an item's words a definition keeps main's
-// writing.
-function separatesDefinition(parent: Parameters<Join>[2]): boolean {
-  if (parent.type !== "listItem") return false;
-  const first = parent.children[0];
-  if (isEmptyMdastParagraph(first)) return true;
-  if (first?.type !== "paragraph" || first.children?.length !== 1) return false;
-  const link = first.children[0];
-  return link.type === "link" && link.url === "" && link.children.length === 0;
 }
 
 /**
@@ -549,9 +536,9 @@ function continuesTable(block: FlowNode): boolean {
  * after a first paragraph written as nothing as a plain item (`isEmptiedTaskBeforeBlock`), but one
  * it writes with an empty link, whose box stands before that link.
  *
- * Between a quote or a list that ends in a paragraph holding text (`endsInParagraph`) and a block
- * that cannot open on the line right after it (`opensAfterContainer`), it writes one blank line,
- * and one between two quotes.
+ * Between a quote, a list or a footnote definition that ends in a paragraph holding text
+ * (`endsInParagraph`) and a block that cannot open on the line right after it
+ * (`opensAfterContainer`), it writes one blank line, and one between two quotes.
  * The heading checks in `opensAfterContainer` and `continuesTable` read the children already
  * without the final run the `root` handler takes off before any block is written, or none where
  * Milkdown leaves them off.
@@ -631,7 +618,7 @@ export const nonInterruptingSublistJoin: Join = (left, right, parent) => {
   if (
     (left.type === "blockquote" ||
       left.type === "list" ||
-      ((left.type as string) === "footnoteDefinition" && separatesDefinition(parent))) &&
+      (left.type as string) === "footnoteDefinition") &&
     endsInParagraph(left) &&
     !opensAfterContainer(right)
   )

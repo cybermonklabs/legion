@@ -20,12 +20,6 @@ const list = (content: DocumentJSON[], ordered = false): DocumentJSON => ({
   attrs: { spread: false, ...(ordered ? { order: 1 } : {}) },
   content: [{ type: "list_item", attrs: { spread: false, checked: null }, content }],
 });
-const quoted = (markdown: string) =>
-  markdown
-    .replace(/^(?=.)/gm, "> ")
-    .replace(/^$/gm, ">")
-    .replace(/>$/, "");
-
 function tree(node: ProseMirrorNode): unknown {
   const { blockId: _, spread: __, label, listType: ___, ...attrs } = node.attrs;
   return {
@@ -84,43 +78,139 @@ for (const [cause, name, index] of [
   });
 }
 
+const code: DocumentJSON = {
+  type: "code_block",
+  attrs: { language: null },
+  content: [{ type: "text", text: "x" }],
+};
+const definitionOf = (label: string, ...content: DocumentJSON[]): DocumentJSON => ({
+  type: "footnote_definition",
+  attrs: { label },
+  content,
+});
+// R5's footnote definitions, as writers_keep_tree_test.go names them: each writer keeps `tail`, or
+// the block after the definition, a block of the item. The controls keep main's bytes.
+const families: [string, DocumentJSON[]][] = [
+  ["a definition after the item's words", [paragraph("P"), definition, paragraph("tail")]],
+  ["a definition after an empty first paragraph", [paragraph(), definition, paragraph("tail")]],
+  [
+    "a sublist ending in a definition, words in both items",
+    [paragraph("P"), list([paragraph("Q"), definition]), paragraph("tail")],
+  ],
+  [
+    "a sublist ending in a definition, words in the item alone",
+    [paragraph("P"), list([paragraph(), definition]), paragraph("tail")],
+  ],
+  [
+    "a sublist ending in a definition, words in the sub-item alone",
+    [paragraph(), list([paragraph("Q"), definition]), paragraph("tail")],
+  ],
+  [
+    "a sublist ending in a definition, no words",
+    [paragraph(), list([paragraph(), definition]), paragraph("tail")],
+  ],
+  [
+    "control: a definition ending in fenced code",
+    [paragraph("P"), definitionOf("note", paragraph("a"), code), paragraph("tail")],
+  ],
+  [
+    "control: a definition ending in a list whose item ends in fenced code",
+    [
+      paragraph("P"),
+      definitionOf("note", paragraph("a"), list([paragraph("b"), code])),
+      paragraph("tail"),
+    ],
+  ],
+  [
+    "control: a quote after a definition",
+    [paragraph("P"), definition, { type: "blockquote", content: [paragraph("q")] }],
+  ],
+  ["control: fenced code after a definition", [paragraph("P"), definition, code]],
+  [
+    "control: a definition after a definition",
+    [paragraph("P"), definition, definitionOf("other", paragraph("b"))],
+  ],
+];
+/** Each control's writing by both browser writers at main. */
+const writtenAtMain: Record<string, string> = {
+  "control: a definition ending in fenced code, under -, top level":
+    "* P\n  [^note]: a\n\n      ```\n      x\n      ```\n  tail\n",
+  "control: a definition ending in a list whose item ends in fenced code, under -, top level":
+    "* P\n  [^note]: a\n\n      * b\n        ```\n        x\n        ```\n  tail\n",
+  "control: a quote after a definition, under -, top level": "* P\n  [^note]: a\n  > q\n",
+  "control: fenced code after a definition, under -, top level":
+    "* P\n  [^note]: a\n  ```\n  x\n  ```\n",
+  "control: a definition after a definition, under -, top level":
+    "* P\n  [^note]: a\n  [^other]: b\n",
+  "control: a definition ending in fenced code, under -, in a quote":
+    "> * P\n>   [^note]: a\n>\n>       ```\n>       x\n>       ```\n>   tail\n",
+  "control: a definition ending in a list whose item ends in fenced code, under -, in a quote":
+    "> * P\n>   [^note]: a\n>\n>       * b\n>         ```\n>         x\n>         ```\n>   tail\n",
+  "control: a quote after a definition, under -, in a quote": "> * P\n>   [^note]: a\n>   > q\n",
+  "control: fenced code after a definition, under -, in a quote":
+    "> * P\n>   [^note]: a\n>   ```\n>   x\n>   ```\n",
+  "control: a definition after a definition, under -, in a quote":
+    "> * P\n>   [^note]: a\n>   [^other]: b\n",
+  "control: a definition ending in fenced code, under *, top level":
+    "* A\n\n- P\n  [^note]: a\n\n      ```\n      x\n      ```\n  tail\n",
+  "control: a definition ending in a list whose item ends in fenced code, under *, top level":
+    "* A\n\n- P\n  [^note]: a\n\n      * b\n        ```\n        x\n        ```\n  tail\n",
+  "control: a quote after a definition, under *, top level": "* A\n\n- P\n  [^note]: a\n  > q\n",
+  "control: fenced code after a definition, under *, top level":
+    "* A\n\n- P\n  [^note]: a\n  ```\n  x\n  ```\n",
+  "control: a definition after a definition, under *, top level":
+    "* A\n\n- P\n  [^note]: a\n  [^other]: b\n",
+  "control: a definition ending in fenced code, under *, in a quote":
+    "> * A\n>\n> - P\n>   [^note]: a\n>\n>       ```\n>       x\n>       ```\n>   tail\n",
+  "control: a definition ending in a list whose item ends in fenced code, under *, in a quote":
+    "> * A\n>\n> - P\n>   [^note]: a\n>\n>       * b\n>         ```\n>         x\n>         ```\n>   tail\n",
+  "control: a quote after a definition, under *, in a quote":
+    "> * A\n>\n> - P\n>   [^note]: a\n>   > q\n",
+  "control: fenced code after a definition, under *, in a quote":
+    "> * A\n>\n> - P\n>   [^note]: a\n>   ```\n>   x\n>   ```\n",
+  "control: a definition after a definition, under *, in a quote":
+    "> * A\n>\n> - P\n>   [^note]: a\n>   [^other]: b\n",
+  "control: a definition ending in fenced code, under 1., top level":
+    "1. P\n   [^note]: a\n\n       ```\n       x\n       ```\n   tail\n",
+  "control: a definition ending in a list whose item ends in fenced code, under 1., top level":
+    "1. P\n   [^note]: a\n\n       * b\n         ```\n         x\n         ```\n   tail\n",
+  "control: a quote after a definition, under 1., top level": "1. P\n   [^note]: a\n   > q\n",
+  "control: fenced code after a definition, under 1., top level":
+    "1. P\n   [^note]: a\n   ```\n   x\n   ```\n",
+  "control: a definition after a definition, under 1., top level":
+    "1. P\n   [^note]: a\n   [^other]: b\n",
+  "control: a definition ending in fenced code, under 1., in a quote":
+    "> 1. P\n>    [^note]: a\n>\n>        ```\n>        x\n>        ```\n>    tail\n",
+  "control: a definition ending in a list whose item ends in fenced code, under 1., in a quote":
+    "> 1. P\n>    [^note]: a\n>\n>        * b\n>          ```\n>          x\n>          ```\n>    tail\n",
+  "control: a quote after a definition, under 1., in a quote":
+    "> 1. P\n>    [^note]: a\n>    > q\n",
+  "control: fenced code after a definition, under 1., in a quote":
+    "> 1. P\n>    [^note]: a\n>    ```\n>    x\n>    ```\n",
+  "control: a definition after a definition, under 1., in a quote":
+    "> 1. P\n>    [^note]: a\n>    [^other]: b\n",
+};
+
 for (const marker of ["-", "*", "1."]) {
   for (const quote of [false, true]) {
-    for (const family of [
-      "C empty",
-      "D empty",
-      "D words first",
-      "D words both",
-      "C words control",
-    ]) {
-      const control = family === "C words control";
-      const nested = family.startsWith("D");
-      const first = paragraph(family.includes("words") ? "P" : undefined);
-      const middle = nested
-        ? list([paragraph(family === "D words both" ? "Q" : undefined), definition])
-        : definition;
+    for (const [family, item] of families) {
+      const name = `${family}, under ${marker}, ${quote ? "in a quote" : "top level"}`;
       const blocks = [
         ...(marker === "*" ? [list([paragraph("A")])] : []),
-        list([first, middle, paragraph("tail")], marker === "1."),
+        list(item, marker === "1."),
       ];
       const doc: DocumentJSON = {
         type: "doc",
         content: quote ? [{ type: "blockquote", content: blocks }] : blocks,
       };
-      describe(`${family}, under ${marker}, ${quote ? "in a quote" : "top level"}`, () => {
+      describe(name, () => {
         for (const [writer, write] of Object.entries(writers)) {
           test(writer, async () => {
             const markdown = await write(doc);
-            if (control) {
-              const prefix = marker === "1." ? "1." : marker === "*" ? "-" : "*";
-              const indent = marker === "1." ? "   " : "  ";
-              const unchanged = `${marker === "*" ? "* A\n\n" : ""}${prefix} P\n${indent}[^note]: a\n${indent}tail\n`;
-              expect(markdown).toBe(quote ? quoted(unchanged) : unchanged);
-            } else {
-              expect(tree(engine.parseMarkdown(markdown)), markdown).toEqual(
-                tree(documentFromJSON(engine.schema, doc))
-              );
-            }
+            if (family.startsWith("control: ")) expect(markdown).toBe(writtenAtMain[name]);
+            expect(tree(engine.parseMarkdown(markdown)), markdown).toEqual(
+              tree(documentFromJSON(engine.schema, doc))
+            );
           });
         }
       });

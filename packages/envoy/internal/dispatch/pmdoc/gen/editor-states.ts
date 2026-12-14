@@ -946,23 +946,61 @@ for (const [beforeName, first] of before)
 
 for (const marker of ["-", "*", "1."]) {
   for (const inQuote of [false, true]) {
-    for (const [family, outer, inner] of [
-      ["C empty", "X", null],
-      ["D empty", "X", "Y"],
-      ["D words first", "P", "Y"],
-      ["D words both", "P", "Q"],
-      ["C words control", "P", null],
+    const indent = " ".repeat(marker.length + 1);
+    for (const [family, item, words] of [
+      ["a definition after the item's words", `P\n\n${indent}[^note]: a\n\n${indent}tail\n`, []],
+      [
+        "a definition after an empty first paragraph",
+        `X\n\n${indent}[^note]: a\n\n${indent}tail\n`,
+        ["X"],
+      ],
+      [
+        "a sublist ending in a definition, words in both items",
+        `P\n\n${indent}- Q\n\n${indent}  [^note]: a\n\n${indent}tail\n`,
+        [],
+      ],
+      [
+        "a sublist ending in a definition, words in the item alone",
+        `P\n\n${indent}- Y\n\n${indent}  [^note]: a\n\n${indent}tail\n`,
+        ["Y"],
+      ],
+      [
+        "a sublist ending in a definition, words in the sub-item alone",
+        `X\n\n${indent}- Q\n\n${indent}  [^note]: a\n\n${indent}tail\n`,
+        ["X"],
+      ],
+      [
+        "a sublist ending in a definition, no words",
+        `X\n\n${indent}- Y\n\n${indent}  [^note]: a\n\n${indent}tail\n`,
+        ["X", "Y"],
+      ],
+      [
+        "control: a definition ending in fenced code",
+        `P\n\n${indent}[^note]: a\n\n${indent}    \`\`\`\n${indent}    x\n${indent}    \`\`\`\n\n${indent}tail\n`,
+        [],
+      ],
+      [
+        "control: a definition ending in a list whose item ends in fenced code",
+        `P\n\n${indent}[^note]: a\n\n${indent}    - b\n\n${indent}      \`\`\`\n${indent}      x\n${indent}      \`\`\`\n\n${indent}tail\n`,
+        [],
+      ],
+      ["control: a quote after a definition", `P\n\n${indent}[^note]: a\n\n${indent}> q\n`, []],
+      [
+        "control: fenced code after a definition",
+        `P\n\n${indent}[^note]: a\n\n${indent}\`\`\`\n${indent}x\n${indent}\`\`\`\n`,
+        [],
+      ],
+      [
+        "control: a definition after a definition",
+        `P\n\n${indent}[^note]: a\n\n${indent}[^other]: b\n`,
+        [],
+      ],
     ] as const) {
-      const indent = " ".repeat(marker.length + 1);
-      const middle =
-        inner === null
-          ? `${indent}[^note]: a\n\n`
-          : `${indent}- ${inner}\n\n${indent}  [^note]: a\n\n`;
-      const seed = `${marker === "*" ? "- A\n\n" : ""}${marker} ${outer}\n\n${middle}${indent}tail\n`;
+      const seed = `${marker === "*" ? "- A\n\n" : ""}${marker} ${item}`;
       add(
         `${family}, under ${marker}, ${inQuote ? "in a quote" : "top level"}`,
         inQuote ? quote(seed) : seed,
-        deleted([...(outer === "X" ? ["X"] : []), ...(inner === "Y" ? ["Y"] : [])], true)
+        deleted(words, true)
       );
     }
   }

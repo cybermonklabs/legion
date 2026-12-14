@@ -694,12 +694,12 @@ func holdsEmptyFirstParagraphBeforeAParagraph(node *Node) bool {
 }
 
 // itemHoldingBlockAfterContainer is the first list item at or under node, in document order, that
-// holds a table, a quote or a list followed by another block: the item whose spread a blank line
-// between the two decides.
+// holds a table, a quote, a list or a footnote definition followed by another block: the item
+// whose spread a blank line between the two decides.
 func itemHoldingBlockAfterContainer(node *Node) *Node {
 	if node.Type == "list_item" {
 		for _, child := range node.Children[:max(len(node.Children)-1, 0)] {
-			if child.Type == "table" || child.Type == "blockquote" || isList(child) {
+			if child.Type == "table" || child.Type == "blockquote" || isList(child) || child.Type == "footnote_definition" {
 				return node
 			}
 		}
@@ -1065,68 +1065,105 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		rows = append(rows, row)
 	}
 
+	// Main's bytes for the rows below that hold them: Go's inside a quote, which stay, with the spread
+	// both readers read from them, and every writer's for a control.
+	definitionWritesAtMain := map[string]struct {
+		goWrites, proofWrites string
+		spread                spreadWant
+	}{
+		"control: a definition ending in fenced code, under -, top level":                             {"- P\n  [^note]: a\n      ```\n      x\n      ```\n  tail\n", "* P\n  [^note]: a\n\n      ```\n      x\n      ```\n  tail\n", spreadUnasserted},
+		"control: a definition ending in a list whose item ends in fenced code, under -, top level":   {"- P\n  [^note]: a\n      - b\n        ```\n        x\n        ```\n  tail\n", "* P\n  [^note]: a\n\n      * b\n        ```\n        x\n        ```\n  tail\n", spreadUnasserted},
+		"control: a quote after a definition, under -, top level":                                     {"- P\n  [^note]: a\n  > q\n", "* P\n  [^note]: a\n  > q\n", spreadUnasserted},
+		"control: fenced code after a definition, under -, top level":                                 {"- P\n  [^note]: a\n  ```\n  x\n  ```\n", "* P\n  [^note]: a\n  ```\n  x\n  ```\n", spreadUnasserted},
+		"control: a definition after a definition, under -, top level":                                {"- P\n  [^note]: a\n  [^other]: b\n", "* P\n  [^note]: a\n  [^other]: b\n", spreadUnasserted},
+		"a definition after the item's words, under -, in a quote":                                    {"> - P\n>   [^note]: a\n>\n>   tail\n", "", readsTight},
+		"a definition after an empty first paragraph, under -, in a quote":                            {"> - [^note]: a\n>\n>   tail\n", "", readsTight},
+		"a sublist ending in a definition, words in both items, under -, in a quote":                  {"> - P\n>   - Q\n>     [^note]: a\n>\n>   tail\n", "", readsTight},
+		"a sublist ending in a definition, words in the item alone, under -, in a quote":              {"> - P\n>   - [^note]: a\n>\n>   tail\n", "", readsTight},
+		"a sublist ending in a definition, words in the sub-item alone, under -, in a quote":          {"> - - Q\n>     [^note]: a\n>\n>   tail\n", "", readsTight},
+		"a sublist ending in a definition, no words, under -, in a quote":                             {"> - - [^note]: a\n>\n>   tail\n", "", readsTight},
+		"control: a definition ending in fenced code, under -, in a quote":                            {"> - P\n>   [^note]: a\n>       ```\n>       x\n>       ```\n>\n>   tail\n", "> * P\n>   [^note]: a\n>\n>       ```\n>       x\n>       ```\n>   tail\n", readsTight},
+		"control: a definition ending in a list whose item ends in fenced code, under -, in a quote":  {"> - P\n>   [^note]: a\n>       - b\n>         ```\n>         x\n>         ```\n>   tail\n", "> * P\n>   [^note]: a\n>\n>       * b\n>         ```\n>         x\n>         ```\n>   tail\n", readsTight},
+		"control: a quote after a definition, under -, in a quote":                                    {"> - P\n>   [^note]: a\n>   > q\n", "> * P\n>   [^note]: a\n>   > q\n", readsTight},
+		"control: fenced code after a definition, under -, in a quote":                                {"> - P\n>   [^note]: a\n>   ```\n>   x\n>   ```\n", "> * P\n>   [^note]: a\n>   ```\n>   x\n>   ```\n", readsTight},
+		"control: a definition after a definition, under -, in a quote":                               {"> - P\n>   [^note]: a\n>   [^other]: b\n", "> * P\n>   [^note]: a\n>   [^other]: b\n", readsTight},
+		"control: a definition ending in fenced code, under *, top level":                             {"- A\n\n* P\n  [^note]: a\n      ```\n      x\n      ```\n  tail\n", "* A\n\n- P\n  [^note]: a\n\n      ```\n      x\n      ```\n  tail\n", spreadUnasserted},
+		"control: a definition ending in a list whose item ends in fenced code, under *, top level":   {"- A\n\n* P\n  [^note]: a\n      - b\n        ```\n        x\n        ```\n  tail\n", "* A\n\n- P\n  [^note]: a\n\n      * b\n        ```\n        x\n        ```\n  tail\n", spreadUnasserted},
+		"control: a quote after a definition, under *, top level":                                     {"- A\n\n* P\n  [^note]: a\n  > q\n", "* A\n\n- P\n  [^note]: a\n  > q\n", spreadUnasserted},
+		"control: fenced code after a definition, under *, top level":                                 {"- A\n\n* P\n  [^note]: a\n  ```\n  x\n  ```\n", "* A\n\n- P\n  [^note]: a\n  ```\n  x\n  ```\n", spreadUnasserted},
+		"control: a definition after a definition, under *, top level":                                {"- A\n\n* P\n  [^note]: a\n  [^other]: b\n", "* A\n\n- P\n  [^note]: a\n  [^other]: b\n", spreadUnasserted},
+		"a definition after the item's words, under *, in a quote":                                    {"> - A\n> * P\n>   [^note]: a\n>\n>   tail\n", "", readsTight},
+		"a definition after an empty first paragraph, under *, in a quote":                            {"> - A\n> * [^note]: a\n>\n>   tail\n", "", readsTight},
+		"a sublist ending in a definition, words in both items, under *, in a quote":                  {"> - A\n> * P\n>   - Q\n>     [^note]: a\n>\n>   tail\n", "", readsTight},
+		"a sublist ending in a definition, words in the item alone, under *, in a quote":              {"> - A\n> * P\n>   - [^note]: a\n>\n>   tail\n", "", readsTight},
+		"a sublist ending in a definition, words in the sub-item alone, under *, in a quote":          {"> - A\n> * - Q\n>     [^note]: a\n>\n>   tail\n", "", readsTight},
+		"a sublist ending in a definition, no words, under *, in a quote":                             {"> - A\n> * - [^note]: a\n>\n>   tail\n", "", readsTight},
+		"control: a definition ending in fenced code, under *, in a quote":                            {"> - A\n> * P\n>   [^note]: a\n>       ```\n>       x\n>       ```\n>\n>   tail\n", "> * A\n>\n> - P\n>   [^note]: a\n>\n>       ```\n>       x\n>       ```\n>   tail\n", readsTight},
+		"control: a definition ending in a list whose item ends in fenced code, under *, in a quote":  {"> - A\n> * P\n>   [^note]: a\n>       - b\n>         ```\n>         x\n>         ```\n>   tail\n", "> * A\n>\n> - P\n>   [^note]: a\n>\n>       * b\n>         ```\n>         x\n>         ```\n>   tail\n", readsTight},
+		"control: a quote after a definition, under *, in a quote":                                    {"> - A\n> * P\n>   [^note]: a\n>   > q\n", "> * A\n>\n> - P\n>   [^note]: a\n>   > q\n", readsTight},
+		"control: fenced code after a definition, under *, in a quote":                                {"> - A\n> * P\n>   [^note]: a\n>   ```\n>   x\n>   ```\n", "> * A\n>\n> - P\n>   [^note]: a\n>   ```\n>   x\n>   ```\n", readsTight},
+		"control: a definition after a definition, under *, in a quote":                               {"> - A\n> * P\n>   [^note]: a\n>   [^other]: b\n", "> * A\n>\n> - P\n>   [^note]: a\n>   [^other]: b\n", readsTight},
+		"control: a definition ending in fenced code, under 1., top level":                            {"1. P\n   [^note]: a\n       ```\n       x\n       ```\n   tail\n", "1. P\n   [^note]: a\n\n       ```\n       x\n       ```\n   tail\n", spreadUnasserted},
+		"control: a definition ending in a list whose item ends in fenced code, under 1., top level":  {"1. P\n   [^note]: a\n       - b\n         ```\n         x\n         ```\n   tail\n", "1. P\n   [^note]: a\n\n       * b\n         ```\n         x\n         ```\n   tail\n", spreadUnasserted},
+		"control: a quote after a definition, under 1., top level":                                    {"1. P\n   [^note]: a\n   > q\n", "1. P\n   [^note]: a\n   > q\n", spreadUnasserted},
+		"control: fenced code after a definition, under 1., top level":                                {"1. P\n   [^note]: a\n   ```\n   x\n   ```\n", "1. P\n   [^note]: a\n   ```\n   x\n   ```\n", spreadUnasserted},
+		"control: a definition after a definition, under 1., top level":                               {"1. P\n   [^note]: a\n   [^other]: b\n", "1. P\n   [^note]: a\n   [^other]: b\n", spreadUnasserted},
+		"a definition after the item's words, under 1., in a quote":                                   {"> 1. P\n>    [^note]: a\n>\n>    tail\n", "", readsTight},
+		"a definition after an empty first paragraph, under 1., in a quote":                           {"> 1. [^note]: a\n>\n>    tail\n", "", readsTight},
+		"a sublist ending in a definition, words in both items, under 1., in a quote":                 {"> 1. P\n>    - Q\n>      [^note]: a\n>\n>    tail\n", "", readsTight},
+		"a sublist ending in a definition, words in the item alone, under 1., in a quote":             {"> 1. P\n>    - [^note]: a\n>\n>    tail\n", "", readsTight},
+		"a sublist ending in a definition, words in the sub-item alone, under 1., in a quote":         {"> 1. - Q\n>      [^note]: a\n>\n>    tail\n", "", readsTight},
+		"a sublist ending in a definition, no words, under 1., in a quote":                            {"> 1. - [^note]: a\n>\n>    tail\n", "", readsTight},
+		"control: a definition ending in fenced code, under 1., in a quote":                           {"> 1. P\n>    [^note]: a\n>        ```\n>        x\n>        ```\n>\n>    tail\n", "> 1. P\n>    [^note]: a\n>\n>        ```\n>        x\n>        ```\n>    tail\n", readsTight},
+		"control: a definition ending in a list whose item ends in fenced code, under 1., in a quote": {"> 1. P\n>    [^note]: a\n>        - b\n>          ```\n>          x\n>          ```\n>    tail\n", "> 1. P\n>    [^note]: a\n>\n>        * b\n>          ```\n>          x\n>          ```\n>    tail\n", readsTight},
+		"control: a quote after a definition, under 1., in a quote":                                   {"> 1. P\n>    [^note]: a\n>    > q\n", "> 1. P\n>    [^note]: a\n>    > q\n", readsTight},
+		"control: fenced code after a definition, under 1., in a quote":                               {"> 1. P\n>    [^note]: a\n>    ```\n>    x\n>    ```\n", "> 1. P\n>    [^note]: a\n>    ```\n>    x\n>    ```\n", readsTight},
+		"control: a definition after a definition, under 1., in a quote":                              {"> 1. P\n>    [^note]: a\n>    [^other]: b\n", "> 1. P\n>    [^note]: a\n>    [^other]: b\n", readsTight},
+	}
+	// R5's footnote definitions: a tight item holding a definition that ends in the paragraph `a`,
+	// then `tail`, which no writer may write as a lazy line of `a`, whether the item opens with words
+	// or an empty paragraph, or its sublist ends in an item ending in such a definition. The controls
+	// end the definition in fenced code, or put a block after it that opens on the next line, and
+	// every writer keeps main's bytes there. Go's bytes inside a quote are main's, and a tight item
+	// there reads back with the spread both readers read from them.
 	for _, marker := range []string{"-", "*", "1."} {
 		for _, quote := range []bool{false, true} {
+			indent := strings.Repeat(" ", len(marker)+1)
 			for _, family := range []struct {
-				name, outer, inner string
-				nested             bool
+				name, item string
+				deleted    []string
 			}{
-				{"C empty", "X", "", false},
-				{"D empty", "X", "Y", true},
-				{"D words first", "P", "Y", true},
-				{"D words both", "P", "Q", true},
-				{"C words control", "P", "", false},
+				{"a definition after the item's words", "P\n\n" + indent + "[^note]: a\n\n" + indent + "tail\n", nil},
+				{"a definition after an empty first paragraph", "X\n\n" + indent + "[^note]: a\n\n" + indent + "tail\n", []string{"X"}},
+				{"a sublist ending in a definition, words in both items", "P\n\n" + indent + "- Q\n\n" + indent + "  [^note]: a\n\n" + indent + "tail\n", nil},
+				{"a sublist ending in a definition, words in the item alone", "P\n\n" + indent + "- Y\n\n" + indent + "  [^note]: a\n\n" + indent + "tail\n", []string{"Y"}},
+				{"a sublist ending in a definition, words in the sub-item alone", "X\n\n" + indent + "- Q\n\n" + indent + "  [^note]: a\n\n" + indent + "tail\n", []string{"X"}},
+				{"a sublist ending in a definition, no words", "X\n\n" + indent + "- Y\n\n" + indent + "  [^note]: a\n\n" + indent + "tail\n", []string{"X", "Y"}},
+				{"control: a definition ending in fenced code", "P\n\n" + indent + "[^note]: a\n\n" + indent + "    ```\n" + indent + "    x\n" + indent + "    ```\n\n" + indent + "tail\n", nil},
+				{"control: a definition ending in a list whose item ends in fenced code", "P\n\n" + indent + "[^note]: a\n\n" + indent + "    - b\n\n" + indent + "      ```\n" + indent + "      x\n" + indent + "      ```\n\n" + indent + "tail\n", nil},
+				{"control: a quote after a definition", "P\n\n" + indent + "[^note]: a\n\n" + indent + "> q\n", nil},
+				{"control: fenced code after a definition", "P\n\n" + indent + "[^note]: a\n\n" + indent + "```\n" + indent + "x\n" + indent + "```\n", nil},
+				{"control: a definition after a definition", "P\n\n" + indent + "[^note]: a\n\n" + indent + "[^other]: b\n", nil},
 			} {
-				indent := strings.Repeat(" ", len(marker)+1)
-				seed := marker + " " + family.outer + "\n\n"
-				if family.nested {
-					seed += indent + "- " + family.inner + "\n\n" + indent + "  [^note]: a\n\n"
-				} else {
-					seed += indent + "[^note]: a\n\n"
-				}
-				seed += indent + "tail\n"
+				seed, where := marker+" "+family.item, "top level"
 				if marker == "*" {
 					seed = "- A\n\n" + seed
 				}
-				where := "top level"
 				if quote {
 					seed, where = quoted(seed), "in a quote"
 				}
 				row := writerTreeRow{name: family.name + ", under " + marker + ", " + where}
-				var edits []treeEdit
-				if family.outer == "X" {
-					edits = append(edits, deleting("X"))
-				}
-				if family.inner == "Y" {
-					edits = append(edits, deleting("Y"))
-				}
-				edits = append(edits, tightening)
-				if family.name == "C words control" {
-					row.bytesOnly = true
-					row.goWrites = marker + " P\n" + indent + "[^note]: a\n"
-					if quote {
-						row.goWrites += "\n"
-					}
-					row.goWrites += indent + "tail\n"
-					proofMarker := "*"
-					if marker == "*" {
-						proofMarker = "-"
-					} else if marker == "1." {
-						proofMarker = marker
-					}
-					row.proofWrites = proofMarker + " P\n" + indent + "[^note]: a\n" + indent + "tail\n"
-					if marker == "*" {
-						row.goWrites = "- A\n\n" + row.goWrites
-						row.proofWrites = "* A\n\n" + row.proofWrites
-						if quote {
-							row.goWrites = strings.Replace(row.goWrites, "- A\n\n", "- A\n", 1)
-						}
-					}
-					if quote {
-						row.goWrites, row.proofWrites = quoted(row.goWrites), quoted(row.proofWrites)
+				if main, held := definitionWritesAtMain[row.name]; held {
+					row.goWrites, row.goSpread = main.goWrites, main.spread
+					if strings.HasPrefix(family.name, "control: ") {
+						row.proofWrites = main.proofWrites
 					}
 				}
-				add(row, seed, edits...)
+				edits := []treeEdit{}
+				for _, word := range family.deleted {
+					edits = append(edits, deleting(word))
+				}
+				add(row, seed, append(edits, tightening)...)
 			}
 		}
 	}

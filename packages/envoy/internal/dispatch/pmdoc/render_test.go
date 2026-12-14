@@ -1550,10 +1550,12 @@ func TestRenderWritesAByteOrderMarkPastTheRenderingsStartAsItIs(t *testing.T) {
 	}
 }
 
+// Go's writing of the footnote-definition rows of writerTreeRows reads back with each block in its
+// place, without the engine's answers: inside a quote and in each control, Go keeps main's bytes.
 func TestRenderKeepsAParagraphAfterAnItemsDefinition(t *testing.T) {
 	t.Parallel()
 	for _, row := range writerTreeRows(t) {
-		if !strings.HasPrefix(row.name, "C ") && !strings.HasPrefix(row.name, "D ") {
+		if !strings.HasPrefix(row.name, "a definition after ") && !strings.HasPrefix(row.name, "a sublist ending in a definition") && !strings.HasPrefix(row.name, "control: ") {
 			continue
 		}
 		t.Run(row.name, func(t *testing.T) {
@@ -1561,17 +1563,14 @@ func TestRenderKeepsAParagraphAfterAnItemsDefinition(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if row.bytesOnly {
-				if markdown != row.goWrites {
-					t.Fatalf("Render = %q, want unchanged control %q", markdown, row.goWrites)
-				}
-				return
+			if row.goWrites != "" && markdown != row.goWrites {
+				t.Errorf("Render = %q, want main's %q", markdown, row.goWrites)
 			}
 			back, err := Parse(markdown)
 			if err != nil {
 				t.Fatalf("Parse(%q): %v", markdown, err)
 			}
-			treeWriting{writer: "Go", markdown: markdown}.check(t, "Go", back, asMarkdownHoldsIt(row.doc))
+			treeWriting{writer: "Go", markdown: markdown, spread: row.goSpread}.check(t, "Go", back, asMarkdownHoldsIt(row.doc))
 		})
 	}
 }

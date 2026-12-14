@@ -88,13 +88,15 @@
 //                            mark, inside all its marks' runs, is none of these;
 //   block-after-empty-item   a list item that holds a list whose last item holds only an empty
 //                            paragraph (as Go's endsInEmptyItem), followed by another block;
-//   block-after-a-container  a list item that holds a table, or a quote or a list that ends in a
-//                            paragraph holding something (directly, or in a quote or a list it
-//                            ends in, including a definition ending a list item, as Go's
-//                            blockEndsInParagraph), followed by another block;
+//   block-after-a-container  a list item that holds a table, or a quote, a list or a footnote
+//                            definition that ends in a paragraph holding something (directly, or
+//                            in a quote, a list or a definition it ends in, as Go's
+//                            blockEndsInParagraph), followed by another block. Go's copy keeps
+//                            the blank line after such a definition inside a quote, where Go
+//                            keeps main's bytes, so a change there is other;
 //   code-in-definition       a block that holds a code block in a footnote definition, with no
 //                            quote between them, whose text holds a line of only spaces or tabs.
-//                            It is the one shape a writer's cell decides: the two browser writers'
+//                            It is a shape a writer's cell decides: the two browser writers'
 //                            cells hold it, and Go's do not, so a change of Go's writing of such a
 //                            line is other.
 // A document's copy without its shapes (withoutShapes) has the shapes taken out everywhere in it:
@@ -1017,14 +1019,16 @@ function endsInParagraph(block: DocumentJSON | undefined): boolean {
   return block?.type === "paragraph" && Boolean(block.content?.length);
 }
 
-/** Whether list item `item` holds a block after a container: a table, or a quote or a list that
- *  ends in a paragraph holding something, followed by another block. */
-function holdsBlockAfterContainer(item: DocumentJSON): boolean {
+/** Whether list item `item` holds a block after a container: a table, or a quote, a list or a
+ *  footnote definition that ends in a paragraph holding something, followed by another block.
+ *  Where `quotedDefinitionKept`, Go's copy inside a quote, a definition is no such container. */
+function holdsBlockAfterContainer(item: DocumentJSON, quotedDefinitionKept = false): boolean {
   const blocks = item.content ?? [];
   return blocks.some(
     (block, index) =>
       index < blocks.length - 1 &&
       (block.type === "table" ||
+        (block.type === "footnote_definition" && !quotedDefinitionKept && endsInParagraph(block)) ||
         ((block.type === "blockquote" || isList(block)) && endsInParagraph(block)))
   );
 }
@@ -1127,16 +1131,17 @@ function withoutCodeInDefinitionLines(
 /**
  * `doc` with every shape taken out, and the shapes it holds, in their order. The head may change
  * how the shapes are written, so the rest of the document, written in this copy, must not change:
- * a block whose copy changes is of no shapes' class, though it holds a shape. Where
- * `keepCodeInDefinition`, Go's copy, code-in-definition is neither taken out nor held.
+ * a block whose copy changes is of no shapes' class, though it holds a shape. In `go`'s copy,
+ * code-in-definition is neither taken out nor held, and neither is a definition's blank line
+ * inside a quote.
  */
 function withoutShapes(
   doc: DocumentJSON,
-  { keepCodeInDefinition }: { keepCodeInDefinition: boolean }
+  { go }: { go: boolean }
 ): { doc: DocumentJSON; shapes: Shape[] } {
   const held = new Set<Shape>();
   let neutral = neutralizeSpaces(doc, held);
-  if (!keepCodeInDefinition) neutral = withoutCodeInDefinitionLines(neutral, held);
+  if (!go) neutral = withoutCodeInDefinitionLines(neutral, held);
   // End breaks and quote lines can expose another final break or quote line.
   neutral = rewriteTree(neutral, (node, quoted) => {
     const textblock = node.type === "paragraph" || node.type === "heading";
@@ -1197,11 +1202,12 @@ function withoutShapes(
   });
   // Each item that holds a block after a container is made spread at the list that holds it, so
   // that the list is made spread too.
-  neutral = rewriteTree(neutral, (node) => {
-    if (!isList(node) || !node.content?.some(holdsBlockAfterContainer)) return node;
+  neutral = rewriteTree(neutral, (node, quoted) => {
+    const holds = (item: DocumentJSON) => holdsBlockAfterContainer(item, go && quoted);
+    if (!isList(node) || !node.content?.some(holds)) return node;
     held.add("block-after-a-container");
     const content = node.content.map((item) =>
-      holdsBlockAfterContainer(item) ? { ...item, attrs: { ...item.attrs, spread: true } } : item
+      holds(item) ? { ...item, attrs: { ...item.attrs, spread: true } } : item
     );
     return { ...node, attrs: { ...node.attrs, spread: true }, content };
   });
@@ -1914,8 +1920,8 @@ const units: Unit[] = fixtures.flatMap(({ name, pm_json }) =>
       doc: { type: "doc", content: [block] },
     })),
   ].map(({ block, doc }) => {
-    const go = withoutShapes(doc, { keepCodeInDefinition: true });
-    const browsers = withoutShapes(doc, { keepCodeInDefinition: false });
+    const go = withoutShapes(doc, { go: true });
+    const browsers = withoutShapes(doc, { go: false });
     const shapeless: Partial<Record<Writer, number>> = {};
     if (go.shapes.length > 0) shapeless.go = listed(go.doc);
     if (browsers.shapes.length > 0) shapeless.headless = shapeless.live = listed(browsers.doc);

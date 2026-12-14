@@ -36,6 +36,10 @@ import (
 // lines spread it in both readers, so a blank line stands before each block after that paragraph as
 // well. A task of that shape keeps its box, checked or not, before the first empty link, which both
 // readers read back with it.
+// Version 12 also writes, outside a quote, a blank line between a list item's footnote definition
+// that ends in a paragraph, or a list ending in one, and a block of the item that would read as a
+// lazy line of that paragraph (blockEndsInParagraph); earlier versions wrote that block on the
+// next line, and both readers read its text into the definition's paragraph.
 //
 // Version 11 writes a list item that opens with an empty paragraph before a list it cannot write on
 // its marker's line (writesSublistOnMarkerLine) as its marker alone, the list on the lines after it,
@@ -927,7 +931,7 @@ func (r *renderer) itemBlocks(blocks []*Node, spread bool, prefix, indent string
 			// reads with the table as one paragraph (continuesTable).
 			textBeforeTable := index > 1 && blocks[index-2].Type == "paragraph" && len(blocks[index-2].Children) > 0
 			if spread || afterParagraph && child.Type == "paragraph" || previous.Type == "table" && continuesTable(child, textBeforeTable) ||
-				!opensAfterBlock(previous, child) && blockEndsInParagraph(previous) && (previous.Type != "footnote_definition" || separatesDefinition(r.scope().node)) || mergesIntoQuote(previous, child) {
+				!opensAfterBlock(previous, child) && blockEndsInParagraph(previous) || mergesIntoQuote(previous, child) {
 				blanks = 1
 			}
 			if isList(previous) {
