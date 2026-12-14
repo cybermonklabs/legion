@@ -469,14 +469,14 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 
 // sandboxContracts is what the Sandbox runtime reads a pod's record of its maker against: this
 // daemon's contract, which each pod it makes records, the floor and first floor of internal/api's
-// version.go, the number of the entry from which a pod's shim adopts a
-// task's own branch (api.DaemonAPITaskBranchAdoption), that of the entry from which a pod's
-// shim and launcher leave a workspace read's merged heads out (api.DaemonAPIWorkspaceMergedHeads),
-// and the task-branch entry as the known-support threshold for --resume-in-cwd: its worker image
-// already pins an Oh My Pi that takes the flag, and the probe requires that image's plugin contract.
+// version.go, the number of the entry from which a pod's `legion` runs `legion working-copy`
+// (api.DaemonAPIWorkingCopyCommand), that of the entry from which a pod's shim and launcher leave a
+// workspace read's merged heads out (api.DaemonAPIWorkspaceMergedHeads), and the task-branch entry
+// as the known-support threshold for --resume-in-cwd: its worker image already pins an Oh My Pi
+// that takes the flag, and the probe requires that image's plugin contract.
 func sandboxContracts() sandbox.Contracts {
 	return sandbox.Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor,
-		TaskBranch: api.DaemonAPITaskBranchAdoption(), MergedHeads: api.DaemonAPIWorkspaceMergedHeads(),
+		WorkingCopy: api.DaemonAPIWorkingCopyCommand(), MergedHeads: api.DaemonAPIWorkspaceMergedHeads(),
 		ResumeInCWD: api.DaemonAPITaskBranchAdoption()}
 }
 

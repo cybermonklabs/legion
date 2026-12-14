@@ -24,6 +24,5 @@ go_test(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/runtime",
-        "//packages/daemon/internal/shimwire",
     ],
 )
