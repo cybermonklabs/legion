@@ -26,6 +26,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -152,11 +153,11 @@ func (s *server) legionProject(w http.ResponseWriter, r *http.Request) (string, 
 }
 
 // legionStateURL is the daemon base URL a setting may hold, trimmed, or the refusal that names
-// what is wrong with it: legion.StateURL's rule, the one each daemon URL Dispatch takes is held to,
-// so DISPATCH_LEGION_STATE_TOKEN_URLS binds a project's read-only bearer to a URL written as the
-// setting stores it.
+// what is wrong with it: statetoken.StateURL's rule, the one each daemon URL Dispatch takes is held
+// to, so DISPATCH_LEGION_STATE_TOKEN_URLS binds a project's read-only bearer to a URL written as
+// the setting stores it.
 func legionStateURL(raw string) (string, string) {
-	stateURL, refusal := legion.StateURL(raw)
+	stateURL, refusal := statetoken.StateURL(raw)
 	if refusal != "" {
 		return "", "state_url " + refusal
 	}

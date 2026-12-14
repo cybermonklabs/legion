@@ -293,7 +293,7 @@ type bootConfig struct {
 	// (legion.StartIntake, daemon API contract entry 20261130025255). It is read at each whole
 	// read, never here; "" for none, and the reads then present no credential.
 	LegionStateTokenDir string
-	// LegionStateTokenURLs is DISPATCH_LEGION_STATE_TOKEN_URLS read (legion.StateTokenURLs): the
+	// LegionStateTokenURLs is DISPATCH_LEGION_STATE_TOKEN_URLS read (statetoken.Parse): the
 	// daemon URL each project's read-only bearer is bound to, the only URL a whole read presents it
 	// to (legion.StateReaders). Nil for none: a read that finds a bearer then presents it nowhere.
 	LegionStateTokenURLs map[string]string

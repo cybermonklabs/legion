@@ -3380,7 +3380,8 @@ func TestDispatchRefusesALegionStateTokenOfNoProjectKey(t *testing.T) {
 		"no stateUrl":                 {[]gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGION", "")}, "(LEGION).stateUrl is required"},
 		"a stateUrl with a path":      {[]gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGION", daemon+"/legion")}, "(LEGION).stateUrl must be an absolute http(s) URL"},
 		"a stateUrl carrying a user":  {[]gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGION", "http://reader-5a1c@legion.example")}, "(LEGION).stateUrl must carry no user"},
-		"no secret":                   {[]gcp.DispatchLegionStateTokenArgs{{Project: "LEGION", StateURL: daemon}}, "names no secret"},
+		"a stateUrl whose host holds the binding's separators": {[]gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGION", "http://a,BB=x")}, "(LEGION).stateUrl must have a host with no ','"},
+		"no secret": {[]gcp.DispatchLegionStateTokenArgs{{Project: "LEGION", StateURL: daemon}}, "names no secret"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			args := dispatchArgs()

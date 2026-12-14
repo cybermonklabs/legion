@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/principal"
 	"github.com/sjawhar/envoy/internal/weborigin"
@@ -814,7 +814,7 @@ type DispatchArgs struct {
 	// on no Secret Manager rotation, so a new version reaches Dispatch only when its pods restart:
 	// after a rotation, restart the project's daemon and then Dispatch. A key that is no Dispatch
 	// project key, a key named twice, a stateUrl that is no Legion setting's state_url
-	// (legion.StateURL) and an entry with no secret are refused. Unset renders nothing, and the
+	// (statetoken.StateURL) and an entry with no secret are refused. Unset renders nothing, and the
 	// intake's reads present no credential.
 	LegionStateTokens []DispatchLegionStateTokenArgs `pulumi:"legionStateTokens,optional"`
 
@@ -890,13 +890,13 @@ func (t *DispatchLegionStateTokenArgs) Annotate(a infer.Annotator) {
 
 // dispatchLegionStateTokens is the project key of each entry of legionStateTokens, in its order,
 // and the value of DISPATCH_LEGION_STATE_TOKEN_URLS binding each key to its entry's stateUrl as
-// Dispatch stores a Legion setting's URL (legion.StateURL). A key that is no Dispatch project key
-// (dispatchProjectKey, the file's name Dispatch reads), a key named twice, a stateUrl
-// legion.StateURL refuses and an entry with no secret are refused, naming the input and the entry,
-// and never the URL's text, which could carry a password.
+// Dispatch stores a Legion setting's URL (statetoken.StateURL, statetoken.Format). A key that is no
+// Dispatch project key (dispatchProjectKey, the file's name Dispatch reads), a key named twice, a
+// stateUrl statetoken.StateURL refuses and an entry with no secret are refused, naming the input
+// and the entry, and never the URL's text, which could carry a password.
 func dispatchLegionStateTokens(tokens []DispatchLegionStateTokenArgs) (keys []string, urls string, err error) {
 	keys = make([]string, 0, len(tokens))
-	bound := make([]string, 0, len(tokens))
+	bindings := make([]statetoken.Binding, 0, len(tokens))
 	for i, token := range tokens {
 		if !dispatchProjectKey.MatchString(token.Project) {
 			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens[%d].project %q is no Dispatch project key: an upper-case letter, then 1 to 9 upper-case letters or digits", i, token.Project)
@@ -904,7 +904,7 @@ func dispatchLegionStateTokens(tokens []DispatchLegionStateTokenArgs) (keys []st
 		if slices.Contains(keys, token.Project) {
 			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens names project %s twice: Dispatch reads one token file for each project", token.Project)
 		}
-		stateURL, refusal := legion.StateURL(token.StateURL)
+		stateURL, refusal := statetoken.StateURL(token.StateURL)
 		if refusal != "" {
 			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens[%d] (%s).stateUrl %s: it is the daemon URL that project's Legion setting names, the only URL Dispatch presents the token to", i, token.Project, refusal)
 		}
@@ -912,9 +912,9 @@ func dispatchLegionStateTokens(tokens []DispatchLegionStateTokenArgs) (keys []st
 			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens[%d] (%s) names no secret: the Secret Manager secret whose value is that project's token", i, token.Project)
 		}
 		keys = append(keys, token.Project)
-		bound = append(bound, token.Project+"="+stateURL)
+		bindings = append(bindings, statetoken.Binding{Project: token.Project, URL: stateURL})
 	}
-	return keys, strings.Join(bound, ","), nil
+	return keys, statetoken.Format(bindings), nil
 }
 
 // dispatchProjectKey is a whole Dispatch project key (contracts.ProjectKeyPattern), the one pattern

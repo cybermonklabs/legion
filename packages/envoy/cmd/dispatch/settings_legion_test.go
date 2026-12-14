@@ -21,7 +21,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_LEGION_STATE_TOKEN_URLS": func(t *testing.T) {
-		// The daemon URL each project's read-only bearer is bound to (legion.StateTokenURLs),
+		// The daemon URL each project's read-only bearer is bound to (statetoken.Parse),
 		// read at boot in a Legion setting's state_url form: a whole read presents a project's
 		// bearer only to that URL. A malformed entry refuses the start, naming the setting.
 		want := map[string]string{"LEGION": "http://legion.legion.svc:13370"}

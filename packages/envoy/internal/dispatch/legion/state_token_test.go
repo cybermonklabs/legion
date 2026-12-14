@@ -3,7 +3,7 @@ package legion
 import (
 	"encoding/json"
 	"errors"
-	"maps"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 )
 
 // stateReaderDaemon serves the observed golden to a request presenting token as its bearer, and the
@@ -123,9 +125,12 @@ func headerRecorder(t *testing.T) (*httptest.Server, func() []string) {
 // A project's read-only bearer reaches only the daemon URL DISPATCH_LEGION_STATE_TOKEN_URLS binds
 // it to. A caller who may write the project's Legion setting but may not hold the bearer can point
 // the setting at a host of its own, whose read the setting's write then calls for: that read fails
-// before any request, naming the project and both URLs and never the bearer, and the other host is
-// sent nothing. A bearer bound to no URL is presented to none. The controls: the bound URL is read
-// with the bearer, and with no token directory the other host is read with no Authorization.
+// before any request, and the other host is sent nothing. The failure's text, which
+// legion_reads.error stores (recordRead) and the board serves as read_error to every reader of
+// the board, names the project and the setting and no URL; the whole read's log line names both
+// URLs; neither names the bearer. A bearer bound to no URL is presented to none. The controls: the
+// bound URL is read with the bearer, and with no token directory the other host is read with no
+// Authorization.
 func TestAWholeReadPresentsTheStateTokenOnlyToTheDaemonItIsBoundTo(t *testing.T) {
 	t.Parallel()
 	const token = "bound-state-reader-bearer-5c2e81"
@@ -137,26 +142,43 @@ func TestAWholeReadPresentsTheStateTokenOnlyToTheDaemonItIsBoundTo(t *testing.T)
 		t.Fatal(err)
 	}
 	bound := StateReaders{TokenDir: dir, URLs: map[string]string{project: daemon.URL}}
+	urls := []string{daemon.URL, other.URL, strings.TrimPrefix(daemon.URL, "http://"), strings.TrimPrefix(other.URL, "http://")}
 
-	read := fetchWhole(t.Context(), Settings{Project: project, StateURL: other.URL}, bound, time.Now(), time.Now)
+	setting := Settings{Project: project, StateURL: other.URL}
+	read := fetchWhole(t.Context(), setting, bound, time.Now(), time.Now)
 	if saw := otherSaw(); len(saw) != 0 {
 		t.Fatalf("a setting naming another host: that host was sent %d requests (Authorization %q), want none: the project's read-only bearer must reach only its daemon", len(saw), saw)
 	}
 	if !errors.Is(read.failure, ErrUnavailable) {
 		t.Fatalf("a setting naming another host: a whole read = failure %v, want one refusing to present the token", read.failure)
 	}
-	for _, named := range []string{project, daemon.URL, other.URL, StateTokenURLsVariable} {
-		if !strings.Contains(read.failure.Error(), named) {
-			t.Errorf("a setting naming another host: the failure %q does not name %s", read.failure, named)
+	stored := read.failure.Error()
+	for _, named := range []string{project, statetoken.URLsVariable} {
+		if !strings.Contains(stored, named) {
+			t.Errorf("a setting naming another host: the stored failure %q does not name %s", stored, named)
 		}
 	}
-	if strings.Contains(read.failure.Error(), token) {
-		t.Errorf("a setting naming another host: the failure %q names the token", read.failure)
+	for _, address := range append(urls, token) {
+		if strings.Contains(stored, address) {
+			t.Errorf("a setting naming another host: the stored failure %q names %s, which every reader of the board reads", stored, address)
+		}
+	}
+	line := map[string]any{}
+	attributes := wholeReadAttributes(readOf(setting, ReadReasonStart), read, 0)
+	for i := 0; i+1 < len(attributes); i += 2 {
+		line[attributes[i].(string)] = attributes[i+1]
+	}
+	if line["project"] != project || line["stateUrl"] != other.URL || line["boundUrl"] != daemon.URL {
+		t.Errorf("a setting naming another host: the whole read line has project %v, stateUrl %v and boundUrl %v; want %s, %s and %s",
+			line["project"], line["stateUrl"], line["boundUrl"], project, other.URL, daemon.URL)
+	}
+	if strings.Contains(fmt.Sprint(attributes...), token) {
+		t.Errorf("a setting naming another host: the whole read line %v names the token", attributes)
 	}
 
 	unbound := fetchWhole(t.Context(), Settings{Project: project, StateURL: daemon.URL}, StateReaders{TokenDir: dir}, time.Now(), time.Now)
-	if !errors.Is(unbound.failure, ErrUnavailable) || !strings.Contains(unbound.failure.Error(), StateTokenURLsVariable) || !strings.Contains(unbound.failure.Error(), project) {
-		t.Errorf("a token bound to no URL: a whole read = failure %v, want one naming %s and %s", unbound.failure, StateTokenURLsVariable, project)
+	if !errors.Is(unbound.failure, ErrUnavailable) || !strings.Contains(unbound.failure.Error(), statetoken.URLsVariable) || !strings.Contains(unbound.failure.Error(), project) {
+		t.Errorf("a token bound to no URL: a whole read = failure %v, want one naming %s and %s", unbound.failure, statetoken.URLsVariable, project)
 	}
 	if n := daemonCalls.Load(); n != 0 {
 		t.Errorf("the daemon was called %d times, want none before a read of its bound URL", n)
@@ -168,45 +190,6 @@ func TestAWholeReadPresentsTheStateTokenOnlyToTheDaemonItIsBoundTo(t *testing.T)
 	fetchWhole(t.Context(), Settings{Project: project, StateURL: other.URL}, StateReaders{URLs: bound.URLs}, time.Now(), time.Now)
 	if saw := otherSaw(); len(saw) != 1 || saw[0] != "" {
 		t.Errorf("no token directory: the other host saw Authorization %q, want one request with none", saw)
-	}
-}
-
-// DISPATCH_LEGION_STATE_TOKEN_URLS binds project keys to daemon URLs written as a Legion setting's
-// state_url is stored, so a read compares them as they are; anything else refuses the start,
-// naming the entry, and never prints a URL that carries a credential.
-func TestTheStateTokenURLsSettingTakesOnlyProjectKeysAndStateURLs(t *testing.T) {
-	t.Parallel()
-	for value, want := range map[string]map[string]string{
-		"":                                       nil,
-		"  ":                                     nil,
-		"LEGION=http://legion.legion.svc:13370/": {"LEGION": "http://legion.legion.svc:13370"},
-		" LEGION=https://legion.example , ACME2=http://10.0.0.7:13370 ": {"LEGION": "https://legion.example", "ACME2": "http://10.0.0.7:13370"},
-	} {
-		got, err := StateTokenURLs(value)
-		if err != nil || !maps.Equal(got, want) {
-			t.Errorf("StateTokenURLs(%q) = %v, %v; want %v", value, got, err, want)
-		}
-	}
-	for value, naming := range map[string]string{
-		"LEGION":                             "entry 1 of 1 is not KEY=URL",
-		"legion=http://h":                    `names "legion"`,
-		"../LEGION=http://h":                 `names "../LEGION"`,
-		"LEGIONLEGION=http://h":              `names "LEGIONLEGION"`,
-		"LEGION=http://h,LEGION=http://g":    "names LEGION twice",
-		"LEGION=":                            "entry 1 of 1 binds LEGION",
-		"LEGION=http://h/legion":             "entry 1 of 1 binds LEGION",
-		"LEGION=ftp://h":                     "entry 1 of 1 binds LEGION",
-		"LEGION=http://h?q=1":                "entry 1 of 1 binds LEGION",
-		"ACME=http://h,LEGION=http://u:pw@h": "entry 2 of 2 binds LEGION",
-	} {
-		got, err := StateTokenURLs(value)
-		if err == nil || !strings.Contains(err.Error(), StateTokenURLsVariable) || !strings.Contains(err.Error(), naming) {
-			t.Errorf("StateTokenURLs(%q) = %v, %v; want a refusal naming %s and %q", value, got, err, StateTokenURLsVariable, naming)
-			continue
-		}
-		if strings.Contains(err.Error(), "pw") {
-			t.Errorf("StateTokenURLs(%q): the refusal %q prints the URL's password", value, err)
-		}
 	}
 }
 
