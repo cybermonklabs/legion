@@ -746,8 +746,10 @@ function blankBefore(text: string, tree: readonly Block[], line: number): Blank 
 }
 
 /** The topmost line of the run that `seed` stands in or right after: the walk goes up through
- *  empty holders and back through earlier empty siblings, down to an item with words. A lift
- *  leaves the run in the text before the key, so the walk reads that text and its box reading. */
+ *  empty holders and back through earlier empty siblings, down to an item with words. A holder
+ *  whose words stand before the current line ends the run there, since that line is then directly
+ *  under those words. A lift leaves the run in the text before the key, so the walk reads that
+ *  text and its box reading. */
 function runTop(
   text: string,
   box: readonly ReadBlock[],
@@ -763,7 +765,15 @@ function runTop(
     const line = lineStart(text, block.at);
     if (isEmptyItemChain(text, line)) {
       top = line;
-      block = block.holder;
+      const { at, holder } = block;
+      const words = box.some(
+        (each) =>
+          each.holder === holder &&
+          each.at < at &&
+          (each.kind === "paragraph" || each.kind === "heading")
+      );
+      if (words) break;
+      block = holder;
       continue;
     }
     if (top !== undefined) break;
@@ -775,20 +785,51 @@ function runTop(
   return top;
 }
 
+/** The topmost lines of the difference-(2) runs that hold the place on the line at `place` in
+ *  Dispatch's reading of `text`: the paragraph or heading that holds that line also takes in each
+ *  run's topmost line at or above it, from the paragraph's first line on, through every line
+ *  between them, lines of items with words included. */
+function absorbingRunTops(text: string, raw: readonly ReadBlock[], place: number): number[] {
+  const line = lineStart(text, place);
+  const block = raw.find(
+    (each) =>
+      (each.kind === "paragraph" || each.kind === "heading") &&
+      lineStart(text, each.at) <= line &&
+      line <= each.end
+  );
+  if (block === undefined) return [];
+  const tops: number[] = [];
+  const first = lineStart(text, block.at);
+  let above = first > 0 ? lineStart(text, first - 1) : undefined;
+  for (let at = first; at <= line; ) {
+    const topmost = above === undefined || !isEmptyItemChain(text, above);
+    if (isEmptyItemChain(text, at) && topmost) tops.push(at);
+    above = at;
+    const next = text.indexOf("\n", at) + 1;
+    if (next === 0) break;
+    at = next;
+  }
+  return tops;
+}
+
 /** Removals already have the row's separators, so only the supplied-run separators can add a
  *  distinct form. Every separator is derived from the original affected/predecessor context;
- *  the plain reading cannot recover a lifted item's original holder or run. Form 3 skips a run
- *  whose topmost line becomes the empty marker's line, which is form 2's, and one whose topmost
- *  line stands right under that line as the first block of the empty marker's item in `written`,
- *  the box's reading of `plain`: a blank line there would end that item before its blocks. */
+ *  the plain reading cannot recover a lifted item's original holder or run. A run also holds the
+ *  place where the key leaves the empty marker or the emptied line, at `emptyPlace` in `text`, when
+ *  Dispatch's reading before the key, `raw`, takes the run's topmost line and that place into one
+ *  paragraph or heading (`absorbingRunTops`). Form 3 skips a run whose topmost line becomes the
+ *  empty marker's line, which is form 2's, and one whose topmost line stands right under that
+ *  line as the first block of the empty marker's item in `written`, the box's reading of
+ *  `plain`: a blank line there would end that item before its blocks. */
 function blankForms(
   text: string,
   plain: string,
-  box: readonly ReadBlock[],
+  { box, raw }: Readings,
   written: readonly ReadBlock[],
   names: Named,
   place: (offset: number) => number,
-  empty: number | undefined
+  empty: number | undefined,
+  emptyPlace: number
 ): readonly Form[] {
   if (empty === undefined && names.intent.kind !== "remove") return [];
   const affected = [names.item, ...names.into, ...names.moved.keys()];
@@ -818,8 +859,10 @@ function blankForms(
       ? heldLine
       : undefined;
   const thirds = new Map<number, Blank>();
-  for (const seed of [...destinations, names.item.holder, ...affected, ...before]) {
-    const top = runTop(text, box, seed);
+  const tops = [...destinations, names.item.holder, ...affected, ...before].map((seed) =>
+    runTop(text, box, seed)
+  );
+  for (const top of [...tops, ...absorbingRunTops(text, raw, emptyPlace)]) {
     if (top === undefined) continue;
     const line = lineStart(plain, place(top));
     if (line === emptyLine || line === heldUnder) continue;
@@ -1023,7 +1066,16 @@ export function checkedNewline(text: string, plan: NewlinePlan, caret: number): 
     bytes === undefined
       ? [
           { blanks: [], name: "the plain form" },
-          ...blankForms(text, plain, before.box, first.box, names, placed, empty),
+          ...blankForms(
+            text,
+            plain,
+            before,
+            first.box,
+            names,
+            placed,
+            empty,
+            intent.kind === "split" ? caret : names.item.at
+          ),
         ]
       : [];
   for (const { blanks, name } of forms) {

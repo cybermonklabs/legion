@@ -872,6 +872,72 @@ test("the newline key separates every transferred run except the empty item's fi
   expect(blockWords(firstItem(read ?? gfmTree(""), (item) => item !== read))).toEqual(["-\nb"]);
 });
 
+test("the newline key separates a run that Dispatch's paragraph carries down to the split", () => {
+  const result = pressedNewline("1. A\n   1. \n      1. \n      2. C\n         1. D", 33);
+  expect(result).toEqual({
+    caret: 60,
+    text: "1. A\n\n   1. \n      1. \n      2. C\n\n         1. \n         2. D",
+  });
+  const items = [
+    ["A", null, 1, null],
+    ["", "A", 2, null],
+    ["", "", 3, null],
+    ["C", "", 3, null],
+    ["", "C", 4, null],
+  ] as const;
+  expect(gfmItems(result.text)).toEqual([...items, ["D", "C", 4, null]]);
+  expect(gfmItems(typeZed(result.text, result.caret))).toEqual([...items, ["ZedD", "C", 4, null]]);
+});
+
+// A run ends where its holder's words stand above it, and a run whose topmost line opens
+// Dispatch's paragraph still holds the place that paragraph carries.
+for (const [row, before, caret, text, at, items, typed] of [
+  [
+    "a run under a holder's later words",
+    "- A\n  - \n    B\n    - \n    - D",
+    22,
+    "- A\n\n  - \n    B\n\n    - \n    - \n    - D",
+    37,
+    [
+      ["A", null, 1, null],
+      ["B", "A", 2, null],
+      ["", "B", 3, null],
+      ["", "B", 3, null],
+    ],
+    [
+      ["D", "B", 3, null],
+      ["ZedD", "B", 3, null],
+    ],
+  ],
+  [
+    "a run on the first line of Dispatch's paragraph",
+    "- A\n\t- - \n\t    1. \n\t        2. \n\t          - [ ] \n\t             1. \n\t                - [ ] ",
+    68,
+    "- A\n\n\t- - \n\t    1. \n\t        2. \n\t          - [ ] \n\n\t             1. \n                 - [ ] ",
+    93,
+    [
+      ["A", null, 1, null],
+      ["", "A", 2, null],
+      ["", "", 3, null],
+      ["", "", 4, null],
+      ["", "", 5, null],
+      ["[ ]", "", 5, null],
+      ["", "[ ]", 6, null],
+    ],
+    [
+      ["[ ]", "[ ]", 6, null],
+      ["Zed", "[ ]", 6, false],
+    ],
+  ],
+] as const) {
+  test(`the newline key separates each run that holds the place: ${row}`, () => {
+    const result = pressedNewline(before, caret);
+    expect(result).toEqual({ caret: at, text });
+    expect(gfmItems(result.text)).toEqual([...items, typed[0]]);
+    expect(gfmItems(typeZed(result.text, result.caret))).toEqual([...items, typed[1]]);
+  });
+}
+
 test("the newline key's run separator keeps a removed inner marker from underlining its parent", () => {
   const result = pressedNewline("- Alpha\n  - Bravo\n    - - \n      - Charlie\n- Delta\n", 25);
   expect(gfmItems(result.text)).toEqual([
