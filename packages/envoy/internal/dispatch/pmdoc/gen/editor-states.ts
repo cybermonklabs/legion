@@ -232,7 +232,7 @@ for (const [name, seed] of [
 // Each opening - an empty first paragraph, one of hard breaks alone, or two empty paragraphs - in a
 // plain item, an emptied task and an emptied checked task, under each marker, at the top level and
 // in a quote, tight and spread: the whole product, each state named by those five coordinates
-// (classProduct, below).
+// (editor-states.test.ts).
 const openings: readonly (readonly [string, number, (tight: boolean) => Edit])[] = [
   ["", 1, (tight) => deleted(["X"], tight)],
   [
@@ -1170,30 +1170,6 @@ for (const marker of ["-", "*", "1."]) {
 
 /** Every editor state, in the order above: the named ones, then the grid. */
 export const editorStates: readonly EditorState[] = states;
-
-/** The class's product, which the writer record and writers_keep_tree_test.go hold too: an item
- *  that opens with a paragraph of one hard break alone or with two empty paragraphs before After,
- *  as a plain item, an emptied task and an emptied checked task, under each marker, at the top
- *  level and in a quote, tight and spread. Generating fixtures and comparing writers both read
- *  these states, so neither runs while one of the 72 is missing. */
-const classProduct = [
-  "a first paragraph of one hard break alone, ",
-  "two empty paragraphs, ",
-].flatMap((opening) =>
-  ["a plain item", "an emptied task", "an emptied checked task"].flatMap((kind) =>
-    ["`-`", "`*` right after a `-` list", "`1.`"].flatMap((marker) =>
-      ["top level", "in a quote"].flatMap((place) =>
-        ["tight", "spread"].map(
-          (spread) =>
-            `an empty first paragraph before After: ${opening}${kind} under ${marker}, ${place}, ${spread}`
-        )
-      )
-    )
-  )
-);
-const missing = classProduct.filter((name) => !states.some((state) => state.name === name));
-if (missing.length > 0)
-  throw new Error(`editor-states.ts: the class's product misses ${missing.join("; ")}`);
 
 /** The position of the first `word` in `doc`. */
 function wordPosition(doc: ProseNode, word: string): number {

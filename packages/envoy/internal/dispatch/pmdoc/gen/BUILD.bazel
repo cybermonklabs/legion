@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test")
+load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 
@@ -75,6 +75,18 @@ harness_test(
         "no-sandbox",
         "x86_64",
     ],
+)
+
+# Job envoy-go-build (unit envoy-go-build/envoy-go-build): the editor states hold the class's whole
+# product. editor-states.ts imports only a type, so the test runs with no install.
+bun_test(
+    name = "editor_states_test",
+    srcs = ["editor-states.test.ts"],
+    bun_args = ["editor-states.test.ts"],
+    data = ["editor-states.ts"],
+    install = False,
+    script = None,
+    tags = ["x86_64"],
 )
 
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).
