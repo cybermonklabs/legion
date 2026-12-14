@@ -28,7 +28,7 @@ func TestAnEditAfterTheMergeMovesTheDeliveryRowWithTheHeadRow(t *testing.T) {
 
 	// The merge as Dispatch stores it: the head row read from GitHub, and the delivery row completed
 	// from the same answer, both credited to the issue the body's trailer names.
-	if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, "acme/gadgets", number, time.Now()); err != nil {
+	if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/gadgets", number, time.Now()); err != nil {
 		t.Fatalf("read #%d: %v", number, err)
 	}
 	storeFirstSourceDelivery(t, ctx, pool, number, pull, &issues.bystander)

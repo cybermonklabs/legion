@@ -505,6 +505,75 @@ func TestAReleaseThatSuspendsNoRoleMarksItsKindAndNamesNoRole(t *testing.T) {
 	}
 }
 
+// The lifecycle pass's candidates (LeftPods) include a closed issue, a root or a child under any
+// tree, whose pod only a pending production check holds, and leave out the same issue while a
+// look of its check is open, while a retro after its close uses the pod, and while it waits in
+// verifying, which is still the workflow's. A closed child under a running tree with no open
+// check stays a candidate, and one whose check is open is listed once.
+func TestTheLifecyclePassListsAClosedPodOnlyAPendingCheckHolds(t *testing.T) {
+	t.Parallel()
+	const (
+		runningRoot   = "LEGION-400"
+		closedChild   = "LEGION-401"
+		checkedChild  = "LEGION-402"
+		closedRoot    = "LEGION-403"
+		lookOpen      = "LEGION-404"
+		retroUses     = "LEGION-405"
+		verifying     = "LEGION-406"
+		lingeringRoot = "LEGION-407"
+		lingering     = "LEGION-408"
+	)
+	st := migratedStore(t)
+	ctx := context.Background()
+	if _, err := st.Pool().Exec(ctx, `insert into issues
+		(key, tree, project, title, phase, generation, status, rank, linger_until, last_dispatch_seq) values
+		($1, $1, 'LEGION', 'a tree the workflow still runs', 'implementing', 1, 'in_progress', 'A', null, 1),
+		($2, $1, 'LEGION', 'a closed child under it', 'done', 1, 'done', 'B', null, 1),
+		($3, $1, 'LEGION', 'a closed child under it whose check is open', 'done', 1, 'done', 'C', null, 1),
+		($4, $4, 'LEGION', 'a closed root whose check is open', 'done', 1, 'done', 'D', null, 1),
+		($5, $5, 'LEGION', 'a closed root whose check has a look open', 'done', 1, 'done', 'E', null, 1),
+		($6, $6, 'LEGION', 'a closed root whose check is open and whose retro after its close is open', 'done', 1, 'done', 'F', null, 1),
+		($7, $7, 'LEGION', 'a root verifying with its check open', 'verifying', 1, 'in_progress', 'G', null, 1),
+		($8, $8, 'LEGION', 'a tree lingering after its close', 'done', 1, 'done', 'H', now() + interval '1 hour', 1),
+		($9, $8, 'LEGION', 'a closed member of the lingering tree whose check is open', 'done', 1, 'done', 'I', null, 1)`,
+		runningRoot, closedChild, checkedChild, closedRoot, lookOpen, retroUses, verifying, lingeringRoot, lingering); err != nil {
+		t.Fatalf("seed the project's issues: %v", err)
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at, look_open) values
+		($1, 'LEGION', $7, 'acme/widgets', 402, 'a402', now(), now() + interval '336 hours', false),
+		($1, 'LEGION', $7, 'acme/widgets', 412, 'a412', now() - interval '1 hour', now() + interval '335 hours', false),
+		($2, 'LEGION', $2, 'acme/widgets', 403, 'a403', now(), now() + interval '336 hours', false),
+		($3, 'LEGION', $3, 'acme/widgets', 404, 'a404', now(), now() + interval '336 hours', true),
+		($4, 'LEGION', $4, 'acme/widgets', 405, 'a405', now(), now() + interval '336 hours', false),
+		($5, 'LEGION', $5, 'acme/widgets', 406, 'a406', now(), now() + interval '336 hours', false),
+		($6, 'LEGION', $8, 'acme/widgets', 408, 'a408', now(), now() + interval '336 hours', false)`,
+		checkedChild, closedRoot, lookOpen, retroUses, verifying, lingering, runningRoot, lingeringRoot); err != nil {
+		t.Fatalf("seed the open production checks: %v", err)
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into run_retros
+		(issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent, ended_at, outcome, ended_by) values
+		($1, 1, $1, now() - interval '2 hours', now() - interval '1 hour', now() - interval '1 hour', now() + interval '23 hours',
+			'legion-legion-legion-405-tester', null, '', '')`, retroUses); err != nil {
+		t.Fatalf("seed the retro after a close: %v", err)
+	}
+	for _, issue := range []struct{ key, tree string }{{closedChild, runningRoot}, {checkedChild, runningRoot}, {closedRoot, closedRoot},
+		{lookOpen, lookOpen}, {retroUses, retroUses}, {verifying, verifying}, {lingering, lingeringRoot}} {
+		number := strings.TrimPrefix(issue.key, "LEGION-")
+		c := supervise.Claim{Token: claim.Token("legion-legion-legion-" + number + "-tester"), Issue: issue.key, Tree: issue.tree,
+			Role: claim.RoleTester, State: supervise.StateIdle, Project: "legion", TreeEpoch: 1, Generation: 1}
+		if err := st.PutClaim(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	candidates, err := st.LeftPods(ctx, "LEGION", "legion", record.OutOfWorkflowStatuses)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{closedChild, checkedChild, closedRoot, lingering}; !slices.Equal(candidates, want) {
+		t.Fatalf("the candidates = %v, want %v: the closed child under a running tree, and the closed child, root and lingering member that only a pending check holds", candidates, want)
+	}
+}
+
 // A cancel and a park of the same issue in flight together cannot end with a resume standing
 // above the close. The park is the act production runs: one fact transaction that takes the
 // issue out of the workflow and queues the close's own row together, under the shared

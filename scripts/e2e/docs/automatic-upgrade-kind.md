@@ -22,6 +22,9 @@ The whole daemon boots its own Sandbox runtime and runs one task of a scratch pr
 The seed stores version 1 with one task running its implementer step before `startRoles` starts the worker.
 The project's controller is the operator's (`controller: operator`), and the run starts none, so no controller can agree a minute or forward an approval.
 
+The script builds a static listener and `fixturebuckets` in the driver's binary directory and passes that directory through `LEGION_E2E_PREBUILT_ENVOY`.
+The shared fixture provisions each run's own NATS through the same server's loopback address and port before starting the listener.
+
 The run's world is the driver's own, in a container of the worker image on the kind network, every service bound on that container's address, which the pods reach:
 git's `http-backend` over TLS under a CA of the run's, which the daemon's `git_base_url` and `git_ca_file` name, so every clone, fetch and push of the run reaches it and the driver reads each branch from the repository itself;
 GitHub's REST stand-in, which answers the repository and its branches from that server;

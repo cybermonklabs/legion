@@ -2152,9 +2152,12 @@ the operator's claims and pod carry the root's tokens and names, so the workflow
 `todo` with the label queues it again.
 
 A workflow close or withdrawal queues a separate `issue_suspend` effect for each affected issue after its per-role stops, unless the close spares a claim: the checking role of a merged child whose close opens a production check or records a wait for one, or the agent of a retro after the close (`leave`, `beginLinger`, `internal/workflow/linger.go`).
-A spared claim holds the pod, so the effect is queued later: each look of the check that ends pending queues it, the check's close queues it again (`endLookPending`, `closeCheck`, `internal/workflow/check.go`), and the end of the retro queues it (`finishRetroAfterClose`, `internal/workflow/retro.go`).
-While the check waits for a base merge no look runs; lifecycle cleanup can complete the close of a left issue once its quiet grace and workspace protections allow it (`LeftPodClose`, `internal/workflow/idle.go`).
-The next look's wake makes the Sandbox again, and where the check's role is also the agent of the issue's open retro after the close, the effect waits while the retro's claim holds the pod.
+A spared claim holds the pod, so the effect is queued later: the check's close queues it once no open check remains (`checkClosed`, `internal/workflow/check.go`), and the end of the retro queues it (`finishRetroAfterClose`, `internal/workflow/retro.go`).
+A checker waiting between looks stays live and messageable while its pod stands, and an issue in `verifying` keeps its pod and its live checker ([Pod retention](#pod-retention)).
+A done issue or a lingering tree whose pod only a pending check still uses, with no look open and no retro after the close using the pod, is a candidate of the lifecycle pass: it closes that pod after its quiet grace and workspace read, keeps the checker's session, and suspends the checking claim as `released` with no release record ([The cleanup of a left pod](#idle-release)).
+Role-topic publishes, direct Envoy messages and human comments or answers routed by Dispatch then start that saved session in a new pod and deliver there (`CheckWakeOf`, `internal/workflow/check_wait.go`).
+They open no look and change no schedule or verdict, and the next look starts the same session too.
+Another active role and unpushed workspace work keep the pod, and an active look and a project pause keep their existing fences.
 The effect checks both workflow generations, later starts, unfinished stop effects and every stored role, including a launch not yet present in the runtime's watch.
 A held turn, unfinished or uncertain launch, or Kubernetes error keeps the effect pending; a superseded close finishes without acting.
 Once the roles have stopped, the daemon sets that issue's Sandbox to `Suspended` and waits for its pod to disappear, which takes the disk that pod owns.
@@ -4070,6 +4073,7 @@ It compares that fraction unrounded, and `df` rounds its percentage up, so `df -
 At or above `high_percent`, 85 by default, it sweeps, unless the sweep before it freed under one point of the volume and was not stopped by the settings, which holds sweeping off for the next ten intervals: it lists every eligible entry of the four roots with its time and deletes them oldest first, and it stops at the first fresh reading at or below `low_percent`, 70 by default, when three readings in a row show no decrease, when no entry is left eligible, when its own five-minute budget runs out, which it asks between entries and between the batches of an entry's directories but not inside a root's or a Go cache shard's own listing, read whole first, on a `/proc` read the kernel refused, when the volume cannot be read or the child it deletes through ends, or on a stop from the daemon or the container.
 Once it has begun deleting, it takes the end of its budget and a stop from the daemon or the container between entries, or while it reads an entry's tree again just before removing it, and never once that removal has begun: a removal already under way runs to its end, so the removal of one large entry can run past the container's stop, and the container's kill at the end of its grace can come while it runs, which leaves that entry part-removed on the volume, an ordinary entry to the next sweep (`sweep`, `packages/daemon/internal/launcher/volumetrim.go`).
 It deletes no entry a process of the pod held — open, mapped, or as its working or root directory — at its latest read of `/proc`, which it takes at the sweep's start and again before an entry and again just before its removal, each time the last read is a second old, the launcher and the child it deletes through aside; none whose newest modification time is inside `min_age_minutes`, 15 by default — an hour more than that for an entry of the Go build cache, below — none holding a directory more than 64 levels below it, which its walk of the entry's tree does not open, so the entry's newest time is never read and the entry is passed over (`walkEntries`, `packages/daemon/internal/launcher/volumeguard.go`); none whose kind is not the kind its row names below, and it never unlinks a root itself.
+A `/proc` read the kernel refuses is no refusal of the sweep when the process exited under the read: the kernel answers ENOENT or ESRCH, or `/proc/<pid>/stat` shows the process dead (state Z or X with one thread), which is how gVisor's EACCES on a dead process's files reads; a process whose `stat` shows it exiting (the PF_EXITING flag) is read again for up to 100 ms, and every other refused read stops the sweep, its line naming the process's name, its state and its thread count (`fault.ProcReadError`, `packages/daemon/internal/fault/proc.go`).
 Every directory of the volume it reads is opened one element at a time, each open naming a single name in a directory it already holds and refusing a symbolic link at that name, so the kernel resolves no path of the volume to open one; the open blocks on nothing, so a named pipe where a cache root belongs is skipped rather than waited on.
 The deletions themselves are made by a child of the launcher, and it removes an entry bottom up through descriptors, as Rust's `std::fs::remove_dir_all` does since CVE-2022-21658: each directory is opened as one name in the directory it is in and refused if that name is a symbolic link, each name is unlinked from its parent's descriptor, and a name that is a link is unlinked as a link and never opened, so the removal follows no link a role leaves in an entry, nor one a role swaps in for a subdirectory while the removal is inside it (`removeEntryAt`, `packages/daemon/internal/launcher/volumedir_linux.go`).
 That child runs in a mount namespace of its own, built from the one list a role's own namespace is built from: every directory a role is given something of its own at is an empty filesystem of that child's instead — the roles directory `/var/run/legion/roles`, the home mounts directory `/var/run/legion/home` where the pod's shared configuration home is mounted, the image home `/home/legion` that every role's own home is built over, the fixed root's own mount points, and the container's `/tmp`, `/var/tmp`, lock directories, shared memory, pseudo-terminals and message queues — with, at `/proc`, a procfs of the child's own PID namespace in a gVisor pod, where a role is given one, and an empty filesystem in a microVM pod, its working directory at the root of its namespace, and `/legion`, which is what it deletes in, as the container mounted it.
@@ -4591,7 +4595,7 @@ transiently; waiting to run it again` with its `probe` (naming which:
 `connect Envoy NATS`, `list Dispatch issues for admission`, or `catch up the roots that run or wait on a person`), `attempt`, `retryIn` and `detail`.
 The catch-up probe also waits and runs again when its attempt reaches its own one-hour bound while the daemon runs, resuming after the roots it finished.
 A stop ends it; a TLS refusal joined with that bound refuses the boot.
-A TLS alert from NATS or Dispatch, such as a server that demands a client certificate or speaks no TLS version the daemon does, is an answer and not an outage, so it refuses the boot at once (`tlsalert.In`, `packages/daemon/internal/tlsalert`).
+A TLS alert from NATS or Dispatch, such as a server that demands a client certificate or speaks no TLS version the daemon does, is an answer and not an outage, so it refuses the boot at once (`tlsalert.In` in `packages/envoy/tlsalert`).
 So does a certificate the daemon cannot verify, from NATS or Dispatch; a NATS URL whose port answers first with a line that is not INFO, such as an SSH server's; and an `https` Dispatch URL on a plain-HTTP port or on a port that answers in neither TLS nor HTTP (`dispatch.TransportRefusal`), at every boot probe of Dispatch, the catch-up of the roots that run or wait on a person included, which stops rather than skip the root.
 The two NATS refusals hold for one `nats_urls` entry: with several, nats.go answers with the last server's error, so a refusal from an earlier server followed by a refused dial on the last one reads as no servers available, and the boot waits (the LEGION-580 limit below).
 
@@ -4622,9 +4626,12 @@ At boot the daemon logs `legion daemon connects to NATS user=<account> paneUser=
 No launch carries the token or its variable, and a tmux pane's environment drops `NATS_DAEMON_SERVICE_TOKEN_FILE` with every other credential-shaped name.
 
 The store opens outside the 30-second budget the boot's first steps share, and the steps after the open get a budget of their own.
-A connection error the next attempt can clear is tried again (`store.OpenRetryable`): a refused connection, a reset, a connection closed before an answer, a timeout, a host name that does not resolve, and the SQLSTATE codes of class 08, 53300, 57P01, 57P02 and 57P03.
-The boot makes at most ten attempts of at most 10 s each, waiting 1 s doubling to 16 s between them, 3 min 15 s in all at worst (`storeOpenRetry`, `packages/daemon/internal/daemon/daemon.go`), and logs each wait as `boot probe failed transiently; waiting to run it again` with `probe` `Postgres store`, `attempt` (`<n>/10`), `retryIn` and `detail`.
-After the tenth attempt it exits naming the last error, with the host and never the password.
+A transient error under the PostgreSQL `fault.StoreOpen` policy is tried again: for example, a refused connection, a reset, a connection closed before an answer, a timeout, or a host name that does not resolve.
+The boot also retries when PostgreSQL returns a SQLSTATE code from class 08 or one of these codes: 53300, 57P01, 57P02 and 57P03.
+The boot makes at most ten attempts of at most 10 s each, waiting on `fault.Backoff` between attempts (1 s doubling to 64 s, 5 min 55 s in all at worst).
+It logs each wait as `boot probe failed transiently; waiting to run it again` with `probe` `Postgres store`, `attempt` (`<n>/10`), `retryIn` and `detail`.
+When it gives up, the refusal and log name the last error, its boundary, class and code.
+They name the host and never the password.
 Every other error refuses the boot at once, as before: a refused password (28P01), a connection `pg_hba.conf` does not admit (28000), a database that does not exist (3D000), a TLS failure, and a DSN the driver cannot parse.
 A stop during the attempts ends the boot at once.
 
@@ -9198,7 +9205,11 @@ Where the class's reclaim policy is `Delete`, the disk goes with the claim.
 
 - Each suspension of the issue that the workflow queues (`SuspendIssue`, `internal/runtime/sandbox/issue_suspend.go`).
   That is a move to `backlog`, `icebox` or `triage`, a close as `done` where no production check opens, and the tree's linger.
-  Where a production check opens, it is also the check's wait for its next look, and its close.
+  A close queues none for an issue where it spares a claim: the checking role of a production check that the close opens or waits for, or the agent of a retro after the close.
+  A linger queues none for a member whose open production check or retro after a close keeps a claim.
+  The close of that issue's last open check then queues it (`checkClosed`, `internal/workflow/check.go`), and the end of the retro queues it where no check is open (`finishRetroAfterClose`, `internal/workflow/retro.go`).
+  The end of a look queues none.
+  The suspension waits while a claim of the issue can still run, such as the agent of a retro that is still open.
   A root's leave suspends every issue of its tree.
 
 - The tree's cleanup when its linger ends (`CleanupTree`), and the orphan sweep (`ReconcileOrphans`).
@@ -9211,9 +9222,10 @@ Where the class's reclaim policy is `Delete`, the disk goes with the claim.
   The controller's `replace_pod` can request replacement, whose launch applies the configured disk shape and creates a new, empty volume ([Pod retention](#pod-retention)).
   A launch that replaces the pod for another reason replaces such a Sandbox at the same time.
 
-So a kept volume does not outlive its issue's time in the workflow, or its production check's first look.
+So a kept volume does not outlive its issue's time in the workflow, or, after a close that spares a claim, the suspension above.
 A tree that the operator holds is the exception.
 When its issues leave the workflow, the workflow queues no suspension for them (`leaveUnderOperator`, `internal/workflow/linger.go`), so their kept volumes stay until the operator's own cleanup, as their Sandboxes do.
+Between looks, an idle release keeps the volume, as any idle release does.
 
 Each launch that replaces the Sandbox logs `sandbox runtime: replacing the issue's Sandbox, with any volume claim it owns`, with the issue, the Sandbox, its old uid, the claim and the reason.
 
@@ -9388,6 +9400,13 @@ The check and each queued stop carry the newest turn start the pass read, so a l
 A pause, an explicit suspension or a stopped claim that still records a process still keeps the pod.
 An issue that remains in the workflow is not a candidate just because it is quiet or its claims stopped.
 
+The pass also closes the pod of a done issue, or of an issue whose tree lingers or has left the workflow, that only a pending production check still uses: no look of the check is open, no retro after the close uses the pod, and the issue is not in `verifying` (`checkOnlyPod`, `internal/workflow/idle.go`).
+It takes the same quiet grace, workspace read and holds as any left pod, and it writes no release record, so historical recovery never selects the claim.
+The checking claim, the worker of that open check, is suspended as `released` with its session kept; any other live claim is suspended as the close of a left pod suspends it.
+A message to the checking claim then starts the same session in a new pod ([The retained backstop and wakes](#idle-release)).
+An open look holds the pod as `tree_not_live` until the look's report or its bound, and an issue in `verifying` keeps its pod and its live checker.
+The close of the issue's last open check keeps its own cleanup: it closes the checking claim, unless a retro after the close uses that role, and queues the Sandbox suspension (`checkClosed`, `internal/workflow/check.go`).
+
 **Recovery from earlier automatic releases.**
 The daemon reconciles automatic releases before supervision starts claims.
 It cancels uncommitted destructive effects durably and records eligible resumes or pause-held obligations.
@@ -9439,9 +9458,16 @@ The normal delay applies again at the first wake tick after the issue takes a sl
 No backstop authorizes lifting an operator's or controller's suspension.
 
 Tasks, ordered notices, messages and CI settlements still reach existing sessions without replacing their quiet pod.
-For a claim stopped as `released` by a pause or an earlier release, the retained wake paths resume the role, using the existing pod or making one where it is missing.
+For a claim stopped as `released` by a pause, an earlier release or the lifecycle close of a pod that only a pending production check kept, the retained wake paths resume the role, using the existing pod or making one where it is missing.
 They include phase starts and deliveries, CI settlements, listener reports for role, session and followed-topic messages, and the backstop.
 They still revalidate workflow and tree standing and wait for project resume.
+While an issue and its tree are in the workflow and do not linger, a wake acts only on a claim that is still `released`.
+After the issue's close, or while its tree lingers, a wake acts on a `released` claim in two cases only.
+The first is the worker claim of an open production check's checking role between looks, so a message reaches the check's saved session (`CheckWakeOf`, `internal/workflow/check_wait.go`).
+It covers no other claim of the issue, no claim of a run started again after the check's merge, and no closed check.
+The second is a claim that an eligible retro after the close uses: the retro's agent, and the tree root's architect while its tree takes the wake of a retro's finding (`RetroWakeOf`, `internal/workflow/wake.go`).
+Every other path that suspends, resumes, stops or closes the agent of a released claim takes that agent over from the release, after which no wake acts on it: a linger, a park, a close, a hand-over, a production check's close, the operator's `legion claims` commands, and the controller's `suspend`, `resume_agent`, `stop` and `fresh_session`.
+That holds for a checker's wake queued while the claim was `released` that runs after the claim failed or was stopped, a wake a project's pause held among them: it finishes without acting, so it records no start, provisions no workspace and retries nothing.
 Informational role messages do not wake a released role, except the retained delivery of a role message a pause held for a role that pause stopped (`outbox.roleMessage`).
 Notices, hook prompts, phase-ended messages, review-round-cap prompts, merge-forward messages and merge-queue-removal messages wait for a launched session before publishing where the wake pacing holds its launch (`wakeForDelivery`).
 The merge-queue-removal message also waits for the design gate and any owed approved-design news.
@@ -9838,7 +9864,7 @@ A hold ends in one of three ways, and its record says which (`project_pause_pod_
 
 - `ready`: a role of the pod became ready again, at a launch the resume released or at any later wake;
 
-- `deleted`: a close, park, linger, production-check look's end, tree teardown, replacement or committed historical release took the pod.
+- `deleted`: a close, park, linger, the lifecycle close of a left pod, tree teardown, replacement or committed historical release took the pod.
   Lifecycle cleanup retains its authority during pause; replacement remains subject to the pause's protections.
   Replacement ends the hold it recorded only once the pod is gone (`FinishPodReplacement`, `internal/store/pod_replacement.go`).
   A later wake then describes a missing pod rather than claiming the pause kept its workspace.
@@ -10101,7 +10127,9 @@ The reaper frees that claim once nobody has answered for it inside the live wind
 A suspension whose stop ends a live process sends the same registration read and delete: a project pause, another daemon suspension, an operator or controller suspension, or a root's own exit, once the runtime's stop has returned (`supervise.Deps.SessionGone`).
 Its moment is when that stop returned, and both runtimes answer that stop only once the process has ended, so on clocks that agree the process's last heartbeat is stamped before that moment.
 A stop the runtime refused sends nothing, because that process may still be running, and a delete then would take a live session's registration away until its next heartbeat.
-A wake resumes an eligible claim suspended as `released` by a pause or an earlier release ([Pod retention](#pod-retention)), and the retained retro wake can resume the retro's agent or a closed root architect (`retroWake`, `internal/workflow/retro.go`).
+A wake resumes an eligible claim suspended as `released` by a pause, an earlier release or the lifecycle close of a pod that only a pending production check kept ([Pod retention](#pod-retention)).
+After a close, that claim must also be the worker of an open production check between looks (`CheckWakeOf`, `internal/workflow/check_wait.go`), or an agent that a retro after the close uses.
+Through a retro after a close, a wake also starts the agent of that retro and a closed tree root's architect that the close suspended (`retroWake`, `internal/workflow/retro.go`).
 After its stop, an Envoy direct message to that session is stored for the stopped session, and a person's targeted Dispatch message to it is recorded `queued`: the listener stores it, or Dispatch publishes it on the session's agent subject itself when no store of the listener's holds the session.
 The session reads either message if the claim is resumed within the stream's 72 hours.
 The delete names the ended process's own registration rather than a moment alone, because the claim can be relaunched under the same session id, after a death by the very decision that asks for the stop and after a suspension by a later wake or resume of the agent the claim records (a start that names another agent than the one the claim records leaves the session behind and starts one of its own):

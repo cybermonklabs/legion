@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -120,16 +121,48 @@ func cleanupStarted(t *testing.T, st *Store) bool {
 	return started
 }
 
+// A left pod's close (one fenced on a turn start) may take a closed root's pod, the pod only a
+// pending production check kept after the root's own close spared its checker; any other close
+// of a closed root that no longer lingers finishes without acting, since its tree's run is over.
+func TestALeftPodCloseTakesAClosedRootsPodAndNoOtherCloseDoes(t *testing.T) {
+	t.Parallel()
+	for _, fenced := range []bool{true, false} {
+		st := migratedStore(t)
+		ctx := context.Background()
+		openLingeringTree(t, st)
+		if _, err := st.Pool().Exec(ctx, `update issues set linger_until = null, phase = 'done', status = 'done' where key = $1`, rootIssue); err != nil {
+			t.Fatal(err)
+		}
+		token, err := claim.NewToken("legion", rootIssue, claim.RoleTester)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
+			Role: claim.RoleTester, TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased}); err != nil {
+			t.Fatal(err)
+		}
+		closing := IssueClose{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: 10}
+		if fenced {
+			turnStart := time.Now().UTC()
+			closing.TurnStart = &turnStart
+		}
+		act, err := st.IssueSuspension(ctx, "legion", closing, record.OutOfWorkflow)
+		if err != nil || act != fenced {
+			t.Fatalf("the close of the closed root's pod (left pod's close %t) = %t, %v; want act=%t", fenced, act, err, fenced)
+		}
+	}
+}
+
 // The tester's production check and the implementer's retro after the close are open together
 // (the child's pull request merged before its `done`, and its architect's `done` spared both
 // roles). When the check closes first, its close queues an issue_suspend for the child, and the
 // retro's agent still holds the pod: the suspension reads no retro, only the claims of the issue,
 // so it waits on the agent's claim for as long as that claim may run, working or idle, and acts
 // once the idle pass released the agent or the retro's end retired its claim, as it acts on any
-// issue whose claims all stand stopped. The tester's claim is retired where the check closed (the
-// row "the check closes first", INFRA-5602's s22) and suspended where a look ended pending and left
-// the check waiting for its next look (the row "a pending look", s23, whose endLookPending queues
-// the same suspension): neither holds the pod, and neither changes what the agent's claim decides.
+// issue whose claims all stand stopped. The test seeds two stored states for the tester's claim:
+// retired (the row "the check closes first") or suspended by the daemon (the row "the checker
+// suspended by the daemon"). Neither holds the pod, and neither changes what the agent's claim
+// decides.
 func TestAnIssueSuspensionWaitsForAnOpenRetroAfterItsCheckCloses(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -137,7 +170,7 @@ func TestAnIssueSuspensionWaitsForAnOpenRetroAfterItsCheckCloses(t *testing.T) {
 		checker supervise.Claim
 	}{
 		{name: "the check closes first", checker: supervise.Claim{State: supervise.StateRetired}},
-		{name: "a pending look", checker: supervise.Claim{State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon}},
+		{name: "the checker suspended by the daemon", checker: supervise.Claim{State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := migratedStore(t)

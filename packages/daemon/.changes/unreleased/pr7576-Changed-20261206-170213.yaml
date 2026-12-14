@@ -13,6 +13,10 @@ body: |-
   recovery remain active. Image and non-breaking configuration changes reach
   retained pods through the controller's replace_pod update round, not idle deletion.
   Pod replacement does not preserve an ephemeral disk or unpushed work.
+  An issue in verifying keeps its pod and its live production checker. A closed
+  issue whose pod only a pending production check keeps is closed by lifecycle
+  cleanup between looks, after its quiet grace and workspace read and with no
+  release record; a message to the checker then starts its same session in a new pod.
   Claim views expose an armed registrationDeadline with launchFailures and
   launchFailureLimit only for the matching live incarnation. An unstarted launch
   exposes no deadline. Contract entry 20261206164843_claim-registration-view hides

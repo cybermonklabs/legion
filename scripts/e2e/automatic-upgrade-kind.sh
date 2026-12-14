@@ -128,10 +128,12 @@ CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/automati
   fail "the driver did not build"
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener ||
   fail "the Envoy listener did not build"
+CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
+  fail "fixturebuckets did not build"
 goroot=$(go env GOROOT) || fail "go env GOROOT failed"
 CGO_ENABLED=0 GOBIN="$work/bin" GOROOT=$goroot "$goroot/bin/go" install "github.com/nats-io/nats-server/v2@$nats_version" ||
   fail "could not install nats-server $nats_version"
-note "static driver, listener and nats-server $nats_version in $work"
+note "static driver, listener, fixturebuckets and nats-server $nats_version in $work"
 pass
 
 begin cluster
@@ -219,6 +221,7 @@ run_driver() {
     -e LEGION_E2E_IMAGE="$image" -e LEGION_E2E_IMAGE_NEW="$new_image" \
     --env-file "$work/driver.env" \
     -e LEGION_E2E_NATS_BIN="$work/bin/nats-server" -e LEGION_E2E_LISTENER_BIN="$work/bin/envoy-listener" \
+    -e LEGION_E2E_PREBUILT_ENVOY="$work/bin" \
     "$driver" "$work/automatic-upgrade.test" -test.count=1 -test.timeout=150m -test.v -test.run "^$test_name\$" 2>&1 |
     tee "$out/proof.log"
   status=${PIPESTATUS[0]}

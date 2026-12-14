@@ -152,6 +152,10 @@ const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'cap_prompt
 var retroHoldsPod = builtSQL(`(exists (select 1 from run_retros rr where rr.opened_at is not null and rr.ended_at is null and rr.issue = i.key)
 	or (i.key = i.tree and ` + pods.RetroWakeHoldsSQL("i.key", "now()") + `))`)
 
+// checkHoldsPod is the pod's open-check eligibility, not permission to wake every claim of a
+// closed issue. The workflow and outbox additionally hold each wake to the check's worker.
+const checkHoldsPod = `exists (select 1 from production_checks pc where pc.issue = i.key and pc.closed_at is null)`
+
 // StandsForUnstartedClaim is whether issue still asks a claim no start has run against to stand,
 // read in tx with the issue's row and its root's locked for share. A start that has just stored a
 // claim of issue asks it in a transaction of its own: a leave or a linger reads the issue's claims
@@ -261,23 +265,29 @@ func issueKeys(rows pgx.Rows) ([]string, error) {
 	return issues, nil
 }
 
-// LeftPods is every child issue of project that has left the workflow while its tree runs on —
-// its phase done and its status one outOfWorkflow names, under a tree root that is in the
-// workflow and does not linger — and that holds a claim under claimProject, live or stopped, in
-// key order: the candidates of the close of such a pod (workflow.LeftPodClose). project is the
-// Dispatch key issues.project holds and claimProject the claim token's spelling claims.project
-// holds.
+// LeftPods is, in key order, every issue of project whose pod the lifecycle pass decides
+// (workflow.LeftPodClose) and that holds a claim under claimProject, live or stopped. project is
+// the Dispatch key issues.project holds and claimProject the claim token's spelling
+// claims.project holds. Its candidates are of two kinds.
 //
-// Such an issue's own departure was its one close, and nothing of its running tree closes it
-// again, so a pod of it that still stands — one an operator's resume, task or retry, or the
-// controller's fresh session, built again after that close — is a pod no other path takes.
+// One is a child that has left the workflow while its tree runs on: its phase done and its status
+// one outOfWorkflow names, under a tree root that is in the workflow and does not linger. Its own
+// departure was its one close, and nothing of its running tree closes it again, so a pod of it
+// that still stands — one an operator's resume, task or retry, or the controller's fresh session,
+// built again after that close — is a pod no other path takes. A pod a retro after the close holds
+// (retroHoldsPod) is not one: its retro's agent works in it, and the retro's end stops it.
+//
+// The other is a closed issue, a root or a child under any tree, whose pod an open production
+// check still holds (checkHoldsPod) with no look of it open and no retro after the close using
+// the pod. Its close spared the checking role for the check, the close of its last open check
+// stops it (workflow's checkClosed), and until then the lifecycle pass closes the pod between
+// looks (workflow.LeftPodClose's checkOnlyPod), so the pod is not held for the check's whole bound.
+//
 // LeftPodClose applies the quiet, activity and workspace guards before it stops a live role or
 // deletes a disk. Nearly every issue this answers has no pod at all, because its close deleted it;
-// the caller asks the runtime before it opens a transaction for one. A pod a retro after the close
-// holds (retroHoldsPod) is none of these: its retro's agent works in it, and the retro's end stops
-// it.
+// the caller asks the runtime before it opens a transaction for one.
 func (s *Store) LeftPods(ctx context.Context, project, claimProject string, outOfWorkflow []string) ([]string, error) {
-	what := "list the pods of " + project + " whose issue left the workflow under a running tree"
+	what := "list the pods of " + project + " whose issue left the workflow"
 	var issues []string
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `select i.key from issues i join issues root on root.key = i.tree
@@ -286,7 +296,15 @@ func (s *Store) LeftPods(ctx context.Context, project, claimProject string, outO
 			and root.status <> all($2) and root.phase <> 'done' and root.linger_until is null
 			and exists (select 1 from claims c where c.issue = i.key and c.project = $3)
 			and not `+string(retroHoldsPod)+`
-			order by i.key`, project, outOfWorkflow, claimProject)
+			and not (`+checkHoldsPod+`)
+			union
+			select i.key from production_checks pc join issues i on i.key = pc.issue
+			where pc.closed_at is null and i.project = $1
+			and i.phase = 'done' and i.status = any($2)
+			and not exists (select 1 from production_checks lo where lo.issue = i.key and lo.closed_at is null and lo.look_open)
+			and exists (select 1 from claims c where c.issue = i.key and c.project = $3)
+			and not `+string(retroHoldsPod)+`
+			order by key`, project, outOfWorkflow, claimProject)
 		if err != nil {
 			return err
 		}
@@ -1081,7 +1099,7 @@ func (s *Store) idleRecordsOf() IdleRecords {
 // a root's next change raises the root's own generation and ends no member's pod.
 var idleIssueSQL = builtSQL(`select i.tree, i.phase, coalesce(i.held_from, ''), i.status, i.generation, i.linger_until,
 		root.phase, root.status, root.tree_generation, root.linger_until,
-		root.phase = 'awaiting_person', root.awaiting_answered_at is not null, ` + string(retroHoldsPod) + `, ` + pods.RunningColumn("i.key", "i.generation") + `
+		root.phase = 'awaiting_person', root.awaiting_answered_at is not null, ` + string(retroHoldsPod) + `, ` + checkHoldsPod + `, ` + pods.RunningColumn("i.key", "i.generation") + `
 		from issues i join issues root on root.key = i.tree where i.key = $1 and lower(i.project) = $2`)
 
 // readIdleView is issue's pod as the lifecycle close reads it (pods.IdleView), through tx; project
@@ -1114,7 +1132,7 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	err := tx.QueryRow(ctx, string(idleIssueSQL), issue, project).Scan(
 		&view.Tree, &issuePhase, &heldFrom, &view.Status, &issueGeneration, &view.LingerUntil,
 		&rootPhase, &view.Root.Status, &rootGeneration, &view.Root.LingerUntil,
-		&view.Root.AwaitingPerson, &view.Root.Answered, &view.RetroHolds, &running)
+		&view.Root.AwaitingPerson, &view.Root.Answered, &view.RetroHolds, &view.CheckOpen, &running)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return view, nil
@@ -1190,18 +1208,15 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 		}
 	}
 
-	// The rows of a close are read with the rows that wait for a role, in the one statement:
-	// a role stop of the issue (each supervise op a close, a linger's close or a historical
-	// release stops a role with), the issue's Sandbox suspension, the bound row of an open look of its
-	// production check, whose end is a close of its own, and a workspace check, which a left
-	// pod's close queues before any stop (the outbox kind keeps the name of the release's save,
-	// record.OutboxKindIssueBundle).
+	// Read the outstanding role and pod effects beside queued deliveries. Active look ownership
+	// comes from the check itself: a pending report ends it before the look-bound row runs.
+	// A left pod's workspace check remains the outbox kind of the earlier workspace save.
 	if err := tx.QueryRow(ctx, `select
 		exists (select 1 from outbox where issue = $1 and `+string(idleWaitingRow)+`),
 		exists (select 1 from outbox where issue = $1 and kind = 'supervise'
 			and payload->>'op' in ('suspend', 'issue_close', 'tree_close', 'release')),
 		exists (select 1 from outbox where issue = $1 and kind = 'issue_suspend'),
-		exists (select 1 from outbox where issue = $1 and kind = 'check_look'),
+		exists (select 1 from production_checks where issue = $1 and closed_at is null and look_open),
 		exists (select 1 from outbox where issue = $1 and kind = 'issue_bundle')`,
 		issue, idleWaitingKinds).Scan(&view.Waiting, &view.RoleStopQueued,
 		&view.IssueSuspendQueued, &view.CheckLookOpen, &view.WorkspaceCheckQueued); err != nil {

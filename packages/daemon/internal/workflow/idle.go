@@ -150,7 +150,8 @@ func (h IdleHold) String() string {
 type IdleDecision struct {
 	// Close is the decision to finish the close of an issue the workflow has taken out: each live
 	// claim of its pod, named in Claims, is suspended for the daemon, as the issue's departure
-	// suspended it, and the issue's Sandbox goes with its pod and its disk (record.IssueSuspend).
+	// suspended it, but the worker of a pending production check, which is suspended `released`
+	// (checkOnlyPod), and the issue's Sandbox goes with its pod and its disk (record.IssueSuspend).
 	Close bool
 	Hold  IdleHold
 	// Claims is the live claims the close suspends, each by its token beside the role it holds
@@ -187,8 +188,12 @@ func (d IdleDecision) Roles() []claim.Role {
 // claims and deleted its Sandbox with the pod and the disk (record.IssueSuspend), and nothing of
 // its running tree closes it again. A claim that runs there after that close runs in a pod built
 // again for it, because an operator's resume, task or retry and the controller's fresh session
-// each start a claim without reading its issue's standing. The daemon's lifecycle pass hands it
-// every such pod with a claim, live or stopped (store.LeftPods).
+// each start a claim without reading its issue's standing. It decides as well the pod of a closed
+// issue that only a pending production check keeps (checkOnlyPod), whose close spared the checking
+// role: that pod is closed between looks as a left pod is, and the daemon suspends the check's own
+// worker claim `released`, with no release record, so a message to it starts the same session in a
+// new pod (internal/daemon's suspend op, CheckWakeOf). The daemon's lifecycle pass hands it every
+// such pod with a claim, live or stopped (store.LeftPods).
 //
 // The pod is decided by what still works in it, and where nothing does the rule finishes the close
 // the departure made (IdleDecision.Close). The pod is kept, and the first of these that holds is
@@ -308,7 +313,7 @@ func leftPodStops(view pods.IdleView) IdleDecision {
 	if view.Releasing {
 		return IdleDecision{Hold: IdleHoldReleasing}
 	}
-	if !leftUnderRunningTree(view) || view.RoleStopQueued || view.CheckLookOpen || view.RetroHolds {
+	if !leftUnderRunningTree(view) && !checkOnlyPod(view) || view.RoleStopQueued || view.CheckLookOpen || view.RetroHolds {
 		return IdleDecision{Hold: IdleHoldTreeNotLive}
 	}
 	var claims []store.ReleasedClaim
@@ -366,6 +371,18 @@ func leftUnderRunningTree(view pods.IdleView) bool {
 	return !view.IsRoot() && view.Phase == phase.Done && record.OutOfWorkflow(view.Status) &&
 		view.LingerUntil == nil && view.Root.LingerUntil == nil &&
 		view.RootStanding().InWorkflow(record.OutOfWorkflow)
+}
+
+// checkOnlyPod is whether the pod's issue is closed — done, a root or a child under any tree —
+// and only a pending production check keeps its pod the workflow's: a check of the issue is open
+// (pods.IdleView.CheckOpen), no look of one is open, and no retro after the close uses the pod.
+// The close spared the checking role for that check, and the pod is the lifecycle pass's between
+// looks, so it is not held for the check's whole bound. An issue in verifying is still in the
+// workflow and keeps its pod. It is a shape in which store.IssueSuspension authorizes a left pod's
+// close too.
+func checkOnlyPod(view pods.IdleView) bool {
+	return view.CheckOpen && !view.CheckLookOpen && !view.RetroHolds &&
+		view.Phase == phase.Done && record.OutOfWorkflow(view.Status)
 }
 
 // idleStateReleasable is whether a live claim's state is one a release may suspend: an agent that

@@ -80,7 +80,9 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 		if err != nil {
 			return err
 		}
-		leftDone := close.Issue != close.Tree && phase.Phase(issuePhase) == phase.Done && outOfWorkflow(status)
+		// A left pod's close (TurnStart) also takes a closed root's pod that only a pending
+		// production check kept (workflow's checkOnlyPod): the root's own close spared it.
+		leftDone := (close.Issue != close.Tree || close.TurnStart != nil) && phase.Phase(issuePhase) == phase.Done && outOfWorkflow(status)
 		if uint64(issueGeneration) != close.IssueGeneration || uint64(rootGeneration) != close.TreeGeneration || !(lingering || leftDone) {
 			return nil
 		}

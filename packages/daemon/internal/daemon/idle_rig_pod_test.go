@@ -65,6 +65,8 @@ type idleRigPods struct {
 	// started counts the launchers started for a pod, by pod name: a pod that came back is a
 	// second start, which is what a wake must produce.
 	started map[string]int
+	// stopped counts pods whose launchers and child processes have all ended.
+	stopped map[string]int
 	ghDirs  map[string]map[string]string // pod and slot to the directory of projected gh files
 
 	// dirMu guards dirNext, the counter privateDir numbers each launcher's directory with.
@@ -134,6 +136,7 @@ func newIdleRigPods(t *testing.T, launch func(pod, podUID string) (connect strin
 		running: map[string]*idleRigPodProcesses{}, logs: &syncBuffer{}, started: map[string]int{},
 		ghDirs:  map[string]map[string]string{},
 		dirRoot: root, workspace: located.Dir}
+	p.stopped = map[string]int{}
 	t.Cleanup(p.stopAll)
 	return p
 }
@@ -261,6 +264,9 @@ func (p *idleRigPods) podGone(pod string) {
 		for _, dir := range processes.dirs {
 			_ = os.RemoveAll(dir)
 		}
+		p.mu.Lock()
+		p.stopped[pod]++
+		p.mu.Unlock()
 	}
 	for _, dir := range gh {
 		_ = os.RemoveAll(dir)
@@ -284,6 +290,12 @@ func (p *idleRigPods) starts(pod string) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.started[pod]
+}
+
+func (p *idleRigPods) stops(pod string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.stopped[pod]
 }
 
 // log is every launcher's output so far.

@@ -14,11 +14,12 @@ import { newAskCount } from "./askgate-new-asks";
 import {
   commandHelp,
   commandName,
+  commandNamePattern,
   commandsHelp,
   type ParsedCommand,
   parseCommand,
 } from "./dispatch-command";
-import { ApiGateRefusal, sendApiCall } from "./dispatch-commands/api";
+import { sendApiCall } from "./dispatch-commands/api";
 import { printsJson } from "./dispatch-commands/as-of";
 import { askOnceWithinDryRun, DRY_RUN_DEADLINE_MS, defined } from "./dispatch-commands/context";
 import { OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
@@ -180,7 +181,7 @@ const LITERAL_FORM =
  *  (`dispatch login: …`) are of neither form. The CLI's other `dispatch: ` lines refuse nothing:
  *  a result's warning (`dispatch: warning: `), the note that the session's state was not written
  *  (STATE_WRITE_FAILED), and the notice of a file that is not read, printed beside a result. */
-const NOT_CALLED = /^dispatch ([a-z][a-z-]*) was not called: /;
+const NOT_CALLED = new RegExp(`^dispatch (${commandNamePattern(" ")}) was not called: `);
 const NOT_A_REFUSAL = [
   "dispatch: warning: ",
   STATE_WRITE_FAILED,
@@ -587,10 +588,10 @@ export async function runDispatchCli(
   // like `dispatch login`: it reads Dispatch from the environment alone (`unhostedDispatch`),
   // keeps no session's state, and runs the call as the contract's command does (`sendApiCall`,
   // dispatch-commands/api.ts) once the check every call has passed. No session runs it, so there
-  // is no session ledger: only the refusals made before a credential is resolved, its usage
-  // errors and AskGate's refusal of a write (with AskGate's mark), go to the ledger of the session
-  // the environment names, if any, under its tool; a failure of the credential, the broker's
-  // refusal of a trade among them, or of the request records nothing.
+  // is no session ledger: only the refusals made before a credential is resolved and its usage
+  // errors go to the ledger of the session the environment names, if any, under its tool; a
+  // failure of the credential, the broker's refusal of a trade among them, or of the request
+  // records nothing.
   if (parsed.tool === "dispatch_api" && ledgerHost() === undefined) {
     const { problems, args } = await checkDispatchCall({
       tool: parsed.tool,
@@ -613,16 +614,12 @@ export async function runDispatchCli(
       const client = new DispatchClient(url, credential, io.fetchImpl ?? fetch, {
         userAgent: io.userAgent,
       });
-      const result = await sendApiCall(args, env, client);
+      const result = await sendApiCall(args, client);
       for (const warning of result.warnings ?? []) io.stderr(`${warning}\n`);
       if (result.body === undefined) print(result.text);
       else writeBody(result.body);
       return OK;
     } catch (error) {
-      if (error instanceof ToolInputError) return refuse(error.message, USAGE, parsed.tool);
-      if (error instanceof ApiGateRefusal) {
-        return refuse(error.message, REFUSED, parsed.tool, error.askgate);
-      }
       print(messageFor(error));
       return REFUSED;
     }
@@ -960,22 +957,16 @@ export async function runDispatchCli(
     // command's caller does next (`parentStatusConflictLines`), as a near copy's refusal names
     // each open issue.
     text = (parentStatusConflictLines(error, tool, args) ?? [messageFor(error)]).join("\n");
-    // The command's write landed but its answer was lost: it is done, so the call succeeded, and
-    // its one line says to read back what it made. The executor turns a landing of a write that
-    // was only a step of its command (a picture, a closing reason) into a failure of its own. A
-    // call that writes nothing whose answer Dispatch kept no copy of (`DispatchAnswerNotKeptError`)
+    // A write that landed without its answer succeeds here and says to read back what it made.
+    // The executor turns a landing of only one step (a picture, a closing reason), or a blocker
+    // write that needs its answer to confirm a link change, into a failure of its own. A call
+    // that writes nothing whose answer Dispatch kept no copy of (`DispatchAnswerNotKeptError`)
     // made nothing, so it is no landing: it exits 1 below, its line saying to run it again.
     if (error instanceof DispatchWriteLandedError) {
       entry = { tool, details: { landed_without_answer: error.code } };
       code = OK;
     } else {
-      // `dispatch api`'s refusal of a write in a session AskGate gates carries AskGate's mark, as
-      // the CLI's own refusal of a gated write does, so pi-envoy counts it.
-      entry = {
-        tool,
-        error: text,
-        ...(error instanceof ApiGateRefusal ? { askgate: error.askgate } : {}),
-      };
+      entry = { tool, error: text };
       // An argument the executor refuses (a ref naming another owner, a picture that is not
       // there, an id that matches no ask) is the same usage error as one the parse refuses, and
       // exits 2 alike. `--dry-run` runs the call's own check (checkDispatchCall): the owner,

@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "ackprogress.go",
         "consume.go",
+        "copies.go",
         "decode.go",
         "defects.go",
         "event_log.go",
