@@ -123,7 +123,7 @@ import (
 // LEGION_NEWS_MODEL_RUNS runs seeds 1 to that many (1 runs seed 1 alone), LEGION_NEWS_MODEL_STEPS
 // sets the steps each drives, and LEGION_NEWS_MODEL_TRACE prints each seed's steps and the state each
 // left. A seed's steps are its own: every step waits for the machines before the next (wait), and
-// the machines' timers fire only when a step fires them.
+// the machines' timers fire only when a step, or the run's end (quiesce), fires them.
 func TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold(t *testing.T) {
 	t.Parallel()
 	steps := keptPropertyEnv(t, "LEGION_NEWS_MODEL_STEPS", 40)
@@ -158,6 +158,37 @@ func TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold(t *testing.T) {
 		})
 	}
 	t.Logf("%d seeds of %d steps; steps run: %v; %s", len(seeds), steps, counts, ambiguous)
+}
+
+// A reviewer's turn of its confirmed task ends in a provider error whose give-back the claim store
+// refuses, and the daemon restarts before the ladder sends the task again: the booted machine reads
+// the task the store still holds, confirmed with no result of its prompt, so its confirmation is in
+// doubt, and the agent holds no prompt. Only the bound of that doubt sends the task again
+// (supervise's TimerRestoredResult, armed at the hello a Timeouts.RPC ahead), which a running
+// daemon's clock fires by itself, so quiesce fires it too. The default seeds' 40 steps make no
+// restart, so the test makes this state of these steps, each one the model enables where it comes
+// (direct).
+func TestTheBoundOfAConfirmationARestartLeftInDoubtSendsTheReviewerItsTaskAgain(t *testing.T) {
+	t.Parallel()
+	m := newNewsModel(t, 0)
+	m.direct("approve-changed", "reconcile", "starts", "turn-start", "fail-writes", "provider-error", "restart")
+	rev := m.reviewer
+	pending := rev.machine.Claim().Pending
+	if pending == nil {
+		m.fail("after the restart the reviewer's claim holds no task, want the one its turn confirmed")
+	}
+	if pending.ConfirmedAt.IsZero() || pending.Ran {
+		m.fail("after the restart the reviewer's claim holds task %s confirmed at %v, ran %t; want it confirmed with no result of it",
+			pending.ID, pending.ConfirmedAt, pending.Ran)
+	}
+	if ladder := m.clock.armedLadder(); rev.turn != "" || rev.next != "" || ladder {
+		m.fail("after the restart the reviewer's agent holds %q in a turn and %q not started, and a ladder wait is armed: %t; want nothing but the bound to send the task",
+			rev.turn, rev.next, ladder)
+	}
+	if live := m.clock.liveOfKind(supervise.TimerRestoredResult); live != 1 {
+		m.fail("after the restart %d timers of kind %s are live, want the one the hello armed", live, supervise.TimerRestoredResult)
+	}
+	m.quiesce()
 }
 
 // newsModelCISeed is the seed the model test runs where no variable names one. Its 40 steps reach
@@ -903,23 +934,40 @@ func (m *newsModel) fail(format string, args ...any) {
 	m.t.Fatalf("seed %d, step %d: %s\nsteps:\n  %s", m.seed, m.step, fmt.Sprintf(format, args...), strings.Join(m.trace, "\n  "))
 }
 
-// drive runs steps random steps, each chosen among the ones the model enables, and holds the told
-// rows to the model after each.
+// drive runs steps random steps, each chosen among the ones the model enables (take).
 func (m *newsModel) drive(steps int) {
 	for m.step = 1; m.step <= steps; m.step++ {
 		ops := m.enabled()
-		name := ops[m.rng.IntN(len(ops))]
-		m.trace = append(m.trace, name)
-		m.ran[name]++
-		m.kinds[name] = true
-		m.do(name)
-		m.observe()
-		m.check()
-		m.trace[len(m.trace)-1] += " → " + m.state()
+		m.take(ops[m.rng.IntN(len(ops))])
 	}
 	if os.Getenv("LEGION_NEWS_MODEL_TRACE") != "" {
 		fmt.Fprintf(os.Stderr, "seed %d steps:\n  %s\n", m.seed, strings.Join(m.trace, "\n  "))
 	}
+}
+
+// direct runs names in order (take), each a step the model enables where it comes, so the run is
+// one a seed's drive can make.
+func (m *newsModel) direct(names ...string) {
+	m.t.Helper()
+	for _, name := range names {
+		m.step++
+		if ops := m.enabled(); !slices.Contains(ops, name) {
+			m.fail("the model does not enable %q here, only %v", name, slices.Compact(slices.Sorted(slices.Values(ops))))
+		}
+		m.take(name)
+	}
+}
+
+// take runs the step name and holds the told rows to the model after it.
+func (m *newsModel) take(name string) {
+	m.t.Helper()
+	m.trace = append(m.trace, name)
+	m.ran[name]++
+	m.kinds[name] = true
+	m.do(name)
+	m.observe()
+	m.check()
+	m.trace[len(m.trace)-1] += " → " + m.state()
 }
 
 // state is what a step left, for the trace: of each record, what the record and the model say its
@@ -1075,9 +1123,11 @@ func newsModelSameLinks(a, b []newsModelLink) bool {
 	return slices.Equal(slices.SortedFunc(slices.Values(a), order), slices.SortedFunc(slices.Values(b), order))
 }
 
-// quiesce ends the run: no write is refused, every row runs, and each agent of the child takes
-// every prompt it is given to its result, until nothing is left to send. The reviewer has then taken
-// the approved version and owes no opening, and the model says it was told that much.
+// quiesce ends the run: no write is refused, every row runs, the machines' waits that a running
+// daemon's clock ends by itself end (the provider error's ladder, and the bound of a confirmation a
+// restart left in doubt), and each agent of the child takes every prompt it is given to its result,
+// until nothing is left to send. The reviewer has then taken the approved version and owes no
+// opening, and the model says it was told that much.
 func (m *newsModel) quiesce() {
 	m.t.Helper()
 	rev := m.reviewer
@@ -1096,6 +1146,9 @@ func (m *newsModel) quiesce() {
 		} else {
 			if m.clock.armedLadder() {
 				m.do("ladder")
+			}
+			if m.clock.fireKind(supervise.TimerRestoredResult) > 0 {
+				m.wait()
 			}
 			// The shim's hello, as the sweep's observation in production: a decision of the
 			// machine's, at whose head it makes every write it owes after a failed write

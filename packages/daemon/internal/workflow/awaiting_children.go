@@ -640,7 +640,7 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 		if err != nil {
 			return false, err
 		}
-		if hold.Task, err = task(issue, at, report, pr, ""); err != nil {
+		if hold.Task, err = task(s.issue, at, report, pr, ""); err != nil {
 			return false, err
 		}
 		hold.Cause = "the head the step before accepting passed waited in accepting for the architect's sign-off"
