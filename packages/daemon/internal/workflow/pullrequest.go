@@ -674,7 +674,7 @@ func (e *Engine) writeDraft(ctx context.Context, tx pgx.Tx, repo string, number 
 	if err != nil || prior == nil {
 		return prior, TaskScope{}, false, err
 	}
-	changed, err := e.store.SetPullRequestDraft(ctx, tx, prior.Repo, prior.Number, draft, at)
+	changed, err := e.store.SetPullRequestDraft(ctx, tx, prior.Repo, prior.Number, draft, at, e.now())
 	if err != nil {
 		return nil, TaskScope{}, false, err
 	}

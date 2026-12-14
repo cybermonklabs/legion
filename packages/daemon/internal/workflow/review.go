@@ -279,18 +279,17 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 			"mergeable", string(fact.Mergeable), "mergeState", string(fact.MergeState))
 		return intake.Result{}, nil
 	}
-	if fact.MergeState == record.MergeStateDraft && !pr.Draft && !pr.DraftAt.IsZero() {
-		// GitHub answers `draft` only for a draft, and the record holds the pull request ready by
-		// an observation of its draft flag (DraftAt). So GitHub read this answer before the
-		// ready_for_review the daemon recorded, or after a converted_to_draft it has not recorded
-		// yet, whose own fact asks for a read again. Recorded, it would tell a round stuck on a
-		// `draft` the record does not hold (writeDraft clears that answer for the same reason).
-		// The fence reads the flag, not a clock: GitHub's updated_at, which DraftAt holds, moves on
-		// every push and other activity that leaves the flag as it is, so a time fence would drop a
-		// good read taken just before such an event. A row with no draft observation keeps the
-		// answer, as before the flag was recorded.
-		e.logOnCommit(ctx, "workflow: GitHub's merge state answers draft for a pull request the record holds ready; the read is dropped",
-			"issue", pr.Issue, "pullRequest", pr.Number, "head", pr.HeadSHA, "readAt", fact.ReadAt, "draftAt", pr.DraftAt,
+	if fact.MergeState == record.MergeStateDraft && !pr.Draft && !fact.ReadAt.IsZero() && fact.ReadAt.Before(pr.DraftChangedAt) {
+		// GitHub answers `draft` only for a draft, and this read started before the daemon recorded
+		// the pull request ready (DraftChangedAt): GitHub answered for the draft it then was, and a
+		// round told stuck on it would be told on a state the record no longer holds (writeDraft
+		// clears that answer for the same reason). Both times are the daemon's own clock. A `draft`
+		// read that started later is kept, even where the record holds the pull request ready: a
+		// converted_to_draft the daemon never received leaves the record ready, and GitHub's answer
+		// is then the only sign of the draft. GitHub's updated_at (DraftAt) is no fence here: it
+		// moves on every push and other activity that leaves the flag as it is.
+		e.logOnCommit(ctx, "workflow: GitHub's merge state answers draft from before the daemon recorded the pull request ready; the read is dropped",
+			"issue", pr.Issue, "pullRequest", pr.Number, "head", pr.HeadSHA, "readAt", fact.ReadAt, "draftChangedAt", pr.DraftChangedAt,
 			"mergeable", string(fact.Mergeable))
 		return intake.Result{}, nil
 	}

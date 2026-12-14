@@ -289,7 +289,7 @@ func TestPullRequestDraftObservationsAreFencedAndSurviveOtherWrites(t *testing.T
 			}
 		}
 		read(false, time.Time{})
-		for _, row := range []struct {
+		for i, row := range []struct {
 			name    string
 			draft   bool
 			at      time.Time
@@ -305,12 +305,26 @@ func TestPullRequestDraftObservationsAreFencedAndSurviveOtherWrites(t *testing.T
 			{"same flag newer clock", false, at.Add(2 * time.Minute), false, false, at.Add(2 * time.Minute)},
 			{"zero keeps clock", true, time.Time{}, true, true, at.Add(2 * time.Minute)},
 		} {
-			changed, err := records.SetPullRequestDraft(ctx, tx, "ACME/WIDGETS", 41, row.draft, row.at)
+			// The daemon's own clock, a different instant per row: only a row that changes the flag
+			// stamps it.
+			recordedAt := at.Add(time.Hour + time.Duration(i)*time.Second)
+			before, err := records.PullRequestByNumber(ctx, tx, "ACME/Widgets", 41)
+			must(t, err)
+			changed, err := records.SetPullRequestDraft(ctx, tx, "ACME/WIDGETS", 41, row.draft, row.at, recordedAt)
 			must(t, err)
 			if changed != row.changed {
 				t.Fatalf("%s: changed = %t, want %t", row.name, changed, row.changed)
 			}
 			read(row.want, row.clock)
+			after, err := records.PullRequestByNumber(ctx, tx, "ACME/Widgets", 41)
+			must(t, err)
+			wantChangedAt := before.DraftChangedAt
+			if row.changed {
+				wantChangedAt = recordedAt
+			}
+			if !after.DraftChangedAt.Equal(wantChangedAt) {
+				t.Fatalf("%s: DraftChangedAt = %s, want %s", row.name, after.DraftChangedAt, wantChangedAt)
+			}
 		}
 		stale := pr
 		stale.Draft, stale.DraftAt, stale.HeadSHA = false, time.Time{}, "new-head"
@@ -319,7 +333,7 @@ func TestPullRequestDraftObservationsAreFencedAndSurviveOtherWrites(t *testing.T
 		_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
 		must(t, err)
 		read(true, at.Add(2*time.Minute))
-		changed, err := records.SetPullRequestDraft(ctx, tx, "acme/widgets", 9999, true, at)
+		changed, err := records.SetPullRequestDraft(ctx, tx, "acme/widgets", 9999, true, at, at)
 		must(t, err)
 		missing, err := records.PullRequestRowByNumber(ctx, tx, "acme/widgets", 9999)
 		must(t, err)

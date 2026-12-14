@@ -256,10 +256,12 @@ func TestABranchReadSettlesItsCompleteObservation(t *testing.T) {
 		lowerDraft, higherDraft bool
 		wantPhase               phase.Phase
 		// wantStuck is the review-stuck notices the branch read sends. The baseline of the held
-		// round is the round as the read found it - both links closed - whichever link's row the
-		// read writes first, so the two orders of one reopened draft and one reopened ready link
-		// send the same notices. None is sent: the round's finding at this head was told before
-		// the links closed, and a finding already told is not told again (tellStuckReview).
+		// round is the round as the read found it, whichever link's row the read writes first, so
+		// the two orders of one reopened draft and one reopened ready link send the same notices.
+		// None is sent because that baseline puts back the closed rows of A and B the reopen held
+		// (holdPrior), reviewRound counts the closed unapproved A as a stuck member, and the round
+		// after the read is stuck on the same head (round.stuckAs). This changes only which notice
+		// is deduped: the round waits on the reopened ready link either way.
 		wantStuck int
 	}{
 		{name: "lower_numbered_draft_first", lowerDraft: true, wantPhase: phase.Reviewing},

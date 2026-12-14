@@ -318,6 +318,9 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 	t.Run("case 9: a merge state read while L1 was a draft and applied after it is ready tells nothing", func(t *testing.T) {
 		t.Parallel()
 		pool, engine, apply, root := setup(t, false)
+		// The daemon's clock times its reads and the flag's recorded change alike, so it stands after
+		// the reads the setup recorded. It is set before the consumer's goroutine starts.
+		engine.cfg.Clock = func() time.Time { return linkedAt.Add(time.Hour) }
 		approveLinked(t, apply)
 		publish := roundScopePublisher(t, pool, engine, root.Key)
 		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "converted_to_draft", true)
@@ -326,14 +329,18 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 		stillOpen(t, pool, root.Key, phase.Reviewing, "ready L2 has only a COMMENT")
 		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "ready_for_review", false)
 		ready := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number)
-		if ready == nil || ready.Draft || ready.DraftAt.IsZero() {
-			t.Fatalf("after ready_for_review L1 = %+v, want it ready with the clock of that observation", ready)
+		if ready == nil || ready.Draft || ready.DraftChangedAt.IsZero() {
+			t.Fatalf("after ready_for_review L1 = %+v, want it ready with the daemon's clock of that change", ready)
 		}
 		told := len(noticesOf(t, pool, root.Key, "review-stuck"))
-		// GitHub answered this read before it marked L1 ready, and the answer arrives after.
+		// The daemon started this read before it recorded L1 ready, and the answer arrives after.
+		inFlight := ready.DraftChangedAt.Add(-30 * time.Second)
+		if inFlight.Before(ready.StateReadAt) {
+			t.Fatalf("the in-flight read at %s is before the read the record holds at %s, which drops it for another reason", inFlight, ready.StateReadAt)
+		}
 		mustSpend(t, "the read taken while L1 was a draft", apply("in-flight-state", intake.PullRequestMergeability{Repo: deployLink.Repo,
 			Number: deployLink.Number, HeadSHA: reviewLinkedHead, Base: "main", Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateDraft,
-			ReviewsRequested: new(0), HeadChecks: record.HeadChecksConcluded, ReadAt: ready.DraftAt.Add(-30 * time.Second)}))
+			ReviewsRequested: new(0), HeadChecks: record.HeadChecksConcluded, ReadAt: inFlight}))
 		if linked := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number); linked == nil || linked.Draft ||
 			linked.MergeState != ready.MergeState || !linked.StateReadAt.Equal(ready.StateReadAt) {
 			t.Fatalf("after the in-flight read L1 = %+v, want its merge state %s read at %s, as the ready L1 held them: the read was taken before GitHub marked it ready",
@@ -345,7 +352,7 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 		// A read of the ready pull request is recorded, and its round moves on it.
 		mustSpend(t, "the read of the ready L1", apply("ready-state", intake.PullRequestMergeability{Repo: deployLink.Repo,
 			Number: deployLink.Number, HeadSHA: reviewLinkedHead, Base: "main", Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean,
-			ReviewsRequested: new(0), HeadChecks: record.HeadChecksConcluded, ReadAt: ready.DraftAt.Add(time.Minute)}))
+			ReviewsRequested: new(0), HeadChecks: record.HeadChecksConcluded, ReadAt: ready.DraftChangedAt.Add(time.Minute)}))
 		if linked := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number); linked == nil ||
 			linked.MergeState != record.MergeStateClean {
 			t.Fatalf("after the read of the ready L1 = %+v, want its merge state clean", linked)
@@ -376,6 +383,32 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 		if linked := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number); linked == nil ||
 			linked.MergeState != record.MergeStateClean || !linked.StateReadAt.Equal(readAt) {
 			t.Fatalf("after the read L1 = %+v, want its merge state clean read at %s: the activity left the draft flag as it was", linked, readAt)
+		}
+	})
+
+	t.Run("case 11: a draft answer read after the daemon recorded L1 ready is kept when the converted_to_draft event is lost", func(t *testing.T) {
+		t.Parallel()
+		pool, engine, apply, root := setup(t, false)
+		engine.cfg.Clock = func() time.Time { return linkedAt.Add(time.Hour) }
+		publish := roundScopePublisher(t, pool, engine, root.Key)
+		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "converted_to_draft", true)
+		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "ready_for_review", false)
+		ready := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number)
+		if ready == nil || ready.Draft || ready.DraftChangedAt.IsZero() {
+			t.Fatalf("after ready_for_review L1 = %+v, want it ready with the daemon's clock of that change", ready)
+		}
+		// GitHub then converts L1 to a draft, and that event never reaches the daemon. Its next read
+		// of the merge state starts after it recorded L1 ready, and GitHub answers draft.
+		readAt := ready.DraftChangedAt.Add(time.Minute)
+		if readAt.Before(ready.StateReadAt) {
+			t.Fatalf("the read at %s is before the read the record holds at %s, which drops it for another reason", readAt, ready.StateReadAt)
+		}
+		mustSpend(t, "the read after the lost conversion", apply("read-after-lost-draft", intake.PullRequestMergeability{Repo: deployLink.Repo,
+			Number: deployLink.Number, HeadSHA: reviewLinkedHead, Base: "main", Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateDraft,
+			ReviewsRequested: new(0), HeadChecks: record.HeadChecksConcluded, ReadAt: readAt}))
+		if linked := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number); linked == nil ||
+			linked.MergeState != record.MergeStateDraft || !linked.StateReadAt.Equal(readAt) {
+			t.Fatalf("after the read L1 = %+v, want its merge state draft read at %s: GitHub's answer is the only sign of the lost conversion", linked, readAt)
 		}
 	})
 }
