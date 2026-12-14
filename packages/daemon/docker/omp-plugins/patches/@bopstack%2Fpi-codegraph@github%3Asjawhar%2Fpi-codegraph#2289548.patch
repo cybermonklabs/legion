@@ -1063,3 +1063,45 @@ index d930ab86afd906ca695e312516ed3bdf754344f5..88eb88cad18f1149d07ec7287ffe9c0a
 +		written: pipeline(stream, createWriteStream(path, { flags: "w" })),
 +	};
  };
+diff --git a/src/wal_flush.ts b/src/wal_flush.ts
+index 22ddfbbe6ab8acaea449cc67c64b81ac59d9c3fc..cab77754b67ddaf9db89c89dc0b6750ddf1fee86 100644
+--- a/src/wal_flush.ts
++++ b/src/wal_flush.ts
+@@ -101,6 +101,15 @@ const write_run_holds = () =>
+ 		const cli = argv.findIndex((arg) => arg.endsWith("/codegraph.js") || arg.endsWith("/codegraph"));
+ 		return cli >= 0 && WRITE_ACTIONS.includes(argv[cli + 1]) && holds_database(pid);
+ 	});
++// The lease is shared between pod roles, whose process namespaces are not.
++const warm_lease_active = () => {
++	try {
++		return Date.now() - fs.statSync(path.join(path.dirname(db), "legion-warm.lock")).mtimeMs < 60000;
++	} catch (err) {
++		if (err && err.code === "ENOENT") return false;
++		throw err;
++	}
++};
+ const main = async () => {
+ 	let st;
+ 	try {
+@@ -112,9 +121,9 @@ const main = async () => {
+ 		return record({ flush: "skipped", why: "another file is at the database path now" });
+ 	}
+ 	const wait_until = Date.now() + Number(hold_wait);
+-	while (write_run_holds()) {
++	while (warm_lease_active() || write_run_holds()) {
+ 		if (Date.now() >= wait_until) {
+-			return record({ flush: "skipped", why: "another write run holds the database" });
++			return record({ flush: "skipped", why: warm_lease_active() ? "a warm-up lease is active" : "another write run holds the database" });
+ 		}
+ 		await require("node:timers/promises").setTimeout(1000);
+ 	}
+@@ -131,6 +140,9 @@ const main = async () => {
+ 	if (String(st.dev) !== dev || String(st.ino) !== ino) {
+ 		return record({ flush: "skipped", why: "another file is at the database path now" });
+ 	}
++	if (warm_lease_active()) {
++		return record({ flush: "skipped", why: "a warm-up lease is active" });
++	}
+ 	const { DatabaseSync } = require("node:sqlite");
+ 	const started = Date.now();
+ 	const con = new DatabaseSync(db);

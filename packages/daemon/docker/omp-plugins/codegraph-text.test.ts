@@ -12,6 +12,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
@@ -1960,4 +1961,38 @@ describe("J — forbidden patterns", () => {
     test(`rejects advice ${text}`, () => {
       expect(findForbiddenMatches(text), `F passes ${JSON.stringify(text)}`).not.toEqual([]);
     });
+});
+
+describe("worker checkpoint warm-up lease", () => {
+  test("a fresh lease prevents opening the database and a stale lease does not", async () => {
+    const { WAL_FLUSH_SCRIPT } = await import(join(pluginSrc, "wal_flush.ts"));
+    const dir = mkdtempSync(join(tmpdir(), "codegraph-warm-lease-"));
+    try {
+      const db = join(dir, "codegraph.db");
+      const lease = join(dir, "legion-warm.lock");
+      const log = join(dir, "flush.jsonl");
+      writeFileSync(db, "not a database");
+      writeFileSync(lease, "lease");
+      const st = statSync(db, { bigint: true });
+      const run = () =>
+        spawnSync(node, ["-e", WAL_FLUSH_SCRIPT, db, String(st.dev), String(st.ino), "0", log, "0"], {
+          encoding: "utf8",
+        });
+      expect(run().status).toBe(0);
+      expect(JSON.parse(readFileSync(log, "utf8").trim())).toMatchObject({
+        flush: "skipped",
+        why: "a warm-up lease is active",
+      });
+      rmSync(log);
+      const old = new Date(Date.now() - 120_000);
+      utimesSync(lease, old, old);
+      expect(run().status).toBe(0);
+      expect(JSON.parse(readFileSync(log, "utf8").trim())).toMatchObject({
+        flush: "skipped",
+        why: "log is at or below the floor",
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
