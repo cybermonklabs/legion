@@ -387,6 +387,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	}
 	repositoryRole, err := s.repositoryRole(ctx, c, spec.Repository, spec.DefaultBranch)
 	if err != nil {
+		appauth.TellStopped(ctx, err)
 		return runtime.SpawnSpec{}, err
 	}
 	promptPaths, err := s.rolePromptPaths(c, resolved, repositoryRole.Mode)
@@ -406,6 +407,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	if c.Role == claim.RoleReviewer && s.reviewCommits != nil && !spec.Repository.IsZero() {
 		spec.ReviewHead, spec.ReviewBase, err = s.reviewCommits(ctx, c.Issue)
 		if err != nil {
+			appauth.TellStopped(ctx, err)
 			return runtime.SpawnSpec{}, fmt.Errorf("the commits %s reviews: %w", c.Token, err)
 		}
 	}
@@ -798,6 +800,7 @@ func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runt
 	}
 	repositoryRole, err := s.repositoryRole(ctx, c, ghrepo.Repository{}, "")
 	if err != nil {
+		appauth.TellStopped(ctx, err)
 		return runtime.SpawnSpec{}, err
 	}
 	paths, err := ControllerPromptPaths(s.prompts, true, repositoryRole.Mode)

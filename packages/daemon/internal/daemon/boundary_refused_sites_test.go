@@ -392,6 +392,36 @@ func TestARefusedOtherAppIdentityTellsNobodyAndTheLaunchsOwnStopTellsOnce(t *tes
 	checkControllerBoundaryRefusal(t, pool, "github", fault.GitHubExchange, "403")
 }
 
+// A launch reads its repository's role file before anything else that mints (repositoryRole), and
+// with no copy kept from an earlier read it stops on a refused mint there: that stop tells the
+// controller once, however often the launch is tried again.
+func TestALaunchStoppedAtItsRoleFileReadTellsTheControllerOnce(t *testing.T) {
+	t.Parallel()
+	ctx, pool := t.Context(), isolatedOutboxPool(t)
+	repo := ghrepo.MustParse("acme/widgets")
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("compose the shipped prompts: %v", err)
+	}
+	roles := newRepositoryRoles(refusingImplementMint(t, pool), newRepositories("LEGION", ghrepo.Renames{}), "", nil, "LEGION", nil, quietLogger())
+	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners, log: quietLogger(),
+		repository: func(context.Context, string) (launchRepository, error) {
+			return launchRepository{Repo: repo, DefaultBranch: "main"}, nil
+		},
+		roleFile: roles.read}
+	token, err := claim.NewToken("s1", "S1-2", claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := supervise.Claim{Token: token, Issue: "S1-2", Tree: "S1-1", Role: claim.RoleImplementer}
+	for range 2 {
+		if _, err := s.SpawnSpec(ctx, c); err == nil || !strings.Contains(err.Error(), "repository role file") || !strings.Contains(err.Error(), "installation cannot mint a token") {
+			t.Fatalf("SpawnSpec = %v, want the launch stopped at its role file's refused mint", err)
+		}
+	}
+	checkControllerBoundaryRefusal(t, pool, "github", fault.GitHubExchange, "403")
+}
+
 // A review's permission read (reviewerCanWrite, through readPermission) and its body read
 // (reviewBody) return a refused review App mint to intake, which delivers the review again, so
 // neither writes a refusal notice however often it meets the refusal. The notice's key is still
