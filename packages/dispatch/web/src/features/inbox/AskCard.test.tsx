@@ -2092,6 +2092,33 @@ test("the answer box lists the session a pick names, and Answer sends the refere
   }
 });
 
+// Four columns of indent before an answer's first line of text make it indented code, so Answer
+// keeps them; a box of whitespace alone still answers nothing.
+test("Answer sends a text that opens with indented code with its indent, and whitespace alone sends nothing", async () => {
+  const user = userEvent.setup();
+  const open = answeredAsk({ answer: null, options: [], state: "open" });
+  const sent: AnswerAskInput[] = [];
+  answerAskAnswers().mockImplementation(async (_id, input) => {
+    sent.push(input);
+    return open;
+  });
+  const { view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />);
+  try {
+    const field = (await view.findByLabelText("Your answer")) as HTMLTextAreaElement;
+    await user.click(field);
+    await user.paste(" \n\t\n ");
+    await user.click(view.getByRole("button", { name: "Answer" }));
+    await user.clear(field);
+    await user.paste("\n    code\n1) b  \n");
+    await user.click(view.getByRole("button", { name: "Answer" }));
+    await waitFor(() =>
+      expect(sent).toEqual([{ expected_edited_at: null, selected: [], text: "    code\n1) b" }])
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
 test("an answer to an ask block outside an Inbox hands the focus to the form's nearest focusable ancestor, as before", async () => {
   const user = userEvent.setup();
   const out = Promise.withResolvers<Ask>();

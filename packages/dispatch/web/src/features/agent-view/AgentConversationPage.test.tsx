@@ -4929,6 +4929,34 @@ test("Enter sends while the session is mid-turn", async () => {
   );
 });
 
+// Four columns of indent before a message's first line of text make it indented code, so Send
+// keeps them; a box of whitespace alone sends nothing.
+test("Send carries a message that opens with indented code with its indent, and whitespace alone sends nothing", async () => {
+  const user = userEvent.setup();
+  const createAgentMessage = acceptSends();
+  renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+  });
+  const input = await modeSettled("steer");
+
+  await type(user, input, " \n\t\n ");
+  await user.click(sendButton());
+  await type(user, input, "\n    code\n1) b  \n");
+  await user.click(sendButton());
+  await waitFor(() =>
+    expect(sentAttempts(createAgentMessage)).toEqual([
+      [
+        SESSION,
+        { body: "    code\n1) b", delivery: "steer" },
+        keyedAttempt,
+        DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+      ],
+    ])
+  );
+});
+
 // An empty box is the one thing that refuses Send, and Send says so: on its title, as its
 // accessible description, and on a line in the composer a reader without a pointer can see. It
 // stays focusable (aria-disabled, not disabled), and neither a click nor Enter sends. With text

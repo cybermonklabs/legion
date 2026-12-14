@@ -16,6 +16,15 @@ test("builds an answer with its reviewed revision and optional trimmed text", ()
   });
 });
 
+test("keeps the indent of a text that opens with indented code", () => {
+  expect(answerAskInput({ edited_at: null }, [], "\n    code\n1) b  \n")).toEqual({
+    expected_edited_at: null,
+    selected: [],
+    text: "    code\n1) b",
+  });
+  expect(answerAskInput({ edited_at: null }, [], "\tcode\n").text).toBe("\tcode");
+});
+
 test("serializes answer fields in the established request order", () => {
   expect(
     JSON.stringify(
