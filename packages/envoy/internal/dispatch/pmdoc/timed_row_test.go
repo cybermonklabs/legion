@@ -162,15 +162,17 @@ func sizeText(size int) string {
 	return fmt.Sprintf("%d bytes", size)
 }
 
-// engineCostGrowth is the most CPU time a doubling of an engine cost row's input may take, as a
-// multiple of the CPU time of the size before it: about 2 for work in proportion to the input, and
-// 4 for work for each pair of units.
-const engineCostGrowth = 2.5
+// engineCostGrowth is the most CPU time an engine cost row's input may take at four times a size,
+// as a multiple of the CPU time at that size: about 4 for work in proportion to the input, and 16
+// for work for each pair of units. The verdict spans two doublings because one doubling of a parse
+// whose collector copies the paragraph's live events reads 2.1 to 2.4 times, which is inside the
+// spread of a single reading; over two doublings the collector's phase evens out.
+const engineCostGrowth = 7.6
 
-// engineCostSamples is how many times a doubling that grew past engineCostGrowth is measured
-// again, both of its sizes, before it fails: a busy machine only adds to a sample, so the least of
-// each side is its work.
-const engineCostSamples = 3
+// engineCostControlMargin is how far past engineCostGrowth a quadratic control's growth reads
+// before its series stops: a reading just past the bound can be one window's noise, and a control
+// that stopped there would show no margin between the verdict and the cost it must catch.
+const engineCostControlMargin = 1.1
 
 // engineCostRows holds each engine cost row's leaves, which its child finds by shape and
 // operation. Each leaf's operation calls the editor's engine through the server's adapter.
@@ -287,14 +289,21 @@ func refusedAtItsBound(err error) bool {
 // engineCostSeries measures the leaf's operation on the calling goroutine's thread clock, which
 // counts the engine's work, since the adapter runs a call on its caller's thread, and the
 // adapter's encoding and decoding of the call, and not another goroutine or a wait for a core
-// (cputest.MeasureThread). It starts at the leaf's smallest recorded size and doubles it while the
-// body stays within the most a document may hold (MaxDocumentBytes) and within the leaf's own end
-// (countedShape.seriesEnd), and answers the first doubling that cost more than engineCostGrowth
-// times the CPU time of the size before it, or "". Each size's log line also holds the elapsed
-// time of the same calls, which the verdict does not read. Each run checks its operation's
-// outcome. A refusal for the elements or the nesting the document makes ends the series past the
-// recorded sizes, and fails it within them. A control calls the operation on the whole input once
-// for each smallest size it holds.
+// (cputest.MeasureThread). It starts at the leaf's smallest recorded size and doubles it, or halves
+// down to it from the largest where the series runs from the top (countedShape.seriesFromTop), while
+// the body stays within the most a document may hold (MaxDocumentBytes) and within the leaf's own end
+// (countedShape.seriesEnd), and answers the first size that cost more than engineCostGrowth times
+// the CPU time of a quarter of it, or "". Each size is read once, and a passing series logs its
+// largest ratio. Each size's log line also holds the elapsed time of the same calls, which the
+// verdict does not read. Each run checks its operation's outcome. A refusal for the elements or
+// the nesting the document makes ends the series past the recorded sizes, and fails it within
+// them. A series that ends before four times its smallest size judged nothing, and fails, a
+// control's as well as a leaf's. A control calls the operation on the whole input once for each
+// smallest size it holds, and its series runs to four times its leaf's ends: a control is a
+// constructed workload, not the shape's input, and near the leaf's sizes each call's fixed cost
+// can hold its growth under engineCostGrowth. A control's series goes on past a growth over
+// engineCostGrowth until one passes it by engineCostControlMargin, and answers its largest growth
+// past the bound where none does.
 func engineCostSeries(t *testing.T, leaf countedShape, control bool) string {
 	t.Helper()
 	smallest := leaf.sizes[0]
@@ -302,49 +311,84 @@ func engineCostSeries(t *testing.T, leaf countedShape, control bool) string {
 		t.Fatalf("%s: the recorded sizes %v must be positive and increasing", leaf.name, leaf.sizes)
 	}
 	// The first call starts the engine and compiles its code, which a cold reading of the
-	// smallest size would count, so that the first doubling could not fail. Whether it read
+	// smallest size would count, so that the first two doublings could not fail. Whether it read
 	// through the engine says whether each measured call must.
 	before := engineReads(t)
 	_, _, warm := leaf.prepare(t, smallest)
 	warm()
 	reads := engineReads(t) > before
-	measure := func(size int) (time.Duration, time.Duration, error) {
-		if control {
-			return engineCPU(t, leaf, size, smallest, reads)
-		}
-		return engineCPU(t, leaf, size, size, reads)
+	// A series from the top holds sizes[1] exactly: its smaller sizes halve down from it, where
+	// doubling sizes[0] would pass an odd sizes[1] by.
+	halvings := 0
+	for leaf.seriesFromTop && leaf.sizes[1]>>(halvings+1) >= smallest {
+		halvings++
 	}
-	var previous time.Duration
-	previousSize := 0
-	for size := smallest; leaf.seriesEnd == 0 || size <= leaf.seriesEnd; size *= 2 {
-		_, characters, _ := leaf.prepare(t, size)
-		if characters > MaxDocumentBytes {
-			t.Logf("engine CPU: %s: the series ends before %d units, %d bytes, past the %d a document may hold", leaf.name, size, characters, MaxDocumentBytes)
-			return ""
+	sizeAt := func(k int) int {
+		switch {
+		case !leaf.seriesFromTop:
+			return smallest << k
+		case k < halvings:
+			return leaf.sizes[1] >> (halvings - k)
+		default:
+			return leaf.sizes[1] << (k - halvings)
 		}
-		cpu, wall, capped := measure(size)
+	}
+	var sizes []int
+	var cpus []time.Duration
+	largest, largestAt := 0.0, 0
+	near, nearRatio := "", 0.0
+	end, documentBytes := leaf.seriesEnd, MaxDocumentBytes
+	if control {
+		end, documentBytes = 4*end, 4*MaxDocumentBytes
+	}
+	for k := 0; end == 0 || sizeAt(k) <= end; k++ {
+		size := sizeAt(k)
+		_, characters, _ := leaf.prepare(t, size)
+		if characters > documentBytes {
+			t.Logf("engine CPU: %s: the series ends before %d units, %d bytes, past the %d its series may reach", leaf.name, size, characters, documentBytes)
+			break
+		}
+		step := size
+		if control {
+			step = smallest
+		}
+		cpu, wall, capped := engineCPU(t, leaf, size, step, reads)
 		if capped != nil {
 			if size <= leaf.sizes[1] {
 				t.Fatalf("%s at its recorded size of %d units: %v", leaf.name, size, capped)
 			}
 			t.Logf("engine CPU: %s: the operation's own bound ends the series at %d units, %d bytes: %v", leaf.name, size, characters, capped)
-			return ""
-		}
-		for again := 1; previousSize > 0 && float64(cpu) > float64(previous)*engineCostGrowth && again < engineCostSamples; again++ {
-			if before, _, _ := measure(previousSize); before < previous {
-				previous = before
-			}
-			if after, afterWall, _ := measure(size); after < cpu {
-				cpu, wall = after, afterWall
-			}
+			break
 		}
 		t.Logf("engine CPU: %s: %d units, %d bytes: %v, elapsed %v", leaf.name, size, characters, cpu, wall)
-		if previousSize > 0 && cpu > time.Duration(float64(previous)*engineCostGrowth) {
-			return fmt.Sprintf("%s: the CPU time grew %.2f times, from %v at %d units to %v at %d units, want at most %.1f times",
-				leaf.name, float64(cpu)/float64(previous), previous, previousSize, cpu, size, engineCostGrowth)
+		sizes, cpus = append(sizes, size), append(cpus, cpu)
+		if len(cpus) < 3 {
+			continue
 		}
-		previous, previousSize = cpu, size
+		quarter, quarterSize := cpus[len(cpus)-3], sizes[len(sizes)-3]
+		ratio := float64(cpu) / float64(quarter)
+		if ratio > largest {
+			largest, largestAt = ratio, quarterSize
+		}
+		if ratio <= engineCostGrowth {
+			continue
+		}
+		grew := fmt.Sprintf("%s: the CPU time grew %.2f times over two doublings, from %v at %d units to %v at %d units, want at most %.1f times",
+			leaf.name, ratio, quarter, quarterSize, cpu, size, engineCostGrowth)
+		if !control || ratio >= engineCostGrowth*engineCostControlMargin {
+			return grew
+		}
+		if ratio >= nearRatio {
+			near, nearRatio = grew, ratio
+		}
 	}
+	if len(cpus) < 3 {
+		t.Fatalf("%s: the series ended before %d units, four times its smallest size, so it judged no two doublings", leaf.name, 4*smallest)
+	}
+	if near != "" {
+		return near
+	}
+	t.Logf("engine CPU: %s: the largest growth over two doublings was %.2f times, from %d units", leaf.name, largest, largestAt)
 	return ""
 }
 
