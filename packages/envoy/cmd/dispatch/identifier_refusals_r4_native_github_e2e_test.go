@@ -146,6 +146,16 @@ func r4NativeStartGitHubStandIn(t *testing.T, repo string) *r4NativeGitHubStandI
 				"account":     map[string]any{"login": "r4-account"},
 				"permissions": gh.perms,
 			}})
+		case r.Method == http.MethodGet && r.URL.Path == "/app/installations/1":
+			// A refused mint forgets the installation's grant (githubapp's token), so the next
+			// mint reads it here, as GitHub answers it, wherever a concurrent pass refused one.
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":          1,
+				"app_slug":    "r4-native-test",
+				"account":     map[string]any{"login": "r4-account"},
+				"permissions": gh.perms,
+			})
 		case r.Method == http.MethodGet && r.URL.Path == "/installation/repositories":
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
