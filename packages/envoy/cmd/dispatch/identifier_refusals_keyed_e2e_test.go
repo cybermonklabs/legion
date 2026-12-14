@@ -39,6 +39,11 @@ const (
 	famKeyedQuestionPlaceholder = "a question that holds a lone carriage return"
 )
 
+// The near-copy gate refuses an issue create whose title nearly repeats an open issue's in the same
+// project, and builders' titles differ only by their sequence number, so the W seeds keep a project
+// no other phase writes to.
+const famKeyedSeedProject = "FKWS"
+
 type famKeyedWarningSeed struct {
 	EntryID     string
 	Method      string
@@ -480,14 +485,12 @@ func famKeyedSeedWarning(t *testing.T, w *identifierRoleStack) {
 	famKeyedRefusedRun = nil
 	famKeyedSeedsMu.Unlock()
 
-	// The near-copy gate refuses an issue create whose title nearly repeats an open issue's in the
-	// same project, and builders' titles differ only by their sequence number, so the seeds keep a
-	// project no other phase writes to.
-	const seedProject = "FKWS"
-	famKeyedCreateProject(t, w, seedProject)
+	famKeyedCreateProject(t, w, famKeyedSeedProject)
 	var seq int64 = 90000
 	for _, entry := range inv.Entries {
-		if entry.Class != "refuses" || !entry.Keyed || entry.warningBuildMode() != "reads" {
+		// famKeyedTestHookStacks seeds the test-hook entries, whose routes W answers only on its
+		// hook stack.
+		if entry.Class != "refuses" || !entry.Keyed || entry.warningBuildMode() != "reads" || entry.TestHook {
 			continue
 		}
 		reg, ok := builders[entry.ID]
@@ -498,53 +501,9 @@ func famKeyedSeedWarning(t *testing.T, w *identifierRoleStack) {
 		if form == "" || !slices.Contains(reg.Forms, form) {
 			continue
 		}
-		entry := entry
 		t.Run("keyed/"+entry.ID+"/warning-key-finished/w-seed", func(t *testing.T) {
 			seq++
-			env := &identifierCaseEnv{Stack: w, Project: seedProject, Form: form, Seq: seq}
-			req := reg.Builder(t, env, entry, form)
-			key := fmt.Sprintf("fam-wfin-%s-%d", entry.ID, seq)
-			req.IdempotencyKey = key
-			req.UserAgent = fmt.Sprintf("fam-wfin-%s-%d", entry.ID, seq)
-
-			fullHeaders := w.credentialHeaders(t, req.Credential, req.Method, req.Path)
-			for k, vals := range req.Headers {
-				fullHeaders[k] = slices.Clone(vals)
-			}
-			fullHeaders.Set(contracts.IdempotencyKeyHeader, key)
-
-			ans, _, _ := w.sendBuilt(t, req)
-			seed := famKeyedWarningSeed{
-				EntryID:     entry.ID,
-				Method:      req.Method,
-				Path:        req.Path,
-				Body:        req.Body,
-				Headers:     fullHeaders,
-				Key:         key,
-				SideTokens:  req.SideTokens,
-				ExtraTables: req.ExtraTables,
-			}
-			wantCode := warningCodes[entry.ID]
-			switch {
-			case entry.Control != nil && ans.status != entry.Control.WarningStatus:
-				seed.SeedErr = fmt.Sprintf("W answered %d for %s (%s), want %d", ans.status, entry.ID, form, entry.Control.WarningStatus)
-			case wantCode != "" && ans.code() != wantCode:
-				seed.SeedErr = fmt.Sprintf("W answered code %q for %s (%s), want stored refusal %s", ans.code(), entry.ID, form, wantCode)
-			default:
-				if keys, _, _ := famKeyedKeyCount(t, w.Pool, key); keys != 1 {
-					seed.SeedErr = fmt.Sprintf("W did not store request_keys row for %s (count=%d)", entry.ID, keys)
-					break
-				}
-				seed.Login = famKeyedKeyLogin(t, w.Pool, key)
-				seed.RowDigest = famKeyedKeyRowDigest(t, w.Pool, seed.Login, key, true)
-				if wantCode != "" {
-					seed.StoredStatus, seed.StoredCode = ans.status, wantCode
-					var stored *int
-					if err := w.Pool.QueryRow(context.Background(), `SELECT status FROM request_keys WHERE login = $1 AND idempotency_key = $2`, seed.Login, key).Scan(&stored); err != nil || stored == nil || *stored != ans.status {
-						seed.SeedErr = fmt.Sprintf("W did not store its %d %s refusal under the key for %s (err=%v)", ans.status, wantCode, entry.ID, err)
-					}
-				}
-			}
+			seed := famKeyedSeedEntry(t, w, entry, reg, form, warningCodes[entry.ID], seq)
 			famKeyedSeedsMu.Lock()
 			famKeyedEntrySeeds[entry.ID] = seed
 			famKeyedSeedsMu.Unlock()
@@ -558,6 +517,97 @@ func famKeyedSeedWarning(t *testing.T, w *identifierRoleStack) {
 		famKeyedSeedRefusedRun(t, w)
 	})
 	famKeyedSeedRecoveryKeys(t, w)
+}
+
+// famKeyedSeedEntry sends entry's control form to w under a fresh key and reads back what w kept
+// under it: the finished key a later build's repeat of the same request meets.
+func famKeyedSeedEntry(t *testing.T, w *identifierRoleStack, entry identifierInventoryEntry, reg registeredEntryBuilder, form, wantCode string, seq int64) famKeyedWarningSeed {
+	t.Helper()
+	env := &identifierCaseEnv{Stack: w, Project: famKeyedSeedProject, Form: form, Seq: seq}
+	req := reg.Builder(t, env, entry, form)
+	key := fmt.Sprintf("fam-wfin-%s-%d", entry.ID, seq)
+	req.IdempotencyKey = key
+	req.UserAgent = fmt.Sprintf("fam-wfin-%s-%d", entry.ID, seq)
+
+	fullHeaders := w.credentialHeaders(t, req.Credential, req.Method, req.Path)
+	for k, vals := range req.Headers {
+		fullHeaders[k] = slices.Clone(vals)
+	}
+	fullHeaders.Set(contracts.IdempotencyKeyHeader, key)
+
+	ans, _, _ := w.sendBuilt(t, req)
+	seed := famKeyedWarningSeed{
+		EntryID:     entry.ID,
+		Method:      req.Method,
+		Path:        req.Path,
+		Body:        req.Body,
+		Headers:     fullHeaders,
+		Key:         key,
+		SideTokens:  req.SideTokens,
+		ExtraTables: req.ExtraTables,
+	}
+	switch {
+	case entry.Control != nil && ans.status != entry.Control.WarningStatus:
+		seed.SeedErr = fmt.Sprintf("W answered %d for %s (%s), want %d", ans.status, entry.ID, form, entry.Control.WarningStatus)
+	case wantCode != "" && ans.code() != wantCode:
+		seed.SeedErr = fmt.Sprintf("W answered code %q for %s (%s), want stored refusal %s", ans.code(), entry.ID, form, wantCode)
+	default:
+		if keys, _, _ := famKeyedKeyCount(t, w.Pool, key); keys != 1 {
+			seed.SeedErr = fmt.Sprintf("W did not store request_keys row for %s (count=%d)", entry.ID, keys)
+			break
+		}
+		seed.Login = famKeyedKeyLogin(t, w.Pool, key)
+		seed.RowDigest = famKeyedKeyRowDigest(t, w.Pool, seed.Login, key, true)
+		if wantCode != "" {
+			seed.StoredStatus, seed.StoredCode = ans.status, wantCode
+			var stored *int
+			if err := w.Pool.QueryRow(context.Background(), `SELECT status FROM request_keys WHERE login = $1 AND idempotency_key = $2`, seed.Login, key).Scan(&stored); err != nil || stored == nil || *stored != ans.status {
+				seed.SeedErr = fmt.Sprintf("W did not store its %d %s refusal under the key for %s (err=%v)", ans.status, wantCode, entry.ID, err)
+			}
+		}
+	}
+	return seed
+}
+
+// famKeyedTestHookStacks serves the keyed test-hook entries. Their routes answer only where the
+// agent stream is the in-memory relay a hook stack runs (DISPATCH_TEST_HOOKS); a NATS-backed W or
+// H answers them 503 STREAM_UNAVAILABLE. In complete mode W's hook stack seeds each entry's
+// finished key on a database of its own and stops, and H's hook stack then boots on that database,
+// as H boots on W's upgraded database for every other entry. The seeds are by entry ID; the stack
+// is nil when no entry needs one.
+func famKeyedTestHookStacks(t *testing.T, h *identifierRefusalsHarness, builders map[string]registeredEntryBuilder, warningCodes map[string]string, freshProject string) (*identifierRoleStack, map[string]famKeyedWarningSeed) {
+	t.Helper()
+	var entries []identifierInventoryEntry
+	for _, entry := range h.Inventory.Entries {
+		if entry.Class == "refuses" && entry.Keyed && entry.TestHook && entry.Control != nil {
+			entries = append(entries, entry)
+		}
+	}
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	db := storetest.Empty(t)
+	seeds := map[string]famKeyedWarningSeed{}
+	if h.Inputs.Mode == idRefModeComplete {
+		w := startIdentifierRoleStackWith(t, h.Inputs.Warning.Role+"-keyed-hook", h.Inputs.Warning, h.Rig, identifierStackOptions{DatabaseURL: db, DisableNATS: true})
+		defer w.stop(t)
+		famKeyedCreateProject(t, w, famKeyedSeedProject)
+		for _, entry := range entries {
+			reg, ok := builders[entry.ID]
+			form := famKeyedControlForm(entry)
+			if !ok || entry.warningBuildMode() != "reads" || form == "" || !slices.Contains(reg.Forms, form) {
+				continue
+			}
+			t.Run(entry.ID+"/warning-key-finished/w-seed", func(t *testing.T) {
+				seeds[entry.ID] = famKeyedSeedEntry(t, w, entry, reg, form, warningCodes[entry.ID], h.caseCounter.Add(1))
+			})
+		}
+		w.quiesce(t, "keyed test-hook W seeds")
+		w.stop(t)
+	}
+	head := startIdentifierRoleStackWith(t, h.Inputs.Head.Role+"-keyed-hook", h.Inputs.Head, h.Rig, identifierStackOptions{DatabaseURL: db, DisableNATS: true})
+	famKeyedCreateProject(t, head, freshProject)
+	return head, seeds
 }
 
 func famKeyedSeedOldPathConflict(t *testing.T, w *identifierRoleStack) {
@@ -1063,6 +1113,8 @@ func famKeyedRun(t *testing.T, h *identifierRefusalsHarness) {
 	famKeyedSeedsMu.Unlock()
 
 	warningCodes := famKeyedWarningCodes(t)
+	hookHead, hookSeeds := famKeyedTestHookStacks(t, h, builders, warningCodes, freshProject)
+	defer hookHead.stop(t)
 	var noControl []string
 	for _, entry := range h.Inventory.Entries {
 		if entry.Class != "refuses" || !entry.Keyed {
@@ -1084,29 +1136,33 @@ func famKeyedRun(t *testing.T, h *identifierRefusalsHarness) {
 				if controlForm == "" || !slices.Contains(reg.Forms, controlForm) {
 					t.Fatalf("builder for %s does not register control form %q (registered=%v)", entry.ID, controlForm, reg.Forms)
 				}
+				target := head
+				if entry.TestHook {
+					target = hookHead
+				}
 				seq := h.caseCounter.Add(1)
-				env := &identifierCaseEnv{Stack: head, Project: freshProject, Form: controlForm, Seq: seq}
+				env := &identifierCaseEnv{Stack: target, Project: freshProject, Form: controlForm, Seq: seq}
 				req := reg.Builder(t, env, entry, controlForm)
 				key := fmt.Sprintf("fam-fresh-%s-%d", entry.ID, seq)
 				req.IdempotencyKey = key
 				req.UserAgent = h.nextUserAgent("keyed-fresh-" + entry.ID)
 
-				before := captureEffectSnapshot(t, context.Background(), head.Pool, head.Probes, req.ExtraTables)
-				ans, _, logLines := head.sendBuilt(t, req)
-				after := captureEffectSnapshot(t, context.Background(), head.Pool, head.Probes, req.ExtraTables)
+				before := captureEffectSnapshot(t, context.Background(), target.Pool, target.Probes, req.ExtraTables)
+				ans, _, logLines := target.sendBuilt(t, req)
+				after := captureEffectSnapshot(t, context.Background(), target.Pool, target.Probes, req.ExtraTables)
 
 				famKeyedAssertPreClaimRefusal(t, "keyed/"+entry.ID+"/fresh-key", entry.Status, entry.Code, entry.Field, req.SideTokens, ans, logLines)
-				if keys, steps, msgKeys := famKeyedKeyCount(t, head.Pool, key); keys != 0 || steps != 0 || msgKeys != 0 {
+				if keys, steps, msgKeys := famKeyedKeyCount(t, target.Pool, key); keys != 0 || steps != 0 || msgKeys != 0 {
 					t.Errorf("keyed/%s/fresh-key: refused write left key rows (request_keys=%d steps=%d message_send_request_keys=%d)",
 						entry.ID, keys, steps, msgKeys)
 				}
 				assertEffectSnapshotEqual(t, "keyed/"+entry.ID+"/fresh-key", before, after)
 
-				cleanEnv := &identifierCaseEnv{Stack: head, Project: freshProject, Form: "ordinary", Seq: h.caseCounter.Add(1)}
+				cleanEnv := &identifierCaseEnv{Stack: target, Project: freshProject, Form: "ordinary", Seq: h.caseCounter.Add(1)}
 				cleanReq := reg.Builder(t, cleanEnv, entry, "ordinary")
 				cleanReq.IdempotencyKey = key
 				cleanReq.UserAgent = h.nextUserAgent("keyed-fresh-clean-" + entry.ID)
-				cleanAns, _, _ := head.sendBuilt(t, cleanReq)
+				cleanAns, _, _ := target.sendBuilt(t, cleanReq)
 				if cleanAns.status != entry.Ordinary.Status {
 					t.Errorf("keyed/%s/fresh-key clean retry under same key: status=%d (code=%q), want %d",
 						entry.ID, cleanAns.status, cleanAns.code(), entry.Ordinary.Status)
@@ -1122,22 +1178,26 @@ func famKeyedRun(t *testing.T, h *identifierRefusalsHarness) {
 			if h.Inputs.Mode == idRefModeComplete {
 				t.Run("warning-key-finished", func(t *testing.T) {
 					if entry.warningBuildMode() == "reads" {
-						seed, ok := entrySeeds[entry.ID]
+						held, seeds := upgraded, entrySeeds
+						if entry.TestHook {
+							held, seeds = hookHead, hookSeeds
+						}
+						seed, ok := seeds[entry.ID]
 						if !ok {
 							t.Fatalf("no W warning-key-finished seed for %s (missing builder or control form)", entry.ID)
 						}
 						if seed.SeedErr != "" {
 							t.Fatalf("W seed failed: %s", seed.SeedErr)
 						}
-						beforeRow := famKeyedKeyRowDigest(t, upgraded.Pool, seed.Login, seed.Key, true)
+						beforeRow := famKeyedKeyRowDigest(t, held.Pool, seed.Login, seed.Key, true)
 						if beforeRow != seed.RowDigest {
 							t.Fatalf("W-seeded key row changed during migration")
 						}
-						beforeSnap := captureEffectSnapshot(t, context.Background(), upgraded.Pool, upgraded.Probes, seed.ExtraTables)
-						replayHeaders := famKeyedReplayHeaders(t, upgraded, seed.Method, seed.Path, seed.Headers, seed.Key)
-						ans, logLines := famKeyedSendRaw(t, upgraded, seed.Method, seed.Path, replayHeaders, seed.Body, h.nextUserAgent("keyed-wfin-"+entry.ID))
-						afterSnap := captureEffectSnapshot(t, context.Background(), upgraded.Pool, upgraded.Probes, seed.ExtraTables)
-						afterRow := famKeyedKeyRowDigest(t, upgraded.Pool, seed.Login, seed.Key, true)
+						beforeSnap := captureEffectSnapshot(t, context.Background(), held.Pool, held.Probes, seed.ExtraTables)
+						replayHeaders := famKeyedReplayHeaders(t, held, seed.Method, seed.Path, seed.Headers, seed.Key)
+						ans, logLines := famKeyedSendRaw(t, held, seed.Method, seed.Path, replayHeaders, seed.Body, h.nextUserAgent("keyed-wfin-"+entry.ID))
+						afterSnap := captureEffectSnapshot(t, context.Background(), held.Pool, held.Probes, seed.ExtraTables)
+						afterRow := famKeyedKeyRowDigest(t, held.Pool, seed.Login, seed.Key, true)
 
 						famKeyedAssertPreClaimRefusal(t, "keyed/"+entry.ID+"/warning-key-finished", entry.Status, entry.Code, entry.Field, seed.SideTokens, ans, logLines)
 						if seed.StoredCode != "" {
