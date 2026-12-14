@@ -272,7 +272,9 @@ func (s *seeding) served(c composition) []byte {
 	if repos == nil {
 		repos = newRepositories(cfg.Project, cfg.RepositoryRenames)
 	}
-	p := plan{project: projectToken, clock: clock, repositories: repos}
+	// The daemon process starts before it becomes ready (run's plan.started), and the stale-plugin
+	// count reads a turn begun before that start as one the lane relaunches at its end.
+	p := plan{project: projectToken, clock: clock, repositories: repos, started: c.startedAt}
 	if c.secretsIssued {
 		p.secretsLogin = issuedSecretsLogin(s.t)
 	}

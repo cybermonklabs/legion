@@ -664,13 +664,15 @@ func populatedClaims(s *seeding, rows populatedRows) {
 				Generation: 2, Entry: 1, SendFailures: 2, LastSendError: "post the prompt: dial tcp 10.42.0.17:13371: connect: connection refused"}},
 		// LEGION-220's own architect failed and nothing has launched it since; the daemon starts it
 		// again at the child's next phase start, so the rule names it nowhere (workflow.Stranded's
-		// default case). Its implementer works on in the child's own pod.
+		// default case). Its implementer works on in the child's own pod, in a turn that began
+		// before this boot on a plugin below the daemon's floor, so the stale-plugin lane relaunches
+		// it at that turn's end and counts it among the claims it has left (claimsToRefresh).
 		{Token: token("LEGION-220", claim.RoleArchitect), Project: "legion", Tree: "LEGION-208", Issue: "LEGION-220", Role: claim.RoleArchitect,
 			Generation: 1, State: supervise.StateFailed, Session: "ses_architect_220",
 			FailureCause: supervise.CauseDied, Failure: "launch failures ran out", FailedAt: at(22, 8, 41, 17),
 			Budgets: supervise.Budgets{LaunchFailures: 4, Deaths: 1}},
 		{Token: token("LEGION-220", claim.RoleImplementer), Project: "legion", Tree: "LEGION-208", Issue: "LEGION-220", Role: claim.RoleImplementer,
-			Generation: 1, State: supervise.StateWorking, Session: "ses_implementer_220", GivenEntry: 1,
+			Generation: 1, State: supervise.StateWorking, Session: "ses_implementer_220", GivenEntry: 1, LastTurnStart: at(22, 9, 10, 0),
 			Locator: populatedPodLocator(token("LEGION-220", claim.RoleImplementer), "LEGION-220", 1), PluginContract: api.ServingFloor},
 		// A tester of its tree retired while the issue stood in its phase; its root waits on a
 		// person, whose answer resumes the tree, so the rule names it nowhere.

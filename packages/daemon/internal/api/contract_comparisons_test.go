@@ -185,38 +185,44 @@ var contractComparisonRows = []contractComparisonRow{
 	}},
 	// The 409 STALE_PLUGIN_CONTRACT is written where RelaunchReplacesStalePlugin says a relaunch
 	// replaces the claim's process (internal/api's staleClaim and staleController), and compares
-	// nothing of its own.
+	// nothing of its own. Staleness is one served range, the floor up to the daemon's own contract
+	// (ServesPlugin, PluginFloor), which every stale-plugin rule calls rather than compares.
 	{row: "Stale claims", compares: []comparisonSite{
-		comparedIn("internal/supervise/plugin.go", "RelaunchReplacesStalePlugin", "c.PluginContract == daemonContract"),
-		comparedIn("internal/supervise/plugin.go", "Machine.refreshPlugin", "m.claim.PluginContract == m.deps.PluginContract"),
-		comparedIn("internal/supervise/plugin.go", "Machine.refreshOverturned", "m.claim.PluginContract == m.deps.PluginContract"),
-		comparedIn("internal/supervise/plugin.go", "Machine.staleRegistration", "got == m.deps.PluginContract"),
+		comparedIn("internal/supervise/plugin.go", "ServesPlugin", "contract >= floor"),
+		comparedIn("internal/supervise/plugin.go", "ServesPlugin", "contract <= daemon"),
 		comparedIn("internal/supervise/plugin.go", "Machine.staleRegistration", "m.claim.PluginRelaunchFor == m.deps.PluginContract"),
-		comparedIn("internal/daemon/daemon.go", "staleForTheLane", "c.PluginContract == api.DaemonAPIVersion()"),
-		// A launch installs the current pair for a registered claim on another plugin, and for the
-		// fresh agent that replaces a resume the runtime refused for an unknown --resume-in-cwd.
-		comparedIn("internal/daemon/specs.go", "specs.stalePluginInstall", "c.PluginContract == api.DaemonAPIVersion()"),
 		// A reviewer on a plugin other than this daemon's gets the launcher's supplementary read of
 		// the ordinary issue workspace when its own shim answers clean.
 		comparedIn("internal/runtime/sandbox/sandbox.go", "Runtime.WorkspaceWork", "held.PluginContract == r.contracts.Daemon"),
 	}, declares: []declarationSite{
+		{"internal/api/version.go", "PluginFloor"},
+		{"internal/supervise/plugin.go", "Machine.servesPlugin"},
+		{"internal/supervise/plugin.go", "RelaunchReplacesStalePlugin"},
+		{"internal/supervise/plugin.go", "Machine.refreshPlugin"},
+		{"internal/supervise/plugin.go", "Machine.refreshOverturned"},
+		{"internal/supervise/plugin.go", "Machine.staleRegistration"},
+		{"internal/daemon/daemon.go", "staleForTheLane"},
+		// A launch installs the current pair for a registered claim below the floor, and for the
+		// fresh agent that replaces a resume the runtime refused for an unknown --resume-in-cwd.
+		{"internal/daemon/specs.go", "specs.stalePluginInstall"},
 		// Which stale claims the lane relaunches without a task, and the pass that posts only
-		// those; refreshPlugin, its other reader, re-checks a working claim by it after its own
-		// comparison above.
+		// those; refreshPlugin, its other reader, re-checks a working claim by it.
 		{"internal/supervise/machine.go", "RelaunchesWithoutATask"},
 		{"internal/daemon/daemon.go", "supervision.refreshStalePlugins"},
 	}},
-	{row: "A current registration", compares: []comparisonSite{
-		comparedIn("internal/supervise/table.go", "register", "r.PluginContract == m.deps.PluginContract"),
-		comparedIn("internal/supervise/table.go", "reregister", "r.PluginContract == m.deps.PluginContract"),
+	{row: "A current registration", declares: []declarationSite{
+		{"internal/supervise/table.go", "register"},
+		{"internal/supervise/table.go", "reregister"},
 	}},
 	// The secret's refusal says whether the request named a contract at all, which is its second
-	// comparison.
+	// comparison. The secret starts a new session, so it is held to the daemon's own contract; the
+	// operator's controller is then served from the floor (ServesPlugin).
 	{row: "The controller", compares: []comparisonSite{
 		comparedIn("internal/api/controller.go", "server.controllerSecret", "req.PluginContract != DaemonAPIVersion()"),
 		comparedIn("internal/api/controller.go", "server.controllerSecret", "req.PluginContract != 0"),
-		comparedIn("internal/api/controller.go", "server.registerController", "req.PluginContract != DaemonAPIVersion()"),
-		comparedIn("internal/api/controller.go", "server.refuseIfStaleController", "stored.PluginContract == DaemonAPIVersion()"),
+	}, declares: []declarationSite{
+		{"internal/api/controller.go", "server.registerController"},
+		{"internal/api/controller.go", "server.refuseIfStaleController"},
 	}},
 	// A claim of a role the deployment defines that registers from a plugin below
 	// deploymentRolesContract's entry, where no relaunch can move it onto a newer plugin, is refused

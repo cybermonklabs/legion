@@ -1238,7 +1238,8 @@
               }
             },
             "pluginContract": 46,
-            "updateState": "none"
+            "updateState": "none",
+            "lastTurnStart": "2126-09-22T09:10:00Z"
           },
           "pass": 0,
           "rounds": 0
@@ -1248,7 +1249,7 @@
         "index": 5,
         "admittedAt": "2126-09-22T07:52:18Z",
         "state": "working",
-        "since": "2126-09-22T09:17:40Z"
+        "since": "2126-09-22T09:10:00Z"
       },
       "memoryGroup": "memory",
       "memoryDrawMode": "random",
@@ -1484,7 +1485,7 @@
       "dueAt": "2126-09-22T09:18:11Z"
     }
   ],
-  "claimsToRefresh": 0,
+  "claimsToRefresh": 1,
   "paused": {
     "id": 1,
     "since": "2126-09-22T09:18:00Z",
