@@ -230,7 +230,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `src/dispatch-action-bar.ts`'s `getAnchorBox` measures each end of the selection through `coordsOutsideFolds` from `./outliner-folds` in place of `view.coordsAtPos`, so an end a fold hides is measured at its fold and the read lays out none of what the fold hides, and `src/tests/dispatch-action-bar-position.test.ts`'s view doubles declare the `domAtPos` that function reads.
 
 68. `src/lib.ts` installs `sublistOnMarkerLineSchema` from `./empty-list-paragraph` right after the block-id plugins, and `src/lib-headless.ts` gets it right after the block-id schemas through `createProofSchema` (`./proof-schema.ts`).
-    `sublistOnMarkerLineSchema` keeps block ids and omits an empty first paragraph before any block other than another paragraph or a sublist, so that block's first line goes on the item's marker line.
+    `sublistOnMarkerLineSchema` keeps block ids and omits an empty first paragraph before any block other than a sublist, so that block's first line goes on the item's marker line.
     It does so for a sublist only where that line can interrupt a paragraph: the sublist is a bullet list or an ordered list starting at 1, and the first line of its first item holds more than list markers.
     It writes a task that holds another block after a first paragraph written as nothing as a plain item, whatever that block is, which the rules here then take as any other item: a task's box cannot stand before a line break, and no Markdown reads an empty task back as a task.
     It writes every other task as the preset writes it.

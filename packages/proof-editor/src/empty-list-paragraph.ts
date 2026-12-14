@@ -72,15 +72,17 @@ function isEmptiedTaskBeforeBlock(item: ProseMirrorNode): boolean {
 
 /**
  * The schema requires an opening paragraph even when the item's first written block is a quote,
- * code fence, heading or typed block. Keeping that empty paragraph in the writer would put a bare
- * marker on its own line. A paragraph cannot replace it on the marker line without merging into
- * it, and a sublist can only where its first line interrupts a paragraph: otherwise it becomes
- * text under an enclosing item's words, or a thematic break when it holds markers alone.
+ * code fence, heading, typed block or another paragraph. Keeping that empty paragraph in the
+ * writer would put a bare marker on its own line. Before a paragraph, that bare marker and the
+ * paragraph on the marker line both read back as an item that opens with the paragraph, and only
+ * the marker-line spelling is what that item writes again. A sublist can take the marker line only
+ * where its first line interrupts a paragraph: otherwise it becomes text under an enclosing item's
+ * words, or a thematic break when it holds markers alone.
  */
 function writesSecondBlockOnMarkerLine(item: ProseMirrorNode): boolean {
   if (!opensWithEmptyParagraph(item)) return false;
   const second = item.maybeChild(1);
-  if (second === null || second.type.name === "paragraph") return false;
+  if (second === null) return false;
   if (!isListType(second.type.name)) return true;
   const first =
     second.type.name === "bullet_list" ||
@@ -306,8 +308,6 @@ function opensAfterContainer(block: FlowNode): boolean {
  * Enter at the end of a spread item's words makes the new item spread too.
  * The blank lines between the item's later blocks stay, so a spread item that holds two blocks
  * after that paragraph still reads back spread.
- * Before a paragraph, the empty one is not kept: `*\n  y` reads back as an item that opens with
- * `y`.
  * A task is no exception: `sublistOnMarkerLineSchema` hands remark every task that holds a block
  * after a first paragraph written as nothing as a plain item (`isEmptiedTaskBeforeBlock`).
  *

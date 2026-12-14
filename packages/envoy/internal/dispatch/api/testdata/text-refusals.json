@@ -116,11 +116,11 @@
   },
   {
     "name": "markdown whose rendering no reader reads back",
-    "text": [{ "text": "2. [^N]:\n       12. *\n       --\n" }],
+    "text": [{ "text": "> [^n]: -\n> -\n" }],
     "sent": ["inline", "file"],
     "status": 400,
     "code": "INVALID_MARKDOWN",
-    "words": "cannot be read back",
+    "words": "reads back otherwise",
     "scope": "upload"
   },
   {
@@ -130,7 +130,7 @@
         "text": ":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich database?\n\n- Postgres\n- SQLite\n\nPick one by Friday.\n:::\n"
       },
       { "text": "\n" },
-      { "text": "2. [^N]:\n       12. *\n       --\n" }
+      { "text": "> [^n]: -\n> -\n" }
     ],
     "sent": ["inline", "file"],
     "status": 400,
@@ -190,14 +190,14 @@
         "text": ":::check{#c1 when=\"before_merge\" negative_control=\"Break the build and watch the run fail.\"}\nThe server builds at the head.\n:::\n"
       },
       { "text": "\n" },
-      { "text": "2. [^N]:\n       12. *\n       --\n" }
+      { "text": "> [^n]: -\n> -\n" }
     ],
     "sent": ["inline", "file"],
     "status": 400,
     "code": "INVALID_MARKDOWN",
     "words": "block id \"c1\" would name two blocks",
     "scope": "new-document",
-    "replaced": { "status": 400, "code": "INVALID_MARKDOWN", "words": "cannot be read back" }
+    "replaced": { "status": 400, "code": "INVALID_MARKDOWN", "words": "reads back otherwise" }
   },
   {
     "name": "a check proved by CI with a run",
