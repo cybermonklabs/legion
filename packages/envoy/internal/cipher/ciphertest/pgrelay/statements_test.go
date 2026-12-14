@@ -2,10 +2,12 @@ package pgrelay
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -165,6 +167,54 @@ func TestTheRelayRecordsEachStatementOfATransaction(t *testing.T) {
 	}
 	if conns := relay.Connections(); len(conns) != 1 || conns[0].PID != pid || conns[0].Cancel {
 		t.Fatalf("the relay recorded the connections %+v, want one session of backend %d", conns, pid)
+	}
+}
+
+// TestTheRelayKeepsParametersOnlyOfTheStatementsATestNames binds a version and a NULL through the
+// relay with KeepParameters naming their insert: the insert's record holds both values with their
+// formats, and another statement on the same connection keeps none of its own.
+func TestTheRelayKeepsParametersOnlyOfTheStatementsATestNames(t *testing.T) {
+	t.Parallel()
+	_, through, relay := relayDatabase(t, "broker_relay_parameters")
+	ctx := testwait.Context(t)
+	relay.KeepParameters(func(sql string) bool { return strings.Contains(sql, "insert into relay_versions") })
+	conn := connect(t, ctx, through)
+	if _, err := conn.Exec(ctx, "create table relay_versions (version bigint, name text)"); err != nil {
+		t.Fatal(err)
+	}
+	const version int64 = 20261206000001
+	if _, err := conn.Exec(ctx, "insert into relay_versions (version, name) values ($1::bigint, $2)", version, nil); err != nil {
+		t.Fatal(err)
+	}
+	const parameter = "relay-parameter-value-that-must-not-be-recorded"
+	var echoed string
+	if err := conn.QueryRow(ctx, "select $1::text", parameter).Scan(&echoed); err != nil || echoed != parameter {
+		t.Fatalf("select = %q, %v", echoed, err)
+	}
+	var insert, other []Parameter
+	found := 0
+	for _, s := range relay.Statements() {
+		switch s.SQL {
+		case "insert into relay_versions (version, name) values ($1::bigint, $2)":
+			insert, found = s.Parameters, found+1
+		case "select $1::text":
+			other, found = s.Parameters, found+1
+		}
+	}
+	if found != 2 {
+		t.Fatalf("the relay recorded %d of the insert and the select", found)
+	}
+	if len(insert) != 2 || insert[1].Value != nil {
+		t.Fatalf("the insert's parameters = %+v, want the version and a NULL", insert)
+	}
+	first := insert[0]
+	binaryVersion := first.Format == 1 && len(first.Value) == 8 && int64(binary.BigEndian.Uint64(first.Value)) == version
+	textVersion := first.Format == 0 && string(first.Value) == strconv.FormatInt(version, 10)
+	if !binaryVersion && !textVersion {
+		t.Fatalf("the insert's first parameter = format %d value %x, want version %d", first.Format, first.Value, version)
+	}
+	if other != nil {
+		t.Fatalf("a statement KeepParameters did not name kept its parameters: %+v", other)
 	}
 }
 
