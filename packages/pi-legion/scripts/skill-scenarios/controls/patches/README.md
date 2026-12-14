@@ -34,7 +34,7 @@ A successful construction is usable only when it removes the corresponding rule 
 
 Every cut of `forward-take-back.txt` and `forward-lane.txt` uses bytes that occur once in its target at `605c67fb7612b3a945ad2430da92443a65069e6e`.
 Every cut of `forward-accept-return.txt` uses bytes that occur once in its target at `f7705423a455c87742034d80b5b62f0f02a56b96`, the first `main` commit after the role rebuild deleted `go/architect-common.md` and `skills/legion-architect`.
-Every target keeps those bytes in this checkout too, so each manifest builds here.
+`rig.sh label-tree` applies each manifest in a worktree of its label commit, so a later change of a target in this checkout leaves the label as it was: the text `forward-accept-tool-move.txt` cuts no longer occurs at this checkout's head.
 Each input contains the exact bytes to remove once from the manifest's target.
 Inline cuts preserve their boundary spaces.
 Line cuts include their newline where needed.
