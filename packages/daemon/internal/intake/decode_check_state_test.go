@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -77,44 +78,66 @@ func withPayloadField(t *testing.T, payload json.RawMessage, field string, value
 }
 
 // A check.state_changed event decodes to one DispatchCheckState, from the live consumer's decoder
-// and from DecodeDispatchEvent alike: each field of the payload the workflow reads, and the event's
-// place in the issue's event log. Both forms of the shared fixture decode, the set form with no
-// check and no state. An event of another project's issue is no fact. A payload the workflow
-// cannot read is an error, so the consumer terminates it as poison rather than passing it over in
-// silence. Each reason the event's schema accepts decodes as itself, and any other reason is such
-// an error, as a CI case outside its list is. The payload's pull requests, check version and
-// serial are not read, so a payload with no serial decodes.
+// and from DecodeDispatchEvent alike: each field of the payload, and the event's place in the
+// issue's event log. The fact has one field for each key of the payload Envoy's golden writes, and
+// the cases below give each field a value that is not its zero. Both forms of the shared fixture
+// decode, the set form with no check, no check version, no state and no check artifact. An event
+// of another project's issue is no fact. A payload the workflow cannot read is an error, so the
+// consumer terminates it as poison rather than passing it over in silence. Each reason the
+// event's schema accepts decodes as itself, and any other reason is such an error, as a CI case
+// outside its list is. A payload with no serial, as Dispatch wrote before it counted them,
+// decodes with serial 0.
 func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 	t.Parallel()
 	fixture := readCheckStateChangedFixture(t)
-	for _, tc := range []struct {
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(fixture.CheckForm, &keys); err != nil {
+		t.Fatalf("read the keys of the fixture's check form: %v", err)
+	}
+	// Mark is the event's place in the log; every other field of the fact is a key of the payload.
+	if fields := reflect.TypeFor[DispatchCheckState]().NumField() - 1; len(keys) != fields {
+		t.Fatalf("the payload has %d keys and DispatchCheckState %d fields beside Mark, want one field for each key of the payload", len(keys), fields)
+	}
+	const (
+		checkArtifact = "0a3f6c1e-5b2d-4e8a-9c7f-1d2e3f4a5b6c"
+		checkResult   = "7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+	)
+	type decodeCase struct {
 		form    string
 		key     string
 		seq     int64
 		payload json.RawMessage
 		want    DispatchCheckState
-	}{
+	}
+	cases := []decodeCase{
 		{"the check form", "ACME-1", 41, fixture.CheckForm, DispatchCheckState{
-			Key: "ACME-1", Mark: record.EventMark{Seq: 41, At: checkStateEventAt}, Repo: "acme/widgets",
-			Head: "1111111111111111111111111111111111111111", Checks: []string{"k1", "k2"},
-			Check: "k1", State: "no", Reason: "fail", Roles: []string{}, CICase: ""}},
+			Key: "ACME-1", Mark: record.EventMark{Seq: 41, At: checkStateEventAt}, CheckArtifactID: checkArtifact, Repo: "acme/widgets",
+			Head: "1111111111111111111111111111111111111111", PullRequests: []int{70}, Checks: []string{"k1", "k2"},
+			Check: "k1", CheckVersion: 1, State: "no", Reason: "fail", Roles: []string{}, Results: []string{checkResult}, CICase: "", Serial: 1}},
 		{"the set form", "ACME-2", 42, fixture.SetForm, DispatchCheckState{
-			Key: "ACME-2", Mark: record.EventMark{Seq: 42, At: checkStateEventAt}, Repo: "acme/widgets",
-			Head: "2222222222222222222222222222222222222222", Checks: []string{},
-			Check: "", State: "", Reason: "", Roles: []string{}, CICase: ""}},
+			Key: "ACME-2", Mark: record.EventMark{Seq: 42, At: checkStateEventAt}, CheckArtifactID: "", Repo: "acme/widgets",
+			Head: "2222222222222222222222222222222222222222", PullRequests: []int{71}, Checks: []string{},
+			Check: "", CheckVersion: 0, State: "", Reason: "", Roles: []string{}, Results: []string{}, CICase: "", Serial: 1}},
 		// The fixture's forms carry no role and no CI case, so a decoder that dropped either would
 		// pass both; this form names each.
 		{"the check form with roles and a CI run going on", "ACME-1", 44,
 			withPayloadField(t, withPayloadField(t, fixture.CheckForm, "roles", []string{"implementer", "tester"}), "ci_case", "not_completed"),
 			DispatchCheckState{
-				Key: "ACME-1", Mark: record.EventMark{Seq: 44, At: checkStateEventAt}, Repo: "acme/widgets",
-				Head: "1111111111111111111111111111111111111111", Checks: []string{"k1", "k2"},
-				Check: "k1", State: "no", Reason: "fail", Roles: []string{"implementer", "tester"}, CICase: "not_completed"}},
+				Key: "ACME-1", Mark: record.EventMark{Seq: 44, At: checkStateEventAt}, CheckArtifactID: checkArtifact, Repo: "acme/widgets",
+				Head: "1111111111111111111111111111111111111111", PullRequests: []int{70}, Checks: []string{"k1", "k2"},
+				Check: "k1", CheckVersion: 1, State: "no", Reason: "fail", Roles: []string{"implementer", "tester"}, Results: []string{checkResult},
+				CICase: "not_completed", Serial: 1}},
 		{"the check form with no serial", "ACME-1", 45, withPayloadField(t, fixture.CheckForm, "serial", nil), DispatchCheckState{
-			Key: "ACME-1", Mark: record.EventMark{Seq: 45, At: checkStateEventAt}, Repo: "acme/widgets",
-			Head: "1111111111111111111111111111111111111111", Checks: []string{"k1", "k2"},
-			Check: "k1", State: "no", Reason: "fail", Roles: []string{}, CICase: ""}},
-	} {
+			Key: "ACME-1", Mark: record.EventMark{Seq: 45, At: checkStateEventAt}, CheckArtifactID: checkArtifact, Repo: "acme/widgets",
+			Head: "1111111111111111111111111111111111111111", PullRequests: []int{70}, Checks: []string{"k1", "k2"},
+			Check: "k1", CheckVersion: 1, State: "no", Reason: "fail", Roles: []string{}, Results: []string{checkResult}, CICase: "", Serial: 0}},
+	}
+	for field := range reflect.TypeFor[DispatchCheckState]().NumField() {
+		if !slices.ContainsFunc(cases, func(tc decodeCase) bool { return !reflect.ValueOf(tc.want).Field(field).IsZero() }) {
+			t.Fatalf("no case gives DispatchCheckState.%s a value, so a decoder that dropped it would pass", reflect.TypeFor[DispatchCheckState]().Field(field).Name)
+		}
+	}
+	for _, tc := range cases {
 		t.Run(tc.form, func(t *testing.T) {
 			event := checkStateEvent(t, fixture, tc.key, tc.seq, tc.payload)
 			subject := "notifications.dispatch.issue.ACME." + tc.key + "." + fixture.Type
