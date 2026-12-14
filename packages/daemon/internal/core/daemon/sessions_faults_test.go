@@ -2,6 +2,7 @@ package daemon_test
 
 import (
 	"reflect"
+	"slices"
 	"strconv"
 	"testing"
 
@@ -14,20 +15,22 @@ import (
 // composedFault names one wrong rule of the composed step's routing.
 type composedFault string
 
-// The planted faults of the comparison: a request or an obligation dropped, given to the wrong core
-// or as the wrong event, or passed out with requests left, and a work point given out of its order.
-// A request or an obligation given twice, or a Moot given as a Close, leaves the same answer (every
-// consumer ignores a repeat, and the table ends a held entry by either), so no comparison of answers
-// sees it; the Lean route theorems over the routing's calls (Cores/Daemon/SessionsTrace.lean) refute
-// those.
 const (
-	dropWake        composedFault = "the routing drops the sessions core's wake"
-	dropWork        composedFault = "the routing drops the delivery core's work"
-	waitToDelivery  composedFault = "a declared wait's work point goes to the delivery core"
-	dropOpen        composedFault = "the routing drops the sessions core's Open"
-	wakeAsNotice    composedFault = "the routing gives the delivery core a wake as a notice_ready"
-	passOutWithFuel composedFault = "a request passes out although its call had requests left"
-	waitCheckFirst  composedFault = "the owner check runs before a declared wait's work point"
+	// The four rules of the routing before its queue, each a planted fault: an older request applied
+	// after a newer one, a commit that leaves requests out, an owner told before the core that opened
+	// its obligation acts, and a core's effects leaving out of the order it made them.
+	lifoQueue           composedFault = "the step applies the newest waiting request first"
+	partialCommit       composedFault = "a step past its requests commits what it applied and passes the rest out"
+	foreignCheckAtPoint composedFault = "another core's obligation is owner-checked at its work point"
+	immediateRequests   composedFault = "a request is applied when it is made, before the effects made after it"
+	// Further planted faults of the comparison.
+	dropWake         composedFault = "the routing drops the sessions core's wake"
+	dropWork         composedFault = "the routing drops the delivery core's work"
+	dropOpen         composedFault = "the routing drops the sessions core's Open"
+	wakeAsNotice     composedFault = "the routing gives the delivery core a wake as a notice_ready"
+	requestPassesOut composedFault = "a request passes out though the step may apply it"
+	waitToDelivery   composedFault = "a declared wait's work point goes to the delivery core"
+	waitCheckFirst   composedFault = "the owner check of a declared wait's work point runs before the sessions core acts"
 	// The controls of the fixed cases.
 	dropUp        composedFault = "the routing drops the sessions core's up"
 	dropDown      composedFault = "the routing drops the sessions core's down"
@@ -42,9 +45,9 @@ const (
 	waitUnrouted  composedFault = "the sessions core's Open, Close and Moot pass out unrouted"
 )
 
-var everyComposedFault = []composedFault{dropWake, dropWork, waitToDelivery, dropOpen, wakeAsNotice, passOutWithFuel,
-	waitCheckFirst, dropUp, dropDown, dropFacts, dropTell, dropNeed, dropNoNeed, dropReplace, dropFail, dropProgress,
-	dropWaitEnded, waitUnrouted}
+var everyComposedFault = []composedFault{lifoQueue, partialCommit, foreignCheckAtPoint, immediateRequests, dropWake,
+	dropWork, dropOpen, wakeAsNotice, requestPassesOut, waitToDelivery, waitCheckFirst, dropUp, dropDown, dropFacts,
+	dropTell, dropNeed, dropNoNeed, dropReplace, dropFail, dropProgress, dropWaitEnded, waitUnrouted}
 
 // The request each drop fault drops, by the kind of the effect that makes it.
 var droppedRequest = map[composedFault]string{
@@ -55,99 +58,263 @@ var droppedRequest = map[composedFault]string{
 	dropProgress: string(delivery.EffectProgress), dropWaitEnded: string(delivery.EffectWaitEnded),
 }
 
+// A traceEntry is one act of the routing: a request made or applied (by its sender's number), or an
+// owner check, with the requests waiting then and whether a point event made it.
+type traceEntry struct {
+	act     string // "made", "applied" or "check"
+	sender  string // "sessions", "delivery" or "step" (a work point or a telling)
+	seq     int
+	ref     daemon.ID
+	waiting int
+	atPoint bool
+}
+
+type tracedStepFunc func(daemon.SessionsLimits, daemon.SessionsState, daemon.SessionsEvent) (daemon.SessionsState, []daemon.SessionsEffect, []traceEntry)
+
 func composedFaultedStep(f composedFault) composedStepFunc { return composedCopy(f, nil) }
 
-// composedCopy is a copy of StepSessions's rules, built from the exported steps of both cores, the
-// delivery core's place and the table, with the wrong rule f in place of its right one; saw, where
-// not nil, hears the name of each branch the copy takes. TestComposedCopyIsTheStepWithoutItsFault
-// pins composedCopy("", nil) to StepSessions, so a faulted step differs from StepSessions only where
-// its fault does, and the branches the copy names are the step's.
 func composedCopy(f composedFault, saw func(string)) composedStepFunc {
+	step := composedTraced(f, saw)
+	return func(l daemon.SessionsLimits, s daemon.SessionsState, e daemon.SessionsEvent) (daemon.SessionsState, []daemon.SessionsEffect) {
+		next, effects, _ := step(l, s, e)
+		return next, effects
+	}
+}
+
+// composedTraced is a copy of StepSessions's rules, built from the exported steps of both cores, the
+// delivery core's place and the table, with the wrong rule f in place of its right one, that also
+// answers the trace of its acts; saw, where not nil, hears the name of each branch the copy takes.
+// TestComposedCopyIsTheStepWithoutItsFault pins the copy with no wrong rule to StepSessions, so a
+// faulted step differs from StepSessions only where its fault does, and the branches and the trace
+// the copy names are the step's.
+func composedTraced(f composedFault, saw func(string)) tracedStepFunc {
 	if saw == nil {
 		saw = func(string) {}
 	}
-	return func(l daemon.SessionsLimits, s daemon.SessionsState, e daemon.SessionsEvent) (daemon.SessionsState, []daemon.SessionsEffect) {
+	return func(l daemon.SessionsLimits, s daemon.SessionsState, e daemon.SessionsEvent) (daemon.SessionsState, []daemon.SessionsEffect, []traceEntry) {
 		c := &faultedComposing{f: f, saw: saw, l: l, s: s}
+		var checks []pendingCheck
 		switch e.Kind {
 		case daemon.SessionsCoreEvent:
-			c.sessions(l.Depth, 0, e.Sessions)
+			c.sessions(e.Sessions)
 		case daemon.SessionsDeliveryEvent:
 			if e.Delivery.Kind == delivery.EventRestart {
 				saw("delivery restart to its place")
 			}
-			c.delivery(l.Depth, 0, daemon.NewDeliveryCoreEvent(e.Delivery))
-		case daemon.SessionsPointEvent:
-			if e.Point.Kind != daemon.TablePoint {
-				saw("point event that is no point")
-				break
+			if e.Delivery.Kind == delivery.EventAgentState && slices.ContainsFunc(s.Delivery.Delivery.Pending, func(p delivery.Pending) bool {
+				return p.ID == e.Delivery.AgentState.Effect && p.Kind == delivery.EffectAskState
+			}) {
+				saw("delivery agent_state answers its ask")
 			}
-			c.point(e.Point)
+			c.delivery(daemon.NewDeliveryCoreEvent(e.Delivery))
+		case daemon.SessionsPointEvent:
+			switch {
+			case e.Point.Kind == daemon.TablePoint:
+				checks = c.point(e.Point)
+			case e.Point.Kind == daemon.TableOwnerCheck && !ownKind(e.Point.Ref.Kind):
+				saw("owner check event of another core's obligation")
+				checks = []pendingCheck{{at: e.Point.At, ref: e.Point.Ref}}
+			case e.Point.Kind == daemon.TableOwnerCheck:
+				saw("owner check event of a core of the step is ignored")
+			default:
+				saw("point event that is no point")
+			}
 		default:
 			saw("event of no kind")
 		}
-		return c.s, c.out
+		fuel := l.Requests
+		if !c.drain(&fuel) {
+			return c.refuse(s)
+		}
+		for _, k := range checks {
+			c.ownerCheck(k)
+			if !c.drain(&fuel) {
+				return c.refuse(s)
+			}
+		}
+		return c.s, c.out, c.trace
 	}
+}
+
+func ownKind(kind string) bool {
+	return kind == delivery.KindDeliver || kind == delivery.KindNotice || kind == sessions.KindWait
+}
+
+type requestTo int
+
+const (
+	toSessionsCore requestTo = iota
+	toDeliveryCore
+	toTelling
+)
+
+type queuedRequest struct {
+	to        requestTo
+	sessions  sessions.Event
+	delivery  delivery.Event
+	at        core.Time
+	ref       daemon.ID
+	who, to_  string
+	sender    string
+	seq       int
+	byRequest bool
+	// madeBy is the effect of its sender core that made the request, which partialCommit passes out.
+	madeByS sessions.Effect
+	madeByD delivery.Effect
+}
+
+type pendingCheck struct {
+	at      core.Time
+	ref     daemon.ID
+	atPoint bool
 }
 
 type faultedComposing struct {
-	f   composedFault
-	saw func(string)
-	l   daemon.SessionsLimits
-	s   daemon.SessionsState
-	out []daemon.SessionsEffect
+	f        composedFault
+	saw      func(string)
+	l        daemon.SessionsLimits
+	s        daemon.SessionsState
+	out      []daemon.SessionsEffect
+	queue    []queuedRequest
+	trace    []traceEntry
+	seq      int
+	applying int
 }
 
-// sessions applies e at request depth depth, with fuel requests left.
-func (c *faultedComposing) sessions(fuel, depth int64, e sessions.Event) {
-	if depth > 0 {
-		c.saw("request reaches depth " + strconv.FormatInt(depth, 10))
+// refuse answers the refused step: the state before it and the one effect Overflow; partialCommit
+// commits what it applied and passes the waiting requests out as their cores' effects.
+func (c *faultedComposing) refuse(s daemon.SessionsState) (daemon.SessionsState, []daemon.SessionsEffect, []traceEntry) {
+	c.saw("step refused: its requests pass the limit")
+	if c.f != partialCommit {
+		return s, []daemon.SessionsEffect{{Core: "step", Overflow: c.l.Requests}}, c.trace
 	}
+	for _, r := range c.queue {
+		switch r.sender {
+		case "sessions":
+			c.out = append(c.out, daemon.SessionsEffect{Core: "sessions", Sessions: r.madeByS})
+		case "delivery":
+			c.out = append(c.out, daemon.SessionsEffect{Core: "delivery", Delivery: r.madeByD})
+		}
+	}
+	return c.s, c.out, c.trace
+}
+
+// make makes r, a request of sender.
+func (c *faultedComposing) make(r queuedRequest) {
+	r.seq = c.seq
+	c.seq++
+	r.byRequest = c.applying > 0
+	c.trace = append(c.trace, traceEntry{act: "made", sender: r.sender, seq: r.seq})
+	switch {
+	case c.f == requestPassesOut && r.sender == "sessions":
+		c.out = append(c.out, daemon.SessionsEffect{Core: "sessions", Sessions: r.madeByS})
+	case c.f == requestPassesOut && r.sender == "delivery":
+		c.out = append(c.out, daemon.SessionsEffect{Core: "delivery", Delivery: r.madeByD})
+	case c.f == immediateRequests:
+		c.apply(r)
+	default:
+		c.queue = append(c.queue, r)
+	}
+}
+
+func (c *faultedComposing) drain(fuel *int64) bool {
+	for len(c.queue) > 0 {
+		if *fuel <= 0 {
+			return false
+		}
+		*fuel--
+		var r queuedRequest
+		if c.f == lifoQueue {
+			r = c.queue[len(c.queue)-1]
+			c.queue = c.queue[:len(c.queue)-1]
+		} else {
+			r = c.queue[0]
+			c.queue = c.queue[1:]
+		}
+		c.apply(r)
+	}
+	return true
+}
+
+func (c *faultedComposing) apply(r queuedRequest) {
+	c.trace = append(c.trace, traceEntry{act: "applied", sender: r.sender, seq: r.seq})
+	if r.byRequest {
+		c.saw("request made by a request")
+	}
+	c.applying++
+	defer func() { c.applying-- }()
+	switch r.to {
+	case toSessionsCore:
+		if r.sender == "delivery" {
+			c.saw("delivery " + string(r.sessions.Kind) + " applied to the sessions core")
+			c.sessions(r.sessions)
+			return
+		}
+		c.saw("wait work point to the sessions core")
+		c.sessions(r.sessions)
+		if _, held := find(c.s.Delivery.Table, r.ref); held {
+			c.saw("wait work point leaves the wait open")
+		} else {
+			c.saw("wait work point ends the wait")
+		}
+	case toDeliveryCore:
+		if r.sender == "sessions" {
+			c.saw("sessions request " + string(r.delivery.Kind) + " applied to the delivery core")
+		} else {
+			c.saw(r.ref.Kind + " work point to the delivery core")
+		}
+		c.delivery(daemon.NewDeliveryCoreEvent(r.delivery))
+	case toTelling:
+		c.saw(r.who + " notice telling")
+		id := "tell:" + r.who + ":" + r.ref.Kind + ":" + r.ref.Subject + ":" + strconv.FormatInt(r.ref.Episode, 10)
+		if !slices.ContainsFunc(c.s.Delivery.Tellings, func(t daemon.Telling) bool { return t.Notice == id }) {
+			c.s.Delivery.Tellings = append(slices.Clone(c.s.Delivery.Tellings), daemon.Telling{Notice: id, Ref: r.ref})
+		}
+		c.delivery(daemon.NewDeliveryCoreEvent(delivery.NewNoticeReady(r.at, delivery.NoticeReady{Notice: id, To: r.to_,
+			Cause: r.who, Telling: true})))
+	}
+}
+
+func (c *faultedComposing) sessions(e sessions.Event) {
 	next, out := sessions.Step(c.l.Sessions, c.s.Sessions, e)
 	c.s.Sessions = next
+	at := next.Now
 	for _, f := range out {
-		c.fromSessions(fuel, depth, next.Now, f)
-	}
-}
-
-func (c *faultedComposing) fromSessions(fuel, depth int64, at core.Time, f sessions.Effect) {
-	switch {
-	case (f.Kind == sessions.EffectOpen || f.Kind == sessions.EffectClose || f.Kind == sessions.EffectMoot) && c.f != waitUnrouted:
-		c.saw("sessions " + string(f.Kind) + " to the table")
 		switch {
-		case f.Kind == sessions.EffectOpen && c.f == dropOpen:
-		case f.Kind == sessions.EffectOpen:
-			c.table(daemon.OpenEvent(at, f.Open))
-		case f.Kind == sessions.EffectClose:
-			if f.Close.Outcome == "woken" {
-				c.saw("sessions close woken to the table")
+		case (f.Kind == sessions.EffectOpen || f.Kind == sessions.EffectClose || f.Kind == sessions.EffectMoot) && c.f != waitUnrouted:
+			c.saw("sessions " + string(f.Kind) + " to the table")
+			switch {
+			case f.Kind == sessions.EffectOpen && c.f == dropOpen:
+			case f.Kind == sessions.EffectOpen:
+				c.table(daemon.OpenEvent(at, f.Open))
+			case f.Kind == sessions.EffectClose:
+				if f.Close.Outcome == "woken" {
+					c.saw("sessions close woken to the table")
+				}
+				c.table(daemon.CloseEvent(at, f.Close))
+			default:
+				c.table(daemon.MootEvent(at, f.Moot))
 			}
-			c.table(daemon.CloseEvent(at, f.Close))
 		default:
-			c.table(daemon.MootEvent(at, f.Moot))
-		}
-		return
-	}
-	if e, ok := sessionsRequest(at, f); ok {
-		switch {
-		case droppedRequest[c.f] == string(f.Kind):
-			return
-		case fuel > 0 && c.f != passOutWithFuel:
-			c.saw("sessions " + string(f.Kind) + " to the delivery core")
+			d, ok := sessionsRequestEvent(at, f)
+			if !ok {
+				c.saw("sessions effect passes out")
+				c.out = append(c.out, daemon.SessionsEffect{Core: "sessions", Sessions: f})
+				continue
+			}
+			if droppedRequest[c.f] == string(f.Kind) {
+				continue
+			}
 			if c.f == wakeAsNotice && f.Kind == sessions.EffectWake {
-				e = delivery.NewNoticeReady(at, delivery.NoticeReady{Notice: f.Wake.Task, To: f.Wake.Agent, Cause: "wake"})
+				d = delivery.NewNoticeReady(at, delivery.NoticeReady{Notice: f.Wake.Task, To: f.Wake.Agent, Cause: "wake"})
 			}
-			c.delivery(fuel-1, depth+1, daemon.NewDeliveryCoreEvent(e))
-			return
-		default:
-			c.saw("request passes out at the depth")
+			c.make(queuedRequest{to: toDeliveryCore, delivery: d, sender: "sessions", madeByS: f})
 		}
 	}
-	c.saw("sessions effect passes out")
-	c.out = append(c.out, daemon.SessionsEffect{Core: "sessions", Sessions: f})
 }
 
-// sessionsRequest is the delivery core's event for a request of the sessions core.
-func sessionsRequest(at core.Time, f sessions.Effect) (delivery.Event, bool) {
+// sessionsRequestEvent is the delivery core's event for a request of the sessions core.
+func sessionsRequestEvent(at core.Time, f sessions.Effect) (delivery.Event, bool) {
 	switch f.Kind {
 	case sessions.EffectUp:
 		return delivery.NewUp(at, delivery.Up{Agent: f.Up.Agent, Launch: f.Up.Launch, Abandoned: f.Up.Abandoned}), true
@@ -169,8 +336,8 @@ func sessionsRequest(at core.Time, f sessions.Effect) (delivery.Event, bool) {
 	return delivery.Event{}, false
 }
 
-// deliveryRequest is the sessions core's event for a request of the delivery core.
-func deliveryRequest(at core.Time, f delivery.Effect) (sessions.Event, bool) {
+// deliveryRequestEvent is the sessions core's event for a request of the delivery core.
+func deliveryRequestEvent(at core.Time, f delivery.Effect) (sessions.Event, bool) {
 	switch f.Kind {
 	case delivery.EffectNeed:
 		return sessions.NewNeed(at, f.Need.Agent, f.Need.Ref), true
@@ -193,31 +360,17 @@ func deliveryRequest(at core.Time, f delivery.Effect) (sessions.Event, bool) {
 	return sessions.Event{}, false
 }
 
-// delivery applies e to the delivery core's place at request depth depth, with fuel requests left.
-func (c *faultedComposing) delivery(fuel, depth int64, e daemon.DeliveryEvent) {
-	if depth > 0 {
-		c.saw("request reaches depth " + strconv.FormatInt(depth, 10))
-	}
+func (c *faultedComposing) delivery(e daemon.DeliveryEvent) {
 	next, out := daemon.StepDelivery(c.l.Delivery, c.s.Delivery, e)
 	c.s.Delivery = next
-	c.fromDelivery(fuel, depth, out)
-}
-
-func (c *faultedComposing) fromDelivery(fuel, depth int64, out []daemon.DeliveryEffect) {
-	at := c.s.Delivery.Delivery.Now
+	at := next.Delivery.Now
 	for _, f := range out {
 		if f.Core == "delivery" {
-			if e, ok := deliveryRequest(at, f.Delivery); ok {
-				switch {
-				case droppedRequest[c.f] == string(f.Delivery.Kind):
-					continue
-				case fuel > 0 && c.f != passOutWithFuel:
-					c.saw("delivery " + string(f.Delivery.Kind) + " to the sessions core")
-					c.sessions(fuel-1, depth+1, e)
-					continue
-				default:
-					c.saw("request passes out at the depth")
+			if e, ok := deliveryRequestEvent(at, f.Delivery); ok {
+				if droppedRequest[c.f] != string(f.Delivery.Kind) {
+					c.make(queuedRequest{to: toSessionsCore, sessions: e, sender: "delivery", madeByD: f.Delivery})
 				}
+				continue
 			}
 		}
 		c.saw("delivery place effect " + f.Core + " passes out")
@@ -238,79 +391,178 @@ func (c *faultedComposing) passTable(g daemon.TableEffect) {
 	c.out = append(c.out, daemon.SessionsEffect{Core: "table", Table: g})
 }
 
-func (c *faultedComposing) ownerCheck(at core.Time, ref daemon.ID) {
-	t, checked := daemon.StepTable(c.l.Delivery.Table, c.s.Delivery.Table, daemon.OwnerCheckEvent(at, ref))
+func (c *faultedComposing) tellLater(at core.Time, ref daemon.ID, who, to string) {
+	c.make(queuedRequest{to: toTelling, at: at, ref: ref, who: who, to_: to, sender: "step"})
+}
+
+func (c *faultedComposing) point(e daemon.TableEvent) []pendingCheck {
+	t, out := daemon.StepTable(c.l.Delivery.Table, c.s.Delivery.Table, e)
 	c.s.Delivery.Table = t
-	for _, h := range checked {
+	if len(out) == 0 {
+		c.saw("point the table ignores")
+	}
+	var checks []pendingCheck
+	for _, g := range out {
+		wait := g.Ref.Kind == sessions.KindWait
+		switch {
+		case g.Kind == daemon.AtWorkPoint && (g.Ref.Kind == delivery.KindDeliver || g.Ref.Kind == delivery.KindNotice ||
+			(wait && c.f == waitToDelivery)):
+			c.make(queuedRequest{to: toDeliveryCore, ref: g.Ref, sender: "step",
+				delivery: delivery.NewWorkPoint(e.At, g.Ref.Kind, g.Ref.Subject, g.Ref.Episode)})
+			checks = append(checks, pendingCheck{at: e.At, ref: g.Ref, atPoint: true})
+		case g.Kind == daemon.AtWorkPoint && wait:
+			c.make(queuedRequest{to: toSessionsCore, ref: g.Ref, sender: "step",
+				sessions: sessions.NewWorkPoint(e.At, g.Ref.Kind, g.Ref.Subject, g.Ref.Episode)})
+			if c.f == waitCheckFirst {
+				c.ownerCheck(pendingCheck{at: e.At, ref: g.Ref, atPoint: true})
+				continue
+			}
+			checks = append(checks, pendingCheck{at: e.At, ref: g.Ref, atPoint: true})
+		case g.Kind == daemon.AtWorkPoint:
+			c.saw("work point of another core passes out")
+			c.passTable(g)
+			if c.f == foreignCheckAtPoint {
+				checks = append(checks, pendingCheck{at: e.At, ref: g.Ref, atPoint: true})
+			}
+		case g.Kind == daemon.OwnerNotice:
+			c.tellLater(e.At, g.Ref, "owner", g.To)
+		case g.Kind == daemon.ControllerNotice:
+			c.tellLater(e.At, g.Ref, "controller", "")
+		default:
+			c.passTable(g)
+		}
+	}
+	return checks
+}
+
+func (c *faultedComposing) ownerCheck(k pendingCheck) {
+	c.trace = append(c.trace, traceEntry{act: "check", ref: k.ref, waiting: len(c.queue), atPoint: k.atPoint})
+	if ownKind(k.ref.Kind) {
+		c.saw("owner check after its core acted")
+	} else {
+		c.saw("owner check of another core's obligation")
+	}
+	t, out := daemon.StepTable(c.l.Delivery.Table, c.s.Delivery.Table, daemon.OwnerCheckEvent(k.at, k.ref))
+	c.s.Delivery.Table = t
+	for _, h := range out {
 		if h.Kind == daemon.OwnerNotice {
-			c.saw("owner notice telling")
-			c.tell(at, h.Ref, "owner", h.To)
+			c.tellLater(k.at, h.Ref, "owner", h.To)
 			continue
 		}
 		c.passTable(h)
 	}
 }
 
-func (c *faultedComposing) point(e daemon.TableEvent) {
-	at := e.At
-	t, out := daemon.StepTable(c.l.Delivery.Table, c.s.Delivery.Table, e)
-	c.s.Delivery.Table = t
-	if len(out) == 0 {
-		c.saw("point the table ignores")
-	}
-	for _, g := range out {
-		switch g.Kind {
-		case daemon.AtWorkPoint:
-			wait := g.Ref.Kind == sessions.KindWait
-			if wait && c.f == waitCheckFirst {
-				c.ownerCheck(at, g.Ref)
-			}
-			switch {
-			case g.Ref.Kind == delivery.KindDeliver || g.Ref.Kind == delivery.KindNotice || (wait && c.f == waitToDelivery):
-				c.saw(g.Ref.Kind + " work point to the delivery core")
-				c.delivery(c.l.Depth, 0, daemon.NewDeliveryCoreEvent(delivery.NewWorkPoint(at, g.Ref.Kind, g.Ref.Subject, g.Ref.Episode)))
-			case wait:
-				c.saw("work point to the sessions core")
-				c.sessions(c.l.Depth, 0, sessions.NewWorkPoint(at, g.Ref.Kind, g.Ref.Subject, g.Ref.Episode))
-				if _, held := find(c.s.Delivery.Table, g.Ref); held {
-					c.saw("wait work point leaves the wait open")
-				} else {
-					c.saw("wait work point ends the wait")
-				}
-			default:
-				c.saw("work point of another core passes out")
-				c.passTable(g)
-			}
-			if !(wait && c.f == waitCheckFirst) {
-				c.ownerCheck(at, g.Ref)
-			}
-		case daemon.OwnerNotice:
-			c.saw("owner notice telling")
-			c.tell(at, g.Ref, "owner", g.To)
-		case daemon.ControllerNotice:
-			c.saw("controller notice telling")
-			c.tell(at, g.Ref, "controller", "")
-		default:
-			c.passTable(g)
-		}
-	}
+// The rules of the routing a trace can break, each one of the findings its planted fault puts back.
+var routeRules = []struct {
+	name  string
+	fault composedFault
+	holds func(l daemon.SessionsLimits, s, next daemon.SessionsState, effects []daemon.SessionsEffect, trace []traceEntry) bool
+}{
+	{"each core's requests are applied in the order it made them", lifoQueue, senderOrderKept},
+	{"a step applies every request it makes, or is refused whole", partialCommit, allOrNothing},
+	{"an owner is told only after the core that opened its obligation acted on it", foreignCheckAtPoint, ownerCheckedAfterCore},
+	{"each core's effects leave in the order it made them", immediateRequests, identitiesInOrder},
 }
 
-// tell is the delivery core's place's own telling, by its exported step: the Telling unless held,
-// then the notice_ready of its notice.
-func (c *faultedComposing) tell(at core.Time, ref daemon.ID, who, to string) {
-	id := "tell:" + who + ":" + ref.Kind + ":" + ref.Subject + ":" + strconv.FormatInt(ref.Episode, 10)
-	held := false
-	for _, t := range c.s.Delivery.Tellings {
-		held = held || t.Notice == id
+func senderOrderKept(_ daemon.SessionsLimits, _, _ daemon.SessionsState, _ []daemon.SessionsEffect, trace []traceEntry) bool {
+	last := map[string]int{}
+	for _, t := range trace {
+		if t.act != "applied" {
+			continue
+		}
+		if n, ok := last[t.sender]; ok && t.seq < n {
+			return false
+		}
+		last[t.sender] = t.seq
 	}
-	if !held {
-		c.s.Delivery.Tellings = append(append([]daemon.Telling(nil), c.s.Delivery.Tellings...), daemon.Telling{Notice: id, Ref: ref})
+	return true
+}
+
+func allOrNothing(l daemon.SessionsLimits, s, next daemon.SessionsState, effects []daemon.SessionsEffect, trace []traceEntry) bool {
+	made, applied := 0, 0
+	for _, t := range trace {
+		switch t.act {
+		case "made":
+			made++
+		case "applied":
+			applied++
+		}
 	}
-	next, out := daemon.StepDelivery(c.l.Delivery, c.s.Delivery, daemon.NewDeliveryCoreEvent(
-		delivery.NewNoticeReady(at, delivery.NoticeReady{Notice: id, To: to, Cause: who, Telling: true})))
-	c.s.Delivery = next
-	c.fromDelivery(c.l.Depth, 0, out)
+	if applied == made {
+		return !slices.ContainsFunc(effects, func(f daemon.SessionsEffect) bool { return f.Core == "step" })
+	}
+	return reflect.DeepEqual(next, s) && reflect.DeepEqual(effects, []daemon.SessionsEffect{{Core: "step", Overflow: l.Requests}})
+}
+
+func ownerCheckedAfterCore(_ daemon.SessionsLimits, _, _ daemon.SessionsState, _ []daemon.SessionsEffect, trace []traceEntry) bool {
+	for _, t := range trace {
+		if t.act != "check" {
+			continue
+		}
+		if ownKind(t.ref.Kind) && t.waiting > 0 || !ownKind(t.ref.Kind) && t.atPoint {
+			return false
+		}
+	}
+	return true
+}
+
+func identitiesInOrder(_ daemon.SessionsLimits, _, _ daemon.SessionsState, effects []daemon.SessionsEffect, _ []traceEntry) bool {
+	last := map[string]core.EffectID{}
+	for _, f := range effects {
+		var id core.EffectID
+		switch f.Core {
+		case "sessions":
+			id = f.Sessions.ID
+		case "delivery":
+			id = f.Delivery.ID
+		case "table":
+			id = f.Table.ID
+		default:
+			continue
+		}
+		if n, ok := last[f.Core]; ok && id <= n {
+			return false
+		}
+		last[f.Core] = id
+	}
+	return true
+}
+
+// firstBrokenRule is the first event of the fixed composed sequences, run by step from the state the
+// unchanged step reached, at which the trace or the answer of step breaks the rule holds; ok is false
+// where none does.
+func firstBrokenRule(step tracedStepFunc, holds func(daemon.SessionsLimits, daemon.SessionsState, daemon.SessionsState, []daemon.SessionsEffect, []traceEntry) bool) (uint64, int, bool) {
+	for _, run := range fixedComposedSequences() {
+		s := run.start
+		for i, e := range run.events {
+			next, effects, trace := step(run.limits, s, e)
+			if !holds(run.limits, s, next, effects, trace) {
+				return run.seed, i, true
+			}
+			s, _ = daemon.StepSessions(run.limits, s, e)
+		}
+	}
+	return 0, 0, false
+}
+
+// The unchanged routing keeps each rule after every event of the fixed composed sequences, and the
+// routing that puts back each finding's old rule breaks its rule there, in the same run.
+func TestComposedRoutingKeepsItsRules(t *testing.T) {
+	t.Parallel()
+	for _, r := range routeRules {
+		t.Run(r.name, func(t *testing.T) {
+			t.Parallel()
+			if seed, i, broken := firstBrokenRule(composedTraced("", nil), r.holds); broken {
+				t.Fatalf("seed %d, event %d: the routing breaks its rule", seed, i)
+			}
+			seed, i, broken := firstBrokenRule(composedTraced(r.fault, nil), r.holds)
+			if !broken {
+				t.Fatalf("the planted fault %q keeps the rule on every fixed sequence, so the rule's check cannot fail", r.fault)
+			}
+			t.Logf("the planted fault %q breaks the rule first at seed %d, event %d", r.fault, seed, i)
+		})
+	}
 }
 
 // The copy of the routing with no wrong rule answers as StepSessions after every event of the fixed

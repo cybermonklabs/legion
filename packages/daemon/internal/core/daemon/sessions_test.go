@@ -3,6 +3,7 @@ package daemon_test
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -159,8 +160,8 @@ type composedCase struct {
 }
 
 func composedCases() []composedCase {
-	shallow := composedDefaults
-	shallow.Depth = 0
+	none := composedDefaults
+	none.Requests = 0
 	return []composedCase{
 		{
 			name:   "a declared wait's work point wakes its agent: the wait ends, the wake's deliver obligation opens in the same step, and no one is told",
@@ -296,15 +297,15 @@ func composedCases() []composedCase {
 			},
 		},
 		{
-			name: "a request made at the depth passes out", limits: &shallow, before: composedWorld(false), event: ready(fixedWorker, 5_000),
-			check: func(_, after daemon.SessionsState, effects []daemon.SessionsEffect) error {
-				if !slices.ContainsFunc(effects, func(f daemon.SessionsEffect) bool {
-					return f.Core == "sessions" && f.Sessions.Kind == sessions.EffectUp && f.Sessions.Up.Agent == fixedWorker
-				}) {
-					return fmt.Errorf("the worker's up did not pass out at depth 0: %+v", effects)
+			name: "a step that needs more requests than it may apply is refused whole", limits: &none, before: composedWorld(false),
+			event:    ready(fixedWorker, 5_000),
+			controls: []composedFault{partialCommit, requestPassesOut},
+			check: func(before, after daemon.SessionsState, effects []daemon.SessionsEffect) error {
+				if want := []daemon.SessionsEffect{{Core: "step"}}; !reflect.DeepEqual(effects, want) {
+					return fmt.Errorf("the step answered %+v, want only %+v", effects, want)
 				}
-				if deliverySession(after, fixedWorker).Up {
-					return errors.New("the worker's up reached the delivery core at depth 0")
+				if !reflect.DeepEqual(after, before) {
+					return errors.New("the refused step changed the state")
 				}
 				return nil
 			},

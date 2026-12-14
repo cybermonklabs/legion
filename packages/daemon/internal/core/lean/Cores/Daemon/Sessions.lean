@@ -4,9 +4,10 @@ import Cores.Sessions.Step
 /-!
 The exact copy of the sessions core's place in the composed step, `internal/core/daemon/sessions.go`:
 `SessionsLimits`, `SessionsState`, `SessionsEvent`, `SessionsEffect` and `StepSessions`, field for
-field and rule for rule, with the same list order and the same string words. A request of one core
-to the other is routed by `Composing.route`, which recurses on the requests left (Go's `fuel`), so
-every definition is structurally recursive and `decide` evaluates a concrete sequence.
+field and rule for rule, with the same list order and the same string words. The requests wait in a
+queue; `Composing.drain` applies them in order and recurses on the requests the step may still apply
+(Go's `fuel`), and the owner checks are a list walked once, so every definition is structurally
+recursive and `decide` evaluates a concrete sequence.
 -/
 
 namespace Daemon
@@ -16,7 +17,7 @@ open Core
 structure SessionsLimits where
   sessions : Sessions.Limits
   delivery : DeliveryLimits
-  depth : Int64
+  requests : Int64
 deriving DecidableEq, Repr, Inhabited
 
 structure SessionsState where
@@ -36,6 +37,7 @@ structure SessionsEffect where
   sessions : Sessions.Effect
   delivery : Delivery.Effect
   table : TableEffect
+  overflow : Int64
 deriving DecidableEq, Repr, Inhabited
 
 def sessionsCoreEvent (e : Sessions.Event) : SessionsEvent :=
@@ -47,17 +49,24 @@ def sessionsDeliveryEvent (e : Delivery.Event) : SessionsEvent :=
 def sessionsPointEvent (at_ : Time) (ref : ID) (p : String) : SessionsEvent :=
   { kind := "point", sessions := {}, delivery := default, point := pointEvent at_ ref p }
 
+def sessionsOwnerCheck (at_ : Time) (ref : ID) : SessionsEvent :=
+  { kind := "point", sessions := {}, delivery := default, point := ownerCheckEvent at_ ref }
+
 /-- `sessions.NewWorkPoint` -/
 def sessionsWorkPoint (at_ : Time) (ref : ID) : Sessions.Event :=
   { kind := Sessions.EventWorkPoint, «at» := at_, workPoint := ⟨ref.kind, ref.subject, ref.episode⟩ }
+
+/-- `sessionsKind`: the kinds of obligation a core of the step opens. -/
+def sessionsKind (k : String) : Bool :=
+  k = Delivery.KindDeliver || k = Delivery.KindNotice || k = Sessions.KindWait
 
 /-- The conversion `delivery.Facts(f)`: the same fields in the same order. -/
 def deliveryFacts (f : Sessions.Facts) : Delivery.Facts :=
   ⟨f.launch, f.ready, f.sendable, f.recipient, f.blocked, f.frozen, f.controller, f.owner, f.owners,
     f.waiting, f.role⟩
 
-/-- `toDelivery`: the delivery core's event for a request of the sessions core. -/
-def toDelivery (at_ : Time) (f : Sessions.Effect) : Option Delivery.Event :=
+/-- `deliveryRequest`: the delivery core's event for a request of the sessions core. -/
+def deliveryRequest (at_ : Time) (f : Sessions.Effect) : Option Delivery.Event :=
   let e : Delivery.Event := { (default : Delivery.Event) with «at» := at_ }
   if f.kind = Sessions.EffectUp then
     some { e with kind := Delivery.EventUp, up := ⟨f.up.agent, f.up.launch, f.up.abandoned⟩ }
@@ -75,8 +84,8 @@ def toDelivery (at_ : Time) (f : Sessions.Effect) : Option Delivery.Event :=
                     task := f.wake.task, agent := f.wake.agent, run := f.wake.run, wait := f.wake.wait } }
   else none
 
-/-- `toSessions`: the sessions core's event for a request of the delivery core. -/
-def toSessions (at_ : Time) (f : Delivery.Effect) : Option Sessions.Event :=
+/-- `sessionsRequest`: the sessions core's event for a request of the delivery core. -/
+def sessionsRequest (at_ : Time) (f : Delivery.Effect) : Option Sessions.Event :=
   if f.kind = Delivery.EffectNeed then
     some { kind := Sessions.EventNeed, «at» := at_, need := ⟨f.need.agent, f.need.ref⟩ }
   else if f.kind = Delivery.EffectNoNeed then
@@ -96,108 +105,132 @@ def toSessions (at_ : Time) (f : Delivery.Effect) : Option Sessions.Event :=
            waitEnded := { agent := f.waitEnded.agent, cause := f.waitEnded.cause, task := f.waitEnded.task } }
   else none
 
-/-- A request of one core to the other: an event of the sessions core or of the delivery core's place. -/
+/-- `request`: one request waiting in the step's queue. -/
 inductive Request where
   | sessions (e : Sessions.Event)
-  | delivery (e : DeliveryEvent)
+  | delivery (e : Delivery.Event)
+  | tell (at_ : Time) (ref : ID) (who to : String)
+deriving DecidableEq, Repr, Inhabited
 
-/-- `composing`: the state the step writes and the effects that passed out, in order. -/
+/-- `composing`: the state the step writes, the effects that passed out, and the requests waiting. -/
 structure Composing where
   s : SessionsState
   out : List SessionsEffect
+  queue : List Request
+
+def Composing.pass (c : Composing) (x : SessionsEffect) : Composing := { c with out := c.out ++ [x] }
 
 def Composing.passTable (c : Composing) (g : TableEffect) : Composing :=
-  { c with out := c.out ++ [⟨"table", {}, default, g⟩] }
+  c.pass ⟨"table", {}, default, g, 0⟩
+
+def Composing.request (c : Composing) (r : Request) : Composing := { c with queue := c.queue ++ [r] }
 
 /-- `table`: applies `e` to the table and passes each of its effects out. -/
 def Composing.table (l : SessionsLimits) (c : Composing) (e : TableEvent) : Composing :=
   let (t, out) := stepTable l.delivery.table c.s.delivery.table e
-  (out.foldl Composing.passTable { c with s := { c.s with delivery := { c.s.delivery with table := t } } })
+  out.foldl Composing.passTable { c with s := { c.s with delivery := { c.s.delivery with table := t } } }
 
-/-- `fromSessions`: one effect of the sessions core at the core's time `at_`; `k` routes a request,
-`none` when no request is left. -/
-def Composing.fromSessions (l : SessionsLimits) (k : Option (Composing → Request → Composing))
-    (at_ : Time) (c : Composing) (f : Sessions.Effect) : Composing :=
+/-- One effect of the sessions core at the core's time `at_`. -/
+def Composing.fromSessions (l : SessionsLimits) (at_ : Time) (c : Composing) (f : Sessions.Effect) : Composing :=
   if f.kind = Sessions.EffectOpen then c.table l (openEvent at_ f.«open»)
   else if f.kind = Sessions.EffectClose then c.table l (closeEvent at_ f.close)
   else if f.kind = Sessions.EffectMoot then c.table l (mootEvent at_ f.moot)
-  else match toDelivery at_ f, k with
-    | some e, some r => r c (.delivery (deliveryCoreEvent e))
-    | _, _ => { c with out := c.out ++ [⟨"sessions", f, default, default⟩] }
+  else match deliveryRequest at_ f with
+    | some d => c.request (.delivery d)
+    | none => c.pass ⟨"sessions", f, default, default, 0⟩
+
+/-- `sessions`: applies `e` to the sessions core. -/
+def Composing.sessions (l : SessionsLimits) (c : Composing) (e : Sessions.Event) : Composing :=
+  let (next, out) := Sessions.step l.sessions c.s.sessions e
+  out.foldl (Composing.fromSessions l next.now) { c with s := { c.s with sessions := next } }
 
 /-- `fromDelivery`: the effects of one step of the delivery core's place, at the delivery core's time
 after it. -/
-def Composing.fromDelivery (k : Option (Composing → Request → Composing)) (c : Composing)
-    (out : List DeliveryEffect) : Composing :=
+def Composing.fromDelivery (c : Composing) (out : List DeliveryEffect) : Composing :=
   let at_ := c.s.delivery.delivery.now
   out.foldl (fun c f =>
-    match (if f.core = "delivery" then toSessions at_ f.delivery else none), k with
-    | some e, some r => r c (.sessions e)
-    | _, _ => { c with out := c.out ++ [⟨f.core, {}, f.delivery, f.table⟩] }) c
+    match (if f.core = "delivery" then sessionsRequest at_ f.delivery else none) with
+    | some e => c.request (.sessions e)
+    | none => c.pass ⟨f.core, {}, f.delivery, f.table, 0⟩) c
 
-/-- One request applied to its core, its own requests routed by `k`. -/
-def Composing.handle (l : SessionsLimits) (k : Option (Composing → Request → Composing)) (c : Composing) :
-    Request → Composing
-  | .sessions e =>
-    let (next, out) := Sessions.step l.sessions c.s.sessions e
-    out.foldl (Composing.fromSessions l k next.now) { c with s := { c.s with sessions := next } }
-  | .delivery e =>
-    let (next, out) := stepDelivery l.delivery c.s.delivery e
-    Composing.fromDelivery k { c with s := { c.s with delivery := next } } out
+/-- `delivery`: applies `e` to the delivery core's place. -/
+def Composing.delivery (l : SessionsLimits) (c : Composing) (e : DeliveryEvent) : Composing :=
+  let (next, out) := stepDelivery l.delivery c.s.delivery e
+  Composing.fromDelivery { c with s := { c.s with delivery := next } } out
 
-/-- `sessions` and `delivery` with `fuel` requests left: a request made with none left passes out. -/
-def Composing.route (l : SessionsLimits) : Nat → Composing → Request → Composing
-  | 0, c, r => c.handle l none r
-  | n + 1, c, r => c.handle l (some (Composing.route l n)) r
+/-- `apply`: one request. -/
+def Composing.apply (l : SessionsLimits) (c : Composing) : Request → Composing
+  | .sessions e => c.sessions l e
+  | .delivery e => c.delivery l (deliveryCoreEvent e)
+  | .tell at_ ref who to =>
+    let r := Routing.tell l.delivery at_ ⟨c.s.delivery, []⟩ ref who to
+    Composing.fromDelivery { c with s := { c.s with delivery := r.s } } r.out
 
-/-- The router of the requests made with `fuel` left. -/
-def Composing.next (l : SessionsLimits) : Nat → Option (Composing → Request → Composing)
-  | 0 => none
-  | n + 1 => some (Composing.route l n)
+/-- `drain`: applies the waiting requests in order, each taking one of `fuel`; `none` when one is
+left and `fuel` is not, else the step and the fuel left. -/
+def Composing.drain (l : SessionsLimits) : Nat → Composing → Option (Composing × Nat)
+  | 0, c => match c.queue with
+    | [] => some (c, 0)
+    | _ :: _ => none
+  | n + 1, c => match c.queue with
+    | [] => some (c, n + 1)
+    | r :: rs => Composing.drain l n (Composing.apply l { c with queue := rs } r)
 
-/-- Go's `l.Depth` as the requests left at the top: a depth of 0 or below routes none. -/
-def SessionsLimits.fuel (l : SessionsLimits) : Nat := l.depth.toInt.toNat
+/-- `ownerCheck`: the table's owner check of `ref`, and the telling it asks for. -/
+def Composing.ownerCheck (l : SessionsLimits) (c : Composing) (at_ : Time) (ref : ID) : Composing :=
+  let (t, out) := stepTable l.delivery.table c.s.delivery.table (ownerCheckEvent at_ ref)
+  out.foldl (fun c h => if h.kind = "owner_notice" then c.request (.tell at_ h.ref "owner" h.to) else c.passTable h)
+    { c with s := { c.s with delivery := { c.s.delivery with table := t } } }
 
-/-- `tell`: the Telling of the delivery core's place, and the effects of its step routed. -/
-def Composing.tell (l : SessionsLimits) (at_ : Time) (c : Composing) (ref : ID) (who to : String) :
-    Composing :=
-  let r := Routing.tell l.delivery at_ ⟨c.s.delivery, []⟩ ref who to
-  Composing.fromDelivery (Composing.next l l.fuel) { c with s := { c.s with delivery := r.s } } r.out
+/-- One effect of a point event's table step at `at_`, with the owner checks owed so far. -/
+def Composing.atPoint (at_ : Time) (cc : Composing × List (Time × ID)) (g : TableEffect) :
+    Composing × List (Time × ID) :=
+  let (c, checks) := cc
+  if g.kind = "work_point" ∧ (g.ref.kind = Delivery.KindDeliver ∨ g.ref.kind = Delivery.KindNotice) then
+    (c.request (.delivery (deliveryWorkPoint at_ g.ref)), checks ++ [(at_, g.ref)])
+  else if g.kind = "work_point" ∧ g.ref.kind = Sessions.KindWait then
+    (c.request (.sessions (sessionsWorkPoint at_ g.ref)), checks ++ [(at_, g.ref)])
+  else if g.kind = "owner_notice" then (c.request (.tell at_ g.ref "owner" g.to), checks)
+  else if g.kind = "controller_notice" then (c.request (.tell at_ g.ref "controller" ""), checks)
+  else (c.passTable g, checks)
 
-/-- `checked`: one effect of an owner check. -/
-def Composing.checked (l : SessionsLimits) (at_ : Time) (c : Composing) (h : TableEffect) : Composing :=
-  if h.kind = "owner_notice" then c.tell l at_ h.ref "owner" h.to else c.passTable h
+/-- `point`: the point event's table step, its requests queued, and the owner checks it owes. -/
+def Composing.point (l : SessionsLimits) (c : Composing) (e : TableEvent) : Composing × List (Time × ID) :=
+  let (t, out) := stepTable l.delivery.table c.s.delivery.table e
+  out.foldl (Composing.atPoint e.at_)
+    ({ c with s := { c.s with delivery := { c.s.delivery with table := t } } }, [])
 
-/-- One effect of a point event's table step. -/
-def Composing.atPoint (l : SessionsLimits) (at_ : Time) (c : Composing) (g : TableEffect) : Composing :=
-  if g.kind = "work_point" then
-    let c :=
-      if isDeliveryKind g.ref.kind then c.route l l.fuel (.delivery (deliveryCoreEvent (deliveryWorkPoint at_ g.ref)))
-      else if g.ref.kind = Sessions.KindWait then c.route l l.fuel (.sessions (sessionsWorkPoint at_ g.ref))
-      else c.passTable g
-    let (t, checks) := stepTable l.delivery.table c.s.delivery.table (ownerCheckEvent at_ g.ref)
-    checks.foldl (Composing.checked l at_) { c with s := { c.s with delivery := { c.s.delivery with table := t } } }
-  else if g.kind = "owner_notice" then c.tell l at_ g.ref "owner" g.to
-  else if g.kind = "controller_notice" then c.tell l at_ g.ref "controller" ""
-  else c.passTable g
+/-- The owner checks, in order, each followed by the requests it makes. -/
+def Composing.checksThen (l : SessionsLimits) : List (Time × ID) → Composing × Nat → Option (Composing × Nat)
+  | [], cf => some cf
+  | (at_, ref) :: ks, (c, fuel) => match Composing.drain l fuel (c.ownerCheck l at_ ref) with
+    | some cf => Composing.checksThen l ks cf
+    | none => none
+
+/-- Go's `l.Requests` as the requests a step may apply: none at 0 or below. -/
+def SessionsLimits.fuel (l : SessionsLimits) : Nat := l.requests.toInt.toNat
+
+/-- The step's own effect when it is refused. -/
+def overflowEffect (l : SessionsLimits) : SessionsEffect := ⟨"step", {}, default, default, l.requests⟩
 
 /-- `StepSessions`: applies `e` to `s` under `l`. -/
 def stepSessions (l : SessionsLimits) (s : SessionsState) (e : SessionsEvent) :
     SessionsState × List SessionsEffect :=
-  if e.kind = "sessions" then
-    let c := Composing.route l l.fuel ⟨s, []⟩ (.sessions e.sessions)
-    (c.s, c.out)
-  else if e.kind = "delivery" then
-    let c := Composing.route l l.fuel ⟨s, []⟩ (.delivery (deliveryCoreEvent e.delivery))
-    (c.s, c.out)
-  else if e.kind = "point" then
-    if e.point.kind = "point" then
-      let (t, out) := stepTable l.delivery.table s.delivery.table e.point
-      let c := out.foldl (Composing.atPoint l e.point.at_)
-        ⟨{ s with delivery := { s.delivery with table := t } }, []⟩
-      (c.s, c.out)
-    else (s, [])
-  else (s, [])
+  let c : Composing := ⟨s, [], []⟩
+  let (c, checks) :=
+    if e.kind = "sessions" then (c.sessions l e.sessions, [])
+    else if e.kind = "delivery" then (c.delivery l (deliveryCoreEvent e.delivery), [])
+    else if e.kind = "point" then
+      if e.point.kind = "point" then c.point l e.point
+      else if e.point.kind = "owner_check" ∧ sessionsKind e.point.ref.kind = false then
+        (c, [(e.point.at_, e.point.ref)])
+      else (c, [])
+    else (c, [])
+  match Composing.drain l l.fuel c with
+  | none => (s, [overflowEffect l])
+  | some cf => match Composing.checksThen l checks cf with
+    | none => (s, [overflowEffect l])
+    | some (c, _) => (c.s, c.out)
 
 /-- The state after each event of a sequence, from `s`. -/
 def runSessions (l : SessionsLimits) (s : SessionsState) : List SessionsEvent → SessionsState

@@ -34,22 +34,28 @@ func fixedComposedSequences() []composedRun {
 	return runs
 }
 
-// Each branch of the composed routing, as composedCopy names it.
+// Each branch of the composed routing, as composedCopy names it. Each is named where its own rule
+// acts: a request's branch when the request is applied, a work point's ends or leaves the wait when
+// the sessions core's step on it returns, an owner check's when the table hears it.
 var everyComposedBranch = []string{
 	"sessions open to the table", "sessions close to the table", "sessions moot to the table",
 	"sessions close woken to the table", "sessions effect passes out",
-	"sessions up to the delivery core", "sessions down to the delivery core", "sessions facts to the delivery core",
-	"sessions tell to the delivery core", "sessions wake to the delivery core",
-	"delivery need to the sessions core", "delivery no_need to the sessions core", "delivery replace to the sessions core",
-	"delivery fail to the sessions core", "delivery progress to the sessions core", "delivery work to the sessions core",
-	"delivery wait_ended to the sessions core",
+	"sessions request up applied to the delivery core", "sessions request down applied to the delivery core",
+	"sessions request facts applied to the delivery core", "sessions request notice_ready applied to the delivery core",
+	"sessions request task_ready applied to the delivery core",
+	"delivery need applied to the sessions core", "delivery no_need applied to the sessions core",
+	"delivery replace applied to the sessions core", "delivery fail applied to the sessions core",
+	"delivery progress applied to the sessions core", "delivery work applied to the sessions core",
+	"delivery wait_ended applied to the sessions core",
 	"delivery place effect delivery passes out", "delivery place effect table passes out",
-	"request reaches depth 2", "request reaches depth 3", "request passes out at the depth",
-	"deliver work point to the delivery core", "notice work point to the delivery core", "work point to the sessions core",
+	"request made by a request", "step refused: its requests pass the limit",
+	"deliver work point to the delivery core", "notice work point to the delivery core", "wait work point to the sessions core",
 	"wait work point ends the wait", "wait work point leaves the wait open", "work point of another core passes out",
-	"owner notice telling", "controller notice telling", "delivery restart to its place",
+	"owner check after its core acted", "owner check event of another core's obligation",
+	"owner check of another core's obligation", "owner check event of a core of the step is ignored",
+	"owner notice telling", "controller notice telling", "delivery restart to its place", "delivery agent_state answers its ask",
 	"point event that is no point", "event of no kind", "point the table ignores",
-	"table effect ask_point passes out", "table effect outage_join passes out",
+	"table effect ask_point passes out", "table effect outage_join passes out", "table effect outage_end passes out",
 }
 
 // composedBranches are the branches of everyComposedBranch that no event of runs takes, and how many
@@ -98,9 +104,33 @@ func TestComposedSeedsReachEveryBranch(t *testing.T) {
 		})
 		deliveryOnly = append(deliveryOnly, run)
 	}
-	if missing, _ := composedBranches(deliveryOnly); !slices.Contains(missing, "sessions wake to the delivery core") {
+	if missing, _ := composedBranches(deliveryOnly); !slices.Contains(missing, "sessions request task_ready applied to the delivery core") {
 		t.Error("the witness sees a wake in sequences that hold no event of the sessions core")
 	}
+	// Under DefaultSessionsRequests no step of the fixed sequences is refused, and the most requests
+	// one step applies stays far below it.
+	most := 0
+	for _, run := range seqs {
+		if run.limits.Requests != daemon.DefaultSessionsRequests {
+			continue
+		}
+		s := run.start
+		for i, e := range run.events {
+			next, effects, trace := composedTraced("", nil)(run.limits, s, e)
+			if slices.ContainsFunc(effects, func(f daemon.SessionsEffect) bool { return f.Core == "step" }) {
+				t.Errorf("seed %d, event %d: a step under the default limit is refused", run.seed, i)
+			}
+			applied := 0
+			for _, x := range trace {
+				if x.act == "applied" {
+					applied++
+				}
+			}
+			most = max(most, applied)
+			s = next
+		}
+	}
+	t.Logf("the most requests one step applies under the default limit: %d of %d", most, daemon.DefaultSessionsRequests)
 }
 
 // The delivery events' world is the sessions generator's: its controller and its four workers.
@@ -124,11 +154,11 @@ var (
 // the render, prepare, prompt and publish it waits on; a carried notice); before each, the point
 // events the table asked for whose time came, sometimes early, late or twice; and now and then a
 // restart of either core, a point event that is no point, or an event of no kind. Odd seeds use short
-// table limits, so the controller and outage points come within the sequence. Every fourth seed
-// routes at most one request deep and every fourth from the second at most two, so a request passes
-// out at the depth; the others route DefaultSessionsDepth deep. Every third seed starts from a table
-// that holds an obligation of a core this step does not hold, so its work point passes out. Runner
-// time goes back only where the sessions generator draws a late event on purpose.
+// table limits, so the controller and outage points come within the sequence. Every fourth seed may
+// apply no request in a step and every fourth from the second three, so steps are refused; the others
+// apply up to DefaultSessionsRequests. Every third seed starts from a table that holds an obligation
+// of a core this step does not hold, so its work point passes out and the runner's owner check of it
+// follows. Runner time goes back only where the sessions generator draws a late event on purpose.
 func composedSequence(seed uint64) (daemon.SessionsLimits, daemon.SessionsState, []daemon.SessionsEvent) {
 	r := rand.New(rand.NewPCG(seed, seed^0x6534))
 	l := daemon.DefaultSessionsLimits()
@@ -139,9 +169,9 @@ func composedSequence(seed uint64) (daemon.SessionsLimits, daemon.SessionsState,
 	}
 	switch seed % 4 {
 	case 0:
-		l.Depth = 1
+		l.Requests = 0
 	case 2:
-		l.Depth = 2
+		l.Requests = 3
 	}
 	g := &composedGen{r: r, l: l, sg: sessionscopy.NewGen(seed), frame: map[string]int64{}}
 	if seed%3 == 0 {
@@ -170,9 +200,12 @@ func composedSequence(seed uint64) (daemon.SessionsLimits, daemon.SessionsState,
 		case n < 99:
 			g.add(daemon.NewSessionsDeliveryEvent(delivery.NewRestart(g.between(next))))
 		default:
-			if r.IntN(2) == 0 {
-				g.add(daemon.SessionsEvent{Kind: daemon.SessionsPointEvent, Point: daemon.OwnerCheckEvent(g.between(next), g.someRef())})
-			} else {
+			switch r.IntN(3) {
+			case 0:
+				g.add(daemon.NewSessionsOwnerCheck(g.between(next), g.someRef()))
+			case 1:
+				g.add(daemon.SessionsEvent{Kind: daemon.SessionsPointEvent, Point: daemon.RestartEvent(g.between(next))})
+			default:
 				g.add(daemon.SessionsEvent{Kind: "an event no rule names", Point: daemon.PointEvent(g.between(next), g.someRef(), daemon.PointWork)})
 			}
 		}
@@ -331,6 +364,10 @@ func (g *composedGen) points(next core.Time) {
 			if g.chance(6) {
 				g.add(daemon.NewSessionsPointEvent(g.between(next), a.Ref, a.Point))
 			}
+			// The runner gives another core's obligation its owner check once that core acted.
+			if a.Point == daemon.PointWork && a.Ref.Kind == "step" && !g.chance(4) {
+				g.add(daemon.NewSessionsOwnerCheck(g.between(next), a.Ref))
+			}
 		}
 	}
 	g.asks = append(kept, g.asks...)
@@ -398,10 +435,17 @@ func (g *composedGen) openTask() (delivery.Task, bool) {
 	return open[g.r.IntN(len(open))], true
 }
 
-// answers answers, each now and then, the render, prepare and prompt of each task and the publish of
-// each notice the delivery core waits on, starts and ends the turn of an accepted task, and reports
-// the turn that carried an accepted notice.
+// answers answers, each now and then, the render, prepare and prompt of each task, the publish of each
+// notice and the ask of an agent's state the delivery core waits on (a restart asks it), starts and
+// ends the turn of an accepted task, and reports the turn that carried an accepted notice.
 func (g *composedGen) answers(next core.Time) {
+	for _, p := range slices.Clone(g.s.Delivery.Delivery.Pending) {
+		if p.Kind != delivery.EffectAskState || g.chance(2) {
+			continue
+		}
+		g.addDelivery(delivery.NewAgentState(g.between(next), delivery.AgentState{Effect: p.ID, Obs: delivery.Obs{Conn: 1,
+			Frame: g.frame["ctl"] + 1000}, Streaming: g.chance(3)}))
+	}
 	for _, u := range slices.Clone(g.s.Delivery.Delivery.Tasks) {
 		if g.chance(2) {
 			continue

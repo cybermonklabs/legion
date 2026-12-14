@@ -15,12 +15,12 @@ namespace Daemon
 open Codec
 
 instance : Wire SessionsLimits where
-  put x rest := Wire.put x.sessions <| Wire.put x.delivery <| Wire.put x.depth rest
+  put x rest := Wire.put x.sessions <| Wire.put x.delivery <| Wire.put x.requests rest
   get bs := do
     let (sessions, bs) ← Wire.get bs
     let (delivery, bs) ← Wire.get bs
-    let (depth, bs) ← Wire.get bs
-    pure (⟨sessions, delivery, depth⟩, bs)
+    let (requests, bs) ← Wire.get bs
+    pure (⟨sessions, delivery, requests⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire SessionsState where
@@ -42,17 +42,19 @@ instance : Wire SessionsEvent where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire SessionsEffect where
-  put x rest := Wire.put x.core <| Wire.put x.sessions <| Wire.put x.delivery <| Wire.put x.table rest
+  put x rest :=
+    Wire.put x.core <| Wire.put x.sessions <| Wire.put x.delivery <| Wire.put x.table <| Wire.put x.overflow rest
   get bs := do
     let (core, bs) ← Wire.get bs
     let (sessions, bs) ← Wire.get bs
     let (delivery, bs) ← Wire.get bs
     let (table, bs) ← Wire.get bs
-    pure (⟨core, sessions, delivery, table⟩, bs)
+    let (overflow, bs) ← Wire.get bs
+    pure (⟨core, sessions, delivery, table, overflow⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark SessionsLimits where
-  mark p x := ⟨Mark.mark (p + 1) x.sessions, Mark.mark (p + 2) x.delivery, Mark.mark (p + 3) x.depth⟩
+  mark p x := ⟨Mark.mark (p + 1) x.sessions, Mark.mark (p + 2) x.delivery, Mark.mark (p + 3) x.requests⟩
 
 instance : Mark SessionsState where
   mark p x := ⟨Mark.mark (p + 1) x.sessions, Mark.mark (p + 2) x.delivery⟩
@@ -63,7 +65,7 @@ instance : Mark SessionsEvent where
 
 instance : Mark SessionsEffect where
   mark p x := ⟨Mark.mark (p + 1) x.core, Mark.mark (p + 2) x.sessions, Mark.mark (p + 3) x.delivery,
-    Mark.mark (p + 4) x.table⟩
+    Mark.mark (p + 4) x.table, Mark.mark (p + 5) x.overflow⟩
 
 /-- What the composed step's link holds between events: the limits and the state. -/
 structure SessionsRun where

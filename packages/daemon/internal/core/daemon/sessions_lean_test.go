@@ -3,6 +3,7 @@ package daemon_test
 import (
 	"bytes"
 	"fmt"
+	"reflect"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core/daemon"
@@ -14,11 +15,11 @@ import (
 type composedStepFunc func(daemon.SessionsLimits, daemon.SessionsState, daemon.SessionsEvent) (daemon.SessionsState, []daemon.SessionsEffect)
 
 // The planted faults of the composed comparison, each a subtest of TestSessionsStepAgreesWithLean:
-// a request dropped each way, an obligation dropped, a request given as the wrong event or passed out
-// with requests left, and a declared wait's work point given to the wrong core or after its owner
-// check.
-var plantedComposedFaults = []composedFault{dropWake, dropWork, dropOpen, wakeAsNotice, passOutWithFuel, waitToDelivery,
-	waitCheckFirst}
+// the four rules of the routing before its queue, a request dropped each way, an obligation dropped,
+// a request given as the wrong event or passed out, and a declared wait's work point given to the
+// wrong core or owner-checked before its core acts.
+var plantedComposedFaults = []composedFault{lifoQueue, partialCommit, foreignCheckAtPoint, immediateRequests, dropWake,
+	dropWork, dropOpen, wakeAsNotice, requestPassesOut, waitToDelivery, waitCheckFirst}
 
 // The composed step and its Lean copy (Cores/Daemon/Sessions.lean) agree on the whole next state and
 // every effect after each event of the fixed composed sequences; each planted fault in the routing
@@ -97,13 +98,34 @@ func firstComposedDifference(t *testing.T, run composedRun, step composedStepFun
 	return -1, ""
 }
 
-// composedEmptyNotNil names a list of the composed answer that is empty and not nil, "" where none
-// is. Each core's own lists are its comparison's to check; these are the composed step's.
+// composedEmptyNotNil names a list of the composed answer, at any depth of the state of either core,
+// that is empty and not nil, "" where none is: the bytes cannot tell it from nil.
 func composedEmptyNotNil(s daemon.SessionsState, effects []daemon.SessionsEffect) string {
 	if effects != nil && len(effects) == 0 {
 		return "the effects"
 	}
-	return routedEmptyNotNil(s.Delivery, nil)
+	return emptyNotNilIn(reflect.ValueOf(s), "the state")
+}
+
+func emptyNotNilIn(v reflect.Value, path string) string {
+	switch v.Kind() {
+	case reflect.Slice:
+		if !v.IsNil() && v.Len() == 0 {
+			return path
+		}
+		for i := range v.Len() {
+			if p := emptyNotNilIn(v.Index(i), fmt.Sprintf("%s[%d]", path, i)); p != "" {
+				return p
+			}
+		}
+	case reflect.Struct:
+		for i := range v.NumField() {
+			if p := emptyNotNilIn(v.Field(i), path+"."+v.Type().Field(i).Name); p != "" {
+				return p
+			}
+		}
+	}
+	return ""
 }
 
 // Each value of the composed step's types that the fixed sequences reach crosses to the copy and back

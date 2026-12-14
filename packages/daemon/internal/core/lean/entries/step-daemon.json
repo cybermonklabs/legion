@@ -363,6 +363,30 @@
       "test": "TestLean_moot_by_why_breaks_delivery_moots_withdraw"
     },
     {
+      "id": "go-newest-request-first",
+      "kind": "go",
+      "test": "TestSessionsStepAgreesWithLean/the_step_applies_the_newest_waiting_request_first",
+      "refutes": "TestSessionsStepAgreesWithLean"
+    },
+    {
+      "id": "go-partial-commit",
+      "kind": "go",
+      "test": "TestSessionsStepAgreesWithLean/a_step_past_its_requests_commits_what_it_applied_and_passes_the_rest_out",
+      "refutes": "TestSessionsStepAgreesWithLean"
+    },
+    {
+      "id": "go-foreign-owner-check-at-its-work-point",
+      "kind": "go",
+      "test": "TestSessionsStepAgreesWithLean/another_core's_obligation_is_owner-checked_at_its_work_point",
+      "refutes": "TestSessionsStepAgreesWithLean"
+    },
+    {
+      "id": "go-request-applied-when-made",
+      "kind": "go",
+      "test": "TestSessionsStepAgreesWithLean/a_request_is_applied_when_it_is_made,_before_the_effects_made_after_it",
+      "refutes": "TestSessionsStepAgreesWithLean"
+    },
+    {
       "id": "go-routing-drops-a-wake",
       "kind": "go",
       "test": "TestSessionsStepAgreesWithLean/the_routing_drops_the_sessions_core's_wake",
@@ -372,12 +396,6 @@
       "id": "go-routing-drops-a-work",
       "kind": "go",
       "test": "TestSessionsStepAgreesWithLean/the_routing_drops_the_delivery_core's_work",
-      "refutes": "TestSessionsStepAgreesWithLean"
-    },
-    {
-      "id": "go-wait-work-point-to-the-delivery-core",
-      "kind": "go",
-      "test": "TestSessionsStepAgreesWithLean/a_declared_wait's_work_point_goes_to_the_delivery_core",
       "refutes": "TestSessionsStepAgreesWithLean"
     },
     {
@@ -393,15 +411,21 @@
       "refutes": "TestSessionsStepAgreesWithLean"
     },
     {
-      "id": "go-request-passes-out-with-fuel",
+      "id": "go-request-passes-out",
       "kind": "go",
-      "test": "TestSessionsStepAgreesWithLean/a_request_passes_out_although_its_call_had_requests_left",
+      "test": "TestSessionsStepAgreesWithLean/a_request_passes_out_though_the_step_may_apply_it",
+      "refutes": "TestSessionsStepAgreesWithLean"
+    },
+    {
+      "id": "go-wait-work-point-to-the-delivery-core",
+      "kind": "go",
+      "test": "TestSessionsStepAgreesWithLean/a_declared_wait's_work_point_goes_to_the_delivery_core",
       "refutes": "TestSessionsStepAgreesWithLean"
     },
     {
       "id": "go-owner-check-before-the-wait-work-point",
       "kind": "go",
-      "test": "TestSessionsStepAgreesWithLean/the_owner_check_runs_before_a_declared_wait's_work_point",
+      "test": "TestSessionsStepAgreesWithLean/the_owner_check_of_a_declared_wait's_work_point_runs_before_the_sessions_core_acts",
       "refutes": "TestSessionsStepAgreesWithLean"
     }
   ]

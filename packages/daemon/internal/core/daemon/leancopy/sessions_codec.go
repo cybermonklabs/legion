@@ -52,16 +52,16 @@ func DecodeSessionsStep(b []byte) (daemon.SessionsState, []daemon.SessionsEffect
 func PutSessionsLimits(w *leancodec.Writer, l daemon.SessionsLimits) {
 	sessionscopy.PutLimits(w, l.Sessions)
 	PutDeliveryLimits(w, l.Delivery)
-	w.Int64(l.Depth)
+	w.Int64(l.Requests)
 }
 
 func GetSessionsLimits(r *leancodec.Reader) daemon.SessionsLimits {
-	return daemon.SessionsLimits{Sessions: sessionscopy.GetLimits(r), Delivery: GetDeliveryLimits(r), Depth: r.Int64()}
+	return daemon.SessionsLimits{Sessions: sessionscopy.GetLimits(r), Delivery: GetDeliveryLimits(r), Requests: r.Int64()}
 }
 
 func MarkSessionsLimits(p int64, l daemon.SessionsLimits) daemon.SessionsLimits {
 	return daemon.SessionsLimits{Sessions: sessionscopy.MarkLimits(p+1, l.Sessions), Delivery: MarkDeliveryLimits(p+2, l.Delivery),
-		Depth: leancodec.MarkInt64(p+3, l.Depth)}
+		Requests: leancodec.MarkInt64(p+3, l.Requests)}
 }
 
 func PutSessionsState(w *leancodec.Writer, s daemon.SessionsState) {
@@ -100,14 +100,16 @@ func PutSessionsEffect(w *leancodec.Writer, e daemon.SessionsEffect) {
 	sessionscopy.PutEffect(w, e.Sessions)
 	deliverycopy.Put(w, e.Delivery)
 	PutTableEffect(w, e.Table)
+	w.Int64(e.Overflow)
 }
 
 func GetSessionsEffect(r *leancodec.Reader) daemon.SessionsEffect {
 	return daemon.SessionsEffect{Core: r.String(), Sessions: sessionscopy.GetEffect(r),
-		Delivery: deliverycopy.Get[delivery.Effect](r), Table: GetTableEffect(r)}
+		Delivery: deliverycopy.Get[delivery.Effect](r), Table: GetTableEffect(r), Overflow: r.Int64()}
 }
 
 func MarkSessionsEffect(p int64, e daemon.SessionsEffect) daemon.SessionsEffect {
 	return daemon.SessionsEffect{Core: leancodec.MarkString(p+1, e.Core), Sessions: sessionscopy.MarkEffect(p+2, e.Sessions),
-		Delivery: deliverycopy.Mark(p+3, e.Delivery).(delivery.Effect), Table: MarkTableEffect(p+4, e.Table)}
+		Delivery: deliverycopy.Mark(p+3, e.Delivery).(delivery.Effect), Table: MarkTableEffect(p+4, e.Table),
+		Overflow: leancodec.MarkInt64(p+5, e.Overflow)}
 }

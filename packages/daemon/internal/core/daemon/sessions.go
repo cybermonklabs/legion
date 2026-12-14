@@ -7,21 +7,21 @@ import (
 )
 
 // SessionsLimits are the limits of the sessions core and of the delivery core's place (both its
-// cores), and Depth: how many times in one step a request of one core may pass to the other.
+// cores), and Requests: how many requests one step may apply.
 type SessionsLimits struct {
 	Sessions sessions.Limits
 	Delivery DeliveryLimits
-	Depth    int64
+	Requests int64
 }
 
-// DefaultSessionsDepth is a Depth no request chain of the fixed sequences comes near.
-const DefaultSessionsDepth = 16
+// DefaultSessionsRequests is far above the requests any step of the fixed sequences applies.
+const DefaultSessionsRequests = 256
 
 func DefaultSessionsLimits() SessionsLimits {
 	return SessionsLimits{
 		Sessions: sessions.Defaults(),
 		Delivery: DeliveryLimits{Delivery: delivery.Defaults(), Table: DefaultLimits()},
-		Depth:    DefaultSessionsDepth,
+		Requests: DefaultSessionsRequests,
 	}
 }
 
@@ -40,7 +40,9 @@ const (
 	SessionsCoreEvent SessionsEventKind = "sessions"
 	// SessionsDeliveryEvent: Delivery is an event of the delivery core.
 	SessionsDeliveryEvent SessionsEventKind = "delivery"
-	// SessionsPointEvent: Point is a point event the table asked for.
+	// SessionsPointEvent: Point is a point event the table asked for, or the owner check of an
+	// obligation of a core this step does not hold, which the runner gives once that core acted on
+	// its work point.
 	SessionsPointEvent SessionsEventKind = "point"
 )
 
@@ -51,15 +53,21 @@ type SessionsEvent struct {
 	Point    TableEvent
 }
 
-const coreSessions = "sessions"
+const (
+	coreSessions = "sessions"
+	coreStep     = "step"
+)
 
-// SessionsEffect is an effect of one core that passes out: Core is "sessions" (Sessions set),
-// "delivery" (Delivery set) or "table" (Table set).
+// SessionsEffect is an effect that passes out: Core is "sessions" (Sessions set), "delivery"
+// (Delivery set), "table" (Table set) or "step" (Overflow set).
 type SessionsEffect struct {
 	Core     string
 	Sessions sessions.Effect
 	Delivery delivery.Effect
 	Table    TableEffect
+	// Overflow refuses the step: its event needs more than Overflow requests. It is the step's only
+	// effect, and the state is the one before the event.
+	Overflow int64
 }
 
 func NewSessionsCoreEvent(e sessions.Event) SessionsEvent {
@@ -74,81 +82,160 @@ func NewSessionsPointEvent(at core.Time, ref ID, p Point) SessionsEvent {
 	return SessionsEvent{Kind: SessionsPointEvent, Point: PointEvent(at, ref, p)}
 }
 
+// NewSessionsOwnerCheck is the owner check of ref, an obligation of a core this step does not hold.
+func NewSessionsOwnerCheck(at core.Time, ref ID) SessionsEvent {
+	return SessionsEvent{Kind: SessionsPointEvent, Point: OwnerCheckEvent(at, ref)}
+}
+
 // StepSessions is the composed step of the sessions core (internal/core/sessions), the delivery core
 // and the table: it applies e to s under l, giving each event to the core that owns it and each
 // request of one core to the other, in the same step.
 //
-//   - An event of the sessions core goes to sessions.Step. Its Open, Close and Moot go to the table
-//     at the core's time, and the table's effects pass out. Its up, down, facts, tell (as
-//     notice_ready) and wake (as task_ready) go to the delivery core at the core's time. Every other
-//     effect of the core passes out.
-//   - An event of the delivery core goes to StepDelivery, the delivery core's place. Its need,
-//     no_need, replace, fail, progress, work and wait_ended go to the sessions core at the delivery
-//     core's time; every other effect of that step passes out.
-//   - A point event goes to the table. AtWorkPoint of an obligation of the delivery core's kinds goes
-//     to the delivery core as its work point, of the sessions core's kind (a declared wait) to the
-//     sessions core, and of any other kind passes out. Then the table hears the owner check of that
-//     obligation, so a wait the sessions core ends at its work point tells no one. OwnerNotice and
-//     ControllerNotice become a Telling of the delivery core's place. Every other effect of the
-//     table passes out.
+//   - An event of the sessions core goes to sessions.Step, of the delivery core to StepDelivery, the
+//     delivery core's place. A point event goes to the table.
+//   - The sessions core's Open, Close and Moot go to the table at once, at the core's time. Its up,
+//     down, facts, tell (as notice_ready) and wake (as task_ready) are requests to the delivery core
+//     at the core's time. The delivery core's need, no_need, replace, fail, progress, work and
+//     wait_ended are requests to the sessions core at the delivery core's time. Every other effect
+//     passes out.
+//   - AtWorkPoint of an obligation of the delivery core's kinds is a request to the delivery core,
+//     of the sessions core's kind (a declared wait) to the sessions core; OwnerNotice and
+//     ControllerNotice are requests to tell, a Telling of the delivery core's place. AtWorkPoint of
+//     any other kind passes out, and the runner gives that obligation's owner check once its core
+//     acted on it.
 //
-// Each core's effects are taken in the order the core makes them, each request at once. A request
-// made at depth l.Depth, counting the event's own core as 0, passes out unrouted instead, so the
-// step ends under every state; the runner gives it back as an event of the core it names. Each core
-// keeps its own effect identities, and the step returns nil for no effects.
+// The requests wait in one queue and are applied in the order they were made, so each core hears
+// the other's requests in the order the other made them, and each core's effects leave in the order
+// it made them. Once the queue is empty, the table hears the owner check of each work point of the
+// event, in order, and the requests each makes are applied the same way: so the core that opened an
+// obligation acts on its work point, and on all that follows from it, before its owner is told, and a
+// wait the sessions core ends there tells no one.
+//
+// A step applies at most l.Requests requests. An event that needs more is refused whole: the step
+// answers s and the one effect Overflow, so no request is left out of a commit. Each core keeps its
+// own effect identities, and the step returns nil for no effects.
 func StepSessions(l SessionsLimits, s SessionsState, e SessionsEvent) (SessionsState, []SessionsEffect) {
 	c := &composing{l: l, s: s}
+	var checks []ownerCheck
 	switch e.Kind {
 	case SessionsCoreEvent:
-		c.sessions(l.Depth, e.Sessions)
+		c.sessions(e.Sessions)
 	case SessionsDeliveryEvent:
-		c.delivery(l.Depth, NewDeliveryCoreEvent(e.Delivery))
+		c.delivery(NewDeliveryCoreEvent(e.Delivery))
 	case SessionsPointEvent:
-		if e.Point.Kind == TablePoint {
-			c.point(e.Point)
+		switch {
+		case e.Point.Kind == TablePoint:
+			checks = c.point(e.Point)
+		case e.Point.Kind == TableOwnerCheck && !sessionsKind(e.Point.Ref.Kind):
+			checks = []ownerCheck{{at: e.Point.At, ref: e.Point.Ref}}
+		}
+	}
+	fuel := l.Requests
+	if !c.drain(&fuel) {
+		return s, []SessionsEffect{{Core: coreStep, Overflow: l.Requests}}
+	}
+	for _, k := range checks {
+		c.ownerCheck(k)
+		if !c.drain(&fuel) {
+			return s, []SessionsEffect{{Core: coreStep, Overflow: l.Requests}}
 		}
 	}
 	return c.s, c.effects
 }
 
-// composing is one composed step under way: the state it writes and the effects that passed out.
+// sessionsKind says whether kind is the kind of an obligation a core of StepSessions opens.
+func sessionsKind(kind string) bool {
+	return kind == delivery.KindDeliver || kind == delivery.KindNotice || kind == sessions.KindWait
+}
+
+type requestKind int
+
+const (
+	toSessions requestKind = iota
+	toDelivery
+	toTell
+)
+
+// request is one request waiting in the step's queue: an event of the sessions core, an event of the
+// delivery core, or a telling of the delivery core's place.
+type request struct {
+	kind     requestKind
+	sessions sessions.Event
+	delivery delivery.Event
+	tell     ownerCheck
+	who, to  string
+}
+
+// ownerCheck names an obligation at a time: the owner check of a work point, or the obligation a
+// telling tells of.
+type ownerCheck struct {
+	at  core.Time
+	ref ID
+}
+
+// composing is one composed step under way: the state it writes, the effects that passed out, and
+// the requests waiting.
 type composing struct {
 	l       SessionsLimits
 	s       SessionsState
 	effects []SessionsEffect
+	queue   []request
 }
 
-// sessions applies e to the sessions core and routes each of its effects at the core's time, with
-// fuel requests left.
-func (c *composing) sessions(fuel int64, e sessions.Event) {
+// drain applies the waiting requests in the order they were made, each taking one of fuel, and says
+// false when one is left and fuel is not.
+func (c *composing) drain(fuel *int64) bool {
+	for len(c.queue) > 0 {
+		if *fuel <= 0 {
+			return false
+		}
+		*fuel--
+		r := c.queue[0]
+		c.queue = c.queue[1:]
+		c.apply(r)
+	}
+	return true
+}
+
+func (c *composing) apply(r request) {
+	switch r.kind {
+	case toSessions:
+		c.sessions(r.sessions)
+	case toDelivery:
+		c.delivery(NewDeliveryCoreEvent(r.delivery))
+	case toTell:
+		rt := &routing{l: c.l.Delivery, s: c.s.Delivery}
+		rt.tell(r.tell.at, r.tell.ref, r.who, r.to)
+		c.s.Delivery = rt.s
+		c.fromDelivery(rt.effects)
+	}
+}
+
+// sessions applies e to the sessions core.
+func (c *composing) sessions(e sessions.Event) {
 	next, out := sessions.Step(c.l.Sessions, c.s.Sessions, e)
 	c.s.Sessions = next
 	for _, f := range out {
-		c.fromSessions(fuel, next.Now, f)
+		switch f.Kind {
+		case sessions.EffectOpen:
+			c.table(OpenEvent(next.Now, f.Open))
+		case sessions.EffectClose:
+			c.table(CloseEvent(next.Now, f.Close))
+		case sessions.EffectMoot:
+			c.table(MootEvent(next.Now, f.Moot))
+		default:
+			if d, ok := deliveryRequest(next.Now, f); ok {
+				c.queue = append(c.queue, request{kind: toDelivery, delivery: d})
+				continue
+			}
+			c.effects = append(c.effects, SessionsEffect{Core: coreSessions, Sessions: f})
+		}
 	}
 }
 
-func (c *composing) fromSessions(fuel int64, at core.Time, f sessions.Effect) {
-	switch f.Kind {
-	case sessions.EffectOpen:
-		c.table(OpenEvent(at, f.Open))
-		return
-	case sessions.EffectClose:
-		c.table(CloseEvent(at, f.Close))
-		return
-	case sessions.EffectMoot:
-		c.table(MootEvent(at, f.Moot))
-		return
-	}
-	if e, ok := toDelivery(at, f); ok && fuel > 0 {
-		c.delivery(fuel-1, NewDeliveryCoreEvent(e))
-		return
-	}
-	c.effects = append(c.effects, SessionsEffect{Core: coreSessions, Sessions: f})
-}
-
-// toDelivery is the delivery core's event for a request of the sessions core, and whether f is one.
-func toDelivery(at core.Time, f sessions.Effect) (delivery.Event, bool) {
+// deliveryRequest is the delivery core's event for a request of the sessions core, and whether f is
+// one.
+func deliveryRequest(at core.Time, f sessions.Effect) (delivery.Event, bool) {
 	switch f.Kind {
 	case sessions.EffectUp:
 		return delivery.NewUp(at, delivery.Up(f.Up)), true
@@ -166,20 +253,21 @@ func toDelivery(at core.Time, f sessions.Effect) (delivery.Event, bool) {
 	return delivery.Event{}, false
 }
 
-// delivery applies e to the delivery core's place and routes each effect of that step at the
-// delivery core's time, with fuel requests left.
-func (c *composing) delivery(fuel int64, e DeliveryEvent) {
+// delivery applies e to the delivery core's place.
+func (c *composing) delivery(e DeliveryEvent) {
 	next, out := StepDelivery(c.l.Delivery, c.s.Delivery, e)
 	c.s.Delivery = next
-	c.fromDelivery(fuel, out)
+	c.fromDelivery(out)
 }
 
-func (c *composing) fromDelivery(fuel int64, out []DeliveryEffect) {
+// fromDelivery takes the effects of one step of the delivery core's place, at the delivery core's
+// time after it.
+func (c *composing) fromDelivery(out []DeliveryEffect) {
 	at := c.s.Delivery.Delivery.Now
 	for _, f := range out {
 		if f.Core == coreDelivery {
-			if e, ok := toSessions(at, f.Delivery); ok && fuel > 0 {
-				c.sessions(fuel-1, e)
+			if e, ok := sessionsRequest(at, f.Delivery); ok {
+				c.queue = append(c.queue, request{kind: toSessions, sessions: e})
 				continue
 			}
 		}
@@ -187,8 +275,9 @@ func (c *composing) fromDelivery(fuel int64, out []DeliveryEffect) {
 	}
 }
 
-// toSessions is the sessions core's event for a request of the delivery core, and whether f is one.
-func toSessions(at core.Time, f delivery.Effect) (sessions.Event, bool) {
+// sessionsRequest is the sessions core's event for a request of the delivery core, and whether f is
+// one.
+func sessionsRequest(at core.Time, f delivery.Effect) (sessions.Event, bool) {
 	switch f.Kind {
 	case delivery.EffectNeed:
 		return sessions.NewNeed(at, f.Need.Agent, f.Need.Ref), true
@@ -222,45 +311,47 @@ func (c *composing) passTable(g TableEffect) {
 	c.effects = append(c.effects, SessionsEffect{Core: coreTable, Table: g})
 }
 
-func (c *composing) point(e TableEvent) {
-	at := e.At
+// tellLater queues the telling of ref to who, owed to to.
+func (c *composing) tellLater(at core.Time, ref ID, who, to string) {
+	c.queue = append(c.queue, request{kind: toTell, tell: ownerCheck{at: at, ref: ref}, who: who, to: to})
+}
+
+// point applies a point event to the table, queues the requests its effects make, and answers the
+// owner check each work point of a core of this step is owed.
+func (c *composing) point(e TableEvent) []ownerCheck {
 	t, out := StepTable(c.l.Delivery.Table, c.s.Delivery.Table, e)
 	c.s.Delivery.Table = t
+	var checks []ownerCheck
 	for _, g := range out {
-		switch g.Kind {
-		case AtWorkPoint:
-			switch g.Ref.Kind {
-			case delivery.KindDeliver, delivery.KindNotice:
-				c.delivery(c.l.Depth, NewDeliveryCoreEvent(delivery.NewWorkPoint(at, g.Ref.Kind, g.Ref.Subject, g.Ref.Episode)))
-			case sessions.KindWait:
-				c.sessions(c.l.Depth, sessions.NewWorkPoint(at, g.Ref.Kind, g.Ref.Subject, g.Ref.Episode))
-			default:
-				c.passTable(g)
-			}
-			t, checked := StepTable(c.l.Delivery.Table, c.s.Delivery.Table, OwnerCheckEvent(at, g.Ref))
-			c.s.Delivery.Table = t
-			for _, h := range checked {
-				if h.Kind == OwnerNotice {
-					c.tell(at, h.Ref, "owner", h.To)
-					continue
-				}
-				c.passTable(h)
-			}
-		case OwnerNotice:
-			c.tell(at, g.Ref, "owner", g.To)
-		case ControllerNotice:
-			c.tell(at, g.Ref, "controller", "")
+		switch {
+		case g.Kind == AtWorkPoint && (g.Ref.Kind == delivery.KindDeliver || g.Ref.Kind == delivery.KindNotice):
+			c.queue = append(c.queue, request{kind: toDelivery,
+				delivery: delivery.NewWorkPoint(e.At, g.Ref.Kind, g.Ref.Subject, g.Ref.Episode)})
+			checks = append(checks, ownerCheck{at: e.At, ref: g.Ref})
+		case g.Kind == AtWorkPoint && g.Ref.Kind == sessions.KindWait:
+			c.queue = append(c.queue, request{kind: toSessions,
+				sessions: sessions.NewWorkPoint(e.At, g.Ref.Kind, g.Ref.Subject, g.Ref.Episode)})
+			checks = append(checks, ownerCheck{at: e.At, ref: g.Ref})
+		case g.Kind == OwnerNotice:
+			c.tellLater(e.At, g.Ref, "owner", g.To)
+		case g.Kind == ControllerNotice:
+			c.tellLater(e.At, g.Ref, "controller", "")
 		default:
 			c.passTable(g)
 		}
 	}
+	return checks
 }
 
-// tell makes the Telling of ref to who in the delivery core's place, as its point step does, and
-// routes the effects of that step.
-func (c *composing) tell(at core.Time, ref ID, who, to string) {
-	r := &routing{l: c.l.Delivery, s: c.s.Delivery}
-	r.tell(at, ref, who, to)
-	c.s.Delivery = r.s
-	c.fromDelivery(c.l.Depth, r.effects)
+// ownerCheck gives the table the owner check of k and queues the telling it asks for.
+func (c *composing) ownerCheck(k ownerCheck) {
+	t, out := StepTable(c.l.Delivery.Table, c.s.Delivery.Table, OwnerCheckEvent(k.at, k.ref))
+	c.s.Delivery.Table = t
+	for _, h := range out {
+		if h.Kind == OwnerNotice {
+			c.tellLater(k.at, h.Ref, "owner", h.To)
+			continue
+		}
+		c.passTable(h)
+	}
 }
