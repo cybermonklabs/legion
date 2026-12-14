@@ -685,3 +685,36 @@ func TestAnAssignmentRetriesAReviewerWhoseRelaunchAfterADeathMetAMovedHead(t *te
 		t.Fatalf("after the assignment the reviewer is %s over %+v, started %d more times; want it running again", got.State, got.Locator, launchesOf(h)-launches)
 	}
 }
+
+// An older caller is never served `assigned_head_moved`: its reader takes the cause fields with a
+// closed list of the words before reviewAssignmentContract and refuses the whole state body for
+// another. Through the whole issue shaping (shapeIssue, every row of valueStrips), a caller at the
+// cyber-policy entry and one at the release just before this entry are served `launch_refused` in
+// its place, and a caller at this entry keeps the word. The cyber-policy entry's one row of the
+// strip holds back every cause word a later entry adds, so this entry adds no row of its own. The
+// control is failureCauseStandIn without the word's row: both older callers are served
+// `unrecorded`.
+func TestAnOlderCallerIsServedLaunchRefusedForTheMovedHead(t *testing.T) {
+	t.Parallel()
+	issue := Issue{Key: "LEGION-209", Architect: &ClaimView{Session: "ses_architect", State: "failed",
+		Failure: &ClaimFailureView{Cause: supervise.CauseAssignedHeadMoved, Detail: "launch failures ran out: GitHub answers another head"}}}
+	for _, tc := range []struct {
+		name     string
+		contract int
+		want     supervise.FailureCause
+	}{
+		{"a caller at the cyber-policy entry", entryNumber(cyberPolicyContract), supervise.CauseLaunchRefused},
+		{"a caller at the release before this entry", entryNumber(reviewAssignmentContract) - 1, supervise.CauseLaunchRefused},
+		{"a caller at this entry", entryNumber(reviewAssignmentContract), supervise.CauseAssignedHeadMoved},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := shapeIssue(issue, tc.contract, tc.contract, nil)
+			if got.Architect == nil || got.Architect.Failure == nil || got.Architect.Failure.Cause != tc.want {
+				t.Fatalf("a caller at contract %d is served the failed architect %+v, want its cause %q", tc.contract, got.Architect, tc.want)
+			}
+			if issue.Architect.Failure.Cause != supervise.CauseAssignedHeadMoved {
+				t.Fatalf("the shaping rewrote the source issue's cause to %q", issue.Architect.Failure.Cause)
+			}
+		})
+	}
+}

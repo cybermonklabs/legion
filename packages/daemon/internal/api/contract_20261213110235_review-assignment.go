@@ -41,9 +41,12 @@ import "github.com/sjawhar/legion/daemon/internal/supervise"
 // daemon below it answers the route with the catch-all `404`. A reader below it parses the four
 // cause fields with a `z.enum` of the words before and refuses the whole body for another, so a
 // caller whose contract is below it is served `launch_refused` in place of `assigned_head_moved`
-// (withoutUnadmittedFailureCauses, this entry's value strip): the refusal is a launch the daemon
-// refused until the budget ran out, which is what such a reader was told of it before. No other
-// route, request, key or value moves; the merge route's checks of an approval do not change.
+// (the cyber-policy entry's one value strip, withoutUnadmittedFailureCauses, which holds back every
+// cause word a later entry adds, so this entry adds no row of its own): the refusal is a launch the
+// daemon refused until the budget ran out, which is what such a reader was told of it before. The
+// way back of migration `20261213104702_review_assignments` writes `launch_refused` over the word in
+// claims.failure_cause, so the release before never serves it. No other route, request, key or
+// value moves; the merge route's checks of an approval do not change.
 const reviewAssignmentContract = 20261213110235
 
 // assignedHeadMovedCause is `assigned_head_moved` as the four cause fields of a claim view take it,
@@ -55,7 +58,6 @@ func init() {
 	registerEntry(contractEntry{
 		id: reviewAssignmentContract, slug: "review-assignment",
 		answerRoutes: []answerRoutes{{answer: AnswerEmptyObject, routes: []string{"POST /legion/v1/reviews/assign"}}},
-		valueStrips:  []valueStrip{{issue: withoutUnadmittedFailureCauses, dropped: droppedFailureCause}},
 		enumeratedValues: []enumeratedValues{
 			{answer: AnswerState, keyPath: issueKeyPath + "architect.failure.cause", values: assignedHeadMovedCause},
 			{answer: AnswerState, keyPath: issueKeyPath + "workers.*.claim.failure.cause", values: assignedHeadMovedCause},
