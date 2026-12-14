@@ -186,6 +186,7 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.is
 	`children_wait_pull_known, children_wait_pull_repo, children_wait_pull_number, ` +
 	`slot_binding_tree, slot_binding_generation, slot_binding_task, slot_binding_pr, slot_binding_entry, ` +
 	`slot_binding_head, slot_binding_at, slot_binding_owed, ` +
+	`backlog_paused_at, backlog_saved_at, backlog_save_failure, saved_work_generation, ` +
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
 	pods.RunningColumn("issues.key", "issues.generation"))
 
@@ -1061,6 +1062,9 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 	var bindingPR *int
 	var bindingAt *time.Time
 	var bindingOwed *bool
+	var backlogAt, backlogSavedAt *time.Time
+	var backlogFailure string
+	var savedWorkGeneration int64
 	if err := row.Scan(&issue.Key, &issue.Tree, &issue.Project, &issue.Title, &issue.Parent, &phaseValue, &issue.OwnState, &generation, &issue.Status,
 		&issue.Rank, &issue.HandedOver, &issue.TakenBack, &issue.LingerUntil, &heldFrom, &issue.LastDispatchSeq, &holdReason, &issue.DispatchStatus,
 		&issue.Repo, &issue.DefaultBranch, &issue.GitHubRepo, &repoBefore, &repoCorrectedAt, &repoChangePending, &repoChangeReason,
@@ -1076,7 +1080,7 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &childrenWaitReadmission, &childrenWaitOwner, &claimLeft,
 		&childrenWaitPull.Known, &childrenWaitPull.Repo, &childrenWaitPull.Number,
 		&bindingTree, &bindingGeneration, &bindingTask, &bindingPR, &bindingEntry,
-		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &running); err != nil {
+		&bindingHead, &bindingAt, &bindingOwed, &backlogAt, &backlogSavedAt, &backlogFailure, &savedWorkGeneration, &heldSince, &running); err != nil {
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)
@@ -1128,6 +1132,8 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 		utc := releasedForWaitAt.UTC()
 		issue.ReleasedForWaitAt = &utc
 	}
+	issue.Backlog = backlogPauseOf(backlogAt, backlogSavedAt, backlogFailure)
+	issue.SavedWorkGeneration = uint64(savedWorkGeneration)
 	// The all-or-none check makes the tree's presence sufficient.
 	if bindingTree != nil {
 		issue.SlotBinding = &SlotBinding{Tree: *bindingTree, Generation: uint64(*bindingGeneration), Task: *bindingTask,

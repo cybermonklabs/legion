@@ -1,0 +1,167 @@
+package workspace
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+)
+
+// SavedRefPrefix is where on origin a backlog pause saves an issue's unpushed work: one branch per
+// working copy, legion-saved/<KEY>/<working copy's name> (SavedRef), which a person finds in the
+// repository's branch list and which no ruleset of the issue's legion/ branches matches.
+const SavedRefPrefix = "refs/heads/" + savedBookmarkPrefix
+
+// savedBookmarkPrefix is the saved branches' prefix. The restore fetches a saved branch into a
+// local branch of the same name, which jj imports as a mutable bookmark, since jj resolves no
+// commit its view does not hold and edits none an untracked remote bookmark holds. jj deletes it
+// again, not git: an import of a branch git deleted abandons the commits it alone reached, the
+// working copy's among them, where git.abandon-unreachable-commits is on.
+const savedBookmarkPrefix = "legion-saved/"
+
+// copyWorkRevset is the work one working copy holds that origin does not: WorkRevset read from
+// that copy's own working copy alone.
+const copyWorkRevset = `(::@ ~ ::(remote_bookmarks() | tags())) ~ (empty() & description(exact:""))`
+
+// SavedCopy is one working copy's saved work: the ref on origin and the working-copy commit it
+// holds.
+type SavedCopy struct {
+	Ref    string `json:"ref"`
+	Commit string `json:"commit"`
+}
+
+// SavedRef is the ref a save pushes the working copy named copy of issue to.
+func SavedRef(issue, copy string) string {
+	return SavedRefPrefix + issue + "/" + copy
+}
+
+// SaveWork pushes, for each working copy of issue in the clone of dir (the issue's own working
+// copy) that holds work origin does not hold, its working-copy commit to SavedRef on origin, with
+// the git credential of the environment run runs in. A copy that holds nothing saves nothing. It
+// answers the refs it pushed. Work that no working copy reaches, such as a commit under a local
+// bookmark alone, is refused naming its commits, since no copy's ref would carry it; so is a
+// merged head that is not a commit id (CheckMergedHeads). mergedHeads are left out as ReadWork
+// leaves them out.
+func SaveWork(run func(dir string, args ...string) (string, error), jj, git, dir, issue string, mergedHeads []string) ([]SavedCopy, error) {
+	if err := CheckMergedHeads(mergedHeads); err != nil {
+		return nil, err
+	}
+	if filepath.Base(dir) != strings.ToLower(issue) {
+		return nil, fmt.Errorf("the working copy %s is not the issue %s's own", dir, issue)
+	}
+	if _, err := run(dir, jj, "log", "-R", dir, "-r", "@", "--no-graph", "-T", "commit_id"); err != nil {
+		return nil, err
+	}
+	tasks, err := snapshotTaskCopies(run, jj, dir, issue, nil)
+	if err != nil {
+		return nil, err
+	}
+	var saved []SavedCopy
+	for _, copy := range append([]string{dir}, tasks...) {
+		held, err := run(copy, jj, "log", "-R", copy, "--ignore-working-copy", "-r", lessMerged(copyWorkRevset, mergedHeads), "--no-graph", "-T", `commit_id ++ "\n"`, "--limit", "1")
+		if err != nil {
+			return nil, err
+		}
+		if held == "" {
+			continue
+		}
+		head, err := run(copy, jj, "log", "-R", copy, "--ignore-working-copy", "-r", "@", "--no-graph", "-T", "commit_id")
+		if err != nil {
+			return nil, err
+		}
+		saved = append(saved, SavedCopy{Ref: SavedRef(issue, filepath.Base(copy)), Commit: head})
+	}
+	gitDir, err := run(dir, jj, "git", "root", "-R", dir)
+	if err != nil {
+		return nil, err
+	}
+	if len(saved) > 0 {
+		push := []string{git, "--git-dir=" + gitDir, "push", "--quiet", "origin"}
+		for _, copy := range saved {
+			push = append(push, "+"+copy.Commit+":"+copy.Ref)
+		}
+		if _, err := run(dir, push...); err != nil {
+			return nil, err
+		}
+	}
+	unsaved := lessMerged(WorkRevset, mergedHeads)
+	if len(saved) > 0 {
+		heads := make([]string, len(saved))
+		for i, copy := range saved {
+			heads[i] = copy.Commit
+		}
+		unsaved = "(" + unsaved + ") ~ " + mergedAncestry(heads)
+	}
+	left, err := run(dir, jj, "log", "-R", dir, "--ignore-working-copy", "-r", unsaved, "--no-graph", "-T", `commit_id ++ "\n"`)
+	if err != nil {
+		return nil, err
+	}
+	if commits := OutputLines(left); len(commits) > 0 {
+		return nil, fmt.Errorf("no working copy reaches %s, which origin does not hold, so no saved ref carries it: push it, or put a working copy on it, then save again", fewCommits(commits))
+	}
+	return saved, nil
+}
+
+// RestoreSaved puts the working copy dir of issue back on the work a save pushed for it
+// (SavedRef), fetched from origin with the git credential of the environment run runs in, and
+// deletes that branch once the copy stands on it. It answers whether the copy had saved work. A
+// copy that already stands on its saved work only has the branch deleted. A copy that holds work
+// of its own is refused naming the branch, which stays on origin. The branch is fetched, tracked
+// and deleted through jj alone: a tracked bookmark's commit is mutable where an untracked remote
+// bookmark's is not, and jj's own push of the deletion leaves no git-side ref deletion for an
+// import to abandon the working copy over.
+func RestoreSaved(run func(dir string, args ...string) (string, error), jj, git, dir, issue string) (bool, error) {
+	name, key := filepath.Base(dir), strings.ToLower(issue)
+	if name != key && !strings.HasPrefix(name, key+".") {
+		return false, fmt.Errorf("the working copy %s is not one of the issue %s's", dir, issue)
+	}
+	ref := SavedRef(issue, name)
+	gitDir, err := run(dir, jj, "git", "root", "-R", dir)
+	if err != nil {
+		return false, err
+	}
+	listed, err := run(dir, git, "--git-dir="+gitDir, "ls-remote", "origin", ref)
+	if err != nil {
+		return false, err
+	}
+	commit, _, _ := strings.Cut(listed, "\t")
+	if commit == "" {
+		return false, nil
+	}
+	if !commitID.MatchString(commit) {
+		return false, fmt.Errorf("origin answered %q for %s, not a commit id", listed, ref)
+	}
+	if _, err := run(dir, jj, "log", "-R", dir, "-r", "@", "--no-graph", "-T", "commit_id"); err != nil {
+		return false, err
+	}
+	back, err := run(dir, jj, "log", "-R", dir, "--ignore-working-copy", "-r", "present(commit_id("+commit+")) & ::@", "--no-graph", "-T", "commit_id")
+	if err != nil {
+		return false, err
+	}
+	bookmark := strings.TrimPrefix(ref, "refs/heads/")
+	if _, err := run(dir, jj, "git", "fetch", "-R", dir, "--remote", "origin", "--branch", "exact:"+bookmark); err != nil {
+		return false, err
+	}
+	if _, err := run(dir, jj, "bookmark", "track", "-R", dir, bookmark+"@origin"); err != nil {
+		return false, err
+	}
+	if back == "" {
+		own, err := run(dir, jj, "log", "-R", dir, "--ignore-working-copy", "-r", copyWorkRevset, "--no-graph", "-T", `commit_id ++ "\n"`)
+		if err != nil {
+			return false, err
+		}
+		if commits := OutputLines(own); len(commits) > 0 {
+			return false, fmt.Errorf("the working copy %s holds %s of its own, so its saved work on the branch %s of origin (commit %s) was not put back: restore it by hand with `jj new %s`, then delete the branch with `jj bookmark delete %s` and `jj git push --bookmark %s`",
+				dir, fewCommits(commits), bookmark, commit, commit, bookmark, bookmark)
+		}
+		if _, err := run(dir, jj, "edit", "-R", dir, "commit_id("+commit+")"); err != nil {
+			return false, err
+		}
+	}
+	if _, err := run(dir, jj, "bookmark", "delete", "-R", dir, bookmark); err != nil {
+		return false, err
+	}
+	if _, err := run(dir, jj, "git", "push", "-R", dir, "--remote", "origin", "--bookmark", bookmark); err != nil {
+		return false, err
+	}
+	return true, nil
+}

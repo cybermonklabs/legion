@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -544,7 +543,7 @@ func earlierReleasePromotes(t *testing.T, pool *pgxpool.Pool, admission *Admissi
 		if err != nil {
 			return err
 		}
-		if err := admission.startMidPhaseMembers(ctx, tx, root, issues, nil, false, fixedNow); err != nil {
+		if err := admission.startMidPhaseMembers(ctx, tx, root, issues, nil, false, fixedNow, ""); err != nil {
 			return err
 		}
 		if err := admission.reenterStrandedChildren(ctx, tx, root, issues); err != nil {
@@ -588,99 +587,3 @@ func slotChanges(t *testing.T, pool *pgxpool.Pool) []slotChange {
 	return changes
 }
 
-// A root moved to backlog and back to todo while its project is paused comes back with its tree's
-// slots and wait marks of the generation before still standing, since a paused pass releases
-// nothing and the re-admission ends the linger that release reads. The re-admission frees them
-// all, each slot with its state event from its index to null, as a daemon with a workflow queues
-// it, so after the resume the root's promotion opens its tree and brings its members back. Kept,
-// the root's own slot would read as a promotion, and the pass would clear the mark as one an
-// earlier release left and strand the members; a member's slot would fill the cap of one, so the
-// root would never be promoted.
-func TestReadmittedMembersOfARootMovedOutAndBackDuringAPauseComeBackAfterTheResume(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name string
-		// before is how the running tree stands when the pause comes.
-		before func(t *testing.T, pool *pgxpool.Pool, admission *Admission)
-		// after is what follows the resume until the members come back.
-		after func(t *testing.T, pool *pgxpool.Pool, admission *Admission)
-	}{
-		{
-			name: "the root holds its slot and a member's was given back for a wait",
-			before: func(t *testing.T, pool *pgxpool.Pool, _ *Admission) {
-				takeSlot(t, pool, rmImplementing)
-				releaseForWait(t, pool, rmImplementing)
-			},
-			after: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-				if holdsSlot(t, pool, rmRoot) || !slices.Contains(waitingLine(t, pool, testProject, nil), rmRoot) {
-					t.Fatalf("after the resume %s holds a slot or stands outside the line (%v, slots %#v), want it waiting behind %s",
-						rmRoot, waitingLine(t, pool, testProject, nil), slots(t, pool), rmActive)
-				}
-				registerApprovedSpec(t, pool, admission, "root-gate")
-			},
-		},
-		{
-			name: "a member holds the cap's one slot and the root's was given back for a wait",
-			before: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-				apply(t, pool, admission, "active-backlog", intake.DispatchIssue{Key: rmActive, ResolvedRepo: "acme/widgets", Seq: 2,
-					Type: "issue.updated", Status: "backlog", Title: rmActive, Rank: "A", HandedOver: handed}, admission.engine)
-				releaseForWait(t, pool, rmRoot)
-				takeSlot(t, pool, rmImplementing)
-			},
-			after: func(t *testing.T, pool *pgxpool.Pool, _ *Admission) {
-				if !holdsSlot(t, pool, rmRoot) {
-					t.Fatalf("after the resume the slots = %#v, want %s promoted onto the cap's one slot", slots(t, pool), rmRoot)
-				}
-			},
-		},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			admission, lines := readmittedAdmission(t, 1)
-			runningTree(t, pool, false)
-			row.before(t, pool, admission)
-			pause := pauseTestProject(t, pool, fixedNow)
-			apply(t, pool, admission, "root-backlog", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-				Status: "backlog", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
-			var freed []slotChange
-			for _, slot := range slots(t, pool) {
-				if slot.Issue == rmRoot || slices.Contains(rmMembers, slot.Issue) {
-					freed = append(freed, slotChange{issue: slot.Issue, from: strconv.Itoa(slot.Index), to: "null"})
-				}
-			}
-			if len(freed) == 0 {
-				t.Fatalf("the tree holds no slot as its root comes back (%#v), want the slot of the generation before: the case's premise", slots(t, pool))
-			}
-			// The re-admission's fact writes through a record store whose state events are on, as
-			// a daemon with a workflow runs it (publishingStore). The facts around it write with
-			// the events off, since a state event cannot name the fixture's LEGION-ACTIVE, which is
-			// no issue key.
-			unpublished := admission.store
-			admission.store = publishingStore()
-			apply(t, pool, admission, "root-todo", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
-				Status: "todo", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
-			admission.store = unpublished
-			if got := slotChanges(t, pool); !reflect.DeepEqual(got, freed) {
-				t.Fatalf("the re-admission during the pause queued the slot changes %+v, want %+v: one for each slot of the tree it frees, from its index to null",
-					got, freed)
-			}
-			if got := issue(t, pool, rmRoot); got.Generation != 2 || got.Phase != phase.Admitted || !got.MembersOwed {
-				t.Fatalf("the root re-admitted during the pause = %#v, want generation 2 at admitted with its members owed their return", got)
-			}
-			for _, key := range append([]string{rmRoot}, rmMembers...) {
-				if holdsSlot(t, pool, key) {
-					t.Fatalf("the slots after the re-admission during the pause = %#v, want none held by %s: its tree's slots of the generation before are given back",
-						slots(t, pool), key)
-				}
-				if got := issue(t, pool, key); got.ReleasedForWaitAt != nil {
-					t.Fatalf("%s after its tree's re-admission during the pause = %#v, want no mark of a slot released for a wait", key, got)
-				}
-			}
-
-			endTestPause(t, pool, pause, fixedNow)
-			applyFact(t, pool, admission, "resumed", intake.ProjectResumed{})
-			row.after(t, pool, admission)
-			assertMembersBack(t, pool, admission, lines)
-		})
-	}
-}

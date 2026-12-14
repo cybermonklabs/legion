@@ -2190,6 +2190,11 @@ type IssueWorkspaceCheck struct {
 	// that carries it (DisallowUnknownFields), so a rollback waits for such rows to run
 	// (docs/kubernetes.md, "Rolling back the release that reads every head of a held pod").
 	AllHeads bool `json:"allHeads,omitempty"`
+	// Save is the save a move to backlog owes (workflow's pauseForBacklog): a live role's shim
+	// pushes each working copy's unsaved work to origin (runtime.WorkspaceSaver), and the claim it
+	// saves through is chosen when the row runs, so the row names no role. A release before this
+	// field refuses a row that carries it (DisallowUnknownFields).
+	Save bool `json:"save,omitempty"`
 }
 
 // LeftPodClose is whether the check is the first act of a left pod's close (CloseRoles, or Close
@@ -4177,8 +4182,11 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("issue suspension requires its tree and both workflow generations")
 		}
 	case IssueWorkspaceCheck:
-		if value.Tree == "" || value.Generation == 0 || value.TreeGeneration == 0 || (value.Role == "") != value.Launcher {
-			return fmt.Errorf("a release's workspace check requires its tree, both workflow generations and the role whose shim reads the workspace, and names no role where the pod's launcher reads it")
+		if value.Tree == "" || value.Generation == 0 || value.TreeGeneration == 0 || (value.Role == "") != (value.Launcher || value.Save) {
+			return fmt.Errorf("a release's workspace check requires its tree, both workflow generations and the role whose shim reads the workspace, and names no role where the pod's launcher reads it or where it is a backlog's save")
+		}
+		if value.Save && (value.Launcher || value.AllHeads || value.LeftPodClose()) {
+			return fmt.Errorf("a backlog's save is read by a live role's shim alone, and is no release's or close's check")
 		}
 		if value.Launcher && len(value.CloseRoles) > 0 {
 			return fmt.Errorf("a workspace check the pod's launcher reads stops no role, so it names no close roles")
@@ -5057,7 +5065,12 @@ var validNoticeKinds = []NoticeKind{
 	WorkspaceNoReaderNotice,
 	HookPromptUndeliveredNotice, BranchRefusedNotice,
 	OwnerStepNotice, BaseMergedNotice, TaskJoinFailedNotice,
+	BacklogSaveFailedNotice,
 }
+
+// BacklogSaveFailedNotice tells the owner of an issue a move to backlog paused that its work could
+// not be saved to origin, so its pod and its slot stay (workflow's backlogSaveFailed).
+const BacklogSaveFailedNotice NoticeKind = "backlog-save-failed"
 
 // PRMergedIntoBaseNotice is the architect's notice of a merge into a non-default branch
 // recorded as the head of another issue's pull request in the same project and repository

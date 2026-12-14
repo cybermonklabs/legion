@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -65,6 +67,9 @@ import (
 func (r *outbox) checkIssueWorkspace(ctx context.Context, row record.OutboxRow, payload record.IssueWorkspaceCheck) error {
 	if r.supervisor == nil {
 		return errors.New("issue workspace check executor has no claim supervisor")
+	}
+	if payload.Save {
+		return r.saveIssueWorkspace(ctx, row, payload)
 	}
 	if _, ok := r.supervisor.deps.Runtime.(runtime.IssueReleaser); !ok {
 		// A runtime with no shared issue resources has no pod to release, so nothing to read.
@@ -1106,4 +1111,72 @@ func keptNotice(issue string, claims store.ClaimStates, work runtime.WorkspaceWo
 		found = append(found, "Because the read failed, the daemon also reads the workspace again after an hour.")
 	}
 	return strings.Join(found, " ")
+}
+
+// saveIssueWorkspace is the save a move to backlog owes (record.IssueWorkspaceCheck.Save), made
+// while the issue's roles still run, since only a role's shim pushes with its credential. A save
+// that succeeds applies intake.BacklogSaved, which stops the claims and releases the pod; one that
+// fails applies intake.BacklogSaveFailed, which shows why and tells the owner once, and the row
+// runs again at the outbox's retry. A pause that is gone, already saved or of another generation
+// finishes the row without acting.
+func (r *outbox) saveIssueWorkspace(ctx context.Context, row record.OutboxRow, payload record.IssueWorkspaceCheck) error {
+	issue, err := r.issue(ctx, row.Issue)
+	if err != nil {
+		return err
+	}
+	if !issue.SavingForBacklog() || issue.Generation != payload.Generation {
+		r.log.Info("outbox backlog save finished without acting: the pause is gone or saved", "row", row.ID, "issue", row.Issue)
+		return nil
+	}
+	saved, failed := r.saveWorkspace(ctx, issue)
+	if failed != nil {
+		failure := readError(failed)
+		if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("backlog-save-failed:%d:%d", row.ID, r.now().UnixNano()),
+			intake.BacklogSaveFailed{Issue: row.Issue, Generation: payload.Generation, Failure: failure}, r.handlers...); err != nil {
+			return err
+		}
+		return fmt.Errorf("save the work of %s for its backlog: %s", row.Issue, failure)
+	}
+	r.log.Info("outbox: the backlog save pushed each working copy's unsaved work", "issue", row.Issue, "pod", saved.PodUID, "saved", saved.Copies)
+	_, err = intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("backlog-saved:%d", row.ID),
+		intake.BacklogSaved{Issue: row.Issue, Generation: payload.Generation, Pushed: len(saved.Copies) > 0}, r.handlers...)
+	return err
+}
+
+// saveWorkspace pushes issue's unsaved work through the shim of each of its claims whose process
+// runs, but the reviewer's, until one saves. A runtime whose workspace outlives every stop saves
+// nothing, and so does a runtime that holds no pod for the issue: no disk is left to lose.
+func (r *outbox) saveWorkspace(ctx context.Context, issue record.Issue) (runtime.SavedWork, error) {
+	saver, ok := r.supervisor.deps.Runtime.(runtime.WorkspaceSaver)
+	if !ok {
+		return runtime.SavedWork{}, nil
+	}
+	if pods, ok := r.supervisor.deps.Runtime.(runtime.IssuePodReader); ok {
+		if pod, read := pods.IssuePod(issue.Key); read && pod == "" {
+			return runtime.SavedWork{}, nil
+		}
+	}
+	var tokens []claim.Token
+	for _, m := range r.supervisor.supervised() {
+		if c := m.Published(); c.Issue == issue.Key && c.Locator != nil && c.Role != claim.RoleReviewer {
+			tokens = append(tokens, c.Token)
+		}
+	}
+	if len(tokens) == 0 {
+		return runtime.SavedWork{}, fmt.Errorf("no role process runs in the pod of %s, so no shim can push its work; move it to todo so its roles run, then to backlog again", issue.Key)
+	}
+	heads, err := r.trees.MergedHeads(ctx, r.project, issue.Key)
+	if err != nil {
+		return runtime.SavedWork{}, fmt.Errorf("read the merged heads of %s: %w", issue.Key, err)
+	}
+	slices.Sort(tokens)
+	var failures []string
+	for _, token := range tokens {
+		saved, err := saver.SaveWorkspaceWork(ctx, issue.Key, token, heads)
+		if err == nil {
+			return saved, nil
+		}
+		failures = append(failures, err.Error())
+	}
+	return runtime.SavedWork{}, errors.New(strings.Join(failures, "; "))
 }

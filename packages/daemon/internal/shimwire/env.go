@@ -2,6 +2,11 @@ package shimwire
 
 import "strings"
 
+// RestoreSavedWorkEnv is set to "1" on the launch of a role whose issue a move to backlog saved and
+// a todo brought back at the same generation: the role's shim then puts each working copy it adopts
+// back on its saved work (workspace.RestoreSaved) before the adoption.
+const RestoreSavedWorkEnv = "LEGION_RESTORE_SAVED_WORK"
+
 // EnvValue is name's value in env, the last entry naming it, as it does for a process started with
 // env; "" where none does. An entry names name only by its whole `NAME=` prefix.
 func EnvValue(env []string, name string) string {

@@ -55,3 +55,24 @@ func AnswerWorkspaceWork(request WorkspaceWork, read func() (head string, change
 	result.Commits = work[:min(len(work), MaxWorkspaceWorkCommits)]
 	return result, nil
 }
+
+// AnswerWorkspaceSave is a role's shim's answer to a `workspace-work` request that asks for the
+// save (WorkspaceWork.Save), as AnswerWorkspaceWork answers a read: save pushes the work and
+// answers the working copy's commit and the refs it pushed, and its error is the refusal.
+func AnswerWorkspaceSave(request WorkspaceWork, save func() (head string, saved []SavedRef, err error)) (result WorkspaceWorkResult, refused error) {
+	result = WorkspaceWorkResult{ID: request.ID, OK: true}
+	if err := request.Validate(); err != nil {
+		if request.ID == "" {
+			return WorkspaceWorkResult{}, err
+		}
+		result.OK, result.Error = false, CutAnswerError(err.Error())
+		return result, nil
+	}
+	head, saved, err := save()
+	if err != nil {
+		result.OK, result.Error = false, CutAnswerError(err.Error())
+		return result, nil
+	}
+	result.Head, result.Save, result.Saved = head, true, saved
+	return result, nil
+}

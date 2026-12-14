@@ -361,6 +361,11 @@ type shim struct {
 	warmedDirs map[string]bool
 	warmsOver  bool
 
+	// restoredCopies is each working copy restoreSaved has settled in this process, under
+	// restoreMu, which also keeps two adoptions from restoring at once.
+	restoreMu      sync.Mutex
+	restoredCopies map[string]bool
+
 	once sync.Once
 	code int
 	err  error

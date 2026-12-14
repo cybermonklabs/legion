@@ -383,7 +383,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		if err != nil {
 			return runtime.SpawnSpec{}, fmt.Errorf("the repository of %s: %w", c.Token, err)
 		}
-		spec.Repository, spec.DefaultBranch, corrected = read.Repo, read.DefaultBranch, read.Corrected
+		spec.Repository, spec.DefaultBranch, corrected, spec.RestoreSavedWork = read.Repo, read.DefaultBranch, read.Corrected, read.RestoreSavedWork
 	}
 	repositoryRole, err := s.repositoryRole(ctx, c, spec.Repository, spec.DefaultBranch)
 	if err != nil {
@@ -1067,13 +1067,15 @@ type LeftPullRequest struct {
 
 // launchRepository is what one read of an issue's record tells a launch of its claims
 // (workflowRuntime.issueLaunchRepository): the repository it works, that repository's default
-// branch, and the correction of its repository the record holds, nil for an issue no correction
-// has reached. The three are one value because one row answers all three and a launch names
-// them together (specs.repository, workerSpawnSpec).
+// branch, the correction of its repository the record holds, nil for an issue no correction
+// has reached, and whether a move to backlog saved work of the issue's current generation, which
+// the launch's shim restores (runtime.SpawnSpec.RestoreSavedWork). They are one value because one
+// row answers them all and a launch names them together (specs.repository, workerSpawnSpec).
 type launchRepository struct {
-	Repo          ghrepo.Repository
-	DefaultBranch string
-	Corrected     *RepositoryCorrection
+	Repo             ghrepo.Repository
+	DefaultBranch    string
+	Corrected        *RepositoryCorrection
+	RestoreSavedWork bool
 }
 
 // RepositoriesClause tells an agent how far its GitHub token reaches, as a clause that ends in a

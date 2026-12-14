@@ -21,6 +21,10 @@ import (
 // shimwire.MaxWorkspaceWorkCommits work commits listed and all of them counted). A request that
 // names no id to answer is logged and dropped.
 func (s *shim) workspaceWork(request shimwire.WorkspaceWork) {
+	if request.Save {
+		s.saveWorkspaceWork(request)
+		return
+	}
 	result, refused := shimwire.AnswerWorkspaceWork(request, func() (string, bool, []string, error) {
 		return s.readWorkspaceWork(request)
 	})

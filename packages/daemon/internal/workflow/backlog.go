@@ -1,0 +1,127 @@
+package workflow
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+// A move to backlog of an issue in the workflow pauses it (R36): it keeps its generation, plan,
+// tasks, steps and claims. Its work is saved to origin first (record.IssueWorkspaceCheck.Save),
+// through a live role's shim, while its agents still run, since a shim lives only as long as its
+// agent. Once the save succeeds (backlogSaved) its claims stop with their sessions kept, its pod
+// goes and its slot returns (record.SlotRule.KeepsSlot). A save that fails keeps the pod and the
+// slot, records why (record.BacklogPause.SaveFailure), tells the owner once (backlogSaveFailed) and
+// runs again at the outbox's retry. A todo before the save succeeds ends the pause, since nothing
+// stopped; a todo after it puts the issue in the waiting line (record.LineReturnedFromBacklog),
+// whose promotion starts each claim on its session where it stopped (ResumeFromBacklog, admit's
+// returnFromBacklog). A root's pause stops its own agents alone: its children keep their statuses.
+
+// pauseForBacklog is the move to backlog of issue, in the workflow, by by.
+func (e *Engine) pauseForBacklog(ctx context.Context, tx pgx.Tx, issue record.Issue, by string) error {
+	e.logOnCommit(ctx, "workflow: a move to backlog pauses the issue; its work is saved before its agents stop",
+		"issue", issue.Key, "generation", issue.Generation, "by", by)
+	if err := e.store.PauseForBacklog(ctx, tx, issue.Key, e.now()); err != nil {
+		return err
+	}
+	root, err := e.store.Issue(ctx, tx, issue.Tree)
+	if err != nil {
+		return err
+	}
+	if root == nil {
+		return fmt.Errorf("pause %s for backlog: tree root %s is not recorded", issue.Key, issue.Tree)
+	}
+	if err := e.enqueue(ctx, tx, issue.Key, record.IssueWorkspaceCheck{Tree: issue.Tree, Generation: issue.Generation,
+		TreeGeneration: root.TreeRun(), Save: true}); err != nil {
+		return err
+	}
+	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+		return nil
+	}
+	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "child-status", Role: claim.RoleArchitect,
+		Reason: fmt.Sprintf("%s is backlog: %s paused it. Its work is saved to origin and its agents stop; a todo brings it back where it stands", issue.Key, by)})
+}
+
+// backlogSaved is the save of a pause made: the pause records it, every claim of the issue stops
+// with its session kept, and the issue's pod goes. A fact of a pause that is gone, already saved
+// or of another generation changes nothing.
+func (e *Engine) backlogSaved(ctx context.Context, tx pgx.Tx, fact intake.BacklogSaved) (intake.Result, error) {
+	issue, err := e.store.Issue(ctx, tx, fact.Issue)
+	if err != nil || issue == nil || !issue.SavingForBacklog() || issue.Generation != fact.Generation {
+		return intake.Result{}, err
+	}
+	if err := e.store.BacklogSaved(ctx, tx, issue.Key, issue.Generation, fact.Pushed, e.now()); err != nil {
+		return intake.Result{}, err
+	}
+	root, err := e.store.Issue(ctx, tx, issue.Tree)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if root == nil {
+		return intake.Result{}, fmt.Errorf("stop %s for its backlog: tree root %s is not recorded", issue.Key, issue.Tree)
+	}
+	e.logOnCommit(ctx, "workflow: the backlog save of the issue is made; its agents stop and its pod goes",
+		"issue", issue.Key, "generation", issue.Generation, "pushed", fact.Pushed)
+	if err := e.everyClaim(ctx, tx, *issue, "suspend", fmt.Sprintf("%s is backlog", issue.Key)); err != nil {
+		return intake.Result{}, err
+	}
+	return intake.Result{}, e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{Tree: issue.Tree, Generation: issue.Generation,
+		TreeGeneration: root.TreeRun()})
+}
+
+// backlogSaveFailed records why the save of a pause failed, and tells the issue's owner at the
+// first failure: the pod and the slot stay until a save succeeds.
+func (e *Engine) backlogSaveFailed(ctx context.Context, tx pgx.Tx, fact intake.BacklogSaveFailed) (intake.Result, error) {
+	issue, err := e.store.Issue(ctx, tx, fact.Issue)
+	if err != nil || issue == nil || !issue.SavingForBacklog() || issue.Generation != fact.Generation {
+		return intake.Result{}, err
+	}
+	first, err := e.store.BacklogSaveFailed(ctx, tx, issue.Key, fact.Failure)
+	if err != nil || !first {
+		return intake.Result{}, err
+	}
+	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.BacklogSaveFailedNotice, Role: claim.RoleArchitect,
+		Reason: fmt.Sprintf("%s is backlog, and its work could not be saved to origin: %s. Its pod and its slot stay, and the daemon tries the save again. "+
+			"Push the work it names, or ask a person to move %s to todo", issue.Key, fact.Failure, issue.Key)})
+}
+
+// returnFromBacklog is a todo on a paused issue. A pause whose save has not succeeded ends here:
+// nothing of the issue stopped. A saved pause waits in the line for a slot (record.Waiting).
+func (e *Engine) returnFromBacklog(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	if !issue.SavingForBacklog() {
+		e.logOnCommit(ctx, "workflow: a todo brings the paused issue back; it waits for a slot", "issue", issue.Key)
+		return nil
+	}
+	e.logOnCommit(ctx, "workflow: a todo ends the pause of the issue before its save; nothing of it stopped", "issue", issue.Key)
+	return e.store.EndBacklogPause(ctx, tx, issue.Key)
+}
+
+// ResumeFromBacklog is the promotion of a paused issue a todo brought back: the pause ends, and
+// the issue takes the status of where it stands again. The caller starts its claims.
+func (e *Engine) ResumeFromBacklog(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.Issue, error) {
+	if err := e.store.EndBacklogPause(ctx, tx, issue.Key); err != nil {
+		return issue, err
+	}
+	status, observed := cmp.Or(PhaseStatus(record.StandsAt(issue)), "in_progress"), issue.Status
+	issue.Backlog, issue.Status = nil, status
+	if err := e.WriteIssue(ctx, tx, issue); err != nil {
+		return issue, err
+	}
+	e.logOnCommit(ctx, "workflow: the paused issue takes a slot again; its claims resume where they stopped",
+		"issue", issue.Key, "generation", issue.Generation, "status", status)
+	return issue, e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(status, observed, ""))
+}
+
+// backlogRefused is the notice that sets back a session's backlog on an issue: only a person or the
+// project controller pauses work.
+func backlogRefused(issue record.Issue, session string) record.Notice {
+	return record.Notice{Kind: "status-reasserted", Role: claim.RoleArchitect,
+		Reason: fmt.Sprintf("session %s set %s to backlog, and the daemon set it back to %s: only a person or the project controller pauses work by moving an issue to backlog, so ask one of them",
+			session, issue.Key, issue.Status)}
+}

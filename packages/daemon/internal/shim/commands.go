@@ -219,6 +219,9 @@ func (s *shim) runAdoption(request shimwire.AdoptWorkingCopy) error {
 	if err != nil {
 		return err
 	}
+	if err := s.restoreSaved(opened, dir); err != nil {
+		return err
+	}
 	run := func(stdin []byte, args ...string) (string, error) { return opened.runIn(dir, stdin, args...) }
 	described, err := run(nil, describedArgs(jj, dir)...)
 	if err != nil {

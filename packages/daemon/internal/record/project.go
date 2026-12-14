@@ -755,6 +755,12 @@ const (
 	// while the wait lasts the entry says what it waits on (Waits) and the promotion passes over
 	// it, as it passes over every candidate that waits on an issue.
 	LineWaitingOnIssue
+	// LineReturnedFromBacklog is an issue a move to backlog paused, whose save gave its row back,
+	// and that a todo brought back (Issue.ReturnsFromBacklog). Its promotion grants a row, ends
+	// the pause and starts each of its claims on its session where it stopped (admit's
+	// startMidPhaseMembers for that one member). Its word on the wire is `returning`: it is work
+	// that came back, and a reader acts on it as on any such work.
+	LineReturnedFromBacklog
 )
 
 // String is the word the wire carries for this kind (api.WaitingLineView.Kind): `returning`,
@@ -765,7 +771,7 @@ const (
 // which is no word at all.
 func (k LineKind) String() string {
 	switch k {
-	case LineReturning:
+	case LineReturning, LineReturnedFromBacklog:
 		return "returning"
 	case LineAnswered:
 		return "answered"
@@ -1806,9 +1812,9 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		id    int64
 	}
 	var returned []timed
-	// The issues this first loop puts in the line as LineWaitingOnIssue, which the branches
-	// below skip so that the line carries each issue once: an issue released for a wait stands
-	// at admitted as often as not, where the first-phase branch would reach it again.
+	// The issues this first loop puts in the line as LineWaitingOnIssue or LineReturnedFromBacklog,
+	// which the branches below skip so that the line carries each issue once: such an issue can
+	// stand at admitted, where the first-phase branch would reach it again.
 	releasedForWait := make(map[string]struct{})
 	for _, issue := range issues {
 		if issue.Answered() {
@@ -1850,6 +1856,13 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		_, running := live[issue.Tree]
 		if !recorded || !facts.NeedsSlot(issue, root, running) {
 			hold(issue)
+			continue
+		}
+		// A paused issue a todo brought back holds no row: the save gave it back. Its work comes
+		// back at the moment of its pause.
+		if issue.ReturnsFromBacklog() {
+			releasedForWait[issue.Key] = struct{}{}
+			returned = append(returned, timed{entry: LineEntry{Issue: issue, Kind: LineReturnedFromBacklog}, at: issue.Backlog.At})
 			continue
 		}
 		// An issue the daemon has started that waits on another issue stands here as the waiting
