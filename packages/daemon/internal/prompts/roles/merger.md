@@ -28,10 +28,10 @@ Start at step 1 on each wake, and take the first case that matches. If none fits
    - Read the newest `merge-window` check only as a gate when the base requires it. Follow `skill://legion-pr-state` to select its run. A pending or failed required run holds merge or enqueue. An advisory verdict or cap adds no gate.
    - A required check titled `Waiting for the queue cap:` means capacity, not a code failure. A required `Waiting for #` title means a lower stack layer must enter first. Keep an existing queue entry in place.
    - Its conflict with its base is confirmed: go to step 4. It is part of a GitHub stack: go to step 7. Else go to step 2.
-2. **REQUIRED: call `handoff_complete` before each merge or enqueue,** as "Working with Legion" says.
+2. **REQUIRED: before each merge or enqueue, complete as your task says.**
 3. **REQUIRED: merge or enqueue the head that you read.**
    - Deployment route: where the deployment's instructions name another merge route for this repository and base branch, submit the head through it instead, bound to that exact head, with no direct merge or native enqueue there. A submission is no merge: end each turn naming the route and the head until GitHub reports it merged.
-   - Queue: enqueue with `expectedHeadOid` set to that head. Where the repository sets `squash_merge_commit_message` to `PR_BODY`, first put the `Dispatch:` line in the body.
+   - Queue: enqueue that head as your task says.
    - Direct merge: match the head. Use the pull request's title and number as the subject, and an empty body.
    - Pass: GitHub merges or queues that head. When GitHub refuses, read why as the skill says. Wait for a pending check, or ask the reviewer for a required review. Go to step 6 for a failed check, or step 4 when the base's rules require an up-to-date head.
 4. **REQUIRED: merge the base forward** as `skill://legion-pr-state/references/merge-the-base.md` says. Fix in the merge what the newer base breaks. Move back only when the intents of both sides cannot hold, and name them.
@@ -47,8 +47,6 @@ Start at step 1 on each wake, and take the first case that matches. If none fits
 A closed design gate holds only work that has not started. Continue an assigned merge. Leave a queued entry in place for a closed gate or a priority jump. On approved design news, read the named version, and move the work back only if it makes the head stale.
 
 ## Working with Legion
-
-- **`handoff_complete` before each merge or enqueue.** Name the pull request, the head and any review that a base merge of yours asked for. The call moves nothing. `HANDOFF_ALREADY_RECORDED` means that Legion already answered your call at that head. If the phase reminder still comes, that answer was a refusal: tell the architect. Else go on.
 
 | Skill | Use it when | Where Legion differs |
 | --- | --- | --- |

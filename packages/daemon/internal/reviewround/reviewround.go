@@ -20,6 +20,8 @@
 package reviewround
 
 import (
+	"bytes"
+	"encoding/json"
 	"strconv"
 	"strings"
 )
@@ -147,4 +149,68 @@ func IsHead(commit string) bool {
 		}
 	}
 	return true
+}
+
+// Entry is the entry the reviewer's two sentences name, as Split returns them: 0 for `none`, for
+// the one sentence of a review step's commit, and for anything Sentences does not write.
+func Entry(sentences string) int64 {
+	_, named, ok := strings.Cut(sentences, " "+EntryLabel+": ")
+	if !ok {
+		return 0
+	}
+	entry, err := strconv.ParseInt(strings.TrimSuffix(named, "."), 10, 64)
+	if err != nil || entry < 1 {
+		return 0
+	}
+	return entry
+}
+
+// footer is the Legion footer a reviewer ends a deciding review with, in the field order its
+// readers expect: intake reads session, head and entry off it (intake.PullRequestReview's
+// LegionSession, LegionHead and LegionEntry), and the entry is a JSON string of digits.
+type footer struct {
+	Session string `json:"session"`
+	Phase   string `json:"phase"`
+	Head    string `json:"head"`
+	Entry   string `json:"entry,omitempty"`
+}
+
+// Contract is the paragraph each task of the reviewer carries before its round's sentences
+// (supervise's Delivery.message): what decides a round, the order of a round it decides, and the
+// footer whose session and head decide it, filled in with session, the reviewer claim's session,
+// head, the head its process was launched at (a full commit or ""), and entry, its round's entry
+// (0 for none, which leaves the field out). A value it is not given stands as a placeholder that
+// the paragraph names. A role's own text can replace the reviewer's, so the daemon's task, not a
+// prompt, carries what the daemon reads.
+func Contract(session, head string, entry int64) string {
+	fill := footer{Session: session, Phase: "review", Head: head}
+	if session == "" {
+		fill.Session = "<session>"
+	}
+	if head == "" {
+		fill.Head = "<head>"
+	}
+	if entry > 0 {
+		fill.Entry = strconv.FormatInt(entry, 10)
+	}
+	var line bytes.Buffer
+	encoder := json.NewEncoder(&line)
+	encoder.SetEscapeHTML(false)
+	_ = encoder.Encode(fill)
+	read := "the head you read"
+	if head != "" {
+		read = "`" + head + "`"
+	}
+	text := "\n\nOnly an `APPROVE` or a `REQUEST_CHANGES` review decides your round: a `COMMENT` decides nothing. " +
+		"In a round you decide, write your `review` handoff with " + read + " as its head, then submit the review, then call `handoff_complete`. " +
+		"Where the pull request's head is no longer " + read + ", end the turn with none of the three. " +
+		"End the body of the review with this line, which tells Legion whose review it is and which head and round it decides: " +
+		"`<!-- legion: " + strings.TrimSpace(line.String()) + " -->`."
+	if session == "" {
+		text += " Put your session's id in place of `<session>`."
+	}
+	if head == "" {
+		text += " Put the full 40-character SHA of the head you read in place of `<head>`."
+	}
+	return text + " Where Legion starts your process again at another head, the line names that head."
 }

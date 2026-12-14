@@ -610,6 +610,13 @@ type sentences struct{ abandoned, ended bool }
 // its two closing sentences, which reviewround.Split finds, and the relaunch's record after its
 // sentence, so the process a head move started knows the head it reviews.
 //
+// Each task of a reviewer carries, before that head and its two closing sentences, the rules of a
+// deciding round and its Legion footer, filled in with the claim's session, that head and the
+// round's entry (reviewround.Contract). Each task of a merger in merging ends with its rules
+// before a merge (mergerContract). Each is the daemon's because a repository role file in
+// `mode: replace` takes the place of the role's own text, and the daemon reads what these rules
+// produce.
+//
 // One case still sends a stale note: the previous release's upsert carries no out_of_memory
 // column, so if an image rollback takes a marked task back again for another end, the row keeps
 // the mark, and a roll-forward sends the note for that end.
@@ -623,15 +630,23 @@ func (d Delivery) message(c Claim) (string, sentences) {
 		if !relaunch && !d.RoundNamed {
 			text += reviewround.Sentences("", 0)
 		}
+		var head string
 		if reviewround.IsHead(c.ReviewLaunchHead) {
-			recorded := "\n\n" + reviewround.LaunchHeadLabel + ": " + c.ReviewLaunchHead + "."
-			if relaunch {
-				text += recorded
-			} else {
-				body, footer, _ := reviewround.Split(text)
-				text = body + recorded + footer
-			}
+			head = c.ReviewLaunchHead
 		}
+		var recorded string
+		if head != "" {
+			recorded = "\n\n" + reviewround.LaunchHeadLabel + ": " + head + "."
+		}
+		if relaunch {
+			text += recorded
+		} else {
+			body, footer, _ := reviewround.Split(text)
+			text = body + reviewround.Contract(c.Session, head, reviewround.Entry(footer)) + recorded + footer
+		}
+	}
+	if c.Role == claim.RoleMerger && !relaunch && d.Phase == phase.Merging {
+		text += mergerContract(c.Issue)
 	}
 	again := !relaunch && c.sentAgain(d)
 	var prefix string
@@ -662,6 +677,15 @@ func (d Delivery) message(c Claim) (string, sentences) {
 		prefix += d.ProviderErrorNote + "\n\n"
 	}
 	return d.StartAt.note() + prefix + text, carried
+}
+
+// mergerContract is what each task of a merger in merging ends with (message): its completion
+// before each merge or enqueue, whose receipt the daemon keeps (record.MarkMergerCompletion), and
+// a merge bound to the head it read. issue is the key the `Dispatch:` line of a squash names.
+func mergerContract(issue string) string {
+	return "\n\nBefore each merge or enqueue, call `handoff_complete` with a summary that names the pull request, the head and any review that a base merge of yours asked for: the call moves nothing. " +
+		"`HANDOFF_ALREADY_RECORDED` means Legion already answered your call at that head: where the phase reminder still comes, that answer was a refusal, so tell your architect. " +
+		"Then merge or enqueue the head you read and no other. On GitHub's merge queue, enqueue with `expectedHeadOid` set to that head, and where the repository sets `squash_merge_commit_message` to `PR_BODY`, first put the line `Dispatch: " + issue + "` in the pull request's body."
 }
 
 // HashBootToken is the one hash a boot token is stored and looked up by. A launch mints the token

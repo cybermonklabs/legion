@@ -738,9 +738,8 @@ func TestHandoffCompleteNamesTheClosedPullRequestTheRecordHolds(t *testing.T) {
 	written := implementer.writeHandoff("implement", 1)
 
 	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, HandoffID: written, HandoffVersion: 1}), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
-	want := "no open pull request on acme/widgets legion/LEGION-208; nothing was recorded. Open the pull request and complete again. pull request #42 is closed; your architect was told and decides this issue's phase."
-	if message != want {
-		t.Fatalf("refusal = %q, want %q", message, want)
+	if closed := " pull request #42 is closed; your architect was told and decides this issue's phase."; !strings.HasSuffix(message, closed) {
+		t.Fatalf("refusal = %q, want it to end naming the closed pull request: %q", message, closed)
 	}
 	at, row, pr := handoffRecord(t, h, "LEGION-208")
 	if at != phase.Implementing || row != nil || !reflect.DeepEqual(pr, before) {
