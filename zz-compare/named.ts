@@ -326,11 +326,13 @@ function emptyItemChain(run: string, count: number, parse: (text: string) => MdN
   return nodes.length === 0;
 }
 
-/** The box's reading of difference (2) for its own read-back (spec v67, v70): each line of one or
- *  more markers directly under an item's words (`ownMarkerLines`), of any list marker kind, whose
- *  markers alone read as a chain of empty items (`emptyItemChain`), where CommonMark starts fewer
- *  items than the line holds markers. The box reads one empty item per marker, each holding the
- *  next; `started` counts the outer ones CommonMark already reads. */
+/** Difference (2)'s lines as GFM's own reading of the text shows them, for the comparison's named
+ *  difference, the editor's seed and the census's sampled lines: each line of one or more markers
+ *  directly under an item's first paragraph that starts on its marker line (`ownMarkerLines`), of
+ *  any list marker kind, whose markers alone read as a chain of empty items (`emptyItemChain`),
+ *  where CommonMark starts fewer items than the line holds markers; `started` counts the outer ones
+ *  CommonMark already reads. The box's own reading, which also reads the lines that only it puts
+ *  under an item's words, is `boxMarkerLines`. */
 export function markerLinesUnderWords(
   text: string,
   parse: (text: string) => MdNode
@@ -345,6 +347,70 @@ export function markerLinesUnderWords(
       ? [{ ...line, started }]
       : [];
   });
+}
+
+/** The lines that the box reads as difference (2)'s empty items, each holding the next (spec v93,
+ *  R7), each with how many items the box's reading started on it before it was read so. Such a
+ *  line holds only list markers and stands, at the same quote depth, directly under an item's
+ *  words as the box reads the text: it continues a paragraph that an item holds, on the item's
+ *  marker line or later, or it underlines that paragraph as a setext heading. Its markers alone
+ *  read as a chain of empty items (`emptyItemChain`), the reading starts fewer items on it than it
+ *  holds markers, and a blank line before it, which ends that paragraph, makes the reading start
+ *  one item at each of its markers; a line that this blank line turns into code is none. A line
+ *  that the reading already starts as all items stays so and takes no blank line. A blank line
+ *  changes how the lines after it read, never the lines before it, so the text is read again after
+ *  each one, from the next line down, until no line changes. */
+export function boxMarkerLines(text: string, parse: (text: string) => MdNode): ReadonlyMap<number, number> {
+  const lines = text.split("\n");
+  const found = new Map<number, number>();
+  const read = () => {
+    const box: string[] = [];
+    const sources: (number | undefined)[] = [];
+    for (const [index, line] of lines.entries()) {
+      if (found.has(index)) {
+        box.push(quotePrefix(line).trimEnd());
+        sources.push(undefined);
+      }
+      box.push(line);
+      sources.push(index);
+    }
+    const starts: number[] = [];
+    for (let at = 0, index = 0; index < box.length; at += box[index].length + 1, index++) starts.push(at);
+    const items: number[] = [];
+    const words: [start: number, end: number, heading: boolean][] = [];
+    const visit = (node: MdNode, parent: MdNode | undefined) => {
+      const start = node.position?.start.offset;
+      const end = node.position?.end?.offset;
+      if (node.type === "listItem" && start !== undefined) items.push(start);
+      if ((node.type === "paragraph" || node.type === "heading") && parent?.type === "listItem" && start !== undefined && end !== undefined)
+        words.push([start, end, node.type === "heading"]);
+      for (const child of node.children ?? []) visit(child, node);
+    };
+    visit(parse(box.join("\n")), undefined);
+    const startedOn = (line: number) => items.filter((at) => at >= starts[line] && at <= starts[line] + box[line].length).length;
+    return { box, sources, starts, startedOn, words };
+  };
+  let reading = read();
+  for (let line = 1; line < reading.box.length; line++) {
+    const { box, sources, starts, words } = reading;
+    const source = sources[line];
+    const run = markerRun.exec(box[line].slice(quotePrefix(box[line]).length))?.[1];
+    const above = box[line - 1];
+    if (source === undefined || run === undefined || above.slice(quotePrefix(above).length).trim() === "" || quoteDepth(above) !== quoteDepth(box[line]))
+      continue;
+    const last = starts[line] - 2 - (above.length - above.trimEnd().length);
+    if (!words.some(([start, end, heading]) => start <= last && (heading ? end > starts[line] : last < end))) continue;
+    const markers = run.split(/[ \t]+/).length;
+    const started = reading.startedOn(line);
+    if (started >= markers || !emptyItemChain(run, markers, parse)) continue;
+    found.set(source, started);
+    const next = read();
+    if (next.startedOn(line + 1) === markers) {
+      reading = next;
+      line++;
+    } else found.delete(source);
+  }
+  return found;
 }
 
 /** The first of `ownMarkersUnderWords`, undefined where the text holds none. */

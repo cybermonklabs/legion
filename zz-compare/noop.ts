@@ -18,7 +18,7 @@ import {
   serializeLeaves,
   tableWords,
 } from "./items.ts";
-import { blankBeforeMarkerOnlyLines, markerLinesUnderWords } from "./named.ts";
+import { boxMarkerLines } from "./named.ts";
 
 /** Stable ids for the PR's no-change counts: Tab with no item to sink, Shift+Tab with no item
  *  to lift, and a plain move that the box's read-back refuses. */
@@ -664,10 +664,11 @@ function runsOf(items: readonly ListItem[], roots: readonly number[]): number[][
 }
 
 /** Difference (2)'s reading text and the source line behind each of its lines: a blank line
- *  goes before each line of one or more markers under an item's words (spec v67), which then
- *  reads as nested empty items. Inserted blank lines have no source. The plain move never writes
- *  them, and read-back inserts them afresh on its result, so both sides use the box's reading.
- *  `ownLines` maps each such source line to how many of its outer items CommonMark already reads. */
+ *  goes before each line that the box reads as empty items under an item's words
+ *  (`boxMarkerLines`), which CommonMark then reads as those items. Inserted blank lines have no
+ *  source. The plain move never writes them, and read-back inserts them afresh on its result, so
+ *  both sides use the box's reading. `ownLines` maps each such source line to how many items the
+ *  box's reading started on it before its blank line. */
 interface BoxText {
   readonly text: string;
   readonly sourceLines: readonly (number | undefined)[];
@@ -704,53 +705,25 @@ interface BoxReading extends BoxText {
 }
 
 function boxTextOf(text: string, parse: (text: string) => MdNode): BoxText {
-  const starts = lineStarts(text);
-  const build = (ownLines: ReadonlyMap<number, number>): BoxText => {
-    const out: string[] = [];
-    const lineIn: number[] = [];
-    const sourceLines: (number | undefined)[] = [];
-    for (const [index, line] of text.split("\n").entries()) {
-      if (ownLines.has(index)) {
-        out.push(indentOf(line).lead.trimEnd());
-        sourceLines.push(undefined);
-      }
-      lineIn.push(out.length);
-      out.push(line);
-      sourceLines.push(index);
-    }
-    return { lineIn, ownLines, sourceLines, text: out.join("\n") };
-  };
-  const candidates = new Map(markerLinesUnderWords(text, parse).map((line) => [lineOf(starts, line.from), line.started]));
-  if (candidates.size === 0) return build(candidates);
-  const spaced = blankBeforeMarkerOnlyLines(text, parse).split("\n");
-  const boundaries = new Map<number, number>();
-  let at = 0;
+  const ownLines = boxMarkerLines(text, parse);
+  const out: string[] = [];
+  const lineIn: number[] = [];
+  const sourceLines: (number | undefined)[] = [];
   for (const [index, line] of text.split("\n").entries()) {
-    if (spaced[at] !== line) {
-      const started = candidates.get(index);
-      if (started !== undefined) boundaries.set(index, started);
-      at++;
+    if (ownLines.has(index)) {
+      out.push(indentOf(line).lead.trimEnd());
+      sourceLines.push(undefined);
     }
-    at++;
+    lineIn.push(out.length);
+    out.push(line);
+    sourceLines.push(index);
   }
-  const box = build(boundaries);
-  const tree = parse(box.text);
-  const items = listItemsOf(box.text, tree);
-  const opening = new Map([...boundaries].filter(([line, started]) => items.filter((item) => item.startLine === box.lineIn[line]).length > started));
-  const opened = opening.size === boundaries.size ? box : build(opening);
-  const openedStarts = lineStarts(opened.text);
-  const paragraphEnds = new Set<number>();
-  const visit = (node: MdNode) => {
-    if (node.type === "paragraph") {
-      const end = node.position?.end?.offset;
-      const source = end === undefined ? undefined : opened.sourceLines[lineOf(openedStarts, Math.max(0, end - 1))];
-      if (source !== undefined) paragraphEnds.add(source);
-    }
-    for (const child of node.children ?? []) visit(child);
-  };
-  visit(opened === box ? tree : parse(opened.text));
-  // Separators between ordinary empty items do not make them new difference-(2) items.
-  return { ...opened, ownLines: new Map([...opening].filter(([line]) => paragraphEnds.has(line - 1))) };
+  return { lineIn, ownLines, sourceLines, text: out.join("\n") };
+}
+
+/** The text as the box reads it (`BoxText`), for the fixtures' own reading of the box. */
+export function boxReadingText(text: string, parse: (text: string) => MdNode): string {
+  return boxTextOf(text, parse).text;
 }
 
 function boxReadingOf(text: string, parse: (text: string) => MdNode): BoxReading {
@@ -2081,7 +2054,8 @@ function plainMoveFor(
     const ownWordless = /^(?:[ \t]+(?:[-+*]|\d{1,9}[.)]))*[ \t]*$/.test(originalLines[item.startLine].slice(reading.items[index].markerIndex + item.token.length));
     const holdsList = ownWordless && content[0]?.type !== "paragraph" && content.some((block) => block.type === "list") && last &&
       source !== undefined && reading.ownLines.has(source);
-    const holdsBlocks = markerOnly && content.length > 0 && lineOf(lineStarts(reading.text), Math.max(0, offset)) === item.startLine;
+    const onMarkerLine = lineOf(lineStarts(reading.text), Math.max(0, offset)) === item.startLine;
+    const holdsBlocks = markerOnly && content.length > 0 && onMarkerLine;
     if (holdsBlocks && !holdsList) {
       const { column, lead, token } = newItemStart(lines, items, item);
       const keptLine = `${lead}${" ".repeat(column)}${token} `;
@@ -2090,6 +2064,19 @@ function plainMoveFor(
       newItemEnd = keptLine.length;
       splitEmpty = true;
       moveLaterLines(lines, literalLines, item.startLine + 1, item.endLine, lead, column + item.width, column + token.length + 1, moved);
+    } else if (!markerOnly && ownWordless && onMarkerLine && !holdsList && items.some((each) => each.parent === index && each.startLine === item.startLine)) {
+      // The outer item of a line of empty items, its own chain after its marker: an empty item that
+      // holds blocks, which O3 splits. The new item takes the marker line's first marker, and the
+      // split item, its number counted on, keeps the chain on the next line, the caret before it.
+      const { column, lead, token } = newItemStart(lines, items, item);
+      const markerEnd = reading.items[index].markerIndex + item.token.length;
+      const chain = originalLines[item.startLine].slice(markerEnd);
+      const keptLine = `${lead}${" ".repeat(column)}${token}${chain}`;
+      lines[item.startLine] = `${originalLines[item.startLine].slice(0, markerEnd)} \n${keptLine}`;
+      moved.add(item.startLine);
+      newItemEnd = keptLine.length - chain.trimStart().length;
+      splitEmpty = true;
+      moveLaterLines(lines, literalLines, item.startLine + 1, item.endLine, lead, column + item.width, column + token.length + item.width - item.token.length, moved);
     } else if (wordless !== undefined && !empty) {
       const { column, lead, token } = newItemStart(lines, items, item);
       const task = typeof item.node.checked === "boolean";
@@ -2188,12 +2175,18 @@ function plainMoveFor(
   // after the last `>` is written as spaces of its width before the key. A line of code or HTML
   // content keeps its bytes past its block's boundary.
   const emptyAt = new Map(reading.items.flatMap((item) =>
-    originalLines[item.startLine].slice(item.markerIndex + item.token.length).trim() === "" ? [[item.startLine, item.token] as const] : []));
+    originalLines[item.startLine].slice(item.markerIndex + item.token.length).trim() === "" ? [[item.startLine, item] as const] : []));
   const written = (line: string, index: number): string => {
     if (line === placed[index]) return originalLines[index];
     if (literalLines.has(index)) return line;
-    const token = emptyAt.get(index);
-    if (token !== undefined) {
+    const empty = emptyAt.get(index);
+    if (empty !== undefined) {
+      // An empty marker that ends the line at its own column with its own bytes did not move, as
+      // the inner marker of a line of empty items that O3 splits under a new item.
+      const tail = originalLines[index].slice(empty.markerIndex);
+      const last = line.slice(line.lastIndexOf("\n") + 1);
+      if (last.endsWith(tail) && widthOf(last.slice(0, last.length - tail.length)) === widthOf(originalLines[index].slice(0, empty.markerIndex))) return line;
+      const { token } = empty;
       const trimmed = line.trimEnd();
       // A new numbered sublist's first item is counted from 1, so its number may differ from the
       // token read before the key; R7's removal of an empty item's marker leaves no marker to follow.

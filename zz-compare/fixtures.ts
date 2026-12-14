@@ -38,6 +38,7 @@ import {
 import {
   blankBeforeMarkerOnlyLines,
   blankParagraphCarried,
+  boxMarkerLines,
   boxReadingSeed,
   classify,
   type Compared,
@@ -72,7 +73,7 @@ import {
   seededPlaces,
   withPlaceholders,
 } from "./cases.ts";
-import { boxEmptySinkColumns, independentTypingAt, movedEmptyMarkersAt, movedLinesAt, movedQuoteLinesAt, newItemLineAt, newlineFormRefusalAt, newlineIntentAt, noOpOf, plainMoveAt, plainNewlineAt, READ_BACK_REASONS, readBackRefusalAt, splitColumnKept, wordlessNewLine } from "./noop.ts";
+import { boxEmptySinkColumns, boxReadingText, independentTypingAt, movedEmptyMarkersAt, movedLinesAt, movedQuoteLinesAt, newItemLineAt, newlineFormRefusalAt, newlineIntentAt, noOpOf, plainMoveAt, plainNewlineAt, READ_BACK_REASONS, readBackRefusalAt, splitColumnKept, wordlessNewLine } from "./noop.ts";
 import { editorBlocks, editorItems, editorPlaceOf, loadEditor, type MarksEditor, type PmNode } from "./editor.ts";
 import {
   holdsShapesAndPaths,
@@ -4988,6 +4989,97 @@ want("v28 O3 holder controls: the plain form and form 2, without the run's blank
   const refusal = newlineFormRefusalAt(holderWitness, parse, holderPlan.items, holderSpec, form);
   return [refusal?.reason, refusal !== undefined && refusal.actual !== refusal.expected];
 }), [["moved-item-not-preserved", true], ["moved-item-not-preserved", true], ["moved-item-not-preserved", true]]);
+// Table v28's examples of the chained rule. The box reads a line of markers under an item's words
+// as empty items and reads the text again after each such line (`boxMarkerLines`), so it reads
+// every chain as items, also a chain that only its own reading puts under `b`; Dispatch reads some
+// chains as words, before the key and after it.
+const boxRead = (text: string) => read(boxReadingText(text, parse));
+const chainItems: readonly GfmItem[] = [["", "a", 2, null], ["", "", 3, null], ["", "", 3, null], ["", "", 4, null]];
+const chainedOne = "- a\n  - - \n    1. 1.\n  b\n  - - \n    1. 1.\n  b\n  - - \n    1. 1.\n  b\n  - - \n    1. 1.\n  b\n- Last x";
+const chainedOnePlan = adHoc(chainedOne);
+const chainedOneSpec = enterAt(chainedOne, 11);
+const chainedOneAfter = "- a\n\n  - - \n    1. \n    2. 1.\n  b\n\n  - - \n    1. 1.\n  b\n  - - \n    1. 1.\n  b\n  - - \n    1. 1.\n  b\n- Last x";
+const chainedOneTyped = "- a\n\n  - - \n    1. \n    2. Zed\n\n       1.\n  b\n\n  - - \n    1. 1.\n  b\n  - - \n    1. 1.\n  b\n  - - \n    1. 1.\n  b\n- Last x";
+const chainedOneSplit: readonly GfmItem[] = [["", "a", 2, null], ["", "", 3, null], ["", "", 3, null], ["", "", 3, null], ["", "", 4, null]];
+const chainedOneTypedSplit: readonly GfmItem[] = [...chainedOneSplit.slice(0, 3), ["Zed", "", 3, null], ["", "Zed", 4, null]];
+const chainedOneWords: readonly GfmItem[] = [["-", "a", 2, null], ["1.\nb", "-", 3, null]];
+const first: GfmItem = ["a", null, 1, null];
+const last: GfmItem = ["Last x", null, 1, null];
+want("v28 O3 V1 chained witness: Dispatch takes the first b into chain 1's words and chain 2 stands directly under it, so form 3 gives chain 2 a blank line too", [
+  read(chainedOne).map(([, , depth]) => depth),
+  [...boxMarkerLines(chainedOne, parse).keys()],
+  newlineIntentAt(chainedOne, parse, chainedOnePlan.items, chainedOneSpec),
+  plainNewlineAt(chainedOne, parse, chainedOnePlan.items, chainedOneSpec),
+  readBackRefusalAt(chainedOne, parse, chainedOnePlan.items, chainedOneSpec),
+  read(chainedOneAfter), boxRead(chainedOneAfter),
+  independentTypingAt(chainedOneAfter, 27, "Zed", parse),
+  read(chainedOneTyped), boxRead(chainedOneTyped), readBlocks(chainedOneTyped),
+], [
+  [1, 2, 3, 2, 3, 3, 4, 2, 3, 2, 3, 3, 4, 1],
+  [1, 4, 7, 10],
+  { operation: "O3", form: 3 },
+  { text: chainedOneAfter, caret: 27 },
+  undefined,
+  [first, ...chainedOneSplit, ...chainItems, ...chainedOneWords, ...chainItems, last],
+  [first, ...chainedOneSplit, ...chainItems, ...chainItems, ...chainItems, last],
+  chainedOneTyped,
+  [first, ...chainedOneTypedSplit, ...chainItems, ...chainedOneWords, ...chainItems, last],
+  [first, ...chainedOneTypedSplit, ...chainItems, ...chainItems, ...chainItems, last],
+  [["paragraph", "b", "a", 1, 0, 6], ["paragraph", "b", "a", 1, 0, 10], ["paragraph", "b", "a", 1, 0, 16]],
+]);
+// Without the chained rule (`formRunLines`' `under`) form 3 has only the blank line before chain 1,
+// and Dispatch then reads chain 2's inner marker as its outer item's words.
+const chainedForm = (text: string, caret: number, sources: readonly (number | undefined)[], madeLine: number, marker: number) => ({
+  caret, left: undefined, madeLine, madeMarker: marker, markerLine: madeLine, oldLine: madeLine + 1, oldMarker: marker, sources, text,
+});
+want("v28 O3 V1 chained control: form 3 without the blank line before chain 2 is refused", [
+  chainedForm("- a\n\n  - - \n    1. \n    2. 1.\n  b\n  - - \n    1. 1.\n  b\n  - - \n    1. 1.\n  b\n  - - \n    1. 1.\n  b\n- Last x", 27,
+    [0, undefined, 1, 2, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13], 3, 4),
+].map((form) => {
+  const refusal = newlineFormRefusalAt(chainedOne, parse, chainedOnePlan.items, chainedOneSpec, form);
+  return [refusal?.reason, refusal !== undefined && refusal.actual !== refusal.expected];
+}), [["outside-block-changed", true]]);
+const chainedSeven = "- a\n  - - \n  b\n  1.\n  - - \n  b\n  1.\n  - - \n  b\n  1.\n  - - \n  b\n  1.";
+const chainedSevenPlan = adHoc(chainedSeven);
+const chainedSevenSpec = enterAt(chainedSeven, 36);
+const chainedSevenAfter = "- a\n  - - \n  b\n  1.\n  - - \n  b\n\n  1.\n  - \n  - - \n  b\n\n  1.\n  - - \n  b\n  1.";
+const chainedSevenTyped = "- a\n  - - \n  b\n  1.\n  - - \n  b\n\n  1.\n  - \n  - Zed\n\n    - \n  b\n\n  1.\n  - - \n  b\n  1.";
+const empty: GfmItem = ["", "a", 2, null];
+const inner: GfmItem = ["", "", 3, null];
+const chainedSevenItems: readonly GfmItem[] = [first, ["-\nb", "a", 2, null], empty, empty, inner, empty, empty, empty, inner, empty, empty, inner];
+const chainedSevenBox: readonly GfmItem[] = [first, empty, inner, empty, empty, inner, empty, empty, empty, inner, empty, empty, inner, empty];
+const typedOuter: readonly GfmItem[] = [["Zed", "a", 2, null], ["", "Zed", 3, null]];
+want("v28 O3 V7 chained witness: the run 1. at 31 stands just before item 38 and Dispatch takes the b at 43 into item 38's words, so form 3 gives the run 1. at 47 a blank line too", [
+  read(chainedSeven).map(([, , depth]) => depth),
+  [...boxMarkerLines(chainedSeven, parse).keys()],
+  newlineIntentAt(chainedSeven, parse, chainedSevenPlan.items, chainedSevenSpec),
+  plainNewlineAt(chainedSeven, parse, chainedSevenPlan.items, chainedSevenSpec),
+  readBackRefusalAt(chainedSeven, parse, chainedSevenPlan.items, chainedSevenSpec),
+  read(chainedSevenAfter), boxRead(chainedSevenAfter),
+  independentTypingAt(chainedSevenAfter, 46, "Zed", parse),
+  read(chainedSevenTyped), boxRead(chainedSevenTyped), readBlocks(chainedSevenTyped),
+], [
+  [1, 2, 2, 2, 3, 2, 2, 2, 3],
+  [1, 3, 6, 9, 12],
+  { operation: "O3", form: 3 },
+  { text: chainedSevenAfter, caret: 46 },
+  undefined,
+  chainedSevenItems,
+  chainedSevenBox,
+  chainedSevenTyped,
+  [...chainedSevenItems.slice(0, 7), ...typedOuter, ...chainedSevenItems.slice(9)],
+  [...chainedSevenBox.slice(0, 8), ...typedOuter, ...chainedSevenBox.slice(10)],
+  [["paragraph", "b", "a", 1, 0, 5], ["paragraph", "b", "a", 1, 0, 9], ["paragraph", "b\n1.", "a", 1, 0, 12]],
+]);
+// Without the chained rule form 3 has only the blank line before the run at 31, and Dispatch then
+// takes the run at 47 into item 38's words.
+want("v28 O3 V7 chained control: form 3 without the blank line before the run at 47 is refused", [
+  chainedForm("- a\n  - - \n  b\n  1.\n  - - \n  b\n\n  1.\n  - \n  - - \n  b\n  1.\n  - - \n  b\n  1.", 46,
+    [0, 1, 2, 3, 4, 5, undefined, 6, 7, 7, 8, 9, 10, 11, 12], 8, 2),
+].map((form) => {
+  const refusal = newlineFormRefusalAt(chainedSeven, parse, chainedSevenPlan.items, chainedSevenSpec, form);
+  return [refusal?.reason, refusal !== undefined && refusal.actual !== refusal.expected];
+}), [["outside-block-changed", true]]);
 const untouchedQuoteRun = "- a\n\n  > B\n  >   *\n  >     - C";
 want("v24 a moved quote keeps its untouched internal run in the passing plain form", [
   newlineIntentAt(untouchedQuoteRun, parse, adHoc(untouchedQuoteRun).items, enterAt(untouchedQuoteRun, 3)),
