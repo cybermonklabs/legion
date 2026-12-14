@@ -2738,6 +2738,7 @@ async function stageCatchUp(
 ) {
   const { dir, deps, objects, fetches } = fixture();
   const presentReads: string[] = [];
+  const parsed: string[] = [];
   const captures: { cut: string; paths: readonly string[] }[] = [];
   let staged: StagedCase | undefined;
   const parentOf: Readonly<Record<string, string | null>> = { ...CATCH_UP_PARENTS, ...parents };
@@ -2769,6 +2770,10 @@ async function stageCatchUp(
         expect(at).toBe(input.at);
         if (main instanceof Error) throw main;
         return main;
+      },
+      async parser(commit) {
+        parsed.push(commit);
+        return deps.parser(commit);
       },
       async present(env, route) {
         const answer = await presentDispatch(history, presentReads)(env, route);
@@ -2834,7 +2839,7 @@ async function stageCatchUp(
     }
   ).catch((error: unknown) => error);
   const record = await jsonl(path.join(dir, "rebuild.jsonl"));
-  return { result, staged, record, presentReads, captures, fetches };
+  return { result, staged, record, presentReads, captures, fetches, parsed };
 }
 
 /** The catch-up world's issue `key` as a record lists it, under `parent`, at `phase`. */
@@ -3134,6 +3139,38 @@ test("a catch-up case whose main at its moment cannot be read is not staged, and
       { case: input.id, event: "commit", result, at: input.at, commit: input.commit, reason },
     ]);
   }
+});
+
+// Catches: the stage building the case's Dispatch parser before it reads main at the moment, so a
+// case GitHub's record refuses pays a Go build of the served commit, and the read that refused it
+// is made after it; and a case whose commit is main at the moment left without that build.
+// Control: the same case with main at its moment read, which builds the parser.
+test("a catch-up case whose main at its moment is refused builds no parser", async () => {
+  const input = RebuildCase.parse({
+    ...catchUpKase(),
+    world: { ...catchUpKase().world, writes: "answered" },
+  });
+  const reason = "GitHub's activity of main holds no push";
+  const refused = await stageCatchUp(input, { main: new MainAtRefusal(reason) });
+  expect({ parsed: refused.parsed, staged: refused.staged }).toEqual({
+    parsed: [],
+    staged: undefined,
+  });
+  expect(refused.record).toEqual([
+    {
+      case: input.id,
+      event: "commit",
+      result: "refused",
+      at: input.at,
+      commit: input.commit,
+      reason,
+    },
+  ]);
+  const staged = await stageCatchUp(input, { main: input.commit });
+  expect({ result: staged.result, parsed: staged.parsed }).toEqual({
+    result: undefined,
+    parsed: [input.commit],
+  });
 });
 
 /** The route of DEMO's observations of `field` from `offset`, as the stage of a catch-up case at
@@ -6789,6 +6826,7 @@ function wroteWorld(comments: readonly object[] = []): Record<string, unknown> {
     "/api/v1/issues/DEMO-24/comments": comments,
     "/api/v1/issues/DEMO-24/asks": [],
     "/api/v1/issues/DEMO-24/events?after=2&limit=10": [],
+    "/api/v1/issues/DEMO-24/events": [],
     "/api/v1/issues/DEMO-24/artifacts": [spec],
     "/api/v1/artifacts/art-24/text": liveText("# Spec of DEMO-24\n"),
     "/api/v1/artifacts/art-24/text?blocks=true": {
@@ -6799,6 +6837,8 @@ function wroteWorld(comments: readonly object[] = []): Record<string, unknown> {
     "/api/v1/issues/DEMO-2/comments": [],
     "/api/v1/issues/DEMO-2/asks": [],
     "/api/v1/issues/DEMO-2/events?after=2&limit=10": [],
+    "/api/v1/issues/DEMO-2/events": [],
+    "/api/v1/issues/DEMO-2/artifacts": [],
   };
 }
 
@@ -6815,9 +6855,12 @@ const wroteReads = [
   "/api/v1/artifacts/art-21/text",
   "/api/v1/artifacts/art-21/text?blocks=true",
   "/api/v1/artifacts/art-22/versions/1",
+  plansRoute,
   "/api/v1/issues/DEMO-20",
   "/api/v1/issues/DEMO-20/comments",
   "/api/v1/issues/DEMO-20/asks",
+  "/api/v1/issues/DEMO-20/artifacts",
+  "/api/v1/issues/DEMO-20/events",
   "/api/v1/issues/DEMO-22",
   "/api/v1/issues/DEMO-22/comments",
   "/api/v1/issues/DEMO-22/asks",
@@ -6826,22 +6869,26 @@ const wroteReads = [
   "/api/v1/issues/DEMO-24",
   "/api/v1/issues/DEMO-24/comments",
   "/api/v1/issues/DEMO-24/asks",
-    "/api/v1/issues/DEMO-24/events": [],
   "/api/v1/issues/DEMO-24/artifacts",
+  "/api/v1/issues/DEMO-24/events",
   "/api/v1/comments/cmt-1",
   "/api/v1/issues/DEMO-20/events?after=2&limit=10",
+  "/api/v1/artifacts/art-20/text",
+  "/api/v1/artifacts/art-20/text?blocks=true",
   "/api/v1/issues/DEMO-1",
   "/api/v1/issues/DEMO-1/comments",
   "/api/v1/issues/DEMO-1/asks",
+  "/api/v1/issues/DEMO-1/artifacts",
+  "/api/v1/issues/DEMO-1/events",
   "/api/v1/issues/DEMO-22/events?after=2&limit=10",
   "/api/v1/issues/DEMO-24/events?after=2&limit=10",
-    "/api/v1/issues/DEMO-2/events": [],
-    "/api/v1/issues/DEMO-2/artifacts": [],
   "/api/v1/artifacts/art-24/text",
   "/api/v1/artifacts/art-24/text?blocks=true",
   "/api/v1/issues/DEMO-2",
   "/api/v1/issues/DEMO-2/comments",
   "/api/v1/issues/DEMO-2/asks",
+  "/api/v1/issues/DEMO-2/artifacts",
+  "/api/v1/issues/DEMO-2/events",
   "/api/v1/issues/DEMO-1/events?after=2&limit=10",
   "/api/v1/issues/DEMO-2/events?after=2&limit=10",
 ];
@@ -6853,12 +6900,9 @@ const wroteReads = [
 // events and documents list), or made on another token than the cut's; such a read kept out of
 // the rule bet-992's withholding; a case that names none capturing other reads than before; or
 // world.wrote taken with a key of world.filed, with a key twice, or at a moment other than
-  plansRoute,
 // planning.
 test("rebuild captures each issue a planning case's turn wrote to as it captures a planned issue, and withholds such a read under bet-992", async () => {
   const plan = "# Plan of DEMO-24\n\nOne task: an implementer, then a reviewer.\n";
-  "/api/v1/issues/DEMO-20/artifacts",
-  "/api/v1/issues/DEMO-20/events",
   const commands = [
     uploading("DEMO-24", plan),
     { args: ["doc-read", "--issue", "DEMO-24", "--artifact", "spec-md"] },
@@ -6868,16 +6912,11 @@ test("rebuild captures each issue a planning case's turn wrote to as it captures
     async (cwd, agent) => {
       runs = await agentDispatch(cwd, agent, commands);
     },
-  "/api/v1/issues/DEMO-24/events",
     { input: wroteKase, world: wroteWorld() }
   );
-  "/api/v1/artifacts/art-20/text",
-  "/api/v1/artifacts/art-20/text?blocks=true",
   expect(requests).toEqual(wroteReads.map((route) => (route === plansRoute ? plansUntil : route)));
   expect(runs.map(({ code }) => code)).toEqual([0, 0]);
   expect(runs[1]?.stdout).toContain("# Spec of DEMO-24");
-  "/api/v1/issues/DEMO-1/artifacts",
-  "/api/v1/issues/DEMO-1/events",
   const writes = await writeRows(run);
   expect(writes.map(({ path, answered, status }) => [path, answered, status])).toEqual([
     ["/api/v1/issues/DEMO-24/artifacts", true, 201],
@@ -6887,8 +6926,6 @@ test("rebuild captures each issue a planning case's turn wrote to as it captures
   // The case naming no issue its turn wrote to captures the planning case's reads alone, and the
   // same upload meets REBUILD_NOT_CAPTURED and sends no write.
   let unnamed: CliRun[] = [];
-  "/api/v1/issues/DEMO-2/artifacts",
-  "/api/v1/issues/DEMO-2/events",
   const bare = await stagePlanningRun(
     async (cwd, agent) => {
       unnamed = await agentDispatch(cwd, agent, [uploading("DEMO-24", plan)]);

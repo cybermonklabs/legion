@@ -536,13 +536,15 @@ A case before the first deploy record has no served commit: neither its world no
 The case list document on Dispatch names each case's apply record and the reads of the image's config that gave its commit.
 Each entry's `until` is when the Apply step of the deployment's next successful apply of Dispatch ended, read from the deployment's record of its apply jobs.
 The case list document picks each apply at the turn's start; where a case's moment came after the next apply, the entry takes the apply in force at the moment instead (infra5908: the document's apply ended at 2026-11-25T19:17:31Z and the next at 21:59:30Z, before its moment at 22:09:45Z, so its entry names the apply that ended at 21:59:30Z, until 2026-11-26T00:24:30Z, as infra5573's does); elsewhere the two agree.
-For a catch-up case, the stage reads `main`'s tip at `at` from GitHub's record of the pushes to `main` (a public `GET https://api.github.com/repos/cybermonklabs/legion/activity?ref=refs/heads/main`, no token, 100 pushes a page, newest first, read back to `at`): the commit the newest push at or before `at` left `main` at.
+For a catch-up case, the stage reads `main`'s tip at `at` from GitHub's record of the pushes to `main` (a public `GET https://api.github.com/repos/cybermonklabs/legion/activity?ref=refs/heads/main`, 100 pushes a page, newest first, read back to `at`): the commit the newest push at or before `at` left `main` at.
+It carries the GitHub token the environment sets, `GH_TOKEN` else `GITHUB_TOKEN`, an empty value passed over, as this repository's `gh` commands take a caller's token, and no authorization where neither is set.
+It reads `main` before it builds the case's parser, so a case GitHub's record refuses pays no Go build.
 `main`'s commits cannot tell it: GitHub's merge queue lands a commit on `main` after its committer time, often hours after, and several first-parent commits in one push.
 A different input `commit` refuses the case with a `commit` row in `rebuild.jsonl` naming both hashes and the moment.
 Where that record cannot tell the tip, a `commit` row names the reason, for example `{"event": "commit", "result": "refused", "at": "…", "commit": "…", "reason": "…"}`: the record ends before `at`, since GitHub keeps limited activity; the push after the moment does not start where the push before it left `main`; or either of those two pushes is recorded within a second of `at`, since GitHub records a push's time to the second.
 A break between two later pushes refuses nothing.
 A read of that record that fails, a status other than 2xx or a page that is no list of pushes to `main`, stops the case with such a row whose `result` is `unavailable`.
-GitHub answers 60 such reads an hour from one address with no token, and `main` takes about one page of pushes a day, so a case two weeks old takes about 14 reads.
+GitHub answers 60 such reads an hour from one address with no token and 5,000 an hour on one, and `main` takes about one page of pushes a day, so a case two weeks old takes about 14 reads.
 The owner works in that commit's checkout. The stage reads the block schema from the served commit, and the run builds its parser there.
 
 ### A catch-up case's start
