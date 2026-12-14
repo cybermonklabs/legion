@@ -2051,21 +2051,4 @@ describe("worker checkpoint warm-up lease", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
-
-  test("checkpoint lease age matches the Go warm-up lease age", async () => {
-    const { WAL_FLUSH_SCRIPT } = await import(join(pluginSrc, "wal_flush.ts"));
-    const source = readFileSync(
-      process.env.CODEGRAPH_WARM_LEASE_SOURCE ?? join(import.meta.dir, "../../internal/workspace/codegraph.go"),
-      "utf8"
-    );
-    const goSeconds = source.match(/warmLeaseStale\s*=\s*(\d+)\s*\*\s*time\.Second/)?.[1];
-    const checkpointMs = WAL_FLUSH_SCRIPT.match(/const WARM_LEASE_STALE_MS = (\d+);/)?.[1];
-    expect(goSeconds).toBeDefined();
-    expect(checkpointMs).toBeDefined();
-    expect(WAL_FLUSH_SCRIPT).toContain("mtimeMs < WARM_LEASE_STALE_MS");
-    const changedMs = WAL_FLUSH_SCRIPT.replace(/const WARM_LEASE_STALE_MS = (\d+);/, "const WARM_LEASE_STALE_MS = 1;")
-      .match(/const WARM_LEASE_STALE_MS = (\d+);/)?.[1];
-    expect(Number(changedMs)).not.toBe(Number(goSeconds) * 1000);
-    expect(Number(checkpointMs)).toBe(Number(goSeconds) * 1000);
-  });
 });

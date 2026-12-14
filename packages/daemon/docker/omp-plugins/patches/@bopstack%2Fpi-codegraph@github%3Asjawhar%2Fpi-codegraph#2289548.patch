@@ -1064,7 +1064,7 @@ index d930ab86afd906ca695e312516ed3bdf754344f5..88eb88cad18f1149d07ec7287ffe9c0a
 +	};
  };
 diff --git a/src/wal_flush.ts b/src/wal_flush.ts
-index 22ddfbbe6ab8acaea449cc67c64b81ac59d9c3fc..fa6f7d29869876905ce34c5d0aaf7b582b30dfcf 100644
+index 22ddfbbe6ab8acaea449cc67c64b81ac59d9c3fc..9438b7dacfbe7a891f7b0ee3792ae6936610ebd4 100644
 --- a/src/wal_flush.ts
 +++ b/src/wal_flush.ts
 @@ -101,6 +101,17 @@ const write_run_holds = () =>
@@ -1072,7 +1072,7 @@ index 22ddfbbe6ab8acaea449cc67c64b81ac59d9c3fc..fa6f7d29869876905ce34c5d0aaf7b58
  		return cli >= 0 && WRITE_ACTIONS.includes(argv[cli + 1]) && holds_database(pid);
  	});
 +// The lease is shared between pod roles, whose process namespaces are not.
-+// The worker image test compares this to warmLeaseStale in workspace/codegraph.go.
++// Keep this aligned with warmLeaseStale in internal/workspace/codegraph.go.
 +const WARM_LEASE_STALE_MS = 60000;
 +const warm_lease_active = () => {
 +	try {

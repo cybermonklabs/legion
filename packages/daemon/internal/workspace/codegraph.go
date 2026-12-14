@@ -105,6 +105,7 @@ const codegraphEmptyLockGrace = 5 * time.Second
 // judged by its mtime (stale or live) and known as this holder's by the token written into it.
 const (
 	warmLeaseHeartbeat = 10 * time.Second
+	// Keep this aligned with WARM_LEASE_STALE_MS in docker/omp-plugins/patches.
 	warmLeaseStale     = 60 * time.Second
 )
 

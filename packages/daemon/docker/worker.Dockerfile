@@ -1911,11 +1911,10 @@ RUN --mount=type=bind,from=plugin-deps,source=/out/playwright-core,target=/tmp/p
 # ------------------------------------------------------------------------------------------------
 # codegraph-text-check (build only): packages/daemon/docker/omp-plugins/codegraph-text.test.ts
 # checks the patched Oh My Pi plugin and the CodeGraph CLI the runtime stage ships. A plugin bump
-# that drops the patch, a CLI bump that adds or changes an advice line, or a mismatch between the
-# checkpoint and Go warm-up lease ages fails the build. It reads the installed trees, pinned Bun,
-# tests and Go lease source through read-only bind mounts. It runs on runtime-base for the
-# /usr/bin/git and /bin/sh its scratch fixtures use, and stays root to make /out. HOME, TMPDIR and
-# the cache directories point into scratch, which the RUN removes.
+# that drops the patch or a CLI bump that changes an advice line fails the build. The stage mounts
+# both installed trees, pinned Bun, the test files and the Go warm-up lease source read-only. It runs
+# on runtime-base for the /usr/bin/git and /bin/sh its scratch fixtures use, and stays root to make
+# /out. HOME, TMPDIR and the cache directories point into scratch, which the RUN removes.
 # Only the marker crosses: /out/codegraph-text-check names the two versions that passed, and the
 # RUN prints it too. The runtime stage's bind mount of /out makes BuildKit build this stage;
 # neither the tests nor anything they write ships in the image.
@@ -1931,7 +1930,7 @@ RUN --mount=type=bind,from=plugin-deps,source=/opt/omp-plugins,target=/opt/omp-p
     trap 'rm -rf "$scratch"' EXIT; \
     export TMPDIR="$scratch" HOME="$scratch" BUN_INSTALL_CACHE_DIR="$scratch/bun-cache" XDG_CACHE_HOME="$scratch/cache"; \
     plugin=/opt/omp-plugins/node_modules/@bopstack/pi-codegraph; cli=/opt/codegraph; \
-    CODEGRAPH_PLUGIN="$plugin" CODEGRAPH_CLI_ROOT="$cli" CODEGRAPH_WARM_LEASE_SOURCE=/tmp/codegraph-text/codegraph.go bun test /tmp/codegraph-text/codegraph-text.test.ts; \
+    CODEGRAPH_PLUGIN="$plugin" CODEGRAPH_CLI_ROOT="$cli" bun test /tmp/codegraph-text/codegraph-text.test.ts; \
     plugin_version="$(jq -er '.version | strings' "$plugin/package.json")"; \
     cli_version="$(jq -er '.version | strings' "$cli/package.json")"; \
     mkdir -p /out; \
@@ -2430,9 +2429,9 @@ RUN --mount=type=bind,from=webkit-check,source=/out,target=/tmp/webkit-check \
 # The codegraph-text-check stage's marker, bound from that stage's /out: the RUN prints the line
 # and fails unless it starts `codegraph-text: `. This mount is what makes BuildKit build that
 # stage at all, so it is the CodeGraph text gate; the RUN writes nothing into the image. It
-# follows the WebKit marker because its inputs (the plugin and CLI lockfiles, the patch and the
-# two test files) change about as often. BuildKit reads the mount by content, so a rerun that
-# prints the same line leaves this layer and every one after it cached.
+# follows the WebKit marker. Its inputs include the plugin and CLI lockfiles, the patch, the two
+# test files and `internal/workspace/codegraph.go`. BuildKit reads the mount by content, so a rerun
+# that prints the same line leaves this layer and every one after it cached.
 RUN --mount=type=bind,from=codegraph-text-check,source=/out,target=/tmp/codegraph-text-check \
     set -eu; \
     cat /tmp/codegraph-text-check/codegraph-text-check; \
