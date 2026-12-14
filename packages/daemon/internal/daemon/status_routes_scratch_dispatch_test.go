@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The two lines a status write of set_status, release_children or rerun_child leaves in the
+// The two lines a status write of set_status, set_child_todo or rerun_child leaves in the
 // daemon's log (api's setDispatchStatus): one for a write Dispatch took, one for a write it refused
 // or that failed before it answered.
 const (

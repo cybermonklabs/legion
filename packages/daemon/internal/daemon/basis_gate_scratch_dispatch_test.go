@@ -607,7 +607,7 @@ func (r *personHandoverRig) approvedByNobody(root, parent scratchIssue, ownAppro
 // callHold holds one call of the daemon's at a seam of its own until the test, which acts on
 // Dispatch meanwhile, releases it: a register_gate call between its Dispatch reads and its fact
 // (overrides.gateRegistrationRead, through hook, keyed by the issue), or a status write of
-// set_status, release_children or rerun_child between the route's reading and its write
+// set_status, set_child_todo or rerun_child between the route's reading and its write
 // (overrides.statusWriteRead, through statusWriteHook, keyed by statusWriteKey). It holds the next
 // call of the key armed, and every other call passes at once.
 type callHold struct {

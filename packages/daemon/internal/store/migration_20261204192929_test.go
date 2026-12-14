@@ -48,8 +48,8 @@ const pullRequestKeys = `select k.conrelid::regclass::text || ' ' || k.conname |
 //
 // After the migration one index of pull_requests holds the issue alone, the column each read of an
 // issue's pull requests filters on. The database holds every migration below
-// lingerAndPromotionDeletedVersion, which carries no way back, so a rollback past this one starts
-// below it, and the ways back of every newer migration run first (runTheWaysBack). After this
+// lingerAndPromotionDeletedVersion, and the ways back of newer migrations in that set run first
+// (runTheWaysBack). After this
 // one's the keys and the indexes of pull_requests and pull_request_settled_heads are the ones a
 // database migrated to the version before reads; of two rows on one branch the task's own pull
 // request stays, by the plan's rule (an

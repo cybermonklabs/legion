@@ -30,9 +30,7 @@ const (
 	// issue with no plan rows its plan of one task and stamps its phases rows with that task's steps:
 	// the store is seeded as the release before that one left it, and that migration converts it.
 	legacyStepRunsVersion = 20261207052831
-	// lingerAndPromotionDeletedVersion is 20261214080226, which drops the issues.linger_until this
-	// file's migration reads and carries no way back: a rollback that re-arms this file's migration
-	// starts below it, and so does the test of that rollback.
+	// lingerAndPromotionDeletedVersion drops issues.linger_until, which this file's migration reads.
 	lingerAndPromotionDeletedVersion = 20261214080226
 )
 

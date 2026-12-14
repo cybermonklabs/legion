@@ -161,9 +161,9 @@ func TestTheCloseWaitsForAFiledChildInBacklog(t *testing.T) {
 }
 
 // A child's next change waits at admitted in a tree whose root closed (record.Issue.Left, done).
-// Another tree's release_children names it, and it is refused: its generation and its gate stand
+// Another tree attempts to adopt it, and it is refused: its generation and its gate stand
 // as they were, since an adoption would clear the change the daemon started. The control is the
-// same member on the generation its tree left it at, which the release takes.
+// same member on the generation its tree left it at, which can be adopted.
 func TestANextChangeInAClosedTreeIsNotAdopted(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -184,8 +184,7 @@ func TestTheStepCommitsMigrationKeepsEachRowAndItsWayBackTakesTheCommitsOff(t *t
 // their migration stamps. The second folds the rows and keeps their commits; the third drops the
 // commits. The roll forward applies the three in stamp order, as a fresh database does, over the
 // rows left, which read with no commit and keep their claims. The upgrade and each roll forward
-// stop below lingerAndPromotionDeletedVersion, which carries no way back, so each rollback here
-// starts below it.
+// stop below lingerAndPromotionDeletedVersion, so each rollback here starts below it.
 //
 // The faults it catches are a step-run migration or way back that names a commit column, which a
 // database of one order lacks when it runs, and one that drops or rewrites a row's commits as it

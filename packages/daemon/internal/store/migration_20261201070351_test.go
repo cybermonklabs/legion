@@ -44,9 +44,8 @@ const designNewsAgentsRelease = "the release that keys each holder record of the
 // the last paragraph of the migration's header, folds each issue's records into one row at the
 // highest version each took, drops the key and the columns, and gives design_news_told_in back the
 // shape the release before reads; the roll-forward keys the rows again. After migrateThrough
-// applies every migration below lingerAndPromotionDeletedVersion, which carries no way back, so a
-// rollback past this one starts below it, the test runs only the tree run's way back, then this
-// migration's. The first restores the three-argument design_news_current that this block's
+// applies every migration below lingerAndPromotionDeletedVersion, the test runs only the tree
+// run's way back, then this migration's. The first restores the three-argument design_news_current that this block's
 // functions call. All other migration versions remain recorded, including the lower-stamped claim
 // backstop and idle decline migrations; this is not the guide's full release rollback. The roll
 // forward's Migrate applies the two again and every later migration not yet applied.

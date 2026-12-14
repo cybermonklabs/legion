@@ -266,7 +266,7 @@ func rerunChild(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	ownTodoOnChild(t, pool, admission, "rerun")
 }
 
-// ownTodoOnChild is the daemon's own todo on pathsChild, which rerun_child and release_children
+// ownTodoOnChild is the daemon's own todo on pathsChild, which rerun_child and set_child_todo
 // make: the route writes todo on the child in Dispatch and applies the event its own write makes
 // in the request (api's recordOwnStatusWrite).
 func ownTodoOnChild(t *testing.T, pool *pgxpool.Pool, admission *Admission, route string) {
@@ -650,7 +650,7 @@ func TestAPlanGivenBeforeTheIssueIsRecordedWaitsThroughTheRootsReadmission(t *te
 				t.Fatalf("%s is recorded before its release, want it unrecorded", pathsChild)
 			}
 
-			// The architect's release_children writes todo on the issue (api's enterTodoChild).
+			// The architect's set_child_todo writes todo on the issue.
 			ownTodoOnChild(t, pool, admission, "release")
 
 			if !tc.given {

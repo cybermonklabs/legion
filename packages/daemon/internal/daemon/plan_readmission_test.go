@@ -142,8 +142,8 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 }
 
 // childInBacklog creates a child of the walk's issue in Dispatch, as a person, and moves it to
-// backlog, where an architect's release_children takes it from. The daemon records nothing of it
-// until that release. It answers the child's key.
+// backlog, where an architect's set_child_todo takes it from. The daemon records nothing of it
+// until that write. It answers the child's key.
 func (r *ownerStepsRig) childInBacklog() string {
 	r.t.Helper()
 	var created createdIssue

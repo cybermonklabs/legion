@@ -1119,9 +1119,9 @@ func openRunningTreeOnRuns(t *testing.T, st *Store, role claim.Role, runs ...roo
 	openRunningTreeAt(t, st, plan.RunsAs(string(role)))
 }
 
-// A hook prompt or a phase-ended message that names no claim is for its role's own claim, whose
+// A hook prompt that names no claim is for its role's own claim, whose
 // token is the role's own (claim.NewToken), whatever role that claim is on now: a writer names the
-// claim wherever it is not that token (record.HookPrompt.Claim, record.PhaseEnded.Claim), and the
+// claim wherever it is not that token (record.HookPrompt.Claim), and the
 // daemon's executor delivers a row that names none to that token (record.ClaimOrOwn). Two claims
 // can hold one role - a keyed agent on a step of that role beside the role's own claim from an
 // earlier version of the plan - and a claim takes the role of each step its agent runs. So the row
@@ -1298,8 +1298,7 @@ func TestTheIdleViewKeepsEveryClaimsOpenRun(t *testing.T) {
 	}
 }
 
-// A hook prompt or a phase-ended message that names its claim (record.HookPrompt.Claim,
-// record.PhaseEnded.Claim) is for that claim, which the daemon delivers it to, not the claim that
+// A hook prompt that names its claim (record.HookPrompt.Claim) is for that claim, which the daemon delivers it to, not the claim that
 // works the step of its role when the idle rule reads it. Here the implementer's open run of its
 // step is the run of one numbered agent's claim, `…-implementer-2`, and the row names another's,
 // `…-implementer-3`, the worker of the round the move opened or of the phase the move ended; the
@@ -1363,7 +1362,7 @@ func TestAHookPromptNamingAClaimIsDecidedByTheClaimItNames(t *testing.T) {
 	}
 }
 
-// A hook prompt or a phase-ended message on an issue of this project is for a claim of this
+// A hook prompt on an issue of this project is for a claim of this
 // project. Another project's operator spawn can make a claim of the issue under that project's
 // token, `legion-acme-legion-208-<role>`, which this pod does not answer. So with ACME's claim of
 // the row's role idle, the row holds the pod, and cancels a release at its boundary, only while

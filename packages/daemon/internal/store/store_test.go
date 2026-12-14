@@ -499,8 +499,7 @@ func TestMigrateAppliesNothingASecondTime(t *testing.T) {
 // Two branches can each take the next migration number, and they land in either order: a database
 // migrated by a daemon with the higher one first has to take the lower one when it arrives. Migrate
 // applies every embedded migration the database has not recorded, not only those above its highest,
-// so a database at 0001-0040 and 0042 and later takes 0041 — here child_release_retries, a table no
-// later migration alters — and ends with every version recorded.
+// so a database at 0001-0040 and 0042 and later takes 0041 and ends with every version recorded.
 func TestMigrateAppliesALowerMigrationADatabaseAlreadyPastItLacks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

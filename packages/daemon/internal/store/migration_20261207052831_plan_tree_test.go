@@ -25,9 +25,8 @@ const planTreeColumnsBefore = "children_wait_readmission,children_wait_reason,ch
 // a later version's fact, intake.PlanGiven.Held) and every start open children hold is kept on the
 // issue (issues.children_wait_start). A task that holds a start of its own stops the migration,
 // naming it, and nothing is dropped; once the start is cleared the migration runs, with every
-// migration below lingerAndPromotionDeletedVersion, which carries no way back, so the rollback
-// starts below it. The way back, run after 20261210084214_legacy_reviewer_runs' as a rollback runs
-// the ways back newest first, adds the columns again, empty on every task, with the checks
+// migration below lingerAndPromotionDeletedVersion. The way back, run after
+// 20261210084214_legacy_reviewer_runs', adds the columns again, empty on every task, with the checks
 // 20261204000100_task_held wrote, and runs again with no error; the roll forward drops them again.
 //
 // The check that fails where a stored copy comes back is planTreeColumns read after the

@@ -21,7 +21,7 @@ func TestPauseDueIndexMatchesPauseHolds(t *testing.T) {
 	for _, lane := range laneKinds {
 		kinds = append(kinds, lane...)
 	}
-	ops := []SuperviseOp{"", "start", "stop", "retire_task"}
+	ops := []SuperviseOp{"", "start", "stop", "tree_close"}
 	for _, hold := range pauseHolds {
 		if !slices.Contains(kinds, hold.kind) {
 			kinds = append(kinds, hold.kind)

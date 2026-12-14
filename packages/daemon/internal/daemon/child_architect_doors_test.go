@@ -144,7 +144,7 @@ func (r *childArchitectRig) apply(id string, fact intake.Fact) {
 }
 
 // written is a route of the daemon's own write of the child's status in Dispatch — an architect's
-// release_children or rerun_child — as Dispatch answered it (issue), and the fact the route then
+// set_child_todo or rerun_child — as Dispatch answered it (issue), and the fact the route then
 // applies (api's recordOwnStatusWrite): Dispatch's view of the issue, which applies to an issue the
 // record does not hold, carrying the write's own event, which applies to one it holds.
 func (r *childArchitectRig) written(id string, issue dispatch.Issue) {
@@ -274,8 +274,8 @@ func (r *childArchitectRig) wantChildsArchitectToldItsIssues(want []string) {
 }
 
 // Every door a child comes through starts its own architect when it starts the child's first
-// phase, and that architect is told what it owns at its launch. The child is released by the
-// architect above it (release_children's own write of todo), run again by that architect
+// phase, and that architect is told what it owns at its launch. The child is set to todo by the
+// architect above it, run again by that architect
 // (rerun_child's write of todo on a done child), set todo by a person under a live tree, or freed
 // by the close of the issue it waited on. Each door's facts go through the daemon's own handlers,
 // the rows they write through the real outbox runner, and the architect's launch through its
@@ -285,7 +285,7 @@ func (r *childArchitectRig) wantChildsArchitectToldItsIssues(want []string) {
 // while it waits: the architect starts with the child's first phase and not with its entry.
 func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 	t.Parallel()
-	t.Run("release_children", func(t *testing.T) {
+	t.Run("set_child_todo", func(t *testing.T) {
 		rig := newChildArchitectRig(t)
 		rig.written("release", childAt("todo", 2))
 		rig.wantChildsArchitectToldItsIssues([]string{doorChild})

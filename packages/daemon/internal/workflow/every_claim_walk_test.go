@@ -27,9 +27,7 @@ import (
 // (record.SuperviseRequest.ClaimOf or record.CapPrompt.Claim), or, for a walk that spares the
 // claim, that no row it builds names the claim or its slot.
 //
-// This package's rows are Engine.suspend (a suspend row per claim of the role, claimTargets), the
-// admission pass's retire_task (StopForChildren names the step worker's claim) and the
-// re-admission its hold keeps (queuedReadmission reads the held start of the step worker's claim),
+// This package's rows are Engine.suspend (a suspend row per claim of the role, claimTargets),
 // step_stop (stopTask names the stopped step's worker), the production check's look start, its
 // retirement and the check's close (lookStart, retireLook, closeCheck name the claim that works the
 // checking role's step), the end of the retro after the issue's close, which spares that claim

@@ -2,12 +2,13 @@ package record
 
 import (
 	"context"
+	"errors"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
@@ -15,54 +16,29 @@ import (
 // no start recorded (20261210084214_legacy_reviewer_runs), on the run rows the step runs make.
 const legacyReviewerRunsMigration = 20261210084214
 
-// lingerAndPromotionDeletedMigration is the migration that drops issues.linger_until, which the
-// legacy reviewer runs read, and carries no way back (20261214080226_linger_and_promotion_deleted):
-// a rollback that re-arms the legacy reviewer runs starts below it.
-const lingerAndPromotionDeletedMigration = 20261214080226
-
-// migrateBelow applies every embedded migration below version that st has not applied yet, each
-// with its version row, as the Migrate of the release a rollback starts from applies them.
-func migrateBelow(t *testing.T, st *store.Store, version int) {
-	t.Helper()
-	ctx := context.Background()
-	applied := map[int64]bool{}
-	rows, err := st.Pool().Query(ctx, "select version from schema_version")
-	must(t, err)
-	for rows.Next() {
-		var v int64
-		must(t, rows.Scan(&v))
-		applied[v] = true
-	}
-	must(t, rows.Err())
-	all, err := migrations.All()
-	must(t, err)
-	for _, migration := range all {
-		if migration.Version >= version {
-			break
-		}
-		if applied[int64(migration.Version)] {
-			continue
-		}
-		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, migration.SQL); err != nil {
-				return err
-			}
-			_, err := tx.Exec(ctx, "insert into schema_version (version) values ($1::bigint)", migration.Version)
-			return err
-		}); err != nil {
-			t.Fatalf("apply %s: %v", migration.Name, err)
-		}
-	}
-}
-
 // A converted started run resets on tree return until the way back removes its provenance.
 // Its retained plan then follows the native rule, including after the roll forward. A no-plan
 // run begun during the rollback window gets the legacy rule when the roll forward converts it.
-// The release the rollback starts from is the last below lingerAndPromotionDeletedMigration,
-// which carries no way back; the roll forward is the newest release's Migrate.
+// The test upgrades to the newest embedded release, then rolls back every migration from
+// legacyReviewerRunsMigration up, newest first.
 func TestConvertedCounterResetRuleAcrossRollback(t *testing.T) {
 	ctx, records := context.Background(), NewStore()
 	st := releaseBeforeTheStepRuns(t)
+	all, err := migrations.All()
+	must(t, err)
+	if len(all) == 0 {
+		t.Fatal("no embedded migration")
+	}
+	newest := all[len(all)-1]
+	wantNewestApplied := func(when string) {
+		t.Helper()
+		var applied bool
+		must(t, st.Pool().QueryRow(ctx, `select exists (select 1 from schema_version where version = $1::bigint)`,
+			newest.Version).Scan(&applied))
+		if !applied {
+			t.Fatalf("%s: the newest embedded migration %s has no version row", when, newest.Name)
+		}
+	}
 	const root, converted, duringRollback = "LEGION-300", "LEGION-301", "LEGION-302"
 	counts := ReturnCounts{Pass: 3, Rounds: 2, ConflictRounds: 1,
 		BackwardMoves: map[string]int{"reviewing-implementing": 2}, CapTold: 2}
@@ -76,7 +52,9 @@ func TestConvertedCounterResetRuleAcrossRollback(t *testing.T) {
 			values ($1, 'implementer', '', '', 2, '', 3, 1, '{"reviewing-implementing": 2}', 2, false)`, converted)
 		must(t, err)
 	})
-	migrateBelow(t, st, lingerAndPromotionDeletedMigration)
+	_, err = st.Migrate(ctx)
+	must(t, err)
+	wantNewestApplied("after the upgrade")
 	inTx(t, st, func(tx pgx.Tx) {
 		got, err := records.ReturnCounts(ctx, tx, converted, 1, "default")
 		if err != nil || !reflect.DeepEqual(got, counts) {
@@ -91,12 +69,34 @@ func TestConvertedCounterResetRuleAcrossRollback(t *testing.T) {
 		must(t, records.PutReturnCounts(ctx, tx, converted, 1, "default", counts))
 	})
 
-	// A rollback runs the ways back newest first: the legacy reviewer runs', which deletes its
-	// version row alone, before the step runs'.
-	legacyWayBack, err := migrations.WayBack(legacyReviewerRunsMigration)
-	must(t, err)
-	_, err = st.Pool().Exec(ctx, legacyWayBack)
-	must(t, err)
+	// A migration whose header declares no way back has nothing for the rollback to run.
+	var rolledBack []int
+	for _, migration := range slices.Backward(all) {
+		if migration.Version < legacyReviewerRunsMigration {
+			break
+		}
+		wayBack, err := migrations.WayBack(migration.Version)
+		if errors.Is(err, migrations.ErrNoWayBack) && migration.Version != legacyReviewerRunsMigration {
+			continue
+		}
+		if err != nil {
+			t.Fatalf("the way back of %s: %v", migration.Name, err)
+		}
+		_, err = st.Pool().Exec(ctx, wayBack)
+		if err != nil {
+			t.Fatalf("run the way back of %s: %v", migration.Name, err)
+		}
+		rolledBack = append(rolledBack, migration.Version)
+	}
+	if len(rolledBack) == 0 || rolledBack[len(rolledBack)-1] != legacyReviewerRunsMigration {
+		t.Fatalf("the rollback ran the ways back of %v, want it to end at %d", rolledBack, legacyReviewerRunsMigration)
+	}
+	var stillRecorded int
+	must(t, st.Pool().QueryRow(ctx, `select count(*) from schema_version where version = any($1::bigint[])`,
+		rolledBack).Scan(&stillRecorded))
+	if stillRecorded != 0 {
+		t.Fatalf("%d rolled-back migrations still have version rows: %v", stillRecorded, rolledBack)
+	}
 	wayBack, err := migrations.WayBack(stepRunsMigration)
 	must(t, err)
 	_, err = st.Pool().Exec(ctx, wayBack)
@@ -114,6 +114,7 @@ func TestConvertedCounterResetRuleAcrossRollback(t *testing.T) {
 	})
 	_, err = st.Migrate(ctx)
 	must(t, err)
+	wantNewestApplied("after the roll forward")
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, key := range []string{converted, duringRollback} {
 			got, err := records.ReturnCounts(ctx, tx, key, 1, "default")

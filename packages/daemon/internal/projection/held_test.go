@@ -54,8 +54,8 @@ func shutGate(root string) map[record.DesignStep]record.DesignGate {
 // parked tree, a root whose label is off, a root whose Dispatch chain reaches another live root,
 // a member of a tree whose root waits on a person, a parent that holds a phase start while a child
 // of it is open (awaiting_children), a member under a shut design gate, a child an unfinished
-// Dispatch link holds, a parent whose own children are still open, an issue beneath an accepted
-// ancestor, a parent held before its retro for the issue beneath it, a task stopped in its merge,
+// Dispatch link holds, a parent whose own children are still open,
+// a parent held before its retro for the issue beneath it, a task stopped in its merge,
 // an issue in accepting, retro or merging that nothing holds, which reads at_work
 // (record.HeldAtWork), a merged issue in verifying whose close waits, which reads close_waits
 // (record.HeldCloseWaits), and an issue none of the others is true of — and the rows are read from

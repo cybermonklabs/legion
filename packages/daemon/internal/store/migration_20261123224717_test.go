@@ -47,9 +47,7 @@ const membersOwedRelease = "the release that brings a re-admitted tree's members
 // members back. Its way back, the last paragraph of the migration's header, drops the column and
 // deletes the migration's version row, and the roll-forward marks the same roots again. The
 // migration, its way back and its roll forward run with no migration above this one but
-// beforeSeedVersions applied, as a rollback past it starts below 20261214080226, which drops the
-// issues.linger_until the mark reads and carries no way back; the upgrade to the newest release
-// then keeps every mark.
+// beforeSeedVersions applied. The upgrade to the newest release then keeps every mark.
 func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

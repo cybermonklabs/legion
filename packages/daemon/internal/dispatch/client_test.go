@@ -227,7 +227,7 @@ func TestParkedLabelledReadsTheListingOfParkedLabelledIssues(t *testing.T) {
 	}
 }
 
-// release_children reads a child from the project's listing when Dispatch's detail read of it
+// set_child_todo reads a child from the project's listing when Dispatch's detail read of it
 // fails, as the summary made an Issue (api's cachedIssueReader), and the copy of Dispatch's issues
 // takes that Issue as a reading of all five values: the Issue keeps the labels the listing showed,
 // with every other field the listing carries.

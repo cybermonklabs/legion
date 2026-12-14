@@ -215,8 +215,8 @@ func TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt(t *testing.T) {
 		}
 	})
 
-	// A release may name a child Dispatch shows in triage, backlog or icebox (api's
-	// releasableChild). Such a member enters the live tree as a parked child at done, which a
+	// An adopted member Dispatch shows in triage, backlog or icebox enters the live tree as a
+	// parked child at done, which a
 	// person's todo runs again (workflow's ReenterChild), rather than at admitted with a status
 	// that is out of the workflow, which no list of the state would name and nothing would start.
 	// It is Adopt's own branch for the same record, and AdoptMember keeps it.

@@ -475,10 +475,8 @@ func (l *ancestryLine) waiting(key string) bool {
 }
 
 // A labelled todo issue whose chain reaches a running tree through a recorded member of it is held
-// under that tree's root, as release_children's walk of the chain reaches the root. Once a person
-// moves that member out from under the tree, the member's own event, though the workflow records
-// it, reads the held issue's chain again, and the issue takes the free slot: release_children
-// would no longer reach it from the tree, so nothing would ever release it.
+// under that tree's root. Once a person moves that member out from under the tree, the member's
+// own event reads the held issue's chain again, and the issue takes the free slot.
 func TestAnAncestryHeldRootQueuesOnceARecordedAncestorLeavesTheLiveTree(t *testing.T) {
 	t.Parallel()
 	const tree, member, parent, child = "LEGION-168", "LEGION-170", "LEGION-169", "LEGION-214"
@@ -558,8 +556,8 @@ func TestARootHeldPastAParkedRootOnItsChainTakesNoSlot(t *testing.T) {
 
 // An event of an issue on no held root's chain reads nothing of Dispatch and reads no chain again;
 // an event of a key on one held root's chain reads that root's chain again, and no other's; and
-// release_children's view of a child (prepareObserved) reads no chain again at all, though the
-// same issue's event would.
+// an observed view of a child (prepareObserved) reads no chain again, though the same issue's
+// event would.
 func TestARereadReadsOnlyTheRootsWhoseChainHoldsTheEventsIssue(t *testing.T) {
 	t.Parallel()
 	const tree, movedParent, moved, keptParent, kept, unrelated = "LEGION-168", "LEGION-171", "LEGION-215", "LEGION-169", "LEGION-214", "LEGION-300"
@@ -580,7 +578,7 @@ func TestARereadReadsOnlyTheRootsWhoseChainHoldsTheEventsIssue(t *testing.T) {
 	line.client.reads = nil
 	observed, err := line.w.prepareObserved(ctx, intake.ObservedIssue(line.client.issues[movedParent]))
 	if err != nil || observed.Reread != nil || line.client.reads[movedParent] != 0 {
-		t.Fatalf("release_children's view of %s prepared as %#v, %v, reading %v from Dispatch; want no chain read again", movedParent, observed, err, line.client.reads)
+		t.Fatalf("the view of %s prepared as %#v, %v, reading %v from Dispatch; want no chain read again", movedParent, observed, err, line.client.reads)
 	}
 
 	line.client.reads = nil

@@ -35,17 +35,18 @@ func TestObserveChild(t *testing.T) {
 		child Child
 		shown Shown
 		admit bool
+		want  Child
 	}{
-		{name: "an unlinked child set todo with the label", child: running, shown: Shown{Status: "todo", HandedOver: true}, admit: true},
+		{name: "an unlinked child set todo with the label", child: running, shown: Shown{Status: "todo", HandedOver: true}, admit: true, want: Child{Root: true, Status: "todo", HandedOver: true}},
 		{name: "a child unlinked while it is todo with the label", child: Child{Status: "todo", HandedOver: true, Parent: "LEGION-1"},
-			shown: Shown{Status: "todo", HandedOver: true}, admit: true},
-		{name: "the label reaching an unlinked todo child", child: Child{Status: "todo"}, shown: Shown{Status: "todo", HandedOver: true}, admit: true},
-		{name: "a child still under its parent", child: running, shown: Shown{Status: "todo", HandedOver: true, Parent: "LEGION-1"}},
-		{name: "an unlinked child without the label", child: running, shown: Shown{Status: "todo"}},
-		{name: "an unlinked child out of todo", child: running, shown: Shown{Status: "backlog", HandedOver: true}},
+			shown: Shown{Status: "todo", HandedOver: true}, admit: true, want: Child{Root: true, Status: "todo", HandedOver: true}},
+		{name: "the label reaching an unlinked todo child", child: Child{Status: "todo"}, shown: Shown{Status: "todo", HandedOver: true}, admit: true, want: Child{Root: true, Status: "todo", HandedOver: true}},
+		{name: "a child still under its parent", child: running, shown: Shown{Status: "todo", HandedOver: true, Parent: "LEGION-1"}, want: Child{Status: "todo", HandedOver: true, Parent: "LEGION-1"}},
+		{name: "an unlinked child without the label", child: running, shown: Shown{Status: "todo"}, want: Child{Status: "todo"}},
+		{name: "an unlinked child out of todo", child: running, shown: Shown{Status: "backlog", HandedOver: true}, want: Child{Status: "backlog", HandedOver: true}},
 		{name: "an edit of a child already handed to Legion as a root", child: Child{Status: "todo", HandedOver: true},
-			shown: Shown{Status: "todo", HandedOver: true}},
-		{name: "a root", child: Child{Root: true, Status: "backlog"}, shown: Shown{Status: "todo", HandedOver: true}},
+			shown: Shown{Status: "todo", HandedOver: true}, want: Child{Status: "todo", HandedOver: true}},
+		{name: "a root", child: Child{Root: true, Status: "backlog"}, shown: Shown{Status: "todo", HandedOver: true}, want: Child{Root: true, Status: "todo", HandedOver: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -53,9 +54,8 @@ func TestObserveChild(t *testing.T) {
 			if got.AdmitAsRoot != tc.admit {
 				t.Fatalf("ObserveChild(%+v, %+v) admits as a root: %t, want %t", tc.child, tc.shown, got.AdmitAsRoot, tc.admit)
 			}
-			want := Child{Root: tc.child.Root || tc.admit, Status: tc.shown.Status, HandedOver: tc.shown.HandedOver, Parent: tc.shown.Parent}
-			if next != want {
-				t.Fatalf("ObserveChild(%+v, %+v) = %+v, want %+v", tc.child, tc.shown, next, want)
+			if next != tc.want {
+				t.Fatalf("ObserveChild(%+v, %+v) = %+v, want %+v", tc.child, tc.shown, next, tc.want)
 			}
 		})
 	}

@@ -161,10 +161,10 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 // A reading of Dispatch writes the values it carries and leaves every other value as the copy
 // holds it, at the sequence of the reading that wrote it. Each row first takes one reading at 10
 // of all five values (a), then one reading of its kind at 20 (b), and reads each value back with
-// its sequence. An issue event, an Observed fact (the daemon's own status write, release_children's
-// read of a todo child, admission's read before it applies an event), the turn's re-read of one
+// its sequence. An issue event, an Observed fact (the daemon's own status write, a read of a todo
+// child, admission's read before it applies an event), the turn's re-read of one
 // issue and a listing (the boot's, the repository recovery's, the turn's above its single-read
-// bound) each carry all five. The release's read of a child it adopts carries the status, the
+// bound) each carry all five. The read of a child it adopts carries the status, the
 // parent and the blockers, and leaves the labels and the rank as the reading at 10 wrote them.
 // The two issue facts alone, the event and the Observed fact, are facts the daemon applies, so
 // they alone raise the row's applied sequence to 20; the turn's re-read, a listing and the

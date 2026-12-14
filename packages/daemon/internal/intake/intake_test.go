@@ -169,7 +169,7 @@ func TestApplyFactRollsBackHandlerAndDeduplicationOnError(t *testing.T) {
 // prepared, reaches the handlers as a plain observation while the issue stays unrecorded, with
 // neither field of the view. Once the issue is recorded, the handlers get the event the view was
 // prepared in place of, carrying the view's Ancestry and Reread, which the preparation read
-// for the view alone, or nothing for release_children's view, prepared in place of none.
+// for the view alone, or nothing for a view prepared in place of no event.
 func TestApplyFactSettlesAViewByWhetherItsIssueIsRecorded(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

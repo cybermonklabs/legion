@@ -466,10 +466,10 @@ func TestALateFirstDeliveryOfAnAdmissionEventIsPreparedAsDispatchNowShowsIt(t *t
 }
 
 // An unrecorded issue's admission event is prepared from Dispatch's view outside the fact lock,
-// and release_children may record the issue before that view applies; release_children's own view
+// and set_child_todo may record the issue before that view applies; its own view
 // may likewise follow an event that recorded it. A view never reaches a recorded issue: the event
 // it was prepared in place of applies as it was delivered, with its actor (here fenced below the
-// record), and release_children's, prepared in place of no event, applies nothing. Either way the
+// record), and the route's view, prepared in place of no event, applies nothing. Either way the
 // record stays as it was, and the issue's later events, each with its own actor, carry it on.
 func TestAViewPreparedBeforeTheIssueWasRecordedNeverAppliesToItsRecord(t *testing.T) {
 	t.Parallel()
@@ -477,8 +477,8 @@ func TestAViewPreparedBeforeTheIssueWasRecordedNeverAppliesToItsRecord(t *testin
 		name          string
 		releasedFirst bool
 	}{
-		{"an event's view, release_children recording the issue first", true},
-		{"release_children's view, an event recording the issue first", false},
+		{"an event's view, set_child_todo recording the issue first", true},
+		{"set_child_todo's view, an event recording the issue first", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
