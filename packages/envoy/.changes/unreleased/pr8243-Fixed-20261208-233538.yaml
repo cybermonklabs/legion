@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  `bus.boundedBeside` carries a panic in its bounded call back to the waiting caller and logs the originating call goroutine's stack once at `ERROR`, while late panics after the wait remain on the call goroutine.
+  A panic in a call that `bus.Bounded`, `bus.BoundedOn` or `bus.BoundedOnConnection` waits for now reaches the waiting caller as a panic of its own, which the caller can recover, and the stack of the call's goroutine is logged once at `ERROR`; before, such a panic ended the process. A panic after the wait has ended still ends the process.
 time: 2026-12-08T23:35:38Z
 custom:
     Issue: pr8243
