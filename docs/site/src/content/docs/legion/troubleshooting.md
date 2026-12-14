@@ -1541,6 +1541,11 @@ Under your own suspension, the daemon refuses the controller's `fresh_session` w
 
 The daemon writes the same record to its own log, as `workflow: a phase worker nothing will prompt was found silent; its architect is told`, so an operator finds every silence without a Dispatch notice.
 
+A worker whose process comes back is given its phase's task at its ready, unless a rule says it needs none.
+The daemon then logs `workflow: a ready phase worker is given no phase task`, with `reason` naming that rule.
+The commonest reason is `this session completed the assignment`: the session the worker resumed already ran its phase task to its end, so the daemon sends nothing, and the worker's plugin reminds it of the owed phase 2 minutes after the resume (`LEGION_STALL_RESUME_MS`).
+Another is `the claim holds work of the phase`: the claim still holds a task, and its send delivers that task.
+
 The rule measures silence from the claim's last recorded step alone.
 A daemon that was itself down for longer than the bound comes back and reads every live worker as silent.
 Each of those gets one prompt and one notice, nothing is stopped, and the floor under `worker_silence_minutes` is what keeps an ordinary restart out of it.
