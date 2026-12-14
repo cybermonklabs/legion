@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A design gate publication stores its open verdict only from the issue's Legion
+  daemon's own broker token; any other publication, and a design_gates PATCH, is
+  stored as one that carried no open, so the merge bot admits a head only on the
+  daemon's verdict. Each publication records its publisher (published_by), and
+  the route answers the open it stored.
+time: 2026-12-14T10:19:48Z
+custom:
+  Issue: INFRA-7964

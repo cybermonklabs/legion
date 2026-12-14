@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  MergeBotLeftOutV2's reason adds design_gate_not_open and
+  stacked_waits_for_retarget. GET /api/v2/merge-bot/journal and its
+  MergeBotJournalV2 and MergeBotJournalEntryV2 schemas are new. IssueDesignGates
+  answers the stored open and published_at, and IssueDesignGatesInput takes an
+  optional open.
+time: 2026-12-14T10:19:48Z
+custom:
+  Issue: INFRA-7964

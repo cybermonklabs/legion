@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The merge bot's group names two new left-out reasons: design_gate_not_open, a
+  head whose issue's design gate is not open in stage or land mode, so the next
+  staging omits it instead of ending not_ready; and stacked_waits_for_retarget, a
+  land-mode stacked layer whose base is not yet the default branch.
+time: 2026-12-14T10:19:48Z
+custom:
+  Issue: INFRA-7964

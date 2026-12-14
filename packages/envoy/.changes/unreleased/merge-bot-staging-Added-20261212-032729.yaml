@@ -8,9 +8,9 @@ body: |-
   survive restarts. Read-only staging and tree-check routes report the evidence.
   Staging evidence follows graph CI's leg selection and attempt identities.
   Main-based members require private-names at the staged head; stacked layers
-  stage without it. Slice 3's queue writer will require the check at every head
-  before queue entry; this stage enforces no queue gate. The checker reports
-  private-names readiness.
+  stage without it, and land mode enters a layer in the queue only once GitHub
+  retargets it to the default branch and private-names passes there. The checker
+  reports private-names readiness.
   Production remains off or print until cutover approval; retry-record stays off
   unless explicitly enabled.
 time: 2026-12-12T03:27:29.794Z

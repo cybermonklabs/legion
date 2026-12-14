@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The merge bot's land mode writes GitHub's merge queue: it enters each passed
+  staging's tested heads into the queue in order, bound to the tested head, and
+  journals each queue write before and after it is made. A stacked layer waits
+  in land mode until GitHub retargets it to the default branch. The journal of
+  each day's queue writes is read at GET /api/v2/merge-bot/journal.
+time: 2026-12-14T10:19:48Z
+custom:
+  Issue: INFRA-7964
