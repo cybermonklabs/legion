@@ -94,6 +94,9 @@ go_test(
         "//packages/envoy/scripts:files_fixtures_github_any",  # keep
     ],
     embed = [":catchup"],
+    # Its tests run one after another for longer than CI's 600 s test timeout; five shards keep the
+    # slowest shard, the one holding the thousand-cycle collection test, near 60% of it.
+    shard_count = 5,
     # Under --config=natslive its live tests start an in-process NATS cluster and dial it.
     tags = [
         "no-sandbox",
