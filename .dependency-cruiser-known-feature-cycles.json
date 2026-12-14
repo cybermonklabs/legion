@@ -46,6 +46,11 @@
   },
   {
     "from": "agent-view",
+    "to": "inbox",
+    "owner": "INFRA-7732"
+  },
+  {
+    "from": "agent-view",
     "to": "refs",
     "owner": "INFRA-7732"
   },
@@ -87,6 +92,11 @@
   {
     "from": "agents",
     "to": "shell",
+    "owner": "INFRA-7732"
+  },
+  {
+    "from": "agents",
+    "to": "threads",
     "owner": "INFRA-7732"
   },
   {
@@ -146,6 +156,11 @@
   },
   {
     "from": "artifacts",
+    "to": "project",
+    "owner": "INFRA-7732"
+  },
+  {
+    "from": "artifacts",
     "to": "refs",
     "owner": "INFRA-7732"
   },
@@ -187,6 +202,11 @@
   {
     "from": "ask-body",
     "to": "shell",
+    "owner": "INFRA-7732"
+  },
+  {
+    "from": "ask-body",
+    "to": "threads",
     "owner": "INFRA-7732"
   },
   {
@@ -237,16 +257,11 @@
   {
     "from": "conversation",
     "to": "threads",
-    "owner": "INFRA-7106"
+    "owner": "INFRA-7732"
   },
   {
     "from": "conversation",
     "to": "writes",
-    "owner": "INFRA-7732"
-  },
-  {
-    "from": "credentials",
-    "to": "conversation",
     "owner": "INFRA-7732"
   },
   {
@@ -336,6 +351,11 @@
   },
   {
     "from": "decision-card",
+    "to": "issue",
+    "owner": "INFRA-7732"
+  },
+  {
+    "from": "decision-card",
     "to": "refs",
     "owner": "INFRA-7732"
   },
@@ -382,6 +402,11 @@
   {
     "from": "doc",
     "to": "inbox",
+    "owner": "INFRA-7732"
+  },
+  {
+    "from": "doc",
+    "to": "issue",
     "owner": "INFRA-7732"
   },
   {
@@ -436,6 +461,11 @@
   },
   {
     "from": "document",
+    "to": "threads",
+    "owner": "INFRA-7732"
+  },
+  {
+    "from": "document",
     "to": "writes",
     "owner": "INFRA-7732"
   },
@@ -477,6 +507,11 @@
   {
     "from": "inbox",
     "to": "issue",
+    "owner": "INFRA-7732"
+  },
+  {
+    "from": "inbox",
+    "to": "issue-page",
     "owner": "INFRA-7732"
   },
   {
@@ -541,6 +576,16 @@
   },
   {
     "from": "issue",
+    "to": "issue-map",
+    "owner": "INFRA-7106"
+  },
+  {
+    "from": "issue",
+    "to": "issue-page",
+    "owner": "INFRA-7106"
+  },
+  {
+    "from": "issue",
     "to": "plan",
     "owner": "INFRA-7106"
   },
@@ -576,6 +621,11 @@
   },
   {
     "from": "issue",
+    "to": "threads",
+    "owner": "INFRA-7106"
+  },
+  {
+    "from": "issue",
     "to": "verification",
     "owner": "INFRA-7106"
   },
@@ -583,6 +633,21 @@
     "from": "issue",
     "to": "writes",
     "owner": "INFRA-7732"
+  },
+  {
+    "from": "issue-map",
+    "to": "project",
+    "owner": "INFRA-7106"
+  },
+  {
+    "from": "issue-map",
+    "to": "refs",
+    "owner": "INFRA-7106"
+  },
+  {
+    "from": "issue-map",
+    "to": "shell",
+    "owner": "INFRA-7106"
   },
   {
     "from": "issue-page",
@@ -836,17 +901,7 @@
   },
   {
     "from": "refs",
-    "to": "conversation",
-    "owner": "INFRA-7732"
-  },
-  {
-    "from": "refs",
     "to": "doc",
-    "owner": "INFRA-7732"
-  },
-  {
-    "from": "refs",
-    "to": "inbox",
     "owner": "INFRA-7732"
   },
   {
@@ -961,7 +1016,22 @@
   },
   {
     "from": "shell",
+    "to": "threads",
+    "owner": "INFRA-7732"
+  },
+  {
+    "from": "shell",
     "to": "writes",
+    "owner": "INFRA-7732"
+  },
+  {
+    "from": "threads",
+    "to": "doc",
+    "owner": "INFRA-7732"
+  },
+  {
+    "from": "threads",
+    "to": "refs",
     "owner": "INFRA-7732"
   },
   {
@@ -997,6 +1067,11 @@
   {
     "from": "writes",
     "to": "conversation",
+    "owner": "INFRA-7732"
+  },
+  {
+    "from": "writes",
+    "to": "inbox",
     "owner": "INFRA-7732"
   },
   {
