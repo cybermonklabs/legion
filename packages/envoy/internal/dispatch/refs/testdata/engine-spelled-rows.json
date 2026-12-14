@@ -14,7 +14,7 @@
     },
     {
       "name": "corpus identical-lists.md",
-      "markdown": "first\n\n* x\n* y\n\nmiddle\n\n* x\n* y\n\nClosing paragraph, reworded.\n",
+      "markdown": "first\n\n- x\n- y\n\nmiddle\n\n- x\n- y\n\nClosing paragraph, reworded.\n",
       "blocks": [
         { "type": "paragraph", "from": 0, "to": 5 },
         { "type": "bullet_list", "from": 7, "to": 14 },
