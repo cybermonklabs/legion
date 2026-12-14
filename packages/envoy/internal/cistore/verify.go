@@ -875,9 +875,10 @@ func (z *summarizer) authorize(pub Publisher, logger *logging.Logger, key, sha s
 // wait's request where the bucket still holds it and no claim can wait on it (dropWait), and logs
 // one ERROR naming the head, why, how long it waited, how many episodes of the snapshot are given
 // up in a row and when the next one asks. The head is claimed again once the backoff runs out, or
-// once a new observation of it that changes the record ends the stop and the head is ready and
-// quiet again (due); a give-up at the TTL waits for that observation. A mark that did not land is
-// tried again after authorizationRetry, with the claim held.
+// once a new observation that moves its snapshot, or Dispatch's clear (Writer.ClearVerifyStop),
+// ends the stop and the head is ready and quiet again (due); a give-up at the TTL waits for such
+// an observation or clear. A mark that did not land is tried again after authorizationRetry, with
+// the claim held.
 func (z *summarizer) giveUp(logger *logging.Logger, key string, st cachedRecord, wait verifyWait, now int64, reason string) {
 	stopped, marked, err := z.store.stopVerify(key, wait.generation, wait.hash, wait.claimID, wait.claimedAt, now)
 	if err != nil {
