@@ -33,8 +33,9 @@ body: |-
   reachable hits that count leaves out (an issue named by key, a meaning hit), so it may exceed
   1,000; `total_capped` says the count stopped at its
   cap. A search of the present answers `503 SEARCH_ITEMS_NOT_FILLED` until the background fill of
-  `search_items` has finished, while that fill's record is missing, and while the search indexes
-  are still being built. A search at a past time keeps its statements, and its count has no cap.
+  `search_items` has finished and while that fill's record is missing; while search indexes are
+  still being built it answers from the ones built, marked `degraded: indexes_building`. A search
+  at a past time keeps its statements, and its count has no cap.
   On 74,500 items of 1,500 words each, `Spec Legion` in one project took 1.8 s to 2.0 s with a cold
   cache before and about 0.8 s after, and about 0.2 s warm. A search that finds all four of the
   process's meaning-search slots held no longer fails at once with `503 SEARCH_BUSY`. It waits in
