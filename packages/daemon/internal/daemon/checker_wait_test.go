@@ -135,7 +135,9 @@ func checkerWaitStandingOf(name string) string {
 // listener, Dispatch, launchers and Sandbox runtime. A verifying issue keeps its checker's pod
 // through quiet time, and each route reaches the live session. A closed issue's pod is closed by
 // the lifecycle pass between looks, and each route must independently start the saved session in
-// a new pod. A queued start or a message mark cannot satisfy its receiver assertions.
+// a new pod. A queued start or a message mark cannot satisfy its receiver assertions. Once its last
+// check closes, a closed issue's checker is retired and its pod and Sandbox are gone: a closed
+// root's taken by the lifecycle pass after its quiet grace and a read of its workspace.
 func TestAWaitingProductionCheckerReceivesMessagesInItsSavedSession(t *testing.T) {
 	t.Parallel()
 	names := []string{"running-tree"}
@@ -312,16 +314,18 @@ func TestAWaitingProductionCheckerReceivesMessagesInItsSavedSession(t *testing.T
 		if standing == "verifying" {
 			continue
 		}
-		// The Sandbox suspension the last check's close queues acts on a closed root only while its
-		// tree lingers (store.IssueSuspension), so a closed root's pod is read and not required gone.
-		idleRigEventually(t, "closed-check cleanup of "+issue.key, func() bool {
+		cleaned := func() bool {
 			checkerWaitEffectsDue(t, rig, issue.key)
 			gone := !rig.kube.pod(issue.pod) && rig.kube.sandbox(issue.pod) == nil
-			return rig.api.claim(rig.token(issue)).State == string(supervise.StateRetired) && (gone || standing == "closed-root")
-		})
-		if standing == "closed-root" {
-			t.Logf("%s after its last check closed: claim retired, pod %t, Sandbox %t", issue.key, rig.kube.pod(issue.pod), rig.kube.sandbox(issue.pod) != nil)
+			return gone && rig.api.claim(rig.token(issue)).State == string(supervise.StateRetired)
 		}
+		// The Sandbox suspension the last check's close queues acts on a root only while its tree
+		// lingers (store.IssueSuspension), so a closed root's pod is the lifecycle pass's to take.
+		if standing == "closed-root" {
+			checkerWaitPassUntil(t, rig, "the lifecycle pass closing the pod of "+issue.key+" after its last check closed", cleaned, issue)
+			continue
+		}
+		idleRigEventually(t, "closed-check cleanup of "+issue.key, cleaned)
 	}
 	rig.kube.requireServed(t)
 }

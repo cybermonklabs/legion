@@ -192,8 +192,9 @@ func (d IdleDecision) Roles() []claim.Role {
 // issue that only a pending production check keeps (checkOnlyPod), whose close spared the checking
 // role: that pod is closed between looks as a left pod is, and the daemon suspends the check's own
 // worker claim `released`, with no release record, so a message to it starts the same session in a
-// new pod (internal/daemon's suspend op, CheckWakeOf). The daemon's lifecycle pass hands it every
-// such pod with a claim, live or stopped (store.LeftPods).
+// new pod (internal/daemon's suspend op, CheckWakeOf). And it decides the pod of a closed root that
+// does not linger once the last check of its run has closed (checkedRootPod). The daemon's
+// lifecycle pass hands it every such pod with a claim, live or stopped (store.LeftPods).
 //
 // The pod is decided by what still works in it, and where nothing does the rule finishes the close
 // the departure made (IdleDecision.Close). The pod is kept, and the first of these that holds is
@@ -313,7 +314,7 @@ func leftPodStops(view pods.IdleView) IdleDecision {
 	if view.Releasing {
 		return IdleDecision{Hold: IdleHoldReleasing}
 	}
-	if !leftUnderRunningTree(view) && !checkOnlyPod(view) || view.RoleStopQueued || view.CheckLookOpen || view.RetroHolds {
+	if !leftUnderRunningTree(view) && !checkOnlyPod(view) && !checkedRootPod(view) || view.RoleStopQueued || view.CheckLookOpen || view.RetroHolds {
 		return IdleDecision{Hold: IdleHoldTreeNotLive}
 	}
 	var claims []store.ReleasedClaim
@@ -382,6 +383,19 @@ func leftUnderRunningTree(view pods.IdleView) bool {
 // close too.
 func checkOnlyPod(view pods.IdleView) bool {
 	return view.CheckOpen && !view.CheckLookOpen && !view.RetroHolds &&
+		view.Phase == phase.Done && record.OutOfWorkflow(view.Status)
+}
+
+// checkedRootPod is whether the pod's issue is a closed root that does not linger, whose current
+// run a production check was opened for (pods.IdleView.CheckedThisRun), with no check of it open
+// and no retro after the close using the pod. The close of its last check stopped the checking role
+// (checkClosed), and the Sandbox suspension that close queued acts on a root only while its tree
+// lingers (store.IssueSuspension), so nothing else takes the pod. A closed root no check of this
+// run was opened for is no such pod: nothing of its run spared the pod, which an operator's tree
+// under the root's key can hold (leaveUnderOperator). It is a shape in which store.IssueSuspension
+// authorizes a left pod's close, which carries its turn start.
+func checkedRootPod(view pods.IdleView) bool {
+	return view.CheckedThisRun && !view.CheckOpen && !view.RetroHolds && view.IsRoot() && view.LingerUntil == nil &&
 		view.Phase == phase.Done && record.OutOfWorkflow(view.Status)
 }
 

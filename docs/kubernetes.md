@@ -2153,6 +2153,7 @@ the operator's claims and pod carry the root's tokens and names, so the workflow
 
 A workflow close or withdrawal queues a separate `issue_suspend` effect for each affected issue after its per-role stops, unless the close spares a claim: the checking role of a merged child whose close opens a production check or records a wait for one, or the agent of a retro after the close (`leave`, `beginLinger`, `internal/workflow/linger.go`).
 A spared claim holds the pod, so the effect is queued later: the check's close queues it once no open check remains (`checkClosed`, `internal/workflow/check.go`), and the end of the retro queues it (`finishRetroAfterClose`, `internal/workflow/retro.go`).
+That effect acts on a root only while its tree lingers, so the lifecycle pass takes the pod of a closed root that does not linger once every check of its current run has closed ([The cleanup of a left pod](#idle-release)).
 A checker waiting between looks stays live and messageable while its pod stands, and an issue in `verifying` keeps its pod and its live checker ([Pod retention](#pod-retention)).
 A done issue or a lingering tree whose pod only a pending check still uses, with no look open and no retro after the close using the pod, is a candidate of the lifecycle pass: it closes that pod after its quiet grace and workspace read, keeps the checker's session, and suspends the checking claim as `released` with no release record ([The cleanup of a left pod](#idle-release)).
 Role-topic publishes, direct Envoy messages and human comments or answers routed by Dispatch then start that saved session in a new pod and deliver there (`CheckWakeOf`, `internal/workflow/check_wait.go`).
@@ -9406,6 +9407,9 @@ The checking claim, the worker of that open check, is suspended as `released` wi
 A message to the checking claim then starts the same session in a new pod ([The retained backstop and wakes](#idle-release)).
 An open look holds the pod as `tree_not_live` until the look's report or its bound, and an issue in `verifying` keeps its pod and its live checker.
 The close of the issue's last open check keeps its own cleanup: it closes the checking claim, unless a retro after the close uses that role, and queues the Sandbox suspension (`checkClosed`, `internal/workflow/check.go`).
+That suspension acts on a root only while its tree lingers, so for a closed root that does not linger the pass takes the pod once every production check of the root's current run has closed and no retro after the close uses it (`checkedRootPod`, `internal/workflow/idle.go`).
+It takes the same quiet grace, workspace read and holds, then removes the pod and its Sandbox.
+A closed root that no check of its current run kept, such as one whose key an operator's tree holds, is not a candidate.
 
 **Recovery from earlier automatic releases.**
 The daemon reconciles automatic releases before supervision starts claims.

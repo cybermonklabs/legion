@@ -921,8 +921,9 @@ func (e *Engine) closeCheck(ctx context.Context, tx pgx.Tx, check *record.Produc
 // reaches the claim the looks ran on, the one that works the checking role's step (lookStart,
 // workerNamed). The role stays live if it serves a retro or another open check, including
 // between looks; the lifecycle pass closes the unused pod of a closed issue between looks
-// (LeftPodClose's checkOnlyPod). A new run keeps its own claims
-// and pod. A verifying issue asks for a new read, and its close owes the
+// (LeftPodClose's checkOnlyPod), and the pod of a closed root that does not linger once its last
+// check has closed (checkedRootPod), which the Sandbox suspension queued here cannot take. A new
+// run keeps its own claims and pod. A verifying issue asks for a new read, and its close owes the
 // close-wait-no-result judgement to the first usable read made after the close
 // (closeNoResultAtRead): the newest stored read can be older than a pass recorded just before the
 // close. The close keeps what that judgement reads (record.OwedClose) on the check's list of the

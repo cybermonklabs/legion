@@ -156,6 +156,16 @@ var retroHoldsPod = builtSQL(`(exists (select 1 from run_retros rr where rr.open
 // closed issue. The workflow and outbox additionally hold each wake to the check's worker.
 const checkHoldsPod = `exists (select 1 from production_checks pc where pc.issue = i.key and pc.closed_at is null)`
 
+// checkRanThisRun is the predicate, over an issue row aliased i, of an issue for whose current run
+// a production check was opened, open or closed now. A check's run is its generation, or where
+// that is 0 the generation the boot gave it (workflow's checkGeneration). The lifecycle pass takes
+// the pod of a closed root whose checks have all closed only where it holds (LeftPods,
+// pods.IdleView.CheckedThisRun): that pod is the one the run's checks kept. The pod of a closed
+// root no check of this run was opened for can be an operator's tree under the root's key
+// (workflow's leaveUnderOperator), which the pass leaves.
+const checkRanThisRun = `exists (select 1 from production_checks pc where pc.issue = i.key
+	and coalesce(nullif(pc.generation, 0), pc.opened_generation) = i.generation)`
+
 // StandsForUnstartedClaim is whether issue still asks a claim no start has run against to stand,
 // read in tx with the issue's row and its root's locked for share. A start that has just stored a
 // claim of issue asks it in a transaction of its own: a leave or a linger reads the issue's claims
@@ -268,7 +278,7 @@ func issueKeys(rows pgx.Rows) ([]string, error) {
 // LeftPods is, in key order, every issue of project whose pod the lifecycle pass decides
 // (workflow.LeftPodClose) and that holds a claim under claimProject, live or stopped. project is
 // the Dispatch key issues.project holds and claimProject the claim token's spelling
-// claims.project holds. Its candidates are of two kinds.
+// claims.project holds. Its candidates are of three kinds.
 //
 // One is a child that has left the workflow while its tree runs on: its phase done and its status
 // one outOfWorkflow names, under a tree root that is in the workflow and does not linger. Its own
@@ -282,6 +292,13 @@ func issueKeys(rows pgx.Rows) ([]string, error) {
 // the pod. Its close spared the checking role for the check, the close of its last open check
 // stops it (workflow's checkClosed), and until then the lifecycle pass closes the pod between
 // looks (workflow.LeftPodClose's checkOnlyPod), so the pod is not held for the check's whole bound.
+//
+// The third is a closed root that does not linger, whose current run a production check was opened
+// for (checkRanThisRun) and whose checks have all closed, with no retro after the close using the
+// pod. The close of its last check stopped the checking role, and the Sandbox suspension that close
+// queued acts on a root only while its tree lingers (IssueSuspension), so the lifecycle pass
+// finishes that close (workflow.LeftPodClose's checkedRootPod). A closed root no check of this run
+// was opened for is none of these: nothing of its run spared its pod (checkRanThisRun).
 //
 // LeftPodClose applies the quiet, activity and workspace guards before it stops a live role or
 // deletes a disk. Nearly every issue this answers has no pod at all, because its close deleted it;
@@ -298,9 +315,9 @@ func (s *Store) LeftPods(ctx context.Context, project, claimProject string, outO
 			and not `+string(retroHoldsPod)+`
 			and not (`+checkHoldsPod+`)
 			union
-			select i.key from production_checks pc join issues i on i.key = pc.issue
-			where pc.closed_at is null and i.project = $1
-			and i.phase = 'done' and i.status = any($2)
+			select i.key from issues i
+			where i.project = $1 and i.phase = 'done' and i.status = any($2)
+			and (`+checkHoldsPod+` or (i.key = i.tree and i.linger_until is null and `+checkRanThisRun+`))
 			and not exists (select 1 from production_checks lo where lo.issue = i.key and lo.closed_at is null and lo.look_open)
 			and exists (select 1 from claims c where c.issue = i.key and c.project = $3)
 			and not `+string(retroHoldsPod)+`
@@ -1099,7 +1116,7 @@ func (s *Store) idleRecordsOf() IdleRecords {
 // a root's next change raises the root's own generation and ends no member's pod.
 var idleIssueSQL = builtSQL(`select i.tree, i.phase, coalesce(i.held_from, ''), i.status, i.generation, i.linger_until,
 		root.phase, root.status, root.tree_generation, root.linger_until,
-		root.phase = 'awaiting_person', root.awaiting_answered_at is not null, ` + string(retroHoldsPod) + `, ` + checkHoldsPod + `, ` + pods.RunningColumn("i.key", "i.generation") + `
+		root.phase = 'awaiting_person', root.awaiting_answered_at is not null, ` + string(retroHoldsPod) + `, ` + checkHoldsPod + `, ` + checkRanThisRun + `, ` + pods.RunningColumn("i.key", "i.generation") + `
 		from issues i join issues root on root.key = i.tree where i.key = $1 and lower(i.project) = $2`)
 
 // readIdleView is issue's pod as the lifecycle close reads it (pods.IdleView), through tx; project
@@ -1132,7 +1149,7 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	err := tx.QueryRow(ctx, string(idleIssueSQL), issue, project).Scan(
 		&view.Tree, &issuePhase, &heldFrom, &view.Status, &issueGeneration, &view.LingerUntil,
 		&rootPhase, &view.Root.Status, &rootGeneration, &view.Root.LingerUntil,
-		&view.Root.AwaitingPerson, &view.Root.Answered, &view.RetroHolds, &view.CheckOpen, &running)
+		&view.Root.AwaitingPerson, &view.Root.Answered, &view.RetroHolds, &view.CheckOpen, &view.CheckedThisRun, &running)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return view, nil

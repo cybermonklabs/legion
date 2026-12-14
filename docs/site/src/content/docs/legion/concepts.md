@@ -1165,11 +1165,13 @@ Checks of different merges in the same run stay open together; the close waits f
 Nothing waits for the deploy, and the agent names its own next look. A `pending` on any look but
 the check's last carries `wake_at`, an RFC 3339 time: when the agent wants to look again. The
 look ends, and the checking session stays live and reachable between looks.
-Once every role is idle for the deployment's ordinary idle-release period, the daemon checks the
-workspace, stops its processes and frees the pod. Unpushed work or another active role keeps it.
+An issue in `verifying` keeps its pod and its live checker. For a done issue or a lingering tree
+whose pod only a pending check still uses, lifecycle cleanup closes the pod after a quiet grace and
+a workspace read. Unpushed work or another active role keeps it.
 The conversation stays in the session database. A role-topic message, direct Envoy message or
-Dispatch-routed human comment or answer reaches the live session, or resumes that same session
-after release. No controller resume is needed, including for a done issue or a lingering tree.
+Dispatch-routed human comment or answer reaches the live session, or starts that same session in
+a new pod after the close. No controller resume is needed, including for a done issue or a
+lingering tree.
 A message changes no check, look identifier, next-look time, bound or verdict and opens no look.
 At the named time, the same session takes the next look. A time less than 60 seconds ahead becomes
 60 seconds ahead, and a time at or after the

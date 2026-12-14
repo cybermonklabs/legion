@@ -194,7 +194,7 @@ a re-admission makes them afresh.
 An issue whose retro after the close is open keeps its pod past the close, until the retro ends.
 An open production check keeps its session and schedule, not otherwise-unused compute.
 Normal workspace checks, other active roles, project pause and independent holds still apply.
-When its last check closes, the issue's ordinary close removes any remaining pod.
+When its last check closes, the issue's close or lifecycle cleanup removes any remaining pod.
 
 ## Stop, park or rerun
 

@@ -351,7 +351,7 @@ The schedule stage advances the workflow and supervision clocks, while the outbo
 It brings each named timer and newly queued immediate effect due through `next_at`, leaving timer payloads, saved check times, retry backoffs and live leases unchanged.
 A message must leave the issue's phase, status, generation and exact linger deadline as they were stored before it.
 Once each check's last look closes it, the checking claim retires, and the pods of a done child and of a lingering tree go.
-That close's Sandbox suspension acts on a closed root only while its tree lingers (`store.IssueSuspension`), so the proof reads a closed root's pod and requires nothing of it.
+That close's Sandbox suspension acts on a closed root only while its tree lingers (`store.IssueSuspension`), so the proof drives lifecycle passes until a closed root's pod and Sandbox are gone (`checkedRootPod`).
 The safety case keeps an active role's pod and an unpushed workspace until those conditions clear.
 In a closed root and a lingering tree, where only the open check leaves the pod to the pass, it also keeps the pod for the operator's or the controller's suspension of another role, until that holder resumes the role.
 The close then suspends the checker `released` and that role for the daemon.

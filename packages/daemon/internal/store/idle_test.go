@@ -509,19 +509,30 @@ func TestAReleaseThatSuspendsNoRoleMarksItsKindAndNamesNoRole(t *testing.T) {
 // tree, whose pod only a pending production check holds, and leave out the same issue while a
 // look of its check is open, while a retro after its close uses the pod, and while it waits in
 // verifying, which is still the workflow's. A closed child under a running tree with no open
-// check stays a candidate, and one whose check is open is listed once.
+// check stays a candidate, and one whose check is open is listed once. A closed root that does not
+// linger stays a candidate once every check of its run has closed, the run read from a check's
+// generation or, for a check an older daemon opened, from the generation the boot gave it. A
+// closed root no check of its run was opened for is none, whether no check ran for it or its one
+// check was of an earlier run, and neither is a root with only closed checks that lingers, waits
+// in verifying, has a look of a newer check open, or whose retro after its close uses the pod.
 func TestTheLifecyclePassListsAClosedPodOnlyAPendingCheckHolds(t *testing.T) {
 	t.Parallel()
 	const (
-		runningRoot   = "LEGION-400"
-		closedChild   = "LEGION-401"
-		checkedChild  = "LEGION-402"
-		closedRoot    = "LEGION-403"
-		lookOpen      = "LEGION-404"
-		retroUses     = "LEGION-405"
-		verifying     = "LEGION-406"
-		lingeringRoot = "LEGION-407"
-		lingering     = "LEGION-408"
+		runningRoot      = "LEGION-400"
+		closedChild      = "LEGION-401"
+		checkedChild     = "LEGION-402"
+		closedRoot       = "LEGION-403"
+		lookOpen         = "LEGION-404"
+		retroUses        = "LEGION-405"
+		verifying        = "LEGION-406"
+		lingeringRoot    = "LEGION-407"
+		lingering        = "LEGION-408"
+		checkedRoot      = "LEGION-409"
+		uncheckedRoot    = "LEGION-410"
+		checkedVerifying = "LEGION-411"
+		checkedRetro     = "LEGION-412"
+		earlierRun       = "LEGION-413"
+		repairedRoot     = "LEGION-414"
 	)
 	st := migratedStore(t)
 	ctx := context.Background()
@@ -535,8 +546,15 @@ func TestTheLifecyclePassListsAClosedPodOnlyAPendingCheckHolds(t *testing.T) {
 		($6, $6, 'LEGION', 'a closed root whose check is open and whose retro after its close is open', 'done', 1, 'done', 'F', null, 1),
 		($7, $7, 'LEGION', 'a root verifying with its check open', 'verifying', 1, 'in_progress', 'G', null, 1),
 		($8, $8, 'LEGION', 'a tree lingering after its close', 'done', 1, 'done', 'H', now() + interval '1 hour', 1),
-		($9, $8, 'LEGION', 'a closed member of the lingering tree whose check is open', 'done', 1, 'done', 'I', null, 1)`,
-		runningRoot, closedChild, checkedChild, closedRoot, lookOpen, retroUses, verifying, lingeringRoot, lingering); err != nil {
+		($9, $8, 'LEGION', 'a closed member of the lingering tree whose check is open', 'done', 1, 'done', 'I', null, 1),
+		($10, $10, 'LEGION', 'a closed root whose last check has closed', 'done', 1, 'done', 'J', null, 1),
+		($11, $11, 'LEGION', 'a closed root no check was opened for', 'done', 1, 'done', 'K', null, 1),
+		($12, $12, 'LEGION', 'a root verifying whose last check has closed', 'verifying', 1, 'in_progress', 'L', null, 1),
+		($13, $13, 'LEGION', 'a closed root whose last check has closed and whose retro after its close is open', 'done', 1, 'done', 'M', null, 1),
+		($14, $14, 'LEGION', 'a closed root of a second run whose one check, closed, was of its first', 'done', 2, 'done', 'N', null, 1),
+		($15, $15, 'LEGION', 'a closed root whose last check, which an older daemon opened, has closed', 'done', 1, 'done', 'O', null, 1)`,
+		runningRoot, closedChild, checkedChild, closedRoot, lookOpen, retroUses, verifying, lingeringRoot, lingering,
+		checkedRoot, uncheckedRoot, checkedVerifying, checkedRetro, earlierRun, repairedRoot); err != nil {
 		t.Fatalf("seed the project's issues: %v", err)
 	}
 	if _, err := st.Pool().Exec(ctx, `insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at, look_open) values
@@ -550,14 +568,32 @@ func TestTheLifecyclePassListsAClosedPodOnlyAPendingCheckHolds(t *testing.T) {
 		checkedChild, closedRoot, lookOpen, retroUses, verifying, lingering, runningRoot, lingeringRoot); err != nil {
 		t.Fatalf("seed the open production checks: %v", err)
 	}
+	// The repaired root's check has no generation: an older daemon opened it, and the boot gave it
+	// run 1 (opened_generation).
+	if _, err := st.Pool().Exec(ctx, `insert into production_checks
+		(issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at, look_open, closed_at, outcome, generation, opened_generation) values
+		($1, 'LEGION', $1, 'acme/widgets', 409, 'a409', now() - interval '3 hours', now() + interval '333 hours', false, now() - interval '1 hour', 'recorded', 1, 1),
+		($2, 'LEGION', $2, 'acme/widgets', 411, 'a411', now() - interval '3 hours', now() + interval '333 hours', false, now() - interval '1 hour', 'defect', 1, 1),
+		($3, 'LEGION', $3, 'acme/widgets', 413, 'a413', now() - interval '3 hours', now() + interval '333 hours', false, now() - interval '1 hour', 'not_run', 1, 1),
+		($4, 'LEGION', $4, 'acme/widgets', 414, 'a414', now() - interval '3 hours', now() + interval '333 hours', false, now() - interval '1 hour', 'recorded', 1, 1),
+		($5, 'LEGION', $5, 'acme/widgets', 415, 'a415', now() - interval '3 hours', now() + interval '333 hours', false, now() - interval '1 hour', 'recorded', 0, 1),
+		($6, 'LEGION', $6, 'acme/widgets', 416, 'a416', now() - interval '3 hours', now() + interval '333 hours', false, now() - interval '1 hour', 'recorded', 1, 1),
+		($7, 'LEGION', $7, 'acme/widgets', 417, 'a417', now() - interval '3 hours', now() + interval '333 hours', false, now() - interval '1 hour', 'recorded', 1, 1)`,
+		checkedRoot, checkedVerifying, checkedRetro, earlierRun, repairedRoot, lookOpen, lingeringRoot); err != nil {
+		t.Fatalf("seed the closed production checks: %v", err)
+	}
 	if _, err := st.Pool().Exec(ctx, `insert into run_retros
 		(issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent, ended_at, outcome, ended_by) values
 		($1, 1, $1, now() - interval '2 hours', now() - interval '1 hour', now() - interval '1 hour', now() + interval '23 hours',
-			'legion-legion-legion-405-tester', null, '', '')`, retroUses); err != nil {
-		t.Fatalf("seed the retro after a close: %v", err)
+			'legion-legion-legion-405-tester', null, '', ''),
+		($2, 1, $2, now() - interval '2 hours', now() - interval '1 hour', now() - interval '1 hour', now() + interval '23 hours',
+			'legion-legion-legion-412-tester', null, '', '')`, retroUses, checkedRetro); err != nil {
+		t.Fatalf("seed the retros after a close: %v", err)
 	}
 	for _, issue := range []struct{ key, tree string }{{closedChild, runningRoot}, {checkedChild, runningRoot}, {closedRoot, closedRoot},
-		{lookOpen, lookOpen}, {retroUses, retroUses}, {verifying, verifying}, {lingering, lingeringRoot}} {
+		{lookOpen, lookOpen}, {retroUses, retroUses}, {verifying, verifying}, {lingeringRoot, lingeringRoot}, {lingering, lingeringRoot},
+		{checkedRoot, checkedRoot}, {uncheckedRoot, uncheckedRoot}, {checkedVerifying, checkedVerifying}, {checkedRetro, checkedRetro},
+		{earlierRun, earlierRun}, {repairedRoot, repairedRoot}} {
 		number := strings.TrimPrefix(issue.key, "LEGION-")
 		c := supervise.Claim{Token: claim.Token("legion-legion-legion-" + number + "-tester"), Issue: issue.key, Tree: issue.tree,
 			Role: claim.RoleTester, State: supervise.StateIdle, Project: "legion", TreeEpoch: 1, Generation: 1}
@@ -569,8 +605,8 @@ func TestTheLifecyclePassListsAClosedPodOnlyAPendingCheckHolds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{closedChild, checkedChild, closedRoot, lingering}; !slices.Equal(candidates, want) {
-		t.Fatalf("the candidates = %v, want %v: the closed child under a running tree, and the closed child, root and lingering member that only a pending check holds", candidates, want)
+	if want := []string{closedChild, checkedChild, closedRoot, lingering, checkedRoot, repairedRoot}; !slices.Equal(candidates, want) {
+		t.Fatalf("the candidates = %v, want %v: the closed child under a running tree, the closed child, root and lingering member that only a pending check holds, and the closed roots whose run's last check has closed", candidates, want)
 	}
 }
 

@@ -17,6 +17,8 @@ body: |-
   issue whose pod only a pending production check keeps is closed by lifecycle
   cleanup between looks, after its quiet grace and workspace read and with no
   release record; a message to the checker then starts its same session in a new pod.
+  Once the last check of a closed root that no longer lingers closes, lifecycle
+  cleanup removes its pod and Sandbox after the same grace and workspace read.
   Claim views expose an armed registrationDeadline with launchFailures and
   launchFailureLimit only for the matching live incarnation. An unstarted launch
   exposes no deadline. Contract entry 20261206164843_claim-registration-view hides

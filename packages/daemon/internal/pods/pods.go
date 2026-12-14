@@ -486,6 +486,12 @@ type IdleView struct {
 	// with no look open and no retro using the pod, it makes the pod the lifecycle pass's to close
 	// between looks (workflow's checkOnlyPod).
 	CheckOpen bool
+	// CheckedThisRun is whether a production check of the issue's current run was ever opened, open
+	// or closed now (store's checkRanThisRun). Once the last such check of a closed root that does
+	// not linger has closed, it makes the pod the lifecycle pass's to close (workflow's
+	// checkedRootPod): that close queued a Sandbox suspension that acts on a root only while its
+	// tree lingers. Standing does not carry it, since a closed check wakes no claim.
+	CheckedThisRun bool
 }
 
 // IsRoot is whether the issue is its tree's root, the one issue a root's own wait on a person
