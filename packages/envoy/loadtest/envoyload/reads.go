@@ -210,12 +210,12 @@ func (c *StepCollector) collectServer(ctx context.Context, server StepServer) St
 	r.Varz = c.read(ctx, server, "/varz", func(raw []byte) (err error) { r.VarzSnapshot, err = ParseVarz(raw); return err })
 	limit := c.JSZPageLimit
 	if limit <= 0 {
-		limit = 1024
+		limit = jszPageLimit
 	}
 	var terminalOffset int
 	pages, err := CollectJszPages(ctx, func(ctx context.Context, offset int) ([]byte, error) {
 		terminalOffset = offset
-		path := "/jsz?accounts=true&streams=true&consumers=true&config=true&limit=" + strconv.Itoa(limit) + "&offset=" + strconv.Itoa(offset)
+		path := jszPagePath(limit, offset)
 		var data []byte
 		read := c.read(ctx, server, path, func(raw []byte) error { data = raw; _, err := ParseJszPage(raw); return err })
 		r.JSZPages = append(r.JSZPages, read)
@@ -235,7 +235,7 @@ func (c *StepCollector) collectServer(ctx context.Context, server StepServer) St
 		}
 	}
 	if err == nil && c.RequireEmptyTerminalPage {
-		path := "/jsz?accounts=true&streams=true&consumers=true&config=true&limit=" + strconv.Itoa(limit) + "&offset=" + strconv.Itoa(terminalOffset) + "&terminal=true"
+		path := jszPagePath(limit, terminalOffset) + "&terminal=true"
 		r.JSZPages = append(r.JSZPages, c.read(ctx, server, path, func(raw []byte) error {
 			page, err := ParseJszPage(raw)
 			if err != nil {
@@ -297,6 +297,16 @@ func (c *StepCollector) collectServer(ctx context.Context, server StepServer) St
 		}
 	}
 	return r
+}
+
+// jszPageLimit is the accounts of one /jsz page where the step collector names no limit, and of
+// each page the consumer sampler reads in a kill window.
+const jszPageLimit = 1024
+
+// jszPagePath is the step's /jsz read of the page at the account offset: accounts, streams,
+// consumers and their configurations, limit accounts to a page.
+func jszPagePath(limit, offset int) string {
+	return "/jsz?accounts=true&streams=true&consumers=true&config=true&limit=" + strconv.Itoa(limit) + "&offset=" + strconv.Itoa(offset)
 }
 
 func allStepReads(server StepServerReads) []TimedRead {
@@ -386,12 +396,28 @@ type ConsumerReadRecord struct {
 }
 
 // ConsumerReadRequest is one request of a consumer sample, including its unanswered sends.
-// AnsweredAt is null when no send answered within the sample's bound.
+// AnsweredAt is null when no send answered within the sample's bound; otherwise it is the first
+// answer's, the one the sample uses (send used). SendRecords holds each send in the order they
+// began; object names where each answer is stored.
 type ConsumerReadRequest struct {
-	Name       string     `json:"name"`
+	Name        string             `json:"name"`
+	StartedAt   time.Time          `json:"started_at"`
+	Sends       int                `json:"sends"`
+	AnsweredAt  *time.Time         `json:"answered_at"`
+	SendRecords []ConsumerReadSend `json:"send_records"`
+	object      string
+	used        int
+}
+
+// ConsumerReadSend is one send of a consumer sample's request: when it began, when its answer
+// came, null where none came before the sample ended, and that answer as the server sent it,
+// stored after the timed sample (Raw), with Error where that storage failed.
+type ConsumerReadSend struct {
 	StartedAt  time.Time  `json:"started_at"`
-	Sends      int        `json:"sends"`
 	AnsweredAt *time.Time `json:"answered_at"`
+	Raw        *ObjectRef `json:"raw"`
+	Error      string     `json:"error,omitempty"`
+	reply      []byte
 }
 
 func CollectConsumerReads(ctx context.Context, now func() time.Time, sleep func(context.Context, time.Duration) error, read func(context.Context) (any, error), emit func(ConsumerReadRecord) error) error {
