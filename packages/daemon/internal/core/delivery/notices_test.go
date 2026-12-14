@@ -223,6 +223,13 @@ func notices() []sequence {
 	failedAfterWithdrawal := with(withdrawnPublishing, func(s *State) {
 		s.Now, s.Pending = 2100, nil
 	})
+	shownWhilePublishing := with(publishingStart, func(s *State) {
+		s.Now, s.LastEffect = 2000, 7
+		s.Notices, s.Owed = nil, nil
+	})
+	answeredAfterShown := with(shownWhilePublishing, func(s *State) {
+		s.Now, s.Pending = 2100, nil
+	})
 
 	// The reroute case: a publish to agentA, begun, when agentA stops being a recipient.
 	failedA := readyFacts("implementer", 1)
@@ -450,6 +457,21 @@ func notices() []sequence {
 					{ID: 6, Kind: EffectMoot, Moot: core.Moot{Kind: KindNotice, Subject: noticeA, Episode: 1, By: "superseded"}}}},
 				{NewPublished(2100, 5, PublishFailed), failedAfterWithdrawal, nil},
 				{NewTick(2100 + 30_000), with(failedAfterWithdrawal, func(s *State) { s.Now = 2100 + 30_000 }), nil},
+			},
+		},
+		{
+			name: "the report of a publishing attempt that comes before the publish's result carries the notice, and " +
+				"the result then only leaves Pending",
+			control: "only an accepted notice is carried, so the early report is dropped and the notice stays accepted " +
+				"after the result",
+			start: publishingStart,
+			steps: []step{
+				{NewNoticeShown(1900, NoticeShown{Agent: agentA, Launch: 2, Notice: noticeA, Attempt: 1}),
+					with(publishingStart, func(s *State) { s.Now = 1900 }), nil},
+				{NewNoticeShown(2000, NoticeShown{Agent: agentA, Launch: 1, Notice: noticeA, Attempt: 1}), shownWhilePublishing,
+					[]Effect{{ID: 6, Kind: EffectClose, Close: core.Close{Kind: KindNotice, Subject: noticeA, Episode: 1,
+						Outcome: "carried"}}, carried(7, noticeA, agentA, 1)}},
+				{NewPublished(2100, 5, PublishAccepted), answeredAfterShown, nil},
 			},
 		},
 		{

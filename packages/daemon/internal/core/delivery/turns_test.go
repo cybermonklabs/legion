@@ -60,11 +60,57 @@ func turns() []sequence {
 		s.Tasks[0].Inv.SawStart = true
 	})
 	answeredAfterStart := with(sawStart, func(s *State) {
-		s.Now, s.LastEffect = 2300, 7
+		s.Now, s.LastEffect, s.Alarm = 2300, 8, 7300
 		s.Sessions[0].Entries = []RoleEntry{{Role: "implementer", Given: 1, Served: 1}}
 		u := &s.Tasks[0]
-		u.Phase, u.Effect, u.Started, u.Inv.Accepted = TaskRunning, 0, true, true
+		u.Phase, u.Effect, u.Started, u.Inv.Accepted, u.Deadline = TaskRunning, 0, true, true, 7300
 		s.Owed, s.Pending = nil, nil
+	})
+	waitedInTurn := with(answeredAfterStart, func(s *State) {
+		s.Now, s.LastEffect, s.Alarm = 7300, 9, 2250+hour
+	})
+	endedAfterAnswer := with(waitedInTurn, func(s *State) {
+		s.Now, s.LastEffect, s.Alarm = 8000, 11, 13_000
+		a := &s.Sessions[0]
+		a.Seen, a.Activity, a.TurnBy = obs(1, 6), ActivityIdle, ""
+		s.Tasks[0].Deadline = 13_000
+	})
+	resentAfterTurn := with(endedAfterAnswer, func(s *State) {
+		s.Now, s.LastEffect, s.Alarm = 13_000, 13, 0
+		u := &s.Tasks[0]
+		u.Phase, u.Sends, u.Effect, u.Inv.LastSend = TaskPrompting, 2, 12, 2
+		s.Pending = []Pending{{ID: 12, Kind: EffectPrompt}}
+	})
+
+	// The early-end case: the prompt's turn starts and ends before its accepted answer.
+	beganA := with(promptingA(), func(s *State) {
+		s.Now = 2240
+		s.Pending[0].Begun = true
+	})
+	startedBeforeAnswer := with(beganA, func(s *State) {
+		s.Now, s.LastEffect, s.Alarm = 2250, 5, 2250+hour
+		a := &s.Sessions[0]
+		a.Seen, a.Turn, a.Activity, a.TurnAt, a.LastStep, a.TurnBy = obs(1, 1), 1, ActivityTurn, 2250, 2250, taskA
+		s.Tasks[0].Inv.SawStart = true
+	})
+	endedBeforeAnswer := with(startedBeforeAnswer, func(s *State) {
+		s.Now, s.LastEffect, s.Alarm = 2260, 7, 0
+		a := &s.Sessions[0]
+		a.Seen, a.Activity, a.TurnBy = obs(1, 2), ActivityIdle, ""
+	})
+	answeredAfterEnd := with(endedBeforeAnswer, func(s *State) {
+		s.Now, s.LastEffect, s.Alarm = 2300, 10, 7300
+		a := &s.Sessions[0]
+		a.Seen, a.Entries = obs(1, 3), []RoleEntry{{Role: "implementer", Given: 1, Served: 1}}
+		u := &s.Tasks[0]
+		u.Phase, u.Effect, u.Started, u.Inv.Accepted, u.Deadline = TaskRunning, 0, true, true, 7300
+		s.Owed, s.Pending = nil, nil
+	})
+	resentAfterEnd := with(answeredAfterEnd, func(s *State) {
+		s.Now, s.LastEffect, s.Alarm = 7300, 12, 0
+		u := &s.Tasks[0]
+		u.Phase, u.Sends, u.Effect, u.Inv.LastSend = TaskPrompting, 2, 11, 2
+		s.Pending = []Pending{{ID: 11, Kind: EffectPrompt}}
 	})
 
 	// The stream-order case: agentA alone, frame 4 of connection 1 the newest seen.
@@ -178,7 +224,33 @@ func turns() []sequence {
 			steps: []step{
 				{NewTurnStarted(2250, turnOf(obs(1, 5))), sawStart, []Effect{alarm(5, 2250+hour)}},
 				{NewPromptAnswer(2300, PromptAnswer{Effect: 4, Obs: obs(1, 4), Outcome: AnswerAccepted}), answeredAfterStart,
-					[]Effect{closeDeliver(6, taskA, 1), started(7, agentA, taskA, 1)}},
+					[]Effect{closeDeliver(6, taskA, 1), started(7, agentA, taskA, 1), alarm(8, 7300)}},
+			},
+		},
+		{
+			name: "a turn that starts and ends before its prompt's accepted answer leaves a result bound, at which the " +
+				"task is sent again in the same invocation",
+			control: "an answer that confirms a turn it saw start arms no result bound, so a lost result holds the " +
+				"task running for ever",
+			start: promptingA(),
+			steps: []step{
+				{NewBegin(2240, 4), beganA, nil},
+				{NewTurnStarted(2250, turnOf(obs(1, 1))), startedBeforeAnswer, []Effect{alarm(5, 2250+hour)}},
+				{NewTurnEnded(2260, turnOf(obs(1, 2))), endedBeforeAnswer, []Effect{progress(6, agentA), alarm(7, 0)}},
+				{NewPromptAnswer(2300, PromptAnswer{Effect: 4, Obs: obs(1, 3), Outcome: AnswerAccepted}), answeredAfterEnd,
+					[]Effect{closeDeliver(8, taskA, 1), started(9, agentA, taskA, 1), alarm(10, 7300)}},
+				{NewTick(7300), resentAfterEnd, []Effect{promptA(11, 1, 1, 2, "d1"), alarm(12, 0)}},
+			},
+		},
+		{
+			name: "the result bound an answer arms during its turn waits while the turn runs, and the turn's end arms " +
+				"it again",
+			control: "expiry 7 does not read the activity, so the task goes back to the queue during its own turn",
+			start:   answeredAfterStart,
+			steps: []step{
+				{NewTick(7300), waitedInTurn, []Effect{alarm(9, 2250+hour)}},
+				{NewTurnEnded(8000, turnOf(obs(1, 6))), endedAfterAnswer, []Effect{progress(10, agentA), alarm(11, 13_000)}},
+				{NewTick(13_000), resentAfterTurn, []Effect{promptA(12, 1, 1, 2, "d1"), alarm(13, 0)}},
 			},
 		},
 		{

@@ -62,14 +62,15 @@ func (st *stepping) published(ev Published) {
 }
 
 // noticeShown is the recipient's report that a turn of its launch showed the notice's attempt: only
-// that report carries the notice.
+// that report carries the notice. It may come before the publish's result, which then finds no
+// notice and only leaves Pending.
 func (st *stepping) noticeShown(ev NoticeShown) {
 	ni, ok := st.noticeIndex(ev.Notice)
 	if !ok {
 		return
 	}
 	n := st.s.Notices[ni]
-	if n.Phase != NoticeAccepted || n.Attempt.N != ev.Attempt || n.Attempt.Recipient != ev.Agent || n.Attempt.Launch != ev.Launch {
+	if n.Phase == NoticeWaiting || n.Attempt.N != ev.Attempt || n.Attempt.Recipient != ev.Agent || n.Attempt.Launch != ev.Launch {
 		return
 	}
 	st.unneed(n)

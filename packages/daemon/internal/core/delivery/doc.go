@@ -96,7 +96,10 @@
 //     except a lost prompt answer with no Obs, which sets it unknown. A busy answer or result, or a
 //     busy late refusal, clears TurnBy when it names the task, whatever its Obs.
 //   - A replayed start sets its task running, confirms it, and arms Deadline = Now + ResultBound: the
-//     replayed turn is over. An accepted answer changes the phase only of a task still prompting.
+//     replayed turn is over. An accepted answer changes the phase only of a task still prompting; when
+//     it saw that task's turn start, it sets the task running, confirms it and arms the same bound,
+//     since that turn may have ended already. Expiry 7 waits while a turn runs, and the turn's end
+//     arms the bound again.
 //   - A deliver obligation opens only once the sessions core told of the agent and while the agent
 //     is not blocked. A block moots each record a task of the agent carries; the unblock, and the
 //     agent's first facts when they say no block, open one for each task of the agent that is not
@@ -107,6 +110,9 @@
 //     of it cancelled first, so that publish's result only leaves Pending.
 //   - Every no_need removes its id from the route's Needs; carriage and withdrawal take back the
 //     need whenever the id is there.
+//   - A carriage report carries a notice whose exact attempt (N, recipient, launch) is publishing or
+//     accepted: it may come before the publish's result, which then finds no notice and only leaves
+//     Pending.
 //   - A refused start at the branch tells the owner once per invocation (Inv.RefusalTold), under the
 //     notice id refused:<task>:<invocation>.
 //   - A task's Deadline is not cleared when it goes back to the queue: the alarm reads every

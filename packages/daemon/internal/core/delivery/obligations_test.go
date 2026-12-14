@@ -148,6 +148,65 @@ func obligations() []sequence {
 		s.Tasks = nil
 	})
 
+	// The two-records case: taskA (entry 1) is prompting when taskB (entry 2) comes and opens its own
+	// record; taskA's answer is busy, and taskC (entry 3) supersedes both, so it carries both records.
+	const taskC = "outbox-delivery:43"
+	secondOpened := with(promptingA(), func(s *State) {
+		s.Now, s.LastEffect, s.LastSeq, s.LastEpisode = 2250, 6, 2, 2
+		s.Sessions[0].Entries = []RoleEntry{{Role: "implementer", Given: 2}}
+		s.Sessions[0].Told = Work{Busy: true, Owes: true, Queued: true}
+		s.Tasks = append(s.Tasks, taskAt(taskB, runA, 2, 2))
+		s.Owed = append(s.Owed, Owed{Kind: KindDeliver, Subject: taskB, Episode: 2, Carrier: taskB})
+	})
+	firstBusy := with(secondOpened, func(s *State) {
+		s.Now, s.LastEffect, s.Alarm = 2300, 7, hour
+		s.Sessions[0].Seen, s.Sessions[0].Activity = obs(1, 5), ActivityTurn
+		u := &s.Tasks[0]
+		u.Phase, u.Effect, u.Closed, u.Inv = TaskQueued, 0, 1, Invocation{}
+		s.Pending = nil
+	})
+	bothCarried := with(firstBusy, func(s *State) {
+		s.Now, s.LastSeq = 2400, 3
+		s.Sessions[0].Entries = []RoleEntry{{Role: "implementer", Given: 3}}
+		s.Tasks = []Task{taskAt(taskC, runA, 3, 3)}
+		s.Owed[0].Carrier, s.Owed[1].Carrier = taskC, taskC
+	})
+	carrierRendering := with(bothCarried, func(s *State) {
+		s.Now, s.LastEffect, s.Alarm = 2500, 11, 0
+		a := &s.Sessions[0]
+		a.Seen, a.Activity, a.Told = obs(1, 6), ActivityIdle, Work{Busy: true, Owes: true}
+		u := &s.Tasks[0]
+		u.Phase, u.Effect, u.Inv = TaskRendering, 9, Invocation{ID: 1, Launch: 1}
+		s.Pending = []Pending{{ID: 9, Kind: EffectRender}}
+	})
+	carriedTwice := []step{
+		{NewTaskReady(2250, readyAt(taskB, runA, 2)), secondOpened, []Effect{openDeliver(5, taskB, 2, core.DeliverBound),
+			work(6, agentA, Work{Busy: true, Owes: true, Queued: true})}},
+		{NewPromptAnswer(2300, PromptAnswer{Effect: 4, Obs: obs(1, 5), Outcome: AnswerBusy}), firstBusy, []Effect{alarm(7, hour)}},
+		{NewTaskReady(2400, readyAt(taskC, runA, 3)), bothCarried, nil},
+		{NewTurnEnded(2500, turnOf(obs(1, 6))), carrierRendering, []Effect{progress(8, agentA), render(9, agentA, taskC, 1),
+			work(10, agentA, Work{Busy: true, Owes: true}), alarm(11, 0)}},
+	}
+	carrierPrompting := with(carrierRendering, func(s *State) {
+		s.Now, s.LastEffect = 2600, 12
+		u := &s.Tasks[0]
+		u.Phase, u.Effect, u.Sends = TaskPrompting, 12, 1
+		u.Inv.Rendered, u.Inv.Digest, u.Inv.LastSend = true, "d3", 1
+		s.Pending = []Pending{{ID: 12, Kind: EffectPrompt}}
+	})
+	bothClosed := with(carrierPrompting, func(s *State) {
+		s.Now, s.LastEffect = 2700, 17
+		a := &s.Sessions[0]
+		a.Seen, a.Told, a.Entries = obs(1, 7), Work{Quiet: true}, []RoleEntry{{Role: "implementer", Given: 3, Served: 3}}
+		s.Tasks, s.Owed, s.Pending = nil, nil, nil
+	})
+	bothMooted := with(carrierRendering, func(s *State) {
+		s.Now, s.LastEffect = 2600, 14
+		s.Sessions[0].Told = Work{Quiet: true}
+		s.Tasks, s.Owed, s.Pending = nil, nil, nil
+	})
+	resultC := PromptResult{Agent: agentA, Launch: 1, Obs: obs(1, 7), Task: taskC, Send: 1, AgentInvoked: true, Completed: true}
+
 	// The ended-launch case: taskA's invocation was sent once on launch 1 and waits behind a turn.
 	sentOnce := with(queuedBehindTurn(), func(s *State) {
 		s.LastEffect = 5
@@ -258,6 +317,25 @@ func obligations() []sequence {
 				{NewPromptResult(3700, ran(1, obs(1, 7))), runningEnded, []Effect{ended(8, agentA, taskA, 1, true, assignment()),
 					alarm(9, 3000+hour)}},
 			},
+		},
+		{
+			name:    "the start of a task that superseded two waiting tasks closes both deliver records it carries, in record order",
+			control: "confirm closes only the first record its task carries",
+			start:   promptingA(),
+			steps: append(append([]step{}, carriedTwice...),
+				step{NewRendered(2600, Rendered{Effect: 9, Digest: "d3"}), carrierPrompting, []Effect{{ID: 12, Kind: EffectPrompt,
+					Prompt: Prompt{Agent: agentA, Launch: 1, Task: taskC, Invocation: 1, Send: 1, Digest: "d3"}}}},
+				step{NewPromptResult(2700, resultC), bothClosed, []Effect{closeDeliver(13, taskA, 1), closeDeliver(14, taskB, 2),
+					started(15, agentA, taskC, 1), ended(16, agentA, taskC, 1, true, assignmentAt(3)), work(17, agentA, Work{Quiet: true})}}),
+		},
+		{
+			name:    "a render with nothing left to say for a task that carries two deliver records moots both, in record order",
+			control: "a render with nothing to say moots only the first record its task carries",
+			start:   promptingA(),
+			steps: append(append([]step{}, carriedTwice...),
+				step{NewRendered(2600, Rendered{Effect: 9, Nothing: true}), bothMooted, []Effect{
+					mootDeliver(12, taskA, 1, "nothing left to say"), mootDeliver(13, taskB, 2, "nothing left to say"),
+					work(14, agentA, Work{Quiet: true})}}),
 		},
 		{
 			name:    "a down closes the open invocation of a queued task on the launch it ends, and the next launch renders a new one",

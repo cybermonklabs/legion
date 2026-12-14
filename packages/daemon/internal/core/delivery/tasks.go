@@ -183,7 +183,7 @@ func (st *stepping) promptAnswer(ev PromptAnswer) {
 			return
 		}
 		if u.Inv.SawStart {
-			u.Phase = TaskRunning
+			u.Phase, u.Deadline = TaskRunning, st.s.Now+st.l.ResultBound
 			st.confirm(ti)
 			return
 		}
