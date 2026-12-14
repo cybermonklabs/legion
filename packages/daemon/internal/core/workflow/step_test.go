@@ -243,7 +243,8 @@ func atReviewing(decision, head string) State {
 	return with(atTesting(), func(s *State) {
 		s.Tasks[0].At = 4
 		s.Runs = append(s.Runs, run(4, Reviewer, cReviewer, 1))
-		s.Rows = append(s.Rows, testedRow(150), Row{Task: "a", Place: 4, Role: Reviewer, Decision: decision, DecisionHead: head})
+		s.Rows = append(s.Rows, testedRow(150), Row{Task: "a", Place: 4, Role: Reviewer, Decision: ReviewDecision{State: decision, Head: head}})
+		s.PullRequest.Repo, s.PullRequest.Number, s.PullRequest.MergeState = "o/r", 7, MergeStateClean
 	})
 }
 
@@ -254,7 +255,7 @@ func reviewerReport() Report {
 
 func reviewedRow(decision, head string) Row {
 	return Row{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer, Commit: "h2", Summary: "reviewed", Record: "rec-review",
-		Version: 1, Report: reviewBody, Session: "s-reviewer", Completed: 200, Decision: decision, DecisionHead: head}
+		Version: 1, Report: reviewBody, Session: "s-reviewer", Completed: 200, Decision: ReviewDecision{State: decision, Head: head}}
 }
 
 func reviewHandoff() Handoff {
@@ -710,7 +711,7 @@ func sequences() []sequence {
 		},
 		{
 			name:    "the reviewer's completion after an approval of another head tells the owner the round is stuck",
-			control: "an approval moves on whatever head it was given at (the DecisionHead test removed)",
+			control: "an approval stands whatever head it was given at (approvalStands reads no head)",
 			start:   atReviewing(DecisionApproved, "h1"),
 			steps: []step{
 				{NewReport(200, reviewerReport()), with(atReviewing(DecisionApproved, "h1"), func(s *State) {
@@ -719,12 +720,13 @@ func sequences() []sequence {
 					s.MovedAt = 200
 					s.LastEffect = 1
 				}), []Effect{{ID: 1, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeReviewStuck, Task: "a", Place: 4,
-					Why: "the reviewer of task a of LEG-7 completed its round with an approval of head h1, and the pull request stands at head h2"}}}},
+					Why:     "the reviewer approved h1 on pull request o/r#7, which does not approve head h2: a push since may have changed code, so only an APPROVE of h2 or a REQUEST_CHANGES ends the round",
+					Summary: byCompletion, Topic: "notifications.role." + cReviewer}}}},
 			},
 		},
 		{
 			name:    "the reviewer's completion with no decision tells the owner the round is stuck",
-			control: "every round that requested no changes moves on, one with no decision among them",
+			control: "a completed round with no decision is open, as one not yet completed is",
 			start:   atReviewing("", ""),
 			steps: []step{
 				{NewReport(200, reviewerReport()), with(atReviewing("", ""), func(s *State) {
@@ -733,7 +735,8 @@ func sequences() []sequence {
 					s.MovedAt = 200
 					s.LastEffect = 1
 				}), []Effect{{ID: 1, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeReviewStuck, Task: "a", Place: 4,
-					Why: "the reviewer of task a of LEG-7 completed its round with no decision recorded"}}}},
+					Why:     undecidedPrefix + "h2" + undecidedSuffix,
+					Summary: byCompletion, Topic: "notifications.role." + cReviewer}}}},
 			},
 		},
 		{
@@ -745,7 +748,7 @@ func sequences() []sequence {
 					s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
 					s.MovedAt = 200
 					s.Tasks[0].At = 2
-					s.Tasks[0].Pass = 1
+					s.Tasks[0].Pass, s.Tasks[0].Rounds = 1, 1
 					back := run(2, Implementer, cImplementer, 2)
 					back.MovedBack = true
 					s.Runs = []Run{run(1, Planner, cPlanner, 1), run(2, Implementer, cImplementer, 1), back, run(3, Tester, cTester, 1), run(4, Reviewer, cReviewer, 1)}

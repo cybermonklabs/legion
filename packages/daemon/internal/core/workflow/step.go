@@ -164,6 +164,8 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		return st.refuse(400, "PLAN_RATING_UNEXPECTED", ratingUnexpectedWords(completionOfWords(reported, s.Issue)))
 	}
 
+	before := reviewRound(s, t, row, at)
+	row.Reviews = reviewHistory(s, t, row, r.Role)
 	st.spend(r)
 	row.Claim, row.Commit, row.Verdict, row.Summary = r.Claim, r.Commit, r.Verdict, r.Summary
 	row.Record, row.Version, row.Report, row.Session = r.Record, r.Version, r.Body, r.Session
@@ -204,18 +206,10 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		case VerdictPass:
 			st.moveOn(ti, carried)
 		case VerdictFail:
-			st.returnWork(ti, r.ReturnTo, carried)
+			st.returnWork(ti, r.ReturnTo, carried, "", stands == StepPhase && reviewFails(t))
 		}
 	case Reviewing:
-		switch {
-		case row.Decision == DecisionChangesRequested:
-			st.returnWork(ti, 0, carried)
-		case row.Decision == DecisionApproved && row.DecisionHead == pr.Head:
-			st.moveOn(ti, carried)
-		default:
-			st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: s.Owner, Kind: NoticeReviewStuck, Task: t.ID, Place: t.At,
-				Why: reviewStuckWords(t.ID, s.Issue, row.Decision, row.DecisionHead, pr.Head)}})
-		}
+		st.settleRound(ti, row, before, at, carried)
 	}
 	return st.s, st.effects
 }
@@ -231,12 +225,13 @@ func (st *stepping) moveOn(ti int, carried Handoff) {
 	}
 	t.At++
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
-	st.enter(t, false, carried)
+	st.enter(t, false, carried, "")
 }
 
 // returnWork sends the work of the task at index ti back to returnTo, or where it names none to the
-// first step before it that implements; with neither, the task stops and its owner is told.
-func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff) {
+// first step before it that implements, with reason for its task, counting a review round where
+// round says so; with neither place, the task stops and its owner is told.
+func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason string, round bool) {
 	t := st.s.Tasks[ti]
 	target := returnTo
 	if target == 0 {
@@ -253,24 +248,35 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff) {
 			Owner: st.s.Owner, WorkLimit: core.NoticeBound}})
 		return
 	}
+	from := t.At
 	t.At, t.Pass = target, t.Pass+1
+	var tells []Effect
+	if round {
+		t, tells = countRound(st.s, t, st.s.PullRequest, from)
+	}
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
-	st.enter(t, true, carried)
+	st.enter(t, true, carried, reason)
+	for _, e := range tells {
+		st.emit(e)
+	}
 }
 
 // enter starts t's step at the place it stands at: a new entry of its role, given, its row's last
 // completion cleared, an older entry's task still owed there withdrawn, and its task owed with the
-// report it follows.
-func (st *stepping) enter(t Task, movedBack bool, carried Handoff) {
+// report it follows and the move's reason.
+func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string) {
 	step := t.Line[t.At-1]
+	if row, stands := enteredRow(st.s, t, step); stands {
+		st.s.Rows = putRow(st.s.Rows, row)
+	}
 	entry := highestEntry(st.s.Runs, step.Role) + 1
 	st.s.Runs = putRun(st.s.Runs, Run{Task: t.ID, Place: t.At, Role: step.Role, Claim: step.Claim, Entry: entry, MovedBack: movedBack, Given: true})
-	if row, ok := rowOf(st.s.Rows, t.ID, t.At, step.Role); ok {
-		st.s.Rows = putRow(st.s.Rows, Row{Task: row.Task, Place: row.Place, Role: row.Role, Claim: row.Claim})
+	if step.Role == Reviewer {
+		st.s.Linked = withoutLinkedDecisions(st.s.Linked)
 	}
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, MootEntrySuperseded)
 	st.owe(EffectOweTask, Owe{Claim: step.Claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase, Entry: entry,
-		MovedBack: movedBack, Report: carried})
+		MovedBack: movedBack, Report: carried, Reason: reason})
 }
 
 // owe owes o's task, opens its obligation, whose episode is the owe effect's id, and keeps it in Owed

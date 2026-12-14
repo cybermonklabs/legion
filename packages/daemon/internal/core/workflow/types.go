@@ -78,6 +78,9 @@ type State struct {
 	Applied     []Applied
 	Owed        []Owed
 	LastEffect  core.EffectID
+	PlanRoles   []string
+	RoundCap    int64
+	Linked      []PullRequest
 }
 
 type PullRequest struct {
@@ -88,6 +91,21 @@ type PullRequest struct {
 	Number       int64
 	Task         string
 	MergeForward MergeForward
+
+	Pushes             []Push
+	MergeState         string
+	Mergeability       string
+	HeadChecks         string
+	Checks             string
+	ReviewRequests     int64
+	ReviewRequestsRead bool
+	NullMergeableReads int64
+	NullMergeableSince core.Time
+	StateReadAt        core.Time
+	EvidenceReadAt     core.Time
+	ConflictRead       string
+	ConflictingHead    string
+	Decision           ReviewDecision
 }
 
 type Task struct {
@@ -106,6 +124,10 @@ type Task struct {
 	JoinBlocked   bool
 	PullState     string
 	PullHead      string
+
+	Rounds         int64
+	ConflictRounds int64
+	CapTold        int64
 }
 
 type LineStep struct {
@@ -114,6 +136,8 @@ type LineStep struct {
 	Claim      string
 	Implements bool
 	Attests    bool
+	Type       string
+	Owner      bool
 }
 
 type Run struct {
@@ -124,6 +148,7 @@ type Run struct {
 	Entry     int64
 	MovedBack bool
 	Given     bool
+	Reviewed  string
 }
 
 type Row struct {
@@ -140,10 +165,9 @@ type Row struct {
 	Session      string
 	Completed    core.Time
 	FailedTasks  []string
-	Decision     string
-	DecisionHead string
-	DecisionBody string
-	ByPerson     bool
+	Decision     ReviewDecision
+	ReviewedHead string
+	Reviews      []ReviewRead
 	Rating       int64
 	Reason       string
 }
@@ -239,6 +263,10 @@ const (
 	EffectOpen     EffectKind = "open"
 	EffectClose    EffectKind = "close"
 	EffectMoot     EffectKind = "moot"
+
+	EffectPost        EffectKind = "post"
+	EffectRoleMessage EffectKind = "role_message"
+	EffectCapPrompt   EffectKind = "cap_prompt"
 )
 
 type Effect struct {
@@ -250,6 +278,8 @@ type Effect struct {
 	Open   core.Open
 	Close  core.Close
 	Moot   core.Moot
+
+	Message Message
 }
 
 type Owe struct {
@@ -261,6 +291,7 @@ type Owe struct {
 	Entry     int64
 	MovedBack bool
 	Report    Handoff
+	Reason    string
 }
 
 // Handoff is the report a next task carries: the record's word and version, its author's role and
@@ -282,6 +313,7 @@ const (
 	NoticeLateReport         = "late-report"
 	NoticePullRequestAtOther = "pull-request-at-another-head"
 	NoticeReviewStuck        = "review-stuck"
+	NoticePullRequestBlocked = "pr-blocked"
 )
 
 type Notice struct {
@@ -290,6 +322,9 @@ type Notice struct {
 	Task  string
 	Place int64
 	Why   string
+
+	Summary string
+	Topic   string
 }
 
 type Refusal struct {

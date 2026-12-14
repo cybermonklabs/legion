@@ -157,11 +157,3 @@ func pullRequestAtOtherWords(task, issue, commit, head string) string {
 	return fmt.Sprintf("the implementer of task %s of %s completed at commit %s, and the pull request the record holds is open at head %s: the task moves on when the pull request reaches commit %s",
 		task, issue, commit, head, commit)
 }
-
-func reviewStuckWords(task, issue, decision, decisionHead, head string) string {
-	if decision == DecisionApproved {
-		return fmt.Sprintf("the reviewer of task %s of %s completed its round with an approval of head %s, and the pull request stands at head %s",
-			task, issue, decisionHead, head)
-	}
-	return fmt.Sprintf("the reviewer of task %s of %s completed its round with no decision recorded", task, issue)
-}
