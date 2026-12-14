@@ -117,7 +117,7 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The answer's `role` is the claim's own role, and the role cannot be left out of it, as the
-	// state's band leaves out a stranded claim of a role the deployment defines. So a plugin that
+	// state's band leaves out a waiting wake of a role the deployment defines. So a plugin that
 	// cannot read such a role is refused here, before the machine is asked, so that a refused
 	// registration stores no capability and enrolls nothing (refusedDeploymentRole).
 	if s.refusedDeploymentRole(w, r, m.Claim(), launch, req.PluginContract) {
