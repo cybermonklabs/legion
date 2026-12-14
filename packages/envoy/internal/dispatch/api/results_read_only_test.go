@@ -184,8 +184,11 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 			}},
 		{name: "20 a writer after a read-only owe gives the same answer", check: "k1", commits: []string{headCommit},
 			before: []string{unknown}, owes: []owedRead{pulls(headCommit)}, repeat: true},
+		// k1's commit has no answered read of its pull requests yet, a discovery that stands failed
+		// for the issue until the pass reads it, so k3's result at a commit no basis of the issue
+		// names is not known before the pass either.
 		{name: "21 another issue's stored head holds only its own commit off the queue", commits: []string{behindHeadCommit, headCommit},
-			before: []string{unknown, other}, owes: []owedRead{pulls(behindHeadCommit)},
+			before: []string{unknown, unknown}, after: []string{other, other}, owes: []owedRead{pulls(behindHeadCommit)},
 			seed: func(t *testing.T, p *parityPair, _ string) {
 				p.each(func(s *parityStack) {
 					other := issueInRepository(t, s.rig.handler, "ROZ", parityRepo, "Other work")
