@@ -3,7 +3,7 @@
 `Pulumi.yaml` holds the AWS side of the Bazel remote cache that `ci.yaml`'s jobs read and write, and the Actions secrets that name it:
 
 - the cache bucket in `us-east-1`: all four Block Public Access settings on, Object Ownership `BucketOwnerEnforced`, SSE-S3, versioning off, no bucket policy;
-- its lifecycle rules: those of `ac/` (30 days), `cas/` (31) and `scratch/` (7) delete every object under their prefix, whatever its tags, and that of `index/` (45) only a row the retired upload job tagged `legion-expire=yes`;
+- its lifecycle rules: those of `ac/` (30 days), `cas/` (31), `cas.v2/` (31) and `scratch/` (7) delete every object under their prefix, whatever its tags, and that of `index/` (45) only a row the retired upload job tagged `legion-expire=yes`; bazel-remote writes CAS blobs under `cas/` in its uncompressed storage mode and under `cas.v2/` in its zstd mode;
 - the logs bucket, in the same account and region: the same four blocks, ownership and encryption, a lifecycle rule that deletes each object after 45 days, and a bucket policy that lets S3's logging service write for the cache bucket alone;
 - the cache bucket's server access logging into the logs bucket, under a prefix of the cache bucket's name, partitioned by the day of each request;
 - the tag `legion-ci-cache=cache` on both buckets, activated as a cost allocation tag, so the bill and Cost Explorer show the cache's charges apart;
