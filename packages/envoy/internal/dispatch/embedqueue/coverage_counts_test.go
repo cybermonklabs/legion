@@ -995,14 +995,8 @@ func TestTheRefreshAndTheRecountRenderAnIssuesInputsAlike(t *testing.T) {
 	// inputs its state row records beside the inputs the find renders.
 	stale := func() (keys, differences []string) {
 		t.Helper()
-		rows, err := q.Query(ctx, staleIssueKeys, "", coverageStatementRows)
-		if err != nil {
-			t.Fatalf("find the stale issues: %v", err)
-		}
-		if keys, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
-			t.Fatalf("read the stale issues: %v", err)
-		}
-		rows, err = q.Query(ctx, `
+		keys = staleIssues(t, q)
+		rows, err := q.Query(ctx, `
 			select i.key, coalesce(s.inputs, '(no state row)'), search_coverage_issue_inputs(`+issueSource+`, i.created_at, e.id, e.xmin)
 			from `+issueSourceFrom+`
 			left join search_coverage_issues s on s.key = i.key

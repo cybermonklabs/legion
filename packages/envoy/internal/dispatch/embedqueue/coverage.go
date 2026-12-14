@@ -122,8 +122,9 @@ var (
 )
 
 // issueSourceFrom is every issue (issues i) beside what its source (issueSource) is computed from
-// and compared with, for the step that records sources (recordIssueSources) and for the recount's
-// find of the issues whose state rows are stale (staleIssueKeys):
+// and compared with, for the step that records sources (recordIssueSources) and, through the same
+// joins over a window of issues (issueSourceJoins), for the recount's find of the issues whose
+// state rows are stale (staleIssueKeys):
 //
 //   - spec: the id and the row version (xmin) of the latest version of the issue's primary
 //     document, the version whose markdown issue_embedding_spec (0140) returns. That function

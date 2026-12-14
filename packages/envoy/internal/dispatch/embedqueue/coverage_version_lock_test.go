@@ -111,11 +111,7 @@ func TestPrimaryVersionInsertAndIssueUpdateUseOneLockOrder(t *testing.T) {
 		t.Fatalf("issue's embedding row holds %q (pending %t) and the issue is owed %t, want A's text %q pending and the issue owed the final text",
 			text, pending, issueOwed(t, database, key), title)
 	}
-	var stale []string
-	if err := database.Pool.QueryRow(ctx, `select array(`+staleIssueKeys+`)`, "", coverageStatementRows).Scan(&stale); err != nil {
-		t.Fatalf("read the issues whose coverage inputs are stale: %v", err)
-	}
-	if len(stale) != 0 {
+	if stale := staleIssues(t, database.Pool); len(stale) != 0 {
 		t.Fatalf("coverage inputs are stale for %v, want none after both writes", stale)
 	}
 	_, counts := requireMainsAnswer(t, database, "after A and B committed")

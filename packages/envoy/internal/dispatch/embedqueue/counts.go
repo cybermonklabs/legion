@@ -191,37 +191,59 @@ var countsGroups = func() []countsGroup {
 	return groups
 }()
 
-// staleIssueKeys answers, in key order, up to $2 keys of issues whose key sorts after $1 and whose
-// state row is missing or records other inputs than the issue's own now:
-// search_coverage_issue_inputs over issueSource, the issue's created_at and its embeddings row's id
-// and xmin, the one rendering the refresh records, so a write to any input with its triggers off
-// changes a value or a row's xmin and the comparison finds it (issueSource's comment names its one
-// theoretical miss). It only reads: it refreshes nothing and locks no row, and refreshIssueStates
-// refreshes the issues it answers (refreshIssues).
-//
-// The join to the state rows bounds their key at $1 as well, which changes no row it answers,
-// since i.key > $1 already holds: Postgres carries no range condition from one side of a join to
-// the other, so without it the merge join the planner picks for all but the last keys reads the
-// state rows from the first key on every call and passes over every one before $1 (from the
-// middle key at scale 0.3 of the coverage-scale corpus, 1,683 state rows in 2.2 ms, measured on a
-// test Postgres).
-const staleIssueKeys = `
-	select i.key
-	from ` + issueSourceFrom + `
-	left join search_coverage_issues s on s.key = i.key and s.key > $1
-	where i.key > $1
-	  and s.inputs is distinct from search_coverage_issue_inputs(` + issueSource + `, i.created_at, e.id, e.xmin)
-	order by i.key
-	limit $2`
+// refreshFindKeys bounds how many keys one find of the refresh examines (staleIssueKeys,
+// goneIssueKeys): each find reads one window of at most this many keys of its table, in key order,
+// as a coverage step's find does (coverStatement), and the next window starts after the last key
+// the one before examined, so what one find reads is one window's rows, however few of its table's
+// keys are stale or gone. For each issue of its window the stale find reads, by the plan Postgres
+// picks for it, at most six blocks of its own: its row of issues, its primary document's row of
+// artifacts, a leaf of artifact_versions_artifact_id_number_key (the artifact's random uuid leads
+// that key) and the latest version's row, its row of embeddings and its state row; the other
+// indexes it reads in key order, a few leaves a window. So a window of 200 reads at most about
+// 1,250 blocks on a cold cache, about 0.86 s at production's 0.687 ms a block read, well under the
+// 2.5 s a transaction may stay open after a failover, where a window of 500 could read about 3,000,
+// over 2 s. The gone find reads at most two blocks of its own a row: its state row and its issue's
+// row. At scale 1 of the coverage-scale corpus (11,151 issues), with shared buffers emptied before
+// each statement, a stale find of 200 keys read 290 to 313 blocks and a gone find 26 to 38, where a
+// find that reads on until it has 500 stale keys read 4,796 blocks in one statement over three
+// stale issues.
+const refreshFindKeys = 200
 
-// goneIssueKeys answers, in key order, up to $2 keys of state rows whose key sorts after $1 and
+// staleIssueKeys reads one window of at most $1 issues, in key order, after the key $2, or from it
+// in the first window ($3) (issuesWindow), and answers what a coverage step's find answers
+// (coverFind): the window's last key, how many issues it holds, and the keys of those whose state
+// row is missing or records other inputs than the issue's own now: search_coverage_issue_inputs
+// over issueSource, the issue's created_at and its embeddings row's id and xmin, the one rendering
+// the refresh records, so a write to any input with its triggers off changes a value or a row's
+// xmin and the comparison finds it (issueSource's comment names its one theoretical miss). It only
+// reads: it refreshes nothing and locks no row, and refreshIssueStates refreshes the issues it
+// answers (refreshIssues).
+//
+// The join to the state rows bounds their key to the window's, from $2 to the window's last key,
+// which changes no row it answers, since every key of the window lies there: Postgres carries no
+// range condition from one side of a join to the other, so only bounds written on the state rows
+// keep a join the planner may pick, a merge join or a hash join, from reading state rows outside
+// the window. At scale 1 of the coverage-scale corpus it picks a merge join, whose scan of the
+// state rows reads the window's alone.
+var staleIssueKeys = coverFind(issuesWindow("$1", "$2", "$3"), `
+		select i.key, null::text as seen, false as vector
+		from win i `+issueSourceJoins+`
+		left join search_coverage_issues s on s.key = i.key and s.key >= $2 and s.key <= (select max(w.key) from win w)
+		where s.inputs is distinct from search_coverage_issue_inputs(`+issueSource+`, i.created_at, e.id, e.xmin)`)
+
+// goneIssueKeys reads one window of at most $1 state rows, in key order, as staleIssueKeys reads
+// the issues, and answers the window's last key, how many rows it holds, and the keys of those
 // whose issue is gone. It only reads, as staleIssueKeys does; the refresh of those keys
-// (refreshIssues) deletes their rows.
-const goneIssueKeys = `
-	select s.key from search_coverage_issues s
-	where s.key > $1 and not exists (select 1 from issues i where i.key = s.key)
-	order by s.key
-	limit $2`
+// (refreshIssues) deletes their rows. Its read of the issues is bounded to the window's keys as
+// staleIssueKeys bounds its state rows, for the same reason: at that scale Postgres reads them by
+// a hash anti join over a bitmap scan of the window's range of issues.
+var goneIssueKeys = coverFind(`
+		select s.key from search_coverage_issues s
+		where s.key >= $2 and (s.key > $2 or $3)
+		order by s.key limit $1`, `
+		select w.key, null::text as seen, false as vector from win w
+		where not exists (select 1 from issues i
+			where i.key = w.key and i.key >= $2 and i.key <= (select max(v.key) from win v))`)
 
 // refreshIssues refreshes (search_coverage_issue_refresh) the issues whose keys $1 holds, in key
 // order, as every statement that refreshes several issues does, and answers how many. Its plan is
@@ -574,32 +596,32 @@ const coverageRefreshBatch = 10
 
 // refreshIssueStates brings every issue's state row up to its inputs before the issue group is
 // counted. It finds the stale issues (staleIssueKeys), then the state rows whose issue is gone
-// (goneIssueKeys), a page of coverageStatementRows keys at a time, each page found in a
-// transaction of its own on the pass's goroutine that only reads, and refreshes each page's keys
-// (refreshIssues) in transactions of at most coverageRefreshBatch keys, the pass's transactions
-// (passTransactions), beside one another and beside the next page's find; it returns once every
-// refresh has ended. Two refreshes at once lock different issues' state rows, each batch's in key
-// order. None of them takes the counts lock: a refresh writes state rows, and through their
-// trigger delta rows, as any write does, and no base row.
+// (goneIssueKeys), one window of at most refreshFindKeys keys a find, from the table's first key
+// to its last, each window found in a transaction of its own on the pass's goroutine that only
+// reads, and refreshes each window's keys (refreshIssues) in transactions of at most
+// coverageRefreshBatch keys, the pass's transactions (passTransactions), beside one another and
+// beside the next window's find; it returns once every refresh has ended. Two refreshes at once
+// lock different issues' state rows, each batch's in key order. None of them takes the counts
+// lock: a refresh writes state rows, and through their trigger delta rows, as any write does, and
+// no base row.
 //
-// A refresh computes its issue's row from the issue as it stands when it runs, so it is right
-// whatever ran between the find and it: an issue a trigger refreshed in between is refreshed to the
-// row it already holds, and an issue gone by then has its state row deleted. So every issue stale
-// when refreshIssueStates starts is refreshed, by it or by a trigger, and every state row whose
-// issue is gone is deleted.
+// The windows of one find hold every key of its table once: each starts after the last key the
+// one before examined, and a window that held fewer keys than it could ends the walk. A refresh
+// computes its issue's row from the issue as it stands when it runs, so it is right whatever ran
+// between the find and it: an issue a trigger refreshed in between is refreshed to the row it
+// already holds, and an issue gone by then has its state row deleted. So every issue stale when
+// refreshIssueStates starts is refreshed, by it or by a trigger, and every state row whose issue
+// is gone is deleted.
 func refreshIssueStates(pass *passTransactions, c clock.Clock, deadline time.Time, database *store.Store) error {
-	for _, find := range []string{staleIssueKeys, goneIssueKeys} {
-		after := ""
+	for _, find := range []coverStatement{{find: staleIssueKeys}, {find: goneIssueKeys}} {
+		var after *string
 		for {
-			// Each page's keys are its own: the refreshes of the page before may still read theirs.
-			var keys []string
+			// Each window's keys are its own: the refreshes of the window before may still read theirs.
+			var window coverWindow
 			if err := pass.own(func(ctx context.Context) error {
 				if err := countsTransaction(ctx, c, deadline, database, countsLocking{}, func(ctx context.Context, tx pgx.Tx) error {
-					rows, err := tx.Query(ctx, find, after, coverageStatementRows)
-					if err != nil {
-						return err
-					}
-					keys, err = pgx.AppendRows(keys, rows, pgx.RowTo[string])
+					var err error
+					window, err = find.read(ctx, tx, nil, refreshFindKeys, after)
 					return err
 				}); err != nil {
 					return fmt.Errorf("find the issues' coverage states to refresh: %w", err)
@@ -608,7 +630,7 @@ func refreshIssueStates(pass *passTransactions, c clock.Clock, deadline time.Tim
 			}); err != nil {
 				return err
 			}
-			for batch := range slices.Chunk(keys, coverageRefreshBatch) {
+			for batch := range slices.Chunk(window.keys, coverageRefreshBatch) {
 				if !pass.start(func(ctx context.Context) error {
 					if err := countsTransaction(ctx, c, deadline, database, countsLocking{}, func(ctx context.Context, tx pgx.Tx) error {
 						_, err := tx.Exec(ctx, refreshIssues, batch)
@@ -621,10 +643,10 @@ func refreshIssueStates(pass *passTransactions, c clock.Clock, deadline time.Tim
 					return pass.wait()
 				}
 			}
-			if len(keys) < coverageStatementRows {
+			if window.reached == nil || window.examined < refreshFindKeys {
 				break
 			}
-			after = keys[len(keys)-1]
+			after = window.reached
 		}
 	}
 	return pass.wait()

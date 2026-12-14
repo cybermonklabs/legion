@@ -3,6 +3,7 @@ package embedqueue
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -121,12 +123,197 @@ func (p *passTracer) reading(class string) (most, open, started int, reached boo
 // next pass refreshes it.
 func seedStaleIssues(t *testing.T, database *store.Store, project string, count int) {
 	t.Helper()
-	mustExec(t, database.Pool, `insert into projects (key, name, default_assignee) values ($1, 'Test', 'alice')`, project)
-	mustExec(t, database.Pool, `insert into issues (key, project_key, number, title, created_by, rank)
-		select $1 || '-' || g, $1, g, 'Issue ' || g, '{"kind":"user","id":"alice"}', 'A' from generate_series(1, $2::int) g`, project, count)
+	seedIssues(t, database, project, count)
 	withTableTriggersOff(t, database, "issues", func(q querier) {
 		mustExec(t, q, `update issues set title = 'Restored ' || title where project_key = $1`, project)
 	})
+}
+
+// seedIssues writes count issues of project, each with the state row its trigger writes, and
+// answers their keys in the database's key order.
+func seedIssues(t *testing.T, database *store.Store, project string, count int) []string {
+	t.Helper()
+	mustExec(t, database.Pool, `insert into projects (key, name, default_assignee) values ($1, 'Test', 'alice')`, project)
+	mustExec(t, database.Pool, `insert into issues (key, project_key, number, title, created_by, rank)
+		select $1 || '-' || g, $1, g, 'Issue ' || g, '{"kind":"user","id":"alice"}', 'A' from generate_series(1, $2::int) g`, project, count)
+	var keys []string
+	if err := database.Pool.QueryRow(context.Background(), `select array(select key from issues where project_key = $1 order by key)`, project).Scan(&keys); err != nil {
+		t.Fatalf("read the keys of %s's issues: %v", project, err)
+	}
+	return keys
+}
+
+// staleIssues walks the refresh's find of stale issues (staleIssueKeys) over every issue, one
+// window after another as refreshIssueStates walks it, and answers the keys it finds, in key order.
+func staleIssues(t *testing.T, q querier) []string {
+	t.Helper()
+	var keys []string
+	var after *string
+	for {
+		window, err := coverStatement{find: staleIssueKeys}.read(context.Background(), q, nil, refreshFindKeys, after)
+		if err != nil {
+			t.Fatalf("find the stale issues: %v", err)
+		}
+		keys = append(keys, window.keys...)
+		if window.reached == nil || window.examined < refreshFindKeys {
+			return keys
+		}
+		after = window.reached
+	}
+}
+
+// refreshTrace records, on the pool it traces (storetest.Traced), the key each find of the
+// refresh (staleIssueKeys, goneIssueKeys) reads after, find by find in the order they start, and
+// every key a refresh statement (refreshIssues) carries.
+type refreshTrace struct {
+	mu        sync.Mutex
+	after     map[string][]string
+	refreshed []string
+}
+
+func (r *refreshTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch data.SQL {
+	case staleIssueKeys, goneIssueKeys:
+		// A find's one text argument is the key it reads after.
+		for _, arg := range data.Args {
+			if key, ok := arg.(string); ok {
+				r.after[data.SQL] = append(r.after[data.SQL], key)
+			}
+		}
+	case refreshIssues:
+		r.refreshed = append(r.refreshed, data.Args[0].([]string)...)
+	}
+	return ctx
+}
+
+func (*refreshTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// refreshTraced runs the refresh of the issues' state rows (refreshIssueStates) once, as a
+// recount's pass runs it, on a pool a refreshTrace traces, and answers that trace.
+func refreshTraced(t *testing.T, database *store.Store) *refreshTrace {
+	t.Helper()
+	trace := &refreshTrace{after: map[string][]string{}}
+	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, trace, nil)}
+	pass := newPassTransactions(store.WithTransactionTracking(context.Background()), countsRecountWorkers)
+	defer pass.close()
+	if err := refreshIssueStates(pass, clock.Real(), time.Now().Add(coverageRecountTimeout), traced); err != nil {
+		t.Fatalf("the refresh: %v", err)
+	}
+	return trace
+}
+
+// TestTheRefreshFindsEachStaleIssueOnceAcrossItsWindows holds the refresh's finds (staleIssueKeys,
+// goneIssueKeys) to walking their tables one window of refreshFindKeys keys a find, with no key
+// missed at a window's edge and none read twice. Of 2n+7 issues (n is refreshFindKeys), six are
+// deleted with their table's triggers off, so their state rows stay, gone: the first and the last
+// key of each window of the state rows. Of the 2n+1 issues left, five have their titles written
+// with the triggers off, so their state rows are stale: the first and the last key of each window
+// of the issues. The refresh (refreshIssueStates) makes three finds of each, each reading after
+// the last key the find before it examined, refreshes each stale and each gone issue exactly once
+// and no other, and leaves no state row stale or gone.
+func TestTheRefreshFindsEachStaleIssueOnceAcrossItsWindows(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	const n = refreshFindKeys
+	states := seedIssues(t, database, "EDGE", 2*n+7)
+	at := func(keys []string, positions ...int) (picked []string) {
+		for _, position := range positions {
+			picked = append(picked, keys[position])
+		}
+		return picked
+	}
+	gone := at(states, 0, n-1, n, 2*n-1, 2*n, len(states)-1)
+	issues := slices.DeleteFunc(slices.Clone(states), func(key string) bool { return slices.Contains(gone, key) })
+	stale := at(issues, 0, n-1, n, 2*n-1, 2*n)
+	withTableTriggersOff(t, database, "issues", func(q querier) {
+		mustExec(t, q, `update issues set title = 'Restored ' || title where key = any($1)`, stale)
+		mustExec(t, q, `delete from issues where key = any($1)`, gone)
+	})
+
+	trace := refreshTraced(t, database)
+	for _, find := range []struct {
+		name, sql string
+		keys      []string
+	}{{"staleIssueKeys", staleIssueKeys, issues}, {"goneIssueKeys", goneIssueKeys, states}} {
+		if want := []string{"", find.keys[n-1], find.keys[2*n-1]}; !slices.Equal(trace.after[find.sql], want) {
+			t.Errorf("%s read after %q, want after %q: one window of %d keys a find, each after the last key the one before examined",
+				find.name, trace.after[find.sql], want, n)
+		}
+	}
+	refreshed := map[string]int{}
+	for _, key := range trace.refreshed {
+		refreshed[key]++
+	}
+	want := map[string]int{}
+	for _, key := range append(slices.Clone(stale), gone...) {
+		want[key] = 1
+	}
+	if !maps.Equal(refreshed, want) {
+		t.Errorf("the refresh refreshed %v (key: times), want each stale and each gone issue once: %v", refreshed, want)
+	}
+	if left := staleIssues(t, database.Pool); len(left) != 0 {
+		t.Errorf("after the refresh the issues %v are stale, want none", left)
+	}
+	var left []string
+	if err := database.Pool.QueryRow(context.Background(), `select array(select key from search_coverage_issues s
+		where not exists (select 1 from issues i where i.key = s.key) order by key)`).Scan(&left); err != nil {
+		t.Fatalf("read the state rows whose issue is gone: %v", err)
+	}
+	if len(left) != 0 {
+		t.Errorf("after the refresh the state rows of %v are left with their issues gone, want none", left)
+	}
+}
+
+// TestEachFindOfTheRefreshExaminesAtMostOneWindowOfKeys holds what one find of the refresh
+// (staleIssueKeys, goneIssueKeys) reads to one window of refreshFindKeys keys, however few keys
+// are stale or gone: of 3n+11 issues (n is refreshFindKeys), one is stale and one gone, written
+// with their table's triggers off. For each find the refresh (refreshIssueStates) made, the keys
+// of its table from the key it read after to the key the next find read after, or to the last key
+// for the last find, number at most n. A find that reads on until it has found a number of stale
+// or gone keys reads every key of its table in one statement here.
+func TestEachFindOfTheRefreshExaminesAtMostOneWindowOfKeys(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	states := seedIssues(t, database, "SPRS", 3*refreshFindKeys+11)
+	gone, stale := states[len(states)/2], states[len(states)-2]
+	withTableTriggersOff(t, database, "issues", func(q querier) {
+		mustExec(t, q, `update issues set title = 'Restored ' || title where key = $1`, stale)
+		mustExec(t, q, `delete from issues where key = $1`, gone)
+	})
+	issues := slices.DeleteFunc(slices.Clone(states), func(key string) bool { return key == gone })
+
+	trace := refreshTraced(t, database)
+	for _, find := range []struct {
+		name, sql string
+		keys      []string
+	}{{"staleIssueKeys", staleIssueKeys, issues}, {"goneIssueKeys", goneIssueKeys, states}} {
+		after := trace.after[find.sql]
+		if len(after) == 0 {
+			t.Errorf("the refresh made no find %s", find.name)
+		}
+		// end is how many of keys sort up to key, the empty key the first find reads after.
+		end := func(key string) int {
+			if key == "" {
+				return 0
+			}
+			at := slices.Index(find.keys, key)
+			if at < 0 {
+				t.Fatalf("%s read after %q, which is no key of its table", find.name, key)
+			}
+			return at + 1
+		}
+		for k, from := range after {
+			to := len(find.keys)
+			if k+1 < len(after) {
+				to = end(after[k+1])
+			}
+			if examined := to - end(from); examined > refreshFindKeys {
+				t.Errorf("find %d of %s, after %q, examined %d keys, want at most %d", k+1, find.name, from, examined, refreshFindKeys)
+			}
+		}
+	}
 }
 
 // TestAPassRunsItsWorkersTransactionsAtOnceAndNoMore holds a fill to countsPassWorkers
