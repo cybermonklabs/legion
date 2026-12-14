@@ -3,6 +3,7 @@ package claudebridge
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -45,42 +46,45 @@ const fakeClaudeGateDeadlineEnv = "FAKE_CLAUDE_GATE_DEADLINE"
 // stopClock is a Config.Clock for a row that reads the bridge's stop against the bounds the bridge
 // states (Run, end), not against the time a loaded machine takes. Until the row raises it, no timer
 // on it fires, so no bound of the bridge's ends a wait of the stand-in's, however slow the machine
-// makes the stand-in. Once raised to ceiling, a timer fires the moment it is asked for when the
-// clock, moved on to that timer's end, stays within ceiling, and never otherwise: each bound the
-// bridge takes runs its full length, one after the other, which is the most its stated bound
-// allows, and a hold of the bridge's on this clock that would pass the ceiling never ends. The
-// bridge has no wall-clock wait of its own to race the clock (TestTheBridgeWaitsOnlyOnItsClock).
+// makes the stand-in. Once raised to ceiling, a timer fires the moment its deadline, the clock's
+// time when it was asked for plus its length, is within ceiling, and never otherwise: each bound the
+// bridge takes runs its full length from the time it was asked for, as on a real clock, so timers
+// that run at the same time end by the later deadline, and a hold of the bridge's on this clock that
+// would pass the ceiling never ends. The bridge has no wall-clock wait of its own to race the clock
+// (TestTheBridgeWaitsOnlyOnItsClock).
 type stopClock struct {
 	mu      sync.Mutex
 	raised  bool
-	now     time.Duration // the clock's time since raise
+	now     time.Duration // the clock's time since it started
 	ceiling time.Duration
 	waiting []stopTimer
 }
 
-// stopTimer is a timer of a stopClock that has not fired: its length and the channel it fires on.
+// stopTimer is a timer of a stopClock that has not fired: its length, its deadline and the channel
+// it fires on.
 type stopTimer struct {
-	length time.Duration
-	fires  chan time.Time
+	length, deadline time.Duration
+	fires            chan time.Time
 }
 
 func (c *stopClock) After(d time.Duration) <-chan time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	timer := stopTimer{length: d, fires: make(chan time.Time, 1)}
+	timer := stopTimer{length: d, deadline: c.now + d, fires: make(chan time.Time, 1)}
 	if !c.fire(timer) {
 		c.waiting = append(c.waiting, timer)
 	}
 	return timer.fires
 }
 
-// raise lets the bridge's bounds run up to ceiling on the clock, counted from now; a timer asked
-// for before counts from now too. The caller holds no lock.
+// raise lets the bridge's bounds run up to ceiling on the clock, firing each waiting timer whose
+// deadline is within it, in deadline order. The caller holds no lock.
 func (c *stopClock) raise(ceiling time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.raised, c.ceiling = true, ceiling
 	waiting := c.waiting
+	slices.SortStableFunc(waiting, func(x, y stopTimer) int { return cmp.Compare(x.deadline, y.deadline) })
 	c.waiting = nil
 	for _, timer := range waiting {
 		if !c.fire(timer) {
@@ -89,13 +93,13 @@ func (c *stopClock) raise(ceiling time.Duration) {
 	}
 }
 
-// fire fires timer, moving the clock on to its end, when the clock is raised and that end is
-// within the ceiling. The caller holds c.mu.
+// fire fires timer, moving the clock on to its deadline where that is later, when the clock is
+// raised and the deadline is within the ceiling. The caller holds c.mu.
 func (c *stopClock) fire(timer stopTimer) bool {
-	if !c.raised || c.now+timer.length > c.ceiling {
+	if !c.raised || timer.deadline > c.ceiling {
 		return false
 	}
-	c.now += timer.length
+	c.now = max(c.now, timer.deadline)
 	timer.fires <- time.Unix(0, 0).Add(c.now)
 	return true
 }
