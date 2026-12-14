@@ -67,7 +67,7 @@ func TestAFailedStepReturnsToThePlaceItNames(t *testing.T) {
 // A failed step with no step of the type implementation before it stops its task, and the stop
 // names the step that failed by where it stands: in `critic linter implementer` the linter at
 // step 2 fails, and the critic at step 1, of the type review, cannot take the work back, so task a
-// stops naming step 2 (linter), the issue is held from step for the stopped task, and the owner is
+// stops naming step 2 (linter), the issue stays at step with no hold, and the owner is
 // told once, in a notice that names the linter. The critic itself, at step 1, has no step before
 // it at all, so the table holds no row of its fail, and its fail stops the task the same way.
 func TestAStepWithNoImplementationBeforeItStopsNamingItsPlace(t *testing.T) {
@@ -89,9 +89,8 @@ func TestAStepWithNoImplementationBeforeItStopsNamingItsPlace(t *testing.T) {
 			if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why || task.Place != stepPlace(tc.at) {
 				t.Fatalf("task a of %s = %s at %+v stopped with %q, want stopped at step %d with %q", root.Key, task.State, task.Place, task.StoppedReason, tc.at, why)
 			}
-			want := &record.Hold{From: phase.Step, Reason: record.HoldTaskStopped, Since: new(stepClock)}
-			if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || !reflect.DeepEqual(issue.Hold, want) {
-				t.Fatalf("%s stands in %s with hold %+v, want held %+v", root.Key, issue.Phase, issue.Hold, want)
+			if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Step || issue.Hold != nil {
+				t.Fatalf("%s stands in %s with hold %+v, want step with no hold", root.Key, issue.Phase, issue.Hold)
 			}
 			if roles := rolesOf(noticesOf(t, pool, root.Key, "task-stopped")); !reflect.DeepEqual(roles, []claim.Role{tc.role}) {
 				t.Fatalf("the task-stopped notices name %v, want the %s once", roles, tc.role)

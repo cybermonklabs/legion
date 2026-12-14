@@ -156,7 +156,21 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 		By: claim.Token(treeRoleToken(t, stopped, claim.RoleArchitect)), Generation: 1}); result.Refusal != nil {
 		t.Fatalf("the owner's stop of %s was refused: %+v", stopped, result.Refusal)
 	}
-	assertLegacyHold(t, pool, stopped, record.Hold{Reason: record.HoldTaskStopped}, phase.Held, record.TaskStopped, true)
+	// A stop of the legacy held task holds nothing: the issue stands at admitted, the place of a
+	// task at no act, and keeps no slot under either rule, its task stopped with its unknown origin.
+	stoppedStands := func() {
+		t.Helper()
+		issue := storedIssue(t, pool, stopped)
+		heldKeeps, admittedKeeps := legacyHoldRules()
+		if issue.Phase != phase.Admitted || issue.Hold != nil || heldKeeps.KeepsSlot(issue) || admittedKeeps.KeepsSlot(issue) {
+			t.Fatalf("%s after its stop stands in %s with hold %+v, keeping a slot %t/%t; want admitted with no hold and no slot",
+				stopped, issue.Phase, issue.Hold, heldKeeps.KeepsSlot(issue), admittedKeeps.KeepsSlot(issue))
+		}
+		if task := soleTask(t, pool, stopped); task.State != record.TaskStopped || task.Place != (record.TaskPlace{}) || !task.HoldOriginUnknown {
+			t.Fatalf("the task of %s after its stop = %+v, want stopped at no act with its unknown origin", stopped, task)
+		}
+	}
+	stoppedStands()
 
 	// A rollback runs the ways back newest first: the legacy reviewer runs', which deletes its
 	// version row alone, then those of the owner of a wait on open children and of the waits on step
@@ -192,7 +206,7 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	}
 	assertLegacyHold(t, pool, unknown, record.Hold{}, phase.Held, record.TaskHeld, true)
 	assertLegacyHold(t, pool, admitted, record.Hold{From: phase.Admitted}, phase.Admitted, record.TaskHeld, false)
-	assertLegacyHold(t, pool, stopped, record.Hold{Reason: record.HoldTaskStopped}, phase.Held, record.TaskStopped, true)
+	stoppedStands()
 }
 
 // The unknown origin of a legacy hold lives as long as the hold on its task: a hand-over that

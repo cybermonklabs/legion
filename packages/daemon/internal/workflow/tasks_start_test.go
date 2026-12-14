@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"reflect"
 	"slices"
 	"testing"
 
@@ -194,47 +193,6 @@ func TestAStoppedTaskAtNoActKeepsItsPassWhenItStartsAgain(t *testing.T) {
 	assertTask(t, tasks, "b", record.TaskWaiting, record.TaskPlace{})
 	if b := tasks["b"]; b.Counts.Pass != 0 || b.StoppedReason != "" {
 		t.Fatalf("task b after version 2 counts pass %d and is stopped for %q, want pass 0 and no stop's reason: no run of it ended", b.Counts.Pass, b.StoppedReason)
-	}
-}
-
-// A person's todo on a root held for the stopped task of a plan of several writes the Dispatch
-// status of the phase the root then stands in over the todo Dispatch shows, as it does for a plan of
-// one: task a, which b needs, is stopped at its step, so no task runs and the root is held from
-// implementing; the record keeps in_progress, that phase's status. The todo starts a again at its
-// first step, and one status write puts in_progress over the todo.
-//
-// The fault it catches is a status judged against the record's status, which the hold kept, rather
-// than against the status Dispatch shows (its control: startAtFirstStep comparing with Status,
-// which writes nothing, so the board stays at todo).
-func TestATodoOnARootHeldForAStoppedTaskOfSeveralWritesItsStatusOverTheTodo(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Implementing)
-	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, needs: []string{"a"}, state: record.TaskWaiting})
-	apply := applyFacts(t, pool, engine)
-	if result := apply("stop", ownersStop(t, root, "a")); result.Refusal != nil {
-		t.Fatalf("the owner's stop of a was refused: %+v", result.Refusal)
-	}
-	held := issueOf(t, pool, engine, root.Key)
-	if held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped, Since: new(engine.now())}) || held.Status != "in_progress" {
-		t.Fatalf("%s after the stop stands in %s (hold %+v) with status %q, want held from implementing for the stopped task since the engine's %s, keeping in_progress",
-			root.Key, held.Phase, held.Hold, held.Status, engine.now())
-	}
-	statuses := len(statusWrites(t, pool, root.Key))
-
-	if result := apply("todo", personsTodo(root.Key)); result.Refusal != nil {
-		t.Fatalf("the todo was refused: %+v", result.Refusal)
-	}
-
-	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(1))
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Hold != nil || issue.DispatchStatus != "todo" {
-		t.Fatalf("%s after the todo stands in %s (hold %+v), Dispatch at %q, want implementing with no hold, Dispatch at todo", root.Key, issue.Phase, issue.Hold, issue.DispatchStatus)
-	}
-	if got := statusWrites(t, pool, root.Key)[statuses:]; len(got) != 1 || got[0] != record.OrdinaryStatusWrite("in_progress", "todo", "") {
-		t.Fatalf("the todo queued the status writes %+v, want the one of in_progress over the todo Dispatch shows", got)
 	}
 }
 

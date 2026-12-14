@@ -64,17 +64,6 @@ func TestAStopBeforeTheFirstStepSettlesThePlanAndStopsItsTask(t *testing.T) {
 			t.Fatalf("the stop of task default = %+v, want it taken", result.Refusal)
 		}
 		assertStoppedBeforeItsFirstStep(t, pool, engine, root.Key)
-
-		// A person's todo on the root ends the stop: the task waits at no act again, and the
-		// root stands at admitted, where its gate and the line start its first step.
-		if result := apply("todo", personsTodo(root.Key)); result.Refusal != nil {
-			t.Fatalf("the person's todo = %+v, want it taken", result.Refusal)
-		}
-		after := issueOf(t, pool, engine, root.Key)
-		if task := taskOf(t, pool, engine, root.Key); after.Phase != phase.Admitted || after.Hold != nil || task.State != record.TaskWaiting || task.Place != (record.TaskPlace{}) {
-			t.Fatalf("after the todo %s stands in %s (hold %+v), its task %s at %+v; want admitted, unheld, the task waiting at no act",
-				root.Key, after.Phase, after.Hold, task.State, task.Place)
-		}
 	})
 
 	t.Run("a next change with an earlier owner's plan refuses the old task and stops default", func(t *testing.T) {
@@ -116,13 +105,13 @@ func TestAStopBeforeTheFirstStepSettlesThePlanAndStopsItsTask(t *testing.T) {
 	})
 }
 
-// assertStoppedBeforeItsFirstStep fails unless key is held from admitted for its stopped task,
-// which stands stopped at no act in plan rows of key's generation.
+// assertStoppedBeforeItsFirstStep fails unless key stands at admitted with no hold, its task
+// stopped at no act in plan rows of key's generation.
 func assertStoppedBeforeItsFirstStep(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	issue := issueOf(t, pool, engine, key)
-	if issue.Phase != phase.Held || !reflect.DeepEqual(issue.Hold, &record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped, Since: new(engine.now())}) {
-		t.Fatalf("%s stands in %s with hold %+v, want held from admitted for its stopped task since the engine's %s", key, issue.Phase, issue.Hold, engine.now())
+	if issue.Phase != phase.Admitted || issue.Hold != nil {
+		t.Fatalf("%s stands in %s with hold %+v, want admitted with no hold", key, issue.Phase, issue.Hold)
 	}
 	if now := planStandingOf(t, pool, engine, key, issue.Generation); now.plan == nil {
 		t.Fatalf("%s has no plan rows at generation %d after the stop, want the plan its first step would walk", key, issue.Generation)

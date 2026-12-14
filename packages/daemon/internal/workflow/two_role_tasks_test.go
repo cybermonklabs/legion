@@ -149,10 +149,8 @@ func TestAStopOfATaskOfOneRoleHoldsOnlyTheTasksThatNeedIt(t *testing.T) {
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "a", record.TaskDone, stepPlace(1))
 	assertTask(t, tasks, "d", record.TaskWaiting, record.TaskPlace{})
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held ||
-		!reflect.DeepEqual(issue.Hold, &record.Hold{From: phase.Reviewing, Reason: record.HoldTaskStopped, Since: new(engine.now())}) {
-		t.Fatalf("%s once a is done stands in %s (hold %+v), want held from reviewing, c's phase, for the stopped task since the engine's %s: a's move to done put the issue in held, and dates its hold",
-			root.Key, issue.Phase, issue.Hold, engine.now())
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Reviewing || issue.Hold != nil {
+		t.Fatalf("%s once a is done stands in %s (hold %+v), want reviewing, c's place, with no hold", root.Key, issue.Phase, issue.Hold)
 	}
 }
 

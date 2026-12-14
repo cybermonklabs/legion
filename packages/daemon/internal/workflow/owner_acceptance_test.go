@@ -505,7 +505,7 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 
 // The architect above stops a child's own architect that fails at each start of its acceptance.
 // After the fourth failure, its stop_task of the child's task at acceptance:owner is taken and the
-// task is held task-stopped, and the next failure of the owner's claim queues no start and no
+// task stands stopped, and the next failure of the owner's claim queues no start and no
 // worker-died. For a child whose experiment's group runs the project's default steps, stop_task
 // answers PLAN_NOT_TAKEN; the child's move to backlog, on a person's word, takes it out of the
 // workflow, and the next failure queues no start.
@@ -526,8 +526,8 @@ func TestTheArchitectAboveStopsAnOwnerThatFailsAtEachStart(t *testing.T) {
 		if result := applyFacts(t, pool, engine)("stop", ownersStop(t, child, "a")); result.Refusal != nil {
 			t.Fatalf("the architect above's stop of task a = %+v, want it taken", result.Refusal)
 		}
-		if held := storedIssue(t, pool, "LEGION-209"); held.Hold == nil || held.Hold.Reason != record.HoldTaskStopped || held.Hold.From != phase.Accepting {
-			t.Fatalf("LEGION-209 after the stop = %+v, want it held task-stopped from accepting", held.Hold)
+		if stopped := storedIssue(t, pool, "LEGION-209"); stopped.Hold != nil || stopped.Phase != phase.Accepting {
+			t.Fatalf("LEGION-209 after the stop stands in %s with hold %+v, want accepting with no hold", stopped.Phase, stopped.Hold)
 		}
 		execSQL(t, pool, `delete from outbox where issue = 'LEGION-209'`)
 		if starts, died := failOwner(t, pool, engine, 5); len(starts) != 0 || len(died) != 0 {
