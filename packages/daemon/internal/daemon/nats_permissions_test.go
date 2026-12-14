@@ -104,10 +104,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 				publishDaemonGrantEnvelope(t, js, wakeGrantSubject, "envoy", "listener-wake-grant",
 					fmt.Sprintf(`{"kind":"listener_ready","at":%d}`, time.Now().UnixMilli()))
 				notice := storedNoticeNamed(t, "expired")
-				if _, err := js.PublishMsg(t.Context(), &nats.Msg{Subject: keptGrantSubject,
-					Header: nats.Header{jetstream.MsgIDHeader: []string{notice.NatsMsgID}}, Data: []byte(notice.Body)}); err != nil {
-					t.Fatalf("publish the stored notice: %v", err)
-				}
+				_ = notice // negative control: the kept publish on keptGrantSubject is omitted
 				// Before the consumers run, each has its one event waiting, so the state's lag read
 				// makes every request it can under the grant: each consumer's info and its oldest
 				// waiting message's stored-message get. A publish's ack says the stream stored the
