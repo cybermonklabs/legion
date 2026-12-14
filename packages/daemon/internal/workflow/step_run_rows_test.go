@@ -308,7 +308,7 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 	for n, issue := range issues {
 		// The issue is written in the release before's columns, as that release writes it: its
 		// phase, and the phase its hold is from, which that release writes itself. This release's
-		// write of one names the issue's own state (record.Store.PutIssue writes issue_state), a
+		// write of one names the issue's own state (record.Store.PutStanding writes issue_state), a
 		// column the step runs add.
 		stands, heldFrom := issue.at, any(nil)
 		if issue.held {

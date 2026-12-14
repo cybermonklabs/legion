@@ -18,6 +18,7 @@ go_library(
         "//packages/daemon/internal/classify",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/plan",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/supervise",

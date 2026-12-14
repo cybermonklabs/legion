@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	. "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // Dispatch serves an issue's priority as an integer from 0 (P0, the most urgent) to 3 (P3), or
@@ -86,7 +87,7 @@ func TestTheRecordKeepsAnIssuesOwnPriorityAsDispatchsLevel(t *testing.T) {
 
 	for _, change := range []Priority{P2, NoPriority} {
 		urgent.Priority = change
-		inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, urgent)) })
+		inTx(t, st, func(tx pgx.Tx) { must(t, recordtest.WriteIssue(ctx, tx, records, urgent)) })
 		if got := read(urgent.Key); got != change {
 			t.Fatalf("%s reads back at %v after the write of %v, want %v", urgent.Key, got, change, change)
 		}

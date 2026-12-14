@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -266,7 +267,7 @@ func TestCatchUpReadsAnAdmittedRootsAsksFromItsLastHandout(t *testing.T) {
 	client := &awaitingDispatch{issue: dispatch.Issue{Key: "CAPTURE-100", LastSeq: 9}, events: []json.RawMessage{askOpened(9, "ask-q")}}
 	pool, w := catchUpRig(t, client, 0)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if err := records.PutIssue(ctx, tx, captureRoot(phase.Admitted, nil)); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, records, captureRoot(phase.Admitted, nil)); err != nil {
 			return err
 		}
 		if err := records.StartHandout(ctx, tx, "CAPTURE-100"); err != nil {
@@ -1215,7 +1216,7 @@ func captureNotices(t *testing.T, pool *store.Pool) []string {
 func slottedCapture(t *testing.T, pool *store.Pool, gate *record.DesignGate, cursor *int64) {
 	t.Helper()
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if err := records.PutIssue(ctx, tx, captureRoot(phase.Admitted, nil)); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, records, captureRoot(phase.Admitted, nil)); err != nil {
 			return err
 		}
 		if err := records.StartHandout(ctx, tx, "CAPTURE-100"); err != nil {
@@ -1227,7 +1228,7 @@ func slottedCapture(t *testing.T, pool *store.Pool, gate *record.DesignGate, cur
 		if err := openTreeTx(ctx, tx, "CAPTURE", "CAPTURE-100"); err != nil {
 			return err
 		}
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: "CAPTURE-200", Tree: "CAPTURE-200", Project: "CAPTURE", Title: "next", Phase: phase.Admitted,
+		if err := recordtest.WriteIssue(ctx, tx, records, record.Issue{Key: "CAPTURE-200", Tree: "CAPTURE-200", Project: "CAPTURE", Title: "next", Phase: phase.Admitted,
 			Generation: 1, Status: "todo", Rank: "B", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", LastDispatchSeq: 1}); err != nil {
 			return err
 		}
@@ -1363,7 +1364,7 @@ func TestTheCatchUpReadsNoRootThatLeftTheWorkflow(t *testing.T) {
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		parked := captureRoot(phase.Admitted, nil)
 		parked.Status, parked.DispatchStatus = "backlog", "backlog"
-		return records.PutIssue(ctx, tx, parked)
+		return recordtest.WriteIssue(ctx, tx, records, parked)
 	})
 	if err := bootCatchUp(t, w); err != nil {
 		t.Fatalf("catch up: %v", err)
@@ -1493,7 +1494,7 @@ func TestADelayedRegistrationDoesNotStrandARootAcrossASeedAndABoot(t *testing.T)
 	}
 	pool, w := catchUpRig(t, client, 1)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if err := records.PutIssue(ctx, tx, captureRoot(phase.Admitted, nil)); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, records, captureRoot(phase.Admitted, nil)); err != nil {
 			return err
 		}
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: "CAPTURE-100", Index: 0, AdmittedAt: time.Now()}); err != nil {
@@ -1591,7 +1592,7 @@ func TestARootRecordedBeforeTheCursorGetsOneAtItsFirstHandout(t *testing.T) {
 	client := &awaitingDispatch{issue: dispatch.Issue{Key: "CAPTURE-100", LastSeq: 9}, events: window}
 	pool, w := catchUpRig(t, client, 1)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if err := records.PutIssue(ctx, tx, captureRoot(phase.Admitted, nil)); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, records, captureRoot(phase.Admitted, nil)); err != nil {
 			return err
 		}
 		// The row predates migration 0058; then this release admits the root.
@@ -1607,7 +1608,7 @@ func TestARootRecordedBeforeTheCursorGetsOneAtItsFirstHandout(t *testing.T) {
 		if err := openTreeTx(ctx, tx, "CAPTURE", "CAPTURE-100"); err != nil {
 			return err
 		}
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: "CAPTURE-200", Tree: "CAPTURE-200", Project: "CAPTURE", Title: "next", Phase: phase.Admitted,
+		if err := recordtest.WriteIssue(ctx, tx, records, record.Issue{Key: "CAPTURE-200", Tree: "CAPTURE-200", Project: "CAPTURE", Title: "next", Phase: phase.Admitted,
 			Generation: 1, Status: "todo", Rank: "B", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", LastDispatchSeq: 1}); err != nil {
 			return err
 		}

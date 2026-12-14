@@ -697,14 +697,20 @@ func heldParentReaders() []heldParentReader {
 			})
 		}},
 		{"workflow conflictNoticeOwed and the phase of the conflict notice (conflictNoticePayload), with no ask and with each kind of ask", func(t *testing.T, h heldParent) any {
-			issue, pr := h.issue(t), h.pr(t)
+			pr := h.pr(t)
 			pr.ConflictingHead = pr.HeadSHA
-			answers := []string{fmt.Sprintf("no ask: owed %t, phase %s", conflictNoticeOwed(issue, &pr), conflictNoticePayload(issue, &pr).Phase)}
-			for _, ask := range heldParentAsks {
-				asked := withAsk(pr, ask)
-				answers = append(answers, fmt.Sprintf("%s ask of %s: owed %t", ask.Role, ask.Phase, conflictNoticeOwed(issue, &asked)))
-			}
-			return answers
+			return h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
+				s, err := h.r.engine.mergingScope(ctx, tx, issue)
+				if err != nil {
+					return nil, err
+				}
+				answers := []string{fmt.Sprintf("no ask: owed %t, phase %s", conflictNoticeOwed(s, &pr), conflictNoticePayload(s, &pr).Phase)}
+				for _, ask := range heldParentAsks {
+					asked := withAsk(pr, ask)
+					answers = append(answers, fmt.Sprintf("%s ask of %s: owed %t", ask.Role, ask.Phase, conflictNoticeOwed(s, &asked)))
+				}
+				return answers, nil
+			})
 		}},
 		{"workflow HeldNotice", func(t *testing.T, h heldParent) any {
 			return h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {

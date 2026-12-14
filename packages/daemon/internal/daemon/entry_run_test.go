@@ -76,7 +76,7 @@ func roleRowNowTx(ctx context.Context, tx pgx.Tx, records record.Store, issue st
 	if err != nil {
 		return record.PhaseRow{}, nil, err
 	}
-	return record.RoleRowNow(rows, runs, issue, role), runs, nil
+	return recordtest.RowNow(rows, runs, issue, role), runs, nil
 }
 
 // seedRunningPlan replaces the generation's fixture plan and its runs, then starts each running

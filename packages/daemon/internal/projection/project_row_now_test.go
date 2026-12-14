@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// Rows that hold several of one role are served from the role's row now (record.RoleRowNow), the
+// Rows that hold several of one role are served from the role's row now (record.RoleRowNowRun), the
 // row of the step whose run raised the role's highest entry, as the admission pass weighs it: the
 // served entry is the one the start of the role's open run raised on that run (record.Run.Entry),
 // and the served worker's handoff record is the record of that step's row, whichever of the rows
@@ -30,27 +30,31 @@ func TestTheStateServesARolesRowNow(t *testing.T) {
 		return startedRun{key: "LEGION-208", generation: 1, task: "a", line: line, place: place, token: implementer, entry: entry, ended: ended}
 	}
 	for _, tc := range []struct {
-		name  string
-		rows  []record.PhaseRow
-		runs  []startedRun
+		name string
+		rows []record.PhaseRow
+		runs []startedRun
+		// at is the place of the step the issue runs, the place of the role's open run.
+		at    int
 		entry int64
 	}{
 		{"step 3's run is the highest", []record.PhaseRow{
 			{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, StepTask: "a", StepPlace: 1,
 				HandoffRecord: "implement-1", HandoffVersion: 1},
 			{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, StepTask: "a", StepPlace: 3},
-		}, []startedRun{run(1, 1, true), run(3, 3, false)}, 3},
+		}, []startedRun{run(1, 1, true), run(3, 3, false)}, 3, 3},
 		{"step 1's run is the highest", []record.PhaseRow{
 			{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, StepTask: "a", StepPlace: 1},
 			{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, StepTask: "a", StepPlace: 3,
 				HandoffRecord: "implement-2", HandoffVersion: 2},
-		}, []startedRun{run(1, 1, true), run(3, 3, true), run(1, 4, false)}, 4},
+		}, []startedRun{run(1, 1, true), run(3, 3, true), run(1, 4, false)}, 1, 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			store := projectionStore{
 				issues: []record.Issue{{Key: "LEGION-208", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main",
-					GitHubRepo: "acme/widgets", Tree: "LEGION-208", Status: "in_progress", Phase: phase.Implementing, Generation: 1}},
+					GitHubRepo: "acme/widgets", Tree: "LEGION-208", Status: "in_progress", Phase: phase.Implementing, Generation: 1,
+					Running: []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: tc.at},
+						Role: claim.RoleImplementer, Phase: phase.Implementing}}}},
 				phases: map[string][]record.PhaseRow{"LEGION-208": tc.rows},
 				runs:   storedRuns(t, tc.runs...),
 			}
