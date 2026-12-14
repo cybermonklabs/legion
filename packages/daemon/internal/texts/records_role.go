@@ -133,11 +133,12 @@ type MemoryKillRecord struct {
 const MemoryKillHeavyWork = "where_deployment_instructions_say"
 
 // MergeForwardAskRecord is the merge-forward ask to the role asked to merge the base forward
-// (record.MergeForwardMessage, its ask; record.MergeForwardAsker): the implementer before merging,
-// and in merging the merger, each with the same fields. They are the
-// pull request, the head that conflicts with its base, the base, that the head conflicts with its
-// base (HeadConflictsWithBase, true on every ask), how many of GitHub's reads found it conflicting
-// before the daemon acted (ConflictReads, ConflictReadsConfirmed on every ask), the phase the
+// (record.MergeForwardMessage's Record of its ask): in merging the merger, and before merging the
+// agent of the task's implementation step (workflow's implementationAgent), which a custom step
+// names, each with the same fields. They are the pull request, the head that conflicts with its
+// base, the base, that the head conflicts with its base (HeadConflictsWithBase, true on every
+// ask), how many of GitHub's reads found it conflicting before the daemon acted (ConflictReads,
+// ConflictReadsConfirmed on every ask), the phase the
 // issue stays in, why the daemon acted (record.ConflictWhy's word), and the branch the role asked
 // pushes the merge to (PushTo, the issue branch). The base is absent where the daemon has not
 // recorded it (record.PullRequest.Base); the conflict is stated all the same.

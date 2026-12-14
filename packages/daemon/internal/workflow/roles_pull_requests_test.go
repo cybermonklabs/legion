@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -310,6 +311,56 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 		rig.apply("settled-6990", intake.PullRequestChecks{Repo: deployLink.Repo, Number: deployLink.Number, HeadSHA: "head-6990", Generation: 1,
 			Snapshot: "head-6990-snapshot", CheckRuns: []record.AttemptRun{{Name: "build", ID: 1}}, Failing: []string{"build"}})
 		oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "head-6990", "build")
+	})
+}
+
+// A request for changes on a pull request the issue links names that pull request beside the
+// review's head and id, since GitHub's id of a review is read on the pull request it is on, where
+// a cut body is read whole (dispatch://INFRA-3686's R1, "the item's reference"): in the
+// implementer's task the move starts, and, where an open child holds that start, in the
+// awaiting-children notice and the task the wait holds for the return. Naming the issue's own pull
+// request there would send the reader to a review that pull request does not hold, at a head that
+// is none of its commits.
+func TestALinkedPullRequestsRequestForChangesNamesThatPullRequest(t *testing.T) {
+	t.Parallel()
+	approveOwn := reviewerReview("sjawhar/legion", 42, headOne, "approved", 1)
+	changes := reviewerReview(deployLink.Repo, deployLink.Number, reviewLinkedHead, "changes_requested", 3)
+	namesTheReview := func(t *testing.T, who, task string) {
+		t.Helper()
+		fields := readTaskOf(t, task).fields
+		for _, want := range [][2]string{{"pull_request", linkedPR}, {"pull_request_state", string(record.PullRequestOpen)},
+			{"reviewed_head", reviewLinkedHead}, {"review_id", strconv.FormatInt(changes.ID, 10)}} {
+			if got := fields[want[0]]; got != want[1] {
+				t.Fatalf("the %s's %s = %q, want %q: its pull request, reviewed head and review id name one review", who, want[0], got, want[1])
+			}
+		}
+	}
+
+	t.Run("no open child", func(t *testing.T) {
+		t.Parallel()
+		pool, _, apply, root := reviewingWithLink(t)
+		mustSpend(t, "the approval of "+ownPR, apply("approve-own", approveOwn))
+		mustSpend(t, "the request for changes on "+linkedPR, apply("changes-linked", changes))
+		stillOpen(t, pool, root.Key, phase.Implementing, "changes requested on "+linkedPR)
+		namesTheReview(t, "implementer's task", lastStart(t, pool, root.Key, claim.RoleImplementer))
+	})
+
+	t.Run("an open child holds the start", func(t *testing.T) {
+		t.Parallel()
+		pool, _, apply, root := reviewingWithLink(t)
+		seedMirrorChild(t, pool, cwChild, "todo", root.Key)
+		mustSpend(t, "the approval of "+ownPR, apply("approve-own", approveOwn))
+		mustSpend(t, "the request for changes on "+linkedPR, apply("changes-linked", changes))
+		stillOpen(t, pool, root.Key, phase.AwaitingChildren, "changes requested on "+linkedPR+" with "+cwChild+" open")
+		told := noticesOfKind(t, pool, root.Key, texts.AwaitingChildren)
+		if len(told) != 1 || told[0].PullRequest != linkedPR || told[0].ReviewID != changes.ID {
+			t.Fatalf("awaiting-children notices = %+v, want one naming %s and its review %d beside the review's body", told, linkedPR, changes.ID)
+		}
+		held := storedIssue(t, pool, root.Key).ChildrenWait
+		if held == nil {
+			t.Fatalf("%s waits in awaiting_children holding no start", root.Key)
+		}
+		namesTheReview(t, "held implementer's task", held.Task)
 	})
 }
 

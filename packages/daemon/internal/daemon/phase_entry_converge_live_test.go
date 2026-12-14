@@ -508,9 +508,11 @@ func (r *phaseEntryConvergeLive) theBackwardMoveQueuesTheImplementingEntry() {
 		return len(r.startRows()) == 0
 	})
 	phaseEntry, givenEntry := r.entries()
-	if phaseEntry != back.PhaseEntry || givenEntry != phaseEntry || !strings.Contains(owed.Task, "<reason>\n"+convergeTesterReason+"\n</reason>") {
-		t.Fatalf("the implementing state reads phaseEntry %d, givenEntry %d with task %+v, want the move's own entry and task",
-			phaseEntry, givenEntry, owed)
+	_, blocks := texts.FirstRecord(owed.Task)
+	reason := slices.ContainsFunc(blocks, func(b texts.Span) bool { return b.Name() == "reason" && b.Words == convergeTesterReason })
+	if phaseEntry != back.PhaseEntry || givenEntry != phaseEntry || !reason {
+		t.Fatalf("the implementing state reads phaseEntry %d, givenEntry %d with task %+v, want the move's own entry and a task whose reason block holds %q",
+			phaseEntry, givenEntry, owed, convergeTesterReason)
 	}
 	implementing, found, err := r.st.ReadClaim(context.Background(), implementer)
 	if err != nil || !found {

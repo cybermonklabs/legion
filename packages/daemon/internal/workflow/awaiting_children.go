@@ -75,9 +75,9 @@ type childrenHold struct {
 	// of several (record.HeldStart.Words, heldWait).
 	CauseWords *record.WaitWords
 	// CauseReview is the review whose body CauseWords is, where a review that asked for changes
-	// raised the move: the pull request (owner/name#n) and GitHub's id of the review, which the
-	// move's notice names beside the words, where a cut body is read whole (dispatch://INFRA-3686's
-	// R1, "the item's reference"). The zero value for any other cause.
+	// raised the move: the pull request it is on (owner/name#n) and GitHub's id of the review,
+	// which the move's notice names beside the words, where a cut body is read whole
+	// (dispatch://INFRA-3686's R1, "the item's reference"). The zero value for any other cause.
 	CauseReview heldStartReview
 	// Open is each open Dispatch child of the parent, with the status that holds it and the issue
 	// above it a blocked_by link of its own names (record.OpenChild, Engine.childrenOpen). A move
@@ -451,16 +451,18 @@ func (e *Engine) samePhaseExempt(ctx context.Context, tx pgx.Tx, s TaskScope) (r
 // back that the one it replaces (noticeFor) would have carried, with ended, the role whose step
 // the move ends. It tells no role that its phase ended: each move it holds is the completion or
 // the move back of the role it leaves, or the daemon's own move on a review it read, which leaves
-// the reviewer that has just made that review.
+// the reviewer that has just made that review. reviewOn is the pull request that review is on
+// where it is one the issue links rather than pr (transitionOn), nil otherwise, and the notice and
+// the held task name it with the review.
 func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, to phase.Phase,
-	place record.TaskPlace, handoff record.PhaseRow, pr *record.PullRequest, reason string, open []record.OpenChild, ended claim.Role,
+	place record.TaskPlace, handoff record.PhaseRow, pr, reviewOn *record.PullRequest, reason string, open []record.OpenChild, ended claim.Role,
 ) error {
 	issue := s.issue
 	if err := e.nameMoveEnd(ctx, s.walk, issue, trigger, placeNamed(place, to), handoff); err != nil {
 		return err
 	}
 	now := e.now()
-	hold := heldMove(trigger, issue, to, handoff, pr, reason, open, ended, now)
+	hold := heldMove(trigger, issue, to, handoff, pr, reviewOn, reason, open, ended, now)
 	moved := s
 	if err := e.moveTask(ctx, tx, &moved, to, place, record.TaskRunning); err != nil {
 		return err
@@ -472,7 +474,7 @@ func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, s TaskScope, tr
 	// The wait is written on the copy as the move found it, its task where the move put it.
 	waiting := s
 	waiting.walk = moved.walk
-	hold.Task, err = task(moved.issue, at, handoff, pr, phaseMove(trigger, issue.Phase, ended, handoff, reason, now))
+	hold.Task, err = task(moved.issue, at, handoff, pr, phaseMove(trigger, issue.Phase, ended, handoff, reviewOn, reason, now))
 	if err != nil {
 		return err
 	}
@@ -480,15 +482,19 @@ func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, s TaskScope, tr
 	return e.awaitChildren(ctx, tx, waiting, hold)
 }
 
-func heldMove(trigger TriggerKind, issue record.Issue, to phase.Phase, handoff record.PhaseRow, pr *record.PullRequest, reason string,
+func heldMove(trigger TriggerKind, issue record.Issue, to phase.Phase, handoff record.PhaseRow, pr, reviewOn *record.PullRequest, reason string,
 	open []record.OpenChild, ended claim.Role, now time.Time,
 ) childrenHold {
 	cause, causeWords := heldCause(trigger, issue.Phase, to, ended, handoff, reason, now)
 	hold := childrenHold{Start: to, Cause: cause, CauseWords: causeWords, Open: open}
 	if review := handoff.Decision; trigger == TriggerReviewRejected && review != nil && causeWords != nil {
 		hold.CauseReview.ID = review.ID
-		if pr != nil && pr.Number != 0 {
-			hold.CauseReview.PullRequest = pullRequestRef(*pr)
+		on := pr
+		if reviewOn != nil {
+			on = reviewOn
+		}
+		if on != nil && on.Number != 0 {
+			hold.CauseReview.PullRequest = pullRequestRef(*on)
 		}
 	}
 	if finished, ok := noticeFor(trigger, issue, issue.Phase, to, handoff, reason, ended, now).(texts.PhaseFinishedRecord); ok {
@@ -500,7 +506,7 @@ func heldMove(trigger TriggerKind, issue record.Issue, to phase.Phase, handoff r
 func ChildrenHoldNotice(issue record.Issue, trigger TriggerKind, to phase.Phase, ended claim.Role, handoff record.PhaseRow, pr *record.PullRequest,
 	reason string, open []record.OpenChild, now time.Time, walk Walk,
 ) texts.AwaitingChildrenRecord {
-	hold := heldMove(trigger, issue, to, handoff, pr, reason, open, ended, now)
+	hold := heldMove(trigger, issue, to, handoff, pr, nil, reason, open, ended, now)
 	return awaitingChildrenNotice(issue.Key, issue.Phase, hold, walk.childrenReturn(to))
 }
 

@@ -146,7 +146,10 @@ const (
 // whose branches and tags the read checked, where it is not the issue's origin now or the daemon
 // cannot tell: the repository the round's pod was built from, where the issue's record has moved
 // to another (MovedTo, or MovedToUnread where the record could not be read), with the path of its
-// workspace on a kept volume (OldWorkspace); and a launch's pod repository. It goes to the issue's
+// workspace on a kept volume (OldWorkspace); and a launch's pod repository. A round's replacement
+// that went on, where the read found no path of the pod that could read the workspace, by a
+// person's recorded confirmation of the pod's release names that confirmation (Confirmed): its
+// id, who confirmed, when, and the Dispatch reference of their answer. It goes to the issue's
 // architect, or to the project's controller where that architect will not hold its role again.
 // Where the work is and how a role keeps it are the readers' prompts'.
 type WorkspaceTakenRecord struct {

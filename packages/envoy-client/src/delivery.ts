@@ -1450,10 +1450,12 @@ function targetedDelivery(
 }
 
 /** The frame one Dispatch envelope's payload carries, read by readDispatchPayload, the reader the
- *  edge listener's verdict is held to. `wholeBody` is the item the event named as cut, read from
- *  the server since (`renderInbound`'s `cutItem`); the event then reads as though it had carried
- *  that body whole (`withWholeBody`), and a targeted frame's delivery is read from the frame as it
- *  was checked, with the body that event carries (`targetedDelivery`). */
+ *  edge listener's verdict is held to. `wholeBody` is a body read from the server since: the item
+ *  the event named as cut (`renderInbound`'s `cutItem`), or the body Dispatch stored for a
+ *  person's targeted request to a Legion controller, which pi-envoy reads back before it accepts
+ *  the request (`checkControllerRequest`). The event then reads as though it had carried that body
+ *  whole (`withWholeBody`), and a targeted frame's delivery is read from the frame as it was
+ *  checked, with the body that event carries (`targetedDelivery`). */
 function parseDispatchFrame(rawPayload: string, wholeBody?: WholeBody): DispatchFrame {
   let value: unknown;
   try {

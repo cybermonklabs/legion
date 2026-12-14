@@ -403,7 +403,7 @@ func (s *supervision) tellPauseHeldWait(ctx context.Context, issue, pod string, 
 	}
 	hold := holds[standing]
 	s.tellWaitOnce(ctx, issue, pod, podWaitHeld{pod: pod, holder: fmt.Sprintf("pause hold %d", hold.ID), at: hold.HeldAt}, waiters,
-		texts.PodWaitHeldRecord{Holds: texts.PodHeldPause, Pause: hold.ID, RoundOpens: new(true)},
+		texts.PodWaitHeldRecord{Holds: texts.PodHeldPause, Pause: hold.Pause, RoundOpens: new(true)},
 		"supervise: the hold of an ended pause keeps this issue's pod, and a role that waits on the pod's round is told to the controller")
 }
 

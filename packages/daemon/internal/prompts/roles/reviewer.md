@@ -48,7 +48,7 @@ These steps follow the steps above.
 
 - `approved-round-stuck`: GitHub still holds the approved head; read its current merge state, required checks and review requests. A null mergeability answer or an open review request is not itself a code failure; a `COMMENT` or another completion clears neither.
 
-- `phase-assignment` with `stuck_round`: `ends_round` names the exact head needing your deciding review; `reviewed_head` or `approved_by_person` does not establish that you read that head, and `set_aside` explains a review that decided nothing. Submit your own approval at the recorded head or request changes; completing again without a deciding review does not end the round.
+- `phase-assignment` with `stuck_round`, why the round is stuck (`undecided`, `approved-other-code` or `merge-state`): `ends_round` names the exact head needing your deciding review; neither `reviewed_head`, other code you approved, nor a person's approval shows that you read that head, and `set_aside` explains a review that decided nothing. Submit your own approval at the recorded head or request changes; completing again without a deciding review does not end the round.
 
 - `merge-forward-review`: for a queued older ask, read old-to-`landed` changes and the remerge diff where it is a base merge. Approve that SHA with the footer naming it or request changes; write no handoff or completion for this review, and tell the architect and current worker.
 

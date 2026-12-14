@@ -360,16 +360,14 @@ func (m *TreeMember) UnmarshalJSON(data []byte) error {
 // confirmation). A slow-before-gate arm that counted from a confirmation names the entry
 // confirmed (Entry).
 //
-// Reason is the arm in the words skills/legion-controller/references/wakes.md quotes it by ("the
-// architect took nothing", "the architect's claim cannot be reached", "the root is slow before its
-// gate", record.ArchitectStallArm.Words), word for word as an earlier release's reason began: that skill reads
-// the notice's reason as beginning with its arm, and R8 of dispatch://INFRA-3686 keeps a sentence
-// a skill names by its words.
+// An earlier release's notice began its reason with the arm in words
+// (record.ArchitectStallArm.Words) and said the rest after it. No prompt or skill reads those
+// words, so the record names the arm once, in Arm, and has no reason; a row that release queued
+// still decodes and is delivered with its reason (record.Notice.Reason).
 type ArchitectStalledRecord struct {
 	NoticeHead
 	Role             claim.Role  `json:"role,omitempty"`
 	Arm              string      `json:"arm"`
-	Reason           string      `json:"reason,omitempty"`
 	Phase            phase.Phase `json:"phase,omitempty"`
 	Entry            int64       `json:"entry,omitempty"`
 	QueuedAt         time.Time   `json:"queued_at,omitzero"`
@@ -393,27 +391,32 @@ const (
 	CountedFromEntryConfirmed = "entry-confirmed"
 )
 
-// PodWaitHeldRecord is the notice that the start of a role waits for the issue's pod, which was
-// built before the deployment defined that role, or without the slot of the start's claim (the
-// outbox's roleWaitsForItsPod), while something holds back what would end that wait (the daemon's
-// podWaitHeldNotice, podWaitWithNoReleaseNotice and podWaitDeclinedNotice): the roles whose start
-// waits (WaitingRoles), the pod where the start's fence tells it, and what holds the pod (Holds, a
-// PodHeld word). Where the start's fence tells it, the notice names what the pod was built without
-// (runtime.PodLacks' answer): the slot of the claim's agent (LacksSlot), a name no role has that
-// the issue's plan gave a second agent of one role (`implementer-2`), and the role of the start's
-// step, which the deployment defined after the pod was built (LacksRole); one of them, or both. A
-// held suspension (PodHeldBySuspension) names each claim whose suspension keeps the pod, with its
+// PodWaitHeldRecord is the notice that a start, or the launch of a claim, waits for the issue's
+// pod, which was built before the deployment defined the role of its step, without the slot its
+// claim runs in, or, for a start on a task's own branch, by a daemon whose shim cannot adopt that
+// branch, while something holds back what would end that wait: the roles that wait (WaitingRoles)
+// and what holds the pod (Holds, a PodHeld word). Three writers tell it. The fence of a start (the
+// outbox's roleWaitsForItsPod, podWaitWithNoReleaseNotice and podWaitDeclinedNotice) names the
+// pod (Pod) and what the pod was built without of that start (runtime.PodLacks' answer): the slot
+// of the claim's agent (LacksSlot), a name no role has that the issue's plan gave a second agent
+// of one role (`implementer-2`), and the role of the step, which the deployment defined after the
+// pod was built (LacksRole); one of them, or both. The release of a pod no claim owns (the
+// daemon's podWaitHeldNotice) and the supervision's walk (the daemon's tellWaitOnce) name each
+// wait in Waiting instead, with its role, its slot, its task branch and what the pod lacks of it
+// (PodWaiterFacts), and the walk names the pod too.
+//
+// A held suspension (PodHeldBySuspension) names each claim whose suspension keeps the pod, with its
 // role, its state and who suspended it (Suspended), and the time with no activity after which the
-// daemon releases such a pod (IdleMinutes, the deployment's idle_minutes); its waiting roles are
-// the roles of every start that waits for the pod (pods.IdleView.StartsWaitingForPod), whether for
-// the slot of its claim or for the role of its step, and it names neither LacksSlot nor LacksRole.
-// A decline on record (PodHeldUnpushedWork, PodHeldWorkspaceUnread) says whether the
-// daemon opens the pod's update round once the decline ends (RoundOpens), and for a read that
-// failed, how long after it the decline holds the pod (RetryAfter). An earlier release's notice said these in its reason, with the first waiting role as its role;
-// R8 of dispatch://INFRA-3686 keeps each as a field, and names no role beside the waiting roles. The
-// steps that release's reason gave (resume or stop the claim, have a role push its work, ask for an update
-// round, start a role in the pod, what ends the wait, and that the pod's disk can hold work a role
-// did not push, so nobody deletes the pod) are the controller's prompt's (roles/controller.md).
+// daemon releases such a pod (IdleMinutes, the deployment's idle_minutes). A decline on record
+// (PodHeldUnpushedWork, PodHeldWorkspaceUnread, PodHeldWorkspaceNoReader) says whether the daemon
+// opens the pod's update round once the decline ends (RoundOpens), and for a read that failed, how
+// long after it the decline holds the pod (RetryAfter). The hold of a pause that has ended
+// (PodHeldPause) names that pause (Pause), and a limit of the project on its update rounds
+// (PodHeldLimits) names the setting as legion.yaml names it and the value it sets (Limit,
+// LimitValue); each says that the round opens (RoundOpens) once the hold or the limit lets it.
+// An earlier release's notice said these in its reason, with the first waiting role as its role;
+// R8 of dispatch://INFRA-3686 keeps each as a field, and names no role beside the waiting roles.
+// The steps that release's reason gave are the controller's prompt's (roles/controller.md).
 type PodWaitHeldRecord struct {
 	NoticeHead
 	WaitingRoles []claim.Role     `json:"waiting_roles"`
@@ -447,12 +450,16 @@ type PodWaiterFacts struct {
 // The words of what holds the pod a pod-wait-held notice names (PodWaitHeldRecord.Holds). A
 // suspension that the operator or the controller holds over a claim of the issue keeps the pod
 // against the release of a pod no claim owns (PodHeldBySuspension), and the notice is told once
-// for each streak of that hold. Otherwise no claim records the pod, no update round is open over it
-// and no pause's hold keeps it, so no round can open, and the deployment's idle release is off
-// (PodHeldNoIdleRelease), or the decline of the pod on record holds it against that release: the
-// last read of its workspace that did not fail found work that no branch or tag on origin holds
-// (PodHeldUnpushedWork), or the last read failed (PodHeldWorkspaceUnread). Each of these is told
-// once for each wait, by the start's fence.
+// for each streak of that hold. Where no claim records the pod, no update round is open over it
+// and no pause's hold keeps it, no round can open, and the deployment's idle release is off
+// (PodHeldNoIdleRelease), or the decline of the pod on record holds it against that release.
+// A decline, whoever tells it, is one of three: the last read of the pod's workspace that did not
+// fail found work that no branch or tag on origin holds (PodHeldUnpushedWork), the last read
+// failed (PodHeldWorkspaceUnread), or no path of the pod could read the workspace and no read
+// found work (PodHeldWorkspaceNoReader). The supervision's walk tells two holds more: the hold of
+// an ended pause that still keeps the pod (PodHeldPause), and a limit of the project that holds
+// back the pod's round (PodHeldLimits). Each of these but a held suspension is told once for each
+// wait.
 const (
 	PodHeldBySuspension      = "suspension"
 	PodHeldNoIdleRelease     = "no-idle-release"

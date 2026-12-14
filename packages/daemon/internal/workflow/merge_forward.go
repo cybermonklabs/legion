@@ -148,9 +148,9 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return nil
 }
 
-// ChecksRedNotice names the actual asked role because a custom implementation step's role
-// cannot be derived from the phase. A held issue names its hold so it retains the architect's
-// med urgency even when the phase it was held from would otherwise make the notice low.
+// ChecksRedNotice is the architect's checks-red notice of a merge-forward ask on pr (mergeForward):
+// the phase issue stands in (record.StandsAt), what holds it where it is held (holdWord), pr's base,
+// head and reference, why the daemon asked, and asked, the role it asked.
 func ChecksRedNotice(issue record.Issue, pr record.PullRequest, why record.ConflictWhy, asked claim.Role) texts.ChecksRedRecord {
 	at := record.StandsAt(issue)
 	return texts.ChecksRedRecord{NoticeHead: texts.NoticeHead{Kind: texts.ChecksRed, Issue: issue.Key}, Phase: at,

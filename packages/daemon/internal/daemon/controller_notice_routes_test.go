@@ -168,12 +168,15 @@ func TestAnAlertWithAnAlertTopicReachesNoController(t *testing.T) {
 				}
 			}
 			text, _ := lines[0]["text"].(string)
-			_, encoded, found := strings.Cut(text, "\nnotice: ")
+			head, encoded, found := strings.Cut(text, "\nnotice: ")
 			var facts record.Notice
 			wantFacts := record.Notice(notice)
 			wantFacts.Issue = "LEGION-208"
 			if !found {
 				t.Fatalf("the alert line has no notice facts: %q", text)
+			}
+			if want := string(notice.Kind) + " on LEGION-208"; head != want {
+				t.Errorf("the alert line's text starts %q, want the notice's summary %q", head, want)
 			}
 			if err := json.Unmarshal([]byte(encoded), &facts); err != nil || !reflect.DeepEqual(facts, wantFacts) {
 				t.Errorf("the alert facts = %+v, %v; want %+v", facts, err, wantFacts)
@@ -195,10 +198,10 @@ func TestAnAlertWithAnAlertTopicReachesNoController(t *testing.T) {
 // the daemon's alert route has no topic: nothing is published on any
 // listener topic and nothing is recorded for the controller's read-back, so the controller's
 // plugin has no notice to show. The alert reaches no person either, and that is no success and no
-// silent loss: the route writes the alert line with the reason whole and a line at ERROR, and the
-// row ends refused at its first run, with the outbox's own line at ERROR that it finished
-// undelivered, rather than retry on its issue's board lane, where it would hold the issue's later
-// writes and the controller's wakes behind it for ever.
+// silent loss: the route writes the alert line, which starts with the notice's summary, and a line
+// at ERROR, and the row ends refused at its first run, with the outbox's own line at ERROR that it
+// finished undelivered, rather than retry on its issue's board lane, where it would hold the
+// issue's later writes and the controller's wakes behind it for ever.
 func TestARebuiltProjectsAlertWithNoAlertTopicReachesNoOneAndSaysSo(t *testing.T) {
 	t.Parallel()
 	for _, notice := range alertKinds {
@@ -226,8 +229,8 @@ func TestARebuiltProjectsAlertWithNoAlertTopicReachesNoOneAndSaysSo(t *testing.T
 			if len(lines) != 1 || lines[0]["kind"] != string(notice.Kind) {
 				t.Fatalf("logged the alert lines %v, want the alert's one", lines)
 			}
-			if text, _ := lines[0]["text"].(string); !strings.Contains(text, notice.Reason) {
-				t.Errorf("the alert line's text is %q, want it to carry the reason %q whole", text, notice.Reason)
+			if text, _ := lines[0]["text"].(string); !strings.HasPrefix(text, string(notice.Kind)+" on LEGION-208\n") {
+				t.Errorf("the alert line's text is %q, want it to start with the notice's summary on a line of its own", text)
 			}
 			failed := loggedMessages(t, logged.String(), alertline.NoRecipientMessage)
 			if len(failed) != 1 || failed[0]["level"] != "ERROR" || failed[0]["kind"] != string(notice.Kind) {

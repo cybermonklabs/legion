@@ -1855,10 +1855,8 @@ const (
 )
 
 // Words is the arm in words, as an operator's summary of the state prints it (cmd/legion's
-// entrySummary) and as the reason of an architect-stalled notice gives it (admit's
-// ArchitectStalledNotice), word for word as the controller's skill quotes it; the reason of a
-// notice an older daemon queued began with it and went on. An arm nothing here names reads as its
-// own value, which no caller writes.
+// entrySummary); the reason of a notice an older daemon queued began with it and went on. An arm
+// nothing here names reads as its own value, which no caller writes.
 func (a ArchitectStallArm) Words() string {
 	switch a {
 	case ArchitectTookNothing:
@@ -4541,7 +4539,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("a %s notice is the controller's alone, so it goes in a controller notice and never to an architect", value.Kind)
 		}
 		if value.Claim != "" && value.Kind != texts.WorkerBackgroundStalled {
-			return fmt.Errorf("a %s notice names a claim; only the controller's provider-errors notice does, which speaks for one claim of its role", value.Kind)
+			return fmt.Errorf("a %s notice names a claim; only a worker-background-stalled notice does, which names the claim its adopting task waits for, and the controller's provider-errors notice, which speaks for one claim of its role", value.Kind)
 		}
 		if (value.Kind == texts.CatchUp) != (value.CatchUp != nil) {
 			return fmt.Errorf("a %s notice carries a catch-up only when it is one", value.Kind)

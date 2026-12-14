@@ -2111,8 +2111,11 @@ type PhaseMove struct {
 	// every other phase. Where it is zero, PhaseAssignment reads phase.RoleFor(BackFrom).
 	BackBy claim.Role
 	// Review is the decision of the review round a request for changes ended
-	// (TriggerReviewRejected): the head it reviewed, and its body by its author.
-	Review *record.ReviewDecision
+	// (TriggerReviewRejected): the head it reviewed, and its body by its author. ReviewOn is the
+	// pull request that review is on where it is one the issue links rather than the task's own
+	// (round.other), nil for the task's own: GitHub's id of a review is read on its pull request.
+	Review   *record.ReviewDecision
+	ReviewOn *record.PullRequest
 	// Retried names who retried the phase (RetriedByArchitect and the others). The architect's own
 	// words, where it gave any, are Reason, given at At.
 	Retried string
@@ -2195,13 +2198,14 @@ type StuckRound struct {
 // request for changes names the head it reviewed and GitHub's id of the review, and its whole
 // body goes in the body block by its author, cut to texts.OneAct where that author is a person and
 // whole where it is the reviewer, as the reviewer's own review always went: the id is where a cut
-// body is read whole (dispatch://INFRA-3686's R1, "the item's reference"). A retry names who
-// retried, with the architect's words in the reason block, and a retry of a stuck review round
-// names the round's cause, its head and the review that ends it; for a round GitHub will not merge
-// from, the merge state and the head's checks and commit statuses, as the review-stuck notice
-// names them. A stopped task started again at its first step names what started it (Restarted:
-// RestartedByTodo or RestartedByPlan), and for a later version of the owner's plan that version
-// (PlanVersion) and the stopped tasks it changed (StoppedTasks).
+// body is read whole (dispatch://INFRA-3686's R1, "the item's reference"), on the pull request the
+// task names, which for a review on a pull request the issue links is that one (PhaseMove.ReviewOn)
+// in place of pr. A retry names who retried, with the architect's words in the reason block, and a
+// retry of a stuck review round names the round's cause, its head and the review that ends it; for
+// a round GitHub will not merge from, the merge state and the head's checks and commit statuses, as
+// the review-stuck notice names them. A stopped task started again at its first step names what
+// started it (Restarted: RestartedByTodo or RestartedByPlan), and for a later version of the
+// owner's plan that version (PlanVersion) and the stopped tasks it changed (StoppedTasks).
 //
 // A merger started in merging at the head a merge forward left (mergedForwardHead) is told
 // the base (merged_forward) and head (landed); its prompt gives its steps. The merger's task
@@ -2259,6 +2263,9 @@ func PhaseAssignment(issue record.Issue, at Standing, handoff record.PhaseRow, p
 		}
 		task.Reason = wordsOf(move.Reason, string(by), move.At)
 	case move.Review != nil:
+		if on := move.ReviewOn; on != nil {
+			task.PullRequest, task.PullRequestState = pullRequestRef(*on), string(on.State)
+		}
 		task.ReviewedHead, task.ReviewID = move.Review.Head, move.Review.ID
 		task.Body = rejectionBody(*move.Review)
 	case move.Retried != "":

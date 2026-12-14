@@ -4,6 +4,8 @@ package workflow
 // cannot be asked, are both reported to the people who can act on them: dispatch://INFRA-714 R8.
 
 import (
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -37,6 +39,12 @@ func seedTestingIssue(t *testing.T, pool *pgxpool.Pool, key string) {
 func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 	t.Parallel()
 	const session = "01a1f5de-4835-7667-b005-e99e3e17edd3"
+	resumed := func(by *bool) string {
+		if by == nil {
+			return "absent"
+		}
+		return strconv.FormatBool(*by)
+	}
 	for _, row := range []struct {
 		name   string
 		fact   intake.SessionLost
@@ -46,6 +54,9 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 		// session is the session the notice names as a field of its own, and detail what its
 		// detail holds; "" is a notice with none.
 		session, detail, cause, lookup string
+		// resumedByID is the notice's resumed_by_id: false on a forgotten session, whose record
+		// always writes it, and nil on a lost one, whose record has no such field.
+		resumedByID *bool
 	}{
 		{
 			name: "gone",
@@ -69,9 +80,10 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 				"The daemon deleted nothing of that session",
 				"The tester is running a fresh agent",
 			},
-			denies:  []string{"lost", "no session store"},
-			session: session,
-			lookup:  texts.LookupFailed,
+			denies:      []string{"lost", "no session store"},
+			session:     session,
+			lookup:      texts.LookupFailed,
+			resumedByID: new(false),
 		},
 		{
 			name: "resume-directory-unknown",
@@ -85,9 +97,10 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 				"The daemon deleted nothing of that session or of the workspace",
 				"any task the claim holds goes to that agent",
 			},
-			denies:  []string{"lost", "no session store"},
-			session: session,
-			cause:   "resume-directory-unknown",
+			denies:      []string{"lost", "no session store"},
+			session:     session,
+			cause:       "resume-directory-unknown",
+			resumedByID: new(false),
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -125,9 +138,11 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 			told := noticesOfKind(t, pool, "LEGION-209", row.kind)
 			if len(told) != 1 || told[0].Role != claim.RoleTester || told[0].Phase != phase.Testing || told[0].Reason != "" ||
 				told[0].Session != row.session || (told[0].Detail == "") != (row.detail == "") || !strings.Contains(told[0].Detail, row.detail) ||
-				told[0].Cause != row.cause || told[0].LauncherLookup != row.lookup || (told[0].ResumedByID != nil && *told[0].ResumedByID) {
+				told[0].Cause != row.cause || told[0].LauncherLookup != row.lookup {
 				t.Errorf("the architect was told %+v, want one %s of the tester in testing, session %q, detail holding %q, cause %q and lookup %q",
 					told, row.kind, row.session, row.detail, row.cause, row.lookup)
+			} else if !reflect.DeepEqual(told[0].ResumedByID, row.resumedByID) {
+				t.Errorf("the architect's %s notice carries resumed_by_id %s, want %s", row.kind, resumed(told[0].ResumedByID), resumed(row.resumedByID))
 			}
 			if got := controllerNoticesOn(t, pool, "LEGION-209"); len(got) != 0 {
 				t.Errorf("the controller was told %v, want nothing: a %s notice is its architect's", got, row.kind)

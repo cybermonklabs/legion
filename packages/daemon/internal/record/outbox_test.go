@@ -774,6 +774,7 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "an escalation's words on a held notice to the controller of no escalation", payload: ControllerNotice{Kind: texts.Held, Escalation: "a person should look at the runner"}, reason: "only a held notice of an escalation does"},
 		{name: "a stopper on a held notice", payload: Notice{Kind: texts.Held, StoppedBy: "legion-legion-legion-208-architect"}, reason: "only a task-stopped notice does"},
 		{name: "a stopper on a held notice to the controller", payload: ControllerNotice{Kind: texts.Held, StoppedBy: "legion-legion-legion-208-architect"}, reason: "only a task-stopped notice does"},
+		{name: "a held notice naming a claim", payload: Notice{Kind: texts.Held, Claim: "legion-legion-legion-208-implementer"}, reason: "only a worker-background-stalled notice does"},
 		{name: "a tick notice carrying an update round", payload: ControllerNotice{Kind: TickNotice, Update: &UpdateStalled{Round: "pod:9d3f0c7a"}}, reason: "carries an update round only when it is one"},
 		{name: "an update-stalled notice carrying no update round", payload: ControllerNotice{Kind: UpdateStalledNotice}, reason: "carries an update round only when it is one"},
 		{name: "an update-stalled notice with no claims", payload: ControllerNotice{Kind: UpdateStalledNotice, Update: &UpdateStalled{Round: "pod:9d3f0c7a"}}, reason: "requires its round and the claims it waits on"},
@@ -2058,12 +2059,12 @@ func TestAnOutboxRowOfAKindOffTheListIsRefused(t *testing.T) {
 // an intake-gave-up notice that names no issue, a catch-up with the text of the decisions it
 // kept, a held notice with the architect's words, the tick's lists, a role message of no kind with
 // its body, an update ask with its text, a merge forward's ask and its landed, and a start with
-// the decisions it kept. Main's #6689 queued a retro-held notice with its facts in a sentence and
-// no before, a cap prompt with its body alone, and the start of a retro of no phase whose task is
-// prose; and this change's record of the retro after a close named closed: true before it named
-// the case in retro, which no release wrote and a queued start may hold all the same. This daemon
-// decodes and validates each, for one release, into the payload that release wrote, a task's words
-// as they were queued.
+// the decisions it kept. An earlier release queued a retro-held notice with its facts in a
+// sentence and no before, a cap prompt with its body alone, and the start of a retro of no phase
+// whose task is prose; and a start of the retro after a close can name closed: true and no case
+// in retro, a form no release wrote that a queued start may hold all the same. This daemon
+// decodes and validates each, for one release, into the payload that release wrote, a task's
+// words as they were queued.
 func TestARowAnOlderDaemonQueuedStillDecodes(t *testing.T) {
 	at := time.Date(2026, 11, 8, 9, 0, 0, 0, time.UTC)
 	kept := &KeptDecisions{Decisions: []DecisionMark{{Ref: "dispatch://LEGION-208/ask/a1", At: at, Issue: "LEGION-208", Decision: DecisionAskAnswered, Actor: "user:alice"}}}

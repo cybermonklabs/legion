@@ -66,7 +66,7 @@ body: |-
   (`left_round: true`), whose suspension holds no pod; a phase-finished notice of a role's own move
   back says so whether or not the role gave words (`moved_back: true`), a let-go notice says of
   each child whether Dispatch's listing still holds it (`listed`), an architect-stalled notice
-  names its arm in the words the controller's prompt reads (`reason`) and, where it counted from a
+  names its arm (`arm`) in place of the words its reason began with, and, where it counted from a
   confirmation of its entry, that entry (`entry`), a pr-blocked notice names its conflict rounds
   not counted, 0 included (`conflict_rounds`), a merge-queue-removal message says that the event
   names no reason and that the merger reads GitHub (`event_reason: none`, `read_on: github`), a
@@ -199,14 +199,22 @@ body: |-
   The texts that main added while this change was open state their facts as fields too, each a kind
   on the one list: the `awaiting-children`, `basis-ended`, `basis-changes-requested`,
   `resting-root`, `hook-prompt-undelivered`, `workspace-kept`, `workspace-taken`,
-  `claim-write-refused`, `owner-step` and `base-merged` notices, the `pod-kept`, `phase-ended`, `merge-forward-dropped`,
-  `merge-forward-withdrawn` and `conflict-notice` role messages, and the `children-merged` and
-  `resting-roots` parts of a task. An `owner-step` notice names the step's role (`role`), the phase
+  `claim-write-refused`, `owner-step`, `base-merged`, `workspace-no-reader`,
+  `pr-closed-others-open`, `pr-holds-close` and `pr-link-refused` notices, the
+  `architect-escalation` and `stall-stopped` controller-notice kinds, the `pod-kept`,
+  `phase-ended`, `merge-forward-dropped`, `merge-forward-withdrawn`, `conflict-notice` and
+  `closed-turn` role messages, and the `children-merged` and `resting-roots` parts of a task.
+  An `owner-step` notice names the step's role (`role`), the phase
   the issue stands in (`phase`) and the run it tells (`ownerStep`), and carries the task of the
   owner's acceptance as the record a worker's task is, in a `reason` block by the daemon. A
   `worker-died` of an issue's own architect at its acceptance names what the daemon did about it
   (`owner_restart: now` or `queued`). A `worker-background-stalled` notice of a phase task's adoption
   names what waits (`adopting`), the claim it waits on (`claim`) and that claim's holder (`holder`).
+  A `pod-wait-held` notice can also say that no path of the pod could read its workspace
+  (`holds: workspace-no-reader`), that the hold of an ended pause keeps the pod (`holds: pause`,
+  with the pause in `pause_id`), or that a limit of the project holds back the pod's round
+  (`holds: limits`, with the setting in `limit` and its value in `limit_value`), and names each
+  wait with its slot, its task branch and what the pod lacks of it (`pod_waiting`).
   A `base-merged` notice, which tells the architect of stacked work that the pull request its pull
   request is based on merged, is of the stacked issue (`issue`) and names the merged pull request
   (`pull_request`), its issue (`merged_issue`), the merge commit (`merge_commit`), the branch
@@ -238,9 +246,7 @@ body: |-
   person approved from an ungated design, a named look from a retry, and a finished role's death
   from work that needs a retry. The daily close-wait notice lists each production-check opening
   in `production_checks`, not a singular `production`. Its stored wait still reads the earlier
-  singular field. New notice kinds include `workspace-no-reader`, `architect-escalation`,
-  `stall-stopped`, `closed-turn`, `pr-closed-others-open`, `pr-holds-close` and `pr-link-refused`;
-  operational alerts do not publish to the controller's role topic.
+  singular field.
   An architect's escalation attributes its reason to the session recorded on that architect's
   claim. A start that waits for a pod names the missing slot, role or task branch in a drift
   item of its own, so the update ask names each setting.

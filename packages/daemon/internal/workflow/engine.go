@@ -4057,6 +4057,16 @@ func (e *Engine) logUnprovedStart(ctx context.Context, s TaskScope, reason strin
 }
 
 func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, target record.TaskPlace, handoff record.PhaseRow, pr *record.PullRequest, reason string) error {
+	return e.transitionOn(ctx, tx, s, trigger, target, handoff, pr, nil, reason)
+}
+
+// transitionOn is transition for a move a review decided, with reviewOn the pull request that
+// review is on where it is one the issue links rather than pr, the task's own (round.other), and
+// nil otherwise: the review's id is read on that pull request, so the start the move makes and the
+// hold it makes for open children name it with the review (PhaseMove.ReviewOn, heldMove).
+func (e *Engine) transitionOn(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, target record.TaskPlace, handoff record.PhaseRow,
+	pr, reviewOn *record.PullRequest, reason string,
+) error {
 	// The row comes from the table of the task's walk: the line of its plan's task, or today's
 	// line for a run with no plan rows (Walk). issue and w are s's copy and walk, read again from s
 	// after the move writes s below.
@@ -4187,7 +4197,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// would have, a tester's pass as passed and a fail as failed, since the parent's wait in
 	// awaiting_children is what follows the step, not how it ended (holdForChildren).
 	if len(open) > 0 {
-		return e.holdForChildren(ctx, tx, s, trigger, row.To, row.ToPlace, handoff, pr, reason, open, ended)
+		return e.holdForChildren(ctx, tx, s, trigger, row.To, row.ToPlace, handoff, pr, reviewOn, reason, open, ended)
 	}
 	// A parent whose last step is not the owner's acceptance moves into its retro by that step's
 	// pass or by a move back out of merging, or into merging by that pass on the line of the retro
@@ -4261,7 +4271,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	if err != nil {
 		return err
 	}
-	move := phaseMove(trigger, from, ended, handoff, reason, e.now())
+	move := phaseMove(trigger, from, ended, handoff, reviewOn, reason, e.now())
 	move.Carried, move.Changing = carried, changing
 	report, err := startReport(issue, handoff, pr, move)
 	if err != nil {
@@ -4300,13 +4310,14 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 }
 
 // phaseMove records how the transition reached its next phase, beyond the prior handoff:
-// a worker's backward move and words, or the review's request for changes.
-func phaseMove(trigger TriggerKind, from phase.Phase, ended claim.Role, handoff record.PhaseRow, reason string, now time.Time) PhaseMove {
+// a worker's backward move and words, or the review's request for changes, on reviewOn where it is
+// a pull request the issue links (PhaseMove.ReviewOn).
+func phaseMove(trigger TriggerKind, from phase.Phase, ended claim.Role, handoff record.PhaseRow, reviewOn *record.PullRequest, reason string, now time.Time) PhaseMove {
 	switch trigger {
 	case TriggerBackward:
 		return PhaseMove{BackFrom: from, BackBy: ended, Reason: reason, At: now}
 	case TriggerReviewRejected:
-		return PhaseMove{Review: handoff.Decision}
+		return PhaseMove{Review: handoff.Decision, ReviewOn: reviewOn}
 	}
 	return PhaseMove{}
 }

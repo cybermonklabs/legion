@@ -107,11 +107,12 @@ func TestTheRetroTaskAfterACloseNamesTheRootArchitect(t *testing.T) {
 	}
 }
 
-// The retro task of an open issue whose pull request merged directs it to report unmet
-// requirements as defects and leaves requirements of other open children pending. It names neither
-// architect's topic. The ordinary retro of an open pull request has none of those clauses or topics.
-// Both tasks retain their opening, steps and pull request number.
-func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesReportDefect(t *testing.T) {
+// The retro task of an open issue, whose pull request merged or is still open, is the ordinary
+// retro's: it names its pull request and that pull request's state (pull_request_state), and no
+// retro field and no findings_to, so it names neither architect's topic. Where such a retro's
+// findings go is the implementer's prompt's step (roles/implementer.md), which the task does not
+// repeat. Both tasks keep their phase, branch, the run's steps and the pull request's number.
+func TestTheRetroTaskOfAnOpenIssueNamesItsPullRequestStateAndNoFindingsRoute(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string

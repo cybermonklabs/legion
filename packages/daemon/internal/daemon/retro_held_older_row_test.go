@@ -13,12 +13,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
-// Main's #6689 queued a retro-held notice with its facts in a sentence of its reason and no
+// An earlier release queued a retro-held notice with its facts in a sentence of its reason and no
 // before (its retroHeldNotice: "<parent> passed its last step, and Legion holds it before its
 // merge and its retro while ..."), and a row of it can still be queued when this release starts
-// (dispatch://INFRA-3686's condition on #6689's texts). This release publishes that row once, to
-// the architect of the parent, as it was queued: its reason word for word and no before added, and
-// the outbox run again after the publish publishes nothing more.
+// (dispatch://INFRA-3686's condition on that release's texts). This release publishes that row
+// once, to the architect of the parent, as it was queued: its reason word for word and no before
+// added, and the outbox run again after the publish publishes nothing more.
 func TestARetroHeldNoticeAnEarlierReleaseQueuedIsPublishedOnceAsItWasQueued(t *testing.T) {
 	t.Parallel()
 	publisher := &holderPublisher{}

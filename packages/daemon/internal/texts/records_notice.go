@@ -215,8 +215,10 @@ type WorkerSilentRecord struct {
 // it reported it, how long the report has stood, and, for a worker, the bound
 // (worker_background_hours). A task's adoption has no bound; it names the task that cannot adopt
 // (Adopting), the claim it waits for, whose role Role is (Claim), and the claim whose session
-// reports the work (Holder), which can be the waiting claim itself. The notice releases neither
-// hold. What the architect does with it is its prompt's.
+// reports the work (Holder), which can be the waiting claim itself. Turn says that Holder holds the
+// adoption with a turn or a send in flight rather than with background work, so the notice names
+// no work and no ReportedAt. The notice releases neither hold. What the architect does with it is
+// its prompt's.
 // Its builders are workflow's WorkerBackgroundNotice and the daemon's adoptionBackgroundStalled.
 type WorkerBackgroundStalledRecord struct {
 	NoticeHead
@@ -740,14 +742,15 @@ type DecisionMark struct {
 // ChecksRedRecord is the notice that the daemon asked a role to merge the base forward onto a
 // head that conflicts with its base (workflow's mergeForward): the phase the issue stays in, what
 // holds the issue where it is held (a Hold word: HoldFailure, HoldEscalation, HoldStoppedTask or
-// HoldChildren; an earlier release's notice said such an issue "stays held from" that phase), the base, the
-// head, the pull request, why the daemon acted (record.ConflictWhy's word) and the role asked
-// (Asked, record.MergeForwardAsker): the implementer before merging, and in merging the merger,
-// which that release's notice named in its reason ("the %s is asked to merge %s forward"). A held issue
-// stays in the phase its hold came from, and no worker
-// holds that phase (checksRedUrgency). The base is absent where the daemon has not recorded it, as
-// for a pull request recorded before the daemon kept the base (record.PullRequest.Base).
-// Its builder is workflow's ChecksRedNotice.
+// HoldChildren; an earlier release's notice said such an issue "stays held from" that phase), the
+// base, the head, the pull request, why the daemon acted (record.ConflictWhy's word) and the role
+// asked (Asked, the role mergeForward addresses the ask to): in merging the merger, and before
+// merging the agent of the task's implementation step (workflow's implementationAgent), which a
+// custom step names, so the notice carries it rather than the phase implying it. That release's
+// notice named the role asked in its reason ("the %s is asked to merge %s forward"). A held issue
+// stays in the phase its hold came from, and no worker holds that phase (checksRedUrgency). The
+// base is absent where the daemon has not recorded it, as for a pull request recorded before the
+// daemon kept the base (record.PullRequest.Base). Its builder is workflow's ChecksRedNotice.
 type ChecksRedRecord struct {
 	NoticeHead
 	Phase         phase.Phase `json:"phase,omitempty"`

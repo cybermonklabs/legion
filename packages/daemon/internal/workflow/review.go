@@ -1767,7 +1767,7 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 		}
 		rejected := row
 		rejected.Decision = r.decisionOf(row)
-		return true, e.transition(ctx, tx, s, TriggerReviewRejected, record.TaskPlace{}, rejected, pulls.own, "")
+		return true, e.transitionOn(ctx, tx, s, TriggerReviewRejected, record.TaskPlace{}, rejected, pulls.own, r.other, "")
 	case roundApproved:
 		return true, e.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, pulls.own, "")
 	case roundStuck:
@@ -2262,13 +2262,13 @@ func taskSentence(w Walk) string {
 // recordRound counts the task of w, the walk the move reads, one more review round, which a review
 // that requested changes ends, as the fail of a step of the type review whose agent is not the
 // owner does. From review_round_cap on it tells the architect at each counted round with a
-// pr-blocked notice, which names the task before its reason (taskLabel), and posts the cap's
-// message on the issue and prompts the agents of the task once for each value the cap holds. The
-// counts are the task's, where recordPass keeps them. The move's own pair and the deployment's
-// hooks are counted where every backward move passes (recordPass), so a round and a move are
-// counted apart: this one is the cap's, and everything it writes it writes in the move's own
-// transaction. The cap's message on the issue keeps its fixed start, which a reader of a fleet
-// counts the cap by, and ends naming the task (taskSentence).
+// pr-blocked notice, whose task field names the task where the run has plan rows (noticeTask),
+// beside the cap's counts, and posts the cap's message on the issue and prompts the agents of the
+// task once for each value the cap holds. The counts are the task's, where recordPass keeps them.
+// The move's own pair and the deployment's hooks are counted where every backward move passes
+// (recordPass), so a round and a move are counted apart: this one is the cap's, and everything it
+// writes it writes in the move's own transaction. The cap's message on the issue keeps its fixed
+// start, which a reader of a fleet counts the cap by, and ends naming the task (taskSentence).
 //
 // The cap excludes rounds with an open, unwithdrawn merge request at the current head, the
 // same exception recordPass uses. A conflict without an open request does not excuse a

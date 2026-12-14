@@ -21,9 +21,10 @@ import (
 // transition and its delivery, whatever role works the phase it stands in: the line names a root
 // only where the state names an arm of the daemon's architect-stalled reading for it
 // (api.Issue.ArchitectStalls), and prints each arm's words (record.ArchitectStallArm.Words), the
-// words the daemon's wake begins with. The daemon reads the arms by the predicates its own wake
-// uses, so the line reads none of its own: a root whose fields would have read as an arm to a
-// reader of the times, the claim and the gate is named by nothing while the state names no arm.
+// words an earlier release's wake began its reason with. The daemon reads the arms by the
+// predicates its own wake uses, so the line reads none of its own: a root whose fields would have
+// read as an arm to a reader of the times, the claim and the gate is named by nothing while the
+// state names no arm.
 //
 // The numbers are the architect's where the root stands in a phase its architect works, and past
 // it they are that phase's worker's, so the architect of such a root is named with its arm and no

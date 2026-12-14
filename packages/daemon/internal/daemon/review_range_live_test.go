@@ -180,11 +180,8 @@ func (r *reviewRangeLive) roundTwoNamesTheCommitOfRoundOne() {
 	issue := r.walked
 	r.requestChanges(issue)
 	task := r.roundTwo(issue, issue.second)
-	want := "\n" + reviewround.CommitLabel + ": " + issue.first + "."
-	if !strings.Contains(task, want) {
-		r.t.Fatalf("the reviewer's task of round 2 = %q, want it to hold %q, the head its review of round 1 read", task, want)
-	}
-	r.note("the task holds %q, the head round 1's review read, while the pull request is at %s", want, issue.second)
+	r.namesCommit("the reviewer's task of round 2", task, issue.first)
+	r.note("the task's last line opens `%s: %s.`, the head round 1's review read, while the pull request is at %s", reviewround.CommitLabel, issue.first, issue.second)
 }
 
 // Check control-no-record-no-commit. The control issue walks the same first round and review, and
@@ -212,7 +209,7 @@ func (r *reviewRangeLive) controlNoRecordNoCommit() {
 	r.note("cleared phases.reviewed_head of %s's reviewer; it now reads \"\"", issue.key)
 	task = r.roundTwo(issue, issue.second)
 	r.namesCommit("the control's reviewer task of round 2", task, "none")
-	r.note("the task names ` %s: none.` just before its entry", reviewround.CommitLabel)
+	r.note("the task's last line names `%s: none.` just before its entry", reviewround.CommitLabel)
 }
 
 // Check other-session-records-no-commit. The third issue walks the same first round; then the

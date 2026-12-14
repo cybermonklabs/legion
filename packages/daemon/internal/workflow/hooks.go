@@ -77,11 +77,12 @@ func hookCount(hook Hook, counts map[string]int) int {
 
 // fireHook writes one firing, in the move's own transaction: one record.HookPrompt for each role
 // the hook names that a firing of s's task reaches (hookReaches), in the hook's own order with
-// repeats dropped, its prompt the hook's own after the label that names s's task, whose returns
-// fired it (taskLabel), and then one message on the issue naming what fired and whom it reached,
-// and ending with the task's sentence (taskSentence). Each row is written under the key of s's
-// issue. Each prompt names its task's step worker claim (scopeWorkerNamed) where that is not the
-// role's own token. A row naming none goes to the role's own claim (record.ClaimOrOwn).
+// repeats dropped, its Task field naming s's task, whose returns fired it, where the run has plan
+// rows (noticeTask), and its Prompt field the hook's own prompt; and then one message on the issue
+// naming what fired and whom it reached, and ending with the task's sentence (taskSentence). Each
+// row is written under the key of s's issue. Each prompt names its task's step worker claim
+// (scopeWorkerNamed) where that is not the role's own token. A row naming none goes to the role's
+// own claim (record.ClaimOrOwn).
 // A firing that reaches no role writes nothing: its task has no step of those roles, or the
 // issue's plan defines every role the hook names.
 //

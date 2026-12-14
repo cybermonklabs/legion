@@ -50,9 +50,10 @@ func TestTheArchitectStalledWakeIsOneOfTheControllerOnlyNoticeKinds(t *testing.T
 	}
 }
 
-// Each arm says its own words, and no two arms say the same ones: the reason of every wake
-// begins with them (admit's wakeStalledArchitects), so a controller holding two wakes of one root
-// reads two different facts rather than one sentence twice.
+// Each arm says its own words, and no two arms say the same ones: `legion state`'s plain line
+// prints them for each arm that holds for a root (cmd/legion's entrySummary), and the reason of a
+// wake an earlier release queued began with them, so a reader of two arms of one root reads two
+// different facts rather than one phrase twice.
 func TestEachArchitectWakeArmSaysWordsOfItsOwn(t *testing.T) {
 	said := map[string]ArchitectStallArm{}
 	for _, arm := range []ArchitectStallArm{ArchitectTookNothing, ArchitectClaimUnreachable, ArchitectSlowBeforeGate} {
@@ -61,7 +62,7 @@ func TestEachArchitectWakeArmSaysWordsOfItsOwn(t *testing.T) {
 			t.Fatalf("the %s arm says %q, want words a person reads rather than the value the mark is keyed by", arm, words)
 		}
 		if strings.ContainsAny(words, ":;") {
-			t.Fatalf("the %s arm says %q, which carries the punctuation the reason puts after it", arm, words)
+			t.Fatalf("the %s arm says %q, which carries the punctuation the state's line and an earlier release's reason put after it", arm, words)
 		}
 		if other, twice := said[words]; twice {
 			t.Fatalf("the %s arm says what the %s arm says, %q: two arms a controller cannot tell apart", arm, other, words)

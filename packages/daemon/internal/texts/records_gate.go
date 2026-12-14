@@ -113,8 +113,6 @@ const (
 	// EndedByNewerVersion is a version of the ancestor's document newer than the one the request
 	// asks a person to approve (NewerVersion).
 	EndedByNewerVersion = "newer-version"
-	// EndedByApprovedByNoPerson is an approval of the version by an actor who is no person.
-	EndedByApprovedByNoPerson = "approved-by-no-person"
 	// EndedByChangesRequested is a person's changes request on the version.
 	EndedByChangesRequested = "changes-requested"
 	// EndedByRequestClosed is the request closed with no approval of the version (RequestState).

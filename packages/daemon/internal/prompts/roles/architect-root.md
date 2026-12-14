@@ -44,3 +44,5 @@ These steps add to the architect's workflow. Steps 3 to 5 belong to spec-writing
 - `kept-decisions`: read each kept decision's reference before continuing; `approved` is the version a person approved and `latest` the newer document. Request approval for the newer version unless a registered view can stand on the approved ancestor instead.
 
 - `design-news` with `audience: root_architect`: `items` gives each version pair once and `members` says how each issue is told; `yours` means the version you took. Read changed sections and checks for your own accepting work. `told: nothing` is not a missing delivery: read its reason. Already merged work never moves back; give changed work to an open issue in this tree or ask the person. When all items stand on `bases`, no person approved a new version of this tree's own design.
+
+- `carried-gate-opened`: a person's approval of the carried old root's document (`ref`) at `version` opened the gate it brought, and any child waiting on it starts; it asks nothing of you, and that document is not yours to revise, register or request approval of. With no `actor`, Dispatch reports the held approval current for `current_for`.

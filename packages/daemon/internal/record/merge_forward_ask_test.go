@@ -122,9 +122,10 @@ func TestALandedMergeForwardStoredWithReviewAskedStillReads(t *testing.T) {
 
 // The message of an ask and of a hold of required-check-not-green says that the head conflicts
 // with its base and names each required check that had no pass on the head
-// (MergeForwardMessage.Checks), each quoted as a Go string, so a newline in a name does not break
-// the line an agent reads. It says nothing of what GitHub runs, since a head that conflicts with
-// its base can still have checks running. A row that names no check, as every row a release
+// (MergeForwardMessage.Checks), on one line of the rendered record (texts.Render), where a name
+// that needs it is quoted with its quote and newline escaped, so a newline in a name does not
+// break the line an agent reads. It says nothing of what GitHub runs, since a head that conflicts
+// with its base can still have checks running. A row that names no check, as every row a release
 // before the checks queued does, still decodes and is still valid, and its message says that the
 // head conflicts, names no check and says nothing of what GitHub runs.
 func TestMergeForwardReasonNamesTheChecksWithNoPass(t *testing.T) {
@@ -134,18 +135,19 @@ func TestMergeForwardReasonNamesTheChecksWithNoPass(t *testing.T) {
 	hold.Role, hold.Step = claim.RolePlanner, MergeForwardHold
 	oneCheck := ask
 	oneCheck.Checks = []string{"ci"}
-	// A check's name is the workflow's text: a quote or a newline in it is escaped, never left to
-	// close the quotes around it or to break the line an agent reads.
+	// A check's name is the workflow's text: the rendered record escapes a quote or a newline in
+	// it, so neither closes the quotes around it or breaks the line an agent reads.
 	oddName := ask
 	oddName.Checks = []string{"build \"fast\"\nnext"}
 	for _, tc := range []struct {
 		name    string
 		message MergeForwardMessage
+		line    string
 	}{
-		{"the ask", ask},
-		{"the hold", hold},
-		{"the ask naming one check", oneCheck},
-		{"the ask naming a check whose name holds a quote and a newline", oddName},
+		{"the ask", ask, "checks[2]: ci,lint"},
+		{"the hold", hold, "checks[2]: ci,lint"},
+		{"the ask naming one check", oneCheck, "checks[1]: ci"},
+		{"the ask naming a check whose name holds a quote and a newline", oddName, `checks[1]: "build \"fast\"\nnext"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			row, err := NewOutboxRow("LEGION-208", tc.message, time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC))
@@ -175,12 +177,12 @@ func TestMergeForwardReasonNamesTheChecksWithNoPass(t *testing.T) {
 			if !slices.Equal(checks, tc.message.Checks) {
 				t.Errorf("checks = %q, want every original name %q", checks, tc.message.Checks)
 			}
-			wire, err := json.Marshal(published)
+			text, err := texts.Render(published)
 			if err != nil {
-				t.Fatal(err)
+				t.Fatalf("render %+v: %v", published, err)
 			}
-			if strings.Contains(string(wire), "\nnext") || strings.Contains(string(wire), "checks_on_head") {
-				t.Errorf("the record has an unescaped newline or claims GitHub runs no checks: %s", wire)
+			if !slices.Contains(strings.Split(text, "\n"), tc.line) || strings.Contains(text, "checks_on_head") {
+				t.Errorf("the rendered record holds no line %q, or claims GitHub runs no checks:\n%s", tc.line, text)
 			}
 		})
 	}

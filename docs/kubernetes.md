@@ -3383,7 +3383,7 @@ The daemon wakes the project's controller with `architect-stalled on <KEY>`, onc
 - the architect's claim cannot be reached: the claim is failed or retired and no start of the root's run is the daemon's next move for it, or no architect claim stands, no start of one was queued in the last ten minutes, and the work of the entry has waited the same ten minutes.
   A start the outbox is running is that next move, and so is a start queued in the last ten minutes unless it has already run against the claim and left it failed or retired.
   A start that has run and left the claim failed or retired, which the outbox runs again on its backoff while every launch fails, holds no wake back, and neither does one that has stood owed past the ten minutes without running.
-  A root waiting on a person raises it as any root does, and its reason says the root waits, because the daemon queues the next start of its architect only when that wait is answered.
+  A root waiting on a person raises it as any root does, and its notice says the root waits (`awaits_person: true`), because the daemon queues the next start of its architect only when that wait is answered.
 
 - the root is slow before its gate: it still stands at `admitted` with no design-gate step registered 90 minutes after its admission or its architect's last raised entry, whichever is later.
   After a pause, it counts from no earlier than the moment the wake pacing let out a launch of the architect that the pause held (`pod_resumes.clock_at`), and it counts nothing while that launch still waits in the pacing's queue (`pod_resumes.queued`).
@@ -6238,7 +6238,7 @@ Each role is judged by its own launcher connection's state: one role's process e
 The `roles` container ending — its PID 1 exiting, `OOMKilled`, an eviction
 — ends every role of the issue: each is `gone`, its detail naming the container's reason and exit code and quoting that role's own last 20 prefixed lines, then the container's last 20 unprefixed lines, which are no role's (`roleLog`, `observe.go`), and the supervisor relaunches each as it relaunches any `gone` role.
 When that reason is `OOMKilled`, each role whose turn the end cut off gets its task again behind an `out-of-memory-note` with `reason: OOMKilled` (`Observation.OutOfMemory`, then `texts.NewOutOfMemoryNote`, which `Delivery.message` in `internal/supervise/delivery.go` puts in front of the task while the delivery's mark, kept across a daemon restart, holds);
-the role's prompt (`packages/daemon/internal/prompts/roles/pod.md`) says to run heavy work where the deployment's instructions place it, not in the pod.
+the note's `read_before_heavy_work` names `skill://legion-worker/references/tools.md`, and the role's prompt (`packages/daemon/internal/prompts/roles/pod.md`) says to read it before running heavy work again.
 A role that was in no turn gets nothing, and neither an init container's end nor the controller's pod gives the note.
 
 A death the daemon charges for memory, or for the pod's own disk, is told in plain words with its number, before the runtime's own detail (`Observation.Cause`, read where the end is, then `plainCause` in `internal/supervise/plain_cause.go`):
@@ -8335,7 +8335,11 @@ The role's prompt says what the message means (`packages/daemon/internal/prompts
 with `cause: guard`, the pod's other processes and the role's session go on, and heavy work runs where the deployment's instructions say, not in the pod.
 
 For a report of the cause `guard-agent` the message's `cause` is `guard-agent`, its process is the role's agent, and its sizes are the guard's, as for `cause: guard`; the daemon logs `workflow: the role whose agent the memory guard stopped is told why`.
-The role's prompt says what that cause means: the guard stopped the role's agent because the pod stayed near its memory limit, the agent had grown by the guard's floor (`floor_percent` of the limit) or more since the pod's memory first came near the limit, and ending the role's commands would not have freed that memory; the role's turn ended with its agent, and so did every other process of the role; and the daemon then starts the same session again, sends again any task that the turn was running, counts the exit as a failed launch, and at the limit of failed launches fails the claim instead.
+The role's prompt says only that `guard-agent` ends the agent and its commands and consumes a launch attempt before the relaunch.
+The guard stops the role's agent because the pod stayed near its memory limit, the agent had grown by the guard's floor (`floor_percent` of the limit) or more since the pod's memory first came near the limit, and ending the role's commands would not have freed that memory.
+The role's turn ends with its agent, and so does every other process of the role.
+The daemon then starts the same session again, sends again any task that the turn was running, and counts the exit as a failed launch.
+At the limit of failed launches it fails the claim instead.
 
 The prompt does not say that the session goes on for that cause: the end of the agent ends the role's generation, which the daemon reads as the role's process gone (`died`, `packages/daemon/internal/supervise/machine.go`), and like the `kernel-protected` message of a microVM pod's agent it may reach nobody, since the daemon has the dead session's registration deleted before the same session starts again ("The report and the note" in [Memory in a microVM pod](#memory-in-a-microvm-pod)).
 

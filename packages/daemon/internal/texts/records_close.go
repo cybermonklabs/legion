@@ -275,8 +275,8 @@ type NextChangeCountRecord struct {
 // The causes of a next-change-workspace notice (NextChangeWorkspaceRecord.Cause).
 const (
 	// WorkspaceNoMergedHead is a next change whose roles start at no branch yet: the daemon knows no
-	// head that the last pull request merged, from the record or from GitHub, so each role's start
-	// waits and runs at the branch once that head is known.
+	// head of the merge the change's branch starts from, from the record or from GitHub, so each
+	// role's start waits and runs at the branch once that head is known.
 	WorkspaceNoMergedHead = "no_merged_head"
 	// WorkspaceBranchLeft is a branch whose tip is neither the merged head nor holds the base's
 	// head, which the daemon left where it stands: the change's task that starts the working copy

@@ -1507,9 +1507,9 @@ func messageRefused(kind record.OutboxKind, err error) bool {
 // waiting for its released architect's next ready (deliverNotice), which the architect's own wake
 // ends; a role message a pause held waiting for the role a pause stopped to hold its topic
 // (roleMessage's wait on notify.ErrNoHolder), which the role's return or an end of its debt ends
-// (heldMessageOwed); a next change's start waiting for the head its last pull request merged
-// (mergedHeadWait), of which the owning architect is told once and which a merge the record takes
-// or GitHub's answer ends; and a notice held for an owning architect that is coming
+// (heldMessageOwed); a next change's start waiting for the head of the merge the change's branch
+// starts from (mergedHeadWait), of which the owning architect is told once and which a merge the
+// record takes or GitHub's answer ends; and a notice held for an owning architect that is coming
 // (noticeAnswered, architectComing), which the queued start that brings the architect back ends.
 func routineWait(err error) bool {
 	var routine interface{ Routine() bool }
@@ -3477,14 +3477,14 @@ func (r *outbox) wakeHeldRole(ctx context.Context, row record.OutboxRow, role st
 
 // phaseEnded publishes the message of a phase-ended row (record.PhaseEnded) to the Envoy topic of
 // the worker whose phase the admission pass ended when it moved a parent into awaiting_children
-// (workflow's StopForChildren), the claim of that role on the row's issue, and to nothing else. It
-// is no architect notice: it is a role message of kind phase-ended (texts.PhaseEnded), published
-// under its own summary at the urgency the list gives that kind for the role, waits behind no
-// other row of its issue (its own lane, record.LaneRoleMessage), and its recipient is the role the
-// workflow named rather than whichever architect owns the issue. The message stops nothing it
-// reaches: pi-envoy hands it to an Oh My Pi session at its next model turn and ends a running
-// wait, the Claude Code bridge puts it in that session's inbox, and the role's turn, jobs and
-// process run on.
+// (workflow's StopForChildren), the claim the row names, else that role's own token on the row's
+// issue (record.ClaimOrOwn), and to nothing else. It is no architect notice: it is a role message
+// of kind phase-ended (texts.PhaseEnded), published under its own summary at the urgency the list
+// gives that kind for the role, waits behind no other row of its issue (its own lane,
+// record.LaneRoleMessage), and its recipient is the role the workflow named rather than whichever
+// architect owns the issue. The message stops nothing it reaches: pi-envoy hands it to an Oh My Pi
+// session at its next model turn and ends a running wait, the Claude Code bridge puts it in that
+// session's inbox, and the role's turn, jobs and process run on.
 //
 // The row publishes with keep and names no source session, through the flow every kept role
 // message takes (publishKeptToRole, which says what each answer does to the row). A listener before
@@ -3599,15 +3599,17 @@ func (r *outbox) retireLookTask(ctx context.Context, row record.OutboxRow, paylo
 }
 
 // hookPrompt publishes the words of a hook-prompt row (record.HookPrompt) to the Envoy topic of
-// the role the deployment's hook named, the claim of that role on the row's issue, and to nothing
-// else. The row is the daemon's own facts of the firing — the hook, the move back and the counts —
-// and then the deployment's own words for the round that move back opened, unchanged
-// (record.HookPrompt.Message). It is the one role message published as text, as the deployment
-// wrote its words (R8 of dispatch://INFRA-3686 keeps them so), under the summary
-// `hook-prompt on <KEY>` and at the urgency the list gives the kind for the role. It rides the
-// role-message lane (record.LaneRoleMessage), so it waits behind no other row of its issue and
-// reaches the role while that round is the round the role works. It stops nothing it reaches: the
-// session takes it at its next model turn, and the role's turn, jobs and process run on.
+// the role the deployment's hook named: the claim the row names (record.HookPrompt.Claim), which
+// the workflow read as the worker on that role's step, or, for a row that names none, the role's
+// own token (record.ClaimOrOwn); and to nothing else. The row is the daemon's own facts of the
+// firing — the hook, the move back and the counts — and then the deployment's own words for the
+// round that move back opened, unchanged (record.HookPrompt.Message). It is the one role message
+// published as text, as the deployment wrote its words (R8 of dispatch://INFRA-3686 keeps them
+// so), under the summary `hook-prompt on <KEY>` and at the urgency the list gives the kind for the
+// role. It rides the role-message lane (record.LaneRoleMessage), so it waits behind no other row of
+// its issue and reaches the role while that round is the round the role works. It stops nothing it
+// reaches: the session takes it at its next model turn, and the role's turn, jobs and process run
+// on.
 //
 // The row publishes with keep and names no source session, since the daemon is none, through the
 // flow every kept role message takes (publishKeptToRole, which says what each answer does
@@ -3656,7 +3658,7 @@ func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload r
 		summary: noticeSummary(texts.HookPrompt, row.Issue), message: message,
 		urgency: texts.UrgencyOf(texts.HookPrompt, payload.Role, texts.Variant{}),
 		kept:    "outbox hook prompt finished: the listener keeps it for the role's next holder",
-		fields:  []any{"row", row.ID, "issue", row.Issue, "hook", payload.Hook, "role", payload.Role, "count", payload.Count},
+		fields:  []any{"row", row.ID, "issue", row.Issue, "hook", payload.Hook, "role", payload.Role, "claim", string(token), "count", payload.Count},
 	})
 	if ended != nil {
 		return ended
@@ -3704,12 +3706,13 @@ func (r *outbox) capPrompt(ctx context.Context, row record.OutboxRow, payload re
 	return err
 }
 
-// updateAsk publishes an update round's ask (record.UpdateAsk) to the Envoy topic of the role the
-// row names, the claim of that role on the row's issue, and to nothing else. The ask is the
-// sweep's, built from the round's record when it opened (supervise.UpdateTask), and it reaches a
-// worker and the issue's architect alike: every role whose process runs in the pod loses that
-// process when the round replaces the pod. It rides the role-message lane
-// (record.LaneRoleMessage), so it waits behind no architect notice of its issue.
+// updateAsk publishes an update round's ask (record.UpdateAsk) to the Envoy topic of the claim the
+// round's sweep asked, the claim the row names, else the row's role's own token on its issue
+// (record.ClaimOrOwn), and to nothing else. The ask is the sweep's, built from the round's record
+// when it opened (supervise.UpdateTask), and it reaches a worker and the issue's architect alike:
+// every role whose process runs in the pod loses that process when the round replaces the pod. It
+// rides the role-message lane (record.LaneRoleMessage), so it waits behind no architect notice of
+// its issue.
 //
 // A row that carries the round's facts is published as its kind's record (record.UpdateAsk.Record)
 // under the summary `update-ask on <KEY>`, the record's object as the payload. A row an older
@@ -3980,7 +3983,7 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 	class, _ := record.ControllerNoticeClass(payload.Kind)
 	if class == record.ClassAlert {
 		alert := alertline.Alert{Project: r.dispatchProject, Kind: string(payload.Kind), Issue: row.Issue,
-			Role: string(payload.Role), Key: "outbox/" + strconv.FormatInt(row.ID, 10), Text: alertText(record.Notice(payload))}
+			Role: string(payload.Role), Key: "outbox/" + strconv.FormatInt(row.ID, 10), Text: alertText(record.Notice(payload), row.Issue)}
 		if err := r.alerts.Deliver(ctx, alert); err != nil {
 			return fmt.Errorf("deliver the %s alert for %s: %w", payload.Kind, row.Issue, err)
 		}
@@ -4036,19 +4039,25 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 }
 
 // alertText is the text of the alert line a controller notice of an alert kind is written as: its
-// reason, and, where the notice carries more than its kind, role and reason (an update round, a
-// failure record), the whole notice as JSON after it, so the line holds everything the row did.
-func alertText(notice record.Notice) string {
+// reason, which only a row an earlier release queued carries, or else its summary
+// (noticeSummary), and, where the notice carries more than its kind, role and reason (an update
+// round, a failure record), the whole notice as JSON after it, so the line holds everything the row
+// did.
+func alertText(notice record.Notice, issue string) string {
+	head := notice.Reason
+	if head == "" {
+		head = noticeSummary(notice.Kind, issue)
+	}
 	rest := notice
 	rest.Kind, rest.Role, rest.Reason = "", "", ""
 	if reflect.ValueOf(rest).IsZero() {
-		return notice.Reason
+		return head
 	}
 	encoded, err := json.Marshal(notice)
 	if err != nil {
-		return notice.Reason
+		return head
 	}
-	return notice.Reason + "\nnotice: " + string(encoded)
+	return head + "\nnotice: " + string(encoded)
 }
 
 // controllerHolds is nil once the session that holds the project's controller registration is
@@ -8316,9 +8325,9 @@ func noStartMergedHeadKey(issue record.Issue, payload record.SuperviseRequest) s
 }
 
 // noStartMergedHeadNotice is the owning architect's notice that the daemon starts no role of
-// issue's next change at branch, for want of the head the last pull request merged, and that each
-// role's start waits until that head is recorded or read (texts.NextChangeWorkspaceRecord,
-// texts.WorkspaceNoMergedHead).
+// issue's next change at branch, for want of the head of the merge the change's branch starts
+// from, and that each role's start waits until that head is recorded or read
+// (texts.NextChangeWorkspaceRecord, texts.WorkspaceNoMergedHead).
 func noStartMergedHeadNotice(issue record.Issue, payload record.SuperviseRequest, branch string) texts.NextChangeWorkspaceRecord {
 	return texts.NextChangeWorkspaceRecord{NoticeHead: texts.NoticeHead{Kind: texts.NextChangeWorkspace, Issue: issue.Key},
 		Phase: payload.Phase, Cause: texts.WorkspaceNoMergedHead, Branch: branch}

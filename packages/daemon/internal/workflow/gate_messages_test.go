@@ -66,8 +66,12 @@ func TestEveryPhaseHolderAndTheRootArchitectAreToldTheGateClosedAndOpened(t *tes
 	assertOutboxCount(t, pool, "design_changes", 1)
 }
 
-// Both event and registration paths must tell the architect whose approval opened the gate.
-func TestTheDesignApprovedNoticeTellsARebuiltArchitectItOwnsTheWork(t *testing.T) {
+// Both ways a person's approval opens the root's design gate, an approval of the registered version
+// and a registration that carries the approval, tell the root architect one design-approved notice:
+// the version, the approver and the spec's reference as fields, and no reason. That the approval
+// makes the root architect the owner of the work is its prompt's step (roles/architect.md), which
+// the notice does not repeat.
+func TestEitherOpeningTellsTheRootArchitectTheApprovalAsFieldsAlone(t *testing.T) {
 	t.Parallel()
 	alice := dispatch.Actor{Kind: "user", ID: "alice"}
 	for _, opening := range []struct {

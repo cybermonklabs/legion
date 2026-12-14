@@ -2,8 +2,9 @@
 
 // The live proof's driver for INFRA-5602 (A1 and A2): when an issue Legion started closes and its
 // last run had no retro, Legion runs that retro after the close, in the way it runs a production
-// check after a merge. The retro task of an open issue whose pull request merged names
-// report_defect for an unmet requirement and omits the root architect's role topic.
+// check after a merge. The retro task of an open issue whose pull request merged names no
+// findings_to, so an unmet requirement goes by report_defect (roles/pod.md), and omits the root
+// architect's role topic.
 // After the close, each retro's agent gets one task. The task says that the issue is closed,
 // that the retro moves it nowhere, that the retro skill's steps that move work back do not apply,
 // and where a finding goes. The retro completes with a plan
@@ -554,9 +555,9 @@ func (r *retroLive) closedInRetro() {
 }
 
 // merged-early: a seventh child's pull request merges before its merging phase. While the issue
-// is open, its retro task names report_defect and omits the root architect's role topic. The retro
-// completes, the child reaches merging with its merge made, closes on its checks, and no retro
-// task follows that close.
+// is open, its retro task names no retro case and no findings_to, so its findings go by
+// report_defect, and omits the root architect's role topic. The retro completes, the child
+// reaches merging with its merge made, closes on its checks, and no retro task follows that close.
 func (r *retroLive) mergedEarly() {
 	c := r.todoChild(r.tree)
 	r.walkTo(c, phase.Accepting)
@@ -571,7 +572,7 @@ func (r *retroLive) mergedEarly() {
 	if fields := testfield.Fields(retro.Message); !isPhaseTask(retro.Message, phase.Retro) || fields["findings_to"] != "" || fields["retro"] != "" || strings.Contains(retro.Message, topic) {
 		r.fail("%s's open retro task has fields %v, want phase retro with no closed-retro case or root architect destination: %s", c, fields, firstLine(retro.Message))
 	}
-	r.note("read back: %s's open retro task names report_defect and omits the root architect's role topic", c)
+	r.note("read back: %s's open retro task names no retro case and no findings_to, so its findings go by report_defect, and omits the root architect's role topic", c)
 	implementer.completeRetroInPhase(4)
 	r.awaitRetroRow(c, 0, retroRowWant{result: "passed", rating: 4})
 	r.waitPhase(c, phase.Done)

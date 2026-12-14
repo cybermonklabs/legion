@@ -476,8 +476,8 @@ func TestAPauseHoldOfAPodWhoseOnlyOwedLaunchesAreRolesItLacksHoldsNothingAfterTh
 				t.Fatalf("after the resume the pod's hold ended as %q, want it standing until the implementer is ready", end)
 			}
 			told := rig.wantPodWaitToldOnce("two sweeps while the hold of the ended pause stands", checkerRole)
-			if told.Holds != texts.PodHeldPause || told.Pause == 0 || told.RoundOpens == nil || !*told.RoundOpens {
-				t.Errorf("the notice = %+v, want the pause holding an owed round", told)
+			if told.Holds != texts.PodHeldPause || told.Pause != held || told.RoundOpens == nil || !*told.RoundOpens {
+				t.Errorf("the notice = %+v, want pause %d holding an owed round", told, held)
 			}
 		})
 	}
@@ -497,6 +497,11 @@ func TestAPauseHoldOfAPodWhoseOnlyOwedLaunchesAreRolesItLacksHoldsNothingAfterTh
 func TestAStartWaitingOnAHeldPodWithOnlyRetiredClaimsIsToldOnce(t *testing.T) {
 	t.Parallel()
 	rig := podBuiltBeforeChecker(t, podUpdateRole{role: claim.RoleImplementer, state: supervise.StateRetired})
+	// The pause's id starts past its hold's, so the notice's pause_id can name the pause and not its
+	// hold of the pod (store.PausePodHold.ID).
+	if _, err := rig.pool.Exec(rig.ctx, `select setval(pg_get_serial_sequence('project_pauses', 'id'), 40)`); err != nil {
+		t.Fatalf("move the pauses' ids past their holds': %v", err)
+	}
 	held := openLegionPause(t, rig.pool, rig.clock.Now())
 	holdLegionPod(t, rig.st, held, podUpdateIssue, rig.clock.Now())
 	rig.clock.advance(time.Minute)
@@ -508,8 +513,8 @@ func TestAStartWaitingOnAHeldPodWithOnlyRetiredClaimsIsToldOnce(t *testing.T) {
 	if _, err := rig.pool.Exec(rig.ctx, `update outbox set held_by_pause = $2 where id = $1`, rig.startRow(checkerRole).ID, held); err != nil {
 		t.Fatalf("mark the checker's start held by pause %d: %v", held, err)
 	}
-	if hold, stands, err := rig.st.PausePodHoldOf(rig.ctx, "LEGION", podUpdateIssue); err != nil || !stands || !hold.UnusedSince.IsZero() {
-		t.Fatalf("the pod's hold = %+v, %t, %v; want it standing over a pod the held start still needs", hold, stands, err)
+	if hold, stands, err := rig.st.PausePodHoldOf(rig.ctx, "LEGION", podUpdateIssue); err != nil || !stands || !hold.UnusedSince.IsZero() || hold.ID == held {
+		t.Fatalf("the pod's hold = %+v, %t, %v; want it standing over a pod the held start still needs, with an id that is not pause %d's", hold, stands, err, held)
 	}
 	if _, err := rig.fenceTry(rig.startRow(checkerRole), checkerRole, true); !errors.Is(err, runtime.ErrAwaitsPodUpdate) ||
 		strings.HasPrefix(err.Error(), startWaitToldPrefix) {

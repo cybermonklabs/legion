@@ -724,7 +724,7 @@ var goldenMainFacts = []goldenFactsOf{
 		keys: []string{"pod", "round_opens", "pod_waiting#", "pod_waiting[0].role", "pod_waiting[0].slot", "pod_waiting[0].branch",
 			"pod_waiting[0].lacks_slot", "pod_waiting[0].lacks_role", "pod_waiting[0].lacks_branch", "pod_waiting[0].plan_role"}},
 	{kind: texts.PodWaitHeld, variants: []string{"pause"},
-		from: "daemon/podkeep.go:tellPauseHeldWait (no main notice builder named the pause ID; the telling mark held it)",
+		from: "daemon/podkeep.go:tellPauseHeldWait (the pause whose hold keeps the pod, which no notice builder of main named)",
 		keys: []string{"pause_id"}},
 	{kind: texts.PodWaitHeld, variants: []string{"limits"}, from: "daemon/podkeep.go:podWaitLimitHeldWords (the project's limiting setting and its value)",
 		keys: []string{"limit", "limit_value"}},
@@ -943,16 +943,17 @@ var goldenKept = []goldenKeptOf{
 	{kind: texts.UpdateAsk, variants: []string{"drift"}, what: "the rest of the role's steps in their order: put code and scripts on the issue's branch and logs and evidence files in the storage the deployment names, " +
 		"linked from Dispatch, before the answer, end the turn after it, and, where background work ends after the answer, push what it made and answer again with the same round",
 		keptBy: "dispatch://INFRA-3686's R8 (a step that it has the text give stays as a field), dispatch://INFRA-4203's R2, its steps 3 and 5 and its rule for late background work, " +
-			"and main's ask (supervise/table.go:UpdateTask, its steps 3 and 5 and the paragraph after them)",
+			"and main's ask at fd466c8e (supervise/table.go:UpdateTask there, its steps 3 and 5 and the paragraph after them)",
 		keys: []string{"evidence", "then", "late_background_work"},
 		values: func(map[string]string) map[string]string {
 			return map[string]string{"evidence": "code_on_branch_evidence_in_storage", "then": "end_turn", "late_background_work": "push_and_answer_again"}
 		}},
-	// Main's ask (supervise/table.go:UpdateTask: "One round sends the same preservation instructions to every role.")
-	// gives the reviewer the push instruction and every step the drift's rows keep, with their values.
+	// Main's ask at fd466c8e (supervise/table.go:UpdateTask there, whose comment says
+	// "One round sends the same preservation instructions to every role.") gave the reviewer the
+	// push instruction and every step the drift's rows keep, with their values.
 	{kind: texts.UpdateAsk, variants: []string{"reviewer"}, what: "the round's id, the push instruction, the moment the round ends, that every role's answer brings it forward only when no turn or background work runs and no answer delays it, " +
 		"that only the role's own push keeps its work, and what goes with the pod, as every role is told",
-		keptBy: "dispatch://INFRA-2981's R4, as dispatch://INFRA-4203's R1 and R3 change it, and main's ask, the same to every role (supervise/table.go:UpdateTask)",
+		keptBy: "dispatch://INFRA-2981's R4, as dispatch://INFRA-4203's R1 and R3 change it, and main's ask at fd466c8e, the same to every role (supervise/table.go:UpdateTask there)",
 		keys: []string{"round", "push_to", "ends_at", "answer", "every_answer_brings_it_forward", "no_answer_delays_it", "kept_by_push_only",
 			"goes_with_pod", "restart", "next_task_held"},
 		values: func(want map[string]string) map[string]string {
@@ -961,7 +962,7 @@ var goldenKept = []goldenKeptOf{
 				"goes_with_pod": "turn,subagents,background_jobs,named_services,unpushed_work,test_database,caches", "restart": "same_session", "next_task_held": "true"}
 		}},
 	{kind: texts.UpdateAsk, variants: []string{"reviewer"}, what: "the step of the reviewer's background work before it answers: let each subagent and each background job finish, or stop one that cannot end before the round ends, and commit and push what it made",
-		keptBy: "dispatch://INFRA-3686's R8 (a step that it has the text give stays as a field), dispatch://INFRA-4203's R2, its step 2, and main's ask, the same to every role (supervise/table.go:UpdateTask, its step 2)",
+		keptBy: "dispatch://INFRA-3686's R8 (a step that it has the text give stays as a field), dispatch://INFRA-4203's R2, its step 2, and main's ask at fd466c8e, the same to every role (supervise/table.go:UpdateTask there, its step 2)",
 		keys:   []string{"background_work"},
 		values: func(map[string]string) map[string]string {
 			return map[string]string{"background_work": "finish_or_stop_then_push"}
@@ -969,7 +970,7 @@ var goldenKept = []goldenKeptOf{
 	{kind: texts.UpdateAsk, variants: []string{"reviewer"}, what: "the rest of the reviewer's steps in their order: put code and scripts on the issue's branch and logs and evidence files in the storage the deployment names, " +
 		"linked from Dispatch, before the answer, end the turn after it, and, where background work ends after the answer, push what it made and answer again with the same round",
 		keptBy: "dispatch://INFRA-3686's R8 (a step that it has the text give stays as a field), dispatch://INFRA-4203's R2, its steps 3 and 5 and its rule for late background work, " +
-			"and main's ask, the same to every role (supervise/table.go:UpdateTask, its steps 3 and 5 and the paragraph after them)",
+			"and main's ask at fd466c8e, the same to every role (supervise/table.go:UpdateTask there, its steps 3 and 5 and the paragraph after them)",
 		keys: []string{"evidence", "then", "late_background_work"},
 		values: func(map[string]string) map[string]string {
 			return map[string]string{"evidence": "code_on_branch_evidence_in_storage", "then": "end_turn", "late_background_work": "push_and_answer_again"}
@@ -1090,12 +1091,6 @@ var goldenKept = []goldenKeptOf{
 		keys:   []string{"heavy_work_runs"},
 		values: func(map[string]string) map[string]string {
 			return map[string]string{"heavy_work_runs": texts.MemoryKillHeavyWork}
-		}},
-	{kind: texts.ArchitectStalled, what: "the arm in the words the controller's skill quotes it by, word for word as an earlier release's reason began",
-		keptBy: "skills/legion-controller/references/wakes.md, which names each arm by its words, and R8 of dispatch://INFRA-3686 (the architect's ruling)",
-		keys:   []string{"reason"},
-		values: func(want map[string]string) map[string]string {
-			return map[string]string{"reason": record.ArchitectStallArm(want["arm"]).Words()}
 		}},
 	{kind: texts.RelaunchNote, what: "what a turn cut off lost: its tool calls in flight were never answered, and the subagents and background jobs of that turn are gone, " +
 		"as an earlier release's note said of every turn cut off",
