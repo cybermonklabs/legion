@@ -3508,11 +3508,52 @@ export async function priorityScenario(
       await expect
         .poll(
           async () =>
-            (await deliveryRecords(page))
-              .filter(isReceipt)
-              .some((input) => input.order > timingAEnd && input.description === own.text),
-          { message: "the component receives the held own write's later server observation" }
+            (await deliveryRecords(page)).some(
+              (record) =>
+                isConsumption(record) &&
+                record.order > timingAEnd &&
+                record.status === 200 &&
+                record.text === own.text
+            ),
+          { message: "the page parses the held own write's later server observation" }
         )
+        .toBe(true);
+      const receivedOwn = async () =>
+        (await deliveryRecords(page)).some(
+          (record) =>
+            isReceipt(record) && record.order > timingAEnd && record.description === own.text
+        );
+      // The parse is complete; query notification may still await the paused page clock.
+      let received = await receivedOwn();
+      for (const ms of [0, 1] as const) {
+        if (received) break;
+        const sent = requests.length;
+        const ownWrites = writes.length;
+        await page.clock.runFor(ms);
+        await page.evaluate(async (path) => {
+          await (await fetch(path)).text();
+        }, ROUND_TRIP_READ);
+        await expect
+          .poll(() => requests.slice(sent).some((request) => request.path === ROUND_TRIP_READ))
+          .toBe(true);
+        const traffic = requests.slice(sent).filter((request) => request.path !== ROUND_TRIP_READ);
+        evidence.add("Timing A: post-end own-observation notification step", {
+          ms,
+          traffic,
+          writes: writes.length - ownWrites,
+          records: await deliveryRecords(page),
+        });
+        expect(traffic, "the notification step starts no priority read or write").toEqual([]);
+        expect(writes.length, "the notification step sends no additional own write").toBe(
+          ownWrites
+        );
+        // Receipts only accumulate; once the matching commit exists, later entries cannot erase it.
+        received = await receivedOwn();
+      }
+      await expect
+        .poll(receivedOwn, {
+          message: "the component receives the held own write's later server observation",
+        })
         .toBe(true);
       // The own receipt was observed; no further writer changes this isolated priority during these checks.
       const latest = await consumerProps(page);

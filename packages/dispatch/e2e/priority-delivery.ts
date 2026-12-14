@@ -244,31 +244,33 @@ export async function observePriorityDelivery(
       }
       if (writeAnswers) {
         const originalFetch = window.fetch;
-        window.fetch = (...args: Parameters<typeof window.fetch>) => {
-          const answer = originalFetch.apply(window, args);
-          const [resource, init] = args;
-          const request = resource instanceof Request ? resource : undefined;
-          const url = new URL(request?.url ?? String(resource), window.location.href);
-          if (
-            (init?.method ?? request?.method ?? "GET").toUpperCase() === "PATCH" &&
-            url.pathname === `/api/v1/priorities/${id}`
-          ) {
-            const key = new Headers(init?.headers ?? request?.headers).get("Idempotency-Key");
-            // The fetch's own continuation precedes the caller's body read without mixing clocks.
-            void answer.then(
-              (response) =>
-                record({
-                  kind: kinds.writeAnswer,
-                  at: Date.now(),
-                  key,
-                  url: url.href,
-                  status: response.status,
-                }),
-              () => undefined
-            );
-          }
-          return answer;
-        };
+        window.fetch = new Proxy(originalFetch, {
+          apply(target, receiver, args: Parameters<typeof originalFetch>) {
+            const answer: Promise<Response> = Reflect.apply(target, receiver, args);
+            const [resource, init] = args;
+            const request = resource instanceof Request ? resource : undefined;
+            const url = new URL(request?.url ?? String(resource), window.location.href);
+            if (
+              (init?.method ?? request?.method ?? "GET").toUpperCase() === "PATCH" &&
+              url.pathname === `/api/v1/priorities/${id}`
+            ) {
+              const key = new Headers(init?.headers ?? request?.headers).get("Idempotency-Key");
+              // The fetch's own continuation precedes the caller's body read without mixing clocks.
+              void answer.then(
+                (response) =>
+                  record({
+                    kind: kinds.writeAnswer,
+                    at: Date.now(),
+                    key,
+                    url: url.href,
+                    status: response.status,
+                  }),
+                () => undefined
+              );
+            }
+            return answer;
+          },
+        });
       }
       const parse = Response.prototype.json;
       Response.prototype.json = function (this: Response) {
