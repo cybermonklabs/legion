@@ -48,8 +48,10 @@ export interface ComposerSend {
    *  runs only when no send is out, handed the refused send it replaces, if any - its request and
    *  what refused it. `visibleDraft` is the text to give back if the request adds an address.
    *  `prepare` awaits a read the request needs before it can be sent; the frozen request and
-   *  every host's controls stay held from this press through that read and the write after it,
-   *  a host's hold `untilDeadline` up to the send's deadline (`holdAsSend`). */
+   *  every host's controls stay held from this press through that read and the write after it.
+   *  The read and the write each start a `SEND_DEADLINE_MS` of their own, up to which a host's
+   *  hold `untilDeadline` counts them (`holdAsSend`): a write that goes once the read is past
+   *  its deadline holds such a hold again. */
   readonly send: (
     build: (refused: HeldSend | undefined) => SentRequest,
     visibleDraft?: SentDraft,
@@ -192,7 +194,9 @@ interface WaitingSend {
  * the address it was made at: a host that moves the composer to another address while it waits
  * ends the wait with nothing sent, and the draft goes where a host's move takes it
  * (`useKeptDrafts`). Every host's hold on the composer's name counts the press while it waits, a
- * hold `untilDeadline` up to the send's deadline (`holdAsSend`).
+ * hold `untilDeadline` up to `SEND_DEADLINE_MS` from the press (`holdAsSend`). The send it goes
+ * as starts a deadline of its own, so a press that goes once the wait is past that deadline holds
+ * such a hold again.
  */
 export function useWaitingSend(
   address: Address,

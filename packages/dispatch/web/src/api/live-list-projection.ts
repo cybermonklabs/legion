@@ -104,8 +104,9 @@ export interface LiveList<L extends LiveListName, R> {
 /** What the projection keeps of one kind on one client. */
 interface Projection {
   readonly handlers: LiveListHandlers;
-  /** The frames the view has taken, and how many of them the read's last answer from the body had
-   *  seen: a landing whose answer was made before a later frame came lands again once it settles. */
+  /** The frames the view has taken, and how many of them the read's last answer had taken up: a
+   *  landing from the body, or a refusal's answer, which stands in for every frame before it. A
+   *  landing whose answer was made before a later frame came lands again once it settles. */
   frames: number;
   landed: number;
   /** Each row a writer changed in the read by hand, by its key: `local` until a frame carries that
@@ -335,10 +336,10 @@ function retryRead(queryKey: QueryKey, failureCount: number, error: unknown): bo
 
 /** The read's answer: the view's body as the read, each local patch a frame has not carried kept,
  *  or the route's, where a refusal has made it due, or the view's failure while one stands. Each
- *  notes the hold it is of (`answeredAt`) as it takes what it answers from: a landing or a failure
- *  then, and a route read as it is sent, so one a let-go view's refusal sent answers no later
- *  hold. While a refusal stands, the answer is that refusal, holding the read's rows: the
- *  route's, once its one route read brings them. */
+ *  notes the hold it is of (`answeredAt`) and takes up every frame before it (`landed`) as it takes
+ *  what it answers from: a landing or a failure then, and a route read as it is sent, so one a
+ *  let-go view's refusal sent answers no later hold. While a refusal stands, the answer is that
+ *  refusal, holding the read's rows: the route's, once its one route read brings them. */
 async function answer<L extends LiveListName, R>(
   context: QueryFunctionContext,
   list: LiveList<L, R>
@@ -351,6 +352,7 @@ async function answer<L extends LiveListName, R>(
     throw projection.failure;
   }
   if (projection.refusedWith !== undefined && !projection.fallbackDue) {
+    projection.landed = projection.frames;
     projection.answeredAt = projection.holds;
     throw projection.refusedWith;
   }
@@ -362,6 +364,7 @@ async function answer<L extends LiveListName, R>(
       client.fetchQuery(listViewQuery(list)),
       projection.refusal.promise,
     ]).catch((error: unknown) => {
+      projection.landed = projection.frames;
       projection.answeredAt = projection.holds;
       throw error;
     });
@@ -372,11 +375,16 @@ async function answer<L extends LiveListName, R>(
   projection.answeredAt = projection.holds;
   if (projection.fallbackDue || body === undefined) {
     projection.fallbackDue = false;
+    projection.landed = projection.frames;
+    const hold = projection.holds;
     const route = await list.fallback();
     const refused = projection.refusedWith;
     // A frame that came while the route was out ended the refusal, and lands after this answer
     // (`heard`); a view let go meanwhile leaves an answer of no later hold.
     if (refused === undefined) return route;
+    // A refusal of a hold since is not answered by this hold's route rows: its own route read is
+    // due, and lands once this answer settles (`heard`).
+    if (projection.holds !== hold) throw refused;
     const read = client.getQueryCache().find({ exact: true, queryKey: list.readQuery.queryKey });
     read?.setState({ ...read.state, data: route, dataUpdatedAt: Date.now() });
     routed.add(refused);
@@ -581,8 +589,7 @@ function land<L extends LiveListName, R>(client: QueryClient, list: LiveList<L, 
 /** One change of `client`'s cache, for the read `list` lands in: a writer's patch of it notes each
  *  row it changed, took out or put in; an answer of it says whether it answers the view as held
  *  now (`useLiveAnswered`); and a fetch of it that settled before a later frame, a due fallback
- *  or a failure of the view could reach it is followed by a landing, while the view's body is
- *  held. */
+ *  or a failure of the view could reach it is followed by a landing, while the view is held. */
 function heard<L extends LiveListName, R>(
   client: QueryClient,
   list: LiveList<L, R>,
@@ -646,10 +653,18 @@ function heard<L extends LiveListName, R>(
     projection.served = served;
   }
   projection.shown = data;
+  // A landing follows a fetch that settled while a frame or a failure of the view was still to
+  // land (`landed` short of `frames`), which lands the view's body, or while a refusal's route read
+  // was due (`fallbackDue`), which needs only the view held: its body's query in the cache,
+  // answered or not, as a refused first load leaves it. Every answer takes up each frame before
+  // it, and one that finds a route read due makes that read (`answer`), so the landing leaves
+  // neither due, and none follows it until a frame or a refusal comes. A let-go view's body has
+  // left the cache: no landing follows for it.
+  if (event.query.state.fetchStatus !== "idle") return;
+  const viewQuery = client.getQueryCache().find({ exact: true, queryKey: list.bodyQuery.queryKey });
   if (
-    event.query.state.fetchStatus === "idle" &&
-    (projection.landed < projection.frames || projection.fallbackDue) &&
-    client.getQueryData(list.bodyQuery.queryKey) !== undefined
+    (projection.landed < projection.frames && viewQuery?.state.data !== undefined) ||
+    (projection.fallbackDue && viewQuery !== undefined)
   ) {
     queueMicrotask(() => land(client, list));
   }

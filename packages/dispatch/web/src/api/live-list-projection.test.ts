@@ -23,6 +23,7 @@ import { applyDelta } from "../features/delivery/lib/applyDelta";
 import {
   type LiveList,
   listViewQuery,
+  liveAnswered,
   projectedReadQuery,
   refusedAnswer,
   useLiveAnswered,
@@ -339,6 +340,66 @@ test("a refused view's read gives a caller that reads it once the route's rows o
   await settle();
   expect(read.getCurrentResult().status).toBe("success");
   expect(refusedAnswer(client, list), "after the view's next frame").toBeUndefined();
+});
+
+// A view let go and held again while the route read of its refusal is out, and refused again, is
+// a new hold. The rows that earlier read brings answer no refusal of it; the new hold makes a
+// route read of its own once that read settles, with nobody asking, and its rows answer the hold.
+test("a view held and refused again while its refusal's route read is out answers with a route read of its own, never the earlier one's rows", async () => {
+  const earlier = Promise.withResolvers<CredentialRead>();
+  const later = Promise.withResolvers<CredentialRead>();
+  let routeReads = 0;
+  const list: LiveList<"pending", CredentialRead> = {
+    ...credentialTestList().list,
+    fallback: () => {
+      routeReads += 1;
+      return routeReads === 1 ? earlier.promise : later.promise;
+    },
+  };
+  const unknownView = "view kind credential_requests is unknown";
+  const { socket, sub, read, letGo } = await held(list);
+  socket.receive(errorFrame(sub, "INVALID_FRAME", unknownView));
+  await until("the refusal's route read goes out", () => routeReads === 1);
+
+  letGo();
+  await until(
+    "the let-go view's body leaves the cache",
+    () => client.getQueryState(list.bodyQuery.queryKey) === undefined
+  );
+  stops.push(new QueryObserver(client, listViewQuery(list)).subscribe(() => {}));
+  await settle();
+  // The page closed the socket once it held no view, so the hold goes out on a new one.
+  const reheld = sockets.latest();
+  expect(reheld, "the socket the hold opened").not.toBe(socket);
+  reheld.open();
+  await until("the view is held again", () => reheld.subscribes().length > 0);
+  const again = reheld.subscribed("credential_requests").sub;
+  reheld.receive(errorFrame(again, "INVALID_FRAME", unknownView));
+  await settle();
+
+  earlier.resolve({ pending: snapshotBody.pending });
+  await until(
+    "the earlier route read settles",
+    () => routeReads === 2 || read.getCurrentResult().fetchStatus === "idle"
+  );
+  expect(client.getQueryData(list.readQuery.queryKey), "the earlier hold's rows").toBeUndefined();
+  expect(refusedAnswer(client, list), "between the two route reads").toBeUndefined();
+  expect(liveAnswered(client, list.readQuery.queryKey), "between the two route reads").toBe(false);
+  expect(routeReads, "route reads once the earlier one settles").toBe(2);
+
+  later.resolve({ pending: afterBody.pending });
+  await until(
+    "the new hold's route read lands",
+    () => read.getCurrentResult().fetchStatus === "idle"
+  );
+  expect(liveAnswered(client, list.readQuery.queryKey), "the new hold").toBe(true);
+  expect(client.getQueryState(list.readQuery.queryKey)).toMatchObject({
+    data: { pending: afterBody.pending },
+    error: { code: "INVALID_FRAME" },
+    status: "error",
+  });
+  expect(refusedAnswer(client, list)).toEqual({ pending: afterBody.pending });
+  expect(routeReads).toBe(2);
 });
 
 // A refusal of a view that has answered takes its last answer from the view as held now until the

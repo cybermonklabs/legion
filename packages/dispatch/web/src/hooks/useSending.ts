@@ -33,7 +33,9 @@ export interface Sending {
  * `untilDeadline` ends it at the send's client deadline (`SEND_DEADLINE_MS`) instead, for a control
  * that takes the reader away from the composer - Back, Escape, Collapse thread - so a request the
  * server never answers cannot keep them there; the request still goes on, and its answer is still
- * the send's outcome.
+ * the send's outcome. It lets go of a press still waiting to go (`useWaitingSend`) at the same
+ * deadline, but that press has sent nothing yet: leaving the composer then ends its wait with
+ * nothing sent.
  */
 export function useSending(
   mutationKey: MutationKey,

@@ -7,7 +7,7 @@ import type { ServedListViews } from "../../__tests__/live-socket-harness";
 import { NOW, page, session } from "../../__tests__/registry-page";
 import { stateRow } from "../../__tests__/registry-states";
 import { ApiError } from "../../api/client";
-import type { AgentStateRow } from "../../api/types";
+import type { Agent, AgentStateRow } from "../../api/types";
 import {
   type AgentRow,
   type AgentsRead,
@@ -341,6 +341,45 @@ test("a press while a refusal of the open full view stands answers from the rows
     expect(view.full).toHaveBeenCalledTimes(1);
     expect(view.views.agents.subscribes()).toHaveLength(1);
     expect(view.states).not.toHaveBeenCalled();
+  } finally {
+    view.end();
+  }
+});
+
+// A view let go and held again while its refusal's route read is out, and refused again, is a new
+// hold: the rows that earlier read brings never answer it. A press made once they have come, while
+// the new hold's own route read is out, answers with the rows of that read.
+test("a press between the route reads of a full view refused, held again and refused again answers with the new hold's rows, never the earlier one's", async () => {
+  const view = page(() => []);
+  view.views.agents.hold();
+  const earlier = Promise.withResolvers<Agent[]>();
+  const later = Promise.withResolvers<Agent[]>();
+  view.full.mockReturnValueOnce(earlier.promise).mockReturnValueOnce(later.promise);
+  try {
+    await view.show(<FullReader />);
+    await refuseLatest(view.views);
+    await tick(0);
+    expect(view.full, "route reads of the first refusal").toHaveBeenCalledTimes(1);
+    await view.show(null);
+    await view.show(<FullReader />);
+    await refuseLatest(view.views);
+    await act(async () => earlier.resolve([session("s-1", { title: "Before" })]));
+    await tick(0);
+
+    let pressed!: Promise<Pressed>;
+    act(() => {
+      pressed = readAgentStates(view.client, { sessions: ["s-1"] }).then(
+        (rows) => ({ rows }),
+        (error: unknown) => ({ error })
+      );
+    });
+    await tick(0);
+    await act(async () => later.resolve([session("s-1", { title: "After" })]));
+    await act(async () =>
+      expect(await pressed).toMatchObject({ rows: [{ session_id: "s-1", title: "After" }] })
+    );
+    expect(view.full).toHaveBeenCalledTimes(2);
+    expect(view.views.agents.subscribes()).toHaveLength(2);
   } finally {
     view.end();
   }

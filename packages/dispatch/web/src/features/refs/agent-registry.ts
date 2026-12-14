@@ -845,6 +845,8 @@ function nextSubscription(): number {
 function chunkOfBody(
   queryKey: QueryKey
 ): LiveList<"agents", AgentsRead<AgentStateRow>> | undefined {
+  // Every fetch of every query comes here: only an agents view's key is worth a chunk to compare.
+  if (queryKey[0] !== "live" || queryKey[1] !== "agents") return undefined;
   const values = queryKey.find(Array.isArray);
   if (values === undefined || !values.every((value) => typeof value === "string")) {
     return undefined;
@@ -1318,7 +1320,8 @@ export interface AgentList<Row> {
   readonly isPending: boolean;
   /** The view as held now has answered and `agents` holds an answer's rows, however few - a
    *  refusal's route rows among them: false while it has not, and after a failed answer that left
-   *  no rows to hold. */
+   *  no rows to hold. A refusal whose route read failed leaves it true on the rows an earlier
+   *  answer left, an earlier hold's among them. */
   readonly landed: boolean;
   readonly refilling: boolean;
 }
