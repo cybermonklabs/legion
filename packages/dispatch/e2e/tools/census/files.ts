@@ -168,6 +168,7 @@ function hydratePopulations(
     for (const path of paths) {
       let entry = cache.get(path);
       if (entry === undefined) {
+        // census: checks how source is written: reads each population file's text, in which the census rules find their items
         entry = { path, text: readFileSync(join(rootDir, path), "utf8") };
         cache.set(path, entry);
       }

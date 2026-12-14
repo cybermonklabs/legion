@@ -333,6 +333,7 @@ test("makers in other processes share two run slots, the run's first alone, past
   );
   try {
     expect(await whether(() => existsSync(paths.holding), "harnessChild")).toBe(true);
+    // census: checks how source is written: reads no code but the PID the holding child wrote to its file
     const holderPid = readFileSync(paths.holding, "utf8");
     const others = makers.map((name) =>
       retained(
@@ -348,6 +349,7 @@ test("makers in other processes share two run slots, the run's first alone, past
     ).toBe(true);
     process.kill(Number(holderPid), "SIGKILL");
     for (const { code, stderr } of await Promise.all(others)) expect(code, stderr).toBe(0);
+    // census: checks how source is written: reads no code but the start and end events the makers appended
     const events = readFileSync(paths.events, "utf8").trim().split("\n");
     const starts = events
       .filter((line) => line.startsWith("start "))

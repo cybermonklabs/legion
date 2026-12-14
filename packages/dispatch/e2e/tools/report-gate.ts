@@ -154,6 +154,7 @@ function* specsOf(suite: ReportSuite, path: string[]): Generator<[string, Report
 }
 
 export async function readReport(path: string): Promise<Report> {
+  // census: checks how source is written: reads no code but the Playwright JSON report a run wrote
   return Bun.file(path).json();
 }
 
@@ -485,6 +486,7 @@ async function resolveRows(
       if (!file) {
         file = ts.createSourceFile(
           listed.path,
+          // census: checks how source is written: parses the spec a row's listing names to find the test call at its line
           readFileSync(listed.path, "utf8"),
           {
             jsDocParsingMode: ts.JSDocParsingMode.ParseNone,
@@ -577,6 +579,7 @@ function readLists(
   rows: ReadonlyMap<string, PassingRow>
 ) {
   const lists = listNames.map((name) => resolve(options.lists, name));
+  // census: checks how source is written: reads no code but the slow-rows and timeouts lists of row keys
   const [slow, timeouts] = lists.map((path) => keysInList(readFileSync(path, "utf8"), path));
   if (!options.base) {
     lines.push("The only-shrink check did not run: no --base was given.");
@@ -1405,6 +1408,7 @@ function isRowTimes(value: unknown): value is Record<string, number> {
 }
 
 function readSlowest(path: string): Record<string, number> {
+  // census: checks how source is written: reads no code but the JSON record of each row's slowest passing time
   const record: unknown = JSON.parse(readFileSync(path, "utf8"));
   if (record && typeof record === "object" && "rows" in record && isRowTimes(record.rows)) {
     return record.rows;

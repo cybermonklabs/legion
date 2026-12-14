@@ -140,6 +140,7 @@ export function computeInputDigest(
     }
     hash.update(JSON.stringify(group.name));
     for (const file of files.sort()) {
+      // census: checks how source is written: reads each input file's bytes only to digest them into the listing cache key
       const contents = readFileSync(join(repository, file));
       hash.update(JSON.stringify([file, contents.length])).update(contents);
     }
@@ -202,6 +203,7 @@ type CacheOptions = ListingInputs & {
 };
 
 function readEntry(path: string): Listing | undefined {
+  // census: checks how source is written: reads no code but a cached listing entry, the JSON this module wrote
   const json = optional(() => readFileSync(path, "utf8"));
   return json === undefined ? undefined : (JSON.parse(json) as Listing);
 }

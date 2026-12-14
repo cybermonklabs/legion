@@ -43,6 +43,7 @@ let webScan: WebSourceFacts | undefined;
 let productAnalysis: PeriodAnalysis | undefined;
 
 function sourceAt(file: string): ts.SourceFile {
+  // census: checks how source is written: parses web/src files and setup.ts for their timers, periods, clock moves and waits
   return parseSource(file, readFileSync(file, "utf8"));
 }
 

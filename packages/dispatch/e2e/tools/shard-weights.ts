@@ -335,6 +335,7 @@ function readWeightsReport(
 ): Parameters<typeof weightsOf>[0][number] {
   const { commit, run } = artifact;
   const file = downloadReport(artifact, join(cache, `${run}.json`), reach);
+  // census: checks how source is written: reads no code but the Playwright JSON report downloaded for a run
   const rows = rowTimes(JSON.parse(readFileSync(file, "utf8")));
   console.error(`run ${run} at ${commit.slice(0, 10)}: ${rows.size} rows`);
   return { commit, rows, run };

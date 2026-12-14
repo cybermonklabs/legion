@@ -238,6 +238,7 @@ function assertNoFixedWaits(lane: string, prefix: string, files: readonly string
   let sites = 0;
   const failures: string[] = [];
   for (const file of files) {
+    // census: checks how source is written: parses each test and harness file of the lane for the fixed waits it writes
     const source = parseSource(file, readFileSync(join(dispatchDir, file), "utf8"));
     const allowed = subjects[file]?.map(([call]) => call);
     for (const wait of fixedWaits(source)) {

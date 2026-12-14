@@ -216,11 +216,13 @@ function writeHeads(root: string, lines: readonly string[]): void {
 }
 
 function readBaselineLines(root: string, ruleId: string): string[] {
+  // census: checks how source is written: reads no code but the baseline the census command wrote for this rule
   const text = readFileSync(baselinePath(root, ruleId), "utf8");
   return text === "" ? [] : text.replace(/\n$/, "").split("\n");
 }
 
 function countTrace2Fetches(traceFile: string): number {
+  // census: checks how source is written: reads no code but the trace2 events Git wrote, to count its fetches
   const text = readFileSync(traceFile, "utf8");
   let count = 0;
   for (const line of text.split("\n")) {
@@ -695,7 +697,7 @@ test("G-16: --seed over a tree and three revisions with Inbox.test.tsx counts (1
     `${inboxFile}\t151\t#6606`,
   ]);
 
-  // heads.txt pins each revision and its merge base
+  // census: checks how source is written: reads no code but heads.txt, which pins each revision and its merge base
   const headsLines = readFileSync(headsPath(repo.root), "utf8").trim().split("\n");
   expect(headsLines).toEqual([
     `#2813\t${sha2813}\t${mainSha}`,
@@ -724,6 +726,7 @@ test("G-17: --drop 6606 over G-16 baselines drops #6606 only and passes against 
   expect(readBaselineLines(repo.root, "stopped-write-note")).toEqual(
     [itemLine("alpha", alphaFile), `${itemLine("beta", betaFile)}\t#3924`].sort(compareCodeUnit)
   );
+  // census: checks how source is written: reads no code but heads.txt, which the drop leaves pinning two revisions
   const headsLines = readFileSync(headsPath(repo.root), "utf8").trim().split("\n");
   expect(headsLines).toEqual([`#2813\t${sha2813}\t${mainSha}`, `#3924\t${sha3924}\t${mainSha}`]);
 
@@ -1423,6 +1426,7 @@ test("A-10: F-2's file, whose biome-ignore names another rule, passes", () => {
 });
 
 test("A-11: a run whose Biome config loads no plugin fails, naming the canary and the plugin", () => {
+  // census: checks how source is written: reads no code but the Biome config that loads the fixed-waits plugin
   const { plugins, ...withoutPlugin } = JSON.parse(readFileSync(pluginConfig, "utf8")) as Record<
     string,
     unknown
@@ -1438,6 +1442,7 @@ test("A-11: a run whose Biome config loads no plugin fails, naming the canary an
 const capturedDirectory = join(import.meta.dir, "fixtures", "census");
 
 function captured(name: string): string {
+  // census: checks how source is written: reads captured Biome reports and the planted file text whose lines they name
   return readFileSync(join(capturedDirectory, name), "utf8");
 }
 

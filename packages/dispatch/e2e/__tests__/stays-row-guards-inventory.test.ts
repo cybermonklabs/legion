@@ -54,6 +54,7 @@ async function assertNoOwnGuards(files: readonly string[]): Promise<void> {
   const sites = await guardSites(
     files.map((file) => ({
       path: `packages/dispatch/${file}`,
+      // census: checks how source is written: each lane file's text goes to the row-guard rule and the hook and file guard scan
       text: readFileSync(join(dispatchDir, file), "utf8"),
     }))
   );

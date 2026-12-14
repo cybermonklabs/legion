@@ -335,6 +335,7 @@ test("W-24: the root biome.json holds no plugin, and the plugin's own config nam
   const root = readFileSync(join(repositoryRoot, "biome.json"), "utf8");
   expect(root).not.toContain('"plugins"');
   expect(root).not.toContain(".grit");
+  // census: checks how source is written: reads no code but the Biome config whose plugin list this row checks
   const own = JSON.parse(readFileSync(pluginConfig, "utf8")) as { readonly plugins?: unknown };
   expect(own.plugins).toEqual(["./no-fixed-wait.grit"]);
   expect(readFileSync(join(dirname(pluginConfig), "no-fixed-wait.grit"), "utf8")).toContain(

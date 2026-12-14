@@ -312,6 +312,7 @@ test("the rows read are counted per job tag, including both sign-in rows and a t
   const options = stage(root, [jobsFile, titlesFile]);
   writeFileSync(
     join(options.source, jobsFile),
+    // census: checks how source is written: reads the staged jobs fixture spec to append a check its listing runs
     readFileSync(join(options.source, jobsFile), "utf8") +
       `
         import { resolve as fixtureResolve } from "node:path";
@@ -352,6 +353,7 @@ test("the rows read are counted per job tag, including both sign-in rows and a t
 test("a row resolves to its call through the listing after a line is inserted above it", async () => {
   const options = stage(makeScratch(), files);
   const file = join(options.source, titlesFile);
+  // census: checks how source is written: reads the staged titles fixture spec to insert a line above its rows
   writeFileSync(file, `// Inserted after the report was taken.\n${readFileSync(file, "utf8")}`);
   const verdict = await judgeReport(inventoryReport, options);
   succeeds(verdict);
@@ -392,6 +394,7 @@ for (const mode of ["this tree", "earlier tree", "directory"] as const) {
     const options = stage(root, files);
     const file = join(options.source, titlesFile);
     const oldKey = key(titlesFile, "fourth");
+    // census: checks how source is written: reads the staged titles fixture spec to rename one title its table spells
     writeFileSync(file, readFileSync(file, "utf8").replace('"fourth"', '"renamed"'));
     let path = inventoryReport;
     if (mode === "directory") {

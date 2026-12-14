@@ -141,6 +141,7 @@ export function parseListedClockMovers(setupSource: string): string[] {
 }
 
 if (import.meta.main && process.argv.includes("--listed")) {
+  // census: checks how source is written: reads the clock-moving test files that setup.ts lists in its head comment
   const files = parseListedClockMovers(readFileSync(join(import.meta.dir, "setup.ts"), "utf8"));
   if (files.length === 0) {
     console.error("setup.ts lists no clock-moving web unit test files");
