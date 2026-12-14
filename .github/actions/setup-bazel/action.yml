@@ -23,11 +23,16 @@ description: >-
   In a job that uses the remote cache below, it also exports versioned input identities:
   LEGION_RUNNER_TOOLS hashes the actual
   runner executables, their loader-resolved libraries, Git helpers and templates,
-  and named compiler support files; LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS hold the
-  identities of no services. A job's own services reach a test only through the file that
+  and named compiler support files; LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS initially
+  hold the identities of no services. Browser shards replace those two client values through
+  `runtime-inputs services` before their configured run. A caller can instead use the file that
   `runtime-inputs services --bazelrc "$RUNNER_TEMP/runtime.bazelrc"` writes and
-  `bazel --bazelrc="$RUNNER_TEMP/runtime.bazelrc" test --config=ci` reads, which no step writes
-  yet. Connection addresses never identify a service, and these keys grant no cache eligibility.
+  `bazel --bazelrc="$RUNNER_TEMP/runtime.bazelrc" test --config=ci` reads.
+  Connection addresses never identify a service, and these keys grant no cache eligibility.
+  It writes the run's identity (GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_JOB, RUNNER_NAME and
+  GITHUB_SHA) to $RUNNER_TEMP/run-identity.env, which no test declares as an input: a browser
+  target reads it when it runs (.github/scripts/dispatch-browser-run-identity.sh), so no per-run
+  value enters a test's action key.
 
   In a job that builds or tests (`restore-cache` is not 'false'), it reads and writes the remote
   cache when the run is not from a fork: in R2 when its four R2 inputs (`cache-r2-endpoint`,
@@ -117,6 +122,9 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: Record the run identity
+      shell: bash
+      run: env | grep -E '^(GITHUB_(RUN_ID|RUN_ATTEMPT|JOB|SHA)|RUNNER_NAME)=' > "$RUNNER_TEMP/run-identity.env"
     - name: Install bazelisk and the Bazel .bazelversion names
       shell: bash
       env:

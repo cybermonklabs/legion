@@ -25,7 +25,7 @@ func TestRunfile(t *testing.T) {
 
 func TestFindAndInUnderBazel(t *testing.T) {
 	checkout := t.TempDir()
-	if err := os.WriteFile(filepath.Join(checkout, ".bazelrc"), nil, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(checkout, ".bazelversion"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	srcdir := t.TempDir()
@@ -33,7 +33,7 @@ func TestFindAndInUnderBazel(t *testing.T) {
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(checkout, ".bazelrc"), filepath.Join(root, ".bazelrc")); err != nil {
+	if err := os.Symlink(filepath.Join(checkout, ".bazelversion"), filepath.Join(root, ".bazelversion")); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("TEST_SRCDIR", srcdir)
