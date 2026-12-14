@@ -28,8 +28,8 @@ func waitForRepairRecords(t *testing.T, database *store.Store, room string, coun
 	})
 }
 
-// holdsRepairedItem is whether doc's first item holds leading paragraphs and then the fixture's
-// sublist alone, which requireRepairedItem then reads in full.
+// holdsRepairedItem is whether doc's first item holds empty leading paragraphs and then the
+// fixture's sublist alone, which requireRepairedItem then reads in full.
 func holdsRepairedItem(doc *crdt.Doc, leading int) bool {
 	for _, child := range doc.GetXmlFragment(fragmentName).Children() {
 		list, ok := child.(*crdt.YXmlElement)
@@ -50,7 +50,7 @@ func holdsRepairedItem(doc *crdt.Doc, leading int) bool {
 		}
 		for index, child := range children {
 			element, ok := child.(*crdt.YXmlElement)
-			if !ok || (index < leading) != (element.NodeName == "paragraph") {
+			if !ok || (index < leading) != (element.NodeName == "paragraph") || (index < leading && element.Len() != 0) {
 				return false
 			}
 		}
@@ -142,28 +142,6 @@ func TestACatchUpRepairAndASettlementOfOneDocumentBothFinish(t *testing.T) {
 		t.Fatalf("B's room's outside paragraph reads %q, want A's typing caught up", text)
 	}
 	requireRepairedItem(t, "the stored document", storedCopy(t, b, r.room), nil, 1)
-}
-
-// A catch-up a settlement runs under the document's lock relays its batch, and the repair the
-// batch's apply made, only once the repair is stored: the settlement's transaction does not keep
-// what a catch-up of another process's rows leaves (its room's generation moves, so it writes no
-// version), and the repair is stored once the settlement lets the lock go.
-func TestACatchUpInsideASettlementRelaysItsRepairOnceItIsStored(t *testing.T) {
-	t.Parallel()
-	r := openRepairPair(t, "[x] ")
-	b := r.taskB
-	r.gateB.hold()
-	settleNow(b, r.room)
-	requireRepairedItem(t, "B's room after its settlement's catch-up", roomCopy(t, b, r.room), true, 1)
-	pageBarrier(t, r.pageB)
-	item := listItemOf(t, r.pageB.doc.GetXmlFragment(fragmentName), 0)
-	if text, _ := elementText(item.Children()[0].(*crdt.YXmlElement)); text != "ALPHA" {
-		t.Fatalf("B's page's item starts with %q while the repair waits at the gate, want ALPHA: the room relayed a repair no row holds", text)
-	}
-	r.gateB.release()
-	waitForRepairRecords(t, r.database, r.room, 1)
-	readUntilRepaired(t, r.pageB, "B's page once the repair is stored", true, 1)
-	requireRepairedItem(t, "the stored document", storedCopy(t, b, r.room), true, 1)
 }
 
 // storeMergedHistory stores a repairSeed document and then each half of the merged-item witness as

@@ -919,8 +919,7 @@ func (f *failingAppends) AppendRoomFlush(ctx context.Context, room string, flush
 }
 
 // failingRepairRoom is a repairSeed document whose room's appends fail while appends.fail is set,
-// with one writable page that has deleted the first item's first paragraph, which the room stored,
-// and base, the room's state before that deletion.
+// with one writable page, and base, the room's state as the page loaded it.
 type failingRepairRoom struct {
 	s        *Service
 	database *store.Store
@@ -960,20 +959,27 @@ func openFailingRepairRoom(t *testing.T) *failingRepairRoom {
 	r.page.handshake()
 	waitForLandedAppends(t, s, room)
 	r.base = crdt.EncodeStateAsUpdateV1(s.srv.GetDoc(room), nil)
-	sendAnswered(t, r.page, itemChildDeletion(t, r.base, 901, 0))
-	waitForLandedAppends(t, s, room)
 	return r
+}
+
+// deleteFirstParagraph has the page delete the first item's first paragraph, which the room
+// stores.
+func (r *failingRepairRoom) deleteFirstParagraph(t *testing.T) {
+	t.Helper()
+	sendAnswered(t, r.page, itemChildDeletion(t, r.base, 901, 0))
+	waitForLandedAppends(t, r.s, r.room)
 }
 
 // requireNothingOfTheRepair reads the page to its socket's end, which the room's failure brings,
 // and fails unless the page never received the commit that held the repair the room could not
-// store, and the store holds neither the repair nor a record of it.
-func (r *failingRepairRoom) requireNothingOfTheRepair(t *testing.T) {
+// store - its item still starts with the paragraph first, the one the page itself kept - and the
+// store holds neither the repair nor a record of it.
+func (r *failingRepairRoom) requireNothingOfTheRepair(t *testing.T, first string) {
 	t.Helper()
 	r.page.readToTheEnd("the close of the room whose repair could not be stored")
 	item := listItemOf(t, r.page.doc.GetXmlFragment(fragmentName), 0)
-	if text, _ := elementText(item.Children()[0].(*crdt.YXmlElement)); text != "BRAVO" {
-		t.Fatalf("the page's item starts with %q, want BRAVO: the room relayed a commit whose repair it could not store", text)
+	if text, _ := elementText(item.Children()[0].(*crdt.YXmlElement)); text != first {
+		t.Fatalf("the page's item starts with %q, want %s: the room relayed a commit whose repair it could not store", text, first)
 	}
 	if children := len(listItemOf(t, storedCopy(t, r.s, r.room).GetXmlFragment(fragmentName), 0).Children()); children != 1 {
 		t.Fatalf("the store holds %d children of the item, want the sublist alone: no repair it could not store", children)
@@ -1009,17 +1015,34 @@ func (r *failingRepairRoom) requireReloadRepairs(t *testing.T) {
 func TestARepairTheRoomCannotStoreIsRelayedToNoPage(t *testing.T) {
 	t.Parallel()
 	r := openFailingRepairRoom(t)
+	r.deleteFirstParagraph(t)
 	appendUpdates(t, NewPgVersioned(storetest.SecondProcess(t, r.database)), r.room, itemChildDeletion(t, r.base, 902, 1))
 	r.appends.fail.Store(true)
 	if _, err := r.s.catchUpRoom(context.Background(), r.s.store.Pool, r.room, r.s.srv.GetDoc(r.room)); err != nil {
 		t.Fatalf("the catch-up answered %v: it waits for no append of its repair", err)
 	}
-	r.requireNothingOfTheRepair(t)
+	r.requireNothingOfTheRepair(t, "BRAVO")
 	r.requireReloadRepairs(t)
 }
 
-// A published write's repair the room cannot store is relayed to no page either, and the reloaded
-// room repairs the merged item the write and the page's deletion left in the store.
+// A catch-up a settlement runs under the document's lock relays its batch's repair only once the
+// repair is stored, too: the settlement does not store it, since a catch-up of another process's
+// rows moves the room's generation and the settlement commits nothing, and a repair whose store
+// then fails reaches no page.
+func TestACatchUpInsideASettlementRelaysNoRepairTheRoomCannotStore(t *testing.T) {
+	t.Parallel()
+	r := openFailingRepairRoom(t)
+	r.deleteFirstParagraph(t)
+	appendUpdates(t, NewPgVersioned(storetest.SecondProcess(t, r.database)), r.room, itemChildDeletion(t, r.base, 902, 1))
+	r.appends.fail.Store(true)
+	settleNow(r.s, r.room)
+	r.requireNothingOfTheRepair(t, "BRAVO")
+	r.requireReloadRepairs(t)
+}
+
+// A published write's repair the room cannot store is relayed to no page either: an API delete
+// of the item's first paragraph meets the page's delete of its second, which the room applied and
+// stored first, and the reloaded room repairs the merged item the two left in the store.
 func TestAPublishedWritesRepairTheRoomCannotStoreIsRelayedToNoPage(t *testing.T) {
 	t.Parallel()
 	r := openFailingRepairRoom(t)
@@ -1027,14 +1050,25 @@ func TestAPublishedWritesRepairTheRoomCannotStoreIsRelayedToNoPage(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	bravo := listItemNode(t, tree).Children[0].ID()
-	if bravo == "" {
-		t.Fatal("the item's paragraph has no block ID to delete it by")
+	alpha := listItemNode(t, tree).Children[0].ID()
+	if alpha == "" {
+		t.Fatal("the item's first paragraph has no block ID to delete it by")
 	}
-	r.appends.fail.Store(true)
-	if _, err := joinedApplyOps(r.s, r.room, []model.EditOp{{Op: "delete", Block: bravo}}, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
+	published := false
+	r.s.beforePublish = func(write *liveWrite) {
+		if write.artifactID != r.room || published {
+			return
+		}
+		published = true
+		sendAnswered(t, r.page, itemChildDeletion(t, r.base, 902, 1))
+		r.appends.fail.Store(true)
+	}
+	if _, err := joinedApplyOps(r.s, r.room, []model.EditOp{{Op: "delete", Block: alpha}}, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	r.requireNothingOfTheRepair(t)
+	if !published {
+		t.Fatal("the write published nothing into the room, so nothing here is tested")
+	}
+	r.requireNothingOfTheRepair(t, "ALPHA")
 	r.requireReloadRepairs(t)
 }
