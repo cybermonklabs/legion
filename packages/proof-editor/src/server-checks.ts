@@ -355,7 +355,7 @@ export function remarkServerRefusals(
         }
       }
       const unclosed = unclosedTypedBlock(tree, file);
-      const definition = firstRefusedTypedDefinition(tree);
+      const definition = firstRefusedTypedDefinition(tree, source);
       let refusedDefinition = tree;
       for (const index of definition?.path ?? [])
         refusedDefinition = refusedDefinition.children![index]!;
