@@ -129,8 +129,10 @@ func TestApplyFactLeavesEngineRecordedChildWithoutSlotOrEffects(t *testing.T) {
 	if got := issue(t, pool, child.Key); !reflect.DeepEqual(withoutMovement(got), child) {
 		t.Fatalf("child record = %#v, want engine-owned child %#v", got, child)
 	}
+	// A child's first phase waits for no design of its root, so the child stands in the line for a
+	// slot of its own while its root holds the one slot there is.
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-ROOT", Index: 0, AdmittedAt: fixedNow}})
-	assertWaiting(t, pool, nil)
+	assertWaiting(t, pool, []string{child.Key})
 	assertEffects(t, pool, nil)
 }
 

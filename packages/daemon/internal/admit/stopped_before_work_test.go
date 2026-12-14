@@ -129,17 +129,17 @@ func assertStartsItsFirstStepOnce(t *testing.T, pool *pgxpool.Pool, key string) 
 
 // A task stopped before its first step went out never ran, so neither a later version of its plan
 // that changes it nor a person's todo on its root starts that step: each ends the stop, and the task
-// goes back the way a task that was never stopped goes into its first step, where the design gate,
-// the waiting line and admission decide when it starts. A root whose design gate is closed stays at
-// admitted with no worker started, and the approval that opens the gate starts its first step,
-// once. A child that waits on an unfinished Dispatch issue stays at admitted with no worker started,
-// and the close of that issue starts its first step, once. The control is a task whose work ran: it
-// is stopped at its first step, and a later version that changes it starts it again there at once,
-// its pass raised, as a stopped task restarts.
+// goes back the way a task that was never stopped goes into its first step, where what it waits on,
+// the waiting line and admission decide when it starts. A root whose plan is given while a Dispatch
+// child of it is open stays at admitted with no worker started, and the close of that child starts
+// its first step, once. A child that waits on an unfinished Dispatch issue stays at admitted with
+// no worker started, and the close of that issue starts its first step, once. The control is a task
+// whose work ran: it is stopped at its first step, and a later version that changes it starts it
+// again there at once, its pass raised, as a stopped task restarts. The project requires no
+// approval, so no first step here waits for one.
 func TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep(t *testing.T) {
 	t.Parallel()
 	const blocker = "LEGION-BLOCKER"
-	givePlan := intake.PlanGiven{Issue: pathsRoot, Generation: 1}
 	for _, end := range []struct {
 		name string
 		end  func(*testing.T, *pgxpool.Pool, *Admission)
@@ -152,23 +152,26 @@ func TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep(t *testing.T) 
 				Status: "todo", Title: pathsRoot, Rank: "A", HandedOver: handed}, admission.engine)
 		}},
 	} {
-		t.Run("a root whose design gate is closed, after "+end.name, func(t *testing.T) {
+		t.Run("a root that waits for its open child, after "+end.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			admission := quiet(t, 1)
+			admission := quietWithoutApproval(t, 1)
 			seedSlotted(t, pool, pathsRoot, "A")
+			seedMirror(t, pool, pathsRoot, "in_progress")
+			seedMirrorChild(t, pool, pathsChild, "backlog", pathsRoot)
 			stopWaitingTask(t, pool, admission, pathsRoot)
 
 			end.end(t, pool, admission)
 
-			assertWaitsForItsFirstStep(t, pool, pathsRoot, "with its design not complete")
-			applyFact(t, pool, admission, "root-plan", givePlan)
+			assertWaitsForItsFirstStep(t, pool, pathsRoot, "while its child is open")
+			applyMirrored(t, pool, admission, "child-done", intake.DispatchIssue{Key: pathsChild, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
+				Status: "done", Title: pathsChild, Parent: pathsRoot, Rank: "B"}, engineStub{})
 			assertStartsItsFirstStepOnce(t, pool, pathsRoot)
 		})
 	}
 
 	t.Run("a child that waits on an unfinished issue, after a later version that changes the task", func(t *testing.T) {
 		pool := migratedPool(t)
-		admission := quiet(t, 2)
+		admission := quietWithoutApproval(t, 2)
 		seedSlottedInPhase(t, pool, testProject, pathsRoot, "A", phase.Implementing, nil)
 		seedDesign(t, pool, pathsRoot, reviewedAt)
 		parent := pathsRoot
@@ -188,9 +191,8 @@ func TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep(t *testing.T) 
 
 	t.Run("control: a task whose work ran starts again at its first step at once", func(t *testing.T) {
 		pool := migratedPool(t)
-		admission := quiet(t, 1)
+		admission := quietWithoutApproval(t, 1)
 		seedSlotted(t, pool, pathsRoot, "A")
-		seedDesign(t, pool, pathsRoot, reviewedAt)
 		applyOwnersCall(t, pool, admission, "plan-v1", ownersVersion(t, pathsRoot, 1, "Build the widget."))
 		assertStartsItsFirstStepOnce(t, pool, pathsRoot)
 		first := implementerEntries(t, pool, pathsRoot)

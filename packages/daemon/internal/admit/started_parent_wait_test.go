@@ -427,8 +427,8 @@ func TestASecondPassOverAMovedParentSendsNothingAgain(t *testing.T) {
 // start and its reason and, since the parent has a Dispatch child, asks for the round on the head
 // merged with its base's tip once (pnBaseMerge). No task asks for a forward merge. The start
 // raises a new phase entry, marked a move back's, clears the starting role's handoff, counts no
-// pass and no round, and reads no design gate (none is registered here). The parent holds no
-// slot, so with the cap full its start waits in the line among the issues whose work came back.
+// pass and no round, and waits for no approval (the project here requires none). The parent holds
+// no slot, so with the cap full its start waits in the line among the issues whose work came back.
 // The seeded wait records no children (record.ChildrenWait.Children), so no task names one.
 func TestTheReturnStartsTheHeldPhaseOrTesting(t *testing.T) {
 	t.Parallel()
@@ -445,7 +445,7 @@ func TestTheReturnStartsTheHeldPhaseOrTesting(t *testing.T) {
 	} {
 		t.Run(string(tc.held), func(t *testing.T) {
 			pool := migratedPool(t)
-			admission := quiet(t, 1)
+			admission := quietWithoutApproval(t, 1)
 			seedStarted(t, pool, spFiller, phase.Implementing, nil)
 			heldTask := "Continue LEGION-300. Issue: LEGION-300. Phase: " + string(tc.held) + ". Handoff commit: head. Pull request: acme/widgets#42."
 			waited := spWaiting(t, pool, spParent, tc.held, heldTask, reason, nil)
@@ -759,7 +759,7 @@ func TestAReturnedParentWaitsForASlotAheadOfWorkThatNeverStarted(t *testing.T) {
 	t.Parallel()
 	const unstarted = "LEGION-395"
 	pool := migratedPool(t)
-	admission := quiet(t, 1)
+	admission := quietWithoutApproval(t, 1)
 	seedStarted(t, pool, spFiller, phase.Implementing, nil)
 	seedWaiting(t, pool, unstarted, "A")
 	spWaiting(t, pool, spParent, phase.Implementing, "Continue LEGION-300. Issue: LEGION-300. Phase: implementing.", "a review asked for changes", nil)

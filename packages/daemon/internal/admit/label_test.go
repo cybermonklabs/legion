@@ -231,7 +231,8 @@ func TestTheWaitingLineRanksOnlyLabeledRootsInDispatchOrder(t *testing.T) {
 }
 
 // A child is its tree's: under a root handed to Legion, a child needs no label of its own. It joins
-// the root's tree and takes no slot, as every child does.
+// the root's tree and takes no slot, as every child does: it waits in the line for one while its
+// root holds the one slot there is.
 func TestAnUnlabeledChildOfAnAdmittedRootRunsInItsTree(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -244,7 +245,7 @@ func TestAnUnlabeledChildOfAnAdmittedRootRunsInItsTree(t *testing.T) {
 		t.Fatalf("unlabeled child = %#v, want it in LEGION-1's tree", got)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-1", Index: 0, AdmittedAt: fixedNow}})
-	assertWaiting(t, pool, nil)
+	assertWaiting(t, pool, []string{"LEGION-2"})
 }
 
 // Taking the label off a waiting root drops it from the line, as moving it out of todo does, and

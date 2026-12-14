@@ -213,7 +213,7 @@ func TestATickWhoseSlotsReadingFailsStillPromotesAndWakesTheController(t *testin
 		{Issue: "LEGION-209", BlockedBy: []string{"LEGION-300"}},
 		{Issue: "LEGION-211", BlockedBy: []string{"LEGION-301"}},
 	}, Held: []record.HeldIssue{
-		{Issue: "LEGION-209", Reason: record.HeldRootAwaitingPerson, HeldBy: []string{"LEGION-208"}},
+		{Issue: "LEGION-209", Reason: record.HeldDispatchBlocker, HeldBy: []string{"LEGION-300"}},
 	}}
 	if !reflect.DeepEqual(notice, want) {
 		t.Fatalf("the tick notice = %#v, want %#v: the tick's lists and no slots reading", notice, want)

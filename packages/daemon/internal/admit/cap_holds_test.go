@@ -79,22 +79,20 @@ func closeTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, id, key, 
 		Type: "issue.closed", Status: "done", Title: key, Rank: rank, HandedOver: true}, admission.engine)
 }
 
-// A root holds the row it took at its admission while its architect writes the design, so the
-// opening of its design gate starts its own first phase on that row. The cap is full and holds
-// nothing back: the promotion writes no row at all.
-func TestAnOpenedGateStartsTheFirstPhaseWithNoNewRow(t *testing.T) {
+// A root holds the row it took at its admission while its architect writes the design, so the plan
+// its architect gives, which completes the design, starts the root's own first phase on that row.
+// The cap is full and holds nothing back: the promotion writes no row at all.
+func TestAGivenPlanStartsTheFirstPhaseWithNoNewRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	seedSlotted(t, pool, "LEGION-100", "A")
-	seedApproval(t, pool, record.DesignApproval{Issue: "LEGION-100", ArtifactID: "artifact-1"})
 	before := slots(t, pool)
 
-	applyFact(t, pool, admission, "approved", intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-1",
-		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}, Actor: alice})
+	givePlan(t, pool, admission, "plan-given", "LEGION-100")
 
 	if got := issue(t, pool, "LEGION-100"); got.Phase != phase.Planning {
-		t.Fatalf("the root at its gate's opening = %#v, want its first phase started on the row it already held", got)
+		t.Fatalf("the root once its plan is given = %#v, want its first phase started on the row it already held", got)
 	}
 	assertSlots(t, pool, before)
 }

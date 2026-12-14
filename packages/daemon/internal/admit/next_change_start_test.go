@@ -393,8 +393,8 @@ func TestALaterEntryOfTheSameRoleStartsNowhereOnceTheBranchStartRan(t *testing.T
 // generation that merged.
 //
 // Each row is a root on the first worker entry of its next change and a Dispatch child of it,
-// filed after the gate opened and open, which takes the parent into awaiting_children in its own
-// way:
+// filed after the root gave its plan and open, which takes the parent into awaiting_children in its
+// own way. The project requires no approval, so no start below waits for one:
 //   - the admission pass finds the change's first start written and waiting for a slot, and ends
 //     it undelivered (workflow's StopForChildren);
 //   - the admission pass finds the worker in the middle of its phase, its task queued to its claim
@@ -417,7 +417,7 @@ func TestAReturnFromAwaitingChildrenStartsTheNextChangeAtTheBranch(t *testing.T)
 	}{
 		{name: "the pass ended the change's first start, which waited for a slot", wait: func(t *testing.T, pool *pgxpool.Pool) *Admission {
 			// The cap's one slot is another tree's, so the change's first start waits for it.
-			admission := quiet(t, 1)
+			admission := quietWithoutApproval(t, 1)
 			capFiller(t, pool, "LEGION-980", "LEGION-981")
 			nextChangeParent(t, pool, parent, phase.Implementing, false)
 			place := branchStart(parent)
@@ -433,7 +433,7 @@ func TestAReturnFromAwaitingChildrenStartsTheNextChangeAtTheBranch(t *testing.T)
 			return admission
 		}},
 		{name: "the pass retired a task whose start at the branch the shim refused", wait: func(t *testing.T, pool *pgxpool.Pool) *Admission {
-			admission := quiet(t, 1)
+			admission := quietWithoutApproval(t, 1)
 			nextChangeParent(t, pool, parent, phase.Implementing, true)
 			token := putWorkerClaim(t, pool, parent, parent, role, changeGeneration, supervise.StateIdle, "")
 			markGivenEntry(t, pool, token, seededEntry)
@@ -455,7 +455,7 @@ func TestAReturnFromAwaitingChildrenStartsTheNextChangeAtTheBranch(t *testing.T)
 			return admission
 		}},
 		{name: "the operator's retry met the open child", wait: func(t *testing.T, pool *pgxpool.Pool) *Admission {
-			admission := quiet(t, 1)
+			admission := quietWithoutApproval(t, 1)
 			nextChangeParent(t, pool, parent, phase.Implementing, true)
 			token := putWorkerClaim(t, pool, parent, parent, role, changeGeneration, supervise.StateRetired, "")
 			markGivenEntry(t, pool, token, seededEntry-1)

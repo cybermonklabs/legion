@@ -35,7 +35,7 @@ func statusWritesOf(t *testing.T, pool *pgxpool.Pool, key string) []record.Statu
 	return writes
 }
 
-// A child released into a live tree whose design gate is open takes a slot in the same pass and
+// A child released into a live tree whose root has given its plan takes a slot in the same pass and
 // starts planning, and Dispatch is told so: the issue a person watches shows in_progress from the
 // moment Legion works it, which is the whole of R2 (dispatch://INFRA-714/spec, dispatch://INFRA-326).
 // The release itself writes todo, because the child enters the waiting line, so without the write
@@ -44,14 +44,14 @@ func TestAReleasedChildsFirstPhaseTellsDispatchItIsInProgress(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := cfTree(t, pool, 3)
-	openGate(t, pool, admission, "gate-approved")
+	givePlan(t, pool, admission, "plan-given", cfRoot)
 
 	seedMirrorChild(t, pool, cfFirst, "todo", cfRoot)
 	releaseChild(t, pool, admission, "release-first", cfFirst, cfRoot, 9)
 
 	child := issue(t, pool, cfFirst)
 	if child.Phase != phase.Planning {
-		t.Fatalf("the released child = %#v, want it planning: its tree's gate is open and the cap has room", child)
+		t.Fatalf("the released child = %#v, want it planning: the cap has room", child)
 	}
 	if child.Status != "in_progress" {
 		t.Fatalf("the released child's recorded status = %q, want in_progress: the phase it stands in is the status it carries", child.Status)
@@ -66,7 +66,7 @@ func TestAReleasedChildsFirstPhaseTellsDispatchItIsInProgress(t *testing.T) {
 // pass, which is the shape most children of a busy deployment take. The promotion writes the
 // status of the phase it starts, so the board never reads todo for work Legion has begun.
 //
-// The cap's one slot is another tree's. The root reaches planning when its gate opens, and the
+// The cap's one slot is another tree's. The root reaches planning once it gives its plan, and the
 // release of its child moves it to awaiting_children, which keeps no slot (dispatch://INFRA-3320
 // R9, R11), so the root's own slot would go to the child; the cap is full only while another
 // issue holds it.
@@ -74,7 +74,7 @@ func TestAChildPromotedByALaterPassTellsDispatchItIsInProgress(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := cfTree(t, pool, 1)
-	openGate(t, pool, admission, "gate-approved")
+	givePlan(t, pool, admission, "plan-given", cfRoot)
 	seedStarted(t, pool, "LEGION-90", phase.Implementing, nil)
 	seedMirrorChild(t, pool, cfFirst, "todo", cfRoot)
 	releaseChild(t, pool, admission, "release-first", cfFirst, cfRoot, 9)

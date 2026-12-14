@@ -74,9 +74,10 @@ func tickNoticeOf(t *testing.T, pool *pgxpool.Pool, project string) (record.Cont
 // The tick notice carries what the project holds: every issue the daemon's own record holds in
 // the workflow that stands in neither the active set nor the waiting line, each with the one
 // word for why, beside the open capabilities and the blocked rows the notice carries already
-// (C3 of dispatch://INFRA-3107). A member of a parked tree, a child under a shut design gate and a
-// member whose tree root the live read leaves out each take a row of their own, and a project holding nothing carries no field at all, as a tick with
-// nothing blocked carries no blocked field.
+// (C3 of dispatch://INFRA-3107). A member of a parked tree, a child of a root that handed work to a
+// person and a member whose tree root the live read leaves out each take a row of their own, and a
+// project holding nothing carries no field at all, as a tick with nothing blocked carries no
+// blocked field.
 //
 // The word the controller is told and the word `legion state` shows are read here from two
 // reads: the notice from the tick's own fact, the state from internal/projection over the same
@@ -85,8 +86,8 @@ func tickNoticeOf(t *testing.T, pool *pgxpool.Pool, project string) (record.Cont
 func TestTheTickNoticeCarriesTheHeldIssues(t *testing.T) {
 	t.Parallel()
 	const parked, parkedMember = "LEGION-PARKED", "LEGION-PARKED-MEMBER"
-	const gated, gatedChild = "LEGION-GATED", "LEGION-GATED-CHILD"
-	const triaged, triagedMember = "LEGION-TRIAGED", "LEGION-TRIAGED-MEMBER"
+	const person, personChild = "LEGION-20", "LEGION-21"
+	const triaged, triagedMember = "LEGION-30", "LEGION-31"
 	const blockedRoot, blocker = "LEGION-BLOCKED", "LEGION-BLOCKER"
 	const otherProject, otherRoot = "OPS", "OPS-1"
 
@@ -103,27 +104,29 @@ func TestTheTickNoticeCarriesTheHeldIssues(t *testing.T) {
 			Status: status, Rank: "M", HandedOver: true}
 	}
 
-	// A tree a person parked: its root is out of the workflow at backlog, and the member the park
-	// left behind is in it, held by the tree rather than by anything of its own.
+	// A tree a person parked: its root is out of the workflow at backlog, past the linger every park
+	// arms (record.Lingering), and the member the park left behind is in it, held by the tree
+	// rather than by anything of its own.
+	lingered := fixedNow.Add(-time.Hour)
 	putIssue(t, pool, record.Issue{Key: parked, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: testProject, Title: parked, Tree: parked, Phase: phase.Admitted, Generation: 1,
-		Status: "backlog", Rank: "A", HandedOver: true})
+		Status: "backlog", Rank: "A", HandedOver: true, LingerUntil: &lingered})
 	seedLifecycle(t, pool, parked)
 	putIssue(t, pool, member(parkedMember, parked, phase.Admitted, "todo"))
-	// A tree whose design gate stands shut: its root holds a slot and no step of its gate is
-	// registered, so its child waits for the gate.
-	seedSlotted(t, pool, gated, "B")
-	putIssue(t, pool, member(gatedChild, gated, phase.Admitted, "todo"))
+	// A tree whose root handed work to a person: its root holds a slot while it waits on the
+	// person, and its child waits for the root to resume.
+	seedQuietRoot(t, pool, person, "B", phase.AwaitingPerson)
+	seedMirror(t, pool, person, "in_progress")
+	putIssue(t, pool, member(personChild, person, phase.Admitted, "todo"))
 	// No subject stands for `at_work`, which an issue in accepting, retro or merging reads where
 	// it is not held (record.HeldAtWork); this fixture builds none.
-	// A tree whose root a person took out of the workflow at triage, with a person's approval
-	// standing on its design gate. Its root stands at phase done, so the tick's live read leaves
-	// it out (record.Store.LiveIssues) and the member's tree is read from the records that read
-	// leaves behind (record.ReadTreeRoots), while the state's read holds the root itself: the
-	// two readers meet one issue over two reads, and the gates of those roots are read where the
-	// facts are built (record.ReadLineFacts), so both classify over the same gates. Nothing of
-	// the tree is closed, parked or waiting on a person and the gate is open, so no word above
-	// `unclassified` is true of the member, in either reader.
+	// A tree whose root a person took out of the workflow at triage, with its plan given. Its root
+	// stands at phase done, so the tick's live read leaves it out (record.Store.LiveIssues) and the
+	// member's tree is read from the records that read leaves behind (record.ReadTreeRoots), while
+	// the state's read holds the root itself: the two readers meet one issue over two reads, and
+	// the designs of those roots are read where the facts are built (record.ReadLineFacts), so both
+	// classify over the same designs. Nothing of the tree is closed, parked or waiting on a person,
+	// so no word above `unclassified` is true of the member, in either reader.
 	putIssue(t, pool, record.Issue{Key: triaged, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: testProject, Title: triaged, Tree: triaged, Phase: phase.Done, Generation: 1,
 		Status: "triage", Rank: "E", HandedOver: true})
@@ -147,9 +150,9 @@ func TestTheTickNoticeCarriesTheHeldIssues(t *testing.T) {
 		OpenCapabilities: []string{"secrets"},
 		Blocked:          []record.BlockedIssue{{Issue: blockedRoot, BlockedBy: []string{blocker}}},
 		Held: []record.HeldIssue{
-			{Issue: gatedChild, Reason: record.HeldRootAwaitingPerson, HeldBy: []string{gated}},
-			{Issue: parkedMember, Reason: record.HeldTreeParked, HeldBy: []string{parked}},
+			{Issue: personChild, Reason: record.HeldRootAwaitingPerson, HeldBy: []string{person}},
 			{Issue: triagedMember, Reason: record.HeldUnclassified},
+			{Issue: parkedMember, Reason: record.HeldTreeParked, HeldBy: []string{parked}},
 		},
 	}
 	if !reflect.DeepEqual(notice, want) {

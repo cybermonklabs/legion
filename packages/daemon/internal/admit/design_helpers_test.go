@@ -64,6 +64,17 @@ func putDesign(ctx context.Context, t *testing.T, tx pgx.Tx, root string, genera
 	return record.NewStore().PutPlan(ctx, tx, version, tasks, record.NameAgents(nil, nil, nil, steps))
 }
 
+// givePlan applies the first version of root's plan at its current generation as its architect's
+// register_plan gives it (applyOwnersCall), the fact that completes root's design: one task, which
+// names no steps, so it runs the project's default steps and the root's first phase is the
+// planner's.
+func givePlan(t *testing.T, pool *pgxpool.Pool, admission *Admission, id, root string) {
+	t.Helper()
+	applyOwnersCall(t, pool, admission, id, intake.PlanGiven{Issue: root, Generation: issue(t, pool, root).Generation,
+		GivenBy: architectClaim(t, root), Plan: plan.Plan{ArtifactID: "plan-" + root, Version: 1,
+			Tasks: []plan.Task{{ID: "a", Text: "Build the widget."}}}})
+}
+
 // seedApproval records approval in the record's cache of Dispatch's approval state
 // (record.DesignApproval): which document of a tree root is its design document of a step, and the
 // newest version of it a person approved as far as the record has read. A test seeds it to bind a

@@ -28,6 +28,13 @@ func quiet(t *testing.T, cap int) *Admission {
 	return newAdmission(t, cap, slog.New(slog.NewTextHandler(io.Discard, nil)))
 }
 
+// quietWithoutApproval is quiet under a project that requires no approval (config.DesignGateOff),
+// for a test whose subject is not approval: no implementation step it starts waits for a person.
+func quietWithoutApproval(t *testing.T, cap int) *Admission {
+	t.Helper()
+	return newAdmissionWithGate(t, cap, config.DesignGateOff, slog.New(slog.NewTextHandler(io.Discard, nil)))
+}
+
 // drawSource is the random source of an admission quietDrawing builds: its engine's source, which
 // the admission draws with too (workflow.Engine's ExperimentSource). An engine takes its source
 // when it is built, so a test changes what this one reads between passes by setting next.
@@ -718,7 +725,7 @@ func TestATreeTakenBackIsNeitherHeldNorReportedBlockedOnALaterPass(t *testing.T)
 	assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
 }
 
-// The whole path, with nothing seeded but a root in its slot: the opening of its design gate starts
+// The whole path, with nothing seeded but a root in its slot: the plan its architect gives starts
 // its first phase, which marks it as having run; a person then moves it out of the workflow, and
 // its tree lingers; and set back to todo while Dispatch says it waits on an unfinished issue, it
 // is re-admitted into a slot at once. Re-admission wrote no mark: the one the root's own run earned
@@ -729,13 +736,9 @@ func TestATreeThatRanAndCameBackIsAdmittedOnTheMarkItsRunEarned(t *testing.T) {
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	seedSlotted(t, pool, root, "A")
-	seedDesign(t, pool, root, reviewedAt)
-	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "approved", intake.DispatchArtifact{
-		Key: root, ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 2, Actor: alice}, admission.engine, admission); err != nil {
-		t.Fatalf("approve the root's design: %v", err)
-	}
+	givePlan(t, pool, admission, "plan-given", root)
 	if got := issue(t, pool, root); got.Phase != phase.Planning || !got.TakenBack {
-		t.Fatalf("the root once its gate opened = %#v, want planning and marked as having run", got)
+		t.Fatalf("the root once its plan is given = %#v, want planning and marked as having run", got)
 	}
 	moved := func(seq int64, status string, waits ...string) intake.DispatchIssue {
 		return intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated",

@@ -246,11 +246,12 @@ func assertPlanUnchanged(t *testing.T, pool *pgxpool.Pool, key string, generatio
 }
 
 // liveTreeWithDoneChild records the tree of pathsRoot running, implementing on a slot of its own
-// with its design gate approved, and pathsChild done at generation 1 beneath it, and answers an
-// admission with a slot to spare, so a run the child opens takes a slot of its own at once.
+// with its plan given, and pathsChild done at generation 1 beneath it, and answers an admission with
+// a slot to spare and no approval rule, so a run the child opens takes a slot of its own at once and
+// its first step waits for no approval.
 func liveTreeWithDoneChild(t *testing.T, pool *pgxpool.Pool) *Admission {
 	t.Helper()
-	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	admission := quietWithoutApproval(t, 2)
 	seedSlottedInPhase(t, pool, testProject, pathsRoot, "A", phase.Implementing, nil)
 	seedDesign(t, pool, pathsRoot, reviewedAt)
 	parent := pathsRoot

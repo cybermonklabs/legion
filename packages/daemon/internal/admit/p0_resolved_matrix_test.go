@@ -924,7 +924,7 @@ func TestAMissingResolvedPriorityReplacesAKnownOne(t *testing.T) {
 // member as a P0 holder, which gives the cap's one slot to the root below P0 that waits.
 func TestAnEqualSequenceTodoEchoOfARunningMemberRefreshesItsPriorityAndKeepsItsStatus(t *testing.T) {
 	t.Parallel()
-	const root, member = "LEGION-A", "LEGION-A1"
+	const root, member = "LEGION-30", "LEGION-31"
 	for _, tc := range []struct {
 		name     string
 		before   record.Priority
@@ -1216,7 +1216,7 @@ func TestTheOrderWithinABandIsKeptForExplicitAndInheritedP0(t *testing.T) {
 // priority: no clause of either part of the line names the root.
 func TestTheReasonNamesPriorityFromForAMemberUnderAnotherRoot(t *testing.T) {
 	t.Parallel()
-	const root, starting, returning = "LEGION-A", "LEGION-77", "LEGION-78"
+	const root, starting, returning = "LEGION-30", "LEGION-77", "LEGION-78"
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	p0Holder(t, pool, "LEGION-1", "A", record.P1)

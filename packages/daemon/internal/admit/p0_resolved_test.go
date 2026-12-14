@@ -207,14 +207,14 @@ func TestWithNoResolvedPriorityOnlyAnIssuesOwnP0StartsIt(t *testing.T) {
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	p0Holder(t, pool, "LEGION-1", "A", record.P1)
-	p0Tree(t, pool, "LEGION-A", "B", record.P0, true)
-	p0Member(t, pool, "LEGION-A", "LEGION-A1", "B1", phase.Admitted, "todo", record.NoPriority)
+	p0Tree(t, pool, "LEGION-30", "B", record.P0, true)
+	p0Member(t, pool, "LEGION-30", "LEGION-31", "B1", phase.Admitted, "todo", record.NoPriority)
 	p0Queued(t, pool, "LEGION-9", "C", record.P0, nil)
 
 	tick(t, pool, admission, "tick")
 
-	if holdsSlot(t, pool, "LEGION-A1") {
-		t.Fatal("LEGION-A1, with no priority of its own and no resolved_priority, holds a slot under its P0 tree root: a Legion tree fallback made it P0")
+	if holdsSlot(t, pool, "LEGION-31") {
+		t.Fatal("LEGION-31, with no priority of its own and no resolved_priority, holds a slot under its P0 tree root: a Legion tree fallback made it P0")
 	}
 	if !holdsSlot(t, pool, "LEGION-9") {
 		t.Fatal("LEGION-9, at its own P0 with no resolved_priority, holds no slot: an older Dispatch's explicit P0 no longer starts outside the cap")

@@ -207,14 +207,13 @@ func TestARootReadmittedFromTheBacklogHoldsNoStart(t *testing.T) {
 // R11's root that the controller moved to the backlog while it waited on its children: the
 // controller sets it back to todo once an open child stands under it, an action outside this
 // package. From that todo the daemon's half follows: the root waits in the admission line at todo
-// for a slot, as any re-admitted root does,
-// and holds that slot only until its design gate opens and its first phase waits on its open
-// child. The cap's one slot is another tree's issue's when the todo is applied, so the re-admitted
-// root stands in the line holding none; once that issue leaves the workflow the next pass admits
-// the root to the slot it frees; its architect registers the design gate and the person approves
-// it, and with the child still open the root starts no phase, gives the slot back and stands in
-// admission.blocked with its child.
-func TestARootSetBackToTodoFromTheBacklogWaitsInTheLineAndHoldsItsSlotUntilItsGateOpens(t *testing.T) {
+// for a slot, as any re-admitted root does, and holds that slot only until its architect gives its
+// plan and its first phase waits on its open child. The cap's one slot is another tree's issue's
+// when the todo is applied, so the re-admitted root stands in the line holding none; once that
+// issue leaves the workflow the next pass admits the root to the slot it frees; its architect gives
+// the plan, which completes its design, and with the child still open the root starts no phase,
+// gives the slot back and stands in admission.blocked with its child.
+func TestARootSetBackToTodoFromTheBacklogWaitsInTheLineAndHoldsItsSlotUntilItGivesItsPlan(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
@@ -252,13 +251,11 @@ func TestARootSetBackToTodoFromTheBacklogWaitsInTheLineAndHoldsItsSlotUntilItsGa
 	}
 	assertWaiting(t, pool, nil)
 
-	// Its architect registers the design gate and the person approves it. The child is open, so the
-	// root starts no phase and gives the slot back.
-	seedApproval(t, pool, record.DesignApproval{Issue: spParent, ArtifactID: "artifact-300"})
-	applyFact(t, pool, admission, "gate-approved", intake.DispatchArtifact{Key: spParent, ArtifactID: "artifact-300",
-		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}, Actor: alice})
+	// Its architect gives the plan. The child is open, so the root starts no phase and gives the
+	// slot back.
+	givePlan(t, pool, admission, "plan-given", spParent)
 	if root := issue(t, pool, spParent); root.Phase != phase.Admitted || holdsSlot(t, pool, spParent) {
-		t.Fatalf("the root at its gate's opening = phase %s, holding a slot %t; want admitted holding none while %s is open",
+		t.Fatalf("the root once its plan is given = phase %s, holding a slot %t; want admitted holding none while %s is open",
 			root.Phase, holdsSlot(t, pool, spParent), spChild)
 	}
 	if want := []record.BlockedIssue{{Issue: spParent, BlockedBy: []string{spChild}}}; !reflect.DeepEqual(blockedNow(t, pool, admission), want) {
@@ -304,7 +301,7 @@ func TestARestartBetweenTheMoveAndTheReturnChangesNothing(t *testing.T) {
 	seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer"}, 3, given, fixedNow.Add(-time.Hour))
 	seedMirrorChild(t, pool, spChild, "backlog", spParent)
 
-	spPass(t, pool, quiet(t, 2))
+	spPass(t, pool, quietWithoutApproval(t, 2))
 	moved := issue(t, pool, spParent)
 	if moved.Phase != phase.AwaitingChildren || moved.ChildrenWait == nil || moved.ChildrenWait.Task != given {
 		t.Fatalf("the parent after the move = phase %s, held start %+v; want awaiting_children holding implementing on %q", moved.Phase, moved.ChildrenWait, given)
@@ -312,7 +309,7 @@ func TestARestartBetweenTheMoveAndTheReturnChangesNothing(t *testing.T) {
 
 	// The restart: nothing of the first admission or its engine is used again, and the record is
 	// all the restarted one reads.
-	restarted := quiet(t, 2)
+	restarted := quietWithoutApproval(t, 2)
 	spPass(t, pool, restarted)
 	if again := issue(t, pool, spParent); again.Phase != phase.AwaitingChildren || !sameHeldStart(again.ChildrenWait, moved.ChildrenWait) ||
 		again.ChildrenWaitedAt == nil || !again.ChildrenWaitedAt.Equal(*moved.ChildrenWaitedAt) {

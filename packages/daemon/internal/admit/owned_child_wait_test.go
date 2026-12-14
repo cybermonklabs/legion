@@ -27,22 +27,22 @@ const owReason = "the admission pass stopped the implementer's implementing phas
 
 // owAdmission is an admission of one slot over testProject whose engine runs rule, which the pass
 // reads through it (workflow.Engine.SlotRule), as do the engine's table and the slot mark of each
-// start it writes: ruledAdmission over testProject, on the same fixed clock and the deployment's
-// single design step.
+// start it writes: ruledAdmission over testProject, on the same fixed clock, under a project that
+// requires no approval (config.DesignGateOff), so no implementation step waits for one.
 func owAdmission(t *testing.T, rule record.SlotRule) *Admission {
 	t.Helper()
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGate("").Steps(), Clock: func() time.Time { return fixedNow }, SlotRule: rule}, silent())
+		Steps: config.DesignGateOff.Steps(), Clock: func() time.Time { return fixedNow }, SlotRule: rule}, silent())
 	admission := New(record.NewStore(), engine, 1, testProject, silent())
 	admission.now = func() time.Time { return fixedNow }
 	return admission
 }
 
 // owSeedWaiting records spParent, a released parent of one task, waiting in awaiting_children with
-// no slot on its open Dispatch child spChild: version 1 of its owner's plan holds task a,
-// `implementer reviewer`, running at its implementer's step, whose start the wait holds (its owner,
-// named by its stored identity), and z, `tester`, needing a and merging, waiting. It answers the
-// wait as the store reads it.
+// no slot on its open Dispatch child spChild: version 1 of its owner's plan, which completes its
+// design, holds task a, `implementer reviewer`, running at its implementer's step, whose start the
+// wait holds (its owner, named by its stored identity), and z, `tester`, needing a and merging,
+// waiting. It answers the wait as the store reads it.
 func owSeedWaiting(t *testing.T, pool *pgxpool.Pool) record.ChildrenWait {
 	t.Helper()
 	ctx, records := context.Background(), record.NewStore()
@@ -73,10 +73,6 @@ func owSeedWaiting(t *testing.T, pool *pgxpool.Pool) record.ChildrenWait {
 			ChildrenWaitedAt: &waited}
 		if err := seedPut(ctx, tx, records, parent); err != nil {
 			t.Fatalf("seed %s waiting: %v", spParent, err)
-		}
-		// The root's design gate stands approved, as it stood when its task a first ran, so no step
-		if err := seedDesignIn(ctx, tx, t, spParent); err != nil {
-			t.Fatalf("give the plan of %s: %v", spParent, err)
 		}
 	})
 	seedLifecycle(t, pool, spParent)
