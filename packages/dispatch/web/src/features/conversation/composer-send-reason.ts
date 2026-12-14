@@ -33,7 +33,7 @@ function draftRefusal(
     return replacement.trim() === "" ? "Type the replacement text first." : undefined;
   }
   // A quote (`> ` lines, Quote reply's) is the words the reply answers, not the reader's own.
-  if (ownWords(body).trim() === "") {
+  if (ownWords(body) === "") {
     return kind === "ask" ? refusals.emptyQuestion : refusals.empty;
   }
   return kind === "comment"

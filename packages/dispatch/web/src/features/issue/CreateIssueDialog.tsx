@@ -129,7 +129,7 @@ export function CreateIssueDialog({
       mutation.mutate({
         project: selectedProject,
         title: trimmedTitle,
-        ...(spec.trim() === "" ? {} : { spec }),
+        ...(spec === "" ? {} : { spec }),
         ...(force ? { force } : {}),
       })
     );
