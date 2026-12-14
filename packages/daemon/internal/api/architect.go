@@ -2546,23 +2546,46 @@ func (s *server) owns(ctx context.Context, grant credential.Grant, recorded reco
 // openStep is the run of the step task of issue stands in at generation, or of the issue's latest
 // open run where task is "" (record.Store.OpenStep), read in one read-only transaction: what a
 // request about accepting, sign_off and request_backward_move, names on its fact, so the workflow
-// refuses it where another run of that run's task stands under the fact lock. A failed read is
-// answered 500 RECORD_UNAVAILABLE.
+// refuses it where another run of that run's task stands under the fact lock. Where task is "" and
+// runs of two or more tasks are open at generation (record.Store.OpenRuns), the latest of them is
+// a guess at the task the request is of, and the fence would hold that task's run rather than the
+// run of the task the act moves, so the request is refused 409 TASK_REQUIRED, naming those tasks,
+// before any fact. A failed read is answered 500 RECORD_UNAVAILABLE.
 func (s *server) openStep(w http.ResponseWriter, r *http.Request, issue string, generation uint64, task string) (record.StepEntry, bool) {
-	entry, err := func() (record.StepEntry, error) {
+	var entry record.StepEntry
+	var tasks []string
+	err := func() error {
 		if s.pool == nil || s.records == nil {
-			return record.StepEntry{}, errors.New("record dependencies are unavailable")
+			return errors.New("record dependencies are unavailable")
 		}
-		var entry record.StepEntry
-		err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		return store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			if task == "" {
+				runs, err := s.records.OpenRuns(ctx, tx, []string{issue})
+				if err != nil {
+					return err
+				}
+				for _, run := range runs {
+					if run.Ref.Generation() == generation {
+						tasks = append(tasks, run.Ref.Task().String())
+					}
+				}
+				slices.Sort(tasks)
+				if tasks = slices.Compact(tasks); len(tasks) > 1 {
+					return nil
+				}
+			}
 			var err error
 			entry, err = s.records.OpenStep(ctx, tx, issue, generation, task)
 			return err
 		})
-		return entry, err
 	}()
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the step the issue stands in")
+		return record.StepEntry{}, false
+	}
+	if len(tasks) > 1 {
+		s.writeFailure(w, r, http.StatusConflict, "TASK_REQUIRED", fmt.Sprintf("tasks %s of %s each run a step: name the task with task.",
+			strings.Join(tasks, ", "), issue))
 		return record.StepEntry{}, false
 	}
 	return entry, true

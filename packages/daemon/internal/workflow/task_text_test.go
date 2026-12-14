@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -268,11 +269,16 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 	for _, tc := range []struct {
 		name, key string
 		// steps are the words of the one task a of the plan the issue's owner gave (seedStepsPlan),
-		// whose start the opened gate's transition makes (move).
+		// whose start the opened gate's transition makes (move); none for an issue whose owner gave
+		// none, which starts as admission starts it (firstStep, Engine.StartFirstPhase): its first
+		// step writes the one task default on the project's default steps (defaultRows), and its
+		// start gives that task its branch (startReady, startTaskCopy) before it composes the task.
 		steps []string
 		// assigned is whether the task's first start gave it its branch (record.Store.AssignTaskBranch).
 		assigned bool
-		// role is the worker the opened gate starts, and opening its task after the working copy line.
+		// role is the worker the first start starts, and opening its task after the working copy
+		// line: empty where the case reads the working copy line alone, not the words Legion's
+		// default task opens with.
 		role    claim.Role
 		opening string
 	}{
@@ -280,12 +286,15 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 			"Continue root. Issue: LEGION-208. Phase: implementing. Task: a. Step 1 of 2: implementer."},
 		{"the row holds none", "LEGION-208", steps, false, claim.RoleImplementer,
 			"Continue root. Issue: LEGION-208. Phase: implementing. Task: a. Step 1 of 2: implementer."},
+		{"the default task holds legion/LEGION-300", "LEGION-300", nil, false, claim.RolePlanner, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := textEngine()
 			root := stepRootOf(t, pool, tc.key, phase.Admitted)
-			seedStepsPlan(t, pool, root.Key, root.Generation, tc.steps...)
+			if tc.steps != nil {
+				seedStepsPlan(t, pool, root.Key, root.Generation, tc.steps...)
+			}
 			if tc.assigned {
 				var branch string
 				seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -298,7 +307,14 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 				}
 			}
 
-			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			if tc.steps != nil {
+				move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			} else {
+				firstStep(t, pool, engine, root.Key)
+				if task := planStandingOf(t, pool, engine, root.Key, root.Generation).task(t); task.Branch != claim.IssueBranch(root.Key) {
+					t.Fatalf("the branch task %s took at its start = %q, want %s: the case's own premise, a start on the issue's own branch", task.Task, task.Branch, claim.IssueBranch(root.Key))
+				}
+			}
 			started := lastStart(t, pool, root.Key, tc.role)
 			hasPrefix(t, string(tc.role), started, "Working copy: branch "+claim.IssueBranch(root.Key)+", directory /work/"+root.Key+".\n"+tc.opening)
 			if sent := engine.WorkingCopyAtSend(started, root.Key, ghrepo.MustParse(root.Repo)); sent != started {
@@ -415,6 +431,60 @@ func TestATaskNamesTheNewReportOfAStepThatRanAgain(t *testing.T) {
 	})
 }
 
+// Each earlier report is the row of its own task and step: the reviewer of task a, at a start and a
+// resume, names task a's two checker steps once each, and neither task b's newer checker report nor a
+// checker row of no step. A report is left out of a start only where that start's own standing names
+// it (Standing.reports): task a's linter fails at step 3 and returns the task to step 2, and the
+// returned start, whose standing names the reports before step 2 alone, still names the linter's
+// report.
+func TestEarlierDeploymentReportsKeepTheirTaskAndStep(t *testing.T) {
+	t.Parallel()
+	issue := record.Issue{Key: "LEGION-208", Title: "root", Phase: phase.Reviewing,
+		Running: []record.RunningStep{
+			{Task: "b", Place: stepPlace(3), Role: claim.RoleReviewer, Phase: phase.Reviewing},
+			{Task: "a", Place: stepPlace(3), Role: claim.RoleReviewer, Phase: phase.Reviewing},
+		}}
+	steps := []record.PlanStep{
+		{Task: "a", Position: 1, Role: "checker", Type: plan.TypeTesting},
+		{Task: "a", Position: 2, Role: "checker", Type: plan.TypeTesting},
+		{Task: "a", Position: 3, Role: "reviewer", Type: plan.TypeReview},
+	}
+	w := Walk{Stored: true, Task: "a", Text: "Check both parts.", Steps: steps,
+		Line: []phase.Phase{phase.Step, phase.Step, phase.Reviewing}, State: record.TaskRunning, Place: stepPlace(3)}
+	rows := []record.PhaseRow{
+		{Role: "checker", StepTask: "b", StepPlace: 1, Entry: 40, Verdict: "fail", Summary: "Another task's report."},
+		{Role: "checker", StepTask: "a", StepPlace: 2, Entry: 30, Verdict: "pass", Summary: "The second check passed."},
+		{Role: "checker", StepTask: "a", StepPlace: 1, Entry: 20, Verdict: "pass", Summary: "The first check passed."},
+		{Role: "checker", Entry: 10, Verdict: "fail", Summary: "The legacy role report."},
+	}
+	at, err := standingText(issue, nil, w, rows, planTold{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, text string }{
+		{"start", task(issue, at, rows[1], "")},
+		{"resume", resumeText(issue, at)},
+	} {
+		for _, report := range []string{
+			" Step 1 (checker) reported: pass. The first check passed.",
+			" Step 2 (checker) reported: pass. The second check passed.",
+		} {
+			if count := strings.Count(tc.text, report); count != 1 {
+				t.Fatalf("the reviewer's %s carries report %q %d times, want once: %q", tc.name, report, count, tc.text)
+			}
+		}
+		lacks(t, "reviewer's "+tc.name, tc.text, "Another task's report.", "The legacy role report.", "reported: fail.")
+	}
+
+	returned := w
+	returned.Place = stepPlace(2)
+	failed := record.PhaseRow{Role: "linter", StepTask: "a", StepPlace: 3, Verdict: "fail", Summary: "The linter found a gap."}
+	report := startReport(issue, failed, priorReportsOf(returned))
+	if want := " Step 3 (linter) reported: fail. The linter found a gap."; strings.Count(report, want) != 1 {
+		t.Fatalf("the returned checker's report = %q, want it to name %q once: the standing of task a at step 2 names no later step's report", report, want)
+	}
+}
+
 // wordsPlan is textPlan of tasks, each task's steps as words gives them, as an owner writes them in
 // `steps` (plan.ParseSteps), each step of the type its role has among Legion's own roles
 // (planSteps on record.BuiltinDeployment.Roles).
@@ -443,67 +513,74 @@ func exampleTextPlan(t *testing.T) *record.StoredPlan {
 		textTask{id: "e", needs: []string{"d"}})
 }
 
-// startedFrom is the tasks lines name as the tasks whose work their step's task starts from, in the
-// order the lines name them, and whether they name the joined work of several: nil where the lines
-// name none. It reads the two forms of that sentence, the one of a task with one need and the one
-// of a task with several.
-func startedFrom(lines string) (tasks []string, joined bool) {
-	for _, form := range []struct {
-		opening, closing string
-		joined           bool
-	}{
-		{" This task starts from the joined work of tasks ", ".", true},
-		{" This task starts from the work of task ", ".", false},
-	} {
-		_, rest, ok := strings.Cut(lines, form.opening)
-		if !ok {
+// namesOtherTasks is the ids of the tasks of stored other than task that lines holds as whole
+// words, in the order lines first holds each, nil for none: the tasks a step's text names, read by
+// their ids and not by the sentence around them. task's own id is left out, since the text names
+// its own task (` Task: <id>.`, and its join branch where it has one).
+func namesOtherTasks(stored *record.StoredPlan, task, lines string) []string {
+	type found struct {
+		id string
+		at int
+	}
+	var held []found
+	for _, row := range stored.Tasks {
+		if row.Task == task {
 			continue
 		}
-		if named, _, ok := strings.Cut(rest, form.closing); ok {
-			return strings.Split(named, ", "), form.joined
+		if at := regexp.MustCompile(`\b` + regexp.QuoteMeta(row.Task) + `\b`).FindStringIndex(lines); at != nil {
+			held = append(held, found{id: row.Task, at: at[0]})
 		}
 	}
-	return nil, false
+	slices.SortFunc(held, func(a, b found) int { return a.at - b.at })
+	var ids []string
+	for _, f := range held {
+		ids = append(ids, f.id)
+	}
+	return ids
 }
 
-// The agent of the first step of a task that needs other tasks is told which tasks those are and
-// that its task starts from their work. Of the plan of exampleTextPlan,
-// d's first step names a and c, in the order d's block names them, and the joined work of the two;
-// e's and c's first steps each name their one need, and that task's work alone. d's second step
-// names no task, nor does the first step of a or of b, which need nothing. The first step of a plan
-// of one task names no task and no joined work either.
+// The agent of the first step of a task that needs other tasks is told which tasks those are. The
+// plan has exampleTextPlan's shape, with ids that are no English word and no key, so a task's id
+// in its text is a name of that task: alpha and bravo need nothing and run `implementer reviewer`,
+// charlie needs bravo, delta needs alpha and charlie, charlie and delta run `implementer:cd
+// reviewer:r`, and echo, which needs delta, runs `tester` alone. delta's first step names alpha
+// and charlie, in the order delta's block names them; echo's and charlie's first steps each name
+// their one need. delta's second step names no other task, nor does the first step of alpha or of
+// bravo, which need nothing, nor the first step of a plan of one task.
 //
 // The fault it catches is the agent of a first step told nothing of the tasks whose work its task
-// starts from, which then reads its working copy as the issue's work alone (its control:
-// standingText without the sentence, under which d's first step names no task).
+// starts from, which then reads its working copy as the issue's work alone (its control: startsFrom
+// answering "", under which delta's and echo's first steps name no task). charlie's first step
+// still names bravo under that control: an implementation step of a task with one need is told
+// to open its pull request against that need's branch (pullRequestBase, record.StoredPlan.BaseOf).
 func TestTheFirstStepOfATaskWithNeedsNamesThem(t *testing.T) {
 	t.Parallel()
-	stored := exampleTextPlan(t)
+	stored := wordsPlan(t, map[string]string{"alpha": "implementer reviewer", "bravo": "implementer reviewer",
+		"charlie": "implementer:cd reviewer:r", "delta": "implementer:cd reviewer:r", "echo": "tester"},
+		textTask{id: "alpha"}, textTask{id: "bravo"}, textTask{id: "charlie", needs: []string{"bravo"}},
+		textTask{id: "delta", needs: []string{"alpha", "charlie"}}, textTask{id: "echo", needs: []string{"delta"}})
 	for _, tc := range []struct {
-		task   string
-		place  int
-		named  []string
-		joined bool
+		task  string
+		place int
+		named []string
 	}{
-		{task: "d", place: 1, named: []string{"a", "c"}, joined: true},
-		{task: "e", place: 1, named: []string{"d"}},
-		{task: "c", place: 1, named: []string{"b"}},
-		{task: "d", place: 2},
-		{task: "a", place: 1},
-		{task: "b", place: 1},
+		{task: "delta", place: 1, named: []string{"alpha", "charlie"}},
+		{task: "echo", place: 1, named: []string{"delta"}},
+		{task: "charlie", place: 1, named: []string{"bravo"}},
+		{task: "delta", place: 2},
+		{task: "alpha", place: 1},
+		{task: "bravo", place: 1},
 	} {
 		lines := stepText(t, stored, tc.task, tc.place)
-		if named, joined := startedFrom(lines); !slices.Equal(named, tc.named) || joined != tc.joined {
-			t.Errorf("step %d of %s names the tasks %q as the work it starts from, their joined work %v; want %q, %v.\nIts task: %q",
-				tc.place, tc.task, named, joined, tc.named, tc.joined, lines)
+		if named := namesOtherTasks(stored, tc.task, lines); !slices.Equal(named, tc.named) {
+			t.Errorf("step %d of %s names the tasks %q; want %q.\nIts task: %q", tc.place, tc.task, named, tc.named, lines)
 		}
 	}
 
-	one := wordsPlan(t, map[string]string{"a": "implementer reviewer"}, textTask{id: "a"})
-	lines := stepText(t, one, "a", 1)
-	if named, joined := startedFrom(lines); named != nil || joined {
-		t.Errorf("the first step of a plan of one task names the tasks %q as the work it starts from, their joined work %v; want none.\nIts task: %q",
-			named, joined, lines)
+	one := wordsPlan(t, map[string]string{"alpha": "implementer reviewer"}, textTask{id: "alpha"})
+	lines := stepText(t, one, "alpha", 1)
+	if named := namesOtherTasks(one, "alpha", lines); named != nil {
+		t.Errorf("the first step of a plan of one task names the tasks %q; want none.\nIts task: %q", named, lines)
 	}
 }
 

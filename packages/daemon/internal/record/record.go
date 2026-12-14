@@ -3029,7 +3029,7 @@ type ProductionCheck struct {
 	LookIDLook     int
 	LookIDOpenedAt time.Time
 	// OpenedGeneration is the issue's generation when workflow.openCheck opened the check. It is
-	// the fallback where Generation is 0: workflow's checkGeneration reads Generation first and
+	// the fallback where Generation is 0: CheckGeneration reads Generation first and
 	// this field only for a check with none, so after a hand-over that carried the run it still
 	// names the run the check opened in. It is zero for a check an older binary opened or wrote,
 	// until RepairOpenChecks gives an open check one; a closed check of that binary keeps zero.

@@ -765,11 +765,13 @@ test("retry_or_escalate takes a reason", async () => {
   });
   expect(calls).toHaveLength(before);
 });
-// The owner-acts-task contract entry: where two or more tasks of the issue's plan stand at the act
-// a call answers, the architect names the task with `task`: sign_off's and request_backward_move's
-// task at accepting, and retry_or_escalate's held task. The tool carries it to the daemon as given,
-// a call that names none carries no key at all, so the one task at the act is the daemon's to read,
-// and a blank one is refused before the grant is minted.
+// The owner-acts-task contract entry: the architect names the task with `task` where two or more
+// tasks of the issue's plan stand at the act a call answers (sign_off's and request_backward_move's
+// task at accepting, retry_or_escalate's held task), and for sign_off and request_backward_move
+// also where two or more tasks of the issue each have a step that started and has not ended (entry
+// 20261214162916). The tool carries it to the daemon as given, a call that names none carries no
+// key at all, so the one task at the act is the daemon's to read, and a blank one is refused before
+// the grant is minted.
 test("sign_off, retry_or_escalate and request_backward_move send the task they name", async () => {
   const { calls, daemon } = recordingDaemon({});
   const run = async (parameters: Record<string, unknown>) =>

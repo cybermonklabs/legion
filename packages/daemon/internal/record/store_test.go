@@ -64,7 +64,7 @@ func TestPutStandingRefusesAMissingRepositoryAndMovesNoRecordedOne(t *testing.T)
 			tc.change(&issue)
 			err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error { return recordtest.WriteIssue(ctx, tx, records, issue) })
 			if err == nil || err.Error() != tc.want {
-				t.Fatalf("PutIssue = %v, want %q", err, tc.want)
+				t.Fatalf("PutStanding = %v, want %q", err, tc.want)
 			}
 		})
 	}
@@ -83,7 +83,7 @@ func TestPutStandingRefusesAMissingRepositoryAndMovesNoRecordedOne(t *testing.T)
 			moved := recorded
 			tc.change(&moved)
 			if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error { return recordtest.WriteIssue(ctx, tx, records, moved) }); err != nil {
-				t.Fatalf("PutIssue carrying %s = %v, want it recorded: no write of an issue is refused for its repository", tc.name, err)
+				t.Fatalf("PutStanding carrying %s = %v, want it recorded: no write of an issue is refused for its repository", tc.name, err)
 			}
 		})
 	}
@@ -710,7 +710,7 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		if !gotWait.Entered.Equal(wait.Entered) || len(gotWait.Withdrawn) != len(wait.Withdrawn) ||
 			gotWait.Withdrawn[0].ID != wait.Withdrawn[0].ID || gotWait.Withdrawn[0].Text != wait.Withdrawn[0].Text ||
 			gotWait.Withdrawn[0].Reason != wait.Withdrawn[0].Reason || !gotWait.Withdrawn[0].At.Equal(wait.Withdrawn[0].At) {
-			t.Fatalf("the stored wait = %+v, want %+v: close_wait reads back the object PutIssue wrote", gotWait, wait)
+			t.Fatalf("the stored wait = %+v, want %+v: close_wait reads back the object PutStanding wrote", gotWait, wait)
 		}
 		if !reflect.DeepEqual(written(t, gotIssue), &want) {
 			t.Fatalf("issue = %#v, want %#v", gotIssue, want)
@@ -3718,7 +3718,7 @@ func TestEveryClearKeepsTheMergeSnapshot(t *testing.T) {
 			return err
 		}},
 		{"ClearChangeGeneration", func(tx pgx.Tx) error { return records.ClearChangeGeneration(ctx, tx, issue.Key, issue.Generation) }},
-		{"a PutIssue of a whole new record", func(tx pgx.Tx) error {
+		{"a PutStanding of a whole new record", func(tx pgx.Tx) error {
 			fresh := issueFixture(issue.Key)
 			fresh.Parent, fresh.Generation, fresh.Phase, fresh.Status = nil, 9, "admitted", "todo"
 			return recordtest.WriteIssue(ctx, tx, records, fresh)
@@ -4230,7 +4230,7 @@ func TestTheConfirmationIsUsedOnce(t *testing.T) {
 		kept        bool
 	}{
 		{name: "no write between", kept: true},
-		{name: "a PutIssue of its whole record", kept: true, write: func(tx pgx.Tx, issue Issue) error {
+		{name: "a PutStanding of its whole record", kept: true, write: func(tx pgx.Tx, issue Issue) error {
 			issue.Rank = "00099U"
 			return recordtest.WriteIssue(ctx, tx, records, issue)
 		}},

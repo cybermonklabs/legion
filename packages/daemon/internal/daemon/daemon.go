@@ -725,7 +725,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// The workflow reads the machines' clock (overrides.clock, the wall clock in production), so a
 	// test clock moves the engine's deadlines and the idle, wake and stuck passes with the
 	// machines.
-	// The workflow and supervision share the reader of the issue's plan roles and their Apps.
+	// Supervision reads the issue's plan roles and their Apps through these readers.
 	planRole := planRoleOf(st)
 	claimApps := roleApps(plan.deploymentApps, planRole)
 	workflow, err := openWorkflow(ctx, cfg, st, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, o.release, plan.clock.Now, o.experimentSource, o.appCalls, plan.paneActs)
@@ -3066,9 +3066,8 @@ func shimAddress(bound, advertiseHost string) (string, error) {
 	return "tcp://" + net.JoinHostPort(advertiseHost, port), nil
 }
 
-// waitingWakes is every wake this daemon's machines hold, as each machine last published itself,
-// which the state names beside the catch-ups waiting on their rows (api.WakesWaitingOf,
-// source.wakes): the published view rather than the claim, so the read never waits on a decision
+// waitingWakes is every wake this daemon's machines hold, as each machine last published itself
+// (source.wakes): the published view rather than the claim, so the read never waits on a decision
 // in flight — a Sandbox relaunch holds its machine for as long as the runtime waits out its pods,
 // and with many claims one is nearly always relaunching — exactly as the operator's claim listing
 // and the capability report read their claims. Only the wakes are taken, and nothing is allocated
@@ -3090,16 +3089,15 @@ func (s *supervision) waitingWakes() []supervise.WaitingWake {
 
 // openSupervision reads the claims the store holds and their sessions' capability reports, takes
 // the worker stream, and builds the runtime over it, for supervision's lifetime, with the
-// workflow's App tokens (nil without a workflow), the boot's one reader of a claim's App
-// (claimApps, which run builds once and hands the workflow too) and the reader of a role of a plan
-// it is built over (planRole): every step of supervision that can refuse, so a daemon that
+// workflow's App tokens (nil without a workflow), the boot's reader of a claim's App
+// (claimApps) and the reader of a role of a plan it is built over (planRole): every step of
+// supervision that can refuse, so a daemon that
 // cannot supervise refuses before it is ready: before a daemon without the workflow records its
 // boot, and after one with it did, which then stamps that boot (Run).
 //
-// pacer is the daemon's one wake pacer (run builds it, then shares it with the workflow):
-// the two queues every paced launch takes a place in, and nil while the operator
-// paces nothing, which is the gate's reading
-// of the pacing off (supervise's reserveWake). interval is that limiter's Interval, and it must
+// pacer is the daemon's one wake pacer (run builds it): the two queues every paced launch takes a
+// place in, and nil while the operator paces nothing, which is the gate's reading of the pacing
+// off (supervise's reserveWake). interval is that limiter's Interval, and it must
 // come from the same limiter: the gate reads how late a place the boot took may run at once by it
 // (supervise.WakePace). The rate and the burst go with them for the line every wake writes, never
 // for that decision.
@@ -3177,6 +3175,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		ReviewHead:              p.reviewHead,
 		Secrets:                 p.secretsEnroller,
 		Registrar:               p.secretsRegistrar,
+		ControllerOnlyExchange:  cfg.ControllerOnlyExchange,
 		StepStands:              p.stepStands,
 		WaitHolds:               p.waitHolds,
 		WaitTaskCurrent:         p.waitTaskCurrent,

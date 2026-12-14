@@ -399,7 +399,7 @@ func TestAnIssueWriteQueuesOneStateEventNamingEachFieldItMoved(t *testing.T) {
 		assertMoved(t, issue.Key, r.commit(t, issue.Key, func(ctx context.Context, tx pgx.Tx) {
 			err := recordtest.WriteIssue(ctx, tx, r.records, refused)
 			if err == nil || !strings.Contains(err.Error(), "GitHub's spelling acme/gadgets names another repository than acme/widgets") {
-				t.Fatalf("the write of %s naming GitHub's spelling of another repository = %v, want it refused by PutIssue's checks: the test's premise", issue.Key, err)
+				t.Fatalf("the write of %s naming GitHub's spelling of another repository = %v, want it refused by PutStanding's checks: the test's premise", issue.Key, err)
 			}
 		}))
 	})

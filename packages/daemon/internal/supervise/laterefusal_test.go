@@ -165,8 +165,9 @@ func TestAReplayedCopyOfAnAnsweredRefusalChargesNothing(t *testing.T) {
 // prompt's acknowledgement, a turn already running when the prompt lands, or a restart whose ask
 // finds a turn running. When the replayed refusal of that prompt then arrives, it says the prompt
 // never ran, so the confirmation was the other turn's: the task goes back unread, charged nothing,
-// and is sent again when that turn ends - never retired as served by it. A confirmed delivery is
-// never being re-sent, so this is not the re-send the replayed-refusal fence protects.
+// and is sent again when that turn ends - never retired as served by it, and that turn's end line
+// names no delivery (disownTurn). A confirmed delivery is never being re-sent, so this is not the
+// re-send the replayed-refusal fence protects.
 func TestAReplayedRefusalTakesBackATaskAForeignTurnConfirmed(t *testing.T) {
 	const busy = "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."
 	for _, tc := range []struct {
@@ -232,6 +233,7 @@ func TestAReplayedRefusalTakesBackATaskAForeignTurnConfirmed(t *testing.T) {
 			}
 			conn.SetStreaming(false)
 			h.must(StreamTurnEnd{Claim: testToken})
+			wantTurnLine(t, h, endedLine, h.generation(), "")
 
 			if c := h.claim(); c.Pending == nil || c.ServingGeneration != 0 || c.Budgets != charged {
 				t.Fatalf("after the foreign turn: pending %+v serving %d budgets %+v, want the task kept, no run served, nothing charged",

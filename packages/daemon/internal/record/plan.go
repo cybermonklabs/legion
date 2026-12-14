@@ -324,6 +324,9 @@ type PlanTask struct {
 // it waits for its join or its agent (KeepWaitedStart). The later start raises the entry and sends
 // that same work. StepWaitFrom and StartMovedBack become RunEntry.From and RunEntry.MovedBack.
 // StartReport is the preceding step's report; a legacy report can also hold its pull-request text.
+// After a step of a role the deployment defines whose verdict and summary the standing names
+// (workflow's deploymentReportInStanding), it keeps only that step's commit, and a task composed
+// from it reads the verdict and summary in the standing it is composed with.
 // StartReason is the start's reason, a move back's or a restart's (store migration
 // 20261204000200_step_wait); and StartTask is a task the start tells as written in place of one
 // composed, the task the return out of awaiting_children hands its start. StartPull keeps the
@@ -854,9 +857,10 @@ func (p *StoredPlan) StoppedRole(task string) (claim.Role, bool) {
 }
 
 // PutPlan stores version v of the plan of v.Issue at v.Generation, with the tasks it gives and the
-// steps of those tasks, and records which tasks v added. Invalid identities and duplicate versions
-// are refused before writing. Existing tasks keep their runtime state, including unknown-origin
-// holds. Each step stores the name NameAgents assigned, and KeyNames retains its key's identity.
+// steps of those tasks, and records which tasks v added. Invalid identities, a step of role
+// architect and duplicate versions are refused before writing. Existing tasks keep their runtime
+// state, including unknown-origin holds. Each step stores the name NameAgents assigned, and
+// KeyNames retains its key's identity.
 func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks []PlanTask, steps []PlanStep) error {
 	describe := fmt.Sprintf("put version %d of the plan of %s at generation %d", v.Version, v.Issue, v.Generation)
 	given := make([]string, 0, len(tasks))
@@ -872,6 +876,13 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 		}
 		if !slices.Contains(given, step.Task) {
 			return fmt.Errorf("%s: step %d names task %s, which the version does not give", describe, step.Position, step.Task)
+		}
+		// plan.Validate refuses this role before any caller gets here. The check is kept at the
+		// writer because stepRolePhasesSQL reads architect, the role of the owner's acceptance
+		// run, as accepting where plan.RunsAs reads it as step, and plan_steps_role_check holds a
+		// role only to its grammar.
+		if step.Role == string(claim.RoleArchitect) {
+			return fmt.Errorf("%s: step %d of task %s names the role %s, which no plan step takes", describe, step.Position, step.Task, step.Role)
 		}
 	}
 	added := v.Added
