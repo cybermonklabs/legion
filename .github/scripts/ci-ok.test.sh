@@ -241,7 +241,7 @@ from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 from ci_ok_classes import pull_request_held_back
 root = Path(sys.argv[1]).parent.parent
-units = {"embedder": [1], "multiprocess": [1]} if sys.argv[3] == "both" else {sys.argv[3]: [1]}
+units = {"embedder": [1], "shard": [1]} if sys.argv[3] == "both" else {sys.argv[3]: [1]}
 outputs = {"dispatch_browser": "true", "dispatch_browser_pr": "false", "planner_failed": "false",
            "bazel_units": json.dumps({"dispatch-browser": units})}
 result = pull_request_held_back(root, {"event_name": sys.argv[2]}, outputs)
@@ -253,7 +253,7 @@ browser_pr=$(browser_placement pull_request)
 run_ci_ok "$(needs success "$browser_pr" success dispatch-browser=skipped dispatch-browser-pr=skipped)" pull_request
 check "PR passes with only held browser jobs" "$(is "$status" 0)"
 check "PR reports the held embedder" "$(contains "$out" 'not run at this head: dispatch-browser / embedder')"
-check "PR reports the held multiprocess" "$(contains "$out" 'not run at this head: dispatch-browser / multiprocess')"
+check "PR reports the held shard" "$(contains "$out" 'not run at this head: dispatch-browser / shard')"
 for event in merge_group workflow_dispatch; do
   browser_group=$(browser_placement "$event")
   run_ci_ok "$(needs success "$browser_group" success dispatch-browser=success dispatch-browser-pr=skipped)" "$event"
@@ -261,13 +261,13 @@ for event in merge_group workflow_dispatch; do
   run_ci_ok "$(needs success "$browser_group" success dispatch-browser=failure dispatch-browser-pr=skipped)" "$event"
   check "$event fails when the browser caller fails" "$(is "$status" 1)"
 done
-for unit in alone visual; do
+for unit in alone visual multiprocess; do
   for event in pull_request merge_group workflow_dispatch; do
     projection=$(browser_placement "$event" "$unit")
     check "$event: selected $unit keeps the caller" "$(is "$(jq -r .dispatch_browser <<<"$projection")" true)"
   done
 done
-for unit in shard embedder multiprocess; do
+for unit in shard embedder; do
   projection=$(browser_placement pull_request "$unit")
   check "PR: only $unit is held" "$(is "$(jq -r .dispatch_browser <<<"$projection")" false)"
   check "PR: the projection names $unit" \

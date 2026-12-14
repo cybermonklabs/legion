@@ -243,7 +243,7 @@ jobs:
 
   # why: .github/ci-notes/dispatch-browser.md#multiprocess-rows
   multiprocess:
-    if: (inputs.job != 'dispatch-browser' || github.event_name != 'pull_request') && inputs.lane == 'full' && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['multiprocess'] != null)
+    if: inputs.lane == 'full' && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['multiprocess'] != null)
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#multiprocess-budget
     timeout-minutes: 33 # 2 + 3 + 4 + 10 min plus 279 + 120 + 32 + 32 + 296 s = 31 min 39 s.

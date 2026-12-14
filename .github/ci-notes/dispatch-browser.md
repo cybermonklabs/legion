@@ -14,7 +14,7 @@ first sections below.
 Every browser job of the Dispatch suite is in one place.
 ci.yaml calls it from two jobs, each with a literal lane: dispatch-browser-pr with the pull-request lane on a pull request, and dispatch-browser with the full lane.
 The nightly workflow calls it with the full lane, under the job id dispatch-browser.
-On a pull request the full lane holds back its shards, two-process job and embedder; its alone and visual jobs run when selected.
+On a pull request the full lane holds back its shards and embedder; its alone, two-process and visual jobs run when selected.
 Each caller passes its own id as `job`, which GitHub puts before every job name of this file (`dispatch-browser-pr / shard-share (1)`) and which starts every artifact name, so two callers of one run share no artifact.
 The jobs that run rows take the Go programs their stacks run and the dashboard they serve from Bazel, all but ask-card, which builds its own ([what the legs take from Bazel](#what-the-legs-take-from-bazel)).
 The rows run on the admitted shards, the three `-alone` projects, the `chromium-bus` project, and the two-process, fake-embedder, ask-card and visual jobs.

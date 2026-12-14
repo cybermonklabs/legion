@@ -8,7 +8,6 @@
   "pi-legion": null,
   "dispatch-browser": {
     "shard": null,
-    "multiprocess": null,
     "embedder": null
   },
   "envoy-infra-go": null,

@@ -782,7 +782,7 @@ class BrowserProducerAdmission(unittest.TestCase):
             self.assertEqual(self.admitted(self.document, self.context(lane, direct=True)), expected)
 
     def test_catching_jobs_remain_admitted_on_pull_requests_and_groups(self):
-        for unit in ("alone", "visual"):
+        for unit in ("alone", "visual", "multiprocess"):
             for event in ("pull_request", "merge_group", "workflow_dispatch"):
                 with self.subTest(unit=unit, event=event):
                     context = self.context("full", unit, event=event)
@@ -794,7 +794,7 @@ class BrowserProducerAdmission(unittest.TestCase):
             self.assertNotIn(unit, self.admitted(broken, self.context("full", unit, event="pull_request")))
 
     def test_redundant_full_jobs_wait_for_group_events(self):
-        for unit in ("embedder", "multiprocess"):
+        for unit in ("embedder",):
             with self.subTest(unit=unit):
                 pr = self.context("full", unit, event="pull_request")
                 self.assertNotIn(unit, self.admitted(self.document, pr))
