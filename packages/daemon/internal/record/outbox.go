@@ -1338,11 +1338,14 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // any defect. No earlier release decodes the kind, so block A of the done-by-checks migration
 // deletes its unsent rows.
 //
-// A merge-unread notice names a closed issue whose request for new work waits because the
-// record holds no proof of its merge and the merge read found no candidate that answers
-// (MergeUnreadNotice, workflow's tellMergeUnread). It names the issue, its generation and what the
-// read waits on. A person ends the wait by a link or by a confirmation, and the controller asks
-// one. It is written once when the read ends so, and once each UTC day after while the request
+// A merge-unread notice names a closed issue whose request for new work waits because the merge
+// read could not tell whether its work merged (MergeUnreadNotice, workflow's tellMergeUnread): the
+// record holds no proof of its merge and the read found no candidate that answers, or the record
+// knows a merge without its base or its final head and the read of that pull request did not
+// confirm it, or a stage of the read failed three times. It names the issue and what the read waits
+// on, and, for a merge the record knows without its base or its final head, that pull request and
+// what the record lacks. A person ends the wait by a link or by a confirmation, and the controller
+// asks one. It is written once when the read ends so, and once each UTC day after while the request
 // stands (MergeRead.ToldAt). No earlier release decodes the kind, so the way back of migration
 // 20261207090000_request_asker deletes its unsent rows, as the way back of 20261201223438 does.
 //

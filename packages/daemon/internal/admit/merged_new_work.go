@@ -63,9 +63,9 @@ func (a *Admission) readmitOrphan(ctx context.Context, tx pgx.Tx, stored record.
 
 // requestOn is the request observation brings to stored at admission's hand-over and orphan doors
 // (workflow.RequestOf). Where the record already took stored's todo, its door may have kept the
-// request then (strandedRequest, workflow's KeepRequest), so this request reaches a todo the record
-// took (workflow.Request.Recorded), and the change carries the kept row with who asked rather than
-// a second request beside it.
+// request then (strandedRequest, workflow's KeepRequest), or queued a merge read that holds it, so
+// this request reaches a todo the record took (workflow.Request.Recorded), and the change carries
+// the kept row, or the read's request, with who asked rather than a second request beside it.
 func requestOn(stored record.Issue, observation intake.DispatchIssue) workflow.Request {
 	request := workflow.RequestOf(observation)
 	request.Recorded = stored.Status == "todo"

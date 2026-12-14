@@ -1144,6 +1144,74 @@ func TestOnlyAPersonCanConfirmNeverMergedWork(t *testing.T) {
 	})
 }
 
+// A closed child whose one evidence of its merge is a production check of #11, which holds no base
+// and no final head (ANSWERED, its metadata missing), waits on a todo for one read of #11. Where
+// GitHub cannot confirm that merge, the outbox's executor ends the read unread (a 404, or #11 names
+// another issue), and the controller is told which pull request lacks what. A person's backlog in
+// Dispatch, then a todo, confirms that the work never merged, and the child runs again as today,
+// once, as v-merge-unread requires. A controller's backlog confirms nothing: the record keeps the
+// child closed, and its next todo waits for the read again. Without the rule (workflow's
+// unconfirmedMerge, and RouteRequest's take of a confirmation on such a merge), a backlog of any
+// actor leaves the record as today, and the person's todo waits again.
+func TestAPersonConfirmsAMergeItsReadCannotConfirm(t *testing.T) {
+	t.Parallel()
+	waitsUnread := func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+		t.Helper()
+		mnwClosedChild(t, pool, false)
+		mnwOutcome{name: "an earlier check recorded", outcome: record.CheckRecorded}.seed(t, pool, mnwChild, mnwRoot, 1)
+		inTx(t, pool, func(tx pgx.Tx) {
+			history, err := record.NewStore().MergeHistoryOf(context.Background(), tx, mnwChild)
+			if err != nil || history.Class != record.MergeHistoryAnswered || !history.MissingMetadata {
+				t.Fatalf("the merge history of %s = %+v, %v, want ANSWERED by its check alone, with no base and no final head", mnwChild, history, err)
+			}
+		})
+		mnwMoves(t, pool, admission, mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+1, "controller"))
+		mnwWaits(t, pool, mnwChild, 1, claim.RoleController)
+		// The executor's end of a read that could not confirm #11 (nextMergeRequest).
+		if _, err := pool.Exec(context.Background(), `update outbox set payload = jsonb_set(payload, '{progress}',
+			'{"stage": "candidates", "state": "unread", "metadataReads": 1, "candidates": [{"repo": "acme/widgets", "number": 11,
+			"source": "production", "answer": {"merged": false, "names": false}}]}'::jsonb) where issue = $1 and kind = 'merge_read'`, mnwChild); err != nil {
+			t.Fatalf("end the merge read of %s unread: %v", mnwChild, err)
+		}
+		mnwUnread(t, pool, admission, mnwChild, 1, 1)
+	}
+
+	t.Run("the controller is told which pull request lacks what", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 4)
+		waitsUnread(t, pool, admission)
+		var reasons []string
+		for _, effect := range effects(t, pool) {
+			if notice, ok := effect.payload.(record.ControllerNotice); ok && effect.issue == mnwChild && notice.Kind == record.MergeUnreadNotice {
+				reasons = append(reasons, notice.Reason)
+			}
+		}
+		if len(reasons) != 1 || !strings.Contains(reasons[0], "acme/widgets#11") || !strings.Contains(reasons[0], "lacks its base and final head") {
+			t.Fatalf("the merge-unread notices of %s = %q, want one that names acme/widgets#11 and the base and final head its record lacks", mnwChild, reasons)
+		}
+	})
+
+	t.Run("a person's backlog, then todo, runs it again as today", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 4)
+		waitsUnread(t, pool, admission)
+		mnwMoves(t, pool, admission, mnwMove(mnwChild, mnwRoot, "backlog", mnwSeq+2, "person"), mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+3, "person"))
+		mnwRerun(t, pool, mnwChild, 2)
+	})
+
+	t.Run("a controller's backlog confirms nothing", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 4)
+		waitsUnread(t, pool, admission)
+		mnwMoves(t, pool, admission, mnwMove(mnwChild, mnwRoot, "backlog", mnwSeq+2, "controller"))
+		if got := issue(t, pool, mnwChild); got.Status != record.DoneStatus {
+			t.Fatalf("%s's record status after the controller's backlog = %s, want done: no person confirmed anything", mnwChild, got.Status)
+		}
+		mnwMoves(t, pool, admission, mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+3, "controller"))
+		mnwWaits(t, pool, mnwChild, 1, claim.RoleController)
+	})
+}
+
 // Without positive evidence of its merge, no repository fact decides that a closed issue's work
 // never merged: an issue whose GitHub spelling differs from the repository its record and its merge
 // history name, one whose record names another repository than Dispatch resolves it to, and one
@@ -1518,6 +1586,55 @@ func TestAStrandedChildsChangeCarriesTheRequestItsDoorTook(t *testing.T) {
 
 		mnwStarted(t, pool, mnwChild, 2, mnwRoot, new(mnwRoot), claim.RoleController)
 	})
+}
+
+// A stranded child's controller request that waits for its merge read keeps its asker where the
+// record learns the merge outside the read: a late GitHub merge event writes the child's pull
+// request row merged, which ends no merge_read row, and the root's promotion then reaches the
+// child's todo with the request its record shows (workflow.RecordedRequest). The change the
+// promotion starts carries the controller's request, which the end of its read kept, and the
+// owner's withdrawal of it is taken. Without the keep (workflow's endPendingRead for a request that
+// reaches a todo the record took), the controller's request ends with the read, and the change
+// carries a person's request that names no person, which the owner cannot withdraw.
+func TestAStrandedChildsWaitingRequestKeepsItsAskerAtALateMerge(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := quiet(t, 4)
+	mnwClosedRoot(t, pool, false, false)
+	child := mnwIssue(mnwChild, mnwRoot, new(mnwRoot), phase.Done, "done", 1)
+	child.HandedOver = false
+	putIssue(t, pool, child)
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := record.NewStore().PutPullRequest(context.Background(), tx, record.PullRequest{Issue: mnwChild, Repo: "acme/widgets",
+			Number: mnwMerged.Number, Branch: claim.IssueBranch(mnwChild), Base: mnwMerged.Base, HeadSHA: mnwMerged.Head,
+			State: record.PullRequestOpen, Failing: []string{}}); err != nil {
+			t.Fatalf("record the open pull request of %s: %v", mnwChild, err)
+		}
+	})
+	controllerTodo := mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+1, "controller")
+	controllerTodo.HandedOver = false
+	mnwMoves(t, pool, admission, controllerTodo)
+	mnwWaits(t, pool, mnwChild, 1, claim.RoleController)
+
+	rcApply(t, pool, admission, "mnw-late-merge", intake.PullRequestMerged{Repo: "acme/widgets", Number: mnwMerged.Number,
+		MergeSHA: mnwMerged.SHA, HeadSHA: mnwMerged.Head, Base: mnwMerged.Base})
+	if class := mnwClass(t, pool, mnwChild); class != record.MergeHistoryAnswered {
+		t.Fatalf("the class of %s after the late merge = %s, want ANSWERED", mnwChild, class)
+	}
+	if read, standing := mnwPending(t, pool, mnwChild); !standing || read.Requester != claim.RoleController {
+		t.Fatalf("%s's merge read after the late merge = %+v (standing %t), want the controller's, still waiting", mnwChild, read, standing)
+	}
+
+	mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
+	tick(t, pool, admission, "mnw-late-merge-pass")
+
+	mnwStarted(t, pool, mnwChild, 2, mnwRoot, new(mnwRoot), claim.RoleController)
+	request := mnwOneRequest(t, pool, mnwChild)
+	result := rcApply(t, pool, admission, "mnw-late-merge-withdrawn", intake.DefectWithdrawal{Issue: mnwChild, Defect: request.id,
+		Reason: "the controller asked for this work by mistake", By: architectToken(t, mnwRoot)})
+	if result.Refusal != nil || result.Defect == nil || result.Defect.State != intake.DefectWithdrawn {
+		t.Fatalf("the owner's withdrawal of the controller's request = %+v, want it withdrawn: a request of the controller is no person's", result)
+	}
 }
 
 // Every next change's branch row carries where it starts from: the ordinary root's at its
