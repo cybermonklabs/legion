@@ -71,6 +71,18 @@ func registerR4Case(c r4Case) {
 	r4NativeCaseOrder = append(r4NativeCaseOrder, name)
 }
 
+// r4RegisteredCases is every registered R4 case, sorted by name.
+func r4RegisteredCases() []r4Case {
+	r4NativeCasesMu.Lock()
+	defer r4NativeCasesMu.Unlock()
+	cases := make([]r4Case, 0, len(r4NativeCasesByKey))
+	for _, name := range r4NativeCaseOrder {
+		cases = append(cases, r4NativeCasesByKey[name])
+	}
+	slices.SortFunc(cases, func(a, b r4Case) int { return strings.Compare(a.Name, b.Name) })
+	return cases
+}
+
 func init() {
 	registerIdentifierFamily(identifierFamilyHook{
 		Name:        "r4",
@@ -97,19 +109,11 @@ func r4NativeRunR4Family(t *testing.T, h *identifierRefusalsHarness) {
 		}
 	})
 
-	r4NativeCasesMu.Lock()
-	names := slices.Clone(r4NativeCaseOrder)
-	cases := make(map[string]r4Case, len(r4NativeCasesByKey))
-	for k, v := range r4NativeCasesByKey {
-		cases[k] = v
-	}
-	r4NativeCasesMu.Unlock()
-	slices.Sort(names)
+	cases := r4RegisteredCases()
 
 	t.Run("coverage", func(t *testing.T) {
-		refs := make([]r4CaseRef, 0, len(names))
-		for _, name := range names {
-			tc := cases[name]
+		refs := make([]r4CaseRef, 0, len(cases))
+		for _, tc := range cases {
 			refs = append(refs, r4CaseRef{Name: tc.Name, PRow: tc.PRow, DRows: tc.DRows})
 		}
 		for _, problem := range r4NativeCheckCoverage(refs) {
@@ -117,11 +121,14 @@ func r4NativeRunR4Family(t *testing.T, h *identifierRefusalsHarness) {
 		}
 	})
 
-	for _, name := range names {
-		tc := cases[name]
+	for _, tc := range cases {
+		if !h.Inputs.holds(identifierShardUnit{Kind: identifierUnitR4, Name: tc.Name}) {
+			continue
+		}
 		t.Run(tc.Name, func(t *testing.T) {
 			start := time.Now()
 			tc.Run(t, h)
+			h.Coverage.recordR4Case(tc.Name)
 			t.Logf("r4/%s p_row=%s d_rows=%s elapsed=%s",
 				tc.Name, tc.PRow, strings.Join(tc.DRows, ","), time.Since(start).Round(time.Millisecond))
 		})

@@ -14,6 +14,7 @@
   Never boots `W` on a database migrated beyond `W`.
   For `fetchHolderLiveness`'s nil-Envoy claim 503 branch where normal `cmd/dispatch` startup defaults an empty `ENVOY_URL` to `defaultEnvoyURL`, the wrapper also builds one separately labelled API-host harness executable per revision (from `packages/envoy/cmd/dispatch/testdata/identifier-refusals/apihost/main.go.txt` against that revision's own `routes.BuildAppContext`/`routes.New` production code with `EnvoyURL` empty); it is always labelled as an API-host harness against the named revision, never `cmd/dispatch` or a serving image.
   Because first-stage `actorWithOriginLineFeeds` (`W` `internal/dispatch/api/server.go:1822,1886-1901`) already normalizes CRs in `actor.origin.session_title` to LF, complete and production modes also build a separately identified pre-first-stage seeding build (normal `cmd/dispatch` at `02efb736c39624d5fc8333c724dfe20a36082655`, where `bearerSessionActor` at `server.go:1745-1803` stored raw origin titles verbatim) to write historical CR-bearing origin-title claims through the real claim routes before `W` upgrades and writes the lone-CR holder-ID claims; in production mode, both seeders write only the isolated fixture database and are never compared roles.
+  Its proof runs as a fixed list of shards, each in a Job of its own, and a union check over their records ([Shards and the union](#shards-and-the-union)).
 
 - `dispatch-identifier-refusals-recovery.sh`
 
@@ -33,9 +34,15 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
   [ISSUER_BIN=<dev-oidc-issuer>] \
   [WARNING_ONLY=1 | PRODUCTION_MODE=1] \
   [IDENTIFIER_REFUSALS_GO_TEST_RUN=<anchored non-proof dev selector>] \
+  [IDENTIFIER_REFUSALS_SHARD=<proof shard>] \
   [IDENTIFIER_REFUSALS_GO_TEST_TIMEOUT=<positive Go duration>] \
   [IDENTIFIER_REFUSALS_EVIDENCE_DIR=<dir>] \
   [IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY=<absolute empty dir>] \
+  bash scripts/e2e/dispatch-identifier-refusals.sh
+```
+
+```sh
+IDENTIFIER_REFUSALS_UNION=<dir holding every shard's evidence directory, record or artifacts.tar.gz> \
   bash scripts/e2e/dispatch-identifier-refusals.sh
 ```
 
@@ -82,14 +89,8 @@ bash "$REMOTE" --ref <tests-head> --second-ref 6cece6d2631cdcae657df24b08c873a9a
   --out "$TMPDIR/process/warning-only.log"
 ```
 
-Complete before-merge proof (no development selector; `--pr-base main` supplies `H`'s exact incorporated main as `B`; default `go test -timeout 9h`, `--one-shot` on-demand with `--deadline 36000` within the 43,200 s ceiling):
-
-```sh
-bash "$REMOTE" --ref <pushed-head> --second-ref 6cece6d2631cdcae657df24b08c873a9acc6e08d \
-  --namespace builds-linux --project linux --pr-base main --one-shot --deadline 36000 \
-  --sh 'bun install --frozen-lockfile && LEGION_TEST_PG_DSN="$DISPATCH_TEST_DATABASE_URL" bash scripts/e2e/dispatch-identifier-refusals.sh' \
-  --out "$TMPDIR/process/full-proof.log"
-```
+Complete before-merge proof: every shard of [Shards and the union](#shards-and-the-union), then its union command.
+A run with no shard and no development selector runs every case in one process, which takes longer than a build Job's 12-hour limit.
 
 Production check against unmodified serving commit `P` (no `--pr-base`; default `go test -timeout 4h`, `--one-shot` on-demand with `--deadline 16200`):
 
@@ -99,7 +100,10 @@ bash "$REMOTE" --ref <P> --namespace builds-linux --project linux --one-shot --d
   --out "$TMPDIR/process/production.log"
 ```
 
-Collect-all `W`-to-`B` difference inventory (non-proof evidence for the compatibility-list amendment, dispatch://LINUX-3242/comment/37988f2b-9598-4e54-a18a-3949a93d0fcc): the complete before-merge case set with no development selector, `B` built from `H`'s exact incorporated main, and `--artifacts` storing the evidence directory, which holds the copied records:
+Adding `IDENTIFIER_REFUSALS_SHARD=<shard>` and `IDENTIFIER_REFUSALS_EVIDENCE_DIR=/work/evidence`, with `--artifacts /work/evidence`, runs the production check as shards, and its union runs at `--ref <P>`.
+
+Collect-all `W`-to-`B` difference inventory (non-proof evidence for the compatibility-list amendment, dispatch://LINUX-3242/comment/37988f2b-9598-4e54-a18a-3949a93d0fcc): the complete before-merge case set with no development selector, `B` built from `H`'s exact incorporated main, and `--artifacts` storing the evidence directory, which holds the copied records.
+Adding `IDENTIFIER_REFUSALS_SHARD=<shard>` collects it one shard at a time:
 
 ```sh
 bash "$REMOTE" --ref <tests-head> --second-ref 6cece6d2631cdcae657df24b08c873a9acc6e08d \
@@ -108,6 +112,117 @@ bash "$REMOTE" --ref <tests-head> --second-ref 6cece6d2631cdcae657df24b08c873a9a
   --sh 'bun install --frozen-lockfile && LEGION_TEST_PG_DSN="$DISPATCH_TEST_DATABASE_URL" IDENTIFIER_REFUSALS_EVIDENCE_DIR=/work/evidence IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY=/work/difference-inventory bash scripts/e2e/dispatch-identifier-refusals.sh' \
   --out "$TMPDIR/process/difference-inventory.log"
 ```
+
+Shard rules and the union check's own faults (build tag `e2e`, no stack and no input):
+
+```sh
+bash "$REMOTE" --ref <sha> --namespace builds-linux --project linux \
+  --go packages/envoy ./cmd/dispatch --tags e2e \
+  --run '^(TestIdentifierRefusalsShardAssignment|TestIdentifierRefusalsShardUnionNamesEachFault)$' \
+  --count 1 -v --out "$TMPDIR/process/shard-rules.log"
+```
+
+## Shards and the union
+
+One process cannot run every case of `TestIdentifierRefusalsLive` inside a build Job's 12-hour limit, so the proof runs it as a fixed list of disjoint shards, each in a Job of its own, and then checks the shards' records together.
+A shard is not a development selector: it is a proof run of every unit the shard holds, and the proof passes only when every shard passes and the union check passes.
+`IDENTIFIER_REFUSALS_SHARD=<shard>` selects one shard in any mode.
+The wrapper refuses a name that is not in the list, refuses it together with `IDENTIFIER_REFUSALS_GO_TEST_RUN`, and prints no NON-PROOF note for it.
+
+A unit is one form of an inventory entry in one phase, one registered family other than `r4`, or one R4 case.
+`identifierShardRules` in `packages/envoy/cmd/dispatch/identifier_refusals_shards_e2e_test.go` gives each unit to the first rule that names it, or to `main-control` when none does, so a new entry, family or R4 case always lands in exactly one shard.
+Every phase of an entry (`warning-build`, `warning-build/not-applicable` and `refusal-build`) follows its entry ID, because `refusal-build` compares each form with the answer `warning-build` recorded in the same process.
+An R4 case follows its group, the first segment of its name.
+`TestIdentifierRefusalsLive` leaves out each unit outside its shard by that assignment, never by a `-run` pattern, so the unit has no subtest and no SKIP line.
+The wrapper holds the same list in `identifier_shards`, and `TestIdentifierRefusalsShardAssignment` holds the two lists equal, every rule to registered units, no unit to two rules and no shard empty.
+
+- `r01-post`: the entries whose IDs start `r01-post-`, and the R4 group `github`.
+
+- `r01-other`: the entries `r01-delete-`, `r01-patch-` and `r01-put-`, and the R4 groups `outputs`, `client-target` and `client-refusal-log`.
+
+- `r02-head`: the entries `r02-head-`, and the R4 groups `architecture-title`, `architecture-failure`, `broadcast-title`, `delivery-title`, `roster` and `ci-refusal`.
+
+- `r02-get`: the entries `r02-get-`, and the families `reads`, `client`, `upload-clients`, `reply-controls`, `delivery-acceptance-controls` and `own-session-subscriber-controls`.
+
+- `r02-post`: the entries `r02-post-`.
+
+- `r02-put`: the entries `r02-put-`, and the R4 groups `copies`, `last-error` and `cause`.
+
+- `r02-delete-patch`: the entries `r02-delete-` and `r02-patch-`.
+
+- `r03-on`: the entries `r03-` to `r99-`, and the families `mixed-build`, `keyed`, `keyed/legacy-refusal-replay`, `legacy`, `whole-set`, `structured-member`, `stored-identifier`, `free-text` and `logs`.
+  `logs` scans the stderr of `keyed`, `structured-member` and `stored-identifier` for their protected values, so the four share a shard.
+
+- `r4-native`: the R4 groups `native`, `target-read`, `scalars`, `listener-reason`, `refusal` and `claim-title`.
+
+- `main-control`: the family `main-control`, the R4 group `historical`, and every unit no rule above names, such as an entry whose ID has no `rNN-` prefix.
+
+The proof command for one shard (complete mode with no development selector; `--pr-base main` supplies `H`'s exact incorporated main as `B`; default `go test -timeout 9h`, `--one-shot` on-demand with `--deadline 36000` within the 43,200 s ceiling) names the shard and stores its evidence directory; run it once for each shard at the same pushed head:
+
+```sh
+bash "$REMOTE" --ref <pushed-head> --second-ref 6cece6d2631cdcae657df24b08c873a9acc6e08d \
+  --namespace builds-linux --project linux --pr-base main --one-shot --deadline 36000 \
+  --artifacts /work/evidence \
+  --sh 'bun install --frozen-lockfile && LEGION_TEST_PG_DSN="$DISPATCH_TEST_DATABASE_URL" IDENTIFIER_REFUSALS_SHARD=<shard> IDENTIFIER_REFUSALS_EVIDENCE_DIR=/work/evidence bash scripts/e2e/dispatch-identifier-refusals.sh' \
+  --out "$TMPDIR/process/shard-<shard>.log"
+```
+
+`--pr-base main` merges the head into `main`'s tip when each Job starts, so start every shard while `main` stays where it is: the union refuses shards at different tested mains.
+A shard needs `IDENTIFIER_REFUSALS_EVIDENCE_DIR`, so its record outlives the run.
+
+Each run, with a shard or without, writes `identifier-refusals-shard-record.json` to its evidence directory:
+
+- `shard`, `mode`, `head_commit` (the pushed head: the second parent of a `--pr-base` merge whose first parent is the tested main, otherwise `HEAD`), `tested_main` (`B`'s commit) and `warning_commit`.
+
+- `inputs`: the manifest values the run's inputs fix, which every shard of one proof shares: `checkout_tree`, the compatibility-list version, the commits, archive sources, CLI digests and API-host harness sources of `W`, `B` and `H`, and the seeding builds' commits, archive sources and sources.
+
+- `builds` and `manifest_sha256`: the digests of what the Job built itself (each executable, the issuer, the merge commit) and of the manifest, recorded and not compared, since each Job builds in a work directory of its own and stamps `H` with the merge commit its own checkout made.
+
+- `required`: every unit `inventory/every-entry-ran` requires in the mode, from the code that check runs; `static_failures`: that check's findings no run changes; `routes`: each entry's method, pattern, field and branch.
+
+- `ran`: each unit the run ran, each R4 case with its P row.
+
+- `test_passed`, and `wrapper_verdict`, which the wrapper writes after its own checks of the run's log and which is `pass` only when they passed.
+
+A record names entry IDs, forms, families, cases, commits and digests, and no protected value.
+
+`--artifacts /work/evidence` stores each shard's evidence directory as `gs://<bucket>/out/legion/<run>/artifacts.tar.gz`, and the shard's log names that archive's SHA-256.
+REMOTE's `--input` reads only objects under `in/`, so copy each shard's archive to `gs://<bucket>/in/<prefix>/<shard>.tar.gz` and read each copy's generation with `gcloud storage objects describe`.
+
+The union builds nothing and needs no database.
+`IDENTIFIER_REFUSALS_UNION=<dir>` reads every record under `<dir>` and inside each `*.tar.gz` there, and runs `TestIdentifierRefusalsShardUnion`, `TestIdentifierRefusalsShardAssignment` and `TestIdentifierRefusalsShardUnionNamesEachFault`.
+It runs at the pushed head itself, without `--pr-base`:
+
+```sh
+bash "$REMOTE" --ref <pushed-head> --namespace builds-linux --project linux \
+  --input r01-post.tar.gz=<prefix>/r01-post.tar.gz#<generation>@<sha256> \
+  --input r01-other.tar.gz=<prefix>/r01-other.tar.gz#<generation>@<sha256> \
+  --input r02-head.tar.gz=<prefix>/r02-head.tar.gz#<generation>@<sha256> \
+  --input r02-get.tar.gz=<prefix>/r02-get.tar.gz#<generation>@<sha256> \
+  --input r02-post.tar.gz=<prefix>/r02-post.tar.gz#<generation>@<sha256> \
+  --input r02-put.tar.gz=<prefix>/r02-put.tar.gz#<generation>@<sha256> \
+  --input r02-delete-patch.tar.gz=<prefix>/r02-delete-patch.tar.gz#<generation>@<sha256> \
+  --input r03-on.tar.gz=<prefix>/r03-on.tar.gz#<generation>@<sha256> \
+  --input r4-native.tar.gz=<prefix>/r4-native.tar.gz#<generation>@<sha256> \
+  --input main-control.tar.gz=<prefix>/main-control.tar.gz#<generation>@<sha256> \
+  --sh 'IDENTIFIER_REFUSALS_UNION="$RT_INPUTS" bash scripts/e2e/dispatch-identifier-refusals.sh' \
+  --out "$TMPDIR/process/union.log"
+```
+
+The union check fails unless:
+
+- each shard of the list has exactly one record, and no other record is there, neither a run with no shard nor a name not in the list;
+
+- every record names the same mode, head, tested main, `W` commit and `inputs`, and that head is the commit the union runs at;
+
+- every record passed, with `test_passed` and `wrapper_verdict=pass`;
+
+- every record requires the same units, and no record holds a static finding of `inventory/every-entry-ran`;
+
+- each required unit ran in exactly one shard, and no shard ran a unit no record requires.
+
+A failure names each missing or duplicated entry unit by its phase, ID, form, method, pattern, field and branch, each family by name and each R4 case by name and P row.
+For the removed-builder control, run every shard and the union: each record holds the finding `<n> inventory entries lack a registered builder (first 20): <id> (<method> <pattern> field=<field> branch=<branch>)`, and the union fails naming it and the shards that report it.
 
 ## Inputs and verdict contract
 
@@ -138,11 +253,16 @@ bash "$REMOTE" --ref <tests-head> --second-ref 6cece6d2631cdcae657df24b08c873a9a
 - `IDENTIFIER_REFUSALS_GO_TEST_TIMEOUT` — positive Go duration passed to `go test -timeout`, printed in the run header and recorded in `manifest.json`.
   Defaults by mode: `2h` (`warning-only`), `9h` (`complete`), `4h` (`production`); runs with `IDENTIFIER_REFUSALS_GO_TEST_RUN` follow the same per-mode defaults unless explicitly overridden.
 
+- `IDENTIFIER_REFUSALS_SHARD` — one name of the fixed shard list, a proof run of that shard alone ([Shards and the union](#shards-and-the-union)).
+  It needs `IDENTIFIER_REFUSALS_EVIDENCE_DIR`, and refuses `IDENTIFIER_REFUSALS_GO_TEST_RUN`.
+
+- `IDENTIFIER_REFUSALS_UNION` — a directory holding every shard's evidence directory, record or `artifacts.tar.gz`; the wrapper then builds nothing, needs no `LEGION_TEST_PG_DSN`, and runs the union check (default `go test -timeout 30m`).
+
 - `IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY` — an absolute directory that is absent or empty, where every `W`-to-`B` comparison records each unexplained difference and every case records whether it was compared.
   The mode only adds records: every comparison result, assertion, failure and verdict stays as it is, and `B`-to-`H` comparisons are neither recorded nor filtered.
   The wrapper refuses a directory that already holds files, records the path in `manifest.json` as `difference_inventory`, prints the summary's counts and largest difference groups, and copies the records into `<evidence>/difference-inventory/` (`IDENTIFIER_REFUSALS_EVIDENCE_DIR`, or the kept work directory's `evidence/`).
 
-- Verdict — [`lib/go-tests-passed.sh`](./lib/go-tests-passed.md#libgo-tests-passedsh) and [`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh) enforce that `TestIdentifierRefusalsLive` prints `--- PASS` and that zero `FAIL` or `SKIP` lines appear.
+- Verdict — [`lib/go-tests-passed.sh`](./lib/go-tests-passed.md#libgo-tests-passedsh) and [`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh) enforce that `TestIdentifierRefusalsLive` (in union mode, `TestIdentifierRefusalsShardUnion`, `TestIdentifierRefusalsShardAssignment` and `TestIdentifierRefusalsShardUnionNamesEachFault`) prints `--- PASS` and that zero `FAIL` or `SKIP` lines appear.
 
 Each HEAD is paired with a GET on the same stack.
 The HEAD body must be empty, its status must match the paired GET's status, and its `Content-Length` presence must equal the paired GET's `Content-Length` presence.
@@ -159,7 +279,7 @@ Each run writes `manifest.json` holding:
 
 - `mode`, `non_proof_dev_selector`, `base_equals_head_dev_mode`, `w_to_b_compatibility_list`
 
-- `checkout_head`, `incorporated_main`, `build_seconds`, `go_test_timeout`, `issuer_sha256`
+- `checkout_head`, `head_commit`, `checkout_tree`, `incorporated_main`, `shard`, `build_seconds`, `go_test_timeout`, `issuer_sha256`
 
 - `roles.W`, `roles.B`, `roles.H_or_P`: each with `commit`, `archive_source`, `dispatch_sha256`, `listener_sha256`, `cli_sha256`, and `apihost_harness` (`label`, `source_sha256`, `harness_bytes_sha256`, `executable_path`, `executable_sha256`, `go_version_m_revision`)
 

@@ -76,6 +76,7 @@ const (
 	idRefEvidenceDirEnv        = "IDENTIFIER_REFUSALS_E2E_EVIDENCE_DIR"
 	idRefManifestEnv           = "IDENTIFIER_REFUSALS_E2E_MANIFEST"
 	idRefDevSelectorEnv        = "IDENTIFIER_REFUSALS_E2E_DEV_SELECTOR"
+	idRefShardEnv              = "IDENTIFIER_REFUSALS_E2E_SHARD"
 )
 
 const (
@@ -366,6 +367,7 @@ type identifierCoverageTracker struct {
 	warningNotApplicable map[string]map[string]bool
 	refusalRan           map[string]map[string]bool
 	familiesRan          map[string]bool
+	r4Ran                map[string]bool
 }
 
 func newIdentifierCoverageTracker() *identifierCoverageTracker {
@@ -374,6 +376,7 @@ func newIdentifierCoverageTracker() *identifierCoverageTracker {
 		warningNotApplicable: map[string]map[string]bool{},
 		refusalRan:           map[string]map[string]bool{},
 		familiesRan:          map[string]bool{},
+		r4Ran:                map[string]bool{},
 	}
 }
 
@@ -409,6 +412,63 @@ func (c *identifierCoverageTracker) recordFamily(name string) {
 	c.familiesRan[name] = true
 }
 
+func (c *identifierCoverageTracker) recordR4Case(name string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.r4Ran[name] = true
+}
+
+func (c *identifierCoverageTracker) ran(u identifierShardUnit) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch u.Kind {
+	case identifierUnitEntry:
+		switch u.Phase {
+		case identifierPhaseWarning:
+			return c.warningRan[u.Name][u.Form]
+		case identifierPhaseNotApplicable:
+			return c.warningNotApplicable[u.Name][u.Form]
+		case identifierPhaseRefusal:
+			return c.refusalRan[u.Name][u.Form]
+		}
+	case identifierUnitFamily:
+		return c.familiesRan[u.Name]
+	case identifierUnitR4:
+		return c.r4Ran[u.Name]
+	}
+	return false
+}
+
+// units lists every unit the run ran, sorted. The r4 family is listed by its cases.
+func (c *identifierCoverageTracker) units() []identifierShardUnit {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []identifierShardUnit
+	for phase, ran := range map[string]map[string]map[string]bool{
+		identifierPhaseWarning:       c.warningRan,
+		identifierPhaseNotApplicable: c.warningNotApplicable,
+		identifierPhaseRefusal:       c.refusalRan,
+	} {
+		for id, forms := range ran {
+			for form, ok := range forms {
+				if ok {
+					out = append(out, identifierShardUnit{Kind: identifierUnitEntry, Phase: phase, Name: id, Form: form})
+				}
+			}
+		}
+	}
+	for name := range c.familiesRan {
+		if name != identifierR4Family {
+			out = append(out, identifierShardUnit{Kind: identifierUnitFamily, Name: name})
+		}
+	}
+	for name := range c.r4Ran {
+		out = append(out, identifierShardUnit{Kind: identifierUnitR4, Name: name})
+	}
+	sortIdentifierShardUnits(out)
+	return out
+}
+
 type identifierRoleInput struct {
 	Role           string
 	DispatchBin    string
@@ -436,6 +496,7 @@ type identifierRefusalsInputs struct {
 	EvidenceDir           string
 	Manifest              string
 	DevSelector           string
+	Shard                 string
 }
 
 func loadIdentifierRefusalsInputs(t *testing.T) identifierRefusalsInputs {
@@ -459,6 +520,15 @@ func loadIdentifierRefusalsInputs(t *testing.T) identifierRefusalsInputs {
 		EvidenceDir: strings.TrimSpace(os.Getenv(idRefEvidenceDirEnv)),
 		Manifest:    strings.TrimSpace(os.Getenv(idRefManifestEnv)),
 		DevSelector: strings.TrimSpace(os.Getenv(idRefDevSelectorEnv)),
+		Shard:       strings.TrimSpace(os.Getenv(idRefShardEnv)),
+	}
+	if in.Shard != "" {
+		if !slices.Contains(identifierShards, in.Shard) {
+			t.Fatalf("%s=%q is not a shard; the shards are %s", idRefShardEnv, in.Shard, strings.Join(identifierShards, ", "))
+		}
+		if in.DevSelector != "" {
+			t.Fatalf("%s=%q runs a proof shard, and the development selector %s=%q would make it no proof", idRefShardEnv, in.Shard, idRefDevSelectorEnv, in.DevSelector)
+		}
 	}
 	if in.EvidenceDir == "" {
 		in.EvidenceDir = t.TempDir()
@@ -3211,6 +3281,11 @@ func (h *identifierRefusalsHarness) readPool(t *testing.T, s *identifierRoleStac
 func TestIdentifierRefusalsLive(t *testing.T) {
 	inputs := loadIdentifierRefusalsInputs(t)
 	inv := loadIdentifierInventory(t)
+	coverage := newIdentifierCoverageTracker()
+	var rule *identifierEntryRule
+	// Registered before every cleanup that can fail, so it runs after them and the record holds
+	// the whole verdict.
+	t.Cleanup(func() { writeIdentifierShardRecord(t, inputs, rule, coverage) })
 	identifierInventoryStart(t, map[string]string{
 		"mode":                   inputs.Mode,
 		"warning_commit":         inputs.Warning.DispatchCommit,
@@ -3239,7 +3314,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 		Inventory:  inv,
 		ByID:       byID,
 		Rig:        rig,
-		Coverage:   newIdentifierCoverageTracker(),
+		Coverage:   coverage,
 		baseOnDB:   map[string]*identifierRoleStack{},
 		hookStacks: map[string]*identifierRoleStack{},
 	}
@@ -3301,6 +3376,8 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 		}
 		formSpecs[id] = perEntry
 	}
+	entryRule := identifierEveryEntryRanRule(inputs.Mode, inv, builders, formSpecs, familyOrder, families, r4RegisteredCases())
+	rule = &entryRule
 
 	// 1. warning-build/<id>/<form> runs on W BEFORE any newer build touches W's DB.
 	// Entries with warningBuild "absent" or "ignores" run under warning-build/not-applicable/<id>/<form>
@@ -3436,7 +3513,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 			for _, id := range builderIDs {
 				reg := builders[id]
 				entry, ok := byID[id]
-				if !ok {
+				if !ok || !inputs.holds(identifierShardUnit{Kind: identifierUnitEntry, Name: id}) {
 					continue
 				}
 				if entry.warningBuildMode() != "reads" {
@@ -3480,7 +3557,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 			for _, id := range builderIDs {
 				reg := builders[id]
 				entry, ok := byID[id]
-				if !ok {
+				if !ok || !inputs.holds(identifierShardUnit{Kind: identifierUnitEntry, Name: id}) {
 					continue
 				}
 				t.Run(id, func(t *testing.T) {
@@ -3765,11 +3842,12 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 		})
 	}
 
-	// Pre-start the upgraded W->H DB on top-level t when any implemented family requests it.
+	// Pre-start the upgraded W->H DB on top-level t when any implemented family this run holds
+	// requests it.
 	if inputs.Mode == idRefModeComplete {
 		for _, name := range familyOrder {
 			fam := families[name]
-			if fam.Implemented && fam.NeedsUpgradedDB && slices.Contains(fam.Modes, inputs.Mode) {
+			if fam.Implemented && fam.NeedsUpgradedDB && slices.Contains(fam.Modes, inputs.Mode) && inputs.holdsFamily(name) {
 				h.ensureUpgradedFromWarning(t)
 				break
 			}
@@ -3782,7 +3860,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 		if !slices.Contains(fam.Modes, inputs.Mode) {
 			continue
 		}
-		if !fam.Implemented || fam.Run == nil {
+		if !fam.Implemented || fam.Run == nil || !inputs.holdsFamily(fam.Name) {
 			continue
 		}
 		t.Run(fam.Name, func(t *testing.T) {
@@ -3793,85 +3871,42 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 	}
 
 	// 4. inventory/every-entry-ran: requires every entry to have a builder with all required
-	// control, compat, answeredBy, ordinary, lf and crlf forms registered and executed.
+	// control, compat, answeredBy, ordinary, lf and crlf forms registered, and each of those forms
+	// this run holds executed (identifierEveryEntryRanRule).
 	t.Run("inventory", func(t *testing.T) {
 		t.Run("every-entry-ran", func(t *testing.T) {
-			var missingBuilders []string
-			var missingForms []string
-			var keyMismatches []string
-			var unrunWarning []string
-			var unrunRefusal []string
-			var orphanBuilders []string
-			var unimplementedFamilies []string
 			var unreachableEntries []string
-			var unreachableWithoutReason []string
-
-			for _, entry := range inv.Entries {
-				reg, hasBuilder := builders[entry.ID]
-				if entry.Unreachable {
-					if hasBuilder {
-						orphanBuilders = append(orphanBuilders, fmt.Sprintf("%s is marked unreachable (%s) and must not register a builder", entry.ID, entry.NoControl))
-					}
-					if strings.TrimSpace(entry.NoControl) == "" {
-						unreachableWithoutReason = append(unreachableWithoutReason, entry.ID)
-					} else {
-						unreachableEntries = append(unreachableEntries, fmt.Sprintf("%s: %s", entry.ID, entry.NoControl))
-					}
-					identifierInventoryNotCompared("inventory/"+entry.ID, "unreachable-entry", entry.NoControl)
-					continue
+			for _, entry := range rule.unreachable {
+				if strings.TrimSpace(entry.NoControl) != "" {
+					unreachableEntries = append(unreachableEntries, fmt.Sprintf("%s: %s", entry.ID, entry.NoControl))
 				}
-				if !hasBuilder {
-					missingBuilders = append(missingBuilders, fmt.Sprintf("%s (%s %s field=%s branch=%s)", entry.ID, entry.Method, entry.Pattern, entry.Field, entry.Branch))
-					identifierInventoryNotCompared("inventory/"+entry.ID, "not-built-at-head", "no registered builder")
-					continue
-				}
-				if reg.Key != entry.key() {
-					keyMismatches = append(keyMismatches, fmt.Sprintf("%s: builder key=%+v inventory key=%+v", entry.ID, reg.Key, entry.key()))
-				}
-				registeredCanonical := map[string]bool{}
-				for _, spec := range formSpecs[entry.ID] {
-					registeredCanonical[spec.CanonicalForm] = true
-				}
-				for _, reqForm := range requiredFormsForEntry(entry) {
-					if !registeredCanonical[reqForm] {
-						missingForms = append(missingForms, fmt.Sprintf("%s/%s", entry.ID, reqForm))
-						identifierInventoryNotCompared("inventory/"+entry.ID+"/"+reqForm, "not-built-at-head", "required form not registered")
-					}
-					if inputs.Mode == idRefModeWarningOnly || inputs.Mode == idRefModeComplete {
-						if entry.warningBuildMode() == "reads" {
-							if !h.Coverage.warningRan[entry.ID][reqForm] {
-								unrunWarning = append(unrunWarning, fmt.Sprintf("%s/%s", entry.ID, reqForm))
-								identifierInventoryNotCompared("warning-build/"+entry.ID+"/"+reqForm, "did-not-run", "required form did not run in warning-build")
-							}
-						} else if !h.Coverage.warningNotApplicable[entry.ID][reqForm] {
-							unrunWarning = append(unrunWarning, fmt.Sprintf("%s/%s(not-applicable)", entry.ID, reqForm))
-							identifierInventoryNotCompared("warning-build/not-applicable/"+entry.ID+"/"+reqForm, "did-not-run", "required form did not run in warning-build")
-						}
-					}
-					if inputs.Mode == idRefModeComplete || inputs.Mode == idRefModeProduction {
-						if !h.Coverage.refusalRan[entry.ID][reqForm] {
-							unrunRefusal = append(unrunRefusal, fmt.Sprintf("%s/%s", entry.ID, reqForm))
-							identifierInventoryNotCompared("refusal-build/"+entry.ID+"/"+reqForm, "did-not-run", "required form did not run in refusal-build")
-						}
-					}
-				}
+				identifierInventoryNotCompared("inventory/"+entry.ID, "unreachable-entry", entry.NoControl)
+			}
+			for _, entry := range rule.missingBuilders {
+				identifierInventoryNotCompared("inventory/"+entry.ID, "not-built-at-head", "no registered builder")
+			}
+			for _, u := range rule.missingForms {
+				identifierInventoryNotCompared("inventory/"+u.Name+"/"+u.Form, "not-built-at-head", "required form not registered")
+			}
+			for _, name := range rule.unimplementedFamilies {
+				identifierInventoryNotCompared("family/"+name, "not-built-at-head", "family not implemented")
 			}
 
-			for _, id := range builderIDs {
-				if _, exists := byID[id]; !exists {
-					reg := builders[id]
-					orphanBuilders = append(orphanBuilders, fmt.Sprintf("%s (%s %s field=%s branch=%s)", id, reg.Key.Method, reg.Key.Pattern, reg.Key.Field, reg.Key.Branch))
-				}
-			}
-
-			for _, name := range familyOrder {
-				fam := families[name]
-				if !slices.Contains(fam.Modes, inputs.Mode) {
+			var unrunWarning, unrunRefusal []string
+			for _, u := range rule.required {
+				if u.Kind != identifierUnitEntry || !inputs.holds(u) || h.Coverage.ran(u) {
 					continue
 				}
-				if !fam.Implemented {
-					unimplementedFamilies = append(unimplementedFamilies, fam.Name)
-					identifierInventoryNotCompared("family/"+fam.Name, "not-built-at-head", "family not implemented")
+				switch u.Phase {
+				case identifierPhaseWarning:
+					unrunWarning = append(unrunWarning, u.Name+"/"+u.Form)
+					identifierInventoryNotCompared("warning-build/"+u.Name+"/"+u.Form, "did-not-run", "required form did not run in warning-build")
+				case identifierPhaseNotApplicable:
+					unrunWarning = append(unrunWarning, u.Name+"/"+u.Form+"(not-applicable)")
+					identifierInventoryNotCompared("warning-build/not-applicable/"+u.Name+"/"+u.Form, "did-not-run", "required form did not run in warning-build")
+				case identifierPhaseRefusal:
+					unrunRefusal = append(unrunRefusal, u.Name+"/"+u.Form)
+					identifierInventoryNotCompared("refusal-build/"+u.Name+"/"+u.Form, "did-not-run", "required form did not run in refusal-build")
 				}
 			}
 
@@ -3884,14 +3919,8 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 				}
 			}
 
-			if len(missingBuilders) > 0 {
-				t.Errorf("%d inventory entries lack a registered builder (first 20): %s", len(missingBuilders), strings.Join(missingBuilders[:min(20, len(missingBuilders))], "; "))
-			}
-			if len(missingForms) > 0 {
-				t.Errorf("%d required inventory forms are not registered (first 20): %s", len(missingForms), strings.Join(missingForms[:min(20, len(missingForms))], ", "))
-			}
-			if len(keyMismatches) > 0 {
-				t.Errorf("%d builders disagree with inventory key: %s", len(keyMismatches), strings.Join(keyMismatches, "; "))
+			for _, failure := range rule.staticFailures() {
+				t.Error(failure)
 			}
 			if len(unrunWarning) > 0 {
 				t.Errorf("%d required forms did not run in warning-build (first 20): %s", len(unrunWarning), strings.Join(unrunWarning[:min(20, len(unrunWarning))], ", "))
@@ -3899,21 +3928,138 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 			if len(unrunRefusal) > 0 {
 				t.Errorf("%d required forms did not run in refusal-build (first 20): %s", len(unrunRefusal), strings.Join(unrunRefusal[:min(20, len(unrunRefusal))], ", "))
 			}
-			if len(orphanBuilders) > 0 {
-				t.Errorf("%d registered builders have no inventory entry: %s", len(orphanBuilders), strings.Join(orphanBuilders, "; "))
-			}
-			if len(unimplementedFamilies) > 0 {
-				t.Errorf("%d required subtest families are not yet implemented: %s", len(unimplementedFamilies), strings.Join(unimplementedFamilies, ", "))
-			}
-			if len(unreachableWithoutReason) > 0 {
-				t.Errorf("%d unreachable inventory entries lack noControl evidence: %s", len(unreachableWithoutReason), strings.Join(unreachableWithoutReason, ", "))
-			}
 			if len(unreachableEntries) > 0 {
 				t.Logf("%d unreachable inventory entries recorded with noControl evidence (not skipped):\n  %s",
 					len(unreachableEntries), strings.Join(unreachableEntries, "\n  "))
 			}
 		})
 	})
+}
+
+// identifierEntryRule is what inventory/every-entry-ran requires of the registry and the inventory
+// in one mode: its static findings and, in inventory order, every unit a run of that mode must
+// run. TestIdentifierRefusalsLive checks the units it holds against its own coverage, and
+// TestIdentifierRefusalsShardUnion checks every unit against the union of the shards' records.
+type identifierEntryRule struct {
+	unreachable           []identifierInventoryEntry
+	missingBuilders       []identifierInventoryEntry
+	missingForms          []identifierShardUnit
+	keyMismatches         []string
+	orphanBuilders        []string
+	unimplementedFamilies []string
+	required              []identifierShardUnit
+	routes                map[string]identifierShardRoute
+}
+
+func identifierEveryEntryRanRule(mode string, inv identifierInventoryFile, builders map[string]registeredEntryBuilder, formSpecs map[string]map[string]identifierFormSpec, familyOrder []string, families map[string]identifierFamilyHook, r4Cases []r4Case) identifierEntryRule {
+	rule := identifierEntryRule{routes: map[string]identifierShardRoute{}}
+	warns := mode == idRefModeWarningOnly || mode == idRefModeComplete
+	refuses := mode == idRefModeComplete || mode == idRefModeProduction
+	inInventory := make(map[string]bool, len(inv.Entries))
+	for _, entry := range inv.Entries {
+		inInventory[entry.ID] = true
+		reg, hasBuilder := builders[entry.ID]
+		if entry.Unreachable {
+			if hasBuilder {
+				rule.orphanBuilders = append(rule.orphanBuilders, fmt.Sprintf("%s is marked unreachable (%s) and must not register a builder", entry.ID, entry.NoControl))
+			}
+			rule.unreachable = append(rule.unreachable, entry)
+			continue
+		}
+		if !hasBuilder {
+			rule.missingBuilders = append(rule.missingBuilders, entry)
+			continue
+		}
+		if reg.Key != entry.key() {
+			rule.keyMismatches = append(rule.keyMismatches, fmt.Sprintf("%s: builder key=%+v inventory key=%+v", entry.ID, reg.Key, entry.key()))
+		}
+		rule.routes[entry.ID] = identifierShardRoute{Method: entry.Method, Pattern: entry.Pattern, Field: entry.Field, Branch: entry.Branch}
+		registeredCanonical := map[string]bool{}
+		for _, spec := range formSpecs[entry.ID] {
+			registeredCanonical[spec.CanonicalForm] = true
+		}
+		warningPhase := identifierPhaseWarning
+		if entry.warningBuildMode() != "reads" {
+			warningPhase = identifierPhaseNotApplicable
+		}
+		for _, reqForm := range requiredFormsForEntry(entry) {
+			if !registeredCanonical[reqForm] {
+				rule.missingForms = append(rule.missingForms, identifierShardUnit{Kind: identifierUnitEntry, Name: entry.ID, Form: reqForm})
+			}
+			if warns {
+				rule.required = append(rule.required, identifierShardUnit{Kind: identifierUnitEntry, Phase: warningPhase, Name: entry.ID, Form: reqForm})
+			}
+			if refuses {
+				rule.required = append(rule.required, identifierShardUnit{Kind: identifierUnitEntry, Phase: identifierPhaseRefusal, Name: entry.ID, Form: reqForm})
+			}
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(builders)) {
+		if !inInventory[id] {
+			reg := builders[id]
+			rule.orphanBuilders = append(rule.orphanBuilders, fmt.Sprintf("%s (%s %s field=%s branch=%s)", id, reg.Key.Method, reg.Key.Pattern, reg.Key.Field, reg.Key.Branch))
+		}
+	}
+	for _, name := range familyOrder {
+		fam := families[name]
+		if !slices.Contains(fam.Modes, mode) {
+			continue
+		}
+		if !fam.Implemented {
+			rule.unimplementedFamilies = append(rule.unimplementedFamilies, fam.Name)
+			continue
+		}
+		if fam.Run == nil {
+			continue
+		}
+		if fam.Name != identifierR4Family {
+			rule.required = append(rule.required, identifierShardUnit{Kind: identifierUnitFamily, Name: fam.Name})
+			continue
+		}
+		for _, c := range r4Cases {
+			rule.required = append(rule.required, identifierShardUnit{Kind: identifierUnitR4, Name: c.Name, PRow: c.PRow})
+		}
+	}
+	return rule
+}
+
+// staticFailures are the findings of inventory/every-entry-ran that no run changes, worded as the
+// single-process run reports them.
+func (r *identifierEntryRule) staticFailures() []string {
+	var out []string
+	if n := len(r.missingBuilders); n > 0 {
+		named := make([]string, 0, min(20, n))
+		for _, e := range r.missingBuilders[:min(20, n)] {
+			named = append(named, fmt.Sprintf("%s (%s %s field=%s branch=%s)", e.ID, e.Method, e.Pattern, e.Field, e.Branch))
+		}
+		out = append(out, fmt.Sprintf("%d inventory entries lack a registered builder (first 20): %s", n, strings.Join(named, "; ")))
+	}
+	if n := len(r.missingForms); n > 0 {
+		named := make([]string, 0, min(20, n))
+		for _, u := range r.missingForms[:min(20, n)] {
+			named = append(named, u.Name+"/"+u.Form)
+		}
+		out = append(out, fmt.Sprintf("%d required inventory forms are not registered (first 20): %s", n, strings.Join(named, ", ")))
+	}
+	if len(r.keyMismatches) > 0 {
+		out = append(out, fmt.Sprintf("%d builders disagree with inventory key: %s", len(r.keyMismatches), strings.Join(r.keyMismatches, "; ")))
+	}
+	if len(r.orphanBuilders) > 0 {
+		out = append(out, fmt.Sprintf("%d registered builders have no inventory entry: %s", len(r.orphanBuilders), strings.Join(r.orphanBuilders, "; ")))
+	}
+	if len(r.unimplementedFamilies) > 0 {
+		out = append(out, fmt.Sprintf("%d required subtest families are not yet implemented: %s", len(r.unimplementedFamilies), strings.Join(r.unimplementedFamilies, ", ")))
+	}
+	var noReason []string
+	for _, e := range r.unreachable {
+		if strings.TrimSpace(e.NoControl) == "" {
+			noReason = append(noReason, e.ID)
+		}
+	}
+	if len(noReason) > 0 {
+		out = append(out, fmt.Sprintf("%d unreachable inventory entries lack noControl evidence: %s", len(noReason), strings.Join(noReason, ", ")))
+	}
+	return out
 }
 
 func assertWarningLogCount(t *testing.T, role, id, form string, logs parsedDispatchLogs, req identifierBuiltRequest) {
