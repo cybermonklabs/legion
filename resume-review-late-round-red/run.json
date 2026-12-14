@@ -1,0 +1,30 @@
+{
+  "run": "daemon-go-20261211T101316Z-abc7d87cc989-bb507bd358ebbc57",
+  "job": "daemon-go-9rfwr",
+  "ref": "abc7d87cc9895afeb52951022a883f3075caaa26",
+  "patch_sha256": "4cca25a96203b636f18682f6f50c87d00334848a841136337a17b692e8042a27",
+  "image": "ghcr.io/cybermonklabs/legion-worker@sha256:534a7def06fce2c747100c8587b10637b8b983cd3e2cf0fb6a9ab4f78f2f13b7",
+  "env": {},
+  "steps": [
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/daemon"
+      ],
+      "tests": [
+        "TestAnUpdateAnswerRemainsUnfinishedAfterTheRoundEnds"
+      ]
+    }
+  ],
+  "timeout": "60m",
+  "race": true,
+  "nats": true,
+  "step_exit_codes": [
+    1
+  ],
+  "postgresql": {
+    "rolsuper": true,
+    "max_connections": 1030,
+    "max_prepared_transactions": 10
+  }
+}

@@ -1,0 +1,5 @@
+1	TestARetirementAlreadyMadeKeepsItsCompletedPhase	PASS	./internal/supervise
+1	TestAnOwedRetirementAlreadyMadeKeepsItsCompletedPhase	PASS	./internal/supervise
+1	TestARetirementAlreadyMadeWaitsForTheStoredClaim	PASS	./internal/supervise
+1	TestARetirementAlreadyMadeIsReadAsTheStoresOwnRatherThanAFailure	PASS	./internal/supervise
+1	TestARetirementUnderAnotherIdLeavesTheClaimDeciding	PASS	./internal/supervise

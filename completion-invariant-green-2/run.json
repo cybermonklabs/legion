@@ -1,0 +1,118 @@
+{
+  "run": "daemon-go-20261211T134451Z-abc7d87cc989-16bc8706618ced2f",
+  "job": "daemon-go-njnwm",
+  "ref": "abc7d87cc9895afeb52951022a883f3075caaa26",
+  "patch_sha256": "ac9d113e9288c867f80afe935fe3d9d62c3431e9ea9cdacf58abaea3f2dd8737",
+  "image": "ghcr.io/cybermonklabs/legion-worker@sha256:534a7def06fce2c747100c8587b10637b8b983cd3e2cf0fb6a9ab4f78f2f13b7",
+  "env": {},
+  "steps": [
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/supervise"
+      ],
+      "tests": [
+        "TestOwedSuccessCannotOutliveBackgroundLoss",
+        "TestRereadKeepsALaterUnwrittenBackgroundInvalidation",
+        "TestAnOrdinaryUpdateCannotEraseACommittedRetirement",
+        "TestAFalseDeathKeepsTheCompletedPhaseOfTheRunningProcess",
+        "TestFalseDeathDisproofKeepsIndependentNewWork",
+        "TestAHeldPauseCannotCertifyLostBackgroundWork",
+        "TestALateRetirementDoesNotRestoreCompletionAfterBackgroundLoss",
+        "TestAnOwedRetirementAlreadyMadeKeepsItsCompletedPhase",
+        "TestAnOwedPauseDoesNotEraseACommittedRetirement",
+        "TestAnOwedPauseDoesNotEraseOtherStoredCompletion",
+        "TestOutcomeSourceHoldsThePolicyAtItsSites"
+      ]
+    },
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/daemon"
+      ],
+      "tests": [
+        "TestAnUpdateAnswerBeforeTheTurnFrameKeepsTheTaskOwed",
+        "TestAnUpdateAnswerRemainsUnfinishedAfterTheRoundEnds",
+        "TestACompletedPhaseTaskIsNotRepeatedOnTheSameSession",
+        "TestDaemonBootRestoresTheWorkerWithoutRepeatingItsCompletedTask",
+        "TestDaemonBootDeliversWorkWhenTheSavedSessionIsMissing",
+        "TestDaemonBootRecoversACompletionWithNoWorkRevision",
+        "TestANewerPhaseEntryIsDeliveredAfterACompletedTask",
+        "TestAnInterruptedPhaseTaskIsDeliveredAfterReplacement",
+        "TestAProviderErrorKeepsAndRedeliversThePhaseTask",
+        "TestAPromptThatRanNoTurnKeepsItsPhaseTask",
+        "TestAnUnprovenResultDoesNotSuppressTheNextPhaseTask",
+        "TestAReplacedPhaseWorkerGetsItsUnfinishedTaskOnceWhenItsNewProcessIsReady",
+        "TestCompletedAssignmentPreservesExternalWaitAndSilenceRepair",
+        "TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask",
+        "TestARelaunchSentenceDeliveryGivesWayToAPhaseWorkersResumeTask",
+        "TestALevelResumeDoesNotCarryDesignNews"
+      ]
+    },
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/store"
+      ],
+      "tests": [
+        "TestTheWayBackOfPhaseWorkRevision",
+        "TestTheWayBackOfCompletedPhaseAssignment",
+        "TestAPauseClaimKeepsACompletionCommittedWhileItWaits",
+        "TestAWorkInvalidationCanClearACompletionDuringPause",
+        "TestAStaleDeliveryCannotCertifyANewerWorkRevision",
+        "TestAnOrdinaryClaimWriteCannotEraseAPhaseCompletion",
+        "TestALegacyDeliveryReplacementDoesNotInheritAWorkRevision",
+        "TestAWorkRevisionRetryAppliesOnlyItsUncommittedSuffix"
+      ]
+    },
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/workflow"
+      ],
+      "tests": [
+        "TestTheBootsResumeRaisesNoEntry",
+        "TestTheReadyOfAWorkerBehindItsEntrySendsThatEntrysWork",
+        "TestASilentWorkerIsSentItsPhasesTaskAgainOnTheEntryItsRowNames",
+        "TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsNothingUntilADayOrTheWaitsEnd",
+        "TestASilentWorkerIsSentTheWorkOfTheEntryItIsBehind"
+      ]
+    },
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/api",
+        "./internal/projection"
+      ],
+      "tests": [
+        "TestEveryRecordFieldIsServedOrExcluded"
+      ]
+    },
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/admit"
+      ],
+      "tests": [
+        "TestParentWaitsHoldsEveryPhaseStart"
+      ]
+    }
+  ],
+  "timeout": "60m",
+  "race": true,
+  "nats": true,
+  "step_exit_codes": [
+    1,
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "postgresql": {
+    "rolsuper": true,
+    "max_connections": 1030,
+    "max_prepared_transactions": 10
+  },
+  "job_failed_pods": 0
+}

@@ -1,0 +1,1 @@
+{"bucket":"theorem-build-io","labelDomain":"theorem.dev","managerKubeconfig":"/mnt/nvme/sami/worktrees/legion/INFRA-8378-size/infra-6726-manager-kubeconfig","nodeSelector":{"cloud.google.com/compute-class":"build"},"owner":"sjawhar","project":"infra","namespace":"builds"}

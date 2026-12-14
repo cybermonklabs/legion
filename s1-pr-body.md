@@ -1,0 +1,156 @@
+## For the reviewer
+
+**Outcome:** The daemon starts acceptance with one `owner-step` notice to its owner, without a second `phase-finished` notice.
+**Why:** The extra `phase-finished` notice wakes the architect after every move even when the next role already has its task (INFRA-8378).
+**Change:**
+- Stop writing `phase-finished` notices and finish old queued rows of that kind without publishing them.
+- Keep the issue's open pull requests and their heads in acceptance starts and resends.
+- Refresh the current pull-request heads when an older queued acceptance is delivered.
+- Keep handoff records readable and update the role guidance with the daemon change.
+
+**Proven by:** PostgreSQL-backed workflow, record and outbox tests.
+**Not proven / risk:** c-step-wake is pending the architect's correction of the retro scenario. Hosted proofs and pull-request checks are pending.
+**Size:** 56 files, +1,158 / −357.
+
+## Before and after
+
+The acceptance-move base control found two notices; the head test requires one owner-step and passed. The base rejected neither form of a new retired notice, while the head test passed its rejection and old-row delivery checks. The retry control at base omitted both pull-request heads; the head test requires both.
+
+The approved size check below measures four directories. The separately changed retro skill decreased from 7,981 to 7,963 bytes.
+
+This slice implements S1 of `plan-INFRA-8378.md` and the INFRA-7064 answers rows `INFRA-5734` and `P-daemon-047`.
+
+## Verification
+
+- Base controls: the workflow test failed on two acceptance notices; the record test failed because retired notices were accepted; the old-row test received both the retired notice and its positive owner-step; the retry test lacked both PR/head pairs.
+- Head: the four named workflow, record and daemon tests passed with `-race` against a session-owned PostgreSQL 18 container.
+  `go test -p 8 -count=1 -race ./internal/workflow ./internal/record ./internal/daemon -run '^(TestNoMoveSendsPhaseFinishedAndOwnerStepStartsTheAcceptance|TestARetiredNoticeKindIsNeverWritten|TestAnOldRowOfARetiredKindFinishesUnpublished|TestResentOwnerStepNamesAllOpenPullRequestsAtTheirHeads)$' -v`
+- The 53 selected changed test functions passed with `-race`: admission 2, API 2, daemon 20, record 3, store 2 and workflow 24. One rollback test first failed because it constructed a retired notice; it passed after the test built that historical row directly.
+- Three head mutations failed as intended: omitting the handoff lost `Handoff: plan version 1`; adding an acceptance notice produced two notices; deleting the stand-in record produced a 404. The last checks the stand-in only. The pending `owner-steps` proof also includes a real-Dispatch deletion control.
+- `TestAnOldRetiredControllerNoticeFinishesUnpublished` passed at head and failed at base when the retired controller notice was published beside its positive control.
+- Three rollout controls failed against pre-fix production code and passed at head: `TestOwnerStepDeliveryNamesTheCurrentPullRequestSet`, `TestRepairOfAnAcceptanceRunNamesAllPullRequestHeads`, and `TestARetiredFutureNoticeDoesNotDelayTheNextNotice`.
+- `go build` and `go vet -tags e2e` passed for the affected daemon packages.
+- `golangci-lint run --new-from-rev=8d2eb38266121b187acf5710b430b5fb2e18a838` passed for the affected Go packages.
+- `bazelisk run //:gazelle` passed.
+- Guidance line-break check: the head and base both report pre-existing findings; none is on a newly changed line.
+- c-step-wake: pending the architect's correction of the retro scenario. The test uses a separate seeded legacy-retro issue because the current daemon runs retro beside merging.
+- The local plan named an unqualified handoff POST. The test uses the phase-qualified Dispatch route in `packages/envoy/internal/dispatch/api/handoffs.go:30-36`.
+- Hosted `owner-steps` and `stage1-skeleton`: pending.
+
+**Threads:** 0 resolved, 0 unresolved.
+**Fast-follow:** none.
+**Chain:** targets `legion/INFRA-8378`, the issue's integration branch.
+
+### Prompt and skill size, base and head
+
+The checker is the `size-check.py` file attached to INFRA-8378.
+
+`python3 size-check.py --repo . --base 8d2eb3826612 --head ff2edf93baea2987b3ec2c91f53b8ee815e3cef2 --size-only`
+
+The check measures the daemon prompt directory and the architect, controller and worker skill directories. S1 has no named passage from the size table. The control moved a named passage within those directories, grew a prompt and added a skill file; the check reported all three and exited 1.
+
+```text
+historical wr15: 70 bytes
+historical wr21: 112 bytes
+historical wr23: 109 bytes
+historical ac-pr-merged: 1253 bytes
+historical ac-pr-missing: 834 bytes
+historical ac-update: 2943 bytes
+historical wc-update: 3126 bytes
+historical acc-squash: 306 bytes
+historical ctl-51: 96 bytes
+historical wakes-awaiting: 290 bytes
+historical esc-17: 211 bytes
+historical total: 9350 bytes
+packages/daemon/internal/prompts/BUILD.bazel	2318	2318	
+packages/daemon/internal/prompts/common_part_test.go	4816	4816	
+packages/daemon/internal/prompts/controller_test.go	1177	1177	
+packages/daemon/internal/prompts/go/architect-common.md	91024	89905	
+packages/daemon/internal/prompts/go/architect-root.md	14488	14488	
+packages/daemon/internal/prompts/go/architect.md	4022	4022	
+packages/daemon/internal/prompts/go/claude-mechanics.md	2565	2565	
+packages/daemon/internal/prompts/go/controller-headless.md	2801	2801	
+packages/daemon/internal/prompts/go/controller-interactive.md	1002	1002	
+packages/daemon/internal/prompts/go/implementer.md	9236	9236	
+packages/daemon/internal/prompts/go/merger.md	4802	4784	
+packages/daemon/internal/prompts/go/planner.md	597	597	
+packages/daemon/internal/prompts/go/reviewer.md	12615	12615	
+packages/daemon/internal/prompts/go/sub-owner.md	2448	2448	
+packages/daemon/internal/prompts/go/tester.md	6944	6944	
+packages/daemon/internal/prompts/go/worker-common.md	39211	39211	
+packages/daemon/internal/prompts/prompts.go	11260	11260	
+packages/daemon/internal/prompts/prompts_test.go	12244	12244	
+packages/daemon/internal/prompts/roles/architect-root.md	26441	26441	
+packages/daemon/internal/prompts/roles/architect.md	23079	23079	
+packages/daemon/internal/prompts/roles/controller-root.md	5711	5711	
+packages/daemon/internal/prompts/roles/core/common.md	2888	2888	
+packages/daemon/internal/prompts/roles/core/implementer.md	7492	7492	
+packages/daemon/internal/prompts/roles/core/oracle.md	771	771	
+packages/daemon/internal/prompts/roles/core/planner.md	5719	5719	
+packages/daemon/internal/prompts/roles/core/reviewer.md	8255	8255	
+packages/daemon/internal/prompts/roles/core/tester.md	8316	8316	
+packages/daemon/internal/prompts/roles/implementer.md	15110	15110	
+packages/daemon/internal/prompts/roles/mechanics/headless.md	16208	16190	
+packages/daemon/internal/prompts/roles/mechanics/interactive.md	1834	1834	
+packages/daemon/internal/prompts/roles/merger.md	40399	40381	
+packages/daemon/internal/prompts/roles/planner.md	11169	10973	
+packages/daemon/internal/prompts/roles/reviewer.md	18017	18017	
+packages/daemon/internal/prompts/roles/tester.md	12501	12501	
+packages/daemon/internal/prompts/roles_test.go	3061	3061	
+skills/legion-architect/SKILL.md	7979	7979	
+skills/legion-architect/references/acceptance-steps.md	748	748	
+skills/legion-architect/references/acceptance.md	7994	7945	
+skills/legion-architect/references/capped-pull-request.md	1365	1365	
+skills/legion-architect/references/decomposition.md	7131	7131	
+skills/legion-architect/references/design-gate.md	7445	7445	
+skills/legion-architect/references/merge-window.md	1857	1857	
+skills/legion-architect/references/operations.md	7160	7160	
+skills/legion-architect/references/plan-changes.md	4130	4130	
+skills/legion-architect/references/plan.md	7939	7939	
+skills/legion-architect/references/release-refusals.md	1201	1201	
+skills/legion-architect/references/surface-round.md	1687	1687	
+skills/legion-architect/references/wake-routing-steps.md	1539	1539	
+skills/legion-architect/references/wake-routing.md	4603	4212	
+skills/legion-controller/SKILL.md	7378	7378	
+skills/legion-controller/references/admission.md	5490	5490	
+skills/legion-controller/references/backlog-stewardship.md	6599	6599	
+skills/legion-controller/references/consolidation.md	3327	3327	
+skills/legion-controller/references/daily-report.md	5674	5674	
+skills/legion-controller/references/escalation.md	3854	3854	
+skills/legion-controller/references/finding-asks-steps.md	2218	2218	
+skills/legion-controller/references/finding-asks.md	7307	7307	
+skills/legion-controller/references/held.md	3303	3303	
+skills/legion-controller/references/operations-steps.md	7129	7129	
+skills/legion-controller/references/operations.md	7847	7847	
+skills/legion-controller/references/park-asks.md	7403	7403	
+skills/legion-controller/references/parked-decisions.md	7969	7969	
+skills/legion-controller/references/session.md	7993	7993	
+skills/legion-controller/references/slack-mentions.md	4866	4866	
+skills/legion-controller/references/triage.md	5793	5793	
+skills/legion-controller/references/wakes.md	7919	7919	
+skills/legion-controller/references/watched-workflows.md	4592	4592	
+skills/legion-controller/references/weekly-audit.md	2578	2578	
+skills/legion-controller/references/workspace-notices.md	680	680	
+skills/legion-worker/SKILL.md	7952	7952	
+skills/legion-worker/references/ci-checks.md	4618	4618	
+skills/legion-worker/references/conflicts-and-rewrites-steps.md	1611	1611	
+skills/legion-worker/references/conflicts-and-rewrites.md	6933	6933	
+skills/legion-worker/references/findings-steps.md	2823	2823	
+skills/legion-worker/references/findings.md	7504	7504	
+skills/legion-worker/references/gh-and-credentials.md	1103	1103	
+skills/legion-worker/references/github-reads.md	3330	3330	
+skills/legion-worker/references/gvisor.md	1673	1673	
+skills/legion-worker/references/merge-gate.md	7950	7950	
+skills/legion-worker/references/next-change-with-no-pull-request.md	2551	2551	
+skills/legion-worker/references/plan-tests.md	1794	1794	
+skills/legion-worker/references/pr-body.md	5819	5819	
+skills/legion-worker/references/repository-guides.md	7765	7765	
+skills/legion-worker/references/results.md	6038	6038	
+skills/legion-worker/references/review-threads.md	2664	2535	
+skills/legion-worker/references/stop-rules.md	854	854	
+skills/legion-worker/references/tools.md	7102	7102	
+skills/legion-worker/references/withheld-capability.md	3118	3118	
+```
+
+Dispatch: INFRA-8378
+Omp-Session: 01a26242-9b4d-71d0-bf2d-29a55fc773e9

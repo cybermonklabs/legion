@@ -1,0 +1,23 @@
+Command: python3 size-control.py
+CONTROL moved passage, grown file, new file: exit 1
+ac-pr-merged-now: found skills/legion-architect/references/acceptance.md
+packages/daemon/internal/prompts/go/architect-common.md  91024  91063  grown
+skills/legion-architect/references/acceptance.md  7994  10500  grown
+skills/legion-architect/references/x.md  0  9  new
+CONTROL misspelled directory: exit 2
+UNKNOWN: base has no files in skills/legion-retro-misspelled
+CONTROL old passage required at base 8d2eb3826612: exit 2
+UNKNOWN: ac-pr-merged absent at base
+
+
+Command: python3 size-check.py --repo . --base 8d2eb3826612 --head 8d2eb3826612 --passages-from passages-8d2eb38.json --passages ac-pr-merged-now,ac-pr-missing-now,acc-squash,merger-squash-now,esc-provider-now,ac-update-now,wc-update-now --require-found-at-base
+Exit 1: all seven passages found at base and head; no files grown or new.
+Source bytes: ac-pr-merged-now 2506; ac-pr-missing-now 435; acc-squash 306; merger-squash-now 902; esc-provider-now 220; ac-update-now 3054; wc-update-now 3237.
+The 11 historical passages total 9350 bytes.
+
+Command: python3 size-unit-control.py
+Before the fix, the unsupported selector was accepted and the empty selection returned 0.
+After the fix:
+PASS: unsupported selector is UNKNOWN
+PASS: no selected passages is UNKNOWN
+The original failed control run changed no directory name because its test mutation did not match the script. The corrected control above changed the name and returned UNKNOWN.

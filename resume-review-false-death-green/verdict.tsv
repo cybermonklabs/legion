@@ -1,0 +1,5 @@
+1	TestAFalseDeathKeepsTheCompletedPhaseOfTheRunningProcess	PASS	./internal/supervise
+1	TestAProbeThatSaysTheProcessIsRunningUnchargesAWaitingDeathAndDropsItsRelaunch	MISSING	none
+2	TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask	PASS	./internal/daemon
+2	TestARelaunchSentenceDeliveryGivesWayToAPhaseWorkersResumeTask	PASS	./internal/daemon
+2	TestACompletedPhaseTaskIsNotRepeatedOnTheSameSession	PASS	./internal/daemon

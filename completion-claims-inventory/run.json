@@ -1,0 +1,53 @@
+{
+  "run": "daemon-go-20261211T141959Z-abc7d87cc989-f39f8469f07700a2",
+  "job": "daemon-go-8wr8l",
+  "ref": "abc7d87cc9895afeb52951022a883f3075caaa26",
+  "patch_sha256": "cac5fa0ea13b4b7083becd5a07d166a1b797012c124be635a6762ee2e0dc62b5",
+  "image": "ghcr.io/cybermonklabs/legion-worker@sha256:534a7def06fce2c747100c8587b10637b8b983cd3e2cf0fb6a9ab4f78f2f13b7",
+  "env": {},
+  "steps": [
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/textcheck"
+      ],
+      "tests": [
+        "TestEveryStatementThatReadsClaimsIsInTheInventory",
+        "TestTheClaimsMatcherNamesEachStatementAsItIsSent"
+      ]
+    },
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/store"
+      ],
+      "tests": [
+        "TestEveryStoreStatementThatReadsClaimsUsesItsIndex",
+        "TestTheUpsertOfAClaimFindsItsConflictByItsTokenAlone"
+      ]
+    },
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/record"
+      ],
+      "tests": [
+        "TestEveryRecordStatementThatReadsClaimsUsesItsIndex"
+      ]
+    }
+  ],
+  "timeout": "60m",
+  "race": true,
+  "nats": true,
+  "step_exit_codes": [
+    1,
+    0,
+    0
+  ],
+  "postgresql": {
+    "rolsuper": true,
+    "max_connections": 1030,
+    "max_prepared_transactions": 10
+  },
+  "job_failed_pods": 0
+}

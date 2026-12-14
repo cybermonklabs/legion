@@ -1,0 +1,30 @@
+{
+  "run": "daemon-go-20261211T102914Z-abc7d87cc989-8b89c91503384ee5",
+  "job": "daemon-go-zjgxs",
+  "ref": "abc7d87cc9895afeb52951022a883f3075caaa26",
+  "patch_sha256": "d393e3863910fa233fbb5d9c996396225efe77f523553770fe6bb1f55a424a29",
+  "image": "ghcr.io/cybermonklabs/legion-worker@sha256:534a7def06fce2c747100c8587b10637b8b983cd3e2cf0fb6a9ab4f78f2f13b7",
+  "env": {},
+  "steps": [
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/daemon"
+      ],
+      "tests": [
+        "TestPhaseResumeFarmSuite"
+      ]
+    }
+  ],
+  "timeout": "160m",
+  "race": true,
+  "nats": true,
+  "step_exit_codes": [
+    1
+  ],
+  "postgresql": {
+    "rolsuper": true,
+    "max_connections": 1030,
+    "max_prepared_transactions": 10
+  }
+}

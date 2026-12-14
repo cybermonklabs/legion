@@ -1,0 +1,4 @@
+1	TestBootResumeHeldWhileFreshSessionGoesSilent	PASS	./internal/daemon
+1	TestSilentPhaseWorkerGetsItsTaskAgainWithNoUpdateRound	PASS	./internal/daemon
+1	TestDaemonBootRestoresTheWorkerWithoutRepeatingItsCompletedTask	PASS	./internal/daemon
+1	TestDaemonBootDeliversWorkWhenTheSavedSessionIsMissing	PASS	./internal/daemon

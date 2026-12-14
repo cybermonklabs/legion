@@ -1,0 +1,3 @@
+The tested boot-resume race did not reproduce at [#8908](https://github.com/cybermonklabs/legion/pull/8908)'s `0ec22e45` head. The test held the boot resume's outbox row, registered a fresh session, ran the silence sweep, then released the row. The session received exactly one prompt ending in its phase task.
+
+`daemon-go-j7vvc` ran with the race detector on PostgreSQL. Its independent silence-sweep control and both earlier boot controls passed. The records are at `gs://theorem-build-io/out/builds/infra/daemon-go-20261212T051458Z-22f21d03ddd0-484fae08906e05b6/`. This covers that interleaving only, not every boot race. The test is on [`test/infra-2811-boot-race`](https://github.com/cybermonklabs/legion/tree/test/infra-2811-boot-race).

@@ -1,0 +1,45 @@
+{
+  "run": "daemon-go-20261211T173112Z-abc7d87cc989-f3b7a94a0fc85636",
+  "job": "daemon-go-r4bbk",
+  "ref": "abc7d87cc9895afeb52951022a883f3075caaa26",
+  "patch_sha256": "5c248963dc26886d51655ef8ffbd983682fb9756e0eaa27d94aae5913a2e0dba",
+  "image": "ghcr.io/cybermonklabs/legion-worker@sha256:534a7def06fce2c747100c8587b10637b8b983cd3e2cf0fb6a9ab4f78f2f13b7",
+  "env": {},
+  "steps": [
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/supervise"
+      ],
+      "tests": [
+        "TestEveryClaimWriteOfTheMachinePassesTheRule",
+        "TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt",
+        "TestARefusedWriteWhoseReadFailsDecidesNothingUntilARead",
+        "TestAnEndAskedInTheWindowAfterARefusedWriteIsWrittenAtOnce",
+        "TestTheWindowStillHoldsBackTheDaemonsOwnWrites",
+        "TestEveryWritePathOfAnEndIsWrittenWhenItsRequestIsAskedInTheWindow",
+        "TestAnOperatorsCloseAskedInTheWindowIsWrittenAndARefusedCloseIsNot",
+        "TestAStopOfARootInTheWindowWritesNothing",
+        "TestARequestItsOwnRowRefusesWritesNothingInTheWindow",
+        "TestAnEndAskedInTheWindowUnderAStandingRefusalFailsWithIt",
+        "TestAPausesStopWaitsOutTheWindowAndAnAskedSuspensionDoesNot",
+        "TestASuspendWhoseWriteIsRefusedLeavesTheClaimAsStored",
+        "TestRepairKeepsALaterUnwrittenBackgroundInvalidation",
+        "TestACommittedRetirementKeepsOwedActionsAndTheNextEvent",
+        "TestAnUnknownActivityReportCannotPreserveCompletedWork"
+      ]
+    }
+  ],
+  "timeout": "40m",
+  "race": true,
+  "nats": true,
+  "step_exit_codes": [
+    0
+  ],
+  "postgresql": {
+    "rolsuper": true,
+    "max_connections": 1030,
+    "max_prepared_transactions": 10
+  },
+  "job_failed_pods": 0
+}

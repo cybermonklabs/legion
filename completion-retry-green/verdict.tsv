@@ -1,0 +1,2 @@
+1	TestAWorkRevisionRetryAppliesOnlyItsUncommittedSuffix	PASS	./internal/store
+1	TestAnOrdinaryClaimWriteCannotEraseAPhaseCompletion	FAIL	./internal/store

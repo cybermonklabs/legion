@@ -1,0 +1,44 @@
+{
+  "run": "daemon-go-20261211T113400Z-abc7d87cc989-3596f1ae2a02388d",
+  "job": "daemon-go-nzwz2",
+  "ref": "abc7d87cc9895afeb52951022a883f3075caaa26",
+  "patch_sha256": "2a87ffd32b5549d24b207091eac9675248275dc0e8ee41661cc00a6a34a24b71",
+  "image": "ghcr.io/cybermonklabs/legion-worker@sha256:534a7def06fce2c747100c8587b10637b8b983cd3e2cf0fb6a9ab4f78f2f13b7",
+  "env": {},
+  "steps": [
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/supervise"
+      ],
+      "tests": [
+        "TestAnOwedPauseDoesNotEraseACommittedRetirement",
+        "TestAnOwedPauseDoesNotEraseOtherStoredCompletion",
+        "TestAnOwedRetirementAlreadyMadeKeepsItsCompletedPhase"
+      ]
+    },
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/store"
+      ],
+      "tests": [
+        "TestAPauseClaimKeepsACompletionCommittedWhileItWaits",
+        "TestAnOrdinaryPauseCanClearACompletion"
+      ]
+    }
+  ],
+  "timeout": "60m",
+  "race": true,
+  "nats": true,
+  "step_exit_codes": [
+    0,
+    0
+  ],
+  "postgresql": {
+    "rolsuper": true,
+    "max_connections": 1030,
+    "max_prepared_transactions": 10
+  },
+  "job_failed_pods": 0
+}

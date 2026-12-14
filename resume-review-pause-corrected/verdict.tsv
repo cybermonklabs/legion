@@ -1,0 +1,5 @@
+1	TestAnOwedPauseDoesNotEraseACommittedRetirement	PASS	./internal/supervise
+1	TestAnOwedPauseDoesNotEraseOtherStoredCompletion	PASS	./internal/supervise
+1	TestAnOwedRetirementAlreadyMadeKeepsItsCompletedPhase	PASS	./internal/supervise
+2	TestAPauseClaimKeepsACompletionCommittedWhileItWaits	PASS	./internal/store
+2	TestAnOrdinaryPauseCanClearACompletion	PASS	./internal/store

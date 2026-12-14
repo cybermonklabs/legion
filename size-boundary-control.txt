@@ -1,0 +1,8 @@
+Command: python3 size-extra-controls.py
+
+Changed the historical selector from one line to two: exit 2, historical total 9477, UNKNOWN.
+Moved the historical awaiting-person passage to docs/kubernetes.md: exit 0, wakes-awaiting absent from the four approved directories.
+Deleted that moved passage: exit 0, wakes-awaiting absent.
+Moved the historical provider passage to docs/kubernetes.md: exit 0, esc-17 absent from the four approved directories.
+
+The separate size-control.py run moved a current passage into another approved directory and returned exit 1 with its destination. Together the controls show the boundary and a positive match within it.

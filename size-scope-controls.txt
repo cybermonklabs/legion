@@ -1,0 +1,8 @@
+The architect directed the c-size check to search the four directories named in the approved Verification document: the daemon prompt directory and the legion-architect, legion-controller and legion-worker skill directories.
+
+Command: python3 size-control.py
+Moved a current passage into another file inside those directories, grew a prompt file, and added a skill file: exit 1. The output identified the moved passage, the grown file and the new file.
+Misspelled legion-worker: exit 2, `UNKNOWN: base has no files in skills/legion-worker-misspelled`.
+Required the old ac-pr-merged passage at 8d2eb3826612: exit 2, `UNKNOWN: ac-pr-merged absent at base`.
+
+Earlier evidence that searched docs and the entire tree describes versions 1 and 2, not the approved four-directory scope in version 3.

@@ -1,0 +1,31 @@
+{
+  "run": "daemon-go-20261212T014631Z-22f21d03ddd0-c19fbd37691cfbef",
+  "job": "daemon-go-svcp4",
+  "ref": "22f21d03ddd05abddb6ca24d07703b968e17cda0",
+  "patch_sha256": "a3c75678c03f21777eece91eb3fca66a7d85eb159882aac30593bcf93ceafdf4",
+  "image": "ghcr.io/cybermonklabs/legion-worker@sha256:534a7def06fce2c747100c8587b10637b8b983cd3e2cf0fb6a9ab4f78f2f13b7",
+  "env": {},
+  "steps": [
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/daemon"
+      ],
+      "tests": [
+        "TestPhaseResumeFarmSuite"
+      ]
+    }
+  ],
+  "timeout": "160m",
+  "race": false,
+  "nats": true,
+  "step_exit_codes": [
+    1
+  ],
+  "postgresql": {
+    "rolsuper": true,
+    "max_connections": 1030,
+    "max_prepared_transactions": 10
+  },
+  "job_failed_pods": 0
+}

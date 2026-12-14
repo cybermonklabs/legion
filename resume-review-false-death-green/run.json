@@ -1,0 +1,44 @@
+{
+  "run": "daemon-go-20261211T114820Z-abc7d87cc989-166679006ea3cb40",
+  "job": "daemon-go-5j558",
+  "ref": "abc7d87cc9895afeb52951022a883f3075caaa26",
+  "patch_sha256": "9453560ce8dba7a3dd8dcd5c9498b0dbfbe212d4fbbf58817b95e04119269b91",
+  "image": "ghcr.io/cybermonklabs/legion-worker@sha256:534a7def06fce2c747100c8587b10637b8b983cd3e2cf0fb6a9ab4f78f2f13b7",
+  "env": {},
+  "steps": [
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/supervise"
+      ],
+      "tests": [
+        "TestAFalseDeathKeepsTheCompletedPhaseOfTheRunningProcess",
+        "TestAProbeThatSaysTheProcessIsRunningUnchargesAWaitingDeathAndDropsItsRelaunch"
+      ]
+    },
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/daemon"
+      ],
+      "tests": [
+        "TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask",
+        "TestARelaunchSentenceDeliveryGivesWayToAPhaseWorkersResumeTask",
+        "TestACompletedPhaseTaskIsNotRepeatedOnTheSameSession"
+      ]
+    }
+  ],
+  "timeout": "60m",
+  "race": true,
+  "nats": true,
+  "step_exit_codes": [
+    0,
+    0
+  ],
+  "postgresql": {
+    "rolsuper": true,
+    "max_connections": 1030,
+    "max_prepared_transactions": 10
+  },
+  "job_failed_pods": 0
+}

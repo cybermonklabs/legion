@@ -1,0 +1,43 @@
+{
+  "run": "daemon-go-20261211T155221Z-abc7d87cc989-4b73701197996088",
+  "job": "daemon-go-rs92k",
+  "ref": "abc7d87cc9895afeb52951022a883f3075caaa26",
+  "patch_sha256": "e34afd9097b516f6beb6bbe8a58d1a29606f92a957c0f16e3d59fd0c220f5f3c",
+  "image": "ghcr.io/cybermonklabs/legion-worker@sha256:534a7def06fce2c747100c8587b10637b8b983cd3e2cf0fb6a9ab4f78f2f13b7",
+  "env": {},
+  "steps": [
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/supervise"
+      ],
+      "tests": [
+        "TestWorkAdvanceAppliesOnlyTheUncommittedSuffix",
+        "TestAFalseDeathKeepsTheCompletedPhaseOfTheRunningProcess"
+      ]
+    },
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/store"
+      ],
+      "tests": [
+        "TestAWorkRevisionRetryAppliesOnlyItsUncommittedSuffix",
+        "TestAnOrdinaryClaimWriteCannotEraseAPhaseCompletion"
+      ]
+    }
+  ],
+  "timeout": "30m",
+  "race": false,
+  "nats": true,
+  "step_exit_codes": [
+    1,
+    1
+  ],
+  "postgresql": {
+    "rolsuper": true,
+    "max_connections": 1030,
+    "max_prepared_transactions": 10
+  },
+  "job_failed_pods": 0
+}

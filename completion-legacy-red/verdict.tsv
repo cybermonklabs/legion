@@ -1,0 +1,2 @@
+1	TestDaemonBootRecoversACompletionWithNoWorkRevision	FAIL	./internal/daemon
+1	TestDaemonBootRestoresTheWorkerWithoutRepeatingItsCompletedTask	PASS	./internal/daemon

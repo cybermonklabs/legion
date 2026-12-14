@@ -1,0 +1,2884 @@
+diff --git a/packages/daemon/internal/api/BUILD.bazel b/packages/daemon/internal/api/BUILD.bazel
+index 358151a10954..851e8c71cde1 100644
+--- a/packages/daemon/internal/api/BUILD.bazel
++++ b/packages/daemon/internal/api/BUILD.bazel
+@@ -86,6 +86,7 @@ go_library(
+         "pod_release.go",
+         "pod_update_request.go",
+         "recordfields.go",
++        "recoveries.go",
+         "release_names.go",
+         "requests.go",
+         "server.go",
+@@ -277,6 +278,7 @@ go_test(
+         "reachstates_test.go",
+         "reads_by_branch_test.go",
+         "recordfields_test.go",
++        "recoveries_test.go",
+         "recovery_refusals_test.go",
+         "registration_test.go",
+         "release_names_test.go",
+diff --git a/packages/daemon/internal/api/agentactions.go b/packages/daemon/internal/api/agentactions.go
+index 94cee4d6437d..0b9aee954395 100644
+--- a/packages/daemon/internal/api/agentactions.go
++++ b/packages/daemon/internal/api/agentactions.go
+@@ -287,15 +287,17 @@ func holdRefusal(err error) bool {
+ // hold it may not be.
+ func (s *server) refuseHold(w http.ResponseWriter, r *http.Request, token claim.Token, op agentAction, by supervise.SuspendSource,
+ 	err error, outcome string) {
++	s.writeRecoveryRefusal(w, r, s.holdRefusal(token, op, by, err, outcome))
++}
++
++func (s *server) holdRefusal(token claim.Token, op agentAction, by supervise.SuspendSource, err error, outcome string) *Refusal {
+ 	code, heldBy, lifts, held := holdSentences(token, err)
+ 	if !held {
+ 		s.logFailure("api: a refusal of a hold that no answer of the agent door decides", "claim", token, "error", err)
+-		s.refuse(w, r, http.StatusInternalServerError, fmt.Sprintf(
+-			"%s by %s of %s met a refusal this daemon has no answer for: %v", op.name, callerName(by), token, err))
+-		return
++		return &Refusal{Status: http.StatusInternalServerError, sentenceOnly: true, Message: fmt.Sprintf(
++			"%s by %s of %s met a refusal this daemon has no answer for: %v", op.name, callerName(by), token, err)}
+ 	}
+-	s.writeFailure(w, r, http.StatusConflict, code, fmt.Sprintf(
+-		"%s is %s, so %s by %s %s. %s", token, heldBy, op.name, callerName(by), outcome, lifts))
++	return recoveryConflict(code, "%s is %s, so %s by %s %s. %s", token, heldBy, op.name, callerName(by), outcome, lifts)
+ }
+ 
+ // holdSentences is how the refusals of a suspension a caller may not get past name it, from the
+diff --git a/packages/daemon/internal/api/claimstart.go b/packages/daemon/internal/api/claimstart.go
+index 5ff871e6dc03..5a1e711cdc10 100644
+--- a/packages/daemon/internal/api/claimstart.go
++++ b/packages/daemon/internal/api/claimstart.go
+@@ -53,33 +53,35 @@ import (
+ // there (supervise.RequestAskedRetry).
+ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token, fresh bool,
+ 	forgot string, by supervise.SuspendSource) (status int, notRestarted string, started, ok bool) {
+-	c := m.Claim()
+-	if supervise.FailedOrRetired(c.State) {
+-		if isPhaseWorker(c.Role) {
+-			ctx, decided := s.decision(r, token)
+-			err := m.ForgetLaunchFailures(ctx, by)
+-			decided()
+-			if err != nil {
+-				s.operationFailure(w, r, by, "retry", token, failedAfterTheForget(err, token, forgot))
+-				return 0, "", false, false
+-			}
+-		}
+-		if status, refusal, waits, restarted := s.restartWorkedPhase(r, token, c, fresh); restarted {
+-			switch {
+-			case refusal != "" && status == http.StatusInternalServerError:
+-				// The daemon failed to read or apply the restart: no refusal, so it stays the
+-				// failure it is, saying the session was left behind where the forget ran first.
+-				s.refuse(w, r, status, refusal+leftBehind(token, forgot))
+-				return 0, "", false, false
+-			case refusal != "":
+-				return s.refusedAfterTheForget(w, r, m, token, forgot, refusal, func() { s.refuse(w, r, status, refusal) })
+-			case waits != nil:
+-				return status, s.waitNamed(r, token, waits.stays(token, c.State, forgot)), false, true
++	result := s.retryStartEffect(r.Context(), m, token, fresh, forgot, by)
++	return s.serveRecoveryStart(w, r, m, token, result)
++}
++
++func (s *server) serveRecoveryStart(w http.ResponseWriter, r *http.Request, m *supervise.Machine,
++	token claim.Token, result recoveryStart) (int, string, bool, bool) {
++	if result.refusal != nil {
++		s.writeRecoveryRefusal(w, r, result.refusal)
++		return 0, "", false, false
++	}
++	if result.oldRefusal != nil {
++		if at, below := s.answersAsBefore(r); below {
++			if result.oldOperation != nil {
++				s.operationFailure(w, r, result.oldOperation.by, result.oldOperation.request, token, result.oldOperation.err)
++			} else {
++				s.writeRecoveryRefusal(w, r, result.oldRefusal)
+ 			}
+-			return status, "", true, true
++			s.servedAsBefore(r, at, token, servedTheRefusal)
++			return 0, "", false, false
+ 		}
++		state := m.View().State
++		s.log.Warn("api: a fresh session left the claim's recorded session behind, and its start was refused",
++			"claim", token, "session", result.forgot, "state", state, "refusal", result.refusalText)
++		result.note = refusedAfterForgetNote(token, result.forgot, result.refusalText, state)
++	}
++	if result.waiting {
++		result.note = s.waitNamed(r, token, result.note)
+ 	}
+-	return s.machineRetry(w, r, m, token, fresh, forgot, by)
++	return result.status, result.note, result.started, true
+ }
+ 
+ // restartWorkedPhase starts again the phase the claim's role works, which is what hands a
+@@ -125,7 +127,7 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
+ // that waits for it is reported as waits, for the caller to name in its answer: before
+ // dispatch://INFRA-5649 the answer said nothing of it, and the controller read a restart that had
+ // not happened. The line this logs says the start waits and for what.
+-func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c supervise.Claim, fresh bool) (status int, refusal string,
++func (s *server) restartWorkedPhase(ctx context.Context, token claim.Token, c supervise.Claim, fresh bool) (status int, refusal string,
+ 	waits *slotWait, restarted bool) {
+ 	if !isPhaseWorker(c.Role) || s.pool == nil {
+ 		return 0, "", nil, false
+@@ -133,20 +135,20 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
+ 	if stopping := s.stopRefusal("retry"); stopping != "" {
+ 		return http.StatusServiceUnavailable, stopping, nil, true
+ 	}
+-	recorded, err := s.recordedIssue(r.Context(), c.Issue)
++	recorded, err := s.recordedIssue(ctx, c.Issue)
+ 	if err != nil {
+-		s.logRequestFailure(r, err, "api: read the issue of a phase worker to retry", "claim", token)
++		s.logContextFailure(ctx, err, "api: read the issue of a phase worker to retry", "claim", token)
+ 		return http.StatusInternalServerError, fmt.Sprintf("could not read %s's record: %v", c.Issue, err), nil, true
+ 	}
+-	held, heldOfRole, err := s.heldTaskOfClaim(r.Context(), recorded, c.Role, c.Token)
++	held, heldOfRole, err := s.heldTaskOfClaim(ctx, recorded, c.Role, c.Token)
+ 	if err != nil {
+-		s.logRequestFailure(r, err, "api: read the held tasks of a phase worker to retry", "claim", token)
++		s.logContextFailure(ctx, err, "api: read the held tasks of a phase worker to retry", "claim", token)
+ 		return http.StatusInternalServerError, fmt.Sprintf("could not read %s's plan: %v", c.Issue, err), nil, true
+ 	}
+ 	works := heldOfRole
+ 	if !works {
+-		if works, err = s.worksPhase(r.Context(), recorded, c.Role); err != nil {
+-			s.logRequestFailure(r, err, "api: read the steps of a phase worker to retry", "claim", token)
++		if works, err = s.worksPhase(ctx, recorded, c.Role); err != nil {
++			s.logContextFailure(ctx, err, "api: read the steps of a phase worker to retry", "claim", token)
+ 			return http.StatusInternalServerError, fmt.Sprintf("could not read %s's steps: %v", c.Issue, err), nil, true
+ 		}
+ 	}
+@@ -163,17 +165,17 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
+ 	if heldOfRole || recorded.Phase == phase.Held {
+ 		fact = intake.RetryOrEscalate{Issue: c.Issue, Decision: intake.RetryDecision, Task: held.Task, Claim: c.Token}
+ 	}
+-	result, err := s.apply(r.Context(), "api", requestFactID("operator/retry"), fact)
++	result, err := s.apply(ctx, "api", requestFactID("operator/retry"), fact)
+ 	if err != nil {
+-		s.logRequestFailure(r, err, "api: apply the operator's retry of a phase", "claim", token, "issue", c.Issue)
++		s.logContextFailure(ctx, err, "api: apply the operator's retry of a phase", "claim", token, "issue", c.Issue)
+ 		return http.StatusInternalServerError, fmt.Sprintf("could not retry %s's phase %s: %v", c.Issue, working, err), nil, true
+ 	}
+ 	if result.Refusal != nil {
+ 		return result.Refusal.Status, result.Refusal.Message, nil, true
+ 	}
+-	after, waits, err := s.restartedIssue(r.Context(), c.Issue, working)
++	after, waits, err := s.restartedIssue(ctx, c.Issue, working)
+ 	if err != nil {
+-		s.logRequestFailure(r, err, "api: read the issue after the operator's retry of its phase", "claim", token, "issue", c.Issue)
++		s.logContextFailure(ctx, err, "api: read the issue after the operator's retry of its phase", "claim", token, "issue", c.Issue)
+ 		return http.StatusInternalServerError, fmt.Sprintf("could not read %s's record after the retry: %v", c.Issue, err), nil, true
+ 	}
+ 	if after != nil && after.Phase == phase.Held {
+@@ -333,37 +335,6 @@ func (w slotWait) runs(token claim.Token) string {
+ 	return fmt.Sprintf("%s is back in a new session, and the task of its phase %s %s; %s", token, w.phase, w.slot(), showsItsState)
+ }
+ 
+-// machineRetry is the retry an architect or a phase worker that runs nothing gets from its own
+-// machine: fresh budgets, and the session the claim records relaunched, or a new one once
+-// supervise's Machine.forgetSession has dropped it. The machine refuses it for a claim in any
+-// other state, naming that state, and for the daemon's controller, naming who retries it
+-// (supervise's askedRetry). A caller that asked for a new session has forgotten the recorded one
+-// before it gets here (freshSession), so the relaunch spawns rather than resumes, and a refusal
+-// then is answered as what the request did (refusedAfterTheForget, forgot). The retry names by,
+-// its caller, and the wake pacing lets the operator's alone through unpaced
+-// (supervise.RequestAskedRetry.By).
+-//
+-// The retry is answered once its start is under way (startUnderWay), 202 with the claim launching,
+-// and 200 where it wrote no launch, such as one the wake pacing parked; a relaunch the machine
+-// holds for the agent's turn answers 202, as every operator request on an agent answers one
+-// (claimRequest).
+-func (s *server) machineRetry(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token, fresh bool,
+-	forgot string, by supervise.SuspendSource) (status int, notRestarted string, started, ok bool) {
+-	underWay, stopping, err := s.startUnderWay(r, m, token, "retry", supervise.RequestAskedRetry{Claim: token, FreshSession: fresh, By: by})
+-	switch {
+-	case stopping != "":
+-		return s.refusedAfterTheForget(w, r, m, token, forgot, stopping, func() { s.refuse(w, r, http.StatusServiceUnavailable, stopping) })
+-	case underWay, errors.Is(err, supervise.ErrSuspendHeld):
+-		return http.StatusAccepted, "", true, true
+-	case err != nil && !refusedByTheMachine(err):
+-		s.operationFailure(w, r, by, "retry", token, failedAfterTheForget(err, token, forgot))
+-		return 0, "", false, false
+-	case err != nil:
+-		return s.refusedAfterTheForget(w, r, m, token, forgot, err.Error(), func() { s.operationFailure(w, r, by, "retry", token, err) })
+-	}
+-	return http.StatusOK, "", true, true
+-}
+-
+ // refusedByTheMachine is whether err is the machine declining a start it was asked for: a state
+ // that does not allow it (supervise.RefusedError), a suspension that holds the agent
+ // (holdRefusal), or a wait, such as a tree whose cleanup is reserved (wait.ErrWaiting). Anything
+@@ -395,35 +366,6 @@ func leftBehind(token claim.Token, forgot string) string {
+ 	return fmt.Sprintf("; %s had already left its recorded session %s behind for a fresh session, so the agent starts in a new session once it is started", token, forgot)
+ }
+ 
+-// refusedAfterTheForget answers a start of an agent that runs nothing which was refused — the
+-// workflow's refusal of the phase's restart, the machine's of its retry, the machine's of the
+-// resume of a claim suspended before the request, or the daemon's stop — in the words refusal
+-// gives. Where nothing of the claim changed before it, forgot is "" and the refusal is the
+-// caller's answer, as before (asBefore writes it). Where a fresh session had left the claim's
+-// session behind first, the claim has changed, and the answer says so: 200, at both doors, with
+-// the refusal and the state the claim stands in, failed, retired or suspended with no session, in
+-// phaseNotRestarted (dispatch://INFRA-5649 R2). Its callers send it refusals alone: a failure of
+-// the daemon's own stays an error, which says the session was left behind (failedAfterTheForget). The operator's door already answered that way for
+-// every other refusal phaseNotRestarted carries, and the contract reads a changed claim as a 200.
+-// A caller below claimStartContract is answered as before, with the refusal (answersAsBefore).
+-func (s *server) refusedAfterTheForget(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token, forgot,
+-	refusal string, asBefore func()) (status int, notRestarted string, started, ok bool) {
+-	if forgot == "" {
+-		asBefore()
+-		return 0, "", false, false
+-	}
+-	if at, below := s.answersAsBefore(r); below {
+-		asBefore()
+-		s.servedAsBefore(r, at, token, servedTheRefusal)
+-		return 0, "", false, false
+-	}
+-	state := m.View().State
+-	s.log.Warn("api: a fresh session left the claim's recorded session behind, and its start was refused",
+-		"claim", token, "session", forgot, "state", state, "refusal", refusal)
+-	return http.StatusOK, fmt.Sprintf("%s left its recorded session %s behind for a fresh session, and its start was refused: %s. It is %s now, with no session recorded; %s",
+-		token, forgot, refusal, state, showsItsState), false, true
+-}
+-
+ // forgetRecordedSession has the claim drop the session it recorded, for a caller that is
+ // starting the agent in a new one (freshSession), and hands back the machine's refusal, if any, for
+ // that caller to answer: an agent running the session, which no fresh session reaches, one whose
+@@ -433,12 +375,12 @@ func (s *server) refusedAfterTheForget(w http.ResponseWriter, r *http.Request, m
+ // refusal means depends on what the caller did before it — a fresh session that had already
+ // stopped the agent gives it as a sentence of its answer (notStartedAgain) — so this writes no
+ // answer of its own.
+-func (s *server) forgetRecordedSession(r *http.Request, m *supervise.Machine, token claim.Token, session string,
++func (s *server) forgetRecordedSession(ctx context.Context, m *supervise.Machine, token claim.Token, session string,
+ 	by supervise.SuspendSource) error {
+ 	if s.beforeForgetSessionHandle != nil {
+ 		s.beforeForgetSessionHandle()
+ 	}
+-	ctx, decided := s.decision(r, token)
++	ctx, decided := s.decisionContext(ctx, token)
+ 	defer decided()
+ 	if err := m.Handle(ctx, supervise.RequestForgetSession{Claim: token, Session: session, By: by}); err != nil {
+ 		return err
+diff --git a/packages/daemon/internal/api/compact.go b/packages/daemon/internal/api/compact.go
+index 820235c89472..86cf16b56186 100644
+--- a/packages/daemon/internal/api/compact.go
++++ b/packages/daemon/internal/api/compact.go
+@@ -1,14 +1,11 @@
+ package api
+ 
+ import (
+-	"errors"
+-	"fmt"
+ 	"net/http"
+ 
+ 	"github.com/sjawhar/legion/daemon/internal/claim"
+ 	"github.com/sjawhar/legion/daemon/internal/redact"
+ 	"github.com/sjawhar/legion/daemon/internal/reviewround"
+-	"github.com/sjawhar/legion/daemon/internal/runtime"
+ 	"github.com/sjawhar/legion/daemon/internal/supervise"
+ )
+ 
+@@ -66,7 +63,7 @@ const (
+ 	// runs no agent either however the record reads (refuseState, refuseWorkingClaim). The
+ 	// project's own controller in that second window is named the operator's suspend and
+ 	// resume instead, since its keeper ends a controller turn only past
+-	// controller_turn_bound_minutes (refuseDeadController).
++	// controller_turn_bound_minutes (compactDeadControllerRefusal).
+ 	claimNotRunning = "CLAIM_NOT_RUNNING"
+ 	// claimNotOnOmp: the role runs on Claude Code, which has no Oh My Pi session at all.
+ 	claimNotOnOmp = "CLAIM_NOT_ON_OMP"
+@@ -128,8 +125,9 @@ func (s *server) claimCompact(w http.ResponseWriter, r *http.Request) {
+ 	if !ok {
+ 		return
+ 	}
+-	answer, ok := s.compact(w, target.request, target.machine, target.token, target.by)
+-	if !ok {
++	answer, refusal := (&Recoveries{server: s, machine: target.machine}).Compact(target.request.Context(), target.token, target.by)
++	if refusal != nil {
++		s.writeRecoveryRefusal(w, target.request, refusal)
+ 		return
+ 	}
+ 	s.log.Info("api: "+callerName(target.by)+" compacted an agent's session", "claim", target.token, "issue", target.issue,
+@@ -152,8 +150,9 @@ func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
+ 		s.refuse(w, r, http.StatusNotFound, "no claim "+string(token))
+ 		return
+ 	}
+-	answer, ok := s.compact(w, r, m, token, supervise.SuspendedByOperator)
+-	if !ok {
++	answer, refusal := (&Recoveries{server: s, machine: m}).Compact(r.Context(), token, supervise.SuspendedByOperator)
++	if refusal != nil {
++		s.writeRecoveryRefusal(w, r, refusal)
+ 		return
+ 	}
+ 	s.operatorDone(r, token)
+@@ -162,188 +161,6 @@ func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
+ 	s.writeUnparsedAnswer(w, r, http.StatusOK, answer)
+ }
+ 
+-// compact is the one compaction effect, which `legion claims compact` (compactClaim) and the
+-// controller's compact (claimCompact) both run: the claim's Oh My Pi session is compacted, and
+-// then the task the claim owes is sent to it again.
+-//
+-// It is what a claim whose provider keeps refusing its session reaches for first. The session,
+-// its workspace and everything the worker knows of its issue stay where they are, and what goes
+-// is the length of the transcript the provider is asked to read — where a fresh session keeps
+-// nothing at all. The controller's skill has it try this one first and ask for a fresh session
+-// only when the claim is still refused after it (skills/legion-controller).
+-//
+-// It reaches a claim whose agent is ready or idle and no suspension is held over, which is the
+-// pair of states the machine itself takes a compaction in (supervise's onCompact rows). The
+-// machine is the one judge of which states take a compaction: this route asks for it and
+-// reports the refusal the machine answered, written from the state that refusal names and,
+-// for a claim stored working, from a read of that claim's process made at the request
+-// (refuseState, refuseWorkingClaim). Six are refused:
+-//
+-//   - a claim that is suspended, failed or retired runs no agent at all, so there is no session
+-//     to ask (startsAgain). Such a claim is started again rather than compacted, and the refusal
+-//     names what does start it, which the claim's role decides: fresh_session for every
+-//     workflow role, and the daemon's controller keeper for the project's own controller, which
+-//     fresh_session refuses (startsAgainName);
+-//   - a claim stored working whose process that read finds running is refused because Oh My Pi
+-//     refuses a handoff in whatever turn that process is in, and that turn may be the one that
+-//     ends the run of provider errors; the refusal says the claim is stored working, which is
+-//     all either door knows of it, and names the compaction, so a controller told to compact
+-//     first is not told to ask for a fresh session instead (refuseWorkingClaim,
+-//     refuseInATurn). A claim already being compacted is in no turn and its process is not
+-//     read at all, so it is told so in its own words. A claim whose process the runtime would
+-//     not answer for, and one that records no process to read, is told which read did not
+-//     happen and that nothing of it changed, in the code of a claim with no state the daemon
+-//     can act on, since nothing found a turn running (claimUnsettled, refuseUnreadableProcess,
+-//     refuseUnrecordedProcess);
+-//   - a claim a suspension is held over waits for that hold's end rather than for anything the
+-//     compaction could do, and it is refused in whatever state the hold found it: working,
+-//     still coming up under a hold held for its launch, and ready or idle under a stop the
+-//     runtime refused, which is the one such claim the machine's own take reaches
+-//     (refuseHeldSuspension, supervise's holdSuspendUntilReady, suspendHeld). The machine
+-//     refuses that last one in its state as it refuses every other held claim, so one sentence
+-//     answers the hold at both doors (supervise's compactStart);
+-//   - a claim between states has no settled agent to ask: one queued, one with a launch in
+-//     flight, and one stored working under a launch the daemon's wake pacing parks, which is
+-//     told of that launch (claimUnsettled, refuseParkedRelaunch);
+-//   - a claim stored working that the read finds no process behind has no agent to ask
+-//     either: whatever its session was doing, nothing runs it now, and no launch is coming for
+-//     it, since the relaunch that was to replace that process did not run. Such a claim is not
+-//     sent back to a list, because nothing comes for it on its own; it is named what acts on
+-//     it, which is the fresh session for every workflow role and the operator's suspend and
+-//     resume for the project's own controller (refuseState, startsAgainName, freshSession,
+-//     refuseDeadController);
+-//   - a claim whose role runs on the Claude Code backend has no Oh My Pi session to compact at
+-//     all, and it is the one refusal this route makes itself, since no state of the claim says
+-//     which harness it runs. Which harness a role runs on is the daemon's configuration rather
+-//     than anything the claim records (`worker_backends`, runtime.Backends), so it is handed to
+-//     this server as Options.Backend, which the daemon fills from config.Config.BackendFor.
+-//
+-// The project's own controller claim is not refused here, where a fresh session of it is
+-// (freshSession's NOT_THE_CONTROLLER). The asymmetry is the two operations'
+-// own, not an oversight: a fresh session stops the controller's process and starts it again, which
+-// is the daemon's controller keeper's to do in every state the controller is in, and a compaction
+-// stops nothing — the session, its process and everything the controller holds stay, and only
+-// the transcript gets shorter. The controller's own door still cannot name it, since that door
+-// names a claim by an issue and a role of it, or by the token of an agent of that issue, and the
+-// controller's claim belongs to no issue (agentDoor, claimCompact).
+-//
+-// So what the refusals of this door name as starting a controller claim again is never the fresh
+-// session: it is that keeper for a controller suspended, failed or retired, and the operator's own
+-// suspend and resume for one whose claim is stored working over a dead process, which the keeper
+-// ends only past its turn bound (startsAgainName, refuseState, refuseHeldSuspension,
+-// refuseDeadController). For the same reason an agent the operator's suspension holds is named the
+-// operator's resume as what starts it under the controller's compaction (by, whose resume that
+-// suspension refuses: supervise.Claim.HeldAgainst), rather than the fresh session the agent door
+-// would refuse the controller (holdSentences).
+-//
+-// A compaction that ran puts the claim's run of provider-error turns back to zero, and the
+-// ladder's wait goes with it, so the owed task goes now rather than at the end of a wait
+-// counted against the transcript the compaction shortened (supervise's compactEnded).
+-//
+-// A handoff Oh My Pi refused, or answered with no document, is no refusal of this route: the
+-// answer says so, the claim is back, and whatever task it owes has gone again (CompactResponse).
+-// A compaction that ran and did not end is a failure of its own: the store would not write the
+-// end (supervise.ErrCompactNotEnded), or the claim lost its process under the compaction
+-// (supervise.ErrCompactProcessGone). Neither gave the claim back, so neither is answered as a
+-// compaction that did not run.
+-//
+-// While the project is paused, a claim that is not the project's controller is refused
+-// PROJECT_PAUSED at both doors before anything is asked of it, and nothing of it changes
+-// (refusedWhilePaused). The controller's compaction passes the agent door's hold check
+-// (agentAction.controllerPassesHold) and meets the pause here.
+-func (s *server) compact(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
+-	by supervise.SuspendSource) (CompactResponse, bool) {
+-	if c := m.Claim(); s.backend != nil && runtime.Of(s.backend(c.Role)) == runtime.BackendClaude {
+-		s.writeFailure(w, r, http.StatusConflict, claimNotOnOmp, fmt.Sprintf(
+-			"%s runs on %s, which has no Oh My Pi session to compact; %s is what starts it again",
+-			token, runtime.Backends[runtime.BackendClaude].Name, freshSessionName))
+-		return CompactResponse{}, false
+-	}
+-	ctx, decided := s.decision(r, token)
+-	defer decided()
+-	if s.stopped(w, r, "compact") {
+-		return CompactResponse{}, false
+-	}
+-	// A compaction sends the claim's task again once it ends, which is a turn the pause holds
+-	// for every claim but the controller's.
+-	if s.refusedWhilePaused(w, r, "compact", m.View().Claim) {
+-		return CompactResponse{}, false
+-	}
+-	switch err := m.Compact(ctx, compactInstructions); {
+-	case err == nil:
+-		return CompactResponse{Compacted: true}, true
+-	case errors.Is(err, supervise.ErrCompactInstructions):
+-		// The instructions are this package's own constant, so an empty one is a bug here.
+-		s.logFailure("api: the compaction carried no instructions", "claim", token, "error", err)
+-		s.writeFailure(w, r, http.StatusInternalServerError, compactionFailed, err.Error())
+-		return CompactResponse{}, false
+-	case errors.Is(err, supervise.ErrCompactNotTaken):
+-		// Nothing was asked of Oh My Pi and nothing was sent, for one of the causes
+-		// supervise.ErrCompactNotTaken names. The caller is told the operation failed rather than
+-		// told a compaction that did not run, which carries the claim's task with it. The line is
+-		// a Warn, as the process-gone answer below is: most of those causes are a process or a
+-		// connection that went while the request was in flight, or the daemon's own wake pacing,
+-		// and a write the store refused carries its error on this line for a reader either way.
+-		s.log.Warn("api: the claim was not taken for a compaction", "claim", token, "error", err)
+-		s.writeFailure(w, r, http.StatusConflict, compactionFailed, err.Error())
+-		return CompactResponse{}, false
+-	case errors.Is(err, supervise.ErrCompactNotEnded):
+-		// Oh My Pi answered and a step of the hand-back failed, so the task the claim owes is
+-		// unsent: the write that gives the claim back, which leaves it working, or a step after
+-		// that write, which leaves it back with its agent and the task still to go
+-		// (supervise.ErrCompactNotEnded). The daemon's failure is what the caller is told
+-		// either way: a 200 would promise it the claim is back and whatever task it owed has
+-		// gone again.
+-		s.logFailure("api: the compaction ended and the claim could not be given back", "claim", token, "error", err)
+-		s.writeFailure(w, r, http.StatusInternalServerError, compactionFailed, err.Error())
+-		return CompactResponse{}, false
+-	case errors.Is(err, supervise.ErrCompactProcessGone):
+-		// The claim lost its process under the compaction, so the compaction's end gave it back
+-		// nothing and sent it nothing, and the answer says that and stops there. What starts
+-		// the claim again is its own path's, and what becomes of the owed task goes with it
+-		// (supervise.ErrCompactProcessGone, where both are written): neither is a thing this
+-		// answer promises. What Oh My Pi made of such a compaction is in the machine's log,
+-		// where no model's words reach the caller's next prompt (reasonBound).
+-		s.log.Warn("api: the claim lost its process while its session was being compacted", "claim", token)
+-		s.writeFailure(w, r, http.StatusConflict, compactionFailed, fmt.Sprintf(
+-			"%s lost its process while its session was being compacted: it was not given back, and the task it owes was not sent. %s", token, askAgainLater))
+-		return CompactResponse{}, false
+-	case errors.Is(err, supervise.ErrCompactSuspended):
+-		// The compaction ran, and the end of it found a suspension held over the claim: the
+-		// hold ran there and left the claim suspended, or the claim is working for a turn Oh
+-		// My Pi started under the compaction and the hold waits for that turn's end. The claim
+-		// was given back to neither its agent nor its task, so the caller is told that rather
+-		// than a recovery that landed. What becomes of the owed task is the hold's own, written
+-		// once on supervise.ErrCompactSuspended, and the answer carries none of it: what the
+-		// caller asked for did not happen, and the claim's own state says what it is now.
+-		s.log.Warn("api: a suspension held over the claim ended its compaction", "claim", token)
+-		s.writeFailure(w, r, http.StatusConflict, compactionFailed, fmt.Sprintf(
+-			"%s's session was compacted, and a suspension held over the claim ended that compaction rather than the claim coming back: it was not given back, and the task it owes was not sent. %s", token, askAgainLater))
+-		return CompactResponse{}, false
+-	default:
+-		var refused *supervise.RefusedError
+-		if errors.As(err, &refused) {
+-			// The machine takes no compaction in the state it names: a claim in a turn, one
+-			// already being compacted, one whose relaunch waits its paced turn, one a
+-			// suspension is held over whatever it is working under (refuseHeldSuspension),
+-			// one whose agent is not running, one between states. The answer is written from
+-			// that state, the published view, and for a claim stored working a read of its
+-			// process made now (refuseState).
+-			return CompactResponse{}, s.refuseState(w, r, m, token, refused.State, m.View(), by)
+-		}
+-		// Oh My Pi refused the handoff or made no document, the wait for it ran out, or the transport
+-		// failed. The claim is back and whatever task it owes has gone again, so the caller is
+-		// told why rather than told the request failed.
+-		reason := boundReason(runtime.RefusalReason(err))
+-		if reason == "" {
+-			reason = boundReason(err.Error())
+-		}
+-		s.log.Warn("api: the claim's session was not compacted; the claim is back and whatever task it owes was sent again",
+-			"claim", token, "reason", reason)
+-		return CompactResponse{Reason: reason}, true
+-	}
+-}
+-
+ // boundReason is a compaction's reason cut to reasonBound bytes, on a rune boundary so the cut
+ // leaves no partial character behind, with an ellipsis where it cut so a reader sees that the
+ // sentence did not end there. The reason is Oh My Pi's or the transport's, so redact.Bytes reads it
+@@ -357,122 +174,27 @@ func boundReason(text string) string {
+ 	return kept
+ }
+ 
+-// refuseState is the refusal the machine answered a compaction with, in the words of the state
+-// that refusal names (supervise.RefusedError.State). view is the claim as its machine last
+-// published it, for the things the state alone does not say: whether a suspension is held over
+-// the claim (supervise.Claim.SuspensionHeld, refuseHeldSuspension), whether a working claim is
+-// working because its session is being compacted rather than because a turn is
+-// (supervise.Claim.Compacting), and the claim's role, which decides what a refusal may name as
+-// starting it again (startsAgainName). by is the caller: the operator's suspension refuses the
+-// controller's resume_agent (supervise.Claim.HeldAgainst), and an agent that suspension holds,
+-// held or landed, is named the operator's resume as what starts it (refuseHeldSuspension,
+-// refuseNotRunning). A claim stored working is read once more, at the runtime and now, because
+-// what stands behind it is the one thing neither the state nor the view says: that read is this
+-// door's as much as the fresh session's, and it is a decision of the claim, which is why this is
+-// a method (refuseWorkingClaim).
+-//
+-// The hold is read first and without the state, because a hold outlives the state it arrived
+-// in: it is held over a launch that has not registered and still stands when that launch
+-// reaches shim_connected and registered (supervise's holdSuspendUntilReady), and what such a
+-// claim waits for is the hold's end rather than the launch's. A compaction in flight is read
+-// before the shared read and answered here in its own words, which is the whole answer to a
+-// caller asking for a compaction of a claim being compacted already. Every other answer of the
+-// shared read is that read's own refusal, given word for word at both doors: the turn's for a
+-// process it finds running, and a claim with no state the daemon can act on for a process the
+-// runtime would not answer for, for a claim that records none, and for a launch parked over it
+-// (refuseWorkingClaim).
+-//
+-// A claim the machine refused as working that the view, read after that refusal, no longer
+-// shows working — its turn ended, or another request suspended it — is answered as one that
+-// moved under the request, with nothing of it changed (refuseMovedClaim), rather than read:
+-// the shared read is for claims still stored working (its answers assume a working claim, or
+-// report that its own running read left it no longer working).
+-//
+-// Where that shared read finds no process behind the claim, this door has no agent to ask and
+-// no session to compact, so it answers as it answers every claim that runs none: the code of a
+-// claim not running, naming what starts the claim again, which for every workflow role is the
+-// fresh session (claimNotRunning, startsAgainName). The project's own controller is named the
+-// operator's suspend and resume there rather than its keeper, which ends a controller stored
+-// working only past its turn bound (refuseDeadController). A caller told to ask again would wait for
+-// a claim nothing is bringing back. It always reports false, so a caller returns it as its own
+-// answer.
+-func (s *server) refuseState(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
+-	state supervise.ClaimState, view supervise.ClaimView, by supervise.SuspendSource) bool {
+-	hold := view.HeldAgainst(by)
+-	switch {
+-	case view.SuspensionHeld:
+-		return s.refuseHeldSuspension(w, r, token, state, view.Role, compactOp, hold)
+-	case state == supervise.StateWorking && view.State != supervise.StateWorking:
+-		s.refuseMovedClaim(w, r, token, compactOp)
+-	case state == supervise.StateWorking && view.Compacting:
+-		s.writeFailure(w, r, http.StatusConflict, claimInATurn, fmt.Sprintf(
+-			"%s is being compacted already. %s. %s", token, compactOp.reaches, askAgainLater))
+-	case state == supervise.StateWorking:
+-		if s.refuseWorkingClaim(w, r, m, token, view, compactOp) {
+-			return false
+-		}
+-		if view.Role == claim.RoleController {
+-			s.refuseDeadController(w, r, token)
+-			return false
+-		}
+-		s.refuseNotRunning(w, r, token, overADeadProcess, view.Claim, hold)
+-	case startsAgain(state):
+-		s.refuseNotRunning(w, r, token, string(state), view.Claim, hold)
+-	default:
+-		s.writeFailure(w, r, http.StatusConflict, claimUnsettled, fmt.Sprintf(
+-			"%s is %s. %s. %s", token, state, compactOp.reaches, askAgainLater))
+-	}
+-	return false
+-}
+-
+ // overADeadProcess is what a claim stored working that the read of its process found nothing
+ // behind is, in the words the compaction's refusals of it read it as: `legion claims list`
+ // prints such a claim as plain working, so the sentence says what the read found as well
+-// (refuseNotRunning, refuseDeadController).
++// (compactNotRunningRefusal, compactDeadControllerRefusal).
+ const overADeadProcess = "stored working over a process that is no longer running"
+ 
+-// refuseNotRunning is the compaction's refusal of a claim that runs no agent, which is one
+-// sentence for the two it gives it to: a claim that is suspended, failed or retired, and one
+-// stored working that the read of its process found nothing behind (refuseState). doing is
+-// what that claim is, in the words the sentence reads it as — the state for the first, and
+-// what the read found for the second (overADeadProcess). There is no session to compact either
+-// way, so both are named what starts the claim again, which the claim's role decides
+-// (claimNotRunning, startsAgainName). The one claim of the second window it is not given to is
+-// the project's own controller, which has a sentence of its own (refuseDeadController).
+-//
+-// hold is the refusal the caller's resume meets (supervise.Claim.HeldAgainst), nil where there is
+-// none. The operator's suspension refuses the controller's fresh session too, so an agent it holds
+-// is named the operator's resume instead under the controller's compaction, in the words every
+-// refusal of a hold gives it (holdSentences).
+-func (s *server) refuseNotRunning(w http.ResponseWriter, r *http.Request, token claim.Token, doing string, c supervise.Claim,
+-	hold error) {
++// compactNotRunningRefusal names what starts a claim that has no session to compact.
++func compactNotRunningRefusal(token claim.Token, doing string, c supervise.Claim, hold error) *Refusal {
+ 	if _, heldBy, lifts, held := holdSentences(token, hold); held {
+-		s.writeFailure(w, r, http.StatusConflict, claimNotRunning, fmt.Sprintf(
+-			"%s is %s, so it runs no Oh My Pi session to compact; it is %s. %s", token, doing, heldBy, lifts))
+-		return
++		return recoveryConflict(claimNotRunning, "%s is %s, so it runs no Oh My Pi session to compact; it is %s. %s",
++			token, doing, heldBy, lifts)
+ 	}
+-	s.writeFailure(w, r, http.StatusConflict, claimNotRunning, fmt.Sprintf(
+-		"%s is %s, so it runs no Oh My Pi session to compact; %s starts it again instead",
+-		token, doing, startsAgainName(c.Role)))
++	return recoveryConflict(claimNotRunning, "%s is %s, so it runs no Oh My Pi session to compact; %s starts it again instead",
++		token, doing, startsAgainName(c.Role))
+ }
+ 
+-// refuseDeadController is the compaction's refusal of the project's own controller stored
+-// working over a process the read at the request found gone (refuseState). The keeper that
+-// startsAgainName names for a stopped controller ends a controller stored working only once its
+-// turn has been open longer than `controller_turn_bound_minutes` (the daemon's controllerKeeper,
+-// dispatch://INFRA-2045 R2), and the fresh session refuses the controller in every state
+-// (freshSession's NOT_THE_CONTROLLER).
+-// What starts it is the operator, in two commands. `legion claims suspend` takes the claim out
+-// of working: the machine lands a suspension where it arrives on a claim whose process a read
+-// has found gone, and this refusal's own read has just found it so (supervise's holdSuspension,
+-// suspendOverADeadProcess). `legion claims resume` then starts it, because the keeper's resume
+-// is the rule's, which an operator's own suspension holds (supervise.Claim.RuleHolds). The
+-// sentence names both commands and says why each is the operator's, and nothing of what the
+-// suspension will meet when it comes, which is the machine's to decide then (askAgainLater).
+-func (s *server) refuseDeadController(w http.ResponseWriter, r *http.Request, token claim.Token) {
+-	s.writeFailure(w, r, http.StatusConflict, claimNotRunning, fmt.Sprintf(
++// compactDeadControllerRefusal names the operator's actions for a dead controller process.
++func compactDeadControllerRefusal(token claim.Token) *Refusal {
++	return recoveryConflict(claimNotRunning,
+ 		"%s is %s, so it runs no Oh My Pi session to compact. The daemon's controller keeper ends a controller stored working only once its turn has been open longer than controller_turn_bound_minutes, and does not resume one an operator suspended, so the operator starts it again now: `legion claims suspend --claim %s`, then `legion claims resume --claim %s`",
+-		token, overADeadProcess, token, token))
++		token, overADeadProcess, token, token)
+ }
+ 
+ // freshSessionName is the operation a refusal of a compaction names as the one that reaches the
+diff --git a/packages/daemon/internal/api/compact_test.go b/packages/daemon/internal/api/compact_test.go
+index ce139b5a3883..8d8396d16491 100644
+--- a/packages/daemon/internal/api/compact_test.go
++++ b/packages/daemon/internal/api/compact_test.go
+@@ -35,7 +35,8 @@ func compactHarnessLogging(t *testing.T, backend func(claim.Role) runtime.Backen
+ 	h.handler = NewServer("127.0.0.1", 8437, Options{
+ 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
+ 		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,
+-		Handlers: []intake.Handler{&phaseRestarter{}}, Backend: backend, Log: log,
++		Decisions: h.decisions,
++		Handlers:  []intake.Handler{&phaseRestarter{}}, Backend: backend, Log: log,
+ 	}).Handler
+ 	return h
+ }
+diff --git a/packages/daemon/internal/api/freshsession.go b/packages/daemon/internal/api/freshsession.go
+index e648ea2ab519..d6f2045d9cc6 100644
+--- a/packages/daemon/internal/api/freshsession.go
++++ b/packages/daemon/internal/api/freshsession.go
+@@ -2,7 +2,6 @@ package api
+ 
+ import (
+ 	"context"
+-	"errors"
+ 	"fmt"
+ 	"net/http"
+ 
+@@ -31,7 +30,7 @@ type FreshSessionResponse struct {
+ 	//     admission slot, which the issue does not hold (slotWait.runs);
+ 	//   - the claim runs nothing, failed or retired with its session left behind, and its start
+ 	//     waits for that slot (slotWait.stays), or, failed, retired or suspended with no session,
+-	//     its start was refused after the session was left behind (refusedAfterTheForget);
++	//     its start was refused after the session was left behind (startRefusedAfterForget);
+ 	//   - this request stopped the claim, and the machine refused a step that would have
+ 	//     brought it back — the forget of the session it recorded, or the start of it in a
+ 	//     new session — and the sentence names that refusal and the state the claim stands in
+@@ -45,6 +44,9 @@ type FreshSessionResponse struct {
+ 	// get. A caller below claimStartContract reads the second and third as the daemon answered
+ 	// them before (answersAsBefore).
+ 	PhaseNotRestarted string `json:"phaseNotRestarted,omitempty"`
++
++	// result carries the details the HTTP adapter needs; it is not part of the answer.
++	result *freshRecovery
+ }
+ 
+ // The refusals both recoveries write themselves, which all four doors give word for word
+@@ -53,28 +55,28 @@ const (
+ 	// claimInATurn: cutting a running turn off would lose the turn that may be the one ending
+ 	// the run of provider errors, so both recoveries refuse a claim stored working whose
+ 	// process the read at the request finds running, and one whose session is being compacted,
+-	// which runs its agent all the while (refuseWorkingClaim, refuseInATurn). It is given for no
++	// which runs its agent all the while (recoveryWorkingRefusal). It is given for no
+ 	// other claim the read decides: a read that could not be made says nothing of a turn, and
+ 	// the code says one is running (claimUnsettled). A claim stored working that a suspension
+ 	// is held over takes this code as well: it is stored working, as a claim in a turn is, and
+ 	// what differs is the sentence (refuseHeldSuspension). So does one that read finds running
+ 	// and that is no longer working after it, as when the read gave it back from a compaction a
+ 	// false death dropped: the read found the process running, which is the case the contract
+-	// gives this code to, and what differs is the sentence (refuseNoLongerWorking).
++	// gives this code to, and what differs is the sentence (recoveryWorkingRefusal).
+ 	// The claim stored working that read finds no process behind takes it at neither door: the
+ 	// fresh session starts such a claim again, and the compaction names that door in the code of
+ 	// a claim with no session to compact (freshSession, claimNotRunning, refuseState).
+ 	claimInATurn = "CLAIM_IN_A_TURN"
+ 	// claimUnsettled: a claim between states has no settled agent for either recovery to act on
+ 	// — one queued, one with a launch in flight, and one stored working under a launch the wake
+-	// pacing parks, which has a launch in flight as much as the other two (refuseParkedRelaunch).
++	// pacing parks, which has a launch in flight as much as the other two (recoveryWorkingRefusal).
+ 	// The compaction gives it for a registered claim as well, which runs no session to ask yet
+ 	// where the fresh session suspends it and starts it again (agentRunning, supervise's
+ 	// onCompact rows).
+ 	// A claim stored working that the read at the request could not settle takes it too: one
+ 	// whose process the runtime would not answer for, one that records no process for a read to
+ 	// be made of, and one that moved between the fresh session's suspension and the read made
+-	// again after it (refuseUnreadableProcess, refuseUnrecordedProcess, refuseMovedClaim). Each
++	// again after it (recoveryWorkingRefusal, movedClaimRefusal). Each
+ 	// has no state the daemon can act on, and none is read as a turn the daemon did not find.
+ 	// A claim a suspension is held over that is not stored working takes it too: the hold is
+ 	// held for a launch that has not reached ready and the claim has no settled agent either,
+@@ -133,7 +135,12 @@ func (s *server) claimFreshSession(w http.ResponseWriter, r *http.Request) {
+ 	if !ok {
+ 		return
+ 	}
+-	_, notRestarted, effect, ok := s.freshSession(w, target.request, target.machine, target.token, target.by)
++	answer, _, refusal := (&Recoveries{server: s, machine: target.machine}).FreshSession(target.request.Context(), target.token, target.by)
++	if answer.result == nil {
++		s.writeRecoveryRefusal(w, target.request, refusal)
++		return
++	}
++	_, notRestarted, effect, ok := s.serveFreshRecovery(w, target.request, target.machine, target.token, *answer.result)
+ 	if !ok {
+ 		return
+ 	}
+@@ -164,7 +171,7 @@ const (
+ 	freshStopped
+ 	// freshLeft: the claim ran nothing before the request and runs nothing after it — failed,
+ 	// retired, or suspended before the request — because its start waits for its issue's
+-	// admission slot (slotWait.stays) or was refused after the forget (refusedAfterTheForget).
++	// admission slot (slotWait.stays) or was refused after the forget (startRefusedAfterForget).
+ 	freshLeft
+ )
+ 
+@@ -176,355 +183,20 @@ func outcomeOf(started bool) freshOutcome {
+ 	return freshLeft
+ }
+ 
+-// freshSession is the one fresh-session effect, which `legion claims retry --fresh-session`
+-// (retryClaim) and the controller's fresh_session (claimFreshSession) both run: the claim leaves
+-// the session it recorded behind and starts again in a new one. It answers every refusal itself
+-// and reports the status its caller's success answer takes, with the sentence that answer
+-// carries when the claim came back short of what this operation promises
+-// (FreshSessionResponse.PhaseNotRestarted), and what it did to the claim (freshOutcome): started
+-// again, stopped by this request and not brought back (notStartedAgain), or left running nothing,
+-// as it was, with its start waiting for its issue's admission slot or refused after the forget.
+-// A caller's log says what the request did from that rather than reading it off the sentence,
+-// which a phase that was not restarted carries for a claim that did start.
+-//
+-// It reaches a claim whose agent is registered, ready or idle (agentRunning), one that is
+-// suspended, failed or retired (startsAgain), and one stored working that the read of its
+-// process at the request finds nothing behind (storedWorking, refuseWorkingClaim) — one idle
+-// on the provider-error ladder, a suspended one, one an operator stopped, which retires it, a
+-// failed one, a dead architect whose project controller has no other recovery for it, and a
+-// root architect as much as a phase worker. The claim a run of provider errors names is live and
+-// idle between the ladder's sends, not stopped, so a recovery that reached only stopped and
+-// failed claims would miss the one the notice is sent for. Every other state is refused below:
+-// a claim stored working whose process that read finds running, cannot read at all or has no
+-// record of, one between states — queued, launch_uncertain, launching or shim_connected — one
+-// a suspension is held over, whatever state that is, and the project's own controller in every
+-// state of it.
+-//
+-// It is three operator commands in a row, and nothing else: `legion claims suspend` for a claim
+-// that runs an agent and for the one no process stands behind, then `legion claims
+-// forget-session`, then the start — `legion claims resume` for a suspended claim, and the retry
+-// for one that failed or retired, which a resume is refused for (supervise's table).
+-// A phase worker is started through its issue's phase whichever of those two started it, since
+-// that is what hands the relaunched role the phase's task (restartWorkedPhase). The new session
+-// also puts the claim's run of provider-error turns back to zero
+-// (supervise.forgetStored), so a second notice can come for the same claim.
+-//
+-// The forget goes before the start, and for a phase worker that means before intake.ApplyFact,
+-// because the start the fact queues is an outbox row a lane runs once the fact commits:
+-// ApplyFact runs its commit hooks on the committed fact, those hooks wake the outbox lane, and
+-// the lane starts the claim on a goroutine of its own (the daemon's outbox lanes). A forget
+-// sent after the fact races that lane. A lane that reaches the machine first relaunches the
+-// claim on the very session this request means to drop, and the forget then arrives at a
+-// launching claim, where the table ignores it (supervise's onForgetSession rows) and the
+-// machine answers a refusal: the caller reads an error and the phase runs on in the session the
+-// provider keeps refusing.
+-//
+-// What this order costs is the session id of a refused start, which the forget has dropped by
+-// then. The claim such a refusal leaves behind records no session, so its next accepted start
+-// spawns a fresh agent rather than resuming the one it had. Only the claim's record of the
+-// session goes: the session and its file stand, and this logs the id it dropped, so an operator
+-// who wanted that session can read it there. A forget that loses the race to the lane, by
+-// contrast, leaves no way at all to drop the session the request was for. Since the forget has
+-// changed the claim, a start refused after it — the workflow's refusal of the restart, the
+-// machine's of its retry, the machine's or a hold's of the resume of a claim suspended before the
+-// request — is answered 200 with the refusal and the state it leaves the claim in, failed, retired
+-// or suspended with no session (refusedAfterTheForget, dispatch://INFRA-5649 R2): an error would
+-// tell the caller nothing of the claim changed. A failure of the daemon's own after the forget
+-// stays an error, and says the session was left behind (failedAfterTheForget).
+-//
+-// The resume goes before the phase's restart, so the agent is back in its new session before
+-// anything the workflow may refuse is asked for. Only a suspension that holds, the operator's or
+-// the controller's, holds the start a restart queues (supervise's Claim.RuleHolds, which the
+-// outbox's start row and supervise.Machine.StartedBy both answer with a wait): a claim the daemon
+-// suspended, and one an idle release suspended, has no such hold. A
+-// restart run first on such a claim wakes the outbox lane on the committed fact, the lane's start
+-// row finds a claim the rule may resume and resumes it, and this route's own resume then meets a
+-// launching claim, which the table ignores and the machine answers a refusal for (supervise's
+-// onResume rows): the caller reads a 409 for a claim that is already relaunching. Run first, the
+-// resume has the agent launching before the fact commits, and the lane's rule resume finds a live
+-// claim with nothing left to do (supervise's onRuleResume rows).
+-//
+-// A restart the workflow refuses is therefore no refusal of the fresh session — not a fact the
+-// store would not apply, not the workflow's own refusal of it, not an issue the retry leaves
+-// held because its tree lingers. The claim is back in a new session whichever of them comes,
+-// and this answers success with the refusal named in it (FreshSessionResponse.PhaseNotRestarted,
+-// OperatorClaim.PhaseNotRestarted). A refusal here would be false twice over: it would tell the
+-// caller that nothing happened, for a worker this route had just relaunched, and for a
+-// registered, ready or idle worker, which this route suspends itself, as the caller whose door
+-// it came through (agentRunning, by), it would leave the worker stopped behind a suspension no
+-// rule of the daemon's lifts, which would stand until a resume lifted it.
+-//
+-// The suspension this route runs is its caller's: the operator's through `legion claims retry
+-// --fresh-session`, and the controller's through the agent door's fresh_session
+-// (supervise.SuspendedByController), whose resume below is that caller's too
+-// (supervise.RequestResume.By). The agent door refuses the controller, before anything is asked,
+-// an agent the operator's suspension holds, held or landed (agentDoor,
+-// supervise.Claim.HeldAgainst: SUSPENDED_BY_OPERATOR), since only the operator undoes it, and
+-// this route reads that hold again before anything is asked (refuseHold).
+-//
+-// Each step after those reads is a decision of its own, so the operator's suspension can still
+-// take the agent over under the controller's request (supervise's suspendedAgain). Between the
+-// read and the controller's suspension, the machine refuses that suspension
+-// (supervise.ErrOperatorHolds). Between that suspension, or the read for an agent this route does
+-// not suspend, and the forget, the forget reads the hold again in its own decision and is refused
+-// for an agent whose resume the caller may not run (supervise.RequestForgetSession.By), so the
+-// claim keeps the session it recorded and the caller is answered that hold's refusal, which says
+-// whether this request's own suspension ran (refuseHold, itsSuspensionTakenOver). The forget is
+-// never sent past such a hold: it would drop the session of an agent whose resume the machine
+-// then refuses, under a hold the caller cannot lift. A suspension held over the agent that does
+-// not outrank the caller is the held suspension's refusal, as at the operator's door
+-// (refuseHeldSuspension).
+-//
+-// A forget refused for any other reason, and a start the machine refuses, after this route has
+-// stopped the agent is answered the same way as each other and for the same reason: the
+-// suspension ran, and a failure would tell the caller that nothing happened about an agent this
+-// request stopped. So that refusal goes into the answer too, in the machine's own words, with the
+-// state the claim stands in after it (notStartedAgain, FreshSessionResponse.PhaseNotRestarted),
+-// and the caller reads what became of the claim rather than an error that names none. A refusal
+-// met before anything was stopped or forgotten stays the caller's answer: nothing of the claim
+-// changed, and a 200 would say something did.
+-//
+-// The start is answered once it is under way, never once it has ended: the resume of a suspended
+-// claim, and the machine's retry of a failed or retired one that no phase start reaches, answer
+-// once the machine has written the claim launching, while the start goes on under a context of
+-// its own (startUnderWay, dispatch://INFRA-5649 R4). So the claim the answer reads is the
+-// machine's published view (supervise.Machine.View), never Machine.Claim, which waits out the
+-// start. What that gives up is a start that runs out of its launch budget after the stop: it is
+-// no longer named in phaseNotRestarted (resumeAfterTheStop), the phase's restart is applied all
+-// the same, and the claim's state carries the failure.
+-//
+-// A start the restart of the phase queued can wait for the issue's admission slot, where the
+-// issue's phase keeps one and the issue holds none (restartWorkedPhase): such a start runs when
+-// the slot comes, so the sentence names the wait, and the issues the issue waits on, for a failed
+-// or retired claim, which runs nothing until then (slotWait.stays), and for a suspended one,
+-// which runs again at once while its phase's task waits (slotWait.runs). A caller below
+-// claimStartContract reads neither sentence (waitNamed).
+-//
+-// Two states, one hold and one claim are refused, and the first of those states more than one
+-// way. A claim stored working whose process the read at the request finds running is refused
+-// because suspending it would cut off the turn that process may be in, and that turn may be
+-// the one that ends the run (refuseInATurn). A claim that entered a turn between that read and
+-// the machine's lock has its suspension refused rather than held, and is read again under the
+-// lock, so its answer is what that second read finds and never the record alone
+-// (suspendForFreshSession). A claim stored working that the read could not settle — the
+-// runtime did not answer, or no process is recorded to ask about — is refused as a claim with
+-// no state the daemon can act on, and the refusal says which read did not happen
+-// (refuseUnreadableProcess, refuseUnrecordedProcess). A claim a suspension is held over has a
+-// refusal of its own, in whatever state the hold found it (refuseHeldSuspension): the hold is
+-// read before the state, because a start run against such a claim would be run against a
+-// claim that is being stopped.
+-// What this route would otherwise do to it is worse than a late answer: the suspension it runs
+-// as the operator lets the held request go with the process (supervise's letGo), so the
+-// operator's own suspend, answered 202 and still waiting, would be dropped unrun and the
+-// worker started again in a new session.
+-//
+-// A claim between states — queued, with a launch in flight, or stored working under a launch
+-// the wake pacing parks — is refused because it has no settled agent to stop: its suspension
+-// would be held for the launch it is still waiting for, and the request would answer long after
+-// the claim moved on. The refusal names that launch and stops there (refuseParkedRelaunch).
+-// The project's controller is refused whatever state it is in: its keeper starts it, as that
+-// keeper alone is told when it must (supervise's askedRetry refuses the controller's retry
+-// for the same reason), and the controller's own door cannot name it at all, since that door
+-// names a claim by an issue and a role of it, or by the token of an agent of that issue, and the
+-// controller's claim belongs to no issue (agentDoor, claimFreshSession).
+-//
+-// A claim stored working is in a turn, under a launch the wake pacing parks, being compacted,
+-// or over no process at all, and one order tells them apart at both doors
+-// (refuseWorkingClaim). The last of them is the one this operation exists for: the read made
+-// at the request finds no process, so there is no turn to cut off and no agent to stop, and
+-// the claim goes to the suspension below exactly as a registered, ready or idle one does
+-// (storedWorking, suspendForFreshSession). The machine lands that suspension where
+-// it arrives rather than holding it for a turn that will never end (supervise's
+-// holdSuspension), and the forget and the start every other arm takes follow it. The read is
+-// what makes that claim reachable at all: the daemon's own report of the dead process is
+-// memory a restart forgets, and the record a restart leaves reads exactly as a claim in a turn
+-// does.
+-//
+-// While the project is paused, every other claim is refused PROJECT_PAUSED before anything is
+-// asked of it, at both doors, and nothing of it changes: the start this operation ends in is a
+-// launch the pause holds (refusedWhilePaused). The agent door reads the operator's suspension
+-// first (agentDoor), so an agent that suspension holds is refused in that hold's code whether or
+-// not the project is paused.
+-func (s *server) freshSession(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
+-	by supervise.SuspendSource) (status int, notRestarted string, effect freshOutcome, ok bool) {
+-	c := m.Claim()
+-	if c.Role == claim.RoleController {
+-		// The keeper's resume is the rule's, which an operator's suspension holds against (the
+-		// daemon's controllerKeeper, supervise.Claim.RuleHolds), so the sentence names the
+-		// suspension that keeper does lift: the daemon's own. It is the one place the keeper is
+-		// named in full, and the compaction's refusals of the controller name it in the same
+-		// words (controllerKeeperName, startsAgainName).
+-		s.writeFailure(w, r, http.StatusConflict, "NOT_THE_CONTROLLER", fmt.Sprintf(
+-			"%s is the project's controller: %s is what starts it — it launches a queued controller, resumes one the daemon suspended, and retries one that failed or retired — so the controller is left to that keeper, whatever state it is in, and no fresh session is run on it here",
+-			token, controllerKeeperName))
+-		return 0, "", freshStarted, false
+-	}
+-	if s.refusedWhilePaused(w, r, "fresh session", c) {
+-		return 0, "", freshStarted, false
+-	}
+-	view := m.View()
+-	// stopped is whether the suspension below ran, which decides how a forget or a start the
+-	// machine then refuses is answered: by then this request has stopped the agent, so that
+-	// refusal is a sentence of the answer rather than the answer itself (notStartedAgain,
+-	// FreshSessionResponse.PhaseNotRestarted), bar a forget a hold above the caller refused, which
+-	// is that hold's refusal saying the suspension ran (outcome).
+-	stopped := false
+-	// outcome is what a hold's refusal met from here on says this request did to the agent
+-	// (refuseHold), moved forward at each step that acts on the agent: nothing yet; its own
+-	// suspension of the agent, once it ran (itsSuspensionTakenOver); the agent's recorded session
+-	// left behind, once the forget dropped it (sessionLeftBehind). Only an agent this request found
+-	// suspended reads it after the forget, since a refusal of the resume of an agent it stopped is
+-	// a sentence of the answer.
+-	outcome := nothingChanged
+-	hold := c.HeldAgainst(by)
+-	switch {
+-	case view.SuspensionHeld:
+-		return 0, "", freshStarted, s.refuseHeldSuspension(w, r, token, c.State, c.Role, freshSessionOp, hold)
+-	case hold != nil:
+-		s.refuseHold(w, r, token, freshSessionOp, by, hold, nothingChanged)
+-		return 0, "", freshStarted, false
+-	case storedWorking(c.State):
+-		// Every claim stored working comes here, and the read is what tells them apart: the
+-		// one no process stands behind falls through to the suspension below, as an agent that
+-		// runs does, and every other one has been answered already (refuseWorkingClaim). The
+-		// suspension lands on what that read recorded, because the read records the process
+-		// gone in one section of the machine's lock and the suspension's row reads it in the
+-		// next, and nothing but a verdict that finds the process running or the process let go
+-		// clears it in between (supervise's reportedProcess, letGo, holdSuspension).
+-		if s.refuseWorkingClaim(w, r, m, token, view, freshSessionOp) {
+-			return 0, "", freshStarted, false
+-		}
+-		fallthrough
+-	case agentRunning(c.State):
+-		if !s.suspendForFreshSession(w, r, m, token, by) {
+-			return 0, "", freshStarted, false
+-		}
+-		stopped, outcome = true, itsSuspensionTakenOver
+-	case heldForItsFailedLaunches(c, view):
+-		// A launch held for its claim's failed launches waits launching with no process, and
+-		// nothing but a retry a person or the controller asks launches it before its hour ends
+-		// (supervise's waitOutLaunchFailures). Its fresh session is that
+-		// retry in a new session: there is no agent to stop, and the machine refuses a forget of
+-		// a launching claim, so the retry's own ask leaves the session behind, as the retry of a
+-		// failed claim in a new session does (RequestAskedRetry.FreshSession, supervise's revive),
+-		// and starts the hour of its failed launches over. Every other launching claim is
+-		// unsettled, as below.
+-	case startsAgain(c.State):
+-	default:
+-		s.writeFailure(w, r, http.StatusConflict, claimUnsettled, fmt.Sprintf(
+-			"%s is %s. %s. %s", token, c.State, freshSessionOp.reaches, askAgainLater))
+-		return 0, "", freshStarted, false
+-	}
+-	// The recorded session is dropped before the retry, never after it: the lane the restart's
+-	// fact wakes starts the claim, and a start that found the session still recorded would resume
+-	// the very session this call is leaving behind (operator_test's
+-	// TestTheOperatorsFreshSessionRetryForgetsTheSessionBeforeTheRestartIsApplied). The ask rides
+-	// the retry as well (RequestAskedRetry.FreshSession, intake.RestartPhase.FreshSession), so
+-	// the start the workflow raises spawns rather than resumes whatever the claim still records.
+-	forgot := ""
+-	if session := m.Claim().Session; session != "" && !heldForItsFailedLaunches(c, view) {
+-		switch err := s.forgetRecordedSession(r, m, token, session, by); {
+-		case holdRefusal(err):
+-			// A suspension above the caller took the agent over since the read at the request,
+-			// so the forget kept the session, and the hold is the answer: the caller's resume
+-			// would be refused it, and only its holder, or the operator, starts the agent now.
+-			s.log.Warn("api: a suspension above the caller took the agent over before the fresh session's forget, which kept its session",
+-				"claim", token, "session", session, "stopped", stopped, "error", err)
+-			s.refuseHold(w, r, token, freshSessionOp, by, err, outcome)
+-			return 0, "", freshStarted, false
+-		case err != nil && stopped:
+-			return s.refusedAfterTheStop(w, r, m, token, by, forgetAfterTheStop, err, "session", session)
+-		case err != nil:
+-			s.operationFailure(w, r, by, "forget-session", token, err)
+-			return 0, "", freshStarted, false
+-		}
+-		outcome, forgot = sessionLeftBehind, session
+-	}
+-	if s.beforeFreshSessionResume != nil {
+-		s.beforeFreshSessionResume()
+-	}
+-	if m.Claim().State != supervise.StateSuspended {
+-		status, notRestarted, started, ok := s.retryStart(w, r, m, token, true, forgot, by)
+-		return status, notRestarted, outcomeOf(started), ok
+-	}
+-	// The resume is answered once its start is under way (startUnderWay), and every read of the
+-	// claim from here on is its published view, which the launch publishes launching, never
+-	// Machine.Claim, which waits out the start (dispatch://INFRA-5649 R4).
+-	resume := supervise.RequestResume{Claim: token, By: by}
+-	underWay, stopping, err := s.startUnderWay(r, m, token, "resume", resume)
+-	switch {
+-	case stopping != "" && stopped:
+-		s.refuse(w, r, http.StatusServiceUnavailable, stopping)
+-		return 0, "", freshStarted, false
+-	case stopping != "":
+-		// A claim suspended before the request has only lost its session, and a refusal now is
+-		// what the request did to it (refusedAfterTheForget, dispatch://INFRA-5649 R2).
+-		status, notRestarted, _, ok := s.refusedAfterTheForget(w, r, m, token, forgot, stopping,
+-			func() { s.refuse(w, r, http.StatusServiceUnavailable, stopping) })
+-		return status, notRestarted, freshLeft, ok
+-	case err != nil && stopped:
+-		// The machine's own words for the refusal go in the answer, which is why the resume is
+-		// posted rather than run through claimEvent (startUnderWay, notStartedAgain).
+-		return s.refusedAfterTheStop(w, r, m, token, by, resumeAfterTheStop, err, "state", m.View().State)
+-	case holdRefusal(err):
+-		// Only an agent this request found suspended comes here (a refusal after this request's
+-		// own suspension is answered above), so the hold took over a suspension that was already
+-		// there. Where the forget has dropped the session, the claim changed, and the hold is
+-		// answered as every refusal after the forget is, 200 with it in the sentence, in the words
+-		// that name who lifts it (refusedAfterTheForget, dispatch://INFRA-5649 R2); with no forget,
+-		// or to a caller below claimStartContract, it is the hold's own refusal (refuseHold).
+-		_, heldBy, lifts, _ := holdSentences(token, err)
+-		status, notRestarted, _, ok := s.refusedAfterTheForget(w, r, m, token, forgot, "it is "+heldBy+". "+lifts,
+-			func() { s.refuseHold(w, r, token, freshSessionOp, by, err, outcome) })
+-		return status, notRestarted, freshLeft, ok
+-	case err != nil && !refusedByTheMachine(err):
+-		s.operationFailure(w, r, by, "resume", token, failedAfterTheForget(err, token, forgot))
+-		return 0, "", freshLeft, false
+-	case err != nil:
+-		status, notRestarted, _, ok := s.refusedAfterTheForget(w, r, m, token, forgot, err.Error(),
+-			func() { s.operationFailure(w, r, by, "resume", token, err) })
+-		return status, notRestarted, freshLeft, ok
+-	}
+-	// A phase worker that owes no task is handed one by its issue's phase, through the same
+-	// restart the start of a stopped claim runs (restartWorkedPhase): the resume above starts
+-	// the agent and nothing more, so without it a tester waiting on CI, or a worker an idle
+-	// release suspended, comes back in a new session with nothing to do. A claim that still
+-	// owes a task keeps it — the resume sends that one — and an architect is never started
+-	// through a phase at all. The daemon's own delivery of a relaunch's record is no task it
+-	// owes (supervise.HoldsTask), so a claim holding that alone is read as owing nothing, and
+-	// the phase's task takes its place (supervise's queue). Nor is a task of news of the approved
+-	// design alone (supervise.HoldsWork): the phase's task is restarted beside it, and waits behind
+-	// it until a turn has taken it. Nor is the task of a production check look whose look no longer
+-	// holds (owesTask): a tester or implementer whose issue runs again can come back holding only
+-	// that task, which its send drops, so its phase is restarted as for a claim holding nothing.
+-	// A phase's task that waits for the issue's admission slot is named, since the claim runs and
+-	// the work does not reach it until then (slotWait.runs).
+-	status = http.StatusOK
+-	if underWay {
+-		status = http.StatusAccepted
+-	}
+-	back := m.View().Claim
+-	switch owes, err := s.owesTask(r.Context(), back); {
+-	case err != nil:
+-		s.logRequestFailure(r, err, "api: read whether a fresh session's task is of a production check look that still holds", "claim", token)
+-		status, notRestarted = http.StatusOK, fmt.Sprintf("%s is back in a new session, and nothing restarted its phase: could not read the production check of %s: %v",
+-			token, back.Issue, err)
+-	case !owes:
+-		if phaseStatus, refusal, waits, restarted := s.restartWorkedPhase(r, token, back, false); restarted {
+-			status = phaseStatus
+-			switch {
+-			case refusal != "":
+-				status, notRestarted = http.StatusOK, fmt.Sprintf(
+-					"%s is back in a new session owing no task, and nothing restarted its phase: %s", token, refusal)
+-				s.log.Info("api: a fresh session started a claim whose phase was not restarted",
+-					"claim", token, "refusal", refusal)
+-			case waits != nil:
+-				notRestarted = s.waitNamed(r, token, waits.runs(token))
+-			}
++func (s *server) serveFreshRecovery(w http.ResponseWriter, r *http.Request, m *supervise.Machine,
++	token claim.Token, result freshRecovery) (int, string, freshOutcome, bool) {
++	if result.stopErr != nil {
++		if at, below := s.readsTheStopAsAFailure(r); below {
++			s.operationFailure(w, r, result.stopBy, result.stopStep.request, token, result.stopErr)
++			s.log.Info(servedTheStopAsAFailure, "caller", r.RemoteAddr, "pod", at.pod,
++				"pluginContract", at.restore, "daemonApiVersion", DaemonAPIVersion(), "follows", followsRestore,
++				"claim", token, "request", result.stopStep.request, "served", servedTheRefusedStep)
++			return 0, "", freshStopped, false
+ 		}
++		return result.status, notStartedAgain(token, m.View().State, result.stopStep.step, result.stopErr), freshStopped, true
+ 	}
+-	s.log.Info("api: a fresh session was started for a claim that was suspended", "claim", token, "underWay", underWay)
+-	return status, notRestarted, freshStarted, true
++	status, note, _, ok := s.serveRecoveryStart(w, r, m, token, result.recoveryStart)
++	return status, note, result.outcome, ok
+ }
+ 
+ // heldForItsFailedLaunches is whether c, as view publishes it, is a launch its machine holds for
+@@ -558,262 +230,24 @@ func (s *server) owesTask(ctx context.Context, c supervise.Claim) (bool, error)
+ 	return holds, err
+ }
+ 
+-// refuseInATurn is the refusal of a claim stored working that runs an agent the operation
+-// would cut off, which both recoveries give (refuseWorkingClaim): one whose process the read
+-// at the request found running (supervise.ProcessRuns), and one whose session is being
+-// compacted, which is not read at all because its agent runs all the while
+-// (supervise.ClaimView.Compacting). It is given on nothing less: a claim whose read was not
+-// answered, or that records no process to read, is refused in words of its own
+-// (refuseUnreadableProcess, refuseUnrecordedProcess). The sentence says the claim is stored
+-// working and no more, because whether a turn of it is running is the agent's own and not the
+-// daemon's to state: a turn is running under the first of them; under the claim being
+-// compacted none is, and the compaction in flight owns what becomes of its agent either way.
+-//
+-// What the operation would do to a turn is a fact about the operation, true whether one is
+-// running or not, and the sentence gives it as the condition it is. The operation names
+-// itself there, so a controller told to compact first is not told to ask for a fresh session
+-// instead, and then the states it does reach (agentAction). It says nothing of the turn's
+-// end, which is the machine's to bring and not this answer's to promise (askAgainLater).
+-func (s *server) refuseInATurn(w http.ResponseWriter, r *http.Request, token claim.Token, op agentAction) {
+-	s.writeFailure(w, r, http.StatusConflict, claimInATurn, fmt.Sprintf(
+-		"%s is stored working: if a turn of it is running, %s. %s. %s", token, op.cutsTheTurn, op.reaches, askAgainLater))
++// recoveryMovedRefusal answers a claim that moved while its state was being read.
++func recoveryMovedRefusal(token claim.Token, op agentAction) *Refusal {
++	return recoveryConflict(claimUnsettled, "%s moved while the request was made, and nothing of it changed. %s. %s",
++		token, op.reaches, askAgainLater)
+ }
+ 
+-// refuseWorkingClaim is the one read of a claim stored working, which both recoveries make in
+-// this order, and it reports whether it answered the caller. It has three callers: the
+-// compaction's door (refuseState), the fresh session's (freshSession), and the fresh session's
+-// second read of a claim whose suspension the machine refused as working (suspendForFreshSession).
+-//
+-// A launch the wake pacing parks is read first, because such a claim is nearest to that
+-// launch whatever its process is doing: the launch's turn lets that process go and starts the
+-// next, so what the process is doing now decides nothing (relaunchWaits, supervise's wakeNow).
+-//
+-// A claim whose session is being compacted is read next, and its process is not read at all:
+-// such a claim runs an agent, and the compaction in flight owns what becomes of it, so a read
+-// could answer nothing but "running" while a door that acted on any other answer would stop
+-// an agent mid-compaction. The compaction's own door answers such a claim before it ever
+-// reaches here, in its own words (refuseState), so this arm is the fresh session's.
+-//
+-// What is left is read at the runtime, now, and the answer is of the process itself rather
+-// than of the daemon's memory of a report a restart forgets (supervise.Machine.ReadProcess):
+-//
+-//   - a process that is gone is answered by no caller here: this reports that it answered
+-//     nothing, and each caller acts on it in its own words — the fresh session stops the claim
+-//     and starts it again (freshSession, storedWorking), the compaction, which has no agent to
+-//     ask, names that door (refuseState), and the fresh session's second read, which already
+-//     had its suspension refused, answers that the claim moved under the request
+-//     (suspendForFreshSession, refuseMovedClaim);
+-//   - a runtime that would not say is no statement about the process, so neither door acts
+-//     and nothing of the claim changes (refuseUnreadableProcess);
+-//   - a process that is running is a claim in a turn, in the words every claim stored working
+-//     took before this read existed (refuseInATurn). Where the claim, read after that read, is
+-//     no longer working — most often because the read gave it back from the compaction a false
+-//     death dropped (supervise.Machine.ReadProcess) — the answer says only that, and the state
+-//     the claim is in now (refuseNoLongerWorking);
+-//   - a claim whose process a launch the wake pacing parks now replaces was not read, and is
+-//     answered as the park is above (supervise.ProcessReplacedByLaunch, refuseParkedRelaunch).
+-//     Such a park can be raised between the view this was handed and the machine's lock — the
+-//     sweep's death of the process parks its relaunch there — and the machine says so under
+-//     that lock, where it is true of the claim; a view read again after the lock would be of a
+-//     later moment, in which the parked launch may already have run and the claim be launching;
+-//   - a claim recording no process at all was not read either, and nothing says whether a turn
+-//     of it is running: no door acts on it and nothing of the claim changes, as for a runtime
+-//     that would not say (supervise.ProcessNotRecorded, refuseUnrecordedProcess).
+-//
+-// The switch names every answer a read gives, and an answer it does not name is the daemon's own
+-// failure rather than another answer's words: it is logged and answered 500 with nothing of the
+-// claim changed, so a value added to supervise.ProcessRead is decided here by whoever adds it,
+-// never by a default that reads it as a turn, and no caller's connection is dropped for it.
+-func (s *server) refuseWorkingClaim(w http.ResponseWriter, r *http.Request, m *supervise.Machine,
+-	token claim.Token, view supervise.ClaimView, op agentAction) (answered bool) {
+-	switch {
+-	case relaunchWaits(view):
+-		s.refuseParkedRelaunch(w, r, token, op)
+-		return true
+-	case view.Compacting:
+-		s.refuseInATurn(w, r, token, op)
+-		return true
+-	}
+-	// The read is a decision of this claim, as every other request either recovery makes of the
+-	// machine is (server.decision): the context it runs under outlives the caller's connection
+-	// and ends at the daemon's drain, so a caller that hangs up mid-request does not cut the
+-	// probe short, nor the write of a death charge the read clears (supervise.Machine.ReadProcess).
+-	// The decision ends when this returns; the suspension that follows a gone read runs under a
+-	// decision of its own (postClaimEvent). Nesting one inside another decision is the
+-	// compaction's case, and the set counts them (RouteDecisions.begin).
+-	ctx, decided := s.decision(r, token)
+-	defer decided()
+-	switch read := m.ReadProcess(ctx); read {
+-	case supervise.ProcessGone:
+-		return false
+-	case supervise.ProcessUnanswered:
+-		s.refuseUnreadableProcess(w, r, token, op)
+-	case supervise.ProcessRuns:
+-		if state := m.View().State; state != supervise.StateWorking {
+-			s.refuseNoLongerWorking(w, r, token, op, state)
+-		} else {
+-			s.refuseInATurn(w, r, token, op)
+-		}
+-	case supervise.ProcessReplacedByLaunch:
+-		s.refuseParkedRelaunch(w, r, token, op)
+-	case supervise.ProcessNotRecorded:
+-		s.refuseUnrecordedProcess(w, r, token, op)
+-	default:
+-		s.logFailure("api: the read of a claim's process gave an answer no refusal decides", "claim", token, "read", string(read))
+-		s.refuse(w, r, http.StatusInternalServerError, fmt.Sprintf(
+-			"the read of %s's process answered %q, which this daemon has no answer for; nothing of the claim changed", token, read))
+-	}
+-	return true
+-}
+-
+-// refuseParkedRelaunch is the refusal of a claim stored working while a launch the daemon's
+-// wake pacing holds waits over it (relaunchWaits), which both recoveries give: such a claim is
+-// a claim between states with a launch in flight, which is what claimUnsettled says, and the
+-// refusal names that launch and the states the action does reach (agentAction). What the
+-// launch's turn brings is not in it (askAgainLater).
+-//
+-// The refusal names no session and no agent, because the claim may still have both: the park
+-// can hold over a process that is alive and in a turn of its own (supervise's repoint), and
+-// what every such claim has in common is the launch, not what it is running under it.
+-func (s *server) refuseParkedRelaunch(w http.ResponseWriter, r *http.Request, token claim.Token, op agentAction) {
+-	s.writeFailure(w, r, http.StatusConflict, claimUnsettled, fmt.Sprintf(
+-		"%s has a relaunch in flight: the daemon is starting its process again, and that relaunch waits its turn in the wake pacing. %s. %s",
+-		token, op.reaches, askAgainLater))
+-}
+-
+-// refuseUnreadableProcess is the refusal of a claim stored working whose process the runtime
+-// would not answer for (supervise.ProcessUnanswered), which both recoveries give: a verdict of
+-// uncertain, which is a verdict of its own precisely so that it is never read as gone, and a
+-// probe that failed, which is the runtime not being askable and no statement about the process
+-// (runtime's Probe, Uncertain).
+-//
+-// Neither door may act on a claim it could not read: a fresh session that took an unread
+-// process for a dead one would stop a process that is running and cut its turn off. Nor may
+-// the answer say a turn is running, which nobody read: the code is the one of a claim with no
+-// state the daemon can act on (claimUnsettled), and the sentence names the read that did not
+-// happen and says the claim is left exactly as the request found it — nothing suspended,
+-// nothing forgotten and nothing started. What the caller does is ask again, once the runtime
+-// answers again (askAgainLater); the sentence names no moment for that, as no refusal here
+-// does.
+-func (s *server) refuseUnreadableProcess(w http.ResponseWriter, r *http.Request, token claim.Token, op agentAction) {
+-	s.writeFailure(w, r, http.StatusConflict, claimUnsettled, fmt.Sprintf(
+-		"%s is stored working and the daemon could not read whether its process is running: the runtime did not answer, and nothing of the claim changed. %s. %s",
+-		token, op.reaches, askAgainLater))
+-}
+-
+-// refuseUnrecordedProcess is the refusal of a claim stored working that records no process
+-// (supervise.ProcessNotRecorded), which both recoveries give: the runtime is asked nothing,
+-// because there is nothing to ask it about, so nothing says whether a turn of the claim is
+-// running. It is refused as the unanswered read is and for the same reason — no door acts on a
+-// claim it could not read, and no answer states a turn nobody found — in words that say which
+-// read was missing (claimUnsettled, refuseUnreadableProcess).
+-func (s *server) refuseUnrecordedProcess(w http.ResponseWriter, r *http.Request, token claim.Token, op agentAction) {
+-	s.writeFailure(w, r, http.StatusConflict, claimUnsettled, fmt.Sprintf(
+-		"%s is stored working and records no process for the daemon to read, so nothing says whether a turn of it is running, and nothing of the claim changed. %s. %s",
+-		token, op.reaches, askAgainLater))
+-}
+-
+-// refuseMovedClaim is the refusal of a claim whose state moved under the request, which both
+-// recoveries give. The fresh session gives it where the machine refused the suspension of a
+-// claim it found working and either the view read after that refusal no longer shows it
+-// working or the read made again found the process gone, which is the claim that suspension
+-// lands on (suspendForFreshSession); the compaction gives it where the machine refused the
+-// compaction of a claim it found working and the view read after that refusal no longer shows
+-// it working (refuseState). This request does not chase the claim: the caller is told so, that
+-// nothing of the claim changed, and to read the state and ask again (askAgainLater).
+-func (s *server) refuseMovedClaim(w http.ResponseWriter, r *http.Request, token claim.Token, op agentAction) {
+-	s.writeFailure(w, r, http.StatusConflict, claimUnsettled, fmt.Sprintf(
+-		"%s moved while the request was made, and nothing of it changed. %s. %s",
+-		token, op.reaches, askAgainLater))
+-}
+-
+-// refuseNoLongerWorking is the refusal of a claim stored working whose process the read at the
+-// request found running and which, read after that read, is no longer working
+-// (refuseWorkingClaim), which both recoveries give. Most often the read itself moved it: the
+-// claim was working for a compaction a gone verdict had dropped with its process, and the read
+-// is the running verdict that gives the claim back from it (supervise.Machine.ReadProcess). A
+-// held suspension that give-back runs, or another decision of the claim between the read and the
+-// view, can move it too, and the door cannot tell those apart, so the sentence names no cause:
+-// it says what the door knows — the read found the process running, and the claim is state now.
+-//
+-// It is not refuseMovedClaim, whose "nothing of it changed" this request's own read can make
+-// false. It keeps refuseInATurn's code, which the contract gives a claim stored working whose
+-// process the read at the request finds running (packages/contracts/src/legion-claim-recovery.ts):
+-// the read found the process running, and only the sentence differs because refuseInATurn's says
+-// the claim is stored working, which it is no longer — the give-back may have sent its task, held
+-// that send (supervise's sendPending), run a held suspension, or started a stale-plugin relaunch
+-// (supervise's afterTurn), or another decision may have moved it. This request does not chase the
+-// claim into its new state: the caller reads the state and asks again (askAgainLater).
+-func (s *server) refuseNoLongerWorking(w http.ResponseWriter, r *http.Request, token claim.Token, op agentAction, state supervise.ClaimState) {
+-	s.writeFailure(w, r, http.StatusConflict, claimInATurn, fmt.Sprintf(
+-		"%s is no longer stored working: this request's read found its process running, and the claim is %s now. %s. %s",
+-		token, state, op.reaches, askAgainLater))
+-}
+-
+-// refuseHeldSuspension is the refusal of a claim a suspension is held over (supervise's
+-// holdSuspension), which both recoveries give in whatever state the hold found the claim. A
+-// claim stored working is the commonest: it is working for a turn, for a compaction, or over
+-// the process a launch the wake pacing parked will replace. A hold is as live before the agent
+-// is ready, where it is held for a launch that has not registered and stands through
+-// shim_connected and registered until the agent's ready runs it (supervise's
+-// holdSuspendUntilReady, ready), and it stands over a ready or idle claim whose stop the
+-// runtime refused, waiting on the retry at the probe interval (supervise's suspendHeld). Both
+-// switches read the hold before the state, because what such a claim waits for is the hold's
+-// end rather than a turn's, a compaction's or a launch's.
+-//
+-// What that end leaves is not one state, and the sentence names none of it: whether a hold
+-// runs as a suspension, is dropped unrun with the claim running on, or goes with the claim
+-// altogether is the machine's own, decided where each of those is written (supervise's
+-// suspendHeld, dropHeld, letGo). The sentence says what the claim is now, and then which door
+-// reaches each state a caller can read of it afterwards (askAgainLater). What starts a
+-// suspended, failed or retired claim is the claim's role's (startsAgain, startsAgainName): the
+-// fresh session for a workflow role, and the daemon's controller keeper for the project's own
+-// controller, which only this operation's compaction reaches, since the fresh session refuses
+-// the controller at its door. The live states are the asking operation's own, so the refusal
+-// names each door's set rather than the pair both share: the fresh session's names the
+-// registered agent it suspends, and the compaction's does not, since the machine takes a
+-// compaction in two states and the fresh session suspends three (agentAction.liveStates,
+-// agentRunning, supervise's onCompact rows).
+-//
+-// The second sentence is of the agents nothing is held over, and that scope is what keeps it
+-// from denying the first. A hold stands over a ready claim whose stop the runtime refused, and
+-// that claim is ready and held at once: "a compaction reaches it while it is ready", said of
+-// the claim in hand, would contradict the refusal it is written in. Both sentences are present
+-// fact — the hold is over this claim now, and each operation takes the states it takes now —
+-// and neither says the hold will end or what state would follow it, which is the machine's and
+-// no part of this answer (askAgainLater).
+-//
+-// hold is the refusal the caller's resume meets (supervise.Claim.HeldAgainst), nil where there is
+-// none. The operator's suspension can be the one held here — under the controller's compaction,
+-// which the agent door lets past it (compactOp.controllerPassesHold), or one that arrived after
+-// the door's read — and the controller's fresh session is refused that suspension at the door,
+-// so the second sentence would send the caller to a door that refuses it. Such an agent is named
+-// the holder's resume instead, in the words every refusal of a hold gives it (holdSentences), and
+-// nothing of the states either operation reaches: once that hold lands, only a resume the caller
+-// may not run starts the agent again.
+-//
+-// The code follows the claim rather than the hold, so no caller's answer changes for a state
+-// that was refused before this refusal read the hold at all: a claim stored working takes the
+-// turn's code, as a claim in a turn does, and one that is not takes the code of a claim
+-// between states, which is what the unsettled default gave a claim still coming up
+-// (claimInATurn, claimUnsettled). It always reports false, so a caller returns it as its own
+-// answer.
+-func (s *server) refuseHeldSuspension(w http.ResponseWriter, r *http.Request, token claim.Token, state supervise.ClaimState,
+-	role claim.Role, op agentAction, hold error) bool {
++// makeHeldSuspensionRefusal names the holder and the caller's reachable states.
++func makeHeldSuspensionRefusal(token claim.Token, state supervise.ClaimState, role claim.Role, op agentAction, hold error) *Refusal {
+ 	code := claimUnsettled
+ 	if state == supervise.StateWorking {
+ 		code = claimInATurn
+ 	}
+ 	if _, heldBy, lifts, held := holdSentences(token, hold); held {
+-		s.writeFailure(w, r, http.StatusConflict, code, fmt.Sprintf(
+-			"%s has a suspension held over it, and %s reaches no agent a suspension waits over, whatever state it is in; it is %s. %s",
+-			token, op.name, heldBy, lifts))
+-		return false
++		return recoveryConflict(code, "%s has a suspension held over it, and %s reaches no agent a suspension waits over, whatever state it is in; it is %s. %s",
++			token, op.name, heldBy, lifts)
+ 	}
+-	s.writeFailure(w, r, http.StatusConflict, code, fmt.Sprintf(
+-		"%s has a suspension held over it, and %s reaches no agent a suspension waits over, whatever state it is in. Of the agents with no suspension held over them, %s reaches those that are suspended, failed or retired, and %s reaches those that are %s. %s",
+-		token, op.name, startsAgainName(role), op.name, op.liveStates, askAgainLater))
+-	return false
++	return recoveryConflict(code, "%s has a suspension held over it, and %s reaches no agent a suspension waits over, whatever state it is in. Of the agents with no suspension held over them, %s reaches those that are suspended, failed or retired, and %s reaches those that are %s. %s",
++		token, op.name, startsAgainName(role), op.name, op.liveStates, askAgainLater)
+ }
+ 
+ // relaunchWaits is whether a launch the daemon's wake pacing holds waits over this claim
+@@ -876,88 +310,6 @@ func storedWorking(state supervise.ClaimState) bool {
+ 	return state == supervise.StateWorking
+ }
+ 
+-// suspendForFreshSession stops the claim freshSession is about to start again in a new
+-// session: the agent it read in no turn, and the claim stored working that the read of its
+-// process found nothing behind, which has no agent to stop at all (refuseWorkingClaim). It is
+-// the one request of either recovery the machine may not hold
+-// (supervise.RequestSuspend.NeverHold): a claim that entered a turn, or a launch, between that
+-// read and the machine's lock refuses it and is left exactly as the read found it. Held
+-// instead, it would stop the worker at the turn's end behind an answer that had told the
+-// caller nothing happened. The claim over the dead process is no such refusal: the machine
+-// lands its suspension where it arrives, since a hold protects a turn and a process and that
+-// claim has neither (supervise's holdSuspension, suspendOverADeadProcess).
+-//
+-// A refusal of a claim the machine found working is not answered from that refusal, which
+-// says the state and nothing of the process: the claim moved between the route's view of it
+-// and the machine's lock, and the record of a working claim is no statement that a turn of it
+-// runs. So the claim's process is read again, under the machine's lock, in the one order both
+-// doors read a claim stored working (refuseWorkingClaim, supervise.Machine.ReadProcess), and
+-// the claim is answered by what that read finds: a process running or a session
+-// being compacted is the turn's refusal (refuseInATurn), a launch the wake pacing now parks
+-// over it is the parked relaunch's (refuseParkedRelaunch) — the read found the process gone,
+-// and the sweep's report of the same death parked the relaunch before this suspension reached
+-// the lock, so the machine left the claim to that launch and refused the suspension as one it
+-// may not hold (supervise's holdSuspension, launchWaits) — and a read that is not answered,
+-// or of a claim recording no process, is refused as those reads are at the door
+-// (refuseUnreadableProcess, refuseUnrecordedProcess). A second read that finds the process
+-// gone once more is a claim whose state moved under the request: the machine refused a
+-// suspension over a process that is not running, which lands where it arrives, so the claim
+-// was not that claim when the suspension reached it. That is answered as it is, with nothing
+-// of the claim changed (refuseMovedClaim), and not read a third time: a request that chased
+-// the claim would have no end it could promise. An agent whose claim is no longer stored working
+-// when the view is taken again — its turn ended and left it idle, or another request suspended
+-// it — is answered the same way rather than read, since the shared read is for claims still
+-// stored working (its answers assume a working claim, or report that its own running read left it
+-// no longer working); a suspension held over the claim keeps the answer every held agent takes
+-// (refuseHeldSuspension). A suspension refused by a landed suspension that
+-// outranks the caller — the controller's, met by the operator's suspend that landed under the
+-// request — is that hold's refusal (refuseHold). Every other refusal is the machine's own answer,
+-// in the words operationFailure gives it. It reports false when it answered the caller. by is the
+-// caller's own source (freshSession).
+-func (s *server) suspendForFreshSession(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
+-	by supervise.SuspendSource) bool {
+-	posted, err := s.postClaimEvent(w, r, m, token, "suspend", supervise.RequestSuspend{
+-		Claim: token, Reason: freshSessionReason, By: by, NeverHold: true,
+-	})
+-	var refused *supervise.RefusedError
+-	switch {
+-	case !posted:
+-		return false
+-	case errors.As(err, &refused) && refused.State == supervise.StateWorking:
+-		s.refuseSuspensionRefusedAsWorking(w, r, m, token, m.View(), by)
+-		return false
+-	case holdRefusal(err):
+-		s.refuseHold(w, r, token, freshSessionOp, by, err, nothingChanged)
+-		return false
+-	case err != nil:
+-		s.operationFailure(w, r, by, "suspend", token, err)
+-		return false
+-	}
+-	return true
+-}
+-
+-// refuseSuspensionRefusedAsWorking answers a fresh session whose suspension the machine refused
+-// because it found the claim working, from view, the claim as the machine published it after
+-// that refusal (suspendForFreshSession says why each answer is the one given). A suspension
+-// another request posted between the route's view and that lock is held over the claim now,
+-// and a held agent keeps the answer the door gives every held agent, which names the holder's
+-// resume where that suspension outranks the caller, by (refuseHeldSuspension,
+-// supervise.Claim.HeldAgainst); a claim no longer stored working moved under the request
+-// (refuseMovedClaim); and a claim still stored working is read again, a process found gone once
+-// more being the claim that moved (refuseWorkingClaim). It takes the view rather than reading
+-// it, so the moment between the machine's refusal and that view is one a caller can hand it.
+-func (s *server) refuseSuspensionRefusedAsWorking(w http.ResponseWriter, r *http.Request, m *supervise.Machine,
+-	token claim.Token, view supervise.ClaimView, by supervise.SuspendSource) {
+-	switch {
+-	case view.SuspensionHeld:
+-		s.refuseHeldSuspension(w, r, token, view.State, view.Role, freshSessionOp, view.HeldAgainst(by))
+-	case view.State != supervise.StateWorking:
+-		s.refuseMovedClaim(w, r, token, freshSessionOp)
+-	case !s.refuseWorkingClaim(w, r, m, token, view, freshSessionOp):
+-		s.refuseMovedClaim(w, r, token, freshSessionOp)
+-	}
+-}
+-
+ // notStartedAgain is the sentence of a fresh session that stopped the claim and then met the
+ // machine's refusal of a step that would have brought it back — the forget of the session it
+ // recorded, or the start of it in a new session — which rides the 200 answer
+@@ -1005,42 +357,8 @@ var (
+ 	}
+ )
+ 
+-// refusedAfterTheStop answers a fresh session that stopped the claim and then met the machine's
+-// refusal of step. Both steps are answered here, so the forget and the start cannot answer a
+-// caller in two ways:
+-//
+-//  1. It writes the Warn line of step, with the claim, detail and the machine's error.
+-//  2. It reads where the caller is placed (readsTheStopAsAFailure).
+-//  3. A caller at processReadContract or above gets the 200 with the refusal in
+-//     phaseNotRestarted (notStartedAgain).
+-//  4. A caller below it gets the failure that contract 103 gave for the refused step
+-//     (operationFailure, under by, the caller whose door the fresh session came through), and
+-//     one Info line (servedTheStopAsAFailure) says that the daemon served that caller the
+-//     failure in place of the 200.
+-//
+-// The Info line names the caller's address, its pod (empty for a caller its header placed), the
+-// contract the decision followed, which is restore, and the contract this daemon declares, as a
+-// value strip's line of the state does (recordShaping). It also names the claim and the step.
+-// operationFailure writes its own line, "api: an agent action failed", for a failure that is
+-// no RefusedError, on every door, and that line names by and does not say that the caller was
+-// served down.
+-func (s *server) refusedAfterTheStop(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
+-	by supervise.SuspendSource, step refusedStep, err error, detail ...any) (status int, notRestarted string, effect freshOutcome, ok bool) {
+-	s.log.Warn(step.warning, append(append([]any{"claim", token}, detail...), "error", err)...)
+-	at, servedDown := s.readsTheStopAsAFailure(r)
+-	if !servedDown {
+-		return http.StatusOK, notStartedAgain(token, m.View().State, step.step, err), freshStopped, true
+-	}
+-	s.operationFailure(w, r, by, step.request, token, err)
+-	s.log.Info(servedTheStopAsAFailure, "caller", r.RemoteAddr, "pod", at.pod,
+-		"pluginContract", at.restore, "daemonApiVersion", DaemonAPIVersion(), "follows", followsRestore,
+-		"claim", token, "request", step.request, "served", servedTheRefusedStep)
+-	return 0, "", freshStopped, false
+-}
+-
+-// servedTheStopAsAFailure is the message of the line that refusedAfterTheStop writes for a
+-// caller below processReadContract, and servedTheRefusedStep is what that line says the caller
+-// was served. The test that reads the daemon's log reads the same strings
++// servedTheStopAsAFailure is logged when an older caller receives the refused step.
++// The test reads the same strings
+ // (TestAFreshSessionThatCouldNotStartTheClaimAgainAnswersACallerBelow104AsBefore).
+ const (
+ 	servedTheStopAsAFailure = "api: answered a fresh session to the caller's plugin contract"
+diff --git a/packages/daemon/internal/api/freshsession_test.go b/packages/daemon/internal/api/freshsession_test.go
+index da7ca448c617..ce48f7b8f879 100644
+--- a/packages/daemon/internal/api/freshsession_test.go
++++ b/packages/daemon/internal/api/freshsession_test.go
+@@ -37,7 +37,7 @@ import (
+ // phase known (phase.RoleFor), which the start of a phase worker whose process is gone reads.
+ func freshSessionHarness(t *testing.T, handler intake.Handler) *harness {
+ 	t.Helper()
+-	return freshSessionHarnessStopping(t, handler, context.Background(), NewRouteDecisions())
++	return freshSessionHarnessStopping(t, handler, context.Background(), nil)
+ }
+ 
+ // freshSessionHarnessStopping is freshSessionHarness with the daemon's stop and the set the
+@@ -46,11 +46,14 @@ func freshSessionHarness(t *testing.T, handler intake.Handler) *harness {
+ func freshSessionHarnessStopping(t *testing.T, handler intake.Handler, stopping context.Context, decisions *RouteDecisions) *harness {
+ 	t.Helper()
+ 	h := newHarness(t)
++	if decisions != nil {
++		h.decisions = decisions
++	}
+ 	h.handler = NewServer("127.0.0.1", 8437, Options{
+ 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
+ 		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,
+ 		Handlers: []intake.Handler{handler},
+-		Stopping: stopping, Decisions: decisions,
++		Stopping: stopping, Decisions: h.decisions,
+ 	}).Handler
+ 	return h
+ }
+@@ -1034,16 +1037,18 @@ func TestTheControllersFreshSessionNeedsAControllerGrantAndAClaim(t *testing.T)
+ // controller would read a 200 for an agent only the operator can start.
+ func TestAFreshSessionKeepsTheSessionOfAnAgentASuspensionAboveTheCallerTookOver(t *testing.T) {
+ 	for _, tc := range []struct {
+-		name   string
+-		start  func(t *testing.T, h *harness) claim.Token
+-		by     supervise.SuspendSource
+-		holder supervise.SuspendSource
+-		code   string
+-		want   func(token claim.Token) string
++		name      string
++		start     func(t *testing.T, h *harness) claim.Token
++		by        supervise.SuspendSource
++		holder    supervise.SuspendSource
++		code      string
++		afterStop bool
++		want      func(token claim.Token) string
+ 	}{
+ 		{
+ 			name: "the operator's over the controller's own suspension of a ready worker", start: readyImplementer,
+ 			by: supervise.SuspendedByController, holder: supervise.SuspendedByOperator, code: suspendedByOperator,
++			afterStop: true,
+ 			want: func(token claim.Token) string {
+ 				return string(token) + " is held by the operator's own suspension, which only the operator lifts, so a fresh session " +
+ 					"by the controller went no further than its own suspension of the agent, which that suspension then took over, " +
+@@ -1054,6 +1059,7 @@ func TestAFreshSessionKeepsTheSessionOfAnAgentASuspensionAboveTheCallerTookOver(
+ 		{
+ 			name: "the operator's over an agent the controller suspended before the request", start: controllerSuspendedImplementer,
+ 			by: supervise.SuspendedByController, holder: supervise.SuspendedByOperator, code: suspendedByOperator,
++			afterStop: false,
+ 			want: func(token claim.Token) string {
+ 				return operatorHoldRefusal(token, "a fresh session", "the controller")
+ 			},
+@@ -1075,8 +1081,19 @@ func TestAFreshSessionKeepsTheSessionOfAnAgentASuspensionAboveTheCallerTookOver(
+ 			}
+ 			launches := len(h.runtime.CallsOf("Resume")) + len(h.runtime.CallsOf("Spawn"))
+ 			recorder := httptest.NewRecorder()
+-
+-			_, _, _, ok := s.freshSession(recorder, httptest.NewRequest(http.MethodPost, "/", nil), m, token, tc.by)
++			request := httptest.NewRequest(http.MethodPost, "/", nil)
++			answer, started, refusal := (&Recoveries{server: s, machine: m}).FreshSession(request.Context(), token, tc.by)
++			if started {
++				t.Fatal("the fresh session reported the claim started after the takeover")
++			}
++			assertRecoveryRefusal(t, refusal, http.StatusConflict, tc.code, tc.want(token))
++			if refusal.AfterStop != tc.afterStop {
++				t.Fatalf("refusal AfterStop = %v, want %v", refusal.AfterStop, tc.afterStop)
++			}
++			if answer.result == nil {
++				t.Fatal("the recovery returned no result")
++			}
++			_, _, _, ok := s.serveFreshRecovery(recorder, request, m, token, *answer.result)
+ 
+ 			if !tookOver {
+ 				t.Fatalf("the fresh session reached no forget, so nothing took the agent over before one; body %s", recorder.Body)
+@@ -1118,8 +1135,23 @@ func TestAFreshSessionWhoseResumeAHoldRefusesAfterTheForgetSaysTheSessionWasLeft
+ 	}
+ 	launches := len(h.runtime.CallsOf("Resume")) + len(h.runtime.CallsOf("Spawn"))
+ 	recorder := httptest.NewRecorder()
+-
+-	status, notRestarted, _, ok := s.freshSession(recorder, httptest.NewRequest(http.MethodPost, "/", nil), m, token, supervise.SuspendedByController)
++	request := httptest.NewRequest(http.MethodPost, "/", nil)
++	answer, started, refusal := (&Recoveries{server: s, machine: m}).FreshSession(request.Context(), token, supervise.SuspendedByController)
++	if started {
++		t.Fatal("the fresh session reported the claim started after the resume was refused")
++	}
++	assertRecoveryRefusal(t, refusal, http.StatusConflict, suspendedByOperator, string(token)+
++		" is held by the operator's own suspension, which only the operator lifts, so a fresh session by the controller "+
++		"went no further than leaving behind the session the claim recorded before that suspension took the agent over, "+
++		"so the agent starts in a new session once it is started. Ask the operator: `legion claims resume --claim "+
++		string(token)+"` is theirs to run")
++	if refusal.AfterStop {
++		t.Fatal("refusal says this request stopped a claim that was already suspended")
++	}
++	if answer.result == nil {
++		t.Fatal("the recovery returned no result")
++	}
++	status, notRestarted, _, ok := s.serveFreshRecovery(recorder, request, m, token, *answer.result)
+ 
+ 	if !tookOver {
+ 		t.Fatalf("the fresh session reached no resume, so nothing took the agent over before one; body %s", recorder.Body)
+@@ -1127,11 +1159,15 @@ func TestAFreshSessionWhoseResumeAHoldRefusesAfterTheForgetSaysTheSessionWasLeft
+ 	if !ok || status != http.StatusOK {
+ 		t.Fatalf("the fresh session = %d (ok %v), want 200: the forget changed the claim; body %s", status, ok, recorder.Body)
+ 	}
++
+ 	if want := string(token) + " left its recorded session ses_implementer behind for a fresh session, and its start was refused: " +
+ 		"it is held by the operator's own suspension, which only the operator lifts. Ask the operator: `legion claims resume --claim " +
+ 		string(token) + "` is theirs to run. It is suspended now, with no session recorded; `read_state` (`legion claims list`) shows its state"; notRestarted != want {
+ 		t.Fatalf("the answer says %q, want %q", notRestarted, want)
+ 	}
++	if answer.PhaseNotRestarted != notRestarted {
++		t.Fatalf("effect answer says %q, want the HTTP answer %q", answer.PhaseNotRestarted, notRestarted)
++	}
+ 	if got := h.stored(token); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByOperator || got.Session != "" {
+ 		t.Fatalf("the claim is %s suspended by %q on session %q, want it suspended by the operator with no session",
+ 			got.State, got.SuspendedBy, got.Session)
+@@ -1158,8 +1194,25 @@ func TestAFreshSessionWhoseResumeAHoldRefusesAfterTheForgetAnswersACallerBelowTh
+ 	request := httptest.NewRequest(http.MethodPost, "/", nil)
+ 	request.Header = stating(slotBaseContract())
+ 	recorder := httptest.NewRecorder()
+-
+-	if _, _, _, ok := s.freshSession(recorder, request, m, token, supervise.SuspendedByController); ok {
++	answer, started, refusal := (&Recoveries{server: s, machine: m}).FreshSession(request.Context(), token, supervise.SuspendedByController)
++	if started {
++		t.Fatal("the fresh session reported the claim started after the resume was refused")
++	}
++	assertRecoveryRefusal(t, refusal, http.StatusConflict, suspendedByOperator, string(token)+
++		" is held by the operator's own suspension, which only the operator lifts, so a fresh session by the controller "+
++		"went no further than leaving behind the session the claim recorded before that suspension took the agent over, "+
++		"so the agent starts in a new session once it is started. Ask the operator: `legion claims resume --claim "+
++		string(token)+"` is theirs to run")
++	if refusal.AfterStop {
++		t.Fatal("refusal says this request stopped a claim that was already suspended")
++	}
++	if !strings.Contains(answer.PhaseNotRestarted, "left its recorded session ses_implementer behind") {
++		t.Fatalf("effect answer does not name the session left behind: %q", answer.PhaseNotRestarted)
++	}
++	if answer.result == nil {
++		t.Fatal("the recovery returned no result")
++	}
++	if _, _, _, ok := s.serveFreshRecovery(recorder, request, m, token, *answer.result); ok {
+ 		t.Fatalf("the fresh session asked at %d reported success; body %s", slotBaseContract(), recorder.Body)
+ 	}
+ 	refusedSaying(t, recorder, http.StatusConflict, suspendedByOperator, string(token)+
+diff --git a/packages/daemon/internal/api/harness_test.go b/packages/daemon/internal/api/harness_test.go
+index 8c411674985e..67cfdfab82e9 100644
+--- a/packages/daemon/internal/api/harness_test.go
++++ b/packages/daemon/internal/api/harness_test.go
+@@ -249,6 +249,7 @@ type harness struct {
+ 	conns      *fake.Conns
+ 	tokens     *BootTokens
+ 	supervisor *testSupervisor
++	decisions  *RouteDecisions
+ 	handler    http.Handler
+ 	// rankHandlers is the server's handler chain used to answer rank asks after a request.
+ 	rankHandlers []intake.Handler
+@@ -362,6 +363,7 @@ func newHarnessIn(t *testing.T, relaunchable bool, deployment plan.Deployment) *
+ 	serverLog := &lockedLog{}
+ 	h := &harness{
+ 		t: t, ctx: ctx, store: st, runtime: rt, conns: conns, tokens: tokens, supervisor: sup,
++		decisions:          NewRouteDecisions(),
+ 		readied:            readied,
+ 		reported:           reported,
+ 		reportedContextErr: reportedContextErr,
+@@ -375,6 +377,7 @@ func newHarnessIn(t *testing.T, relaunchable bool, deployment plan.Deployment) *
+ 		Supervisor: sup, BootTokens: tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: st,
+ 		Log:  slog.New(slog.NewTextHandler(serverLog, nil)),
+ 		Pool: st.Pool(), Record: record.NewStore(), Releaser: rt, Trees: st, ReleaseRecords: st, ClaimActivity: st,
++		Decisions:          h.decisions,
+ 		PluginRelaunchable: relaunchable, Deployment: deployment,
+ 		ClaimReady:      func(c supervise.Claim) { *readied = append(*readied, c) },
+ 		PromptAgents:    testPromptAgents,
+diff --git a/packages/daemon/internal/api/operator.go b/packages/daemon/internal/api/operator.go
+index 82b7ee402727..6706bbbe7710 100644
+--- a/packages/daemon/internal/api/operator.go
++++ b/packages/daemon/internal/api/operator.go
+@@ -340,7 +340,12 @@ func (s *server) postClaimEvent(w http.ResponseWriter, r *http.Request, m *super
+ // the start's failure.
+ func (s *server) startUnderWay(r *http.Request, m *supervise.Machine, token claim.Token, request string,
+ 	ev supervise.Event) (underWay bool, stopping string, err error) {
+-	ctx, decided := s.decision(r, token)
++	return s.startUnderWayContext(r.Context(), m, token, request, ev)
++}
++
++func (s *server) startUnderWayContext(parent context.Context, m *supervise.Machine, token claim.Token, request string,
++	ev supervise.Event) (underWay bool, stopping string, err error) {
++	ctx, decided := s.decisionContext(parent, token)
+ 	if stopping := s.stopRefusal(request); stopping != "" {
+ 		decided()
+ 		return false, stopping, nil
+@@ -516,7 +521,12 @@ func (s *server) retryClaim(w http.ResponseWriter, r *http.Request) {
+ 		// Whether the claim started again is not this door's line to write: the one Info line
+ 		// it logs names the request and nothing it did (operatorDone), and freshSession logs
+ 		// its own Warn where it stopped the claim and did not start it.
+-		status, notRestarted, _, ok = s.freshSession(w, r, m, token, supervise.SuspendedByOperator)
++		answer, _, refusal := (&Recoveries{server: s, machine: m}).FreshSession(r.Context(), token, supervise.SuspendedByOperator)
++		if answer.result == nil {
++			s.writeRecoveryRefusal(w, r, refusal)
++			return
++		}
++		status, notRestarted, _, ok = s.serveFreshRecovery(w, r, m, token, *answer.result)
+ 	} else if s.refusedWhilePaused(w, r, "retry", m.View().Claim) {
+ 		return
+ 	} else {
+@@ -787,16 +797,25 @@ func operatorClaimsAsked(query url.Values) (operatorClaimsRequest, string) {
+ // controller's (operatorDone).
+ func (s *server) operationFailure(w http.ResponseWriter, r *http.Request, by supervise.SuspendSource, request string,
+ 	token claim.Token, err error) {
++	s.writeRecoveryRefusal(w, r, s.operationRefusal(by, request, token, err))
++}
++
++func (s *server) operationRefusal(by supervise.SuspendSource, request string, token claim.Token, err error) *Refusal {
++	refusal := operationRefusalValue(request, token, err)
++	if refusal.Status == http.StatusInternalServerError {
++		s.logFailure("api: an agent action failed", "by", string(by), "request", request, "claim", token, "error", err)
++	}
++	return refusal
++}
++
++func operationRefusalValue(request string, token claim.Token, err error) *Refusal {
+ 	var refused *supervise.RefusedError
+ 	switch {
+ 	case errors.As(err, &refused):
+-		s.refuse(w, r, http.StatusConflict, refused.Error())
+-		return
++		return &Refusal{Status: http.StatusConflict, Message: refused.Error(), sentenceOnly: true}
+ 	case errors.Is(err, supervise.ErrStepLeft):
+-		s.refuse(w, r, http.StatusConflict, fmt.Sprintf(
+-			"%s refused: the step %s was read on is another claim's now, and nothing of %s changed, so ask again: %v", request, token, token, err))
+-		return
++		return &Refusal{Status: http.StatusConflict, sentenceOnly: true, Message: fmt.Sprintf(
++			"%s refused: the step %s was read on is another claim's now, and nothing of %s changed, so ask again: %v", request, token, token, err)}
+ 	}
+-	s.logFailure("api: an agent action failed", "by", string(by), "request", request, "claim", token, "error", err)
+-	s.refuse(w, r, http.StatusInternalServerError, fmt.Sprintf("%s %s: %v", request, token, err))
++	return &Refusal{Status: http.StatusInternalServerError, sentenceOnly: true, Message: fmt.Sprintf("%s %s: %v", request, token, err)}
+ }
+diff --git a/packages/daemon/internal/api/pause_test.go b/packages/daemon/internal/api/pause_test.go
+index b03a51354435..411accffda03 100644
+--- a/packages/daemon/internal/api/pause_test.go
++++ b/packages/daemon/internal/api/pause_test.go
+@@ -99,7 +99,8 @@ func (h *pauseHarness) pauseOptions(svc PauseService) Options {
+ 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
+ 		OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil), Log: quiet,
+ 		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,
+-		Handlers: []intake.Handler{&factRecorder{}}, Dispatch: h.statuses, Pause: svc,
++		Decisions: h.decisions,
++		Handlers:  []intake.Handler{&factRecorder{}}, Dispatch: h.statuses, Pause: svc,
+ 	}
+ }
+ 
+diff --git a/packages/daemon/internal/api/reachstates_test.go b/packages/daemon/internal/api/reachstates_test.go
+index 69542b749862..099e5ed7e28e 100644
+--- a/packages/daemon/internal/api/reachstates_test.go
++++ b/packages/daemon/internal/api/reachstates_test.go
+@@ -256,15 +256,15 @@ func TestTheHeldSuspensionRefusalNamesEachDoorsOwnLiveStates(t *testing.T) {
+ 			token := claim.Token("LEGION-209-" + string(role))
+ 			for _, state := range all {
+ 				t.Run(door.op.name+" over a "+string(role)+" that is "+string(state), func(t *testing.T) {
+-					recorder := httptest.NewRecorder()
+-					if refusalServer().refuseHeldSuspension(recorder, refusalRequest(), token, state, role, door.op, nil) {
+-						t.Fatal("the refusal reported true, want the false every caller returns as its own answer")
+-					}
++					refusal := makeHeldSuspensionRefusal(token, state, role, door.op, nil)
+ 					wantCode := claimUnsettled
+ 					if state == supervise.StateWorking {
+ 						wantCode = claimInATurn
+ 					}
+-					message := refused(t, recorder, http.StatusConflict, wantCode)
++					if refusal == nil || refusal.Status != http.StatusConflict || refusal.Code != wantCode {
++						t.Fatalf("refusal = %+v, want status %d and code %s", refusal, http.StatusConflict, wantCode)
++					}
++					message := refusal.Message
+ 
+ 					clauses := strings.SplitN(sentenceNaming(t, message, startsAgainName(role)), ", and ", 2)
+ 					if len(clauses) != 2 {
+@@ -346,12 +346,9 @@ func TestTheHeldSuspensionRefusalReadsWholeAtEachDoor(t *testing.T) {
+ 		},
+ 	} {
+ 		t.Run(row.name, func(t *testing.T) {
+-			recorder := httptest.NewRecorder()
+-			refusalServer().refuseHeldSuspension(recorder, refusalRequest(), row.token, row.state, row.role, row.op, nil)
+-			var failure Failure
+-			decodeInto(t, recorder, &failure)
+-			if failure.Error != row.want {
+-				t.Errorf("refusal = %q, want %q", failure.Error, row.want)
++			refusal := makeHeldSuspensionRefusal(row.token, row.state, row.role, row.op, nil)
++			if refusal == nil || refusal.Message != row.want {
++				t.Errorf("refusal = %+v, want message %q", refusal, row.want)
+ 			}
+ 		})
+ 	}
+diff --git a/packages/daemon/internal/api/recoveries.go b/packages/daemon/internal/api/recoveries.go
+new file mode 100644
+index 000000000000..bf64c5c20209
+--- /dev/null
++++ b/packages/daemon/internal/api/recoveries.go
+@@ -0,0 +1,467 @@
++package api
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"net/http"
++
++	"github.com/sjawhar/legion/daemon/internal/claim"
++	"github.com/sjawhar/legion/daemon/internal/runtime"
++	"github.com/sjawhar/legion/daemon/internal/supervise"
++)
++
++// Refusal describes a recovery that could not complete.
++// AfterStop reports that the recovery stopped the claim before it was refused.
++type Refusal struct {
++	Status    int
++	Code      string
++	Message   string
++	AfterStop bool
++
++	pause        *PauseFailure
++	sentenceOnly bool
++}
++
++// Recoveries runs claim recovery operations independently of the API routes.
++type Recoveries struct {
++	server  *server
++	machine *supervise.Machine
++}
++
++var errRecoveryDecisionsRequired = errors.New("recovery operations require shared route decisions")
++
++// NewRecoveries builds recovery operations with the daemon's shared route decisions.
++func NewRecoveries(opts Options) (*Recoveries, error) {
++	if opts.Decisions == nil {
++		return nil, errRecoveryDecisionsRequired
++	}
++	return &Recoveries{server: newServer(opts)}, nil
++}
++
++func (r *Recoveries) machineFor(token claim.Token) (*supervise.Machine, bool) {
++	if r.machine != nil {
++		return r.machine, true
++	}
++	return r.server.supervisor.Machine(token)
++}
++
++func recoveryConflict(code, format string, args ...any) *Refusal {
++	return &Refusal{Status: http.StatusConflict, Code: code, Message: fmt.Sprintf(format, args...)}
++}
++
++func (s *server) writeRecoveryRefusal(w http.ResponseWriter, r *http.Request, refusal *Refusal) {
++	switch {
++	case refusal.pause != nil:
++		s.writeAnswer(w, r, AnswerRefusal, refusal.Status, *refusal.pause)
++	case refusal.sentenceOnly:
++		s.refuse(w, r, refusal.Status, refusal.Message)
++	default:
++		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
++	}
++}
++
++func (s *server) recoveryWorkingRefusal(ctx context.Context, m *supervise.Machine, token claim.Token,
++	view supervise.ClaimView, op agentAction) *Refusal {
++	parked := func() *Refusal {
++		return recoveryConflict(claimUnsettled, "%s has a relaunch in flight: the daemon is starting its process again, and that relaunch waits its turn in the wake pacing. %s. %s", token, op.reaches, askAgainLater)
++	}
++	inTurn := func() *Refusal {
++		return recoveryConflict(claimInATurn, "%s is stored working: if a turn of it is running, %s. %s. %s", token, op.cutsTheTurn, op.reaches, askAgainLater)
++	}
++	// A parked launch or an ongoing compaction owns the process, so neither is probed.
++	if relaunchWaits(view) {
++		return parked()
++	}
++	if view.Compacting {
++		return inTurn()
++	}
++	ctx, decided := s.decisionContext(ctx, token)
++	defer decided()
++	switch read := m.ReadProcess(ctx); read {
++	case supervise.ProcessGone:
++		return nil
++	case supervise.ProcessUnanswered:
++		return recoveryConflict(claimUnsettled, "%s is stored working and the daemon could not read whether its process is running: the runtime did not answer, and nothing of the claim changed. %s. %s", token, op.reaches, askAgainLater)
++	case supervise.ProcessRuns:
++		if state := m.View().State; state != supervise.StateWorking {
++			return recoveryConflict(claimInATurn, "%s is no longer stored working: this request's read found its process running, and the claim is %s now. %s. %s", token, state, op.reaches, askAgainLater)
++		}
++		return inTurn()
++	case supervise.ProcessReplacedByLaunch:
++		return parked()
++	case supervise.ProcessNotRecorded:
++		return recoveryConflict(claimUnsettled, "%s is stored working and records no process for the daemon to read, so nothing says whether a turn of it is running, and nothing of the claim changed. %s. %s", token, op.reaches, askAgainLater)
++	default:
++		s.logFailure("api: the read of a claim's process gave an answer no refusal decides", "claim", token, "read", string(read))
++		return &Refusal{Status: http.StatusInternalServerError, sentenceOnly: true, Message: fmt.Sprintf(
++			"the read of %s's process answered %q, which this daemon has no answer for; nothing of the claim changed", token, read)}
++	}
++}
++
++func (s *server) compactStateRefusal(ctx context.Context, m *supervise.Machine, token claim.Token,
++	state supervise.ClaimState, view supervise.ClaimView, by supervise.SuspendSource) *Refusal {
++	hold := view.HeldAgainst(by)
++	switch {
++	case view.SuspensionHeld:
++		return makeHeldSuspensionRefusal(token, state, view.Role, compactOp, hold)
++	case state == supervise.StateWorking && view.State != supervise.StateWorking:
++		return recoveryMovedRefusal(token, compactOp)
++	case state == supervise.StateWorking && view.Compacting:
++		return recoveryConflict(claimInATurn, "%s is being compacted already. %s. %s",
++			token, compactOp.reaches, askAgainLater)
++	case state == supervise.StateWorking:
++		if refusal := s.recoveryWorkingRefusal(ctx, m, token, view, compactOp); refusal != nil {
++			return refusal
++		}
++		if view.Role == claim.RoleController {
++			return compactDeadControllerRefusal(token)
++		}
++		return compactNotRunningRefusal(token, overADeadProcess, view.Claim, hold)
++	case startsAgain(state):
++		return compactNotRunningRefusal(token, string(state), view.Claim, hold)
++	default:
++		return recoveryConflict(claimUnsettled, "%s is %s. %s. %s", token, state, compactOp.reaches, askAgainLater)
++	}
++}
++
++// Compact compacts the named claim's session and returns the refusal, if any.
++func (r *Recoveries) Compact(ctx context.Context, token claim.Token, by supervise.SuspendSource) (CompactResponse, *Refusal) {
++	m, ok := r.machineFor(token)
++	if !ok {
++		return CompactResponse{}, &Refusal{Status: http.StatusNotFound, Code: "NO_CLAIM", Message: "no claim " + string(token)}
++	}
++	return r.server.compactEffect(ctx, m, token, by)
++}
++
++func (s *server) compactEffect(ctx context.Context, m *supervise.Machine, token claim.Token, by supervise.SuspendSource) (CompactResponse, *Refusal) {
++	if c := m.Claim(); s.backend != nil && runtime.Of(s.backend(c.Role)) == runtime.BackendClaude {
++		return CompactResponse{}, recoveryConflict(claimNotOnOmp,
++			"%s runs on %s, which has no Oh My Pi session to compact; %s is what starts it again",
++			token, runtime.Backends[runtime.BackendClaude].Name, freshSessionName)
++	}
++	requestContext := ctx
++	ctx, decided := s.decisionContext(ctx, token)
++	defer decided()
++	if stopping := s.stopRefusal("compact"); stopping != "" {
++		return CompactResponse{}, &Refusal{Status: http.StatusServiceUnavailable, Message: stopping, sentenceOnly: true}
++	}
++	c := m.View().Claim
++	if !claim.IsController(c.Role, c.Issue, c.Tree) {
++		if body := s.pauseRefusal(requestContext, "compact", string(c.Token),
++			"a paused project starts no turn of a role but the controller's", "claim", c.Token); body != nil {
++			return CompactResponse{}, &Refusal{Status: http.StatusConflict, Code: body.Code, Message: body.Error, pause: body}
++		}
++	}
++	switch err := m.Compact(ctx, compactInstructions); {
++	case err == nil:
++		return CompactResponse{Compacted: true}, nil
++	case errors.Is(err, supervise.ErrCompactInstructions):
++		s.logFailure("api: the compaction carried no instructions", "claim", token, "error", err)
++		return CompactResponse{}, &Refusal{Status: http.StatusInternalServerError, Code: compactionFailed, Message: err.Error()}
++	case errors.Is(err, supervise.ErrCompactNotTaken):
++		s.log.Warn("api: the claim was not taken for a compaction", "claim", token, "error", err)
++		return CompactResponse{}, recoveryConflict(compactionFailed, "%s", err)
++	case errors.Is(err, supervise.ErrCompactNotEnded):
++		s.logFailure("api: the compaction ended and the claim could not be given back", "claim", token, "error", err)
++		return CompactResponse{}, &Refusal{Status: http.StatusInternalServerError, Code: compactionFailed, Message: err.Error()}
++	case errors.Is(err, supervise.ErrCompactProcessGone):
++		s.log.Warn("api: the claim lost its process while its session was being compacted", "claim", token)
++		return CompactResponse{}, recoveryConflict(compactionFailed,
++			"%s lost its process while its session was being compacted: it was not given back, and the task it owes was not sent. %s", token, askAgainLater)
++	case errors.Is(err, supervise.ErrCompactSuspended):
++		s.log.Warn("api: a suspension held over the claim ended its compaction", "claim", token)
++		return CompactResponse{}, recoveryConflict(compactionFailed,
++			"%s's session was compacted, and a suspension held over the claim ended that compaction rather than the claim coming back: it was not given back, and the task it owes was not sent. %s", token, askAgainLater)
++	default:
++		var refused *supervise.RefusedError
++		if errors.As(err, &refused) {
++			return CompactResponse{}, s.compactStateRefusal(ctx, m, token, refused.State, m.View(), by)
++		}
++		reason := boundReason(runtime.RefusalReason(err))
++		if reason == "" {
++			reason = boundReason(err.Error())
++		}
++		s.log.Warn("api: the claim's session was not compacted; the claim is back and whatever task it owes was sent again",
++			"claim", token, "reason", reason)
++		return CompactResponse{Reason: reason}, nil
++	}
++}
++
++func (s *server) suspensionWorkingRefusal(ctx context.Context, m *supervise.Machine, token claim.Token,
++	view supervise.ClaimView, by supervise.SuspendSource) *Refusal {
++	switch {
++	case view.SuspensionHeld:
++		return makeHeldSuspensionRefusal(token, view.State, view.Role, freshSessionOp, view.HeldAgainst(by))
++	case view.State != supervise.StateWorking:
++		return recoveryMovedRefusal(token, freshSessionOp)
++	default:
++		if refusal := s.recoveryWorkingRefusal(ctx, m, token, view, freshSessionOp); refusal != nil {
++			return refusal
++		}
++		return recoveryMovedRefusal(token, freshSessionOp)
++	}
++}
++
++func (s *server) suspendFreshEffect(ctx context.Context, m *supervise.Machine, token claim.Token, by supervise.SuspendSource) *Refusal {
++	decision, decided := s.decisionContext(ctx, token)
++	if stopping := s.stopRefusal("suspend"); stopping != "" {
++		decided()
++		return &Refusal{Status: http.StatusServiceUnavailable, Message: stopping, sentenceOnly: true}
++	}
++	// A held suspension could stop a later turn after this request reports a refusal.
++	err := m.Handle(decision, supervise.RequestSuspend{Claim: token, Reason: freshSessionReason, By: by, NeverHold: true})
++	decided()
++	var refused *supervise.RefusedError
++	switch {
++	case errors.As(err, &refused) && refused.State == supervise.StateWorking:
++		return s.suspensionWorkingRefusal(ctx, m, token, m.View(), by)
++	case holdRefusal(err):
++		return s.holdRefusal(token, freshSessionOp, by, err, nothingChanged)
++	case err != nil:
++		return s.operationRefusal(by, "suspend", token, err)
++	default:
++		return nil
++	}
++}
++
++type recoveryStart struct {
++	status       int
++	note         string
++	started      bool
++	refusal      *Refusal
++	oldRefusal   *Refusal
++	waiting      bool
++	forgot       string
++	refusalText  string
++	oldOperation *recoveryOperation
++}
++
++type recoveryOperation struct {
++	by      supervise.SuspendSource
++	request string
++	err     error
++}
++
++func (s *server) operationRefusedAfterForget(m *supervise.Machine, token claim.Token, forgot string,
++	by supervise.SuspendSource, request string, err error) recoveryStart {
++	if forgot == "" {
++		return recoveryStart{refusal: s.operationRefusal(by, request, token, err)}
++	}
++	result := s.startRefusedAfterForget(m, token, forgot, err.Error(), operationRefusalValue(request, token, err))
++	result.oldOperation = &recoveryOperation{by: by, request: request, err: err}
++	return result
++}
++
++func (s *server) startRefusedAfterForget(m *supervise.Machine, token claim.Token, forgot, message string,
++	refusal *Refusal) recoveryStart {
++	if forgot == "" {
++		return recoveryStart{refusal: refusal}
++	}
++	state := m.View().State
++	return recoveryStart{
++		status:     http.StatusOK,
++		note:       refusedAfterForgetNote(token, forgot, message, state),
++		oldRefusal: refusal, forgot: forgot, refusalText: message,
++	}
++}
++
++func refusedAfterForgetNote(token claim.Token, forgot, message string, state supervise.ClaimState) string {
++	return fmt.Sprintf("%s left its recorded session %s behind for a fresh session, and its start was refused: %s. It is %s now, with no session recorded; %s",
++		token, forgot, message, state, showsItsState)
++}
++
++func (s *server) retryStartEffect(ctx context.Context, m *supervise.Machine, token claim.Token,
++	fresh bool, forgot string, by supervise.SuspendSource) recoveryStart {
++	c := m.Claim()
++	if supervise.FailedOrRetired(c.State) {
++		if isPhaseWorker(c.Role) {
++			decision, done := s.decisionContext(ctx, token)
++			err := m.ForgetLaunchFailures(decision, by)
++			done()
++			if err != nil {
++				return recoveryStart{refusal: s.operationRefusal(by, "retry", token, failedAfterTheForget(err, token, forgot))}
++			}
++		}
++		if status, refusal, waits, restarted := s.restartWorkedPhase(ctx, token, c, fresh); restarted {
++			switch {
++			case refusal != "" && status == http.StatusInternalServerError:
++				return recoveryStart{refusal: &Refusal{Status: status, Message: refusal + leftBehind(token, forgot), sentenceOnly: true}}
++			case refusal != "":
++				return s.startRefusedAfterForget(m, token, forgot, refusal, &Refusal{Status: status, Message: refusal, sentenceOnly: true})
++			case waits != nil:
++				return recoveryStart{status: status, note: waits.stays(token, c.State, forgot), waiting: true}
++			default:
++				return recoveryStart{status: status, started: true}
++			}
++		}
++	}
++	underWay, stopping, err := s.startUnderWayContext(ctx, m, token, "retry",
++		supervise.RequestAskedRetry{Claim: token, FreshSession: fresh, By: by})
++	switch {
++	case stopping != "":
++		return s.startRefusedAfterForget(m, token, forgot, stopping,
++			&Refusal{Status: http.StatusServiceUnavailable, Message: stopping, sentenceOnly: true})
++	case underWay, errors.Is(err, supervise.ErrSuspendHeld):
++		return recoveryStart{status: http.StatusAccepted, started: true}
++	case err != nil && !refusedByTheMachine(err):
++		return recoveryStart{refusal: s.operationRefusal(by, "retry", token, failedAfterTheForget(err, token, forgot))}
++	case err != nil:
++		return s.operationRefusedAfterForget(m, token, forgot, by, "retry", err)
++	default:
++		return recoveryStart{status: http.StatusOK, started: true}
++	}
++}
++
++type freshRecovery struct {
++	recoveryStart
++	outcome  freshOutcome
++	stopStep refusedStep
++	stopErr  error
++	stopBy   supervise.SuspendSource
++}
++
++// FreshSession leaves the claim's recorded session and starts it again.
++func (r *Recoveries) FreshSession(ctx context.Context, token claim.Token, by supervise.SuspendSource) (FreshSessionResponse, bool, *Refusal) {
++	m, ok := r.machineFor(token)
++	if !ok {
++		return FreshSessionResponse{}, false, &Refusal{Status: http.StatusNotFound, Code: "NO_CLAIM", Message: "no claim " + string(token)}
++	}
++	result := r.server.freshSessionEffect(ctx, m, token, by)
++	response := FreshSessionResponse{PhaseNotRestarted: result.note, result: &result}
++	if result.refusal != nil {
++		return response, false, result.refusal
++	}
++	if result.oldRefusal != nil {
++		return response, false, result.oldRefusal
++	}
++	return response, result.started, nil
++}
++
++func (s *server) stoppedFresh(m *supervise.Machine, token claim.Token, by supervise.SuspendSource,
++	step refusedStep, err error, detail ...any) freshRecovery {
++	s.log.Warn(step.warning, append(append([]any{"claim", token}, detail...), "error", err)...)
++	refusal := operationRefusalValue(step.request, token, err)
++	refusal.AfterStop = true
++	return freshRecovery{
++		recoveryStart: recoveryStart{status: http.StatusOK, note: notStartedAgain(token, m.View().State, step.step, err), oldRefusal: refusal},
++		outcome:       freshStopped, stopStep: step, stopErr: err, stopBy: by,
++	}
++}
++
++func (s *server) freshSessionEffect(ctx context.Context, m *supervise.Machine, token claim.Token, by supervise.SuspendSource) freshRecovery {
++	c := m.Claim()
++	if c.Role == claim.RoleController {
++		return freshRecovery{recoveryStart: recoveryStart{refusal: recoveryConflict("NOT_THE_CONTROLLER",
++			"%s is the project's controller: %s is what starts it — it launches a queued controller, resumes one the daemon suspended, and retries one that failed or retired — so the controller is left to that keeper, whatever state it is in, and no fresh session is run on it here",
++			token, controllerKeeperName)}}
++	}
++	if !claim.IsController(c.Role, c.Issue, c.Tree) {
++		if body := s.pauseRefusal(ctx, "fresh session", string(c.Token),
++			"a paused project starts no turn of a role but the controller's", "claim", c.Token); body != nil {
++			return freshRecovery{recoveryStart: recoveryStart{refusal: &Refusal{
++				Status: http.StatusConflict, Code: body.Code, Message: body.Error, pause: body}}}
++		}
++	}
++	view := m.View()
++	stopped := false
++	outcome := nothingChanged
++	hold := c.HeldAgainst(by)
++	switch {
++	case view.SuspensionHeld:
++		return freshRecovery{recoveryStart: recoveryStart{refusal: makeHeldSuspensionRefusal(token, c.State, c.Role, freshSessionOp, hold)}}
++	case hold != nil:
++		return freshRecovery{recoveryStart: recoveryStart{refusal: s.holdRefusal(token, freshSessionOp, by, hold, nothingChanged)}}
++	case storedWorking(c.State):
++		if refusal := s.recoveryWorkingRefusal(ctx, m, token, view, freshSessionOp); refusal != nil {
++			return freshRecovery{recoveryStart: recoveryStart{refusal: refusal}}
++		}
++		fallthrough
++	case agentRunning(c.State):
++		if refusal := s.suspendFreshEffect(ctx, m, token, by); refusal != nil {
++			return freshRecovery{recoveryStart: recoveryStart{refusal: refusal}}
++		}
++		stopped, outcome = true, itsSuspensionTakenOver
++	case heldForItsFailedLaunches(c, view):
++	case startsAgain(c.State):
++	default:
++		return freshRecovery{recoveryStart: recoveryStart{refusal: recoveryConflict(claimUnsettled,
++			"%s is %s. %s. %s", token, c.State, freshSessionOp.reaches, askAgainLater)}}
++	}
++	// The restart can wake the outbox as soon as its fact commits, so forget first.
++	forgot := ""
++	if session := m.Claim().Session; session != "" && !heldForItsFailedLaunches(c, view) {
++		switch err := s.forgetRecordedSession(ctx, m, token, session, by); {
++		case holdRefusal(err):
++			s.log.Warn("api: a suspension above the caller took the agent over before the fresh session's forget, which kept its session",
++				"claim", token, "session", session, "stopped", stopped, "error", err)
++			refusal := s.holdRefusal(token, freshSessionOp, by, err, outcome)
++			refusal.AfterStop = stopped
++			return freshRecovery{recoveryStart: recoveryStart{refusal: refusal}}
++		case err != nil && stopped:
++			return s.stoppedFresh(m, token, by, forgetAfterTheStop, err, "session", session)
++		case err != nil:
++			return freshRecovery{recoveryStart: recoveryStart{refusal: s.operationRefusal(by, "forget-session", token, err)}}
++		}
++		outcome, forgot = sessionLeftBehind, session
++	}
++	if s.beforeFreshSessionResume != nil {
++		s.beforeFreshSessionResume()
++	}
++	if m.Claim().State != supervise.StateSuspended {
++		result := s.retryStartEffect(ctx, m, token, true, forgot, by)
++		if stopped && result.refusal != nil {
++			result.refusal.AfterStop = true
++		}
++		if stopped && result.oldRefusal != nil {
++			result.oldRefusal.AfterStop = true
++		}
++		return freshRecovery{recoveryStart: result, outcome: outcomeOf(result.started)}
++	}
++	// Resume before restarting the phase, so the outbox cannot race the resume.
++	underWay, stopping, err := s.startUnderWayContext(ctx, m, token, "resume", supervise.RequestResume{Claim: token, By: by})
++	switch {
++	case stopping != "" && stopped:
++		return freshRecovery{recoveryStart: recoveryStart{refusal: &Refusal{Status: http.StatusServiceUnavailable,
++			Message: stopping, sentenceOnly: true, AfterStop: true}}}
++	case stopping != "":
++		return freshRecovery{recoveryStart: s.startRefusedAfterForget(m, token, forgot, stopping,
++			&Refusal{Status: http.StatusServiceUnavailable, Message: stopping, sentenceOnly: true}), outcome: freshLeft}
++	case err != nil && stopped:
++		return s.stoppedFresh(m, token, by, resumeAfterTheStop, err, "state", m.View().State)
++	case holdRefusal(err):
++		_, heldBy, lifts, _ := holdSentences(token, err)
++		return freshRecovery{recoveryStart: s.startRefusedAfterForget(m, token, forgot, "it is "+heldBy+". "+lifts,
++			s.holdRefusal(token, freshSessionOp, by, err, outcome)), outcome: freshLeft}
++	case err != nil && !refusedByTheMachine(err):
++		return freshRecovery{recoveryStart: recoveryStart{refusal: s.operationRefusal(by, "resume", token,
++			failedAfterTheForget(err, token, forgot))}, outcome: freshLeft}
++	case err != nil:
++		return freshRecovery{recoveryStart: s.operationRefusedAfterForget(m, token, forgot, by, "resume", err), outcome: freshLeft}
++	}
++	result := freshRecovery{recoveryStart: recoveryStart{status: http.StatusOK, started: true}, outcome: freshStarted}
++	if underWay {
++		result.status = http.StatusAccepted
++	}
++	back := m.View().Claim
++	switch owes, err := s.owesTask(ctx, back); {
++	case err != nil:
++		s.logContextFailure(ctx, err, "api: read whether a fresh session's task is of a production check look that still holds", "claim", token)
++		result.status, result.note = http.StatusOK, fmt.Sprintf("%s is back in a new session, and nothing restarted its phase: could not read the production check of %s: %v",
++			token, back.Issue, err)
++	case !owes:
++		if status, refusal, waits, restarted := s.restartWorkedPhase(ctx, token, back, false); restarted {
++			result.status = status
++			switch {
++			case refusal != "":
++				result.status, result.note = http.StatusOK, fmt.Sprintf(
++					"%s is back in a new session owing no task, and nothing restarted its phase: %s", token, refusal)
++				s.log.Info("api: a fresh session started a claim whose phase was not restarted", "claim", token, "refusal", refusal)
++			case waits != nil:
++				result.note, result.waiting = waits.runs(token), true
++			}
++		}
++	}
++	s.log.Info("api: a fresh session was started for a claim that was suspended", "claim", token, "underWay", underWay)
++	return result
++}
+diff --git a/packages/daemon/internal/api/recoveries_test.go b/packages/daemon/internal/api/recoveries_test.go
+new file mode 100644
+index 000000000000..f3114caf0c99
+--- /dev/null
++++ b/packages/daemon/internal/api/recoveries_test.go
+@@ -0,0 +1,306 @@
++package api
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"io"
++	"log/slog"
++	"net/http"
++	"net/http/httptest"
++	"strconv"
++	"strings"
++	"testing"
++
++	"github.com/sjawhar/legion/daemon/internal/claim"
++	"github.com/sjawhar/legion/daemon/internal/config"
++	"github.com/sjawhar/legion/daemon/internal/intake"
++	"github.com/sjawhar/legion/daemon/internal/record"
++	"github.com/sjawhar/legion/daemon/internal/runtime"
++	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
++	"github.com/sjawhar/legion/daemon/internal/supervise"
++	"github.com/sjawhar/legion/daemon/internal/workflow"
++)
++
++func assertRecoveryRefusal(t *testing.T, refusal *Refusal, status int, code, message string) {
++	t.Helper()
++	if refusal == nil || refusal.Status != status || refusal.Code != code || refusal.Message != message {
++		t.Fatalf("refusal = %+v, want status %d, code %q and message %q", refusal, status, code, message)
++	}
++}
++
++func mustRecoveries(t *testing.T, opts Options) *Recoveries {
++	t.Helper()
++	recoveries, err := NewRecoveries(opts)
++	if err != nil {
++		t.Fatalf("construct recoveries: %v", err)
++	}
++	return recoveries
++}
++
++func TestNewRecoveriesRequiresSharedRouteDecisions(t *testing.T) {
++	t.Parallel()
++	if got, err := NewRecoveries(Options{}); got != nil || !errors.Is(err, errRecoveryDecisionsRequired) {
++		t.Fatalf("without shared decisions, got %v, error %v; want no recovery value and the constructor error", got, err)
++	}
++	shared := NewRouteDecisions()
++	recoveries := mustRecoveries(t, Options{Decisions: shared})
++	if recoveries.server.decisions != shared {
++		t.Error("the recovery effects did not retain the caller's shared route decisions")
++	}
++	for _, caller := range []string{"effect", "HTTP route"} {
++		t.Run(caller+" holds the shared decision", func(t *testing.T) {
++			h := newPauseHarness(t, pauseCapable())
++			opts := h.pauseOptions(h.svc)
++			decisions := h.decisions
++			effect := mustRecoveries(t, opts)
++			token := readyImplementer(t, h.harness)
++			conn := connected(h.harness, token)
++			release := conn.HoldCompact()
++			released := false
++			defer func() {
++				if !released {
++					release()
++				}
++			}()
++			done := make(chan *Refusal, 1)
++			if caller == "effect" {
++				go func() {
++					_, refusal := effect.Compact(context.Background(), token, supervise.SuspendedByOperator)
++					done <- refusal
++				}()
++			} else {
++				go func() {
++					response := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/compact", nil)
++					if response.Code != http.StatusOK {
++						done <- &Refusal{Status: response.Code, Message: response.Body.String()}
++						return
++					}
++					done <- nil
++				}()
++			}
++			waitForCompacting(t, h.harness, token)
++			if !decisions.Holds(token) {
++				t.Fatalf("the %s did not hold the shared decision while compaction waited", caller)
++			}
++			release()
++			released = true
++			if refusal := <-done; refusal != nil {
++				t.Fatalf("the %s refused compaction: %+v", caller, refusal)
++			}
++			if decisions.Holds(token) {
++				t.Fatalf("the %s left its shared decision held after compaction", caller)
++			}
++		})
++	}
++}
++
++// TestRecoveriesAnswerAsTheRoutesDo compares the same refusal at the effect and the route.
++// It catches a recovery that omits a refusal, or changes its status or code when called by the daemon.
++func TestRecoveriesAnswerAsTheRoutesDo(t *testing.T) {
++	t.Parallel()
++	check := func(t *testing.T, response *httptest.ResponseRecorder, refusal *Refusal, status int, code string) {
++		t.Helper()
++		if response.Code != status {
++			t.Fatalf("route status = %d, want %d: %s", response.Code, status, response.Body)
++		}
++		var body Failure
++		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
++			t.Fatalf("decode route refusal: %v", err)
++		}
++		if body.Code != code {
++			t.Fatalf("route code = %q, want %q", body.Code, code)
++		}
++		if refusal == nil || refusal.Status != status || refusal.Code != code {
++			t.Fatalf("effect refusal = %+v, want status %d and code %q", refusal, status, code)
++		}
++		if refusal.Message != body.Error {
++			t.Errorf("effect message = %q, route message = %q", refusal.Message, body.Error)
++		}
++	}
++
++	t.Run("compact succeeds", func(t *testing.T) {
++		h := newPauseHarness(t, pauseCapable())
++		token := readyImplementer(t, h.harness)
++		conn := connected(h.harness, token)
++		response := compactDoors()[0].ask(t, h.harness, "LEGION-209", claim.RoleImplementer)
++		if answer := decodeCompaction(t, response); !answer.Compacted {
++			t.Fatalf("route did not compact: %+v", answer)
++		}
++		answer, refusal := mustRecoveries(t, h.pauseOptions(h.svc)).Compact(context.Background(), token, supervise.SuspendedByOperator)
++		if refusal != nil || !answer.Compacted {
++			t.Fatalf("effect compacted = %+v, refusal = %+v", answer, refusal)
++		}
++		if count := len(conn.Compactions()); count != 2 {
++			t.Fatalf("session received %d compactions, want one from each caller", count)
++		}
++	})
++
++	t.Run("compact on another backend", func(t *testing.T) {
++		h := newPauseHarness(t, pauseCapable())
++		opts := h.pauseOptions(h.svc)
++		opts.Backend = func(claim.Role) runtime.Backend { return runtime.BackendClaude }
++		h.handler = NewServer("127.0.0.1", 8437, opts).Handler
++		token := readyImplementer(t, h.harness)
++		response := compactDoors()[0].ask(t, h.harness, "LEGION-209", claim.RoleImplementer)
++		_, refusal := mustRecoveries(t, opts).Compact(context.Background(), token, supervise.SuspendedByOperator)
++		check(t, response, refusal, http.StatusConflict, "CLAIM_NOT_ON_OMP")
++	})
++	t.Run("compact a stopped claim", func(t *testing.T) {
++		h := newPauseHarness(t, pauseCapable())
++		token := suspendedImplementer(t, h.harness, supervise.SuspendedByDaemon)
++		response := compactDoors()[0].ask(t, h.harness, "LEGION-209", claim.RoleImplementer)
++		_, refusal := mustRecoveries(t, h.pauseOptions(h.svc)).Compact(context.Background(), token, supervise.SuspendedByOperator)
++		check(t, response, refusal, http.StatusConflict, "CLAIM_NOT_RUNNING")
++	})
++	t.Run("fresh session of controller", func(t *testing.T) {
++		h := newPauseHarness(t, pauseCapable())
++		token, _ := h.launchController()
++		response := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", RetryRequest{FreshSession: true})
++		_, _, refusal := mustRecoveries(t, h.pauseOptions(h.svc)).FreshSession(context.Background(), token, supervise.SuspendedByOperator)
++		check(t, response, refusal, http.StatusConflict, "NOT_THE_CONTROLLER")
++	})
++	t.Run("missing claim", func(t *testing.T) {
++		h := newPauseHarness(t, pauseCapable())
++		token := freshSessionToken(t, "LEGION-777", claim.RoleTester)
++		grant := h.controllerSession()
++		for _, action := range []string{"compact", "fresh-session"} {
++			response := h.request(http.MethodPost, "/legion/v1/claims/"+action,
++				ClaimRequest{GrantID: grant, Issue: "LEGION-777", Role: string(claim.RoleTester)}, nil)
++			r := mustRecoveries(t, h.pauseOptions(h.svc))
++			var refusal *Refusal
++			if action == "compact" {
++				_, refusal = r.Compact(context.Background(), token, supervise.SuspendedByController)
++			} else {
++				_, _, refusal = r.FreshSession(context.Background(), token, supervise.SuspendedByController)
++			}
++			check(t, response, refusal, http.StatusNotFound, "NO_CLAIM")
++		}
++		for _, action := range []string{"compact", "retry"} {
++			response := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/"+action, nil)
++			var body map[string]any
++			if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
++				t.Fatalf("decode operator refusal: %v", err)
++			}
++			if response.Code != http.StatusNotFound || len(body) != 1 || body["error"] != "no claim "+string(token) {
++				t.Fatalf("operator %s answered %d %v; want the sentence-only missing-claim refusal", action, response.Code, body)
++			}
++		}
++	})
++	t.Run("paused project", func(t *testing.T) {
++		h := newPauseHarness(t, pauseCapable())
++		token := readyImplementer(t, h.harness)
++		began := beganPause(t, h.pauseOK(operatorPauseRoute, OperatorPauseRequest{Reason: "a provider outage"}, bearer))
++		for _, action := range []string{"compact", "retry"} {
++			var body any
++			if action == "retry" {
++				body = RetryRequest{FreshSession: true}
++			}
++			response := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/"+action, body)
++			var pause PauseFailure
++			if err := json.Unmarshal(response.Body.Bytes(), &pause); err != nil {
++				t.Fatalf("decode pause refusal: %v", err)
++			}
++			if pause.Pause == nil || pause.Pause.ID != began.ID {
++				t.Fatalf("route lost standing pause: %+v", pause)
++			}
++			r := mustRecoveries(t, h.pauseOptions(h.svc))
++			var refusal *Refusal
++			if action == "compact" {
++				_, refusal = r.Compact(context.Background(), token, supervise.SuspendedByOperator)
++			} else {
++				_, _, refusal = r.FreshSession(context.Background(), token, supervise.SuspendedByOperator)
++			}
++			check(t, response, refusal, http.StatusConflict, "PROJECT_PAUSED")
++			if refusal.pause == nil || refusal.pause.Pause == nil || refusal.pause.Pause.ID != began.ID {
++				t.Fatalf("effect lost standing pause: %+v", refusal)
++			}
++		}
++	})
++	t.Run("fresh session starts again", func(t *testing.T) {
++		h := freshSessionHarness(t, &phaseRestarter{})
++		token := suspendedImplementer(t, h, supervise.SuspendedByDaemon)
++		after, started, refusal := mustRecoveries(t, Options{
++			Supervisor: h.supervisor, Pool: h.store.Pool(), Record: record.NewStore(), Decisions: h.decisions,
++			Handlers: []intake.Handler{&phaseRestarter{}},
++		}).FreshSession(h.ctx, token, supervise.SuspendedByOperator)
++		if refusal != nil || !started || after.result == nil || after.result.outcome != freshStarted {
++			t.Fatalf("fresh session = %+v, started %v, refusal %+v", after, started, refusal)
++		}
++	})
++	t.Run("fresh session starts while its phase task waits for a slot", func(t *testing.T) {
++		records := record.NewStore()
++		engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories,
++			Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)))
++		h := freshSessionHarness(t, engine)
++		waitingTree(t, h)
++		token := controllerSuspendedImplementer(t, h)
++		spawns, resumes := len(h.runtime.CallsOf("Spawn")), len(h.runtime.CallsOf("Resume"))
++		answer, started, refusal := mustRecoveries(t, Options{
++			Supervisor: h.supervisor, Project: testProject, DispatchProject: testDispatchProject,
++			Pool: h.store.Pool(), Record: records, Releaser: h.runtime, Trees: h.store, Decisions: h.decisions,
++			Handlers: []intake.Handler{engine},
++		}).FreshSession(h.ctx, token, supervise.SuspendedByController)
++		if !started || refusal != nil {
++			t.Fatalf("fresh session started = %v, refusal = %+v; want a started claim", started, refusal)
++		}
++		want := string(token) + " is back in a new session, and the task of its phase implementing " +
++			"waits for an admission slot of LEGION-209, which holds none; `read_state` (`legion claims list`) shows its state"
++		if answer.PhaseNotRestarted != want {
++			t.Errorf("effect answer says %q, want %q", answer.PhaseNotRestarted, want)
++		}
++		m, _ := h.supervisor.Machine(token)
++		if after := m.View().Claim; after.State != supervise.StateLaunching || after.Session != "" {
++			t.Fatalf("claim is %s with session %q, want it launching in a new session", after.State, after.Session)
++		}
++		startEnded(h, token)
++		if got := len(h.runtime.CallsOf("Spawn")); got != spawns+1 {
++			t.Errorf("fresh session made %d spawns, want %d", got, spawns+1)
++		}
++		if got := len(h.runtime.CallsOf("Resume")); got != resumes {
++			t.Errorf("fresh session made %d resumes, want %d: the new session must be spawned", got, resumes)
++		}
++	})
++	t.Run("fresh session waits for an admission slot", func(t *testing.T) {
++		h := freshSessionHarness(t, &phaseRestarter{})
++		token := stoppedWaitingImplementer(t, h)
++		answer, started, refusal := mustRecoveries(t, Options{
++			Supervisor: h.supervisor, Pool: h.store.Pool(), Record: record.NewStore(), Decisions: h.decisions,
++			Handlers: []intake.Handler{&phaseRestarter{}},
++		}).FreshSession(h.ctx, token, supervise.SuspendedByOperator)
++		if refusal != nil || started || answer.result == nil || answer.result.outcome != freshLeft ||
++			answer.result.status != http.StatusAccepted || answer.PhaseNotRestarted == "" {
++			t.Fatalf("fresh session = %+v, started %v, refusal %+v; want a start waiting for its slot", answer, started, refusal)
++		}
++	})
++	t.Run("fresh session refused after stop", func(t *testing.T) {
++		h := compactHarness(t, nil)
++		token := workingAfterTheRelaunchWasRefused(t, h, aDeath())
++		h.runtime.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
++		answer, started, refusal := mustRecoveries(t, Options{
++			Supervisor: h.supervisor, Pool: h.store.Pool(), Record: record.NewStore(), Decisions: h.decisions,
++		}).FreshSession(h.ctx, token, supervise.SuspendedByOperator)
++		if started || refusal == nil || !refusal.AfterStop || answer.PhaseNotRestarted == "" ||
++			answer.result == nil || answer.result.outcome != freshStopped {
++			t.Fatalf("fresh session = %+v, started %v, refusal %+v; want a refusal after the stop", answer, started, refusal)
++		}
++	})
++	t.Run("older callers receive the pre-stop failure", func(t *testing.T) {
++		for _, tc := range []struct {
++			contract int
++			status   int
++		}{{103, http.StatusInternalServerError}, {processReadContract, http.StatusOK}} {
++			h := compactHarness(t, nil)
++			token := workingAfterTheRelaunchWasRefused(t, h, aDeath())
++			h.runtime.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
++			response := freshSessionDoors()[0].ask(t, h, "LEGION-209", claim.RoleImplementer,
++				http.Header{pluginContractHeader: {strconv.Itoa(tc.contract)}})
++			if response.Code != tc.status {
++				t.Fatalf("contract %d answered %d, want %d: %s", tc.contract, response.Code, tc.status, response.Body)
++			}
++			if tc.status == http.StatusOK && !strings.Contains(freshSessionNote(t, response), string(token)) {
++				t.Fatalf("current answer did not name the stopped claim: %s", response.Body)
++			}
++		}
++	})
++}
+diff --git a/packages/daemon/internal/api/recovery_refusals_test.go b/packages/daemon/internal/api/recovery_refusals_test.go
+index 0b120ac880f2..b38e87820c2e 100644
+--- a/packages/daemon/internal/api/recovery_refusals_test.go
++++ b/packages/daemon/internal/api/recovery_refusals_test.go
+@@ -1233,7 +1233,7 @@ func routeServer(h *harness) *server {
+ 		project:    testProject,
+ 		stopping:   context.Background(),
+ 		drained:    context.Background(),
+-		decisions:  NewRouteDecisions(),
++		decisions:  h.decisions,
+ 	}
+ }
+ 
+@@ -1284,14 +1284,8 @@ func TestARecoveryStepThatMeetsAParkRaisedAfterItsViewNamesTheLaunchInFlight(t *
+ 				t.Fatalf("the claim is %s with wake %+v, want it working under the relaunch the pacing parked", now.State, now.WakeWaiting)
+ 			}
+ 			reads := processReads(h)
+-			recorder := httptest.NewRecorder()
+-
+-			answered := routeServer(h).refuseWorkingClaim(recorder, httptest.NewRequest(http.MethodPost, "/", nil), m, token, before, door.op)
+-
+-			if !answered {
+-				t.Fatal("the read answered nothing, want the refusal of the parked relaunch")
+-			}
+-			refusedSaying(t, recorder, http.StatusConflict, claimUnsettled, parkedRelaunchRefusal(token, door.reaches))
++			refusal := routeServer(h).recoveryWorkingRefusal(h.ctx, m, token, before, door.op)
++			assertRecoveryRefusal(t, refusal, http.StatusConflict, claimUnsettled, parkedRelaunchRefusal(token, door.reaches))
+ 			if got := processReads(h) - reads; got != 0 {
+ 				t.Errorf("the runtime was asked %d times, want nothing asked of a process a parked launch replaces", got)
+ 			}
+@@ -1304,15 +1298,8 @@ func TestARecoveryStepThatMeetsAParkRaisedAfterItsViewNamesTheLaunchInFlight(t *
+ 		h := compactHarness(t, nil)
+ 		token := workingUnderAParkedRelaunch(t, h, runtime.Observation{Kind: runtime.Gone})
+ 		m, _ := h.supervisor.Machine(token)
+-		recorder := httptest.NewRecorder()
+-
+-		suspended := routeServer(h).suspendForFreshSession(recorder, httptest.NewRequest(http.MethodPost, "/", nil), m, token,
+-			supervise.SuspendedByOperator)
+-
+-		if suspended {
+-			t.Fatal("the suspension landed, want it refused for the parked relaunch")
+-		}
+-		refusedSaying(t, recorder, http.StatusConflict, claimUnsettled, parkedRelaunchRefusal(token, wantFreshSessionReaches))
++		refusal := routeServer(h).suspendFreshEffect(h.ctx, m, token, supervise.SuspendedByOperator)
++		assertRecoveryRefusal(t, refusal, http.StatusConflict, claimUnsettled, parkedRelaunchRefusal(token, wantFreshSessionReaches))
+ 		if now := m.View(); now.State != supervise.StateWorking || !relaunchWaits(now) || now.SuspensionHeld {
+ 			t.Errorf("the claim is %s with wake %+v and a suspension held %v, want it left working under the parked relaunch with nothing held",
+ 				now.State, now.WakeWaiting, now.SuspensionHeld)
+@@ -1324,7 +1311,7 @@ func TestARecoveryStepThatMeetsAParkRaisedAfterItsViewNamesTheLaunchInFlight(t *
+ // turn started, or the claim otherwise moved, between the route's view and the machine's lock
+ // — is not answered from that refusal, which says the state and nothing of the process. The
+ // step reads the claim's process again and answers what that second read finds (api's
+-// suspendForFreshSession, refuseWorkingClaim): the turn's refusal for a process running, the
++// suspendFreshEffect, recoveryWorkingRefusal): the turn's refusal for a process running, the
+ // refusal of an unanswered read for a runtime that would not say, and, for a process found
+ // gone once more, the refusal of a claim that moved under the request, since the machine
+ // lands the suspension of a claim over a dead process and so was not looking at one. None of
+@@ -1369,15 +1356,8 @@ func TestAFreshSessionsSuspensionRefusedAsWorkingIsAnsweredByASecondRead(t *test
+ 			h.runtime.ScriptProbe(row.probe)
+ 			reads := processReads(h)
+ 			before := h.stored(token)
+-			recorder := httptest.NewRecorder()
+-
+-			suspended := routeServer(h).suspendForFreshSession(recorder, httptest.NewRequest(http.MethodPost, "/", nil), m, token,
+-				supervise.SuspendedByOperator)
+-
+-			if suspended {
+-				t.Fatal("the suspension landed, want it refused for the claim in a turn")
+-			}
+-			refusedSaying(t, recorder, http.StatusConflict, row.code, row.message(token))
++			refusal := routeServer(h).suspendFreshEffect(h.ctx, m, token, supervise.SuspendedByOperator)
++			assertRecoveryRefusal(t, refusal, http.StatusConflict, row.code, row.message(token))
+ 			if got := processReads(h) - reads; got != 1 {
+ 				t.Errorf("the step read the claim's process %d times, want the one read made again after the refusal", got)
+ 			}
+@@ -1394,7 +1374,7 @@ func TestAFreshSessionsSuspensionRefusedAsWorkingIsAnsweredByASecondRead(t *test
+ // A claim stored working that records no process has nothing for the runtime to be asked about,
+ // so nothing says whether a turn of it is running, and both doors refuse it as an unanswered
+ // read is refused: the code of a claim with no state the daemon can act on, the read that was
+-// not made named, and nothing of the claim changed (api's refuseUnrecordedProcess,
++// not made named, and nothing of the claim changed (api's recoveryWorkingRefusal,
+ // supervise.ProcessNotRecorded). No fixture a door is driven through leaves such a claim —
+ // every launch records the process it starts, and every step that lets a process go moves the
+ // claim out of working (supervise's letGo) — so the shared step is called directly, with the
+@@ -1420,14 +1400,8 @@ func TestARecoveryStepRefusesAWorkingClaimThatRecordsNoProcessAsUnsettled(t *tes
+ 			view.State = supervise.StateWorking
+ 			reads := processReads(h)
+ 			before := h.stored(token)
+-			recorder := httptest.NewRecorder()
+-
+-			answered := routeServer(h).refuseWorkingClaim(recorder, httptest.NewRequest(http.MethodPost, "/", nil), m, token, view, door.op)
+-
+-			if !answered {
+-				t.Fatal("the read answered nothing, want the refusal of a claim that records no process")
+-			}
+-			refusedSaying(t, recorder, http.StatusConflict, claimUnsettled, unrecordedProcessRefusal(token, door.reaches))
++			refusal := routeServer(h).recoveryWorkingRefusal(h.ctx, m, token, view, door.op)
++			assertRecoveryRefusal(t, refusal, http.StatusConflict, claimUnsettled, unrecordedProcessRefusal(token, door.reaches))
+ 			if got := processReads(h) - reads; got != 0 {
+ 				t.Errorf("the runtime was asked %d times, want nothing asked of a claim that records no process", got)
+ 			}
+@@ -1440,27 +1414,27 @@ func TestARecoveryStepRefusesAWorkingClaimThatRecordsNoProcessAsUnsettled(t *tes
+ 
+ // A claim the machine refused as working whose view, read after that refusal, no longer shows it
+ // working — its turn ended, or another request suspended it — moved under the request, and each
+-// door says so with nothing of the claim changed and no process read (refuseMovedClaim): the
+-// fresh session after its suspension was refused (refuseSuspensionRefusedAsWorking), and the
+-// compaction after the compaction was refused (refuseState). Every answer of the shared read says
++// door says so with nothing of the claim changed and no process read (recoveryMovedRefusal): the
++// fresh session after its suspension was refused (suspensionWorkingRefusal), and the
++// compaction after the compaction was refused (compactStateRefusal). Every answer of the shared read says
+ // the claim "is stored working", which such a claim no longer is. Nothing runs between the
+ // machine's refusal and that view in a test, so each step is called directly with the refused
+ // state and the view of a claim that is not working, as the claim that records no process is
+ // above.
+ //
+-// The negative control is each arm replaced with refuseInATurn, which answers CLAIM_IN_A_TURN
++// The negative control is each arm replaced with the in-turn refusal, which answers CLAIM_IN_A_TURN
+ // for a claim with no turn.
+ func TestARecoveryRefusedAsWorkingWhoseLaterViewIsNotWorkingAnswersThatTheClaimMoved(t *testing.T) {
+ 	for _, door := range []struct {
+ 		name    string
+ 		reaches string
+-		refuse  func(s *server, w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token, view supervise.ClaimView)
++		refuse  func(s *server, ctx context.Context, m *supervise.Machine, token claim.Token, view supervise.ClaimView) *Refusal
+ 	}{
+-		{"the fresh session", wantFreshSessionReaches, func(s *server, w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token, view supervise.ClaimView) {
+-			s.refuseSuspensionRefusedAsWorking(w, r, m, token, view, supervise.SuspendedByOperator)
++		{"the fresh session", wantFreshSessionReaches, func(s *server, ctx context.Context, m *supervise.Machine, token claim.Token, view supervise.ClaimView) *Refusal {
++			return s.suspensionWorkingRefusal(ctx, m, token, view, supervise.SuspendedByOperator)
+ 		}},
+-		{"the compaction", wantCompactionReaches, func(s *server, w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token, view supervise.ClaimView) {
+-			s.refuseState(w, r, m, token, supervise.StateWorking, view, supervise.SuspendedByOperator)
++		{"the compaction", wantCompactionReaches, func(s *server, ctx context.Context, m *supervise.Machine, token claim.Token, view supervise.ClaimView) *Refusal {
++			return s.compactStateRefusal(ctx, m, token, supervise.StateWorking, view, supervise.SuspendedByOperator)
+ 		}},
+ 	} {
+ 		t.Run(door.name, func(t *testing.T) {
+@@ -1474,11 +1448,8 @@ func TestARecoveryRefusedAsWorkingWhoseLaterViewIsNotWorkingAnswersThatTheClaimM
+ 			}
+ 			reads := processReads(h)
+ 			before := h.stored(token)
+-			recorder := httptest.NewRecorder()
+-
+-			door.refuse(routeServer(h), recorder, httptest.NewRequest(http.MethodPost, "/", nil), m, token, view)
+-
+-			refusedSaying(t, recorder, http.StatusConflict, claimUnsettled, movedClaimRefusal(token, door.reaches))
++			refusal := door.refuse(routeServer(h), h.ctx, m, token, view)
++			assertRecoveryRefusal(t, refusal, http.StatusConflict, claimUnsettled, movedClaimRefusal(token, door.reaches))
+ 			if got := processReads(h) - reads; got != 0 {
+ 				t.Errorf("the runtime was asked %d times, want nothing asked of a claim that is not working", got)
+ 			}
+diff --git a/packages/daemon/internal/api/server.go b/packages/daemon/internal/api/server.go
+index ced2a1082103..991794562891 100644
+--- a/packages/daemon/internal/api/server.go
++++ b/packages/daemon/internal/api/server.go
+@@ -526,6 +526,19 @@ type server struct {
+ // secret its registration was issued; and the operator's spawn surface, authenticated by the
+ // operator bearer.
+ func NewServer(bind string, port int, opts Options) *http.Server {
++	s := newServer(opts)
++	mux := http.NewServeMux()
++	for _, route := range s.routes() {
++		mux.HandleFunc(route.pattern, route.handler)
++	}
++	return &http.Server{
++		Addr:              net.JoinHostPort(bind, strconv.Itoa(port)),
++		Handler:           statingContract{handler: trackTransactions(noteRequesters(mux))},
++		ReadHeaderTimeout: readHeaderTimeout,
++	}
++}
++
++func newServer(opts Options) *server {
+ 	serving := opts.Serving
+ 	if serving == nil {
+ 		serving = func(recorded ghrepo.Repository) ghrepo.Repository { return recorded }
+@@ -631,15 +644,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
+ 		s.decisions = NewRouteDecisions()
+ 	}
+ 
+-	mux := http.NewServeMux()
+-	for _, route := range s.routes() {
+-		mux.HandleFunc(route.pattern, route.handler)
+-	}
+-	return &http.Server{
+-		Addr:              net.JoinHostPort(bind, strconv.Itoa(port)),
+-		Handler:           statingContract{handler: trackTransactions(noteRequesters(mux))},
+-		ReadHeaderTimeout: readHeaderTimeout,
+-	}
++	return s
+ }
+ 
+ // daemonContractHeader is the response header this daemon states its own contract in
+@@ -800,7 +805,11 @@ func (s *server) readyz(w http.ResponseWriter, r *http.Request) {
+ // returned function, which it does once the decision is made, the claim is recorded as decided by
+ // a route (RouteDecisions). A route that decides other claims too records each of them (begin).
+ func (s *server) decision(r *http.Request, token claim.Token) (context.Context, context.CancelFunc) {
+-	ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
++	return s.decisionContext(r.Context(), token)
++}
++
++func (s *server) decisionContext(parent context.Context, token claim.Token) (context.Context, context.CancelFunc) {
++	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
+ 	stop := context.AfterFunc(s.drained, cancel)
+ 	ended := s.decisions.begin([]claim.Token{token})
+ 	return ctx, func() {
+@@ -868,10 +877,14 @@ func (s *server) logFailure(msg string, args ...any) {
+ // Warn leaves it where a reader can filter it on their own terms. The daemon's own stop is the
+ // other way such a call is cut short, and logFailure owns that branch.
+ func (s *server) logRequestFailure(r *http.Request, err error, msg string, args ...any) {
++	s.logContextFailure(r.Context(), err, msg, args...)
++}
++
++func (s *server) logContextFailure(ctx context.Context, err error, msg string, args ...any) {
+ 	args = append(args, "error", err)
+ 	// The request's own error, not any context error: an inner deadline that passes as the client
+ 	// hangs up is the daemon's own, and stays an error however the request itself ended.
+-	if ended := r.Context().Err(); ended != nil && errors.Is(err, ended) {
++	if ended := ctx.Err(); ended != nil && errors.Is(err, ended) {
+ 		s.log.Warn(msg, args...)
+ 		return
+ 	}
+@@ -936,19 +949,28 @@ func (s *server) refusedWhilePaused(w http.ResponseWriter, r *http.Request, requ
+ // agent's resume or retry meaning the project's learns which operation that is. logArgs name what
+ // the request was about in the log line.
+ func (s *server) refusedForPause(w http.ResponseWriter, r *http.Request, request, of, why string, logArgs ...any) bool {
+-	if s.pause == nil {
++	body := s.pauseRefusal(r.Context(), request, of, why, logArgs...)
++	if body == nil {
+ 		return false
+ 	}
++	s.writeAnswer(w, r, AnswerRefusal, http.StatusConflict, *body)
++	return true
++}
++
++func (s *server) pauseRefusal(ctx context.Context, request, of, why string, logArgs ...any) *PauseFailure {
++	if s.pause == nil {
++		return nil
++	}
+ 	id, paused := s.pause.Paused()
+ 	if !paused {
+-		return false
++		return nil
+ 	}
+ 	body := PauseFailure{Failure: Failure{Code: projectPaused}}
+ 	named := fmt.Sprintf("pause %d", id)
+-	standing, found, err := s.pause.OpenPause(r.Context())
++	standing, found, err := s.pause.OpenPause(ctx)
+ 	switch {
+ 	case err != nil:
+-		s.logRequestFailure(r, err, "api: read the open pause for a refusal", "pause", id)
++		s.logContextFailure(ctx, err, "api: read the open pause for a refusal", "pause", id)
+ 	case found:
+ 		view := pauseViewOf(standing)
+ 		body.Pause, named = &view, describePause(standing)
+@@ -956,8 +978,7 @@ func (s *server) refusedForPause(w http.ResponseWriter, r *http.Request, request
+ 	body.Error = fmt.Sprintf("%s of %s refused: the project is paused (%s), and %s; nothing of %s changed. %s",
+ 		request, of, named, why, of, pauseLifts)
+ 	s.log.Info("api: refused a request: the project is paused", append([]any{"request", request, "pause", id}, logArgs...)...)
+-	s.writeAnswer(w, r, AnswerRefusal, http.StatusConflict, body)
+-	return true
++	return &body
+ }
+ 
+ // pauseLifts is the sentence every PROJECT_PAUSED refusal ends with (refusedForPause): what lifts
+diff --git a/packages/daemon/internal/daemon/s4a_gazelle_driver_test.go b/packages/daemon/internal/daemon/s4a_gazelle_driver_test.go
+new file mode 100644
+index 000000000000..01837a94c981
+--- /dev/null
++++ b/packages/daemon/internal/daemon/s4a_gazelle_driver_test.go
+@@ -0,0 +1,17 @@
++package daemon
++
++import (
++	"os/exec"
++	"testing"
++)
++
++func TestS4aFarmGazelle(t *testing.T) {
++	t.Parallel()
++	cmd := exec.CommandContext(t.Context(), "bazelisk", "run", "//:gazelle", "--", "-mode=diff", "packages/daemon/internal/api")
++	cmd.Dir = "../../../.."
++	out, err := cmd.CombinedOutput()
++	t.Logf("bazelisk run //:gazelle -- -mode=diff packages/daemon/internal/api:\n%s", out)
++	if err != nil {
++		t.Fatalf("Gazelle API diff: %v", err)
++	}
++}

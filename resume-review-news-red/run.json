@@ -1,0 +1,30 @@
+{
+  "run": "daemon-go-20261211T092726Z-abc7d87cc989-d1f94ae519397b13",
+  "job": "daemon-go-2ch69",
+  "ref": "abc7d87cc9895afeb52951022a883f3075caaa26",
+  "patch_sha256": "6bab67244347b74977bf479f8b5e7d67b0ea546608e360e3ed1aec28f8aab6de",
+  "image": "ghcr.io/cybermonklabs/legion-worker@sha256:534a7def06fce2c747100c8587b10637b8b983cd3e2cf0fb6a9ab4f78f2f13b7",
+  "env": {},
+  "steps": [
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/daemon"
+      ],
+      "tests": [
+        "TestALevelResumeDoesNotCarryDesignNews"
+      ]
+    }
+  ],
+  "timeout": "60m",
+  "race": true,
+  "nats": true,
+  "step_exit_codes": [
+    1
+  ],
+  "postgresql": {
+    "rolsuper": true,
+    "max_connections": 1030,
+    "max_prepared_transactions": 10
+  }
+}

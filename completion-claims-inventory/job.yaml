@@ -1,0 +1,97 @@
+# default-image: ghcr.io/cybermonklabs/legion-worker@sha256:534a7def06fce2c747100c8587b10637b8b983cd3e2cf0fb6a9ab4f78f2f13b7
+# Worker image release: 27.2.0
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: daemon-go-
+  namespace: "builds"
+  labels:
+    owner: "sjawhar"
+    project: "infra"
+    theorem.dev/omp-session: "01a26242-9b4d-71d0-bf2d-29a55fc773e9"
+    theorem.dev/run: "daemon-go-20261211T141959Z-abc7d87cc989-f39f8469f07700a2"
+  annotations:
+    theorem.dev/omp-session-title: "Work revision claims inventory"
+spec:
+  backoffLimit: 1
+  podReplacementPolicy: Failed
+  ttlSecondsAfterFinished: 86400
+  activeDeadlineSeconds: 7200
+  podFailurePolicy:
+    rules:
+      - action: Count
+        onPodConditions:
+          - type: DisruptionTarget
+  template:
+    metadata:
+      labels:
+        owner: "sjawhar"
+        project: "infra"
+        theorem.dev/kind: legion-daemon-go
+        theorem.dev/omp-session: "01a26242-9b4d-71d0-bf2d-29a55fc773e9"
+        theorem.dev/cpu-qos: guaranteed
+      annotations:
+        theorem.dev/omp-session-title: "Work revision claims inventory"
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      runtimeClassName: gvisor
+      activeDeadlineSeconds: 7200
+      terminationGracePeriodSeconds: 30
+      nodeSelector: {"cloud.google.com/compute-class":"build"}
+      volumes:
+        - name: scratch
+          emptyDir: {sizeLimit: 58Gi}
+      containers:
+        - name: test
+          image: "ghcr.io/cybermonklabs/legion-worker@sha256:534a7def06fce2c747100c8587b10637b8b983cd3e2cf0fb6a9ab4f78f2f13b7"
+          env:
+            - {name: HOME, value: /scratch/home}
+            - {name: TMPDIR, value: /scratch/tmp}
+            - {name: GOCACHE, value: /scratch/gocache}
+            - {name: GOMODCACHE, value: /scratch/gomod}
+            - {name: INPUT, value: "gs://theorem-build-io/in/builds/infra/daemon-go-20261211T141959Z-abc7d87cc989-f39f8469f07700a2"}
+            - {name: OUTPUT, value: "gs://theorem-build-io/out/builds/infra/daemon-go-20261211T141959Z-abc7d87cc989-f39f8469f07700a2"}
+            - {name: REF, value: "abc7d87cc9895afeb52951022a883f3075caaa26"}
+            - {name: BUNDLE_GENERATION, value: "none"}
+            - {name: BUNDLE_SHA256, value: "none"}
+            - {name: PATCH_GENERATION, value: "1796998800653797"}
+            - {name: PATCH_SHA256, value: "cac5fa0ea13b4b7083becd5a07d166a1b797012c124be635a6762ee2e0dc62b5"}
+            - {name: TOOLS_GENERATION, value: "1796998803517687"}
+            - {name: TOOLS_SHA256, value: "3721f03388ba653283a0d30b4a72e092bb958fbbaaa2071b55b763569b7273d8"}
+            - {name: CONFIG, value: "eyJydW4iOiJkYWVtb24tZ28tMjAyNjEyMTFUMTQxOTU5Wi1hYmM3ZDg3Y2M5ODktZjM5Zjg0NjlmMDc3MDBhMiIsImpvYiI6IiIsInJlZiI6ImFiYzdkODdjYzk4OTVhZmViNTI5NTEwMjJhODgzZjMwNzVjYWFhMjYiLCJwYXRjaF9zaGEyNTYiOiJjYWM1ZmEwZWExM2I0YjcwODNiZWNkNWEwN2QxNjZhMWI3OTcwMTJjMTI0YmU2MzVhNjc2MmVlMmUwZGM2MmI1IiwiaW1hZ2UiOiJnaGNyLmlvL2N5YmVybW9ua2xhYnMvbGVnaW9uLXdvcmtlckBzaGEyNTY6NTM0YTdkZWYwNmZjZTJjNzQ3MTAwYzg1ODdiMTA2MzdiOGI5ODNjZDNlMmNmMGZiNmE5YWI0Zjc4ZjJmMTNiNyIsImVudiI6e30sInN0ZXBzIjpbeyJkaXIiOiJwYWNrYWdlcy9kYWVtb24iLCJwYWNrYWdlcyI6WyIuL2ludGVybmFsL3RleHRjaGVjayJdLCJ0ZXN0cyI6WyJUZXN0RXZlcnlTdGF0ZW1lbnRUaGF0UmVhZHNDbGFpbXNJc0luVGhlSW52ZW50b3J5IiwiVGVzdFRoZUNsYWltc01hdGNoZXJOYW1lc0VhY2hTdGF0ZW1lbnRBc0l0SXNTZW50Il19LHsiZGlyIjoicGFja2FnZXMvZGFlbW9uIiwicGFja2FnZXMiOlsiLi9pbnRlcm5hbC9zdG9yZSJdLCJ0ZXN0cyI6WyJUZXN0RXZlcnlTdG9yZVN0YXRlbWVudFRoYXRSZWFkc0NsYWltc1VzZXNJdHNJbmRleCIsIlRlc3RUaGVVcHNlcnRPZkFDbGFpbUZpbmRzSXRzQ29uZmxpY3RCeUl0c1Rva2VuQWxvbmUiXX0seyJkaXIiOiJwYWNrYWdlcy9kYWVtb24iLCJwYWNrYWdlcyI6WyIuL2ludGVybmFsL3JlY29yZCJdLCJ0ZXN0cyI6WyJUZXN0RXZlcnlSZWNvcmRTdGF0ZW1lbnRUaGF0UmVhZHNDbGFpbXNVc2VzSXRzSW5kZXgiXX1dLCJ0aW1lb3V0IjoiNjBtIiwicmFjZSI6dHJ1ZSwibmF0cyI6dHJ1ZX0K"}
+            - name: JOB_NAME
+              valueFrom: {fieldRef: {fieldPath: "metadata.labels['job-name']"}}
+          volumeMounts:
+            - {name: scratch, mountPath: /scratch}
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              mkdir -p "$HOME" "$TMPDIR" "$GOCACHE" "$GOMODCACHE" /scratch/tools /scratch/out
+              exec 3>&1
+              exec > >(tee /scratch/out/bootstrap.log) 2>&1
+              log_pid=$!
+              trap 'exec 1>&3 2>&3; wait "$log_pid" || true; gcloud storage cp /scratch/out/bootstrap.log "$OUTPUT/bootstrap.log" >&3 || true' EXIT
+              gcloud storage cp "$INPUT/tools.tar#$TOOLS_GENERATION" /scratch/tools.tar
+              echo "$TOOLS_SHA256  /scratch/tools.tar" | sha256sum --check
+              tar -xf /scratch/tools.tar -C /scratch/tools
+              git clone --no-checkout https://github.com/cybermonklabs/legion /scratch/src
+              cd /scratch/src
+              if [ "$BUNDLE_GENERATION" != none ]; then
+                gcloud storage cp "$INPUT/legion.bundle#$BUNDLE_GENERATION" /scratch/legion.bundle
+                echo "$BUNDLE_SHA256  /scratch/legion.bundle" | sha256sum --check
+                git bundle verify /scratch/legion.bundle
+                git fetch /scratch/legion.bundle $(git bundle list-heads /scratch/legion.bundle | awk '{print "+" $2 ":refs/bundle/" NR}')
+              fi
+              git checkout --detach "$REF"
+              if [ "$PATCH_GENERATION" != none ]; then
+                gcloud storage cp "$INPUT/change.patch#$PATCH_GENERATION" /scratch/change.patch
+                echo "$PATCH_SHA256  /scratch/change.patch" | sha256sum --check
+                git apply /scratch/change.patch
+              fi
+              printf '%s' "$CONFIG" | base64 -d > /scratch/run.json
+              bash /scratch/tools/daemon-go-job-run.sh /scratch/run.json /scratch/out "$OUTPUT"
+          resources:
+            requests: {cpu: "8", memory: "32Gi", ephemeral-storage: 60Gi}
+            limits: {cpu: "8", memory: "32Gi", ephemeral-storage: 60Gi}

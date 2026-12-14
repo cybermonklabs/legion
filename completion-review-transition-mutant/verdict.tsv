@@ -1,0 +1,4 @@
+1	TestWorkAdvanceAppliesOnlyTheUncommittedSuffix	FAIL	./internal/supervise
+1	TestAFalseDeathKeepsTheCompletedPhaseOfTheRunningProcess	PASS	./internal/supervise
+2	TestAWorkRevisionRetryAppliesOnlyItsUncommittedSuffix	FAIL	./internal/store
+2	TestAnOrdinaryClaimWriteCannotEraseAPhaseCompletion	PASS	./internal/store

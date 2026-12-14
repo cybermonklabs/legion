@@ -1,0 +1,89 @@
+{
+  "run": "daemon-go-20261211T082313Z-abc7d87cc989-e8378b6a25c16891",
+  "job": "daemon-go-9q6ft",
+  "ref": "abc7d87cc9895afeb52951022a883f3075caaa26",
+  "patch_sha256": "30f97c094fc5c5be2433683715c9d14a3cce6ff82b91a7182c4a231276f9906f",
+  "image": "ghcr.io/cybermonklabs/legion-worker@sha256:534a7def06fce2c747100c8587b10637b8b983cd3e2cf0fb6a9ab4f78f2f13b7",
+  "env": {},
+  "steps": [
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/daemon"
+      ],
+      "tests": [
+        "TestACompletedPhaseTaskIsNotRepeatedOnTheSameSession",
+        "TestAComeBackWithATaskStillPendingGivesNoSecondCopy",
+        "TestAReplacementWithAMissingSessionReceivesThePhaseTask",
+        "TestAnInterruptedPhaseTaskIsDeliveredAfterReplacement",
+        "TestAProviderErrorKeepsAndRedeliversThePhaseTask",
+        "TestANewerPhaseEntryIsDeliveredAfterACompletedTask",
+        "TestDaemonBootRestoresTheWorkerWithoutRepeatingItsCompletedTask",
+        "TestDaemonBootDeliversWorkWhenTheSavedSessionIsMissing",
+        "TestAPromptThatRanNoTurnKeepsItsPhaseTask",
+        "TestAnUnprovenResultDoesNotSuppressTheNextPhaseTask",
+        "TestTheDaemonDoesNotRepeatACompletedTaskOnResume",
+        "TestAnIdleIssuesPodIsReleasedWithItsClaimsKeepingTheirPhaseAndTask"
+      ]
+    },
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/shimwire"
+      ],
+      "tests": [
+        "TestPromptResultRetainsItsCompletionStatus",
+        "TestAPromptResultDecodesTheBinarysOwnLineWhole"
+      ]
+    },
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/stream"
+      ],
+      "tests": [
+        "TestAPromptResultNamesTheDeliveryItsRequestIDCarries",
+        "TestATurnThatEndedInAProviderErrorStillReportsItsResult",
+        "TestAPromptResultCarriesItsCodeToTheSupervisor"
+      ]
+    },
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/supervise"
+      ],
+      "tests": [
+        "TestTheGivenEntryIsWrittenWithTheDeliveryAndTheServedEntryAtItsRetirement",
+        "TestADeliveryOfNoEntryLeavesTheGivenEntryAndTheServedEntryAlone",
+        "TestABusyAnswerHoldsTheTaskUntilTheTurnEnds",
+        "TestABackgroundResultsTurnIsNotTheTasksTurn",
+        "TestATurnWhoseWorkEndedInAProviderErrorDoesNotRetireItsTask"
+      ]
+    },
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/api"
+      ],
+      "tests": [
+        "TestTheStoreRecordsWhoSuspendedAClaim"
+      ]
+    }
+  ],
+  "timeout": "60m",
+  "race": true,
+  "nats": true,
+  "step_exit_codes": [
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "postgresql": {
+    "rolsuper": true,
+    "max_connections": 1030,
+    "max_prepared_transactions": 10
+  },
+  "job_failed_pods": 0
+}

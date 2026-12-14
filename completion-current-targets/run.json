@@ -1,0 +1,72 @@
+{
+  "run": "daemon-go-20261211T142922Z-abc7d87cc989-997e314d08db5709",
+  "job": "daemon-go-85jmk",
+  "ref": "abc7d87cc9895afeb52951022a883f3075caaa26",
+  "patch_sha256": "865e6a5c56adca9eeb2bc12732a09d1197d2182a72d029cbf3361b6b24a32e22",
+  "image": "ghcr.io/cybermonklabs/legion-worker@sha256:534a7def06fce2c747100c8587b10637b8b983cd3e2cf0fb6a9ab4f78f2f13b7",
+  "env": {},
+  "steps": [
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/store"
+      ],
+      "tests": [
+        "TestTheWayBackOfPhaseWorkRevision",
+        "TestTheWayBackOfPhaseWorkRevisionRemovesUnjudgeableEvidence",
+        "TestTheWayBackOfCompletedPhaseAssignment",
+        "TestAPauseClaimKeepsACompletionCommittedWhileItWaits",
+        "TestAWorkInvalidationCanClearACompletionDuringPause",
+        "TestAStaleDeliveryCannotCertifyANewerWorkRevision",
+        "TestAnOrdinaryClaimWriteCannotEraseAPhaseCompletion",
+        "TestALegacyDeliveryReplacementDoesNotInheritAWorkRevision",
+        "TestAWorkRevisionRetryAppliesOnlyItsUncommittedSuffix"
+      ]
+    },
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/supervise"
+      ],
+      "tests": [
+        "TestOwedSuccessCannotOutliveBackgroundLoss",
+        "TestRereadKeepsALaterUnwrittenBackgroundInvalidation",
+        "TestAnOrdinaryUpdateCannotEraseACommittedRetirement",
+        "TestAFalseDeathKeepsTheCompletedPhaseOfTheRunningProcess",
+        "TestFalseDeathDisproofKeepsIndependentNewWork",
+        "TestAHeldPauseCannotCertifyLostBackgroundWork",
+        "TestALateRetirementDoesNotRestoreCompletionAfterBackgroundLoss",
+        "TestAnOwedRetirementAlreadyMadeKeepsItsCompletedPhase",
+        "TestAnOwedPauseDoesNotEraseACommittedRetirement",
+        "TestAnOwedPauseDoesNotEraseOtherStoredCompletion",
+        "TestOutcomeSourceHoldsThePolicyAtItsSites"
+      ]
+    },
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/daemon"
+      ],
+      "tests": [
+        "TestAnUpdateAnswerBeforeTheTurnFrameKeepsTheTaskOwed",
+        "TestACompletedPhaseTaskIsNotRepeatedOnTheSameSession",
+        "TestDaemonBootRestoresTheWorkerWithoutRepeatingItsCompletedTask",
+        "TestDaemonBootRecoversACompletionWithNoWorkRevision"
+      ]
+    }
+  ],
+  "timeout": "40m",
+  "race": true,
+  "nats": true,
+  "step_exit_codes": [
+    0,
+    0,
+    0
+  ],
+  "postgresql": {
+    "rolsuper": true,
+    "max_connections": 1030,
+    "max_prepared_transactions": 10
+  },
+  "job_failed_pods": 0
+}

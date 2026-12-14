@@ -1,0 +1,93 @@
+{
+  "run": "daemon-go-20261211T140957Z-abc7d87cc989-abb46b33c4299863",
+  "job": "daemon-go-vmxhh",
+  "ref": "abc7d87cc9895afeb52951022a883f3075caaa26",
+  "patch_sha256": "cac5fa0ea13b4b7083becd5a07d166a1b797012c124be635a6762ee2e0dc62b5",
+  "image": "ghcr.io/cybermonklabs/legion-worker@sha256:534a7def06fce2c747100c8587b10637b8b983cd3e2cf0fb6a9ab4f78f2f13b7",
+  "env": {},
+  "steps": [
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/daemon"
+      ],
+      "tests": [
+        "TestTheDaemonDoesNotRepeatACompletedTaskOnResume",
+        "TestAComeBackWithATaskStillPendingGivesNoSecondCopy",
+        "TestAReplacementWithAMissingSessionReceivesThePhaseTask",
+        "TestAnIdleIssuesPodIsReleasedWithItsClaimsKeepingTheirPhaseAndTask"
+      ]
+    },
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/shimwire"
+      ],
+      "tests": [
+        "TestPromptResultRetainsItsCompletionStatus",
+        "TestAPromptResultDecodesTheBinarysOwnLineWhole"
+      ]
+    },
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/stream"
+      ],
+      "tests": [
+        "TestAPromptResultNamesTheDeliveryItsRequestIDCarries",
+        "TestATurnThatEndedInAProviderErrorStillReportsItsResult",
+        "TestAPromptResultCarriesItsCodeToTheSupervisor"
+      ]
+    },
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/supervise"
+      ],
+      "tests": [
+        "TestTheGivenEntryIsWrittenWithTheDeliveryAndTheServedEntryAtItsRetirement",
+        "TestADeliveryOfNoEntryLeavesTheGivenEntryAndTheServedEntryAlone",
+        "TestABusyAnswerHoldsTheTaskUntilTheTurnEnds",
+        "TestABackgroundResultsTurnIsNotTheTasksTurn",
+        "TestATurnWhoseWorkEndedInAProviderErrorDoesNotRetireItsTask"
+      ]
+    },
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/api"
+      ],
+      "tests": [
+        "TestTheStoreRecordsWhoSuspendedAClaim"
+      ]
+    },
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/claudebridge"
+      ],
+      "tests": [
+        "TestInterruptedResultNeverReportsCompleted",
+        "TestOnlyAProviderFailureFillsThePromptResultsError",
+        "TestAFreshSessionIsKeptAcrossTheNextPrompt"
+      ]
+    }
+  ],
+  "timeout": "60m",
+  "race": true,
+  "nats": true,
+  "step_exit_codes": [
+    1,
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "postgresql": {
+    "rolsuper": true,
+    "max_connections": 1030,
+    "max_prepared_transactions": 10
+  },
+  "job_failed_pods": 0
+}

@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/workflow/no_phase_finished_test.go b/packages/daemon/internal/workflow/no_phase_finished_test.go
+index 1415459c80..74cd5a4d88 100644
+--- a/packages/daemon/internal/workflow/no_phase_finished_test.go
++++ b/packages/daemon/internal/workflow/no_phase_finished_test.go
+@@ -188,6 +188,9 @@ func TestNoMoveSendsPhaseFinishedAndOwnerStepStartsTheAcceptance(t *testing.T) {
+ 			t.Errorf("%s's moves wrote phase-finished notices: %+v", key, got)
+ 		}
+ 	}
++	mu.Lock()
++	delete(stored, "plan")
++	mu.Unlock()
+ 	for _, word := range []string{"plan", "implement", "test", "review"} {
+ 		response, err := http.Get(server.URL + prefix + word + "/latest")
+ 		if err != nil {

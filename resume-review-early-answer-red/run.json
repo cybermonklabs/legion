@@ -1,0 +1,32 @@
+{
+  "run": "daemon-go-20261211T105116Z-abc7d87cc989-4b87fbe3296bd626",
+  "job": "daemon-go-mtp9s",
+  "ref": "abc7d87cc9895afeb52951022a883f3075caaa26",
+  "patch_sha256": "96ffda3bcc220189c616f5f5b59cf5f36fec6ddda7b50b92da0deedada695371",
+  "image": "ghcr.io/cybermonklabs/legion-worker@sha256:534a7def06fce2c747100c8587b10637b8b983cd3e2cf0fb6a9ab4f78f2f13b7",
+  "env": {},
+  "steps": [
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/daemon"
+      ],
+      "tests": [
+        "TestAnUpdateAnswerBeforeTheTurnFrameKeepsTheTaskOwed",
+        "TestACompletedPhaseTaskIsNotRepeatedOnTheSameSession"
+      ]
+    }
+  ],
+  "timeout": "60m",
+  "race": true,
+  "nats": true,
+  "step_exit_codes": [
+    1
+  ],
+  "postgresql": {
+    "rolsuper": true,
+    "max_connections": 1030,
+    "max_prepared_transactions": 10
+  },
+  "job_failed_pods": 0
+}

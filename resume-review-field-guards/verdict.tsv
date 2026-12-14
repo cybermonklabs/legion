@@ -1,0 +1,2 @@
+1	TestEveryRecordFieldIsServedOrExcluded	PASS	./internal/api,./internal/projection
+2	TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt	PASS	./internal/supervise

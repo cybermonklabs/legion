@@ -1,0 +1,32 @@
+{
+  "run": "daemon-go-20261212T025924Z-22f21d03ddd0-026086147c262e50",
+  "job": "daemon-go-wvtxk",
+  "ref": "22f21d03ddd05abddb6ca24d07703b968e17cda0",
+  "patch_sha256": "4963056772b4b2f0b9755a0d89a3c480f29f475bb38247ac31162824ecbcb211",
+  "image": "ghcr.io/cybermonklabs/legion-worker@sha256:534a7def06fce2c747100c8587b10637b8b983cd3e2cf0fb6a9ab4f78f2f13b7",
+  "env": {},
+  "steps": [
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/store"
+      ],
+      "tests": [
+        "TestCompletionMigrationsApplyAfterALaterMainMigration",
+        "TestAClaimsProcessLifetimeAndQueuedStartRoundTripIndependently"
+      ]
+    }
+  ],
+  "timeout": "30m",
+  "race": true,
+  "nats": true,
+  "step_exit_codes": [
+    1
+  ],
+  "postgresql": {
+    "rolsuper": true,
+    "max_connections": 1030,
+    "max_prepared_transactions": 10
+  },
+  "job_failed_pods": 0
+}

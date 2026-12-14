@@ -1,0 +1,2 @@
+1	TestNewRecoveriesRequiresSharedRouteDecisions	FAIL	./internal/api
+1	TestRecoveriesAnswerAsTheRoutesDo	PASS	./internal/api

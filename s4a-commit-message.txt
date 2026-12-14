@@ -1,0 +1,5 @@
+refactor(daemon): share recovery effects with callers
+
+Keep the compact and fresh-session routes on the same recovery decisions while preserving their response shapes.
+
+Omp-Session: 01a26242-9b4d-71d0-bf2d-29a55fc773e9

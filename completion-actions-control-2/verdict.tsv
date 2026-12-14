@@ -1,0 +1,2 @@
+1	TestACommittedRetirementKeepsOwedActionsAndTheNextEvent	FAIL	./internal/supervise
+1	TestAnOwedRetirementAlreadyMadeKeepsItsCompletedPhase	PASS	./internal/supervise

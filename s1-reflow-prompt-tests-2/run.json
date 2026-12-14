@@ -1,0 +1,40 @@
+{
+  "run": "daemon-go-20261212T041742Z-8d2eb3826612-7ed81e4b4fcbb84b",
+  "job": "daemon-go-47zx8",
+  "ref": "8d2eb38266121b187acf5710b430b5fb2e18a838",
+  "patch_sha256": "c81cc41739f235504feeea44107aee316ae9c6401196db0aa2fbb36c864cbe94",
+  "image": "ghcr.io/cybermonklabs/legion-worker@sha256:534a7def06fce2c747100c8587b10637b8b983cd3e2cf0fb6a9ab4f78f2f13b7",
+  "env": {},
+  "steps": [
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/prompts"
+      ],
+      "tests": [
+        "TestEveryRoleComposesItsKindsCommonPart",
+        "TestTheControllersPromptIsItsRolePartThenItsLaunchsPart",
+        "TestComposeStepIsTheHeadlessMechanicsThePromptFileAndWorkerCommon",
+        "TestRolePromptFileCompositionKeepsEachStepsProtocol",
+        "TestComposeOrdersSharedRolePartsBeforeTheGoDaemonParts",
+        "TestASubOwnersPromptIsAnOwnersPart",
+        "TestNewRewritesAPartTheRunningDaemonDidNotWrite",
+        "TestEveryRoleHasItsPartAndTheMergerHasNoCore",
+        "TestEveryPartStartsWithAHeadingAndEndsWithOneNewline",
+        "TestEveryTaskAgentARolePromptDispatchesIsShipped"
+      ]
+    }
+  ],
+  "timeout": "30m",
+  "race": true,
+  "nats": true,
+  "step_exit_codes": [
+    0
+  ],
+  "postgresql": {
+    "rolsuper": true,
+    "max_connections": 1030,
+    "max_prepared_transactions": 10
+  },
+  "job_failed_pods": 0
+}

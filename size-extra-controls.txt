@@ -1,0 +1,11 @@
+Command: python3 size-extra-controls.py
+
+Changed historical escalation selector from one line to two: exit 2.
+historical total: 9477 bytes
+UNKNOWN: historical passage total differs from 9350
+
+Moved the historical awaiting-person passage into docs/kubernetes.md: exit 1.
+wakes-awaiting: found docs/kubernetes.md
+
+Deleted the moved passage: exit 0.
+wakes-awaiting: absent

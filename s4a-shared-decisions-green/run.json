@@ -1,0 +1,37 @@
+{
+  "run": "daemon-go-20261212T061646Z-abc7d87cc989-bfa41574e56c2771",
+  "job": "daemon-go-zlpws",
+  "ref": "abc7d87cc9895afeb52951022a883f3075caaa26",
+  "patch_sha256": "eb1a715b58cce2df624e84fb48a642fb2c8190af5df4b1622116400ddbb03c28",
+  "image": "ghcr.io/cybermonklabs/legion-worker@sha256:534a7def06fce2c747100c8587b10637b8b983cd3e2cf0fb6a9ab4f78f2f13b7",
+  "env": {},
+  "steps": [
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/api"
+      ],
+      "tests": [
+        "TestNewRecoveriesRequiresSharedRouteDecisions",
+        "TestRecoveriesAnswerAsTheRoutesDo",
+        "TestContractShapesFixture",
+        "TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes",
+        "TestEveryAnswerStatesTheDaemonsContract",
+        "TestARecoveryStepThatMeetsAParkRaisedAfterItsViewNamesTheLaunchInFlight",
+        "TestAFreshSessionsSuspensionRefusedAsWorkingIsAnsweredByASecondRead"
+      ]
+    }
+  ],
+  "timeout": "40m",
+  "race": true,
+  "nats": true,
+  "step_exit_codes": [
+    0
+  ],
+  "postgresql": {
+    "rolsuper": true,
+    "max_connections": 1030,
+    "max_prepared_transactions": 10
+  },
+  "job_failed_pods": 0
+}

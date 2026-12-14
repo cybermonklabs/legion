@@ -1,0 +1,2 @@
+1	TestAPauseClaimKeepsACompletionCommittedWhileItWaits	FAIL	./internal/store
+1	TestAnOrdinaryPauseCanClearACompletion	PASS	./internal/store

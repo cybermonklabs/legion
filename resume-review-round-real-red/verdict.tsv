@@ -1,0 +1,2 @@
+1	TestAReplacedPhaseWorkerGetsItsUnfinishedTaskOnceWhenItsNewProcessIsReady	FAIL	./internal/daemon
+1	TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask	FAIL	./internal/daemon

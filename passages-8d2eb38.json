@@ -1,0 +1,12 @@
+{
+  "ref": "8d2eb3826612",
+  "passages": {
+    "ac-pr-merged-now": {"path": "packages/daemon/internal/prompts/go/architect-common.md", "parts": [{"start": "A `pr-merged` notice is a merge of a pull request of the issue"}]},
+    "ac-pr-missing-now": {"path": "packages/daemon/internal/prompts/go/architect-common.md", "parts": [{"start": "A `pull-request-missing` notice is an issue in `implementing` "}, {"start": "The notice's request to open a pull request does not apply to that route."}]},
+    "acc-squash": {"path": "skills/legion-architect/references/acceptance.md", "parts": [{"start": "- a squash into a base other than the default branch:", "lines": 3, "mode": "blank"}]},
+    "merger-squash-now": {"path": "packages/daemon/internal/prompts/roles/merger.md", "parts": [{"start": "Otherwise squash, and once GitHub reports the merge, tell the architect", "end": "to expect it.", "contains": true}]},
+    "esc-provider-now": {"path": "skills/legion-controller/references/escalation.md", "parts": [{"start": "   - The provider keeps refusing the claim's session", "end": "Not `compact`, which refuses a failed claim."}]},
+    "ac-update-now": {"path": "packages/daemon/internal/prompts/go/architect-common.md", "parts": [{"start": "The daemon can send an update message", "mode": "update"}]},
+    "wc-update-now": {"path": "packages/daemon/internal/prompts/go/worker-common.md", "parts": [{"start": "The daemon can send an update message", "mode": "update"}]}
+  }
+}

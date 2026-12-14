@@ -1,0 +1,32 @@
+{
+  "run": "daemon-go-20261211T141137Z-abc7d87cc989-2df692fe1aa6e64a",
+  "job": "daemon-go-cfdlj",
+  "ref": "abc7d87cc9895afeb52951022a883f3075caaa26",
+  "patch_sha256": "062961829db6e4cf45a4d2e9c77d5291bfddcbfff44ff59bce7e869e2ef3e831",
+  "image": "ghcr.io/cybermonklabs/legion-worker@sha256:534a7def06fce2c747100c8587b10637b8b983cd3e2cf0fb6a9ab4f78f2f13b7",
+  "env": {},
+  "steps": [
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/supervise"
+      ],
+      "tests": [
+        "TestALateRetirementDoesNotRestoreCompletionAfterBackgroundLoss",
+        "TestAFalseDeathKeepsTheCompletedPhaseOfTheRunningProcess"
+      ]
+    }
+  ],
+  "timeout": "60m",
+  "race": true,
+  "nats": true,
+  "step_exit_codes": [
+    1
+  ],
+  "postgresql": {
+    "rolsuper": true,
+    "max_connections": 1030,
+    "max_prepared_transactions": 10
+  },
+  "job_failed_pods": 0
+}

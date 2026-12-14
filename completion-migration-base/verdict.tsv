@@ -1,0 +1,2 @@
+1	TestCompletionMigrationsApplyAfterALaterMainMigration	FAIL	./internal/store
+1	TestAClaimsProcessLifetimeAndQueuedStartRoundTripIndependently	PASS	./internal/store

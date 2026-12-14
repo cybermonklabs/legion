@@ -1,0 +1,2 @@
+1	TestAnOwedPauseDoesNotEraseACommittedRetirement	FAIL	./internal/supervise
+1	TestAnOwedRetirementAlreadyMadeKeepsItsCompletedPhase	PASS	./internal/supervise

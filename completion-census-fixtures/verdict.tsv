@@ -1,0 +1,5 @@
+1	TestEveryStatementThatReadsClaimsIsInTheInventory	PASS	./internal/textcheck
+1	TestTheClaimsMatcherNamesEachStatementAsItIsSent	PASS	./internal/textcheck
+2	TestEveryStoreStatementThatReadsClaimsUsesItsIndex	PASS	./internal/store
+2	TestTheUpsertOfAClaimFindsItsConflictByItsTokenAlone	PASS	./internal/store
+3	TestEveryRecordStatementThatReadsClaimsUsesItsIndex	PASS	./internal/record

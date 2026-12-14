@@ -1,0 +1,119 @@
+{
+  "run": "daemon-go-20261211T143455Z-abc7d87cc989-65ac52c70571bf8e",
+  "job": "daemon-go-xnf8l",
+  "ref": "abc7d87cc9895afeb52951022a883f3075caaa26",
+  "patch_sha256": "1a442088efb2c2f1a7fd9b9c34677e6239ef43cbd84eb9723ccea040393e8d34",
+  "image": "ghcr.io/cybermonklabs/legion-worker@sha256:534a7def06fce2c747100c8587b10637b8b983cd3e2cf0fb6a9ab4f78f2f13b7",
+  "env": {},
+  "steps": [
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/daemon"
+      ],
+      "tests": [
+        "TestTheDaemonDoesNotRepeatACompletedTaskOnResume",
+        "TestAnIdleIssuesPodIsReleasedWithItsClaimsKeepingTheirPhaseAndTask",
+        "TestAnUpdateAnswerRemainsUnfinishedAfterTheRoundEnds",
+        "TestDaemonBootDeliversWorkWhenTheSavedSessionIsMissing",
+        "TestANewerPhaseEntryIsDeliveredAfterACompletedTask",
+        "TestAnInterruptedPhaseTaskIsDeliveredAfterReplacement",
+        "TestAProviderErrorKeepsAndRedeliversThePhaseTask",
+        "TestAPromptThatRanNoTurnKeepsItsPhaseTask",
+        "TestAnUnprovenResultDoesNotSuppressTheNextPhaseTask",
+        "TestAReplacedPhaseWorkerGetsItsUnfinishedTaskOnceWhenItsNewProcessIsReady",
+        "TestCompletedAssignmentPreservesExternalWaitAndSilenceRepair",
+        "TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask",
+        "TestARelaunchSentenceDeliveryGivesWayToAPhaseWorkersResumeTask",
+        "TestALevelResumeDoesNotCarryDesignNews"
+      ]
+    },
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/supervise"
+      ],
+      "tests": [
+        "TestTheGivenEntryIsWrittenWithTheDeliveryAndTheServedEntryAtItsRetirement",
+        "TestADeliveryOfNoEntryLeavesTheGivenEntryAndTheServedEntryAlone",
+        "TestABusyAnswerHoldsTheTaskUntilTheTurnEnds",
+        "TestABackgroundResultsTurnIsNotTheTasksTurn",
+        "TestATurnWhoseWorkEndedInAProviderErrorDoesNotRetireItsTask"
+      ]
+    },
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/workflow"
+      ],
+      "tests": [
+        "TestTheBootsResumeRaisesNoEntry",
+        "TestTheReadyOfAWorkerBehindItsEntrySendsThatEntrysWork",
+        "TestASilentWorkerIsSentItsPhasesTaskAgainOnTheEntryItsRowNames",
+        "TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsNothingUntilADayOrTheWaitsEnd",
+        "TestASilentWorkerIsSentTheWorkOfTheEntryItIsBehind"
+      ]
+    },
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/api",
+        "./internal/projection"
+      ],
+      "tests": [
+        "TestEveryRecordFieldIsServedOrExcluded",
+        "TestTheStoreRecordsWhoSuspendedAClaim"
+      ]
+    },
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/claudebridge"
+      ],
+      "tests": [
+        "TestInterruptedResultNeverReportsCompleted"
+      ]
+    },
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/shimwire",
+        "./internal/stream"
+      ],
+      "tests": [
+        "TestPromptResultRetainsItsCompletionStatus",
+        "TestAPromptResultDecodesTheBinarysOwnLineWhole",
+        "TestAPromptResultNamesTheDeliveryItsRequestIDCarries",
+        "TestATurnThatEndedInAProviderErrorStillReportsItsResult",
+        "TestAPromptResultCarriesItsCodeToTheSupervisor"
+      ]
+    },
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/admit"
+      ],
+      "tests": [
+        "TestParentWaitsHoldsEveryPhaseStart"
+      ]
+    }
+  ],
+  "timeout": "50m",
+  "race": true,
+  "nats": true,
+  "step_exit_codes": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "postgresql": {
+    "rolsuper": true,
+    "max_connections": 1030,
+    "max_prepared_transactions": 10
+  },
+  "job_failed_pods": 0
+}

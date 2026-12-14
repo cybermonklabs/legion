@@ -1,0 +1,7 @@
+1	TestNewRecoveriesRequiresSharedRouteDecisions	PASS	./internal/api
+1	TestRecoveriesAnswerAsTheRoutesDo	PASS	./internal/api
+1	TestContractShapesFixture	PASS	./internal/api
+1	TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes	PASS	./internal/api
+1	TestEveryAnswerStatesTheDaemonsContract	PASS	./internal/api
+1	TestARecoveryStepThatMeetsAParkRaisedAfterItsViewNamesTheLaunchInFlight	PASS	./internal/api
+1	TestAFreshSessionsSuspensionRefusedAsWorkingIsAnsweredByASecondRead	PASS	./internal/api

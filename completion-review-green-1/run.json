@@ -1,0 +1,81 @@
+{
+  "run": "daemon-go-20261211T154655Z-abc7d87cc989-96bf5e6ccc8e8087",
+  "job": "daemon-go-qk4w2",
+  "ref": "abc7d87cc9895afeb52951022a883f3075caaa26",
+  "patch_sha256": "473ff9b1173ab3a73f562502668095190c4b2f220af3b90b16c8784a972b909d",
+  "image": "ghcr.io/cybermonklabs/legion-worker@sha256:534a7def06fce2c747100c8587b10637b8b983cd3e2cf0fb6a9ab4f78f2f13b7",
+  "env": {},
+  "steps": [
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/supervise"
+      ],
+      "tests": [
+        "TestACommittedRetirementKeepsOwedActionsAndTheNextEvent",
+        "TestAnUnknownActivityReportCannotPreserveCompletedWork",
+        "TestAnOwedRetirementKeepsTheNewRegisteredSession",
+        "TestWorkAdvanceAppliesOnlyTheUncommittedSuffix",
+        "TestOwedSuccessCannotOutliveBackgroundLoss",
+        "TestRepairKeepsALaterUnwrittenBackgroundInvalidation",
+        "TestAnOrdinaryUpdateCannotEraseACommittedRetirement",
+        "TestAFalseDeathKeepsTheCompletedPhaseOfTheRunningProcess",
+        "TestFalseDeathDisproofKeepsIndependentNewWork",
+        "TestAHeldPauseCannotCertifyLostBackgroundWork",
+        "TestALateRetirementDoesNotRestoreCompletionAfterBackgroundLoss",
+        "TestARetirementAlreadyMadeIsReadAsTheStoresOwnRatherThanAFailure",
+        "TestARetirementAlreadyMadeKeepsItsCompletedPhase",
+        "TestAnOwedRetirementAlreadyMadeKeepsItsCompletedPhase",
+        "TestAnOwedPauseDoesNotEraseACommittedRetirement",
+        "TestAnOwedPauseDoesNotEraseOtherStoredCompletion",
+        "TestOutcomeSourceHoldsThePolicyAtItsSites"
+      ]
+    },
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/store"
+      ],
+      "tests": [
+        "TestAStaleCompletionDoesNotRefuseRetirement",
+        "TestAStaleDeliveryCannotCertifyANewerWorkRevision",
+        "TestAnOrdinaryClaimWriteCannotEraseAPhaseCompletion",
+        "TestALegacyDeliveryReplacementDoesNotInheritAWorkRevision",
+        "TestAWorkRevisionRetryAppliesOnlyItsUncommittedSuffix",
+        "TestTheWayBackOfPhaseWorkRevision",
+        "TestTheWayBackOfPhaseWorkRevisionRemovesUnjudgeableEvidence",
+        "TestTheWayBackOfCompletedPhaseAssignment",
+        "TestAPauseClaimKeepsACompletionCommittedWhileItWaits",
+        "TestAWorkInvalidationCanClearACompletionDuringPause"
+      ]
+    },
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/daemon"
+      ],
+      "tests": [
+        "TestAnUpdateAnswerBeforeTheTurnFrameKeepsTheTaskOwed",
+        "TestAnUpdateAnswerRemainsUnfinishedAfterTheRoundEnds",
+        "TestACompletedPhaseTaskIsNotRepeatedOnTheSameSession",
+        "TestDaemonBootRestoresTheWorkerWithoutRepeatingItsCompletedTask",
+        "TestDaemonBootRecoversACompletionWithNoWorkRevision",
+        "TestAReplacedPhaseWorkerGetsItsUnfinishedTaskOnceWhenItsNewProcessIsReady"
+      ]
+    }
+  ],
+  "timeout": "45m",
+  "race": true,
+  "nats": true,
+  "step_exit_codes": [
+    0,
+    0,
+    0
+  ],
+  "postgresql": {
+    "rolsuper": true,
+    "max_connections": 1030,
+    "max_prepared_transactions": 10
+  },
+  "job_failed_pods": 0
+}

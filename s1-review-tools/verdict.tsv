@@ -1,0 +1,3 @@
+1	TestS1FarmBuild	PASS	./internal/daemon
+2	TestS1FarmVet	PASS	./internal/daemon
+3	TestS1FarmLint	PASS	./internal/daemon

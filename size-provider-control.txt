@@ -1,0 +1,4 @@
+Command: python3 size-extra-controls.py
+
+Moved the historical provider refusal passage into docs/kubernetes.md: exit 1.
+esc-17: found docs/kubernetes.md

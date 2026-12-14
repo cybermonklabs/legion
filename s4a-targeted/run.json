@@ -1,0 +1,38 @@
+{
+  "run": "daemon-go-20261212T050827Z-8d2eb3826612-549e5bef9bafcb1e",
+  "job": "daemon-go-9nm4p",
+  "ref": "8d2eb38266121b187acf5710b430b5fb2e18a838",
+  "patch_sha256": "b4e48fdc65bfba02764e5bbf214697cedad8e08ca08c16bd4b6064ad62810989",
+  "image": "ghcr.io/cybermonklabs/legion-worker@sha256:534a7def06fce2c747100c8587b10637b8b983cd3e2cf0fb6a9ab4f78f2f13b7",
+  "env": {},
+  "steps": [
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/api"
+      ],
+      "tests": [
+        "TestRecoveriesAnswerAsTheRoutesDo",
+        "TestContractShapesFixture",
+        "TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes",
+        "TestTheRecordSetIsOneRecordPerAnswerPerContract",
+        "TestEveryAnswerStatesTheDaemonsContract",
+        "TestACallerBelowTheNewContractIsAnsweredAsBefore",
+        "TestAFreshSessionKeepsTheSessionOfAnAgentASuspensionAboveTheCallerTookOver",
+        "TestAFreshSessionWhoseResumeAHoldRefusesAfterTheForgetSaysTheSessionWasLeftBehind"
+      ]
+    }
+  ],
+  "timeout": "45m",
+  "race": true,
+  "nats": true,
+  "step_exit_codes": [
+    0
+  ],
+  "postgresql": {
+    "rolsuper": true,
+    "max_connections": 1030,
+    "max_prepared_transactions": 10
+  },
+  "job_failed_pods": 0
+}

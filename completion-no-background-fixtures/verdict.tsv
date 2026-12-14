@@ -1,0 +1,6 @@
+1	TestNothingReadsARefusedDecisionBeforeTheRead	PASS	./internal/supervise
+1	TestADaemonDecisionWhoseRecordIsRefusedActsOnNothing	PASS	./internal/supervise
+1	TestAStopWhoseRetireWriteFailsLeavesTheClaimAsStored	PASS	./internal/supervise
+1	TestARefusalRebuildKeepsUnwrittenBackgroundLoss	PASS	./internal/supervise
+1	TestAnUnknownActivityReportCannotPreserveCompletedWork	PASS	./internal/supervise
+1	TestAFalseDeathKeepsTheCompletedPhaseOfTheRunningProcess	PASS	./internal/supervise

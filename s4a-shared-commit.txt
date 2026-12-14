@@ -1,0 +1,5 @@
+fix(daemon): require shared recovery decisions
+
+Reject a recovery constructor without the daemon's shared decision set.
+
+Omp-Session: 01a26242-9b4d-71d0-bf2d-29a55fc773e9

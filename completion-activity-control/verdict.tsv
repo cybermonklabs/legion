@@ -1,0 +1,2 @@
+1	TestAnUnknownActivityReportCannotPreserveCompletedWork	FAIL	./internal/supervise
+1	TestAFalseDeathKeepsTheCompletedPhaseOfTheRunningProcess	PASS	./internal/supervise

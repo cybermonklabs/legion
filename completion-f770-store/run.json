@@ -1,0 +1,31 @@
+{
+  "run": "daemon-go-20261212T054313Z-f7705423a455-b272d17e1558ca88",
+  "job": "daemon-go-t8t9v",
+  "ref": "f7705423a455c87742034d80b5b62f0f02a56b96",
+  "patch_sha256": "1905fc6c02092add81cfc6abf577f9a31a77ffa1f3a842cf43e8f7007171b5e7",
+  "image": "ghcr.io/cybermonklabs/legion-worker@sha256:534a7def06fce2c747100c8587b10637b8b983cd3e2cf0fb6a9ab4f78f2f13b7",
+  "env": {},
+  "steps": [
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/daemon"
+      ],
+      "tests": [
+        "TestF770FarmStore"
+      ]
+    }
+  ],
+  "timeout": "120m",
+  "race": false,
+  "nats": true,
+  "step_exit_codes": [
+    0
+  ],
+  "postgresql": {
+    "rolsuper": true,
+    "max_connections": 1030,
+    "max_prepared_transactions": 10
+  },
+  "job_failed_pods": 0
+}

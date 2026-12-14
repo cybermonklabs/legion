@@ -1,0 +1,67 @@
+{
+  "run": "daemon-go-20261212T004826Z-22f21d03ddd0-f12f77e8f8f73c85",
+  "job": "daemon-go-fx9qd",
+  "ref": "22f21d03ddd05abddb6ca24d07703b968e17cda0",
+  "patch_sha256": "f188fe9847439f867f2402bff436f4b59b9c6e322f492ec3479e8feded96d3c3",
+  "image": "ghcr.io/cybermonklabs/legion-worker@sha256:534a7def06fce2c747100c8587b10637b8b983cd3e2cf0fb6a9ab4f78f2f13b7",
+  "env": {},
+  "steps": [
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/store"
+      ],
+      "tests": [
+        "TestAClaimReadsCompletionAndProcessLifetimeTogether",
+        "TestAClaimsProcessLifetimeAndQueuedStartRoundTripIndependently",
+        "TestAStaleDeliveryCannotCertifyANewerWorkRevision",
+        "TestAnOrdinaryClaimWriteCannotEraseAPhaseCompletion",
+        "TestAWorkRevisionRetryAppliesOnlyItsUncommittedSuffix"
+      ]
+    },
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/daemon"
+      ],
+      "tests": [
+        "TestAnUpdateAnswerBeforeTheTurnFrameKeepsTheTaskOwed",
+        "TestAnUpdateAnswerRemainsUnfinishedAfterTheRoundEnds",
+        "TestDaemonBootRestoresTheWorkerWithoutRepeatingItsCompletedTask",
+        "TestDaemonBootDeliversWorkWhenTheSavedSessionIsMissing"
+      ]
+    },
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/supervise"
+      ],
+      "tests": [
+        "TestARefusalRebuildKeepsUnwrittenBackgroundLoss",
+        "TestACommittedRetirementKeepsOwedActionsAndTheNextEvent",
+        "TestAnUnknownActivityReportCannotPreserveCompletedWork",
+        "TestAFalseDeathKeepsTheCompletedPhaseOfTheRunningProcess",
+        "TestFalseDeathDisproofKeepsIndependentNewWork",
+        "TestAHeldPauseCannotCertifyLostBackgroundWork",
+        "TestRepairKeepsALaterUnwrittenBackgroundInvalidation",
+        "TestADaemonDecisionWhoseRecordIsRefusedActsOnNothing",
+        "TestNothingReadsARefusedDecisionBeforeTheRead",
+        "TestAStopWhoseRetireWriteFailsLeavesTheClaimAsStored"
+      ]
+    }
+  ],
+  "timeout": "45m",
+  "race": true,
+  "nats": true,
+  "step_exit_codes": [
+    0,
+    0,
+    0
+  ],
+  "postgresql": {
+    "rolsuper": true,
+    "max_connections": 1030,
+    "max_prepared_transactions": 10
+  },
+  "job_failed_pods": 0
+}

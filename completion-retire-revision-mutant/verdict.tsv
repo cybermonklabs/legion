@@ -1,0 +1,2 @@
+1	TestAStaleDeliveryCannotCertifyANewerWorkRevision	FAIL	./internal/store
+1	TestAnOrdinaryClaimWriteCannotEraseAPhaseCompletion	FAIL	./internal/store

@@ -1,0 +1,49 @@
+{
+  "run": "daemon-go-20261211T122453Z-abc7d87cc989-add0f6e5be6f9637",
+  "job": "daemon-go-dwwqf",
+  "ref": "abc7d87cc9895afeb52951022a883f3075caaa26",
+  "patch_sha256": "1b10e6cbd1ed49e1a29735685e38b1bd82c61bde46712cc2b7592b98d16c7536",
+  "image": "ghcr.io/cybermonklabs/legion-worker@sha256:534a7def06fce2c747100c8587b10637b8b983cd3e2cf0fb6a9ab4f78f2f13b7",
+  "env": {},
+  "steps": [
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/supervise"
+      ],
+      "tests": [
+        "TestOwedSuccessCannotOutliveBackgroundLoss",
+        "TestRereadKeepsALaterUnwrittenBackgroundInvalidation",
+        "TestAnOrdinaryUpdateCannotEraseACommittedRetirement",
+        "TestAFalseDeathKeepsTheCompletedPhaseOfTheRunningProcess",
+        "TestFalseDeathDisproofKeepsIndependentNewWork",
+        "TestAHeldPauseCannotCertifyLostBackgroundWork",
+        "TestALateRetirementDoesNotRestoreCompletionAfterBackgroundLoss",
+        "TestAnOwedRetirementAlreadyMadeKeepsItsCompletedPhase"
+      ]
+    },
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/daemon"
+      ],
+      "tests": [
+        "TestAnUpdateAnswerBeforeTheTurnFrameKeepsTheTaskOwed",
+        "TestACompletedPhaseTaskIsNotRepeatedOnTheSameSession"
+      ]
+    }
+  ],
+  "timeout": "60m",
+  "race": true,
+  "nats": true,
+  "step_exit_codes": [
+    1,
+    1
+  ],
+  "postgresql": {
+    "rolsuper": true,
+    "max_connections": 1030,
+    "max_prepared_transactions": 10
+  },
+  "job_failed_pods": 0
+}

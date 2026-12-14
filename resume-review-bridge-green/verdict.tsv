@@ -1,0 +1,4 @@
+1	TestInterruptedResultNeverReportsCompleted	PASS	./internal/claudebridge
+1	TestOnlyAProviderFailureFillsThePromptResultsError	PASS	./internal/claudebridge
+2	TestPromptResultRetainsItsCompletionStatus	PASS	./internal/shimwire
+2	TestAPromptResultDecodesTheBinarysOwnLineWhole	PASS	./internal/shimwire

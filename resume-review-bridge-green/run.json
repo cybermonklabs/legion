@@ -1,0 +1,43 @@
+{
+  "run": "daemon-go-20261211T100710Z-abc7d87cc989-60e63c8354d55526",
+  "job": "daemon-go-qsdwv",
+  "ref": "abc7d87cc9895afeb52951022a883f3075caaa26",
+  "patch_sha256": "d2090e3bde008e41c1169d1d1642d18130cfd0944829832002f1f7929b0c36e2",
+  "image": "ghcr.io/cybermonklabs/legion-worker@sha256:534a7def06fce2c747100c8587b10637b8b983cd3e2cf0fb6a9ab4f78f2f13b7",
+  "env": {},
+  "steps": [
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/claudebridge"
+      ],
+      "tests": [
+        "TestInterruptedResultNeverReportsCompleted",
+        "TestOnlyAProviderFailureFillsThePromptResultsError"
+      ]
+    },
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/shimwire"
+      ],
+      "tests": [
+        "TestPromptResultRetainsItsCompletionStatus",
+        "TestAPromptResultDecodesTheBinarysOwnLineWhole"
+      ]
+    }
+  ],
+  "timeout": "60m",
+  "race": true,
+  "nats": true,
+  "step_exit_codes": [
+    0,
+    0
+  ],
+  "postgresql": {
+    "rolsuper": true,
+    "max_connections": 1030,
+    "max_prepared_transactions": 10
+  },
+  "job_failed_pods": 0
+}

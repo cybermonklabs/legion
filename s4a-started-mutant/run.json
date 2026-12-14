@@ -1,0 +1,31 @@
+{
+  "run": "daemon-go-20261212T054620Z-8d2eb3826612-94bad5fab2e91fc6",
+  "job": "daemon-go-mb25q",
+  "ref": "8d2eb38266121b187acf5710b430b5fb2e18a838",
+  "patch_sha256": "bc1fdc36fbfde7d2611322eb1b8c2b852542d9a7eacf9d64c25e13f21dcc57a4",
+  "image": "ghcr.io/cybermonklabs/legion-worker@sha256:534a7def06fce2c747100c8587b10637b8b983cd3e2cf0fb6a9ab4f78f2f13b7",
+  "env": {},
+  "steps": [
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/api"
+      ],
+      "tests": [
+        "TestRecoveriesAnswerAsTheRoutesDo"
+      ]
+    }
+  ],
+  "timeout": "35m",
+  "race": true,
+  "nats": true,
+  "step_exit_codes": [
+    1
+  ],
+  "postgresql": {
+    "rolsuper": true,
+    "max_connections": 1030,
+    "max_prepared_transactions": 10
+  },
+  "job_failed_pods": 0
+}

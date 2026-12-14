@@ -1,0 +1,9 @@
+diff --git a/packages/daemon/internal/supervise/delivery.go b/packages/daemon/internal/supervise/delivery.go
+--- a/packages/daemon/internal/supervise/delivery.go
++++ b/packages/daemon/internal/supervise/delivery.go
+@@ -3278,4 +3278,3 @@
+ func (m *Machine) interrupted(ctx context.Context, why string, outOfMemory bool) error {
+-	_, err := m.takeBackInterrupted(ctx, why, outOfMemory)
+-	return err
++	return nil
+ }

@@ -1,0 +1,6 @@
+1	TestACommittedRetirementKeepsOwedActionsAndTheNextEvent	FAIL	./internal/supervise
+1	TestAnUnknownActivityReportCannotPreserveCompletedWork	FAIL	./internal/supervise
+1	TestAnOwedRetirementKeepsTheNewRegisteredSession	FAIL	./internal/supervise
+1	TestAFalseDeathKeepsTheCompletedPhaseOfTheRunningProcess	PASS	./internal/supervise
+2	TestAStaleCompletionDoesNotRefuseRetirement	FAIL	./internal/store
+2	TestAnOrdinaryClaimWriteCannotEraseAPhaseCompletion	PASS	./internal/store

@@ -1,0 +1,32 @@
+{
+  "run": "daemon-go-20261212T044539Z-8d2eb3826612-c0a9693db73ca60e",
+  "job": "daemon-go-qlvjg",
+  "ref": "8d2eb38266121b187acf5710b430b5fb2e18a838",
+  "patch_sha256": "53f0d6e0ccca665a794151712086fc9d62cae1ebc849c3b2ed7c579240e5a2a9",
+  "image": "ghcr.io/cybermonklabs/legion-worker@sha256:534a7def06fce2c747100c8587b10637b8b983cd3e2cf0fb6a9ab4f78f2f13b7",
+  "env": {},
+  "steps": [
+    {
+      "dir": "packages/daemon",
+      "packages": [
+        "./internal/workflow"
+      ],
+      "tests": [
+        "TestNoMoveSendsPhaseFinishedAndOwnerStepStartsTheAcceptance",
+        "TestResentOwnerStepNamesAllOpenPullRequestsAtTheirHeads"
+      ]
+    }
+  ],
+  "timeout": "30m",
+  "race": true,
+  "nats": true,
+  "step_exit_codes": [
+    0
+  ],
+  "postgresql": {
+    "rolsuper": true,
+    "max_connections": 1030,
+    "max_prepared_transactions": 10
+  },
+  "job_failed_pods": 0
+}
