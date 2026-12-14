@@ -1266,10 +1266,10 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 	// R5's footnote definitions: a tight item holding a definition that ends in the paragraph `a`,
 	// directly or at the end of a quote, then `tail`, which no writer may write as a lazy line of `a`,
 	// whether the item opens with words or an empty paragraph, or its sublist ends in an item ending
-	// in such a definition or quote. The controls
-	// end the definition in fenced code, or put a block after it that opens on the next line, and
-	// every writer keeps main's bytes there. Go's bytes inside a quote are main's, and a tight item
-	// there reads back with the spread both readers read from them.
+	// in such a definition or quote. The controls end the definition in fenced code, or put a block
+	// after it that opens on the next line, and every writer keeps main's bytes there. Go's bytes
+	// inside a quote are main's, and a tight item there reads back with the spread both readers read
+	// from them.
 	for _, marker := range []string{"-", "*", "1."} {
 		for _, quote := range []bool{false, true} {
 			indent := strings.Repeat(" ", len(marker)+1)

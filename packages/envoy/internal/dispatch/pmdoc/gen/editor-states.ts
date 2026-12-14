@@ -261,9 +261,7 @@ for (const [opening, paragraphs, edit] of openings) {
       let taskSeed = seed.replace("X", `${box}X`);
       if (paragraphs === 2) taskSeed = taskSeed.replace("After", `Y\n\n${indent}After`);
       const ownState =
-        opening !== "" &&
-        marker === "`-`" &&
-        (box === "" || (paragraphs === 2 && box === "[x] "));
+        opening !== "" && marker === "`-`" && (box === "" || (paragraphs === 2 && box === "[x] "));
       for (const tight of [true, false]) {
         const name = `an empty first paragraph before After: ${opening}${kind} under ${marker}`;
         if (!ownState)

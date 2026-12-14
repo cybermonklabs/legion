@@ -218,7 +218,8 @@ const writtenAtMain: Record<string, string> = {
   "control: fenced code after a definition, under 1., in a quote":
     "> 1. P\n>    [^note]: a\n>    ```\n>    x\n>    ```\n",
   "control: a definition after a definition, under 1., in a quote":
-    "> 1. P\n>    [^note]: a\n>    [^other]: b\n",  "control: a quote ending in a definition ending in fenced code, under -, top level":
+    "> 1. P\n>    [^note]: a\n>    [^other]: b\n",
+  "control: a quote ending in a definition ending in fenced code, under -, top level":
     "* P\n  > [^note]: a\n  >\n  >     ```\n  >     x\n  >     ```\n  tail\n",
   "control: a quote ending in a definition ending in fenced code, under -, in a quote":
     "> * P\n>   > [^note]: a\n>   >\n>   >     ```\n>   >     x\n>   >     ```\n>   tail\n",
