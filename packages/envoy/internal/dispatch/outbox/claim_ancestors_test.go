@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -62,24 +63,25 @@ func TestClaimAndReleaseBusCopiesKeepOnlyTheVisibleAncestorChain(t *testing.T) {
 					publisher := &recordingPublisher{}
 					scanOnce(t, Deps{Store: database, Publisher: publisher})
 					for _, destination := range []struct {
-						name string
-						keep func(string) bool
+						name, subject string
 					}{
-						{"topic", onTheTopic}, {"session", onTheSubjectOf(reader)},
+						{"topic", "notifications.dispatch.issue.PUBA-2." + write.event},
+						{"topic", "notifications.dispatch.issue.PUBA.PUBA-2." + write.event},
+						{"session", contracts.LegacyAgentSubject(reader)},
 					} {
-						copies := carried(t, publisher, event, destination.keep)
+						copies := carried(t, publisher, event, func(subject string) bool { return subject == destination.subject })
 						if len(copies) != 1 {
-							t.Fatalf("%s %s has %d %s copies, want one", write.event, write.reason, len(copies), destination.name)
+							t.Fatalf("%s %s has %d copies on %s, want one", write.event, write.reason, len(copies), destination.subject)
 						}
 						copy := copies[0]
 						if !private || (destination.name == "session" && reader == seeing) {
 							if !bytes.Equal(copy, whole) {
-								t.Errorf("%s %s %s changed a full reader's bytes:\ngot %s\nwant %s", write.event, write.reason, destination.name, copy, whole)
+								t.Errorf("%s %s %s changed a full reader's bytes:\ngot %s\nwant %s", write.event, write.reason, destination.subject, copy, whole)
 							}
 							continue
 						}
 						if bytes.Contains(copy, []byte("PRIV-1")) {
-							t.Errorf("%s %s %s copy exposes hidden ancestor PRIV-1: %s", write.event, write.reason, destination.name, copy)
+							t.Errorf("%s %s %s copy exposes hidden ancestor PRIV-1: %s", write.event, write.reason, destination.subject, copy)
 						}
 						var withheld []string
 						if destination.name == "topic" {
@@ -87,7 +89,7 @@ func TestClaimAndReleaseBusCopiesKeepOnlyTheVisibleAncestorChain(t *testing.T) {
 						}
 						fields := requireBusIssueMask(t, copy, "PRIV-", withheld)
 						if string(fields["ancestors"]) != `["PUBA-1"]` || bytes.Contains(copy, []byte("PUBB-1")) {
-							t.Errorf("%s %s %s copy kept more than the visible ancestor prefix: %s", write.event, write.reason, destination.name, copy)
+							t.Errorf("%s %s %s copy kept more than the visible ancestor prefix: %s", write.event, write.reason, destination.subject, copy)
 						}
 					}
 					var after []byte
