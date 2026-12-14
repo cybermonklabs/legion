@@ -200,10 +200,15 @@ var readStateForms = []struct {
 // which is not the absent form's. The listener's own letter (keptRoleDeadLetter, through
 // rolenotice.ListenerDeadLetter) keeps its identity in every form: its message id and its dedupe key
 // envoy.dead-letter.<role>.<the copy's sequence>, and its event id the first 32 hex characters of
-// that key's SHA-256.
+// that key's SHA-256. The daemon's body the listener writes on its exception envelope
+// (deliveryExceptionEnvelope; listenerwire.RoleLaneException, which is bus.KeptDaemonNotice too),
+// decoded and given each form, encodes the read state beside its reason, and its payload is the
+// original strict notice whole, with no read state inside it.
 //
 // It fails if the builder drops a present read state, closes it to the values it knows, or merges
-// the empty string into absence: a present form's row then reads no read state, or another one.
+// the empty string into absence: a present form's row then reads no read state, or another one. It
+// fails if the daemon's body puts the read state inside the original payload: the decode row then
+// reads no read state beside the reason, or a payload that is not the original.
 func TestRoleDeadLetterReadStateIsOptionalAndOpen(t *testing.T) {
 	t.Parallel()
 	const role, sender = "read-state-role", "ses_read_state_sender"
@@ -219,26 +224,18 @@ func TestRoleDeadLetterReadStateIsOptionalAndOpen(t *testing.T) {
 			Drop: rolenotice.Drop{Reason: reason, ReadState: state},
 		}
 	}
-	// readStateOf fails t unless letter, encoded and decoded again, carries state as it was given:
-	// no read_state key for an absent one, and the very string for a present one.
-	readStateOf := func(t *testing.T, name string, letter contracts.Envelope, state *string) {
+	// readStateIn fails t unless encoded, which decodes to the read state decoded, carries state as
+	// it was given: no read_state key for an absent one, and the very string for a present one.
+	readStateIn := func(t *testing.T, name string, encoded []byte, decoded, state *string) {
 		t.Helper()
-		encoded, err := json.Marshal(letter)
-		if err != nil {
-			t.Fatalf("%s: encode the letter: %v", name, err)
-		}
 		var fields map[string]json.RawMessage
-		var decoded contracts.Envelope
 		if err := json.Unmarshal(encoded, &fields); err != nil {
-			t.Fatalf("%s: decode the letter's fields: %v", name, err)
-		}
-		if err := json.Unmarshal(encoded, &decoded); err != nil {
-			t.Fatalf("%s: decode the letter: %v", name, err)
+			t.Fatalf("%s: decode the fields: %v", name, err)
 		}
 		raw, present := fields["read_state"]
 		if state == nil {
-			if present || decoded.ReadState != nil {
-				t.Fatalf("%s: the letter carries read_state %s, want none: the drop named none", name, raw)
+			if present || decoded != nil {
+				t.Fatalf("%s: carries read_state %s, want none: the drop named none", name, raw)
 			}
 			return
 		}
@@ -246,9 +243,21 @@ func TestRoleDeadLetterReadStateIsOptionalAndOpen(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !present || !bytes.Equal(raw, want) || decoded.ReadState == nil || *decoded.ReadState != *state {
-			t.Fatalf("%s: the letter carries read_state %s (present %t), decoded as %v, want %s kept verbatim", name, raw, present, decoded.ReadState, want)
+		if !present || !bytes.Equal(raw, want) || decoded == nil || *decoded != *state {
+			t.Fatalf("%s: carries read_state %s (present %t), decoded as %v, want %s kept verbatim", name, raw, present, decoded, want)
 		}
+	}
+	readStateOf := func(t *testing.T, name string, letter contracts.Envelope, state *string) {
+		t.Helper()
+		encoded, err := json.Marshal(letter)
+		if err != nil {
+			t.Fatalf("%s: encode the letter: %v", name, err)
+		}
+		var decoded contracts.Envelope
+		if err := json.Unmarshal(encoded, &decoded); err != nil {
+			t.Fatalf("%s: decode the letter: %v", name, err)
+		}
+		readStateIn(t, name, encoded, decoded.ReadState, state)
 	}
 
 	letters := map[rolenotice.Reason]map[string]string{}
@@ -294,6 +303,38 @@ func TestRoleDeadLetterReadStateIsOptionalAndOpen(t *testing.T) {
 			t.Fatalf("%s: message id %q, dedupe key %q and event id %q, want %q, %q and %q", name, msgID, letter.DedupeKey, letter.EventID, key, key, hex.EncodeToString(sum[:16]))
 		}
 		readStateOf(t, name, letter, form.state)
+	}
+
+	const original = `{"kind":"design-approved","version":3}`
+	forwarded := copied
+	forwarded.Payload = original
+	exception, err := deliveryExceptionEnvelope(forwarded, "delivery_failed", sender, 0)
+	if err != nil {
+		t.Fatalf("build the listener's exception envelope: %v", err)
+	}
+	for _, form := range readStateForms {
+		name := "the daemon's body with read state " + form.name
+		var body bus.KeptDaemonNotice
+		if err := json.Unmarshal([]byte(exception.Payload), &body); err != nil {
+			t.Fatalf("%s: decode the listener's body: %v", name, err)
+		}
+		body.ReadState = form.state
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("%s: encode: %v", name, err)
+		}
+		var decoded bus.KeptDaemonNotice
+		if err := json.Unmarshal(encoded, &decoded); err != nil {
+			t.Fatalf("%s: decode: %v", name, err)
+		}
+		readStateIn(t, name, encoded, decoded.ReadState, form.state)
+		var inside map[string]json.RawMessage
+		if decoded.Payload != original || json.Unmarshal([]byte(decoded.Payload), &inside) != nil {
+			t.Fatalf("%s: carries payload %q, want the original notice %s whole", name, decoded.Payload, original)
+		}
+		if raw, ok := inside["read_state"]; ok {
+			t.Fatalf("%s: carries read_state %s inside the original notice", name, raw)
+		}
 	}
 }
 

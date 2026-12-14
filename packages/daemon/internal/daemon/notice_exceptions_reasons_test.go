@@ -90,6 +90,11 @@ func TestTheDaemonTakesAnUnknownReasonOnTheExceptionSubject(t *testing.T) {
 // string, is answered as the report without it: the same error or none, the same notices queued,
 // each the original strict notice with no read state inside it, and the same lines at info and
 // above but for the read state, which each line of such a report names verbatim beside the reason.
+// A report whose original notice carries the read state inside it is no notice of this daemon's
+// strict shape: it is no error, queues nothing and writes no line at info or above.
+//
+// It fails if the strict notice takes a read state inside it: the strict-payload row then queues
+// the copy a re-held reason queues, or logs the line an unfamiliar reason logs.
 func TestALegacyExceptionsReadStateChangesNoOutcome(t *testing.T) {
 	t.Parallel()
 	notice := record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}
@@ -112,11 +117,11 @@ func TestALegacyExceptionsReadStateChangesNoOutcome(t *testing.T) {
 				queued  []string
 				lines   []string
 			}
-			answer := func(readState *string) outcome {
+			answer := func(payload any, readState *string) outcome {
 				t.Helper()
 				logs := &syncBuffer{}
 				runner := reportRunner(t, logs)
-				report := laneReport{"evt-read-state", tc.reason, architectTopic(t, "LEGION-1"), "pr-blocked on LEGION-2", notice, "legion-outbox:7", "ses_live"}
+				report := laneReport{"evt-read-state", tc.reason, architectTopic(t, "LEGION-1"), "pr-blocked on LEGION-2", payload, "legion-outbox:7", "ses_live"}
 				var got outcome
 				if err := runner.rehold(context.Background(), withReadState(t, report.envelope(t), readState)); err != nil {
 					got.refusal = err.Error()
@@ -137,14 +142,26 @@ func TestALegacyExceptionsReadStateChangesNoOutcome(t *testing.T) {
 				}
 				return got
 			}
-			without := answer(nil)
+			without := answer(notice, nil)
 			if without.refusal != "" || len(without.queued) != tc.queued {
 				t.Fatalf("the report with no read state = %+v, want no error and %d notices queued", without, tc.queued)
 			}
 			for _, readState := range []*string{&unknown, &unfamiliar, &empty} {
-				if got := answer(readState); !reflect.DeepEqual(got, without) {
+				if got := answer(notice, readState); !reflect.DeepEqual(got, without) {
 					t.Errorf("the report with the read state %q = %+v, want %+v, as without it", *readState, got, without)
 				}
+			}
+			encoded, err := json.Marshal(notice)
+			if err != nil {
+				t.Fatalf("encode the notice: %v", err)
+			}
+			var inside map[string]any
+			if err := json.Unmarshal(encoded, &inside); err != nil {
+				t.Fatalf("decode the notice: %v", err)
+			}
+			inside["read_state"] = unknown
+			if got := answer(inside, nil); got.refusal != "" || len(got.queued) != 0 || len(got.lines) != 0 {
+				t.Errorf("the report whose original notice carries read_state inside it = %+v, want no error, nothing queued and no line: the strict notice refuses the field", got)
 			}
 		})
 	}
