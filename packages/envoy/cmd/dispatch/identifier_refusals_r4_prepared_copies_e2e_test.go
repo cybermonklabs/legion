@@ -202,9 +202,10 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 		bObs := copiesObs("B", base)
 		var permitted []r4PermittedTransform
 		if name == "last-error-reads" || name == "cause-healthz" {
+			rules := map[string]string{"copy=stored": "P10-last-error", "copy=cause": "P09-cause", "copy=health": "P09-cause-healthz"}
 			for _, row := range bObs.Tables["copies"] {
 				if value, _ := row.Columns["value"].(string); r4PreparedHoldsLoneCR(value) {
-					permitted = append(permitted, r4PreparedLineFeedsAt("P10-last-error", r4TableLocation("copies", row.Key, "value")))
+					permitted = append(permitted, r4PreparedLineFeedsAt(rules[row.Key], r4TableLocation("copies", row.Key, "value")))
 				}
 			}
 		}
@@ -1036,7 +1037,24 @@ func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistor
 				}
 				return "", true
 			})
-			r4PreparedObservePublished(t, obs, "published|"+variant.name, head, 0, ".comment.delivery", variant.commentID)
+			table := "published|" + variant.name
+			r4PreparedObservePublished(t, obs, table, head, 0, ".comment.delivery", variant.commentID)
+			// B's writer appended the events, and the order its concurrent deliveries committed in
+			// sets each one's issue seq, which differs between two databases B wrote. The reader
+			// must publish each event's seq as its own database stores it; the comparison of two
+			// readers then holds every other member.
+			for _, row := range obs.Tables[table] {
+				event, _ := row.Columns["event"].(map[string]any)
+				id, _ := event["id"].(json.Number)
+				var stored int64
+				if err := head.Pool.QueryRow(context.Background(), `select seq from events where id = $1`, id.String()).Scan(&stored); err != nil {
+					t.Fatalf("%s: read the stored seq of event %s: %v", label, id, err)
+				}
+				if published, _ := event["seq"].(json.Number); published.String() != strconv.FormatInt(stored, 10) {
+					t.Errorf("%s: %s published event %s with seq %s, not its stored seq %d", label, head.Role, id, published, stored)
+				}
+				event["seq"] = "events.seq of this event"
+			}
 		case "resumed-copy":
 			var state, resolveError string
 			r4PreparedPoll(t, label+": "+head.Role+" settling the owed unpinned attempt", r4PreparedWait, func() (string, bool) {
