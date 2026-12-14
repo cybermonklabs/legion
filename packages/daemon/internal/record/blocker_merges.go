@@ -64,19 +64,28 @@ func (s *Postgres) PutBlockerMerge(ctx context.Context, tx pgx.Tx, merge Blocker
 	if !merge.ReopenedAt.IsZero() {
 		reopened = &merge.ReopenedAt
 	}
-	tag, err := tx.Exec(ctx, `insert into blocker_merges as held (issue, read_at, known, pull_requests, history_known, reopened_at, seq)
-		values ($1, $2, $3, $4, $5, $6, $7)
-		on conflict (issue) do update set read_at = excluded.read_at, known = excluded.known,
-			pull_requests = excluded.pull_requests, history_known = excluded.history_known, reopened_at = excluded.reopened_at,
-			seq = excluded.seq
-		where held.read_at < excluded.read_at
-			and (held.known, held.pull_requests, held.history_known, held.reopened_at, held.seq)
-				is distinct from (excluded.known, excluded.pull_requests, excluded.history_known, excluded.reopened_at, excluded.seq)`,
-		merge.Issue, merge.ReadAt, merge.Known, encoded, merge.HistoryKnown, reopened, merge.Seq)
+	// read_at moves on every newer read, so a read older than one already written changes nothing
+	// even where the newer read repeated the stored one; only a read that changes what the
+	// judgement reads marks a record write.
+	var changed bool
+	err = tx.QueryRow(ctx, `with held as (select known, pull_requests, history_known, reopened_at, seq from blocker_merges where issue = $1),
+		written as (
+			insert into blocker_merges as kept (issue, read_at, known, pull_requests, history_known, reopened_at, seq)
+			values ($1, $2, $3, $4, $5, $6, $7)
+			on conflict (issue) do update set read_at = excluded.read_at, known = excluded.known,
+				pull_requests = excluded.pull_requests, history_known = excluded.history_known, reopened_at = excluded.reopened_at,
+				seq = excluded.seq
+			where kept.read_at < excluded.read_at
+			returning 1)
+		select exists (select 1 from written) and not exists (select 1 from held
+			where (known, pull_requests, history_known, reopened_at, seq) is not distinct from ($3, $4::jsonb, $5, $6::timestamptz, $7::bigint))`,
+		merge.Issue, merge.ReadAt, merge.Known, encoded, merge.HistoryKnown, reopened, merge.Seq).Scan(&changed)
 	if err != nil {
 		return fmt.Errorf("put the merge read of %s: %w", merge.Issue, err)
 	}
-	noteRowsWritten(ctx, tag)
+	if changed {
+		noteRecordWrite(ctx)
+	}
 	return nil
 }
 

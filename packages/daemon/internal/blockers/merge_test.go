@@ -626,3 +626,36 @@ func TestADoneBlockerThatNeverMergedIsReadOnceAndItsReopenTakesTheSlot(t *testin
 		}
 	})
 }
+
+// A newer read that changes nothing still moves the fence, so a read made between two equal reads
+// and written after both changes nothing: here the late read would release the issue that waits,
+// though the newest read shows the second pull request open again.
+func TestAnUnchangedNewerReadMovesTheFence(t *testing.T) {
+	pool := migratedPool(t)
+	ctx := context.Background()
+	records := record.NewStore()
+	now := time.Date(2026, 12, 13, 14, 0, 0, 0, time.UTC)
+	open := record.BlockerPullRequest{Repo: "other/repo", Number: 2, State: record.PullRequestOpen}
+	closed := open
+	closed.State = record.PullRequestClosed
+	first, late, last := *readMerge(mergedPull(1), open), *readMerge(mergedPull(1), closed), *readMerge(mergedPull(1), open)
+	first.ReadAt, late.ReadAt, last.ReadAt = now, now.Add(time.Minute), now.Add(2*time.Minute)
+	inTx(t, pool, func(tx pgx.Tx) {
+		seedMergeWaiter(t, tx, records, "LEGION-1", "OTHER-9", "verifying")
+		for _, read := range []record.BlockerMerge{first, last, late} {
+			if err := records.PutBlockerMerge(ctx, tx, read); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rows, err := Load(ctx, tx, records, testProject, []string{"LEGION-1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := rows["OTHER-9"].Merge; got == nil || !got.ReadAt.Equal(last.ReadAt) {
+			t.Fatalf("the stored read = %+v, want the newest read, at %s", got, last.ReadAt)
+		}
+		if got := Unfinished(rows, "LEGION-1"); !slices.Equal(got, []string{"OTHER-9"}) {
+			t.Fatalf("the issue waits on %v, want OTHER-9: the newest read shows a pull request open", got)
+		}
+	})
+}
