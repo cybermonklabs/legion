@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -74,12 +75,7 @@ func TestStep(t *testing.T) {
 // rather than a list written beside them.
 func TestEveryCloseAndMootNamesAnEpisodeItOpened(t *testing.T) {
 	t.Parallel()
-	var tables []sequence
-	for _, table := range [][]sequence{sequences(), heldSequences(), mergerSequences(), techreadSequences(), treeSequences(),
-		reviewSequences(), attestSequences()} {
-		tables = append(tables, table...)
-	}
-	for _, c := range tables {
+	for _, c := range allSequences() {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			opened := map[string]bool{}
@@ -103,6 +99,41 @@ func TestEveryCloseAndMootNamesAnEpisodeItOpened(t *testing.T) {
 							t.Errorf("event %d (%s) withdrew %s by %s, and no open of this sequence names it",
 								i+1, st.event.Kind, named, e.Moot.By)
 						}
+					}
+				}
+				s = next
+			}
+		})
+	}
+}
+
+// allSequences is every case of every event-sequence table of the core.
+func allSequences() []sequence {
+	var all []sequence
+	for _, table := range [][]sequence{sequences(), heldSequences(), mergerSequences(), techreadSequences(), treeSequences(),
+		reviewSequences(), attestSequences()} {
+		all = append(all, table...)
+	}
+	return all
+}
+
+// The composed step ends a withdrawn obligation by the reason its Moot names, and reads only the
+// shared leaf's eight withdrawals, so every moot this core emits, in every case of every table,
+// names one of them.
+func TestEveryMootIsWithdrawnByASharedWord(t *testing.T) {
+	t.Parallel()
+	shared := []core.Withdrawal{core.TaskStopped, core.EntrySuperseded, core.TaskWithdrawn, core.NoLongerWanted, core.Backlog,
+		core.ProjectPause, core.RunEnd, core.NothingToTell}
+	for _, c := range allSequences() {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s := c.start
+			for i, st := range c.steps {
+				next, effects := Step(s, st.event)
+				for _, e := range effects {
+					if e.Kind == EffectMoot && !slices.Contains(shared, e.Moot.By) {
+						t.Errorf("event %d (%s) withdrew %s by %q, which is none of the shared leaf's withdrawals", i+1, st.event.Kind,
+							e.Moot.Subject, e.Moot.By)
 					}
 				}
 				s = next
@@ -287,7 +318,7 @@ func closeStep(id core.EffectID, subject string, episode int64, outcome string) 
 	return Effect{ID: id, Kind: EffectClose, Close: core.Close{Kind: ObligationStep, Subject: subject, Episode: episode, Outcome: outcome}}
 }
 
-func mootStep(id core.EffectID, subject string, episode int64, by string) Effect {
+func mootStep(id core.EffectID, subject string, episode int64, by core.Withdrawal) Effect {
 	return Effect{ID: id, Kind: EffectMoot, Moot: core.Moot{Kind: ObligationStep, Subject: subject, Episode: episode, By: by}}
 }
 
@@ -790,7 +821,7 @@ func sequences() []sequence {
 					s.Owed = []Owed{{Effect: 3, Claim: cImplementer, Task: "a", Place: 2, Role: Implementer, Entry: 2}}
 					s.LastEffect = 6
 				}), []Effect{
-					mootStep(2, "LEG-7/a/2/implementer/1", 1, MootEntrySuperseded),
+					mootStep(2, "LEG-7/a/2/implementer/1", 1, core.EntrySuperseded),
 					{ID: 3, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 2, Phase: Implementing,
 						Entry: 2, MovedBack: true, Report: testHandoff(VerdictFail, "tests fail", failBody)}},
 					openStep(4, "LEG-7/a/2/implementer/2", 3),
@@ -871,7 +902,7 @@ func sequences() []sequence {
 			start:   auditingOwed,
 			steps: []step{
 				{NewReport(200, auditorReport(VerdictFail)), with(stoppedB(auditingOwed, 5), func(s *State) { s.Owed = nil }), []Effect{
-					mootStep(2, "LEG-7/b/2/implementer/1", 1, MootTaskStopped),
+					mootStep(2, "LEG-7/b/2/implementer/1", 1, core.TaskStopped),
 					{ID: 3, Kind: EffectStop, Notice: Notice{To: owner, Kind: NoticeTaskStopped, Task: "b", Place: 1, Why: stoppedBWords}},
 					openNotice(4, "LEG-7/b", 3),
 					stepEnd(5, StepRecord{Task: "b", Place: 1, Role: "auditor", Claim: cAuditor, Entry: 1, Result: ResultFailed, Commit: "h2"}),

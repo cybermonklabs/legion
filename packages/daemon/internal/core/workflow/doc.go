@@ -245,8 +245,9 @@
 //     and that stop by its open.
 //   - close: Close tells the composed step an owed task's wait ended in its work: Outcome
 //     "delivered" (its delivery was applied) or "advanced" (its step's report was taken first).
-//   - moot: Moot tells the composed step an owed task's wait was withdrawn: By "task stopped" (a
-//     failed step stopped its task) or "entry superseded" (its place was entered again).
+//   - moot: Moot tells the composed step an owed task's wait was withdrawn, By one of the shared
+//     leaf's withdrawals: core.TaskStopped (a failed step stopped its task, "task stopped" below) or
+//     core.EntrySuperseded (its place was entered again, "entry superseded" below).
 //   - read_merge_state: Read names the pull request (Repo, Number) whose merge state the runner asks
 //     GitHub for once the step commits (the engine's Config.ReadMergeState): the read a deferred
 //     technical review waits for.

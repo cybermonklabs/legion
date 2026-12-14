@@ -319,7 +319,7 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 		why := unreturnedReason(t.At, t.Line[t.At-1].Role)
 		t.State, t.StoppedReason = TaskStopped, why
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
-		st.mootOwed(func(o Owed) bool { return o.Task == t.ID }, MootTaskStopped)
+		st.mootOwed(func(o Owed) bool { return o.Task == t.ID }, core.TaskStopped)
 		stop := st.emit(Effect{Kind: EffectStop, Notice: Notice{To: st.s.Owner, Kind: NoticeTaskStopped, Task: t.ID, Place: t.At,
 			Why: stoppedSentence(st.s.Issue, t.ID, why)}})
 		st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: ObligationNotice, Subject: st.s.Issue + "/" + t.ID, Episode: int64(stop),
@@ -366,7 +366,7 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string
 	if step.Role == Reviewer {
 		st.s.Linked = withoutLinkedDecisions(st.s.Linked)
 	}
-	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, MootEntrySuperseded)
+	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)
 	st.owe(EffectOweTask, Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase, Entry: entry,
 		MovedBack: movedBack, Report: carried, Reason: reason})
 	st.tellEnded(ended)
@@ -408,7 +408,7 @@ func (st *stepping) closeOwed(match func(Owed) bool, outcome string) {
 
 // mootOwed withdraws, by the cause by names, the obligation of each owed task match takes, in Owed's
 // order, and drops those tasks.
-func (st *stepping) mootOwed(match func(Owed) bool, by string) {
+func (st *stepping) mootOwed(match func(Owed) bool, by core.Withdrawal) {
 	var kept []Owed
 	for _, o := range st.s.Owed {
 		if !match(o) {
