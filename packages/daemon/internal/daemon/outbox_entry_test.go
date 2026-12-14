@@ -575,7 +575,7 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 		t.Fatalf("record the pull request the implementer's completion is held to: %v", err)
 	}
 	implementer := rolePhaseRow(t, rig.pool, rig.issue.Key, claim.RoleImplementer)
-	applyFact(t, rig.pool, "api", "implement-complete", intake.HandoffComplete{Generation: 1, Issue: rig.issue.Key,
+	applyCompletion(t, rig.pool, "implement-complete", intake.HandoffComplete{Generation: 1, Issue: rig.issue.Key,
 		Role: claim.RoleImplementer, Claim: implementer.Claim, Summary: "implemented", Commit: "head",
 		HandoffRecord: "implement", HandoffVersion: 1}, engine)
 	if issue := readIssue(t, rig.pool, rig.issue.Key); issue.Phase != phase.Testing {
@@ -676,7 +676,8 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 	handoffs := &fleetHandoffs{handoffs: map[string]dispatch.Handoff{}}
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
 		Steps: config.DesignGateRootIssues.Steps(), Supervisor: rig.sup, Project: "legion", DispatchProject: "LEGION",
-		Pool: rig.pool, Handlers: []intake.Handler{engine}, Record: records, Grants: grants, Dispatch: handoffs,
+		Pool: rig.pool, Handlers: []intake.Handler{engine}, Completions: completionRunner(rig.pool, engine), Record: records,
+		Grants: grants, Dispatch: handoffs,
 		Log: quietLogger(),
 	}).Handler
 	complete := func(report string) (int, string) {

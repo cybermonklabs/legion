@@ -77,7 +77,8 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		t.Fatalf("the record of %s carries no movement before any fact: the column is not null and every row is stamped when it is written", movedIssue)
 	}
 
-	base := recorded.Add(time.Minute)
+	// A completion's moment is the workflow core's, which counts whole milliseconds (core.Time).
+	base := recorded.Add(time.Minute).Truncate(time.Millisecond)
 	at := func(minutes int) time.Time { return base.Add(time.Duration(minutes) * time.Minute) }
 	assertMoved := func(what string, want time.Time) {
 		t.Helper()

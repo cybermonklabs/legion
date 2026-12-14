@@ -96,7 +96,7 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 		return key
 	}
 	retroEnds := func(key, id string, handlers ...intake.Handler) (intake.Result, error) {
-		return intake.ApplyFact(ctx, r.pool, "api", id, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleImplementer,
+		return complete(t, ctx, r.pool, id, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleImplementer,
 			Claim: mustClaimToken(t, key, claim.RoleImplementer), Summary: "retro done: " + id, Commit: "sha-" + key}, handlers...)
 	}
 	intoMerging := func(key, id string) record.SuperviseRequest {
