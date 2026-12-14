@@ -647,6 +647,23 @@ job_steps_test(
     ],
 )
 
+# dispatch-floor: .github/workflows/ci-job-plugin-pack.yaml. The proof targets hold the daemon
+# test driver's compile closure and the live harness; these are the steps' other reads.
+job_steps_test(
+    name = "dispatch-floor_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_install_jj",
+        ":action_setup_bazel",
+        ":action_setup_bun",
+        ":pg_connection_ceiling",
+        "//:.github/dispatch-floor.yaml",
+        "//:.github/workflows/ci-job-plugin-pack.yaml",
+        "//packages/daemon:go.mod",
+        "//packages/envoy/scripts:build-dispatch-build.sh",
+    ],
+)
+
 # dispatch-memory: .github/workflows/ci-job-dispatch-memory.yaml, both its jobs: dispatch-memory
 # (unit dispatch-memory) and dispatch-memory-cistore (unit cistore), whose steps read no file the
 # first job's do not. The target is in the first unit's patterns, and its reach runs both whole.

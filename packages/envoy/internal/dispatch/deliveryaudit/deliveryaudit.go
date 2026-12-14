@@ -49,9 +49,11 @@ const applicationName = "envoy-dispatch delivery-audit"
 //
 // It holds one connection of its own (store.Connect) and migrates nothing, and it runs every
 // statement in one read-only transaction, so a statement that writes is refused (SQLSTATE 25006)
-// and the error Run returns unwraps to that *pgconn.PgError. A failure to reach the database is
-// named with no password (pgdsn.ConnectError). The results of the statements before one that
-// failed stay written, as psql's do.
+// and the error Run returns unwraps to that *pgconn.PgError. The first statement of each script
+// (CommentsSQL, TraceSQL) lifts the role's default statement_timeout for that transaction, so a
+// statement that runs past it still answers. A failure to reach the database is named with no
+// password (pgdsn.ConnectError). The results of the statements before one that failed stay
+// written, as psql's do.
 func Run(ctx context.Context, databaseURL, script string, variables map[string]string, out io.Writer) error {
 	statements, err := prepare(script, variables)
 	if err != nil {

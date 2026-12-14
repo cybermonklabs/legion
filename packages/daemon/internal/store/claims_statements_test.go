@@ -265,13 +265,16 @@ func readInventory(t *testing.T) []inventoryLine {
 }
 
 // storeInventory is the keys of the inventory's internal/store lines, in the file's order, but a
-// migration's: the send of a migrations.Migration's SQL is no read at run time, which no plan row
-// holds (internal/textcheck's TestTheWalkListsAMigrationOfTheEmbeddedList).
+// migration's and an index build's: the send of a migrations.Migration's SQL is no read at run
+// time, which no plan row holds (internal/textcheck's TestTheWalkListsAMigrationOfTheEmbeddedList),
+// and neither is Store.BuildClaimIndexes' create index concurrently, which its own tests hold, and
+// whose line holds that statement alone (internal/textcheck's
+// TestOnlyAConcurrentIndexStatementOfClaimsTakesTheKindIndexBuild).
 func storeInventory(t *testing.T) []string {
 	t.Helper()
 	var keys []string
 	for _, line := range readInventory(t) {
-		if strings.HasPrefix(line.key, "internal/store ") && line.kind != "migration" {
+		if strings.HasPrefix(line.key, "internal/store ") && line.kind != "migration" && line.kind != "index-build" {
 			keys = append(keys, line.key)
 		}
 	}
