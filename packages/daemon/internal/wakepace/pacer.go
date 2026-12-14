@@ -221,10 +221,12 @@ func (p *Pacer) Join(q Queue, rank Rank) *Place {
 
 // LetOutBy lets the place out at at if it still waits then, whatever waits ahead of it: it leaves
 // its queue as a Leave does, takes no turn and draws no token, and its Let says so (Let.Overdue).
-// A moment that has come lets it out here, on the caller's goroutine, calling a release bound
-// already there too, so a caller that holds a lock its release takes calls this before Bind. Of two
-// moments the earlier stands. A place let out already, or gone, is left as it is.
-func (pl *Place) LetOutBy(at time.Time) {
+// now is the caller's reading of the clock, which judges whether at has come: the pacer reads its
+// own clock only at a Join and when a timer it armed fires. A moment that has come lets the place
+// out here at now, on the caller's goroutine, calling a release bound already there too, so a
+// caller that holds a lock its release takes calls this before Bind. Of two moments the earlier
+// stands. A place let out already, or gone, is left as it is.
+func (pl *Place) LetOutBy(at, now time.Time) {
 	p := pl.pacer
 	at = at.Round(0)
 	p.mu.Lock()
@@ -234,19 +236,18 @@ func (pl *Place) LetOutBy(at time.Time) {
 	}
 	pl.by = at
 	p.mu.Unlock()
-	if !at.After(p.now()) {
-		p.overdue(pl)
+	if now = now.Round(0); !at.After(now) {
+		p.overdue(pl, now)
 		return
 	}
-	p.at(at, func() { p.overdue(pl) })
+	p.at(at, func() { p.overdue(pl, p.now().Round(0)) })
 }
 
-// overdue is the moment its caller bound pl to come (LetOutBy): a place that still waits leaves
-// its queue, counted by every waiting place it was ahead of as one that left (countLeave), and is
-// let out at once with no turn of its own. The release is called once the lock is let go, so
-// that it may Join or Leave.
-func (p *Pacer) overdue(pl *Place) {
-	now := p.now().Round(0)
+// overdue is the moment its caller bound pl to come (LetOutBy), read at now: a place that still
+// waits leaves its queue, counted by every waiting place it was ahead of as one that left
+// (countLeave), and is let out at once with no turn of its own. The release is called once the lock
+// is let go, so that it may Join or Leave.
+func (p *Pacer) overdue(pl *Place, now time.Time) {
 	p.mu.Lock()
 	if pl.state != stateWaiting || now.Before(pl.by) {
 		p.mu.Unlock()
