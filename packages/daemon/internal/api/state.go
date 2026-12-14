@@ -2155,6 +2155,11 @@ type WaitingLineView struct {
 	// put it in the line and when, where it stands in its own part, and what that place means
 	// for the slot it waits for. With no current decision it says why nothing starts from the line.
 	Reason string `json:"reason,omitempty"`
+	// WaitingOn is what the member's worker declared it waits on, for a member of kind
+	// `waiting_on_issue` whose slot that declared wait gave back (record.LineEntry.WaitingOn),
+	// and absent for every other member, so a program tells a worker's wait from a wait on an
+	// issue, which the kind's word names alone (declaredWaitLineContract).
+	WaitingOn string `json:"waitingOn,omitempty"`
 
 	// LegacyRootRank is the tree root's board place for pre-delivery-rank callers only.
 	LegacyRootRank string `json:"-"`
