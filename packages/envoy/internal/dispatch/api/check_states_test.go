@@ -705,24 +705,43 @@ func runCheckStatesLoop(t *testing.T, run func(ctx context.Context, wake <-chan 
 }
 
 // awaitEvents polls for up to within until the check.state_changed events above after hold one
-// that matches, and answers them; a read begun at or past within fails the test with what it read.
-// Each read runs on the test's own context, not on one that within ends: a read that within's end
-// cut short would fail the test with the read's error in place of this one.
+// that matches, and answers them. Each read runs on the test's own context, not on one that
+// within ends: a read that within's end cut short would fail with the read's error instead.
 func awaitEvents(t *testing.T, database *store.Store, after int64, within time.Duration, matches func([]checkStatesEvent) bool) []checkStatesEvent {
 	t.Helper()
+	events, matched := pollEvents(within, func() []checkStatesEvent {
+		return checkStateEventsAfterOn(t, testwait.Context(t), database, after)
+	}, matches)
+	if !matched {
+		t.Fatalf("no matching state event arrived within %s: %v", within, eventLines(events))
+	}
+	return events
+}
+
+// pollEvents refuses even a matching read that finishes at or after the deadline.
+func pollEvents(within time.Duration, read func() []checkStatesEvent, matches func([]checkStatesEvent) bool) ([]checkStatesEvent, bool) {
 	deadline := time.Now().Add(within)
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		late := !time.Now().Before(deadline)
-		events := checkStateEventsAfterOn(t, testwait.Context(t), database, after)
-		if late {
-			t.Fatalf("no matching state event arrived within %s: %v", within, eventLines(events))
+		events := read()
+		if !time.Now().Before(deadline) {
+			return events, false
 		}
 		if matches(events) {
-			return events
+			return events, true
 		}
 		<-tick.C
+	}
+}
+
+func TestAwaitEventsRejectsAMatchingSlowRead(t *testing.T) {
+	events, matched := pollEvents(20*time.Millisecond, func() []checkStatesEvent {
+		time.Sleep(60 * time.Millisecond)
+		return []checkStatesEvent{{}}
+	}, func(events []checkStatesEvent) bool { return len(events) == 1 })
+	if matched || len(events) != 1 {
+		t.Fatalf("slow matching read = %d events, matched %t; want one event and a timeout", len(events), matched)
 	}
 }
 
