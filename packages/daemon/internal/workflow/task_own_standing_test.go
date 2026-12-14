@@ -163,14 +163,25 @@ func TestADeferredReviewOfATaskAheadOfAnotherExpires(t *testing.T) {
 // (b held while a still reviews) and on a plan of one: while the task is held the entry sweep's
 // gate reads no due review, so the hold runs no sweep each period, the expiry sends no notice and
 // the wait stands; once the task's release puts it back at its review, the gate reads it due again
-// and the next expiry tells the architect of the stuck round. The fault: the expiry cleared the
-// wait of every row whose task stood outside reviewing, a held task's at held among them, so the
-// release found no wait and the round's review-stuck notice was lost (its control:
-// expireDeferredReviews clearing a row whose task's standing is held); and the gate read a held
-// task's row due, which kept the sweep running for the whole hold (its control: dueReviewRows
-// reading the row of a held task).
+// and the next expiry tells the architect of the stuck round. A row that names no task is read on
+// the task where the issue stands (standingScopeOn), which no row of the plan names for the gate,
+// so the gate reads it due through the hold, and the expiry still keeps its wait. The fault: the
+// expiry cleared the wait of every row whose task stood outside reviewing, a held task's at held
+// among them, so the release found no wait and the round's review-stuck notice was lost (its
+// controls: dueReviewRows reading the row of a held task, and expireDeferredReviews clearing a row
+// whose task's standing is held); and the gate read a held task's row due, which kept the sweep
+// running for the whole hold.
 func TestADeferredReviewOfATaskHeldFromReviewingOutlivesTheHold(t *testing.T) {
 	t.Parallel()
+	oneTask := func(t *testing.T, pool *pgxpool.Pool) (*Engine, func()) {
+		root := stepRoot(t, pool, phase.Held)
+		root.Hold = &record.Hold{From: phase.Reviewing}
+		seedAt(t, pool, root, phase.Held)
+		return returnEngine(), func() {
+			root.Hold = nil
+			seedAt(t, pool, root, phase.Reviewing)
+		}
+	}
 	for _, tc := range []struct {
 		name string
 		// seed seeds the plan with task held from reviewing and the open pull request number at
@@ -204,18 +215,8 @@ func TestADeferredReviewOfATaskHeldFromReviewingOutlivesTheHold(t *testing.T) {
 				}
 			},
 		},
-		{
-			name: "a plan of one task", task: "default", head: "head", number: 42, place: 4,
-			seed: func(t *testing.T, pool *pgxpool.Pool) (*Engine, func()) {
-				root := stepRoot(t, pool, phase.Held)
-				root.Hold = &record.Hold{From: phase.Reviewing}
-				seedAt(t, pool, root, phase.Held)
-				return returnEngine(), func() {
-					root.Hold = nil
-					seedAt(t, pool, root, phase.Reviewing)
-				}
-			},
-		},
+		{name: "a plan of one task", task: "default", head: "head", number: 42, place: 4, seed: oneTask},
+		{name: "a row that names no task, on a plan of one task", head: "head", number: 42, seed: oneTask},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -244,12 +245,12 @@ func TestADeferredReviewOfATaskHeldFromReviewingOutlivesTheHold(t *testing.T) {
 				return owed
 			}
 
-			if due() {
+			if tc.task != "" && due() {
 				t.Fatalf("the entry sweep's gate reads a due review while %s is held, want none", tc.task)
 			}
 			expire()
 			if notices := noticesOf(t, pool, "LEGION-208", "review-stuck"); len(notices) != 0 {
-				t.Fatalf("the review-stuck notices while %s is held = %+v, want none", tc.task, notices)
+				t.Fatalf("the review-stuck notices while the task is held = %+v, want none", notices)
 			}
 			var waits bool
 			seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -262,16 +263,16 @@ func TestADeferredReviewOfATaskHeldFromReviewingOutlivesTheHold(t *testing.T) {
 				return err
 			})
 			if !waits {
-				t.Fatalf("the expiry while %s is held from reviewing cleared the wait of its deferred review, want it kept", tc.task)
+				t.Fatalf("the expiry while the task is held from reviewing cleared the wait of its deferred review, want it kept")
 			}
 
 			release()
-			if !due() {
+			if tc.task != "" && !due() {
 				t.Fatalf("the entry sweep's gate reads no due review once %s's hold is released, want its stuck round", tc.task)
 			}
 			expire()
 			if notices := noticesOf(t, pool, "LEGION-208", "review-stuck"); len(notices) != 1 {
-				t.Fatalf("the review-stuck notices once %s's hold is released = %+v, want one of its stuck round", tc.task, notices)
+				t.Fatalf("the review-stuck notices once the task's hold is released = %+v, want one of its stuck round", notices)
 			}
 		})
 	}
