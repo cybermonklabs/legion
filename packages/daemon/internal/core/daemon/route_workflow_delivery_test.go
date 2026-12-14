@@ -37,7 +37,7 @@ func TestWorkflowStopNoticeCarriedOnShown(t *testing.T) {
 			publish, publishID = e.Delivery.Publish, int64(e.Delivery.ID)
 		}
 	}
-	ref := daemon.ID{Kind: workflow.ObligationNotice, Subject: "LEG-7/a", Episode: int64(stop.ID)}
+	ref := daemon.ID{Kind: workflow.ObligationNotice, Subject: core.WorkflowNoticeSubject("LEG-7", "a"), Episode: int64(stop.ID)}
 	if stop.ID == 0 || publish.Notice == "" || publishID == 0 || publish.Recipient != wfOwner || publish.Launch != 1 || publish.Attempt != 1 {
 		t.Fatalf("stop=%+v publish=%+v id=%d: want the original stop and its first publish", stop, publish, publishID)
 	}
