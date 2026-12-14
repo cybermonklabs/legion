@@ -729,19 +729,21 @@ export async function expectOriginalTextDrop(
     new Set(added.filter((id) => typeof id === "string" && !known.has(id))).size,
     `${when}: the three dropped paragraphs carry new block ids of their own`
   ).toBe(3);
-  const expected = structuredClone(before.doc);
-  holderAt(expected).content?.splice(
+  const expected = structuredClone(before.doc) as unknown as ShapeNode;
+  let holder = expected;
+  for (const index of path) holder = holder.content?.[index] ?? {};
+  holder.content?.splice(
     at,
     0,
     {
       type: "paragraph",
       attrs: { blockId: added[0] },
-      content: [{ type: "text", text: "**First words**" }],
+      content: [{ type: "text", text: "**First words**" } as ShapeNode],
     },
     {
       type: "paragraph",
       attrs: { blockId: added[1] },
-      content: [{ type: "text", text: "*Second words*" }],
+      content: [{ type: "text", text: "*Second words*" } as ShapeNode],
     },
     { type: "paragraph", attrs: { blockId: added[2] } }
   );
@@ -3025,7 +3027,7 @@ export async function priorityScenario(
       const written = bothWriters({ ...active, markdown: server.description });
       // Restoring the pending preparation restores the pre-edit tight spacing too, whose unchanged
       // reading already takes a following child list into the HTML.
-      if (restored !== undefined && baseline !== undefined && fixture.child !== undefined) {
+      if (restored !== undefined && baseline !== undefined && "child" in fixture) {
         evidence.add("stored answer read as the unchanged pre-edit baseline", {
           attribution: "the unchanged pre-edit reading, not a repaired boundary",
           written,
