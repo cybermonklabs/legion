@@ -5,7 +5,7 @@ package workflow
 // which runs whichever task's step entered last: the ask again at a launch (askAgain), the ask
 // again at the reopen (askAtReopen), the ask of a merge forward (mergeForward), the word that an
 // ask was withdrawn (withdrawUnowed), the word that the merge landed (mergeForwardLanded), the
-// completion's fence (mergedForwardRefusalOf), the notice of a confirmed conflict of that pull
+// completion's fence (the workflow core's mergedForwardRefusal), the notice of a confirmed conflict of that pull
 // request (tellConfirmedConflict) and the word of a merge forward a wait on children dropped
 // (awaitChildren). An agent that works no open step still selects the task of its latest stored
 // run (agentTask). Each test stands on twoAgentTasks, where each role's row now names task a's

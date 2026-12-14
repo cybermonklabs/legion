@@ -446,6 +446,25 @@ func mergerReport() Report {
 }
 
 func sequences() []sequence {
+	// offLine is task a of LEG-7 at its implementing step under a plan whose later version took the
+	// tester's step 3 off the line, the tester's run of step 3 under the earlier version given and
+	// unreported; offLineFail is that run's fail, naming returnTo.
+	offLine := State{
+		Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner,
+		PullRequest: PullRequest{State: PullRequestOpen, Head: "h2"},
+		MovedAt:     100,
+		Tasks: []Task{{ID: "a", At: 1, State: TaskRunning, Line: []LineStep{
+			{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true},
+			{Phase: Reviewing, Role: Reviewer, Claim: cReviewer},
+		}}},
+		Runs: []Run{run(1, Implementer, cImplementer, 1), {Task: "a", Place: 3, Role: Tester, Claim: cTester, Entry: 1, Given: true, Phase: Testing}},
+	}
+	offLineFail := func(returnTo int64) Report {
+		return testerReport(func(r *Report) {
+			r.Key = fmt.Sprintf("tester-off-line-%d", returnTo)
+			r.Verdict, r.Summary, r.Body, r.ReturnTo = VerdictFail, "tests fail", failBody, returnTo
+		})
+	}
 	stale := testerReport(func(r *Report) { r.Commit = "h1" })
 	staleWords := "LEG-7 handed the tester phase testing again: this completion is of entry 1, which is 1 behind the entry 2 the phase is on, and this completion is at commit h1 while the pull request the record holds is at head h2; nothing was recorded. " + staleInstruction
 	const staleSubject = "LEG-7/a/3/tester/2"
@@ -859,6 +878,33 @@ func sequences() []sequence {
 			steps: []step{
 				{NewReport(200, returnAt(3)), spent(atTesting(), 1, returnAt(3)), []Effect{refuse(1, 409, "RETURN_REFUSED",
 					"returnTo is 3, and step 3 (tester) of task a of LEG-7 is not before step 3 (tester), the step that failed; send the fail again naming an earlier step, or without returnTo; this report moved nothing")}},
+			},
+		},
+		{
+			name: "a fail of a run whose step a later plan took off its task's line is read at the phase its start recorded: " +
+				"a returnTo names no step to return from, and the fail without one is recorded on the role's row of no step and moves nothing",
+			control: "rule 9 reads a run off its task's line at the phase the task stands in; or a role its task gives no place reads no entry; " +
+				"or the step record of a report of an ended run names the place of the role's row",
+			start: offLine,
+			steps: []step{
+				{NewReport(200, offLineFail(1)), spent(offLine, 1, offLineFail(1)), []Effect{refuse(1, 409, "RETURN_REFUSED",
+					"returnTo is 1, and task a of LEG-7 has no step that runs as testing now (its steps are implementer reviewer), so this fail names no step of the task to return to; send the fail again without returnTo; this report moved nothing")}},
+				{NewReport(300, offLineFail(0)), with(spent(offLine, 1, offLineFail(1)), func(s *State) {
+					s.Applied = []Applied{{Key: "tester-off-line-0", Report: failBody}, {Key: "tester-off-line-1", Report: failBody}}
+					s.Rows = []Row{{Task: "a", Role: Tester, Claim: cTester, Commit: "h2", Verdict: VerdictFail, Summary: "tests fail",
+						Record: "rec-test", Version: 1, Report: failBody, Session: "s-tester", Completed: 300}}
+					s.MovedAt = 300
+					s.LastEffect = 2
+				}), []Effect{{ID: 2, Kind: EffectReportStep, Step: StepRecord{Task: "a", Place: 3, Role: Tester, Claim: cTester, Entry: 1, Record: "rec-test"}}}},
+			},
+		},
+		{
+			name:    "a fail of a run whose place a later plan gave another role is read at the phase its start recorded, not at the place's new phase",
+			control: "rule 9 reads the phase of the run's place on the line before the phase its start recorded",
+			start:   with(offLine, func(s *State) { s.Runs[1].Place = 2 }),
+			steps: []step{
+				{NewReport(200, offLineFail(1)), spent(with(offLine, func(s *State) { s.Runs[1].Place = 2 }), 1, offLineFail(1)), []Effect{refuse(1, 409, "RETURN_REFUSED",
+					"returnTo is 1, and task a of LEG-7 has no step that runs as testing now (its steps are implementer reviewer), so this fail names no step of the task to return to; send the fail again without returnTo; this report moved nothing")}},
 			},
 		},
 		{

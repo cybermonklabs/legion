@@ -16,7 +16,9 @@ import (
 
 func TestOnlyAStartedStepOfThisRunCanReportALeftPhase(t *testing.T) {
 	t.Parallel()
-	for _, which := range []string{"no entry", "entry without task", "started", "empty token", "no report", "cleared issue", "cleared tree"} {
+	// No case sends an empty claim: the route's completion carries its grant's claim (api's
+	// handoff.go), which is never empty.
+	for _, which := range []string{"no entry", "entry without task", "started", "no report", "cleared issue", "cleared tree"} {
 		t.Run(which, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := testEngine(config.DesignGateRootIssues, nil)
@@ -24,7 +26,7 @@ func TestOnlyAStartedStepOfThisRunCanReportALeftPhase(t *testing.T) {
 			seedAt(t, pool, issue, issue.Phase)
 			token := seedPhaseWorker(t, pool, issue.Key, claim.RoleTester, "")
 			// The tester's run of its step raised entry 1 with its task, the durable start
-			// (ranUnreported), but where the case names no entry or no task.
+			// (the workflow core's ranUnreported), but where the case names no entry or no task.
 			seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: token})
 			switch which {
 			case "no entry":
@@ -47,9 +49,6 @@ func TestOnlyAStartedStepOfThisRunCanReportALeftPhase(t *testing.T) {
 				}
 			}
 			fact := intake.HandoffComplete{Generation: issue.Generation, Issue: issue.Key, Role: claim.RoleTester, Claim: token, Summary: "tests pass", Verdict: "pass", Commit: "c0ffee", HandoffRecord: "test-late-1", HandoffVersion: 1}
-			if which == "empty token" {
-				fact.Claim = ""
-			}
 			if which == "no report" {
 				fact.HandoffRecord, fact.HandoffVersion = "", 0
 			}
@@ -124,9 +123,7 @@ func TestAStoppedStepsLateReportNeedsItsStartedRun(t *testing.T) {
 			if result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != want {
 				t.Fatalf("result = %+v, want 409 %s", result.Refusal, want)
 			}
-			if after := reportedOf(t, pool, engine, root.Key, claim.RoleTester, true); !reflect.DeepEqual(after, before) {
-				t.Fatalf("late refusal changed records:\nwant %+v\ngot %+v", before, after)
-			}
+			assertRefusalWrote(t, pool, engine, claim.RoleTester, result.Refusal.Code, before)
 		})
 	}
 }

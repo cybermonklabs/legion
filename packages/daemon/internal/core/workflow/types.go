@@ -166,6 +166,7 @@ type Run struct {
 	MovedBack bool
 	Given     bool
 	Reviewed  string
+	Phase     Phase
 
 	ReviewType bool
 	BeforeWait bool

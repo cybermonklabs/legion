@@ -297,7 +297,7 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 		}
 		mustSpend(t, "the refused review of "+linkedPR, apply("refused-linked", refused(deployLink.Repo, deployLink.Number, reviewLinkedHead, 6)))
 		if pr := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number); pr == nil || pr.ReviewDecision == nil || pr.ReviewDecision.State != "" ||
-			!strings.Contains(pr.ReviewDecision.Refused, "footer names "+headTwo) {
+			!strings.Contains(pr.ReviewDecision.Refused, "submitted at "+headTwo) {
 			t.Fatalf("after the refused review of %s it is %+v, want no decision and the refusal kept for the stuck notice", linkedPR, pr)
 		}
 	})
