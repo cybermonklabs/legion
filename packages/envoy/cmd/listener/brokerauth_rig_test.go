@@ -55,7 +55,8 @@ type brokerRig struct {
 // is what a dev box and the dev stack run, so the session binding below is proved where it has
 // to hold rather than behind a bearer that already keeps strangers out. Its interest and session
 // registries, its Legion agent registry store and its spent-proof bucket take the time left to the
-// shared give-up (untilGiveUp), so no call a row needs answered ends at its production wait.
+// shared give-up (untilGiveUp), so no call a row needs answered ends at its production wait, and
+// its routes' and consumer calls' bounds are held (holdRouteBounds) for the same reason.
 func newBrokerRig(t *testing.T) *brokerRig {
 	t.Helper()
 	return newBrokerRigWith(t)
@@ -91,13 +92,13 @@ func newBrokerRigWith(t *testing.T, options ...bus.ConnectOption) *brokerRig {
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
-	deps := withRoleClaimDrain(t, &listenerDeps{
+	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{
 		client:       client,
 		registry:     registry,
 		sessions:     sessions,
 		consumers:    setupSessionConsumers(t, client),
 		legionAgents: newLegionAgentRegistry(agents),
-	})
+	}))
 
 	broker := ciphertokentest.NewStubBroker(t)
 	accountFile := filepath.Join(t.TempDir(), "account-token")

@@ -63,6 +63,14 @@ func newSessionConsumerRigWithConnections(t *testing.T, client *bus.Client, obse
 
 // newSessionConsumerRigOnHarness is newSessionConsumerRigWithConnections over harness, a delivery
 // harness its caller opened (newListenerDeliveryHarnessWith), and that harness's client.
+//
+// Its routes' bounds and its consumer calls' bounds are held (holdRouteBounds): a registration's
+// 3.5 s budget (sendRequestBudget) and each consumer call's bound would otherwise run on the
+// machine's clock, and the rows on this rig and the rigs built on it (the relay, edge, known-session
+// and sweep rigs) assert what the routes do, not how soon. A row that asserts one of those bounds
+// puts a clock of its own in rig.deps.clock and rig.deps.consumers.clock. On the machine's clock a
+// loaded runner once outlasted a registration's budget and failed a relay row
+// (TestTheSessionConsumerRigsRegistrationOutlastsAStallPastItsBudget).
 func newSessionConsumerRigOnHarness(t *testing.T, harness listenerDeliveryHarness, observerURL, deliveryURL string, observerOptions, deliveryOptions []bus.ConnectOption) *sessionConsumerRig {
 	t.Helper()
 	client := harness.client
@@ -84,10 +92,43 @@ func newSessionConsumerRigOnHarness(t *testing.T, harness listenerDeliveryHarnes
 	delivery.relay = &recordingRelay{}
 	// Registered after t.Cleanup(delivery.close) above, so it runs before that close.
 	awaitConsumerDeletesAtEnd(t, delivery)
-	deps := &listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions, consumers: delivery, delivery: &harness.config}
+	deps := holdRouteBounds(&listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions, consumers: delivery, delivery: &harness.config})
 	mux := http.NewServeMux()
 	registerV1Routes(mux, deps, "test-machine", harness.config.logger)
 	return &sessionConsumerRig{harness: harness, deps: deps, mux: mux, consumers: observer}
+}
+
+// A registration on the session-consumer rig that the machine stalls past its budget is answered
+// 200 and leaves the session its consumer, since the rig holds its routes' bounds
+// (newSessionConsumerRigOnHarness). On the machine's clock the stall is the 503 that failed
+// TestARegistrationResumesARelayPausedWhileTheSessionCouldNotAnswer in CI run 49245854189: a
+// loaded runner held a registration past the route's budget (sendRequestBudget) between its
+// consumer call and its row write. The stall falls in the same place (afterRegisterFilter), and
+// the budget is a tenth of a second, so the stall that outlasts it costs the row as little.
+func TestTheSessionConsumerRigsRegistrationOutlastsAStallPastItsBudget(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_rig_stalled_past_budget"
+	const budget = 100 * time.Millisecond
+	rig := newSessionConsumerRig(t)
+	rig.deps.registrationBudget = budget
+	stalls := 0
+	var once sync.Once
+	rig.deps.consumers.afterRegisterFilter = func() {
+		// The budget was armed when the route took the request, before this hook, so a stall of
+		// the whole budget ends past it on the machine's clock.
+		once.Do(func() {
+			stalls++
+			time.Sleep(budget)
+		})
+	}
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	rig.deps.consumers.afterRegisterFilter = nil
+	if stalls == 0 {
+		t.Fatal("the registration ran no stall after its consumer call, so this row stalled nothing past the budget")
+	}
+	if filters := rig.filters(t, sessionID); len(filters) == 0 {
+		t.Fatalf("the registration answered 200 and %s has a consumer with no filter", sessionID)
+	}
 }
 
 // subscribeAnswer is what a test reads of a registration's answer.
