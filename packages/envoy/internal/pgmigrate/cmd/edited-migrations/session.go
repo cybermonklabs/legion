@@ -534,6 +534,11 @@ func (s *session) triggerFunctions(owner string) ([]routine, error) {
 	return functions, err
 }
 
+func (s *session) settingReaders(name string) ([]routine, error) {
+	return s.routines(`p.pronamespace in (`+userNamespacesSQL+`) and pg_catalog.strpos(pg_catalog.lower(p.prosrc), $1) > 0
+		and not `+isExtensionMemberSQL("pg_proc", "p.oid"), name)
+}
+
 func (s *session) writtenTables() ([]object, error) {
 	return s.relations(`c.oid in (select relid from pg_catalog.pg_stat_xact_user_tables where n_tup_ins + n_tup_upd + n_tup_del > 0)`)
 }

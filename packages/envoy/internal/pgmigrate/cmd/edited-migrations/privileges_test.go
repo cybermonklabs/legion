@@ -393,6 +393,21 @@ func TestAnotherOwnersRunCodeResolvesAsAfterTheFile(t *testing.T) {
 			sql: `set lock_timeout = '5s';
 				insert into public.issues values (1);`},
 	})
+	judgeAsOwnersRole(t, []string{
+		"create table issues (id int); create table events (id int);",
+		"create function platform_sync() returns trigger language plpgsql as $$ begin delete from public.events where id = coalesce(nullif(pg_catalog.current_setting('dispatch.platform_pick', true), '')::int, 0); return new; end $$;",
+		"create trigger platform_sync after insert on issues for each row execute function platform_sync();",
+	}, records, []roleRow{
+		{name: "a custom setting that another owner's trigger reads", sentinels: "events",
+			sql: `select pg_catalog.set_config('dispatch.platform_pick', '41', false);
+				insert into public.issues values (1);`,
+			refusal: `the file may not change setting dispatch.platform_pick, which function platform_sync of owner "platform" reads`},
+		{name: "a custom setting of the owner's own, which a trigger function of its sets for its transaction", sentinels: "events",
+			sql: `create table public.issues_box (id int);
+				create function public.issues_mark() returns trigger language plpgsql as $$ begin perform pg_catalog.set_config('dispatch.issues_mark', 'on', true); return null; end $$;
+				create trigger issues_mark after insert on public.issues_box for each row execute function public.issues_mark();
+				insert into public.issues_box values (1);`},
+	})
 }
 
 // A deferred trigger runs at the commit of a transactional file, in the file's session: platform's

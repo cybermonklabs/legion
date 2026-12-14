@@ -112,6 +112,9 @@ type catalog interface {
 	// writtenTables reads the tables the file's transaction has written rows of so far, by any path
 	// (pg_stat_xact_user_tables).
 	writtenTables() ([]object, error)
+	// settingReaders reads the functions outside pg_catalog and every extension whose body names
+	// the custom setting name.
+	settingReaders(name string) ([]routine, error)
 	// stored reads what PostgreSQL may run for a statement that reads the relation o or, where
 	// written is set, writes it (storedRelation), as PostgreSQL deparses it under the session's
 	// search_path. A relation of pg_catalog, of information_schema or of an extension has none.
@@ -843,7 +846,7 @@ func (w *writeReader) nodeRule(node protoreflect.ProtoMessage, mode sqlMode) err
 		return w.call(n, mode)
 	case *pg.VariableSetStmt:
 		if mode != calledBody {
-			return settingChange(n)
+			return w.settingChange(n.Name, n.Kind == pg.VariableSetKind_VAR_RESET_ALL)
 		}
 	case *pg.TypeName:
 		return w.typeName(n)
@@ -913,8 +916,8 @@ func (w *writeReader) call(fn *pg.FuncCall, mode sqlMode) error {
 		if setting == nil {
 			return fmt.Errorf("the file may not call set_config with a setting name it does not hold as a constant")
 		}
-		if !changesNoResult(strings.ToLower(setting.GetSval())) {
-			return settingRefusal(setting.GetSval())
+		if err := w.settingChange(setting.GetSval(), false); err != nil {
+			return err
 		}
 	}
 	if w.lateBound && temporarySchema(name.Schema) {
@@ -941,22 +944,33 @@ func (w *writeReader) call(fn *pg.FuncCall, mode sqlMode) error {
 	return fmt.Errorf("unresolved SQL function %s", name)
 }
 
-// settingChange judges a SET or a RESET that the file runs, in a DO block too, or that a function it
-// creates or alters sets: a file may change only a setting that changes no result (changesNoResult),
-// since a body that runs in the file's session, another owner's trigger among them, would compute
-// under the file's value there and under the runner's after the file.
-func settingChange(n *pg.VariableSetStmt) error {
-	if n.Kind == pg.VariableSetKind_VAR_RESET_ALL {
-		return settingRefusal("all")
+// settingChange judges a change of the setting name (all for RESET ALL) that the file makes, by a
+// SET, a RESET or a set_config of its own, in a DO block, or in a function it creates or alters: a
+// body that runs in the file's session, another owner's trigger among them, would compute under the
+// file's value there and under the runner's after the file. A file may change a setting that
+// changes no result (changesNoResult), and a custom setting (a name with a dot) that no function of
+// another owner reads, as a trigger function of an owner marks its transaction for its own triggers.
+func (w *writeReader) settingChange(name string, all bool) error {
+	refusal := fmt.Errorf("the file may not change setting %s: a body that runs in the file's session, another owner's trigger among them, would compute under the file's value there and under the runner's after the file", name)
+	name = strings.ToLower(name)
+	switch {
+	case all:
+		return fmt.Errorf("the file may not reset every setting: a body that runs in the file's session, another owner's trigger among them, would compute under the file's values there and under the runner's after the file")
+	case changesNoResult(name):
+		return nil
+	case !strings.Contains(name, "."):
+		return refusal
 	}
-	if !changesNoResult(strings.ToLower(n.Name)) {
-		return settingRefusal(n.Name)
+	readers, err := w.catalog.settingReaders(name)
+	if err != nil {
+		return err
+	}
+	for _, reader := range readers {
+		if reader.owner != w.owner {
+			return fmt.Errorf("the file may not change setting %s, which function %s of owner %q reads: it would compute under the file's value in the file's session and under the runner's after the file", name, reader.name, reader.owner)
+		}
 	}
 	return nil
-}
-
-func settingRefusal(name string) error {
-	return fmt.Errorf("the file may not change setting %s: a body that runs in the file's session, another owner's trigger among them, would compute under the file's value there and under the runner's after the file", name)
 }
 
 func isBuiltin(name sqltree.FunctionName) bool {
