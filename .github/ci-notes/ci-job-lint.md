@@ -87,7 +87,7 @@ Neither the boundary step nor the quality report passes `--allow-parallel-runner
 The boundary step is a plain step after every pooled command is queued and before the worktree and report steps, as the report's build is: it runs while the pool works and ends before the report starts, running `prove` and then the lint.
 The pool holds no entry behind another (`.github/scripts/harness-pool.sh`), so a pooled step cannot enforce this order.
 
-On a pull request, the report starts later by the boundary step's duration.
+Where the report runs, it starts later by the boundary step's duration.
 The step took 63 to 86 seconds in main's merge-group runs 47610493585, 47610495976 and 47607816069.
 Those timings measure the boundary step only, not the quality report.
 A merge group runs no report, so there the boundary step only overlaps the pool.
@@ -129,14 +129,14 @@ Whether the lock is still what the compile command would write today is settled 
 The two commands are compared with each run of whitespace read as one space.
 uv indents the command it records in the lock's header with spaces of its own (`#    uv pip compile`), and requirements.in's comment indents it with others.
 
-The step runs in the lint job, which runs on every change (ci-ok's `always_run` class), so the check runs on every pull request and merge group, and no Bazel unit selects it.
+The step runs in the lint job, whose `ci.yaml` caller runs on every change (ci-ok's `always_run` class) and whose own `if:` skips a pull request, so the check runs on every merge group, manual run and scheduled run, and no Bazel unit selects it.
 On a change that touches neither file it costs two file reads.
 The harness `.github/scripts/check-azure-cli-lock.test.sh` holds each refusal, and its target `//.github/scripts:check_azure_cli_lock_test` runs in the test job's unit.
 It runs the check with every proxy and package index pointed at a closed port and with stand-ins for uv, pip, pip3, curl and wget first on `PATH`: none of them is called.
 
 ## The full-tree Gazelle check
 
-Lint runs `bazel run --config=ci //:gazelle -- -mode=diff` once, over every Go package, on both pull requests and merge groups.
+Lint runs `bazel run --config=ci //:gazelle -- -mode=diff` once, over every Go package, on merge groups, manual runs and scheduled runs; its job skips pull requests.
 It does not filter packages by the changed paths and does not write into the checkout.
 A difference or a failed Gazelle command fails lint and therefore ci-ok.
 The fix is `bazel run //:gazelle` from the repository root, followed by committing the BUILD.bazel files it writes.

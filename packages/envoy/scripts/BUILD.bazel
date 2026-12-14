@@ -98,6 +98,7 @@ harness_test(
     name = "build_dispatch_build_test",
     src = "build-dispatch-build.test.sh",
     data = [":files"],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the verdict test for callout-check.sh
