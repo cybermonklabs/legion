@@ -81,7 +81,7 @@ func init() {
 	registerR4Case(r4Case{
 		Name:  "outputs/held",
 		PRow:  "P06",
-		DRows: []string{"D36", "D38"},
+		DRows: []string{"D30", "D36", "D38"},
 		Run:   r4NativeCaseOutputsHeld,
 	})
 	registerR4Case(r4Case{
@@ -95,6 +95,12 @@ func init() {
 		PRow:  "P06",
 		DRows: []string{"D35"},
 		Run:   r4NativeCaseOutputsExpiryRole,
+	})
+	registerR4Case(r4Case{
+		Name:  "refusal/structured-exceptions",
+		PRow:  "P06",
+		DRows: []string{"D38"},
+		Run:   r4NativeCaseStructuredExceptions,
 	})
 }
 
@@ -178,11 +184,54 @@ func r4NativeScrapeMetricLine(t *testing.T, s *identifierRoleStack, prefix strin
 	return ""
 }
 
+type r4NativeOutputForm struct {
+	name      string
+	value     string
+	hasLoneCR bool
+}
+
+func r4NativeOutputForms(prefix, loneCR string) []r4NativeOutputForm {
+	return []r4NativeOutputForm{
+		{"lone-cr", loneCR, true},
+		{"ordinary", prefix + "ORDAA-clean-" + prefix + "ORDBB", false},
+		{"lf", prefix + "LFAA\n" + prefix + "LFBB", false},
+		{"crlf", prefix + "CLAA\r\n" + prefix + "CLBB", false},
+		{"mixed", prefix + "MXAA\r" + prefix + "MXMID\r\n" + prefix + "MXBB", true},
+		{"literal", prefix + `BSAA\r` + prefix + "BSBB", false},
+	}
+}
+
+func r4NativeLoneCRTokens(fieldID, value string) []identifierSideTokenPair {
+	for i := range len(value) {
+		if value[i] == '\r' && (i+1 >= len(value) || value[i+1] != '\n') {
+			lStart := i
+			for lStart > 0 && isR4TokenChar(value[lStart-1]) {
+				lStart--
+			}
+			rEnd := i + 1
+			for rEnd < len(value) && isR4TokenChar(value[rEnd]) {
+				rEnd++
+			}
+			left, right := value[lStart:i], value[i+1:rEnd]
+			if left != "" && right != "" {
+				return []identifierSideTokenPair{{FieldID: fieldID, Left: left, Right: right}}
+			}
+		}
+	}
+	return nil
+}
+
+func isR4TokenChar(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+}
+
 func r4NativeCaseNotRemovableAllRoutes(t *testing.T, h *identifierRefusalsHarness) {
 	const (
 		leftTok    = "NOTREMAA"
 		rightTok   = "NOTREMBB"
 		topicCR    = "notifications.dispatch.>." + leftTok + "\r" + rightTok
+		topicOrd   = "notifications.dispatch.>.NRORDAA-clean-NRORDBB"
+		topicMixed = "notifications.dispatch.>.NRMXAA\rNRMXMID\r\nNRMXBB"
 		topicLF    = "notifications.dispatch.>.NRLFAA\nNRLFBB"
 		topicCRLF  = "notifications.dispatch.>.NRCLAA\r\nNRCLBB"
 		topicLit   = `notifications.dispatch.>.NRBSAA\rNRBSBB`
@@ -228,6 +277,7 @@ func r4NativeCaseNotRemovableAllRoutes(t *testing.T, h *identifierRefusalsHarnes
 			path       string
 			key        string
 			storedBody []byte
+			topic      string
 			hasLoneCR  bool
 		}
 		runStoredReplay := func(t *testing.T, seederRole string, seederInput identifierRoleInput) {
@@ -248,6 +298,8 @@ func r4NativeCaseNotRemovableAllRoutes(t *testing.T, h *identifierRefusalsHarnes
 				hasLoneCR bool
 			}{
 				{"lone-cr", topicCR, true},
+				{"ordinary", topicOrd, false},
+				{"mixed", topicMixed, true},
 				{"lf", topicLF, false},
 				{"crlf", topicCRLF, false},
 				{"literal", topicLit, false},
@@ -298,6 +350,7 @@ func r4NativeCaseNotRemovableAllRoutes(t *testing.T, h *identifierRefusalsHarnes
 							path:       rt.path,
 							key:        idem,
 							storedBody: bytes.Clone(ans.body),
+							topic:      tc.topic,
 							hasLoneCR:  tc.hasLoneCR,
 						})
 					}
@@ -348,12 +401,12 @@ func r4NativeCaseNotRemovableAllRoutes(t *testing.T, h *identifierRefusalsHarnes
 							t.Errorf("H replay %s/%s did not replace lone-CR topic with LoneCRWords", sk.label, repPref.label)
 						}
 						_, storedErr := r4NativeJSONErrorField(t, sk.storedBody)
-						wantErr := strings.ReplaceAll(storedErr, topicCR, r4NativeLoneCRWords)
+						wantErr := strings.ReplaceAll(storedErr, sk.topic, r4NativeLoneCRWords)
 						if errMsg != wantErr {
 							t.Errorf("H replay %s/%s error differs from stored answer with only topic replaced", sk.label, repPref.label)
 						}
 						r4NativeAssertNoLeakOnH(t, "r4/refusal/not-removable/replay/"+sk.label+"/"+repPref.label, ans.body, ans.header, logs,
-							[]identifierSideTokenPair{{FieldID: "topic", Left: leftTok, Right: rightTok}}, nil)
+							r4NativeLoneCRTokens("topic", sk.topic), nil)
 					} else if !bytes.Equal(ans.body, sk.storedBody) {
 						t.Errorf("H replay control %s/%s altered stored non-lone-CR body bytes", sk.label, repPref.label)
 					}
@@ -383,6 +436,8 @@ func r4NativeCaseNotRemovableAllRoutes(t *testing.T, h *identifierRefusalsHarnes
 		hasLoneCR bool
 	}{
 		{"lone-cr", topicCR, true},
+		{"ordinary", topicOrd, false},
+		{"mixed", topicMixed, true},
 		{"lf", topicLF, false},
 		{"crlf", topicCRLF, false},
 		{"literal", topicLit, false},
@@ -462,8 +517,8 @@ func r4NativeCaseNotRemovableAllRoutes(t *testing.T, h *identifierRefusalsHarnes
 					if !strings.Contains(hErr, r4NativeLoneCRWords) {
 						t.Errorf("H %s/%s did not replace topic with LoneCRWords", tc.name, rt.name)
 					}
-					r4NativeAssertNoLeakOnH(t, "r4/refusal/not-removable/fresh/"+rt.name, hAns.body, hAns.header, hLogs,
-						[]identifierSideTokenPair{{FieldID: "topic", Left: leftTok, Right: rightTok}}, nil)
+					r4NativeAssertNoLeakOnH(t, "r4/refusal/not-removable/fresh/"+tc.name+"/"+rt.name, hAns.body, hAns.header, hLogs,
+						r4NativeLoneCRTokens("topic", tc.topic), nil)
 				}
 				if rt.keyed {
 					beforeKey := r4NativeRequestKeyDigest(t, head, idem)
@@ -486,8 +541,8 @@ func r4NativeCaseNotRemovableAllRoutes(t *testing.T, h *identifierRefusalsHarnes
 							t.Errorf("H fresh replay %s/%s/%s body differed from first stored H answer", tc.name, rt.name, pref.label)
 						}
 						if tc.hasLoneCR {
-							r4NativeAssertNoLeakOnH(t, "r4/refusal/not-removable/fresh-replay/"+rt.name+"/"+pref.label, repAns.body, repAns.header, repLogs,
-								[]identifierSideTokenPair{{FieldID: "topic", Left: leftTok, Right: rightTok}}, nil)
+							r4NativeAssertNoLeakOnH(t, "r4/refusal/not-removable/fresh-replay/"+tc.name+"/"+rt.name+"/"+pref.label, repAns.body, repAns.header, repLogs,
+								r4NativeLoneCRTokens("topic", tc.topic), nil)
 						}
 					}
 					if afterKey := r4NativeRequestKeyDigest(t, head, idem); afterKey != beforeKey {
@@ -562,6 +617,7 @@ func r4NativeCaseClaimHolderIDAllRoutes(t *testing.T, h *identifierRefusalsHarne
 		}
 	}
 
+	var raceObserved identifierObservedAnswer
 	runContendedRace := func(t *testing.T, eph *r4NativeEphemeralStack, issueKey, finalHolder, finalOrigin, idem, pref string) (httpAnswer, []string) {
 		t.Helper()
 		if _, err := eph.Stack.Pool.Exec(context.Background(),
@@ -598,16 +654,17 @@ func r4NativeCaseClaimHolderIDAllRoutes(t *testing.T, h *identifierRefusalsHarne
 		}
 		type result struct {
 			ans  httpAnswer
+			obs  identifierObservedAnswer
 			logs []string
 		}
 		done := make(chan result, 1)
 		go func() {
-			ans, _, logs := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+			ans, obs, logs := r4NativeSendObserved(t, eph.Stack, identifierBuiltRequest{
 				Method: http.MethodPut, Path: "/api/v2/issues/" + issueKey + "/claim", Body: string(reqBody),
 				Headers: hdr, Credential: credSharedAgent, IdempotencyKey: idem,
 				UserAgent: h.nextUserAgent("d25-contend-" + eph.Stack.Role + "-" + idem),
 			})
-			done <- result{ans: ans, logs: logs}
+			done <- result{ans: ans, obs: obs, logs: logs}
 		}()
 
 		select {
@@ -630,6 +687,7 @@ func r4NativeCaseClaimHolderIDAllRoutes(t *testing.T, h *identifierRefusalsHarne
 		close(g2Out)
 
 		res := <-done
+		raceObserved = res.obs
 		if res.ans.status != http.StatusConflict {
 			t.Fatalf("%s contended race (%s) status=%d, want 409 CLAIM_CONTENDED", eph.Stack.Role, idem, res.ans.status)
 		}
@@ -637,7 +695,7 @@ func r4NativeCaseClaimHolderIDAllRoutes(t *testing.T, h *identifierRefusalsHarne
 	}
 
 	t.Run("fresh-and-unreachable", func(t *testing.T) {
-		runFresh := func(role string, input identifierRoleInput) (httpAnswer, []string) {
+		runFresh := func(role string, input identifierRoleInput) (httpAnswer, []string, r4Observation) {
 			eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
 				Role:  role + "-d25-fresh",
 				Input: input,
@@ -647,29 +705,95 @@ func r4NativeCaseClaimHolderIDAllRoutes(t *testing.T, h *identifierRefusalsHarne
 			for _, id := range []string{holderOne, holderTwo, contender} {
 				r4NativeRegisterSession(t, eph.Stack, id, map[string]any{"title": id})
 			}
-			issueKey := r4NativeCreateIssue(t, eph.Stack, "D25 fresh "+role)
-			return runContendedRace(t, eph, issueKey, holderCR, originCR, "r4-d25-fresh-key", "")
+			issueKey := r4NativeCreateIssue(t, eph.Stack, "D25 fresh")
+			ans, logs := runContendedRace(t, eph, issueKey, holderCR, originCR, "r4-d25-fresh-key", "")
+			var storedResponse []byte
+			var keyJSON []byte
+			if err := eph.Stack.Pool.QueryRow(context.Background(), `
+				SELECT response, to_jsonb(k) || jsonb_build_object('response', convert_from(response, 'UTF8')::jsonb)
+				FROM request_keys k WHERE idempotency_key = 'r4-d25-fresh-key'
+			`).Scan(&storedResponse, &keyJSON); err != nil {
+				t.Fatalf("%s read native fresh contention key: %v", role, err)
+			}
+			if !bytes.Equal(storedResponse, ans.body) {
+				t.Errorf("%s fresh contention stored response bytes differ from native answer", role)
+			}
+			keyRow := map[string]any{}
+			if err := json.Unmarshal(keyJSON, &keyRow); err != nil {
+				t.Fatalf("%s decode fresh contention key row: %v", role, err)
+			}
+			var claimJSON []byte
+			if err := eph.Stack.Pool.QueryRow(context.Background(), `
+				SELECT jsonb_build_object('key', key, 'claimed_by', claimed_by, 'claimed_at', claimed_at)
+				FROM issues WHERE key = $1`, issueKey).Scan(&claimJSON); err != nil {
+				t.Fatalf("%s read native fresh contention claim: %v", role, err)
+			}
+			claimRow := map[string]any{}
+			if err := json.Unmarshal(claimJSON, &claimRow); err != nil {
+				t.Fatalf("%s decode fresh contention claim: %v", role, err)
+			}
+			return ans, logs, r4Observation{
+				Role:    role,
+				Answers: map[string]identifierObservedAnswer{"fresh": raceObserved},
+				Tables: map[string][]r4TableRow{
+					"request_keys": {{Key: "key=fresh", Columns: keyRow}},
+					"issues":       {{Key: "issue=fresh", Columns: claimRow}},
+				},
+				Window: raceObserved.Window,
+			}
 		}
 		var bAns httpAnswer
+		var wObs, bObs r4Observation
 		if h.Inputs.Mode == idRefModeComplete {
-			bAns, _ = runFresh("B", h.Inputs.Base)
+			_, _, wObs = runFresh("W", h.Inputs.Warning)
+			bAns, _, bObs = runFresh("B", h.Inputs.Base)
 		}
-		hAns, hLogs := runFresh("H", h.Inputs.Head)
+		hAns, hLogs, hObs := runFresh("H", h.Inputs.Head)
 		code, hErr := r4NativeJSONErrorField(t, hAns.body)
 		if code != "CLAIM_CONTENDED" || !strings.Contains(hErr, r4NativeLoneCRWords) {
 			t.Errorf("H fresh CLAIM_CONTENDED code=%q did not replace holder ID with LoneCRWords", code)
 		}
 		if h.Inputs.Mode == idRefModeComplete {
 			_, bErr := r4NativeJSONErrorField(t, bAns.body)
-			if hErr != strings.ReplaceAll(bErr, holderCR, r4NativeLoneCRWords) {
+			if hErr != strings.ReplaceAll(strings.ReplaceAll(bErr, holderCR, r4NativeLoneCRWords), originCR, r4NativeLoneCRLineFeeds(originCR)) {
 				t.Errorf("H fresh CLAIM_CONTENDED error differs from B with only holder replaced")
 			}
+			errorView := func(lv, rv any) error {
+				l, lok := lv.(string)
+				r, rok := rv.(string)
+				want := strings.ReplaceAll(strings.ReplaceAll(l, holderCR, r4NativeLoneCRWords), originCR, r4NativeLoneCRLineFeeds(originCR))
+				if !lok || !rok || l == want || r != want {
+					return fmt.Errorf("fresh contention diagnostic differs outside its holder-ID and title components")
+				}
+				return nil
+			}
+			config := func(protect bool) r4ComparisonConfig {
+				fresh := identifierComparisonConfig{
+					TimestampPaths: map[string]identifierTimestampBinding{"$.claim.at": {SourceColumn: "issues.claimed_at"}},
+				}
+				cfg := r4ComparisonConfig{
+					TableTimestamps: map[string]identifierTimestampBinding{
+						"request_keys.created_at":        {SourceColumn: "request_keys.created_at"},
+						"request_keys.response.claim.at": {SourceColumn: "issues.claimed_at"},
+						"issues.claimed_at":              {SourceColumn: "issues.claimed_at"},
+					},
+				}
+				if protect {
+					fresh.R4Permissions = []identifierR4Permission{{RuleID: "D25", Path: "$.error", Check: errorView}}
+					cfg.TablePermissions = []r4TablePermission{{
+						RuleID: "D25", Location: r4TableLocation("request_keys", "key=fresh", "response.error"), Check: errorView,
+					}}
+				}
+				cfg.AnswerConfigs = map[string]identifierComparisonConfig{"fresh": fresh}
+				return cfg
+			}
+			r4NativeAssertCompareTriple(t, "r4/refusal/claim-holder-id/fresh", &wObs, bObs, hObs, config(false), config(true))
 		}
 		r4NativeAssertNoLeakOnH(t, "r4/refusal/claim-holder-id/fresh", hAns.body, hAns.header, hLogs,
 			[]identifierSideTokenPair{{FieldID: "holder_session_id", Left: leftTok, Right: rightTok}},
 			[]identifierStructuredException{{JSONPath: "$.claim.actor.id", CallerReadSHA: sha256HexString(holderCR)}})
 
-		// Unreachable-listener 503 on all 4 claim routes (also executes in production mode; closes G02).
+		// A transport outage must not be mistaken for the nil-Envoy API-host branch.
 		noEnvoyDB := storetest.Empty(t)
 		hNoEnvoy := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
 			Role:        "H-d25-unreach-prod",
@@ -737,6 +861,8 @@ func r4NativeCaseClaimHolderIDAllRoutes(t *testing.T, h *identifierRefusalsHarne
 		}{
 			{"cr-nopref", holderCR, originCR, "", true},
 			{"cr-pref", holderCR, originCR, r4NativePreferRecip, true},
+			{"ordinary", "CLMORDAA-clean-CLMORDBB", "", "", false},
+			{"mixed", "CLMMXAA\rCLMMXMID\r\nCLMMXBB", "", "", true},
 			{"lf", "CLMLFAA\nCLMLFBB", "", "", false},
 			{"crlf", "CLMCLAA\r\nCLMCLBB", "", "", false},
 			{"literal", `CLMBSAA\rCLMBSBB`, "", "", false},
@@ -796,8 +922,8 @@ func r4NativeCaseClaimHolderIDAllRoutes(t *testing.T, h *identifierRefusalsHarne
 						t.Errorf("H replay %s/%s error did not match stored answer with only holder replaced", sc.name, pref.label)
 					}
 					r4NativeAssertNoLeakOnH(t, "r4/refusal/claim-holder-id/replay/"+sc.name+"/"+pref.label, ans.body, ans.header, logs,
-						[]identifierSideTokenPair{{FieldID: "holder_session_id", Left: leftTok, Right: rightTok}},
-						[]identifierStructuredException{{JSONPath: "$.claim.actor.id", CallerReadSHA: sha256HexString(holderCR)}})
+						r4NativeLoneCRTokens("holder_session_id", sc.holder),
+						[]identifierStructuredException{{JSONPath: "$.claim.actor.id", CallerReadSHA: sha256HexString(sc.holder)}})
 				} else if !bytes.Equal(ans.body, sc.storedBody) {
 					t.Errorf("H replay control %s/%s altered stored non-lone-CR body bytes", sc.name, pref.label)
 				}
@@ -813,62 +939,61 @@ func r4NativeCaseClaimHolderIDAllRoutes(t *testing.T, h *identifierRefusalsHarne
 
 func r4NativeCaseOutputsNoRoute(t *testing.T, h *identifierRefusalsHarness) {
 	head := h.ensureHeadStack(t)
-	var base *identifierRoleStack
+	var base, warn *identifierRoleStack
 	if h.Inputs.Mode == idRefModeComplete {
+		warn = r4NativeEnsureWarningStack(t, h)
 		base = h.ensureBaseStack(t)
 	}
-
-	const (
-		leftTok = "NOROUTEAA"
-		rightTk = "NOROUTEBB"
-		badPath = "/api/v1/nonexistent/" + leftTok + "%0D" + rightTk
-		rawPath = "/api/v1/nonexistent/" + leftTok + "\r" + rightTk
-	)
-	var bObs identifierObservedAnswer
-	if base != nil {
-		var bAns httpAnswer
-		bAns, bObs, _ = r4NativeSendObserved(t, base, identifierBuiltRequest{
-			Method: http.MethodGet, Path: badPath, Credential: credPersonalPerson,
-			UserAgent: h.nextUserAgent("d13-noroute-b"),
-		})
-		if bAns.status != http.StatusNotFound {
-			t.Fatalf("B no-route status=%d, want 404", bAns.status)
-		}
-	}
-
-	hAns, hObs, hLogs := r4NativeSendObserved(t, head, identifierBuiltRequest{
-		Method: http.MethodGet, Path: badPath, Credential: credPersonalPerson,
-		UserAgent: h.nextUserAgent("d13-noroute-h"),
-	})
-	if hAns.status != http.StatusNotFound {
-		t.Fatalf("H no-route status=%d, want 404", hAns.status)
-	}
-	_, errMsg := r4NativeJSONErrorField(t, hAns.body)
-	want := "no route for GET " + r4NativeLoneCRPathWords
-	if errMsg != want {
-		t.Errorf("H no-route error=%q, want %q", errMsg, want)
-	}
-	if base != nil {
-		r4NativeAssertCompareTriple(t, "r4/outputs/no-route", nil,
-			r4Observation{Role: "B", Answers: map[string]identifierObservedAnswer{"no_route": bObs}},
-			r4Observation{Role: "H", Answers: map[string]identifierObservedAnswer{"no_route": hObs}},
-			r4ComparisonConfig{},
-			r4ComparisonConfig{
-				AnswerConfigs: map[string]identifierComparisonConfig{
+	for _, form := range r4NativeOutputForms("NRCTRL", "NOROUTEAA\rNOROUTEBB") {
+		t.Run(form.name, func(t *testing.T) {
+			rawPath := "/api/v1/nonexistent/" + form.value
+			req := identifierBuiltRequest{
+				Method: http.MethodGet, Path: "/api/v1/nonexistent/" + url.PathEscape(form.value),
+				Credential: credPersonalPerson, UserAgent: "r4-d13-no-route-" + form.name,
+			}
+			observe := func(s *identifierRoleStack) (httpAnswer, r4Observation, []string) {
+				ans, obs, logs := r4NativeSendObserved(t, s, req)
+				if ans.status != http.StatusNotFound {
+					t.Fatalf("%s no-route status=%d, want 404", s.Role, ans.status)
+				}
+				return ans, r4Observation{Role: s.Role, Answers: map[string]identifierObservedAnswer{"no_route": obs}}, logs
+			}
+			var wObs, bObs r4Observation
+			if base != nil {
+				_, wObs, _ = observe(warn)
+				_, bObs, _ = observe(base)
+			}
+			hAns, hObs, hLogs := observe(head)
+			_, errMsg := r4NativeJSONErrorField(t, hAns.body)
+			want := "no route for GET " + rawPath
+			var cfg r4ComparisonConfig
+			if form.hasLoneCR {
+				want = "no route for GET " + r4NativeLoneCRPathWords
+				cfg.AnswerConfigs = map[string]identifierComparisonConfig{
 					"no_route": {R4Permissions: []identifierR4Permission{
 						r4NativeAnySlotPerm("D13", "$.error", rawPath, r4NativeLoneCRPathWords),
 					}},
-				},
-			})
+				}
+			}
+			if errMsg != want {
+				t.Errorf("H no-route/%s error mismatch: got_sha=%s want_sha=%s", form.name, sha256HexString(errMsg), sha256HexString(want))
+			}
+			if base != nil {
+				r4NativeAssertCompareTriple(t, "r4/outputs/no-route/"+form.name, &wObs, bObs, hObs, r4ComparisonConfig{}, cfg)
+			}
+			if form.hasLoneCR {
+				r4NativeAssertNoLeakOnH(t, "r4/outputs/no-route/"+form.name, hAns.body, hAns.header, hLogs,
+					r4NativeLoneCRTokens("path", form.value), nil)
+			}
+		})
 	}
-	r4NativeAssertNoLeakOnH(t, "r4/outputs/no-route", hAns.body, hAns.header, hLogs,
-		[]identifierSideTokenPair{{FieldID: "path", Left: leftTok, Right: rightTk}}, nil)
 }
 
 func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness) {
 	head := h.ensureHeadStack(t)
-	var base *identifierRoleStack
+	var base, warn *identifierRoleStack
 	if h.Inputs.Mode == idRefModeComplete {
+		warn = r4NativeEnsureWarningStack(t, h)
 		base = h.ensureBaseStack(t)
 	}
 
@@ -890,8 +1015,9 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 	}
 
 	hAsk := createAsk(head)
-	var bAsk string
+	var bAsk, wAsk string
 	if base != nil {
+		wAsk = createAsk(warn)
 		bAsk = createAsk(base)
 	}
 
@@ -916,15 +1042,25 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 		[]identifierSideTokenPair{{FieldID: "session_id", Left: leftTok, Right: rightTk}}, nil)
 
 	if base != nil {
+		_, wRefObs, _ := r4NativeSendObserved(t, warn, identifierBuiltRequest{
+			Method: http.MethodPut, Path: "/api/v1/asks/" + wAsk + "/followers/" + url.PathEscape(badSess),
+			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d08-foll-w"),
+		})
+		wObs := r4Observation{Role: "W", Answers: map[string]identifierObservedAnswer{"foll": wRefObs}}
 		_, bRefObs, _ := r4NativeSendObserved(t, base, identifierBuiltRequest{
 			Method: http.MethodPut, Path: "/api/v1/asks/" + bAsk + "/followers/" + url.PathEscape(badSess),
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d08-foll-b"),
 		})
-		r4NativeAssertCompareTriple(t, "r4/outputs/successor-link/lone-cr", nil,
+		wbBinder := newIdentifierIDBinder()
+		_ = wbBinder.BindPair(wAsk, bAsk, "asks.id")
+		bhBinder := newIdentifierIDBinder()
+		_ = bhBinder.BindPair(bAsk, hAsk, "asks.id")
+		r4NativeAssertCompareTriple(t, "r4/outputs/successor-link/lone-cr", &wObs,
 			r4Observation{Role: "B", Answers: map[string]identifierObservedAnswer{"foll": bRefObs}},
 			r4Observation{Role: "H", Answers: map[string]identifierObservedAnswer{"foll": hRefObs}},
-			r4ComparisonConfig{},
+			r4ComparisonConfig{IDBinder: wbBinder},
 			r4ComparisonConfig{
+				IDBinder: bhBinder,
 				Permitted: []r4PermittedTransform{
 					{RuleID: "D08", Location: r4HeaderLocation("foll", "Link"), Kind: r4TransformUnfilledSuccessorLink, Expected: wantUnfilled},
 				},
@@ -939,176 +1075,222 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 		{"literal-backslash-r", `SUCLITAA\rSUCLITBB`},
 		{"lf", "SUCLFAA\nSUCLFBB"},
 		{"crlf", "SUCCLAA\r\nSUCCLBB"},
+		{"mixed", "SUCMXAA\rSUCMXMID\r\nSUCMXBB"},
 	}
 	for _, tc := range controls {
 		t.Run("control/"+tc.name, func(t *testing.T) {
 			esc := url.PathEscape(tc.sess)
-			hAns, _, _ := head.sendBuilt(t, identifierBuiltRequest{
+			hAns, hObs, hLogs := r4NativeSendObserved(t, head, identifierBuiltRequest{
 				Method: http.MethodPut, Path: "/api/v1/asks/" + hAsk + "/followers/" + esc,
 				Credential: credPersonCookie, UserAgent: h.nextUserAgent("d08-ctrl-h-" + tc.name),
 			})
-			wantFilledH := fmt.Sprintf(`</api/v2/asks/%s/followers/%s>; rel="successor-version"`, hAsk, esc)
-			if got := hAns.header.Get("Link"); got != wantFilledH {
-				t.Errorf("H control %s Link=%q, want %q", tc.name, got, wantFilledH)
+			hasCR := r4NativeHoldsLoneCR(tc.sess)
+			wantLinkH := fmt.Sprintf(`</api/v2/asks/%s/followers/%s>; rel="successor-version"`, hAsk, esc)
+			if hasCR {
+				wantLinkH = wantUnfilled
+				if hAns.status != http.StatusBadRequest {
+					t.Errorf("H control %s status=%d, want 400", tc.name, hAns.status)
+				}
+				r4NativeAssertNoLeakOnH(t, "r4/outputs/successor-link/control/"+tc.name, hAns.body, hAns.header, hLogs,
+					r4NativeLoneCRTokens("session_id", tc.sess), nil)
+			}
+			if got := hAns.header.Get("Link"); got != wantLinkH {
+				t.Errorf("H control %s Link=%q, want %q", tc.name, got, wantLinkH)
 			}
 			if base != nil {
-				bAns, _, _ := base.sendBuilt(t, identifierBuiltRequest{
+				wAns, wObs, _ := r4NativeSendObserved(t, warn, identifierBuiltRequest{
+					Method: http.MethodPut, Path: "/api/v1/asks/" + wAsk + "/followers/" + esc,
+					Credential: credPersonCookie, UserAgent: h.nextUserAgent("d08-ctrl-w-" + tc.name),
+				})
+				bAns, bObs, _ := r4NativeSendObserved(t, base, identifierBuiltRequest{
 					Method: http.MethodPut, Path: "/api/v1/asks/" + bAsk + "/followers/" + esc,
 					Credential: credPersonCookie, UserAgent: h.nextUserAgent("d08-ctrl-b-" + tc.name),
 				})
-				if hAns.status != bAns.status {
-					t.Errorf("H control %s status=%d differs from B=%d", tc.name, hAns.status, bAns.status)
+				wantFilledW := fmt.Sprintf(`</api/v2/asks/%s/followers/%s>; rel="successor-version"`, wAsk, esc)
+				if wAns.header.Get("Link") != wantFilledW {
+					t.Errorf("W control %s Link=%q, want %q", tc.name, wAns.header.Get("Link"), wantFilledW)
 				}
 				wantFilledB := fmt.Sprintf(`</api/v2/asks/%s/followers/%s>; rel="successor-version"`, bAsk, esc)
 				if bAns.header.Get("Link") != wantFilledB {
 					t.Errorf("B control %s Link=%q, want %q", tc.name, bAns.header.Get("Link"), wantFilledB)
 				}
-				if !bytes.Equal(bytes.ReplaceAll(hAns.body, []byte(hAsk), []byte("<ask>")), bytes.ReplaceAll(bAns.body, []byte(bAsk), []byte("<ask>"))) {
-					t.Errorf("H control %s body differed from B", tc.name)
+				wbBinder := newIdentifierIDBinder()
+				_ = wbBinder.BindPair(wAsk, bAsk, "asks.id")
+				bhBinder := newIdentifierIDBinder()
+				_ = bhBinder.BindPair(bAsk, hAsk, "asks.id")
+				var perms []r4PermittedTransform
+				if hasCR {
+					perms = []r4PermittedTransform{
+						{RuleID: "D08", Location: r4HeaderLocation("foll", "Link"), Kind: r4TransformUnfilledSuccessorLink, Expected: wantUnfilled},
+					}
 				}
+				wWrap := r4Observation{Role: "W", Answers: map[string]identifierObservedAnswer{"foll": wObs}}
+				r4NativeAssertCompareTriple(t, "r4/outputs/successor-link/control/"+tc.name, &wWrap,
+					r4Observation{Role: "B", Answers: map[string]identifierObservedAnswer{"foll": bObs}},
+					r4Observation{Role: "H", Answers: map[string]identifierObservedAnswer{"foll": hObs}},
+					r4ComparisonConfig{IDBinder: wbBinder},
+					r4ComparisonConfig{IDBinder: bhBinder, Permitted: perms})
 			}
 		})
 	}
 }
 
 func r4NativeCaseOutputsAccessLog(t *testing.T, h *identifierRefusalsHarness) {
-	const (
-		leftTok  = "ACCLOGAA"
-		rightTok = "ACCLOGBB"
-		badName  = leftTok + "\r" + rightTok + ".md"
-		unmLeft  = "ACCUNMAA"
-		unmRight = "ACCUNMBB"
-	)
-
-	type accObs struct {
-		matchedAns    httpAnswer
-		matchedLine   parsedAccessLine
-		unmatchedLine parsedAccessLine
-		matchedLogs   []string
-		unmatchedLogs []string
-		obs           r4Observation
-	}
-
-	probe := func(t *testing.T, role string, input identifierRoleInput) accObs {
-		t.Helper()
-		eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
-			Role:  role + "-d13",
-			Input: input,
-			Rig:   h.Rig,
-		})
-		defer eph.stop(t)
-
-		issueKey := r4NativeCreateIssue(t, eph.Stack, "D13 accesslog "+role)
-		uploadBody, _ := json.Marshal(map[string]any{
-			"name":    "d13-seed-clean.md",
-			"content": "# Legacy doc\n",
-			"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
-		})
-		upAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
-			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/artifacts", Body: string(uploadBody),
-			Credential: credPersonalPerson, UserAgent: h.nextUserAgent("d13-upload-" + role),
-		})
-		if upAns.status != http.StatusCreated {
-			t.Fatalf("%s seed document status=%d", role, upAns.status)
-		}
-		// Rewrite stored artifact name/slug in place so matched lone-CR access log runs on both B and H (and in production mode without W).
-		if _, err := eph.Stack.Pool.Exec(context.Background(),
-			`UPDATE artifacts SET name = $1, slug = $1 WHERE issue_key = $2 AND name = 'd13-seed-clean.md'`,
-			badName, issueKey); err != nil {
-			t.Fatalf("%s rewrite artifact name to lone-CR: %v", role, err)
-		}
-
-		start := time.Now().UTC()
-		uaMatched := "r4-d13-matched-ua"
-		matchedAns, _, matchedLogs := eph.Stack.sendBuilt(t, identifierBuiltRequest{
-			Method: http.MethodGet, Path: "/api/v1/issues/" + issueKey + "/artifacts/" + url.PathEscape(badName),
-			Credential: credPersonalPerson, UserAgent: uaMatched,
-		})
-		matched := r4NativeFindAccessLine(t, matchedLogs, uaMatched)
-		if matched.Bytes != len(matchedAns.body) {
-			t.Errorf("%s matched access log bytes=%d, want exact response length %d", role, matched.Bytes, len(matchedAns.body))
-		}
-
-		uaUnmatched := "r4-d13-unmatched-ua"
-		_, _, unmLogs := eph.Stack.sendBuilt(t, identifierBuiltRequest{
-			Method: http.MethodGet, Path: "/api/v1/no-such-route/" + unmLeft + "%0D" + unmRight,
-			Credential: credPersonalPerson, UserAgent: uaUnmatched,
-		})
-		unmatched := r4NativeFindAccessLine(t, unmLogs, uaUnmatched)
-
-		toEntry := func(al parsedAccessLine, includeBytes bool) r4LogEntry {
-			attrs := map[string]any{
-				"method":      al.Method,
-				"route":       al.Route,
-				"path":        al.Path,
-				"status":      strconv.Itoa(al.Status),
-				"caller_kind": al.CallerKind,
-				"caller":      al.Caller,
-				"host":        al.Host,
-				"user_agent":  al.UserAgent,
+	for _, form := range r4NativeOutputForms("ACCCTRL", "ACCLOGAA\rACCLOGBB") {
+		t.Run(form.name, func(t *testing.T) {
+			type accessObservation struct {
+				obs      r4Observation
+				logs     []string
+				windows  map[string]identifierTimeWindow
+				expected map[string]map[string]string
 			}
-			if includeBytes {
-				attrs["bytes"] = strconv.Itoa(al.Bytes)
-			}
-			return r4LogEntry{Attrs: attrs}
-		}
-
-		return accObs{
-			matchedAns:    matchedAns,
-			matchedLine:   matched,
-			unmatchedLine: unmatched,
-			matchedLogs:   matchedLogs,
-			unmatchedLogs: unmLogs,
-			obs: r4Observation{
-				Role: role,
-				Logs: map[string][]r4LogEntry{
-					"matched":   {toEntry(matched, true)},
-					"unmatched": {toEntry(unmatched, false)},
-				},
-				Window: identifierTimeWindow{Start: start, End: time.Now().UTC()},
-			},
-		}
-	}
-
-	var bOut accObs
-	if h.Inputs.Mode == idRefModeComplete {
-		bOut = probe(t, "B", h.Inputs.Base)
-	}
-	hOut := probe(t, "H", h.Inputs.Head)
-
-	if hOut.matchedLine.Path != hOut.matchedLine.Route {
-		t.Errorf("H matched lone-CR access log path=%q, want mounted route pattern %q", hOut.matchedLine.Path, hOut.matchedLine.Route)
-	}
-	if hOut.unmatchedLine.Path != "-" {
-		t.Errorf("H unmatched lone-CR access log path=%q, want \"-\"", hOut.unmatchedLine.Path)
-	}
-	if h.Inputs.Mode == idRefModeComplete {
-		r4NativeAssertCompareTriple(t, "r4/outputs/accesslog", nil, bOut.obs, hOut.obs,
-			r4ComparisonConfig{},
-			r4ComparisonConfig{
-				Permitted: []r4PermittedTransform{
-					{RuleID: "D13", Location: r4LogLocation("matched", 0, "path"), Kind: r4TransformAccessLogPath, Expected: hOut.matchedLine.Route},
-					{RuleID: "D13", Location: r4LogLocation("unmatched", 0, "path"), Kind: r4TransformAccessLogPath, Expected: "-"},
-				},
-				LogRunScopedAttrs: map[string]func(left, right string) error{
-					"matched.host":   func(_, _ string) error { return nil },
-					"unmatched.host": func(_, _ string) error { return nil },
-					// RFC3339Nano timestamps in the JSON body trim trailing fractional zeros, shifting length by 1 byte across runs; bind each side to its own observed HTTP body length.
-					"matched.bytes": func(left, right string) error {
-						wantL := strconv.Itoa(len(bOut.matchedAns.body))
-						wantR := strconv.Itoa(len(hOut.matchedAns.body))
-						if left != wantL || right != wantR {
-							return fmt.Errorf("matched bytes mismatch: left=%q (want %q) right=%q (want %q)", left, wantL, right, wantR)
+			probe := func(role string, input identifierRoleInput) accessObservation {
+				eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{Role: role + "-d13-" + form.name, Input: input, Rig: h.Rig})
+				defer eph.stop(t)
+				s := eph.Stack
+				issue := r4NativeCreateIssue(t, s, "D13 accesslog")
+				body, _ := json.Marshal(map[string]any{
+					"name": "d13-seed-clean.md", "content": "# Legacy doc\n",
+					"actor": map[string]string{"kind": "session", "id": idRefSharedAgentSess},
+				})
+				upload, _, _ := s.sendBuilt(t, identifierBuiltRequest{
+					Method: http.MethodPost, Path: "/api/v1/issues/" + issue + "/artifacts", Body: string(body),
+					Credential: credPersonalPerson, UserAgent: "r4-d13-upload-" + form.name,
+				})
+				if upload.status != http.StatusCreated {
+					t.Fatalf("%s accesslog seed status=%d", role, upload.status)
+				}
+				name := form.value + ".md"
+				if _, err := s.Pool.Exec(context.Background(),
+					`UPDATE artifacts SET name = $1, slug = $1 WHERE issue_key = $2 AND name = 'd13-seed-clean.md'`, name, issue); err != nil {
+					t.Fatalf("%s seed exact legacy filename: %v", role, err)
+				}
+				out := accessObservation{
+					obs:      r4Observation{Role: role, Logs: map[string][]r4LogEntry{}},
+					windows:  map[string]identifierTimeWindow{},
+					expected: map[string]map[string]string{},
+				}
+				for _, route := range []struct{ label, path string }{
+					{"matched", "/api/v1/issues/" + issue + "/artifacts/" + url.PathEscape(name)},
+					{"unmatched", "/api/v1/no-such-route/" + url.PathEscape(form.value)},
+				} {
+					ua := "r4-d13-" + route.label + "-" + form.name
+					ans, win, logs := s.sendBuilt(t, identifierBuiltRequest{
+						Method: http.MethodGet, Path: route.path, Credential: credPersonalPerson, UserAgent: ua,
+					})
+					al := r4NativeFindAccessLine(t, logs, ua)
+					fields := parseSlogTextLine(al.Raw)
+					attrs := map[string]any{}
+					for key, value := range fields {
+						attrs[key] = value
+					}
+					out.obs.Logs[route.label] = []r4LogEntry{{Attrs: attrs, Window: win}}
+					out.windows[route.label] = win
+					out.logs = append(out.logs, logs...)
+					out.expected[route.label] = map[string]string{
+						"host": idRefCanonicalHost, "address": "127.0.0.1", "peer": "127.0.0.1", "bytes": strconv.Itoa(len(ans.body)),
+					}
+					if fields["method"] != http.MethodGet || al.Status != ans.status || al.Bytes != len(ans.body) {
+						t.Errorf("%s %s access line differs from its request/answer", role, route.label)
+					}
+					if route.label == "matched" && ans.status != http.StatusOK {
+						t.Errorf("%s matched exact legacy read status=%d, want 200", role, ans.status)
+					}
+					if route.label == "unmatched" && ans.status != http.StatusNotFound {
+						t.Errorf("%s unmatched read status=%d, want 404", role, ans.status)
+					}
+					for key, want := range out.expected[route.label] {
+						if fields[key] != want {
+							t.Errorf("%s %s access field %s differs from request source", role, route.label, key)
 						}
-						return nil
-					},
-				},
-			})
+					}
+					at, err := time.Parse(time.RFC3339Nano, fields["time"])
+					if err != nil || !win.contains(at) {
+						t.Errorf("%s %s access time is outside its request window", role, route.label)
+					}
+					for _, key := range []string{"elapsed_ms", "db_ms", "db_wait_ms", "roster_wait_ms", "db_calls"} {
+						n, err := strconv.ParseInt(fields[key], 10, 64)
+						if err != nil || n < 0 {
+							t.Errorf("%s %s access field %s is not a nonnegative counter", role, route.label, key)
+						}
+						if key != "db_calls" && n > win.End.Sub(win.Start).Milliseconds() {
+							t.Errorf("%s %s access timing %s exceeds its observed request", role, route.label, key)
+						}
+						if route.label == "unmatched" && key != "elapsed_ms" && n != 0 {
+							t.Errorf("%s unmatched request unexpectedly records %s=%d", role, key, n)
+						}
+						if key == "roster_wait_ms" && n != 0 {
+							t.Errorf("%s artifact/no-route read unexpectedly waits on a roster", role)
+						}
+						if key == "db_calls" && route.label == "matched" && n == 0 {
+							t.Errorf("%s exact artifact read records no database statement", role)
+						}
+					}
+					if role == "H" && form.hasLoneCR {
+						want := al.Route
+						if route.label == "unmatched" {
+							want = "-"
+						}
+						if al.Path != want {
+							t.Errorf("H %s access path is not its mounted route/dash", route.label)
+						}
+					}
+				}
+				return out
+			}
+			config := func(left, right accessObservation, protect bool) r4ComparisonConfig {
+				cfg := r4ComparisonConfig{LogRunScopedAttrs: map[string]func(string, string) error{}, LogTimestampAttrs: map[string]identifierTimestampBinding{}}
+				for _, label := range []string{"matched", "unmatched"} {
+					cfg.LogTimestampAttrs[label+".time"] = identifierTimestampBinding{SourceColumn: label + " request completion"}
+					for _, key := range []string{"host", "address", "peer", "bytes", "elapsed_ms", "db_ms", "db_wait_ms", "roster_wait_ms"} {
+						cfg.LogRunScopedAttrs[label+"."+key] = func(lv, rv string) error {
+							for _, side := range []struct {
+								value string
+								out   accessObservation
+							}{{lv, left}, {rv, right}} {
+								if want, ok := side.out.expected[label][key]; ok {
+									if side.value != want {
+										return fmt.Errorf("%s.%s differs from its request source", label, key)
+									}
+								} else {
+									n, err := strconv.ParseInt(side.value, 10, 64)
+									win := side.out.windows[label]
+									if err != nil || n < 0 || n > win.End.Sub(win.Start).Milliseconds() {
+										return fmt.Errorf("%s.%s is outside its request window", label, key)
+									}
+								}
+							}
+							return nil
+						}
+					}
+					if protect {
+						want := right.obs.Logs[label][0].Attrs["route"].(string)
+						if label == "unmatched" {
+							want = "-"
+						}
+						cfg.Permitted = append(cfg.Permitted, r4PermittedTransform{
+							RuleID: "D13", Location: r4LogLocation(label, 0, "path"), Kind: r4TransformAccessLogPath, Expected: want,
+						})
+					}
+				}
+				return cfg
+			}
+			var wOut, bOut accessObservation
+			if h.Inputs.Mode == idRefModeComplete {
+				wOut = probe("W", h.Inputs.Warning)
+				bOut = probe("B", h.Inputs.Base)
+			}
+			hOut := probe("H", h.Inputs.Head)
+			if h.Inputs.Mode == idRefModeComplete {
+				r4NativeAssertCompareTriple(t, "r4/outputs/accesslog/"+form.name, &wOut.obs, bOut.obs, hOut.obs,
+					config(wOut, bOut, false), config(bOut, hOut, form.hasLoneCR))
+			}
+			if form.hasLoneCR {
+				r4NativeAssertNoLeakOnH(t, "r4/outputs/accesslog/"+form.name, nil, nil, hOut.logs,
+					r4NativeLoneCRTokens("path", form.value), nil)
+			}
+		})
 	}
-	r4NativeAssertNoLeakOnH(t, "r4/outputs/accesslog/matched", nil, nil, hOut.matchedLogs,
-		[]identifierSideTokenPair{{FieldID: "name", Left: leftTok, Right: rightTok}}, nil)
-	r4NativeAssertNoLeakOnH(t, "r4/outputs/accesslog/unmatched", nil, nil, hOut.unmatchedLogs,
-		[]identifierSideTokenPair{{FieldID: "path", Left: unmLeft, Right: unmRight}}, nil)
 }
 
 func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
@@ -1369,6 +1551,127 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 		[]identifierSideTokenPair{{FieldID: "path", Left: fLeft, Right: fRight}}, nil)
 	r4NativeAssertNoLeakOnH(t, "r4/outputs/key-paths/key-committed", hOut.commitAns.body, hOut.commitAns.header, hOut.commitLogs,
 		[]identifierSideTokenPair{{FieldID: "path", Left: docL, Right: docR}}, nil)
+
+	type keyControl struct {
+		ask, issue string
+		paths      []string
+		reusedErr  string
+		commitErr  string
+		obs        r4Observation
+	}
+	controlProbe := func(t *testing.T, role string, input identifierRoleInput, name, value string) keyControl {
+		t.Helper()
+		eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{Role: role + "-d11-" + name, Input: input, Rig: h.Rig})
+		defer eph.stop(t)
+		s := eph.Stack
+		out := keyControl{issue: r4NativeCreateIssue(t, s, "D11 key path control")}
+		askAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
+			Method: http.MethodPost, Path: "/api/v1/issues/" + out.issue + "/asks", Body: `{"question":"D11 key path control?"}`,
+			Credential: credPersonCookie, UserAgent: "r4-d11-control-ask-" + name,
+		})
+		var askOut struct {
+			ID string `json:"id"`
+		}
+		if askAns.status != http.StatusCreated || json.Unmarshal(askAns.body, &askOut) != nil || askOut.ID == "" {
+			t.Fatalf("%s D11 %s create ask status=%d", role, name, askAns.status)
+		}
+		out.ask = askOut.ID
+		follAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
+			Method: http.MethodPut, Path: "/api/v2/asks/" + out.ask + "/followers/" + url.PathEscape(value),
+			Credential: credPersonCookie, IdempotencyKey: reusedK, UserAgent: "r4-d11-control-follow-" + name,
+		})
+		if follAns.status < 200 || follAns.status >= 300 {
+			t.Fatalf("%s D11 %s keyed follower status=%d", role, name, follAns.status)
+		}
+		docName := value + ".md"
+		upBody, _ := json.Marshal(map[string]any{
+			"name": docName, "content": "# D11 control\n",
+			"actor": map[string]string{"kind": "session", "id": idRefSharedAgentSess},
+		})
+		if upAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
+			Method: http.MethodPost, Path: "/api/v1/issues/" + out.issue + "/artifacts", Body: string(upBody),
+			Credential: credPersonalPerson, UserAgent: "r4-d11-control-doc-" + name,
+		}); upAns.status != http.StatusCreated {
+			t.Fatalf("%s D11 %s upload control filename status=%d", role, name, upAns.status)
+		}
+		edit := identifierBuiltRequest{
+			Method: http.MethodPost, Path: "/api/v1/issues/" + out.issue + "/artifacts/" + url.PathEscape(docName) + "/versions",
+			Body:       `{"summary":"Edited D11 control","actor":{"kind":"session","id":"` + idRefSharedAgentSess + `"}}`,
+			Credential: credPersonalPerson, IdempotencyKey: commitK, UserAgent: "r4-d11-control-commit-" + name,
+		}
+		if first, _, _ := s.sendBuilt(t, edit); first.status < 200 || first.status >= 300 {
+			t.Fatalf("%s D11 %s commit control filename version status=%d", role, name, first.status)
+		}
+		for _, key := range []string{reusedK, commitK} {
+			var path string
+			if err := s.Pool.QueryRow(context.Background(), `SELECT path FROM request_keys WHERE idempotency_key = $1`, key).Scan(&path); err != nil {
+				t.Fatalf("%s D11 %s read stored request path: %v", role, name, err)
+			}
+			out.paths = append(out.paths, path)
+		}
+		if want := "/api/v2/asks/" + out.ask + "/followers/" + value; out.paths[0] != want {
+			t.Errorf("%s D11 %s stored follower path is not the exact decoded path", role, name)
+		}
+		reusedBefore := r4NativeRequestKeyDigest(t, s, reusedK)
+		start := time.Now().UTC()
+		reusedAns, reusedObs, _ := r4NativeSendObserved(t, s, identifierBuiltRequest{
+			Method: http.MethodPut, Path: "/api/v2/asks/" + out.ask + "/followers/clean-d11-other",
+			Credential: credPersonalPerson, IdempotencyKey: reusedK, UserAgent: "r4-d11-control-reused-" + name,
+		})
+		if r4NativeRequestKeyDigest(t, s, reusedK) != reusedBefore {
+			t.Errorf("%s D11 %s KEY_REUSED mutated stored request_keys row", role, name)
+		}
+		if _, err := s.Pool.Exec(context.Background(),
+			`UPDATE request_keys SET status = NULL, headers = NULL, response = NULL, leased_at = now() - interval '1 hour' WHERE idempotency_key = $1`,
+			commitK); err != nil {
+			t.Fatalf("%s D11 %s age committed request_key: %v", role, name, err)
+		}
+		commitBefore := r4NativeRequestKeyDigest(t, s, commitK)
+		edit.UserAgent = "r4-d11-control-commit-repeat-" + name
+		commitAns, commitObs, _ := r4NativeSendObserved(t, s, edit)
+		if r4NativeRequestKeyDigest(t, s, commitK) != commitBefore {
+			t.Errorf("%s D11 %s KEY_COMMITTED mutated stored request_keys row", role, name)
+		}
+		_, out.reusedErr = r4NativeJSONErrorField(t, reusedAns.body)
+		_, out.commitErr = r4NativeJSONErrorField(t, commitAns.body)
+		out.obs = r4Observation{
+			Role:    role,
+			Answers: map[string]identifierObservedAnswer{"key_reused": reusedObs, "key_committed": commitObs},
+			Window:  identifierTimeWindow{Start: start, End: time.Now().UTC()},
+		}
+		return out
+	}
+	for _, ctrl := range []struct{ name, value string }{
+		{"crlf", "KEYCLAA\r\nKEYCLBB"},
+		{"literal", `KEYBSAA\rKEYBSBB`},
+	} {
+		t.Run("control/"+ctrl.name, func(t *testing.T) {
+			var wOut, bOut keyControl
+			if h.Inputs.Mode == idRefModeComplete {
+				wOut = controlProbe(t, "W", h.Inputs.Warning, ctrl.name, ctrl.value)
+				bOut = controlProbe(t, "B", h.Inputs.Base, ctrl.name, ctrl.value)
+			}
+			hOut := controlProbe(t, "H", h.Inputs.Head, ctrl.name, ctrl.value)
+			if !strings.Contains(hOut.reusedErr, hOut.paths[0]) || strings.Contains(hOut.reusedErr, r4NativeLoneCRPathWords) {
+				t.Errorf("H D11 %s KEY_REUSED did not keep the stored control path", ctrl.name)
+			}
+			if !strings.Contains(hOut.commitErr, hOut.paths[1]) || strings.Contains(hOut.commitErr, r4NativeLoneCRPathWords) {
+				t.Errorf("H D11 %s KEY_COMMITTED did not keep the stored control path", ctrl.name)
+			}
+			if h.Inputs.Mode == idRefModeComplete {
+				binder := func(left, right keyControl) *identifierIDBinder {
+					b := newIdentifierIDBinder()
+					_ = b.BindPair(left.ask, right.ask, "asks.id")
+					if left.issue != right.issue {
+						_ = b.BindPair(left.issue, right.issue, "issues.key")
+					}
+					return b
+				}
+				r4NativeAssertCompareTriple(t, "r4/outputs/key-paths/control/"+ctrl.name, &wOut.obs, bOut.obs, hOut.obs,
+					r4ComparisonConfig{IDBinder: binder(wOut, bOut)}, r4ComparisonConfig{IDBinder: binder(bOut, hOut)})
+			}
+		})
+	}
 }
 
 func r4NativeCaseOutputsKeyedLostAnswerAndInflight(t *testing.T, h *identifierRefusalsHarness) {
@@ -1469,12 +1772,16 @@ func r4NativeCaseOutputsKeyedLostAnswerAndInflight(t *testing.T, h *identifierRe
 }
 
 func r4NativeCaseOutputsDestination(t *testing.T, h *identifierRefusalsHarness) {
-	const (
-		leftTok  = "DESTREFAA"
-		rightTk  = "DESTREFBB"
-		badSess  = leftTok + "\r" + rightTk
-		badTopic = contracts.AgentTopicPrefix + badSess
-	)
+	forms := r4NativeOutputForms("DESTCTRL..", "DESTREFAA\rDESTREFBB")
+	forms = append(forms, r4NativeOutputForm{"other-refusal-too-large", strings.Repeat("s", 5000), false})
+	for _, form := range forms {
+		t.Run(form.name, func(t *testing.T) { r4NativeOutputsDestinationForm(t, h, form) })
+	}
+}
+
+func r4NativeOutputsDestinationForm(t *testing.T, h *identifierRefusalsHarness, form r4NativeOutputForm) {
+	badSess := form.value
+	badTopic := contracts.AgentTopicPrefix + badSess
 
 	type destObs struct {
 		firstLine  string
@@ -1507,7 +1814,6 @@ func r4NativeCaseOutputsDestination(t *testing.T, h *identifierRefusalsHarness) 
 			ID string `json:"id"`
 		}
 		_ = json.Unmarshal(askAns.body, &askOut)
-		// Seed ask_followers directly so the lone-CR follower exists identically on B and H (and in production mode without W).
 		if _, err := eph.Stack.Pool.Exec(context.Background(),
 			`INSERT INTO ask_followers (ask_id, session_id) VALUES ($1, $2)`, askOut.ID, badSess); err != nil {
 			t.Fatalf("%s seed lone-CR ask_followers: %v", role, err)
@@ -1595,8 +1901,9 @@ func r4NativeCaseOutputsDestination(t *testing.T, h *identifierRefusalsHarness) 
 		}
 	}
 
-	var bOut destObs
+	var wOut, bOut destObs
 	if h.Inputs.Mode == idRefModeComplete {
+		wOut = probe(t, "W", h.Inputs.Warning)
 		bOut = probe(t, "B", h.Inputs.Base)
 	}
 	hOut := probe(t, "H", h.Inputs.Head)
@@ -1604,10 +1911,10 @@ func r4NativeCaseOutputsDestination(t *testing.T, h *identifierRefusalsHarness) 
 	wantErr := fmt.Sprintf("not a subject NATS accepts: %q", r4NativeLoneCRWords)
 	for label, line := range map[string]string{"destination refused": hOut.firstLine, "stand-in refused": hOut.secondLine} {
 		fields := parseSlogTextLine(line)
-		if fields["topic"] != r4NativeLoneCRWords {
+		if form.hasLoneCR && fields["topic"] != r4NativeLoneCRWords {
 			t.Errorf("H D10 %s topic=%q, want %q", label, fields["topic"], r4NativeLoneCRWords)
 		}
-		if fields["error"] != wantErr {
+		if form.hasLoneCR && fields["error"] != wantErr {
 			t.Errorf("H D10 %s error=%q, want %q", label, fields["error"], wantErr)
 		}
 	}
@@ -1621,33 +1928,39 @@ func r4NativeCaseOutputsDestination(t *testing.T, h *identifierRefusalsHarness) 
 		if hOut.metricLine != bOut.metricLine {
 			t.Errorf("H D10 metric=%q differs from B=%q", hOut.metricLine, bOut.metricLine)
 		}
-		r4NativeAssertCompareTriple(t, "r4/outputs/destination", nil, bOut.obs, hOut.obs,
-			r4ComparisonConfig{},
-			r4ComparisonConfig{
-				Permitted: []r4PermittedTransform{
-					{RuleID: "D10", Location: r4LogLocation("dest_refused", 0, "topic"), Kind: r4TransformWholeIdentifier, Slot: badTopic},
-					{RuleID: "D10", Location: r4LogLocation("dest_refused", 0, "error"), Kind: r4TransformWholeIdentifier, Slot: badTopic, Quoted: true},
-					{RuleID: "D10", Location: r4LogLocation("dest_refused", 1, "topic"), Kind: r4TransformWholeIdentifier, Slot: badTopic},
-					{RuleID: "D10", Location: r4LogLocation("dest_refused", 1, "error"), Kind: r4TransformWholeIdentifier, Slot: badTopic, Quoted: true},
-				},
-			})
+		var perms []r4PermittedTransform
+		if form.hasLoneCR {
+			perms = []r4PermittedTransform{
+				{RuleID: "D10", Location: r4LogLocation("dest_refused", 0, "topic"), Kind: r4TransformWholeIdentifier, Slot: badTopic},
+				{RuleID: "D10", Location: r4LogLocation("dest_refused", 0, "error"), Kind: r4TransformWholeIdentifier, Slot: badTopic, Quoted: true},
+				{RuleID: "D10", Location: r4LogLocation("dest_refused", 1, "topic"), Kind: r4TransformWholeIdentifier, Slot: badTopic},
+				{RuleID: "D10", Location: r4LogLocation("dest_refused", 1, "error"), Kind: r4TransformWholeIdentifier, Slot: badTopic, Quoted: true},
+			}
+		}
+		r4NativeAssertCompareTriple(t, "r4/outputs/destination/"+form.name, &wOut.obs, bOut.obs, hOut.obs,
+			r4ComparisonConfig{}, r4ComparisonConfig{Permitted: perms})
 	}
-	r4NativeAssertNoLeakOnH(t, "r4/outputs/destination", nil, nil, hOut.allLines,
-		[]identifierSideTokenPair{{FieldID: "destination", Left: leftTok, Right: rightTk}}, nil)
+	if form.hasLoneCR {
+		r4NativeAssertNoLeakOnH(t, "r4/outputs/destination/"+form.name, nil, nil, hOut.allLines,
+			r4NativeLoneCRTokens("destination", form.value), nil)
+	}
 }
 
 func r4NativeCaseOutputsFallback(t *testing.T, h *identifierRefusalsHarness) {
-	const (
-		leftTok = "FBCOPYAA"
-		rightTk = "FBCOPYBB"
-		badDest = contracts.AgentTopicPrefix + leftTok + "\r" + rightTk
-	)
+	for _, form := range r4NativeOutputForms("FBCTRL..", "FBCOPYAA\rFBCOPYBB") {
+		t.Run(form.name, func(t *testing.T) { r4NativeOutputsFallbackForm(t, h, form) })
+	}
+}
+
+func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, form r4NativeOutputForm) {
+	badDest := contracts.AgentTopicPrefix + form.value
 
 	type fbObs struct {
-		refusedLine   string
-		withdrawnLine string
-		allLines      []string
-		obs           r4Observation
+		refusedLine    string
+		withdrawnLine  string
+		deadLetterLine string
+		allLines       []string
+		obs            r4Observation
 	}
 
 	probe := func(t *testing.T, s *identifierRoleStack) fbObs {
@@ -1694,6 +2007,13 @@ func r4NativeCaseOutputsFallback(t *testing.T, h *identifierRefusalsHarness) {
 		start := time.Now().UTC()
 		beforeLen := len(s.Process.Output.String())
 		if _, err := s.Pool.Exec(context.Background(), `
+			INSERT INTO comment_fallback_copies
+				(comment_id, destination, event_id, session_id, next_attempt_at, attempt_count)
+			VALUES ($1, $2, -1, 'r4-d30-dead-sid', now(), 9)
+		`, cOut.ID, badDest+".dead"); err != nil {
+			t.Fatalf("%s seed missing-event fallback failure: %v", s.Role, err)
+		}
+		if _, err := s.Pool.Exec(context.Background(), `
 			INSERT INTO comment_fallback_copies (comment_id, destination, event_id, session_id, next_attempt_at)
 			VALUES ($1, $2, $3, 'r4-d30-refused-sid', now()), ($4, $2, $5, 'r4-d30-withdrawn-sid', now())
 		`, cOut.ID, badDest, eventID, dcOut.ID, delEventID); err != nil {
@@ -1713,9 +2033,16 @@ func r4NativeCaseOutputsFallback(t *testing.T, h *identifierRefusalsHarness) {
 				dcOut.ID, badDest).Scan(&s2, &wdPublished, &wdAttempts)
 			return err1 == nil && err2 == nil && s1 && s2
 		})
+		var deadAttempts int
+		r4NativeWaitUntil(t, 10*time.Second, s.Role+" fallback dead-letter threshold", func() bool {
+			return s.Pool.QueryRow(context.Background(), `
+				SELECT attempt_count FROM comment_fallback_copies WHERE comment_id = $1 AND destination = $2
+			`, cOut.ID, badDest+".dead").Scan(&deadAttempts) == nil && deadAttempts == 10
+		})
 
 		lines := strings.Split(s.Process.Output.String()[beforeLen:], "\n")
 		var refusedLine, withdrawnLine string
+		var deadLetterLine string
 		for _, line := range lines {
 			if strings.Contains(line, "dispatch outbox: fallback copy refused") && strings.Contains(line, cOut.ID) {
 				refusedLine = line
@@ -1723,16 +2050,24 @@ func r4NativeCaseOutputsFallback(t *testing.T, h *identifierRefusalsHarness) {
 			if strings.Contains(line, "dispatch outbox: a fallback copy of a deleted comment is withdrawn, so nothing is sent") && strings.Contains(line, dcOut.ID) {
 				withdrawnLine = line
 			}
+			if strings.Contains(line, "dispatch outbox: fallback copy reached dead-letter threshold") && strings.Contains(line, cOut.ID) {
+				deadLetterLine = line
+			}
 		}
 		if refusedLine == "" || withdrawnLine == "" {
 			t.Fatalf("%s D30 missing fallback log lines (refused=%v withdrawn=%v)", s.Role, refusedLine != "", withdrawnLine != "")
 		}
+		if deadLetterLine == "" {
+			t.Fatalf("%s D30 missing native dead-letter log", s.Role)
+		}
+		df := parseSlogTextLine(deadLetterLine)
 		rf := parseSlogTextLine(refusedLine)
 		wf := parseSlogTextLine(withdrawnLine)
 		return fbObs{
-			refusedLine:   refusedLine,
-			withdrawnLine: withdrawnLine,
-			allLines:      lines,
+			refusedLine:    refusedLine,
+			withdrawnLine:  withdrawnLine,
+			deadLetterLine: deadLetterLine,
+			allLines:       lines,
 			obs: r4Observation{
 				Role: s.Role,
 				Logs: map[string][]r4LogEntry{
@@ -1740,11 +2075,13 @@ func r4NativeCaseOutputsFallback(t *testing.T, h *identifierRefusalsHarness) {
 						{Attrs: map[string]any{"msg": rf["msg"], "destination": rf["destination"], "error": rf["error"]}},
 						{Attrs: map[string]any{"msg": wf["msg"], "destination": wf["destination"]}},
 					},
+					"dead_letter": {{Attrs: map[string]any{"msg": df["msg"], "destination": df["destination"], "attempts": df["attempts"]}}},
 				},
 				Tables: map[string][]r4TableRow{
 					"comment_fallback_copies": {
 						{Key: "row=refused", Columns: map[string]any{"published": refPublished, "attempt_count": float64(refAttempts)}},
 						{Key: "row=withdrawn", Columns: map[string]any{"published": wdPublished, "attempt_count": float64(wdAttempts)}},
+						{Key: "row=dead-letter", Columns: map[string]any{"attempt_count": float64(deadAttempts)}},
 					},
 				},
 				Window: identifierTimeWindow{Start: start, End: time.Now().UTC()},
@@ -1753,8 +2090,9 @@ func r4NativeCaseOutputsFallback(t *testing.T, h *identifierRefusalsHarness) {
 	}
 
 	head := h.ensureHeadStack(t)
-	var bOut fbObs
+	var wOut, bOut fbObs
 	if h.Inputs.Mode == idRefModeComplete {
+		wOut = probe(t, r4NativeEnsureWarningStack(t, h))
 		bOut = probe(t, h.ensureBaseStack(t))
 	}
 	hOut := probe(t, head)
@@ -1762,25 +2100,32 @@ func r4NativeCaseOutputsFallback(t *testing.T, h *identifierRefusalsHarness) {
 	rf := parseSlogTextLine(hOut.refusedLine)
 	wf := parseSlogTextLine(hOut.withdrawnLine)
 	wantErr := fmt.Sprintf("not a subject NATS accepts: %q", r4NativeLoneCRWords)
-	if rf["destination"] != r4NativeLoneCRWords || rf["error"] != wantErr {
+	if form.hasLoneCR && (rf["destination"] != r4NativeLoneCRWords || rf["error"] != wantErr) {
 		t.Errorf("H D30 refused line destination=%q error=%q, want %q / %q", rf["destination"], rf["error"], r4NativeLoneCRWords, wantErr)
 	}
-	if wf["destination"] != r4NativeLoneCRWords {
+	if form.hasLoneCR && wf["destination"] != r4NativeLoneCRWords {
 		t.Errorf("H D30 withdrawn line destination=%q, want %q", wf["destination"], r4NativeLoneCRWords)
 	}
-	if h.Inputs.Mode == idRefModeComplete {
-		r4NativeAssertCompareTriple(t, "r4/outputs/fallback", nil, bOut.obs, hOut.obs,
-			r4ComparisonConfig{},
-			r4ComparisonConfig{
-				Permitted: []r4PermittedTransform{
-					{RuleID: "D30", Location: r4LogLocation("fallback", 0, "destination"), Kind: r4TransformWholeIdentifier, Slot: badDest},
-					{RuleID: "D30", Location: r4LogLocation("fallback", 0, "error"), Kind: r4TransformWholeIdentifier, Slot: badDest, Quoted: true},
-					{RuleID: "D30", Location: r4LogLocation("fallback", 1, "destination"), Kind: r4TransformWholeIdentifier, Slot: badDest},
-				},
-			})
+	if form.hasLoneCR && parseSlogTextLine(hOut.deadLetterLine)["destination"] != r4NativeLoneCRWords {
+		t.Error("H D30 dead-letter destination did not protect the whole identifier")
 	}
-	r4NativeAssertNoLeakOnH(t, "r4/outputs/fallback", nil, nil, hOut.allLines,
-		[]identifierSideTokenPair{{FieldID: "destination", Left: leftTok, Right: rightTk}}, nil)
+	if h.Inputs.Mode == idRefModeComplete {
+		var perms []r4PermittedTransform
+		if form.hasLoneCR {
+			perms = []r4PermittedTransform{
+				{RuleID: "D30", Location: r4LogLocation("fallback", 0, "destination"), Kind: r4TransformWholeIdentifier, Slot: badDest},
+				{RuleID: "D30", Location: r4LogLocation("fallback", 0, "error"), Kind: r4TransformWholeIdentifier, Slot: badDest, Quoted: true},
+				{RuleID: "D30", Location: r4LogLocation("fallback", 1, "destination"), Kind: r4TransformWholeIdentifier, Slot: badDest},
+				{RuleID: "D30", Location: r4LogLocation("dead_letter", 0, "destination"), Kind: r4TransformWholeIdentifier, Slot: badDest + ".dead"},
+			}
+		}
+		r4NativeAssertCompareTriple(t, "r4/outputs/fallback/"+form.name, &wOut.obs, bOut.obs, hOut.obs,
+			r4ComparisonConfig{}, r4ComparisonConfig{Permitted: perms})
+	}
+	if form.hasLoneCR {
+		r4NativeAssertNoLeakOnH(t, "r4/outputs/fallback/"+form.name, nil, nil, hOut.allLines,
+			r4NativeLoneCRTokens("destination", form.value), nil)
+	}
 }
 
 func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
@@ -1792,13 +2137,18 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 		badDest  = contracts.AgentTopicPrefix + destL + "\r" + destR
 	)
 	type heldControl struct {
-		name      string
-		errText   string
-		hasLoneCR bool
+		name       string
+		errText    string
+		hasLoneCR  bool
+		destLoneCR bool
 	}
 	controls := []heldControl{
-		{name: "lone-cr", errText: `publish route "role:test": holder "` + leftTok + "\r" + rightTok + `" has not heartbeated`, hasLoneCR: true},
+		{name: "lone-cr", errText: `publish route "role:test": holder "` + leftTok + "\r" + rightTok + `" has not heartbeated`, hasLoneCR: true, destLoneCR: true},
+		{name: "lone-cr-error-clean-destination", errText: `publish route "role:test": holder "` + leftTok + "\r" + rightTok + `" has not heartbeated`, hasLoneCR: true},
+		{name: "clean-error-lone-cr-destination", errText: `publish route "role:test": holder "HELDDSTORD-clean" has not heartbeated`, destLoneCR: true},
 		{name: "ordinary", errText: `publish route "role:test": holder "HELDORDAA-clean" has not heartbeated`, hasLoneCR: false},
+		{name: "lf", errText: "publish route \"role:test\": LFAA\nLFBB", hasLoneCR: false},
+		{name: "mixed", errText: "publish route \"role:test\": MXAA\rMID\r\nMXBB", hasLoneCR: true, destLoneCR: true},
 		{name: "crlf", errText: "publish route \"role:test\": line1\r\nline2", hasLoneCR: false},
 		{name: "literal", errText: `publish route "role:test": lit\rvalue`, hasLoneCR: false},
 	}
@@ -1807,10 +2157,10 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 		apiLines    map[string]string
 		outboxLines map[string]string
 		allLines    []string
+		state       map[string]map[string]any
+		probes      map[string]int64
 	}
 
-	// MentionCopyHeldWarnAfter is a 1-minute compile-time constant (model.go:3650); drive B and H
-	// concurrently with all 4 controls on each stack so both real WARN sites fire in ~70s total.
 	driveRole := func(t *testing.T, role string, input identifierRoleInput) heldResult {
 		t.Helper()
 		_, directNATS := testnats.Start(t)
@@ -1893,9 +2243,8 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 				`SELECT id FROM events WHERE issue_key = $1 AND type = 'comment.created' ORDER BY id DESC LIMIT 1`, ikey).Scan(&cmtEventID); err != nil {
 				t.Fatalf("%s find D36 comment event %s: %v", role, tc.name, err)
 			}
-			// Seed a fallback copy on a separate destination (lone-CR destination for the lone-CR control to test independent protection).
 			fbDest := contracts.AgentTopicPrefix + "r4-d36-fb-" + tc.name
-			if tc.hasLoneCR {
+			if tc.destLoneCR {
 				fbDest = badDest
 			}
 			if _, err := eph.Stack.Pool.Exec(context.Background(), `
@@ -1913,7 +2262,7 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 		apiLines := map[string]string{}
 		outboxLines := map[string]string{}
 
-		r4NativeWaitUntil(t, 95*time.Second, role+" both API and outbox held-WARN sites across all 4 controls", func() bool {
+		r4NativeWaitUntil(t, 95*time.Second, role+" both API and outbox held-WARN sites for every control", func() bool {
 			out := eph.Stack.Process.Output.String()
 			if beforeLen > len(out) {
 				return false
@@ -1939,25 +2288,59 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 			return len(apiLines) == len(controls) && len(outboxLines) == len(controls)
 		})
 
+		state := map[string]map[string]any{}
 		for _, tc := range controls {
 			var readBack string
-			if err := eph.Stack.Pool.QueryRow(context.Background(), `SELECT publish_error FROM events WHERE id = $1`, earlierByCtrl[tc.name]).Scan(&readBack); err != nil {
+			var eventUnpublished bool
+			var eventAttempts int
+			if err := eph.Stack.Pool.QueryRow(context.Background(),
+				`SELECT publish_error, published_at IS NULL, attempt_count FROM events WHERE id = $1`, earlierByCtrl[tc.name]).Scan(&readBack, &eventUnpublished, &eventAttempts); err != nil {
 				t.Fatalf("%s read back D36 publish_error %s: %v", role, tc.name, err)
 			}
 			if readBack != tc.errText {
 				t.Errorf("%s D36 %s rewrote historical events.publish_error", role, tc.name)
 			}
+			var copyPublished, copyUnsettled, copyWaits bool
+			var copyAttempts int
+			if err := eph.Stack.Pool.QueryRow(context.Background(), `
+				SELECT published, attempt_count, settled_at IS NULL, next_attempt_at > clock_timestamp()
+				FROM comment_fallback_copies WHERE comment_id = $1`, commentByCtrl[tc.name]).Scan(&copyPublished, &copyAttempts, &copyUnsettled, &copyWaits); err != nil {
+				t.Fatalf("%s read D36 held fallback copy %s: %v", role, tc.name, err)
+			}
+			var deliveryStates string
+			if err := eph.Stack.Pool.QueryRow(context.Background(), `
+				SELECT coalesce(string_agg(state || '/' || attempt::text || '/' || duplicate::text, ',' ORDER BY attempt), '')
+				FROM comment_deliveries WHERE comment_id = $1`, commentByCtrl[tc.name]).Scan(&deliveryStates); err != nil {
+				t.Fatalf("%s read D36 held mention deliveries %s: %v", role, tc.name, err)
+			}
+			state[tc.name] = map[string]any{
+				"event_unpublished": eventUnpublished, "event_attempts": float64(eventAttempts),
+				"copy_published": copyPublished, "copy_attempts": float64(copyAttempts),
+				"copy_unsettled": copyUnsettled, "copy_waits": copyWaits, "mention_deliveries": deliveryStates,
+			}
+		}
+		probes := map[string]int64{}
+		for _, gauge := range []string{"envoy_dispatch_mention_sends_held", "envoy_dispatch_outbox_fallback_copies_held"} {
+			line := r4NativeScrapeMetricLine(t, eph.Stack, gauge+" ")
+			n, err := strconv.ParseInt(strings.TrimSpace(strings.TrimPrefix(line, gauge)), 10, 64)
+			if err != nil {
+				t.Fatalf("%s read held gauge %s: %v", role, gauge, err)
+			}
+			probes[gauge] = n
 		}
 
 		return heldResult{
 			apiLines:    apiLines,
 			outboxLines: outboxLines,
 			allLines:    strings.Split(eph.Stack.Process.Output.String()[beforeLen:], "\n"),
+			state:       state,
+			probes:      probes,
 		}
 	}
 
-	var bRes, hRes heldResult
+	var wRes, bRes, hRes heldResult
 	if h.Inputs.Mode == idRefModeComplete {
+		wRes = driveRole(t, "W", h.Inputs.Warning)
 		var wg sync.WaitGroup
 		wg.Add(2)
 		go func() {
@@ -1978,7 +2361,7 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 		obxH := parseSlogTextLine(hRes.outboxLines[tc.name])
 		wantErr := tc.errText
 		if tc.hasLoneCR {
-			wantErr = r4NativeLoneCRLineFeeds(tc.errText)
+			wantErr = r4NativeLoneCRWords
 		}
 		if apiH["publish_error"] != wantErr {
 			t.Errorf("H D36 %s API held-WARN publish_error mismatch (hasLoneCR=%v got_sha=%s want_sha=%s)",
@@ -1988,65 +2371,70 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 			t.Errorf("H D36 %s outbox held-WARN publish_error mismatch (hasLoneCR=%v got_sha=%s want_sha=%s)",
 				tc.name, tc.hasLoneCR, sha256HexString(obxH["publish_error"])[:12], sha256HexString(wantErr)[:12])
 		}
-		if tc.hasLoneCR {
-			if obxH["destination"] != r4NativeLoneCRWords {
-				t.Errorf("H D36 lone-CR outbox held-WARN destination=%q, want %q independently of LF-converted publish_error",
-					obxH["destination"], r4NativeLoneCRWords)
-			}
-			if r4NativeHoldsLoneCR(apiH["publish_error"]) || r4NativeHoldsLoneCR(obxH["publish_error"]) {
-				t.Errorf("H D36 lone-CR held-WARN still holds raw lone CR")
-			}
+		if tc.destLoneCR && obxH["destination"] != r4NativeLoneCRWords {
+			t.Errorf("H D36 %s outbox held-WARN destination did not protect the whole lone-CR destination", tc.name)
+		}
+		if !tc.destLoneCR && obxH["destination"] != contracts.AgentTopicPrefix+"r4-d36-fb-"+tc.name {
+			t.Errorf("H D36 %s outbox held-WARN changed a clean destination", tc.name)
+		}
+		if tc.hasLoneCR && (r4NativeHoldsLoneCR(apiH["publish_error"]) || r4NativeHoldsLoneCR(obxH["publish_error"])) {
+			t.Errorf("H D36 %s held-WARN still holds raw lone CR", tc.name)
 		}
 		if h.Inputs.Mode == idRefModeComplete {
-			apiB := parseSlogTextLine(bRes.apiLines[tc.name])
-			obxB := parseSlogTextLine(bRes.outboxLines[tc.name])
-			bObs := r4Observation{
-				Role: "B",
-				Logs: map[string][]r4LogEntry{
-					"held_warn": {
-						{Attrs: map[string]any{"msg": apiB["msg"], "publish_error": apiB["publish_error"]}},
-						{Attrs: map[string]any{"msg": obxB["msg"], "destination": obxB["destination"], "publish_error": obxB["publish_error"]}},
+			observation := func(role string, res heldResult) r4Observation {
+				api := parseSlogTextLine(res.apiLines[tc.name])
+				obx := parseSlogTextLine(res.outboxLines[tc.name])
+				return r4Observation{
+					Role: role,
+					Logs: map[string][]r4LogEntry{
+						"held_warn": {
+							{Attrs: map[string]any{"msg": api["msg"], "publish_error": api["publish_error"]}},
+							{Attrs: map[string]any{"msg": obx["msg"], "destination": obx["destination"], "publish_error": obx["publish_error"]}},
+						},
 					},
-				},
-			}
-			hObs := r4Observation{
-				Role: "H",
-				Logs: map[string][]r4LogEntry{
-					"held_warn": {
-						{Attrs: map[string]any{"msg": apiH["msg"], "publish_error": apiH["publish_error"]}},
-						{Attrs: map[string]any{"msg": obxH["msg"], "destination": obxH["destination"], "publish_error": obxH["publish_error"]}},
-					},
-				},
-			}
-			var perms []r4PermittedTransform
-			if tc.hasLoneCR {
-				perms = []r4PermittedTransform{
-					{RuleID: "D36", Location: r4LogLocation("held_warn", 0, "publish_error"), Kind: r4TransformLoneCRToLF},
-					{RuleID: "D36", Location: r4LogLocation("held_warn", 1, "publish_error"), Kind: r4TransformLoneCRToLF},
-					{RuleID: "D36", Location: r4LogLocation("held_warn", 1, "destination"), Kind: r4TransformWholeIdentifier, Slot: badDest},
+					Tables: map[string][]r4TableRow{"held_state": {{Key: "control=" + tc.name, Columns: res.state[tc.name]}}},
+					Probes: res.probes,
 				}
 			}
-			r4NativeAssertCompareTriple(t, "r4/outputs/held/"+tc.name, nil, bObs, hObs,
+			wObs := observation("W", wRes)
+			var perms []r4PermittedTransform
+			if tc.hasLoneCR {
+				perms = append(perms,
+					r4PermittedTransform{RuleID: "D36", Location: r4LogLocation("held_warn", 0, "publish_error"), Kind: r4TransformWholeIdentifier, Slot: tc.errText},
+					r4PermittedTransform{RuleID: "D36", Location: r4LogLocation("held_warn", 1, "publish_error"), Kind: r4TransformWholeIdentifier, Slot: tc.errText})
+			}
+			if tc.destLoneCR {
+				perms = append(perms,
+					r4PermittedTransform{RuleID: "D36", Location: r4LogLocation("held_warn", 1, "destination"), Kind: r4TransformWholeIdentifier, Slot: badDest})
+			}
+			r4NativeAssertCompareTriple(t, "r4/outputs/held/"+tc.name, &wObs, observation("B", bRes), observation("H", hRes),
 				r4ComparisonConfig{}, r4ComparisonConfig{Permitted: perms})
 		}
 	}
-	r4NativeAssertNoLeakOnH(t, "r4/outputs/held/destination", nil, nil, hRes.allLines,
-		[]identifierSideTokenPair{{FieldID: "destination", Left: destL, Right: destR}}, nil)
+	heldTokens := []identifierSideTokenPair{
+		{FieldID: "destination", Left: destL, Right: destR},
+		{FieldID: "publish_error", Left: leftTok, Right: rightTok},
+		{FieldID: "publish_error", Left: "MXAA", Right: "MID"},
+	}
+	r4NativeAssertNoLeakOnH(t, "r4/outputs/held", nil, nil, hRes.allLines, heldTokens, nil)
 }
 
 func r4NativeCaseOutputsOutboxHolder(t *testing.T, h *identifierRefusalsHarness) {
+	for _, form := range r4NativeOutputForms("OBXCTRL", "OBXHLDAA\rOBXHLDBB") {
+		t.Run(form.name, func(t *testing.T) { r4NativeOutputsOutboxHolderForm(t, h, form) })
+	}
+}
+
+func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness, form r4NativeOutputForm) {
 	head := h.ensureHeadStack(t)
-	var base *identifierRoleStack
+	var base, warn *identifierRoleStack
 	if h.Inputs.Mode == idRefModeComplete {
+		warn = r4NativeEnsureWarningStack(t, h)
 		base = h.ensureBaseStack(t)
 	}
 
-	const (
-		leftTok  = "OBXHLDAA"
-		rightTok = "OBXHLDBB"
-		holderID = leftTok + "\r" + rightTok
-		roleName = "r4-d32-outbox-role"
-	)
+	holderID := form.value
+	roleName := "r4-d32-outbox-role-" + form.name
 
 	type obxObs struct {
 		publishErr string
@@ -2058,9 +2446,6 @@ func r4NativeCaseOutputsOutboxHolder(t *testing.T, h *identifierRefusalsHarness)
 
 	probe := func(t *testing.T, s *identifierRoleStack) obxObs {
 		t.Helper()
-		// Seed a role claim with a lone-CR holder whose session entry is absent/lapsed so
-		// outbox/role.go logs "a role's holder is not answering", outbox/publisher.go logs
-		// "event waits for its role's holder", and events.publish_error is written unconditionally.
 		issueKey := r4NativeCreateIssue(t, s, "D32 outbox holder "+s.Role)
 		routeBody, _ := json.Marshal(map[string]any{"route": "role:" + roleName})
 		rAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
@@ -2106,6 +2491,19 @@ func r4NativeCaseOutputsOutboxHolder(t *testing.T, h *identifierRefusalsHarness)
 			return strings.Contains(slice, "dispatch outbox: a role's holder is not answering") &&
 				strings.Contains(slice, "dispatch outbox: event waits for its role's holder")
 		})
+		var eventID int64
+		var unpublished, retryScheduled bool
+		var destinations string
+		if err := s.Pool.QueryRow(context.Background(), `
+			SELECT id, published_at IS NULL, next_attempt_at > clock_timestamp(), to_json(published_destinations)::text
+			FROM events WHERE issue_key = $1 AND type = 'comment.created' ORDER BY id DESC LIMIT 1`,
+			issueKey).Scan(&eventID, &unpublished, &retryScheduled, &destinations); err != nil {
+			t.Fatalf("%s read outbox retry classification: %v", s.Role, err)
+		}
+		if !unpublished || !retryScheduled || attemptCount < 1 {
+			t.Errorf("%s holder refusal did not retain its unpublished retry", s.Role)
+		}
+		sends := r4NativeOutputStoredEventCount(t, s, eventID)
 
 		lines := strings.Split(s.Process.Output.String()[beforeLen:], "\n")
 		var lapsedLine, waitsLine string
@@ -2140,58 +2538,97 @@ func r4NativeCaseOutputsOutboxHolder(t *testing.T, h *identifierRefusalsHarness)
 						Key: "event=comment.created",
 						Columns: map[string]any{
 							"publish_error": publishErr,
+							"attempt_count": float64(attemptCount), "unpublished": unpublished,
+							"retry_scheduled": retryScheduled, "published_destinations": destinations,
 						},
 					}},
 				},
+				Probes: map[string]int64{"stored_event_copies": sends},
 				Window: identifierTimeWindow{Start: start, End: time.Now().UTC()},
 			},
 		}
 	}
 
-	var bOut obxObs
+	var wOut, bOut obxObs
 	if base != nil {
+		wOut = probe(t, warn)
 		bOut = probe(t, base)
 	}
 	hOut := probe(t, head)
 
-	if !strings.Contains(hOut.publishErr, r4NativeLoneCRWords) || strings.Contains(hOut.publishErr, leftTok) || strings.Contains(hOut.publishErr, rightTok) {
-		t.Errorf("H D32 outbox events.publish_error did not protect lone-CR holder with LoneCRWords")
+	if form.hasLoneCR {
+		tokens := r4NativeLoneCRTokens("holder", holderID)
+		if !strings.Contains(hOut.publishErr, r4NativeLoneCRWords) || (len(tokens) > 0 && (strings.Contains(hOut.publishErr, tokens[0].Left) || strings.Contains(hOut.publishErr, tokens[0].Right))) {
+			t.Errorf("H D32 outbox events.publish_error did not protect lone-CR holder with LoneCRWords")
+		}
 	}
 	lf := parseSlogTextLine(hOut.lapsedLine)
 	wf := parseSlogTextLine(hOut.waitsLine)
-	if lf["holder"] != r4NativeLoneCRWords {
+	if form.hasLoneCR && lf["holder"] != r4NativeLoneCRWords {
 		t.Errorf("H D32 role.go lapsed log holder=%q, want %q", lf["holder"], r4NativeLoneCRWords)
 	}
-	if wf["holder"] != r4NativeLoneCRWords || !strings.Contains(wf["error"], r4NativeLoneCRWords) {
+	if form.hasLoneCR && (wf["holder"] != r4NativeLoneCRWords || !strings.Contains(wf["error"], r4NativeLoneCRWords)) {
 		t.Errorf("H D32 publisher.go waits log holder=%q did not protect lone-CR holder", wf["holder"])
 	}
 	if base != nil {
-		r4NativeAssertCompareTriple(t, "r4/outputs/outbox-holder", nil, bOut.obs, hOut.obs,
-			r4ComparisonConfig{},
-			r4ComparisonConfig{
-				Permitted: []r4PermittedTransform{
-					{RuleID: "D32", Location: r4TableLocation("events", "event=comment.created", "publish_error"), Kind: r4TransformWholeIdentifier, Slot: holderID},
-					{RuleID: "D32", Location: r4LogLocation("holder", 0, "holder"), Kind: r4TransformWholeIdentifier, Slot: holderID},
-					{RuleID: "D32", Location: r4LogLocation("holder", 1, "holder"), Kind: r4TransformWholeIdentifier, Slot: holderID},
-					{RuleID: "D32", Location: r4LogLocation("holder", 1, "error"), Kind: r4TransformWholeIdentifier, Slot: holderID},
-				},
-			})
+		var perms []r4PermittedTransform
+		if form.hasLoneCR {
+			perms = []r4PermittedTransform{
+				{RuleID: "D32", Location: r4TableLocation("events", "event=comment.created", "publish_error"), Kind: r4TransformWholeIdentifier, Slot: holderID},
+				{RuleID: "D32", Location: r4LogLocation("holder", 0, "holder"), Kind: r4TransformWholeIdentifier, Slot: holderID},
+				{RuleID: "D32", Location: r4LogLocation("holder", 1, "holder"), Kind: r4TransformWholeIdentifier, Slot: holderID},
+				{RuleID: "D32", Location: r4LogLocation("holder", 1, "error"), Kind: r4TransformWholeIdentifier, Slot: holderID},
+			}
+		}
+		r4NativeAssertCompareTriple(t, "r4/outputs/outbox-holder/"+form.name, &wOut.obs, bOut.obs, hOut.obs,
+			r4ComparisonConfig{}, r4ComparisonConfig{Permitted: perms})
 	}
-	r4NativeAssertNoLeakOnH(t, "r4/outputs/outbox-holder", nil, nil, hOut.allLines,
-		[]identifierSideTokenPair{{FieldID: "holder", Left: leftTok, Right: rightTok}}, nil)
+	if form.hasLoneCR {
+		r4NativeAssertNoLeakOnH(t, "r4/outputs/outbox-holder/"+form.name, nil, nil, hOut.allLines,
+			r4NativeLoneCRTokens("holder", holderID), nil)
+	}
+}
+
+func r4NativeOutputStoredEventCount(t *testing.T, s *identifierRoleStack, eventID int64) int64 {
+	t.Helper()
+	info, err := s.Probes.NATSJetStream.StreamInfo("ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatalf("%s read notification stream: %v", s.Role, err)
+	}
+	var count int64
+	for seq := info.State.FirstSeq; seq <= info.State.LastSeq && seq != 0; seq++ {
+		msg, err := s.Probes.NATSJetStream.GetMsg("ENVOY_NOTIFICATIONS", seq)
+		if err != nil {
+			continue
+		}
+		var envelope struct {
+			Source        string `json:"source"`
+			SourceEventID string `json:"source_event_id"`
+		}
+		if err := json.Unmarshal(msg.Data, &envelope); err != nil {
+			t.Fatalf("%s decode native stored envelope: %v", s.Role, err)
+		}
+		if envelope.Source == "dispatch" && envelope.SourceEventID == strconv.FormatInt(eventID, 10) {
+			count++
+		}
+	}
+	return count
 }
 
 func r4NativeCaseOutputsExpiryRole(t *testing.T, h *identifierRefusalsHarness) {
+	for _, form := range r4NativeOutputForms("invalid/EXPCTRL", "EXPROLAA\rEXPROLBB") {
+		t.Run(form.name, func(t *testing.T) { r4NativeOutputsExpiryRoleForm(t, h, form) })
+	}
+}
+
+func r4NativeOutputsExpiryRoleForm(t *testing.T, h *identifierRefusalsHarness, form r4NativeOutputForm) {
 	head := h.ensureHeadStack(t)
-	var base *identifierRoleStack
+	var base, warn *identifierRoleStack
 	if h.Inputs.Mode == idRefModeComplete {
+		warn = r4NativeEnsureWarningStack(t, h)
 		base = h.ensureBaseStack(t)
 	}
-	const (
-		leftTok = "EXPROLAA"
-		rightTk = "EXPROLBB"
-		badRole = leftTok + "\r" + rightTk
-	)
+	badRole := form.value
 
 	type expObs struct {
 		logLine  string
@@ -2206,7 +2643,7 @@ func r4NativeCaseOutputsExpiryRole(t *testing.T, h *identifierRefusalsHarness) {
 		_ = s.Pool.QueryRow(context.Background(), `SELECT coalesce((SELECT sequence FROM outbox_kept_expiry_cursor WHERE id), 0)`).Scan(&beforeCursor)
 
 		notice := bus.KeptCopyExpiry{
-			EventID:       "r4-d35-expiry-evt-" + strings.ToLower(s.Role),
+			EventID:       "r4-d35-expiry-evt-" + form.name,
 			SourceEventID: "999999",
 			Role:          badRole,
 			Attempt:       1,
@@ -2241,7 +2678,7 @@ func r4NativeCaseOutputsExpiryRole(t *testing.T, h *identifierRefusalsHarness) {
 		lines := strings.Split(s.Process.Output.String()[beforeLen:], "\n")
 		var matchedLine string
 		for _, line := range lines {
-			if strings.Contains(line, "dispatch outbox: an expiry notice names no copy this outbox answers for on a role; it is passed over") {
+			if strings.Contains(line, "dispatch outbox: an expiry notice names no copy this outbox") {
 				matchedLine = line
 			}
 		}
@@ -2259,21 +2696,23 @@ func r4NativeCaseOutputsExpiryRole(t *testing.T, h *identifierRefusalsHarness) {
 					"expiry": {{Attrs: map[string]any{"msg": f["msg"], "role": f["role"], "error": f["error"]}}},
 				},
 				Window: identifierTimeWindow{Start: start, End: time.Now().UTC()},
+				Probes: map[string]int64{"cursor_advanced": 1},
 			},
 		}
 	}
 
-	var bOut expObs
+	var wOut, bOut expObs
 	if base != nil {
+		wOut = probe(t, warn)
 		bOut = probe(t, base)
 	}
 	hOut := probe(t, head)
 
 	fields := parseSlogTextLine(hOut.logLine)
-	if fields["role"] != r4NativeLoneCRWords {
+	if form.hasLoneCR && fields["role"] != r4NativeLoneCRWords {
 		t.Errorf("H D35 expiry log role=%q, want %q", fields["role"], r4NativeLoneCRWords)
 	}
-	if !strings.Contains(fields["error"], r4NativeLoneCRWords) {
+	if form.hasLoneCR && !strings.Contains(fields["error"], r4NativeLoneCRWords) {
 		t.Errorf("H D35 expiry log error did not replace lone-CR role with LoneCRWords")
 	}
 	if base != nil {
@@ -2282,22 +2721,161 @@ func r4NativeCaseOutputsExpiryRole(t *testing.T, h *identifierRefusalsHarness) {
 			t.Errorf("D35 cursor advancement mismatch: B=%v H=%v", bOut.advanced, hOut.advanced)
 		}
 		wantErr := bFields["error"]
-		if strings.Contains(wantErr, strconv.Quote(badRole)) {
+		if form.hasLoneCR && strings.Contains(wantErr, strconv.Quote(badRole)) {
 			wantErr = strings.ReplaceAll(wantErr, strconv.Quote(badRole), strconv.Quote(r4NativeLoneCRWords))
 		}
-		wantErr = strings.ReplaceAll(wantErr, badRole, r4NativeLoneCRWords)
+		if form.hasLoneCR {
+			wantErr = strings.ReplaceAll(wantErr, badRole, r4NativeLoneCRWords)
+		}
 		if fields["error"] != wantErr {
 			t.Errorf("H D35 expiry log error differs from B with only role replaced")
 		}
-		r4NativeAssertCompareTriple(t, "r4/outputs/expiry-role", nil, bOut.obs, hOut.obs,
-			r4ComparisonConfig{},
-			r4ComparisonConfig{
-				Permitted: []r4PermittedTransform{
-					{RuleID: "D35", Location: r4LogLocation("expiry", 0, "role"), Kind: r4TransformWholeIdentifier, Slot: badRole},
-					{RuleID: "D35", Location: r4LogLocation("expiry", 0, "error"), Kind: r4TransformWholeIdentifier, Slot: badRole, Quoted: strings.Contains(bFields["error"], strconv.Quote(badRole))},
-				},
-			})
+		var perms []r4PermittedTransform
+		if form.hasLoneCR {
+			perms = []r4PermittedTransform{
+				{RuleID: "D35", Location: r4LogLocation("expiry", 0, "role"), Kind: r4TransformWholeIdentifier, Slot: badRole},
+				{RuleID: "D35", Location: r4LogLocation("expiry", 0, "error"), Kind: r4TransformWholeIdentifier, Slot: badRole, Quoted: strings.Contains(bFields["error"], strconv.Quote(badRole))},
+			}
+		}
+		r4NativeAssertCompareTriple(t, "r4/outputs/expiry-role/"+form.name, &wOut.obs, bOut.obs, hOut.obs,
+			r4ComparisonConfig{}, r4ComparisonConfig{Permitted: perms})
 	}
-	r4NativeAssertNoLeakOnH(t, "r4/outputs/expiry-role", nil, nil, hOut.allLines,
-		[]identifierSideTokenPair{{FieldID: "role", Left: leftTok, Right: rightTk}}, nil)
+	if form.hasLoneCR {
+		r4NativeAssertNoLeakOnH(t, "r4/outputs/expiry-role/"+form.name, nil, nil, hOut.allLines,
+			r4NativeLoneCRTokens("role", badRole), nil)
+	}
+}
+
+func r4NativeCaseStructuredExceptions(t *testing.T, h *identifierRefusalsHarness) {
+	const (
+		leftTok  = "STRCHGAA"
+		rightTok = "STRCHGBB"
+		holderCR = leftTok + "\r" + rightTok
+		idem     = "r4-d38-status-change-key"
+	)
+	type changedOut struct {
+		answers map[string]httpAnswer
+		logs    []string
+		obs     r4Observation
+	}
+	probe := func(role string, input identifierRoleInput) changedOut {
+		eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{Role: role + "-d38-changed", Input: input, Rig: h.Rig})
+		defer eph.stop(t)
+		s := eph.Stack
+		issue := r4NativeCreateIssue(t, s, "D38 status change")
+		holder, _ := json.Marshal(map[string]any{"kind": "session", "id": holderCR})
+		if _, err := s.Pool.Exec(context.Background(),
+			`UPDATE issues SET claimed_by = $1::jsonb, claimed_at = now() WHERE key = $2`, string(holder), issue); err != nil {
+			t.Fatalf("%s seed lone-CR claim holder: %v", role, err)
+		}
+		change := identifierBuiltRequest{
+			Method: http.MethodPost, Path: "/api/v1/issues/" + issue + "/status-change", Body: `{"status":"in_progress"}`,
+			Credential: credPersonalPerson, IdempotencyKey: idem, UserAgent: "r4-d38-status-change-" + role,
+		}
+		if first, _, _ := s.sendBuilt(t, change); first.status != http.StatusOK {
+			t.Fatalf("%s keyed status change status=%d", role, first.status)
+		}
+		readAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
+			Method: http.MethodGet, Path: "/api/v1/issues/" + issue, Credential: credPersonalPerson, UserAgent: "r4-d38-read-" + role,
+		})
+		var read struct {
+			Claim json.RawMessage `json:"claim"`
+		}
+		if readAns.status != http.StatusOK || json.Unmarshal(readAns.body, &read) != nil || len(read.Claim) == 0 {
+			t.Fatalf("%s caller read of the claimed issue status=%d", role, readAns.status)
+		}
+		change.UserAgent = "r4-d38-status-change-replay-" + role
+		replay, _, replayLogs := s.sendBuilt(t, change)
+		if _, err := s.Pool.Exec(context.Background(), `
+			UPDATE request_keys SET status = NULL, headers = NULL, response = NULL, leased_at = now()
+			WHERE idempotency_key = $1`, idem); err != nil {
+			t.Fatalf("%s hold the status change key in flight: %v", role, err)
+		}
+		change.UserAgent = "r4-d38-status-change-in-flight-" + role
+		inFlight, _, inFlightLogs := s.sendBuilt(t, change)
+		out := changedOut{
+			answers: map[string]httpAnswer{"replay": replay, "in_flight": inFlight},
+			logs:    append(replayLogs, inFlightLogs...),
+			obs:     r4Observation{Role: role, Tables: map[string][]r4TableRow{}},
+		}
+		for _, label := range []string{"replay", "in_flight"} {
+			ans := out.answers[label]
+			var body struct {
+				Code    string `json:"code"`
+				Error   string `json:"error"`
+				Changed []struct {
+					Key    string          `json:"key"`
+					Status string          `json:"status"`
+					Issue  json.RawMessage `json:"issue"`
+				} `json:"changed"`
+			}
+			if err := json.Unmarshal(ans.body, &body); err != nil {
+				t.Fatalf("%s decode %s status change answer: %v", role, label, err)
+			}
+			var snapshot struct {
+				Claim json.RawMessage `json:"claim"`
+			}
+			var changedStatus string
+			if len(body.Changed) == 1 {
+				changedStatus = body.Changed[0].Status
+				_ = json.Unmarshal(body.Changed[0].Issue, &snapshot)
+			}
+			var claim struct {
+				Actor struct {
+					ID string `json:"id"`
+				} `json:"actor"`
+			}
+			_ = json.Unmarshal(snapshot.Claim, &claim)
+			out.obs.Tables["status_change"] = append(out.obs.Tables["status_change"], r4TableRow{Key: "answer=" + label, Columns: map[string]any{
+				"status": float64(ans.status), "code": body.Code, "error": strings.ReplaceAll(body.Error, issue, "<issue>"),
+				"replayed": ans.header.Get(contracts.IdempotencyReplayedHeader), "retry_after": ans.header.Get("Retry-After"),
+				"changed": float64(len(body.Changed)), "changed_status": changedStatus,
+				"claim_is_caller_read":      r4NativeSameJSON(snapshot.Claim, read.Claim),
+				"holder_is_stored_spelling": claim.Actor.ID == holderCR,
+			}})
+		}
+		return out
+	}
+
+	var wOut, bOut changedOut
+	if h.Inputs.Mode == idRefModeComplete {
+		wOut = probe("W", h.Inputs.Warning)
+		bOut = probe("B", h.Inputs.Base)
+	}
+	hOut := probe("H", h.Inputs.Head)
+	want := map[string]map[string]any{
+		"answer=replay":    {"status": float64(http.StatusOK), "replayed": "?1"},
+		"answer=in_flight": {"status": float64(http.StatusConflict), "code": "KEY_IN_FLIGHT"},
+	}
+	for _, row := range hOut.obs.Tables["status_change"] {
+		for column, value := range want[row.Key] {
+			if row.Columns[column] != value {
+				t.Errorf("H D38 status change %s %s=%v, want %v", row.Key, column, row.Columns[column], value)
+			}
+		}
+		if row.Columns["changed"] != float64(1) || row.Columns["claim_is_caller_read"] != true || row.Columns["holder_is_stored_spelling"] != true {
+			t.Errorf("H D38 status change %s changed[].issue.claim is not the caller's read of the stored claim", row.Key)
+		}
+	}
+	if h.Inputs.Mode == idRefModeComplete {
+		r4NativeAssertCompareTriple(t, "r4/refusal/structured-exceptions/status-change", &wOut.obs, bOut.obs, hOut.obs,
+			r4ComparisonConfig{}, r4ComparisonConfig{})
+	}
+	for _, label := range []string{"replay", "in_flight"} {
+		ans := hOut.answers[label]
+		exceptions := []identifierStructuredException{{JSONPath: "$.changed[0].issue.claim.actor.id", CallerReadSHA: sha256HexString(holderCR)}}
+		if label == "replay" {
+			exceptions = append(exceptions, identifierStructuredException{JSONPath: "$.issue.claim.actor.id", CallerReadSHA: sha256HexString(holderCR)})
+		}
+		r4NativeAssertNoLeakOnH(t, "r4/refusal/structured-exceptions/status-change/"+label, ans.body, ans.header, hOut.logs,
+			[]identifierSideTokenPair{{FieldID: "claim_holder", Left: leftTok, Right: rightTok}}, exceptions)
+	}
+}
+
+func r4NativeSameJSON(left, right json.RawMessage) bool {
+	var l, r any
+	if json.Unmarshal(left, &l) != nil || json.Unmarshal(right, &r) != nil {
+		return false
+	}
+	return jsonEqualExact(l, r)
 }

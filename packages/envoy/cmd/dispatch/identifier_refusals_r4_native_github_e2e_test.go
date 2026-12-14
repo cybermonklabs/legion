@@ -185,6 +185,13 @@ func r4NativeBindGitHubRunScoped(s, baseURL string, start, end time.Time) string
 	})
 }
 
+func r4NativeNullableText(value *string) any {
+	if value == nil {
+		return nil
+	}
+	return *value
+}
+
 func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHarness) {
 	const (
 		repo     = "acme/r4widgets"
@@ -865,14 +872,19 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if h.Inputs.Mode == idRefModeComplete && tc.name == "workflow-page-404-lone-cr" {
-				_, _ = observe(t, "W", h.Inputs.Warning, tc)
-			}
-			var bLastErr, bCause string
+			var wLastErr, wCause, bLastErr, bCause string
 			if h.Inputs.Mode == idRefModeComplete {
+				wLastErr, wCause = observe(t, "W", h.Inputs.Warning, tc)
 				bLastErr, bCause = observe(t, "B", h.Inputs.Base, tc)
 			}
 			hLastErr, hCause := observe(t, "H", h.Inputs.Head, tc)
+			wObs := r4Observation{
+				Role: "W",
+				Tables: map[string][]r4TableRow{
+					"delivery_settings":    {{Key: "singleton=true", Columns: map[string]any{"last_error": wLastErr}}},
+					"github_read_attempts": {{Key: "read=delivery_reconcile", Columns: map[string]any{"cause": wCause}}},
+				},
+			}
 			if tc.wantSub != "" && !strings.Contains(hLastErr, tc.wantSub) {
 				t.Errorf("H %s: delivery_settings.last_error missing expected substring %q", tc.name, tc.wantSub)
 			}
@@ -909,7 +921,7 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 							"github_read_attempts": {{Key: "read=delivery_reconcile", Columns: map[string]any{"cause": hCause}}},
 						},
 					}
-					r4NativeAssertCompareTriple(t, "r4/github/response/"+tc.name, nil, bObs, hObs,
+					r4NativeAssertCompareTriple(t, "r4/github/response/"+tc.name, &wObs, bObs, hObs,
 						r4ComparisonConfig{},
 						r4ComparisonConfig{
 							Permitted: []r4PermittedTransform{
@@ -933,7 +945,7 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 						"github_read_attempts": {{Key: "read=delivery_reconcile", Columns: map[string]any{"cause": hCause}}},
 					},
 				}
-				r4NativeAssertCompareTriple(t, "r4/github/response/"+tc.name, nil, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{})
+				r4NativeAssertCompareTriple(t, "r4/github/response/"+tc.name, &wObs, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{})
 			}
 		})
 	}
@@ -1190,15 +1202,29 @@ func r4NativeCaseGitHubPermanentJobs(t *testing.T, h *identifierRefusalsHarness)
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if h.Inputs.Mode == idRefModeComplete && tc.name == "interior-cr" {
-				_, _, _, _ = observe(t, "W", h.Inputs.Warning, tc)
-			}
-			var bReason string
-			var bCalls int64
+			var wReason, bReason string
+			var wLastErr, wCause, bLastErr, bCause *string
+			var wCalls, bCalls int64
 			if h.Inputs.Mode == idRefModeComplete {
-				bReason, _, _, bCalls = observe(t, "B", h.Inputs.Base, tc)
+				wReason, wLastErr, wCause, wCalls = observe(t, "W", h.Inputs.Warning, tc)
+				bReason, bLastErr, bCause, bCalls = observe(t, "B", h.Inputs.Base, tc)
 			}
 			hReason, hLastErr, hCause, hCalls := observe(t, "H", h.Inputs.Head, tc)
+			observation := func(role, reason string, lastErr, cause *string, calls int64) r4Observation {
+				return r4Observation{
+					Role: role,
+					Tables: map[string][]r4TableRow{
+						"delivery_runs": {{Key: "run=1", Columns: map[string]any{"jobs_unfetchable_reason": reason}}},
+						"nil_return": {{Key: "read=delivery_reconcile", Columns: map[string]any{
+							"last_error": r4NativeNullableText(lastErr), "cause": r4NativeNullableText(cause),
+						}}},
+					},
+					Probes: map[string]int64{"jobs_requests": calls},
+				}
+			}
+			wObs := observation("W", wReason, wLastErr, wCause, wCalls)
+			bObs := observation("B", bReason, bLastErr, bCause, bCalls)
+			hObs := observation("H", hReason, hLastErr, hCause, hCalls)
 			if hLastErr != nil && *hLastErr != "" {
 				t.Errorf("H %s: permanent jobs 404 must not populate delivery_settings.last_error", tc.name)
 			}
@@ -1216,9 +1242,7 @@ func r4NativeCaseGitHubPermanentJobs(t *testing.T, h *identifierRefusalsHarness)
 					t.Errorf("H %s: delivery_runs.jobs_unfetchable_reason still holds raw lone CR", tc.name)
 				}
 				if h.Inputs.Mode == idRefModeComplete {
-					r4NativeAssertCompareTriple(t, "r4/github/permanent-jobs/"+tc.name, nil,
-						r4Observation{Role: "B", Tables: map[string][]r4TableRow{"delivery_runs": {{Key: "run=1", Columns: map[string]any{"jobs_unfetchable_reason": bReason}}}}},
-						r4Observation{Role: "H", Tables: map[string][]r4TableRow{"delivery_runs": {{Key: "run=1", Columns: map[string]any{"jobs_unfetchable_reason": hReason}}}}},
+					r4NativeAssertCompareTriple(t, "r4/github/permanent-jobs/"+tc.name, &wObs, bObs, hObs,
 						r4ComparisonConfig{},
 						r4ComparisonConfig{
 							Permitted: []r4PermittedTransform{
@@ -1227,9 +1251,7 @@ func r4NativeCaseGitHubPermanentJobs(t *testing.T, h *identifierRefusalsHarness)
 						})
 				}
 			} else if h.Inputs.Mode == idRefModeComplete {
-				r4NativeAssertCompareTriple(t, "r4/github/permanent-jobs/"+tc.name, nil,
-					r4Observation{Role: "B", Tables: map[string][]r4TableRow{"delivery_runs": {{Key: "run=1", Columns: map[string]any{"jobs_unfetchable_reason": bReason}}}}},
-					r4Observation{Role: "H", Tables: map[string][]r4TableRow{"delivery_runs": {{Key: "run=1", Columns: map[string]any{"jobs_unfetchable_reason": hReason}}}}},
+				r4NativeAssertCompareTriple(t, "r4/github/permanent-jobs/"+tc.name, &wObs, bObs, hObs,
 					r4ComparisonConfig{}, r4ComparisonConfig{})
 			}
 		})
@@ -1348,9 +1370,9 @@ func r4NativeCaseGitHubPRUnfetchableUnchanged(t *testing.T, h *identifierRefusal
 		return out
 	}
 
-	var bOut prUnfObs
+	var wOut, bOut prUnfObs
 	if h.Inputs.Mode == idRefModeComplete {
-		_ = observe(t, "W", h.Inputs.Warning)
+		wOut = observe(t, "W", h.Inputs.Warning)
 		bOut = observe(t, "B", h.Inputs.Base)
 	}
 	hOut := observe(t, "H", h.Inputs.Head)
@@ -1361,7 +1383,16 @@ func r4NativeCaseGitHubPRUnfetchableUnchanged(t *testing.T, h *identifierRefusal
 		t.Errorf("H timeline API UnfetchableReason did not match stored delivery_pull_requests.unfetchable_reason")
 	}
 	if h.Inputs.Mode == idRefModeComplete {
-		r4NativeAssertCompareTriple(t, "r4/github/pr-unfetchable-unchanged", nil,
+		wObs := r4Observation{
+			Role: "W",
+			Tables: map[string][]r4TableRow{
+				"delivery_pull_requests": {
+					{Key: "pr=404", Columns: map[string]any{"db_reason": wOut.reason404, "api_reason": wOut.apiReason404}},
+					{Key: "pr=no_inst", Columns: map[string]any{"db_reason": wOut.reasonNoInst, "api_reason": wOut.apiReasonNoIns}},
+				},
+			},
+		}
+		r4NativeAssertCompareTriple(t, "r4/github/pr-unfetchable-unchanged", &wObs,
 			r4Observation{
 				Role: "B",
 				Tables: map[string][]r4TableRow{
