@@ -330,8 +330,6 @@ type Resumed struct {
 	// DeletedStopRows counts the pause's `pause_stop` outbox rows that had not run, which the
 	// resume deleted.
 	DeletedStopRows int64
-	// Clocks counts the project's open resumes whose stuck clock the resume set.
-	Clocks int64
 }
 
 // Resume is the resume's one transaction (decision 22 of dispatch://INFRA-3759). It takes no
@@ -342,8 +340,7 @@ type Resumed struct {
 // no lane is running (a row under a live lease runs to its end and finds its pause ended) — those
 // of the project's issues and those keyed by the project itself, the stops of claims of another
 // project's issue, since the split_part of a project key is that key — ends the pause's open stop
-// rows `cancelled`, sets the stuck clock of the project's open resumes to the resume's moment
-// (SetProjectResumeClocksTx), and queues the controller's notice when req.Notice is given.
+// rows `cancelled`, and queues the controller's notice when req.Notice is given.
 func (s *Store) Resume(ctx context.Context, req ResumeRequest) (Resumed, error) {
 	if err := req.By.validate(); err != nil {
 		return Resumed{}, fmt.Errorf("resume %s: %w", req.Project, err)
@@ -351,12 +348,8 @@ func (s *Store) Resume(ctx context.Context, req ResumeRequest) (Resumed, error) 
 	if req.At.IsZero() {
 		return Resumed{}, fmt.Errorf("resume %s: a resume needs its moment", req.Project)
 	}
-	token, err := claim.ProjectToken(req.Project)
-	if err != nil {
-		return Resumed{}, fmt.Errorf("resume %s: %w", req.Project, err)
-	}
 	var out Resumed
-	err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		out = Resumed{}
 		pause, open, err := readOpenPause(ctx, tx, req.Project, " for update")
 		if err != nil {
@@ -389,9 +382,6 @@ func (s *Store) Resume(ctx context.Context, req ResumeRequest) (Resumed, error) 
 		}
 		if out.Cancelled, err = scanPauseStops(rows); err != nil {
 			return fmt.Errorf("cancel the stops of pause %d: %w", pause.ID, err)
-		}
-		if out.Clocks, err = SetProjectResumeClocksTx(ctx, tx, token, req.At); err != nil {
-			return err
 		}
 		if req.Notice != nil {
 			return queuePauseNotice(ctx, tx, out.Pause, req.Notice)
@@ -574,39 +564,6 @@ func OpenOrLastPauseTx(ctx context.Context, tx pgx.Tx, project string) (Pause, b
 		return Pause{}, false, fmt.Errorf("read the pause of %s: %w", project, err)
 	}
 	return p, true, nil
-}
-
-// PauseLetOutsTx is, through tx's snapshot and by issue, when the wake pacing let out the launch
-// of that issue's role that pause held: the latest stuck clock (pod_resumes.clock_at) of the
-// role's resumes the pause held (pod_resumes.pause_id). The resume starts that clock at its own
-// moment (SetProjectResumeClocksTx), and the let-out of the launch moves it to the moment the
-// pacing lets the launch out (SetResumeClock). A launch that still waits in the pacing's queue has
-// no let-out yet, and its open resume's clock is stopped (pod_resumes.queued), so its let-out is
-// now, the reader's own reading of the clock: not before it. An issue whose role the pause held
-// no wake of is absent. project is the project token, as pod_resumes holds it. The
-// architect-stalled arms read it once per reading for the architects (admit's readPauseLetOuts),
-// so an architect the pause stopped owing a launch counts no time before that launch was let out.
-func PauseLetOutsTx(ctx context.Context, tx pgx.Tx, project string, pause int64, role claim.Role, now time.Time) (map[string]time.Time, error) {
-	rows, err := tx.Query(ctx, `select issue, max(case when queued and first_turn_at is null and closed_at is null
-			then $4::timestamptz else clock_at end) from pod_resumes
-		where project = $1 and pause_id = $2 and role = $3 group by issue`, project, pause, string(role), now)
-	if err != nil {
-		return nil, fmt.Errorf("read the let-outs of the %s launches pause %d held: %w", role, pause, err)
-	}
-	defer rows.Close()
-	letOuts := map[string]time.Time{}
-	for rows.Next() {
-		var issue string
-		var at time.Time
-		if err := rows.Scan(&issue, &at); err != nil {
-			return nil, fmt.Errorf("read the let-outs of the %s launches pause %d held: %w", role, pause, err)
-		}
-		letOuts[issue] = at
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the let-outs of the %s launches pause %d held: %w", role, pause, err)
-	}
-	return letOuts, nil
 }
 
 // liveClaimsOf is every live claim of the project whose token is project, in token order: one

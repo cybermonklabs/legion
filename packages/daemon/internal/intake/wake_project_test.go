@@ -189,14 +189,13 @@ func TestAWakeReportForAnotherProjectIsNoFact(t *testing.T) {
 		}
 	})
 
-	t.Run("(d) an agent report and a listener_ready report are wakes", func(t *testing.T) {
+	t.Run("(d) an agent report is a wake and a listener_ready report is no fact", func(t *testing.T) {
 		agent := ListenerWake{Kind: ListenerWakeAgent, Session: "session-1", At: at, Report: "wake-agent"}
 		if fact := decode(t, "wake-agent", `{"kind":"agent_message","session":"session-1","at":`+millis+`}`); !reflect.DeepEqual(fact, agent) {
 			t.Fatalf("decoded agent report = %#v, want %#v", fact, agent)
 		}
-		ready := ListenerWake{Kind: ListenerWakeReady, At: at, Report: "wake-ready"}
-		if fact := decode(t, "wake-ready", `{"kind":"listener_ready","at":`+millis+`}`); !reflect.DeepEqual(fact, ready) {
-			t.Fatalf("decoded listener_ready report = %#v, want %#v", fact, ready)
+		if fact := decode(t, "wake-ready", `{"kind":"listener_ready","at":`+millis+`}`); fact != nil {
+			t.Fatalf("decoded listener_ready report = %#v, want none: only a daemon of the earlier release reads it", fact)
 		}
 	})
 

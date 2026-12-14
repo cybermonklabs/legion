@@ -121,9 +121,9 @@ func (r *outbox) mergeQueueRead(ctx context.Context, row record.OutboxRow, paylo
 // ended as the row of a hook prompt nobody holds is (hookPrompt). That row can end because the
 // listener keeps its prompt for the role's next holder (publishKeptToRole). Nothing else tells a
 // merger of this removal: its pull request waits out of the queue with nobody to enqueue it again
-// or send the issue back, and a merger whose pod was released would learn of it only when the
-// release's backstop wakes it (backstop_minutes, an hour by default). So the row is delivered as
-// deliverHeld delivers a held message: a released merger is woken, and the row waits until the
+// or send the issue back, and a merger whose session nothing is prompting would learn of it only
+// when something woke it. So the row is delivered as
+// deliverHeld delivers a held message: a stopped merger is woken, and the row waits until the
 // session of the merger's current launch holds the role. A copy stored for the session of an
 // earlier launch, whose stop has not reached the listener, would tell the merger of the new launch
 // nothing.
@@ -198,25 +198,18 @@ type heldMessage struct {
 // deliverHeld publishes m's message to the Envoy topic of m's role, and to nothing else, and holds
 // the row until a session of that role takes it: the delivery a merge-queue removal and a
 // merge-forward message share (mergeQueueRemoval, mergeForwardMessage), once each has read what
-// ends its row on its own terms. It stops nothing it reaches, as a hook prompt stops nothing. A
-// released role is woken (wakeForDelivery), and the row waits on its backoff until the woken
-// session holds the role, or, while the wake pacing holds that resume, for its turn, reading the
-// claim again at most parkedWakeBound apart (parkedWait), as it waits while the listener answers
-// that nobody holds the role (notify.ErrNoHolder) or that its holder is unresponsive
+// ends its row on its own terms. It stops nothing it reaches, as a hook prompt stops nothing.
+// While the wake pacing holds the role's launch, the row waits for its turn, reading the claim
+// again at most parkedWakeBound apart (parkedWait), as it waits while the listener answers that
+// nobody holds the role (notify.ErrNoHolder) or that its holder is unresponsive
 // (notify.ErrHolderUnresponsive). A role with no claim yet, its start still owed, or with a claim
 // no launch has reached, is no end either: the row waits for the claim's first launch to register
 // its session, whatever the listener would answer, since a publish before it reaches no session of
 // the claim and a listener that takes it names no launch told.
 //
 // The row finishes undelivered, logging m.claimEnded, once the role's claim has failed or
-// retired.
-// A released merger is held by the rule that holds its start
-// (mergerWaitsForTheDesignGate: the design gate, and the news of the approved design it is owed),
-// and a released role of another kind while the root's design gate is closed (designGateClosed):
-// such a role is neither woken nor told, and the row waits, since a role the gate holds may not
-// know the gate closed, and woken by this message it would work against the gate. A role whose
-// session holds it is told at once, gate or none, and m.delivered is logged. A reviewer is told
-// nothing by a process launched for a head other than the one its record holds now: the row waits
+// retired. A role whose session holds it is told at once, and m.delivered is logged. A reviewer
+// is told nothing by a process launched for a head other than the one its record holds now: the row waits
 // while its machine starts it again, on its session, for the record's head
 // (reviewerAtRecordedHead, supervise's ReviewHeadHolds). The three
 // other answers of the confirmed publish route keep the ordinary retry, as they do for a hook
@@ -251,28 +244,12 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		r.log.Info(m.claimEnded, append(m.attributes, "state", held.State)...)
 		return nil
 	}
-	if held.Released() {
-		if m.role == claim.RoleMerger {
-			if err := r.mergerWaitsForTheDesignGate(ctx, m.issue, m.role); err != nil {
-				return err
-			}
-		} else if closed, err := r.designGateClosed(ctx, m.issue); err != nil {
-			return err
-		} else if closed {
-			return wait.Errorf("%s waits for the design gate of %s to open before it wakes the released %s", m.what, m.issue.Tree, m.role)
-		}
-	}
-	// This runs before the publish, which would otherwise answer ErrNoHolder for the released
-	// role on every attempt and wait for a session nothing brings back. A launch the wake pacing
-	// holds is waited for until it runs, the claim read again at its turn or parkedWakeBound on,
-	// whichever comes first (parkedWait).
-	if waits, turn, err := r.wakeForDelivery(ctx, m.token, m.what, row.HeldByPause); err != nil {
-		return err
-	} else if !turn.IsZero() {
-		return r.parkedWait(turn, fmt.Sprintf("%s waits for its %s's launch, which the wake pacing holds until %s",
-			m.what, m.role, turn.UTC().Format(time.RFC3339)))
-	} else if waits {
-		return wait.Errorf("%s waits for its %s's released pod to come back", m.what, m.role)
+	// This runs before the publish, which would otherwise answer ErrNoHolder on every attempt while
+	// the launch waits. A launch the wake pacing holds is waited for until it runs, the claim read
+	// again at its turn or parkedWakeBound on, whichever comes first (parkedWait).
+	if launch := r.claimLaunchOf(m.token); launch.parked {
+		return r.parkedWait(launch.turn, fmt.Sprintf("%s waits for its %s's launch, which the wake pacing holds until %s",
+			m.what, m.role, launch.turn.UTC().Format(time.RFC3339)))
 	}
 	launch := r.supervisedClaim(m.token)
 	if launch.Generation == 0 {

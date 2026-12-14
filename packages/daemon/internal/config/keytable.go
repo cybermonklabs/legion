@@ -191,6 +191,11 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readBool, func(f *fileConfig, v *bool) { f.ControllerP0 = v }),
 		},
 		{
+			Name: "start_paused", Default: "`false`: the daemon boots its project running", RequiredBy: "no",
+			Description: "Whether the daemon opens a pause of its project by the operator at its boot, before its first admission pass and before any launch, where no pause is open; the daemon then starts nothing until `legion project resume`, which is how a project moves to a new release paused.",
+			Read:        reads(readBool, func(f *fileConfig, v *bool) { f.StartPaused = v }),
+		},
+		{
 			Name: "instructions", Default: "nothing is appended to an agent's system prompt", RequiredBy: "no",
 			Description: "A Markdown file of the deployment's standing rules — required checks, deploy and smoke commands, scope — appended to every agent's system prompt; it must hold no secret. The daemon reads it at boot and again before each launch, so an edit reaches the next launch with no restart, and an edit that leaves it missing or blank keeps the text last read.",
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.Instructions = v }),
@@ -338,11 +343,12 @@ var topLevelKeys = func() []keyDescriptor {
 			Name: "runtime", Default: "`tmux`, with no block", RequiredBy: "no",
 			Description: "Where the agents run: the scalar `tmux`, the daemon and every pane on one host, or a one-key mapping, `{kubernetes: {…}}` or `{tmux: {…}}`, whose block the loader reads; a bare `kubernetes` scalar is refused, since the block is the only source of what a pod needs.",
 			Read: func(value *yaml.Node, key string, file *fileConfig) error {
-				kubernetes, tmux, err := readRuntime(value)
+				kubernetes, tmux, warnings, err := readRuntime(value)
 				if err != nil {
 					return err
 				}
 				file.Kubernetes, file.Tmux = kubernetes, tmux
+				file.Warnings = append(file.Warnings, warnings...)
 				return nil
 			},
 		},
@@ -754,8 +760,8 @@ var nestedKeys = []memberGroup{
 			Description: "Whether every issue pod's roles container serves its own PostgreSQL for the tests that need one."},
 		{Name: "test_postgres_disk", Default: "the test database stays on the pod's counted disk, an emptyDir the pod's `ephemeral_storage` limit counts", RequiredBy: "no",
 			Description: "The size, as a Kubernetes quantity of at least 4Gi, of a disk of its own on the issue volume's StorageClass that each issue pod keeps its test database on, which the pod's ephemeral-storage limit does not count; a smaller disk would never show the 2 GiB free under which the launcher resets the test database, so it is refused. It requires `test_postgres: true`, and a pod already running when it is set keeps its emptyDir until the pod is replaced."},
-		{Name: "idle_release", Default: "a pod quiet for ten minutes is released, and an open phase's worker is woken an hour after that", RequiredBy: "no",
-			Description: "How long an issue's pod may be quiet before the daemon releases it, and how long after that release a worker whose phase is open is brought back whatever else wakes it."},
+		{Name: "idle_release", Default: "", RequiredBy: "no",
+			Description: "Retired: no pod is released for idle time, so an admitted issue keeps its pod until a person or the controller changes the issue's status; the loader accepts a file that still sets it, reads nothing from it and warns."},
 		{Name: "memory_guard", Default: "the guard runs in every gVisor issue pod and in the gVisor controller's pod, at the defaults of `memory_guard.issue_pods` and `memory_guard.controller_pod`", RequiredBy: "no",
 			Description: "The memory guard in the launcher of each gVisor issue pod and of the gVisor controller's pod, which near the container's memory limit ends with SIGKILL, of the processes that are neither Legion's own nor an agent's own, the process that grew the most over its last few reads, else the largest one it has read at most once in its last two readings near the limit, else the one that grew the most since the guard's first kill while the reading stays near the limit, else the largest, a fork that still runs its parent's program counted by what it holds over its parent, and, from halfway between its act share and the limit, every process that grew over its last few reads and, where one it may end is not new to its stay near the limit, every one new to it that holds memory of its own, each a kill of its own, and tells the role whose process it was, so the pod's agents keep their turns rather than ending with the whole container; in an issue pod it also ends a role's agent where it would otherwise give a rise up and that agent grew by the floor or more since the first scan of the pod's stay near the limit, and acts again after a give-up at each further rise of 1% of the limit; a microVM pod's launcher, an issue pod's or the controller's, runs the guest memory watch instead, whatever this block says."},
 		{Name: "volume_trim", Default: "every issue pod's launcher sweeps its cache roots at 85% of the volume, toward 70%, deleting nothing modified in the last 15 minutes, and reads the volume every 60 seconds", RequiredBy: "no",
@@ -971,12 +977,6 @@ var nestedKeys = []memberGroup{
 		{Name: "interval_seconds", Default: "`60`", RequiredBy: "no",
 			Description: "How often the trimmer reads the volume, at most an hour; `0` is refused."},
 	}},
-	{Path: kubernetesKey + ".idle_release", Members: []member{
-		{Name: "idle_minutes", Default: "`10`", RequiredBy: "no",
-			Description: "How long an issue's pod may be quiet before the daemon releases it, suspending every claim of the released pod with the source `released`; `0` is the one zero the block accepts and releases no pod at all."},
-		{Name: "backstop_minutes", Default: "`60`", RequiredBy: "no",
-			Description: "How long after the release a released worker is brought back whatever else wakes it; a backstop below `idle_minutes` is refused, since it would wake a pod the daemon has only just released."},
-	}},
 	{Path: kubernetesKey + ".memory_guard", Members: []member{
 		{Name: "issue_pods", Default: "the guard on, at the defaults of each of its members", RequiredBy: "no",
 			Description: "The guard's settings for every issue pod; a launcher reads them on the daemon's answer to each hello, so a change reaches running pods with no pod replaced."},
@@ -1019,13 +1019,13 @@ var nestedKeys = []memberGroup{
 		{Name: "compute_class", Default: "none: refused while an issue pod runs in a microVM", RequiredBy: "when `type` is `microvm` or `canary_issues` names an issue",
 			Description: "The GKE ComputeClass whose nodes run the microVM pods, which a microVM pod selects by `cloud.google.com/compute-class` in place of any class `scheduling.node_selector` names, and whose taint it tolerates."},
 		{Name: "runtime_class", Default: "`" + defaultMicroVMRuntimeClass + "`", RequiredBy: "no",
-			Description: "The RuntimeClass every microVM pod runs under, an issue's and the controller's, named as a Kubernetes DNS-1123 subdomain (lowercase letters, digits, `-` and `.`, starting and ending with a letter or digit, in at most 253 characters), such as one whose fixed overhead leaves room for `default_memory`; a change replaces each running microVM pod, an issue's once it drains, at its idle release, and the controller's at its next launch that installs nothing, and a gVisor pod runs under `gvisor` whatever this says."},
+			Description: "The RuntimeClass every microVM pod runs under, an issue's and the controller's, named as a Kubernetes DNS-1123 subdomain (lowercase letters, digits, `-` and `.`, starting and ending with a letter or digit, in at most 253 characters), such as one whose fixed overhead leaves room for `default_memory`; a change reaches an issue's microVM pod when that pod is next made, and the controller's at its next launch that installs nothing, and a gVisor pod runs under `gvisor` whatever this says."},
 		{Name: "default_memory", Default: "`" + strconv.Itoa(defaultMicroVMMemory) + "`", RequiredBy: "no",
 			Description: "The memory, in MiB and above 0, each microVM pod's guest boots with before its container's limit is added, which the pod asks of Kata by the annotation `io.katacontainers.config.hypervisor.default_memory`; past the RuntimeClass's fixed overhead it lets the guest outgrow the room the node keeps for it, a change replaces each running microVM pod as `runtime_class` does, and a gVisor pod carries no such annotation."},
 		{Name: "storage_class", Default: "`runtime.kubernetes.storage_class`", RequiredBy: "no",
 			Description: "The StorageClass a microVM issue pod's own workspace volume is provisioned from; the controller's disk stays on `runtime.kubernetes.storage_class` in either sandbox."},
 		{Name: "keep_volume", Default: "`false`", RequiredBy: "no",
-			Description: "Whether each microVM issue pod's workspace volume is a claim that its issue's Sandbox owns, which stays through the pod's ends and the issue's idle releases and is deleted with the Sandbox; a gVisor issue pod's volume ends with its pod whatever this says."},
+			Description: "Whether each microVM issue pod's workspace volume is a claim that its issue's Sandbox owns, which stays through the pod's ends and the release of a pod no claim of the issue uses, and is deleted with the Sandbox; a gVisor issue pod's volume ends with its pod whatever this says."},
 		{Name: "metadata", Default: "a microVM pod's launcher serves no metadata endpoint", RequiredBy: "no",
 			Description: "Has each microVM pod's launcher serve the metadata server's paths for the pod's own account at `127.0.0.1:8169`, exchanging the pod's projected token at Google's Security Token Service, for a microVM pod that does not reach the node's metadata server."},
 	}},

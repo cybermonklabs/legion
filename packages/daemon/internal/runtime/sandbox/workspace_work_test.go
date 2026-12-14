@@ -187,8 +187,8 @@ func TestAShimThatCannotReadFallsBackToItsPodsReadingLauncher(t *testing.T) {
 	if reads := conn.WorkspaceWorkReads(); len(reads) != 1 || !slices.Equal(reads[0].MergedHeads, heads) {
 		t.Fatalf("the tester's shim was asked %+v, want one read that carries the merged heads %q", reads, heads)
 	}
-	if reads := launcherReads(g, workerToken); len(reads) != 1 || reads[0].Issue != testTree || reads[0].AllHeads || !slices.Equal(reads[0].MergedHeads, heads) {
-		t.Fatalf("the pod's launcher was sent %+v, want one read of %s with the ordinary scope and the merged heads %q", reads, testTree, heads)
+	if reads := launcherReads(g, workerToken); len(reads) != 1 || reads[0].Issue != testTree || !slices.Equal(reads[0].MergedHeads, heads) {
+		t.Fatalf("the pod's launcher was sent %+v, want one read of %s with the merged heads %q", reads, testTree, heads)
 	}
 }
 
@@ -527,8 +527,8 @@ func TestAStaleReviewerCannotHideIssueWorkspaceWork(t *testing.T) {
 		if reads := shim.WorkspaceWorkReads(); len(reads) != 1 || !slices.Equal(reads[0].MergedHeads, heads) {
 			t.Fatalf("the reviewer's shim was asked %+v, want one read carrying %q", reads, heads)
 		}
-		if sent := g.workspaceReadsSent(); len(sent) != 1 || sent[0].AllHeads || !slices.Equal(sent[0].MergedHeads, heads) {
-			t.Fatalf("the launcher was sent %+v, want one ordinary read carrying %q", sent, heads)
+		if sent := g.workspaceReadsSent(); len(sent) != 1 || !slices.Equal(sent[0].MergedHeads, heads) {
+			t.Fatalf("the launcher was sent %+v, want one read carrying %q", sent, heads)
 		}
 	})
 

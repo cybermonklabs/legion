@@ -206,7 +206,7 @@ func TestAClaimServingARetroKeepsItAcrossARestartAndARelaunchOfItsSession(t *tes
 	}
 
 	before := h.generation()
-	h.must(RequestSuspend{Claim: testToken, Reason: "the idle pod was released", By: SuspendedByReleased})
+	h.must(RequestSuspend{Claim: testToken, Reason: "the issue left the workflow", By: SuspendedByDaemon})
 	h.must(RequestRuleResume{Claim: testToken, Reason: "a wake for the retro's finding"})
 	h.wantCalls("Resume", 1)
 	h.relaunched()

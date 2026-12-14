@@ -94,7 +94,7 @@ func TestOnlyALauncherThatSaysItReadsAWorkspaceIsAskedToReadIt(t *testing.T) {
 // says it reads a workspace (Runtime.launcherWorkspaceWork), the launcher answering answer under
 // the request's id. It returns the runtime's answer, the budget the request asked the launcher to
 // read within, and the runtime's error.
-func readThroughALauncher(t *testing.T, answer shimwire.WorkspaceWorkResult, allHeads bool) (runtime.WorkspaceWork, time.Duration, error) {
+func readThroughALauncher(t *testing.T, answer shimwire.WorkspaceWorkResult) (runtime.WorkspaceWork, time.Duration, error) {
 	t.Helper()
 	launchers := testLaunchers()
 	session := launchers.accept(claim.Token("legion-legion-legion-208-planner"), testTree, time.Time{},
@@ -127,15 +127,12 @@ func readThroughALauncher(t *testing.T, answer shimwire.WorkspaceWorkResult, all
 			answered <- &unexpectedFrame{frame}
 			return
 		}
-		if request.AllHeads != allHeads {
-			t.Errorf("launcher was asked for allHeads=%t, want %t", request.AllHeads, allHeads)
-		}
 		asked <- request.TimeoutMs
 		result := answer
 		result.ID = request.ID
 		answered <- shimwire.NewWriter(peer).WriteFrame(result)
 	}()
-	work, err := (&Runtime{launchers: launchers, slowCommandTimeout: testSlowCommandTimeout}).launcherWorkspaceWork(testwait.Context(t), testTree, "pod-a", allHeads, nil)
+	work, err := (&Runtime{launchers: launchers, slowCommandTimeout: testSlowCommandTimeout}).launcherWorkspaceWork(testwait.Context(t), testTree, "pod-a", nil)
 	if err != nil {
 		_ = peer.Close()
 	}
@@ -150,33 +147,29 @@ func readThroughALauncher(t *testing.T, answer shimwire.WorkspaceWorkResult, all
 // the disk's word, so a refusal answered as an empty read would have the disk deleted. The read
 // through the pod's launcher (Runtime.launcherWorkspaceWork, PodWorkspaceWork's read of the pod it
 // chose) answers the launcher's refusal as an error that says the launcher refused and gives its
-// reason, and names the pod on its empty answer too. An all-head read whose reply does not affirm
-// that scope, as an older launcher's does not, is an error too, which says so. The controls are a
-// launcher that read one commit, for each scope, whose answer is that work in that pod.
+// reason, and names the pod on its empty answer too. The control is a
+// launcher that read one commit, whose answer is that work in that pod.
 func TestALauncherThatRefusesTheReadIsAReadThatCouldNotBeMade(t *testing.T) {
 	t.Parallel()
 	const commit = "f2f134541b30dfa5160a5d1ce5e17b76c967c661"
 	for _, tc := range []struct {
-		name     string
-		answer   shimwire.WorkspaceWorkResult
-		allHeads bool
+		name   string
+		answer shimwire.WorkspaceWorkResult
 		// says is what the runtime's error must say, each part of it; nil for a read with no error.
 		says []string
 	}{
-		{"a_refusal", shimwire.WorkspaceWorkResult{OK: false, Error: "jj answered: the working copy is stale"}, false, []string{"the launcher refused", "the working copy is stale"}},
-		{"control:_a_read_that_found_work", shimwire.WorkspaceWorkResult{OK: true, Head: commit, Count: 1, Commits: []string{commit}}, false, nil},
-		{"an_older_launcher_did_not_read_every_head", shimwire.WorkspaceWorkResult{OK: true, Head: commit}, true, []string{"did not affirm"}},
-		{"control:_an_all_head_read_that_found_work", shimwire.WorkspaceWorkResult{OK: true, Head: commit, Count: 1, Commits: []string{commit}, AllHeads: true}, true, nil},
+		{"a_refusal", shimwire.WorkspaceWorkResult{OK: false, Error: "jj answered: the working copy is stale"}, []string{"the launcher refused", "the working copy is stale"}},
+		{"control:_a_read_that_found_work", shimwire.WorkspaceWorkResult{OK: true, Head: commit, Count: 1, Commits: []string{commit}}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			work, _, err := readThroughALauncher(t, tc.answer, tc.allHeads)
+			work, _, err := readThroughALauncher(t, tc.answer)
 			if work.PodUID != "pod-a" {
 				t.Fatalf("the read names pod %q, want pod-a, the pod it read", work.PodUID)
 			}
 			if tc.says != nil {
 				for _, part := range tc.says {
 					if err == nil || !strings.Contains(err.Error(), part) {
-						t.Fatalf("the read of a launcher that refused or did not affirm its scope = %+v, %v; want an error that says %q", work, err, part)
+						t.Fatalf("the read of a launcher that refused = %+v, %v; want an error that says %q", work, err, part)
 					}
 				}
 				if work.HoldsWork() || work.Count != 0 {
@@ -197,10 +190,8 @@ func TestALauncherThatRefusesTheReadIsAReadThatCouldNotBeMade(t *testing.T) {
 func TestALauncherIsAskedToReadWithinTheSlowCommandBudget(t *testing.T) {
 	t.Parallel()
 	const commit = "f2f134541b30dfa5160a5d1ce5e17b76c967c661"
-	for _, allHeads := range []bool{false, true} {
-		if _, budget, err := readThroughALauncher(t, shimwire.WorkspaceWorkResult{OK: true, Head: commit, AllHeads: allHeads}, allHeads); err != nil || budget != testSlowCommandTimeout {
-			t.Fatalf("allHeads=%t: launcher read budget %v, error %v, want %v", allHeads, budget, err, testSlowCommandTimeout)
-		}
+	if _, budget, err := readThroughALauncher(t, shimwire.WorkspaceWorkResult{OK: true, Head: commit}); err != nil || budget != testSlowCommandTimeout {
+		t.Fatalf("launcher read budget %v, error %v, want %v", budget, err, testSlowCommandTimeout)
 	}
 }
 
@@ -219,7 +210,7 @@ func TestAReadOfAPodTheRuntimeCannotNameOrHoldsNoneOfIsAReadThatCouldNotBeMade(t
 		{"no_pod", "LEGION-999", "the runtime holds no pod of the issue"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			work, err := g.r.PodWorkspaceWork(ctx, tc.issue, false, nil)
+			work, err := g.r.PodWorkspaceWork(ctx, tc.issue, nil)
 			if err == nil || !strings.Contains(err.Error(), tc.says) || work.PodUID != "" || work.HoldsWork() || work.Head != "" {
 				t.Fatalf("the read of %q = %+v, %v; want an error that says %q and names no pod", tc.issue, work, err, tc.says)
 			}
@@ -231,7 +222,7 @@ func TestAReadOfAPodTheRuntimeCannotNameOrHoldsNoneOfIsAReadThatCouldNotBeMade(t
 	t.Run("control:_a_pod_whose_launcher_reads_no_workspace", func(t *testing.T) {
 		loc := g.spawn(workerSpec(t))
 		pod := loc.Sandbox.PodUID
-		work, err := g.r.PodWorkspaceWork(ctx, testTree, false, nil)
+		work, err := g.r.PodWorkspaceWork(ctx, testTree, nil)
 		var noReader *runtime.NoWorkspaceReaderError
 		if !errors.As(err, &noReader) || noReader.PodUID != pod || work.PodUID != pod || work.HoldsWork() {
 			t.Fatalf("the read of %s = %+v, %v; want a NoWorkspaceReaderError that names its pod %s", testTree, work, err, pod)
@@ -294,24 +285,22 @@ func TestAPodNoRoleRunsInWithNoReadingLauncherIsANoWorkspaceReaderError(t *testi
 	if reviewer.Sandbox.PodUID != pod {
 		t.Fatalf("the reviewer runs in pod %s and the tester in %s, want the issue's one pod", reviewer.Sandbox.PodUID, pod)
 	}
-	for _, allHeads := range []bool{false, true} {
-		work, err := g.r.PodWorkspaceWork(g.ctx, testTree, allHeads, nil)
-		if work.HoldsWork() || work.PodUID != pod {
-			t.Fatalf("allHeads=%t: the read = %+v, want no work, in pod %s", allHeads, work, pod)
+	work, err := g.r.PodWorkspaceWork(g.ctx, testTree, nil)
+	if work.HoldsWork() || work.PodUID != pod {
+		t.Fatalf("the read = %+v, want no work, in pod %s", work, pod)
+	}
+	for name, got := range map[string]error{"the runtime's error": err, "a caller's wrap": fmt.Errorf("outbox: check the release: %w", err)} {
+		var noReader *runtime.NoWorkspaceReaderError
+		if !errors.As(got, &noReader) || !errors.Is(got, runtime.ErrNoWorkspaceReader) {
+			t.Fatalf("%s = %v, want a NoWorkspaceReaderError", name, got)
 		}
-		for name, got := range map[string]error{"the runtime's error": err, "a caller's wrap": fmt.Errorf("outbox: check the release: %w", err)} {
-			var noReader *runtime.NoWorkspaceReaderError
-			if !errors.As(got, &noReader) || !errors.Is(got, runtime.ErrNoWorkspaceReader) {
-				t.Fatalf("allHeads=%t: %s = %v, want a NoWorkspaceReaderError", allHeads, name, got)
-			}
-			if noReader.Issue != testTree || noReader.PodUID != pod || len(noReader.Evidence) != 2 || noReader.ShimRefused {
-				t.Fatalf("allHeads=%t: %s = %+v, want issue %s, pod %s, the two launchers as evidence and no shim asked", allHeads, name, noReader, testTree, pod)
-			}
-			evidence := strings.Join(noReader.Evidence, "\n")
-			for _, says := range []string{"launcher " + string(workerToken), "launcher " + string(otherToken)} {
-				if !strings.Contains(evidence, says) {
-					t.Fatalf("allHeads=%t: %s's evidence %q does not say %q", allHeads, name, noReader.Evidence, says)
-				}
+		if noReader.Issue != testTree || noReader.PodUID != pod || len(noReader.Evidence) != 2 || noReader.ShimRefused {
+			t.Fatalf("%s = %+v, want issue %s, pod %s, the two launchers as evidence and no shim asked", name, noReader, testTree, pod)
+		}
+		evidence := strings.Join(noReader.Evidence, "\n")
+		for _, says := range []string{"launcher " + string(workerToken), "launcher " + string(otherToken)} {
+			if !strings.Contains(evidence, says) {
+				t.Fatalf("%s's evidence %q does not say %q", name, noReader.Evidence, says)
 			}
 		}
 	}
@@ -319,38 +308,34 @@ func TestAPodNoRoleRunsInWithNoReadingLauncherIsANoWorkspaceReaderError(t *testi
 	for _, token := range []claim.Token{workerToken, otherToken} {
 		launcherSessionOf(g, token).close()
 	}
-	work, err := g.r.PodWorkspaceWork(g.ctx, testTree, false, nil)
+	work, err = g.r.PodWorkspaceWork(g.ctx, testTree, nil)
 	if err == nil || errors.Is(err, runtime.ErrNoWorkspaceReader) || !strings.Contains(err.Error(), "cannot tell yet") || work.PodUID != pod {
 		t.Fatalf("the read with no launcher of the pod connected = %+v, %v; want an ordinary error that names pod %s", work, err, pod)
 	}
 }
 
 // The read through a pod's launcher sends the merged heads it is given in its frame
-// (shimwire.WorkspaceWork.MergedHeads), in their order and in either scope, the ordinary read and
-// the all-head read of a disk a pause holds, so the launcher leaves each and its ancestors out of
-// the work it counts; its answer names the pod it read. More heads than
+// (shimwire.WorkspaceWork.MergedHeads), in their order, so the launcher leaves each and its
+// ancestors out of the work it counts; its answer names the pod it read. More heads than
 // shimwire.MaxWorkspaceWorkMergedHeads is the read's error, the frame's own refusal, that names the
 // pod and holds no work, and no frame reaches the launcher.
 func TestAReadThroughAPodsLauncherSendsTheMergedHeadsItIsGiven(t *testing.T) {
 	t.Parallel()
 	commit := strings.Repeat("f", 40)
-	g := newRig(t, nil, withWorkspaceRead(shimwire.WorkspaceWorkResult{OK: true, Head: commit, Count: 1, Commits: []string{commit}, AllHeads: true}))
+	g := newRig(t, nil, withWorkspaceRead(shimwire.WorkspaceWorkResult{OK: true, Head: commit, Count: 1, Commits: []string{commit}}))
 	loc := g.spawn(workerSpec(t))
 	pod := loc.Sandbox.PodUID
 	heads := []string{strings.Repeat("a", 40), strings.Repeat("b", 40)}
-	for i, allHeads := range []bool{false, true} {
-		work, err := g.r.PodWorkspaceWork(g.ctx, testTree, allHeads, heads)
-		if err != nil || work.PodUID != pod || work.Count != 1 {
-			t.Fatalf("allHeads=%t: the read = %+v, %v; want the launcher's one commit in pod %s", allHeads, work, err, pod)
-		}
-		sent := g.workspaceReadsSent()
-		if len(sent) != i+1 || sent[i].AllHeads != allHeads || !slices.Equal(sent[i].MergedHeads, heads) {
-			t.Fatalf("allHeads=%t: the launcher was sent %+v, want read %d to carry the merged heads %q", allHeads, sent, i+1, heads)
-		}
+	work, err := g.r.PodWorkspaceWork(g.ctx, testTree, heads)
+	if err != nil || work.PodUID != pod || work.Count != 1 {
+		t.Fatalf("the read = %+v, %v; want the launcher's one commit in pod %s", work, err, pod)
+	}
+	if sent := g.workspaceReadsSent(); len(sent) != 1 || !slices.Equal(sent[0].MergedHeads, heads) {
+		t.Fatalf("the launcher was sent %+v, want the read to carry the merged heads %q", sent, heads)
 	}
 
 	over := headsOverTheBound()
-	work, err := g.r.PodWorkspaceWork(g.ctx, testTree, false, over)
+	work, err = g.r.PodWorkspaceWork(g.ctx, testTree, over)
 	if !errors.Is(err, shimwire.ErrMalformedFrame) || work.PodUID != pod || work.HoldsWork() {
 		t.Fatalf("a read with %d merged heads = %+v, %v; want the frame's own refusal naming pod %s and no work", len(over), work, err, pod)
 	}

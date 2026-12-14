@@ -1601,7 +1601,7 @@ func TestASuspendedClaimsSourceRoundTripsAndTheSchemaRefusesAnUnknownOne(t *test
 	s := migratedStore(t)
 	ctx := context.Background()
 	for _, by := range []supervise.SuspendSource{supervise.SuspendedByOperator, supervise.SuspendedByController,
-		supervise.SuspendedByDaemon, supervise.SuspendedByExit, supervise.SuspendedByReleased, ""} {
+		supervise.SuspendedByDaemon, supervise.SuspendedByExit, ""} {
 		c := supervise.Claim{Token: "legion-LEGION-209-tester", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-209",
 			Role: claim.RoleTester, Generation: 2, State: supervise.StateSuspended, Session: "ses_tester", SuspendedBy: by}
 		if err := s.PutClaim(ctx, c); err != nil {
@@ -1931,12 +1931,13 @@ func TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader(t *testing.T) {
 	}
 
 	readers := []struct {
-		name  string
-		kinds bool
-		read  func(*testing.T) activityReport
+		name     string
+		kinds    bool
+		reminder bool
+		read     func(*testing.T) activityReport
 	}{
 		{
-			name: "the sweep's claim read", kinds: true,
+			name: "the sweep's claim read", kinds: true, reminder: true,
 			read: func(t *testing.T) activityReport {
 				t.Helper()
 				held, err := everyStoredClaim(ctx, st)
@@ -1951,7 +1952,7 @@ func TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader(t *testing.T) {
 			},
 		},
 		{
-			name: "the rules' role-claim read",
+			name: "the rules' role-claim read", reminder: true,
 			read: func(t *testing.T) activityReport {
 				t.Helper()
 				var held *record.RoleClaim
@@ -1970,7 +1971,7 @@ func TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader(t *testing.T) {
 			},
 		},
 		{
-			name: "the idle release's claim read", kinds: true,
+			name: "the pod pass's claim read", kinds: true,
 			read: func(t *testing.T) activityReport {
 				t.Helper()
 				view := idleViewOf(t, st, rootIssue)
@@ -1978,8 +1979,7 @@ func TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader(t *testing.T) {
 					t.Fatalf("the idle view's claims = %+v, want the one worker's", view.Claims)
 				}
 				got := view.Claims[0]
-				return activityReport{at: got.ActivityAt, background: got.ActivityBackground,
-					kinds: got.ActivityKinds, reminder: got.ActivityNextReminderAt}
+				return activityReport{at: got.ActivityAt, background: got.ActivityBackground, kinds: got.ActivityKinds}
 			},
 		},
 	}
@@ -1987,7 +1987,7 @@ func TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader(t *testing.T) {
 		t.Helper()
 		for _, reader := range readers {
 			got := reader.read(t)
-			if !got.at.Equal(want.at) || got.background != want.background || !got.reminder.Equal(want.reminder) {
+			if !got.at.Equal(want.at) || got.background != want.background || (reader.reminder && !got.reminder.Equal(want.reminder)) {
 				t.Errorf("%s reads %+v %s, want the whole report made at %s, background %t, with its reminder due at %s",
 					reader.name, got, when, want.at, want.background, want.reminder)
 			}

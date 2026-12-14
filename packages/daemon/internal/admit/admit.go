@@ -166,11 +166,6 @@ type Admission struct {
 	workerSilence    time.Duration
 	workerBackground time.Duration
 
-	// releasedWakes reads the recorded wakes of released pods that the stranded judgement reads a
-	// released claim by (UseReleasedWakes, workflow.Stranded), for the tick's slots reading; nil
-	// until the daemon registers it, when the tick judges no released claim stranded.
-	releasedWakes func(ctx context.Context, tx pgx.Tx, claims []supervise.Claim) ([]workflow.ReleasedWake, error)
-
 	// p0Configured is legion.yaml's `admission_p0_bound` (UseP0Bound,
 	// config.Config.AdmissionP0Bound): how many P0 issues may hold a slot at once, outside the cap,
 	// while no value set while the daemon runs stands, and nil for no bound, which is what an
@@ -217,17 +212,6 @@ func (a *Admission) UseLingerWake(wake func(pass uint64, deadline time.Time)) {
 // controller's periodic turn names each gap in the day's report. No other wake carries it.
 func (a *Admission) ReportCapabilities(open func() []string) {
 	a.openCapabilities = open
-}
-
-// UseReleasedWakes registers read, the daemon's read of the wakes of its released pods that have
-// not reached the woken role's first turn, through the transaction it is handed: what the
-// stranded judgement reads a released claim by (workflow.Stranded), which the tick's slots
-// reading counts a holder `stopped` by, as `legion state` does (internal/daemon's
-// strandedReleaseWakes reads both). claims are the project's stopped claims, which say whether
-// any is released at all. It is a setter rather than a parameter of New for the reason
-// ReportCapabilities is, and an admission given none judges no released claim stranded.
-func (a *Admission) UseReleasedWakes(read func(ctx context.Context, tx pgx.Tx, claims []supervise.Claim) ([]workflow.ReleasedWake, error)) {
-	a.releasedWakes = read
 }
 
 // UseExperiments registers the project's declared experiments
@@ -1182,11 +1166,9 @@ func (a *Admission) tickRead(ctx context.Context, tx pgx.Tx, final func() (*pass
 // wake filled in: one narrow read of the roles (record.Store.HolderClaims, the statement the
 // state's source reads them through, over the slots this transaction holds, the ones reread read),
 // which carries each start of a role on its way — a start row the outbox holds, a role's first
-// included, and a released pod's wake — and, where one of them stands stopped, the daemon's own
-// judgement of which nothing will wake (workflow.Stranded), so a holder reads `working` for a
-// start on its way and `stopped` for a stranded claim here as it does in `legion state`. The
-// released wakes that judgement reads a released claim by are the daemon's (UseReleasedWakes); an
-// admission given none judges no released claim stranded.
+// included — and, where one of them stands stopped, the daemon's own judgement of which nothing
+// will wake (workflow.Stranded), so a holder reads `working` for a start on its way and `stopped`
+// for a stranded claim here as it does in `legion state`.
 func (a *Admission) slotsReading(ctx context.Context, tx pgx.Tx, in blockers.SlotsInputs) (record.SlotsReading, error) {
 	project, err := claim.ProjectToken(a.project)
 	if err != nil {
@@ -1219,14 +1201,7 @@ func (a *Admission) strandedClaims(ctx context.Context, tx pgx.Tx, project strin
 	if len(stopped) == 0 {
 		return nil, nil
 	}
-	var wakes []workflow.ReleasedWake
-	if a.releasedWakes != nil {
-		var err error
-		if wakes, err = a.releasedWakes(ctx, tx, stopped); err != nil {
-			return nil, err
-		}
-	}
-	return workflow.Stranded(ctx, tx, a.store, a.project, a.engine.GatedSteps(), stopped, wakes, a.now())
+	return workflow.Stranded(ctx, tx, a.store, a.project, a.engine.GatedSteps(), stopped)
 }
 
 // logUnclassified writes one line for each row the ladder could put no word to (C2), naming the
@@ -4876,8 +4851,7 @@ const (
 // for every stall, and a quiet project's controller would hear of the stall only at the next fact
 // of the project, which can be its own hourly tick. The gate reads the project's pause once,
 // before anything else, and that read gives the arms their floor (readStallFloor). Past it the
-// arms add, after a pause, one read of the launches the pause held for architects
-// (readPauseLetOuts), and two statements, the read of the controller's registration and the read
+// arms add two statements, the read of the controller's registration and the read
 // of their marks, only where an arm holds: the one arm that reads the record for a root itself
 // (architectTookNothing) reads it only for a root its own terms already hold. While no
 // controller is registered the pass tells nobody of a stall (wakeStalledArchitects), so the gate

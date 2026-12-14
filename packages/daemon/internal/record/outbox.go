@@ -1307,7 +1307,7 @@ const (
 //
 //   - ArchitectTookNothing: the task of the entry the architect's phases row names stands queued
 //     to its claim, no turn of that claim confirmed it, and more than
-//     workflow.StrandedReleaseWake has passed since the later of the first queueing of that entry,
+//     workflow.StrandedWake has passed since the later of the first queueing of that entry,
 //     which the claim's handshake keeps (supervise.Claim.Handshake) however many times the daemon
 //     queued that entry's task again, and the last ready of the claim's agent. The task is counted
 //     only while the claim is ready, working or idle, so a launch the wake pacing holds back counts
@@ -2096,18 +2096,7 @@ type IssueWorkspaceCheck struct {
 	Launcher   bool         `json:"launcher,omitempty"`
 	Close      bool         `json:"close,omitempty"`
 	PodUID     string       `json:"podUid,omitempty"`
-	// AllHeads, on a launcher's row of the release of a pod a pause holds (pods.IdleView.PauseHeld,
-	// internal/daemon's unownedReleaseRows), asks the launcher for its all-heads read
-	// (workspace.ReadAllWork) rather than the ordinary one, and takes the read as made only where
-	// the launcher's reply affirms that scope (shimwire.WorkspaceWorkResult.AllHeads): a launcher
-	// that cannot make it keeps the pod and its hold. A release before this field refuses a row
-	// that carries it (DisallowUnknownFields), so a rollback waits for such rows to run
-	// (docs/kubernetes.md, "Rolling back the release that reads every head of a held pod").
-	AllHeads bool `json:"allHeads,omitempty"`
-	// Save is the save a move to backlog owes (workflow's pauseForBacklog): a live role's shim
-	// pushes each working copy's unsaved work to origin (runtime.WorkspaceSaver), and the claim it
-	// saves through is chosen when the row runs, so the row names no role. A release before this
-	// field refuses a row that carries it (DisallowUnknownFields).
+	// Save asks a live role's shim to push each working copy's unsaved work before backlog.
 	Save bool `json:"save,omitempty"`
 }
 
@@ -4099,7 +4088,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Tree == "" || value.Generation == 0 || value.TreeGeneration == 0 || (value.Role == "") != (value.Launcher || value.Save) {
 			return fmt.Errorf("a release's workspace check requires its tree, both workflow generations and the role whose shim reads the workspace, and names no role where the pod's launcher reads it or where it is a backlog's save")
 		}
-		if value.Save && (value.Launcher || value.AllHeads || value.LeftPodClose()) {
+		if value.Save && (value.Launcher || value.LeftPodClose()) {
 			return fmt.Errorf("a backlog's save is read by a live role's shim alone, and is no release's or close's check")
 		}
 		if value.Launcher && len(value.CloseRoles) > 0 {

@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	. "github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
@@ -364,11 +363,13 @@ func TestTheIdleViewReadsTheMergingTasksPullRequest(t *testing.T) {
 	})
 	merged := func(issue Issue) bool {
 		t.Helper()
-		claims := []pods.IdleClaim{{Role: claim.RoleMerger}}
+		var pr *PullRequest
 		inTx(t, st, func(tx pgx.Tx) {
-			must(t, FillIdleClaims(ctx, records, tx, issue.Key, issue.Generation, pods.StepStanding{Phase: phase.Merging}, claims))
+			var err error
+			pr, err = records.MergeRunPullRequestRow(ctx, tx, issue.Key)
+			must(t, err)
 		})
-		return claims[0].MergedInMerging
+		return MergedInMerging(pr, phase.Merging)
 	}
 	if merged(issue) {
 		t.Fatalf("the merger of %s reads merged in merging while b's #%d is open, want not: a's merged #%d is the work of a task that does not merge",

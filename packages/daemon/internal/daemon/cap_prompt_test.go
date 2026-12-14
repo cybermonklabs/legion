@@ -15,6 +15,7 @@ import (
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -24,21 +25,17 @@ import (
 // names the pull request's head (workflow's refusesRound).
 const capPromptHead = "26973163c4b8a90d2e5f1736a8b0c4d9e2f51637"
 
-// The review round cap's prompt reaches each agent of the task, the one whose pod an idle release
-// took among them (workflow's recordRound, the daemon's capPrompt). The issue stands in reviewing
-// with two counted rounds behind it, its tester's claim released, and the review App's request for
-// changes, applied through the workflow engine as the daemon applies it, is the third: the move
-// writes the cap's prompt to each of the planner, the implementer, the tester and the reviewer of
-// the default steps. The outbox then runs the rows as the daemon does. The planner, the
-// implementer and the reviewer hold their topics (holderPublisher), and each is handed the prompt
-// once. The tester's first attempt wakes its released pod and publishes nothing; the attempt after
-// the wake publishes with keep, and the listener keeps the prompt for the role's next holder,
-// which is the woken session. No row of the prompt is left.
-//
-// The control is the prompt sent as a role_message row, which the daemon drops for a role whose
-// pod is released, with no wake (roleMessage): the tester's claim stays released and nothing keeps
-// its prompt.
-func TestTheCapPromptReachesAReleasedRole(t *testing.T) {
+// The review round cap's prompt reaches each agent of the task, one whose claim the daemon
+// suspended among them (workflow's recordRound, the daemon's capPrompt). The issue stands in
+// reviewing with two counted rounds behind it, its tester's claim suspended by the daemon, and the
+// review App's request for changes, applied through the workflow engine as the daemon applies it,
+// is the third: the move writes the cap's prompt to each of the planner, the implementer, the
+// tester and the reviewer of the default steps. The outbox then runs the rows as the daemon does.
+// The planner, the implementer and the reviewer hold their topics (holderPublisher), and each is
+// handed the prompt once. No session holds the tester's topic, so its row publishes with keep and
+// the listener keeps the prompt for the role's next holder; the prompt resumes nothing. No row of
+// the prompt is left.
+func TestTheCapPromptReachesASuspendedRole(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	publisher := &holderPublisher{keeps: true}
@@ -66,7 +63,7 @@ func TestTheCapPromptReachesAReleasedRole(t *testing.T) {
 	}
 	seedEntryRun(t, pool, "LEGION-208", claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "review this change"}, time.Time{})
 	seedReviewerSession(t, pool, "LEGION", "LEGION-208", "ses-reviewer")
-	tester := recordedReleasedClaim(t, runner, claim.RoleTester)
+	tester := recordedSuspendedClaim(t, runner, claim.RoleTester)
 	testerTopic := notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleTester))
 	publisher.setAbsent(testerTopic)
 
@@ -106,14 +103,10 @@ func TestTheCapPromptReachesAReleasedRole(t *testing.T) {
 		return said
 	}
 
-	drainAt(t, runner, 0, "the prompts' first attempts")
-	if held := tester.Claim(); held.Released() {
-		t.Fatalf("the tester is %s by %s after the first attempt, want its released pod woken for the cap's prompt", held.State, held.SuspendedBy)
+	drainAt(t, runner, 0, "the prompts' attempts")
+	if held := tester.Claim(); held.State != supervise.StateSuspended || held.SuspendedBy != supervise.SuspendedByDaemon {
+		t.Fatalf("the tester is %s by %s after the prompts, want it suspended by the daemon as it was", held.State, held.SuspendedBy)
 	}
-	if kept := publisher.keptCopies(); len(kept) != 0 {
-		t.Fatalf("the first attempt kept %+v, want nothing published to the tester while its pod comes back", kept)
-	}
-	drainAt(t, runner, 2*time.Minute, "the prompts' attempts after the wake")
 
 	reviewed := handed(claim.RoleReviewer)
 	if len(reviewed) != 1 {

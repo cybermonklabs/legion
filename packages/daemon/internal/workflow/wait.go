@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -146,18 +145,6 @@ func (e *Engine) waitDue(ctx context.Context, tx pgx.Tx, fact intake.WaitDue) (i
 		return intake.Result{}, err
 	}
 	text := fmt.Sprintf("The time of your wait %s came.\nYou waited on this: %s\nContinue the work as it stands. If you must wait more, declare a new wait.", fact.ID, run.Wait.WaitingOn)
-	if e.cfg.Pods != nil {
-		released, found, err := e.cfg.Pods.ReleasedClaimOfToken(ctx, tx, issue.Key, run.Claim)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		if found {
-			woken, err := e.wakeReleased(ctx, tx, issue, released, pods.WakeWaitTime, text, fact.ID)
-			if err != nil || woken {
-				return intake.Result{}, err
-			}
-		}
-	}
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
 		return intake.Result{}, err

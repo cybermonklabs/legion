@@ -32,7 +32,6 @@ func TestAnArchitectHoldsItsRoleInATransactionByTheClaimTheStoreRecords(t *testi
 		{name: "a failed claim", issue: "LEGION-2", state: supervise.StateFailed},
 		{name: "a retired claim", issue: "LEGION-3", state: supervise.StateRetired},
 		{name: "no claim", issue: "LEGION-4"},
-		{name: "a claim the idle release suspended", issue: "LEGION-5", state: supervise.StateSuspended, by: supervise.SuspendedByReleased, holds: true},
 		{name: "a claim an operator suspended", issue: "LEGION-6", state: supervise.StateSuspended, by: supervise.SuspendedByOperator},
 		{name: "a claim the workflow suspended", issue: "LEGION-7", state: supervise.StateSuspended, by: supervise.SuspendedByDaemon},
 		{name: "a working claim", issue: "LEGION-8", state: supervise.StateWorking, holds: true},

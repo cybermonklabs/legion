@@ -635,7 +635,7 @@ type RequestReady struct {
 // Pause is the project pause this suspension stops the claim for (store.Pause.ID, decision 4 of
 // dispatch://INFRA-3759's plan), 0 for a suspension of no pause. It is set by the daemon's
 // `pause_stop` row and by the gate's own stop of a launch it held (pauseStopDue), only with By
-// SuspendedByReleased — any other source with a pause, or a negative id, is refused
+// SuspendedByDaemon — any other source with a pause, or a negative id, is refused
 // (suspendRequest). A suspension that carries one ends in the pause's stop transaction rather than
 // the plain claim write (Deps.PauseStopped, suspendedFor), and a hold of one is the pause's: kept
 // across a start while its pause is open (StartedBy), and dropped at the start of the claim's next

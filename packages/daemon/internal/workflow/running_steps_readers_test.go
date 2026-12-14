@@ -1,10 +1,8 @@
 package workflow
 
 import (
-	"context"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -15,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -63,22 +59,19 @@ func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 	return *read
 }
 
-// Each path that gives a claim work at a boot or a wake reaches each running step of an issue:
-// with task a at the implementer's step 1, task b at the reviewer's step 2 and task c stopped at the
-// tester's step 3, while the issue stands in implementing, each path reaches the claim of the
-// implementer's step and of the reviewer's, each once, and not the tester's, whose task runs no
-// step. The paths are the readers of the worker of an issue's open step:
+// Each path that gives a claim work reaches each running step of an issue: with task a at the
+// implementer's step 1, task b at the reviewer's step 2 and task c stopped at the tester's step 3,
+// while the issue stands in implementing, each path reaches the claim of the implementer's step and
+// of the reviewer's, each once, and not the tester's, whose task runs no step. The paths are the
+// readers of the worker of an issue's open step:
 //   - the boot's resume by rule names each step's suspended claim as an owner, at the phase its step
 //     runs as (suspendedPhaseOwners);
-//   - a paused release's cancel selects each open step's worker for its backstop (OpenStepsOf, StepWorker);
-//   - a CI settlement wakes each step's released claim (wakeOnSettlement);
 //   - the catch-up gives the ready claim of each step its step's task (readyStep, which
 //     readyWorkerTask reads), at the phase its step runs as (record.RunningStep.Phase);
 //   - the silence repair names each step's worker its unprompted worker (unpromptedPhaseWorker,
 //     which phaseWorkerRecord's guard shares);
 //   - the stranded-claim report names each step's failed claim (Stranded);
-//   - a promotion selects each step's worker and task scope (OpenStepWorkers);
-//   - the idle release keeps each step's claim under its phase reminder (idlePhaseOpen).
+//   - a promotion selects each step's worker and task scope (OpenStepWorkers).
 //
 // An issue of one task reaches its one role on each path, since the steps of an issue of one
 // task that take work name the role of the phase it stands in, and at step the role of its step
@@ -181,66 +174,6 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 		}
 	})
 
-	t.Run("a paused release cancel's backstop workers", func(t *testing.T) {
-		var got []claim.Token
-		if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-			runs, err := record.NewStore().OpenRuns(ctx, tx, []string{key})
-			if err != nil {
-				return err
-			}
-			for _, step := range OpenStepsOf(stored) {
-				worker, err := StepWorker(wakeProjectToken(t), key, step, runs)
-				if err != nil {
-					return err
-				}
-				if !slices.Contains(got, worker) {
-					got = append(got, worker)
-				}
-			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-		var want []claim.Token
-		for _, role := range reached {
-			want = append(want, wakeTokenOf(t, key, role))
-		}
-		if !slices.Equal(got, want) {
-			t.Fatalf("the workers a paused release cancel considers for a backstop = %v; want %v, each running step's worker once", got, want)
-		}
-	})
-
-	t.Run("a CI settlement's wake", func(t *testing.T) {
-		rig := newWakeRigOn(t, func(pool *pgxpool.Pool) { twoRunningTasks(t, pool, "LEGION-208", wakeIssueGeneration) })
-		seedRun(t, rig.pool, "LEGION-208", wakeIssueGeneration, "a", 1, wakeToken(t, claim.RoleImplementer), true)
-		seedRun(t, rig.pool, "LEGION-208", wakeIssueGeneration, "b", 2, wakeToken(t, claim.RoleReviewer), true)
-		seedReleasedClaim(t, rig.pool, claim.RoleReviewer, "session-reviewer")
-		seedReleasedClaim(t, rig.pool, claim.RoleTester, "session-tester")
-		var woke []claim.Token
-		if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			woke, err = rig.engine.wakeOnSettlement(ctx, tx, settlement("head1", "build"))
-			return err
-		}); err != nil {
-			t.Fatalf("wake on the settlement: %v", err)
-		}
-		// Each running step's worker is its role's own claim here: no row names another.
-		var wantWoken []claim.Token
-		for _, role := range reached {
-			wantWoken = append(wantWoken, wakeToken(t, role))
-		}
-		if !slices.Equal(woke, wantWoken) {
-			t.Fatalf("the settlement woke %v, want %v: each running step's released worker once", woke, wantWoken)
-		}
-		var started []claim.Role
-		for _, start := range wakeStarts(t, rig.pool) {
-			started = append(started, start.Role)
-		}
-		if !slices.Equal(started, reached) {
-			t.Fatalf("the settlement's wakes started %v, want %v", started, reached)
-		}
-	})
-
 	t.Run("the catch-up's ready of each claim", func(t *testing.T) {
 		for _, role := range roles {
 			step, ok := readyStep(stored, role)
@@ -275,7 +208,7 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 			saved[c.Token] = c
 		}
 		s := &strandedStore{issues: []record.Issue{issue}, slots: slotsOf(key), claims: saved}
-		got, err := Stranded(t.Context(), nil, s, "LEGION", nil, claims, nil, strandedNow)
+		got, err := Stranded(t.Context(), nil, s, "LEGION", nil, claims)
 		if err != nil {
 			t.Fatalf("Stranded: %v", err)
 		}
@@ -320,81 +253,6 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 			t.Fatalf("the promotion's workers of %s = %v on %v, want %v on %v", key, got, gotClaims, reached, wantClaims)
 		}
 	})
-
-	t.Run("the idle release", func(t *testing.T) {
-		// The idle view carries the work of each claim's stored run.
-		view := pods.IdleView{Issue: key, Project: wakeProjectToken(t), StepStanding: pods.StepStanding{Phase: stored.Phase, Planned: true,
-			Running: []pods.RunningRow{
-				{Task: "a", Kind: "step", Position: 1, Role: string(claim.RoleImplementer), At: 1},
-				{Task: "b", Kind: "step", Position: 2, Role: string(claim.RoleReviewer), At: 2},
-			}}, Generation: stored.Generation}
-		for _, role := range roles {
-			c := pods.IdleClaim{Token: wakeTokenOf(t, key, role), Role: role, ServingGeneration: stored.Generation}
-			if role == claim.RoleImplementer {
-				c.WorkTask, c.WorkRole, c.WorkPhase = "a", role, phase.Implementing
-			} else if role == claim.RoleReviewer {
-				c.WorkTask, c.WorkRole, c.WorkPhase = "b", role, phase.Reviewing
-			}
-			if got, want := idlePhaseOpen(view, IdleOpenSteps(view), c), slices.Contains(reached, role); got != want {
-				t.Errorf("the %s's claim is the worker of an open step of the idle view %t, want %t", role, got, want)
-			}
-		}
-	})
-}
-
-// The idle release takes no claim of a running step: with task a at the implementer's step and
-// task b at the reviewer's while the issue stands in implementing, the phase reminder of each one's
-// claim, due now, holds the pod (IdleHoldReminder, idlePhaseOpen over the view's running steps), and
-// a due reminder of the tester's claim, whose role runs no step, holds nothing, so the pod is
-// released.
-//
-// The fault it catches is a release that reads the role of the issue's phase alone (its control:
-// idlePhaseOpen on recordtest.LineRole(view.Phase), which releases the pod and takes the reviewer's
-// claim under its due reminder).
-func TestTheIdleReleaseTakesNoClaimOfARunningStep(t *testing.T) {
-	t.Parallel()
-	view := idleChild()
-	view.Planned = true
-	view.Running = []pods.RunningRow{
-		{Task: "a", Kind: "step", Position: 1, Role: string(claim.RoleImplementer), At: 1},
-		{Task: "b", Kind: "step", Position: 2, Role: string(claim.RoleReviewer), At: 2},
-	}
-	implementer := view.Claims[0]
-	liveOf := func(role claim.Role, due bool) pods.IdleClaim {
-		c := implementer
-		c.Role, c.Token = role, wakeTokenOf(t, view.Issue, role)
-		c.WorkTask, c.WorkRole, c.WorkPhase = "", "", ""
-		if role == claim.RoleImplementer {
-			c.WorkTask, c.WorkRole, c.WorkPhase = "a", role, phase.Implementing
-		} else if role == claim.RoleReviewer {
-			c.WorkTask, c.WorkRole, c.WorkPhase = "b", role, phase.Reviewing
-		}
-		if due {
-			c.ActivityNextReminderAt = idleNow.Add(-time.Minute)
-		}
-		return c
-	}
-	for _, tc := range []struct {
-		name string
-		due  claim.Role
-		want IdleHold
-	}{
-		{"the implementer's reminder is due", claim.RoleImplementer, IdleHoldReminder},
-		{"the reviewer's reminder is due", claim.RoleReviewer, IdleHoldReminder},
-		{"the tester's reminder is due", claim.RoleTester, IdleHoldNone},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			v := view
-			v.Claims = nil
-			for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer, claim.RoleTester} {
-				v.Claims = append(v.Claims, liveOf(role, role == tc.due))
-			}
-			got := IdleRelease(v, idleNow, idlePeriod, runtime.PodImageConfigured, false)
-			if got.Hold != tc.want || got.Release != (tc.want == IdleHoldNone) {
-				t.Fatalf("the idle release = %+v, want the hold %s (a release where none)", got, tc.want)
-			}
-		})
-	}
 }
 
 // The steps of an issue of one task that take work (OpenStepsOf), in every phase of phase.All and

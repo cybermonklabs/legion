@@ -396,15 +396,8 @@ func TestANewsTaskWhoseTurnEndsBeforeItsSendIsAcknowledgedIsToldOnce(t *testing.
 			flag := &orderPause{}
 			if tc.pause {
 				st := r.sup.deps.Store.(*store.Store)
-				pods, err := st.PodRecordsOf("LEGION")
-				if err != nil {
-					t.Fatal(err)
-				}
-				pauses := &projectPause{
-					store: st, records: projectRecords{Store: r.records, project: "LEGION"},
-					pods: pods, project: "LEGION", token: "legion", now: time.Now,
-					log: quietLogger(), workflow: &workflowRuntime{},
-				}
+				pauses := &projectPause{store: st, project: "LEGION", now: time.Now, log: quietLogger(), supervisor: r.sup,
+					workflow: &workflowRuntime{pool: r.pool, log: quietLogger()}}
 				r.sup.deps.Paused = flag.Paused
 				r.sup.deps.PauseStopped = pauses.stopped
 			}
@@ -425,7 +418,7 @@ func TestANewsTaskWhoseTurnEndsBeforeItsSendIsAcknowledgedIsToldOnce(t *testing.
 			if tc.pause {
 				id := openLegionPause(t, r.pool, time.Now())
 				flag.id.Store(id)
-				err := reviewer.Handle(r.ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByReleased, Pause: id})
+				err := reviewer.Handle(r.ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByDaemon, Pause: id})
 				if !errors.Is(err, supervise.ErrSuspendHeld) {
 					t.Fatalf("pause stop during the news task's turn = %v, want it held", err)
 				}

@@ -55,7 +55,6 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"CheckBound":                CheckBound{Issue: issue},
 		"RetroReport":               RetroReport{Issue: issue},
 		"RetroBoundEnded":           RetroBoundEnded{Issue: issue},
-		"PodBackstopDue":            PodBackstopDue{Issue: issue},
 		"WorkerSilent":              WorkerSilent{Issue: issue},
 		"WorkerBackgroundStalled":   WorkerBackgroundStalled{Issue: issue},
 		"TaskJoined":                TaskJoined{Issue: issue},
@@ -87,7 +86,6 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"Push":                        Push{},
 		"BasePush":                    BasePush{},
 		"DaemonBooted":                DaemonBooted{},
-		"CutoverMergerRepair":         CutoverMergerRepair{},
 		"OwnersAcceptanceRepair":      OwnersAcceptanceRepair{},
 		"ListenerWake":                ListenerWake{},
 	}

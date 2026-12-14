@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
@@ -74,13 +73,14 @@ func (h heldWork) stand(t *testing.T, pool *pgxpool.Pool, issue record.Issue) re
 	return issue
 }
 
-// A stopped task wants no agent, and a parent held for its children stands in held, so no path
-// that brings an issue back to work gives either one work: the ready of a claim (readyWorkerTask),
-// the boot's resume by rule (booted, through suspendedPhaseOwners), the silence repair
-// (workerSilent, through phaseWorkerRecord), and the CI settlement's wake of a released pod
-// (wakeOnSettlement). The fifth path, a re-admission's promotion, is admission's (admit's
-// TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion). Each path's twins, issues on today's
-// plan in the same phases, are resumed as today.
+// A stopped task and a parent held for its children stand in held, and each path that
+// brings an issue back to work picks the role it gives work to by the role of the issue's phase,
+// which held has none of (record.Issue.RunWorkerAt, OpenStepsOf). So none of these paths gives either one
+// work: the ready of a claim (readyWorkerTask), the boot's resume by rule (booted, through
+// suspendedPhaseOwners) and the silence repair (workerSilent, through phaseWorkerRecord). The
+// fourth path, a re-admission's promotion, is admission's (admit's
+// TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion). Each path's twins, issues on today's plan
+// in the same phases, are resumed as today.
 func TestAStoppedTaskAndAHeldParentGetNoWork(t *testing.T) {
 	t.Parallel()
 	t.Run("the ready of a claim", func(t *testing.T) {
@@ -155,29 +155,6 @@ func TestAStoppedTaskAndAHeldParentGetNoWork(t *testing.T) {
 				if !h.held() && (len(rows) != 1 || rows[0].op != "start" || rows[0].role != h.role() || rows[0].task == "" || len(notices) != 1) {
 					t.Fatalf("after the silence of its %s, %s has supervise rows %+v and %d %s notices, want its one start carrying its task and the one notice",
 						h.role(), silenceIssue, rows, len(notices), workerSilentNotice)
-				}
-			})
-		}
-	})
-
-	t.Run("the CI settlement's wake of a released pod", func(t *testing.T) {
-		for _, h := range heldWorks {
-			t.Run(h.name, func(t *testing.T) {
-				rig := newWakeRigOn(t, func(pool *pgxpool.Pool) {
-					h.stand(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-						Tree: "LEGION-208", Project: "LEGION", Title: "root", Generation: wakeIssueGeneration, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
-				})
-				if h.role() != claim.RoleImplementer {
-					seedReleasedClaim(t, rig.pool, h.role(), "session-"+string(h.role()))
-				}
-
-				rig.apply("settled", settlement("head1", "build"))
-				if !h.held() {
-					oneWake(t, rig.pool, h.role(), pods.WakeChecks, "head1", "build")
-					return
-				}
-				if starts, resumes := wakeStarts(t, rig.pool), wakeResumes(t, rig.pool); len(starts) != 0 || len(resumes) != 0 {
-					t.Fatalf("the settlement wrote starts %+v and resumes %v, want no wake", starts, resumes)
 				}
 			})
 		}

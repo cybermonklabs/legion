@@ -81,53 +81,47 @@ func (e pastItsHour) Error() string { return "the hour after " + e.after + " has
 func (pastItsHour) Is(target error) bool { return target == errKeptRoleMessagePastItsHour }
 
 // keptRoleMessageEnded is the end of a kept role message's row that no attempt to publish it can
-// change, and nil while the message may still be delivered, read from wake, the claim's one read
-// of this attempt (claimWakeOf). publishKeptToRole runs it at the top of every attempt, before
-// anything wakes the role or publishes. Two ends:
+// change, and nil while the message may still be delivered, read from launch, the claim's one
+// read of this attempt (claimLaunchOf). publishKeptToRole runs it at the top of every attempt,
+// before anything publishes. Two ends:
 //   - A role whose claim has failed or was retired gets no session that holds the role again.
 //   - A message whose hour has passed: keptRoleMessageHoldBound from the later of the row's making
-//     and the role's last ready (supervise.Claim.LastReady). So the hour a woken session has is its
-//     own, as the kept copy's was counted from its publish. While a wake of the role is coming
-//     (wakeComing), the row waits for the woken session, as the architect's ruling has it: the row
-//     waits while the role is being woken, and the hour does not end it then.
+//     and the role's last ready (supervise.Claim.LastReady). So the hour a launched session has is
+//     its own, as the kept copy's was counted from its publish. While the wake pacing holds the
+//     role's launch (claimLaunch.parked), the row waits for the launched session, and the hour does
+//     not end it then.
 //
 // So a session that held the role all along is not handed a message past its hour, and a failed
 // or retired role is never published to.
-func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow, wake claimWake, m keptRoleMessage) (*keptRoleMessageUndelivered, error) {
+func (r *outbox) keptRoleMessageEnded(row record.OutboxRow, launch claimLaunch, m keptRoleMessage) *keptRoleMessageUndelivered {
 	start := row.CreatedAt
-	if wake.machine != nil {
-		if supervise.FailedOrRetired(wake.view.State) {
+	if launch.machine != nil {
+		if supervise.FailedOrRetired(launch.view.State) {
 			return &keptRoleMessageUndelivered{what: m.what, cause: errKeptRoleMessageRoleNotComing,
-				why: fmt.Sprintf("%s's claim is %s, so no session of it will hold the role again", m.who, wake.view.State)}, nil
+				why: fmt.Sprintf("%s's claim is %s, so no session of it will hold the role again", m.who, launch.view.State)}
 		}
-		coming, err := r.wakeComing(ctx, row.Issue, wake)
-		if err != nil || coming {
-			return nil, err
+		if launch.parked {
+			return nil
 		}
-		if wake.view.LastReady.After(start) {
-			start = wake.view.LastReady
+		if launch.view.LastReady.After(start) {
+			start = launch.view.LastReady
 		}
 	}
 	if r.now().Sub(start) >= keptRoleMessageHoldBound {
 		return &keptRoleMessageUndelivered{what: m.what, cause: pastItsHour{after: m.after},
-			why: fmt.Sprintf("the hour after %s passed and no session of %s took %s", m.after, m.who, m.took)}, nil
+			why: fmt.Sprintf("the hour after %s passed and no session of %s took %s", m.after, m.who, m.took)}
 	}
-	return nil, nil
+	return nil
 }
 
 // publishKeptToRole is the one flow of a kept role message's row (keptRoleMessage). Each attempt
-// reads the role's claim once (claimWakeOf), then:
+// reads the role's claim once (claimLaunchOf), then:
 //
-//   - The row's end, read before anything wakes or publishes (keptRoleMessageEnded): a role whose
-//     claim failed or was retired, or an hour that passed with no wake coming. It is answered as
-//     the *keptRoleMessageUndelivered, with no error, and the executor words the end.
-//   - A role whose pod was released is not "no live session holds the role": its session is intact
-//     and its pod is one wake away, so the row wakes it and waits on its backoff, and the row's
-//     first attempt after that resume has launched publishes (deliveryWake). A launch the wake
-//     pacing holds is waited for until it runs, the claim read again at its turn or
-//     parkedWakeBound on, whichever comes first (parkedWait). The daemon's own wake brings the pod
-//     back whatever the listener does with the publish; the listener's own report of a publish to
-//     a role with no live holder meets the role's open resume, and the pod starts once.
+//   - The row's end, read before anything publishes (keptRoleMessageEnded): a role whose claim
+//     failed or was retired, or an hour that passed with no launch held by the wake pacing. It is
+//     answered as the *keptRoleMessageUndelivered, with no error, and the executor words the end.
+//   - A launch the wake pacing holds is waited for until it runs, the claim read again at its turn
+//     or parkedWakeBound on, whichever comes first (parkedWait).
 //   - The publish, with keep, to the Envoy topic of the role's claim (notify.RoleTopicPrefix and
 //     the claim's token), under the row's own key, through the gate every publish of the outbox
 //     goes through (publishKept). A retry of the row while its copy is still on the role's kept
@@ -146,8 +140,8 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 //     notify.ErrNoHolder), or a holder the listener calls unresponsive
 //     (notify.ErrHolderUnresponsive): the row is the message's keeper, so it waits
 //     (wait.ErrWaiting), tried again on its backoff, until a session of the role holds it or an
-//     attempt's keptRoleMessageEnded ends the row. A released role's woken session claims the role
-//     a few attempts after the resume launched it, and a role with no claim yet may be started
+//     attempt's keptRoleMessageEnded ends the row. A launched session claims the role a few
+//     attempts after its launch, and a role with no claim yet may be started
 //     inside the hour. A refused publish stores nothing, so the one publish a session takes is the
 //     one it is handed, and a retry of a publish whose answer was lost is stored once, under the
 //     row's own key (record.OutboxKey), which every attempt sends;
@@ -198,20 +192,13 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 // the role answers. So whoever changes the rule for a topic with no holder must read all nine
 // executors, the three of this flow among them, not this function alone.
 func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, token claim.Token, m keptRoleMessage) (*keptRoleMessageUndelivered, error) {
-	wake, err := r.claimWakeOf(ctx, token)
-	if err != nil {
-		return nil, err
+	launch := r.claimLaunchOf(token)
+	if ended := r.keptRoleMessageEnded(row, launch, m); ended != nil {
+		return ended, nil
 	}
-	if ended, err := r.keptRoleMessageEnded(ctx, row, wake, m); err != nil || ended != nil {
-		return ended, err
-	}
-	if waits, turn, err := r.deliveryWake(ctx, token, wake, m.subject, row.HeldByPause); err != nil {
-		return nil, err
-	} else if !turn.IsZero() {
-		return nil, r.parkedWait(turn, fmt.Sprintf("%s waits for its %s's launch, which the wake pacing holds until %s",
-			m.subject, m.role, turn.UTC().Format(time.RFC3339)))
-	} else if waits {
-		return nil, wait.Errorf("%s waits for its %s's released pod to come back", m.subject, m.role)
+	if launch.parked {
+		return nil, r.parkedWait(launch.turn, fmt.Sprintf("%s waits for its %s's launch, which the wake pacing holds until %s",
+			m.subject, m.role, launch.turn.UTC().Format(time.RFC3339)))
 	}
 	keeps, err := r.publishKept(ctx, notify.RoleTopicPrefix+string(token), m.message, m.message, record.OutboxKey(row.ID))
 	switch {

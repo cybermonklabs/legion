@@ -90,10 +90,6 @@
             "ephemeral_storage_request": "1Gi"
           }
         },
-        "idle_release": {
-          "idle_minutes": 10,
-          "backstop_minutes": 60
-        },
         "memory_guard": {
           "issue_pods": {
             "enabled": true,

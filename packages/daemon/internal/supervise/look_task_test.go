@@ -1033,8 +1033,8 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 				fence.end()
 				keptByTheReport(h, 0)
 
-				landsAtTheTurnsEnd(h, suspensionBy(h, SuspendedByReleased))
-				wantRetired(h, reqL1.ID, "the release landed at the end of the turn the question confirmed")
+				landsAtTheTurnsEnd(h, suspensionBy(h, SuspendedByDaemon))
+				wantRetired(h, reqL1.ID, "the daemon's suspension landed at the end of the turn the question confirmed")
 				wantServing(h, "after the retirement", look1)
 			},
 		},

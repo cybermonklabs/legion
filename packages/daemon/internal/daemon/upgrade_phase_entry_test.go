@@ -315,8 +315,8 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 			claimed: true, serving: "a-803-handed-out", state: supervise.StateReady, session: "ses-803", wantResume: true},
 		{key: "UPGRADE-804", title: "the claim an operator suspended", assignment: "a-804",
 			claimed: true, state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByOperator, session: "ses-804"},
-		{key: "UPGRADE-805", title: "the claim an idle release suspended", assignment: "a-805",
-			claimed: true, state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByReleased, session: "ses-805", wantResume: true},
+		{key: "UPGRADE-805", title: "the claim the daemon suspended", assignment: "a-805",
+			claimed: true, state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByDaemon, session: "ses-805", wantResume: true},
 		{key: "UPGRADE-806", title: "the role with no claim row", assignment: "a-806", wantResume: true},
 		{key: "UPGRADE-807", title: "the role whose start was still owed", assignment: "a-807",
 			claimed: true, state: supervise.StateReady, session: "ses-807",
@@ -610,15 +610,15 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 	}
 
 	// The two suspensions the sweep told apart, read back as the rules that decide them read them:
-	// the operator's holds every start the daemon queues, and the idle release's is resumed by the
-	// start the sweep wrote (the StateSuspended arm of the outbox's start case).
+	// the operator's holds every start the daemon queues, and the daemon's is resumed by the start
+	// the sweep wrote (the StateSuspended arm of the outbox's start case).
 	held := claimsByToken(t, st)
 	if c := held[tokens["UPGRADE-804"]]; !c.RuleHolds() {
 		t.Fatalf("the claim of UPGRADE-804 = state %q suspended by %q, want the operator's suspension: it is why the sweep sends it nothing",
 			c.State, c.SuspendedBy)
 	}
-	if c := held[tokens["UPGRADE-805"]]; !c.Released() || !c.RuleMayResume() {
-		t.Fatalf("the claim of UPGRADE-805 = state %q suspended by %q, want the idle release's suspension: the start the sweep wrote resumes its pod",
+	if c := held[tokens["UPGRADE-805"]]; c.SuspendedBy != supervise.SuspendedByDaemon || !c.RuleMayResume() {
+		t.Fatalf("the claim of UPGRADE-805 = state %q suspended by %q, want the daemon's suspension: the start the sweep wrote resumes it",
 			c.State, c.SuspendedBy)
 	}
 

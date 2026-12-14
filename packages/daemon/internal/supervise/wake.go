@@ -304,10 +304,7 @@ type wake struct {
 // dispatch://INFRA-3759's plan): while the project is paused a launch of any claim but the
 // controller's runs nothing, takes no place and arms no retry, and is held by the pause's gate
 // instead (pauseHolds, pauseGate), whoever raised it; a place its caller took for it is given up
-// as the decision ends (Machine.handle). The daemon is told of a paced launch's let-out when the
-// pacer lets its place out (wakeLetOut, decision 14) — here, for a place let out at once, and at
-// the wake's turn for one that waits (wakeNow) — and of the wait as the decision that began it
-// ends (tellWakeQueue), never of a moment at the join.
+// as the decision ends (Machine.handle).
 //
 // This is where a launch the claim is owed is raised (Claim.StartOwedSince): the gate dates the
 // start it takes now, where the claim was owed none, and keeps the moment of the one it is owed
@@ -338,7 +335,7 @@ func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepac
 	now := m.deps.Clock.Now()
 	place := m.placeFor(ctx, carried, now)
 	if let, out := m.bindWake(place); out {
-		m.wakeLetOut(let.At)
+		m.endKeptPlace()
 		// A place the burst let out at its join waited nothing, and the launch writes its one
 		// line; a returned kept place let out at its join waited from its first join. One whose
 		// turn came before the bind — its timer ran inside the Join, or between the Join and the
@@ -612,8 +609,8 @@ func (m *Machine) waitOnMachine(ctx context.Context, waiting *wake) error {
 func wakeNow(m *Machine, ctx context.Context, _ Event) error {
 	waiting := m.wake
 	m.wake = nil
-	if let, out := waiting.letOut(); out {
-		m.wakeLetOut(let.At)
+	if _, out := waiting.letOut(); out {
+		m.endKeptPlace()
 	}
 	if m.held != nil {
 		// Every kind a machine parks today starts a process (StartsProcess), and this hold is
@@ -1053,9 +1050,7 @@ func (m *Machine) dropWakeFor(ev Event) *wake {
 // letOutHeldLaunch), and the live claim is the pause's to stop as every other live claim is
 // (the daemon's pause_stop row). The process the claim keeps is watched again as at a refused
 // turn (watchAgain), since the park took its boot interval, its registration deadline and its
-// turn bound (waitOnMachine). What a wake spent with no launch leaves goes as it goes at that
-// turn: the end of the decision tells the daemon that a paced wait ended (tellWakeQueue). The
-// start that relaunch owed the claim goes
+// turn bound (waitOnMachine). The start that relaunch owed the claim goes
 // with it (spendStart), where nothing else of a launch is owed: the false death's own relaunch was
 // that start. It writes nothing itself: the report's write carries the clear.
 func (m *Machine) dropOutlivedRelaunch() {
@@ -1127,9 +1122,8 @@ func (m *Machine) dropOutlivedRelaunch() {
 // task into a claim holding none, which is where R2 leaves it either way.
 //
 // The launch takes no turn of the pacing: disarming its timer gives its place up (placeTimer), and
-// the turn that place would have taken goes to the wake behind it. The daemon is told the launch is
-// let out now (tellWaitEnded), and the line it writes says the pacing did not decide when it ran
-// (wakeRan, runWake).
+// the turn that place would have taken goes to the wake behind it. The line it writes says the
+// pacing did not decide when it ran (wakeRan, runWake).
 //
 // A launch the project pause's gate holds (wake.pause) is not run for the operator's task either:
 // nothing but the controller launches while the project is paused (pauseGate), so the task is
@@ -1163,7 +1157,6 @@ func (m *Machine) runParkedLaunchNow(ctx context.Context, ev Event) error {
 	m.disarm(TimerWake)
 	m.log.Info("supervise: an operator's task reached a claim whose paced launch waits over the process it replaces; that launch runs now and the task goes to the process it starts",
 		"kind", waiting.kind, "due", due, "state", m.claim.State)
-	m.tellWaitEnded(m.deps.Clock.Now())
 	return m.runWake(ctx, waiting, false)
 }
 
@@ -1192,7 +1185,7 @@ func (m *Machine) runParkedLaunchNow(ctx context.Context, ev Event) error {
 //
 // The launch takes no turn of the pacing, as an operator's task over a parked launch takes none
 // (runParkedLaunchNow): its place is given up, the turn it would have taken going to the wake
-// behind it, and the daemon is told the launch is let out now (tellWaitEnded). Nor is it judged by the
+// behind it. Nor is it judged by the
 // workflow start it was raised for: the operator's request is judged by nothing, so the claim's
 // start is cleared (Claim.Start), and neither runWake nor the end of a later wait of the same launch
 // ends it for that start's work.
@@ -1211,7 +1204,6 @@ func (m *Machine) runDroppedLaunchForRetry(ctx context.Context, ev Event, droppe
 		"kind", dropped.kind, "due", dropped.due(), "state", dropped.state)
 	dropped.leave()
 	m.claim.State, m.claim.Start = StateLaunching, StartWork{}
-	m.tellWaitEnded(m.deps.Clock.Now())
 	return true, m.runWake(ctx, dropped, false)
 }
 

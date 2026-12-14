@@ -48,7 +48,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -795,19 +794,12 @@ func startLoadRig(t *testing.T, in loadInputs, shape loadShape) *loadRig {
 
 // seedBootWork writes what a production daemon's records hold of the boot's own work, with the
 // engine the arm's configuration builds (engineConfig), on the direct connection, never through
-// the delay proxy. The step_starts row of every run the seed stands in, as a production daemon
-// holds one for each run in progress: the engine's own boot pass over the runs no start counted
-// (workflow.Engine.OpenUncountedRuns), in one transaction. And the once-only record of the cutover
-// merger repair (event id cutover-merger-repair:<project>, which a production daemon's
-// processed_events holds since its first boot of that release): the real fact, applied once
-// through the engine, as the daemon's repairCutoverMergers applies it. This engine holds no pod
-// records (Config.Pods), so its repair owes no merger; the daemon's would owe none either, since
-// the repair owes only a merger the idle release suspended and every seeded claim is
-// operator-suspended. Without these records every boot opens a run for each running issue and
-// repairs the whole project, work no production boot does; with them each boot opens none and
-// takes the repair as a duplicate, as a production boot does.
-// The boot's other steps up to the consumers' start keep no once-only record: they run at every
-// boot, as production's do.
+// the delay proxy: the step_starts row of every run the seed stands in, as a production daemon
+// holds one for each run in progress, through the engine's own boot pass over the runs no start
+// counted (workflow.Engine.OpenUncountedRuns), in one transaction. Without these rows every boot
+// opens a run for each running issue, work no production boot does; with them each boot opens
+// none, as a production boot does. The boot's other steps up to the consumers' start keep no
+// once-only record: they run at every boot, as production's do.
 func (r *loadRig) seedBootWork() {
 	t := r.t
 	ctx := t.Context()
@@ -831,44 +823,19 @@ func (r *loadRig) seedBootWork() {
 		t.Fatalf("open the seeded runs: %v", err)
 	}
 	r.note("the seed's runs: the engine's own pass opened %d in %s", opened, time.Since(started).Round(time.Millisecond))
-	started = time.Now()
-	result, err := intake.ApplyFact(ctx, st.Pool(), "daemon", cutoverRepairEventID, intake.CutoverMergerRepair{}, engine)
-	if err != nil {
-		t.Fatalf("apply the cutover merger repair once: %v", err)
-	}
-	r.note("the seed's cutover merger repair: applied once (duplicate %t) in %s", result.Duplicate, time.Since(started).Round(time.Millisecond))
 }
 
-// cutoverRepairEventID is the one event id the project keeps for the cutover merger repair
-// (internal/daemon's repairCutoverMergers).
-const cutoverRepairEventID = "cutover-merger-repair:" + loadProject
-
 // checkBootSteps fails the run where the boot after before, the log as it stood before the boot,
-// did once-only work no production boot does: it opened runs no start counted (loadOpenedRunsMsg),
-// or it ran the cutover merger repair rather than taking it as a duplicate (loadCutoverRepairMsg),
-// or it wrote no line of the repair at all.
+// opened runs no start counted (loadOpenedRunsMsg), once-only work no production boot does.
 func (r *loadRig) checkBootSteps(before loadLog) {
 	log := r.readLog()
-	opened, repairs, duplicates := 0, 0, 0
+	opened := 0
 	for _, o := range log.OpenedRuns[len(before.OpenedRuns):] {
 		opened += o.Count
 	}
-	for _, c := range log.Repairs[len(before.Repairs):] {
-		if c.Duplicate {
-			duplicates++
-		} else {
-			repairs++
-		}
-	}
-	r.note("boot %d opened %d run(s) no start of this release counted; the cutover merger repair ran %d time(s) and was a duplicate %d time(s)",
-		r.boots, opened, repairs, duplicates)
-	switch {
-	case opened > 0:
+	r.note("boot %d opened %d run(s) no start of this release counted", r.boots, opened)
+	if opened > 0 {
 		r.t.Fatalf("boot %d opened %d run(s) no start of this release counted, which no production boot does: the seed lacks their step_starts rows", r.boots, opened)
-	case repairs > 0:
-		r.t.Fatalf("boot %d ran the cutover merger repair rather than taking it as a duplicate, which no production boot does: the seed lacks its once-only record", r.boots)
-	case duplicates == 0:
-		r.t.Fatalf("boot %d wrote no line of the cutover merger repair, so the rig cannot tell whether it ran", r.boots)
 	}
 }
 

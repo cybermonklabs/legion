@@ -339,9 +339,6 @@ func issuesOrNone(name string, issues []string) string {
 // refused with because the shared public leak check could not be installed in its pod, quoted so
 // the line stays one line per claim (`-` for a claim no leak check refused). This listing is
 // where the controller's cause is read, since its claim is on no claim view of the state. A
-// claim whose idle pod the daemon released prints `suspended:released` for its state
-// (claimStateWord): it is not a suspension anyone is waiting to lift — its next delivery resumes
-// its agent in a pod of its own — so an operator reading the list must not read it as one. A
 // claim whose agent the project's controller suspended prints `suspended:controller`, so the
 // operator tells it from a suspension of its own.
 func writeClaimLine(w io.Writer, c api.OperatorClaim) {
@@ -378,17 +375,13 @@ func openCallWord(step *api.StepView) string {
 	return fmt.Sprintf("%s %s since %s", step.Tool, step.CallID, step.StartedAt.UTC().Format(time.RFC3339))
 }
 
-// claimStateWord is the claim's state as the line prints it: `suspended:released` for a claim whose
-// agent the idle release suspended, `suspended:controller` for one whose agent the project's
-// controller suspended through its own tool, a suspension its `resume_agent` lifts as well as the
-// operator's, and the state itself for every other claim, whose suspendedBy the operator reads
-// with --json. A plain `suspended` is therefore the operator's own suspension, or the daemon's.
+// claimStateWord is the claim's state as the line prints it: `suspended:controller` for a claim
+// whose agent the project's controller suspended through its own tool, a suspension its
+// `resume_agent` lifts as well as the operator's, and the state itself for every other claim,
+// whose suspendedBy the operator reads with --json. A plain `suspended` is therefore the
+// operator's own suspension, or the daemon's.
 func claimStateWord(c api.OperatorClaim) string {
-	if c.State != string(supervise.StateSuspended) {
-		return c.State
-	}
-	switch supervise.SuspendSource(c.SuspendedBy) {
-	case supervise.SuspendedByReleased, supervise.SuspendedByController:
+	if c.State == string(supervise.StateSuspended) && supervise.SuspendSource(c.SuspendedBy) == supervise.SuspendedByController {
 		return c.State + ":" + c.SuspendedBy
 	}
 	return c.State

@@ -10,7 +10,7 @@ import (
 // outranks the daemon's, which is a park, a linger, a close or a carry of the claim's issue, since
 // it holds against every rule, and ranks under the operator's.
 func TestSuspensionRankPutsTheControllerUnderTheOperator(t *testing.T) {
-	ordered := []SuspendSource{SuspendedByReleased, SuspendedByDaemon, SuspendedByController, SuspendedByOperator}
+	ordered := []SuspendSource{SuspendedByDaemon, SuspendedByController, SuspendedByOperator}
 	for i, source := range ordered {
 		if got, want := suspensionRank(source), i+1; got != want {
 			t.Errorf("suspensionRank(%q) = %d, want %d", source, got, want)
@@ -74,7 +74,7 @@ func TestTheControllersSuspensionHoldsAsTheOperatorsDoes(t *testing.T) {
 // (ErrOperatorHolds) with nothing of the claim changed; the operator's resume lifts the
 // controller's as it lifts every other.
 func TestTheControllersResumeLiftsEverySuspensionButTheOperators(t *testing.T) {
-	for _, by := range []SuspendSource{SuspendedByController, SuspendedByDaemon, SuspendedByReleased} {
+	for _, by := range []SuspendSource{SuspendedByController, SuspendedByDaemon} {
 		t.Run(string(by), func(t *testing.T) {
 			h := newHarness(t)
 			suspendedBy(h, by)
@@ -277,7 +277,7 @@ func TestTheDaemonsSuspensionTakesOverNoSourceThatHolds(t *testing.T) {
 	}
 	t.Run("released", func(t *testing.T) {
 		h := newHarness(t)
-		suspendedBy(h, SuspendedByReleased)
+		suspendedBy(h, SuspendedByDaemon)
 		h.must(daemons)
 		if got := h.store.load(testToken).SuspendedBy; got != SuspendedByDaemon {
 			t.Fatalf("after the daemon's suspend the store records the released agent suspended by %q, want the daemon", got)

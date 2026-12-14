@@ -324,58 +324,6 @@ func TestTheHookPromptsOfOneRoleThatEndWithinAnHourShareOneMessage(t *testing.T)
 	requireDueAt(t, held[1], third.Add(time.Hour), "the implementer's second message")
 }
 
-// A released role's woken session can claim its role only after several of the row's attempts:
-// the first wakes the pod and waits, and each later one before the claim meets a role no live
-// session holds, which the listener refuses with nothing kept. The row waits through each of them
-// on its backoff, and its first attempt once the session holds the role delivers the prompt, once:
-// a refused publish stores nothing, so the one forward is the one the session gets. The pod is
-// woken once and nothing is posted on the issue. The control is the base, whose row finishes at
-// the first refusal, the prompt kept nowhere.
-func TestAHookPromptReachesItsWokenRoleAfterAClaimSlowerThanTwoRetries(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	runner, _, pool, publisher, topic := unheldHookRunner(t)
-	machine := recordedReleasedClaim(t, runner, claim.RoleImplementer)
-	hookRowMadeAt(t, runner, pool, firedHook, time.Now().Add(-time.Minute))
-
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("the row's first attempt: %v", err)
-	}
-	if attempts, _ := publisher.snapshot(); attempts != 0 {
-		t.Fatalf("the first attempt published %d times, want none: it wakes the released pod and waits", attempts)
-	}
-	if held := machine.Claim(); held.Released() {
-		t.Fatalf("the implementer is %s by %s after the first attempt, want the wake to have resumed it", held.State, held.SuspendedBy)
-	}
-	// Two attempts, each past the row's backoff, while the woken session has claimed nothing.
-	for step := 1; step <= 2; step++ {
-		drainAt(t, runner, time.Duration(step)*time.Minute, "a retry before the claim")
-		if attempts, delivered := publisher.snapshot(); attempts != step || len(delivered) != 0 {
-			t.Fatalf("after retry %d: %d publishes, %d delivered; want %d refused publishes", step, attempts, len(delivered), step)
-		}
-		if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 1 {
-			t.Fatalf("after retry %d: hook-prompt rows left = %d, want the row still waiting", step, left)
-		}
-	}
-	// The woken session holds the role now.
-	publisher.setAbsent()
-	drainAt(t, runner, 3*time.Minute, "the attempt after the claim")
-
-	attempts, delivered := publisher.snapshot()
-	if attempts != 3 || len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != firedHook.Message("LEGION-208") {
-		t.Fatalf("%d publishes delivered %+v, want the prompt delivered once to %s on the third", attempts, delivered, topic)
-	}
-	if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 0 {
-		t.Fatalf("hook-prompt rows left = %d, want the row finished", left)
-	}
-	if posted := issueMessages(t, pool); len(posted) != 0 {
-		t.Fatalf("messages on the issue = %q, want none: the prompt was delivered", posted)
-	}
-	if resumes := podResumes(t, pool, "LEGION-208"); resumes != 1 {
-		t.Fatalf("recorded resumes = %d, want the one wake the row's first attempt took", resumes)
-	}
-}
-
 // undeliveredNotices is the reason of every hook-prompt-undelivered notice for LEGION-208's
 // architect, in order: a notice the drain that wrote it has already published is in the
 // listener's record (publisher), and one it has not published is still an outbox row.

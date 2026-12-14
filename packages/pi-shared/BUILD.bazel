@@ -18,7 +18,6 @@ _LANE_DATA = glob(["**"]) + [
     "//packages/claude-envoy:reads_pi_shared_community",
     "//packages/contracts:daemon_api_fixtures",
     "//packages/daemon/internal/prompts:markdown",
-    "//packages/daemon/internal/workflow:reads_pi_shared",
     "//packages/daemon/internal/workspace:reads_pi_shared",
     "//packages/envoy-client:test_support",
     "//packages/pi-legion:reads_pi_shared",
@@ -101,13 +100,6 @@ filegroup(
 exports_files(
     ["package.json"],
     visibility = ["//:__pkg__"],
-)
-
-# The notice packages/daemon/internal/daemon/idle_release_decline_test.go compares with the wake
-# task's text (so daemon_test does not hold all of //packages/pi-shared:tree).
-exports_files(
-    ["src/workspace-recreated.ts"],
-    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

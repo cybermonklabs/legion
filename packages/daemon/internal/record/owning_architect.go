@@ -171,7 +171,7 @@ func ArchitectRuns(ctx context.Context, store Store, tx pgx.Tx, project string, 
 	}
 	return func(token claim.Token) bool {
 		c := held[token]
-		return c != nil && supervise.HoldsRole(c.State, c.SuspendedBy)
+		return c != nil && supervise.HoldsRole(c.State)
 	}, nil
 }
 

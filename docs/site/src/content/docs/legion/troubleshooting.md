@@ -26,7 +26,7 @@ The dependent task rejoins their fixes before its tester continues.
 
 State and issue records list each wait's id, task, attempt, claim, text and wake time.
 `legion state --json` includes those facts under the issue's `waits`.
-An ordinary reminder, silence repair or backstop wake does not interrupt a standing wait.
+An ordinary reminder or silence repair does not interrupt a standing wait.
 The same session retains its wait across a daemon restart, pod release and pod update.
 New work, actual session news, the wake time, a fresh session or the run's end ends it.
 
@@ -885,7 +885,7 @@ failure's. The same migration takes the outbox key `decided`, which that daemon 
 someone decided, off each queued start, since this release refuses a row that carries it.
 
 **A rollback past this release holds nothing it released.** The column `claims.held_for` stays,
-empty on every row, so the release before reads each released claim as failed under
+empty on every row, so the release before reads each claim it let go as failed under
 `provider_error` and holds none of them, and reads a start with no `decided` as one nobody decided.
 A claim that release fails under `cyber_policy` after the rollback it holds again, and this release
 reads that claim as failed under `provider_error` once it is back, since it reads no `held_for`.
@@ -1422,10 +1422,9 @@ An idle stale session alone is not evidence of a stuck relaunch: it waits for it
 A restart re-adopts every process still running, but a claim with no process runs again only when
 something starts it. A worker is started by the workflow when its phase begins, a tree's architect
 by its admission, and a child's own architect by the child's first phase start, and again after a
-failure by the child's next phase start. A notice starts no architect, except one whose idle pod
-the daemon released, which it wakes: a notice for a root's architect waits for it, or ends
-undelivered once that claim has failed or retired, and a notice for a child whose own architect
-does not hold its role goes to the architect above. A suspended worker of its issue's current
+failure by the child's next phase start.
+A notice starts no architect: a notice for a root's architect waits for it, or ends undelivered once that claim has failed or retired, and a notice for a child whose own architect does not hold its role goes to the architect above.
+A suspended worker of its issue's current
 phase that the daemon suspended is resumed by the daemon at boot. One the operator or the
 project's controller suspended (the operator's `legion claims suspend`, one agent at a time or a
 whole fleet before a restart, or the controller's suspension through its `legion` tool), or whose
@@ -1573,7 +1572,6 @@ An issue the daemon records as waiting on another issue — one that gave its ad
 While that record stands, the daemon writes no start row for its worker, since the start would wait for the slot and hold the pod meanwhile.
 Past the 24 hours it writes one `worker-silent` notice that names that bound and says it sent nothing, and the controller's tick names the worker silent from then on.
 At the first pass after the issue takes a slot again the normal bound applies, so a worker quiet past `worker_silence_minutes` then gets its task at once.
-The idle backstop of that issue's released pod waits the same 24 hours from the release that armed it, in place of `backstop_minutes`.
 
 The daemon sends the worker its work again, chosen by the phase entry of the open run of the role's step: the work of that entry where the worker's claim was never given it, and the phase's task again where the claim is on that entry already.
 The notice says what the daemon wrote, which is that start row, so the worker is coming back and there is nothing to do.
@@ -1609,16 +1607,18 @@ The issue stands in `accepting`, and its architect writes nothing on it.
 The acceptance is the step of the issue's own architect, never of an architect above it: the record of the step names that architect, and the notice `owner-step` goes to it alone.
 The move into `accepting` tells it the step once, beside the reviewer's `phase-finished`, and so does a parent's return from `awaiting_children` to its acceptance.
 
-One notice can reach no turn: it can be dropped, refused by the listener, or reach an agent that died, or reach a pod the idle release then took.
+One notice can reach no turn: it can be dropped, refused by the listener, or reach an agent that died or stopped.
 So the daemon tells the step again, with one more `owner-step`, while the run of the acceptance is open and no `owner-step` of that run waits to go:
 
 - after each catch-up the architect gets, where the last `owner-step` of the run did not reach the session the architect runs in: the catch-up after a launch, the launch after the operator's retry and the daemon's own restart of a failed architect among them, and the catch-up of a hand-over of a person's decision kept for the tree;
+
 - at the periodic pass, where the architect is up and silent past `worker_silence_minutes` since the latest of its last step, the start of the run and the end of the run's last `owner-step` (the moment its row left the queue, told or not);
-- when the backstop of the architect's released pod fires: the release of the pod while the acceptance waits arms that backstop, as it arms a phase worker's, and the fire tells the step and wakes the architect where it is silent by the same rule;
-- at each boot, after the boot's fact, for an acceptance a release before left with no owner at work: a run it started under the architect above, or an owner it left failed. The daemon runs that repair at every boot, where it releases pods and where it does not (tmux, or `idle_minutes: 0`), and tries it again until it lands; a later boot finds nothing more to repair. Where the daemon releases pods, the first wake tick after the boot also arms the backstop of an owner that a release before released with none.
+
+- at each boot, after the boot's fact, for an acceptance a release before left with no owner at work: a run it started under the architect above, or an owner it left failed.
+  The daemon runs that repair at every boot and tries it again until it lands; a later boot finds nothing more to repair.
 
 So a notice that reached no turn, or that the listener refused, opens a silence of its own, and the next pass after that silence tells the step once more.
-An architect whose last report says it waits until a later moment — a `WAITING` answer that armed its reminder — is told nothing before that moment; a backstop that fires earlier is armed again for it.
+An architect whose last report says it waits until a later moment — a `WAITING` answer that armed its reminder — is told nothing before that moment.
 Each telling again writes one line to the daemon's log, `workflow: the owner of an acceptance that no turn heard is told it again`, with the issue, the run and the path that told it.
 
 An architect of a child that fails at the child's acceptance is started again at once, each time, and the architect above is told with a `worker-died`.
@@ -2101,10 +2101,9 @@ These arrive as messages on the Dispatch issue:
   and the tester, who agree on Envoy a revised plan that answers every finding, and the
   implementer, the tester and the reviewer finish it together on Envoy in place of another review
   round. On a task with no planner step, the architect, who writes its plan, revises it with the
-  tester. The prompt is kept for its agent as a hook's words are: it
-  wakes a role whose pod an idle release took and waits for the woken session, and it is dropped
-  once an hour has passed since the round or that role's last ready, whichever is later, with no
-  session holding its topic. The daemon posts the message and sends the prompts once for each value the cap holds, so the rounds after it post
+  tester.
+  The prompt is kept for its agent as a hook's words are: it waits for a session that holds the role's topic, and it is dropped once an hour has passed since the round or that role's last ready, whichever is later, with no session holding its topic.
+  The daemon posts the message and sends the prompts once for each value the cap holds, so the rounds after it post
   and prompt nothing again until you change `review_round_cap` or the issue runs again as a new generation; the architect's `pr-blocked`
   notice comes again at each counted round after it. The work goes
   on, and the architect decides in the same turn whether to narrow the next rounds, split work off (a sibling child, or, on a root, an ask whether the rest needs an issue), or
@@ -2193,9 +2192,8 @@ These arrive as messages on the Dispatch issue:
   a later round names `Last reviewed commit: <sha>`, and the reviewer reads the difference from that
   commit to the head. A review moves that commit only when it is the reviewer's own (its Legion
   footer names the session the reviewer's claim records), the reviewer's phase row holds the task of
-  an entry, and the footer's `entry` is the entry on that row. Each task the reviewer gets in its
-  round ends with that entry, `Review entry: <n>.`, the task of a wake that brought its pod back
-  included, and the reviewer writes the number of the newest such sentence of its session into the
+  an entry, and the footer's `entry` is the entry on that row.
+  Each task the reviewer gets in its round ends with that entry, `Review entry: <n>.`, and the reviewer writes the number of the newest such sentence of its session into the
   footer in quotes, `"entry":"<n>"`. The daemon reads a positive whole number written as a JSON
   number (`"entry":7`) or as a string of digits (`"entry":"7"`); any other value, such as an
   unfilled `"<entry>"`, an empty string, zero or `null`, reads as no entry and costs nothing else,
@@ -2335,8 +2333,7 @@ heads.
 At `step`, a role the deployment no longer defines is told neither, since its task stays stopped until its owner gives a later version of the plan that changes it.
 A hold or a landed queued for such a role before the restart that dropped it is not sent either: the
 restarted daemon logs `outbox merge-forward message finished undelivered: the workflow no longer
-delivers it` with `why` naming `the deployment no longer defines the role <role>`, and the role's
-released claim is not woken.
+delivers it` with `why` naming `the deployment no longer defines the role <role>`.
 A completion of `testing`, `reviewing`, `step` or `retro`, the phase the issue stands in (`retro`
 only on a run from before the retro moved beside the merge), that names a head a merge
 forward replaced, the head an earlier merge forward replaced included, or that names no head once
@@ -2548,17 +2545,6 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   ([GitHub, NATS and the Secrets Broker](#github-nats-and-the-secrets-broker)), whose entry
   says the limit this deployment runs with and where the daemon prints it. A consumer that
   stops is not a stall: it stops the daemon (`workflow intake stopped: …`).
-- **A wake held for a release.** An Envoy listener's wake report that comes while an idle release
-  of its pod runs waits on the wake consumer (`legion-go-<project>-wake`) until the release ends,
-  for at most 15 minutes after the report. It counts in that consumer's `waiting`. Every 30 s the
-  daemon applies it again and logs `an intake fact waits and is applied again after its delay` at
-  INFO, with `retry_in` and an `error` that names the issue, the role, when the release was marked
-  and the deadline. A report sent back to wait is not handled, so the consumer shows `stalled` after
-  60 s when no other wake report is handled in that time. Past 5 minutes it also shows in the
-  warning `intake: a durable consumer is behind its stream; …` with `delivered` above 1. Nothing
-  to do: it ends when the release ends. A report the release does not end for within 15 minutes is
-  dropped with the warning `wake: a wake that came during a release was dropped: the release did not
-  end within 15 minutes of the report`.
 - **`unavailable`** names what NATS did not answer in time, or refused; the rest of the state is
   served all the same. Every consumer is read at the same time, each within two seconds,
   so one consumer's read that does not answer leaves the others' as they are. `read the consumer's
@@ -2894,9 +2880,7 @@ tells nothing: that completion decides the issue.
   after failures, not a backlog: a retried event keeps the time it was first stored. It can also
   be a second delivery of one event, which raises `delivered` with no failure of its own ([a
   handling that outlives its window](#a-handling-that-outlives-its-window)); the line `an intake
-  fact was delivered again and dropped as already applied` is what names one. On the wake
-  consumer it can also be a wake report held for a release, which is expected
-  ([GitHub events wait](#github-events-wait)).
+  fact was delivered again and dropped as already applied` is what names one.
   Every event that consumer has not reached waits: on the GitHub consumer a pull request's opened
   or push, on the Dispatch consumer a status change. `legion state`'s `consumer` lines
   (`consumers` in `--json`) show how many wait and how old the oldest is now, and whether the
@@ -2989,21 +2973,15 @@ tells nothing: that completion decides the issue.
 
   A published settlement with no new `CI settled` message, no drop line and no give-up line is one
   of four things:
+
   - The daemon applied it, and the line it would tell is the line it already told for that head,
     so it tells nobody again. The earlier `CI settled` message of that head stands for it.
+
   - The daemon applied it on a tree that lingers after its root left the workflow, where the
     daemon tells nobody.
-  - The daemon applied it and woke the released worker of the issue's open phase, with a task that
-    names the settlement: `wake: a released pod is coming back`, kind `checks`, whose `detail`
-    starts with the head's first 12 characters. For an issue in `accepting` it woke instead the
-    released architect that owns its acceptance, which can be an architect above the issue: that
-    line's `issue` is then the owner's, not the issue's, and its `detail` starts
-    `the head of pull request #<n> of <issue>:`, naming the pull request and the issue it settled,
-    then the head's first 12 characters.
-    That task is the woken role's `CI settled` message.
-    Each other released role's message ends `outbox role message finished undelivered: its role's
-    pod is released, and the message is not worth a wake`, unless a project pause holds it for the
-    role, when it waits for the role's launch.
+
+  - The daemon applied it, and the role it would tell had no live session: the role message ends `outbox role message finished undelivered: its role has no live holder, or its claim records a session it does not hold`, unless a project pause holds it for a role that pause stopped, when it waits for the role to come back.
+
   - In every other case, it was lost between the listener and the daemon.
 
   No line at all for a finished head means that no event of that head reached the listener's

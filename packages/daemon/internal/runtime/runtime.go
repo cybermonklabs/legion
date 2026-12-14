@@ -824,10 +824,8 @@ type WorkspaceWorkReader interface {
 }
 
 // PodWorkspaceReader asks the issue pod's launcher, which runs in the pod whether or not a role
-// process does, to read the issue workspace. Normally it makes WorkspaceWorkReader's read;
-// allHeads asks instead for the read of a disk a project's pause holds unused
-// (workspace.ReadAllWork, which says what it counts), and a reply that does not affirm that read is
-// an error. Either read leaves out mergedHeads and their ancestors, as WorkspaceWorkReader's does.
+// process does, to read the issue workspace: WorkspaceWorkReader's read, leaving out mergedHeads
+// and their ancestors as that read does.
 // The release of a pod no claim owns and the close of a left pod
 // with no live claim make it before they delete a disk, and an update round before a replacement
 // it makes by issue or at a launch, since no role's shim runs there to read
@@ -840,7 +838,7 @@ type WorkspaceWorkReader interface {
 // an ordinary error. None of them is an answer of no work. A runtime whose processes run in no pod
 // implements nothing here.
 type PodWorkspaceReader interface {
-	PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (WorkspaceWork, error)
+	PodWorkspaceWork(ctx context.Context, issue string, mergedHeads []string) (WorkspaceWork, error)
 }
 
 // WorkspaceSaver has the shim of token's process, a live claim of issue, push each working copy

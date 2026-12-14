@@ -25,12 +25,12 @@ import (
 // mergerClaimAt records LEGION-208's merger claim at launch (claims.generation) in state, as the
 // claim store holds it, under the token the daemon addresses the merger by (addressRoles): the
 // issue's project token (wakeProjectToken), then the issue and the role (wakeToken). A suspended
-// claim is a released one (supervise.SuspendedByReleased), which a message wakes.
+// claim is the daemon's suspension (supervise.SuspendedByDaemon).
 func mergerClaimAt(t *testing.T, pool *pgxpool.Pool, launch uint64, state supervise.ClaimState) {
 	t.Helper()
 	var by supervise.SuspendSource
 	if state == supervise.StateSuspended {
-		by = supervise.SuspendedByReleased
+		by = supervise.SuspendedByDaemon
 	}
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)

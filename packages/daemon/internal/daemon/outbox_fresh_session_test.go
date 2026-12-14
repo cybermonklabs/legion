@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -506,22 +505,13 @@ func TestAStartOfALeftIssueRetiresItsUnstartedClaim(t *testing.T) {
 
 // A start that names no agent does not run a claim the step preparation suspended as the daemon for
 // another agent (prepareClaimForStep, Claim.StepSuspended): the claim holds that agent's session and
-// waits, suspended, for the start of its step's own agent. A resume or a wake naming none finishes
-// without acting and leaves the suspension — a cancelled idle release's resume, which carries its own
-// mark (ReleaseResume, the daemon's releaseResume), and the boot's rule resume (RuleResume). The
-// control is a claim a linger suspended, which the mark leaves false: a no-agent resume resumes it.
+// waits, suspended, for the start of its step's own agent. The boot's rule resume (RuleResume),
+// which names none, finishes without acting and leaves the suspension. The control is a claim a
+// linger suspended, which the mark leaves false: the same resume resumes it.
 // The fault: without the mark the no-agent resume of the step-suspended claim resumes it, continuing
 // the earlier agent's session for work another agent owns.
 func TestANoAgentResumeLeavesAStepSuspendedClaimSuspended(t *testing.T) {
 	t.Parallel()
-	releaseResume := func(t *testing.T, r *agentStartRig) record.OutboxRow {
-		resume, err := r.runner.releaseResume(r.issue.Key, r.issue.Tree)(mustClaimToken(t, r.issue.Key, claim.RoleImplementer), claim.RoleImplementer,
-			store.IssueRun{Tree: r.issue.Tree, Generation: 1, TreeGeneration: 1}, store.DroppedWake{})
-		if err != nil {
-			t.Fatalf("build the cancelled release's resume: %v", err)
-		}
-		return record.OutboxRow{Kind: record.OutboxKind(resume.Kind), Issue: r.issue.Key, Payload: resume.Payload}
-	}
 	ruleResume := func(t *testing.T, r *agentStartRig) record.OutboxRow {
 		return mustOutboxRow(t, r.issue.Key, record.SuperviseRequest{Op: "start", Tree: r.issue.Tree, Role: claim.RoleImplementer,
 			Phase: phase.Implementing, ResumeTask: true, RuleResume: true, Task: "Continue. Reason: the boot resumed it.", Generation: 1, Agent: ""}, time.Now())
@@ -532,9 +522,8 @@ func TestANoAgentResumeLeavesAStepSuspendedClaimSuspended(t *testing.T) {
 		row           func(*testing.T, *agentStartRig) record.OutboxRow
 		wantResumed   bool
 	}{
-		{name: "a cancelled release's resume leaves a step-suspended claim suspended", stepSuspended: true, row: releaseResume},
 		{name: "the boot's rule resume leaves a step-suspended claim suspended", stepSuspended: true, row: ruleResume},
-		{name: "control: a cancelled release's resume resumes a lingered claim", stepSuspended: false, row: releaseResume, wantResumed: true},
+		{name: "control: the boot's rule resume resumes a lingered claim", stepSuspended: false, row: ruleResume, wantResumed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newAgentStartRig(t, false)
@@ -589,9 +578,9 @@ func TestANoAgentStartDoesNotDropAHeldStepSuspension(t *testing.T) {
 		t.Fatalf("the step suspension is not held after it was asked mid-turn")
 	}
 	spawns, resumes := r.launches()
-	// A pause's wake names no agent and carries the wake kind workflow's PauseWakeRow writes
-	// (resumeOrWake), so it finishes on the held step suspension too.
-	start := mustOutboxRow(t, r.issue.Key, workflow.PauseWakeRow(r.issue, claim.RoleImplementer, 7), time.Now())
+	// The boot's rule resume names no agent, so it finishes on the held step suspension too.
+	start := mustOutboxRow(t, r.issue.Key, record.SuperviseRequest{Op: "start", Tree: r.issue.Tree, Role: claim.RoleImplementer,
+		Phase: phase.Implementing, ResumeTask: true, RuleResume: true, Task: "Continue. Reason: the boot resumed it.", Generation: 1}, time.Now())
 	start.ID = 81
 	if err := r.runner.execute(r.ctx, start); err != nil {
 		t.Fatalf("the no-agent resume = %v, want it finished without acting", err)

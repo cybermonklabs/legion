@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"context"
 	"reflect"
 	"slices"
 	"strings"
@@ -15,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // seedTaskBranch writes branch on the row of task of key's plan at the issue's generation, as the
@@ -279,75 +277,21 @@ func TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeIsTheIssuesMerge(t *testi
 	})
 }
 
-// A CI settlement of one task's pull request wakes the released workers of that task's steps, and
-// the owner of that task's acceptance, and no worker of another task. Task a stands at its step
-// `acceptance:owner` on the issue's branch, whose pull request is #42; task b at its implementer's
-// step on legion/LEGION-208.b, whose pull request is #45; c needs both and waits. A settlement of
-// #42 wakes the root's released architect, which owns a's acceptance, and not b's implementer; a
-// settlement of #45 wakes b's implementer and not the architect, since b stands at no acceptance.
-// TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker holds the settlement of a
-// pull request no one task holds, which wakes every step of the issue as before.
-//
-// The fault it catches is a settlement that wakes the steps of every task of its issue (its
-// control: passing the issue's aggregate running steps to settlementWakeRoles instead of the
-// task-filtered steps settlementReach reads, so every open step's worker and the owner of any
-// acceptance are woken, under which each settlement wakes both).
-func TestASettlementOfOneTasksPullRequestWakesThatTaskAlone(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		settled intake.PullRequestChecks
-		woke    claim.Role
-	}{
-		{name: "the settlement of a's pull request", settled: settlement("head1", "build"), woke: claim.RoleArchitect},
-		{name: "the settlement of b's pull request", settled: intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 45, HeadSHA: "head-b",
-			Generation: 1, Snapshot: "head-b-snapshot", CheckRuns: []record.AttemptRun{{Name: "build", ID: 1}}, Failing: []string{"build"}}, woke: claim.RoleImplementer},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newWakeRigOn(t, func(pool *pgxpool.Pool) {
-				seedTasks(t, pool, "LEGION-208", wakeIssueGeneration,
-					planTask{id: "a", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"implementer-2", ""}, state: record.TaskRunning, place: stepPlace(2)},
-					planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)},
-					planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
-			})
-			seedTaskBranch(t, rig.pool, "LEGION-208", "a", "legion/LEGION-208")
-			seedTaskBranch(t, rig.pool, "LEGION-208", "b", "legion/LEGION-208.b")
-			seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 45,
-				Branch: "legion/LEGION-208.b", HeadSHA: "head-b", Failing: []string{}})
-			var woke []claim.Token
-			if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-				var err error
-				woke, err = rig.engine.wakeOnSettlement(ctx, tx, tc.settled)
-				return err
-			}); err != nil {
-				t.Fatalf("wake on %s: %v", tc.name, err)
-			}
-			if want := []claim.Token{wakeToken(t, tc.woke)}; !slices.Equal(woke, want) {
-				t.Fatalf("%s woke %v, want %v alone: a settlement wakes the steps of its own task and no other task's", tc.name, woke, want)
-			}
-		})
-	}
-}
-
 // Tasks a and b run reviewer steps under different claims. Both role rows deliberately name b's
 // agents. A settlement of a's pull request must tell a's reviewer (running or stopped), a's
-// implementer and the architect, never either of b's agents. A reviewer woken by this settlement
-// gets its wake task instead of a second notice.
+// implementer and the architect, never either of b's agents.
 //
 // Negative control: replace taskWorker's result in tellChecks with the empty claim. addressRoles
 // then resolves both workers through b's role rows: reviewer-b and implementer-b replace a's
-// recipients, including after reviewer-a was woken.
+// recipients.
 func TestASettlementTellsItsOwnTasksAgentsOfTheSameRole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name     string
-		stopped  bool
-		released bool
+		name    string
+		stopped bool
 	}{
 		{name: "the running reviewer is told"},
 		{name: "the stopped reviewer is told", stopped: true},
-		{name: "the woken reviewer is excluded", released: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -367,31 +311,17 @@ func TestASettlementTellsItsOwnTasksAgentsOfTheSameRole(t *testing.T) {
 					Claim: agentClaim(t, "LEGION-208", claim.Agent(string(role)+"-b")), Entry: 2})
 			}
 			reviewer := agentClaim(t, "LEGION-208", "reviewer-a")
-			if tc.released {
-				if _, err := rig.pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation,
-					session, session_file, state, suspended_by, serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-					values ($1, $2, 'LEGION-208', 'LEGION-208', 'reviewer', 1, 'session-reviewer-a', '', 'suspended', 'released', $3, 0, 0, 0, 0)`,
-					string(reviewer), wakeProjectToken(t), wakeIssueGeneration); err != nil {
-					t.Fatalf("seed the released reviewer-a claim: %v", err)
-				}
-			}
 
 			mustTake(t, "the settlement of a's pull request", rig.apply("a-settled", settlement("head1", "build")))
 
 			body := toldBody("CI settled at head1: \"build\" failed")
-			want := []record.RoleMessage{{Role: roleToken(t, claim.RoleArchitect), Body: body}}
-			if !tc.released {
-				want = append(want, record.RoleMessage{Role: string(reviewer), Body: body})
-			}
-			want = append(want, record.RoleMessage{Role: string(agentClaim(t, "LEGION-208", "implementer-a")), Body: body})
-			assertRoleMessages(t, rig.pool, "LEGION-208", want)
-			starts := superviseRowsOf(t, rig.pool, "LEGION-208", "start")
-			if tc.released {
-				if len(starts) != 1 || starts[0].Role != claim.RoleReviewer || starts[0].Claim != reviewer {
-					t.Fatalf("the settlement's starts = %+v, want reviewer-a's claim %s alone", starts, reviewer)
-				}
-			} else if len(starts) != 0 {
-				t.Fatalf("the unwoken settlement's starts = %+v, want none", starts)
+			assertRoleMessages(t, rig.pool, "LEGION-208", []record.RoleMessage{
+				{Role: roleToken(t, claim.RoleArchitect), Body: body},
+				{Role: string(reviewer), Body: body},
+				{Role: string(agentClaim(t, "LEGION-208", "implementer-a")), Body: body},
+			})
+			if starts := superviseRowsOf(t, rig.pool, "LEGION-208", "start"); len(starts) != 0 {
+				t.Fatalf("the settlement's starts = %+v, want none", starts)
 			}
 			tasks := tasksOf(t, rig.pool, rig.engine, "LEGION-208")
 			assertTask(t, tasks, "a", state, stepPlace(2))

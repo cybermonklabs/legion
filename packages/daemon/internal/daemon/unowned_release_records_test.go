@@ -157,9 +157,9 @@ func TestAReleaseOfAnIssueWithNoLiveClaimRecordsItself(t *testing.T) {
 		rig := newIdleRig(t)
 		rig.stoppedImplementer(t, false)
 		// A second claim, so the line the teardown writes has more than one state to name: the
-		// architect an earlier release left `released` beside the implementer whose launch
-		// budget ran out. Neither can take a turn, which is the case the line states.
-		rig.releasedArchitect(t)
+		// architect the daemon suspended beside the implementer whose launch budget ran out.
+		// Neither can take a turn, which is the case the line states.
+		rig.suspendedArchitect(t)
 		logs, log := watchedLog()
 		rig.runner.log = log
 		began := time.Now().UTC()
@@ -185,12 +185,13 @@ func TestAReleaseOfAnIssueWithNoLiveClaimRecordsItself(t *testing.T) {
 		if recorded.Project != "legion" || recorded.Issue != rig.issue.Key || recorded.Generation != 1 {
 			t.Errorf("the release = %+v, want %s at generation 1 of legion", recorded, rig.issue.Key)
 		}
-		if len(recorded.Roles) != 0 {
-			t.Errorf("the release records the roles %v, want none: it suspended no claim, and the architect"+
-				" it found released belongs to the release that suspended it", recorded.Roles)
+		var roles, claims string
+		var bundleBytes int64
+		if err := rig.pool.QueryRow(ctx, `select roles, claims, bundle_bytes from pod_releases where id = $1`, recorded.ID).Scan(&roles, &claims, &bundleBytes); err != nil {
+			t.Fatal(err)
 		}
-		if recorded.BundleBytes != 0 {
-			t.Errorf("the release records a bundle of %d bytes, want none: no release saves one", recorded.BundleBytes)
+		if roles != "" || claims != "" || bundleBytes != 0 {
+			t.Errorf("the release records roles %q, claims %q and %d bundle bytes; want the rollback columns empty", roles, claims, bundleBytes)
 		}
 		if recorded.At.IsZero() || recorded.At.Before(began.Add(-time.Second)) ||
 			recorded.At.After(time.Now().UTC().Add(time.Second)) {
@@ -385,43 +386,5 @@ func TestAReleaseOfAnIssueWithNoLiveClaimRecordsItself(t *testing.T) {
 		// The pod stands, and not one role of it is running in it: every claim is where the
 		// stop that ended it left it, so the line must not say the roles go on in the same pod.
 		saysNoRoleComesBack(t, logs, line, "the cancelled release's line")
-	})
-
-	// The idle release's own cancel, cancelled before its first role stop, so that nothing of
-	// the pod was ever suspended and the two cancels differ only in the release they belong to.
-	// Its wording is unchanged by this rule: an idle release that stopped short leaves live
-	// claims going on in the pod it kept, which is what its line has always said.
-	t.Run("an ordinary idle release cancelled before its first role stop keeps its own wording", func(t *testing.T) {
-		rig := newIdleRig(t)
-		logs, log := watchedLog()
-		rig.runner.log = log
-
-		rig.w.releaseIdlePod(ctx, rig.issue.Key)
-		// A start queued above the release's own rows once its mark stood: the boundary, the
-		// release's first role stop, reads it and cancels the release before that stop acts, so
-		// no role of the pod was suspended.
-		rig.startQueuedAt(t, rig.boundary(t)+10, claim.RoleTester)
-		rig.drain(t)
-
-		if _, suspended := rig.rt.reads(); suspended != 0 {
-			t.Fatalf("Sandbox teardowns = %d, want none: the release stopped at its boundary", suspended)
-		}
-		if rig.marked(t) {
-			t.Fatal("the cancelled release left its mark behind")
-		}
-		// The line and the attributes it has always carried: the hold that stopped the release
-		// and the roles its cancel resumed, which is the empty set here because no role stop of
-		// it had suspended anything. The release of a pod no role can use carries no such
-		// attribute at all, since it suspends nothing there is to resume.
-		line := releaseLogLine(t, logs, idleRigIdleCancel)
-		for _, want := range []string{"issue=" + rig.issue.Key,
-			"hold=" + workflow.IdleHoldOvertaken.String(), "resumed=[]"} {
-			if !strings.Contains(line, want) {
-				t.Errorf("the idle release's cancelled line does not carry %q:\n%s", want, line)
-			}
-		}
-		if strings.Contains(logs.String(), idleRigUnownedCancel) {
-			t.Errorf("the idle release's cancel wrote the line of a release that suspends no role:\n%s", logs)
-		}
 	})
 }

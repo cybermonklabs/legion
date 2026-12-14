@@ -292,16 +292,14 @@ const legionWakeSubject = "notifications.legion.wake"
 // (roleOfProject), and the fact names the token alone. Every daemon reads every report, and
 // without this test each daemon would record each other project's role report in
 // processed_events, where nothing deletes it. Agent and followed-topic reports name a session
-// and no project, and a `listener_ready` report names neither, so they decode for every project.
+// and no project, so they decode for every project. A `listener_ready` report, which the listener
+// still publishes for daemons of the release before, decodes to no fact.
 //
 // The report's clock is bounded to the daemon's own: a payload naming a time in the future is
 // read as now. The subject is a stream subject, and a publisher that reaches it chooses every
-// field of the envelope and the payload, this `at` and the envelope's source among them; a
-// `listener_ready` dated in the year 9999 would otherwise hold R7's gate open for good
-// (store.PodRecords.RecordListenerReady keeps the greatest it is given), so a session that can
-// publish could have pods released into a silence nothing wakes them out of. The listener
-// refuses a client publish on its own subject as well (packages/envoy/cmd/listener/api.go), so
-// a forged report has to reach the bus directly; this is the half that holds whatever does.
+// field of the envelope and the payload, this `at` and the envelope's source among them. The
+// listener refuses a client publish on its own subject as well (packages/envoy/cmd/listener/api.go),
+// so a forged report has to reach the bus directly; this is the half that holds whatever does.
 //
 // A topic reaches the woken role's task as text, so only a plain subject may appear there:
 // a single, bounded NATS publish subject made of printable ASCII without spaces or backticks.
@@ -318,7 +316,6 @@ func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 		return nil, fmt.Errorf("decode the listener's wake report: %w", err)
 	}
 	switch report.Kind {
-	case ListenerWakeReady:
 	case ListenerWakeRole:
 		role, ok := roleOfProject(report.Role, project)
 		if !ok {

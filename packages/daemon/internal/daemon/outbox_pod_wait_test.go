@@ -359,13 +359,10 @@ func outboxPodWaitHeld(t *testing.T, runner *outbox, issue string) []string {
 	return reasons
 }
 
-// Under a deployment with no idle release (idle_minutes: 0), the idle release of a pod no claim
-// holds (releaseUnownedPod) never ends a wait for a pod built before a role, and where no claim
-// records a process in that pod no update round opens over it either: nothing ends the wait until
-// an operator acts, so the controller is told, once for each wait that finds no process in the pod.
-// Where a claim records a process there, the round the wait opens asks each role to push and
-// replaces the pod once its read of the workspace is clean (TestARoundForAWaitingStartKeepsAPodThatHoldsWorkUntilAClaimTurns),
-// and the controller is told nothing; where the idle release is on, it ends the wait.
+// A wait for a pod built before a role, where no claim records a process in that pod, is ended by
+// the release of a pod no claim holds (releaseUnownedPod), so the controller is told nothing of it,
+// unless the decline on record holds the pod against that release: then the controller is told
+// once for each wait (TestAStartThatWaitsBehindAStandingDeclineIsToldOnce).
 //
 // The mark that the wait was told is the text of the row's last error, read only while the row's
 // own wait stands (its awaits_pod_since). A start of another role written over a told row carries
@@ -373,117 +370,45 @@ func outboxPodWaitHeld(t *testing.T, runner *outbox, issue string) []string {
 // the outbox's whole run of each row: the lane's claim, the fence, the settle and its retry. The
 // control is the fence reading the mark from the text alone, which tells the second start's wait
 // to nobody.
-func TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce(t *testing.T) {
+func TestAPodWaitIsToldOnceForEachStartWrittenOverItsRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	implementer, err := claim.NewToken("legion", "LEGION-208", claim.RoleImplementer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	setup := func(t *testing.T, idleReleases bool, lacks map[claim.Role]string) (*outbox, func(state supervise.ClaimState, recorded bool), record.Issue) {
+	work := runtime.WorkspaceWork{Head: "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128", Commits: []string{"4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128"}, Count: 1}
+	setup := func(t *testing.T, lacks map[claim.Role]string) (*outbox, *supervisor, record.Issue) {
 		t.Helper()
 		runner, sup, _, issue := podWaitRunner(t, lacks)
-		runner.idleReleases = idleReleases
-		implementerIs := func(state supervise.ClaimState, recorded bool) {
-			t.Helper()
-			c := supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
-				TreeEpoch: 1, Generation: 1, State: state}
-			if state == supervise.StateSuspended {
-				c.SuspendedBy = supervise.SuspendedByOperator
-			}
-			if recorded {
-				c.Locator = podUpdateLocator(implementer, issue.Key, "pod-1")
-			}
-			if err := sup.store.PutClaim(ctx, c); err != nil {
-				t.Fatal(err)
-			}
+		if err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+			Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator}); err != nil {
+			t.Fatal(err)
 		}
-		return runner, implementerIs, issue
+		return runner, sup, issue
 	}
-	// tries runs the checker's start, held in memory, as the lane runs it (execute), and leaves it
-	// as the retry does (retriedAfter).
-	tries := func(t *testing.T, runner *outbox, issue record.Issue) func() error {
+
+	t.Run("no decline holds the pod", func(t *testing.T) {
+		runner, _, issue := setup(t, map[claim.Role]string{"checker": "pod-1"})
 		row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: "checker", Task: "Check it.", Generation: issue.Generation}, time.Now())
 		row.ID = 94
-		return func() error {
-			err := runner.execute(ctx, row)
-			if err != nil {
+		for range 2 {
+			if err := runner.execute(ctx, row); err != nil {
 				row = retriedAfter(row, err, time.Now().UTC())
 			}
-			return err
 		}
-	}
-	checkerLacked := map[claim.Role]string{"checker": "pod-1"}
-
-	t.Run("no claim records a process", func(t *testing.T) {
-		runner, implementerIs, issue := setup(t, false, checkerLacked)
-		implementerIs(supervise.StateSuspended, false)
-		try := tries(t, runner, issue)
-		first := try()
-		notices := outboxPodWaitHeld(t, runner, "LEGION-208")
-		if len(notices) != 1 {
-			t.Fatalf("the first try queued %d pod-wait-held notices, want one", len(notices))
-		}
-		for _, want := range []string{"checker", "LEGION-208", "pod-1", "idle_minutes: 0", "can hold work that a role did not push"} {
-			if !strings.Contains(notices[0], want) {
-				t.Errorf("the notice's reason %q does not name %q", notices[0], want)
-			}
-		}
-		for _, never := range []string{"remove", "delete"} {
-			if strings.Contains(notices[0], never) {
-				t.Errorf("the notice's reason %q says %q: it tells nobody to delete the pod", notices[0], never)
-			}
-		}
-		if first == nil || !strings.HasPrefix(first.Error(), startWaitToldPrefix) {
-			t.Errorf("the first try = %v, want a wait that begins %q", first, startWaitToldPrefix)
-		}
-		_ = try()
-		if notices := outboxPodWaitHeld(t, runner, "LEGION-208"); len(notices) != 1 {
-			t.Errorf("after the row's second try the outbox holds %d pod-wait-held notices, want the first alone", len(notices))
-		}
-	})
-
-	t.Run("a claim records a process in the pod", func(t *testing.T) {
-		runner, implementerIs, issue := setup(t, false, checkerLacked)
-		implementerIs(supervise.StateIdle, true)
-		try := tries(t, runner, issue)
-		for _, attempt := range []string{"first", "second"} {
-			err := try()
-			if notices := outboxPodWaitHeld(t, runner, "LEGION-208"); len(notices) != 0 {
-				t.Errorf("the %s try queued %d pod-wait-held notices, want none: the round replaces that pod after each role pushed", attempt, len(notices))
-			}
-			if err == nil || !strings.HasPrefix(err.Error(), pods.StartWaitsForPodPrefix) || strings.HasPrefix(err.Error(), startWaitToldPrefix) {
-				t.Errorf("the %s try = %v, want a wait that begins %q and not %q", attempt, err, pods.StartWaitsForPodPrefix, startWaitToldPrefix)
-			}
-		}
-		// The claim's process ended before a round opened over the pod.
-		implementerIs(supervise.StateSuspended, false)
-		_ = try()
-		if notices := outboxPodWaitHeld(t, runner, "LEGION-208"); len(notices) != 1 {
-			t.Errorf("after the process ended the outbox holds %d pod-wait-held notices, want one", len(notices))
-		}
-		_ = try()
-		if notices := outboxPodWaitHeld(t, runner, "LEGION-208"); len(notices) != 1 {
-			t.Errorf("after the try after it the outbox holds %d pod-wait-held notices, want the one", len(notices))
-		}
-	})
-
-	t.Run("the idle release is on", func(t *testing.T) {
-		runner, implementerIs, issue := setup(t, true, checkerLacked)
-		implementerIs(supervise.StateSuspended, false)
-		try := tries(t, runner, issue)
-		_ = try()
-		_ = try()
 		if notices := outboxPodWaitHeld(t, runner, "LEGION-208"); len(notices) != 0 {
-			t.Errorf("the tries queued %d pod-wait-held notices, want none: the idle release of a pod no claim holds ends that wait", len(notices))
+			t.Errorf("the tries queued %d pod-wait-held notices, want none: the release of a pod no claim holds ends that wait", len(notices))
 		}
 	})
 
 	t.Run("a start of another role written over the told row", func(t *testing.T) {
-		runner, implementerIs, issue := setup(t, false, map[claim.Role]string{"checker": "pod-1", "critic": "pod-1"})
-		implementerIs(supervise.StateSuspended, false)
+		runner, sup, issue := setup(t, map[claim.Role]string{"checker": "pod-1", "critic": "pod-1"})
 		clock := time.Now().UTC()
 		runner.now = func() time.Time { return clock }
+		if _, err := sup.store.DeclinePodReplacement(ctx, "legion", issue.Key, declineOf(claim.RoleImplementer, "pod-1", clock.Add(-time.Minute), work, nil)); err != nil {
+			t.Fatal(err)
+		}
 		// run queues the start of role over the issue's owed start, as the workflow writes a phase
 		// worker's start (record.Store.EnqueueStart), and runs that row once it is due.
 		run := func(t *testing.T, role claim.Role, enqueue bool) string {
@@ -560,12 +485,9 @@ func TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce(t *testing.T) {
 // A round open over the issue's pod where no claim records that pod, no process in it and no
 // launch that waits on it (the case podlessRound handles), makes the pod the walk's
 // (walkOwnsPod). So the fence of a start of the checker, a role the pod was built without, tells
-// the controller nothing of its wait under a deployment with no idle release, over two tries, and
-// marks no notice on the row, where with no round open it tells that the start waits until an
-// operator acts (TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce). The controls are the
-// walk's ownership without the open round and the fence telling whatever the walk's ownership
-// answers, each of which told the wait as one nothing but an operator ends while the walk's round
-// decided the pod.
+// the controller nothing of its wait, over two tries, and marks no notice on the row. The controls
+// are the walk's ownership without the open round and the fence telling whatever the walk's
+// ownership answers, each of which told the wait while the walk's round decided the pod.
 func TestAStartsFenceTellsNothingWhileARoundIsOpenOverAPodNoClaimRecords(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -605,14 +527,13 @@ func TestAStartsFenceTellsNothingWhileARoundIsOpenOverAPodNoClaimRecords(t *test
 
 // A start of the checker that waits on the pod while a decline of that pod stands, where no claim
 // of the issue records a pod (a process in it, or a launch that waits on it), is told to the
-// controller once by its own fence: no round can open, and the idle release holds the pod for the
-// decline. The notice names the checker, the pod, what the read found, what ends the wait and how
-// to start a role in the pod, and offers no update round on request, which the request refuses
-// where no claim records the pod (requestPodUpdate); the row's next try tells nobody. Where a
-// claim records a process in the pod, the walk owns the pod (walkOwnsPod) and decides the round,
-// so the fence tells nobody, whenever the decline was read. The controls are the fence reading no
-// decline as standing, which told only a wait under no idle release with no process in the pod,
-// and the notice offering the refused request.
+// controller once by its own fence: no round can open, and the release of a pod no claim holds
+// keeps the pod for the decline. The notice names the checker, the pod, what the read found, what
+// ends the wait and how to start a role in the pod, and offers no update round on request, which
+// the request refuses where no claim records the pod (requestPodUpdate); the row's next try tells
+// nobody. Where a claim records a process in the pod, the walk owns the pod (walkOwnsPod) and
+// decides the round, so the fence tells nobody, whenever the decline was read. The controls are the
+// fence reading no decline as standing, and the notice offering the refused request.
 func TestAStartThatWaitsBehindAStandingDeclineIsToldOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -623,25 +544,18 @@ func TestAStartThatWaitsBehindAStandingDeclineIsToldOnce(t *testing.T) {
 	queued := time.Now().UTC().Add(-time.Hour)
 	work := runtime.WorkspaceWork{Head: "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128", Commits: []string{"4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128"}, Count: 1}
 	for _, tc := range []struct {
-		name         string
-		idleReleases bool
-		recorded     bool
-		declinedAt   time.Time
-		told         bool
+		name       string
+		recorded   bool
+		declinedAt time.Time
+		told       bool
 	}{
-		{name: "a keep read after the start was queued, the idle release on", idleReleases: true, recorded: true,
-			declinedAt: queued.Add(time.Minute)},
-		{name: "a keep read after the start was queued, the idle release off", recorded: true,
-			declinedAt: queued.Add(time.Minute)},
-		{name: "a keep read before the start was queued", idleReleases: true, recorded: true,
-			declinedAt: queued.Add(-time.Minute)},
-		{name: "a keep of a pod no claim records a process in, the idle release on", idleReleases: true,
-			declinedAt: queued.Add(-time.Minute), told: true},
+		{name: "a keep read after the start was queued", recorded: true, declinedAt: queued.Add(time.Minute)},
+		{name: "a keep read before the start was queued", recorded: true, declinedAt: queued.Add(-time.Minute)},
+		{name: "a keep of a pod no claim records a process in", declinedAt: queued.Add(-time.Minute), told: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			runner, sup, _, issue := podWaitRunner(t, map[claim.Role]string{"checker": "pod-1"})
-			runner.idleReleases = tc.idleReleases
 			c := supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
 				TreeEpoch: 1, Generation: 1, State: supervise.StateIdle}
 			if tc.recorded {
@@ -736,9 +650,10 @@ func refusePodWaitHeld(t *testing.T, pool *store.Pool) (lift func()) {
 // the untold wait (runtime.ErrAwaitsPodUpdate, beginning pods.StartWaitsForPodPrefix), so the row's
 // retry keeps the wait dated from that try (record.Store.RetryOutbox's awaits_pod_since), and the
 // next try, once the store takes the notice, tells the controller once with that date unmoved.
-// Here the store refuses the pod-wait-held notice under a deployment with no idle release, where no
-// claim records the pod. The control is the fence answering the failure as the try's error, which
-// the retry reads as a failed delivery: it clears the wait, whose date then starts again.
+// Here the store refuses the pod-wait-held notice of a wait no claim records the pod for, behind a
+// decline that holds the pod against the release of a pod no claim holds. The control is the fence
+// answering the failure as the try's error, which the retry reads as a failed delivery: it clears
+// the wait, whose date then starts again.
 func TestAStartWhoseNoticeTheStoreRefusedStaysAWaitAndIsToldOnceTheStoreTakesIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -749,6 +664,10 @@ func TestAStartWhoseNoticeTheStoreRefusedStaysAWaitAndIsToldOnceTheStoreTakesIt(
 	}
 	if err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
 		TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator}); err != nil {
+		t.Fatal(err)
+	}
+	work := runtime.WorkspaceWork{Head: "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128", Commits: []string{"4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128"}, Count: 1}
+	if _, err := sup.store.DeclinePodReplacement(ctx, "legion", issue.Key, declineOf(claim.RoleImplementer, "pod-1", time.Now().UTC().Add(-time.Minute), work, nil)); err != nil {
 		t.Fatal(err)
 	}
 	lift := refusePodWaitHeld(t, runner.pool)
@@ -876,7 +795,6 @@ func TestAStartsFenceTellsADeclineOnlyWhereItHoldsThePodAgainstTheRelease(t *tes
 			t.Parallel()
 			now := time.Now().UTC()
 			runner, sup, rt, issue := podWaitRunner(t, map[claim.Role]string{"checker": "pod-1"})
-			runner.idleReleases = true
 			if tc.keptVolume {
 				rt.ScriptKeptVolume(issue.Key, now.Add(-24*time.Hour))
 			}
@@ -984,7 +902,6 @@ func TestAStartWhosePlanCannotBeReadKeepsItsWait(t *testing.T) {
 	t.Run("another start's wait, which the fence reads no plan for", func(t *testing.T) {
 		t.Parallel()
 		runner, sup, _, issue := podWaitRunner(t, map[claim.Role]string{"checker": "pod-1"})
-		runner.idleReleases = true
 		if err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
 			TreeEpoch: 1, Generation: 1, State: supervise.StateIdle, Locator: podUpdateLocator(implementer, issue.Key, "pod-1")}); err != nil {
 			t.Fatal(err)

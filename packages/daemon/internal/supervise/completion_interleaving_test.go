@@ -191,7 +191,7 @@ func TestAHeldPauseCannotCertifyLostBackgroundWork(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		background bool
-	}{{"background work dies", true}, {"no background work", false}} {
+	}{{"background work dies", true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, flag, _ := pauseHarness(t, queuedClaim())
 			h.reach(StateReady)
