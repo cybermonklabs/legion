@@ -35,10 +35,11 @@ func TestTheTurnLogEndLineNamesNoDeliveryForATurnThatIsNoTasks(t *testing.T) {
 	wantTurnLine(t, h, endedLine, h.generation(), "")
 }
 
-// The pair holds for every turn, not for the unconfirmed case alone: the end line names what its
-// own start line named (Machine.turnsDelivery, startTurn, endTurn), never what the claim holds
-// pending when the turn ends, because the claim can hold a confirmed delivery while a turn that is
-// not that delivery's runs.
+// The pair holds for every turn whose task nothing took back, not for the unconfirmed case alone:
+// the end line names what its own start line named (Machine.turnsDelivery, startTurn, endTurn),
+// or no delivery where an answer took back the confirmation the start took (disownTurn), never
+// what the claim holds pending when the turn ends, because the claim can hold a confirmed delivery
+// while a turn that is not that delivery's runs.
 //
 // The window is the daemon's own: a turn of the task's ends before Oh My Pi says which turn the
 // prompt's was, so settle retires nothing, the claim goes idle holding that task confirmed, and
