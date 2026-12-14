@@ -29,6 +29,9 @@ type session struct {
 	// outsideDepth counts the reads of a body that runs after the file that are open (outside):
 	// their relation names resolve as outside the file's session, with no temporary object.
 	outsideDepth int
+	// persistentDepth counts the reads in the file's session of a body that also runs after the file
+	// that are open (persistent): none of their relation names may resolve to a temporary relation.
+	persistentDepth int
 }
 
 type querier interface {
@@ -201,7 +204,11 @@ func (s *session) relation(name relation, _ pg.ObjectType) (object, error) {
 				where n.oid <> pg_catalog.pg_my_temp_schema() order by p.place limit 1)`, name.name)
 		}
 	}
-	return s.one("c.oid = pg_catalog.to_regclass($1)", name.quoted())
+	o, err := s.one("c.oid = pg_catalog.to_regclass($1)", name.quoted())
+	if err == nil && s.persistentDepth > 0 && temporarySchema(o.name.schema) {
+		return object{}, fmt.Errorf("a function that runs after the file cannot name relation %q: in the file's session the name resolves to its temporary relation %s", name.String(), o.name)
+	}
+	return o, err
 }
 
 // temporarySchema reports whether schema names the session's temporary schema: pg_temp, or its own
@@ -216,6 +223,15 @@ func temporarySchema(schema string) bool {
 func (s *session) outside(read func() error) error {
 	s.outsideDepth++
 	defer func() { s.outsideDepth-- }()
+	return read()
+}
+
+// persistent runs read, a read of a body that runs after the file too, with each relation name
+// resolved in the file's session (relation), and refuses a name that resolves to a temporary
+// relation: the body would read or write the file's object here and another one after the file.
+func (s *session) persistent(read func() error) error {
+	s.persistentDepth++
+	defer func() { s.persistentDepth-- }()
 	return read()
 }
 

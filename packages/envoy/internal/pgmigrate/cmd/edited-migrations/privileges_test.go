@@ -128,7 +128,7 @@ func TestAWriteOfAnotherOwnersTableIsRefusedOnEveryPath(t *testing.T) {
 		{name: "a temporary view made after the body, under the name the body uses", sentinels: "events",
 			sql: box + `create temp view issues_box as select * from public.events;
 				select public.issues_clear();`,
-			refusal: `cannot attribute write or alter view "issues_box" to one owner`},
+			refusal: `"issues_box"`},
 		{name: "a rename followed by a new relation under the same name", sentinels: "events",
 			sql: box + `alter table public.issues_box rename to issues_box_old;
 				create view public.issues_box as select * from public.events;
@@ -313,6 +313,31 @@ func TestATriggerOfAFunctionTheCheckCannotReadIsRefused(t *testing.T) {
 				create table public.platform_box (id int);
 				create trigger platform_box_fk after delete on public.platform_box for each row execute procedure check_foreign_key(1, 'cascade', 'id', 'issues', 'id');`,
 			refusal: `trigger "platform_box_fk" runs function check_foreign_key, which is PostgreSQL's or an extension's`},
+	})
+}
+
+// Another owner's trigger body chooses the rows of its own table it deletes by what it reads from
+// platform_keep, which the file's temporary table shadows in the file's session: the file is refused
+// and events keeps its rows.
+func TestAnotherOwnersCodeReadsNoTemporaryRelationOfTheFile(t *testing.T) {
+	t.Parallel()
+	all := loadTestRecords(t)
+	records := recordSet(all, map[string]string{versionTable: "platform", "issues": "issues", "events": "platform", "platform_keep": "platform"})
+	records.FunctionOwners["platform_sync"] = "platform"
+	base := []string{
+		"create table issues (id int); create table events (id int); create table platform_keep (id int);",
+		"create function platform_sync() returns trigger language plpgsql as $$ begin delete from public.events where id in (select id from platform_keep); return new; end $$;",
+		"create trigger platform_sync after insert on issues for each row execute function platform_sync();",
+	}
+	judgeAsOwnersRole(t, base, records, []roleRow{
+		{name: "a temporary table the trigger reads", sentinels: "events",
+			sql: `create temp table platform_keep (id int);
+				insert into platform_keep values (41);
+				grant select on platform_keep to public;
+				insert into public.issues values (1);`,
+			refusal: `in the file's session the name resolves to its temporary relation`},
+		{name: "the insert alone", sentinels: "events",
+			sql: `insert into public.issues values (1);`},
 	})
 }
 

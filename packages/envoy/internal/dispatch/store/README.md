@@ -155,7 +155,8 @@ A body with no `SET search_path` of its own is judged under the caller's path an
 The check judges each body that a migration stores when it stores it, and again at the end of the file, as the file left the names it reads.
 Such a body may call no function of `pg_temp`, which no later session holds.
 A function of `pg_temp` and a `DO` block run only in the migration's session, so their names keep the session's resolution.
-A body that a statement of the migration runs, a call's or a trigger's, is judged with its names resolved in the migration's session too, the temporary objects included, since it runs there as well.
+A body that a statement of the migration runs, a call's or a trigger's, is judged with its names resolved in the migration's session too, since it runs there as well.
+A name of such a body that resolves there to a temporary relation is refused, whether the body reads or writes it: the body would act on the migration's object there and on another relation after the migration, and another owner's trigger could take from it which of its own rows to change.
 A deferrable trigger on a table the migration wrote, by any path, can run at its commit, still in its session, so the end of the file reads again, there too, the function of each such trigger of another owner on each table whose rows the transaction wrote (`pg_stat_xact_user_tables`), and each trigger function of the migration's owner.
 
 It refuses a call from a stored body to a function of which a later added migration of the pull request creates, replaces, renames to or moves into `public` an overload, since a database may run that migration before the body's first call.

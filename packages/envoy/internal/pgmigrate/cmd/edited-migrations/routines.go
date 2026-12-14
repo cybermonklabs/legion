@@ -439,7 +439,7 @@ func (w *writeReader) readBody(stmt *pg.Node, source string, mode sqlMode, searc
 			// session, where its names can resolve to the file's temporary objects, and later as it
 			// resolves after the file.
 			read = func() error {
-				if err := inner(); err != nil {
+				if err := w.catalog.persistent(inner); err != nil {
 					return err
 				}
 				return w.catalog.outside(inner)

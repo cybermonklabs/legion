@@ -20,14 +20,17 @@ import (
 // PostgreSQL itself refuses each write of another owner's table: each judged file runs logged in as
 // its owner's role (scratchRun), which is no superuser and holds, on each other owner's relation,
 // SELECT, REFERENCES and TRIGGER alone, and on each other owner's sequence SELECT alone
-// (grantReads). So a write reaches another owner's table on no path, the paths that run stored code
-// the rules do not read included. The rules still judge each statement first: they give the
-// diagnostics, judge the search_path rules and judge stored code that runs after the file. The check
-// never uses SET ROLE for this, since a file can undo it with RESET ROLE or set_config('role', …).
+// (grantReads). So the file's role writes another owner's table on no path, the paths that run
+// stored code the rules do not read included. The rules still judge each statement first: they give
+// the diagnostics, judge the search_path rules, judge stored code that runs after the file, and judge
+// the code that runs with another owner's rights, that owner's trigger functions, in the file's
+// session and after it. The check never uses SET ROLE for this, since a file can undo it with RESET
+// ROLE or set_config('role', …).
 
 // checkSchema is the run's schema of the check, owned by the superuser: the snapshot the backstop
-// reads (snapshot) and the one function (run) that runs, inside a file's transaction, a statement the
-// rules admitted and that the file's role may not run, each bound to a token that the run's
+// reads (snapshot) and the one function (run) that runs, inside a file's transaction and with event
+// triggers off, a statement the rules admitted and that the file's role may not run
+// (tokenStatement), or an act of the check, each bound to a token that the run's
 // superuser connection wrote and committed before, in a table no login role can read. A file gains
 // nothing from either: snapshot reads the catalogs, and run runs only a statement the check bound
 // to a token. userNamespacesSQL leaves the schema out of every read of the database's objects.

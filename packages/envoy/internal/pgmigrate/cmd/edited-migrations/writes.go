@@ -120,6 +120,9 @@ type catalog interface {
 	// outside runs read with each relation name resolved as outside the file's session, with no
 	// temporary object.
 	outside(read func() error) error
+	// persistent runs read with each relation name resolved in the file's session, and refuses one
+	// that resolves to a temporary relation.
+	persistent(read func() error) error
 	// holdsBody reads whether a function holds text as its body (pg_proc.prosrc).
 	holdsBody(text string) (bool, error)
 }
