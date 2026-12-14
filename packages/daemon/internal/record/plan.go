@@ -324,6 +324,9 @@ type PlanTask struct {
 // it waits for its join or its agent (KeepWaitedStart). The later start raises the entry and sends
 // that same work. StepWaitFrom and StartMovedBack become RunEntry.From and RunEntry.MovedBack.
 // StartReport is the preceding step's report; a legacy report can also hold its pull-request text.
+// After a step of a role the deployment defines whose verdict and summary the standing names
+// (workflow's deploymentReportInStanding), it keeps only that step's commit, and a task composed
+// from it reads the verdict and summary in the standing it is composed with.
 // StartReason is the start's reason, a move back's or a restart's (store migration
 // 20261204000200_step_wait); and StartTask is a task the start tells as written in place of one
 // composed, the task the return out of awaiting_children hands its start. StartPull keeps the

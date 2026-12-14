@@ -137,29 +137,18 @@ func legionManagedStatusOfRow(ctx context.Context, tx pgx.Tx, key, project strin
 	return managed, nil
 }
 
-// normalizeIssueBlockers holds the issue keys of field, needs_add or needs_remove, to
-// contracts.MaxIssueBlockers, counted before repeats are removed, and answers them sorted without
-// repeats. A refusal names field.
-func normalizeIssueBlockers(field string, targets []string) ([]string, error) {
-	if len(targets) > contracts.MaxIssueBlockers {
-		return nil, countExceededError(apicode.BlockedByInput, field, len(targets), contracts.MaxIssueBlockers)
-	}
-	slices.Sort(targets)
-	return slices.Compact(targets), nil
-}
-
 // normalizeNeedsChange is the keys of a write's needs_add (add) and needs_remove (remove), each
-// held and sorted as normalizeIssueBlockers holds a list, and nil for a member the write leaves
-// out. A key named in both is 400 BLOCKED_BY_INPUT, since such a write does not say whether the
-// issue keeps that link.
+// held and sorted as boundedIssueKeys holds a list, a refusal naming its member, and nil for a
+// member the write leaves out. A key named in both is 400 BLOCKED_BY_INPUT, since such a write
+// does not say whether the issue keeps that link.
 func normalizeNeedsChange(add, remove *[]string) (adds, removes []string, err error) {
 	if add != nil {
-		if adds, err = normalizeIssueBlockers("needs_add", *add); err != nil {
+		if adds, err = boundedIssueKeys(apicode.BlockedByInput, "needs_add", *add); err != nil {
 			return nil, nil, err
 		}
 	}
 	if remove != nil {
-		if removes, err = normalizeIssueBlockers("needs_remove", *remove); err != nil {
+		if removes, err = boundedIssueKeys(apicode.BlockedByInput, "needs_remove", *remove); err != nil {
 			return nil, nil, err
 		}
 	}

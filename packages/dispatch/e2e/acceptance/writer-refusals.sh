@@ -3278,14 +3278,17 @@ run_text() {
     fixture_fail "dispatch --help" "$(<"$work/help-root.txt")"
   awk -v p="dispatch --help" '{ gsub(/\t/, " "); printf "%s:%d\t%s\n", p, NR, $0 }' \
     "$work/help-root.txt" >"$src_dir/help.tsv"
-  local -a help_cmds=()
-  mapfile -t help_cmds < <(sed -n 's/^  \([a-z][a-z0-9-]*\)  .*/\1/p' "$work/help-root.txt")
+  # A command's name is one word or more, one blank between two words (`issue blocker add`), and
+  # two blanks after its last word.
+  local -a help_cmds=() help_words=()
+  mapfile -t help_cmds < <(sed -n 's/^  \([a-z][a-z0-9-]*\( [a-z][a-z0-9-]*\)*\)  .*/\1/p' "$work/help-root.txt")
   ((${#help_cmds[@]} > 0)) || fixture_fail "list dispatch commands" "dispatch --help listed 0 commands"
   mkdir -p "$work/help"
   local help_cmd help_out
   for help_cmd in "${help_cmds[@]}"; do
     help_out="$work/help/${help_cmd}.txt"
-    cli "$help_cmd" --help >"$help_out" 2>&1 ||
+    read -ra help_words <<<"$help_cmd"
+    cli "${help_words[@]}" --help >"$help_out" 2>&1 ||
       fixture_fail "dispatch ${help_cmd} --help" "$(<"$help_out")"
     awk -v p="dispatch ${help_cmd} --help" '{ gsub(/\t/, " "); printf "%s:%d\t%s\n", p, NR, $0 }' \
       "$help_out" >>"$src_dir/help.tsv"

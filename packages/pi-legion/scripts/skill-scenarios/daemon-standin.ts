@@ -56,15 +56,15 @@
  * Request` in plain text (go-request-path.ts); a path it unescapes names the record's key as the
  * daemon's mux reads it, each escape unescaped.
  *
- * Every request appends one JSON line to the log file: `{at, path, status, grantId?, sessionId?,
- * mintedGrantId?, handoffId?, handoffVersion?, body?}` (C3's `StandinLogLine`), the run's record of
+ * Every request appends one JSON line to the log file (C3's `StandinLogLine`), the run's record of
  * what reached the daemon. A completion's line carries the record it named; the line of an owner's
- * route carries its whole parsed body (`ownerBody`), and an activity report's line the
- * report's activity, `{at, backgroundWork, phase}`, with no claim token, session id or secret.
+ * route carries its whole parsed body (`ownerBody`), and an activity report's line the report's
+ * activity, with no claim token, session id or secret.
  *
  * Usage: `bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role>
- * <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--label <checkout>]
- * [--roles <file>] [--dispatch <url> [<token file>]] [--agent-file <file>]`
+ * <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--generation <n>]
+ * [--label <checkout>] [--roles <file>] [--dispatch <url> [<token file>]] [--agent-file <file>]
+ * [--dispatch-writes <file>]`
  *
  * `bun daemon-standin.ts <port> <log file> <boot token file> <project key> controller
  * [--label <checkout>] [--notices <launch answer>]` serves registration, ready, grants, state,
@@ -92,6 +92,10 @@
  *   state and the record route answer beside the claim's. An issue in no phase is one the daemon
  *   records nothing of, so neither names it. A file that gives the claim's issue another tree or
  *   phase than the command line does is refused.
+ * - `--generation` is the generation the daemon records the claim's issue at, which the state and
+ *   the record route answer, 1 without it: an owner's catch-up states its issue's generation. Every
+ *   other issue stands at 1, as the label's world records it. The registration's generation is the
+ *   launch's, 1, as that world's catch-up states its launch.
  * - `--label` is the run's label checkout: the `Legion-Daemon-Contract` header states the contract
  *   that label's plugin speaks, and `register_plan` runs its entry. Without it the header states
  *   this checkout's own.
@@ -102,6 +106,9 @@
  * - `--dispatch` is the run's Dispatch and the file of its bearer token, which `register_plan`
  *   reads the plan from. With no token file it reads with no bearer: an owner-cases run's Dispatch
  *   is its case's replay stand-in (rebuild.ts), which takes none.
+ * - `--dispatch-writes` names an owner-cases replay's write log. A successful `register_plan`
+ *   records its complete-line count before returning, so the planning boundary does not depend
+ *   on the next poll or the precision of timestamps from two processes.
  *
  * A command line it cannot serve exits 2, naming what is wrong: a file of it (the boot token file,
  * `--issues`, `--label`'s plugin manifest, `--roles`, `--dispatch`'s token file) that it cannot
@@ -156,7 +163,7 @@ import {
 
 const GRANT_TTL_MS = 60_000;
 const USAGE =
-  "usage: bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role> <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--label <checkout>] [--roles <file>] [--dispatch <url> [<token file>]] [--agent-file <file>]\n" +
+  "usage: bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role> <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--generation <n>] [--label <checkout>] [--roles <file>] [--dispatch <url> [<token file>]] [--agent-file <file>] [--dispatch-writes <file>]\n" +
   "   or: bun daemon-standin.ts <port> <log file> <boot token file> <project key> controller [--label <checkout>] [--notices <launch answer>]";
 
 function refuse(message: string): never {
@@ -177,12 +184,14 @@ const [issue = "", role = "", repository = "", defaultBranch = "", phaseArg] = c
 const options: {
   tree?: string;
   issues?: string;
+  generation?: number;
   agentFile?: string;
   notices?: string;
   label?: string;
   roles?: string;
   dispatchUrl?: string;
   dispatchTokenFile?: string;
+  dispatchWrites?: string;
 } = {};
 const optionWords = firstOption < 0 ? [] : words.slice(firstOption);
 const take = (option: string): string => {
@@ -203,6 +212,14 @@ while (optionWords.length > 0) {
     case "--issues":
       options.issues = take(option);
       break;
+    case "--generation": {
+      const value = take(option);
+      const generation = Number(value);
+      if (!Number.isSafeInteger(generation) || generation < 1)
+        refuse(`--generation ${value} is no positive whole number`);
+      options.generation = generation;
+      break;
+    }
     case "--label":
       options.label = take(option);
       break;
@@ -214,6 +231,9 @@ while (optionWords.length > 0) {
       break;
     case "--notices":
       options.notices = take(option);
+      break;
+    case "--dispatch-writes":
+      options.dispatchWrites = take(option);
       break;
     case "--dispatch":
       options.dispatchUrl = take(option);
@@ -244,6 +264,8 @@ const ROLE_TOKEN = controller
 const SESSION_SECRET = fixtureSecret("reg");
 /** The root of the claim's tree. */
 const TREE = options.tree ?? issue;
+/** The generation the daemon records the claim's issue at; every other issue stands at 1. */
+const GENERATION = options.generation ?? 1;
 
 const startedAt = new Date().toISOString();
 /** The phase the issue is in and the word of the handoff record it ends with, empty when none: the
@@ -401,7 +423,7 @@ const stateParse = LegionStateResponse.safeParse({
       each.key,
       {
         key: each.key,
-        generation: 1,
+        generation: each.key === issue ? GENERATION : 1,
         phase: each.phase,
         status: each.status,
         tree: each.tree,
@@ -1064,6 +1086,14 @@ const server = Bun.serve({
       ...(handoffId === undefined ? {} : { handoffId }),
       ...(handoffVersion === undefined ? {} : { handoffVersion }),
       ...(logged === undefined ? {} : { body: logged }),
+      ...(route === "/legion/v1/plans/register" &&
+      response.status >= 200 &&
+      response.status < 300 &&
+      options.dispatchWrites !== undefined
+        ? {
+            dispatchWrites: readFileSync(options.dispatchWrites, "utf8").split("\n").length - 1,
+          }
+        : {}),
     };
     await appendFile(logFile, `${JSON.stringify(line)}\n`);
     return response;

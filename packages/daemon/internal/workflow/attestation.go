@@ -367,7 +367,7 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		}
 		// pr judges the input's ended work. startMove chooses the new run's pull request.
 		if err := e.startMove(ctx, tx, back, pr, moveStart{into: to, role: claim.Role(step.Role),
-			start: record.WaitedStart{StepWaitFrom: from, StartMovedBack: true, StartReport: startReport(s.issue, row), StartReason: why}}); err != nil {
+			start: record.WaitedStart{StepWaitFrom: from, StartMovedBack: true, StartReport: startReport(s.issue, row, priorReportsOf(back.walk)), StartReason: why}}); err != nil {
 			return err
 		}
 	}
@@ -726,7 +726,7 @@ func (e *Engine) attestationJoined(ctx context.Context, tx pgx.Tx, issue record.
 
 func attestationReport(issue record.Issue, row record.PhaseRow) string {
 	var text strings.Builder
-	text.WriteString(startReport(issue, row))
+	text.WriteString(startReport(issue, row, priorReports{}))
 	if row.Decision != nil {
 		if row.HandoffCommit == "" && row.Decision.Head != "" {
 			fmt.Fprintf(&text, " Review head: %s.", row.Decision.Head)

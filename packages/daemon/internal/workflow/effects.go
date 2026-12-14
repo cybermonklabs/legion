@@ -870,10 +870,12 @@ func (e *Engine) waitForJoin(ctx context.Context, tx pgx.Tx, s TaskScope, role c
 // startTaskOf is what a start of a step (Engine.start) begun tells the worker of issue, s's copy,
 // at the standing at, which the start reads itself (standingPart): the task begun holds as written
 // (record.WaitedStart.StartTask), the task the return out of awaiting_children hands its start,
-// and else the task composed from where the work stands, begun's report, its saved selection
-// and its reason (taskReported). A start whose step waits for its agent keeps begun
-// whole on its task's row, and the start after the wait is that start again, so a move back keeps
-// its report, its reason and its mark through the wait, a move forward the report of the step
+// and else the task composed from where the work stands, begun's report (startReport, which keeps
+// only the commit of a deployment step whose verdict and summary at names:
+// deploymentReportInStanding), its saved selection and its reason (taskReported). A start whose
+// step waits for its agent keeps begun whole on its task's row, and the start after the wait is that
+// start again, so a move back keeps its report, its reason and its mark through the wait, a move
+// forward the report of the step
 // before, and a return from children its task.
 func startTaskOf(begun record.WaitedStart, issue record.Issue, at Standing) string {
 	if begun.StartTask != "" {
@@ -2097,7 +2099,7 @@ const (
 // task a held start keeps, this task built for the held phase (holdForChildren, retryPhase), carry
 // none of them.
 func task(issue record.Issue, at Standing, handoff record.PhaseRow, reason string) string {
-	return taskReported(issue, at, startReport(issue, handoff), reason)
+	return taskReported(issue, at, startReport(issue, handoff, at.reports), reason)
 }
 
 // taskReported is task with the report of the step before composed already (startReport): the one
@@ -2115,14 +2117,25 @@ func taskReported(issue record.Issue, at Standing, report, reason string) string
 	return text + at.owners
 }
 
+// deploymentReportInStanding says whether a start's standing, which names the earlier reports of
+// the step to (Standing.reports, priorReportsOf), already names handoff's report: handoff is the
+// row of an earlier step of to's task, so reportsBefore names it. A return to an earlier step or to
+// the same one, a step of another task, a standing that names no report (a walk with no plan rows,
+// a retro, a merge) and a row of no step answer false, and startReport names the report itself.
+func deploymentReportInStanding(to priorReports, handoff record.PhaseRow) bool {
+	return handoff.StepTask != "" && handoff.StepTask == to.task && handoff.StepPlace > 0 && handoff.StepPlace < to.place
+}
+
 // startReport is what a start of a step of issue tells between where the work stands and its
 // reason (task): the report of the step before it that handoff is the row of (Handoff:, Handoff
-// commit:, the tester's verdict or the report of a step of the deployment's), each sentence after a
-// space. It reads issue's key and no standing, so the start of a step that waits for the join of
-// its task's needs or for its agent keeps it as written (Engine.start), and the start after the
-// wait tells it in its place; the standing of that start names the task's pull request
-// (Standing.own, Standing.pullNotes).
-func startReport(issue record.Issue, handoff record.PhaseRow) string {
+// commit:, the tester's verdict or a deployment step's report where the start's standing, which
+// names the earlier reports of the step to, does not already name it: deploymentReportInStanding),
+// each sentence after a space. It reads issue's key and no standing, so the start of a step that
+// waits for the join of its task's needs or for its agent keeps it as written (Engine.start), and
+// the start after the wait tells it in its place; the standing of that start names the task's pull
+// request (Standing.own, Standing.pullNotes). A report told as no start's, such as a reason, passes
+// the zero priorReports and names the report whole.
+func startReport(issue record.Issue, handoff record.PhaseRow, to priorReports) string {
 	var text string
 	if handoff.HandoffRecord != "" {
 		word := handoffWord(handoff.Role)
@@ -2137,9 +2150,8 @@ func startReport(issue record.Issue, handoff record.PhaseRow) string {
 	switch {
 	case handoff.Verdict == "":
 	case claim.IsDeploymentRole(handoff.Role):
-		text += fmt.Sprintf(" Step %d (%s) %s: %s.", handoff.StepPlace, handoff.Role, reportedLabel, handoff.Verdict)
-		if summary := strings.TrimSpace(handoff.Summary); summary != "" {
-			text += " " + sentence(summary)
+		if !deploymentReportInStanding(to, handoff) {
+			text += deploymentStepReport(handoff.StepPlace, string(handoff.Role), handoff.Verdict, handoff.Summary)
 		}
 	default:
 		text += " " + testerVerdictLabel + ": " + handoff.Verdict + "."
@@ -2181,6 +2193,17 @@ func sentence(s string) string {
 		return s
 	}
 	return s + "."
+}
+
+// deploymentStepReport is the report of a step of a role the deployment defines, which writes no
+// handoff record: ` Step <place> (<step>) reported: <verdict>.`, then its summary as a sentence where
+// it has one. The standing (reportsBefore) and a start's report (startReport) both write it.
+func deploymentStepReport(place int, step, verdict, summary string) string {
+	text := fmt.Sprintf(" Step %d (%s) %s: %s.", place, step, reportedLabel, verdict)
+	if summary = strings.TrimSpace(summary); summary != "" {
+		text += " " + sentence(summary)
+	}
+	return text
 }
 
 // taskOpening is how every task of a phase worker opens (task, resumeText): the working copy line
@@ -2346,7 +2369,7 @@ func (e *Engine) resumeTaskOn(ctx context.Context, tx pgx.Tx, s TaskScope, rows 
 	if hasPrevious {
 		step := s.walk.Steps[place.Position-2]
 		report, _ := record.StepRowOf(rows, record.PlaceRole(record.PlaceStep, step), s.Task(), place.Position-1)
-		at.lines += startReport(s.issue, report)
+		at.lines += startReport(s.issue, report, at.reports)
 	}
 	return resumeText(s.issue, at), nil
 }

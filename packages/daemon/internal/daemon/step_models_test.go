@@ -565,8 +565,7 @@ type asideAnswer struct {
 }
 
 // postAside posts body to path on r's daemon from a goroutine of its own, and answers the channel
-// its answer arrives on. Its client waits up to stepRecordsWait, since a walk holds such a request
-// longer than the daemon client's own bound.
+// its answer arrives on. Its client waits up to stepRecordsWait.
 func postAside(r *stepRecordsRig, path string, body any) <-chan asideAnswer {
 	r.t.Helper()
 	encoded, err := json.Marshal(body)
