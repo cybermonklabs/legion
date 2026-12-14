@@ -21,8 +21,8 @@ import (
 // readinessWire is the projection as its route answers it, so these rows hold the service to the
 // wire the early decision form reads.
 type readinessWire struct {
-	Node      map[string]any     `json:"node"`
-	Ask       *model.TextAsk     `json:"ask"`
+	Node      map[string]any    `json:"node"`
+	Ask       *model.TextAsk    `json:"ask"`
 	Document  string            `json:"document"`
 	Admission map[string]string `json:"admission"`
 }

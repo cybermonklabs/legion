@@ -31,7 +31,7 @@ type readinessAnswer struct {
 			} `json:"content"`
 		} `json:"content"`
 	} `json:"node"`
-	Ask       *model.TextAsk     `json:"ask"`
+	Ask       *model.TextAsk    `json:"ask"`
 	Document  string            `json:"document"`
 	Admission map[string]string `json:"admission"`
 }
