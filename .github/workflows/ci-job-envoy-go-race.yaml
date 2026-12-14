@@ -468,6 +468,19 @@ jobs:
           job: envoy-go-race
           changes: ${{ inputs.ci-ok-changes }}
           unit: forced-order
+      # The forced-order harnesses write their go test -json events under RUNNER_TEMP, which the
+      # unit passes them (--test_env=RUNNER_TEMP in .github/ci/configurations.json).
+      - name: Report the results of this job's spec checks
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          report: |
+            ${{ runner.temp }}/go-test-events/*.jsonl
+            ${{ runner.temp }}/go-test-reused/*.jsonl
+
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

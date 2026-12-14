@@ -49,9 +49,9 @@
 # The CI jobs count that timeout in their time budgets. The copies of go.mod and go.sum, or of
 # go.work and go.work.sum, may gain the checksums the build needs; the repository's own files are
 # never written. scripts/forced-order.test.sh holds it to these refusals.
-# The log shows Go's verbose output. The script keeps stdout from go test -json in
-# $RUNNER_TEMP/go-test-events/forced-order-*.jsonl for the job's artifact, or in its temporary
-# directory, removed on exit.
+# The log shows Go's verbose output, from the events of go test -json. The script keeps those
+# events in $RUNNER_TEMP/go-test-events/forced-order-*.jsonl, where the results action reads them
+# as the job's report, or in its temporary directory, removed on exit.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -260,8 +260,10 @@ if [ -n "${RUNNER_TEMP:-}" ]; then
 fi
 # go_cpu_record.py's RANDOM_INVOCATIONS reads this filename's shape.
 events=$(mktemp --suffix=.jsonl "$events_dir/forced-order-XXXXXX")
+# No -v: -json already runs the test binary with -test.v=test2json, whose frame marks keep a line a
+# test prints from reading as Go's verdict, and a -v after it would give -test.v=true instead.
 run_forced_order_tests() {
-  "${go_cmd[@]}" test -json "${flags[@]}" -count=1 -v -timeout "${GO_TEST_TIMEOUT:-10m}" -run '^TestForcedOrder' "$@"
+  "${go_cmd[@]}" test -json "${flags[@]}" -count=1 -timeout "${GO_TEST_TIMEOUT:-10m}" -run '^TestForcedOrder' "$@"
 }
 
 # Follow each package's events independently: another package's output may interrupt a line.

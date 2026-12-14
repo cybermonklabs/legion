@@ -1300,7 +1300,7 @@
       "architecture": "arm64",
       "execution": "bazel",
       "command": "test",
-      "flags": ["--test_timeout=900", "--test_env=GO_TEST_TIMEOUT=10m"],
+      "flags": ["--test_timeout=900", "--test_env=GO_TEST_TIMEOUT=10m", "--test_env=RUNNER_TEMP"],
       "executor": {
         "workflow": ".github/workflows/ci-job-envoy-go-race.yaml",
         "job": "envoy-go-race-forced-order",

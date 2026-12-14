@@ -3,9 +3,8 @@
 This composite action writes a CI job's results of the checks of `.dispatch/spec` to Dispatch.
 It is the one action that does so.
 It writes one result for each check whose `test.job` is the job that the job's check run maps to (`checkrunjob.JobOf`, R5 of the spec), with the job's own GitHub Actions OIDC token.
-Each Go test job of `ci.yaml` runs it near its end, except the two jobs below.
-`formal-models-legs` (`.github/workflows/ci-job-formal-models.yaml`) uploads the Go test events of its model report and has no results step.
-`envoy-go-race-forced-order` runs harness targets (`packages/envoy/scripts/forced-order.sh`) whose `go test -json -v` events stay in the test's own temporary directory, since Bazel passes the test no `RUNNER_TEMP`, so the job has no `go test -json` report to give, and has no results step.
+Each Go test job of `ci.yaml` runs it near its end, except `formal-models-legs` (`.github/workflows/ci-job-formal-models.yaml`), which uploads the Go test events of its model report and has no results step: the spec gives the model jobs and their checks to another issue.
+`envoy-go-race-forced-order` reports the events its harness targets write (`packages/envoy/scripts/forced-order.sh`), since its Bazel unit passes them `RUNNER_TEMP` (`--test_env=RUNNER_TEMP` in `.github/ci/configurations.json`) and the script keeps its `go test -json` events under it.
 
 This file uses semantic line breaks: one sentence per line, and a long sentence may break after a clause.
 A blank line separates list items.
