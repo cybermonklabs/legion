@@ -40,7 +40,7 @@ func TestTheRoutesRefusalsReadTheSameWords(t *testing.T) {
 			strings.TrimSuffix(intake.StaleEntry(issueKey, claim.RoleTester, phase.Testing, 2, 1, nil, clause).Message, intake.StaleEntryInstruction)},
 		{"a late report of a stopped step",
 			lateReportWords(issueKey, "a", "the plan changed", 3, Tester),
-			intake.LateReportOfStoppedTask(issueKey, "a", "the plan changed", 3, Tester, false).Message},
+			intake.LateReportOfStoppedTask(issueKey, "a", "the plan changed", 3, Tester).Message},
 		{"a retro's completion with no rating",
 			ratingRequiredWords(completionOfWords(Retro, issueKey)),
 			intake.PlanRatingRequired("this completion of phase retro of LEG-7").Message},

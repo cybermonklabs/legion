@@ -1,0 +1,41 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "corerun",
+    srcs = [
+        "apply.go",
+        "corerun.go",
+        "doc.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/corerun",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/clock",
+        "//packages/daemon/internal/core",
+        "//packages/daemon/internal/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "corerun_test",
+    srcs = [
+        "runner_test.go",
+        "settle_test.go",
+        "tally_test.go",
+    ],
+    # Its tests use the Postgres server LEGION_TEST_PG_DSN names, which the job runs: no input of
+    # the test's action holds that server's state, so no pass of it is reused.
+    tags = [
+        "external",
+        "x86_64",
+    ],  # keep
+    deps = [
+        ":corerun",
+        "//packages/daemon/internal/clock/clocktest",
+        "//packages/daemon/internal/core",
+        "//packages/daemon/internal/testpg",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)

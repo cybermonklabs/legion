@@ -1,0 +1,199 @@
+package workflowcore
+
+import (
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+// line is one task of an issue's run as the core reads it: the task's plan row, whether it is one
+// (false for the one task of a run with no plan rows, which walks today's steps), its plan steps by
+// place from 1, and the phases of its line: one for each step, then, where the task merges, the
+// retro and the merge, or the merge alone where the run walks the retro beside it (the engine's
+// Walk.walkLine). The core numbers places along that line from 1, so a step keeps its plan place,
+// and the retro and the merge, both at plan place 0, take the places after the task's last step.
+type line struct {
+	task    record.PlanTask
+	planned bool
+	steps   []record.PlanStep
+	phases  []phase.Phase
+}
+
+// linesOf is the line of each task of stored, in task id order, and the one line of today's steps
+// for a run with no plan rows, which merges.
+func linesOf(stored *record.StoredPlan) []line {
+	if stored == nil {
+		return []line{{steps: record.TodaysSteps, phases: phase.Order}}
+	}
+	merging, _ := stored.MergingTask()
+	lines := make([]line, len(stored.Tasks))
+	for i, task := range stored.Tasks {
+		steps := stored.Steps[task.Task]
+		merges := task.Task == merging
+		phases := record.Line(steps, merges)
+		if merges && stored.RetroBesideMerge {
+			phases = append(record.Line(steps, false), phase.Merging)
+		}
+		lines[i] = line{task: task, planned: true, steps: steps, phases: phases}
+	}
+	return lines
+}
+
+func lineOf(lines []line, task string) (line, bool) {
+	for _, l := range lines {
+		if l.task.Task == task {
+			return l, true
+		}
+	}
+	return line{}, false
+}
+
+// place is the core's place of tp on l, 0 for no act and for a place l's line does not hold: the
+// retro of a run that walks it beside the merge among them.
+func (l line) place(tp record.TaskPlace) int64 {
+	switch tp.Kind {
+	case record.PlaceStep:
+		if tp.Position >= 1 && tp.Position <= len(l.steps) {
+			return int64(tp.Position)
+		}
+	case record.PlaceRetro:
+		return l.after(phase.Retro)
+	case record.PlaceMerge:
+		return l.after(phase.Merging)
+	}
+	return 0
+}
+
+// after is the place of p on l past its steps, 0 where l holds none.
+func (l line) after(p phase.Phase) int64 {
+	for i := len(l.steps); i < len(l.phases); i++ {
+		if l.phases[i] == p {
+			return int64(i + 1)
+		}
+	}
+	return 0
+}
+
+// taskPlace is the record's place of the core's place p on l.
+func (l line) taskPlace(p int64) record.TaskPlace {
+	switch {
+	case p <= 0 || p > int64(len(l.phases)):
+		return record.TaskPlace{}
+	case p <= int64(len(l.steps)):
+		return record.TaskPlace{Kind: record.PlaceStep, Position: int(p)}
+	case l.phases[p-1] == phase.Retro:
+		return record.TaskPlace{Kind: record.PlaceRetro}
+	}
+	return record.TaskPlace{Kind: record.PlaceMerge}
+}
+
+// role is the role that works the core's place p on l (record.PlaceRole).
+func (l line) role(p int64) claim.Role {
+	return record.PlaceRoleAt(l.steps, l.taskPlace(p))
+}
+
+// placeOfRole is the first place of l that role works, 0 for none: where the one row of each role
+// of a run with no plan rows stands.
+func (l line) placeOfRole(role claim.Role) int64 {
+	for p := int64(1); p <= int64(len(l.phases)); p++ {
+		if l.role(p) == role {
+			return p
+		}
+	}
+	return 0
+}
+
+// rowPlace is the core's place of row, a phases row of l's task: its step place, the retro on the
+// implementer's row and the merge on the merger's at plan place 0, and on a run with no plan rows
+// the place of its role.
+func (l line) rowPlace(row record.PhaseRow) int64 {
+	switch {
+	case !l.planned:
+		return l.placeOfRole(row.Role)
+	case row.StepPlace >= 1:
+		return l.place(record.TaskPlace{Kind: record.PlaceStep, Position: row.StepPlace})
+	case row.Role == claim.RoleImplementer:
+		return l.place(record.TaskPlace{Kind: record.PlaceRetro})
+	case row.Role == claim.RoleMerger:
+		return l.place(record.TaskPlace{Kind: record.PlaceMerge})
+	}
+	return 0
+}
+
+// rowKey is the step task and step place of the phases row of the core's place p on l.
+func (l line) rowKey(p int64) (string, int) {
+	if !l.planned {
+		return "", 0
+	}
+	return l.task.Task, l.taskPlace(p).Position
+}
+
+// lineSteps is l's line as the core reads it: each place's phase, the role that works it, the
+// claim its start runs under (record.StepRunClaim) and whether its step is of the type
+// implementation.
+func (l line) lineSteps(project, issue string) ([]workflow.LineStep, error) {
+	steps := make([]workflow.LineStep, len(l.phases))
+	for i := range l.phases {
+		p := int64(i + 1)
+		tp := l.taskPlace(p)
+		role := l.role(p)
+		step, found := record.StepOfPlace(l.steps, tp)
+		token, err := record.StepRunClaim(project, issue, role, step, found && l.planned)
+		if err != nil {
+			return nil, err
+		}
+		steps[i] = workflow.LineStep{Phase: workflow.Phase(l.phases[i]), Role: string(role), Claim: string(token),
+			Implements: tp.Kind == record.PlaceStep && step.Type == plan.TypeImplementation}
+	}
+	return steps, nil
+}
+
+// state is where l's task stands as the core reads it, and why it stopped. The core has no held
+// task: a held one moves nothing until its hold ends, as a stopped one, so it reads as stopped. A
+// task left by its issue reads as done, and the done task that merges reads as verifying while its
+// issue's close waits (record.StandingOfTask).
+func (l line) state(issue record.Issue) (workflow.TaskState, string) {
+	if !l.planned {
+		switch issue.OwnState {
+		case record.IssueDone:
+			return workflow.TaskDone, ""
+		case record.IssueVerifying:
+			return workflow.TaskVerifying, ""
+		}
+		return workflow.TaskRunning, ""
+	}
+	switch l.task.State {
+	case record.TaskHeld:
+		if l.task.HoldReason == "" {
+			return workflow.TaskStopped, "its step is held"
+		}
+		return workflow.TaskStopped, "its step is held: " + string(l.task.HoldReason)
+	case record.TaskStopped:
+		return workflow.TaskStopped, l.task.StoppedReason
+	case record.TaskPassed:
+		return workflow.TaskPassed, ""
+	case record.TaskDone:
+		if issue.OwnState == record.IssueVerifying && l.after(phase.Merging) != 0 {
+			return workflow.TaskVerifying, ""
+		}
+		return workflow.TaskDone, ""
+	case record.TaskLeft:
+		return workflow.TaskDone, ""
+	}
+	return workflow.TaskRunning, ""
+}
+
+// recordState is the record's state of a task the core moved into state.
+func recordState(state workflow.TaskState) record.TaskState {
+	switch state {
+	case workflow.TaskDone:
+		return record.TaskDone
+	case workflow.TaskPassed:
+		return record.TaskPassed
+	case workflow.TaskStopped:
+		return record.TaskStopped
+	}
+	return record.TaskRunning
+}
