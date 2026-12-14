@@ -35,6 +35,7 @@ go_test(
     srcs = [
         "agent_test.go",
         "carriers_test.go",
+        "close_holds_test.go",
         "completion_test.go",
         "enter_test.go",
         "entries_test.go",
