@@ -288,10 +288,12 @@ func copyRuntime(t *testing.T, pool *store.Pool, board *copyBoard, slots int) *w
 
 // copyBoard is Dispatch as a copyRuntime reads it, through the daemon's own client: the calls
 // every boot makes (servedBootCall), the project's listing, an empty event-log page for each
-// listed issue, and each issue it serves by key, to the daemon's read of that issue's row
-// (dispatch.Client.IssueRow) and to the daemon's status write on it, which it answers with the
-// issue as the write leaves it. A test fills it before the runtime reads it and never changes it
-// after. Any other request fails the test.
+// listed issue and each issue it serves by key, and each issue it serves by key, to the daemon's
+// read of that issue's row (dispatch.Client.IssueRow) and to the daemon's status write on it,
+// which it answers with the issue as the write leaves it. The turn reads the event log of a
+// blocker the daemon records for its last reopen from done (readTrack), and an empty page leaves
+// that history unknown, which holds every wait on the blocker. A test fills it before the runtime
+// reads it and never changes it after. Any other request fails the test.
 type copyBoard struct {
 	listing []map[string]any
 	issues  map[string]map[string]any
@@ -310,9 +312,10 @@ func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
 		switch issue := b.issues[key]; {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
 			body = b.listing
-		case r.Method == http.MethodGet && !v2 && strings.HasSuffix(key, "/events") &&
-			slices.ContainsFunc(b.listing, func(row map[string]any) bool { return row["key"] == strings.TrimSuffix(key, "/events") }):
-			// An empty page supplies no new status-change authority for a listed issue.
+		case r.Method == http.MethodGet && !v2 && strings.HasSuffix(key, "/events") && (b.issues[strings.TrimSuffix(key, "/events")] != nil ||
+			slices.ContainsFunc(b.listing, func(row map[string]any) bool { return row["key"] == strings.TrimSuffix(key, "/events") })):
+			// An empty page supplies no new status-change authority for a listed issue, and no
+			// history of a served one.
 			body = []json.RawMessage{}
 		case r.Method == http.MethodGet && v2 && r.URL.RawQuery == "exclude=artifacts" && issue != nil:
 			body = issue
