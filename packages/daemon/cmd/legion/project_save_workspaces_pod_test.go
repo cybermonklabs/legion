@@ -490,6 +490,8 @@ type execlessPods struct {
 
 func (p *execlessPods) list(context.Context) ([]projectPod, error) { return nil, nil }
 
+func (p *execlessPods) keptVolumes(context.Context) ([]keptVolume, error) { return nil, nil }
+
 func (p *execlessPods) exec(context.Context, string, io.Reader, io.Writer, ...string) error {
 	p.ran.Store(true)
 	return errors.New("this pod runs no command")

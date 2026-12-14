@@ -25,33 +25,42 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim" // main_test.go's `claim` helper holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 )
 
 // newProjectSaveWorkspacesCommand is `legion project save-workspaces --work-dir <dir>`: the step
-// of a project's move to another database or release that keeps what only its issue pods hold.
-// The project must be paused, with no role left to stop, and the run reads each pod's disk and
-// the pause twice to show what changed while it read them (refusal says what that shows). For
-// each issue pod it reads every working copy the daemon gave the issue or one of its tasks,
-// pushes the commits origin lacks to a branch of that copy, and lists each tracked file edited and
-// not committed, and each local branch whose commits origin lacks, which it cannot save. It reaches
-// the pods as an operator does, through kubectl's current context, and changes nothing on their
-// disks: see workspaceSave.
+// of a project's move to another database or release that keeps the commits only its issue pods
+// hold. The project must be paused, with no role left to stop, and the run reads each pod's disk
+// and the pause twice to show what changed while it read them (refusal says what that shows). For
+// each issue pod it reads every working copy the daemon gave the issue or one of its tasks, pushes
+// the commits origin lacks to a branch of that copy, and lists what it did not save: each tracked
+// file edited and not committed, each ref and jj head whose commits origin lacks, and each clone,
+// working copy and kept volume it could not read. It reaches the pods as an operator does, through
+// kubectl's current context, and changes nothing on their disks: see workspaceSave.
 func newProjectSaveWorkspacesCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "save-workspaces",
-		Short: "push each commit only the paused project's issue pods hold to a branch, and list the edits it cannot save",
-		Long: `Push each commit that only the paused project's issue pods hold to a branch of GitHub, and list
-what it cannot save. The project must be paused, and its pause must wait on no claim.
+		Short: "push the commits the paused project's issue pods hold and GitHub lacks to branches, and list what it did not save",
+		Long: `Push the commits that the paused project's issue pods hold and GitHub lacks to branches, and
+list what it did not save. The project must be paused, and its pause must wait on no claim.
 
-For every working copy of every issue pod, the commits that no branch, tag or pull request head
-of origin holds go to legion/<KEY>.cutover-<date>, or legion/<KEY>.cutover-<date>.<task> for a
-task's copy. A branch of that name that origin already holds is moved only by a fast-forward from
-a tip a run in this --work-dir pushed, since it can be a task's branch. Each tracked file that
-matches neither the copy's HEAD nor its own bookmark's child of HEAD on origin, and each local
-branch whose commits origin lacks and no saved copy holds, is listed and not saved. The command
-changes nothing in the pods; a pod whose disk changed while it was read is not read, and the last
-line says whether the pause held until the last pod was read.
+For every working copy of every issue pod, the commits under its HEAD that no branch, tag or pull
+request head of origin holds go to legion/<KEY>.cutover-<date>, or legion/<KEY>.cutover-<date>.<task>
+for a task's copy. A branch of that name that origin already holds is moved only by a fast-forward
+from a tip a run in this --work-dir pushed, since it can be a task's branch. A push goes only to the
+repository the daemon's record of the pod's issue names, by the commit's id, once the leak guard a
+pod's own push passes has cleared it.
+
+Listed and not saved: each ref of a clone (a branch, a tag, refs/stash and the stashes before it,
+refs/notes, any other, a git worktree's own refs, the clone's HEAD) and each head jj shows whose
+commits origin lacks, which no saved copy holds and one of which has a change or a description;
+each tracked file that matches neither the copy's HEAD nor its own bookmark's child of HEAD on
+origin; a clone of any other repository; a directory with a .git or a .jj that no git worktree
+names; and a kept volume that no running pod mounts. A file in no commit and not in the copy's git
+index, such as a new file jj has not snapshotted yet, is not listed. The command changes nothing in
+the pods; a pod whose disk changed while it was read is not read, and the last line says whether the
+pause held until the last pod was read.
 
 It reads the daemon's state (--config, --port), runs tar and python3 in the pods through kubectl,
 builds a bundle of a pod's commits in a container of the daemon's worker image with no network
@@ -126,16 +135,21 @@ type workspaceSave struct {
 	stderr io.Writer
 }
 
-// savedProject is what a run reads of the daemon's state.
+// savedProject is what a run reads of the daemon's state: the project, where its pods run, its
+// pause, the repository the record of each issue names, and the deployment's private-name rule
+// file, "" for none.
 type savedProject struct {
 	key, token, namespace, image string
 	paused                       *api.PausedView
+	repos                        map[string]ghrepo.Repository
+	rulesFile                    string
 }
 
 // run is the command's body: the refusal of a project that is not paused, then every issue pod
-// read, the daemon's state read again, and the report. It exits 1 when a pod or a working copy
-// could not be read, a commit origin lacks was not pushed, or the pause the run began under did
-// not stand, waiting on no claim, until every pod was read.
+// read, the project's kept volumes read, the daemon's state read again, and the report. It exits 1
+// when a pod, a clone, a working copy or a kept volume could not be read, a commit origin lacks was
+// not pushed, or the pause the run began under did not stand, waiting on no claim, until every pod
+// was read.
 func (s workspaceSave) run(ctx context.Context) int {
 	const name = "legion project save-workspaces"
 	project, err := s.project(ctx)
@@ -161,7 +175,8 @@ func (s workspaceSave) run(ctx context.Context) int {
 	issuePods := slices.DeleteFunc(listed, func(p projectPod) bool { return p.issue == "" })
 	slices.SortFunc(issuePods, func(a, b projectPod) int { return strings.Compare(a.name, b.name) })
 
-	r := &saveRun{workspaceSave: s, pods: pods, image: project.image, origins: map[ghrepo.Repository]*originClone{}}
+	r := &saveRun{workspaceSave: s, pods: pods, image: project.image, repos: project.repos, rulesFile: project.rulesFile,
+		origins: map[ghrepo.Repository]*originClone{}}
 	results := make([]podSave, len(issuePods))
 	var wg sync.WaitGroup
 	var progress sync.Mutex
@@ -181,14 +196,50 @@ func (s workspaceSave) run(ctx context.Context) int {
 		}()
 	}
 	wg.Wait()
+	kept := readKeptVolumes(ctx, pods, issuePods)
 	again, err := s.project(ctx)
-	code := printSaveReport(s.stdout, project, s.date, results)
+	code := printSaveReport(s.stdout, project, s.date, results, kept)
 	line, held := project.pauseAfter(again, err)
 	fmt.Fprintln(s.stdout, line)
 	if !held {
 		return 1
 	}
 	return code
+}
+
+// keptRead is what a run read of the project's kept volumes: each one no running issue pod mounts,
+// or why they could not be listed.
+type keptRead struct {
+	unmounted []keptVolume
+	err       error
+}
+
+// readKeptVolumes lists the project's kept volumes, and answers each that no running pod of pods
+// mounts: an idle release, an eviction or a pod's replacement can leave a kept volume with no pod,
+// and whatever its issue's roles left unpushed there is on no disk the run reads. The setting that
+// makes them (keep_volume) is not asked: a volume kept before it was turned off stays until its
+// issue's next launch.
+func readKeptVolumes(ctx context.Context, pods projectPods, issuePods []projectPod) keptRead {
+	volumes, err := pods.keptVolumes(ctx)
+	if err != nil {
+		return keptRead{err: err}
+	}
+	mounted := map[string]bool{}
+	for _, pod := range issuePods {
+		if pod.phase == "Running" {
+			for _, claim := range pod.claims {
+				mounted[claim] = true
+			}
+		}
+	}
+	var kept keptRead
+	for _, volume := range volumes {
+		if !mounted[volume.name] {
+			kept.unmounted = append(kept.unmounted, volume)
+		}
+	}
+	slices.SortFunc(kept.unmounted, func(a, b keptVolume) int { return strings.Compare(a.name, b.name) })
+	return kept
 }
 
 // project reads the daemon's state: its project, where its pods run, and its pause.
@@ -200,6 +251,9 @@ func (s workspaceSave) project(ctx context.Context) (savedProject, error) {
 	var state struct {
 		Paused   *api.PausedView `json:"paused"`
 		Settings api.Settings    `json:"settings"`
+		Issues   map[string]struct {
+			Repo string `json:"repo"`
+		} `json:"issues"`
 	}
 	if err := json.Unmarshal(body, &state); err != nil {
 		return savedProject{}, fmt.Errorf("read the state the daemon served: %w", err)
@@ -213,7 +267,14 @@ func (s workspaceSave) project(ctx context.Context) (savedProject, error) {
 	if err != nil {
 		return savedProject{}, fmt.Errorf("the daemon's state names no project: %w", err)
 	}
-	return savedProject{key: state.Settings.Project, token: token, namespace: kubernetes.Namespace, image: kubernetes.Image, paused: state.Paused}, nil
+	repos := map[string]ghrepo.Repository{}
+	for key, issue := range state.Issues {
+		if repo, err := ghrepo.Parse("issue repository", issue.Repo); err == nil {
+			repos[key] = repo
+		}
+	}
+	return savedProject{key: state.Settings.Project, token: token, namespace: kubernetes.Namespace, image: kubernetes.Image, paused: state.Paused,
+		repos: repos, rulesFile: state.Settings.PrivateNameRulesFile}, nil
 }
 
 // refusal is why a run may not read the project's pods, or "": a project that runs, and one whose
@@ -258,27 +319,45 @@ func (p savedProject) pauseAfter(after savedProject, err error) (string, bool) {
 	return fmt.Sprintf("%sproject %s is still under pause %d, which waits on no claim", lead, p.key, p.paused.ID), true
 }
 
-// saveRun is a run past its refusals: the pods, the worker image the bundles are made in, and
-// the bare clone of each repository a pod holds, made once for the run.
+// saveRun is a run past its refusals: the pods, the worker image the bundles are made in, the
+// repository the record of each issue names, the deployment's private-name rule file, and the bare
+// clone of each repository a pod holds, made once for the run.
 type saveRun struct {
 	workspaceSave
-	pods  projectPods
-	image string
+	pods      projectPods
+	image     string
+	repos     map[string]ghrepo.Repository
+	rulesFile string
 
 	mu      sync.Mutex
 	origins map[ghrepo.Repository]*originClone
 }
 
-// podSave is what a run did with one issue pod: why it could not read the pod, or each working
-// copy it read and each local branch whose commits it could not save, and unsettled, why that
-// reading is no evidence of what the pod holds: its disk changed while the run read it, or could
-// not be listed again.
+// podSave is what a run did with one issue pod: why it could not read the pod, or what it did
+// with each clone, and each directory with a .git or a .jj no git worktree names (unnamed); and
+// unsettled, why that reading is no evidence of what the pod holds: its disk changed while the run
+// read it, or could not be listed again.
 type podSave struct {
 	pod       projectPod
 	err       error
-	copies    []copySave
-	branches  []branchSave
+	clones    []cloneSave
+	unnamed   []string
 	unsettled string
+}
+
+// cloneSave is what a run did with one clone of a pod: why it could not read all of it (notRead),
+// each working copy it read, and each tip whose commits it did not save.
+type cloneSave struct {
+	repo    ghrepo.Repository
+	notRead []string
+	copies  []copySave
+	tips    []tipSave
+}
+
+// tipSave is a tip of a clone whose commits the run did not save, and why.
+type tipSave struct {
+	tip
+	why string
 }
 
 // copySave is what a run did with one working copy. name is the copy's directory, the issue's key
@@ -294,11 +373,13 @@ type copySave struct {
 	index []indexEntry
 	err   error
 	// commits is how many commits under head origin lacks; branch, where they went; pushed, how
-	// the push went there; withheld, why they were not pushed.
+	// the push went there; withheld, why they were not pushed; refusal, the leak guard's answer
+	// where it refused them, a line each.
 	commits  int
 	branch   string
 	pushed   string
 	withheld string
+	refusal  []string
 	// changes are the tracked files that match neither head nor, where against names it, the
 	// copy's own bookmark on origin that is a child of head, which can be the commit jj made of the
 	// working copy: a file that matches that commit counts as saved, since origin holds it. gone is
@@ -320,16 +401,11 @@ type fileChange struct {
 	reason string
 }
 
-// branchSave is a local branch of a pod's clone whose commits origin lacks and no working copy
-// the run saved holds.
-type branchSave struct {
-	repo ghrepo.Repository
-	name string
-	tip  string
-}
-
 // savePod reads one issue pod's disk and saves what each of its clones holds, then lists the disk
-// again: a listing that changed while the run read the pod is an agent that may still run there.
+// again: a listing that changed while the run read the pod is an agent that may still run there. A
+// clone is saved only where it is of the repository the daemon's record of the pod's issue names:
+// the directories of a pod's disk are a role's to write, and a clone of any other repository would
+// have the operator's credential push to a repository a role chose.
 func (r *saveRun) savePod(ctx context.Context, pod projectPod) podSave {
 	result := podSave{pod: pod}
 	if pod.phase != "Running" {
@@ -349,11 +425,15 @@ func (r *saveRun) savePod(ctx context.Context, pod projectPod) podSave {
 		result.err = fmt.Errorf("its disk holds no clone under %s", sandbox.TreeRoot+"/repos/github.com")
 		return result
 	}
+	record := r.repos[pod.issue]
 	for _, repo := range disk.repositories() {
-		copies, branches := r.saveClone(ctx, pod, disk, disk.clones[repo])
-		result.copies = append(result.copies, copies...)
-		result.branches = append(result.branches, branches...)
+		if !strings.EqualFold(repo.String(), record.String()) {
+			result.clones = append(result.clones, foreignClone(disk, disk.clones[repo], pod.issue, record))
+			continue
+		}
+		result.clones = append(result.clones, r.saveClone(ctx, pod, disk, disk.clones[repo], record))
 	}
+	result.unnamed = disk.unnamedCopies()
 	again, err := listPodDisk(ctx, r.pods, pod.name)
 	switch {
 	case err != nil:
@@ -365,8 +445,9 @@ func (r *saveRun) savePod(ctx context.Context, pod projectPod) podSave {
 }
 
 // diskChange names the first thing two listings of a pod's disk disagree on: a clone, a ref of
-// it, one of its git worktrees, or the .git of a working copy; or says only that they differ.
-// Each ref holds a commit id (readPodDisk), "none" where the listing has no such ref.
+// it, one of its git worktrees, its HEAD, its stash's reflog, jj's operation log, or the .git or
+// .jj of a working copy; or says only that they differ. Each ref holds a commit id (readPodDisk),
+// "none" where the listing has no such ref.
 func diskChange(before, after podDisk) string {
 	none := func(commit string) string { return cmp.Or(commit, "none") }
 	repos := slices.Concat(before.repositories(), after.repositories())
@@ -394,13 +475,21 @@ func diskChange(before, after podDisk) string {
 			case then.head != now.head:
 				return fmt.Sprintf("%s worktree %s's HEAD was %s, and is %s", repo, terminalText(id), terminalText(then.head), terminalText(now.head))
 			case !reflect.DeepEqual(then, now):
-				return fmt.Sprintf("%s worktree %s's gitdir or index changed", repo, terminalText(id))
+				return fmt.Sprintf("%s worktree %s's gitdir, index or refs changed", repo, terminalText(id))
 			}
+		}
+		switch {
+		case was.head != is.head:
+			return fmt.Sprintf("%s HEAD was %s, and is %s", repo, terminalText(none(was.head)), terminalText(none(is.head)))
+		case !slices.Equal(was.stash, is.stash):
+			return fmt.Sprintf("%s refs/stash's reflog changed", repo)
+		case !reflect.DeepEqual(was.jj, is.jj):
+			return fmt.Sprintf("%s jj's operation log changed", repo)
 		}
 	}
 	for _, dir := range keysOfBoth(before.copies, after.copies) {
 		if before.copies[dir] != after.copies[dir] {
-			return fmt.Sprintf("the .git of the working copy %s is %s", terminalText(dir), map[bool]string{true: "new", false: "gone"}[after.copies[dir]])
+			return fmt.Sprintf("the .git or .jj of the working copy %s changed", terminalText(dir))
 		}
 	}
 	return "its listing differs"
@@ -413,33 +502,57 @@ func keysOfBoth[V any](a, b map[string]V) []string {
 	return slices.Compact(keys)
 }
 
-// saveClone saves the working copies of one clone of pod: the commits origin lacks, fetched from
-// the pod where origin's clone does not hold them, pushed to a branch of each copy; then each
-// copy's edits and each local branch the pushes left unsaved.
-func (r *saveRun) saveClone(ctx context.Context, pod projectPod, disk podDisk, clone *podClone) ([]copySave, []branchSave) {
+// unsavedTip is why the report lists a tip of a clone of the issue's repository.
+const unsavedTip = "origin lacks it and no saved working copy holds it; not saved"
+
+// saveClone saves one clone of pod, of repo, the repository the daemon's record of pod's issue
+// names: the commits origin lacks, fetched from the pod where origin's clone does not hold them,
+// pushed to a branch of each working copy; then each copy's edits, and each tip of the clone whose
+// commits the pushes left unsaved (unsavedTips).
+func (r *saveRun) saveClone(ctx context.Context, pod projectPod, disk podDisk, clone *podClone, repo ghrepo.Repository) cloneSave {
+	saved := cloneSave{repo: clone.repo}
 	copies, refused := clone.workingCopies(disk, pod.issue)
-	origin, err := r.origin(ctx, clone.repo)
+	tips, err := clone.tips()
+	if err != nil {
+		saved.notRead = append(saved.notRead, "jj's view of its commits could not be read, so no commit that jj alone shows was compared with origin: "+err.Error())
+	}
+	origin, err := r.origin(ctx, repo)
 	if err != nil {
 		for i := range copies {
 			copies[i].err = err
 		}
-		return append(copies, refused...), nil
+		saved.notRead = append(saved.notRead, "its origin could not be fetched, so none of its refs and jj heads was compared with origin: "+err.Error())
+		saved.copies = append(copies, refused...)
+		return saved
 	}
 
-	var missing []string
+	var wanted []string
 	for _, c := range copies {
-		if c.head != "" && !origin.has(ctx, c.head) && !slices.Contains(missing, c.head) {
-			missing = append(missing, c.head)
+		if c.head != "" {
+			wanted = append(wanted, c.head)
 		}
 	}
-	if len(missing) > 0 {
-		if err := r.fetchFromPod(ctx, pod, clone.repo, origin, missing); err != nil {
-			for i := range copies {
-				if slices.Contains(missing, copies[i].head) {
-					copies[i].err = err
-				}
+	for _, t := range tips {
+		wanted = append(wanted, t.commit)
+	}
+	slices.Sort(wanted)
+	wanted = slices.Compact(wanted)
+	missing, err := origin.missing(ctx, wanted)
+	if err != nil {
+		missing = wanted
+	} else if len(missing) > 0 {
+		err = r.fetchFromPod(ctx, pod, clone.repo, origin, missing)
+	}
+	if err != nil {
+		for i := range copies {
+			if slices.Contains(missing, copies[i].head) {
+				copies[i].err = err
 			}
 		}
+		if slices.ContainsFunc(tips, func(t tip) bool { return slices.Contains(missing, t.commit) }) {
+			saved.notRead = append(saved.notRead, "its refs and jj heads whose commits origin's clone lacked were not compared with origin: "+err.Error())
+		}
+		tips = slices.DeleteFunc(tips, func(t tip) bool { return slices.Contains(missing, t.commit) })
 	}
 
 	var held []string
@@ -454,12 +567,57 @@ func (r *saveRun) saveClone(ctx context.Context, pod projectPod, disk podDisk, c
 		}
 		r.readChanges(ctx, pod, origin, clone, c)
 	}
-	return append(copies, refused...), unsavedBranches(ctx, origin, clone, held)
+	unsaved, err := origin.unsavedTips(ctx, tips, held)
+	if err != nil {
+		saved.notRead = append(saved.notRead, "its refs and jj heads were not compared with origin: "+err.Error())
+	}
+	for _, t := range unsaved {
+		saved.tips = append(saved.tips, tipSave{tip: t, why: unsavedTip})
+	}
+	saved.copies = append(copies, refused...)
+	return saved
+}
+
+// foreignClone is a clone of another repository than record, the one the daemon's record of issue
+// names (zero for none): the run fetches and pushes nothing of it with the operator's credential,
+// and reads it as not read. So a person can decide what to keep, it lists each working copy's HEAD
+// and each tip but a tag (a clone holds every tag origin has) that no remote-tracking ref of the
+// clone names, none of them compared with any origin.
+func foreignClone(disk podDisk, clone *podClone, issue string, record ghrepo.Repository) cloneSave {
+	names := "names no repository"
+	if !record.IsZero() {
+		names = "names " + record.String()
+	}
+	saved := cloneSave{repo: clone.repo, notRead: []string{fmt.Sprintf(
+		"the daemon's record of %s %s, not this one, so the run fetched and pushed nothing of this clone; read what is listed below it and push what you keep by hand", issue, names)}}
+	copies, refused := clone.workingCopies(disk, issue)
+	tips, err := clone.tips()
+	if err != nil {
+		saved.notRead = append(saved.notRead, "jj's view of its commits could not be read: "+err.Error())
+	}
+	origin := map[string]bool{}
+	for ref, commit := range clone.refs {
+		if strings.HasPrefix(ref, "refs/remotes/") {
+			origin[commit] = true
+		}
+	}
+	const why = "not compared with origin, and not pushed"
+	for _, c := range slices.Concat(copies, refused) {
+		if c.head != "" && !origin[c.head] {
+			saved.tips = append(saved.tips, tipSave{tip: tip{name: c.name, commit: c.head}, why: why})
+		}
+	}
+	for _, t := range tips {
+		if !origin[t.commit] && !strings.HasPrefix(t.name, "tag ") {
+			saved.tips = append(saved.tips, tipSave{tip: t, why: why})
+		}
+	}
+	return saved
 }
 
 // push sends the commits under c's head that origin lacks to the copy's branch, unless they change
-// a workflow, since the operator's credential may push a workflow the agents' App could not, or the
-// branch is one this work directory did not make (originClone.save).
+// a workflow, since the operator's credential may push a workflow the agents' App could not, the
+// leak guard refuses them, or the branch is one this work directory did not make (originClone.save).
 func (r *saveRun) push(ctx context.Context, issue string, origin *originClone, c *copySave) {
 	branch := legionclaim.IssueBranch(issue) + ".cutover-" + r.date
 	if c.part != "" {
@@ -484,7 +642,7 @@ func (r *saveRun) push(ctx context.Context, issue string, origin *originClone, c
 	case len(workflows) > 0:
 		c.withheld = fmt.Sprintf("its commits change %s, which the agents' App may not push, so read them and push them by hand", strings.Join(workflows, ", "))
 	default:
-		c.pushed, c.withheld, c.err = origin.save(ctx, c.head, branch)
+		c.pushed, c.withheld, c.refusal, c.err = origin.save(ctx, c.head, branch)
 	}
 }
 
@@ -508,25 +666,6 @@ func (r *saveRun) readChanges(ctx context.Context, pod projectPod, origin *origi
 		trees, c.against = append(trees, child), bookmark+" at "+tip
 	}
 	c.changes, c.gone, c.changesErr = readPodChanges(ctx, r.pods, pod.name, c.dir, c.head, trees, c.index)
-}
-
-// unsavedBranches is each local branch of clone whose commits origin lacks and none of held holds.
-func unsavedBranches(ctx context.Context, origin *originClone, clone *podClone, held []string) []branchSave {
-	var unsaved []branchSave
-	for _, ref := range slices.Sorted(maps.Keys(clone.refs)) {
-		name, ok := strings.CutPrefix(ref, "refs/heads/")
-		if !ok {
-			continue
-		}
-		tip := clone.refs[ref]
-		if origin.has(ctx, tip) {
-			if commits, err := origin.lacks(ctx, tip, held...); err == nil && commits == 0 {
-				continue
-			}
-		}
-		unsaved = append(unsaved, branchSave{repo: clone.repo, name: name, tip: tip})
-	}
-	return unsaved
 }
 
 // fetchFromPod brings heads into origin's clone from the pod's own clone of repo: its objects are
@@ -559,24 +698,48 @@ func (r *saveRun) fetchFromPod(ctx context.Context, pod projectPod, repo ghrepo.
 	return origin.fetchBundle(ctx, filepath.Join(dir, bundle), pod.name, heads)
 }
 
-// origin is the run's bare clone of repo in the work directory, fetched from GitHub once a run.
+// origin is the run's bare clone of repo in the work directory, fetched from GitHub once a run, with
+// the leak guard its pushes pass.
 func (r *saveRun) origin(ctx context.Context, repo ghrepo.Repository) (*originClone, error) {
 	r.mu.Lock()
 	o, ok := r.origins[repo]
 	if !ok {
-		o = &originClone{dir: filepath.Join(r.workDir, "clones", repo.Owner(), repo.Name()+".git"), env: r.gitEnv}
+		o = &originClone{dir: filepath.Join(r.workDir, "clones", repo.Owner(), repo.Name()+".git"), env: r.gitEnv, url: r.remote(repo),
+			guard: leakguard.New(leakguard.Options{Env: r.guardEnv(), Curl: leakguardCurl, RoleState: ghRoleStateBase, Stderr: r.stderr})}
 		r.origins[repo] = o
 	}
 	r.mu.Unlock()
-	o.ready.Do(func() { o.err = o.fetch(ctx, r.remote(repo)) })
+	o.ready.Do(func() { o.err = o.fetch(ctx, o.url) })
 	return o, o.err
 }
 
+// guardEnv is the environment the leak guard of the run's pushes reads and starts its children
+// from: git's in the bare clones, naming the rule file the daemon's settings name where it names
+// none of its own. A pod's guard runs the deployment's rules, and a file named here that this
+// machine cannot read refuses every push, as it refuses a pod's.
+func (r *saveRun) guardEnv() []string {
+	env := r.gitEnv
+	if env == nil {
+		env = operatorGitEnv()
+	}
+	named := slices.ContainsFunc(env, func(entry string) bool {
+		value, ok := strings.CutPrefix(entry, leakguard.RulesFileVar+"=")
+		return ok && value != ""
+	})
+	if r.rulesFile != "" && !named {
+		env = append(slices.Clip(env), leakguard.RulesFileVar+"="+r.rulesFile)
+	}
+	return env
+}
+
 // originClone is a bare clone of a repository whose branches, tags and pull requests' heads are
-// origin's own: what it reaches, origin holds. Its git commands take turns.
+// origin's own: what it reaches, origin holds. url is origin's, and guard the leak guard of a push
+// there. Its git commands take turns.
 type originClone struct {
 	dir   string
 	env   []string
+	url   string
+	guard *leakguard.Guard
 	ready sync.Once
 	err   error
 	mu    sync.Mutex
@@ -641,6 +804,152 @@ func (o *originClone) count(ctx context.Context, args []string) (int, error) {
 	return count, nil
 }
 
+// missing is each of ids that is no object of the clone, which a fetch from the pod must bring.
+func (o *originClone) missing(ctx context.Context, ids []string) ([]string, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	out, err := o.gitIn(ctx, strings.NewReader(strings.Join(ids, "\n")+"\n"), "cat-file", "--batch-check=%(objectname)")
+	if err != nil {
+		return nil, err
+	}
+	var missing []string
+	for _, line := range strings.Split(out, "\n") {
+		if id, ok := strings.CutSuffix(line, " missing"); ok {
+			missing = append(missing, id)
+		}
+	}
+	return missing, nil
+}
+
+// unsavedTips is each of tips whose commits origin lacks, beside held (the commits of the working
+// copies the run saved), where one of those commits is work: it has a description, or a change
+// from a parent, or is a root commit of a tree that is not empty, as workspace.ReadAllWork counts
+// work before the daemon deletes a paused pod. So a working copy's empty commit that jj made with
+// no description is none. A tip of an annotated tag is its commit; one that names no commit, such
+// as a tag of a tree, names nothing to save.
+func (o *originClone) unsavedTips(ctx context.Context, tips []tip, held []string) ([]tip, error) {
+	if len(tips) == 0 {
+		return nil, nil
+	}
+	var peel strings.Builder
+	for _, t := range tips {
+		fmt.Fprintf(&peel, "%s^{commit} %s\n", t.commit, t.commit)
+	}
+	out, err := o.gitIn(ctx, strings.NewReader(peel.String()), "cat-file", "--batch-check=%(objectname) %(rest)")
+	if err != nil {
+		return nil, err
+	}
+	commits := map[string]string{}
+	var walk strings.Builder
+	for _, line := range strings.Split(out, "\n") {
+		if commit, named, ok := strings.Cut(line, " "); ok && objectID.MatchString(commit) && objectID.MatchString(named) {
+			commits[named] = commit
+			fmt.Fprintln(&walk, commit)
+		}
+	}
+	for _, commit := range held {
+		fmt.Fprintln(&walk, "^"+commit)
+	}
+	// A walk's own commits come on stdin, which the --not before it does not turn.
+	out, err = o.gitIn(ctx, strings.NewReader(walk.String()), slices.Concat([]string{"rev-list", "--topo-order", "--stdin", "--not"}, originRefs)...)
+	if err != nil {
+		return nil, err
+	}
+	lacked := strings.Fields(out)
+	if len(lacked) == 0 {
+		return nil, nil
+	}
+	objects, err := o.commitObjects(ctx, lacked)
+	if err != nil {
+		return nil, err
+	}
+	var outside []string
+	for _, commit := range objects {
+		for _, parent := range commit.parents {
+			if _, ok := objects[parent]; !ok && !slices.Contains(outside, parent) {
+				outside = append(outside, parent)
+			}
+		}
+	}
+	parents, err := o.commitObjects(ctx, outside)
+	if err != nil {
+		return nil, err
+	}
+	work := map[string]bool{}
+	// --topo-order lists each commit before its parents, so a parent is judged first here.
+	for _, id := range slices.Backward(lacked) {
+		commit := objects[id]
+		holds := strings.TrimSpace(commit.message) != "" || (len(commit.parents) == 0 && commit.tree != emptyTree(commit.tree))
+		for _, parent := range commit.parents {
+			own, inside := objects[parent]
+			if !inside {
+				own = parents[parent]
+			}
+			holds = holds || own.tree != commit.tree || work[parent]
+		}
+		work[id] = holds
+	}
+	var unsaved []tip
+	for _, t := range tips {
+		if work[commits[t.commit]] {
+			unsaved = append(unsaved, t)
+		}
+	}
+	return unsaved, nil
+}
+
+// commitObject is a commit as the clone holds it: its tree, its parents and its message.
+type commitObject struct {
+	tree    string
+	parents []string
+	message string
+}
+
+// commitObjects reads each commit of ids, by its id.
+func (o *originClone) commitObjects(ctx context.Context, ids []string) (map[string]commitObject, error) {
+	objects := map[string]commitObject{}
+	if len(ids) == 0 {
+		return objects, nil
+	}
+	out, err := o.gitIn(ctx, strings.NewReader(strings.Join(ids, "\n")+"\n"), "cat-file", "--batch")
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		header, body, _ := strings.Cut(out, "\n")
+		fields := strings.Fields(header)
+		size := -1
+		if len(fields) == 3 && fields[0] == id && fields[1] == "commit" {
+			size, _ = strconv.Atoi(fields[2])
+		}
+		if size < 0 || size >= len(body) {
+			return nil, fmt.Errorf("git cat-file answered %.120q for the commit %s", header, id)
+		}
+		headers, message, _ := strings.Cut(body[:size], "\n\n")
+		commit := commitObject{message: message}
+		for _, line := range strings.Split(headers, "\n") {
+			if tree, ok := strings.CutPrefix(line, "tree "); ok {
+				commit.tree = tree
+			} else if parent, ok := strings.CutPrefix(line, "parent "); ok {
+				commit.parents = append(commit.parents, parent)
+			}
+		}
+		objects[id] = commit
+		out = body[size+1:]
+	}
+	return objects, nil
+}
+
+// emptyTree is the id of the tree that holds nothing, in the object format whose ids are as long as
+// id.
+func emptyTree(id string) string {
+	if len(id) == 64 {
+		return "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
+	}
+	return "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+}
+
 // holdsChildOf reports whether origin holds tip and tip's first parent is commit.
 func (o *originClone) holdsChildOf(ctx context.Context, tip, commit string) bool {
 	if !o.has(ctx, tip) {
@@ -680,48 +989,63 @@ const branchHeldIt = "the branch already held it"
 // tip it pushed from a tip someone else did.
 const pushedRefs = "refs/legion-pushed/heads/"
 
-// save puts commit on origin's branch, and answers how it went or why it did not. It creates a
-// branch origin has none of, leaves one that already holds commit, and moves one only from a tip a
-// run in this work directory pushed there and commit descends from: legion/<KEY>.cutover-<date> is
-// also the branch of a task of KEY with that slug (legionclaim.TaskBranch). Each push leases the
-// tip the run read, so a branch made or moved on origin since the run's fetch is refused, and none
-// is a force in effect: it creates the branch or fast-forwards it from that tip.
-func (o *originClone) save(ctx context.Context, commit, branch string) (pushed, withheld string, err error) {
+// save puts commit on origin's branch, and answers how it went or why it did not, with the leak
+// guard's answer a line each where it refused the push. It creates a branch origin has none of,
+// leaves one that already holds commit, and moves one only from a tip a run in this work directory
+// pushed there and commit descends from: legion/<KEY>.cutover-<date> is also the branch of a task
+// of KEY with that slug (legionclaim.TaskBranch). Each push leases the tip the run read, so a branch
+// made or moved on origin since the run's fetch is refused, and none is a force in effect: it
+// creates the branch or fast-forwards it from that tip. The push names commit by its id, so what
+// goes is what the guard read.
+func (o *originClone) save(ctx context.Context, commit, branch string) (pushed, withheld string, refusal []string, err error) {
 	tip, err := o.ref(ctx, "refs/heads/"+branch)
 	if err != nil {
-		return "", "", err
+		return "", "", nil, err
 	}
 	if tip != "" {
 		held, err := o.isAncestor(ctx, commit, tip)
 		if err != nil {
-			return "", "", err
+			return "", "", nil, err
 		}
 		if held {
-			return branchHeldIt, "", nil
+			return branchHeldIt, "", nil, nil
 		}
 		ours, err := o.ref(ctx, pushedRefs+branch)
 		if err != nil {
-			return "", "", err
+			return "", "", nil, err
 		}
 		if ours != tip {
-			return "", fmt.Sprintf("origin already holds %s at %s, which no run in this work directory pushed: it can be the branch of a task of that slug, so push the commits by hand to a branch of another name", branch, tip), nil
+			return "", fmt.Sprintf("origin already holds %s at %s, which no run in this work directory pushed: it can be the branch of a task of that slug, so push the commits by hand to a branch of another name", branch, tip), nil, nil
 		}
 		descends, err := o.isAncestor(ctx, tip, commit)
 		if err != nil {
-			return "", "", err
+			return "", "", nil, err
 		}
 		if !descends {
-			return "", fmt.Sprintf("origin's %s is at %s, which a run in this work directory pushed, and %s does not descend from it, so push the commits by hand to a branch of another name", branch, tip, commit), nil
+			return "", fmt.Sprintf("origin's %s is at %s, which a run in this work directory pushed, and %s does not descend from it, so push the commits by hand to a branch of another name", branch, tip, commit), nil, nil
 		}
+	}
+	if err := o.leakCheck(ctx, commit, branch, tip); err != nil {
+		return "", "the leak guard a pod's push passes refused them, so read them and push them by hand once it clears them", strings.Split(err.Error(), "\n"), nil
 	}
 	pushed, err = o.push(ctx, commit, branch, tip)
 	if err != nil || pushed == branchHeldIt {
-		return pushed, "", err
+		return pushed, "", nil, err
 	}
 	if _, err := o.git(ctx, "update-ref", pushedRefs+branch, commit); err != nil {
-		return pushed, "", fmt.Errorf("the work directory did not record the push, so a later run will not move the branch: %w", err)
+		return pushed, "", nil, fmt.Errorf("the work directory did not record the push, so a later run will not move the branch: %w", err)
 	}
-	return pushed, "", nil
+	return pushed, "", nil, nil
+}
+
+// leakCheck is the leak guard that a pod's own push passes (internal/leakguard, which the worker
+// image's pre-push hook runs) over the push of commit to branch while origin's branch is at
+// expect, "" for none. Its error is the guard's refusal, or a check it could not make: either
+// refuses the push.
+func (o *originClone) leakCheck(ctx context.Context, commit, branch, expect string) error {
+	return o.guard.Push(ctx, leakguard.PushRequest{Dir: o.dir, Remote: "origin", URL: o.url, Updates: []leakguard.Update{{
+		LocalRef: commit, LocalSHA: commit, RemoteRef: "refs/heads/" + branch, RemoteSHA: cmp.Or(expect, strings.Repeat("0", len(commit))),
+	}}})
 }
 
 // ref is the commit the clone's ref name names, or "" where the clone has no such ref.
@@ -797,12 +1121,8 @@ func (o *originClone) fetchBundle(ctx context.Context, bundle, pod string, heads
 		return fmt.Errorf("git's check of each object of the pod's commits refused them: %w", err)
 	}
 	for i, head := range heads {
-		kind, err := o.git(ctx, "cat-file", "-t", head)
-		if err == nil && strings.TrimSpace(kind) != "commit" {
-			err = fmt.Errorf("it is a %s", strings.TrimSpace(kind))
-		}
-		if err != nil {
-			return fmt.Errorf("the bundle's head %s is no commit the clone holds: %w", head, err)
+		if _, err := o.git(ctx, "cat-file", "-e", head); err != nil {
+			return fmt.Errorf("the bundle's head %s is no object the clone holds: %w", head, err)
 		}
 		if _, err := o.git(ctx, "update-ref", fmt.Sprintf("refs/legion-cutover/%s/save-%d", pod, i), head); err != nil {
 			return err
@@ -814,8 +1134,8 @@ func (o *originClone) fetchBundle(ctx context.Context, bundle, pod string, heads
 // readBundleHeader reads the header of the bundle the container made of heads, through the blank
 // line that ends it, and refuses a header of any other shape: a v2 or v3 signature; of v3's
 // capabilities, only the object format, the clone's (format); prerequisites; and then, for each
-// head, one ref refs/heads/save-<i> at heads[i]. It leaves r at the pack. A line longer than r's
-// buffer is refused but for a prerequisite, whose subject the run does not read.
+// head, one ref refs/save/<i> at heads[i]. It leaves r at the pack. A line longer than r's buffer
+// is refused but for a prerequisite, whose subject the run does not read.
 func readBundleHeader(r *bufio.Reader, format string, heads []string) error {
 	line, _, err := bundleLine(r)
 	if err != nil {
@@ -842,7 +1162,7 @@ func readBundleHeader(r *bufio.Reader, format string, heads []string) error {
 		case line == "" && !long:
 			for i, named := range seen {
 				if !named {
-					return fmt.Errorf("the bundle names no refs/heads/save-%d, the head %s the run asked for", i, heads[i])
+					return fmt.Errorf("the bundle names no refs/save/%d, the head %s the run asked for", i, heads[i])
 				}
 			}
 			return nil
@@ -860,7 +1180,7 @@ func readBundleHeader(r *bufio.Reader, format string, heads []string) error {
 			return fmt.Errorf("the bundle's header holds a line longer than %d bytes where a ref belongs", r.Size())
 		default:
 			oid, ref, _ := strings.Cut(line, " ")
-			number, ok := strings.CutPrefix(ref, "refs/heads/save-")
+			number, ok := strings.CutPrefix(ref, "refs/save/")
 			i, err := strconv.Atoi(number)
 			if !isObjectID(oid, width) || !ok || err != nil || i < 0 || i >= len(heads) || strconv.Itoa(i) != number {
 				return fmt.Errorf("the bundle's header holds %.80q, which is no ref of a head the run asked for", line)
@@ -945,14 +1265,18 @@ func operatorGitEnv() []string {
 }
 
 // printSaveReport writes the run's report but for its last line (workspaceSave.run): the project's
-// pause, then each pod with a line for each working copy and each local branch it could not save,
-// and a line for a pod whose disk changed while it was read, then the counts. It answers the exit
-// status: 1 when anything could not be read or a commit origin lacks was not pushed.
-func printSaveReport(w io.Writer, project savedProject, date string, pods []podSave) int {
+// pause; then each pod, with a line for each clone it could not read whole, for each working copy,
+// with the leak guard's answer and the files it lists below it, for each tip whose commits it did
+// not save, for each directory with a .git or a .jj no git worktree names, and for a pod whose disk
+// changed while it was read; then a line for each kept volume it could not read; then the counts.
+// Every name a role chose (a worktree's id, a copy's or a ref's name, a path) goes through
+// terminalText. It answers the exit status: 1 when anything could not be read or a commit origin
+// lacks was not saved.
+func printSaveReport(w io.Writer, project savedProject, date string, pods []podSave, kept keptRead) int {
 	var report strings.Builder
 	fmt.Fprintf(&report, "project %s: %s\n", project.key, pausedSummary(project.paused))
 	fmt.Fprintf(&report, "%s; each commit origin lacks goes to legion/<KEY>.cutover-%s\n", counted(len(pods), "issue pod", "issue pods"), date)
-	var saved, changes, changedCopies, branches, failed int
+	var saved, changes, changedCopies, tips, failed int
 	for _, pod := range pods {
 		if pod.err != nil {
 			fmt.Fprintf(&report, "pod %s (%s): not read: %v\n", pod.pod.name, terminalText(pod.pod.issue), pod.err)
@@ -960,50 +1284,71 @@ func printSaveReport(w io.Writer, project savedProject, date string, pods []podS
 			continue
 		}
 		fmt.Fprintf(&report, "pod %s (%s)\n", pod.pod.name, pod.pod.issue)
-		for _, c := range pod.copies {
-			line, ok := c.commitWords()
-			if !ok {
+		for _, clone := range pod.clones {
+			if len(clone.notRead) > 0 {
+				fmt.Fprintf(&report, "  %s: not read: %s\n", clone.repo, strings.Join(clone.notRead, "; "))
 				failed++
-			} else if c.pushed != "" {
-				saved++
 			}
-			if c.err == nil || c.branch != "" {
-				words, ok := c.changeWords()
+			for _, c := range clone.copies {
+				line, ok := c.commitWords()
 				if !ok {
 					failed++
+				} else if c.pushed != "" {
+					saved++
 				}
-				line += "; " + words
-			}
-			fmt.Fprintf(&report, "  %s %s%s: %s\n", c.repo, c.name, at(c.head), line)
-			for _, change := range c.changes {
-				if change.status == '?' {
-					fmt.Fprintf(&report, "    ? %s: %s\n", terminalText(change.path), terminalText(change.reason))
-					continue
+				if c.err == nil || c.branch != "" {
+					words, ok := c.changeWords()
+					if !ok {
+						failed++
+					}
+					line += "; " + words
 				}
-				fmt.Fprintf(&report, "    %c %s\n", change.status, terminalText(change.path))
+				fmt.Fprintf(&report, "  %s %s%s: %s\n", c.repo, terminalText(c.name), at(c.head), line)
+				for _, refused := range c.refusal {
+					fmt.Fprintf(&report, "    %s\n", terminalText(refused))
+				}
+				for _, change := range c.changes {
+					if change.status == '?' {
+						fmt.Fprintf(&report, "    ? %s: %s\n", terminalText(change.path), terminalText(change.reason))
+						continue
+					}
+					fmt.Fprintf(&report, "    %c %s\n", change.status, terminalText(change.path))
+				}
+				if len(c.changes) > 0 {
+					changes += len(c.changes)
+					changedCopies++
+				}
 			}
-			if len(c.changes) > 0 {
-				changes += len(c.changes)
-				changedCopies++
+			for _, t := range clone.tips {
+				fmt.Fprintf(&report, "  %s %s at %s: %s\n", clone.repo, terminalText(t.name), t.commit, t.why)
+				tips++
 			}
 		}
-		for _, branch := range pod.branches {
-			fmt.Fprintf(&report, "  %s branch %s at %s: origin lacks it and no saved working copy holds it; not saved\n",
-				branch.repo, terminalText(branch.name), branch.tip)
-			branches++
+		for _, dir := range pod.unnamed {
+			fmt.Fprintf(&report, "  working copy %s: not read: no git worktree of a clone on the disk names it, so the run cannot say which commit it stands on or compare its files\n", terminalText(dir))
+			failed++
 		}
 		if pod.unsettled != "" {
 			fmt.Fprintf(&report, "  not read: %s\n", pod.unsettled)
 			failed++
 		}
 	}
+	if kept.err != nil {
+		fmt.Fprintf(&report, "kept volumes: not read: they could not be listed, so a kept volume no running pod mounts is not reported: %v\n", kept.err)
+		failed++
+	}
+	for _, volume := range kept.unmounted {
+		fmt.Fprintf(&report, "kept volume %s (%s): not read: no running issue pod of the project mounts it, so what its issue's roles left on it is on no disk the run read\n",
+			terminalText(volume.name), terminalText(volume.issue))
+		failed++
+	}
 	fmt.Fprintf(&report, "saved %s to branches; not saved: %s in %s, %s; failed: %d\n", counted(saved, "working copy", "working copies"),
 		counted(changes, "uncommitted change", "uncommitted changes"), counted(changedCopies, "working copy", "working copies"),
-		counted(branches, "local branch", "local branches"), failed)
+		counted(tips, "ref or jj head", "refs or jj heads"), failed)
 	_, _ = io.WriteString(w, report.String())
-	// A local branch whose commits origin lacks is work this run did not push, as a failed copy
+	// A ref or a jj head whose commits origin lacks is work this run did not push, as a failed copy
 	// is, so both decide the status the docs promise.
-	if failed > 0 || branches > 0 {
+	if failed > 0 || tips > 0 {
 		return 1
 	}
 	return 0

@@ -27,6 +27,8 @@ import (
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
 // saveDate is the date every run of these tests names its branches by.
@@ -34,19 +36,23 @@ const saveDate = "20261214"
 
 // saveFixture is the world `legion project save-workspaces` reads in these tests: a daemon that
 // answers its state, a bare repository standing in for GitHub's acme/widgets, and the project's
-// pods, each a directory that holds the disk its pod mounts at /legion.
+// pods, each a directory that holds the disk its pod mounts at /legion. Its environment names the
+// leak guard's fixture rule file, so every push the run makes passes the guard's rule pass.
+// remote, where a test sets it, is the stand-in for GitHub of each repository in place of origin.
 type saveFixture struct {
 	t      *testing.T
 	env    []string
 	origin string
 	work   string
 	pods   *fakeProjectPods
+	remote func(ghrepo.Repository) string
 }
 
 func newSaveFixture(t *testing.T) *saveFixture {
 	t.Helper()
 	base := realDir(t, t.TempDir())
-	f := &saveFixture{t: t, env: fixtureenv.Isolated(t.TempDir()), origin: filepath.Join(base, "origin.git"),
+	env := append(fixtureenv.Isolated(t.TempDir()), leakguard.RulesFileVar+"="+leakguardtest.WriteRules(t, t.TempDir()))
+	f := &saveFixture{t: t, env: env, origin: filepath.Join(base, "origin.git"),
 		work: realDir(t, t.TempDir()), pods: &fakeProjectPods{t: t}}
 	f.git(base, "init", "-q", "--bare", "-b", "main", f.origin)
 	seed := filepath.Join(base, "seed")
@@ -132,6 +138,10 @@ func (f *saveFixture) copyOf(p *fakePod, name, branch string) string {
 func (f *saveFixture) run(daemon string) (code int, stdout, stderr string) {
 	f.t.Helper()
 	var out, errb bytes.Buffer
+	remote := f.remote
+	if remote == nil {
+		remote = func(ghrepo.Repository) string { return f.origin }
+	}
 	code = workspaceSave{
 		daemon:  daemon,
 		workDir: f.work,
@@ -144,7 +154,7 @@ func (f *saveFixture) run(daemon string) (code int, stdout, stderr string) {
 			cmd.Env = f.env
 			return cmd.CombinedOutput()
 		},
-		remote: func(ghrepo.Repository) string { return f.origin },
+		remote: remote,
 		gitEnv: f.env,
 		stdout: &out,
 		stderr: &errb,
@@ -163,15 +173,21 @@ func (f *saveFixture) daemon(paused bool, waitsOn ...api.PauseStopView) string {
 }
 
 // daemonAnswering is a daemon of project WIDGETS whose n-th answer of its state holds pauses[n],
-// and the last of pauses once it has given each: nil for a project that runs.
+// and the last of pauses once it has given each: nil for a project that runs. Its record of each
+// issue WID-1 to WID-9 names acme/widgets.
 func (f *saveFixture) daemonAnswering(pauses ...*api.PausedView) string {
 	f.t.Helper()
+	issues := map[string]api.Issue{}
+	for n := 1; n <= 9; n++ {
+		issues[fmt.Sprintf("WID-%d", n)] = api.Issue{Repo: "acme/widgets"}
+	}
 	bodies := make([][]byte, len(pauses))
 	for i, paused := range pauses {
 		body, err := json.Marshal(api.State{
 			Daemon: api.DaemonInfo{Project: "widgets"},
 			Settings: api.Settings{Project: "WIDGETS", Runtime: api.RuntimeSettings{Name: "kubernetes",
 				Kubernetes: &api.KubernetesSettings{Namespace: "legion-test", Image: "registry.example/worker@sha256:" + strings.Repeat("ab", 32)}}},
+			Issues: issues,
 			Paused: paused,
 		})
 		if err != nil {
@@ -202,21 +218,24 @@ func operatorPause(id int64, waitsOn ...api.PauseStopView) *api.PausedView {
 		By: api.PauseActorView{Kind: "operator"}, Reason: "the cutover", WaitsOn: append([]api.PauseStopView{}, waitsOn...), Held: []api.PauseHeldView{}}
 }
 
-// fakePod is an issue pod whose filesystem is the directory root: its disk is root/legion.
+// fakePod is an issue pod whose filesystem is the directory root: its disk is root/legion. claims
+// are the claims it mounts.
 type fakePod struct {
 	name, issue, phase, root string
+	claims                   []string
 }
 
 func (p *fakePod) clone() string {
 	return filepath.Join(p.root, "legion", "repos", "github.com", "acme", "widgets")
 }
 
-// asMounted rewrites the two pointers of each of p's working copies, the clone's gitdir record
-// and the copy's own .git, to the paths the pod's processes see under /legion, as an issue pod's
-// disk holds them. Git in this test's process can no longer use the copies afterwards.
+// asMounted rewrites the two pointers of each of p's working copies, a clone's gitdir record and
+// the copy's own .git, to the paths the pod's processes see under /legion, as an issue pod's disk
+// holds them, for every clone of p's disk. Git in this test's process can no longer use the
+// copies afterwards.
 func (p *fakePod) asMounted(t *testing.T) {
 	t.Helper()
-	records, err := filepath.Glob(filepath.Join(p.clone(), ".git", "worktrees", "*", "gitdir"))
+	records, err := filepath.Glob(filepath.Join(p.root, "legion", "repos", "github.com", "*", "*", ".git", "worktrees", "*", "gitdir"))
 	if err != nil || len(records) == 0 {
 		t.Fatalf("pod %s: no worktree record to rewrite (%v)", p.name, err)
 	}
@@ -237,13 +256,15 @@ func (p *fakePod) asMounted(t *testing.T) {
 
 // fakeProjectPods is the project's pods as the command reaches them through kubectl: a list, and
 // an exec that runs the command on this machine with every path under /legion moved to the pod's
-// own directory, as a kubectl exec into that pod would see it. execs counts the commands run in
-// each pod, by its name; after, where a test sets it, runs once each command in a pod has ended,
-// as an agent that still runs there would write while the run reads.
+// own directory, as a kubectl exec into that pod would see it, and the project's kept volumes.
+// execs counts the commands run in each pod, by its name; after, where a test sets it, runs once
+// each command in a pod has ended, as an agent that still runs there would write while the run
+// reads.
 type fakeProjectPods struct {
 	t     *testing.T
 	mu    sync.Mutex
 	pods  []*fakePod
+	kept  []keptVolume
 	asked []string
 	execs map[string]int
 	after func(pod string, argv []string)
@@ -268,9 +289,15 @@ func (f *fakeProjectPods) list(context.Context) ([]projectPod, error) {
 	defer f.mu.Unlock()
 	listed := make([]projectPod, 0, len(f.pods))
 	for _, p := range f.pods {
-		listed = append(listed, projectPod{name: p.name, issue: p.issue, phase: p.phase})
+		listed = append(listed, projectPod{name: p.name, issue: p.issue, phase: p.phase, claims: p.claims})
 	}
 	return listed, nil
+}
+
+func (f *fakeProjectPods) keptVolumes(context.Context) ([]keptVolume, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.kept), nil
 }
 
 func (f *fakeProjectPods) exec(ctx context.Context, pod string, stdin io.Reader, stdout io.Writer, argv ...string) error {
@@ -428,7 +455,7 @@ func TestProjectSaveWorkspacesPushesEachCopysUnpushedCommitsAndListsWhatItCannot
 		"    M README.md",
 		"    D docs/guide.md",
 		"  acme/widgets branch side at " + side + ": origin lacks it and no saved working copy holds it; not saved",
-		"saved 2 working copies to branches; not saved: 2 uncommitted changes in 1 working copy, 1 local branch; failed: 0",
+		"saved 2 working copies to branches; not saved: 2 uncommitted changes in 1 working copy, 1 ref or jj head; failed: 0",
 		"after the last pod was read, project WIDGETS is still under pause 7, which waits on no claim",
 		"",
 	}, "\n")
@@ -537,7 +564,7 @@ func TestProjectSaveWorkspacesReportsWhatItWithholds(t *testing.T) {
 		"pod legion-widgets-wid-4 (WID-4)",
 		"  acme/widgets wid-4 at " + mainHead + ": nothing origin lacks; no uncommitted change (a file that matches legion/WID-4 at " + pushed + ", which origin holds, counts as saved)",
 		"pod legion-widgets-wid-5 (WID-5): not read: the pod is Pending, not Running",
-		"saved 0 working copies to branches; not saved: 0 uncommitted changes in 0 working copies, 0 local branches; failed: 2",
+		"saved 0 working copies to branches; not saved: 0 uncommitted changes in 0 working copies, 0 refs or jj heads; failed: 2",
 		"after the last pod was read, project WIDGETS is still under pause 7, which waits on no claim",
 		"",
 	}, "\n")
@@ -785,24 +812,24 @@ func TestProjectSaveWorkspacesRefusesABundleHeaderOfAnotherShape(t *testing.T) {
 	t.Parallel()
 	one, two := strings.Repeat("1", 40), strings.Repeat("2", 40)
 	base := "-" + strings.Repeat("0", 40) + " the commit both heads build on\n"
-	heads := one + " refs/heads/save-0\n" + two + " refs/heads/save-1\n"
+	heads := one + " refs/save/0\n" + two + " refs/save/1\n"
 	for name, c := range map[string]struct{ header, refusal string }{
 		"a v2 bundle":                  {header: "# v2 git bundle\n" + base + heads + "\n"},
 		"a v3 bundle of sha1":          {header: "# v3 git bundle\n@object-format=sha1\n" + base + heads + "\n"},
-		"heads in another order":       {header: "# v2 git bundle\n" + two + " refs/heads/save-1\n" + one + " refs/heads/save-0\n\n"},
+		"heads in another order":       {header: "# v2 git bundle\n" + two + " refs/save/1\n" + one + " refs/save/0\n\n"},
 		"a long prerequisite subject":  {header: "# v2 git bundle\n-" + strings.Repeat("0", 40) + " " + strings.Repeat("s", 200<<10) + "\n" + heads + "\n"},
 		"another signature":            {header: "# v4 git bundle\n" + heads + "\n", refusal: `"# v4 git bundle"`},
 		"another object format":        {header: "# v3 git bundle\n@object-format=sha256\n" + heads + "\n", refusal: "sha256"},
 		"a filter":                     {header: "# v3 git bundle\n@filter=blob:none\n" + heads + "\n", refusal: `"@filter=blob:none"`},
 		"a capability in a v2 bundle":  {header: "# v2 git bundle\n@object-format=sha1\n" + heads + "\n", refusal: `"@object-format=sha1"`},
-		"a short object id":            {header: "# v2 git bundle\n" + one[:39] + " refs/heads/save-0\n" + two + " refs/heads/save-1\n\n", refusal: one[:39]},
-		"a ref of another name":        {header: "# v2 git bundle\n" + one + " refs/heads/main\n" + two + " refs/heads/save-1\n\n", refusal: "refs/heads/main"},
-		"a head at another commit":     {header: "# v2 git bundle\n" + two + " refs/heads/save-0\n" + two + " refs/heads/save-1\n\n", refusal: "refs/heads/save-0 at " + two},
-		"a head twice":                 {header: "# v2 git bundle\n" + heads + one + " refs/heads/save-0\n\n", refusal: "twice"},
-		"a head missing":               {header: "# v2 git bundle\n" + one + " refs/heads/save-0\n\n", refusal: "refs/heads/save-1"},
+		"a short object id":            {header: "# v2 git bundle\n" + one[:39] + " refs/save/0\n" + two + " refs/save/1\n\n", refusal: one[:39]},
+		"a ref of another name":        {header: "# v2 git bundle\n" + one + " refs/heads/main\n" + two + " refs/save/1\n\n", refusal: "refs/heads/main"},
+		"a head at another commit":     {header: "# v2 git bundle\n" + two + " refs/save/0\n" + two + " refs/save/1\n\n", refusal: "refs/save/0 at " + two},
+		"a head twice":                 {header: "# v2 git bundle\n" + heads + one + " refs/save/0\n\n", refusal: "twice"},
+		"a head missing":               {header: "# v2 git bundle\n" + one + " refs/save/0\n\n", refusal: "refs/save/1"},
 		"a prerequisite after a ref":   {header: "# v2 git bundle\n" + heads + base + "\n", refusal: "-" + strings.Repeat("0", 40)},
 		"a header with no blank line":  {header: "# v2 git bundle\n" + heads, refusal: "ends"},
-		"a ref line longer than a ref": {header: "# v2 git bundle\n" + one + " refs/heads/save-0" + strings.Repeat("x", 200<<10) + "\n" + two + " refs/heads/save-1\n\n", refusal: "longer"},
+		"a ref line longer than a ref": {header: "# v2 git bundle\n" + one + " refs/save/0" + strings.Repeat("x", 200<<10) + "\n" + two + " refs/save/1\n\n", refusal: "longer"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -907,20 +934,20 @@ func TestProjectSaveWorkspacesCountsACopyWithAPathItCouldNotCompareAsNotRead(t *
 	head := strings.Repeat("a", 40)
 	pods := []podSave{{
 		pod: projectPod{name: "legion-widgets-wid-1", issue: "WID-1", phase: "Running"},
-		copies: []copySave{
+		clones: []cloneSave{{repo: widgets, copies: []copySave{
 			{repo: widgets, name: "wid-1", head: head, changes: []fileChange{{status: 'A', path: "added.txt"}, {status: 'U', path: "both.txt"}}},
 			{repo: widgets, name: "wid-1.impl", part: "impl", head: head, changes: []fileChange{
 				{status: 'M', path: "README.md"},
 				{status: '?', path: "vendor/lib", reason: "a submodule, which the run does not read"},
 				{status: '?', path: "odd\x1bname", reason: "its directory could not be read: \a"},
 			}},
-		},
+		}}},
 	}}
 	project := savedProject{key: "WIDGETS", paused: &api.PausedView{ID: 7, Since: time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC),
 		By: api.PauseActorView{Kind: "operator"}, Reason: "the cutover"}}
 
 	var out strings.Builder
-	code := printSaveReport(&out, project, saveDate, pods)
+	code := printSaveReport(&out, project, saveDate, pods, keptRead{})
 	report := strings.Join([]string{
 		"project WIDGETS: paused: pause 7 since 2026-12-14T09:00:00Z by the operator: the cutover; waits on no claim",
 		"1 issue pod; each commit origin lacks goes to legion/<KEY>.cutover-" + saveDate,
@@ -932,7 +959,7 @@ func TestProjectSaveWorkspacesCountsACopyWithAPathItCouldNotCompareAsNotRead(t *
 		"    M README.md",
 		"    ? vendor/lib: a submodule, which the run does not read",
 		`    ? odd\x1bname: its directory could not be read: \a`,
-		"saved 0 working copies to branches; not saved: 5 uncommitted changes in 2 working copies, 0 local branches; failed: 1",
+		"saved 0 working copies to branches; not saved: 5 uncommitted changes in 2 working copies, 0 refs or jj heads; failed: 1",
 		"",
 	}, "\n")
 	if code != 1 || out.String() != report {

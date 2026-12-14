@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha1"
 	"crypto/sha256"
@@ -21,6 +22,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"google.golang.org/protobuf/encoding/protowire"
 
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim" // main_test.go's `claim` helper holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -40,24 +43,35 @@ import (
 // only the objects `git index-pack --strict` checked as they entered it, as "Carrying unpushed
 // work out of an issue's pod" in docs/kubernetes.md says.
 
-// projectPods is how a run reaches the project's pods: the list of them, and a command run in a
-// pod's roles container, with stdin when it is not nil.
+// projectPods is how a run reaches the project's pods: the list of them, a command run in a pod's
+// roles container, with stdin when it is not nil, and the project's kept volumes.
 type projectPods interface {
 	list(ctx context.Context) ([]projectPod, error)
 	exec(ctx context.Context, pod string, stdin io.Reader, stdout io.Writer, argv ...string) error
+	keptVolumes(ctx context.Context) ([]keptVolume, error)
 }
 
 // projectPod is one pod that carries the project's label: its name, the issue it holds ("" for a
-// pod that holds none, such as the controller's), and its phase.
+// pod that holds none, such as the controller's), its phase, and each claim it mounts.
 type projectPod struct {
 	name, issue, phase string
+	claims             []string
+}
+
+// keptVolume is the claim of an issue's kept volume (a microVM pod's under keep_volume), by its
+// name and its issue label, which outlives the issue's pods: work on it that no running pod mounts
+// is on no disk the run reads.
+type keptVolume struct {
+	name, issue string
 }
 
 // The labels the daemon puts on each pod of a project (internal/runtime/sandbox's labelProject and
-// labelIssue), and the container whose disk is mounted at sandbox.TreeRoot.
+// labelIssue) and on a kept volume's claim (its labelVolume, volumeKept), and the container whose
+// disk is mounted at sandbox.TreeRoot.
 const (
 	podProjectLabel = "legion.dev/project"
 	podIssueLabel   = "legion.dev/issue"
+	keptVolumeLabel = "legion.dev/volume=kept"
 	podContainer    = "roles"
 )
 
@@ -74,32 +88,72 @@ func (k kubectlPods) args(args ...string) []string {
 	return slices.Concat(base, []string{"--namespace", k.namespace}, args)
 }
 
-func (k kubectlPods) list(ctx context.Context) ([]projectPod, error) {
+// get is `kubectl get <kind>` of the objects the selector names, decoded into into.
+func (k kubectlPods) get(ctx context.Context, kind, selector string, into any) error {
 	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, "kubectl", k.args("get", "pods", "--selector", podProjectLabel+"="+k.project, "--output", "json")...)
+	cmd := exec.CommandContext(ctx, "kubectl", k.args("get", kind, "--selector", selector, "--output", "json")...)
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("kubectl get pods: %w: %s", err, strings.TrimSpace(stderr.String()))
+		return fmt.Errorf("kubectl get %s: %w: %s", kind, err, strings.TrimSpace(stderr.String()))
 	}
+	if err := json.Unmarshal(stdout.Bytes(), into); err != nil {
+		return fmt.Errorf("read kubectl's list of %s: %w", kind, err)
+	}
+	return nil
+}
+
+func (k kubectlPods) list(ctx context.Context) ([]projectPod, error) {
 	var listed struct {
 		Items []struct {
 			Metadata struct {
 				Name   string            `json:"name"`
 				Labels map[string]string `json:"labels"`
 			} `json:"metadata"`
+			Spec struct {
+				Volumes []struct {
+					PersistentVolumeClaim *struct {
+						ClaimName string `json:"claimName"`
+					} `json:"persistentVolumeClaim"`
+				} `json:"volumes"`
+			} `json:"spec"`
 			Status struct {
 				Phase string `json:"phase"`
 			} `json:"status"`
 		} `json:"items"`
 	}
-	if err := json.Unmarshal(stdout.Bytes(), &listed); err != nil {
-		return nil, fmt.Errorf("read kubectl's list of pods: %w", err)
+	if err := k.get(ctx, "pods", podProjectLabel+"="+k.project, &listed); err != nil {
+		return nil, err
 	}
 	pods := make([]projectPod, 0, len(listed.Items))
 	for _, item := range listed.Items {
-		pods = append(pods, projectPod{name: item.Metadata.Name, issue: item.Metadata.Labels[podIssueLabel], phase: item.Status.Phase})
+		pod := projectPod{name: item.Metadata.Name, issue: item.Metadata.Labels[podIssueLabel], phase: item.Status.Phase}
+		for _, volume := range item.Spec.Volumes {
+			if volume.PersistentVolumeClaim != nil {
+				pod.claims = append(pod.claims, volume.PersistentVolumeClaim.ClaimName)
+			}
+		}
+		pods = append(pods, pod)
 	}
 	return pods, nil
+}
+
+func (k kubectlPods) keptVolumes(ctx context.Context) ([]keptVolume, error) {
+	var listed struct {
+		Items []struct {
+			Metadata struct {
+				Name   string            `json:"name"`
+				Labels map[string]string `json:"labels"`
+			} `json:"metadata"`
+		} `json:"items"`
+	}
+	if err := k.get(ctx, "persistentvolumeclaims", podProjectLabel+"="+k.project+","+keptVolumeLabel, &listed); err != nil {
+		return nil, err
+	}
+	volumes := make([]keptVolume, 0, len(listed.Items))
+	for _, item := range listed.Items {
+		volumes = append(volumes, keptVolume{name: item.Metadata.Name, issue: item.Metadata.Labels[podIssueLabel]})
+	}
+	return volumes, nil
 }
 
 func (k kubectlPods) exec(ctx context.Context, pod string, stdin io.Reader, stdout io.Writer, argv ...string) error {
@@ -191,12 +245,17 @@ def openroot(root):
 `
 
 // podListingScript writes to stdout a tar of the small files that say what the pod's disk holds,
-// its root the first argument: each clone's packed refs and refs, the HEAD, gitdir and index of
-// each of its git worktrees, and the .git of each working copy. A link where the layout has a
-// directory fails it, and a file it would list that is no regular file is left out, as find -type
-// f leaves it out. Any other error, a file larger than its second argument, and a file that
-// changed size while it was read fail it too, so a listing that ends with exit 0 is a whole one.
-const podListingScript = podScriptPrelude + `import tarfile
+// its root the first argument. Of each clone: its HEAD, packed refs and refs, refs/stash's reflog,
+// the HEAD, gitdir, index and own refs of each of its git worktrees, and of jj's repository the
+// kinds of its operation stores, the heads of its operation log and, for each head, the operation
+// and the view it names (the protobuf field 1 of an operation, its view id), from which the run
+// reads jj's visible heads. Of each directory at workspaces/<owner>/<name>/<dir>: its .git where
+// that is a file, its .jj/repo pointer, and a directory entry for a .git or a .jj of any other
+// kind, which says only that it is there. A link where the layout has a directory fails it, and a
+// file it would list that is no regular file is left out, as find -type f leaves it out. Any other
+// error, a file larger than its second argument, and a file that changed size while it was read
+// fail it too, so a listing that ends with exit 0 is a whole one.
+const podListingScript = podScriptPrelude + `import io, tarfile
 
 LIMIT = int(sys.argv[2])
 
@@ -206,24 +265,37 @@ def names(fd, path):
     except OSError as err:
         fail("%s: %s" % (shown(path), why(err)))
 
-def member(out, fd, name, path):
+def member(out, fd, name, path, keep=False):
     try:
         if not stat.S_ISREG(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
-            return
+            return None
         file = os.open(name, FLAGS, dir_fd=fd)
     except FileNotFoundError:
-        return
+        return None
     except OSError as err:
         fail("%s: %s" % (shown(path), why(err)))
     try:
         info = os.fstat(file)
         if not stat.S_ISREG(info.st_mode):
-            return
+            return None
         if info.st_size > LIMIT:
             fail("%s is %d bytes, more than the %d this run reads of a file" % (shown(path), info.st_size, LIMIT))
         entry = tarfile.TarInfo(path)
         entry.size = info.st_size
         try:
+            if keep:
+                parts, held = [], 0
+                while held <= info.st_size:
+                    part = os.read(file, info.st_size + 1 - held)
+                    if not part:
+                        break
+                    parts.append(part)
+                    held += len(part)
+                if held != info.st_size:
+                    fail("%s changed size while it was read" % shown(path))
+                data = b"".join(parts)
+                out.addfile(entry, io.BytesIO(data))
+                return data
             out.addfile(entry, os.fdopen(file, "rb", buffering=0, closefd=False))
             grew = os.read(file, 1)
         except OSError as err:
@@ -232,6 +304,12 @@ def member(out, fd, name, path):
             fail("%s changed size while it was read" % shown(path))
     finally:
         os.close(file)
+    return None
+
+def marker(out, path):
+    entry = tarfile.TarInfo(path)
+    entry.type = tarfile.DIRTYPE
+    out.addfile(entry)
 
 def refs(out, fd, path):
     for name in names(fd, path):
@@ -260,36 +338,122 @@ def below(fd, path, depth, found):
             below(child, path + "/" + name, depth - 1, found)
             os.close(child)
 
+def directory(fd, name, path, read):
+    sub = opendir(fd, name, path)
+    if sub is not None:
+        read(sub, path)
+        os.close(sub)
+
 def worktree(out, fd, path):
     for name in ("HEAD", "gitdir", "index"):
         member(out, fd, name, path + "/" + name)
+    directory(fd, "refs", path + "/refs", lambda sub, at: refs(out, sub, at))
+
+def git(out, fd, path):
+    for name in ("HEAD", "packed-refs"):
+        member(out, fd, name, path + "/" + name)
+    directory(fd, "refs", path + "/refs", lambda sub, at: refs(out, sub, at))
+    directory(fd, "logs", path + "/logs", lambda logs, at: directory(logs, "refs", at + "/refs",
+        lambda sub, at: member(out, sub, "stash", at + "/stash")))
+    directory(fd, "worktrees", path + "/worktrees",
+        lambda sub, at: below(sub, at, 1, lambda record, where: worktree(out, record, where)))
+
+def varint(data, at):
+    value, shift = 0, 0
+    while at < len(data) and shift < 64:
+        byte = data[at]
+        at += 1
+        value |= (byte & 0x7f) << shift
+        shift += 7
+        if byte < 0x80:
+            return value, at
+    return None, at
+
+def viewid(operation):
+    at = 0
+    while at < len(operation):
+        key, at = varint(operation, at)
+        if key is None:
+            return None
+        wire = key & 7
+        if wire == 0:
+            value, at = varint(operation, at)
+            if value is None:
+                return None
+        elif wire == 1:
+            at += 8
+        elif wire == 5:
+            at += 4
+        elif wire == 2:
+            size, at = varint(operation, at)
+            if size is None or at + size > len(operation):
+                return None
+            if key >> 3 == 1:
+                return operation[at:at + size]
+            at += size
+        else:
+            return None
+    return None
+
+def hexname(name):
+    return 0 < len(name) <= 256 and all(c in "0123456789abcdef" for c in name)
+
+def view(out, fd, path):
+    opened = []
+    def sub(parent, name):
+        child = None if parent is None else opendir(parent[0], name, parent[1] + "/" + name)
+        if child is None:
+            return None
+        opened.append(child)
+        return child, parent[1] + "/" + name
+    stores = {kind: sub((fd, path), kind) for kind in ("op_heads", "op_store")}
+    for store in stores.values():
+        if store is not None:
+            member(out, store[0], "type", store[1] + "/type")
+    heads, operations, views = sub(stores["op_heads"], "heads"), sub(stores["op_store"], "operations"), sub(stores["op_store"], "views")
+    listed = set()
+    for name in [] if heads is None else names(*heads):
+        if not hexname(name):
+            continue
+        member(out, heads[0], name, heads[1] + "/" + name)
+        operation = None if operations is None else member(out, operations[0], name, operations[1] + "/" + name, keep=True)
+        named = None if operation is None else viewid(operation)
+        if named and views is not None and named.hex() not in listed:
+            listed.add(named.hex())
+            member(out, views[0], named.hex(), views[1] + "/" + named.hex())
+    for child in opened:
+        os.close(child)
 
 def clone(out, fd, path):
-    git = opendir(fd, ".git", path + "/.git")
-    if git is None:
-        return
-    path += "/.git"
-    member(out, git, "packed-refs", path + "/packed-refs")
-    sub = opendir(git, "refs", path + "/refs")
-    if sub is not None:
-        refs(out, sub, path + "/refs")
-        os.close(sub)
-    sub = opendir(git, "worktrees", path + "/worktrees")
-    if sub is not None:
-        below(sub, path + "/worktrees", 1, lambda record, at: worktree(out, record, at))
-        os.close(sub)
-    os.close(git)
+    directory(fd, ".git", path + "/.git", lambda sub, at: git(out, sub, at))
+    jj = opendir(fd, ".jj", path + "/.jj")
+    if jj is not None:
+        marker(out, path + "/.jj")
+        directory(jj, "repo", path + "/.jj/repo", lambda repo, at: view(out, repo, at))
+        os.close(jj)
+
+def workcopy(out, fd, path):
+    for name in (".git", ".jj"):
+        at = path + "/" + name
+        try:
+            mode = os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
+        except FileNotFoundError:
+            continue
+        except OSError as err:
+            fail("%s: %s" % (shown(at), why(err)))
+        if name == ".git" and stat.S_ISREG(mode):
+            member(out, fd, name, at)
+            continue
+        marker(out, at)
+        if name == ".jj" and stat.S_ISDIR(mode):
+            directory(fd, name, at, lambda sub, where: member(out, sub, "repo", where + "/repo"))
 
 def main():
     root = openroot(os.fsencode(sys.argv[1]))
     out = tarfile.open(fileobj=sys.stdout.buffer, mode="w|", format=tarfile.PAX_FORMAT)
-    repos = opendir(root, "repos", "repos")
-    hosted = None if repos is None else opendir(repos, "github.com", "repos/github.com")
-    if hosted is not None:
-        below(hosted, "repos/github.com", 2, lambda fd, path: clone(out, fd, path))
-    workspaces = opendir(root, "workspaces", "workspaces")
-    if workspaces is not None:
-        below(workspaces, "workspaces", 3, lambda fd, path: member(out, fd, ".git", path + "/.git"))
+    directory(root, "repos", "repos", lambda repos, at: directory(repos, "github.com", at + "/github.com",
+        lambda hosted, where: below(hosted, where, 2, lambda fd, path: clone(out, fd, path))))
+    directory(root, "workspaces", "workspaces", lambda workspaces, at: below(workspaces, at, 3, lambda fd, path: workcopy(out, fd, path)))
     out.close()
     sys.stdout.buffer.flush()
 
@@ -305,10 +469,12 @@ if [ "$(pwd -P)" != "$objects" ]; then echo "$objects is reached through a symbo
 exec tar --hard-dereference --exclude=./info -cf - .
 `
 
-// saveBundleScript makes a bundle of the commits a pod holds and origin lacks, in a container with
+// saveBundleScript makes a bundle of the objects a pod holds and origin lacks, in a container with
 // no network and no credential: its arguments are the directory it reads and writes, the bare
 // clone of origin (read-only), the tar of the pod's objects in that directory, the bundle to
-// write there, and each head to bundle. A head the objects lack fails the script.
+// write there, and each head to bundle. A head is put under refs/save/<n> rather than a branch,
+// since an annotated tag's object can be one and git keeps a branch for a commit alone. A head the
+// objects lack fails the script.
 const saveBundleScript = `set -eu
 work=$1 origin=$2 objects=$1/$3 bundle=$1/$4
 shift 4
@@ -320,10 +486,10 @@ tar -C "$repo/objects" -xf "$objects"
 printf '%s\n' "$origin/objects" > "$repo/objects/info/alternates"
 n=0
 for head do
-  git -C "$repo" update-ref "refs/heads/save-$n" "$head"
+  git -C "$repo" update-ref "refs/save/$n" "$head"
   n=$((n + 1))
 done
-git -C "$repo" bundle create "$bundle" --branches --not --alternate-refs
+git -C "$repo" bundle create "$bundle" --glob=refs/save --not --alternate-refs
 `
 
 // dockerContainer runs saveBundleScript in a container of image, dir mounted at /w and origin's
@@ -660,25 +826,46 @@ func readPodChanges(ctx context.Context, pods projectPods, pod, dir, commit stri
 }
 
 // podDisk is what the listing of a pod's disk holds: each clone by its repository, and each
-// working copy's directory, as the pod sees it, that holds a .git.
+// directory at workspaces/<owner>/<name>/<dir>, as the pod sees it, that holds a .git or a .jj.
 type podDisk struct {
 	clones map[ghrepo.Repository]*podClone
-	copies map[string]bool
+	copies map[string]copyMarks
 }
 
-// podClone is one clone of a pod's disk: its refs, the packed ones under the loose ones, and its
-// git worktrees by id.
+// copyMarks is what the listing read of a directory that holds a .git or a .jj: whether its .git
+// is there, and as a file (a git worktree's pointer); whether its .jj is there; and the content of
+// its .jj/repo where that is a file, jj's pointer to the repository the workspace belongs to.
+type copyMarks struct {
+	git, gitFile, jj bool
+	jjRepo           string
+}
+
+// podClone is one clone of a pod's disk: the content of its HEAD; its refs, the packed ones under
+// the loose ones; the commit of each entry of refs/stash's reflog, oldest first, where `git stash`
+// keeps stash@{1} and older; its git worktrees by id; and jj's repository where it has a .jj.
 type podClone struct {
 	repo      ghrepo.Repository
+	head      string
 	refs      map[string]string
+	stash     []string
 	worktrees map[string]*worktreeRecord
+	jj        *jjRepository
 }
 
-// worktreeRecord is one git worktree of a clone: the HEAD and the gitdir its directory holds, and
-// the entries of its index.
+// worktreeRecord is one git worktree of a clone: the HEAD and the gitdir its directory holds, the
+// refs of its own (refs/bisect, refs/worktree and the like), and the entries of its index.
 type worktreeRecord struct {
 	head, gitdir string
+	refs         map[string]string
 	index        []indexEntry
+}
+
+// jjRepository is what the listing holds of a clone's .jj/repo: the kinds its two operation stores
+// write, the heads of its operation log, and each operation and view the listing read by its id.
+type jjRepository struct {
+	opHeadsKind, opStoreKind string
+	heads                    []string
+	operations, views        map[string][]byte
 }
 
 // indexEntry is one entry of a git index: its path, mode, object and stage, and its intent-to-add
@@ -854,8 +1041,11 @@ func (c *podClone) objectSize() int {
 	return sha1.Size
 }
 
-// listingMember is the shape of each file the listing can hold, below the pod's tree root.
-var listingMember = regexp.MustCompile(`^(?:repos/github\.com/([^/]+)/([^/]+)/\.git/(packed-refs|refs/.+|worktrees/([^/]+)/(HEAD|gitdir|index))|workspaces/([^/]+)/([^/]+)/([^/]+)/\.git)$`)
+// listingMember is the shape of each entry the listing can hold, below the pod's tree root: of a
+// clone (owner, name), a file of its .git (the file; a worktree's id and its file), the .jj
+// directory, or a file of jj's repository; of a working copy (owner, name, directory), its .git,
+// its .jj or its .jj/repo.
+var listingMember = regexp.MustCompile(`^(?:repos/github\.com/([^/]+)/([^/]+)/(?:\.git/(HEAD|packed-refs|refs/.+|logs/refs/stash|worktrees/([^/]+)/(HEAD|gitdir|index|refs/.+))|(\.jj)|\.jj/repo/(op_heads/type|op_store/type|op_heads/heads/[0-9a-f]+|op_store/operations/[0-9a-f]+|op_store/views/[0-9a-f]+))|workspaces/([^/]+)/([^/]+)/([^/]+)/(\.git|\.jj|\.jj/repo))$`)
 
 // objectID is the shape of a commit id, of either of git's object formats.
 var objectID = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
@@ -898,9 +1088,10 @@ func listPodDisk(ctx context.Context, pods projectPods, pod string) (podDisk, er
 }
 
 // readPodDisk reads the tar podListingScript wrote. A worktree's index is read once the clone's
-// refs say how long its object ids are.
+// refs say how long its object ids are. Each entry is a regular file but the directory entries the
+// listing writes for a clone's .jj and a working copy's .git or .jj of another kind than a file.
 func readPodDisk(listing io.Reader) (podDisk, error) {
-	disk := podDisk{clones: map[ghrepo.Repository]*podClone{}, copies: map[string]bool{}}
+	disk := podDisk{clones: map[ghrepo.Repository]*podClone{}, copies: map[string]copyMarks{}}
 	packed := map[ghrepo.Repository][]byte{}
 	type indexFile struct {
 		clone  *podClone
@@ -917,8 +1108,13 @@ func readPodDisk(listing io.Reader) (podDisk, error) {
 		if err != nil {
 			return podDisk{}, err
 		}
-		parts := listingMember.FindStringSubmatch(header.Name)
-		if parts == nil || header.Typeflag != tar.TypeReg {
+		name, marker := header.Name, header.Typeflag == tar.TypeDir
+		if marker {
+			name = strings.TrimSuffix(name, "/")
+		}
+		parts := listingMember.FindStringSubmatch(name)
+		markable := parts != nil && (parts[6] != "" || parts[11] == ".git" || parts[11] == ".jj")
+		if parts == nil || (marker && !markable) || (!marker && (header.Typeflag != tar.TypeReg || parts[6] != "")) {
 			return podDisk{}, fmt.Errorf("the listing holds %q, which is no file it lists", header.Name)
 		}
 		if header.Size > listingFileLimit {
@@ -928,10 +1124,18 @@ func readPodDisk(listing io.Reader) (podDisk, error) {
 		if err != nil {
 			return podDisk{}, err
 		}
-		if parts[6] != "" {
-			if _, err := ghrepo.Parse("working copy repository", parts[6]+"/"+parts[7]); err == nil {
-				disk.copies[filepath.Join(workspace.WorkspaceRoot(sandbox.TreeRoot), parts[6], parts[7], parts[8])] = true
+		if parts[8] != "" {
+			dir := filepath.Join(workspace.WorkspaceRoot(sandbox.TreeRoot), parts[8], parts[9], parts[10])
+			marks := disk.copies[dir]
+			switch parts[11] {
+			case ".git":
+				marks.git, marks.gitFile = true, !marker
+			case ".jj":
+				marks.jj = true
+			default:
+				marks.jj, marks.jjRepo = true, string(content)
 			}
+			disk.copies[dir] = marks
 			continue
 		}
 		repo, err := ghrepo.Parse("clone repository", parts[1]+"/"+parts[2])
@@ -943,25 +1147,36 @@ func readPodDisk(listing io.Reader) (podDisk, error) {
 			clone = &podClone{repo: repo, refs: map[string]string{}, worktrees: map[string]*worktreeRecord{}}
 			disk.clones[repo] = clone
 		}
+		value := strings.TrimSpace(string(content))
 		switch {
+		case parts[6] != "" || parts[7] != "":
+			readJJFile(clone, parts[7], content)
+		case parts[3] == "HEAD":
+			clone.head = value
 		case parts[3] == "packed-refs":
 			packed[repo] = content
+		case parts[3] == "logs/refs/stash":
+			clone.stash = reflogCommits(content)
 		case parts[4] != "":
 			record := clone.worktrees[parts[4]]
 			if record == nil {
-				record = &worktreeRecord{}
+				record = &worktreeRecord{refs: map[string]string{}}
 				clone.worktrees[parts[4]] = record
 			}
 			switch parts[5] {
 			case "HEAD":
-				record.head = strings.TrimSpace(string(content))
+				record.head = value
 			case "gitdir":
-				record.gitdir = strings.TrimSpace(string(content))
-			default:
+				record.gitdir = value
+			case "index":
 				indexes = append(indexes, indexFile{clone: clone, record: record, data: content})
+			default:
+				if objectID.MatchString(value) {
+					record.refs[parts[5]] = value
+				}
 			}
 		default:
-			if value := strings.TrimSpace(string(content)); objectID.MatchString(value) {
+			if objectID.MatchString(value) {
 				clone.refs[parts[3]] = value
 			}
 		}
@@ -986,6 +1201,218 @@ func readPodDisk(listing io.Reader) (podDisk, error) {
 	return disk, nil
 }
 
+// readJJFile records one entry of the listing below a clone's .jj: the .jj directory itself where
+// file is "", else a file of .jj/repo by its path there.
+func readJJFile(clone *podClone, file string, content []byte) {
+	if clone.jj == nil {
+		clone.jj = &jjRepository{operations: map[string][]byte{}, views: map[string][]byte{}}
+	}
+	j := clone.jj
+	dir, id := filepath.Split(file)
+	switch {
+	case file == "op_heads/type":
+		j.opHeadsKind = strings.TrimSpace(string(content))
+	case file == "op_store/type":
+		j.opStoreKind = strings.TrimSpace(string(content))
+	case dir == "op_heads/heads/":
+		j.heads = append(j.heads, id)
+	case dir == "op_store/operations/":
+		j.operations[id] = content
+	case dir == "op_store/views/":
+		j.views[id] = content
+	}
+}
+
+// reflogCommits is the commit each line of a reflog moved its ref to, in the reflog's order,
+// oldest first: the second field of `<old> <new> <identity> <time> <zone>\t<message>`.
+func reflogCommits(log []byte) []string {
+	var commits []string
+	for line := range strings.SplitSeq(string(log), "\n") {
+		fields := strings.Fields(strings.SplitN(line, "\t", 2)[0])
+		if len(fields) > 1 && objectID.MatchString(fields[1]) && strings.Trim(fields[1], "0") != "" {
+			commits = append(commits, fields[1])
+		}
+	}
+	return commits
+}
+
+// The kinds of jj's two operation stores, as their type files name them, which jjHeads reads.
+const (
+	jjOpHeadsKind = "simple_op_heads_store"
+	jjOpStoreKind = "simple_op_store"
+)
+
+// jjHeads is each commit jj shows as a visible head: the head_ids (field 1) of the view each head
+// of jj's operation log names (an operation's field 1), as jj 0.46's op_store.proto has them, for
+// each head the log has, since jj merges divergent heads when it next loads them. A visible head
+// can be a working copy's commit, a bookmark's, a side head no working copy or bookmark reaches,
+// or a commit a fetch left visible; a commit jj hid is none, though refs/jj/keep holds it in git.
+// A head that is a workspace's working-copy commit (the view's wc_commit_ids, field 8) is named
+// for that workspace, since its change is also the copy's edits the report lists. A clone with no
+// .jj has no head; one that holds refs/jj/* has had one, and jj's view of its commits is gone, so
+// that is an error, as is a view that cannot be read.
+func (c *podClone) jjHeads() ([]tip, error) {
+	j := c.jj
+	if j == nil {
+		for ref := range c.refs {
+			if strings.HasPrefix(ref, "refs/jj/") {
+				return nil, fmt.Errorf("it holds jj's ref %s and no .jj, so jj's view of its commits cannot be read", terminalText(ref))
+			}
+		}
+		return nil, nil
+	}
+	if j.opHeadsKind != jjOpHeadsKind || j.opStoreKind != jjOpStoreKind {
+		return nil, fmt.Errorf("its jj operation stores are of the kinds %q and %q, and the run reads %s and %s alone", j.opHeadsKind, j.opStoreKind, jjOpHeadsKind, jjOpStoreKind)
+	}
+	if len(j.heads) == 0 {
+		return nil, errors.New("jj's operation log names no head")
+	}
+	var heads []tip
+	for _, op := range j.heads {
+		operation, ok := j.operations[op]
+		if !ok {
+			return nil, fmt.Errorf("jj's operation %s, a head of its operation log, is not there", op)
+		}
+		named, err := protoBytes(operation, 1)
+		if err != nil || len(named) != 1 || len(named[0]) == 0 {
+			return nil, fmt.Errorf("jj's operation %s names no one view (%v)", op, err)
+		}
+		view, ok := j.views[hex.EncodeToString(named[0])]
+		if !ok {
+			return nil, fmt.Errorf("jj's view %x, which its operation %s names, is not there", named[0], op)
+		}
+		ids, err := protoBytes(view, 1)
+		if err != nil {
+			return nil, fmt.Errorf("jj's view %x cannot be read: %w", named[0], err)
+		}
+		workspaces, err := jjWorkingCopies(view)
+		if err != nil {
+			return nil, fmt.Errorf("jj's view %x cannot be read: %w", named[0], err)
+		}
+		for _, id := range ids {
+			commit := hex.EncodeToString(id)
+			if !objectID.MatchString(commit) {
+				return nil, fmt.Errorf("jj's view %x names a head of %d bytes, which is no commit id", named[0], len(id))
+			}
+			if strings.Trim(commit, "0") == "" || slices.ContainsFunc(heads, func(t tip) bool { return t.commit == commit }) {
+				continue
+			}
+			name := "jj head"
+			if owner, ok := workspaces[commit]; ok {
+				name = "jj working copy of workspace " + owner
+			}
+			heads = append(heads, tip{name: name, commit: commit})
+		}
+	}
+	return heads, nil
+}
+
+// jjWorkingCopies is the workspace of each working-copy commit a jj view names, by the commit: the
+// entries of its wc_commit_ids map (field 8), each a key (field 1) and a commit id (field 2).
+func jjWorkingCopies(view []byte) (map[string]string, error) {
+	entries, err := protoBytes(view, 8)
+	if err != nil {
+		return nil, err
+	}
+	workspaces := map[string]string{}
+	for _, entry := range entries {
+		keys, err := protoBytes(entry, 1)
+		if err != nil {
+			return nil, err
+		}
+		commits, err := protoBytes(entry, 2)
+		if err != nil {
+			return nil, err
+		}
+		if len(keys) == 1 && len(commits) == 1 {
+			workspaces[hex.EncodeToString(commits[0])] = string(keys[0])
+		}
+	}
+	return workspaces, nil
+}
+
+// protoBytes is each value of the length-delimited field number of the protobuf message msg, in
+// order, or why msg is no message.
+func protoBytes(msg []byte, number protowire.Number) ([][]byte, error) {
+	var values [][]byte
+	for len(msg) > 0 {
+		field, kind, n := protowire.ConsumeTag(msg)
+		if n < 0 {
+			return nil, protowire.ParseError(n)
+		}
+		msg = msg[n:]
+		if field == number && kind == protowire.BytesType {
+			value, n := protowire.ConsumeBytes(msg)
+			if n < 0 {
+				return nil, protowire.ParseError(n)
+			}
+			values = append(values, value)
+			msg = msg[n:]
+			continue
+		}
+		if n = protowire.ConsumeFieldValue(field, kind, msg); n < 0 {
+			return nil, protowire.ParseError(n)
+		}
+		msg = msg[n:]
+	}
+	return values, nil
+}
+
+// tip is a commit a clone's refs or jj's view name, by what the report calls it.
+type tip struct {
+	name, commit string
+}
+
+// tips is every commit the clone holds that a ref of it or jj names, but for what origin's own
+// refs and jj's keep refs name (refs/remotes/*, refs/jj/*): its own HEAD where that names a commit
+// rather than a ref; each ref, a branch, a tag, refs/stash, refs/notes/* or any other; each ref of
+// a git worktree's own; each entry of refs/stash's reflog; and each head jj shows (jjHeads). A
+// stash entry or a jj head whose commit an earlier tip names is that tip. The error is jjHeads',
+// with every other tip answered beside it.
+func (c *podClone) tips() ([]tip, error) {
+	var tips []tip
+	if objectID.MatchString(c.head) && strings.Trim(c.head, "0") != "" {
+		tips = append(tips, tip{name: "HEAD", commit: c.head})
+	}
+	for _, ref := range slices.Sorted(maps.Keys(c.refs)) {
+		if !strings.HasPrefix(ref, "refs/remotes/") && !strings.HasPrefix(ref, "refs/jj/") {
+			tips = append(tips, tip{name: refName(ref), commit: c.refs[ref]})
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(c.worktrees)) {
+		refs := c.worktrees[id].refs
+		for _, ref := range slices.Sorted(maps.Keys(refs)) {
+			tips = append(tips, tip{name: "worktree " + id + "'s ref " + ref, commit: refs[ref]})
+		}
+	}
+	named := func(commit string) bool {
+		return slices.ContainsFunc(tips, func(t tip) bool { return t.commit == commit })
+	}
+	for i, commit := range c.stash {
+		if !named(commit) {
+			tips = append(tips, tip{name: fmt.Sprintf("stash@{%d}", len(c.stash)-1-i), commit: commit})
+		}
+	}
+	heads, err := c.jjHeads()
+	for _, head := range heads {
+		if !named(head.commit) {
+			tips = append(tips, head)
+		}
+	}
+	return tips, err
+}
+
+// refName is what the report calls ref: a branch or a tag by its name, any other ref whole.
+func refName(ref string) string {
+	if name, ok := strings.CutPrefix(ref, "refs/heads/"); ok {
+		return "branch " + name
+	}
+	if name, ok := strings.CutPrefix(ref, "refs/tags/"); ok {
+		return "tag " + name
+	}
+	return "ref " + ref
+}
+
 // repositories is each repository the disk holds a clone of, in order.
 func (d podDisk) repositories() []ghrepo.Repository {
 	repos := make([]ghrepo.Repository, 0, len(d.clones))
@@ -996,26 +1423,54 @@ func (d podDisk) repositories() []ghrepo.Repository {
 	return repos
 }
 
+// unnamedCopies is each directory of the disk that holds a .git or a .jj and that no git worktree
+// of any clone on the disk names: a working copy whose record a role removed, a jj workspace no
+// git worktree was made for, or one of a repository the disk holds no clone of. The run cannot say
+// which commit such a copy stands on, or compare its files.
+func (d podDisk) unnamedCopies() []string {
+	named := map[string]bool{}
+	for _, clone := range d.clones {
+		for id := range clone.worktrees {
+			named[clone.recordDir(id)] = true
+		}
+	}
+	var unnamed []string
+	for _, dir := range slices.Sorted(maps.Keys(d.copies)) {
+		if !named[dir] {
+			unnamed = append(unnamed, dir)
+		}
+	}
+	return unnamed
+}
+
+// recordGitdir is the .git the record of the clone's git worktree id names, as the pod sees it.
+func (c *podClone) recordGitdir(id string) string {
+	gitdir := c.worktrees[id].gitdir
+	if !filepath.IsAbs(gitdir) {
+		gitdir = filepath.Join(workspace.CloneRoot(sandbox.TreeRoot), c.repo.Owner(), c.repo.Name(), ".git", "worktrees", id, gitdir)
+	}
+	return filepath.Clean(gitdir)
+}
+
+// recordDir is the working copy the record of the clone's git worktree id names.
+func (c *podClone) recordDir(id string) string {
+	return filepath.Dir(c.recordGitdir(id))
+}
+
 // workingCopies is each git worktree of the clone that is a working copy of issue, the issue's
 // own or a task's, at the place Location and TaskDir name, with the commit its HEAD names; and a
-// failed copySave for each worktree that is none, and for each working copy of the clone's
-// repository that no worktree names, since the run cannot say what either holds.
+// failed copySave for each worktree that is none, since the run cannot say what it holds. A copy
+// whose .jj names another repository than the clone's own fails too: jj's commits there are in no
+// view the run reads.
 func (c *podClone) workingCopies(disk podDisk, issue string) (copies, refused []copySave) {
 	own, err := workspace.Location(sandbox.TreeRoot, c.repo, issue)
 	if err != nil {
 		return nil, []copySave{{repo: c.repo, name: strings.ToLower(issue), err: err}}
 	}
-	named := map[string]bool{}
-	admin := filepath.Join(workspace.CloneRoot(sandbox.TreeRoot), c.repo.Owner(), c.repo.Name(), ".git", "worktrees")
 	for _, id := range slices.Sorted(maps.Keys(c.worktrees)) {
 		record := c.worktrees[id]
-		gitdir := record.gitdir
-		if !filepath.IsAbs(gitdir) {
-			gitdir = filepath.Join(admin, id, gitdir)
-		}
-		dir := filepath.Dir(filepath.Clean(gitdir))
-		named[dir] = true
-		head, err := c.head(record.head)
+		gitdir, dir := c.recordGitdir(id), c.recordDir(id)
+		head, err := c.commitOf(record.head)
 		part, ours := copyPart(own.Dir, issue, dir)
 		if !ours || filepath.Base(gitdir) != ".git" {
 			refused = append(refused, copySave{repo: c.repo, name: "worktree " + id, head: head,
@@ -1023,19 +1478,43 @@ func (c *podClone) workingCopies(disk podDisk, issue string) (copies, refused []
 			continue
 		}
 		copied := copySave{repo: c.repo, name: filepath.Base(dir), part: part, head: head, index: record.index, err: err, dir: dir}
-		if err == nil && head == "" {
+		switch marks := disk.copies[dir]; {
+		case err == nil && head == "":
 			copied.err = errors.New("its HEAD names no commit yet, so the run read none of its files")
+		case err == nil && marks.jj && !c.jjPointer(dir, marks.jjRepo):
+			copied.err = fmt.Errorf("its .jj/repo names %s, not the clone's own jj repository, so jj's commits there are in no view the run reads", terminalText(cmp.Or(marks.jjRepo, "nothing")))
 		}
 		copies = append(copies, copied)
 	}
-	for _, dir := range slices.Sorted(maps.Keys(disk.copies)) {
-		if filepath.Dir(dir) == filepath.Dir(own.Dir) && !named[dir] {
-			refused = append(refused, copySave{repo: c.repo, name: filepath.Base(dir),
-				err: errors.New("no git worktree of the clone names this working copy, so the run cannot say which commit it stands on")})
-		}
-	}
 	slices.SortFunc(copies, func(a, b copySave) int { return strings.Compare(a.name, b.name) })
 	return copies, refused
+}
+
+// jjPointer reports whether pointer, the .jj/repo of the jj workspace at dir, names the clone's own
+// jj repository as jj writes it: the absolute path, or `..`s then plain names below the workspace's
+// .jj. The listing opened every directory of that path below the disk's root without following a
+// link, so the path as written is the directory jj opens.
+func (c *podClone) jjPointer(dir, pointer string) bool {
+	want := filepath.Join(workspace.CloneRoot(sandbox.TreeRoot), c.repo.Owner(), c.repo.Name(), ".jj", "repo")
+	absolute := filepath.IsAbs(pointer)
+	names := strings.Split(pointer, "/")
+	if absolute {
+		names = names[1:]
+	}
+	climbing := !absolute
+	for _, name := range names {
+		switch {
+		case name == ".." && climbing:
+		case name == "" || name == "." || name == "..":
+			return false
+		default:
+			climbing = false
+		}
+	}
+	if absolute {
+		return pointer == want
+	}
+	return filepath.Join(dir, ".jj", pointer) == want
 }
 
 // copyPart is the task part of the working copy at dir, "" for the issue's own at issueDir, and
@@ -1052,10 +1531,10 @@ func copyPart(issueDir, issue, dir string) (string, bool) {
 	return part, err == nil && want == dir
 }
 
-// head is the commit a worktree's HEAD names: its id, the commit of the ref it names, or "" for a
-// HEAD that names none yet (jj writes refs/jj/root, or the root's id, while the working copy has
+// commitOf is the commit a worktree's HEAD names: its id, the commit of the ref it names, or "" for
+// a HEAD that names none yet (jj writes refs/jj/root, or the root's id, while the working copy has
 // no parent but the root).
-func (c *podClone) head(value string) (string, error) {
+func (c *podClone) commitOf(value string) (string, error) {
 	if ref, symbolic := strings.CutPrefix(value, "ref: "); symbolic {
 		return c.refs[ref], nil
 	}

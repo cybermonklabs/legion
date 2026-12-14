@@ -20,10 +20,11 @@ import (
 // launch, task and admission until resume lets the held work out through the wake pacing
 // (dispatch://INFRA-3759); set-p0-bound and clear-p0-bound change how many P0 issues may hold a
 // slot outside the admission cap while the daemon runs (dispatch://INFRA-5636); save-workspaces
-// pushes what only the paused project's issue pods hold before the project moves
-// (newProjectSaveWorkspacesCommand). The daemon acts on its own project, so none names one.
+// pushes the commits the paused project's issue pods hold and GitHub lacks before the project moves,
+// and lists what it did not save (newProjectSaveWorkspacesCommand). The daemon acts on its own
+// project, so none names one.
 func newProjectCommand(stdout, stderr io.Writer) *cobra.Command {
-	return group(&cobra.Command{Use: "project", Short: "pause or resume the daemon's project, change its P0 bound, or save its paused issue pods' work"},
+	return group(&cobra.Command{Use: "project", Short: "pause or resume the daemon's project, change its P0 bound, or save its paused issue pods' commits"},
 		projectCommand("pause", "pause the project: stop every role but the controller and hold their work", projectPause, stdout, stderr),
 		projectCommand("resume", "end the project's pause and let the held work out through the wake pacing", projectResume, stdout, stderr),
 		projectCommand("set-p0-bound", "set how many P0 issues may hold a slot outside the cap, or none, with no restart",

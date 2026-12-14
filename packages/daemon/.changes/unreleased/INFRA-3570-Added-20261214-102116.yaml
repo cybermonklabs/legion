@@ -1,17 +1,24 @@
 kind: Added
 body: >-
-  `legion project save-workspaces --work-dir <dir>` saves what only a paused project's issue pods
-  hold before the project moves to a fresh database or another release. For each working copy the
-  daemon gave an issue or one of its tasks, it pushes the commits that no branch, tag or pull
-  request head on GitHub holds to `legion/<KEY>.cutover-<YYYYMMDD>`, or `.<task>` after that for a
-  task's copy, creating that branch or moving it only by a fast-forward from a tip a run in the same
-  work directory pushed, since the name can also be a task's branch. It lists each edited tracked
-  file and each local branch it cannot save. It refuses a project that is not paused or whose pause
-  still waits on a role to stop, and fails a pod whose disk changed while it read it, or a run whose
-  pause did not hold until the last pod was read. It changes nothing in the pods: they run only
-  `sh`, `tar` and `python3 -I`, git reads a pod's raw objects only in a container of the worker
-  image with no network, and the work directory's clone stores them only once `git index-pack
-  --strict` has checked each.
+  `legion project save-workspaces --work-dir <dir>` saves the commits a paused project's issue pods
+  hold and GitHub lacks before the project moves to a fresh database or another release. For each
+  working copy the daemon gave an issue or one of its tasks, it pushes the commits under its HEAD
+  that no branch, tag or pull request head on GitHub holds to `legion/<KEY>.cutover-<YYYYMMDD>`, or
+  `.<task>` after that for a task's copy, creating that branch or moving it only by a fast-forward
+  from a tip a run in the same work directory pushed, since the name can also be a task's branch.
+  It pushes only to the repository the daemon's record of the issue names, by commit id, once the
+  leak guard a pod's own push passes has cleared the commits. It saves commits alone: it lists each
+  edited tracked file without saving it, and a new file jj has not snapshotted is neither saved nor
+  listed. It also lists each commit that a clone's HEAD, any ref but origin's and jj's own, a
+  stash, a git worktree's own ref or a head jj shows holds and origin lacks, and reports as not read
+  a clone of another repository, a clone whose origin or jj view it could not read, a directory
+  with a `.git` or `.jj` no git worktree names, and a kept volume no running pod mounts; each of
+  these exits 1. It refuses a project that is not paused or whose pause still waits on a role to
+  stop, and fails a pod whose disk changed while it read it, or a run whose pause did not hold
+  until the last pod was read. It changes nothing in the pods: they run only `sh`, `tar` and
+  `python3 -I`, git reads a pod's raw objects only in a container of the worker image with no
+  network, and the work directory's clone stores them only once `git index-pack --strict` has
+  checked each.
 time: 2026-12-14T10:21:16Z
 custom:
     Issue: INFRA-3570
