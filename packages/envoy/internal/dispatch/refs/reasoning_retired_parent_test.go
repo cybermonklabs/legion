@@ -53,7 +53,7 @@ func seedRetiredDocumentParent(t *testing.T, database *store.Store) (refKey, len
 	if err != nil {
 		t.Fatalf("begin the fixture: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	createReferenceProject(t, tx, "OPS")
 	createReferenceIssue(t, tx, "OPS-1", "OPS")
 	var document string
