@@ -1375,6 +1375,22 @@ static_binaries(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
+# Envoy stack commands the client and plugin tests start from the leg's prepared directory.
+# Declaring this bundle in those tests' data makes their keys depend on the executable bytes.
+static_binaries(
+    name = "envoy_stack_binaries",
+    binaries = {
+        "//packages/envoy/cmd/listener": "listener",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets": "fixturebuckets",
+        "//packages/envoy/internal/testnats/cmd/natsd": "natsd",
+    },
+    visibility = [
+        "//packages/claude-envoy:__pkg__",
+        "//packages/envoy-client:__pkg__",
+        "//packages/pi-envoy:__pkg__",
+    ],
+)
+
 # The files of this package the Bun targets of other packages read, one filegroup for each
 # package whose targets read them, named in those targets' data. Those of packages/envoy/scripts
 # are in that package's own filegroups.

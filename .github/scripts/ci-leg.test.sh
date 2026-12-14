@@ -29,17 +29,15 @@
 #   - prepare's publication of @bun_checkout; its `go mod download` in tools for a part under
 #     //tools and for no other; its list of the part's Go tests, a go_test and a wrapper whose data
 #     holds a ci-inner go_test, never a shell harness or the inner; its second Postgres, started
-#     where a test of the part inherits DISPATCH_PG_STAT_DATABASE_URL and not otherwise, refused
-#     when a setting is not the one asked for, and added to the service step's services; its smoke
+#     where a test uses it and also by every arm64 service step so the identity is stable;
+#     a wrong service setting is refused;
 #     images, built where a test of the part inherits ENVOY_SMOKE_IMAGE or
 #     ENVOY_SMOKE_HELD_PORT_IMAGE and not otherwise, the held-port image on the listener image, a
 #     failed build refused by name, and each variable passed to the ordinary run; natsd,
-#     fixturebuckets and the listener, built once where a test of the part inherits
-#     LEGION_ENVOY_STACK_BIN and not otherwise, a failed build refused by name, and the directory exported to the ordinary run,
-#     never written to runtime.bazelrc; gh_read_test's
+#     fixturebuckets and the listener, built through Bazel where a test inherits
+#     LEGION_ENVOY_STACK_BIN, and exported to the ordinary run; gh_read_test's
 #     real Runner.Worker case, run where the part holds that target and not otherwise, a failure
-#     refused by name; the PostgreSQL 18 client, installed where the part holds api_group2_test and
-#     not otherwise, a failed install refused by name; HEAD's history, fetched once, with origin/main
+#     refused by name; HEAD's history, fetched once, with origin/main
 #     left alone, where a target of the part links the contract order or the part holds the worker
 #     image's target, and not otherwise, a failed fetch refused by name; the contract-order stamp,
 #     where a target of the part links it and not otherwise, its two options in the frozen
@@ -50,7 +48,7 @@
 # $TMPDIR (mktemp -d honours it): ci-leg.sh and the three scripts it runs (leg-evidence.sh,
 # edited-migrations-base.sh and the fetch-depth-if-shallow.sh that one runs) beside a ci.yaml,
 # ci-images.yaml and ci-tools.yaml of fixed text, a tools directory and a packages/envoy directory;
-# gh-read.test.sh and install-postgresql-client.sh there are stand-ins too.
+# gh-read.test.sh there is a stand-in too.
 # The stand-in answers `bazel-cache verdict` with the real reader when the harness has one: the
 # harness_test target passes the built //tools/bazelci/cmd/bazel-cache in CI_LEG_TEST_BAZEL_CACHE,
 # so under Bazel the FLAKY control is the real reader's judgment of the captured shape. Run directly,
@@ -84,6 +82,7 @@ cp "$script_dir/ci-leg.sh" "$script_dir/leg-evidence.sh" "$script_dir/edited-mig
 printf 'name: CI\n' > "$root/.github/workflows/ci.yaml"
 printf 'images: {}\n' > "$root/.github/ci-images.yaml"
 printf 'tools: {}\n' > "$root/.github/ci-tools.yaml"
+printf '# comment\nbuild:ci --lockfile_mode=error\n' > "$root/.bazelrc"
 
 reader=
 if [ -n "${CI_LEG_TEST_BAZEL_CACHE:-}" ]; then
@@ -144,6 +143,21 @@ while [ "$#" -gt 0 ] && [ "${1#--}" != "$1" ]; do shift; done
 command=$1
 shift
 case "$command" in
+  build)
+    if [ "${!#}" = "${STUB_FAILING_BUILD:-}" ]; then
+      echo "stand-in bazel: the build of ${!#} failed" >&2
+      exit 1
+    fi
+    mkdir -p "$RUNNER_TEMP/fake-bazel-bin/packages/envoy/envoy_stack_binaries"
+    for name in natsd fixturebuckets listener; do
+      printf '#!/bin/sh\n' > "$RUNNER_TEMP/fake-bazel-bin/packages/envoy/envoy_stack_binaries/$name"
+      chmod +x "$RUNNER_TEMP/fake-bazel-bin/packages/envoy/envoy_stack_binaries/$name"
+    done
+    ;;
+  info)
+    [ "${!#}" = bazel-bin ] || exit 2
+    printf '%s\n' "$RUNNER_TEMP/fake-bazel-bin"
+    ;;
   test)
     bep=
     for argument in "$@"; do
@@ -155,6 +169,9 @@ case "$command" in
     printf 'images ENVOY_SMOKE_IMAGE=%s ENVOY_SMOKE_HELD_PORT_IMAGE=%s\n' \
       "${ENVOY_SMOKE_IMAGE-unset}" "${ENVOY_SMOKE_HELD_PORT_IMAGE-unset}" >> "$STUB_LOG"
     printf 'stack LEGION_ENVOY_STACK_BIN=%s\n' "${LEGION_ENVOY_STACK_BIN-unset}" >> "$STUB_LOG"
+    printf 'registry REGISTRY_MODE=%s REGISTRY_HEAD_SHA=%s REGISTRY_BASE_SHA=%s\n' \
+      "${REGISTRY_MODE-unset}" "${REGISTRY_HEAD_SHA-unset}" "${REGISTRY_BASE_SHA-unset}" >> "$STUB_LOG"
+    printf 'runtime LEGION_TEST_RUNTIME_ID=%s\n' "${LEGION_TEST_RUNTIME_ID-unset}" >> "$STUB_LOG"
     case "$bep" in
       */ordinary/bep.json) source=${STUB_ORDINARY_BEP:-} status=${STUB_ORDINARY_EXIT:-0} ;;
       */fresh/bep.json) source=${STUB_FRESH_BEP:-} status=${STUB_FRESH_EXIT:-0} ;;
@@ -261,21 +278,16 @@ case "$*" in
   *) echo "stand-in git: no answer for $*" >&2; exit 2 ;;
 esac
 STUB
-# The stand-in Go: logs the directory it runs in, by its name, and its arguments to $STUB_GO_LOG,
-# and exits $STUB_GO_BUILD_EXIT (0 by default) for a build.
+# The stand-in Go logs the directory it runs in and its arguments to $STUB_GO_LOG.
 cat > "$work/bin/go" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s %s\n' "$(basename "$PWD")" "$*" >> "$STUB_GO_LOG"
-if [ "$1" = build ]; then
-  exit "${STUB_GO_BUILD_EXIT:-0}"
-fi
 STUB
 chmod +x "$work/bin/bazel" "$work/bin/docker" "$work/bin/git" "$work/bin/go"
-# The stand-ins for the two scripts beside ci-leg.sh that prepare runs: gh-read.test.sh
-# (--runner-worker) and install-postgresql-client.sh. Each logs its name and arguments to
+# The stand-in gh-read.test.sh (--runner-worker) logs its name and arguments to
 # $STUB_SCRIPT_LOG, one line, and exits 1 when its name is $STUB_FAILING_SCRIPT, else 0.
-for name in gh-read.test.sh install-postgresql-client.sh; do
+for name in gh-read.test.sh; do
   cat > "$root/.github/scripts/$name" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -295,7 +307,7 @@ new_case() {
   mkdir -p "$temp/ci-targets/parts"
   unset STUB_ORDINARY_BEP STUB_FRESH_BEP STUB_ORDINARY_EXIT STUB_FRESH_EXIT STUB_DAILY_EXIT \
     STUB_INHERITS STUB_GRAPH STUB_FAILING_BUILD STUB_FAILING_SCRIPT STUB_PRELOAD STUB_GIT_FETCH_EXIT CI_LEG_FRESH \
-    STUB_GO_BUILD_EXIT CI_LEG_SERVICES_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS
+    CI_LEG_SERVICES_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS
   event=pull_request
   ref=refs/pull/7/merge
   first_parent=$base_sha
@@ -509,6 +521,42 @@ unset LEGION_BASE_SHA
 check "Bazel's client environment holds the no-base fact and no LEGION_BASE_SHA, though the caller's had one" \
   "$(has "$calls" "env LEGION_RUN_FUZZ_ITERS=unset LEGION_KEPT_PROPERTY_RUNS=unset LEGION_BASE_SHA=unset GITHUB_EVENT_NAME=pull_request CI_COMPARISON_KIND=none")"
 
+new_case "registry range follows the event and the selected base"
+select_leg test-arm64 1 '["//tools/moves/registry:registry_test"]'
+leg service test-arm64 1
+leg ordinary test-arm64 1
+check "pull requests check the named head against the selected base" \
+  "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
+event=merge_group
+leg ordinary test-arm64 1
+check "merge groups check each commit in the merged range" \
+  "$(has "$calls" "registry REGISTRY_MODE=merged-range REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
+event=workflow_dispatch ref=refs/heads/main
+leg ordinary test-arm64 1
+check "a manual main run checks the merged range" \
+  "$(has "$calls" "registry REGISTRY_MODE=merged-range REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
+event=workflow_dispatch ref=refs/heads/feature
+leg ordinary test-arm64 1
+check "a branch dispatch checks its head" \
+  "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
+actions=false
+printf 'CI_COMPARISON_KIND=none\n' > "$temp/ci-targets/base.txt"
+export REGISTRY_BASE_SHA=stale
+leg ordinary test-arm64 1
+unset REGISTRY_BASE_SHA
+check "a no-base run does not inherit a stale registry base" \
+  "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=unset")"
+
+new_case "the runtime identity reaches the ordinary and fresh Bazel runs"
+select_leg test-arm64 1 '["//:pass_test"]' '["//:pass_test"]'
+leg service test-arm64 1
+leg ordinary test-arm64 1
+leg daily test-arm64 1
+expected_runtime=$(cd "$root" && { sha256sum -- .github/ci-images.yaml .github/ci-tools.yaml; grep -Ev '^[[:space:]]*(#|$)' .bazelrc; } | sha256sum)
+expected_runtime=${expected_runtime%% *}
+check "both runs receive the image, tool and Bazel option identity" \
+  "$(is "$(count "$calls" "runtime LEGION_TEST_RUNTIME_ID=$expected_runtime")" 2)"
+
 new_case "with a base, Bazel's client environment holds no CI_COMPARISON_KIND, though the caller's had one"
 select_leg test-arm64 1 '["//:pass_test"]'
 export CI_COMPARISON_KIND=none
@@ -575,8 +623,10 @@ export CI_LEG_SERVICES_JSON='{"postgres":{"id":"c0ffee"}}'
 leg service test-arm64 1
 rc="$temp/runtime.bazelrc"
 check "exits 0" "$(is "$status" 0)"
-check "runs runtime-inputs services over the job's services into the file" \
-  "$(has "$calls" "run --config=ci //tools/bazelci/cmd/runtime-inputs -- services --services-json {\"postgres\":{\"id\":\"c0ffee\"}} --images-json  --settings-json  --bazelrc $rc")"
+check "runs runtime-inputs over the complete arm64 service set into the file" \
+  "$(has "$calls" "run --config=ci //tools/bazelci/cmd/runtime-inputs -- services --services-json {\"postgres\":{\"id\":\"c0ffee\"},\"pg-stat-statements\":{\"id\":\"pg-stat-statements\"}} --images-json  --settings-json  --bazelrc $rc")"
+check "starts the same pg-stat service even when the selected test does not use it" \
+  "$(contains "$docker_calls" '^run -d --name pg-stat-statements ')"
 expected="test:ci --test_env=LEGION_SERVICE_IMAGES=v1:sha256:$(printf '%064d' 1)
 test:ci --test_env=LEGION_SERVICE_SETTINGS=v1:sha256:$(printf '%064d' 2)
 test:ci --test_env=GOCACHE=/home/runner/.cache/go-build
@@ -975,17 +1025,16 @@ check "names it" \
   "$(contains "$err" "building the image ENVOY_SMOKE_HELD_PORT_IMAGE=$held_port_tag (//packages/envoy/infra/host/heldportwrapper:heldport_image) failed")"
 check "records only the listener image" "$(is "$(cat "$temp/leg/images")" "ENVOY_SMOKE_IMAGE=$smoke_tag $held_port_test")"
 
-new_case "prepare builds natsd, fixturebuckets and the listener once where tests of the part inherit LEGION_ENVOY_STACK_BIN, and the ordinary run's environment holds the directory"
+new_case "prepare materializes the Bazel-built Envoy stack once for inheriting tests"
 select_leg test-arm64 1 "[\"//:pass_test\", \"$smoke_role_test\", \"$nats_stall_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
 export STUB_INHERITS=$inherits_all
 leg prepare test-arm64 1
 check "exits 0" "$(is "$status" 0)"
-check "says which tests it builds them for" \
+check "says which tests use the stack" \
   "$(is "$(has "$out" "  $smoke_role_test") $(has "$out" "  $nats_stall_test")" "true true")"
-check "builds the three once, in packages/envoy, by the command envoy-stack.ts names, into the leg's stack directory" \
-  "$(is "$go_calls" "envoy build -o $temp/$stack_bin/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener")"
-check "makes the directory" "$(is "$(test -d "$temp/$stack_bin" && echo yes || echo no)" yes)"
-check "runs no Bazel test for it" "$(is "$(grep -c '^test ' <<<"$calls" || true)" 0)"
+check "builds the graph input once" "$(has "$calls" "build --config=ci //packages/envoy:envoy_stack_binaries")"
+check "does not build the stack with host go" "$(is "$go_calls" "")"
+check "copies the executables" "$(is "$(test -x "$temp/$stack_bin/listener" && test -x "$temp/$stack_bin/natsd" && test -x "$temp/$stack_bin/fixturebuckets" && echo yes || echo no)" yes)"
 check "records the variable, its directory and the tests it built them for" \
   "$(is "$(cat "$temp/leg/envoy-stack")" "LEGION_ENVOY_STACK_BIN=$temp/$stack_bin $smoke_role_test $nats_stall_test")"
 check "writes no runtime.bazelrc line for it" \
@@ -1000,15 +1049,15 @@ leg ordinary test-arm64 1
 check "the ordinary run exits 0" "$(is "$status" 0)"
 check "the ordinary run's environment holds the directory, for the tests that inherit it" \
   "$(is "$(grep '^stack ' <<<"$calls")" "stack LEGION_ENVOY_STACK_BIN=$temp/$stack_bin")"
-check "the leg built the stack once in all, in prepare" "$(is "$(count "$go_calls" " build ")" 1)"
+check "the leg built the stack once in all, in prepare" "$(is "$(count "$calls" "build --config=ci //packages/envoy:envoy_stack_binaries")" 1)"
 
 new_case "a failed build of the Envoy stack binaries fails prepare by name"
 select_leg test-arm64 1 "[\"$smoke_role_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
-export STUB_INHERITS=$inherits_all STUB_GO_BUILD_EXIT=1
+export STUB_INHERITS=$inherits_all STUB_FAILING_BUILD=//packages/envoy:envoy_stack_binaries
 leg prepare test-arm64 1
 check "exits 1" "$(is "$status" 1)"
 check "names the build and the test that starts the stack" \
-  "$(contains "$err" "building natsd, fixturebuckets and the listener (go build -o $temp/$stack_bin/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener in packages/envoy) failed, so the tests that start them cannot run: $smoke_role_test")"
+  "$(contains "$err" "building //packages/envoy:envoy_stack_binaries failed, so the tests that start them cannot run: $smoke_role_test")"
 check "records no stack directory" "$(is "$(test -e "$temp/leg/envoy-stack" && echo yes || echo no)" no)"
 
 new_case "prepare stamps the leg's runs where a target of the part links the contract order, leaving origin/main alone"
@@ -1081,18 +1130,12 @@ check "exits 1" "$(is "$status" 1)"
 check "names the fetch and the target" \
   "$(contains "$err" "fetching the history of $head_sha failed, so scripts/daemon-contract-order.sh cannot read the contract order for //packages/daemon:worker_image")"
 
-new_case "prepare installs the PostgreSQL 18 client where the part holds api_group2_test"
+new_case "prepare needs no host PostgreSQL client for api_group2_test"
 select_leg test-arm64 1 "[\"//:pass_test\", \"$group2_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
 export STUB_INHERITS=$inherits_all
 leg prepare test-arm64 1
 check "exits 0" "$(is "$status" 0)"
-check "runs install-postgresql-client.sh once, and no Runner.Worker case" "$(is "$script_calls" "install-postgresql-client.sh")"
-check "says why" "$(contains "$out" "the part holds $group2_test, so it installs the PostgreSQL 18 client")"
-rm -f "$temp/scripts.log"
-export STUB_FAILING_SCRIPT=install-postgresql-client.sh
-leg prepare test-arm64 1
-check "a failed install exits 1" "$(is "$status" 1)"
-check "names it" "$(contains "$err" "installing the PostgreSQL 18 client failed, so api_group2_test's restore test cannot dump the service")"
+check "does not install a host client" "$(is "$script_calls" "")"
 
 new_case "prepare runs gh_read_test's real Runner.Worker case first where the part holds that target"
 select_leg test-arm64 1 '["//.github/scripts:gh_read_test"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'

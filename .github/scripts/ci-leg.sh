@@ -80,20 +80,15 @@
 #             leg/images, one `<variable>=<tag> <label>...` line each; every later subcommand
 #             exports each variable leg/images records, so the ordinary and daily runs pass it to
 #             the tests that inherit it; where a test of the part inherits LEGION_ENVOY_STACK_BIN
-#             (the same query), natsd, fixturebuckets and the listener the Envoy stacks start,
-#             built once into $RUNNER_TEMP/envoy-stack-bin, before any test runs, with the command
-#             packages/envoy-client/test/envoy-stack.ts names (`go build -o <dir>/
-#             ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener`
-#             in packages/envoy), so no stack builds
-#             them beside rows that read real clocks; failing the leg by name when the build fails,
-#             and recorded with those tests in leg/envoy-stack, one
+#             (the same query), natsd, fixturebuckets and the listener, built by Bazel as
+#             //packages/envoy:envoy_stack_binaries and copied once into
+#             $RUNNER_TEMP/envoy-stack-bin before any test runs. Each consumer declares the bundle
+#             as data, so its bytes affect the test key. The build fails the leg by name on error
+#             and is recorded with those tests in leg/envoy-stack, one
 #             `LEGION_ENVOY_STACK_BIN=<dir> <label>...` line, which every later subcommand exports
 #             as it exports leg/images, so the ordinary and daily runs pass the directory to the
-#             tests that inherit it and to no other; where the part holds
-#             //packages/envoy/internal/dispatch/api:api_group2_test, whose restore test dumps the
-#             PostgreSQL 18 service, the PostgreSQL 18 client (install-postgresql-client.sh),
-#             failing the leg by name when the install fails; where a target of the part, or the
-#             inner test of a wrapper it holds, links the daemon API's contract order (x_defs
+#             tests that inherit it and to no other; where a target of the part, or the inner test
+#             of a wrapper it holds, links the daemon API's contract order (x_defs
 #             naming STABLE_DAEMON_CONTRACT_ORDER, a bazel query), or the part holds
 #             //packages/daemon:worker_image, whose wrapper sets the build's
 #             LEGION_CONTRACT_ORDER, the whole history of HEAD without its files, fetched once and
@@ -112,9 +107,9 @@
 #             `test:ci --test_env=NAME=value` lines (test:ci, since --config=ci expands .bazelrc's
 #             test:ci --test_env=NAME after every plain test line): LEGION_SERVICE_IMAGES and
 #             LEGION_SERVICE_SETTINGS from `runtime-inputs services` over CI_LEG_SERVICES_JSON
-#             (toJSON(job.services)), with prepare's pg-stat-statements container added where it
-#             started one, and the optional CI_LEG_SERVICE_IMAGES_JSON and
-#             CI_LEG_SERVICE_SETTINGS_JSON (services the job starts itself); in a test-arm64 leg,
+#             (toJSON(job.services)), with pg-stat-statements added on each nonempty arm64 leg,
+#             and the optional CI_LEG_SERVICE_IMAGES_JSON and CI_LEG_SERVICE_SETTINGS_JSON
+#             (services the job starts itself); in a test-arm64 leg,
 #             GOCACHE at the one fixed path the go-daemon restore fills; then every
 #             line of $RUNNER_TEMP/runtime.bazelrc.d/*.bazelrc, which a step before this one may
 #             write. Each further line must be a `test:ci --<option>=<value>` line; none may name
@@ -296,6 +291,22 @@ validate_selection() {
     unset CI_COMPARISON_KIND
     export LEGION_BASE_SHA=$base
   fi
+  unset REGISTRY_BASE_SHA
+  export REGISTRY_MODE=head REGISTRY_HEAD_SHA="$GITHUB_SHA"
+  if [ "$GITHUB_EVENT_NAME" = merge_group ] ||
+     { [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "${GITHUB_REF:-}" = refs/heads/main ]; }; then
+    export REGISTRY_MODE=merged-range
+  fi
+  if [ -n "${LEGION_BASE_SHA:-}" ]; then
+    export REGISTRY_BASE_SHA="$LEGION_BASE_SHA"
+  fi
+  local pin runtime_id
+  for pin in .bazelrc .github/ci-images.yaml .github/ci-tools.yaml; do
+    [ -f "$pin" ] || fail "$pin is missing: it is part of the test runtime identity"
+  done
+  runtime_id=$({ sha256sum -- .github/ci-images.yaml .github/ci-tools.yaml; grep -Ev '^[[:space:]]*(#|$)' .bazelrc || true; } | sha256sum)
+  export LEGION_TEST_RUNTIME_ID="${runtime_id%% *}"
+  export LEGION_BROWSER_IDENTITY_FILE="$RUNNER_TEMP/run-identity.env"
 }
 
 # frozen_rc: fails unless runtime.bazelrc is the file the service step froze.
@@ -402,14 +413,6 @@ cmd_prepare() {
   stack=$(inheritors LEGION_ENVOY_STACK_BIN)
   if [ -n "$stack" ]; then
     build_envoy_stack "$stack"
-  fi
-  # The API's restore test (TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce, which
-  # api_group2_test's group of packages/envoy/internal/dispatch/api/test_groups.bzl holds) dumps the
-  # PostgreSQL 18 service, which takes the PostgreSQL 18 client the runner image lacks.
-  if holds //packages/envoy/internal/dispatch/api:api_group2_test; then
-    echo "ci-leg: $job leg $leg: the part holds //packages/envoy/internal/dispatch/api:api_group2_test, so it installs the PostgreSQL 18 client"
-    timeout -k 5 300 bash "$script_dir/install-postgresql-client.sh" ||
-      fail "installing the PostgreSQL 18 client failed, so api_group2_test's restore test cannot dump the service (its output above)"
   fi
   # The targets that read HEAD's whole history through scripts/daemon-contract-order.sh: those
   # that link the daemon API's contract order (x_defs naming STABLE_DAEMON_CONTRACT_ORDER), a test
@@ -539,19 +542,19 @@ build_image() {
   printf '%s=%s %s\n' "$variable" "$tag" "$named" >> "$legdir/images"
 }
 
-# build_envoy_stack <tests, one a line>: builds natsd, fixturebuckets and the listener once into
-# $RUNNER_TEMP/envoy-stack-bin, by the command packages/envoy-client/test/envoy-stack.ts names, in
-# packages/envoy, and fails the leg by name when the build fails. It exports LEGION_ENVOY_STACK_BIN
-# to the builds after it, and records it with the tests in leg/envoy-stack, from which each later
-# subcommand exports it (export_prepared), so only the tests that inherit it see it.
+# build_envoy_stack materializes the Bazel-built bundle into the leg's stable runtime directory.
+# The consuming tests also declare the bundle as data so its bytes participate in their keys.
 build_envoy_stack() {
-  local readers=$1 dir=$RUNNER_TEMP/envoy-stack-bin named
+  local readers=$1 dir=$RUNNER_TEMP/envoy-stack-bin named bin
   named=$(paste -sd ' ' - <<<"$readers")
-  echo "ci-leg: $job leg $leg: building natsd, fixturebuckets and the listener once into $dir (LEGION_ENVOY_STACK_BIN), for:"
+  echo "ci-leg: $job leg $leg: preparing the Bazel-built Envoy stack in $dir for:"
   sed 's/^/  /' <<<"$readers"
+  bazel build --config=ci //packages/envoy:envoy_stack_binaries ||
+    fail "building //packages/envoy:envoy_stack_binaries failed, so the tests that start them cannot run: $named"
+  bin=$(bazel info --config=ci bazel-bin) || fail "reading bazel-bin for //packages/envoy:envoy_stack_binaries failed"
   mkdir -p "$dir"
-  (cd packages/envoy && go build -o "$dir/" ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener) ||
-    fail "building natsd, fixturebuckets and the listener (go build -o $dir/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener in packages/envoy) failed, so the tests that start them cannot run: $named"
+  cp -a "$bin/packages/envoy/envoy_stack_binaries/." "$dir/" ||
+    fail "materializing //packages/envoy:envoy_stack_binaries failed: $named"
   export "LEGION_ENVOY_STACK_BIN=$dir"
   mkdir -p "$legdir"
   printf 'LEGION_ENVOY_STACK_BIN=%s %s\n' "$dir" "$named" > "$legdir/envoy-stack"
@@ -597,6 +600,13 @@ start_pg_stat() {
 cmd_service() {
   [ ! -e "$rc" ] || fail "$rc exists already; the service step writes it once"
   local services=${CI_LEG_SERVICES_JSON:-}
+  # Every arm64 leg records the same set of services, even if its part does not use pg_stat.
+  # This makes an unrelated test's action key independent of which arm64 leg it is packed into.
+  if [ "$job" = test-arm64 ] && [ ! -f "$legdir/pg-stat-statements" ]; then
+    start_pg_stat
+    mkdir -p "$legdir"
+    : > "$legdir/pg-stat-statements"
+  fi
   if [ -f "$legdir/pg-stat-statements" ]; then
     services=$(jq -c '(if . == null then {} else . end) + {"pg-stat-statements": {id: "pg-stat-statements"}}' <<<"${services:-null}")
   fi

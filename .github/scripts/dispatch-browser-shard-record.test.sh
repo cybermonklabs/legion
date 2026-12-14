@@ -10,7 +10,7 @@
 # stand-ins and owned processes, never a browser, database, SeaweedFS or network call.
 #
 # Run from anywhere: .github/scripts/dispatch-browser-shard-record.test.sh
-# CI runs it in ci-job-test.yaml.
+# CI runs this harness as a graph-selected Bazel test.
 set -euo pipefail
 # Every fixture is built inside `dir=$(fixture …)`, and bash does not carry errexit into a
 # command substitution on its own: without this, a directory that failed to build is used anyway

@@ -411,13 +411,11 @@ go build -o <dir>/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixture
 ```
 
 Each stack provisions its own natsd and builds nothing. A start refuses a relative directory or a
-binary that is not a regular file. A CI leg whose part holds a test that inherits the variable, the
-`test-arm64` leg, builds the three once into such a directory in its prepare step
-(`.github/scripts/ci-leg.sh prepare`), before any test runs, and exports `LEGION_ENVOY_STACK_BIN`
-to the leg's Bazel runs, which pass it to the targets that inherit it (`env_inherit`), so none of
-those suites builds them beside rows that read real clocks. The three scripts' guards are sized on
-stacks started that way, so run them as the leg does: build the three first and add
-`LEGION_ENVOY_STACK_BIN=<dir>` to each command above. Without it, each stack builds its own
+binary that is not a regular file. A CI leg whose part holds a test that inherits the variable
+builds `//packages/envoy:envoy_stack_binaries` through Bazel, copies it into the leg's runtime
+directory before testing, and exports `LEGION_ENVOY_STACK_BIN`. Each consumer declares that bundle
+as data. To run these scripts locally, build the three first and add `LEGION_ENVOY_STACK_BIN=<dir>`
+to each command above. Without it, each stack builds its own
 binaries in its scratch directory, which can take longer under load than the guard allows.
 
 `test/dispatch-stack.ts` (Bun source, imported by relative path, not a package export) starts

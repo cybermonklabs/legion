@@ -296,6 +296,22 @@ class Routes(unittest.TestCase):
         self.assertEqual(empty.queries(), [])
         self.assertEqual((empty.out / "parts/test-arm64-1.txt").read_text(), "")
 
+    def test_a_one_spec_change_keeps_full_browser_shards_for_the_group(self):
+        full = [f"//packages/dispatch:e2e_full_shard_{i}" for i in range(1, 7)]
+        fast = "//packages/dispatch:e2e_pull_request_shard_1"
+        fixture = dict(GRAPH)
+        for label in full:
+            fixture[label] = {"kind": "sh_test", "tags": ["browser", "merge-group-placement"]}
+        fixture[fast] = {"kind": "sh_test", "tags": ["browser"]}
+        # The graph's reverse dependencies for the changed spec may include all shards.
+        impacted = full + [fast]
+        pr = Graph(fixture)
+        self.assertEqual(pr.select("pull_request", impacted=impacted).returncode, 0, pr.stderr)
+        self.assertEqual(pr.labels("test-browser"), [fast])
+        group = Graph(fixture)
+        self.assertEqual(group.select("group", impacted=impacted, event="merge_group").returncode, 0, group.stderr)
+        self.assertTrue(set(impacted).issubset(group.labels("test-browser")))
+
     def test_group_routes_leave_out_merge_group_excluded_and_keep_slow(self):
         for event, ref in (("merge_group", "refs/heads/gh-readonly-queue/main/pr-1-abc"),
                            ("workflow_dispatch", "refs/heads/force-march/train")):
@@ -502,7 +518,7 @@ class Partition(unittest.TestCase):
         arm = sorted(ARM + ["//a:slow_test"])
         legs = graph.selection()["legs"]["test-arm64"]
         self.assertEqual([legs[str(n)]["labels"] for n in (1, 2, 3)], [arm[0::3], arm[1::3], arm[2::3]])
-        for job, count in (("test-arm64", 3), ("test-x86_64", 2), ("test-browser", 2)):
+        for job, count in (("test-arm64", 3), ("test-x86_64", 2), ("test-browser", 6)):
             self.assertEqual(sorted(graph.selection()["legs"][job]), [str(n) for n in range(1, count + 1)])
             for n in range(1, count + 1):
                 part = (graph.out / f"parts/{job}-{n}.txt").read_text().splitlines()
@@ -608,7 +624,7 @@ class Legs(unittest.TestCase):
         self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main").returncode, 0, graph.stderr)
         self.assertEqual(graph.timeouts(), {"test-arm64-1": 360, "test-arm64-2": 360, "test-arm64-3": 360,
                                             "test-x86_64-1": 360, "test-x86_64-2": 360,
-                                            "test-browser-1": 360, "test-browser-2": 360})
+                                            **{f"test-browser-{n}": 360 for n in range(1, 7)}})
         table = Partition().table()
         graph = Graph(table=table)
         self.assertEqual(graph.select("full", event="pull_request").returncode, 0, graph.stderr)

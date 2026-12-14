@@ -81,7 +81,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 # The test jobs of ci.yaml, each the class it runs and the legs of its literal matrix.
-JOBS = {"test-arm64": ("arm64", 3), "test-x86_64": ("x86_64", 2), "test-browser": ("browser", 2)}
+JOBS = {"test-arm64": ("arm64", 3), "test-x86_64": ("x86_64", 2), "test-browser": ("browser", 6)}
 ROUTES = ("pull_request", "group", "full", "release", "named")
 # The retained native leg jobs a dispatch may name: they select no test of the graph.
 NATIVE_JOBS = ("envoy-go-legs", "envoy-go-race-docs")

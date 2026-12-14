@@ -52,8 +52,8 @@ func TestRegistryMoves(t *testing.T) {
 
 // registryReport checks the range the run names (TestRegistryMoves says how), and fails a range it
 // cannot hold the checkout to: a mode with no base or head, a mode the check has not, or, in head
-// mode, which reads the checkout's head, a head that is not the one the run names. The text-checks
-// job fetches the base into the checkout.
+// mode, which reads the checkout's head, a head that is not the one the run names. CI's
+// ci-leg.sh validates and fetches the selected base into the checkout.
 func registryReport(ctx context.Context) (check.Report, error) {
 	mode, named := os.LookupEnv("REGISTRY_MODE")
 	if !named {
@@ -61,8 +61,8 @@ func registryReport(ctx context.Context) (check.Report, error) {
 	}
 	base, head := os.Getenv("REGISTRY_BASE_SHA"), os.Getenv("REGISTRY_HEAD_SHA")
 	if base == "" || head == "" {
-		return check.Report{}, fmt.Errorf("REGISTRY_MODE is %q, which bazel-shards run sets with REGISTRY_HEAD_SHA (%q), and the range also needs REGISTRY_BASE_SHA (%q): "+
-			"in CI, text-checks' step \"Fetch the commit this run's tree lands onto\" sets REGISTRY_BASE_SHA; "+
+		return check.Report{}, fmt.Errorf("REGISTRY_MODE is %q and the range needs REGISTRY_HEAD_SHA (%q) and REGISTRY_BASE_SHA (%q): "+
+			"in CI, .github/scripts/ci-leg.sh sets both from the selection; "+
 			"in a local run, set REGISTRY_BASE_SHA=$(git merge-base HEAD origin/main) beside the other two, or set none of the three", mode, head, base)
 	}
 	switch mode {

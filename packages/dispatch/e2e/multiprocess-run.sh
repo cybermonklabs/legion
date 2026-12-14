@@ -21,8 +21,8 @@
 # Each run writes its Playwright output under e2e/test-results/e2e_multiprocess/<run> (--output,
 # which Playwright resolves from this package): a run empties its output directory when it starts.
 #
-# Run from packages/dispatch, as the target runs it (bazel/sh/checkout.sh --in packages/dispatch),
-# with the dashboard built into web/dist.
+# Run from packages/dispatch, as the target runs it (bazel/sh/checkout.sh --in packages/dispatch).
+# DISPATCH_E2E_WEB_DIST names the dashboard, or a local run uses web/dist.
 set -euo pipefail
 
 output=e2e/test-results/e2e_multiprocess
@@ -34,7 +34,7 @@ else
   ../envoy/scripts/dispatch-build-prepare.sh prepare previous "$previous"
   report=$TEST_TMPDIR/retention-pair.txt
   set +o pipefail
-  bun e2e/tools/retention-pair.ts --a web/dist --b "$previous/web" \
+  bun e2e/tools/retention-pair.ts --a "${DISPATCH_E2E_WEB_DIST:-web/dist}" --b "$previous/web" \
     --out "$TEST_TMPDIR/dispatch-retention" | tee "$report"
   status=${PIPESTATUS[0]}
   set -o pipefail

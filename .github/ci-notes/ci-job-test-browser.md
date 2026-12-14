@@ -1,6 +1,6 @@
 # Notes for test-browser
 
-The two legs run the `browser` class in the pinned linux/amd64 browser container, using the [shared test-leg steps](ci-job-test-arm64.md).
+The six legs run the `browser` class in the pinned linux/amd64 browser container, using the [shared test-leg steps](ci-job-test-arm64.md).
 That image contains WebKit, Firefox, Chromium and their host packages; Playwright consumers that run on the host instead belong to `test-x86_64`.
 The selected shard, alone and reference targets are not extra reusable-workflow jobs.
 Their tags record `e2e-lane` and `e2e-shard`, or `e2e-project`, so the selection can describe the rows each target owes.
@@ -14,5 +14,5 @@ Reference rows are ordinary gating tests, not a nonblocking preview.
 The [Dispatch suite notes](dispatch-browser.md#the-third-lane-references) describe their rows and independent store prefixes.
 
 Preparation supplies the Playwright data and tools before ordinary execution.
-After it, the job checks that Playwright consumers left the shared store as they found it.
-The repository-cache path stays `/tmp/legion-bazel`, which bare and container jobs see under the same spelling; build and test reuse uses S3, not a Bazel disk cache.
+Each browser shard starts and checks its own file store.
+The repository-cache path stays `/tmp/legion-bazel`, which bare and container jobs see under the same spelling; build and test reuse uses the configured remote cache, not a Bazel disk cache.

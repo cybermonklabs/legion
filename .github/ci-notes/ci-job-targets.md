@@ -7,9 +7,9 @@ The validator exposes its already-written route as a step output for `targets`' 
 
 ## The intermediate job layout
 
-The workflow has nine job definitions and an 18-job leg-level aggregate-verdict path, plus the independent `private-names` check.
+The workflow has nine job definitions and a 22-job leg-level aggregate-verdict path, plus the independent `private-names` check.
 This is an intermediate layout, not the final layout of at most ten jobs.
-The graph-selected test jobs are `test-arm64` (three legs), `test-x86_64` (two) and `test-browser` (two).
+The graph-selected test jobs are `test-arm64` (three legs), `test-x86_64` (two) and `test-browser` (six).
 The native callers `envoy-go-legs` and `envoy-go-race-docs` remain temporarily: five unit legs and three document-service race legs, with only race-docs leg 3 admitted on a pull request.
 The other jobs are `targets`, `pr-title`, `private-names` and `ci-ok`.
 `pr-title` holds the pull-request quality report as well as the text check; `targets` neither produces nor waits for that report.
@@ -86,8 +86,8 @@ The tag is declared on the test target, not generated from the timing table.
 A single uncached measurement gives no pull-request percentile and does not change a test's placement.
 The selector refuses a target tagged both `slow` and `merge-group-placement`.
 
-The `merge-group-placement` tag keeps the two-build work, the worker image build, and the real-cluster sandbox rigs that need a head-built image on the merge group and daily run rather than on pull requests.
-Other image targets keep their own graph reach and any `slow` tag on their targets.
+The `merge-group-placement` tag keeps the full browser shards, the two-build work, the worker image build, and the real-cluster sandbox rigs that need a head-built image on the merge group and daily run rather than on pull requests.
+The pull-request browser lane remains selected by graph reach.
 
 `graph-audit` marks a graph audit that `.github/scripts/graph-checks.sh` runs itself; no route puts it in a test population, so no leg's part holds one.
 The repository-cache fill still fetches it, and no target carries it yet.

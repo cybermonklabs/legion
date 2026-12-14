@@ -225,6 +225,7 @@ bun_test(
     srcs = ["tests/envoy-channel-stall.test.ts"],
     data = _TEST_DATA + [
         "//:go_work",
+        "//packages/envoy:envoy_stack_binaries",
         "//packages/envoy:envoy_stack_go_srcs",
     ],
     deadline = 900,

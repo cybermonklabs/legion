@@ -1224,11 +1224,8 @@ In job 144795569993 (run 47255389186, main, 2026-12-04, 4 min 23 s whole) a `bun
 of this tree took 47 s, beside 73 s for the dashboard step, 13 s for the sign-in step, 10 s for
 the install and 13 s for the pull.
 
-The job runs six steps more now: the fetch of main's history, the resolve, the restore and the
-build of the previous release, the retention tool and the two-builds step. The first four are the
-dispatch-two-builds job's steps of the same names, run the same way, so they count at that job's
-figures. Over its 13 jobs that concluded success in the 100 newest completed ci.yaml runs, read
-on 2026-12-04 (created 05:17Z to 06:23Z; the jobs of one more run could not be read), the fetch
+The job also fetches main's history, resolves, restores and builds the previous release, and
+runs the retention tool and the two-builds rows. In the measured runs the fetch
 took at most 5 s, inside the 2 minutes its loop carries, the resolve at most 1 s and the restore
 at most 3 s. The build took 0 or 1 s on the 11 runs whose restore hit, and 77 s and 84 s on the
 two that missed (jobs 144851068039 and 144852503953). A miss counts at 140 s, the build of one
@@ -1268,9 +1265,8 @@ commit alone. The step fetches main and the release tags with their history but 
 release's files only when a build reads them, which a restored build does not. The repository is
 public, so the fetch needs no token and the checkout keeps none. Each attempt carries 30 s and
 the step 2 minutes, and between attempts it ends every git process and deletes the locks a killed
-git can leave, as that job's does. e2e/tools/retention-pair.ts reads the same history and tags
-(`git merge-base HEAD origin/main`). The fetch took at most 5 s in the dispatch-two-builds jobs
-the job budget's section counts.
+git can leave. e2e/tools/retention-pair.ts reads the same history and tags
+(`git merge-base HEAD origin/main`).
 
 ## Multiprocess cache
 
@@ -1418,8 +1414,8 @@ multiprocess specs hold a page to this tree's preconditions: a released page is 
 fleet whose creatable elements grew (`pageWritable`, e2e/cross-build.multiprocess.e2e.ts), and
 e2e/schema-switch.multiprocess.e2e.ts needs two servers on this tree's schema. So the dashboard
 step after it runs them with B serving A's dist, and e2e/playwright.config.ts runs the two-builds
-spec only in a run that names a B. The cross-build spec runs against a previous release in the
-dispatch-two-builds job, with that release's server beside its dist.
+spec only in a run that names a B. The cross-build targets run against a previous release's
+server and dist.
 
 Its Postgres image and connection limit are the dashboard step's, for the reasons the two sections
 above give. It sets no DISPATCH_E2E_PG_STALL_DIR, which only

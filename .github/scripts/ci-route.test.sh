@@ -42,7 +42,7 @@ EVERY_JOB = WORK_JOBS | {"targets", "pr-title", "ci-ok"}
 ROUTE_JOBS = {"pull_request": EVERY_JOB, "group": EVERY_JOB, "full": EVERY_JOB,
               "release": {"targets", "test-x86_64"}}
 STATUS = re.compile(r"\b(success|failure|always|cancelled)\s*\(", re.I)
-LEGS = {"test-arm64": [1, 2, 3], "test-x86_64": [1, 2], "test-browser": [1, 2]}
+LEGS = {"test-arm64": [1, 2, 3], "test-x86_64": [1, 2], "test-browser": [1, 2, 3, 4, 5, 6]}
 GRAPH_COMMAND = '.github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"'
 
 

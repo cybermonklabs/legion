@@ -775,17 +775,12 @@ jobs:
       - *prepare
       - *service
       - *ordinary
-      - &check-store
-        name: Check the Playwright consumers left the shared store as they found it
-        if: always()
-        run: bash .github/scripts/dispatch-e2e-prepare.sh --check-store "$RUNNER_TEMP/ci-targets/parts/$GITHUB_JOB-${{ matrix.leg }}.txt"
       - *evidence
       - *daily
       - *upload
       - *verdict
 
-  # The browser class: the tests tagged browser, in the browser image's container, which holds the
-  # browsers, Postgres 18's binaries and SeaweedFS; the leg's preparation starts SeaweedFS.
+  # The browser class runs its tests in the browser image's container; each shard owns its store.
   test-browser:
     needs: targets
     if: ${{ github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'test-browser' }}
@@ -797,7 +792,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        leg: [1, 2]
+        leg: [1, 2, 3, 4, 5, 6]
     permissions: *leg-permissions
     env:
       GOPROXY: https://proxy.golang.org|direct
@@ -813,7 +808,6 @@ jobs:
       - *prepare
       - *service
       - *ordinary
-      - *check-store
       - *evidence
       - *daily
       - *upload

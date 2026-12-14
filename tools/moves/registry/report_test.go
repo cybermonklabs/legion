@@ -168,7 +168,7 @@ func TestRegistryReportRefusesARangeItCannotHoldTheCheckoutTo(t *testing.T) {
 	head := testrepo.Commit(t, dir, map[string]string{"README.md": "head\n"}, nil, "a commit")
 	t.Chdir(dir)
 	for _, tc := range []struct{ mode, base, head, names string }{
-		{"merged-range", "", head, `text-checks' step "Fetch the commit this run's tree lands onto" sets REGISTRY_BASE_SHA`},
+		{"merged-range", "", head, `.github/scripts/ci-leg.sh sets both from the selection`},
 		{"merged-range", "", head, "REGISTRY_BASE_SHA=$(git merge-base HEAD origin/main)"},
 		{"head", mainTip, "", "REGISTRY_HEAD_SHA"},
 		{"first-parent", mainTip, head, `REGISTRY_MODE is "first-parent"`},

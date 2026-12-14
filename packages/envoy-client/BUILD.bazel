@@ -127,6 +127,7 @@ bun_test(
     srcs = ["src/__tests__/nats-stall.test.ts"],
     data = _TEST_DATA + [
         "//:go_work",
+        "//packages/envoy:envoy_stack_binaries",
         "//packages/envoy:envoy_stack_go_srcs",
     ],
     deadline = 900,
@@ -144,6 +145,7 @@ bun_test(
     srcs = ["test/session-stall.ts"],
     data = _TEST_DATA + [
         "//:go_work",
+        "//packages/envoy:envoy_stack_binaries",
         "//packages/envoy:envoy_stack_go_srcs",
     ],
     deadline = 900,
@@ -161,6 +163,7 @@ bun_test(
     data = _TEST_DATA + [
         "//:go_work",
         "//packages/envoy:ci_results_stack_go_srcs",
+        "//packages/envoy:envoy_stack_binaries",
     ],
     deadline = 900,
     env = _STALL_ENV,
@@ -181,6 +184,7 @@ bun_test(
     ],
     data = _TEST_DATA + [
         "//:go_work",
+        "//packages/envoy:envoy_stack_binaries",
         "//packages/envoy:nats_credential_go_srcs",
     ],
     deadline = 900,
@@ -209,6 +213,7 @@ bun_test(
     data = _TEST_DATA + [
         "//:go_work",
         "//packages/envoy:ci_report_go_srcs",
+        "//packages/envoy:envoy_stack_binaries",
     ],
     deadline = 900,
     env = _STALL_ENV,
@@ -225,6 +230,7 @@ bun_test(
     srcs = ["src/__tests__/newer-subject-delivery.test.ts"],
     data = _TEST_DATA + [
         "//:go_work",
+        "//packages/envoy:envoy_stack_binaries",
         "//packages/envoy:envoy_stack_go_srcs",
     ],
     deadline = 900,
@@ -244,6 +250,7 @@ bun_test(
         data = _TEST_DATA + [
             stack,
             "//:go_work",
+            "//packages/envoy:envoy_stack_binaries",
         ],
         deadline = 900,
         env = _STALL_ENV,

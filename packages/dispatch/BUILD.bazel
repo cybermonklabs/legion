@@ -398,22 +398,12 @@ _FULL_BUILT = _BUILT_OPTIONS + [
 
 _FULL_BUILT_DATA = _BUILT_DATA + [":legacy_web_dist"]
 
-# The browser targets with an early timing preload label CI evidence with five per-run CI
-# identity fields (GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_JOB, RUNNER_NAME, GITHUB_SHA), and
-# the reader refuses CI evidence if any field is missing. A nightly job's "Set up Bazel" step
-# writes them to $RUNNER_TEMP/run-identity.env, which this reader exports when RUNNER_TEMP reaches
-# the target. Graph-selected legs pass the fields through env_inherit instead.
+# setup-bazel writes the run identity outside the test key; the wrapper reads it only on execution.
 _RUN_IDENTITY = "../../.github/scripts/dispatch-browser-run-identity.sh"
 
 _RUN_IDENTITY_DATA = "//.github/scripts:dispatch-browser-run-identity.sh"
 
-_CI_IDENTITY = [
-    "GITHUB_RUN_ID",
-    "GITHUB_RUN_ATTEMPT",
-    "GITHUB_JOB",
-    "RUNNER_NAME",
-    "GITHUB_SHA",
-]
+_CI_IDENTITY = ["LEGION_BROWSER_IDENTITY_FILE"]
 
 # The shard legs: six a lane, each running
 # .github/scripts/dispatch-browser-shard-suite.sh <shard> <lane> <legs> with four
@@ -479,7 +469,7 @@ sh_binary(
             "exclusive",
             "external",
             "no-sandbox",
-        ],
+        ] + (["merge-group-placement"] if lane == "full" else []),
         test = ":e2e_shard_command",
         tools = [
             "bun",
@@ -581,9 +571,8 @@ step_test(
 # dashboard or e2e change selects them. exclusive runs each alone in its leg. A Playwright run
 # empties its output directory when it starts (e2e/playwright.config.ts's outputDir,
 # e2e/test-results), so each writes under a directory of its own beneath it (--output, which
-# Playwright resolves from this package, the target's working directory). merge-group-placement:
-# the pair ran only in the dispatch-two-builds job, in the merge group and never on a pull request,
-# before the graph chose CI's work, and keeps that placement, which is no hold.
+# Playwright resolves from this package, the target's working directory). The
+# merge-group-placement tag keeps these comparisons in the merge group rather than pull requests.
 [
     step_test(
         name = "e2e_cross_build_%s" % build.replace("-", "_"),
