@@ -77,44 +77,52 @@ func (c *comparisonReader) headBases(ctx context.Context, check displaymodel.Che
 	}
 	if scope != "" {
 		heads = repositoryHeads(heads, scope)
-	}
-	if scope == "" || len(heads) > 0 {
-		if len(check.Branches) == 0 {
-			if parts := c.partBranches[issueKey]; len(parts) != 0 && slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool {
-				return head.Open && parts.Matches(head.Repo, head.HeadRef)
-			}) {
-				return noBases(model.ReasonNotYetDue)
-			}
-		} else {
-			branches := check.BranchScope
-			if scope == "" {
-				// heads is the memo's own (attributedHeads) unless repositoryHeads copied it.
-				heads = slices.Clone(heads)
-			}
-			heads = slices.DeleteFunc(heads, func(head delivery.AttributedHead) bool {
-				return !branches.Matches(head.Repo, head.HeadRef)
-			})
-			if len(heads) == 0 && unread == "" {
-				return noBases(model.ReasonNoPullRequestOnBranches)
-			}
+		if len(heads) == 0 {
+			return c.noHeadBases(ctx, issueKey, unread)
 		}
 	}
-	var issueRepo *string
-	if len(heads) > 0 {
-		issueRepo, _ = c.repositoryOf(ctx, issueKey)
+	if len(check.Branches) == 0 {
+		if parts := c.partBranches[issueKey]; len(parts) != 0 && slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool {
+			return head.Open && parts.Matches(head.Repo, head.HeadRef)
+		}) {
+			return noBases(model.ReasonNotYetDue)
+		}
+	} else {
+		branches := check.BranchScope
+		if scope == "" {
+			// heads is the memo's own (attributedHeads) unless repositoryHeads copied it.
+			heads = slices.Clone(heads)
+		}
+		heads = slices.DeleteFunc(heads, func(head delivery.AttributedHead) bool {
+			return !branches.Matches(head.Repo, head.HeadRef)
+		})
+		if len(heads) == 0 && unread == "" {
+			return noBases(model.ReasonNoPullRequestOnBranches)
+		}
 	}
+	if len(heads) == 0 {
+		return c.noHeadBases(ctx, issueKey, unread)
+	}
+	issueRepo, _ := c.repositoryOf(ctx, issueKey)
 	open := slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool { return head.Open })
 	ordered := open || c.mergedInOrder(ctx, heads)
 	bases, subjects := pullRequestBases(heads, issueRepo, open, ordered)
-	switch {
-	case len(bases) > 0:
-		return comparison{bases: bases, unread: unread, subjects: subjects, unordered: !ordered}
-	case unread != "":
-		compared := noBases(unread)
-		compared.unread = unread
-		return compared
+	if len(bases) == 0 {
+		return c.noHeadBases(ctx, issueKey, unread)
 	}
-	return noBases(c.nothingReason(ctx, issueKey))
+	return comparison{bases: bases, unread: unread, subjects: subjects, unordered: !ordered}
+}
+
+// noHeadBases is the comparison of a check that compares with no pull request head: unread for
+// unread where this read's discovery failed (headBases), since a head the discovery missed would
+// have been one, and the reason nothingReason gives otherwise.
+func (c *comparisonReader) noHeadBases(ctx context.Context, issueKey, unread string) comparison {
+	if unread == "" {
+		return noBases(c.nothingReason(ctx, issueKey))
+	}
+	compared := noBases(unread)
+	compared.unread = unread
+	return compared
 }
 
 // learnPartBranches parses each check's scope once for this results read and collects, per issue,
