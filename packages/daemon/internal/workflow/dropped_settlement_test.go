@@ -105,7 +105,7 @@ func TestADroppedSettlementLogsWhy(t *testing.T) {
 		line    string
 		names   []string
 	}{
-		{name: "a settlement of a pull request no record holds", at: "head1", deliver: ofAnother, line: intake.NoRecordedPullRequestLine,
+		{name: "a settlement of a pull request no record holds", at: "head1", deliver: ofAnother, line: NoRecordedPullRequestLine,
 			names: []string{" repo=sjawhar/legion", " number=99", " head=head1", " generation=1", " snapshot=head1-1"}},
 		{name: "a settlement of a replaced head with no head run open", before: replacedNoRun, at: nextHead, deliver: settledAt(replacedHead, 1),
 			line: standsForNoHeadLine, names: []string{" repo=sjawhar/legion", " number=42", " head=" + replacedHead, " generation=1", " snapshot=" + replacedHead + "-1",
@@ -186,7 +186,7 @@ func TestADroppedSettlementLogsWhy(t *testing.T) {
 			t.Fatalf("the rolled-back fact logged %q, want nothing", lines)
 		}
 		rig.apply("retried", ofAnother)
-		if lines := droppedSettlementLines(rig.logged.String()); len(lines) != 1 || !strings.Contains(lines[0], intake.NoRecordedPullRequestLine) {
+		if lines := droppedSettlementLines(rig.logged.String()); len(lines) != 1 || !strings.Contains(lines[0], NoRecordedPullRequestLine) {
 			t.Fatalf("the retry logged %q, want the one line the rolled-back fact did not write", lines)
 		}
 	})

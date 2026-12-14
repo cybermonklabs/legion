@@ -50,9 +50,7 @@ type Records struct {
 // GiveUps replays and discards a project's give-ups, the messages the intake gave up and keeps
 // whole (record.IntakeFailure). A replay applies the stored message through the handling a live
 // delivery takes, with the handlers a live delivery runs, and publishes nothing to the stream, so
-// GiveUps needs no NATS. dropped is the replay's own memory of the checks settlements whose drop
-// it logged (droppedSettlements), as a consumer keeps one, so a settlement replayed again names
-// its drop once.
+// GiveUps needs no NATS.
 type GiveUps struct {
 	pool         store.TxPool
 	spec         ConsumerSpec
@@ -60,7 +58,6 @@ type GiveUps struct {
 	links        *linkIndex
 	created      time.Time
 	handlers     []Handler
-	dropped      *droppedSettlements
 }
 
 // NewGiveUps is the replay and the discard of the give-ups of records' project, a replay applying
@@ -77,7 +74,7 @@ func NewGiveUps(records Records, handlers ...Handler) (*GiveUps, error) {
 		return nil, err
 	}
 	return &GiveUps{pool: records.Pool, spec: spec, repositories: records.Repositories, links: records.links, created: records.created,
-		handlers: handlers, dropped: newDroppedSettlements()}, nil
+		handlers: handlers}, nil
 }
 
 // RequestError is a replay or a discard refused for what it asks, before any statement: a
@@ -201,7 +198,7 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 	}
 	work = withStreamMessage(work, streamMessage{project: g.spec.Project, point: StreamPoint{Created: created, Seq: given.StreamSeq},
 		renames: g.spec.Renames, at: g.spec.Now(), message: func() record.IntakeMessage { return given.IntakeMessage }})
-	outcome := handleMessage(work, log, nil, g.spec, g.pool, decoded, g.handlers, g.dropped)
+	outcome := handleMessage(work, log, nil, g.spec, g.pool, decoded, g.handlers)
 	switch outcome.kind {
 	case outcomeNak:
 		return g.failed(ctx, replayed, outcome.err)

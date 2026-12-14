@@ -947,7 +947,7 @@ func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
 func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Consumer, progress *consumerProgress, handlers []Handler) error {
 	lag := &lagWatch{consumer: consumer.CachedInfo().Name, logger: c.spec.Logger, now: time.Now}
 	names := &issueNames{}
-	dropped := newDroppedSettlements()
+	refused := NewRecentKeys[string](DroppedSettlementsKept)
 	applied := newAppliedEvents()
 	consuming, err := consumer.Consume(func(message jetstream.Msg) {
 		metadata, err := message.Metadata()
@@ -956,7 +956,7 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 		}
 		lag.observe(message, metadata)
 		run := consumerRun{spec: c.spec, repositories: c.repositories(), links: c.links, pool: c.pool, maxAge: c.maxAge, created: c.created, names: names,
-			remade: c.remade, dropped: dropped, applied: applied}
+			remade: c.remade, refused: refused, applied: applied}
 		if consumeMessage(ctx, message, metadata, run, handlers) {
 			progress.handle(c.spec.Now())
 		}
@@ -1012,15 +1012,6 @@ func (n *issueNames) legacyRead(now time.Time) (uint64, bool) {
 // writes one line, and a settlement forgotten past this bound, or after a restart, one more
 // (dispatch://INFRA-4135 R6).
 const DroppedSettlementsKept = 4096
-
-// NoRecordedPullRequestLine is the line that names a checks settlement dropped because no pull
-// request the daemon records matches its repository and number: workflow's checks writes it for a
-// settlement that reaches it with no record, one the daemon applies with no stream position. A
-// settlement a durable consumer delivers for a pull request the daemon does not record is kept for
-// the path that records it (intake's kept.go) and is not dropped; one whose pull request no path
-// records within the stream's MaxAge is deleted, and the deletion pass counts it
-// (Consumers.DeleteExpiredKeptFacts).
-const NoRecordedPullRequestLine = "workflow: a checks settlement was dropped: no pull request is recorded for it"
 
 // DispatchEventNotStoredLine is the warning that names a delivered Dispatch fact dropped because
 // its read-back shows Dispatch stores no event of its id on the subject's issue, or proves a gap
@@ -1100,17 +1091,6 @@ func (r *RecentKeys[K]) Add(key K) bool {
 	}
 	r.held[key] = struct{}{}
 	return true
-}
-
-// droppedSettlements is what one durable consumer remembers of the checks settlements whose drop
-// it logged: the event ids of those the decoder refused (decodedMessage.Refused). A settlement of a
-// pull request the daemon does not record is kept rather than dropped (kept.go).
-type droppedSettlements struct {
-	refused *RecentKeys[string]
-}
-
-func newDroppedSettlements() *droppedSettlements {
-	return &droppedSettlements{refused: NewRecentKeys[string](DroppedSettlementsKept)}
 }
 
 const (
@@ -1204,9 +1184,9 @@ func (l *lagWatch) observe(message jetstream.Msg, metadata *jetstream.MsgMetadat
 // length of the hang.
 //
 // run.names counts the issue events this consumer read named in the old form, and the ones named
-// in neither form, which do not decode (issueNames). run.dropped is what it remembers of the
-// checks settlements whose drop it logged (droppedSettlements), and run.applied of the facts it
-// applied or found applied (appliedEvents).
+// in neither form, which do not decode (issueNames). run.refused is the event ids of the checks
+// settlements the decoder refused whose drop it logged, and run.applied the facts it applied or
+// found applied (appliedEvents).
 func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, handlers []Handler) bool {
 	spec := run.spec
 	decoded, err := decodeMessage(message.Subject(), spec.Project, run.repositories, run.links, message.Data(), spec.RankWatch)
@@ -1249,7 +1229,7 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	// field refused, and the head, generation and snapshot its payload gives, by which the
 	// listener's line that published the settlement is found. It is written once for each event
 	// id, so the same settlement delivered again writes no second line.
-	if decoded.Refused != nil && run.dropped.refused.Add(decoded.EventID) {
+	if decoded.Refused != nil && run.refused.Add(decoded.EventID) {
 		attributes := append([]any{"event_id", decoded.EventID, "reason", decoded.Refused.reason}, decoded.Refused.settlement.attributes()...)
 		logMessage(spec.Logger, slog.LevelWarn, "intake: a checks settlement was dropped: the decoder refused it", message, attributes...)
 	}
@@ -1316,7 +1296,7 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 		return acknowledged(ctx, message, metadata, run, mayHaveFailed, true)
 	}
 	started := time.Now()
-	outcome := handleMessage(run.streamMessage(work, message, metadata), log, position, spec, run.pool, decoded, handlers, run.dropped)
+	outcome := handleMessage(run.streamMessage(work, message, metadata), log, position, spec, run.pool, decoded, handlers)
 	took := time.Since(started)
 	stop()
 
@@ -1460,10 +1440,8 @@ type messageLog func(level slog.Level, line string, attributes ...any)
 // and says what should become of the message. It acknowledges, naks and terminates nothing, and
 // reads nothing of a jetstream.Msg: log writes its lines, and a replay runs it with no message and
 // no position (nil). Each read keeps its own AckWait bound, nested under work, so one dependency
-// that is slow to answer is cut while the handling as a whole runs to HandlerLimit. dropped is the
-// memory of the checks settlements whose drop was logged (droppedSettlements): the consumer's for
-// a delivery, the replay's own for a replay.
-func handleMessage(work context.Context, log messageLog, position *streamPosition, spec ConsumerSpec, pool store.TxPool, decoded decodedMessage, handlers []Handler, dropped *droppedSettlements) messageOutcome {
+// that is slow to answer is cut while the handling as a whole runs to HandlerLimit.
+func handleMessage(work context.Context, log messageLog, position *streamPosition, spec ConsumerSpec, pool store.TxPool, decoded decodedMessage, handlers []Handler) messageOutcome {
 	// decoded.Fact is never nil here: consumeMessage acknowledges a message that decodes to none
 	// before it starts the keeper this work runs under, and a replay answers such a message no fact.
 	if decoded.Source == "dispatch" {

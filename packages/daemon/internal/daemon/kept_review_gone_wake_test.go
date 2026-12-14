@@ -56,9 +56,9 @@ func TestAGoneKeptReviewsGiveUpWakesTheNoticeLaneOnceItCommits(t *testing.T) {
 	var id int64
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := record.KeepPullRequestFact(ctx, tx, record.KeptPullRequestFact{Project: "CAPTURE", Repo: "acme/widgets", Number: 86, Kind: "review",
-			Source: "github", EventID: "review-86-gone", StreamCreated: time.Now().Add(-time.Hour), StreamSeq: 5, Fact: review, KeptAt: time.Now(),
-			Message: record.IntakeMessage{Project: "CAPTURE", Consumer: "legion-go-CAPTURE-github", Subject: "notifications.github.acme.widgets.pr.86.review",
-				StreamSeq: 5, StoredAt: time.Now().Add(-time.Minute), Payload: []byte(`{"kind":"review"}`)}}); err != nil {
+			Source: "github", EventID: "review-86-gone", StreamCreated: time.Now().Add(-time.Hour), StreamSeq: 5, Fact: review, KeptAt: time.Now()},
+			record.IntakeMessage{Project: "CAPTURE", Consumer: "legion-go-CAPTURE-github", Subject: "notifications.github.acme.widgets.pr.86.review",
+				StreamSeq: 5, StoredAt: time.Now().Add(-time.Minute), Payload: []byte(`{"kind":"review"}`)}); err != nil {
 			return err
 		}
 		return tx.QueryRow(ctx, `select id from kept_pull_request_facts where event_id = 'review-86-gone'`).Scan(&id)

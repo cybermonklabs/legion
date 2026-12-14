@@ -154,32 +154,59 @@ func TestTheKeptFactsPassRunsOncePerTestTick(t *testing.T) {
 
 // Every fact that can record a pull request names it, so its identity key is taken in sorted order
 // before any handler runs and before any leaf lock: the opened, the read of a link, the read of a
-// task's branches and the boot's link reads. A fact that records one it did not name is refused
-// (ErrPullRequestKeyNotHeld) with nothing written, and runs again with that pull request's key
-// taken with its own, before its handlers: the handler of the second attempt finds the key held
-// before it records, and the refused attempt's mark was never committed.
+// task's branches and the boot's link reads. Each also carries the point it records the pull
+// request at when no stream message delivered it (recordingPoints): the stream position read just
+// before its read of GitHub (StreamAt), under the pull request's own repository and number, so two
+// of one number in two repositories keep their own points. A fact that records one it did not name
+// is refused (ErrPullRequestKeyNotHeld) with nothing written, and runs again with that pull
+// request's key taken with its own, before its handlers: the handler of the second attempt finds
+// the key held before it records, and the refused attempt's mark was never committed.
 //
 // Control: take the missing key late, inside the transaction, in place of the refusal, and the
 // first attempt records the pull request with its key taken after the handler began, so the test
-// counts one attempt where it wants two.
+// counts one attempt where it wants two. Control: drop the point from one recorder's case of
+// recordedPullRequests (a recorder that records its pull request at no point), and its row here
+// fails, as the daemon's stream-order matrix fails for that recorder. The daemon's
+// TestRuntimeEachPullRequestABootReadsIsRecordedAtItsOwnRead runs two of one number through the
+// recording, with the control that keys the points by the number alone.
 func TestEveryRecorderNamesItsPullRequests(t *testing.T) {
 	t.Parallel()
+	created := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	at := func(seq uint64) StreamPoint { return StreamPoint{Created: created, Seq: seq} }
+	pr := func(repo string, number int) PullRequestLink { return PullRequestLink{Repo: repo, Number: number} }
+	read := func(repo string, number int, seq uint64) PullRequestLinkReadDone {
+		return PullRequestLinkReadDone{Repo: repo, Number: number, StreamAt: at(seq)}
+	}
 	for _, tc := range []struct {
-		name string
-		fact Fact
-		want []int
+		name   string
+		fact   Fact
+		want   []int
+		points map[PullRequestLink]StreamPoint
 	}{
-		{name: "an opened", fact: PullRequestOpened{Repo: "sjawhar/legion", Number: 42}, want: []int{42}},
-		{name: "a link read", fact: PullRequestLinkReadDone{Issue: "CAPTURE-1", Repo: "sjawhar/legion", Number: 43}, want: []int{43}},
-		{name: "a branch read", fact: PullRequestBranchReadDone{Issue: "CAPTURE-1", Open: []PullRequestOpened{{Number: 44}, {Number: 45}}}, want: []int{44, 45}},
-		{name: "the boot's link reads", fact: DaemonBooted{Links: &BootLinks{Reads: []PullRequestLinkReadDone{{Number: 46}}}}, want: []int{46}},
-		{name: "a kept kind, which keeps its own", fact: PullRequestClosed{Repo: "sjawhar/legion", Number: 47}, want: []int{47}},
-		{name: "a fact of no pull request", fact: DispatchIssue{Key: "CAPTURE-1"}},
+		{name: "an opened", fact: PullRequestOpened{Repo: "sjawhar/legion", Number: 42, StreamAt: at(1)}, want: []int{42},
+			points: map[PullRequestLink]StreamPoint{pr("sjawhar/legion", 42): at(1)}},
+		{name: "a link read", fact: PullRequestLinkReadDone{Issue: "CAPTURE-1", Repo: "sjawhar/legion", Number: 43, StreamAt: at(2)}, want: []int{43},
+			points: map[PullRequestLink]StreamPoint{pr("sjawhar/legion", 43): at(2)}},
+		{name: "a branch read", fact: PullRequestBranchReadDone{Issue: "CAPTURE-1", Open: []PullRequestOpened{{Repo: "sjawhar/legion", Number: 44},
+			{Repo: "sjawhar/legion", Number: 45}}, StreamAt: at(3)},
+			want: []int{44, 45}, points: map[PullRequestLink]StreamPoint{pr("sjawhar/legion", 44): at(3), pr("sjawhar/legion", 45): at(3)}},
+		{name: "the boot's link reads", fact: DaemonBooted{Links: &BootLinks{Reads: []PullRequestLinkReadDone{read("sjawhar/legion", 46, 4), read("sjawhar/legion", 48, 5)}}},
+			want: []int{46, 48}, points: map[PullRequestLink]StreamPoint{pr("sjawhar/legion", 46): at(4), pr("sjawhar/legion", 48): at(5)}},
+		{name: "the boot's reads of one number in two repositories", fact: DaemonBooted{Links: &BootLinks{Reads: []PullRequestLinkReadDone{read("Acme/Widgets", 86, 11),
+			read("acme/gadgets", 86, 20)}}},
+			want: []int{86, 86}, points: map[PullRequestLink]StreamPoint{pr("acme/widgets", 86): at(11), pr("acme/gadgets", 86): at(20)}},
+		{name: "a recorder read at no known point", fact: PullRequestLinkReadDone{Issue: "CAPTURE-1", Repo: "sjawhar/legion", Number: 49}, want: []int{49},
+			points: map[PullRequestLink]StreamPoint{}},
+		{name: "a kept kind, which keeps its own", fact: PullRequestClosed{Repo: "sjawhar/legion", Number: 47}, want: []int{47}, points: map[PullRequestLink]StreamPoint{}},
+		{name: "a fact of no pull request", fact: DispatchIssue{Key: "CAPTURE-1"}, points: map[PullRequestLink]StreamPoint{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			if got := pullRequestNumbers(tc.fact); !slices.Equal(got, tc.want) {
 				t.Fatalf("the pull requests %T names = %v, want %v", tc.fact, got, tc.want)
+			}
+			if got := recordingPoints(context.Background(), tc.fact); !reflect.DeepEqual(got, tc.points) {
+				t.Fatalf("the points %T records its pull requests at = %v, want %v", tc.fact, got, tc.points)
 			}
 		})
 	}

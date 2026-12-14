@@ -3250,17 +3250,42 @@ func retryUntilApplied(ctx context.Context, log *slog.Logger, first, most time.D
 // that owns its issue's current phase and that the daemon or its own exit suspended. The fact
 // carries what the boot read of the pull requests each running issue links (readLinksAtBoot), which
 // the workflow applies before it sweeps (dispatch://INFRA-5910 decision 9): the read is made once
-// the boot's other stages are done and before the fact is applied, and a boot that retries reads
-// again.
+// the boot's other stages are done and before the fact is applied (applyBoot), and a boot that
+// retries reads again.
 func (w *workflowRuntime) booted(ctx context.Context, bootID int64) error {
-	fact := intake.DaemonBooted{Boot: bootID, Links: w.readLinksAtBoot(ctx)}
-	source, eventID := w.bootFact(bootID)
-	if _, err := intake.ApplyFact(ctx, w.pool, source, eventID, fact, w.handlers...); err != nil {
-		return fmt.Errorf("apply the boot of %s: %w", w.dispatchProject, err)
+	return w.applyBoot(ctx, intake.DaemonBooted{Boot: bootID, Links: w.readLinksAtBoot(ctx)})
+}
+
+// applyBoot applies fact, the boot's, under the boot's event id (bootFact). A pull request a
+// review kept for it holds back (intake.KeptReviewHold: the review's read failed, or a review was
+// still kept after the last of the recorder's attempts) does not hold back the boot
+// (dispatch://INFRA-9065/comment/08fa6f6d-512e-43a5-9a25-aabb4d4af84f): the fact is applied again
+// at once without that pull request's read (intake.BootWithout), which leaves it unrecorded with
+// its facts kept, its link read queued by the boot. Each run leaves out one more read, so the boot
+// applies at most once more than it has reads.
+func (w *workflowRuntime) applyBoot(ctx context.Context, fact intake.DaemonBooted) error {
+	source, eventID := w.bootFact(fact.Boot)
+	for {
+		_, err := intake.ApplyFact(ctx, w.pool, source, eventID, fact, w.handlers...)
+		if err == nil {
+			break
+		}
+		var held *intake.KeptReviewHold
+		without, left := fact, false
+		if errors.As(err, &held) {
+			without, left = intake.BootWithout(fact, held)
+		}
+		if !left {
+			return fmt.Errorf("apply the boot of %s: %w", w.dispatchProject, err)
+		}
+		w.log.Warn("legion daemon's boot leaves out a pull request a kept review holds back; it stays unrecorded with its facts kept, and its link read is queued",
+			"source", source, "event_id", eventID, "repo", held.PullRequest.Repo, "number", held.PullRequest.Number, "error", err)
+		fact = without
 	}
 	if fact.Links != nil {
-		// The pull requests the boot read are recorded now, and the decoder's index holds their links
-		// (linksTaken), so each takes the head branch and the repository GitHub showed.
+		// The pull requests whose reads the boot applied are recorded now, and the decoder's index
+		// holds their links (linksTaken), so each takes the head branch and the repository GitHub
+		// showed. One the boot left out takes them from the link read that records it.
 		for _, read := range fact.Links.Reads {
 			if read.Branch != "" {
 				w.setLinkHead(read.Repo, read.Number, read.BaseRepo, read.Branch)

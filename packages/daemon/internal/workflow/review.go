@@ -20,6 +20,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
+// NoRecordedPullRequestLine is the line that names a checks settlement dropped because no pull
+// request the daemon records matches its repository and number (checks): a settlement that
+// reaches the engine with no record, one the daemon applies with no stream position. A settlement
+// a durable consumer delivers for a pull request the daemon does not record is kept for the path
+// that records it (intake's kept.go) and is not dropped; one whose pull request no path records
+// within the kept facts' bound is deleted, and the deletion pass counts it
+// (intake.Consumers.DeleteExpiredKeptFacts).
+const NoRecordedPullRequestLine = "workflow: a checks settlement was dropped: no pull request is recorded for it"
+
 // checks applies a CI settlement to the pull request and tells the roles that work the issue what
 // it says (tellChecks). It moves nothing: a failed CI check is information the worker holding the
 // phase decides on - rerun, wait, or fix - and not the daemon's to read the semantics of
@@ -29,9 +38,7 @@ import (
 // does not apply is named by one INFO line once the fact commits, since a pull request whose head
 // got no CI message otherwise leaves nothing to say whether the daemon dropped its settlement or
 // never heard it (dispatch://INFRA-4135 R6): one that no recorded pull request matches
-// (intake.NoRecordedPullRequestLine: a settlement applied with no stream position, since one a
-// durable consumer delivers for a pull request the daemon does not record is kept, not dropped,
-// and applies once a path records it, intake's kept.go); one that
+// (NoRecordedPullRequestLine); one that
 // stands for no head the record holds (classify.SettlementFor), with the record's head, the head
 // its checks stand at and whether a head run is open; and one of the head that the fence takes as
 // stale or conflicting (classify.ClassifySettlement), with the generation and snapshot the record
@@ -45,7 +52,7 @@ func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 		return intake.Result{}, err
 	}
 	if pr == nil {
-		e.logDroppedSettlement(ctx, fact, intake.NoRecordedPullRequestLine)
+		e.logDroppedSettlement(ctx, fact, NoRecordedPullRequestLine)
 		return intake.Result{}, nil
 	}
 	// The listener settles every commit of the pull request, its head or not, and a settlement

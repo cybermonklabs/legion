@@ -192,7 +192,7 @@ func settlementEnvelope(t *testing.T, id string, payload map[string]any) []byte 
 // cut, there, failing the row by its nak (deliveredMessage) before the binary's own timeout
 // would. The progress keeper reports nothing: it ticks at a third of the window (spec.AckWait/3
 // in consume.go), and each handling here ends long before that.
-func dropConsumer(t *testing.T, logs *lockedBuffer) (context.Context, ConsumerSpec, *issueNames, *droppedSettlements) {
+func dropConsumer(t *testing.T, logs *lockedBuffer) (context.Context, ConsumerSpec, *issueNames, *RecentKeys[string]) {
 	t.Helper()
 	spec := consumerSpec(logs)
 	spec.AckWait = testwait.Remaining(t)
@@ -202,15 +202,15 @@ func dropConsumer(t *testing.T, logs *lockedBuffer) (context.Context, ConsumerSp
 	if err != nil {
 		t.Fatal(err)
 	}
-	return ctx, spec, &issueNames{}, newDroppedSettlements()
+	return ctx, spec, &issueNames{}, NewRecentKeys[string](DroppedSettlementsKept)
 }
 
 // consumeDropped runs consumeMessage on message under ctx as consumeConsumer does, for the
 // consumer and the context dropConsumer gives: its metadata parsed once and handed on with it,
 // over pool, with no handler.
-func consumeDropped(ctx context.Context, message jetstream.Msg, spec ConsumerSpec, pool store.TxPool, names *issueNames, dropped *droppedSettlements) bool {
+func consumeDropped(ctx context.Context, message jetstream.Msg, spec ConsumerSpec, pool store.TxPool, names *issueNames, refused *RecentKeys[string]) bool {
 	metadata, _ := message.Metadata()
-	run := consumerRun{spec: spec, repositories: capturedRepositories, pool: pool, names: names, remade: &remadeFailures{}, dropped: dropped}
+	run := consumerRun{spec: spec, repositories: capturedRepositories, pool: pool, names: names, remade: &remadeFailures{}, refused: refused}
 	return consumeMessage(ctx, message, metadata, run, nil)
 }
 
@@ -264,7 +264,7 @@ func TestAConsumedSettlementTheDecoderRefusesLogsOneLine(t *testing.T) {
 // A checks settlement of a pull request the daemon does not record is kept for the path that
 // records the pull request (kept.go), in one fact transaction that writes its mark and its kept row
 // and runs no handler, with no read of GitHub, and it is acknowledged; it is no longer dropped, so
-// the consumer writes no NoRecordedPullRequestLine for it. The same settlement delivered three times
+// no line says a checks settlement was dropped. The same settlement delivered three times
 // is kept once, its next two deliveries answered as already applied; another settlement of the same
 // head, at a new generation, is kept beside it.
 //
@@ -314,7 +314,7 @@ func TestAConsumedSettlementOfAnUnrecordedPullRequestIsKeptOnce(t *testing.T) {
 	if processed := processedEvents(t, pool); processed != 2 {
 		t.Fatalf("%d processed events, want one for each settlement kept", processed)
 	}
-	if got := strings.Count(logs.String(), NoRecordedPullRequestLine); got != 0 {
+	if got := strings.Count(logs.String(), "a checks settlement was dropped"); got != 0 {
 		t.Fatalf("%d drop lines for kept settlements, want none:\n%s", got, logs)
 	}
 }
@@ -336,7 +336,7 @@ func TestTheDropLinesRememberTheLastSettlementsTheyLogged(t *testing.T) {
 	if DroppedSettlementsKept != 4096 {
 		t.Fatalf("DroppedSettlementsKept = %d, want the 4,096 the plan names", DroppedSettlementsKept)
 	}
-	refused := newDroppedSettlements().refused
+	refused := NewRecentKeys[string](DroppedSettlementsKept)
 	for i := range DroppedSettlementsKept {
 		if !refused.Add(fmt.Sprintf("event-%d", i)) {
 			t.Fatalf("event-%d is held before it was added", i)

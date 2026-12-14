@@ -361,9 +361,9 @@ func TestARecordingReadsOnlyItsOwnProjectsKeptReviews(t *testing.T) {
 	ctx := context.Background()
 	if err := store.Transact(ctx, b.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return record.KeepPullRequestFact(ctx, tx, record.KeptPullRequestFact{Project: other, Repo: r.spelled, Number: r.number, Kind: "review",
-			Source: "github", EventID: other + "/review", StreamCreated: b.streamPoint().Created, StreamSeq: 1, Fact: review, KeptAt: time.Now(),
-			Message: record.IntakeMessage{Project: other, Consumer: "legion-go-" + other + "-github", Subject: r.subjectOf(r.number, ".review"),
-				StreamSeq: 1, StoredAt: time.Now(), Payload: []byte(`{}`)}})
+			Source: "github", EventID: other + "/review", StreamCreated: b.streamPoint().Created, StreamSeq: 1, Fact: review, KeptAt: time.Now()},
+			record.IntakeMessage{Project: other, Consumer: "legion-go-" + other + "-github", Subject: r.subjectOf(r.number, ".review"),
+				StreamSeq: 1, StoredAt: time.Now(), Payload: []byte(`{}`)})
 	}); err != nil {
 		t.Fatalf("keep %s's review of #%d: %v", other, r.number, err)
 	}

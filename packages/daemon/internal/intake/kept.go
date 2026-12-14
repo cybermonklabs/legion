@@ -142,8 +142,9 @@ var errKeptReviewUnresolved = errors.New("a review was kept for the pull request
 // the read of the review's body or of its author's permission failed (Err), or the review was kept
 // after the recorder's reads of the kept reviews (Err nil; errKeptReviewUnresolved). The recording
 // wrote nothing, and the review stays kept until a recording applies it or the kept facts' bound
-// deletes it. Its text names the kept review and the read's error, so a caller that answers a
-// person (the handoff route) can tell it from a fault of the database.
+// deletes it; a consumer that delivered the recorder never gives it up at its own bound meanwhile
+// (consumerRun.recordFailure). Its text names the kept review and the read's error, so a caller
+// that answers a person (the handoff route) can tell it from a fault of the database.
 type KeptReviewHold struct {
 	// PullRequest is the pull request whose recording the review holds back, as the recorder
 	// names it.
@@ -195,17 +196,18 @@ func keptReviewRetry(err error) error {
 	return &RetryLater{After: time.Second, Waiting: true, Err: err}
 }
 
-// bootWithout is the boot's fact without its read of the pull request held holds back, and true;
-// any other fact, and a boot that read no such pull request, answer false. The boot read every
-// pull request its running issues link, and one pull request whose kept review cannot be read
-// must not hold back the rest of the boot (the claims it starts, its sweep, the repair after it):
-// left out of the reads, it stays unrecorded with its facts kept, and the boot's take of its
-// links queues that pull request's link read, as it queues a link whose read failed
-// (workflow's takeBootLinks). That read records it, on its own schedule.
-func bootWithout(fact Fact, held *KeptReviewHold) (Fact, bool) {
-	booted, ok := fact.(DaemonBooted)
-	if !ok || booted.Links == nil {
-		return nil, false
+// BootWithout is the boot's fact without its read of the pull request held holds back, and true;
+// a boot that read no such pull request answers false. The boot read every pull request its
+// running issues link, and one pull request whose kept review cannot be read must not hold back
+// the rest of the boot (the claims it starts, its sweep, the repair after it): the boot's caller
+// (the daemon's workflowRuntime.booted) applies the boot again without it, so each run leaves out
+// one more read and the boot ends within one run more than it has reads. Left out of the reads,
+// the pull request stays unrecorded with its facts kept, and the boot's take of its links queues
+// that pull request's link read, as it queues a link whose read failed (workflow's
+// takeBootLinks). That read records it, on its own schedule.
+func BootWithout(booted DaemonBooted, held *KeptReviewHold) (DaemonBooted, bool) {
+	if booted.Links == nil {
+		return booted, false
 	}
 	names := held.names
 	if len(names) == 0 {
@@ -215,7 +217,7 @@ func bootWithout(fact Fact, held *KeptReviewHold) (Fact, bool) {
 		return read.Number == held.PullRequest.Number && slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(name, read.Repo) })
 	})
 	if len(reads) == len(booted.Links.Reads) {
-		return nil, false
+		return booted, false
 	}
 	links := *booted.Links
 	links.Reads = reads
@@ -301,28 +303,37 @@ func PullRequestNamesOf(renames ghrepo.Renames, repo string) []string {
 	return names
 }
 
-// recordedPullRequests is the repository and number of each pull request a recorder fact can record:
-// an opened's, a link read's, each pull request a branch read found open, and each pull request
-// the boot's link reads read. Every other fact records none.
-func recordedPullRequests(fact Fact) []PullRequestLink {
+// recordable is a pull request a recorder fact can record, and the point the fact records it at
+// when no stream message delivered the fact: for a fact that stands for a read of GitHub, the
+// stream position read just before that read (StreamAt), the zero point where none was read.
+type recordable struct {
+	link PullRequestLink
+	at   StreamPoint
+}
+
+// recordedPullRequests is each pull request a recorder fact can record, with its point: an
+// opened's, a link read's, each pull request a branch read found open, and each pull request the
+// boot's link reads read. Every other fact records none. It is the one list of the recorders: the
+// identity keys (pullRequestNumbers) and the recording points (recordingPoints) both read it.
+func recordedPullRequests(fact Fact) []recordable {
 	switch f := fact.(type) {
 	case PullRequestOpened:
-		return []PullRequestLink{{Repo: f.Repo, Number: f.Number}}
+		return []recordable{{link: PullRequestLink{Repo: f.Repo, Number: f.Number}, at: f.StreamAt}}
 	case PullRequestLinkReadDone:
-		return []PullRequestLink{{Repo: f.Repo, Number: f.Number}}
+		return []recordable{{link: PullRequestLink{Repo: f.Repo, Number: f.Number}, at: f.StreamAt}}
 	case PullRequestBranchReadDone:
-		prs := make([]PullRequestLink, 0, len(f.Open))
+		prs := make([]recordable, 0, len(f.Open))
 		for _, opened := range f.Open {
-			prs = append(prs, PullRequestLink{Repo: opened.Repo, Number: opened.Number})
+			prs = append(prs, recordable{link: PullRequestLink{Repo: opened.Repo, Number: opened.Number}, at: f.StreamAt})
 		}
 		return prs
 	case DaemonBooted:
 		if f.Links == nil {
 			return nil
 		}
-		prs := make([]PullRequestLink, 0, len(f.Links.Reads))
+		prs := make([]recordable, 0, len(f.Links.Reads))
 		for _, read := range f.Links.Reads {
-			prs = append(prs, PullRequestLink{Repo: read.Repo, Number: read.Number})
+			prs = append(prs, recordable{link: PullRequestLink{Repo: read.Repo, Number: read.Number}, at: read.StreamAt})
 		}
 		return prs
 	}
@@ -337,45 +348,35 @@ func pullRequestNumbers(fact Fact) []int {
 	}
 	var numbers []int
 	for _, pr := range recordedPullRequests(fact) {
-		numbers = append(numbers, pr.Number)
+		numbers = append(numbers, pr.link.Number)
 	}
 	return numbers
 }
 
-// recordingPoints is, by pull request number, the point at which the fact records each pull request
-// it can record: the stream position of the message that delivered it, and for a fact that stands
-// for a read of GitHub, the stream position read just before that read (StreamAt). A number absent
-// has no known point.
-func recordingPoints(ctx context.Context, fact Fact) map[int]StreamPoint {
-	points := map[int]StreamPoint{}
-	if message, ok := streamMessageOf(ctx); ok {
-		for _, number := range pullRequestNumbers(fact) {
-			points[number] = message.point
+// recordingPoints is, by pull request (pointKey), the point at which the fact records each pull
+// request it can record: the stream position of the message that delivered it, and for a fact that
+// stands for a read of GitHub, its recordedPullRequests point. Two pull requests of one number in
+// two repositories, which one boot can read at two points, each keep their own. A pull request
+// absent has no known point.
+func recordingPoints(ctx context.Context, fact Fact) map[PullRequestLink]StreamPoint {
+	message, delivered := streamMessageOf(ctx)
+	points := map[PullRequestLink]StreamPoint{}
+	for _, pr := range recordedPullRequests(fact) {
+		at := pr.at
+		if delivered {
+			at = message.point
 		}
-		return points
-	}
-	switch f := fact.(type) {
-	case PullRequestOpened:
-		points[f.Number] = f.StreamAt
-	case PullRequestLinkReadDone:
-		points[f.Number] = f.StreamAt
-	case PullRequestBranchReadDone:
-		for _, opened := range f.Open {
-			points[opened.Number] = f.StreamAt
-		}
-	case DaemonBooted:
-		if f.Links != nil {
-			for _, read := range f.Links.Reads {
-				points[read.Number] = read.StreamAt
-			}
-		}
-	}
-	for number, point := range points {
-		if !point.Known() {
-			delete(points, number)
+		if at.Known() {
+			points[pointKey(pr.link.Repo, pr.link.Number)] = at
 		}
 	}
 	return points
+}
+
+// pointKey is pull request number of repo as a fact's recording points name it: the repository
+// with its letter case folded, as GitHub compares a repository's name, and the number.
+func pointKey(repo string, number int) PullRequestLink {
+	return PullRequestLink{Repo: strings.ToLower(repo), Number: number}
 }
 
 // ReviewResolver is the handler that makes a kept review's reads of GitHub before the recorder's
@@ -534,7 +535,7 @@ type recordingKey struct{}
 // them (replayRecorded).
 type recording struct {
 	held     map[int]bool
-	points   map[int]StreamPoint
+	points   map[PullRequestLink]StreamPoint
 	resolved keptResolution
 	recorded []newRecord
 }
@@ -611,8 +612,8 @@ func keepOrJudge(ctx context.Context, tx pgx.Tx, source, eventID string, fact Fa
 		return false, false, fmt.Errorf("encode the %s fact %s/%s to keep it: %w", kind, source, eventID, err)
 	}
 	if err := record.KeepPullRequestFact(ctx, tx, record.KeptPullRequestFact{Project: message.project, Repo: repo, Number: number, Kind: kind,
-		Source: source, EventID: eventID, StreamCreated: message.point.Created, StreamSeq: message.point.Seq, Fact: raw, KeptAt: message.at,
-		Message: message.message()}); err != nil {
+		Source: source, EventID: eventID, StreamCreated: message.point.Created, StreamSeq: message.point.Seq, Fact: raw, KeptAt: message.at},
+		message.message()); err != nil {
 		return false, false, err
 	}
 	store.OnCommit(ctx, func() {
@@ -667,12 +668,12 @@ func (e *pullRequestKeyNotHeld) repo() string {
 }
 
 // NoteRecorded tells the fact's transaction that its handlers recorded pull request number, under
-// names, as a new row: ApplyFact writes the row's recording point and applies the pull request's
-// kept facts after its handlers (replayRecorded). A fact that did not take that pull request's
-// identity key is refused (ErrPullRequestKeyNotHeld), and the handler that recorded it must fail
-// its transaction with that refusal; the key is never taken late, since every key comes before the
-// handlers and before any leaf lock. A record written outside ApplyFact keeps no point and applies
-// nothing.
+// names, as a new row: ApplyFact writes the row's recording point, the fact's point of that pull
+// request under any of names (recordingPoints), and applies the pull request's kept facts after
+// its handlers (replayRecorded). A fact that did not take that pull request's identity key is
+// refused (ErrPullRequestKeyNotHeld), and the handler that recorded it must fail its transaction
+// with that refusal; the key is never taken late, since every key comes before the handlers and
+// before any leaf lock. A record written outside ApplyFact keeps no point and applies nothing.
 func NoteRecorded(ctx context.Context, tx pgx.Tx, names []string, number int) error {
 	rec, ok := ctx.Value(recordingKey{}).(*recording)
 	if !ok {
@@ -681,7 +682,13 @@ func NoteRecorded(ctx context.Context, tx pgx.Tx, names []string, number int) er
 	if !rec.held[number] {
 		return &pullRequestKeyNotHeld{names: slices.Clone(names), number: number}
 	}
-	point := rec.points[number]
+	var point StreamPoint
+	for _, name := range names {
+		if at, ok := rec.points[pointKey(name, number)]; ok {
+			point = at
+			break
+		}
+	}
 	if point.Known() {
 		if err := record.SetPullRequestRecordedAt(ctx, tx, names, number, point.Created, point.Seq); err != nil {
 			return err

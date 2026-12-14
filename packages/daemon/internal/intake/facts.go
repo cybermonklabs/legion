@@ -3810,10 +3810,10 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	// with a retryable error, and its consumer or read job runs it again (kept.go). A fact refused
 	// for recording a pull request it did not name (ErrPullRequestKeyNotHeld) wrote nothing, and
 	// runs again with that pull request in its key set, every key taken in sorted order before its
-	// handlers. The boot's fact is not held back by one pull request a kept review holds back
-	// (KeptReviewHold): it runs again without that pull request's read, which stays unrecorded with
-	// its facts kept, and the boot queues its link read (bootWithout). A fact that joins a
-	// transaction already open on ctx never runs again.
+	// handlers. A kept review whose read failed fails the fact with its KeptReviewHold, as the
+	// retryable error past the last attempt wraps one: the boot's caller reads it to apply the boot
+	// again without that pull request's read (BootWithout). A fact that joins a transaction already
+	// open on ctx never runs again.
 	resolver := reviewResolverOf(handlers)
 	var unnamed []PullRequestLink
 	for attempt := 1; ; {
@@ -3827,22 +3827,14 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 			continue
 		}
 		var held *KeptReviewHold
-		if errors.As(err, &held) && !joins {
-			if held.Err == nil && attempt < keptReviewAttempts {
+		if errors.As(err, &held) && !joins && held.Err == nil {
+			if attempt < keptReviewAttempts {
 				attempt++
 				continue
 			}
-			if without, ok := bootWithout(fact, held); ok {
-				slog.Warn("intake: the boot leaves out a pull request a kept review holds back; it stays unrecorded with its facts kept, and its link read is queued",
-					"source", source, "event_id", eventID, "repo", held.PullRequest.Repo, "number", held.PullRequest.Number, "error", err)
-				fact, attempt = without, 1
-				continue
-			}
-			if held.Err == nil {
-				slog.Info("intake: a recorder found a review kept after its reads at each of its attempts; it wrote nothing and runs again on its own retry",
-					"source", source, "event_id", eventID, "attempts", attempt, "error", err)
-				return result, keptReviewRetry(err)
-			}
+			slog.Info("intake: a recorder found a review kept after its reads at each of its attempts; it wrote nothing and runs again on its own retry",
+				"source", source, "event_id", eventID, "attempts", attempt, "error", err)
+			return result, keptReviewRetry(err)
 		}
 		if attempt > 1 {
 			slog.Info("intake: a recorder ran again because a review was kept for its pull request after it read the kept reviews",
@@ -3860,7 +3852,11 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 	hooks *TestHooks, joins bool, resolver ReviewResolver, attempt int) (Result, error) {
 	serial := hooks == nil || !hooks.Unserialized
 	resolution := keptResolution{resolver: resolver, reviews: map[int64]PullRequestReview{}}
-	recorders := append(recordedPullRequests(fact), unnamed...)
+	var recorders []PullRequestLink
+	for _, pr := range recordedPullRequests(fact) {
+		recorders = append(recorders, pr.link)
+	}
+	recorders = append(recorders, unnamed...)
 	numbers := pullRequestNumbers(fact)
 	for _, pr := range unnamed {
 		numbers = append(numbers, pr.Number)

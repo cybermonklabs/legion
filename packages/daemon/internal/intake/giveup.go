@@ -185,8 +185,8 @@ func readRemadeFailures(ctx context.Context, pool store.TxPool, project, consume
 // (linkIndex), the pool, how long the stream keeps a message (its MaxAge, 0 for ever), when the
 // stream was created (a kept fact's stream position, kept.go), the issue names the consumer read
 // (issueNames), the open failures of the consumers made again in this boot (remadeFailures), the
-// checks settlements whose drop the consumer logged (droppedSettlements), and the facts it applied
-// (appliedEvents).
+// event ids of the checks settlements the decoder refused whose drop the consumer logged, the last
+// DroppedSettlementsKept of them, and the facts it applied (appliedEvents).
 type consumerRun struct {
 	spec         ConsumerSpec
 	repositories []ghrepo.Repository
@@ -196,7 +196,7 @@ type consumerRun struct {
 	created      time.Time
 	names        *issueNames
 	remade       *remadeFailures
-	dropped      *droppedSettlements
+	refused      *RecentKeys[string]
 	applied      *appliedEvents
 }
 
@@ -351,10 +351,11 @@ func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, 
 // delivery is given up all the same, on a context the stop does not end, bounded at
 // stopGiveUpBound. Any other failure is recorded (NoteFailure), and the message given up in the
 // same transaction once the bound is reached or the stream would delete it before its next
-// delivery, and naked at the delay otherwise. A record given up already is a message a consumer
-// made again at an older stored time delivers once more: it is terminated with the record left
-// as it is. A write that fails naks the message at the delay. It answers whether the message left
-// its consumer: terminated, with the termination sent.
+// delivery (a recorder a kept review holds back only by the latter, recordFailure), and naked at
+// the delay otherwise. A record given up already is a message a consumer made again at an older
+// stored time delivers once more: it is terminated with the record left as it is. A write that
+// fails naks the message at the delay. It answers whether the message left its consumer:
+// terminated, with the termination sent.
 func (r consumerRun) failed(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage, outcome messageOutcome) bool {
 	spec := r.spec
 	delivered := deliveredCount(metadata)
@@ -395,12 +396,19 @@ func (r consumerRun) failed(ctx context.Context, message jetstream.Msg, metadata
 // giving the message up as a delivery that did not end. A delivery a stop ended is left with no
 // write, as failed leaves such a delivery when the stream keeps its message. A record given up
 // already writes nothing, so its message is terminated however its transaction ends.
+//
+// A recorder a kept review holds back (KeptReviewHold: the review's read failed) is recorded as
+// failing, so the state shows it, and is never given up at the bound: spec v21 R6 has it try again
+// until the kept facts' bound deletes the review, after which nothing holds it back. Only the
+// stream's deletion of its message (the retention) gives it up, so it is never lost unrecorded.
 func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage,
 	outcome messageOutcome, now time.Time, retention, stopping bool) (bool, error) {
 	spec := r.spec
 	delivered := metadata.NumDelivered
 	lastError := outcome.err.Error()
 	failing := r.intakeMessage(message, metadata, decoded.Source, decoded.EventID)
+	var held *KeptReviewHold
+	keptReviewHold := errors.As(outcome.err, &held)
 	var givenUp, givingUp bool
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		failure, err := record.NewStore().NoteFailure(ctx, tx, failing, int(delivered), lastError, now)
@@ -412,7 +420,7 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 		case failure.GivenUp():
 			givenUp = true
 			return nil
-		case !stopping && giveUpDue(delivered, failure.FirstFailedAt, now, spec):
+		case !stopping && !keptReviewHold && giveUpDue(delivered, failure.FirstFailedAt, now, spec):
 			reason = record.GiveUpBound
 		case retention:
 			reason = record.GiveUpRetention
