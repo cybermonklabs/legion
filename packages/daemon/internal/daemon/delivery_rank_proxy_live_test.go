@@ -357,6 +357,9 @@ func (r *rankProject) putWorkerHolder(title string) scratchIssue {
 	return working
 }
 
+// A refused read keeps the decision read before it, which still orders the line: the slot that
+// frees during the refusal goes to that decision's first issue, the refusal stays the unread
+// reason, and the next issue waits. Once Dispatch answers again, the daemon takes the fresh read.
 func (p *deliveryRankProof) refusal() {
 	a, b, proxy := p.unreadBoards(2)
 	a.boot()
@@ -386,11 +389,19 @@ func (p *deliveryRankProof) refusal() {
 	a.free(other, "backlog")
 	b.free(bh, "backlog")
 	b.newWinner(m)
-	a.wait("free slot after refusal, with its worker still slotted and no candidate admitted", func(s api.State) bool {
-		return slices.Equal(holders(s), []string{working.Key}) && s.Issues[working.Key].Phase == phase.Planning && s.Admission.Rank != nil && s.Admission.Rank.Unread != nil && slices.Contains(s.Admission.Waiting, n1.Key) && slices.Contains(s.Admission.Waiting, n2.Key)
+	started := []string{working.Key, n1.Key}
+	slices.Sort(started)
+	a.wait("free slot after refusal taken by the kept decision's first issue, the refusal still unread", func(s api.State) bool {
+		return slices.Equal(holders(s), started) && s.Issues[working.Key].Phase == phase.Planning &&
+			s.Admission.Rank != nil && s.Admission.Rank.Unread != nil && strings.Contains(s.Admission.Rank.Unread.Reason, "RANK_FIXTURE") &&
+			slices.Contains(s.Admission.Waiting, n2.Key)
 	})
 	proxy.refusing(false)
 	p.note("stopped refusing Alpha's rank read")
+	a.wait("the fresh read taken after the refusal, the slots unchanged", func(s api.State) bool {
+		return slices.Equal(holders(s), started) && s.Admission.Rank != nil && s.Admission.Rank.Unread == nil &&
+			slices.Contains(s.Admission.Waiting, n2.Key)
+	})
 	a.newWinner(n1, working.Key)
 }
 
