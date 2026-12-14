@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  A review approval now survives a forward merge of the base.
+  In reviewing, accepting, the retro and merging, a push or reopen that leaves the approved head behind queues one forward-merge read from the approved head to the new head, for the task's own pull request and for each linked one.
+  While that read is pending, the approval waits instead of being set aside.
+  It then stands at the new head when Dispatch answers `base_merges_only` or `forward_merge_only`, with or without a resolved conflict; a chain of base merges carries in one read.
+  The review round still ends only on GitHub's answer for the new head, so the required checks run again there.
+  An answer of no, or a read that failed, keeps the approval at its own head, and the stuck notice says which.
+  A linked pull request's review decision is no longer cleared by a push.
+  An attested task whose approval carried passes at the new head.
+  `pull_requests.forward_read` no longer stores `clean`.
+  After the review approval the merge of the base is the merger's: a confirmed conflict asks no implementer and holds no worker until the move into merging asks the merger, and an implementer's open ask is withdrawn at the move past the review.
+time: 2026-12-14T07:38:11Z
+custom:
+    Issue: INFRA-3570

@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `GET /api/v2/repositories/{owner}/{repo}/forward-merge` now answers the conflict worker's `base_merges_only` beside `forward_merge_only`. It is true when every commit `to` adds over `from` that the base lacks is a merge of the base, with or without a resolved conflict.
+  Readers that do not know the field ignore it.
+time: 2026-12-14T07:38:11Z
+custom:
+    Issue: INFRA-3570
