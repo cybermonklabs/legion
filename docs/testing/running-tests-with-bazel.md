@@ -59,7 +59,7 @@ With both `services` and `tools`, `_run` also holds the declared tools, and runs
 `services` defaults to empty, so existing targets keep their rules, tags, environment and job services.
 
 The wrapper drops the target's `no-sandbox` and `requires-network` and runs in the sandbox; unless the target also reads a job's server (`job_services`), it is tagged `block-network`, so under linux-sandbox its tests reach only the servers it started, on a loopback of their own.
-CI's jobs on a bare runner run every sandboxed action under linux-sandbox (`.github/ci-notes/ci-caches.md#the-sandbox`); a local run does so where the machine grants unprivileged user namespaces, and `bazel test //tools/testservices/sandboxcanary:sandboxcanary_test` fails where it does not.
+Every CI job that builds or tests runs its sandboxed actions under linux-sandbox, a container job's included, and refuses to run without it (`.github/ci-notes/ci-caches.md#the-sandbox`); a local run does so where the machine grants unprivileged user namespaces, and `bazel test //tools/testservices/sandboxcanary:sandboxcanary_test` fails where it does not.
 A target that names `services` and reads no job's server, with no `no-sandbox` or `requires-network` of its own, carries no `external`, so its results are reused like any other test's.
 One that also reads a job's server names it in `job_services` and stays `external`, and so does one tagged `no-sandbox` or `requires-network`.
 
@@ -116,7 +116,8 @@ That file's lines are `test:ci --test_env=NAME=value`: `--config=ci` on the comm
 A target whose `env_inherit` names a service key takes the client's value over the file's, so the API's targets inherit `LEGION_RUNNER_TOOLS` alone.
 Service connection addresses remain ordinary connection settings, never proof that a job-owned service belongs to a target.
 
-The Go macros and shell `harness_test` and `step_test` macros accept the per-target `cacheable` opt-out of the `external` that `no-sandbox` and `requires-network` add.
-No target currently uses that opt-out, and it does not lift the `external` of a target that names `job_services`.
+The Go macros and shell `harness_test` and `step_test` macros accept the per-target `cacheable` opt-out of the `external` that `no-sandbox` adds.
+No target currently uses that opt-out, and it never lifts the `external` of a target tagged `requires-network` or one that names `job_services`, whose parts take its `job_services` too.
+The job's server URLs that `.bazelrc` passes reach only an `external` target, or one that names them in `env`, `env_inherit` or `job_services`; the macros set them empty for every other target.
 Neither a test's duration nor a comparison of its own results decides whether its result is reused (`.github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence`).
 An explicit `external` tag supplied on that target still wins; a part's opt-out is its own and is not inherited from the base target.

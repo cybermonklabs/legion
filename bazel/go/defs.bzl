@@ -57,7 +57,7 @@ load(
 )
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel/go:services.bzl", "SANDBOX_EXITS", "SERVICES", "service_data", "service_env", "without")
+load("//bazel/go:services.bzl", "JOB_URLS", "SANDBOX_EXITS", "SERVICES", "job_service_urls", "service_data", "service_env", "without", "without_job_urls")
 load("//bazel/sh:defs.bzl", "step_test", "test_tags")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes", "with_tools_test")
 
@@ -133,16 +133,20 @@ def part_services(services, tags, of_services):
         return []
     return of_services
 
+# The prefix of the tag that names each retained job service an owner's service_test reads
+# (job_services), from which go_test_part gives a part the same job_services.
+_JOB_SERVICE_TAG = "job-service="
+
 def service_test_tags(tags, job_services):
     """The tags of an owner's service_test: tags less the sandbox exits, which the owner runs without.
 
     An owner that reads no job's server runs under block-network, so its tests reach nothing but
     the servers it starts. One that also reads a job's server (job_services) needs the runner's
     network to reach it, and that server's state is an input of no key, so it stays external:
-    cacheable does not lift it."""
-    kept = without(tags, _SANDBOX_EXITS + ["block-network"])
+    cacheable does not lift it. Such an owner also carries a _JOB_SERVICE_TAG tag for each."""
+    kept = [tag for tag in without(tags, _SANDBOX_EXITS + ["block-network"]) if not tag.startswith(_JOB_SERVICE_TAG)]
     if job_services:
-        return kept if "external" in kept else kept + ["external"]
+        return kept + ([] if "external" in kept else ["external"]) + [_JOB_SERVICE_TAG + service for service in job_services]
     return kept + ["block-network"]
 
 def job_services_error(name, services, job_services, tags):
@@ -278,6 +282,10 @@ def _test(name, data, tags, tools, cacheable, services = [], job_services = [], 
     names the attributes go_test_part copied from its `of`."""
     env = kwargs.get("env", {})
     env_inherit = kwargs.get("env_inherit", [])
+    if "env" in inherited:
+        # The job URLs `of` took empty are `of`'s choice; the part makes its own below.
+        env = {key: value for key, value in env.items() if key not in JOB_URLS or value}
+        kwargs["env"] = env
     error = job_services_error(_label(name), services, job_services, tags)
     if error:
         fail(error)
@@ -291,6 +299,9 @@ def _test(name, data, tags, tools, cacheable, services = [], job_services = [], 
         kwargs["env"] = env
         kwargs["env_inherit"] = env_inherit
     if not services:
+        # A target whose result may be reused reads no job's server it does not name.
+        if "external" not in test_tags(tags, cacheable = cacheable):
+            kwargs["env"] = without_job_urls(env, env_inherit)
         if tools:
             _go_test_with_tools(name, data, tags, tools, cacheable, kwargs)
         else:
@@ -340,7 +351,7 @@ def _test(name, data, tags, tools, cacheable, services = [], job_services = [], 
         test = run,
         services = [_SERVICES[service].label for service in services],
         data = data,
-        env = env | given,
+        env = without_job_urls(env | given, env_inherit, kept = job_service_urls(job_services)),
         args = kwargs.get("args", []),
         env_inherit = env_inherit,
         # test_tags first: a target that leaves the sandbox stays external unless it is cacheable,
@@ -363,20 +374,22 @@ def anchored(names):
 _PART_INHERITS = ["env", "env_inherit", "x_defs", "gc_goopts", "size", "timeout"]
 
 def _part_base(name, of):
-    """The go_test of `of`, its public tags and its services. A tools or services wrapper's
-    go_test _wrapped(of) holds the inherited attributes but not the public tags."""
+    """The go_test of `of`, its public tags, its services and its job_services. A tools or
+    services wrapper's go_test _wrapped(of) holds the inherited attributes but not the public tags."""
     base = native.existing_rule(of)
     if base and base["kind"] == "go_test":
-        return base, base.get("tags", []), []
+        return base, base.get("tags", []), [], []
     wrapped = native.existing_rule(_wrapped(of))
     if not base or not wrapped or wrapped["kind"] != "go_test":
         fail("go_test_part %s: no go_test %s is written before it in this package" % (name, of))
     tags = base.get("tags", [])
     services = []
+    job_services = []
     if base["kind"] == "service_test":
-        tags = _without(tags, ["block-network"])
+        job_services = [tag[len(_JOB_SERVICE_TAG):] for tag in tags if tag.startswith(_JOB_SERVICE_TAG)]
+        tags = [tag for tag in _without(tags, ["block-network"]) if not tag.startswith(_JOB_SERVICE_TAG)]
         services = _services_of(base)
-    return wrapped, tags, services
+    return wrapped, tags, services, job_services
 
 def go_test_part(name, of, args, data = None, tools = [], cacheable = False, services = None, **kwargs):
     """A second go_test of the go_test `of` written before it in this package: the same sources,
@@ -392,15 +405,18 @@ def go_test_part(name, of, args, data = None, tools = [], cacheable = False, ser
 
     The part starts the services part_services gives it: its own (`services`, as go_test takes
     them) where it names them, none where it is tagged NO_TEST_SERVICES, else `of`'s. A part whose
-    tests need a server names its own, so its services stay the same when `of`'s change."""
-    base, base_tags, of_services = _part_base(name, of)
+    tests need a server names its own, so its services stay the same when `of`'s change. A part
+    that starts services reads the job's servers `of` reads (its job_services) too."""
+    base, base_tags, of_services, of_job_services = _part_base(name, of)
     if of_services and "importpath" not in kwargs and base.get("importpath"):
         kwargs["importpath"] = base["importpath"]
     tags = kwargs.pop("tags", None)
     if tags == None:
-        # Opting out is per target, not inherited from `of`: a cacheable part discards its
-        # inherited protection, but keeps an external tag supplied on this part itself.
-        tags = [tag for tag in base_tags if not (cacheable and tag == "external")]
+        # Opting out is per target, not inherited from `of`: a cacheable part discards the external
+        # of a go_test `of`, whose sandbox exits it takes as well, so test_tags gives external back
+        # where they still call for it. An owner's service_test keeps no sandbox exit to read it
+        # from, so a part of an owner keeps its external. An external supplied on the part stays.
+        tags = [tag for tag in base_tags if not (cacheable and tag == "external" and not of_services)]
     inherited = []
     for attr in _PART_INHERITS:
         if attr not in kwargs and base.get(attr):
@@ -415,13 +431,15 @@ def go_test_part(name, of, args, data = None, tools = [], cacheable = False, ser
         **kwargs
     )
     part_data = base["data"] if data == None else merge_data(data, [":all_files", "//:bazel_pins"])
+    given_services = part_services(services, tags, of_services)
     _test(
         name = name,
         data = part_data,
         tags = tags,
         tools = tools,
         cacheable = cacheable,
-        services = part_services(services, tags, of_services),
+        services = given_services,
+        job_services = of_job_services if given_services else [],
         inherited = inherited,
         **common
     )
