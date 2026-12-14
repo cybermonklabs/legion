@@ -131,6 +131,26 @@ export function rowOf(projectSuite: Suite, fileSuite: Suite, test: TestCase): Ro
   };
 }
 
+/** Where a leg writes its two row lists, the leg they are named for, and the setup projects they
+ *  leave out: Playwright runs a setup project's rows on every leg, so they are no one leg's. */
+export type LegLists = {
+  readonly dir: string;
+  readonly leg: string;
+  readonly setups: ReadonlySet<string>;
+};
+
+/** Writes `<dir>/<leg>.<kind>.jsonl`: every row of `suite` outside the setup projects, sorted,
+ *  one a line. `ShardReporter` below and e2e/leg-rows-reporter.ts both write through it, so the
+ *  merge job reads every leg's lists in one shape. */
+export function writeLegList(lists: LegLists, kind: "selection" | "ran", suite: Suite): void {
+  const { dir, leg, setups } = lists;
+  const rows = suite.suites
+    .filter((projectSuite) => !setups.has(projectOf(projectSuite)))
+    .flatMap((projectSuite) => projectSuite.allTests().map((test) => rowId(test.titlePath())))
+    .sort();
+  writeFileSync(join(dir, `${leg}.${kind}.jsonl`), rows.length > 0 ? `${rows.join("\n")}\n` : "");
+}
+
 /** Places a sharded run's rows on its legs by measured row time (`e2e/shard-split.ts` says why
  *  and how) and keeps only this leg's. A run with no `--shard` is left as it is: the hook
  *  returns before it touches anything.
@@ -171,9 +191,8 @@ export function rowOf(projectSuite: Suite, fileSuite: Suite, test: TestCase): Ro
  *  that two ran, fails it by name. The second list is read from Playwright and not from this
  *  hook's own choice, so a fault in the choice cannot hide in both. */
 export default class ShardReporter implements Reporter {
-  /** Where this leg writes its lists, and which leg and setup projects they are of; unset where
-   *  the run is not sharded or names no directory. */
-  private lists?: { readonly dir: string; readonly leg: string; readonly setups: Set<string> };
+  /** Where this leg writes its lists; unset where the run is not sharded or names no directory. */
+  private lists?: LegLists;
 
   printsToStdio(): boolean {
     return false;
@@ -198,7 +217,7 @@ export default class ShardReporter implements Reporter {
     const dir = process.env.DISPATCH_E2E_LEG_ROWS_DIR;
     if (dir) {
       this.lists = { dir, leg: `shard-${shard.current}`, setups };
-      this.writeList("selection", suite);
+      writeLegList(this.lists, "selection", suite);
     }
     // One unit for each holder `groupOf` names, each carrying its own rows, so the rows a leg
     // keeps are read off the units placed on it and never looked up by a key two units can share.
@@ -266,18 +285,6 @@ export default class ShardReporter implements Reporter {
   }
 
   onBegin(_config: FullConfig, suite: Suite): void {
-    if (this.lists) this.writeList("ran", suite);
-  }
-
-  /** Writes `<dir>/shard-N.<kind>.jsonl`: every row of `suite` outside the setup projects,
-   *  sorted, one a line. */
-  private writeList(kind: "selection" | "ran", suite: Suite): void {
-    if (!this.lists) return;
-    const { dir, leg, setups } = this.lists;
-    const rows = suite.suites
-      .filter((projectSuite) => !setups.has(projectOf(projectSuite)))
-      .flatMap((projectSuite) => projectSuite.allTests().map((test) => rowId(test.titlePath())))
-      .sort();
-    writeFileSync(join(dir, `${leg}.${kind}.jsonl`), rows.length > 0 ? `${rows.join("\n")}\n` : "");
+    if (this.lists) writeLegList(this.lists, "ran", suite);
   }
 }

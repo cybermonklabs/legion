@@ -1358,6 +1358,11 @@ This leg's half of the run's report. Always, not on failure alone: the merge job
 every leg's blob, and a leg whose blob is missing fails it by name. One directory, as
 the shard job's upload of this name is and for the reason it gives.
 
+A chromium-alone shard leg's upload also carries its two row lists in `rows/`, which packages/dispatch/e2e/leg-rows-reporter.ts writes.
+The merge job holds the two legs' lists against each other with packages/dispatch/e2e/tools/leg-rows.ts, apart from the shard job's legs, because Playwright's own `--shard` split a selection of their own.
+The row count cannot see a row of the project that neither leg ran, or that both ran, and the lists can.
+An unsharded alone leg writes no list: it has no other leg to be held against.
+
 ## What the alone job collects after a run
 
 What the run left behind: the stack's own server logs, in the job's own log and collected
@@ -2116,7 +2121,7 @@ A known permanent refusal stops before a budget probe, ladder pause or restart.
 The helper returns 77, which this reader converts to its existing status 1 and one contextual
 error, without an output file. A headerless secondary limit still retains the transient ladder.
 Thus 30 + 30 s per attempt and 3 x 60 + 10 + 20 = 210 s remain transient upper bounds.
-The step also runs packages/dispatch/e2e/tools/leg-rows.ts over the shard legs' row lists.
+The step also runs packages/dispatch/e2e/tools/leg-rows.ts over the shard legs' row lists, and again over the chromium-alone shard legs' lists.
 Its configured budget remains four minutes, above the transient ladder bound.
 The rule's two-minute floor does not bind.
 

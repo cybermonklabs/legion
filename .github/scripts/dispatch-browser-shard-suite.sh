@@ -206,7 +206,8 @@ esac
 # the pull-request lane, eleven in the full one and one in the references one. The
 # `default: false` each `-alone` project carries (the three entries of
 # `packages/dispatch/e2e/playwright.config.ts#aloneProjects`) is what keeps them out of a run
-# that names no project, which this is not. The alone job names them, one machine each.
+# that names no project, which this is not. The alone job names them: chromium-alone in two legs,
+# one machine each, and each other `-alone` project in one leg.
 #
 # `list` beside `blob`: the blob reporter prints nothing, and this leg's row count is
 # read from the list reporter's `Running N tests using M workers` line, which the merge

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Reading one of the merge job: the rows each leg's log printed beside the rows the merged report
 # holds, the legs that owed a blob report and uploaded none, the two counts held against each
-# other once every owed blob arrived, and the shard legs' row lists held against each other, so a
-# row of the selection that no leg ran, or that two ran, fails by name.
+# other once every owed blob arrived, and the row lists of the legs of each sharded selection held
+# against each other, so a row of the selection that no leg ran, or that two ran, fails by name.
 #
 # Who runs it, and what it takes:
 #
@@ -24,7 +24,8 @@
 # gives. The token is a key of the step's `env:`, never an argument, as said above.
 #
 # It reads $RUNNER_TEMP/selected-blobs, which holds one blob report and one row count per leg and
-# each shard leg's two row lists, and $RUNNER_TEMP/report.json, the merged report; it writes $RUNNER_TEMP/jobs.json, which
+# the two row lists of each shard leg and of each sharded alone leg, and $RUNNER_TEMP/report.json,
+# the merged report; it writes $RUNNER_TEMP/jobs.json, which
 # reading three reads, and the table and the figures it adds to $GITHUB_STEP_SUMMARY. The step
 # keeps its own `timeout-minutes`, which
 # .github/ci-notes/dispatch-browser.md#the-merge-jobs-measured-steps-and-its-budget sizes against
@@ -304,18 +305,30 @@ if [ -n "$missing" ]; then
   echo "::error::no blob report arrived from: $missing; $said"
   exit 1
 fi
-# The shard legs' row lists, held against each other: every row of the selection the legs read
-# must have run on exactly one of them. The counts below cannot see a row no leg ran - it is
-# missing from the legs' count and from the merged report alike - nor a file two legs ran, which
-# both count twice. packages/dispatch/e2e/tools/leg-rows.ts says why and prints one line per
-# fault, naming the rows and legs; the alone legs are not sharded and write no list. It runs
-# before the counts so both readings print, and the step fails on either: each way out below
-# carries its status.
-mapfile -t shard_legs < <(grep -E '^shard-[0-9]+$' <<< "$legs" || true)
+# The row lists of each sharded selection, its legs held against each other: every row of the
+# selection the legs read must have run on exactly one of them. The counts below cannot see a row
+# no leg ran - it is missing from the legs' count and from the merged report alike - nor a file
+# two legs ran, which both count twice. packages/dispatch/e2e/tools/leg-rows.ts says why and
+# prints one line per fault, naming the rows and legs. The shard job's legs read one selection,
+# and an alone project's `alone-<project>-shard-<n>` legs another, so each is a call of its own;
+# an unsharded alone leg writes no list. They run before the counts so both readings print, and
+# the step fails on either: each way out below carries its status.
 lists=0
+mapfile -t shard_legs < <(grep -E '^shard-[0-9]+$' <<< "$legs" || true)
 if [ "${#shard_legs[@]}" -gt 0 ]; then
   bun packages/dispatch/e2e/tools/leg-rows.ts "$counts" "${shard_legs[@]}" || lists=$?
 fi
+mapfile -t alone_shard_legs < <(grep -E '^alone-.+-shard-[0-9]+$' <<< "$legs" || true)
+mapfile -t alone_projects < <(
+  for leg in "${alone_shard_legs[@]}"; do echo "${leg%-shard-*}"; done | sort -u
+)
+for project in "${alone_projects[@]}"; do
+  project_legs=()
+  for leg in "${alone_shard_legs[@]}"; do
+    if [ "${leg%-shard-*}" = "$project" ]; then project_legs+=("$leg"); fi
+  done
+  bun packages/dispatch/e2e/tools/leg-rows.ts "$counts" "${project_legs[@]}" || lists=$?
+done
 # Every owed blob arrived.
 case "$report_state" in
   # No merged report after both steps that feed the merge succeeded: the merge step failed, or

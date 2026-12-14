@@ -1,12 +1,15 @@
-/** `bun packages/dispatch/e2e/tools/leg-rows.ts <rows-dir> <leg>...`: whether the shard legs ran
- *  each row of their selection exactly once, read from the two lists each leg writes into its
- *  report's `rows/` directory (`<leg>.selection.jsonl` and `<leg>.ran.jsonl`, e2e/shard-reporter.ts).
+/** `bun packages/dispatch/e2e/tools/leg-rows.ts <rows-dir> <leg>...`: whether the legs of one
+ *  sharded selection ran each row of it exactly once, read from the two lists each leg writes into
+ *  its report's `rows/` directory (`<leg>.selection.jsonl` and `<leg>.ran.jsonl`,
+ *  e2e/shard-reporter.ts for a shard leg and e2e/leg-rows-reporter.ts for a sharded alone leg).
  *
  * Who runs it: .github/scripts/dispatch-browser-reading-rows.sh, in the merge job's step "Reading
  * one, the rows" of .github/workflows/dispatch-browser.yaml, with that job's selected rows
- * directory and every shard leg the run owed (`shard-1` and on, read from the run's jobs). The
- * check itself is `legRowFaults` (e2e/leg-rows.ts), which says why the merge job's row count
- * cannot see a row no leg ran.
+ * directory and the legs of one selection the run owed, read from the run's jobs: the shard legs
+ * (`shard-1` and on) in one call, and each sharded alone project's legs
+ * (`alone-chromium-alone-shard-1` and on) in a call of their own. The check itself is
+ * `legRowFaults` (e2e/leg-rows.ts), which says why the merge job's row count cannot see a row no
+ * leg ran.
  *
  * It prints one `::error::` line per fault, each naming the rows and the legs, and exits 1; a leg
  * named here whose two lists are not both in the directory is a fault too, since a leg that wrote
@@ -21,7 +24,7 @@ import { type LegRows, legRowFaults, shownRow } from "../leg-rows";
 const usage =
   "usage: bun packages/dispatch/e2e/tools/leg-rows.ts <rows-dir> <leg>...\n" +
   "  <rows-dir>  the directory holding each leg's <leg>.selection.jsonl and <leg>.ran.jsonl\n" +
-  "  <leg>       a shard leg the run owed, such as shard-1";
+  "  <leg>       a leg of the selection the run owed, such as shard-1";
 
 if (import.meta.main) {
   const [dir, ...names] = process.argv.slice(2);
@@ -61,7 +64,7 @@ if (import.meta.main) {
   }
   const rows = new Set(legs[0]?.selection ?? []).size;
   say(
-    `::notice title=dispatch-browser leg rows::the ${legs.length} shard legs read one selection of ` +
+    `::notice title=dispatch-browser leg rows::the ${legs.length} legs read one selection of ` +
       `${rows} rows and ran each of them on exactly one leg`
   );
 }
