@@ -896,16 +896,18 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	if len(tables) == 0 {
 		t.Fatal("the schema has no tables; a fingerprint of it proves nothing")
 	}
+	digests := make([]string, len(tables))
+	for index, table := range tables {
+		digests[index] = fmt.Sprintf(`(select count(*) || ':' || coalesce(md5(string_agg(t::text, ',' order by t::text)), '') from %s t)`,
+			pgx.Identifier{table}.Sanitize())
+	}
+	var values []string
+	if err := database.Pool.QueryRow(ctx, "select array["+strings.Join(digests, ", ")+"]").Scan(&values); err != nil {
+		t.Fatalf("fingerprint the tables: %v", err)
+	}
 	fingerprint := make(map[string]string, len(tables))
-	for _, table := range tables {
-		var digest string
-		if err := database.Pool.QueryRow(ctx, fmt.Sprintf(
-			`select count(*) || ':' || coalesce(md5(string_agg(t::text, ',' order by t::text)), '') from %s t`,
-			pgx.Identifier{table}.Sanitize(),
-		)).Scan(&digest); err != nil {
-			t.Fatalf("fingerprint %s: %v", table, err)
-		}
-		fingerprint[table] = digest
+	for index, table := range tables {
+		fingerprint[table] = values[index]
 	}
 	return fingerprint
 }
