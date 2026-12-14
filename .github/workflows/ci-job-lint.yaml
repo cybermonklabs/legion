@@ -32,12 +32,9 @@ name: CI job lint
 # into it. After every pooled command is queued, and running while they do: the citation check,
 # the boundary step (golangci-lint over Dispatch's server), the quality
 # report's build and the worktree of HEAD the report reads.
-# The steps that ask Bazel about the tree are two pooled commands, each running its checks one
-# after another, and the second taking a lock the first holds, so the one Bazel server runs one
-# of them at a time: the image trigger check and the test inventory, which run no go command, are
-# queued with the first commands, and the Gazelle diff and the inventory cases, whose Go name
-# lists run go, are queued with the commands that run go. As plain steps after the boundary step
-# they ran after everything else, a third of the job's time
+# The Gazelle diff and the inventory cases ask Bazel about the tree in one pooled command, queued
+# with the commands that run go, since the Go name lists run go; the image trigger check and the
+# test inventory run in lint-fast
 # (.github/ci-notes/ci-job-lint.md#which-steps-run-in-the-pool-and-in-which-group).
 # The boundary step ends before the report
 # is queued, since it replaces the directory the report runs golangci-lint from, and concurrent
@@ -176,9 +173,8 @@ jobs:
           if ((${#fetch[@]} == 0)); then echo "The checkout holds every base commit, so nothing is fetched"; exit 0; fi
           git fetch --no-tags --depth=1 --filter=blob:none origin "${fetch[@]}"
 
-      # Bazel for the two pooled commands that ask it about the tree, below: here, before the first
-      # command is queued, so that the image trigger check, the longest of them, starts with the
-      # first commands rather than after the boundary step. It fetches nothing with git.
+      # Bazel for the pooled command that asks it about the tree, below (the Gazelle diff and the
+      # inventory cases). It fetches nothing with git.
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
@@ -237,29 +233,6 @@ jobs:
           export -f pooled_shellcheck
           # shellcheck disable=SC2016 # the pooled bash -c expands these, not this step's shell
           .github/scripts/harness-pool.sh start daemon-api-contract-then-shellcheck bash -c 'failed=0; if [[ $JOB_STATUS == success ]]; then .github/scripts/check-daemon-api-contract.sh || failed=1; else echo "The daemon API contract check is skipped: the job was $JOB_STATUS, not success, when this command was queued"; fi; bash -e -c pooled_shellcheck || failed=1; exit "$failed"'
-
-      # check-image-trigger-paths.sh queries Bazel for each gated image build's image target, and
-      # bazel/test-inventory.sh asks it which target holds each test file. Neither runs a go
-      # command, so they are queued here, before setup-go and the go-notices restore, and the
-      # graph's first load runs while the restore extracts: as plain steps after the boundary step,
-      # the four Bazel steps of this job took 3.4 min at the median of 40 pull-request runs, the
-      # image trigger check 198 s of it, after every other step. One pooled command runs these
-      # two, one after the other, and the entry fails when either failed. It holds
-      # $RUNNER_TEMP/bazel-server.lock while it runs: the entry that runs the Gazelle diff and the
-      # inventory cases after the restore takes that lock before its first Bazel command, so the
-      # one Bazel server never makes a bounded check wait for another's command. This entry is
-      # queued second of the first commands, so it has a slot and the lock long before that entry
-      # is queued. The test inventory keeps its 2 minutes, from its own start.
-      - name: Check image triggers cover every image input, then every test file is in a Bazel test target
-        run: |
-          pooled_bazel_tree() {
-            failed=0
-            .github/scripts/check-image-trigger-paths.sh || failed=1
-            timeout 2m bazel/test-inventory.sh || { s=$?; [ "$s" != 124 ] || echo "::error::bazel/test-inventory.sh ran past its 2 minutes"; failed=1; }
-            exit "$failed"
-          }
-          export -f pooled_bazel_tree
-          .github/scripts/harness-pool.sh start bazel-tree flock "$RUNNER_TEMP/bazel-server.lock" bash -e -c pooled_bazel_tree
 
       # A package's `bun run lint` checks only the paths its recipe names. This is the command the
       # root README.md's "Development" section documents, over the whole tree, so a fixture,
@@ -368,17 +341,15 @@ jobs:
       # read them, and the Go name lists are current. A Go change without its BUILD.bazel change
       # fails lint, so ci-ok fails the run. They ask Bazel about the tree, so they run here, on
       # lint's Bazel and its caches, and in no Bazel test and not in the first job, which every
-      # other job waits on; the remaining inventory case, bazel/test-inventory.sh, runs in the
-      # image trigger check's entry above. Queued after setup-go and the go-notices restore: the Go
-      # name lists run go (.github/scripts/go_build_tags.py), which may fetch a toolchain into the
-      # module cache the restore extracts into. The entry first takes $RUNNER_TEMP/bazel-server.lock,
-      # which the image trigger check's entry holds while it runs, so each check here starts on an
-      # idle Bazel server and its bound counts its own run alone: the Gazelle diff keeps its 4
-      # minutes and the inventory cases their 10, each from its own start, and the entry has no
-      # bound of its own, so the wait for the lock is bounded by the job's. The entry fails when
-      # either failed, and the inventory cases run after a failed Gazelle diff. It is named by the
-      # inventory harness's path, as the pool's harness entries are, so the pool's record of it
-      # reads as that harness's verdict (`.github/scripts/go_cpu_record.py#POOL_GROUP`).
+      # other job waits on; the remaining inventory case, bazel/test-inventory.sh, runs in
+      # lint-fast after the image trigger check. Queued after setup-go and the go-notices restore:
+      # the Go name lists run go (.github/scripts/go_build_tags.py), which may fetch a toolchain
+      # into the module cache the restore extracts into. It is the one command of this job that
+      # runs Bazel: the Gazelle diff keeps its 4 minutes and the inventory cases their 10, each
+      # from its own start. The entry fails when either failed, and the inventory cases run after
+      # a failed Gazelle diff. It is named by the inventory harness's path, as the pool's harness
+      # entries are, so the pool's record of it reads as that harness's verdict
+      # (`.github/scripts/go_cpu_record.py#POOL_GROUP`).
       # The inventory's bound: six of the cases took 202 s in a pod of two shared CPUs (17, 14, 2,
       # 26, 35 and 108 s), once each case asks Bazel a few whole-graph queries in place of one a
       # pattern, a job, a unit or an input, and the other two 38 s (every-test-target-in-a-unit)
@@ -399,7 +370,7 @@ jobs:
             exit "$failed"
           }
           export -f pooled_bazel_go
-          .github/scripts/harness-pool.sh start .github/scripts/ci-bazel-jobs.test.sh flock "$RUNNER_TEMP/bazel-server.lock" bash -e -c pooled_bazel_go
+          .github/scripts/harness-pool.sh start .github/scripts/ci-bazel-jobs.test.sh bash -e -c pooled_bazel_go
 
       # A citation under .github is one token, a path and a name, never a line: a line number
       # drifts with every edit of the cited file, and a rename anywhere in the repository can
@@ -588,21 +559,21 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The checks of lint that end in seconds and read the checkout alone, in a job of their own that
-  # runs on every event the caller runs on, a pull request among them. `lint` takes more than 10
-  # minutes at the 90th percentile of its pull-request runs, so it skips a pull request
+  # The checks of lint a pull request can wait for, in a job of their own that runs on every event
+  # the caller runs on, a pull request among them. `lint` takes more than 10 minutes at the 90th
+  # percentile of its pull-request runs, so it skips a pull request
   # (.github/ci/pull-request-held-back.json) and runs in the merge group; without this job, a fault
   # one of these checks finds would first fail a merge group, and so every pull request in it.
   # Each check runs in one of the two jobs, so a merge group runs each of them once.
   # why: .github/ci-notes/ci-job-lint.md#which-checks-run-on-a-pull-request
   # Its checks run through .github/scripts/harness-pool.sh, as lint's do. The checkout, Setup Bun,
-  # the install and the bun.lock check run before the first command is queued, and setup-go after
-  # the commands that run no go and before gofmt, the one command that runs go.
+  # the install, the bun.lock check and setup-bazel run before the first command is queued, and
+  # setup-go after the commands that run no go and before gofmt, the one command that runs go.
   lint-fast:
     runs-on: ubuntu-24.04-arm
     # R4's line for a job that runs on a pull request (the note above): a run past 10 minutes is a
-    # job that no longer belongs on one. Its steps took under 3 minutes in all, each at its
-    # slowest, in lint's pull-request runs.
+    # job that no longer belongs on one. Its longest command, the image trigger check, took 278 s
+    # at most in lint's pull-request runs.
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -629,6 +600,31 @@ jobs:
             echo "::error file=bun.lock::bun.lock disagrees with the workspace manifests; run bun install and commit bun.lock, and after a forward merge of main take one side's bun.lock whole before installing"
             exit 1
           fi
+
+      # Bazel for the image trigger check and the test inventory, below: before the first command
+      # is queued, so that the image trigger check, this job's longest command, starts first.
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+
+      # check-image-trigger-paths.sh queries Bazel for each gated image build's image target, and
+      # bazel/test-inventory.sh asks it which target holds each test file. One pooled command,
+      # queued first, runs the two one after the other, and fails when either failed. It is the
+      # one command of this job that runs Bazel. The test inventory keeps its 2 minutes, from its
+      # own start.
+      - name: Check image triggers cover every image input, then every test file is in a Bazel test target
+        run: |
+          pooled_bazel_tree() {
+            failed=0
+            .github/scripts/check-image-trigger-paths.sh || failed=1
+            timeout 2m bazel/test-inventory.sh || { s=$?; [ "$s" != 124 ] || echo "::error::bazel/test-inventory.sh ran past its 2 minutes"; failed=1; }
+            exit "$failed"
+          }
+          export -f pooled_bazel_tree
+          .github/scripts/harness-pool.sh start bazel-tree bash -e -c pooled_bazel_tree
 
       # After the install, which is what lets each build resolve its packages: it builds every
       # Bun build an image stage runs, with `bun build --metafile` or the build script's own report
