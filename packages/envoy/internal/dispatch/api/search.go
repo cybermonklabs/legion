@@ -3141,6 +3141,9 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
+		// The page's keyword arms trust the read's access and delete filters (searchBM25Legs), so
+		// keyword_top must come from readBM25 in this same REPEATABLE READ transaction: a convention,
+		// held only by TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead for the HTTP targets it lists.
 		arguments = searchBM25StatementArguments(arguments, read)
 	}
 	rows, err := tx.Query(ctx, statement, arguments...)
@@ -3220,6 +3223,9 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
+		// The page's keyword arms trust the read's access and delete filters (searchBM25Legs), so
+		// keyword_top must come from readBM25 in this same REPEATABLE READ transaction: a convention,
+		// held only by TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead for the HTTP targets it lists.
 		arguments = searchBM25StatementArguments(arguments, read)
 	}
 	rows, err := tx.Query(ctx, statement, arguments...)
