@@ -696,3 +696,53 @@ func TestTailReportsOnlyTheCurrentMailboxRestoresBoundary(t *testing.T) {
 		t.Fatalf("tail used facts from different mailbox identities: %+v", tail)
 	}
 }
+
+func TestInheritedAgentInputsReachOnlyTheSuccessorsPermanentRefusalIntake(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	chains := catchuptest.NewChains()
+	const pred = "ses_inherited_agent_input"
+	chains.Set(rigSession, chainRows(rigSession, catchup.PredecessorGone, time.Now().Add(time.Hour), pred)...)
+	r.start("a", 0, replicaConfig{chain: chains})
+	cid, _ := r.registerContext(rigSession)
+	c := r.client(1, cid)
+	pcid := newContext()
+	direct := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: pred, ContextID: pcid})
+	want := []uint64{direct}
+	for _, kind := range []string{native.AgentInputInstruction, native.AgentInputControl} {
+		origin, err := native.AgentInputSubject("infra", pred, kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: pred, ContextID: pcid, OriginSubject: origin}))
+	}
+	unrelated, err := native.AgentInputSubject("infra", "ses_unrelated_input", native.AgentInputInstruction)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: pred, ContextID: pcid, OriginSubject: unrelated})
+	r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: pred, ContextID: pcid, OriginSubject: alphaTopic})
+	requirePredecessorMail(t, c.tailProgress(nil), true)
+	answer, frames := c.inherit("", nil)
+	requireInherited(t, answer, frames, want...)
+	r.idle(cid)
+	for _, seq := range want[1:] {
+		first := c.refuseCopy(seq)
+		second := c.refuseCopy(seq)
+		if first.Result == nil || second.Result == nil || first.Result.RecordSeq != second.Result.RecordSeq {
+			t.Fatalf("inherited family refusal was not durable and idempotent: %+v; %+v", first, second)
+		}
+	}
+	subject, _ := native.DeadLetterSubject(rigSession, cid)
+	letters := r.messagesOn(subject)
+	if len(letters) != 2 {
+		t.Fatalf("inherited instruction/control refusals stored %d records, want two", len(letters))
+	}
+	mailbox, _ := native.SessionMailboxSubject(pred, pcid)
+	for i, msg := range letters {
+		record, err := listenerwire.DecodeCatchup[listenerwire.CatchupDeadLetterRecord](msg.Data)
+		if err != nil || record.RecipientSessionID != rigSession || record.RecipientContextID != cid || record.MailboxSubject != mailbox || record.MailboxSeq != want[i+1] || record.MailboxStreamID != r.writer.MailboxIdentity() {
+			t.Fatalf("wrong inherited family refusal record: %+v (%v)", record, err)
+		}
+	}
+	requirePredecessorMail(t, c.tailProgress(native.ProgressReport{{Session: pred, LastSeq: want[len(want)-1]}}), false)
+}
