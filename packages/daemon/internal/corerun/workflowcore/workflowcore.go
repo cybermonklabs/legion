@@ -114,7 +114,7 @@ func (c Core) OpenFact(ctx context.Context) context.Context {
 // SettleFact runs the starts still queued, then settles the engine's fact where the apply opened
 // it, after its last carrier (corerun.Settler). A fact a handler opened is settled by that fact.
 func (c Core) SettleFact(ctx context.Context, tx pgx.Tx) error {
-	q, err := runStarts(ctx, tx)
+	q, err := c.runStarts(ctx, tx)
 	if err != nil || !q.owns {
 		return err
 	}

@@ -161,21 +161,9 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 			}
 		}
 		if task.At != before.At || task.State != before.State {
-			move := func(ctx context.Context, tx pgx.Tx) error {
-				return c.store.MoveTask(ctx, tx, l.task.ID, l.taskPlace(task.At), recordState(task.State))
-			}
 			var err error
 			switch {
-			case task.State == workflow.TaskRunning && task.At != before.At && deferMove(ctx, task.ID, task.At, func(ctx context.Context, tx pgx.Tx) error {
-				if err := move(ctx, tx); err != nil {
-					return err
-				}
-				stood, err := c.issue(ctx, tx, issue.Key)
-				if err != nil {
-					return err
-				}
-				return c.flow.PutTaskStanding(ctx, tx, stood, task.ID)
-			}):
+			case task.State == workflow.TaskRunning && task.At != before.At && deferMove(ctx, issue.Key, l, task.At):
 			case task.State == workflow.TaskStopped:
 				err = c.store.StopTask(ctx, tx, l.task.ID, task.StoppedReason)
 			case task.State == workflow.TaskHeldForChildren:
@@ -183,7 +171,7 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 					err = c.store.HoldTask(ctx, tx, l.task.ID, record.HoldForChildren)
 				}
 			default:
-				err = move(ctx, tx)
+				err = c.store.MoveTask(ctx, tx, l.task.ID, l.taskPlace(task.At), recordState(task.State))
 			}
 			if err != nil {
 				return "", err
