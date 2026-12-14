@@ -2813,8 +2813,10 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	parts.delivery.drain(shutdownCtx)
 
 	// 3. NATS — wait (within the HTTP deadline) for a self-health rebuild the monitor may still be
-	// running, so nothing re-subscribes or re-watches during the drain, and for a pass of a loop
-	// that lists a KV bucket, whose watcher's consumer delete would otherwise race the drain.
+	// running and for each loop pass that lists a KV bucket, whose watcher's consumer delete would
+	// otherwise race the drain. The monitor can end with its bind still in flight: the bus installs
+	// and drains a bind that finishes during the drain, or drains it itself after collection; a
+	// bind finishing after Close is unsubscribed (bus.Client.endBind).
 	// Retire every cache's KV watchers, so their end reads as the shutdown it is rather than a
 	// watcher failure, and a reconnect hook still running cannot arm a new one; then drain
 	// in-flight deliveries without reconnecting, end the retired watchers and delete their
