@@ -101,6 +101,22 @@ describe("the cases", () => {
     expect(missing.error?.issues.map(({ path }) => path)).toEqual([["served"]]);
   });
 
+  // Catches: a case whose entry names its served commit but not when the next successful apply
+  // ended (`until`), which owner-cases-run.ts refuses before any session starts ("served.until is
+  // missing"), so the case never runs; or an until at or before its own apply's end, which no next
+  // apply is. The windows come from the deployment's deploy records (README.md, "The served
+  // commit").
+  test("each case that names its served commit names when the next successful apply ended, after its own", () => {
+    const unwindowed = SCENARIO_CASES.flatMap(({ case: name, served }) =>
+      served === undefined ||
+      served.until === null ||
+      (served.until !== undefined && Date.parse(served.until) > Date.parse(served.appliedAt))
+        ? []
+        : [`${name}: until ${served.until ?? "(none)"}, applied ${served.appliedAt}`]
+    );
+    expect(unwindowed).toEqual([]);
+  });
+
   // Catches: an entry fact silently trimmed or accepted on a set whose fact is absent or comes
   // from the bundle's roles or the rig's split transformation.
   test("an entry's fact is a nonempty B2 string kept verbatim, and no other set names one", () => {

@@ -534,6 +534,7 @@ The launcher refuses a moment at or past `until`.
 A missing `until` leaves the served commit at the moment unknown, so the launcher refuses a case whose entry does not record it.
 A case before the first deploy record has no served commit: neither its world nor its entry names one, and its parser and schema come from the case's own commit; only a case of split may be one.
 The case list document on Dispatch names each case's apply record and the reads of the image's config that gave its commit.
+Each entry's `until` is when the Apply step of the deployment's next successful apply of Dispatch ended, read from the deployment's record of its apply jobs; where the case list document names that apply, the two agree.
 For a catch-up case, the stage reads `main`'s tip at `at` from GitHub's record of the pushes to `main` (a public `GET https://api.github.com/repos/cybermonklabs/legion/activity?ref=refs/heads/main`, no token, 100 pushes a page, newest first, read back to `at`): the commit the newest push at or before `at` left `main` at.
 `main`'s commits cannot tell it: GitHub's merge queue lands a commit on `main` after its committer time, often hours after, and several first-parent commits in one push.
 A different input `commit` refuses the case with a `commit` row in `rebuild.jsonl` naming both hashes and the moment.
