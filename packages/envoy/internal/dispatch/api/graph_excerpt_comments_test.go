@@ -513,3 +513,95 @@ func TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides(t *te
 		}
 	})
 }
+
+func TestBodyGraphExcerptsLogOncePerReadWithoutWholeTexts(t *testing.T) {
+	t.Parallel()
+	records := &logtest.Recorder{}
+	sent := &jitStatements{}
+	handler, _, _ := newTestServer(t, testServerOptions{tracer: sent, graphExcerptLogs: slog.New(records)})
+	createReferenceAPIProject(t, handler, "BODY")
+	issue := createReferenceAPIIssue(t, handler, "BODY")
+	body := taskFormHead + "- [ ] <!-- -->\n  > STAY\n\n  `<!-- -->`"
+	comment := createReferenceAPIComment(t, handler, issue.Key, body)
+	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": body}, "alice")
+	for _, source := range []struct{ kind, id string }{
+		{"comment", comment.ID},
+		{"message", message.ID},
+	} {
+		t.Run(source.kind, func(t *testing.T) {
+			ref := "dispatch://" + issue.Key + "/" + source.kind + "/" + source.id
+			citing := createReferenceAPIComment(t, handler, issue.Key, "See "+ref)
+			for _, mode := range []struct {
+				name, kind, node string
+				query            url.Values
+				piece            bool
+			}{
+				{"head", source.kind, source.id, url.Values{"from": {"dispatch://" + issue.Key + "/comment/" + citing.ID}, "kind": {"mentions"}}, false},
+				{"block", "block", source.kind + "/" + source.id + "#b1", url.Values{"to": {ref}, "kind": {"part_of"}}, true},
+			} {
+				t.Run(mode.name, func(t *testing.T) {
+					for read := 1; read <= 2; read++ {
+						statements, logged := len(sent.all()), len(records.Records())
+						target := "/api/v1/references?" + mode.query.Encode()
+						var answer struct {
+							Edges []struct {
+								Node    model.GraphNode   `json:"node"`
+								Excerpt *graphExcerptRead `json:"excerpt"`
+							} `json:"edges"`
+						}
+						response := treesRequest(t, handler, target, true)
+						if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+							t.Fatalf("decode GET %s: %v", target, err)
+						}
+						if len(answer.Edges) != 1 || answer.Edges[0].Node.ID != mode.node || answer.Edges[0].Node.Kind != mode.kind || answer.Edges[0].Excerpt == nil {
+							t.Fatalf("read %d lists %+v, want one excerpt of %s %s", read, answer.Edges, mode.kind, mode.node)
+						}
+						excerpt := answer.Edges[0].Excerpt
+						cut := body
+						if excerpt.Text != cut {
+							t.Fatalf("read %d: excerpt is %q, want %q byte for byte", read, excerpt.Text, cut)
+						}
+						markdown := cut
+						if mode.piece {
+							markdown = pmdoc.PieceMarkdown(markdown)
+						}
+						want := sameShape(t, pmdoc.DisplayJSON(markdown, pmdoc.DisplayBody))
+						if got := sameShape(t, json.RawMessage(excerpt.TextTree)); !bytes.Equal(got, want) {
+							t.Fatalf("read %d: body tree is %s, want its unchanged drawing %s", read, got, want)
+						}
+						var tree drawnNode
+						if err := json.Unmarshal(excerpt.TextTree, &tree); err != nil {
+							t.Fatal(err)
+						}
+						task, html := drawnTask(tree)
+						if html || task == nil || task.Attrs["checked"] != true || len(task.Content) != 2 || task.Content[0].Type != "paragraph" || len(task.Content[0].Content) != 0 || task.Content[1].Type != "heading" {
+							t.Fatalf("read %d: the body tree %s must keep the checked task and its heading, with an empty first paragraph and no HTML node", read, excerpt.TextTree)
+						}
+						for _, statement := range sent.all()[statements:] {
+							if strings.Contains(statement.sql, "document_block_texts") && strings.Contains(statement.sql, "held.text is not null") {
+								t.Fatalf("read %d sent a whole-text statement: %s", read, statement.sql)
+							}
+						}
+						events := records.Records()[logged:]
+						counted := excerptEventsOf(events, mode.node)
+						if counted.excerpts != 1 || len(counted.misses) != 0 {
+							t.Fatalf("read %d logged %+v, want one excerpt event and no miss", read, counted)
+						}
+						for _, event := range events {
+							attrs := map[string]slog.Value{}
+							event.Attrs(func(attr slog.Attr) bool {
+								attrs[attr.Key] = attr.Value
+								return true
+							})
+							if attrs["node"].String() == mode.node && event.Message == graphExcerptCommentEvent {
+								if attrs["node_kind"].String() != mode.kind || attrs["comments"].Int64() != 3 || attrs["hidden"].Int64() != 0 {
+									t.Fatalf("read %d logged %v, want node_kind=%s comments=3 hidden=0", read, attrs, mode.kind)
+								}
+							}
+						}
+					}
+				})
+			}
+		})
+	}
+}

@@ -259,15 +259,25 @@ func drawExcerptComments(cut string, whole excerptWhole) excerptDrawing {
 // graphExcerptsHidden is, by the index of each edge of list whose excerpt's tree leaves comments
 // out, the Start of each (drawExcerptComments), for a caller given trees; a caller given none is
 // drawn no tree and is answered nil. It reads every cut and every whole text once the references
-// list read's transaction is over, and logs each excerpt it reads (logExcerptComments): one read in
-// the latest mode whose cut holds pmdoc.TaskFormComment.
+// list read's transaction is over, and logs each excerpt it reads (logExcerptComments) whose cut
+// holds pmdoc.TaskFormComment.
 func (s *server) graphExcerptsHidden(list graphEdgeList, trees bool) map[int][]int {
 	if !trees {
 		return nil
 	}
 	var hidden map[int][]int
 	for index, edge := range list.edges {
-		if edge.Excerpt == nil || !strings.Contains(edge.Excerpt.Text, pmdoc.TaskFormComment) || graphTextMode(edge.Node) == pmdoc.DisplayBody {
+		if edge.Excerpt == nil {
+			continue
+		}
+		if graphTextMode(edge.Node) == pmdoc.DisplayBody {
+			// The body renderer already drops HTML comments; classification would invent hides or misses.
+			if comments := strings.Count(edge.Excerpt.Text, pmdoc.TaskFormComment); comments > 0 {
+				logExcerptComments(s.graphExcerptLog(), edge.GraphEdge, excerptDrawing{comments: comments})
+			}
+			continue
+		}
+		if !strings.Contains(edge.Excerpt.Text, pmdoc.TaskFormComment) {
 			continue
 		}
 		drawing := drawExcerptComments(edge.Excerpt.Text, list.wholeTextOf(index))

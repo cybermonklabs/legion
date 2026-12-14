@@ -867,10 +867,11 @@ The controls are the bodies whose display read drops comments, a preview holding
 Each row is named `task drawing/<row>` and attaches its evidence as JSON (`RowEvidence`, `e2e/task-drawing/surfaces.ts`), a failing row too.
 
 No row reads the server's log, which a run of one stack writes to the run's own stderr.
-Each graph excerpt row's evidence names instead, for each excerpt of each read and with the read's start, the `log/slog` lines the server owes (`loggedEvents`, `e2e/task-drawing/excerpts.ts`).
+Each graph excerpt row's evidence names instead, for each excerpt of each read and with the read's start, the `log/slog` lines the server owes (`owedExcerptLog`, `e2e/task-drawing/excerpts.ts`).
 One is `dispatch: a graph excerpt's cut holds the task form's empty comment`, with `node_kind`, `node`, `comments` and `hidden`.
 The other, for an excerpt that keeps the comment with no whole text to decide it, is `dispatch: a graph excerpt keeps the task form's empty comment with no whole text to decide it`, with `cause` (`gone source` or `no proven whole text`), `node_kind`, `node` and `comments`.
-An excerpt read in the body mode, a comment's block, owes neither.
+An excerpt read in the body mode, such as a comment's block, owes one excerpt event per read whose cut holds `<!-- -->`, and no miss event.
+That path counts the cut's literal comments without task-form classification or a whole-text lookup; its existing body drawing stays unchanged.
 
 The helpers are `e2e/task-drawing/`:
 

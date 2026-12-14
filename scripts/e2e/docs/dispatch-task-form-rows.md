@@ -34,7 +34,8 @@ The deployment supplies the Job's image, resources and result storage; this scri
 `bun e2e/tools/check-slow-rows.ts` reads the task-form, drawing-one and drawing-two Playwright reports.
 The selected iPhone row does not decide the whole file's slow markers.
 `bun e2e/tools/excerpt-log-lines.ts` reads the drawing-one and drawing-two runs' output, where the server's log lines go, and writes `<report>-server-log.json`: for each event a drawing row's evidence owes under `owed_log`, the server's own lines of that event for the row's nodes, and for each event it names `absent` (a miss where none is owed, both events where a read owes none), the server's lines of that event for each of those nodes that no read of the report owes it for.
-It fails where an owed event has no agreeing line, where an absent event has a line, and, on a run no `--grep` narrows, where no row owes an event.
+For body-mode graph excerpts, it also records the expected read count and checks the excerpt events for each node, including `node_kind`, `comments` and `hidden`.
+It fails where an owed event has no agreeing line, where a body-mode excerpt's event count differs from its observed read count, where an absent event has a line, and, on a run no `--grep` narrows, where no row owes an event.
 Each browser command uses one worker, `--max-failures=0` and the list and JSON reporters.
 The reset and iPhone calls pass their fixed narrowing pattern as a fourth argument to `dispatch_task_form_playwright`.
 With a user-supplied `--grep`, that function intersects both patterns; without a fixed pattern, it passes the user's pattern unchanged.

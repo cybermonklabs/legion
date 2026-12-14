@@ -290,12 +290,11 @@ export function expectExcerptTree(
 
 /** What the server owes the log for each read that drew `excerpt` (`logExcerptComments`), made
  *  here from the seed and the read, never read from the server: one comment event naming the
- *  node, how many comments its cut holds and how many its tree leaves out, and one miss event of
- *  its cause where it misses; nothing for a cut read in the body mode or holding no `<!-- -->`.
- *  Each read is named by when it started, and the cause a miss is owed with is named, null where
- *  none is. `absent` names each event the read must not log for its nodes: the miss where none is
- *  owed, and both events where the read owes none. The server's own lines are read from its output
- *  by `e2e/tools/excerpt-log-lines.ts`. */
+ *  node, how many comments its cut holds and how many task-form comments classification hides,
+ *  and one miss event of its cause where it misses; nothing for a cut holding no `<!-- -->`.
+ *  Body reads owe one event per read with no classification hides or miss, since their renderer
+ *  already drops HTML comments. `absent` names the events a read must not log. The server's own
+ *  lines and body reads' per-node cardinality are checked by `e2e/tools/excerpt-log-lines.ts`. */
 export function owedExcerptLog(
   excerpt: SeededExcerpt,
   found: readonly FoundExcerpt[]
@@ -305,29 +304,27 @@ export function owedExcerptLog(
     node: read.node.id ?? null,
     node_kind: read.node.kind ?? null,
     startedAt: new Date(read.startedAt).toISOString(),
+    startedAtMs: read.startedAt,
     to: read.to,
   }));
   const comments = commentsShown(found[0]?.text ?? "");
-  const owed = { cause: excerpt.cause, excerpt: excerpt.name, reads };
+  const body = excerpt.source === "comment block";
+  const cause = body ? null : excerpt.cause;
+  const owed = { cause, excerpt: excerpt.name, per_read: body, reads };
   const neither = [GRAPH_EXCERPT_COMMENT_EVENT, GRAPH_EXCERPT_MISS_EVENT];
-  if (excerpt.source === "comment block") {
-    return { ...owed, absent: neither, events: "none: the body mode draws no HTML comment" };
-  }
   if (comments === 0) {
     return { ...owed, absent: neither, events: `none: the cut holds no ${COMMENT}` };
   }
   return {
     ...owed,
-    absent: excerpt.cause === null ? [GRAPH_EXCERPT_MISS_EVENT] : [],
+    absent: cause === null ? [GRAPH_EXCERPT_MISS_EVENT] : [],
     events: {
       comment: {
-        attrs: { comments, hidden: excerpt.hidden ? comments : 0 },
+        attrs: { comments, hidden: !body && excerpt.hidden ? comments : 0 },
         message: GRAPH_EXCERPT_COMMENT_EVENT,
       },
       miss:
-        excerpt.cause === null
-          ? null
-          : { attrs: { cause: excerpt.cause, comments }, message: GRAPH_EXCERPT_MISS_EVENT },
+        cause === null ? null : { attrs: { cause, comments }, message: GRAPH_EXCERPT_MISS_EVENT },
     },
   };
 }
