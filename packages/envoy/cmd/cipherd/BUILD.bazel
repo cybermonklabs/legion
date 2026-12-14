@@ -198,6 +198,7 @@ go_test(
         "migration_runner_multiprocess_test.go",
         "migration_sample_gaps_multiprocess_test.go",
         "migration_sample_gaps_selftest_multiprocess_test.go",
+        "migration_stall_counters_multiprocess_test.go",
         "minted_boot_test.go",
         "minters_test.go",
         "multiprocess_test.go",
