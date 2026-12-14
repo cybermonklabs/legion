@@ -1294,7 +1294,8 @@ func (r *tasksRig) implement(c *stepClaimant, step taskStep) {
 		r.hub(step.task, http.MethodPost, "/repos/"+liveRepo+"/pulls", map[string]string{"title": r.key + ": " + step.task,
 			"head": step.branch, "base": base, "body": "Dispatch: " + r.key}, http.StatusCreated, nil)
 	}
-	req := api.HandoffCompleteRequest{Summary: "implemented task " + step.task, Commit: last, Report: r.report(c.session, "implement")}
+	req := api.HandoffCompleteRequest{Summary: "implemented task " + step.task, Commit: last}
+	req.Report = r.report(c.session, "implement")
 	if status, body := r.complete(c, req); status != http.StatusOK {
 		t.Fatalf("the completion of the implementer of task %s = %d %s, want 200", step.task, status, body)
 	}
@@ -1347,7 +1348,8 @@ func (r *tasksRig) review(c *stepClaimant, step taskStep) {
 	}
 	head := r.repo.Head(t, step.branch)
 	r.waitProcessed(r.personReviews(number, "APPROVED", head))
-	req := api.HandoffCompleteRequest{Summary: "approved task " + step.task, Commit: head, Report: r.report(c.session, "review")}
+	req := api.HandoffCompleteRequest{Summary: "approved task " + step.task, Commit: head}
+	req.Report = r.report(c.session, "review")
 	if status, body := r.complete(c, req); status != http.StatusOK {
 		t.Fatalf("the completion of the reviewer of task %s = %d %s, want 200", step.task, status, body)
 	}
@@ -1400,8 +1402,8 @@ func (r *tasksRig) test(c *stepClaimant, step taskStep) {
 		}
 		r.tested[path] = string(content)
 	}
-	req := api.HandoffCompleteRequest{Summary: "every criterion holds", Verdict: "pass", Commit: r.inPod(step.dir, "rev-parse", "HEAD"),
-		Report: r.report(c.session, "test")}
+	req := api.HandoffCompleteRequest{Summary: "every criterion holds", Verdict: "pass", Commit: r.inPod(step.dir, "rev-parse", "HEAD")}
+	req.Report = r.report(c.session, "test")
 	if status, body := r.complete(c, req); status != http.StatusOK {
 		t.Fatalf("the tester's completion of task %s = %d %s, want 200", step.task, status, body)
 	}

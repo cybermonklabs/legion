@@ -18,8 +18,8 @@
 // repository's own Handler (stepRecordsGitHub.serveRepository). Each implementer's workspace is a
 // colocated clone of that repository, made with the real jj and git. Each completion is one run of
 // scripts/e2e/issue-branch-after-merge.ts under bun as the implementer's session: the plugin's own
-// daemon client and phase op (executePhaseOp), whose report is the real paneHandoffReport and
-// findHandoffReport over that workspace and the run's Dispatch, as
+// daemon client and phase op (executePhaseOp), with the implementer's report, whose completion is
+// the real paneHandoffReport and findHandoffReport over that workspace, as
 // packages/pi-legion/extensions/legion.ts composes them.
 //
 // What is stood in for lies outside that path: the rest of GitHub's REST API (stepRecordsGitHub,
@@ -244,9 +244,9 @@ func (l *issueBranchAfterMergeLive) mergedRow(issue walkIssue, at time.Time) rec
 // ownMerge is arm one, on the first issue, whose pull request merged into main and whose branch
 // GitHub deleted. Once its task starts again and the branch row has settled (startTask), origin
 // holds no legion/<KEY>. The implementer stands on the merged head as the plugin tells it to
-// (standOnMergedHead), writes its record at that head, refreshes jj's remote state and completes
-// through the plugin's code (completeAsPlugin): the report carries the merged head, and the daemon
-// takes the completion, which moves the issue into testing. Every observation is noted before the
+// (standOnMergedHead), refreshes jj's remote state and completes through the plugin's code with a
+// report naming that head (completeAsPlugin): the completion carries the merged head, and the
+// daemon takes it, which moves the issue into testing. Every observation is noted before the
 // check judges any, so a run whose branch row made the branch again shows both the branch and the
 // reporter's refusal.
 func (l *issueBranchAfterMergeLive) ownMerge() {
@@ -262,17 +262,17 @@ func (l *issueBranchAfterMergeLive) ownMerge() {
 		issue.key, issue.key, l.originBranches())
 	workspace := l.workspace(issue.key)
 	l.standOnMergedHead(workspace, issue.key, merged.head)
-	id, version := l.writeHandoffBodyOf(issue.key, implementer.session, "implement", string(headBody(issue.key, "implement", merged.head)))
+	report := string(headBody(issue.key, "implement", merged.head))
 	l.fixture.Run(workspace, "jj", "-R", workspace, "git", "fetch")
-	l.note("workspace %s, a colocated clone of origin, stands on @- %s after the fetch of the merged head into a tag, jj git import and jj new; the implement handoff version %d (id %s) names head %s; jj git fetch run",
-		workspace, l.standing(workspace), version, id, merged.head)
-	outcome, line := l.completeAsPlugin(implementer, workspace)
+	l.note("workspace %s, a colocated clone of origin, stands on @- %s after the fetch of the merged head into a tag, jj git import and jj new; the implement report names head %s; jj git fetch run",
+		workspace, l.standing(workspace), merged.head)
+	outcome, line := l.completeAsPlugin(implementer, workspace, report)
 	l.note("issue-branch-after-merge.ts as %s printed %s", implementer.session, line)
 	var failures []string
 	if tip != "" {
 		failures = append(failures, fmt.Sprintf("origin holds %s at %s once the branch row settled (main's tip is %s), want no such branch", branch, tip, main))
 	}
-	if err := reportsAt(outcome, merged.head, id, version); err != nil {
+	if err := reportsAt(outcome, merged.head, report); err != nil {
 		failures = append(failures, err.Error())
 	}
 	if !outcome.OK {
@@ -292,8 +292,8 @@ func (l *issueBranchAfterMergeLive) ownMerge() {
 // mergeIntoAnotherIssue is arm two, on the second issue, whose pull request merged into the fourth
 // issue's branch, which is no merge of the second issue, and whose own branch stays on origin at
 // the merged head. Once its task starts again and the branch row has settled, that branch still
-// stands at the head. The implementer stands on it, writes its record there and completes through
-// the plugin's code: the report carries that head, and the daemon refuses the completion
+// stands at the head. The implementer stands on it and completes through the plugin's code with a
+// report naming it: the completion carries that head, and the daemon refuses it
 // 409 HANDOFF_NO_PULL_REQUEST, the issue staying in implementing.
 func (l *issueBranchAfterMergeLive) mergeIntoAnotherIssue() {
 	t := l.t
@@ -309,10 +309,10 @@ func (l *issueBranchAfterMergeLive) mergeIntoAnotherIssue() {
 	workspace := l.workspace(issue.key)
 	l.fixture.Run(workspace, "jj", "-R", workspace, "git", "fetch")
 	l.fixture.Run(workspace, "jj", "-R", workspace, "new", branch+"@origin")
-	id, version := l.writeHandoffBodyOf(issue.key, implementer.session, "implement", string(headBody(issue.key, "implement", merged.head)))
-	l.note("workspace %s, a colocated clone of origin, stands on @- %s after jj git fetch and jj new %s@origin; the implement handoff version %d (id %s) names head %s",
-		workspace, l.standing(workspace), branch, version, id, merged.head)
-	outcome, line := l.completeAsPlugin(implementer, workspace)
+	report := string(headBody(issue.key, "implement", merged.head))
+	l.note("workspace %s, a colocated clone of origin, stands on @- %s after jj git fetch and jj new %s@origin; the implement report names head %s",
+		workspace, l.standing(workspace), branch, merged.head)
+	outcome, line := l.completeAsPlugin(implementer, workspace, report)
 	l.note("issue-branch-after-merge.ts as %s printed %s", implementer.session, line)
 	stands := l.holdsIn(issue.key, phase.Implementing)
 	l.note("%s stands in %s for %s after the answer", issue.key, stands, liveSettle)
@@ -320,7 +320,7 @@ func (l *issueBranchAfterMergeLive) mergeIntoAnotherIssue() {
 	if tip != merged.head {
 		failures = append(failures, fmt.Sprintf("origin holds %s at %q once the branch row settled, want it still at the merged head %s", branch, tip, merged.head))
 	}
-	if err := reportsAt(outcome, merged.head, id, version); err != nil {
+	if err := reportsAt(outcome, merged.head, report); err != nil {
 		failures = append(failures, err.Error())
 	}
 	if err := refused(outcome.clientOutcome, http.StatusConflict, "HANDOFF_NO_PULL_REQUEST"); err != nil {
@@ -413,16 +413,17 @@ func (l *issueBranchAfterMergeLive) originBranches() string {
 
 // completeAsPlugin runs issue-branch-after-merge.ts under bun as c's session, in the shell an omp
 // session runs a program of its pane's in (cliShell), with the issue and the workspace a pane
-// carries (LEGION_ISSUE, LEGION_WORKSPACE): the `legion` tool's handoff_complete as the plugin
-// makes it. It answers what the script printed, decoded and as the line it printed.
-func (l *issueBranchAfterMergeLive) completeAsPlugin(c *stepClaimant, workspace string) (afterMergeOutcome, string) {
+// carries (LEGION_ISSUE, LEGION_WORKSPACE): the `legion` tool's handoff_complete with report as
+// the plugin makes it. It answers what the script printed, decoded and as the line it printed.
+func (l *issueBranchAfterMergeLive) completeAsPlugin(c *stepClaimant, workspace, report string) (afterMergeOutcome, string) {
 	t := l.t
 	t.Helper()
 	request, err := json.Marshal(map[string]any{
 		"daemon": l.d.base,
 		"claim": map[string]any{"sessionID": c.session, "tree": c.tree, "issue": c.issue, "role": string(c.role), "secret": c.secret,
 			"claimToken": string(c.token), "generation": lastLaunch(t, l.rt, c.token).Generation},
-		"summary": "the change, at the head its handoff names",
+		"summary": "the change, at the head its report names",
+		"report":  report,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -446,16 +447,16 @@ func (l *issueBranchAfterMergeLive) completeAsPlugin(c *stepClaimant, workspace 
 	return outcome, line
 }
 
-// reportsAt is nil when outcome's report, the one the real reporter built, carries head as its
-// commit beside the record of id and version.
-func reportsAt(outcome afterMergeOutcome, head, id string, version int) error {
-	report := outcome.Report
-	if report == nil {
-		return fmt.Errorf("the reporter built no report, refusing: %s", outcome.ReportError)
+// reportsAt is nil when outcome's completion, the one the real reporter built, carries head as its
+// commit beside report.
+func reportsAt(outcome afterMergeOutcome, head, report string) error {
+	built := outcome.Report
+	if built == nil {
+		return fmt.Errorf("the reporter built no completion, refusing: %s", outcome.ReportError)
 	}
-	if report.Commit == nil || *report.Commit != head || report.HandoffID != id || report.HandoffVersion != version {
-		built, _ := json.Marshal(report)
-		return fmt.Errorf("the reporter built %s, want commit %s beside handoff %s version %d", built, head, id, version)
+	if built.Commit == nil || *built.Commit != head || built.Report == nil || *built.Report != report {
+		printed, _ := json.Marshal(built)
+		return fmt.Errorf("the reporter built %s, want commit %s beside the report %q", printed, head, report)
 	}
 	return nil
 }

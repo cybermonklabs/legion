@@ -92,8 +92,8 @@ func TestAFailedStepNamesTheStepItReturnsTo(t *testing.T) {
 		t.Fatalf("the completions' ReturnTo = %v, want %v", named, want)
 	}
 	// The seed stands the issue on the default plan, whose one task its completion's key names
-	// (recordtest.SeedAt, answerCompletion).
-	today := "handoff:LEGION-208:1:1:1:tester:testing:" + plan.DefaultTask + ":0:" + written + ":fail"
+	// (recordtest.SeedAt, answerCompletion), at entry 0 and with no commit.
+	today := "handoff:LEGION-208:1:1:1:tester:testing:" + plan.DefaultTask + ":0:0::fail"
 	if got, want := completionKeys(t, h, "LEGION-208"), []string{today, today + ":1", today + ":2"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the completion keys = %q, want %q", got, want)
 	}
