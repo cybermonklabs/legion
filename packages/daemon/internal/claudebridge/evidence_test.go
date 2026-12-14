@@ -629,6 +629,9 @@ func TestAStoppedFrameWithNoEvidenceIsUndecidedNotWithdrawn(t *testing.T) {
 	inbox.writeLine(marked("send", dispatchUUID, "script queued,started,init,gate:stopped,result:none:0,cancelled"))
 	turn := w.turnState("watch", true)
 	r.expect("agent_start", nil)
+	// The Send is written before the stop, so its step, not its handover's record, is what the
+	// stop meets.
+	r.waitFor("Claude Code to read the Send", func() bool { return r.writes(dispatchUUID) == 1 })
 	c := r.requestStop("stop", turn)
 	r.waitInterrupts(1)
 	r.release("stopped")

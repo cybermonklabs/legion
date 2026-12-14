@@ -301,10 +301,12 @@ type bridge struct {
 	rows            transcriptRows
 	recording       bool
 	// recordingUUID is the native UUID of the frame whose handover record recording waits for:
-	// that frame is in no queue or list until its record is durable or fails.
-	recordingUUID string
-	backlog       []*heldOutput
-	backlogBytes  int64
+	// that frame is in no queue or list until its record is durable or fails. recordingFrame is
+	// that frame, which a stop that comes before it is written withdraws (stopRecording).
+	recordingUUID  string
+	recordingFrame *recordedFrame
+	backlog        []*heldOutput
+	backlogBytes   int64
 	// readSeq counts the lines read from Claude Code's stdout and lineSeq is the place of the line
 	// being acted on; unsealed is each frame whose turn is not sealed and recordedTools the
 	// tool_use ids the output records of those turns name (outputwire.go). outputDrained is
@@ -672,9 +674,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			case ev.delivery != nil:
 				b.deliver(*ev.delivery)
 			case ev.stop != nil:
-				// An interrupt written ahead of a frame still being recorded would reach Claude
-				// Code before the step it is meant to end.
-				b.requestStop(*ev.stop, claudeIn == nil || b.recording)
+				b.requestStop(*ev.stop, claudeIn == nil)
 			case ev.watch != nil:
 				b.addWatch(ev.watch)
 			case ev.unwatch != nil:
@@ -1002,12 +1002,17 @@ func (b *bridge) sendNext(orElse func()) {
 		records = append(records, markRecord(JournalOwed, d))
 	}
 	op := &journalOp{records: records}
+	b.recordingFrame = &recordedFrame{d: d, op: op, orElse: orElse}
 	op.durable = func() {
-		b.recording, b.recordingUUID = false, ""
+		b.recording, b.recordingUUID, b.recordingFrame = false, "", nil
 		b.handTo(d, line, op.release)
 	}
 	op.unwritable = func(err error) bool {
-		b.recording, b.recordingUUID = false, ""
+		// A stop withdrew the frame while its record was made (stopRecording).
+		if op.abandoned {
+			return false
+		}
+		b.recording, b.recordingUUID, b.recordingFrame = false, "", nil
 		if held := d; b.holdUnrecorded(&held, err) {
 			b.queue = slices.Insert(b.queue, 0, held)
 		}
@@ -1571,16 +1576,8 @@ func (b *bridge) endTurn(res resultLine, p *turnStop, failure string) {
 		}
 		b.emit(result)
 	}
-	switch {
-	case p == nil:
-	case b.awaitsTranscript(p):
-		b.log.Printf("stop %s waits for the native transcript to settle what it withdraws", p.requests[0].id)
-		b.settling = append(b.settling, p)
-		if b.reading == nil {
-			b.readNative()
-		}
-	default:
-		b.settleStop(p)
+	if p != nil {
+		b.settleOrWait(p)
 	}
 	b.turn = ""
 	b.publishTurn()

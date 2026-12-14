@@ -109,9 +109,12 @@ func (b *bridge) requestStop(req stopRequest, deferred bool) {
 			requests: []stopRequest{req}, before: b.arrivals, deferred: deferred,
 			bound: b.cfg.clock().After(turnStopTimeout), started: time.Now(),
 		}
-		if deferred {
+		switch {
+		case b.recordingFrame != nil:
+			b.stopRecording(b.pendingStop)
+		case deferred:
 			b.log.Printf("stop %s waits for Claude Code's output", req.id)
-		} else {
+		default:
 			b.sendFirstInterrupt()
 		}
 	}
@@ -172,6 +175,38 @@ func (b *bridge) dropStop(outcome string, err error) {
 func (b *bridge) settleHeld(p *turnStop) {
 	p.held, p.retry = true, false
 	p.aborted, p.stepped, p.ended = true, b.stepping, b.arrivals
+	b.settleOrWait(p)
+}
+
+// recordedFrame is a frame whose handover record is being made durable (recording): the delivery,
+// its record's op, and what ends the turn it would have been a step of where it is never handed
+// over (sendNext).
+type recordedFrame struct {
+	d      delivery
+	op     *journalOp
+	orElse func()
+}
+
+// stopRecording settles p, a stop that comes while the frame of its turn's next step is being
+// recorded, before it is written: that frame is never handed over, whatever its record does next,
+// so Claude Code has nothing of the step to interrupt. The frame is p's as the frame of a step
+// Claude Code never took is (settleStop): a person's Send is withdrawn, named in p's answer, and any
+// other delivery is answered not taken. The turn the frame was to be a step of then ends.
+func (b *bridge) stopRecording(p *turnStop) {
+	f := b.recordingFrame
+	b.recording, b.recordingUUID, b.recordingFrame = false, "", nil
+	f.op.abandoned = true
+	f.op.release()
+	b.pendingStop = nil
+	p.aborted, p.ended, p.taking = true, b.arrivals, []delivery{f.d}
+	b.log.Printf("stop %s withdraws Envoy delivery %s, whose handover record the journal has not made durable: it is never written", p.requests[0].id, f.d.id)
+	b.settleOrWait(p)
+	b.endTurnWithout(f.orElse)
+}
+
+// settleOrWait settles p now, or, where what it withdraws waits for the native transcript's read
+// (awaitsTranscript), once that read ends (reconciled).
+func (b *bridge) settleOrWait(p *turnStop) {
 	if b.awaitsTranscript(p) {
 		b.log.Printf("stop %s waits for the native transcript to settle what it withdraws", p.requests[0].id)
 		b.settling = append(b.settling, p)

@@ -1,17 +1,21 @@
 package claudebridge
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
@@ -456,6 +460,9 @@ func TestAStopWithdrawsThePersonsDeliveriesItHeld(t *testing.T) {
 			r.expect("agent_start", nil)
 			inbox.person("queued", "dispatch-queued", "say must not run")
 			r.logged("Envoy delivery queued waits")
+			// The taking delivery is written before the stop, so its step, not its handover's
+			// record, is what the stop meets.
+			r.sawInput(beforePromptCheck)
 			c := r.requestStop("stop", turn)
 			r.waitInterrupts(2)
 			r.release("stop-result")
@@ -937,6 +944,9 @@ func TestAResumedSessionHoldsItsFirstLineUntilClaudeCodeAnswersInitialize(t *tes
 		r.logged("Envoy delivery first waits")
 		r.release("initialize")
 		turn := w.turnState("watch", true)
+		// The frame is written before the stop, so its step, not its handover's record, is
+		// what the stop meets.
+		r.sawInput("stoppable resume-initialize.jsonl")
 		c := r.requestStop("first-stop", turn)
 		r.waitInterrupts(2)
 		r.release("stop-result")
@@ -945,27 +955,96 @@ func TestAResumedSessionHoldsItsFirstLineUntilClaudeCodeAnswersInitialize(t *tes
 	})
 }
 
-// A stop that comes while the turn's first frame is being recorded, before it is written, sends
-// its interrupt only once Claude Code has the frame: an interrupt read first would end no step, and
-// the step it was meant for would run on. Once written, the frame's step takes the interrupt, and
-// its init the second one, as for any stop before the step's prompt check.
-func TestAStopWhileTheFirstFrameIsRecordedInterruptsOnceItIsWritten(t *testing.T) {
-	files := &journalFiles{}
-	files.holdSyncs(t)
-	r := journalRig(t, files, &stopClock{}, readAhead, nil, "--resume", sessionID)
-	journalStarts(t, files)
-	w, inbox := r.idleWatch(), r.dialInbox()
-	inbox.person("first", "dispatch-first", "stoppable resume-initialize.jsonl")
-	handover := heldSync(t, files, "the frame's handover sync")
-	turn := w.turnState("watch", true)
-	c := r.requestStop("first-stop", turn)
-	r.waitFor("the stop to be taken", func() bool {
-		return strings.Contains(r.log.String(), "stop first-stop waits") || r.interruptCount() > 0
-	})
-	r.expectInterrupts(0)
-	handover.free()
-	r.waitInterrupts(2)
-	r.release("stop-result")
-	c.stopAnswer("first-stop", "stopped", "dispatch-first")
-	inbox.deliveryAnswer("first", "withdrawn by a stop of turn "+turn, "withdrawn")
+// heldHandoverStore is a store that, where hold is set, takes no append of a handover record until
+// release is closed, as a store that stops answering does.
+type heldHandoverStore struct {
+	journalStore
+	hold             bool
+	once             sync.Once
+	entered, release chan struct{}
+}
+
+func (s *heldHandoverStore) Append(ctx context.Context, data []byte) error {
+	if s.hold && bytes.Contains(data, []byte(`"kind":"handover"`)) {
+		s.once.Do(func() { close(s.entered) })
+		select {
+		case <-s.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return s.journalStore.Append(ctx, data)
+}
+
+// A stop that comes while a Send's handover record is being made durable, before the Send is
+// written, withdraws the Send as a stop withdraws any Send Claude Code was not handed: the Send is
+// answered withdrawn, and the stop stopped, naming it, within the stop's bound, whatever the
+// journal does next. No interrupt reaches Claude Code, which has nothing of the turn, and the Send
+// is never written: not once its record is durable or fails, and not after a restart, from the
+// withdrawal the journal then holds. The record waits for its local sync, for a store that does not
+// answer, or for a store that refuses it.
+func TestAStopWhileASendsRecordWaitsWithdrawsTheSend(t *testing.T) {
+	for _, hold := range []string{"local sync", "store", "store refusal"} {
+		t.Run(hold, func(t *testing.T) {
+			files, clock := &journalFiles{}, &stopClock{}
+			sink := &heldHandoverStore{hold: hold == "store", entered: make(chan struct{}), release: make(chan struct{})}
+			release := sync.OnceFunc(func() { close(sink.release) })
+			t.Cleanup(release)
+			files.holdSyncs(t)
+			r := startRigWith(t, readAhead, clock, func(cfg *Config) {
+				cfg.journalFile, cfg.JournalSink = files.open, sink
+			}, "-p", "--resume", sessionID)
+			t.Cleanup(func() {
+				release()
+				storeRecordsAgain(files, &sink.journalStore, clock)
+				clock.raise(time.Hour)
+			})
+			journalStarts(t, files)
+			w, inbox := r.idleWatch(), r.dialInbox()
+			send := marked("send", dispatchUUID, "say must not run")
+			inbox.writeLine(send)
+			handover := heldSync(t, files, "the Send's handover sync")
+			switch hold {
+			case "store":
+				handover.free()
+				testwait.Receive(t, "the store to hold the Send's handover", sink.entered)
+			case "store refusal":
+				sink.refuse(errors.New("the store stopped"))
+			}
+			turn := w.turnState("watch", true)
+			r.expect("agent_start", nil)
+			stop := r.requestStop("stop", turn)
+			r.stopAnsweredOrBound(clock, "stop")
+			stop.stopAnswer("stop", "stopped", "dispatch-send")
+			if took := r.stopTook("stop"); took >= turnStopTimeout {
+				t.Fatalf("the stop was answered in %v, past its bound of %v", took, turnStopTimeout)
+			}
+			withdrawn := "withdrawn by a stop of turn " + turn
+			inbox.deliveryAnswer("send", withdrawn, "withdrawn")
+			r.expect("agent_end", nil)
+			w.turnState("watch", false)
+			r.expectInterrupts(0)
+			release()
+			freeHeldSyncs(files)
+			if hold == "store refusal" {
+				r.logged("the journal cannot record")
+				storeRecordsAgain(files, &sink.journalStore, clock)
+			}
+			r.waitFor("the journal to hold the withdrawal", func() bool { return len(r.journalOf(JournalWithdrawn)) == 1 })
+			inbox.noAnswer()
+			r.quiet()
+			r.expectInterrupts(0)
+			if n := r.writes(dispatchUUID); n != 0 || strings.Contains(r.recorded(), "must not run") {
+				t.Fatalf("Claude Code read the withdrawn Send %d times:\n%s", n, r.recorded())
+			}
+			again := r.restarted()
+			sent := again.dialInbox()
+			sent.writeLine(send)
+			sent.deliveryAnswer("send", withdrawn, "withdrawn")
+			again.quiet()
+			if n := again.writes(dispatchUUID); n != 0 || strings.Contains(again.recorded(), "must not run") {
+				t.Fatalf("after the restart Claude Code read the withdrawn Send %d times:\n%s", n, again.recorded())
+			}
+		})
+	}
 }
