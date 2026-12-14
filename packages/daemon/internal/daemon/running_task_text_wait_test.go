@@ -55,17 +55,48 @@ func holdsTextThen(t *testing.T, who, task, want, then, was string) {
 	}
 }
 
-// childHoldsTheRoot files a child of the walk's issue in Dispatch (childInBacklog) and has the
-// issue's architect set it todo (set_child_todo), and waits for the admission pass to move the
-// issue, which the open child now holds, to awaiting_children. It answers the child's key.
-func (r *ownerStepsRig) childHoldsTheRoot() string {
-	r.t.Helper()
+// childOpensUnderTheRoot files a child of the walk's issue in Dispatch (childInBacklog), has the
+// issue's architect set it todo (set_child_todo), and waits for Dispatch's echo of that write to
+// record the child in the issue's tree. An open child stops no phase of its parent midway, so the
+// issue must still stand where it stood; its next start waits for the child. It answers the
+// child's key.
+func (r *ownerStepsRig) childOpensUnderTheRoot() string {
+	t := r.t
+	t.Helper()
+	at := r.d.state().Issues[r.key].Phase
 	child := r.childInBacklog()
 	status, body := childrenTodo(r.d, r.worker(claim.RoleArchitect).grant(), child)
 	if status != http.StatusOK {
-		r.t.Fatalf("set_child_todo of %s = %d %s, want 200", child, status, body)
+		t.Fatalf("set_child_todo of %s = %d %s, want 200", child, status, body)
 	}
-	r.waitPhase(phase.AwaitingChildren)
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, child+" recorded in the tree of "+r.key, func() bool {
+		return r.d.state().Issues[child].Tree == r.key
+	})
+	if now := r.d.state().Issues[r.key].Phase; now != at {
+		t.Fatalf("%s stands in %s once its child %s opened, want %s: an open child stops no phase of its parent midway", r.key, now, child, at)
+	}
+	return child
+}
+
+// implemented is implementer's completion of implementing on the walk's issue, after which the
+// issue stands in next.
+func (r *ownerStepsRig) implemented(implementer *stepClaimant, next phase.Phase) {
+	r.t.Helper()
+	if !r.github.opened(r.number) {
+		r.github.open("legion/"+r.key, r.number)
+	}
+	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, next)
+}
+
+// implementingWaitsOnAChild walks the walk's issue, whose implementer took its start, to
+// awaiting_children holding implementing: the implementer completes into reviewing, a child opens
+// under the issue (childOpensUnderTheRoot), and a person's request for changes ends the review
+// round, so the start it owes, the implementer's, waits for the child. It answers the child's key.
+func (r *ownerStepsRig) implementingWaitsOnAChild(implementer *stepClaimant) string {
+	r.t.Helper()
+	r.implemented(implementer, phase.Reviewing)
+	child := r.childOpensUnderTheRoot()
+	r.review("CHANGES_REQUESTED", phase.AwaitingChildren)
 	return child
 }
 
@@ -128,13 +159,14 @@ func (r *ownerStepsRig) startsImplementing(steps, text string) string {
 }
 
 // Issue A runs its owner's task a, `implementer reviewer`, with the text "Text one", and its
-// implementer takes its start. In the middle of that phase the architect releases a Dispatch child
-// filed under A, and the admission pass moves A to awaiting_children holding implementing, on the
-// task its implementer was given. During the wait the owner gives version 2, whose one change is
-// the text "Text two", and the child's pull request opens and merges and a person sets the child
-// done. A goes back to implementing, and the implementer's delivered start ends with "Text two" in
-// its owner's part, then the sentence that names the child that merged with its pull request, and
-// holds no "Text one". The send's read takes the text of the generation the task is of
+// implementer takes its start and completes. In reviewing the architect releases a Dispatch child
+// filed under A, which stops no phase, and a person's request for changes ends the review round:
+// the start it owes, the implementer's, waits for the child in awaiting_children
+// (implementingWaitsOnAChild). During the wait the owner gives version 2, whose one change is the
+// text "Text two", and the child's pull request opens and merges and a person sets the child done.
+// A goes back to implementing, and the implementer's delivered start ends with "Text two" in its
+// owner's part, then the sentence that names the child that merged with its pull request, and holds
+// no "Text one". The send's read takes the text of the generation the task is of
 // (withTextInForce): the return's stored start task, sent as of generation 1, the issue's, takes
 // "Text two", and sent as of generation 2, which the issue has not reached, keeps "Text one".
 func TestAReturnWithAChildMergedDuringTheWaitSendsTheLaterText(t *testing.T) {
@@ -145,8 +177,7 @@ func TestAReturnWithAChildMergedDuringTheWaitSendsTheLaterText(t *testing.T) {
 	implementer := r.worker(claim.RoleImplementer)
 	holdsText(t, "implementer", takeText(implementer), one, two)
 
-	child := r.childHoldsTheRoot()
-	implementer.endTurn()
+	child := r.implementingWaitsOnAChild(implementer)
 	r.textVersion(plan, one, two, 2)
 	number := r.number + 1
 	r.childPullRequestMerges(child, number)
@@ -182,8 +213,7 @@ func TestAReturnWithNoChildMergedDuringTheWaitSendsTheLaterText(t *testing.T) {
 	implementer := r.worker(claim.RoleImplementer)
 	holdsText(t, "implementer", takeText(implementer), one, two)
 
-	child := r.childHoldsTheRoot()
-	implementer.endTurn()
+	child := r.implementingWaitsOnAChild(implementer)
 	r.textVersion(plan, one, two, 2)
 	r.personSetsChildDone(child)
 	r.waitPhase(phase.Implementing)
@@ -195,17 +225,18 @@ func TestAReturnWithNoChildMergedDuringTheWaitSendsTheLaterText(t *testing.T) {
 }
 
 // Issues A and B each run their owner's task a and hold a slot in implementing, A's with the text
-// "Text one", and the daemon boots again with admission_cap 1, which takes neither slot back. A
-// Dispatch child released under A stops A's implementer into awaiting_children, which frees A's
-// slot, and a person sets the child done with no pull request. A goes back to implementing, and the
-// start of its implementer, composed with "Text one", waits in the admission line, since B holds
-// the one slot of the cap: the state shows A in admission.waiting with no slot, B alone in
-// admission.active, and the outbox holds the implementer's start, unsent. While it waits the owner
-// gives version 2, whose one change is the text "Text two", and A waits still. B's implementer
-// completes its task's last step, which moves B into merging with its retro beside it, where B,
-// whose task has no review step and so no live binding, keeps no slot, and A takes the slot: its
-// implementer's delivered start holds "Text two" in its owner's part, which ends the task, and no
-// "Text one".
+// "Text one", and the daemon boots again with admission_cap 1, which takes neither slot back. A's
+// implementer completes, a Dispatch child released under A stops nothing, and a person's request
+// for changes moves A to awaiting_children holding its implementer's start
+// (implementingWaitsOnAChild), which frees A's slot; a person sets the child done with no pull
+// request. A goes back to implementing, and the start of its implementer, composed with "Text
+// one", waits in the admission line, since B holds the one slot of the cap: the state shows A in
+// admission.waiting with no slot, B alone in admission.active, and the outbox holds the
+// implementer's start, unsent. While it waits the owner gives version 2, whose one change is the
+// text "Text two", and A waits still. B's implementer completes its task's last step, which moves
+// B into merging with its retro beside it, where B, whose task has no review step and so no live
+// binding, keeps no slot, and A takes the slot: its implementer's delivered start holds "Text two"
+// in its owner's part, which ends the task, and no "Text one".
 func TestAStartThatWaitsForASlotSendsTheTextTakenMeanwhile(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 2, config.Project{})
@@ -224,8 +255,7 @@ func TestAStartThatWaitsForASlotSendsTheTextTakenMeanwhile(t *testing.T) {
 	r.restart()
 	r.waitBoots(2)
 	r.on(waiting)
-	child := r.childHoldsTheRoot()
-	implementer.endTurn()
+	child := r.implementingWaitsOnAChild(implementer)
 	r.personSetsChildDone(child)
 	r.waitsForTheSlot(holding, "the return of "+waiting)
 	r.textVersion(plan, one, two, 2)
@@ -275,20 +305,22 @@ func (r *ownerStepsRig) waitsForTheSlot(holder, after string) {
 
 // acceptingWaitsAfterItsMerge walks the walk's issue A, a root whose owner's task a runs
 // `implementer acceptance:owner` with the text one, to awaiting_children holding accepting after
-// its own pull request merged: its implementer completes, A enters accepting, and its owner, A's
-// architect, is told the step once, with one; a Dispatch child released under A moves A to
-// awaiting_children holding accepting, on the task of the acceptance; A's own pull request merges
-// and is recorded merged; and the owner gives version 2, whose one change is the text two. It
-// answers the plan's artifact and the child's key.
+// its own pull request merged: a Dispatch child released under A while its implementer works stops
+// nothing; the implementer completes, and the start that follows, the owner's acceptance, waits for
+// the child in awaiting_children, so no owner-step is told before the wait; A's own pull request
+// merges and is recorded merged; and the owner gives version 2, whose one change is the text two.
+// It answers the plan's artifact and the child's key.
 func (r *ownerStepsRig) acceptingWaitsAfterItsMerge(one, two string) (plan, child string) {
 	t := r.t
 	t.Helper()
 	plan = r.startsImplementing("implementer acceptance:owner", one)
-	r.runStep("implementer", answerPass, phase.Accepting)
-	first := r.waitArchitectNotices(r.key, string(record.OwnerStepNotice), 1)
-	holdsTextThen(t, "first owner-step", first[0].Payload, one, "", two)
-
-	child = r.childHoldsTheRoot()
+	implementer := r.worker(claim.RoleImplementer)
+	holdsText(t, "implementer", takeText(implementer), one, two)
+	child = r.childOpensUnderTheRoot()
+	r.implemented(implementer, phase.AwaitingChildren)
+	if told := r.architectNotices(r.key, string(record.OwnerStepNotice)); len(told) != 0 {
+		t.Fatalf("the owner of %s was told %+v while its acceptance waits for %s, want no owner-step", r.key, told, child)
+	}
 	r.github.merged(r.number)
 	r.waitProcessed(r.publishMergeOf(r.number, r.key, stepRecordsHead, "main"))
 	if pr := r.pullRequest(); pr == nil || pr.State != record.PullRequestMerged {
@@ -321,7 +353,7 @@ func (r *ownerStepsRig) ownerStepsAfter(told int, was string) []listenerPublish 
 // The owner's acceptance after a merge during the wait. Issue A waits in awaiting_children holding
 // accepting after its own pull request merged, and the owner has given version 2, "Text two"
 // (acceptingWaitsAfterItsMerge). The child's pull request opens and merges and a person sets the
-// child done. A goes back to accepting, and the first owner-step notice published to the owner's
+// child done. A goes on to accepting, and the first owner-step notice published to the owner's
 // role topic after version 2 is taken, the return's, holds "Text two" in its owner's part, followed
 // by the sentence that names the child that merged with its pull request, and no owner-step
 // published after version 2 holds "Text one".
@@ -343,7 +375,7 @@ func TestTheOwnersAcceptanceAfterAMergeDuringTheWaitTellsTheLaterText(t *testing
 // A version given after the return and before the publish of the owner-step. Issue A waits in
 // awaiting_children holding accepting after its own pull request merged, and the owner has given
 // version 2, "Text two" (acceptingWaitsAfterItsMerge). The owner's role topic refuses every publish
-// of A's owner-step from then on. A's child merges and A goes back to accepting: the return queues
+// of A's owner-step from then on. A's child merges and A goes on to accepting: the return queues
 // its owner-step, and the publish the topic refuses holds "Text two". Then the owner gives version
 // 3, "Text three", and a later publish the topic still refuses holds "Text three": the row is
 // leased to one attempt at a time, so every attempt after that one reads version 3. Then the topic
