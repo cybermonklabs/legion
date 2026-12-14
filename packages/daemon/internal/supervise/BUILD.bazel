@@ -157,6 +157,7 @@ go_test(
         "refusedend_test.go",
         "refusedpod_test.go",
         "registration_test.go",
+        "relaunch_owed_test.go",
         "relaunch_record_table_test.go",
         "relaunch_test.go",
         "relaunch_waits_test.go",
