@@ -379,8 +379,8 @@ func TestStepAgentClaimsAreTheIssuesClaimsAndItsTreesArchitect(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		child := issueFixture("LEGION-209")
 		child.Tree = "LEGION-208"
-		must(t, store.PutIssue(t.Context(), tx, child))
-		must(t, store.PutIssue(t.Context(), tx, issueFixture("LEGION-208")))
+		must(t, writeIssue(t.Context(), tx, store, child))
+		must(t, writeIssue(t.Context(), tx, store, issueFixture("LEGION-208")))
 		for _, c := range []agentClaim{
 			{token: "legion-legion-legion-209-implementer", issue: "LEGION-209", tree: "LEGION-208", role: claim.RoleImplementer, live: true},
 			{token: "legion-legion-legion-209-planner", issue: "LEGION-209", tree: "LEGION-208", role: claim.RolePlanner, state: supervise.StateSuspended},

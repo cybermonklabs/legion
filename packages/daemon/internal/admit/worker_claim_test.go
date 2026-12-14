@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -203,7 +204,7 @@ func TestAHeldStartOfAKeyedAgentStoppedSinceIsFinished(t *testing.T) {
 //
 // The fault it catches is selecting one worker per role instead of per step. The control is
 // phaseWorkersOf replacing record.RunOfStep(runs, issue.Key, step) with
-// record.RunOfRole(runs, issue.Key, step.Role): token deduplication leaves impl-a alone in
+// the role's first open run among runs: token deduplication leaves impl-a alone in
 // subtest 1, and subtest 2 selects impl-a instead of impl-b.
 func TestPhaseWorkersOfReadsEachTasksStepsAgent(t *testing.T) {
 	t.Parallel()
@@ -231,7 +232,7 @@ func TestPhaseWorkersOfReadsEachTasksStepsAgent(t *testing.T) {
 		ctx, records := t.Context(), record.NewStore()
 		issue := record.Issue{Key: key, Tree: key, Project: testProject, Repo: "acme/widgets",
 			DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
-		if err := records.PutIssue(ctx, tx, issue); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
 			t.Fatal(err)
 		}
 		stored.Version.ArtifactID, stored.Version.Source = "plan", record.PlanSourceOwner
@@ -306,7 +307,7 @@ func TestPhaseWorkersOfReadsEachTasksStepsAgent(t *testing.T) {
 //
 // The fault it catches is judging task b's start against task a's claim. The control is
 // record.owedStartsSQL selecting Claim from the issue's highest-entry stored run of the payload's
-// role instead of pods.QueuedStartClaimSQL("outbox"), with no task or payload-claim filter.
+// role instead of record's queuedStartClaimSQL("outbox"), with no task or payload-claim filter.
 // finishFencedStarts then reads impl-a's stop instead of the queued impl-b's:
 // subtest 1 keeps the dead start and subtest 2 finishes the live one.
 func TestFinishFencedStartsReadsEachTasksStepsAgent(t *testing.T) {
@@ -861,7 +862,7 @@ func TestAdmissionKeepsATasksStartWhileItsSiblingWaitsForChildren(t *testing.T) 
 		held = record.ChildrenWait{Owner: storedTaskID(t, tx, records, key, 1, "a"), Start: phase.Testing, Task: "Test a.",
 			Reason: "a child is open", Since: fixedNow, Children: []string{"LEGION-316"}}
 		parent.SetChildrenWait(&held)
-		if err := records.PutIssue(ctx, tx, parent); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, records, parent); err != nil {
 			t.Fatalf("hold a's start for children: %v", err)
 		}
 		if err := workflow.StartOrOwe(ctx, tx, records, key, record.SuperviseRequest{

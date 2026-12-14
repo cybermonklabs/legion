@@ -75,6 +75,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // localStopGrace is how long a stop waits for a child to end after the shutdown frame and then
@@ -593,6 +594,25 @@ func (r *localRuntime) workDir(issue string) string {
 		return r.workspaceDir(issue)
 	}
 	return filepath.Join(r.stateDir, "workspaces", issue)
+}
+
+// canonicalWorkspaces makes each issue's working directory the one Provision makes for it in
+// repository (workspace.Location). The legion tool takes no other LEGION_WORKSPACE as the issue's
+// working copy (taskDir in packages/pi-shared/src/handoff-record.ts), so a proof whose panes
+// complete their steps through it needs this.
+func (r *localRuntime) canonicalWorkspaces(repository string) {
+	r.t.Helper()
+	repo, err := ghrepo.Parse("the proof's repository", repository)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.workspaceDir = func(issue string) string {
+		located, err := workspace.Location(r.stateDir, repo, issue)
+		if err != nil {
+			panic(err)
+		}
+		return located.Dir
+	}
 }
 
 // paneEnvironment is the child's whole environment. It holds the variables a pane is told, and

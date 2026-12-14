@@ -321,16 +321,18 @@ func (s *Store) IssueReleaseCheck(ctx context.Context, project, issue string, ro
 // Sandbox, in one short transaction under the shared serializer. It is ReleaseOver for a row the
 // release's mark does not hold, which is a teardown of a release that is over.
 //
-// It cancels the release — the pod stays — when the run it released has moved on, the issue has
-// left the workflow or its tree lingers (each of which is a close's business, not a release's),
-// when the tree's cleanup is reserved, which deletes the Sandbox this release would, or when the
-// pod went on working after the mark: a claim started, resumed or holding a process now, or a start
-// of a role of the pod queued outside the release's own rows. It waits while the release's own
-// workspace check is unfinished, or a stored claim of the issue may still hold a process.
-// outOfWorkflow is the workflow's rule for a status that takes an issue out of it
-// (record.OutOfWorkflow), which the store does not restate; the gate itself is the one every
-// other path that acts on a pod reads (pods.InWorkflowNotLingering), down to the issue's own
-// linger, and to a pod a retro after a close holds (retroHoldsPod).
+// It cancels the release — the pod stays — when the run it released has moved on, when the issue
+// has left the workflow or its tree lingers and no open production check or retro after a close
+// uses its pod (a close's business, not a release's), when the tree's cleanup is reserved, which
+// deletes the Sandbox this release would, or when the pod went on working after the mark: a claim
+// started, resumed or holding a process now, or a start of a role of the pod queued outside the
+// release's own rows. It waits while the release's own workspace check is unfinished, or a stored
+// claim of the issue may still hold a process. outOfWorkflow is the workflow's rule for a status
+// that takes an issue out of it (record.OutOfWorkflow), which the store does not restate; the gate
+// itself is the one every other path that acts on a pod reads (pods.InWorkflowNotLingering), down
+// to the issue's own linger, and to a pod an open production check or a retro after a close holds
+// (checkHoldsPod, retroHoldsPod), whose release the gate takes as it takes an issue's in the
+// workflow.
 //
 // A release whose teardown recorded it has taken its pod (ReleaseDecision.PodTaken), and the
 // teardown's later step failed: this row is that teardown run again. Nothing undoes a pod that is
@@ -341,7 +343,8 @@ func (s *Store) IssueReleaseCheck(ctx context.Context, project, issue string, ro
 //
 // This is IssueSuspension's shape with its authorization inverted: a close acts only once its
 // issue has left the workflow or its tree lingers, and a release acts only while the issue is
-// still in the workflow and its tree is live.
+// still in the workflow and its tree is live, or while an open production check or a retro after a
+// close uses its pod.
 func (s *Store) IssueRelease(ctx context.Context, project string, release IssueReleased, outOfWorkflow func(status string) bool) (ReleaseDecision, error) {
 	return s.issueRelease(ctx, project, release, outOfWorkflow, false)
 }
@@ -388,12 +391,12 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		decision.Act, decision.Cause = ReleaseCancel, ReleaseCauseUnauthorized
 		var issueGeneration, rootGeneration int64
 		var issuePhase, status, rootPhase, rootStatus string
-		var lingering, rootLingering, retroHolds bool
+		var lingering, rootLingering, retroHolds, checkOpen bool
 		err = tx.QueryRow(ctx, `select i.generation, i.phase, i.status, i.linger_until is not null,
-			root.tree_generation, root.phase, root.status, root.linger_until is not null, `+string(retroHoldsPod)+`
+			root.tree_generation, root.phase, root.status, root.linger_until is not null, `+string(retroHoldsPod)+`, `+checkHoldsPod+`
 			from issues i join issues root on root.key = i.tree where i.key = $1 and i.tree = $2`,
 			release.Issue, release.Tree).Scan(&issueGeneration, &issuePhase, &status, &lingering,
-			&rootGeneration, &rootPhase, &rootStatus, &rootLingering, &retroHolds)
+			&rootGeneration, &rootPhase, &rootStatus, &rootLingering, &retroHolds, &checkOpen)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -401,7 +404,7 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 			return err
 		}
 		live := pods.InWorkflowNotLingering(
-			pods.Standing{Phase: phase.Phase(issuePhase), Status: status, Lingers: lingering, RetroHolds: retroHolds},
+			pods.Standing{Phase: phase.Phase(issuePhase), Status: status, Lingers: lingering, RetroHolds: retroHolds, CheckOpen: checkOpen},
 			pods.Standing{Phase: phase.Phase(rootPhase), Status: rootStatus, Lingers: rootLingering},
 			outOfWorkflow)
 		if uint64(issueGeneration) != release.IssueGeneration || uint64(rootGeneration) != release.TreeGeneration || !live {

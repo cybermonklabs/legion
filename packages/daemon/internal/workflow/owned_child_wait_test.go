@@ -726,7 +726,7 @@ func TestTheFirstStepOfAnUnrelatedTaskDoesNotInheritAParentsChildWait(t *testing
 // the adoption of a todo member, which writes a fresh record (enterChild), the adoption of a member
 // parked at done (moveIntoTree), a child's re-entry (ReenterChild) and a next change
 // (StartNextChange). A write that raises the generation and keeps the wait is refused by the store
-// before it writes (record.Store.PutIssue). Each case seeds LEGION-208 waiting, its one task a the
+// before it writes (record.Store.PutStanding). Each case seeds LEGION-208 waiting, its one task a the
 // owner, holding implementing; the re-admissions, ordinary and of a carried orphan, are admission's
 // (admit's readmit) and are held there.
 //
@@ -759,7 +759,7 @@ func TestEveryGenerationAdvanceClearsTheChildWaitOwner(t *testing.T) {
 				if err := engine.store.CarryPlan(ctx, tx, issue.Key, issue.Generation, next.Generation, true); err != nil {
 					return err
 				}
-				return engine.store.PutIssue(ctx, tx, next)
+				return recordtest.WriteIssue(ctx, tx, engine.store, next)
 			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

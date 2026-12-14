@@ -139,16 +139,19 @@ func (w *workflowRuntime) tickIdle(ctx context.Context) {
 // is what tells a reader of the daemon's log that this rule ran on a day it released nothing,
 // which a release line alone cannot say, and it is what a production check of this rule reads.
 // Nothing takes a released issue back out of the candidate answer, since this release changes
-// no claim: an issue whose pod it took stands there until a start makes a claim of it live or
-// the issue closes, and every later pass reads it again and holds it as unowned_sandbox_gone.
+// no claim: an issue whose pod it took stands there until a start makes a claim of it live, or the
+// issue closes with no open production check or retro after the close using its pod, and every
+// later pass reads it again and holds it as unowned_sandbox_gone.
 // So a deployment holding released issues pays one line a minute, reading released=0 and those
 // holds, and that is what is wanted: the line is the one per-pass record that this rule ran on
 // a day it released nothing, which is what its production check reads. Only a pass with no
 // candidate at all writes nothing.
 func (w *workflowRuntime) releaseUnownedPods(ctx context.Context) {
 	// The pods of children that left the workflow under a running tree are pods no claim owns
-	// too, and none of them is in the candidate answer below, which holds only issues still in
-	// the workflow: closeLeftPods decides them, before this rule's own.
+	// too. The candidate answer below holds an issue out of the workflow, or of a lingering tree,
+	// only where an open production check or a retro after the close still uses its pod, and the
+	// close pass's answer leaves exactly those out (store.LeftPods): closeLeftPods decides the
+	// rest, before this rule's own.
 	w.closeLeftPods(ctx)
 	// The project is spelled two ways here, and the two are not the same string. The issue
 	// records the candidate answer reads carry the Dispatch project key (w.dispatchProject,
@@ -403,7 +406,8 @@ func podWaitHeldWords(issue string, waiters []podWaiter, byOperator, byControlle
 // on (store.LeftPods, workflow.LeftPodClose). Such a pod stands where something built it again
 // after the issue's own close — an operator's resume, task or retry, or the controller's fresh
 // session — or where that close never took it. Nothing else takes it: the release of a pod no
-// claim owns decides only issues still in the workflow (store.UnownedPods).
+// claim owns decides only issues still in the workflow and those whose pod an open production
+// check or a retro after the close still uses (store.UnownedPods), which store.LeftPods leaves out.
 //
 // Each candidate is read against the runtime before anything else, as releaseUnownedPod reads
 // it, and one whose Sandbox the runtime does not hold is passed over with no line and no write:
@@ -541,11 +545,13 @@ func (w *workflowRuntime) runningPod(issue string) string {
 //
 // IdleHoldUnownedTreeNotLive, the fourth, is the one of the six whose pod can stand with nobody
 // in it: the issue or its tree root has left the workflow, or one of them lingers, and the close
-// that stops that pod has not finished. The rule meets it only where its candidate left the
-// workflow between the candidate answer, which holds only issues in the workflow (UnownedPods),
-// and the pass's own transaction. The pods of issues already out of the workflow are the close
-// pass's (closeLeftPods), which records its own holds. It needs no row: the pass's own line counts
-// the hold under unowned_tree_not_live.
+// that stops that pod has not finished. The candidate answer holds such an issue only where an
+// open production check or a retro after the close still uses its pod (UnownedPods), which the
+// pod gate reads as the workflow's (pods.InWorkflowNotLingering), so the rule meets this hold only
+// where its candidate left the workflow, or its check closed or its retro ended, between that
+// answer and the pass's own transaction. The pods of other issues already out of the workflow are
+// the close pass's (closeLeftPods, store.LeftPods), which records its own holds. It needs no row:
+// the pass's own line counts the hold under unowned_tree_not_live.
 //
 // The pass that reads one of them ends the pod's streaks instead of recording, which is the one
 // place a streak ends outside a hold of another reason.
@@ -562,13 +568,12 @@ func (w *workflowRuntime) runningPod(issue string) string {
 // seeing a close that is stuck.
 //
 // The second rule's other three — IdleHoldUnownedClaimProcess, IdleHoldUnownedSuspensionHolds
-// and IdleHoldUnownedDelivery — are recorded for the same reason, and it is the sharpest one
-// here: each names a pod that stands, past the quiet period, with no live claim in it, and such
-// a pod holds its reservation (2 CPU and 8 GiB at the defaults) for as long as it stands. A
-// deployment that sees one of the three every tick is reading capacity held by something that is
-// not work. IdleHoldUnownedUnpushedWork is recorded too: its pod stands with no live claim
-// because its disk holds work origin does not hold, and the record is where an operator finds
-// the pod whose roles must come back to push it.
+// and IdleHoldUnownedDelivery — are recorded for the same reason: a pod with no live claim can
+// hold its reservation (2 CPU and 8 GiB at the defaults) for as long as it stands. A deployment
+// that sees one of these every tick is reading
+// capacity held by something that is not work. IdleHoldUnownedUnpushedWork is recorded too: its
+// pod stands with no live claim because its disk holds work origin does not hold, and the record
+// is where an operator finds the pod whose roles must come back to push it.
 //
 // A project's pause's hold is recorded too (IdleHoldPaused, decision 12 of dispatch://INFRA-3759):
 // it is a pod a release or a close would have taken that the pause kept on purpose, and a

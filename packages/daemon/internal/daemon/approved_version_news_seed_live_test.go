@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -304,7 +305,7 @@ func startRoles(ctx context.Context, tx pgx.Tx, records record.Store, engine *wo
 			if err := recordTaskAt(ctx, tx, records, issue); err != nil {
 				return err
 			}
-		case role == record.TodaysRole(issue.Phase):
+		case role == recordtest.LineRole(issue.Phase):
 			s, err := engine.PromotedScope(ctx, tx, issue, role)
 			if err != nil {
 				return fmt.Errorf("read the scope the %s of %s starts on: %w", role, issue.Key, err)

@@ -14,7 +14,7 @@ import (
 )
 
 // A role's row now is the row of the step of the run whose start raised the role's highest entry
-// (record.RoleRowNow over the issue's entry runs, read by rowNowOf), and a worker weighed on that row
+// (record.RoleRowNowRun over the issue's entry runs, read by rowNowOf), and a worker weighed on that row
 // (PhaseWorkerOwedTurn) is owed a turn by its completion alone: a completion recorded on any other
 // row of the role is no completion of the entry the worker serves. The tester works the three
 // steps of task a; its run at step 2 raised entry 3, above its runs at step 1 (entry 1) and at

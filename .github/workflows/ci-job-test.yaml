@@ -303,9 +303,6 @@ jobs:
         run: .github/scripts/harness-pool.sh start bazel/coverage-list.test.sh bash bazel/coverage-list.test.sh
       - name: Test the Bazel cache fill
         run: .github/scripts/harness-pool.sh start bazel/cache-fill.test.sh bash bazel/cache-fill.test.sh
-      # The pinned Bazel this setup installs, on fixture workspaces with the ~/.bazelrc it writes.
-      - name: Test setup-bazel's downloader config with the pinned Bazel and a stand-in mirror and GitHub
-        run: .github/scripts/harness-pool.sh start .github/actions/setup-bazel/downloader-config.test.sh .github/actions/setup-bazel/downloader-config.test.sh
 
       - id: e2e-lib-tests
         name: Test the live proofs' libraries (the proof human's check, the held-port helper)

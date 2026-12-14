@@ -291,7 +291,7 @@ func TestADrawnTreeKeepsItsMemoryGroupThroughEveryLaterPass(t *testing.T) {
 	// The tree's cleanup is reserved and confirmed and the root goes back into the waiting line:
 	// its promotion opens the tree's second epoch, which creates no row and so draws nothing. The
 	// seed writes the record again from a copy that carries no answer at all — which is what a
-	// re-admission does too, since an answer is a row of its own and record.Store.PutIssue writes
+	// re-admission does too, since an answer is a row of its own and record.Store.PutStanding writes
 	// none — so what the tree reads afterwards is what the draw wrote and nothing else.
 	inTx(t, pool, func(tx pgx.Tx) {
 		if _, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
