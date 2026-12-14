@@ -104,9 +104,10 @@ type Options struct {
 	DispatchProject string
 	// OperatorToken is the bearer every operator route compares against; empty admits no one.
 	OperatorToken string
-	// StateToken is the read-only bearer GET /legion/v1/state and an issue's record admit beside
-	// the operator's and a registered session's (stateReader): Dispatch's whole read presents it.
-	// It opens no other route; empty admits no service reader.
+	// StateToken is the read-only bearer GET /legion/v1/state, an issue's record and its pod
+	// release records (GET /legion/v1/issues/pod-release-records) admit beside the operator's and a
+	// registered session's (stateReader): Dispatch's whole read presents it. It opens no other
+	// route; empty admits no service reader.
 	StateToken string
 	// Controller is the project's controller record, which the controller secret route mints,
 	// the claim registration route registers a session on, and the grants route authenticates
