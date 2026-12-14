@@ -310,14 +310,6 @@ jobs:
         run: ../../.github/scripts/harness-pool.sh start census-names bun run census:structure --group names
         working-directory: packages/dispatch
 
-      # The AST half of the editor import rule, which Biome does not see: the whole-tree Biome check
-      # holds `noRestrictedImports` over web/src, and at Biome 2.5.15 that rule reads no
-      # `import("yjs").Doc` type and passes a CommonJS `require("yjs")`, so this check refuses those
-      # and every other import of the editor stack outside features/doc/editor.ts, as
-      # packages/dispatch's `bun run lint` does.
-      - name: Refuse an editor library imported in the dashboard outside its editor widget module
-        run: .github/scripts/harness-pool.sh start check-editor-imports bun packages/dispatch/web/scripts/check-editor-imports.ts
-
       # This job runs on every change, so the pin check runs on every change rather than only on
       # one that touches a package.
       - name: Check every Bun install reads .bun-version

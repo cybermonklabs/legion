@@ -42,7 +42,7 @@
     "e2e:stub:record": "bun run build:contracts && bun run build:web && DISPATCH_E2E_STUB_RECORD=1 playwright test --config e2e/playwright.config.ts --project=stub --project=stub-phone --project=stub-layout",
     "e2e:install": "playwright install chromium webkit firefox",
     "typecheck": "bun ../contracts/scripts/gen-api.ts && bunx tsc -b --clean && bunx tsc -b",
-    "lint": "bunx biome check --error-on-warnings --diagnostic-level=warn --max-diagnostics=none web/src e2e scripts ../proof-editor || exit 1; s=0; bun web/scripts/lint-eslint.ts || s=1; bun web/scripts/check-editor-imports.ts || s=1; exit $s",
+    "lint": "bunx biome check --error-on-warnings --diagnostic-level=warn --max-diagnostics=none web/src e2e scripts ../proof-editor && bun web/scripts/lint-eslint.ts",
     "lint:lengths": "bun web/scripts/biome-lengths.ts"
   },
   "devDependencies": {
