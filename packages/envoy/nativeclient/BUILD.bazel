@@ -38,6 +38,7 @@ go_library(
         "//packages/envoy/publish",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_go//micro",
     ],
 )
 
@@ -58,6 +59,8 @@ go_test(
         "parallel_rule_test.go",
         "session_cases_live_test.go",
         "session_changes_standin_live_test.go",
+        "session_changes_test.go",
+        "session_context_changes_live_test.go",
         "session_contracts_live_test.go",
         "session_follow_live_test.go",
         "session_follow_test.go",

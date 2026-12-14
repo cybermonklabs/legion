@@ -1,6 +1,7 @@
 package nativeclient_test
 
 import (
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -67,6 +68,14 @@ func (r *rig) retirementAnswer(s nativeclient.SendRetirement, refusal *listenerw
 		ans.Result = retiredBy(s.Request)
 	}
 	return r.step(ans)
+}
+
+// retirementFailed answers retirement s with err, as the session answers a NATS Services error
+// 400, one second after the rig's now.
+func (r *rig) retirementFailed(s nativeclient.SendRetirement, err error) []nativeclient.Effect {
+	r.t.Helper()
+	r.now = r.now.Add(time.Second)
+	return r.step(nativeclient.RetirementAnswer{Now: r.now, Context: s.Context, RequestID: s.Request.RequestID, Err: err})
 }
 
 func contextsOf(rets []nativeclient.SendRetirement) []string {
@@ -174,7 +183,7 @@ func TestAScopeChangeRegistersStopsReadsAndRetiresInOrder(t *testing.T) {
 		t.Fatalf("retirement %+v, want O's", retire)
 	}
 
-	effects = r.retirementAnswer(retire, &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalBadRequest})
+	effects = r.retirementFailed(retire, &nativeclient.ServiceRefused{Code: string(listenerwire.CatchupRefusalBadRequest)})
 	if c := one[nativeclient.Close](t, effects); c.Context != o {
 		t.Fatalf("close %+v, want O's connection", c)
 	}
@@ -403,14 +412,15 @@ func TestTheSessionEndReportsAFailedRetirementAndItsContextStaysRegistered(t *te
 	r, _ := sessionOf(t, "scope-n", "scope-x")
 	rets := all[nativeclient.SendRetirement](r.step(nativeclient.EndSession{Now: r.now}))
 	failed := rets[1]
-	effects := r.retirementAnswer(failed, &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalBadRequest})
+	effects := r.retirementFailed(failed, &nativeclient.ServiceRefused{Code: string(listenerwire.CatchupRefusalBadRequest)})
 	none[nativeclient.SendRetirement](t, effects)
 	none[nativeclient.Arm](t, effects)
 	wantCounts(t, effects, nativeclient.CountRefusal)
 	none[nativeclient.EndReport](t, r.retirementAnswer(rets[0], nil))
 	report := wantEnd(t, r.retirementAnswer(rets[2], nil))
-	if len(report.Retirements) != 3 || report.Retirements[0].Context != failed.Context ||
-		report.Retirements[0].Refusal == nil || report.Retirements[0].Refusal.Refused != string(listenerwire.CatchupRefusalBadRequest) {
+	var refused *nativeclient.ServiceRefused
+	if len(report.Retirements) != 3 || report.Retirements[0].Context != failed.Context || report.Retirements[0].Refusal != nil ||
+		!errors.As(report.Retirements[0].Err, &refused) || refused.Code != string(listenerwire.CatchupRefusalBadRequest) {
 		t.Fatalf("report %+v, want the failure first among three answers", report.Retirements)
 	}
 	if v, _ := r.m.View(failed.Context); !v.Registered {

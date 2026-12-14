@@ -320,7 +320,7 @@ func (m *Machine) registrationAnswer(c *contextState, now time.Time, ans Registr
 	g.pending = false
 	m.disarm(c, TimerRegistration)
 	if ans.Err != nil {
-		m.count(c, CountRefusal, ans.Err.Error())
+		m.count(c, CountRefusal, refusedWord(ans.Err))
 		g.failed = ans.Err
 		m.endChanges(c, ans.Err)
 		return

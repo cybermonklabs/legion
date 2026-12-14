@@ -100,15 +100,18 @@ func (s *Session) request(c *contextLink, e Effect) {
 	case SendInherited:
 		catchup(requestInherited, listenerwire.CatchupVerbInherited, e.Request.Request, func() ([]byte, error) { return listenerwire.EncodeCatchup(e.Request) })
 	case SendRegistration:
-		catchup(requestRegister, listenerwire.CatchupVerbRegister, e.Request.RequestID, func() ([]byte, error) { return listenerwire.EncodeCatchup(e.Request) })
+		catchup(requestRegister, listenerwire.CatchupVerbRegister, e.Request.RequestID, func() ([]byte, error) { return s.stageChange(c, p, e) })
 	case SendDeadLetter:
 		catchup(requestDeadLetter, listenerwire.CatchupVerbDeadLetter, e.Request.RequestID, func() ([]byte, error) { return listenerwire.EncodeCatchup(e.Request) })
 	case SendRetirement:
-		catchup(requestRetire, listenerwire.CatchupVerbRetire, e.Request.RequestID, func() ([]byte, error) { return listenerwire.EncodeCatchup(e.Request) })
+		catchup(requestRetire, listenerwire.CatchupVerbRetire, e.Request.RequestID, func() ([]byte, error) {
+			p.change = e.Request.Change
+			return listenerwire.EncodeCatchup(e.Request)
+		})
 	case SendFollow:
-		catchup(requestFollow, listenerwire.CatchupVerbFollow, e.Request.RequestID, func() ([]byte, error) { return listenerwire.EncodeCatchup(e.Request) })
+		catchup(requestFollow, listenerwire.CatchupVerbFollow, e.Request.RequestID, func() ([]byte, error) { return s.stageChange(c, p, e) })
 	case SendUnfollow:
-		catchup(requestUnfollow, listenerwire.CatchupVerbUnfollow, e.Request.RequestID, func() ([]byte, error) { return listenerwire.EncodeCatchup(e.Request) })
+		catchup(requestUnfollow, listenerwire.CatchupVerbUnfollow, e.Request.RequestID, func() ([]byte, error) { return s.stageChange(c, p, e) })
 	case SendRoleCatchup:
 		var mailbox string
 		mailbox, err = native.RoleMailboxSubject(e.Request.Project, e.Request.Role)
@@ -141,9 +144,6 @@ func (s *Session) request(c *contextLink, e Effect) {
 		}
 	default:
 		panic(fmt.Sprintf("nativeclient: %T is no request", e))
-	}
-	if err == nil {
-		body, err = s.prepareChange(c, p, e, body)
 	}
 	if err != nil {
 		s.unsent(c, p, err)
@@ -209,28 +209,18 @@ func (s *Session) reply(c *contextLink, msg *nats.Msg) {
 		}
 		return
 	}
-	if p.change != "" && msg.Header.Get("Nats-Service-Error-Code") == "400" {
-		word := listenerwire.CatchupRefusalCode(msg.Header.Get("Nats-Service-Error"))
-		switch word {
-		case listenerwire.CatchupRefusalBadRequest, "private_subject", listenerwire.CatchupRefusalRestrictedLane:
-			c.endRequest(token, p)
-			var err error = &ServiceRefused{Code: string(word)}
-			if p.slot.kind == requestFollow || p.slot.kind == requestUnfollow {
-				err = &TopicsRefused{Refusal: listenerwire.CatchupRefusal{Code: word}}
-			}
-			s.step(s.contextInput(c, p, nil, nil, nil, err))
-			return
-		}
+	var in Input
+	var err error
+	if p.change != "" {
+		in, err = s.contextAnswer(c, p, msg)
+	} else {
+		in, err = s.answer(c, p, msg.Data)
 	}
-	if handled, err := s.stagedAnswer(c, p, msg.Data); handled || err != nil {
-		if err != nil {
-			s.count(c.id, CountReplyRefused, p.what()+": "+err.Error())
-		}
-		return
-	}
-	in, err := s.answer(c, p, msg.Data)
 	if err != nil {
 		s.count(c.id, CountReplyRefused, p.what()+": "+err.Error())
+		return
+	}
+	if in == nil {
 		return
 	}
 	c.endRequest(token, p)
@@ -270,8 +260,6 @@ func (s *Session) answer(c *contextLink, p *pendingRequest, data []byte) (Input,
 			err = named(a.RequestID)
 		}
 		return InheritedAnswer{Now: now, Context: c.id, Answer: a}, err
-	case requestRegister, requestRetire, requestFollow, requestUnfollow:
-		return s.contextAnswer(c, p, data)
 	case requestDeadLetter:
 		a, err := listenerwire.DecodeCatchup[listenerwire.CatchupDeadLetterAnswer](data)
 		if err == nil {

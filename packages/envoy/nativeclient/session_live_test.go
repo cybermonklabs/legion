@@ -77,7 +77,12 @@ type liveRig struct {
 // (liveSendSubject), and on no other.
 func newLiveRig(t *testing.T, service bool, settings ...string) *liveRig {
 	t.Helper()
-	ctx, err := liveToken.ContextID(liveSession)
+	return newLiveRigForToken(t, liveToken, service, settings...)
+}
+
+func newLiveRigForToken(t *testing.T, token native.TokenAnswer, service bool, settings ...string) *liveRig {
+	t.Helper()
+	ctx, err := token.ContextID(liveSession)
 	if err != nil {
 		t.Fatal(err)
 	}

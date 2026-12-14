@@ -58,9 +58,16 @@ func (r *rig) unfollowAnswer(req nativeclient.SendUnfollow, ref *listenerwire.Ca
 	return r.step(ans)
 }
 
+// serviceWords are the words catch-up answers as a NATS Services error 400, which no bare
+// refusal carries: the session hands them to the machine as an answer's Err.
+var serviceWords = []listenerwire.CatchupRefusalCode{listenerwire.CatchupRefusalBadRequest, "private_subject", listenerwire.CatchupRefusalRestrictedLane}
+
 func nativeRefusal(change string, ref *listenerwire.CatchupRefusal) *native.ContextRefusal {
 	if ref == nil {
 		return nil
+	}
+	if slices.Contains(serviceWords, ref.Code) {
+		panic("nativeclient_test: " + string(ref.Code) + " comes as a NATS Services error 400, never as a bare refusal")
 	}
 	result := &native.ContextRefusal{Change: change, Refused: string(ref.Code)}
 	if ref.RetryAfterMs != nil {
@@ -321,27 +328,39 @@ func TestARefusalWaitsForATailRequestSentAfterIt(t *testing.T) {
 	}
 }
 
-// A refusal that no retry changes ends the change with *TopicsRefused, leaves the held follows as
-// they were, and lets the next change go. Catches: a library that retries a final refusal for ever,
-// or applies a refused follow.
+// A refusal that no retry changes, a bare too_many_topics or a NATS Services error 400 of any of
+// its three words, ends the change with *TopicsRefused, leaves the held follows as they were, and
+// lets the next change go. Catches: a library that retries a final refusal for ever, or applies a
+// refused follow.
 func TestAFinalRefusalEndsTheChangeAndKeepsTheHeldFollows(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, activatedAt(3))
-	r.settle()
-	first := one[nativeclient.SendFollow](t, r.follow(r.ctx, 1, extraTopic))
-	none[nativeclient.SendFollow](t, r.follow(r.ctx, 2, "notifications.topic.INFRA.next"))
-	effects := r.followAnswer(first, &listenerwire.CatchupRefusal{Code: "private_subject", Subject: extraTopic})
-	ended := one[nativeclient.TopicsChanged](t, effects)
-	var refused *nativeclient.TopicsRefused
-	if ended.Ticket != 1 || !errors.As(ended.Err, &refused) || refused.Refusal.Code != "private_subject" {
-		t.Fatalf("the refused change ended as %+v", ended)
-	}
-	if got := r.view().Topics; !slices.Equal(got, []string{originTopic}) {
-		t.Fatalf("after the refusal the view shows follows %q", got)
-	}
-	next := one[nativeclient.SendFollow](t, effects)
-	if next.Request.Change == first.Request.Change {
-		t.Fatal("the next change took the refused change's id")
+	for _, word := range append([]listenerwire.CatchupRefusalCode{native.ContextRefusalTooManyTopics}, serviceWords...) {
+		t.Run(string(word), func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, activatedAt(3))
+			r.settle()
+			first := one[nativeclient.SendFollow](t, r.follow(r.ctx, 1, extraTopic))
+			none[nativeclient.SendFollow](t, r.follow(r.ctx, 2, "notifications.topic.INFRA.next"))
+			ans := nativeclient.FollowAnswer{Now: r.now, Context: r.ctx, RequestID: first.Request.RequestID}
+			if slices.Contains(serviceWords, word) {
+				ans.Err = &nativeclient.TopicsRefused{Refusal: listenerwire.CatchupRefusal{Code: word}}
+			} else {
+				ans.Refusal = &native.ContextRefusal{Change: first.Request.Change, Refused: string(word)}
+			}
+			effects := r.step(ans)
+			ended := one[nativeclient.TopicsChanged](t, effects)
+			var refused *nativeclient.TopicsRefused
+			if ended.Ticket != 1 || !errors.As(ended.Err, &refused) || refused.Refusal.Code != word {
+				t.Fatalf("the refused change ended as %+v", ended)
+			}
+			if got := r.view().Topics; !slices.Equal(got, []string{originTopic}) {
+				t.Fatalf("after the refusal the view shows follows %q", got)
+			}
+			next := one[nativeclient.SendFollow](t, effects)
+			if next.Request.Change == first.Request.Change {
+				t.Fatal("the next change took the refused change's id")
+			}
+		})
 	}
 }
 
@@ -507,5 +526,80 @@ func TestEveryLostContextRegistersAgainOnceWithItsHeldFollows(t *testing.T) {
 		effects = r.gone(cid, tails[cid], listenerwire.CatchupRefusalUnknown)
 		none[nativeclient.ReportGap](t, effects)
 		none[nativeclient.SendRegistration](t, effects)
+	}
+}
+
+// A stored part of a registration, a follow or an unfollow renews the answer wait of its pending
+// attempt alone: the wait first armed passes with nothing sent, and the attempt goes again only at
+// the renewed one; progress that names another attempt arms nothing. Catches: a machine that times
+// out a change whose parts are still being stored, or that any request id renews.
+func TestMachineContextPartProgressRenewsOnlyItsPendingAttempt(t *testing.T) {
+	t.Parallel()
+	for _, verb := range []listenerwire.CatchupVerb{listenerwire.CatchupVerbRegister, listenerwire.CatchupVerbFollow, listenerwire.CatchupVerbUnfollow} {
+		t.Run(string(verb), func(t *testing.T) {
+			t.Parallel()
+			var r *rig
+			var effects []nativeclient.Effect
+			var request string
+			var timer nativeclient.TimerKind
+			if verb == listenerwire.CatchupVerbRegister {
+				r = newRig(t, nil)
+				effects = r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
+				request = one[nativeclient.SendRegistration](t, effects).Request.RequestID
+				timer = nativeclient.TimerRegistration
+			} else {
+				r = newRig(t, activatedAt(3))
+				r.settle()
+				effects = r.change(r.ctx, 1, verb, extraTopic)
+				if verb == listenerwire.CatchupVerbFollow {
+					request = one[nativeclient.SendFollow](t, effects).Request.RequestID
+				} else {
+					request = one[nativeclient.SendUnfollow](t, effects).Request.RequestID
+				}
+				timer = nativeclient.TimerChange
+			}
+			old := r.armedAt(effects, timer)
+			r.now = r.now.Add(sessionPeriods.Retry)
+			bad := r.step(nativeclient.ContextPartStored{Now: r.now, Context: r.ctx, RequestID: "another-attempt", Verb: verb})
+			none[nativeclient.Arm](t, bad)
+			progress := r.step(nativeclient.ContextPartStored{Now: r.now, Context: r.ctx, RequestID: request, Verb: verb})
+			renewed := r.armedAt(progress, timer)
+			if !renewed.After(old) {
+				t.Fatalf("part progress left answer wait at %s, originally %s", renewed, old)
+			}
+			early := r.fire(timer, old)
+			none[nativeclient.SendRegistration](t, early)
+			none[nativeclient.SendFollow](t, early)
+			none[nativeclient.SendUnfollow](t, early)
+			retry := r.fire(timer, renewed)
+			switch verb {
+			case listenerwire.CatchupVerbRegister:
+				one[nativeclient.SendRegistration](t, retry)
+			case listenerwire.CatchupVerbFollow:
+				one[nativeclient.SendFollow](t, retry)
+			default:
+				one[nativeclient.SendUnfollow](t, retry)
+			}
+		})
+	}
+}
+
+// A registration ended by a NATS Services error 400 is never sent again, and it ends the change
+// queued behind it and every later change of its context with the same error. Catches: a machine
+// that retries a terminal registration, or leaves a change waiting on it.
+func TestMachineTerminalRegistrationErrorStopsRetriesAndQueuedChanges(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, nil)
+	initial := r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
+	req := one[nativeclient.SendRegistration](t, initial)
+	none[nativeclient.SendFollow](t, r.follow(r.ctx, 1, extraTopic))
+	refused := &nativeclient.ServiceRefused{Code: "bad_request"}
+	effects := r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, RequestID: req.Request.RequestID, Err: refused})
+	if got := one[nativeclient.TopicsChanged](t, effects); !errors.Is(got.Err, refused) {
+		t.Fatalf("queued change ended %+v, want terminal registration error", got)
+	}
+	none[nativeclient.SendRegistration](t, r.fire(nativeclient.TimerRegistration, r.armedAt(initial, nativeclient.TimerRegistration)))
+	if got := one[nativeclient.TopicsChanged](t, r.follow(r.ctx, 2, extraTopic)); !errors.Is(got.Err, refused) {
+		t.Fatalf("later change ended %+v, want terminal registration error", got)
 	}
 }

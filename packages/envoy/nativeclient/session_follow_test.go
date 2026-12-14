@@ -257,6 +257,12 @@ func TestSessionEndEndsAPendingFollowAndRegistersNothing(t *testing.T) {
 	}
 }
 
+// A follow and an unfollow of 256 topics of the largest size, whose canonical request is past
+// native.ContextPartRequestMaxBytes, go as part requests within that bound and then their manifest,
+// under one change id: a lost part answer sends the same part again, a lost commit answer sends the
+// manifest again, and text_missing and authority_missing each send every part again before the
+// manifest. Catches: a session that sends the whole change as one request, draws a new change id
+// on a retry, or takes a missing-data refusal as final.
 func TestSessionLargeTopicChangesStageAndRecover(t *testing.T) {
 	t.Parallel()
 	for _, verb := range []listenerwire.CatchupVerb{listenerwire.CatchupVerbFollow, listenerwire.CatchupVerbUnfollow} {

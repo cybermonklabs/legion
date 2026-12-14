@@ -29,6 +29,15 @@ body: |-
   draws one change id of 128 bits from the session's random source and keeps
   it for every retry, a lost answer, an `unavailable`, a reconnect, a recovery
   or the session's end, each attempt under a request id of its own.
+  A registration, a follow or an unfollow whose canonical request fits
+  524,288 bytes is that one request; a larger one goes as part requests of
+  at most 524,288 bytes, which carry its topic texts and a registration's
+  staged authority parts, and then its manifest. A lost part or commit answer
+  sends that request again, and a `text_missing` or `authority_missing`
+  refusal stores every text and part again and commits again, all under the
+  same change id. Each answer is bare and names the change; a NATS Services
+  error 400 of `bad_request`, `private_subject` or `restricted_lane` ends the
+  change.
   `Session.Follow` and `Session.Unfollow` change a held context's follows one
   at a time in call order, each context apart from the others, and return
   once catch-up commits the change; the follows the session holds, which its

@@ -203,8 +203,10 @@ type UnfollowAnswer struct {
 	Err       error
 }
 
-// ContextPartStored refreshes a logical change's answer wait after one staged request completes.
-// RequestID is the machine-local attempt, not a field of the part answer.
+// ContextPartStored renews the answer wait of attempt RequestID of a registration, follow or
+// unfollow while its change goes on: the service stored one of its part requests, or refused it
+// text_missing or authority_missing, after which its requests go again from the first. RequestID
+// is the machine's attempt, which no part answer names.
 type ContextPartStored struct {
 	Now       time.Time
 	Context   string

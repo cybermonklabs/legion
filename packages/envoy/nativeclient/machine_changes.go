@@ -105,6 +105,7 @@ func (m *Machine) topicsAnswer(c *contextState, now time.Time, verb listenerwire
 	m.disarm(c, TimerChange)
 	switch {
 	case err != nil:
+		m.count(c, CountRefusal, refusedWord(err))
 		m.endChange(c, nil, err)
 	case ref == nil && commit != nil:
 		c.topics = appliedTopics(c.topics, ch)
@@ -148,6 +149,20 @@ func (m *Machine) endChanges(c *contextState, err error) {
 
 func gone(code listenerwire.CatchupRefusalCode) bool {
 	return code == listenerwire.CatchupRefusalRetired || code == listenerwire.CatchupRefusalUnknown
+}
+
+// refusedWord is the word of a terminal answer to a change, a NATS Services error's
+// (ServiceRefused, TopicsRefused), for CountRefusal's detail, and err's text for any other error.
+func refusedWord(err error) string {
+	var service *ServiceRefused
+	if errors.As(err, &service) {
+		return service.Code
+	}
+	var topics *TopicsRefused
+	if errors.As(err, &topics) {
+		return string(topics.Refusal.Code)
+	}
+	return err.Error()
 }
 
 // recheck asks for the tail check that decides a retired or unknown refusal. A tail request already

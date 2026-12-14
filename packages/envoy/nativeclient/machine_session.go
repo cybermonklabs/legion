@@ -143,7 +143,7 @@ func (m *Machine) retirementAnswer(c *contextState, now time.Time, ans Retiremen
 	ref, r := contextRefusal(ans.Refusal), ans.Result
 	switch {
 	case ans.Err != nil:
-		m.count(c, CountRefusal, ans.Err.Error())
+		m.count(c, CountRefusal, refusedWord(ans.Err))
 	case ref == nil && r != nil:
 		c.registered = false
 	case ref != nil && retryable(ref.Code):
