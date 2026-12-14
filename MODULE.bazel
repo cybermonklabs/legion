@@ -6,6 +6,16 @@ bazel_dep(name = "rules_shell", version = "0.10.0")
 bazel_dep(name = "rules_go", version = "0.65.0")
 bazel_dep(name = "gazelle", version = "0.54.0")
 
+# rules_go's compile and link actions reserve Bazel's default 250 MB of memory, and the largest
+# packages' compiles peak at 5 to 8 GB, so four ran at once on a 16 GB CI runner and ran it out of
+# memory. The patch has each reserve memory by its size (the patch's comments give the measurements).
+single_version_override(
+    module_name = "rules_go",
+    patch_strip = 1,
+    patches = ["//patches:rules_go-action-memory.patch"],
+    version = "0.65.0",
+)
+
 # The real-hub topology test runs the upstream server, not the version linked into Go tests: the
 # release tarball of each nats-server row of .github/ci-tools.yaml, from its GitHub release or
 # else its copy, held to the row's digest (bazel/ci_tools.bzl).

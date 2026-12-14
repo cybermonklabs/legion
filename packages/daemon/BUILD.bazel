@@ -162,12 +162,15 @@ step_test(
 )
 
 # Job test-arm64: the module's darwin vet, its e2e-tagged live proofs included (bazel/go/defs.bzl,
-# go_vet_darwin).
+# go_vet_darwin). exclusive: its go vet compiles the module's packages for darwin several at once,
+# the daemon package's 913 files (5.1 GB alone) among them, so it runs alone, as
+# //packages/envoy/infra:go_vet_darwin does.
 # keep
 go_vet_darwin(
     name = "go_vet_darwin",
     data = ["//packages/envoy:tree"],
     deadline = 1800,
+    tags = ["exclusive"],
 )
 
 # Job test-arm64: "Check the Go daemon's formatting", for this module: gofmt -l packages/daemon,

@@ -1193,11 +1193,17 @@ step_test(
 
 # Job test-x86_64: "Vet envoy for darwin, its tagged tests included", as the step runs it
 # (bazel/go/defs.bzl, go_vet_darwin). The unit passes the step's own GOCACHE (--test_env=GOCACHE).
+# exclusive: its go vet compiles the module's packages for darwin several at once, the dispatch
+# API's among them, and held 11.5 GB in two compiles in a test-x86_64 leg, so it runs alone, as
+# //packages/envoy/infra:go_vet_darwin does.
 # keep
 go_vet_darwin(
     name = "go_vet_darwin",
     deadline = 1800,
-    tags = ["x86_64"],
+    tags = [
+        "exclusive",
+        "x86_64",
+    ],
 )
 
 # Job test-x86_64: "Check Go formatting", as the step runs it: `gofmt -l packages/envoy` from the

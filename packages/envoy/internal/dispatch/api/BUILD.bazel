@@ -1930,11 +1930,13 @@ go_test(
     race = "on",  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     # daily-compare: the scheduled run on main compares its cached and fresh results
-    # (bazel-cache daily).
+    # (bazel-cache daily). resources:memory: its race binary's resident memory reached 7.1 GB in a
+    # test-arm64 leg, so Bazel reserves that much of the runner's memory while it runs.
     tags = [
         "daily-compare",
         "no-sandbox",
         "requires-network",
+        "resources:memory:7500",
     ],  # keep
     tools = [
         "bun",

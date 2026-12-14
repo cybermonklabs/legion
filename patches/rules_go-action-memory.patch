@@ -1,0 +1,94 @@
+diff -r a/go/private/actions/compilepkg.bzl b/go/private/actions/compilepkg.bzl
+--- a/go/private/actions/compilepkg.bzl	2026-12-14 09:47:32.232226984 +0000
++++ b/go/private/actions/compilepkg.bzl	2026-12-14 09:49:26.917549964 +0000
+@@ -19,6 +19,50 @@
+ )
+ load("//go/private/actions:utils.bzl", "path_mapping_action_settings", "quote_opts")
+ 
++# The memory a package's compile reserves from Bazel's local resources, by its number of source
++# files. Bazel reserves 250 MB for an action that names none, and the compiler's peak resident
++# memory grows about 5 MB a file (measured: 110 files 0.2 GB, 220 1.1 GB, 419 1.9 GB, 913 5.1 GB,
++# 1,730 7.4 GB, and 8.1 GB in CI), so four compiles of the largest packages could run at once and
++# run a 16 GB runner out of memory. Each step reserves 5.6 MB a file for the largest package it
++# holds; the last, its measured peak. A resource_set callback must be a top-level function, so
++# each step has its own.
++def _compile_memory_1300(_os, _inputs_size):
++    return {"cpu": 1, "memory": 1300}
++
++def _compile_memory_1900(_os, _inputs_size):
++    return {"cpu": 1, "memory": 1900}
++
++def _compile_memory_2900(_os, _inputs_size):
++    return {"cpu": 1, "memory": 2900}
++
++def _compile_memory_4300(_os, _inputs_size):
++    return {"cpu": 1, "memory": 4300}
++
++def _compile_memory_6400(_os, _inputs_size):
++    return {"cpu": 1, "memory": 6400}
++
++def _compile_memory_8500(_os, _inputs_size):
++    return {"cpu": 1, "memory": 8500}
++
++_COMPILE_MEMORY = [
++    (1140, _compile_memory_8500),
++    (760, _compile_memory_6400),
++    (510, _compile_memory_4300),
++    (340, _compile_memory_2900),
++    (225, _compile_memory_1900),
++    (150, _compile_memory_1300),
++]
++
++def _compile_resource_set(sources, is_external_pkg):
++    # An external test package's compile reads only the _test files of sources, which measured
++    # under 60 MB, so it keeps Bazel's reservation.
++    if is_external_pkg:
++        return None
++    for least, resource_set in _COMPILE_MEMORY:
++        if len(sources) >= least:
++            return resource_set
++    return None
++
+ def _archive(v):
+     importpaths = [v.data.importpath]
+     importpaths.extend(v.data.importpath_aliases)
+@@ -207,6 +251,7 @@
+         env = env,
+         toolchain = GO_TOOLCHAIN_LABEL,
+         execution_requirements = execution_requirements,
++        resource_set = _compile_resource_set(sources, is_external_pkg),
+     )
+ 
+     if have_nogo:
+diff -r a/go/private/actions/link.bzl b/go/private/actions/link.bzl
+--- a/go/private/actions/link.bzl	2026-12-14 09:47:32.234629774 +0000
++++ b/go/private/actions/link.bzl	2026-12-14 09:48:56.737493861 +0000
+@@ -48,6 +48,20 @@
+         return None
+     return "{}={}".format(d.importmap, d._imports.path)
+ 
++def _link_resources(_os, inputs_size):
++    """The memory a link reserves from Bazel's local resources, by its number of inputs.
++
++    Bazel reserves 250 MB for an action that names none. The linker's peak resident memory
++    measured 0.2 GB for 182 inputs, 0.6 GB for 2,327, 1.8 to 3.9 GB from 2,543 to 5,940, and up
++    to 4.7 GB in CI, so links of the largest binaries could run four at once and run a 16 GB
++    runner out of memory.
++    """
++    if inputs_size >= 2500:
++        return {"cpu": 1, "memory": 5000}
++    if inputs_size >= 1000:
++        return {"cpu": 1, "memory": 1000}
++    return {"cpu": 1, "memory": 250}
++
+ def emit_link(
+         go,
+         archive = None,
+@@ -235,6 +249,7 @@
+         env = go.env,
+         toolchain = GO_TOOLCHAIN_LABEL,
+         exec_group = exec_group,
++        resource_set = _link_resources,
+     )
+ 
+ def _extract_extldflags(gc_linkopts, extldflags):
