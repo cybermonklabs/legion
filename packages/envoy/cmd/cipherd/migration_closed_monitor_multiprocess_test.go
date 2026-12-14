@@ -280,15 +280,16 @@ func (o closedBootObservation) releaseCauses() (failed, unknown []string) {
 	} else if !o.RecordedBootServed {
 		unknown = append(unknown, "the boot on the fully recorded database did not reach health 200")
 	}
-	if o.RecordedBootVersionStatements == 0 {
+	if o.RecordedBootVersionStatements == 0 && len(failed) == 0 {
 		unknown = append(unknown, "the boot on the fully recorded database has no version-table statement in its record")
 	}
 	return failed, unknown
 }
 
 // closedIdleCauses judges closed-set-idle-retry. A sampled ungranted 8330002 fails it; otherwise no
-// refused try leaves it UNKNOWN, as does either root fact being false, a version-table insert of
-// unknown file in its windows, or no predecessor 0061 record to start its after-record clause.
+// refused try leaves it UNKNOWN, as does either root fact being false. Without a failure, a
+// version-table insert of unknown file in its windows, or no predecessor 0061 record to start its
+// after-record clause, also leaves it UNKNOWN: neither may hide a cause the samples or records show.
 func closedIdleCauses(refused, waiting, busy, changes, unnamed int, complete, tableCorrect, prefixCompatible, oldRecorded bool) (failed, unknown []string) {
 	if waiting > 0 {
 		failed = append(failed, "a sample during the held old build shows explicit migrate's ungranted 8330002")
@@ -301,10 +302,10 @@ func closedIdleCauses(refused, waiting, busy, changes, unnamed int, complete, ta
 	if changes > 0 {
 		failed = append(failed, "explicit migrate sends 0061 build, cleanup or version work during the old build or after finding 0061 recorded")
 	}
-	if unnamed > 0 {
+	if unnamed > 0 && len(failed) == 0 {
 		unknown = append(unknown, "explicit migrate sends a version-table insert of unknown file during the old build or after its 0061 record")
 	}
-	if !oldRecorded {
+	if !oldRecorded && len(failed) == 0 {
 		unknown = append(unknown, "the predecessor's record shows no committed 0061 version record")
 	}
 	if !tableCorrect {
@@ -397,6 +398,10 @@ func TestClosedBootSamplesRequireCoverageAndSeparateReleaseGrace(t *testing.T) {
 		{"recorded boot tries key", func(o *closedBootObservation) { o.RecordedBootAttempts = 1 }, auditPass, auditFail},
 		{"recorded boot did not serve", func(o *closedBootObservation) { o.RecordedBootServed = false }, auditPass, auditUnknown},
 		{"recorded boot's record holds no version-table statement", func(o *closedBootObservation) { o.RecordedBootVersionStatements = 0 }, auditPass, auditUnknown},
+		{"held after grace beside an empty recorded-boot record", func(o *closedBootObservation) {
+			o.Samples[3].Sessions = []closedBackend{{Mixed: true}}
+			o.RecordedBootVersionStatements = 0
+		}, auditPass, auditFail},
 		{"gap", func(o *closedBootObservation) { o.Samples[2].At = at.Add(125 * time.Millisecond) }, auditUnknown, auditUnknown},
 		{"gap beside a violation", func(o *closedBootObservation) {
 			o.Samples[1].Sessions = []closedBackend{{Build: true, Progress: "waiting for writers before build"}}
@@ -476,6 +481,8 @@ func TestClosedIdleRetryRequiresARefusedTryAndRejectsABlockingHold(t *testing.T)
 		{"cleanup during the old build", 1, 0, 0, 1, 0, true, true, true, true, auditFail},
 		{"version insert of unknown file", 2, 0, 0, 0, 1, true, true, true, true, auditUnknown},
 		{"no predecessor 0061 record", 2, 0, 0, 0, 0, true, true, true, false, auditUnknown},
+		{"blocking hold, no predecessor 0061 record", 0, 1, 0, 0, 0, true, true, true, false, auditFail},
+		{"a cleanup beside a version insert of unknown file", 1, 0, 0, 1, 1, true, true, true, true, auditFail},
 		{"process failure alone", 1, 0, 0, 0, 0, false, true, true, true, auditUnknown},
 		{"wrong held table", 1, 1, 0, 0, 0, true, false, true, true, auditUnknown},
 		{"prefix blocked", 1, 0, 0, 0, 0, true, true, false, true, auditUnknown},
