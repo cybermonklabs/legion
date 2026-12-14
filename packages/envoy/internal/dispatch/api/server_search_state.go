@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/singleflight"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -37,6 +38,13 @@ type serverSearchState struct {
 	// runs nothing. Only a test sets it: it is how a case fails a search after runSearch answered,
 	// to read that the search's record names that failure and the handler's whole time.
 	beforeSearchAskStates func(ctx context.Context) error
+	// searchScanned is handed each answer runMeaningSearch scans, as scanSearchRows gives it,
+	// before anything stamps or decorates its results, and copies what it keeps, since the route
+	// goes on to write those results in place; nil, which every server the deployment builds
+	// leaves it, hands it to nothing. Only a test sets it: it is how a case reads the rows the
+	// route's own meaning statement answered, which the routed answer no longer shows once it is
+	// stamped, decorated and has fields left out.
+	searchScanned func(displaymodel.SearchResponse)
 	// meaningSlots bounds the meaning work this process runs at once; the first call of
 	// meaningSearchSlots makes it.
 	meaningSlots     meaningSlots

@@ -3223,6 +3223,9 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
+	if s.searchScanned != nil {
+		s.searchScanned(response)
+	}
 	response.TookMS = time.Since(started).Milliseconds()
 	return response, nil
 }

@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -363,7 +364,8 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // In original the search of the project searched is a case of its own too, naming_the_project, and
 // the four searches of a case run beside each other: each only reads the case's database, which
 // cutReadsEachCase changes between cases alone, and each routes its pages through a server of its
-// own (cutSearch.routes), so that the statements a route sends are its own.
+// own (cutSearch.routes), so that the statements a route sends, and the rows its meaning search
+// scanned, are its own.
 // With nothing changed and every reader, it plants the controls of rules 1, 2 and 5 in original
 // (cutControlTies, cutControlPage) and those of rules 3 and 4 in one_message_crosses_cap
 // (cutControlCrossing), and requires there that main's message arm holds the run of one owner
@@ -402,13 +404,16 @@ func TestASearchAtACutKeepsMainsWindowsAndAnswers(t *testing.T) {
 			database, project := built.database, built.project
 			embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
 			// The server's pool records each statement it sends, so every routed page's own SQL and
-			// arguments are read back (searchStatementSent) rather than assumed.
+			// arguments are read back (searchStatementSent) rather than assumed, and its meaning
+			// search hands over the rows that statement answered (cutScans).
 			newRoutes := func() cutServer {
 				statements := &statementCounter{}
 				handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 					store: database, tracer: statements, embedder: embedder, cutStatementBound: cutRoutedStatementBound,
 				})
-				return cutServer{handler: handler, served: served, statements: statements}
+				scans := &cutScans{}
+				served.searchScanned = scans.record
+				return cutServer{handler: handler, served: served, statements: statements, scans: scans}
 			}
 			routes := newRoutes()
 			handler, served := routes.handler, routes.served
@@ -452,7 +457,8 @@ func TestASearchAtACutKeepsMainsWindowsAndAnswers(t *testing.T) {
 				others = append([]cutSearch{cutSearchAt(t, database, cut, identity, "naming_no_project",
 					searchParameters{text: searchAtCutQuery, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, true)}, filtered...)
 				// The searches of a case run beside each other, so each further search routes its pages
-				// through a server of its own, whose pool records its statements alone.
+				// through a server of its own, whose pool records its statements alone and whose
+				// meaning search hands over its rows alone.
 				for at := range others {
 					others[at].routes = newRoutes()
 				}
@@ -555,11 +561,61 @@ type cutSearch struct {
 }
 
 // cutServer is a server of the scenario's database that routes a search's pages: its handler, the
-// server, and the counter its pool records each statement it sends in (searchStatementSent).
+// server, the counter its pool records each statement it sends in (searchStatementSent), and the
+// copies of the answers its meaning search scanned (cutScans).
 type cutServer struct {
 	handler    http.Handler
 	served     *server
 	statements *statementCounter
+	scans      *cutScans
+}
+
+// cutScans keeps a copy of each answer its server's meaning search scanned (server.searchScanned):
+// the rows the route's own meaning statement answered, read by the production scanner, before the
+// route stamps and decorates them in place. Each copy is a round trip through JSON, the form rule
+// 5 compares (cutResponseRows), so nothing the route writes after the scan reaches it.
+type cutScans struct {
+	mu      sync.Mutex
+	scanned []cutScan
+}
+
+// cutScan is one answer cutScans copied, or the error that copying it gave.
+type cutScan struct {
+	response displaymodel.SearchResponse
+	err      error
+}
+
+func (s *cutScans) record(response displaymodel.SearchResponse) {
+	var copied displaymodel.SearchResponse
+	encoded, err := json.Marshal(response)
+	if err == nil {
+		err = json.Unmarshal(encoded, &copied)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.scanned = append(s.scanned, cutScan{response: copied, err: err})
+}
+
+func (s *cutScans) reset() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.scanned = nil
+}
+
+// one answers the one copy kept since the last reset, failing the test unless exactly one was kept
+// and copied, label naming the page.
+func (s *cutScans) one(t *testing.T, label string) displaymodel.SearchResponse {
+	t.Helper()
+	s.mu.Lock()
+	scanned := s.scanned
+	s.mu.Unlock()
+	if len(scanned) != 1 {
+		t.Fatalf("%s: the route's meaning search scanned %d answers, want 1", label, len(scanned))
+	}
+	if scanned[0].err != nil {
+		t.Fatalf("%s: copy the answer the route's meaning search scanned: %v", label, scanned[0].err)
+	}
+	return scanned[0].response
 }
 
 // cutSearchAt is the search parameters names at cut (cutSearch), whose windows are embedded with
@@ -1129,9 +1185,10 @@ func cutRelationSelect(relation, order string) string {
 const cutSearchRoute = "GET /api/v1/search/results"
 
 // cutRoutedPage is one page of the routed search at a cut (cutRoutedPages): stage, which names it
-// in a problem; head and main, what the routed statement and main's, with the routed arguments,
-// give on a second run, through the production scanner (cutReadResponse); and the
-// Dispatch-As-Of-Absent the route answered, absent, and the one main's page gives, expectedAbsent.
+// in a problem; head, the rows the route's own meaning statement answered, as the production
+// scanner read them (cutScans), and main, main's rows at the page's positions with the routed
+// arguments, read by the same scanner (cutReadResponse); and the Dispatch-As-Of-Absent the route
+// answered, absent, and the one main's page gives, expectedAbsent.
 type cutRoutedPage struct {
 	stage                  string
 	head, main             displaymodel.SearchResponse
@@ -1206,13 +1263,14 @@ func cutControlDegradedPage(t *testing.T, database *store.Store, embedder *fakeE
 // 0, with a result at least, since the fixture's positive vectors give real hits above the
 // unchanged similarity floor. Its own meaning statement is captured (searchStatementSent) and held
 // to live at the page's offset (cutRoutedStatement), and each hit it returns is held visible to
-// alice (cutHitsVisible). The routed statement then runs again, read through the production
-// scanner, and its second run must give the routed answer's results, ranks and counts, so that a
-// comparison of the two runs compares the routed page. main runs once, with the first page's routed
-// arguments and every reachable row on that page (cutEveryRow), and each page is held to main's
-// rows at the page's positions (cutPageOf): the page's order is total (searchPageAndTailReading),
-// so those rows are main's page at that offset, and each further run of main would read the same
-// list. main's page gives the Dispatch-As-Of-Absent the routed page must carry (cutExpectedAbsent).
+// alice (cutHitsVisible). The rows that statement answered, as the production scanner read them
+// before the route stamped and decorated them (cutScans), must give the routed answer's results,
+// ranks and counts, so that a comparison of those rows compares the routed page. main runs once,
+// with the first page's routed arguments and every reachable row on that page (cutEveryRow), and
+// each page is held to main's rows at the page's positions (cutPageOf): the page's order is total
+// (searchPageAndTailReading), so those rows are main's page at that offset, and each further run
+// of main would read the same list. main's page gives the Dispatch-As-Of-Absent the routed page
+// must carry (cutExpectedAbsent).
 func cutRoutedPages(t *testing.T, database *store.Store, routes cutServer, cut asof.Cut, live, main explaintest.Statement, query url.Values, label string) []cutRoutedPage {
 	t.Helper()
 	capture := &cutCapture{handler: routes.handler}
@@ -1225,6 +1283,7 @@ func cutRoutedPages(t *testing.T, database *store.Store, routes cutServer, cut a
 		}
 		page := cutRoutedPage{stage: fmt.Sprintf("routed page at offset %d", offset)}
 		capture.last = nil
+		routes.scans.reset()
 		routed := searchStatementSent(t, routes.statements, capture, withAsOf(t, "/api/v1/search/results?"+paged.Encode(), cut), cut.String(), "meaning statements",
 			func(sql string) bool { return strings.Contains(sql, "meaning_comment_candidates") },
 			cutRoutedPageCheck(offset))
@@ -1234,7 +1293,7 @@ func cutRoutedPages(t *testing.T, database *store.Store, routes cutServer, cut a
 		cutRoutedStatement(t, routed, live, offset, label+" "+page.stage)
 		answered := decodeBody[displaymodel.SearchResponse](t, capture.last)
 		cutHitsVisible(t, database, answered.Results, routed.Args[len(routed.Args)-1], label+" "+page.stage)
-		page.head = cutReadResponse(t, database, routed, offset)
+		page.head = routes.scans.one(t, label+" "+page.stage)
 		if offset == 0 {
 			mainRows = cutReadResponse(t, database, cutEveryRow(explaintest.Statement{SQL: main.SQL, Args: routed.Args}), 0)
 		}
@@ -1242,7 +1301,7 @@ func cutRoutedPages(t *testing.T, database *store.Store, routes cutServer, cut a
 		page.absent = capture.last.Header().Get(contracts.DispatchAsOfAbsentHeader)
 		page.expectedAbsent = cutExpectedAbsent(t, routes.served, cut, page.main)
 		if !slices.Equal(cutIdentities(answered), cutIdentities(page.head)) || answered.Total != page.head.Total || answered.Reachable != page.head.Reachable {
-			t.Errorf("%s %s: a second run of the routed statement gives %q, total %d, reachable %d, not the routed answer's %q, total %d, reachable %d",
+			t.Errorf("%s %s: the rows the routed statement answered give %q, total %d, reachable %d, not the routed answer's %q, total %d, reachable %d",
 				label, page.stage, cutIdentities(page.head), page.head.Total, page.head.Reachable, cutIdentities(answered), answered.Total, answered.Reachable)
 		}
 		pages = append(pages, page)
