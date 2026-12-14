@@ -303,7 +303,7 @@ var cutReadsChangedIssueChecked = map[string]int{"comment": 1000, "document": 10
 // so asof.IssueUnchangedAfter fails for it and each read of such an issue at the cut goes to the
 // issues shadow, about 22 to 28 blocks; and the ask and message arms test every post of their
 // scope in their map, before their walk, of which production holds 10,388 asks and 29,642 messages
-// (asOfProductionCounts). The corpus is newCutReadsCorpus's, as
+// (asOfProductionCounts). The corpus is buildCutReadsCorpus's, as
 // TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent's is, with few issues
 // (cutReadsSharedIssuesCounts), and every issue's updated_at set after the cut, which sends each
 // issue's read to the shadow (the shadow reads the events, none of which is after the cut, so the
@@ -320,7 +320,7 @@ var cutReadsChangedIssueChecked = map[string]int{"comment": 1000, "document": 10
 func TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	built := newCutReadsCorpus(t, cutReadsSharedIssuesCounts, false)
+	built := newUnsharedCutReadsCorpus(t, cutReadsSharedIssuesCounts)
 	database, cut, project, issues := built.database, built.cut, built.project, built.issues
 	if _, err := database.Pool.Exec(ctx, `update public.issues set updated_at = $1`, cut.Time().Add(time.Minute)); err != nil {
 		t.Fatalf("set every issue's updated_at after the cut: %v", err)
@@ -686,7 +686,7 @@ func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSynthe
 	}
 }
 
-// cutReadsCorpus is a corpus newCutReadsCorpus built: its database, the cut, an hour after its
+// cutReadsCorpus is a corpus newCutReadsCorpus answers: its database, the cut, an hour after its
 // newest event, the project that holds the most issues, which each test of it searches, and how
 // many issues that project holds.
 type cutReadsCorpus struct {
@@ -696,7 +696,46 @@ type cutReadsCorpus struct {
 	issues   int
 }
 
-// newCutReadsCorpus builds, in a database of its own, the corpus the tests of this file and of
+// newCutReadsCorpus answers a database of its own that holds the corpus buildCutReadsCorpus builds
+// at counts and ties, cloned from a template of that corpus (storetest.OpenFilled) which the first
+// test to ask for it builds, so the tests of this file and of search_as_of_oracle_test.go that read
+// the same corpus share one build.
+func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts, ties bool) cutReadsCorpus {
+	t.Helper()
+	return readCutReadsCorpus(t, storetest.OpenFilled(t, storetest.Filled{
+		Key: fmt.Sprintf("the search-at-a-cut corpus of %+v, ties %t (buildCutReadsCorpus)", counts, ties),
+		Fill: func(_ context.Context, database *store.Store) error {
+			buildCutReadsCorpus(t, database, counts, ties)
+			return nil
+		},
+	}))
+}
+
+// newUnsharedCutReadsCorpus is newCutReadsCorpus, with no ties, for a corpus only one test reads: it
+// builds the corpus in that test's own database, where a template would add its copy to the build.
+func newUnsharedCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts) cutReadsCorpus {
+	t.Helper()
+	database := storetest.Open(t)
+	buildCutReadsCorpus(t, database, counts, false)
+	return readCutReadsCorpus(t, database)
+}
+
+// readCutReadsCorpus is the corpus buildCutReadsCorpus built in database, read back from it: no step
+// of the build writes an issue's project, and corpus.events keeps the times the corpus wrote.
+func readCutReadsCorpus(t *testing.T, database *store.Store) cutReadsCorpus {
+	t.Helper()
+	database.TextVersionsReachMargin = asOfReachMargin
+	var project string
+	var issues int
+	var newest time.Time
+	if err := database.Pool.QueryRow(t.Context(), `select project_key, count(*), (select max(created_at) from corpus.events)
+		from public.issues group by 1 order by count(*) desc, 1 limit 1`).Scan(&project, &issues, &newest); err != nil {
+		t.Fatalf("read the project with the most issues and the newest event: %v", err)
+	}
+	return cutReadsCorpus{database: database, cut: asof.CutAt(newest.Add(time.Hour)), project: project, issues: issues}
+}
+
+// buildCutReadsCorpus builds, in database, the corpus the tests of this file and of
 // search_as_of_oracle_test.go read: the synthetic corpus (newAsOfSyntheticCorpus) at counts, its
 // present tables derived from its event log, and every window of it embedded before the cut, an
 // hour after the corpus's newest event, so that no item changed after the cut, under the stand-in
@@ -708,21 +747,17 @@ type cutReadsCorpus struct {
 // builds the vector indexes again (asOfSyntheticFinish), records the embeddings project_key fill
 // done, turns autovacuum off for every table of its database outside the system catalogs, then
 // vacuums and analyzes every table so later vacuums cannot change index-only scans' reads.
-func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts, ties bool) cutReadsCorpus {
+func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, ties bool) {
 	t.Helper()
 	ctx := t.Context()
-	database := storetest.Open(t)
 	database.TextVersionsReachMargin = asOfReachMargin
 	corpus := newAsOfSyntheticCorpus(t, counts.scaled(1))
 	corpus.copyEvents(t, database)
 	if derived, _ := deriveAsOfCorpus(t, database); !derived {
 		t.Fatalf("derived no present table from corpus.events")
 	}
-	// No step below writes an issue's project, so the project that holds the most issues is read
-	// once here.
 	var project string
-	var issues int
-	if err := database.Pool.QueryRow(ctx, `select project_key, count(*) from public.issues group by 1 order by count(*) desc, 1 limit 1`).Scan(&project, &issues); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select project_key from public.issues group by 1 order by count(*) desc, 1 limit 1`).Scan(&project); err != nil {
 		t.Fatalf("read the project with the most issues: %v", err)
 	}
 	cut := asof.CutAt(time.UnixMicro(corpus.newest).Add(time.Hour))
@@ -781,7 +816,6 @@ func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts, ties bool) cutR
 	if _, err := database.Pool.Exec(ctx, "vacuum analyze"); err != nil {
 		t.Fatalf("vacuum the corpus database: %v", err)
 	}
-	return cutReadsCorpus{database: database, cut: cut, project: project, issues: issues}
 }
 
 // cutReadsTableStates is, for the test's log, each table whose size and statistics decide the

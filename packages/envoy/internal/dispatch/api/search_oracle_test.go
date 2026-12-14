@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 )
 
@@ -2008,13 +2009,53 @@ func searchResultsVectorSQL(dimension, n string) string {
 		"0.9 - 0.0002 * ("+n+")")
 }
 
-// newSearchResultsFixture writes R3's corpus as SQL. Each of the five kinds has
-// searchResultsItems items holding the kind's word, item n written as searchResultsItem says.
-// The issues carry the status the others are filtered by: issue n is done for every third n and
-// todo for the rest. Item n of each of the other four kinds sits on issue n, except that a
-// document n whose n%4 is 3 or 0 is its project's own, and the comment and the ask n whose n%4
-// is 3 sit on that document. So the status filter leaves out every project document and every
-// item on one, and each kind's first item sits on the first issue, in the first project, by
+// searchResultsTemplate is the key of the template R3's corpus is written in
+// (writeSearchResultsCorpus).
+const searchResultsTemplate = "R3's corpus (writeSearchResultsCorpus)"
+
+// searchResultsProjects are the two projects of R3's corpus (searchResultsFixture.projects).
+var searchResultsProjects = [2]string{"ANSA", "BETA"}
+
+// newSearchResultsFixture answers a database of its own that holds R3's corpus, cloned from a
+// template of it (storetest.OpenFilled, searchResultsTemplate) that the first test to ask writes
+// (writeSearchResultsCorpus), so the tests that read the corpus share one write.
+func newSearchResultsFixture(t *testing.T) searchResultsFixture {
+	t.Helper()
+	embedder := &fakeEmbedder{vectors: map[string][]float32{}}
+	for dimension, kind := range searchResultsKinds {
+		vector := make([]float32, embed.Dimension)
+		vector[dimension] = 1
+		embedder.vectors[kind.word] = vector
+	}
+	database := storetest.OpenFilled(t, storetest.Filled{Key: searchResultsTemplate, Fill: func(_ context.Context, database *store.Store) error {
+		writeSearchResultsCorpus(t, database, embedder)
+		return nil
+	}})
+	fixture := searchResultsFixture{
+		database: database, embedder: embedder, projects: searchResultsProjects,
+		since: searchResultsBase.Add(searchResultsItems/2*time.Minute + 30*time.Second),
+	}
+	var issue, document, comment, ask, message string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select (select key from issues where number = 1),
+		       (select id::text from artifacts where slug = 'ibex-notes-1'),
+		       (select id::text from comments where body = 'Okapi okapi okapi.'),
+		       (select id::text from asks where question = 'Quokka quokka quokka?'),
+		       (select id::text from messages where body = 'Tapir tapir tapir.')`).Scan(&issue, &document, &comment, &ask, &message); err != nil {
+		t.Fatalf("read each kind's oldest item: %v", err)
+	}
+	fixture.oldest = map[string]string{"issue": issue, "document": document, "comment": comment, "ask": ask, "message": message}
+	return fixture
+}
+
+// writeSearchResultsCorpus writes R3's corpus into database: its projects through a server of its
+// own, which stops before it returns (newStoppableTestServer), and the rest as SQL. Each of the
+// five kinds has searchResultsItems items holding the kind's word, item n written as
+// searchResultsItem says. The issues carry the status the others are filtered by: issue n is done
+// for every third n and todo for the rest. Item n of each of the other four kinds sits on issue n,
+// except that a document n whose n%4 is 3 or 0 is its project's own, and the comment and the ask n
+// whose n%4 is 3 sit on that document. So the status filter leaves out every project document and
+// every item on one, and each kind's first item sits on the first issue, in the first project, by
 // alice.
 //
 // The first item of each kind holds its word three times or more and every other item holds it
@@ -2024,23 +2065,13 @@ func searchResultsVectorSQL(dimension, n string) string {
 // kind's query: a search for one kind's word meets no other kind's window above
 // searchMeaningFloor. The issues' windows are the rows the issues' own trigger enqueued, given
 // their vectors; the other kinds' are written as crowdCommentWindows writes its own.
-func newSearchResultsFixture(t *testing.T) searchResultsFixture {
+func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *fakeEmbedder) {
 	t.Helper()
-	embedder := &fakeEmbedder{vectors: map[string][]float32{}}
-	for dimension, kind := range searchResultsKinds {
-		vector := make([]float32, embed.Dimension)
-		vector[dimension] = 1
-		embedder.vectors[kind.word] = vector
-	}
-	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
-	fixture := searchResultsFixture{
-		database: database, embedder: embedder, projects: [2]string{"ANSA", "BETA"},
-		since:  searchResultsBase.Add(searchResultsItems/2*time.Minute + 30*time.Second),
-		oldest: map[string]string{},
-	}
-	createTestProject(t, handler, fixture.projects[:]...)
+	handler, _, stop := newStoppableTestServer(t, testServerOptions{store: database, embedder: embedder})
+	defer stop()
+	createTestProject(t, handler, searchResultsProjects[:]...)
 	ctx := context.Background()
-	items := []any{fixture.projects[0], fixture.projects[1], searchResultsBase, searchResultsItems}
+	items := []any{searchResultsProjects[0], searchResultsProjects[1], searchResultsBase, searchResultsItems}
 	for _, step := range []struct {
 		what, statement string
 		arguments       []any
@@ -2114,20 +2145,9 @@ func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 			t.Fatalf("writing %s wrote %d rows, want %d", step.what, written.RowsAffected(), step.rows)
 		}
 	}
-	var issue, document, comment, ask, message string
-	if err := database.Pool.QueryRow(ctx, `
-		select (select key from issues where number = 1),
-		       (select id::text from artifacts where slug = 'ibex-notes-1'),
-		       (select id::text from comments where body = 'Okapi okapi okapi.'),
-		       (select id::text from asks where question = 'Quokka quokka quokka?'),
-		       (select id::text from messages where body = 'Tapir tapir tapir.')`).Scan(&issue, &document, &comment, &ask, &message); err != nil {
-		t.Fatalf("read each kind's oldest item: %v", err)
-	}
-	fixture.oldest = map[string]string{"issue": issue, "document": document, "comment": comment, "ask": ask, "message": message}
 	if _, err := database.Pool.Exec(ctx, "analyze"); err != nil {
 		t.Fatalf("analyze the fixture: %v", err)
 	}
-	return fixture
 }
 
 // statementAnswer is one statement's answer as R3 reads it: every row as text, in the order the

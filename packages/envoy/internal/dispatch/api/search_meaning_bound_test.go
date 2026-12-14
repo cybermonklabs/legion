@@ -1540,29 +1540,34 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 		{"meaning of one project reading whole", true, false, true},
 	}
 	sets := len(searchStatementsByKinds)
-	textOf := func(set searchKinds, of reading) string {
-		statement := searchAsOfQuery(versions, of.ranksFirst, set)
-		if of.meaning {
-			statement = searchAsOfMeaningQuery(versions, of.ranksFirst, set)
+	// textAt holds each set's texts, one for each reading in the order of readings, each built and
+	// bound to the cut once for every lookup below.
+	textAt := make([][]string, sets)
+	for set := range searchKinds(sets) {
+		for _, of := range readings {
+			statement := searchAsOfQuery(versions, of.ranksFirst, set)
+			if of.meaning {
+				statement = searchAsOfMeaningQuery(versions, of.ranksFirst, set)
+			}
+			if of.scoped {
+				statement = searchAsOfMeaningScopedQuery(versions, of.ranksFirst, set)
+			}
+			bound, err := asof.Bind(statement, cut)
+			if err != nil {
+				t.Fatalf("bind set %d %s to the cut: %v", set, of.name, err)
+			}
+			textAt[set] = append(textAt[set], bound)
 		}
-		if of.scoped {
-			statement = searchAsOfMeaningScopedQuery(versions, of.ranksFirst, set)
-		}
-		bound, err := asof.Bind(statement, cut)
-		if err != nil {
-			t.Fatalf("bind set %d %s to the cut: %v", set, of.name, err)
-		}
-		return bound
 	}
 	// texts names each text and holds it to the statement_timeout setting of its own.
 	texts := map[string]struct{ name, bound string }{}
 	for set := range searchKinds(sets) {
-		for _, of := range readings {
+		for index, of := range readings {
 			bound := searchBoundSetting
 			if of.meaning {
 				bound = searchMeaningBoundAtACutSetting
 			}
-			texts[textOf(set, of)] = struct{ name, bound string }{fmt.Sprintf("set %d %s", set, of.name), bound}
+			texts[textAt[set][index]] = struct{ name, bound string }{fmt.Sprintf("set %d %s", set, of.name), bound}
 		}
 	}
 	if want := sets * len(readings); len(texts) != want {
@@ -1608,7 +1613,7 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 			scoped.project = project
 			scopedWhole.project, scopedWhole.author = project, "alice"
 			for index, parameters := range []searchParameters{keywords, keywordsWhole, every, meaningWhole, scoped, scopedWhole} {
-				searches = append(searches, searchAtACut{name(readings[index]) + ", which no request names", direct(parameters), textOf(set, readings[index])})
+				searches = append(searches, searchAtACut{name(readings[index]) + ", which no request names", direct(parameters), textAt[set][index]})
 			}
 			continue
 		}
@@ -1618,12 +1623,12 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 			return more
 		}
 		searches = append(searches,
-			searchAtACut{name(readings[0]), over("/api/v1/search/results", query(url.Values{"keywords_only": {"true"}})), textOf(set, readings[0])},
-			searchAtACut{name(readings[1]), over("/api/v1/search/results", query(url.Values{"keywords_only": {"true"}, "author": {"alice"}})), textOf(set, readings[1])},
-			searchAtACut{name(readings[2]), over("/api/v1/search", query(url.Values{})), textOf(set, readings[2])},
-			searchAtACut{name(readings[3]), over("/api/v1/search/results", query(url.Values{"author": {"alice"}})), textOf(set, readings[3])},
-			searchAtACut{name(readings[4]), over("/api/v1/search", query(url.Values{"project": {project}})), textOf(set, readings[4])},
-			searchAtACut{name(readings[5]), over("/api/v1/search/results", query(url.Values{"project": {project}, "author": {"alice"}})), textOf(set, readings[5])},
+			searchAtACut{name(readings[0]), over("/api/v1/search/results", query(url.Values{"keywords_only": {"true"}})), textAt[set][0]},
+			searchAtACut{name(readings[1]), over("/api/v1/search/results", query(url.Values{"keywords_only": {"true"}, "author": {"alice"}})), textAt[set][1]},
+			searchAtACut{name(readings[2]), over("/api/v1/search", query(url.Values{})), textAt[set][2]},
+			searchAtACut{name(readings[3]), over("/api/v1/search/results", query(url.Values{"author": {"alice"}})), textAt[set][3]},
+			searchAtACut{name(readings[4]), over("/api/v1/search", query(url.Values{"project": {project}})), textAt[set][4]},
+			searchAtACut{name(readings[5]), over("/api/v1/search/results", query(url.Values{"project": {project}, "author": {"alice"}})), textAt[set][5]},
 		)
 	}
 
@@ -1658,8 +1663,8 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 		})
 	}
 	for set := range searchKinds(sets) {
-		for _, of := range readings {
-			if name := texts[textOf(set, of)].name; !covered[name] {
+		for index := range readings {
+			if name := texts[textAt[set][index]].name; !covered[name] {
 				t.Errorf("%s ran inside its bounded transaction in none of this test's searches, so nothing here holds it to its bound", name)
 			}
 		}
