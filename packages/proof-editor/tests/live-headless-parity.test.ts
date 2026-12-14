@@ -35,9 +35,11 @@
  * first sync and after another writer's change. A key or a drag takes no cell and no caret from a
  * slot of the table's grid that no cell fills, and writes nothing; the edit after it changes the
  * cells it selected alone, keeps both columns, and repairs the table. The next holds that the
- * wrapped `tableEditing` keeps a whole table node-selected as the preset's own did. The last holds
+ * wrapped `tableEditing` keeps a whole table node-selected as the preset's own did. The next holds
  * the writer: what the live editor writes is what the engine writes, so a document it saves and
- * loads again reads as the engine reads it.
+ * loads again reads as the engine reads it. The last holds the same of two items whose first
+ * paragraph opens with what a reader would take for a task's box, or for the space after the box,
+ * before inline HTML: each writer writes the item so that it reads back as the same tree.
  */
 
 import { expect, spyOn, test } from "bun:test";
@@ -1304,4 +1306,71 @@ test("the live editor writes an empty paragraph and an empty cell as the headles
     },
     { blockSchema: serverBlockSchema }
   );
+});
+
+/** What the live-writer rows compare of a document holding one list of one item: the item's
+ *  checked state, its first paragraph's inline nodes, each as its type and its text or HTML value,
+ *  and each later block as its type, heading level and text. */
+function itemReading(doc: ProseMirrorNode) {
+  const list = doc.firstChild;
+  const item = list?.firstChild;
+  return {
+    blocks: doc.childCount,
+    items: list?.childCount,
+    checked: item?.attrs.checked,
+    first: item?.firstChild?.content.content.map((node) => [
+      node.type.name,
+      node.type.name === "html" ? node.attrs.value : node.text,
+    ]),
+    rest: item?.content.content
+      .slice(1)
+      .map((block) => [block.type.name, block.attrs.level, block.textContent]),
+  };
+}
+
+// A plain item whose text starts with an escaped box before inline HTML, and a task whose first
+// paragraph starts with a space before it. Milkdown's text handler writes a text that ends in white
+// space as it is, so the live editor wrote the first item's box unescaped, which reads back as a
+// task, and the second's space before the box, which moves the box and leaves the heading outside
+// the item. Each writer writes them as the engine does, and its writing reads back as the tree the
+// Markdown read as.
+test("the live editor writes an item opening with a literal box or a space before inline HTML as the headless engine writes it, and reads it back as the same tree", async () => {
+  const engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
+  for (const [markdown, checked, opening, written] of [
+    ["- \\[x] <!-- -->\n  # h\n", null, "[x] ", "* \\[x] <!-- -->\n  # h\n"],
+    ["- [x]  <!-- -->\n  # h\n", true, " ", "* [x] &#x20;<!-- -->\n  # h\n"],
+  ] as const) {
+    const tree = {
+      blocks: 1,
+      items: 1,
+      checked,
+      first: [
+        ["text", opening],
+        ["html", "<!-- -->"],
+      ],
+      rest: [["heading", 1, "h"]],
+    };
+    const read = engine.parseMarkdown(markdown);
+    expect(itemReading(read), `the engine's reading of ${JSON.stringify(markdown)}`).toEqual(tree);
+    expect(engine.serializeMarkdown(read), `the engine's writing of ${JSON.stringify(markdown)}`).toBe(
+      written
+    );
+    await withMarksEditor(
+      markdown,
+      ({ handle, view }) => {
+        expect(itemReading(view.state.doc), `the live reading of ${JSON.stringify(markdown)}`).toEqual(
+          tree
+        );
+        const live = handle.getMarkdown();
+        expect(live, `the live writing of ${JSON.stringify(markdown)}`).toBe(written);
+        const reopened = engine.parseMarkdown(live);
+        expect(itemReading(reopened), `the engine's reading of ${JSON.stringify(live)}`).toEqual(tree);
+        expect(withoutBlockIds(reopened)).toEqual(withoutBlockIds(read));
+        handle.setMarkdown(live);
+        expect(itemReading(view.state.doc), `the live reading of ${JSON.stringify(live)}`).toEqual(tree);
+        expect(handle.getMarkdown(), `the live writing of ${JSON.stringify(live)}`).toBe(live);
+      },
+      { blockSchema: serverBlockSchema }
+    );
+  }
 });

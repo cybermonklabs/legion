@@ -53,16 +53,20 @@ function itemTree(node: ProseMirrorNode): Item[] {
 }
 
 /** `doc` with `words` deleted from the task item they open, so that item holds an empty paragraph
- *  first, and the item tree that document must reopen with. */
-function emptyTask(doc: ProseMirrorNode, words: string): readonly [ProseMirrorNode, Item[]] {
+ *  first; the item tree that document must reopen with; and the document it must read back as. The
+ *  item reopens as the task: each writer puts an empty inline comment on its box's line, which reads
+ *  back as the first paragraph's one inline node, and no words. */
+function emptyTask(
+  doc: ProseMirrorNode,
+  words: string
+): readonly [ProseMirrorNode, Item[], ProseMirrorNode] {
   let at = -1;
   doc.descendants((node, pos) => {
     if (node.isText && node.text === words) at = pos;
   });
-  const item = doc.resolve(at).before(-1);
   const emptied = new Transform(doc).delete(at, at + words.length).doc;
-  // No Markdown reads an empty task back as a task, so the item reopens as a plain item.
-  return [emptied, itemTree(new Transform(emptied).setNodeAttribute(item, "checked", null).doc)];
+  const comment = doc.type.schema.nodes.html.create({ value: "<!-- -->" });
+  return [emptied, itemTree(emptied), new Transform(emptied).insert(at, comment).doc];
 }
 
 /** A node as the round-trip tables compare it: its type and its children, except that a textblock
@@ -92,18 +96,19 @@ function shape(node: ProseMirrorNode): Shape {
 }
 
 /** Writes `doc` with the headless engine's writer and with the live editor's, and requires each
- *  writing to read back with `doc`'s shape, and with the item tree `items` where given. Writing
- *  must leave the live editor's own document with `doc`'s shape too: it may not drop an item's
- *  required empty first paragraph. */
+ *  writing to read back with the shape of `readBack`, `doc` unless given, and with the item tree
+ *  `items` where given. Writing must leave the live editor's own document with `doc`'s shape too:
+ *  it may not drop an item's required empty first paragraph. */
 async function expectWritersKeep(
   engine: HeadlessProofEditor,
   doc: ProseMirrorNode,
-  items?: Item[]
+  items?: Item[],
+  readBack: ProseMirrorNode = doc
 ): Promise<void> {
   const expectReadBack = (writer: string, markdown: string) => {
     const reopened = engine.parseMarkdown(markdown);
     const message = `${writer} wrote ${JSON.stringify(markdown)}`;
-    expect(shape(reopened), message).toEqual(shape(doc));
+    expect(shape(reopened), message).toEqual(shape(readBack));
     if (items !== undefined) expect(itemTree(reopened), message).toEqual(items);
   };
   expectReadBack("the headless writer", engine.serializeMarkdown(doc));
@@ -156,7 +161,7 @@ for (const [markdown, emptyMarker] of [
 // A tight list writes an item's words and its sublist on consecutive lines. CommonMark lets no empty
 // item interrupt a paragraph, so a nested empty item's bare marker there would read back as more of
 // the parent's words, or under `-` as a setext underline that makes them a heading.
-// A task's empty item writes no box, so it is a bare marker too.
+// Enter after a task's words makes a plain empty item, so it is a bare marker too.
 for (const markdown of ["- Parent\n", "* Parent\n", "1. Parent\n", "- [ ] Parent\n"]) {
   test(`a nested empty item survives serialization: ${JSON.stringify(markdown)}`, async () => {
     const engine = await createHeadlessProof();
@@ -223,11 +228,13 @@ test("an ordered sublist starting past 1 reads back under its parent's words", a
 // under words and under an empty item, in a bullet, an ordered, a task and a quoted list. In the
 // next three rows, the empty sub-item's sublist opens with an empty item. In the next row, it is an
 // ordered list starting at 2, which interrupts no paragraph. In the last two rows, a task item's
-// words `X` are deleted after the parse, so the task holds an empty paragraph and then a sublist.
+// words `X` are deleted after the parse, so the task holds an empty paragraph and then a sublist,
+// and it writes its box and an empty comment on its marker's line and its sublist on the next.
 // Each writer must write the tight document so that it reopens with the same items at every level:
 // each item keeps its blocks, and the parent's words do not change. A row whose empty sub-item
-// writes its sublist's first line on its marker's line gives the exact Markdown both writers write
-// (`written`): the form the Go renderer writes, with `*` for its `-` bullets.
+// writes its sublist's first line on its marker's line, or an emptied task its comment, gives the
+// exact Markdown both writers write (`written`): the form the Go renderer writes, with `*` for its
+// `-` bullets.
 const emptySubItemRows: readonly (readonly [
   markdown: string,
   written?: string,
@@ -245,8 +252,8 @@ const emptySubItemRows: readonly (readonly [
   ["- P\n\n  -\n    1.\n"],
   ["- P\n\n  -\n    -\n      - B\n"],
   ["- P\n\n  -\n    2. B\n"],
-  ["- [ ] P\n\n  - [ ] X\n\n    - B\n", "* [ ] P\n  * * B\n", "X"],
-  ["- [ ] P\n- [ ] X\n\n  - B\n", "* [ ] P\n* * B\n", "X"],
+  ["- [ ] P\n\n  - [ ] X\n\n    - B\n", "* [ ] P\n  * [ ] <!-- -->\n    * B\n", "X"],
+  ["- [ ] P\n- [ ] X\n\n  - B\n", "* [ ] P\n* [ ] <!-- -->\n  * B\n", "X"],
 ];
 for (const [markdown, written, emptied] of emptySubItemRows) {
   const deleted = emptied === undefined ? "" : ` with ${JSON.stringify(emptied)} deleted`;
@@ -272,40 +279,37 @@ for (const [markdown, written, emptied] of emptySubItemRows) {
   });
 }
 
-// An emptied task followed by a code block, a quote or a footnote definition is written as the
-// preset writes it, though no Markdown reads the emptied task back as a task:
-// `nonInterruptingSublistJoin` and `withSpreadSubItemsOnMarkerLine` (src/empty-list-paragraph.ts)
-// both leave a task as the preset writes it, so each writer gives the preset's exact bytes. The
-// first six rows are tight documents: three tasks as a task list's second item and three as the
-// first sub-item under words. The last three rows leave the nested task spread, so they also
-// fail if a writer drops the task's empty paragraph. In them the preset puts a blank line after
-// that paragraph, then inserts the task box after the marker's newline: the box's line ends in a
-// space, and the block starts on the following line.
+// An emptied task followed by a code block, a quote or a footnote definition is written with its
+// box and an empty comment on its marker's line and its block on the lines after it, and reads back
+// as the task, as the Go renderer writes it. The first six rows are tight documents: three tasks as
+// a task list's second item and three as the first sub-item under words. The last three rows leave
+// the nested task spread, so a blank line stands between the comment and the block, and they also
+// fail if a writer drops the task's empty paragraph.
 const emptiedTaskBlockRows: readonly (readonly [
   markdown: string,
   written: string,
   spread?: boolean,
 ])[] = [
-  ["- [ ] A\n- [ ] X\n  ```\n  x\n  ```\n", "* [ ] A\n*\n[ ]   ```\n  x\n  ```\n"],
-  ["- [ ] B\n- [ ] X\n  > q\n", "* [ ] B\n*\n[ ]   > q\n"],
-  ["- [ ] C[^n]\n- [ ] X\n  [^n]: note\n", "* [ ] C[^n]\n*\n[ ]   [^n]: note\n"],
-  ["- P\n  - [ ] X\n    ```\n    x\n    ```\n", "* P\n  *\n  [ ]   ```\n    x\n    ```\n"],
-  ["- P\n  - [ ] X\n    > q\n", "* P\n  *\n  [ ]   > q\n"],
-  ["- P[^m]\n  - [ ] X\n    [^m]: note\n", "* P[^m]\n  *\n  [ ]   [^m]: note\n"],
+  ["- [ ] A\n- [ ] X\n  ```\n  x\n  ```\n", "* [ ] A\n* [ ] <!-- -->\n  ```\n  x\n  ```\n"],
+  ["- [ ] B\n- [ ] X\n  > q\n", "* [ ] B\n* [ ] <!-- -->\n  > q\n"],
+  ["- [ ] C[^n]\n- [ ] X\n  [^n]: note\n", "* [ ] C[^n]\n* [ ] <!-- -->\n  [^n]: note\n"],
+  ["- P\n  - [ ] X\n    ```\n    x\n    ```\n", "* P\n  * [ ] <!-- -->\n    ```\n    x\n    ```\n"],
+  ["- P\n  - [ ] X\n    > q\n", "* P\n  * [ ] <!-- -->\n    > q\n"],
+  ["- P[^m]\n  - [ ] X\n    [^m]: note\n", "* P[^m]\n  * [ ] <!-- -->\n    [^m]: note\n"],
   [
     "- P\n  - [ ] X\n\n    ```\n    x\n    ```\n",
-    "* P\n  *\n  [ ] \n    ```\n    x\n    ```\n",
+    "* P\n  * [ ] <!-- -->\n\n    ```\n    x\n    ```\n",
     true,
   ],
-  ["- P\n  - [ ] X\n\n    > q\n", "* P\n  *\n  [ ] \n    > q\n", true],
-  ["- P[^m]\n  - [ ] X\n\n    [^m]: note\n", "* P[^m]\n  *\n  [ ] \n    [^m]: note\n", true],
+  ["- P\n  - [ ] X\n\n    > q\n", "* P\n  * [ ] <!-- -->\n\n    > q\n", true],
+  ["- P[^m]\n  - [ ] X\n\n    [^m]: note\n", "* P[^m]\n  * [ ] <!-- -->\n\n    [^m]: note\n", true],
 ];
 for (const [markdown, written, spread = false] of emptiedTaskBlockRows) {
-  test(`an emptied ${spread ? "spread " : "tight "}task before a block keeps its writing: ${JSON.stringify(markdown)}`, async () => {
+  test(`an emptied ${spread ? "spread " : "tight "}task before a block keeps its box: ${JSON.stringify(markdown)}`, async () => {
     const engine = await createHeadlessProof();
     const parsed = engine.parseMarkdown(markdown).toJSON() as Json;
     const read = engine.schema.nodeFromJSON(spread ? parsed : tight(parsed));
-    const [doc] = emptyTask(read, "X");
+    const [doc, items, readBack] = emptyTask(read, "X");
     const item = doc.firstChild?.lastChild;
     const sublist = item?.lastChild;
     const task = sublist?.type.name === "bullet_list" ? sublist.firstChild : item;
@@ -313,6 +317,8 @@ for (const [markdown, written, spread = false] of emptiedTaskBlockRows) {
     expect(task?.attrs.spread).toBe(spread);
     expect(task?.firstChild?.content.size).toBe(0);
     expect(engine.serializeMarkdown(doc)).toBe(written);
+    expect(itemTree(engine.parseMarkdown(written))).toEqual(items);
+    expect(shape(engine.parseMarkdown(written))).toEqual(shape(readBack));
     await withMarksEditor(
       "",
       ({ handle }) => {
@@ -517,8 +523,8 @@ for (const [description, markdown] of fillerRows) {
 // written as a bare marker line before the heading, the marker would interrupt no paragraph under
 // another item's words and read back as more of those words, and before a setext heading the blank
 // line after it would end the item. In the last row a task item's words `t` are deleted, so the
-// task holds an empty paragraph, then its heading; no Markdown reads an empty task back as a task,
-// so it must reopen as a plain item holding the same heading.
+// task holds an empty paragraph, then its heading; it must reopen as the task, its first paragraph
+// holding the empty comment its writing puts on the box's line, and holding the same heading.
 const emptyFirstParagraphRows: readonly (readonly [
   description: string,
   markdown: string,
@@ -536,10 +542,136 @@ for (const [description, markdown, emptied] of emptyFirstParagraphRows) {
   test(`a heading after an empty first paragraph stays in its item: ${description}`, async () => {
     const engine = await createHeadlessProof();
     const read = tightRead(engine, markdown);
-    const [doc, items] =
-      emptied === undefined ? ([read, undefined] as const) : emptyTask(read, emptied);
-    await expectWritersKeep(engine, doc, items);
+    if (emptied === undefined) {
+      await expectWritersKeep(engine, read);
+      return;
+    }
+    const [doc, items, readBack] = emptyTask(read, emptied);
+    await expectWritersKeep(engine, doc, items, readBack);
   });
+}
+
+// A task whose first paragraph is empty is written with its box and an empty inline comment on its
+// marker's line, checked or not, and the blocks after that paragraph on the lines after it, as the
+// Go renderer writes it: no Markdown reads a box before a line break or before another block's
+// first line as a task, and every reader reads the box before the comment as the task, its first
+// paragraph holding the comment. The first nine rows put each block of the planning capture after
+// the emptied paragraph, and the tenth no block. In the next two the block is a list that cannot
+// interrupt the comment's paragraph, an ordered list starting at 2 and a list whose first item is a
+// bare marker, so it stands after a blank line; without that line it would read back as more of
+// the paragraph, or as its setext underline. In the last the list's first item is a task of the
+// other state emptied too, which writes its own box and comment. Each writer's writing reads back
+// as the task with its checked state, its blocks with their words and marks, and a first paragraph
+// holding exactly the comment, block ids and spread left out, and that reading is written as the
+// same bytes again.
+const COMMENT: DocumentJSON = html("<!-- -->");
+
+/** The first block `markdown` reads as, tight. */
+function blockOf(engine: HeadlessProofEditor, markdown: string): DocumentJSON {
+  const block = tight(engine.parseMarkdown(markdown).toJSON() as Json).content?.[0];
+  if (block === undefined) throw new Error(`${JSON.stringify(markdown)} reads as no block`);
+  return block as DocumentJSON;
+}
+
+/** A tight list whose one item is a task of `checked` holding a paragraph of `first`, then `blocks`. */
+function taskList(
+  checked: boolean,
+  first: readonly DocumentJSON[],
+  blocks: readonly DocumentJSON[]
+): DocumentJSON {
+  return {
+    type: "bullet_list",
+    attrs: { spread: false },
+    content: [
+      {
+        type: "list_item",
+        attrs: { checked, spread: false },
+        content: [paragraph(...first), ...blocks],
+      },
+    ],
+  };
+}
+
+type CommentRowBlocks = (
+  engine: HeadlessProofEditor,
+  checked: boolean,
+  first: readonly DocumentJSON[]
+) => DocumentJSON[];
+const blockAfter =
+  (markdown: string): CommentRowBlocks =>
+  (engine) => [blockOf(engine, markdown)];
+// `written` writes the task's box mark as {box}, and the nested task's as {other}.
+const commentRows: readonly (readonly [name: string, blocks: CommentRowBlocks, written: string])[] =
+  [
+    ["a heading", blockAfter("# Heading **CHARLIE**\n"), "* [{box}] <!-- -->\n  # Heading **CHARLIE**\n"],
+    ["a bullet list", blockAfter("- nested CHARLIE\n"), "* [{box}] <!-- -->\n  * nested CHARLIE\n"],
+    ["an ordered list", blockAfter("1. nested CHARLIE\n"), "* [{box}] <!-- -->\n  1. nested CHARLIE\n"],
+    ["a quote", blockAfter("> quoted **CHARLIE**\n"), "* [{box}] <!-- -->\n  > quoted **CHARLIE**\n"],
+    [
+      "a table",
+      blockAfter("| a | b |\n| --- | --- |\n| CHARLIE | d |\n"),
+      "* [{box}] <!-- -->\n  | a       | b |\n  | ------- | - |\n  | CHARLIE | d |\n",
+    ],
+    ["a code block", blockAfter("```\ncode CHARLIE\n```\n"), "* [{box}] <!-- -->\n  ```\n  code CHARLIE\n  ```\n"],
+    ["a rule", blockAfter("***\n"), "* [{box}] <!-- -->\n  ***\n"],
+    [
+      "a callout",
+      blockAfter(':::callout{#c1 kind="note" title="T"}\nCHARLIE\n:::\n'),
+      '* [{box}] <!-- -->\n  :::callout{#c1 kind="note" title="T"}\n  CHARLIE\n  :::\n',
+    ],
+    ["a footnote definition", blockAfter("[^1]: note CHARLIE\n"), "* [{box}] <!-- -->\n  [^1]: note CHARLIE\n"],
+    ["no block", () => [], "* [{box}] <!-- -->\n"],
+    [
+      "an ordered list starting at 2",
+      blockAfter("2. nested CHARLIE\n"),
+      "* [{box}] <!-- -->\n\n  2. nested CHARLIE\n",
+    ],
+    [
+      "a list whose first item is a bare marker",
+      blockAfter("-\n- nested CHARLIE\n"),
+      "* [{box}] <!-- -->\n\n  *\n  * nested CHARLIE\n",
+    ],
+    [
+      "a list whose first item is an emptied task",
+      (engine, checked, first) => [taskList(!checked, first, [blockOf(engine, "# h\n")])],
+      "* [{box}] <!-- -->\n  * [{other}] <!-- -->\n    # h\n",
+    ],
+  ];
+for (const [name, blocks, written] of commentRows) {
+  for (const checked of [false, true]) {
+    test(`an emptied task writes its box and an empty comment on its marker's line: ${name}, checked ${checked}`, async () => {
+      const engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
+      const [box, other] = checked ? ["x", " "] : [" ", "x"];
+      const want = written.replaceAll("{box}", box).replaceAll("{other}", other);
+      const tree = (first: readonly DocumentJSON[]) =>
+        engine.schema.nodeFromJSON({
+          type: "doc",
+          content: [taskList(checked, first, blocks(engine, checked, first))],
+        });
+      const doc = tree([]);
+      const read = exactTree(tree([COMMENT]).toJSON() as Json, false);
+      const expectWriting = (writer: string, markdown: string) => {
+        expect(markdown, `${writer}'s writing`).toBe(want);
+        const reopened = engine.parseMarkdown(markdown);
+        expect(exactTree(reopened.toJSON() as Json, false), `${writer}'s writing read back`).toEqual(
+          read
+        );
+        return reopened;
+      };
+      const reopened = expectWriting("the headless writer", engine.serializeMarkdown(doc));
+      expect(engine.serializeMarkdown(reopened), "the headless writer's second writing").toBe(want);
+      await withMarksEditor(
+        "",
+        ({ handle }) => {
+          handle.setDocumentJSON(doc.toJSON());
+          expectWriting("the live writer", handle.getMarkdown());
+          handle.setMarkdown(want);
+          expect(handle.getMarkdown(), "the live writer's second writing").toBe(want);
+        },
+        { blockSchema: serverBlockSchema, proofMarks: false }
+      );
+    });
+  }
 }
 
 // An empty item whose content starts on the next line holds its sublist there with no blank line:

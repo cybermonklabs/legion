@@ -1038,40 +1038,112 @@ func TestRenderKeepsBlankCodeLinesInFootnoteDefinitions(t *testing.T) {
 	}
 }
 
-// An empty task item is written as an empty item, as the browser editor writes it: no form of
-// its marker alone reads back as a task, and `- [ ]` reads back as an item holding the text `[ ]`.
-func TestRenderWritesAnEmptyTaskItemAsAnEmptyItem(t *testing.T) {
-	t.Parallel()
-	doc := &Node{Type: "doc", Children: []*Node{{Type: "bullet_list", Attrs: Attrs{Core: BulletListAttrs{Spread: Some(false)}}, Children: []*Node{
-		{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Label: Some("•"), ListType: Some("bullet"), Checked: Some(false), Spread: Some(false)}}, Children: []*Node{{Type: "paragraph"}}},
-		{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Label: Some("•"), ListType: Some("bullet"), Checked: Some(true), Spread: Some(false)}}, Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: "b"}}}}},
-	}}}}
-	markdown, err := Render(doc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if markdown != "- \n- [x] b\n" {
-		t.Fatalf("Render() = %q, want %q", markdown, "- \n- [x] b\n")
-	}
-	back, err := Parse(markdown)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if first := back.Children[0].Children[0]; len(first.Children[0].Children) != 0 {
-		t.Fatalf("%q reads back with the first item holding %q", markdown, first.Children[0].Children[0].Text)
-	}
+// emptyCommentParagraph is a task item's first paragraph as its markdown reads back where the tree
+// holds that paragraph empty: the empty inline comment written on the box's line.
+func emptyCommentParagraph() *Node {
+	return &Node{Type: "paragraph", Children: []*Node{{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some("<!-- -->")}}}}}
 }
 
-// A task item whose first paragraph is empty and that holds a block after it - the item Tab,
-// Backspace over a task's words or a paste leaves in the browser editor - is written as the plain
-// item, checked or not: the same list with the emptied item's box removed, its empty paragraph
-// written as nothing and the next block on its marker's line, since no markdown reads a box before
-// anything but words as a task. Its blocks and its sibling keep their text and their own boxes
-// when the markdown is read back. The rule changes no other shape: a task with words keeps its box
-// over any block, an empty task with nothing after it is written as an empty item, and a plain or
-// a mixed list writes no box on an item that has none.
-func TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem(t *testing.T) {
+// tightBlock is the first block markdown reads as, with each list and item in it tight, as the
+// browser editor's Enter and Tab make them.
+func tightBlock(t *testing.T, markdown string) *Node {
+	t.Helper()
+	doc, err := Parse(markdown)
+	if err != nil {
+		t.Fatalf("Parse(%q) = %v", markdown, err)
+	}
+	block := doc.Children[0]
+	Walk(block, func(node *Node) bool {
+		switch core := node.Attrs.Core.(type) {
+		case BulletListAttrs:
+			core.Spread = Some(false)
+			node.Attrs.Core = core
+		case OrderedListAttrs:
+			core.Spread = Some(false)
+			node.Attrs.Core = core
+		case ListItemAttrs:
+			core.Spread = Some(false)
+			node.Attrs.Core = core
+		}
+		return true
+	})
+	return block
+}
+
+// A task item whose first paragraph is empty - the item Tab, Backspace over a task's words, a paste
+// or a merge leaves in the browser editor - is written with its box and an empty inline comment on
+// its marker's line, checked or not, and the blocks after that paragraph on the lines after it: no
+// Markdown reads a box before a line break or before another block's first line as a task, and
+// every reader reads the box before the comment as the task, its first paragraph holding the
+// comment. The markdown reads back as the item with its checked state, its blocks with their words
+// and marks, and a first paragraph holding exactly the comment, and that tree is written as the same
+// bytes again. A list that cannot interrupt the comment's paragraph - an ordered list starting past
+// one, or a list whose first item is a bare marker - stands after a blank line, as it does after a
+// paragraph of words; without that line it reads back as more of the paragraph, or as its setext
+// underline. The rule changes no other shape: a task with words keeps its box over any block, and a
+// plain or a mixed list writes no box on an item that has none.
+func TestRenderWritesAnEmptiedTaskWithAnEmptyCommentOnItsBoxLine(t *testing.T) {
 	t.Parallel()
+	// list is a list whose one item, a task, holds first and blocks.
+	list := func(checked bool, first *Node, blocks []*Node) *Node {
+		return &Node{Type: "doc", Children: []*Node{bulletList(false, taskItem(checked, append([]*Node{first}, blocks...)...))}}
+	}
+	type blocks func(t *testing.T, checked bool, first func() *Node) []*Node
+	block := func(markdown string) blocks {
+		return func(t *testing.T, _ bool, _ func() *Node) []*Node { return []*Node{tightBlock(t, markdown)} }
+	}
+	// The item's sublist opens with a task of the other state, emptied too, over a heading.
+	nestedTask := func(t *testing.T, checked bool, first func() *Node) []*Node {
+		return []*Node{bulletList(false, taskItem(!checked, first(), tightBlock(t, "# h\n")))}
+	}
+	// want writes the item's box mark as %[1]s, and the nested task's as %[2]s.
+	for _, test := range []struct {
+		name   string
+		blocks blocks
+		want   string
+	}{
+		{"a heading", block("# Heading **CHARLIE**\n"), "- [%[1]s] <!-- -->\n  # Heading **CHARLIE**\n"},
+		{"a bullet list", block("- nested CHARLIE\n"), "- [%[1]s] <!-- -->\n  - nested CHARLIE\n"},
+		{"an ordered list", block("1. nested CHARLIE\n"), "- [%[1]s] <!-- -->\n  1. nested CHARLIE\n"},
+		{"a quote", block("> quoted **CHARLIE**\n"), "- [%[1]s] <!-- -->\n  > quoted **CHARLIE**\n"},
+		{"a table", block("| a | b |\n| --- | --- |\n| CHARLIE | d |\n"), "- [%[1]s] <!-- -->\n  | a | b |\n  | --- | --- |\n  | CHARLIE | d |\n"},
+		{"a code block", block("```\ncode CHARLIE\n```\n"), "- [%[1]s] <!-- -->\n  ```\n  code CHARLIE\n  ```\n"},
+		{"a rule", block("***\n"), "- [%[1]s] <!-- -->\n  ***\n"},
+		{"a callout", block(":::callout{#c1 kind=\"note\" title=\"T\"}\nCHARLIE\n:::\n"), "- [%[1]s] <!-- -->\n  :::callout{#c1 kind=\"note\" title=\"T\"}\n  CHARLIE\n  :::\n"},
+		{"a footnote definition", block("[^1]: note CHARLIE\n"), "- [%[1]s] <!-- -->\n  [^1]: note CHARLIE\n"},
+		{"no block", func(*testing.T, bool, func() *Node) []*Node { return nil }, "- [%[1]s] <!-- -->\n"},
+		{"an ordered list starting at 2", block("2. nested CHARLIE\n"), "- [%[1]s] <!-- -->\n\n  2. nested CHARLIE\n"},
+		{"a list whose first item is a bare marker", block("-\n- nested CHARLIE\n"), "- [%[1]s] <!-- -->\n\n  - \n  - nested CHARLIE\n"},
+		{"a list whose first item is an emptied task", nestedTask, "- [%[1]s] <!-- -->\n  - [%[2]s] <!-- -->\n    # h\n"},
+	} {
+		for _, checked := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, checked %v", test.name, checked), func(t *testing.T) {
+				t.Parallel()
+				box, other := " ", "x"
+				if checked {
+					box, other = other, box
+				}
+				want := fmt.Sprintf(test.want, box, other)
+				markdown := mustRender(t, list(checked, paragraph(""), test.blocks(t, checked, func() *Node { return paragraph("") })))
+				if markdown != want {
+					t.Fatalf("Render() = %q, want %q", markdown, want)
+				}
+				back, err := Parse(markdown)
+				if err != nil {
+					t.Fatalf("Parse(%q) = %v", markdown, err)
+				}
+				// A blank line before a list spreads the item it stands in, which the rows compare
+				// apart from the bytes.
+				read := list(checked, emptyCommentParagraph(), test.blocks(t, checked, emptyCommentParagraph))
+				if difference := readDifference(read, back, skip{names: map[string]bool{"spread": true}}); difference != "" {
+					t.Fatalf("%q reads back otherwise than the task with its comment: %s", markdown, difference)
+				}
+				if again := mustRender(t, back); again != markdown {
+					t.Fatalf("the read-back of %q is written as %q", markdown, again)
+				}
+			})
+		}
+	}
 	sublist := func() *Node {
 		return bulletList(false, taskItem(true, paragraph("C")), taskItem(false, paragraph("D")))
 	}
@@ -1079,67 +1151,70 @@ func TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem(t *testing.T) {
 		return &Node{Type: "code_block", Attrs: Attrs{Core: CodeBlockAttrs{Language: Null[string]()}}, Children: []*Node{{Type: "text", Text: "x = 1"}}}
 	}
 	quote := func() *Node { return &Node{Type: "blockquote", Children: []*Node{paragraph("Q")}} }
-	// list is a list whose first item holds first and blocks, with a sibling S after it.
-	list := func(checked any, first string, blocks []*Node, sibling any) *Node {
+	// beside is a list whose first item holds first and blocks, with a sibling S after it.
+	beside := func(checked any, first *Node, blocks []*Node, sibling any) *Node {
 		return &Node{Type: "doc", Children: []*Node{bulletList(false,
-			taskItem(checked, append([]*Node{paragraph(first)}, blocks...)...),
+			taskItem(checked, append([]*Node{first}, blocks...)...),
 			taskItem(sibling, paragraph("S")),
 		)}}
 	}
+	// The emptied item's blocks and its sibling keep their text and their own boxes.
 	for _, test := range []struct {
 		name   string
 		blocks func() []*Node
 		want   string
 	}{
-		{"a sublist", func() []*Node { return []*Node{sublist()} }, "- - [x] C\n  - [ ] D\n- [ ] S\n"},
-		{"a code block", func() []*Node { return []*Node{code()} }, "- ```\n  x = 1\n  ```\n- [ ] S\n"},
-		{"a quote", func() []*Node { return []*Node{quote()} }, "- > Q\n- [ ] S\n"},
-		{"a paragraph", func() []*Node { return []*Node{paragraph("more")} }, "- more\n- [ ] S\n"},
-		{"two blocks", func() []*Node { return []*Node{paragraph("more"), sublist()} }, "- more\n  - [x] C\n  - [ ] D\n- [ ] S\n"},
+		{"a sublist", func() []*Node { return []*Node{sublist()} }, "- [%s] <!-- -->\n  - [x] C\n  - [ ] D\n- [ ] S\n"},
+		{"a code block", func() []*Node { return []*Node{code()} }, "- [%s] <!-- -->\n  ```\n  x = 1\n  ```\n- [ ] S\n"},
+		{"a quote", func() []*Node { return []*Node{quote()} }, "- [%s] <!-- -->\n  > Q\n- [ ] S\n"},
+		{"a paragraph", func() []*Node { return []*Node{paragraph("more")} }, "- [%s] <!-- -->\n\n  more\n- [ ] S\n"},
+		{"two blocks", func() []*Node { return []*Node{paragraph("more"), sublist()} }, "- [%s] <!-- -->\n\n  more\n  - [x] C\n  - [ ] D\n- [ ] S\n"},
+		{"no block", func() []*Node { return nil }, "- [%s] <!-- -->\n- [ ] S\n"},
 	} {
 		for _, checked := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s, checked %v", test.name, checked), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s beside a task, checked %v", test.name, checked), func(t *testing.T) {
 				t.Parallel()
-				markdown, err := Render(list(checked, "", test.blocks(), false))
-				if err != nil {
-					t.Fatalf("Render() = %v, want the plain item %q", err, test.want)
+				box := " "
+				if checked {
+					box = "x"
 				}
-				// The plain item: the same list with the emptied item's box removed.
-				plain := list(nil, "", test.blocks(), false)
-				if markdown != test.want || markdown != mustRender(t, plain) {
-					t.Fatalf("Render() = %q, want the plain item's bytes %q", markdown, test.want)
+				want := fmt.Sprintf(test.want, box)
+				markdown := mustRender(t, beside(checked, paragraph(""), test.blocks(), false))
+				if markdown != want {
+					t.Fatalf("Render() = %q, want %q", markdown, want)
 				}
 				back, err := ParseRendering(markdown)
 				if err != nil {
 					t.Fatalf("ParseRendering(%q) = %v", markdown, err)
 				}
-				if difference := readDifference(asWritten(plain), back, skip{}); difference != "" {
-					t.Fatalf("%q reads back otherwise than the plain item: %s", markdown, difference)
+				read := beside(checked, emptyCommentParagraph(), test.blocks(), false)
+				if difference := readDifference(read, back, skip{names: map[string]bool{"spread": true}}); difference != "" {
+					t.Fatalf("%q reads back otherwise than the task with its comment: %s", markdown, difference)
+				}
+				if again := mustRender(t, back); again != markdown {
+					t.Fatalf("the read-back of %q is written as %q", markdown, again)
 				}
 			})
 		}
 	}
-	// A task with words keeps its box over any block, an empty task with nothing after it is written
-	// as an empty item, and a plain or a mixed list writes no box on an item that has none.
 	for _, test := range []struct {
 		name string
 		doc  *Node
 		want string
 	}{
-		{"a task with words over a sublist", list(false, "P", []*Node{sublist()}, false), "- [ ] P\n  - [x] C\n  - [ ] D\n- [ ] S\n"},
-		{"a checked task with words over a sublist", list(true, "P", []*Node{sublist()}, false), "- [x] P\n  - [x] C\n  - [ ] D\n- [ ] S\n"},
-		{"a task with words over a code block", list(false, "P", []*Node{code()}, false), "- [ ] P\n  ```\n  x = 1\n  ```\n- [ ] S\n"},
-		{"a checked task with words over a quote", list(true, "P", []*Node{quote()}, false), "- [x] P\n  > Q\n- [ ] S\n"},
-		{"a task with words over a paragraph", list(false, "P", []*Node{paragraph("more")}, false), "- [ ] P\n\n  more\n- [ ] S\n"},
-		{"a checked task with words over two blocks", list(true, "P", []*Node{paragraph("more"), sublist()}, false), "- [x] P\n\n  more\n  - [x] C\n  - [ ] D\n- [ ] S\n"},
-		{"an empty task with no block after it", list(false, "", nil, false), "- \n- [ ] S\n"},
-		{"an empty checked task with no block after it", list(true, "", nil, false), "- \n- [ ] S\n"},
-		{"a plain list over a sublist", list(nil, "", []*Node{sublist()}, nil), "- - [x] C\n  - [ ] D\n- S\n"},
-		{"a plain list over a code block", list(nil, "", []*Node{code()}, nil), "- ```\n  x = 1\n  ```\n- S\n"},
-		{"a plain list over a quote", list(nil, "", []*Node{quote()}, nil), "- > Q\n- S\n"},
-		{"a plain list over two blocks", list(nil, "", []*Node{paragraph("more"), sublist()}, nil), "- more\n  - [x] C\n  - [ ] D\n- S\n"},
-		{"a mixed list over a sublist", list(nil, "", []*Node{sublist()}, false), "- - [x] C\n  - [ ] D\n- [ ] S\n"},
-		{"a mixed list over a paragraph", list(nil, "", []*Node{paragraph("more")}, false), "- more\n- [ ] S\n"},
+		{"a task with words over a sublist", beside(false, paragraph("P"), []*Node{sublist()}, false), "- [ ] P\n  - [x] C\n  - [ ] D\n- [ ] S\n"},
+		{"a checked task with words over a sublist", beside(true, paragraph("P"), []*Node{sublist()}, false), "- [x] P\n  - [x] C\n  - [ ] D\n- [ ] S\n"},
+		{"a task with words over a code block", beside(false, paragraph("P"), []*Node{code()}, false), "- [ ] P\n  ```\n  x = 1\n  ```\n- [ ] S\n"},
+		{"a checked task with words over a quote", beside(true, paragraph("P"), []*Node{quote()}, false), "- [x] P\n  > Q\n- [ ] S\n"},
+		{"a task with words over a paragraph", beside(false, paragraph("P"), []*Node{paragraph("more")}, false), "- [ ] P\n\n  more\n- [ ] S\n"},
+		{"a checked task with words over two blocks", beside(true, paragraph("P"), []*Node{paragraph("more"), sublist()}, false), "- [x] P\n\n  more\n  - [x] C\n  - [ ] D\n- [ ] S\n"},
+		{"a plain list over a sublist", beside(nil, paragraph(""), []*Node{sublist()}, nil), "- - [x] C\n  - [ ] D\n- S\n"},
+		{"a plain list over a code block", beside(nil, paragraph(""), []*Node{code()}, nil), "- ```\n  x = 1\n  ```\n- S\n"},
+		{"a plain list over a quote", beside(nil, paragraph(""), []*Node{quote()}, nil), "- > Q\n- S\n"},
+		{"a plain list over two blocks", beside(nil, paragraph(""), []*Node{paragraph("more"), sublist()}, nil), "- more\n  - [x] C\n  - [ ] D\n- S\n"},
+		{"a plain empty item", beside(nil, paragraph(""), nil, false), "- \n- [ ] S\n"},
+		{"a mixed list over a sublist", beside(nil, paragraph(""), []*Node{sublist()}, false), "- - [x] C\n  - [ ] D\n- [ ] S\n"},
+		{"a mixed list over a paragraph", beside(nil, paragraph(""), []*Node{paragraph("more")}, false), "- more\n- [ ] S\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
