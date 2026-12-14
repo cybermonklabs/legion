@@ -52,9 +52,9 @@ func (s TaskScope) at() phase.Phase {
 }
 
 // stopped says whether s's task is stopped: it stands at its place, which at reads, but works
-// there no more, so no fact moves it (transition) and no fact reads a round or a completion of its
-// step (settleReview, finishDeferredReview, heldImplementationReady) until a later version of its
-// plan starts it again (restartTask).
+// there no more, so no fact moves it (transition) and no fact reads its review round, a merge
+// state's conflict included (settleReview, finishDeferredReview, mergeability), until a later
+// version of its plan starts it again (restartTask).
 func (s TaskScope) stopped() bool {
 	return s.walk.Stored && s.walk.State == record.TaskStopped
 }
@@ -665,9 +665,9 @@ func (e *Engine) completionScope(ctx context.Context, tx pgx.Tx, issue record.Is
 // actScope is the scope an owner's call on the act at answers is read on (sign_off and the
 // architect's move back, at accepting): the task the call names, or, where it names none, the one
 // task that stands at at (TaskScope.at). A named task that does not stand at at is refused
-// (intake.TaskNotAtPhase), and so is a call that names none while two or more tasks stand there
-// (intake.TaskRequired). With none there ok is false: the issue stands at another act, and each
-// call refuses it with the issue's own phase. A run with no plan rows is its issue, which holds no
+// (intake.TaskNotAtPhase), and so is a call that names none while two or more working tasks stand
+// there (intake.TaskRequired). A stopped task answers no call (actScopeWith). With no task there
+// ok is false: the issue stands at another act, and each call refuses it with the issue's own phase. A run with no plan rows is its issue, which holds no
 // task: a call that names one is refused (intake.TaskOfNoPlan), and one that names none stands at
 // at only where the issue's own states put it there.
 func (e *Engine) actScope(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, at phase.Phase) (TaskScope, bool, *intake.Refusal, error) {
@@ -692,8 +692,8 @@ func (e *Engine) actScope(ctx context.Context, tx pgx.Tx, issue record.Issue, ta
 // actScopeWith is actScope on stored, the plan of issue's run, which the caller read and which is
 // not nil. A stopped task stands at its place but works at no act, so it answers no call: named,
 // it is refused (intake.TaskStoppedAtPhase), and a call that names none passes over it, and is
-// refused the same way where a stopped task alone stands at at, since the issue then stands at at
-// for that task.
+// refused the same way where a stopped task alone stands at at, so the refusal names the task that
+// stands there rather than the issue's phase.
 func actScopeWith(issue record.Issue, stored *record.StoredPlan, task string, at phase.Phase) (TaskScope, bool, *intake.Refusal) {
 	if task != "" {
 		s, ok := scopeOn(issue, stored, task)

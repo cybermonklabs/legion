@@ -3435,10 +3435,10 @@ func TaskNotAtPhase(issue, task string, stands, at phase.Phase) *Refusal {
 		"task %s of %s stands at %s, not at %s.", task, issue, stands, at)}
 }
 
-// TaskStoppedAtPhase is the 409 TASK_NOT_AT_PHASE refusal of an owner's call on issue that names
-// task, which is stopped: it stands at its place but works at no act, at, the act the call answers,
-// included, until a later version of its plan changes it (workflow's restartTask). It changed
-// nothing.
+// TaskStoppedAtPhase is the 409 TASK_NOT_AT_PHASE refusal of an owner's call on issue at the act
+// at that names task, which is stopped, or names no task where task, stopped, alone stands at at
+// (workflow's actScopeWith): a stopped task stands at its place but works at no act until a later
+// version of its plan changes it (workflow's restartTask). It changed nothing.
 func TaskStoppedAtPhase(issue, task string, at phase.Phase) *Refusal {
 	return &Refusal{Status: 409, Code: "TASK_NOT_AT_PHASE", Message: fmt.Sprintf(
 		"task %s of %s is stopped, so it works at no %s until a later version of its plan changes it. This call changed nothing.", task, issue, at)}

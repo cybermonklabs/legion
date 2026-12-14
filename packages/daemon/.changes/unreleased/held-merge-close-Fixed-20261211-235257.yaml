@@ -1,7 +1,7 @@
 kind: Fixed
 body: >-
-  The owning architect's done on a child whose task is stopped, whose own pull
-  request merged in this generation, now stands the child in verifying at that
+  The owning architect's done on a child whose task stopped before its merge,
+  whose own pull request merged in this generation, now stands the child in verifying at that
   merge, so its checks close it. Before, the daemon set the done back saying the
   child's checks or a person close it, while the merge had moved the child
   nowhere and nothing read its checks. A merge alone still moves no such child,

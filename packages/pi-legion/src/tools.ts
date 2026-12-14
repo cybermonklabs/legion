@@ -1102,7 +1102,8 @@ export function createLegionTool(deps: {
         "sign_off (issue, task) is the architect's acceptance of a task of an issue in accepting, moving the task to its next step; where the " +
         "acceptance is the task's last step, it moves the task that no task needs to merging, starting the merger and the retro together, " +
         "and any other task is done. task names the task where two or more tasks of the issue stand in accepting " +
-        "(TASK_REQUIRED where it names none, TASK_NOT_AT_PHASE for a task that does not stand there). The daemon refuses, changing nothing, a " +
+        "(TASK_REQUIRED where it names none, TASK_NOT_AT_PHASE for a task that does not stand there, and for a stopped task, named or " +
+        "standing there alone). The daemon refuses, changing nothing, a " +
         "sign-off of an issue you no longer own (ISSUE_NOT_OWNED, or ISSUE_OUTSIDE_TREE once it left your tree), one of a run of the " +
         "issue or of accepting that ended before Legion applied it (SIGNOFF_STALE_GENERATION, SIGNOFF_STALE_ENTRY: read the issue and " +
         "its evidence again), one in every other phase (SIGNOFF_OUTSIDE_ACCEPTING) and one on an issue in awaiting_children " +

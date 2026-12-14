@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -440,8 +442,8 @@ func TestAnOwnersStopOfOneTaskHoldsNothing(t *testing.T) {
 // A stopped task stands at its place and works there no more: no act of its owner moves it. Task a
 // of `implementer acceptance:owner reviewer` stands at its owner's acceptance, step 2, when its
 // owner stops it. The owner's sign_off, naming a or naming no task, is refused 409
-// TASK_NOT_AT_PHASE, and so is its move back to implementing, which finds no running step of the
-// task (backwardRefusal) and passed before this rule too. Each changes nothing: a stays stopped at
+// TASK_NOT_AT_PHASE, and so is its move back to implementing, naming no task, which actScopeWith
+// refuses before the table (it was refused BACKWARD_REFUSED before). Each changes nothing: a stays stopped at
 // step 2, and no start is queued. A person's request for changes on a stopped task's pull request
 // (TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeIsTheIssuesMerge) meets the same rule in
 // transition.
@@ -464,7 +466,7 @@ func TestAStoppedTaskWorksAtNoAct(t *testing.T) {
 		{"the owner's sign-off naming no task", "TASK_NOT_AT_PHASE", func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) intake.Fact {
 			return rootsSignOff(t, pool, engine, key)
 		}},
-		{"the owner's move back to implementing", "", func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) intake.Fact {
+		{"the owner's move back to implementing", "TASK_NOT_AT_PHASE", func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) intake.Fact {
 			return rootsMoveBack(t, pool, engine, key, phase.Implementing, "the widget is wrong")
 		}},
 	} {
@@ -530,4 +532,86 @@ func TestAStoppedTasksRoundTellsNobody(t *testing.T) {
 	if messages := stuckRoleMessages(t, pool); len(messages) != 0 {
 		t.Fatalf("stuck messages to the reviewer %v, want none: its process the stop ended", messages)
 	}
+}
+
+// Nothing about a stopped task's pull request reads its step's work. Each case stops the default
+// task of LEGION-208 after its step's work is recorded, then sends what would tell or ask on a
+// running task:
+//   - its reviewer's technical handoff at a conflicting head, and GitHub's reads of that conflict
+//     with the required check unpassed: no merge forward is asked and no checks-red or
+//     review-stuck notice is written (mergeability reads no reviewer's row of a stopped task);
+//   - the same handoff, and the entry sweeps past the deadline of its wait for GitHub's answer: no
+//     review-stuck notice (finishDeferredReview);
+//   - its implementer's completion held for its pull request, and that pull request opening at
+//     another head: no pull-request-missing notice. This case passed with no guard of a stopped
+//     task in heldImplementationReady, so none is there; it stands so a change that reads a
+//     stopped task's held completion again is caught.
+//
+// The twins are TestDeferredTechnicalReviewWithNoMergeTellsTheArchitect,
+// TestDeferredTechnicalReviewWaitExpiresWithoutGitHub and
+// TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead, the same facts on a running task.
+// The fault it catches is a stopped task's round read at its place's phase (its controls:
+// mergeability reading a stopped task's reviewer row fails the first case, and finishDeferredReview
+// without its test of the task's state fails the second).
+func TestAStoppedTasksPullRequestAsksAndTellsNothing(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	stop := func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
+		t.Helper()
+		mustTake(t, "the owner's stop", applyFacts(t, pool, engine)("stop", ownersStop(t, issueOf(t, pool, engine, key), plan.DefaultTask)))
+	}
+	technicalHandoff := func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
+		t.Helper()
+		applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleReviewer,
+			Claim: wakeTokenOf(t, key, claim.RoleReviewer), Summary: "technical review finished", Commit: conflictHead,
+			HandoffRecord: "review-1", HandoffVersion: 1})
+	}
+	t.Run("a conflict read after a technical handoff", func(t *testing.T) {
+		t.Parallel()
+		pr := settledGreen()
+		pr.ConflictingHead = conflictHead
+		pool := seedConflictIssue(t, phase.Reviewing, "needs_review", pr)
+		engine := readsAfter(time.Minute)
+		engine.cfg.ReadMergeState = func(PullRequestKey) {}
+		technicalHandoff(t, pool, engine)
+		stop(t, pool, engine)
+		for _, elapsed := range []time.Duration{2 * time.Minute, 3 * time.Minute, 4 * time.Minute} {
+			applyRefusingNothing(t, pool, readsAfter(elapsed), conflictingRead(&record.BaseRules{Required: []string{"ci"}}))
+		}
+		if ask, owed := record.OwedMergeForward(recordedPR(t, pool, key), storedIssue(t, pool, key), nil, phase.Reviewing); owed {
+			t.Fatalf("the merge forward owed after the reads = %+v, want none for a stopped task", ask)
+		}
+		if red, stuck := capNotices(t, pool, "checks-red"), capNotices(t, pool, "review-stuck"); red != 0 || stuck != 0 {
+			t.Fatalf("checks-red notices %d and review-stuck notices %d, want none", red, stuck)
+		}
+	})
+	t.Run("the deadline of a deferred review", func(t *testing.T) {
+		t.Parallel()
+		pool := seedConflictIssue(t, phase.Reviewing, "needs_review", record.PullRequest{ConflictingHead: conflictHead})
+		engine := readsAfter(time.Minute)
+		engine.cfg.ReadMergeState = func(PullRequestKey) {}
+		technicalHandoff(t, pool, engine)
+		stop(t, pool, engine)
+		bound := time.Minute + classify.NullMergeableTellAfter
+		for _, at := range []time.Duration{bound, bound + time.Minute} {
+			applyRefusingNothing(t, pool, readsAfter(at), intake.EntrySweep{})
+		}
+		if got := capNotices(t, pool, "review-stuck"); got != 0 {
+			t.Fatalf("review-stuck notices after the sweeps past the deadline = %d, want none", got)
+		}
+	})
+	t.Run("a pull request opened at another head than a held completion's", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		seedAt(t, pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: key, Project: "LEGION",
+			Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
+		seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: "implement-claim", HandoffCommit: "handoff"})
+		engine := testEngine(config.DesignGateRootIssues, nil)
+		stop(t, pool, engine)
+		applyRefusingNothing(t, pool, engine, intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main",
+			HeadSHA: "pushed", UpdatedAt: time.Date(2026, 10, 26, 19, 30, 0, 0, time.UTC)})
+		if kinds := noticeKinds(t, pool, key); slices.Contains(kinds, "pull-request-missing") {
+			t.Fatalf("the notices of %s after the pull request opened at another head = %v, want no pull-request-missing", key, kinds)
+		}
+	})
 }

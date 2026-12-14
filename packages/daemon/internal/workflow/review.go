@@ -358,8 +358,10 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	}
 	issue, w := &s.issue, s.walk
 	at, hold := s.standing()
+	// A stopped task's reviewer row is no round (TaskScope.stopped), so a conflict defers for it as
+	// for any round in reviewing, and no merge forward is asked of it.
 	var reviewer record.PhaseRow
-	if at == phase.Reviewing {
+	if at == phase.Reviewing && !s.stopped() {
 		reviewer, err = e.phaseRowOn(ctx, tx, *issue, w, claim.RoleReviewer)
 		if err != nil {
 			return intake.Result{}, err
@@ -1763,9 +1765,6 @@ func (e *Engine) implementationReady(ctx context.Context, tx pgx.Tx, s TaskScope
 // (intake.PullRequestOpened.ForCompletion), whose completion follows in the same request and
 // decides the issue.
 func (e *Engine) heldImplementationReady(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, tells bool) error {
-	if s.stopped() {
-		return nil
-	}
 	row, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleImplementer)
 	if err != nil || !row.Completed() {
 		return err
