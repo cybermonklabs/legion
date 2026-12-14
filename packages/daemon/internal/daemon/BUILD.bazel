@@ -647,6 +647,7 @@ go_test(
         "plan_second_group_test.go",
         "plugin_test.go",
         "pod_end_fact_test.go",
+        "pod_update_round_kind_live_test.go",
         "podstart_outbox_test.go",
         "podupdate_ask_test.go",
         "podupdate_awaited_pod_test.go",
