@@ -107,9 +107,9 @@ test.each([
     malformedReason: undefined,
   },
 ] as const)("the footer of $name", ({ expected, input, malformedReason, state }) => {
-  expect(
-    askBlockFooterChoice({ ...input, facts: facts({ malformedReason, state }) })
-  ).toEqual(expected);
+  expect(askBlockFooterChoice({ ...input, facts: facts({ malformedReason, state }) })).toEqual(
+    expected
+  );
 });
 
 test("the header names who answered where the footer draws no card", () => {

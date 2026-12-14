@@ -282,11 +282,9 @@ for (const kind of ["comment", "message"] as const) {
     const originalURL = location.href;
     const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
     Object.defineProperty(document, "hidden", { configurable: true, value: false });
-    const answer = (
-      kind === "comment"
-        ? { comment: { id: "root" }, replies: [] }
-        : { message: { id: "root" }, replies: [] }
-    ) as unknown as CommentRead | MessageRead;
+    const answer = (kind === "comment"
+      ? { comment: { id: "root" }, replies: [] }
+      : { message: { id: "root" }, replies: [] }) as unknown as CommentRead | MessageRead;
     const stub = scriptedFetch([
       () => Response.json(answer),
       () =>

@@ -97,7 +97,9 @@ test("a malformed footer says how it comes back, except for a block nothing acti
   );
   expect(screen.queryByText(/Fix the block text/)).toBeNull();
   expect(
-    screen.getByText("This question is text: it must be opened as an ask before anyone can answer it.")
+    screen.getByText(
+      "This question is text: it must be opened as an ask before anyone can answer it."
+    )
   ).toBeVisible();
 });
 
@@ -112,7 +114,11 @@ test("the header names the block, its malformed reason and who answered it where
           copiedFrom: undefined,
           malformedReason: "An option is empty.",
         }}
-        facts={facts({ answeredBy: "bob", malformedReason: "An option is empty.", state: "answered" })}
+        facts={facts({
+          answeredBy: "bob",
+          malformedReason: "An option is empty.",
+          state: "answered",
+        })}
         owner={undefined}
       />
     </Surface>
