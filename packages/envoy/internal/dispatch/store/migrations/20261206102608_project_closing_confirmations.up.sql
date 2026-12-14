@@ -17,4 +17,12 @@ create policy viewer on project_closing_confirmations for all to public
     with check ((select not dispatch_request_role())
         or (select dispatch_viewer_open() and not dispatch_viewer_private())
         or dispatch_sees_project(project_key));
-grant select, insert, update, delete on project_closing_confirmations to dispatch_app;
+-- On a fresh database 20261211150005 creates dispatch_app and grants every public table;
+-- on an upgraded database that already ran 20261211150005, grant the new table explicitly.
+do $$
+begin
+    if exists (select 1 from pg_roles where rolname = 'dispatch_app') then
+        grant select, insert, update, delete on public.project_closing_confirmations to dispatch_app;
+    end if;
+end
+$$;
