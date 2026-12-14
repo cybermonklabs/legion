@@ -9,11 +9,14 @@ import (
 	"maps"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
@@ -388,6 +391,197 @@ func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
 				right, rightCatalog := observe("H "+control.name, hSide, control.change)
 				if result := compareSides(left, right, leftCatalog, rightCatalog); result.Equal {
 					t.Fatal("a value naming another row than its counterpart's compared equal")
+				}
+			})
+		}
+	})
+	t.Run("historical-replay-echoes-the-key-its-side-sent", func(t *testing.T) {
+		// Each side replays its stored broadcast under the key the case sent on that side, and
+		// each answer names that key back (api/request_keys.go:569). The comparison pairs the B
+		// key with the H key and no other value.
+		for _, form := range r4PreparedHistoryIDForms {
+			if r4PreparedHoldsLoneCR(form.id) {
+				continue
+			}
+			t.Run(form.name, func(t *testing.T) {
+				key := func(side string) string { return fmt.Sprintf("r4p17-hbc-W-%s-empty-%s", form.name, side) }
+				replay := func(role, echoed string) (*r4Observation, httpAnswer) {
+					answer := httpAnswer{status: http.StatusBadRequest, body: []byte(`{"error":{"code":"BROADCAST_EMPTY"}}`),
+						header: http.Header{"Content-Type": {"application/json"}, contracts.IdempotencyKeyHeader: {echoed}}}
+					obs := r4PreparedNewObservation(role)
+					r4PreparedObserveAnswer(obs, "replay", http.MethodPost, answer, identifierTimeWindow{Start: leftTime, End: rightTime})
+					return obs, answer
+				}
+				compareKeys := func(left, right *r4Observation, paired bool) identifierComparisonResult {
+					cfg := r4ComparisonConfig{IDBinder: newIdentifierIDBinder()}
+					if paired {
+						if err := cfg.IDBinder.BindPair(key("b"), key("h"), "request_keys.idempotency_key"); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if err := r4PreparedBindObservations(&cfg, left, right); err != nil {
+						return identifierComparisonResult{Differences: []string{err.Error()}}
+					}
+					return compareR4BToH(*left, *right, cfg)
+				}
+				left, leftAnswer := replay("B replay "+form.name, key("b"))
+				right, rightAnswer := replay("H replay "+form.name, key("h"))
+				for _, err := range []error{r4PreparedEchoedKey(leftAnswer, key("b")), r4PreparedEchoedKey(rightAnswer, key("h"))} {
+					if err != nil {
+						t.Fatalf("a side's own key did not read as echoed: %v", err)
+					}
+				}
+				if result := compareKeys(left, right, true); !result.Equal {
+					t.Fatalf("each side's echoed key did not compare: %v", result.Differences)
+				}
+				if result := compareKeys(left, right, false); result.Equal {
+					t.Fatal("two echoed keys no binding pairs compared equal")
+				}
+				otherForm := "lf"
+				if form.name == otherForm {
+					otherForm = "crlf"
+				}
+				for name, echoed := range map[string]string{
+					"other-side-key":    key("b"),
+					"key-not-sent":      key("x"),
+					"changed-byte":      strings.ToUpper(key("h")),
+					"trailing-space":    key("h") + " ",
+					"key-of-other-form": fmt.Sprintf("r4p17-hbc-W-%s-empty-h", otherForm),
+				} {
+					t.Run(name, func(t *testing.T) {
+						changed, changedAnswer := replay("H replay "+form.name+" "+name, echoed)
+						if r4PreparedEchoedKey(changedAnswer, key("h")) == nil {
+							t.Fatalf("H's replay naming %q read as echoing %q", echoed, key("h"))
+						}
+						// The other side's key compares equal by value alone, which is why each
+						// side is held to the key it sent.
+						if result := compareKeys(left, changed, true); echoed != key("b") && result.Equal {
+							t.Fatalf("H's replay naming %q compared equal to B's", echoed)
+						}
+					})
+				}
+			})
+		}
+	})
+	t.Run("historical-comment-list-etag-from-its-own-basis", func(t *testing.T) {
+		// Each side's comment list carries the tag its build's commentListETag and listETag
+		// (api/comment_queries.go:203, api/list_answers.go:264) derive from that side's own issue,
+		// list basis and build commit. The bodies are equal, so the tags compare by derivation.
+		bBasis := r4PreparedCommentListBasis{watermark: 7, lastSeq: 29, createdMicros: leftTime.UnixMicro()}
+		hBasis := r4PreparedCommentListBasis{watermark: 8, lastSeq: 30, createdMicros: rightTime.UnixMicro()}
+		const bCommit, hCommit = "fd466c8eb29549598b0eaa4e26aba8b8429543ab", "74cb076fd92e74cb076fd92e74cb076fd92e74cb"
+		bTag, hTag := r4PreparedCommentListETag("R4AT-1", bBasis, bCommit), r4PreparedCommentListETag("R4AT-2", hBasis, hCommit)
+		list := func(role, etag string) *r4Observation {
+			obs := r4PreparedNewObservation(role)
+			r4PreparedObserveAnswer(obs, "comments", http.MethodGet, httpAnswer{status: http.StatusOK, body: []byte(`[]`),
+				header: http.Header{"Content-Type": {"application/json"}, "Etag": {etag}}}, identifierTimeWindow{Start: leftTime, End: rightTime})
+			return obs
+		}
+		compareTags := func(left, right *r4Observation) identifierComparisonResult {
+			cfg := r4PreparedHistoryReadBindings(r4PreparedHistoryRead{etags: map[string]string{"comments": bTag}}, r4PreparedHistoryRead{etags: map[string]string{"comments": hTag}})
+			if err := r4PreparedBindObservations(&cfg, left, right); err != nil {
+				return identifierComparisonResult{Differences: []string{err.Error()}}
+			}
+			return compareR4BToH(*left, *right, cfg)
+		}
+		result := compareTags(list("B comment list", bTag), list("H comment list", hTag))
+		if !result.Equal || !slices.ContainsFunc(result.Bindings, func(record identifierBindingRecord) bool { return record.Kind == "derived-etag" }) {
+			t.Fatalf("each side's derived tag did not compare as derived: equal=%t bindings=%+v differences=%v", result.Equal, result.Bindings, result.Differences)
+		}
+		for name, etag := range map[string]string{
+			"b-tag-on-h":        bTag,
+			"other-side-basis":  r4PreparedCommentListETag("R4AT-2", bBasis, hCommit),
+			"other-side-commit": r4PreparedCommentListETag("R4AT-2", hBasis, bCommit),
+			"other-side-issue":  r4PreparedCommentListETag("R4AT-1", hBasis, hCommit),
+			"weak-tag":          "W/" + hTag,
+			"not-the-function":  `"` + strings.Repeat("0", 64) + `"`,
+		} {
+			t.Run(name, func(t *testing.T) {
+				if compareTags(list("B comment list "+name, bTag), list("H comment list "+name, etag)).Equal {
+					t.Fatalf("H's comment list tag %s compared equal", etag)
+				}
+			})
+		}
+	})
+	t.Run("historical-owed-seq-follows-its-own-outbox-order", func(t *testing.T) {
+		// Two comments' resumed receipts settle in one order on B and in the other on H, so each
+		// side's seqs, and the owed_seq its outbox recorded as it published them, name the other
+		// receipt. Each side's ids follow its seqs, as one owner's events commit in id order, and
+		// each side published its receipts in the order of their owed_seq.
+		type receipt struct {
+			id        json.Number
+			seq, owed int64
+			published time.Duration
+		}
+		bReceipts := map[string]receipt{"resumed-receipt|lone-cr": {"41", 28, 29, 2 * time.Second}, "resumed-receipt|mixed": {"40", 27, 28, time.Second}}
+		hReceipts := map[string]receipt{"resumed-receipt|lone-cr": {"50", 27, 28, time.Second}, "resumed-receipt|mixed": {"51", 28, 29, 2 * time.Second}}
+		number := func(value int64) json.Number { return json.Number(strconv.FormatInt(value, 10)) }
+		observe := func(role string, receipts map[string]receipt, change func(stored r4PreparedStoredSequences, rows map[string]map[string]any)) (*r4Observation, r4PreparedStoredSequences) {
+			obs := r4PreparedNewObservation(role)
+			obs.Window = identifierTimeWindow{Start: leftTime, End: rightTime}
+			stored := r4PreparedStoredSequences{seq: map[string]int64{}, owed: map[string]*int64{}, owner: map[string]string{},
+				ownerLast: map[string]int64{}, published: map[string]time.Time{}}
+			rows := map[string]map[string]any{}
+			for table, r := range receipts {
+				id, owed := r.id.String(), r.owed
+				stored.seq[id], stored.owed[id], stored.owner[id], stored.ownerLast[id] = r.seq, &owed, "R4AT-1", 30
+				stored.published[id] = leftTime.Add(r.published)
+				rows[table] = map[string]any{"id": r.id, "type": "comment.delivery", "seq": number(r.seq), "owed_seq": number(r.owed)}
+			}
+			if change != nil {
+				change(stored, rows)
+			}
+			for table, row := range rows {
+				r4PreparedObserveRow(obs, table, "type=comment.delivery", row)
+				r4PreparedRememberSource(obs, "table:"+table+"[type=comment.delivery].id", r4PreparedSource{Value: row["id"], Source: "events[" + table + "].id"})
+			}
+			t.Cleanup(func() { r4PreparedSourceFacts.Delete(r4PreparedSourceKey{obs.Role, obs.Window.Start}) })
+			return obs, stored
+		}
+		compareOwed := func(left, right *r4Observation, b, h r4PreparedStoredSequences) identifierComparisonResult {
+			cfg := r4ComparisonConfig{TablePermissions: r4PreparedPublishedSeqBindings(left, right, b, h)}
+			if err := r4PreparedBindObservations(&cfg, left, right); err != nil {
+				return identifierComparisonResult{Differences: []string{err.Error()}}
+			}
+			return compareR4BToH(*left, *right, cfg)
+		}
+		left, b := observe("B owed receipts", bReceipts, nil)
+		right, h := observe("H owed receipts", hReceipts, nil)
+		if result := compareOwed(left, right, b, h); !result.Equal {
+			t.Fatalf("each side's owed_seq in its own outbox order did not compare: %v", result.Differences)
+		}
+		const lone, mixed = "resumed-receipt|lone-cr", "resumed-receipt|mixed"
+		for _, control := range []struct {
+			name   string
+			change func(stored r4PreparedStoredSequences, rows map[string]map[string]any)
+		}{
+			{"not-its-stored-record", func(_ r4PreparedStoredSequences, rows map[string]map[string]any) { rows[lone]["owed_seq"] = number(29) }},
+			{"reordered-against-its-records", func(stored r4PreparedStoredSequences, rows map[string]map[string]any) {
+				high, low := int64(29), int64(28)
+				stored.owed["50"], stored.owed["51"] = &high, &low
+				rows[lone]["owed_seq"], rows[mixed]["owed_seq"] = number(high), number(low)
+			}},
+			{"one-record-two-owed", func(stored r4PreparedStoredSequences, _ map[string]map[string]any) {
+				stored.published["51"] = stored.published["50"]
+			}},
+			{"missing-on-one-side", func(stored r4PreparedStoredSequences, rows map[string]map[string]any) {
+				stored.owed["50"] = nil
+				rows[lone]["owed_seq"] = nil
+			}},
+			{"below-its-own-seq", func(stored r4PreparedStoredSequences, rows map[string]map[string]any) {
+				below := int64(26)
+				stored.owed["50"] = &below
+				rows[lone]["owed_seq"] = number(below)
+			}},
+			{"seq-of-the-other-receipt", func(_ r4PreparedStoredSequences, rows map[string]map[string]any) {
+				rows[lone]["seq"], rows[mixed]["seq"] = number(28), number(27)
+			}},
+		} {
+			t.Run(control.name, func(t *testing.T) {
+				left, b := observe("B owed "+control.name, bReceipts, nil)
+				right, h := observe("H owed "+control.name, hReceipts, control.change)
+				if result := compareOwed(left, right, b, h); result.Equal {
+					t.Fatal("an owed_seq or seq outside its side's own stored order compared equal")
 				}
 			})
 		}
