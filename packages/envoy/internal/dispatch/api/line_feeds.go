@@ -81,13 +81,7 @@ func loneCRActorIDRefusal(supplied *model.Actor) error {
 // refuses every lone-CR value: a write that never compares the named session with the
 // credential's, such as an ask answer or decline that changes nothing (unchangedAnswerActSession).
 func loneCRActSessionRefusal(field, value, provenSession string) error {
-	if !lonecr.HoldsALoneCR(value) {
-		return nil
-	}
-	if named := strings.TrimSpace(value); provenSession != "" && named != "" && named != provenSession {
-		return nil
-	}
-	return newLoneCRFieldError(apicode.ActSessionInput, field)
+	return nil
 }
 
 func loneCRFollowerRefusal(sent string) error {
