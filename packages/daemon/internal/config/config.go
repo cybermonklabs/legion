@@ -245,6 +245,12 @@ type Config struct {
 	// takes it, and only beside DispatchURL and runtime.kubernetes.agent_secrets.exchange_audience.
 	// The loader reads no environment, so it decides nothing about that trade: boot makes it.
 	DispatchTokenBroker bool
+	// ControllerOnlyExchange is `controller_only_exchange` in effect: only the daemon-launched
+	// controller's pod carries the exchange identity and trades it for its own Dispatch credential,
+	// while issue pods and the daemon keep their existing credentials. It is false beside
+	// DispatchTokenBroker, under which every role trades its own already
+	// (resolveControllerOnlyExchange).
+	ControllerOnlyExchange bool
 	// DispatchTokenTransitionFile is `dispatch_token_transition_file`, a path like
 	// DispatchTokenFile and "" when the file names none: the file holding the shared Dispatch
 	// token a launch into a pod built before DispatchTokenBroker was on gets. The daemon never
@@ -354,6 +360,10 @@ type Config struct {
 	// RolePromptFiles is `role_prompt_files`: replacements for built-in step role job text.
 	// Paths are resolved against legion.yaml. Nil while the file names none.
 	RolePromptFiles map[claim.Role]RolePromptFile
+	// Models is `models`: the models the file lists, in the file's order; nil while the file names
+	// none. The models a role an owner's plan defines may name are ListedModels: these, then the
+	// model of each role of `roles` that they do not name.
+	Models []string
 	// WorkerStallBackstops is `worker_stall_backstop_hours`: how long after a role's recorded
 	// last step the daemon ends the turn that step belongs to itself, by role, 0 being the
 	// backstop off for that role (INFRA-1274). A role the file leaves out is not here and runs
@@ -557,6 +567,7 @@ type fileConfig struct {
 	// DispatchTokenTransitionFile `dispatch_token_transition_file`.
 	DispatchTokenBroker         *bool
 	DispatchTokenTransitionFile *string
+	ControllerOnlyExchange      *bool
 	Projects                    map[string]Project
 	Gates                       *Gates
 	GitHubApps                  *GitHubApps
@@ -591,6 +602,7 @@ type fileConfig struct {
 	WorkerBackends           map[claim.Role]runtime.Backend
 	RoleConfigFiles          map[claim.Role][]string
 	RolePromptFiles          map[claim.Role]string
+	Models                   []string
 	WorkerStallBackstops     map[claim.Role]time.Duration
 	RepositoryRenames        []ghrepo.Rename
 	LeakCheck                *fileLeakCheck
@@ -1674,6 +1686,9 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := resolveDispatchTokenBroker(file, configDir, &cfg); err != nil {
 		return Config{}, err
 	}
+	if err := resolveControllerOnlyExchange(file, &cfg); err != nil {
+		return Config{}, err
+	}
 
 	if file.Kubernetes != nil {
 		if err := resolveKubernetes(file, configDir, &cfg); err != nil {
@@ -1747,7 +1762,7 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		cfg.Capabilities = *file.Capabilities
 	}
 	cfg.WorkerBackends = file.WorkerBackends
-	cfg.RoleConfigFiles = file.RoleConfigFiles
+	cfg.RoleConfigFiles, cfg.Models = file.RoleConfigFiles, file.Models
 	if err := checkRoleConfigFiles(cfg); err != nil {
 		return Config{}, err
 	}

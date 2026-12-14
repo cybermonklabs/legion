@@ -57,6 +57,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [controller-sweep-kind.sh](docs/controller-sweep-kind.md)
 
+## [controller-exchange.sh](docs/controller-exchange.md)
+
 ## [share-volumes-kind.sh](docs/share-volumes-kind.md)
 
 ## [shared-clone-kind.sh](docs/shared-clone-kind.md)
@@ -71,9 +73,15 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [role-profile-kind.sh](docs/role-profile-kind.md)
 
+## [claude-plugin-layout-kind.sh](docs/claude-plugin-layout-kind.md)
+
 ## [automatic-upgrade-kind.sh](docs/automatic-upgrade-kind.md)
 
 ## [tar-pin.sh](docs/tar-pin.md)
+
+## [prepush-strace-experiment.sh](docs/prepush-strace-experiment.md)
+
+## [prepush-strace-control.sh](docs/prepush-strace-control.md)
 
 ## [dispatch-claimant-delivery.sh](docs/dispatch-claimant-delivery.md)
 
@@ -81,11 +89,11 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-openapi-document.sh](docs/dispatch-openapi-document.md)
 
-## [markdown-writers-keep-lists.sh](docs/markdown-writers-keep-lists.md)
-
 ## [dispatch-two-builds.sh](docs/dispatch-two-builds.md)
 
 ## [dispatch-search-two-builds.sh](docs/dispatch-search-two-builds.md)
+
+## [whole-text-input-production.sh](docs/whole-text-input-production.md)
 
 ## [version-line-feeds-reads.sh](docs/version-line-feeds-reads.md)
 
@@ -98,6 +106,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [dispatch-github-verified.sh](docs/dispatch-github-verified.md)
 
 ## [verification-results.sh](docs/verification-results.md)
+
+## [results-many-heads.sh](docs/results-many-heads.md)
 
 ## [typed-block-parity.sh](docs/typed-block-parity.md)
 
@@ -177,6 +187,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [step-records.sh](docs/step-records.md)
 
+## [plan-roles.sh](docs/plan-roles.md)
+
 ## [step-records-read.sh](docs/step-records-read.md)
 
 ## [plan-ratings.sh](docs/plan-ratings.md)
@@ -215,6 +227,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [plan-pointer-drive.sh](docs/plan-pointer-drive.md)
 
+## [composed-workflows.sh](docs/composed-workflows.md)
+
 ## [envoy-session-delivery.sh](docs/envoy-session-delivery.md)
 
 ## [claude-bridge-stop.sh](docs/claude-bridge-stop.md)
@@ -242,6 +256,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [lib/report-port.sh](docs/lib/report-port.md)
 
 ## [lib/subreaper.sh and lib/subreaper.py](docs/lib/subreaper.md)
+
+## [lib/prepush-strace/](docs/prepush-strace-helpers.md)
 
 ## [lib/built-from.sh](docs/lib/built-from.md)
 
@@ -326,6 +342,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [lib/h2-settings.ts](docs/lib/h2-settings.md)
 
 ## [lib/dispatch-live-events.ts](docs/lib/dispatch-live-events.md)
+
+## [lib/dispatch-results-rig.ts](docs/lib/dispatch-results-rig.md)
 
 ## [lib/dispatch-keyed-comment.ts](docs/lib/dispatch-keyed-comment.md)
 

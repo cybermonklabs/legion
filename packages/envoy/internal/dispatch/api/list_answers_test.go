@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -19,10 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// listReadOptions is how one read of a list is made: as the dashboard makes it (trees), as a
-// browser makes it (gzip), holding a validator it was given (etag), and counted by a roundTrips
-// when the test counts the statements the read runs (counted).
+// listReadOptions defaults to Alice. Trees select the dashboard representation; gzip and etag
+// reproduce browser cache reads. Counted reads opt into the statement tracer.
 type listReadOptions struct {
+	login   string
 	trees   bool
 	gzip    bool
 	etag    string
@@ -30,8 +31,8 @@ type listReadOptions struct {
 	timed   bool
 }
 
-// listRead is one GET of a list as alice under those options, answered however the server answers
-// it: a test of a 304 asserts the status itself.
+// listRead leaves status assertions to its caller so conditional reads can expect either 200 or
+// 304.
 func listRead(t *testing.T, handler http.Handler, target string, options listReadOptions) *httptest.ResponseRecorder {
 	t.Helper()
 	ctx := context.Background()
@@ -39,7 +40,7 @@ func listRead(t *testing.T, handler http.Handler, target string, options listRea
 		ctx = context.WithValue(ctx, countedRead{}, true)
 	}
 	request := httptest.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-	request.Header.Set("X-Dispatch-User", "alice")
+	request.Header.Set("X-Dispatch-User", cmp.Or(options.login, "alice"))
 	if options.trees {
 		request.Header.Set(displayTreesHeader, "1")
 	}

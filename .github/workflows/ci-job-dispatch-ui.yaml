@@ -31,6 +31,14 @@ on:
         required: false
       LEGION_CACHE_WRITER_ROLE:
         required: false
+      LEGION_CACHE_R2_ENDPOINT:
+        required: false
+      LEGION_CACHE_R2_BUCKET:
+        required: false
+      LEGION_CACHE_R2_ACCESS_KEY_ID:
+        required: false
+      LEGION_CACHE_R2_SECRET_ACCESS_KEY:
+        required: false
     inputs:
       ci-ok-changes:
         description: >-
@@ -74,6 +82,10 @@ jobs:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
       # The proof editor's typecheck, its copies' check (`bun run check:copies`) and its tests; the
       # dashboard's web lanes, the second and the third commands of packages/dispatch's `test`
       # script (the third runs web/src/app-sign-out.test.tsx alone under a guard of its own, and the
@@ -142,12 +154,11 @@ jobs:
       # database cases of psql-session.test.ts test psql's session protocol against a real server.
       # Both are proven on any machine with psql on its PATH and LEGION_TEST_PG_DSN set, where
       # psql-session makes a database of its own. A developer runs them with `bun run test` in
-      # packages/dispatch. The rows of replace-blocks-guard.test.ts that need a server skip here
-      # for the same reason, and that file's head says what they test. In an issue pod, where
-      # README.md's Development section sends the whole-package run out of the pod, a role whose
-      # change touches what these three files cover runs the three files by name in
-      # packages/dispatch, with this command:
-      # `bun test e2e/__tests__/psql-session.test.ts e2e/__tests__/harness-stacks.test.ts e2e/__tests__/replace-blocks-guard.test.ts`
+      # packages/dispatch. The rows of replace-blocks-guard.test.ts and migration-tables.test.ts
+      # that need a server skip here for the same reason. In an issue pod, where README.md's
+      # Development section sends the whole-package run out of the pod, a role whose change
+      # touches these cases runs the affected files by name in packages/dispatch, for example:
+      # `bun test e2e/__tests__/psql-session.test.ts e2e/__tests__/harness-stacks.test.ts e2e/__tests__/replace-blocks-guard.test.ts e2e/__tests__/migration-tables.test.ts`
       # The stack contract that harness-stacks.test.ts guards is also covered end to end by every
       # multi-worker run of the browser suite itself.
       #

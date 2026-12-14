@@ -35,7 +35,13 @@ const (
 	// gave it, and a Dispatch sign-in's broker token only where its person ticked it.
 	ScopeP0 = "p0"
 	// ScopeIssueCreate permits issue creation where DISPATCH_ISSUE_CREATE_SCOPE is on.
-	// ScopePerson also permits it; neither scope bypasses access, P0 or parent rules.
+	// ScopePerson also permits it; neither scope bypasses access, P0 or parent rules. A
+	// credential that holds it and not ScopePerson and names one project creates in that project
+	// alone (api's refuseIssueCreateWithoutScope). A Dispatch sign-in holds it where its person
+	// approved it, and the personal token APIs mint or edit a token to hold it only where the
+	// request names it. Of the secrets broker's other tokens, it grants it to a project
+	// controller's own token alone (BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS), and Dispatch reads it
+	// from the broker's answer (brokerTokenActor).
 	ScopeIssueCreate = oauthwire.ScopeIssueCreate
 )
 
@@ -1926,6 +1932,7 @@ const (
 // resolve to, which decided the answer, so a reader names that repository and not the issue's
 // own. It is empty for every answer about the issue's own repository, and for at_basis, whose
 // basis names a linked repository itself (CheckBasis.Repo).
+// It is also empty for a linked result left unknown by another repository's failed discovery.
 type ResultCommitStands struct {
 	Answer string      `json:"answer" enum:"at_basis,other_commit,unknown"`
 	Basis  *CheckBasis `json:"basis,omitempty"`
