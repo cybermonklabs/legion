@@ -1,0 +1,346 @@
+package daemon
+
+import (
+	"encoding/json"
+	"reflect"
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/core"
+)
+
+const (
+	issue     = "LEG-7"
+	architect = "LEG-1/architect"
+)
+
+// The points of a deliver obligation opened at 1000 under DefaultLimits: work 2 min after creation,
+// the deadline P = 1 h 2 min 50 s after the work point, the controller point 1 h 1 min 30 s (s/2 +
+// n + 3r) before the deadline and the outage point r before it.
+const (
+	opened          core.Time = 1_000
+	workPoint       core.Time = opened + 120_000
+	deadline        core.Time = workPoint + 3_770_000
+	controllerPoint core.Time = deadline - 1_890_000
+	outagePoint     core.Time = deadline - 10_000
+)
+
+var task = ID{Kind: "step", Subject: issue, Episode: 3}
+
+func deliver(id ID) core.Open {
+	return core.Open{Kind: id.Kind, Subject: id.Subject, Episode: id.Episode, Owner: architect, WorkLimit: core.DeliverBound}
+}
+
+func opening(id ID) TableEvent { return OpenEvent(opened, deliver(id)) }
+
+func closing(at core.Time, id ID, outcome string) TableEvent {
+	return CloseEvent(at, core.Close{Kind: id.Kind, Subject: id.Subject, Episode: id.Episode, Outcome: outcome})
+}
+
+func mooting(at core.Time, id ID, by core.Withdrawal) TableEvent {
+	return MootEvent(at, core.Moot{Kind: id.Kind, Subject: id.Subject, Episode: id.Episode, By: by})
+}
+
+// entryAt is the entry deliver(id) opens at 1000 under DefaultLimits, before any point.
+func entryAt(id ID) Entry {
+	return Entry{
+		ID: id, Owner: architect, Created: opened,
+		WorkPoint: workPoint, ControllerPoint: controllerPoint, OutagePoint: outagePoint, Deadline: deadline,
+	}
+}
+
+// highest is the Highest list of ids, each the highest of its kind and subject.
+func highest(ids ...ID) []Highest {
+	var hs []Highest
+	for _, id := range ids {
+		hs = append(hs, Highest{Kind: id.Kind, Subject: id.Subject, Episode: id.Episode})
+	}
+	return hs
+}
+
+func asks(first core.EffectID, id ID) []TableEffect {
+	return []TableEffect{
+		{ID: first, Kind: AskPoint, Ref: id, Point: PointWork, At: workPoint},
+		{ID: first + 1, Kind: AskPoint, Ref: id, Point: PointController, At: controllerPoint},
+		{ID: first + 2, Kind: AskPoint, Ref: id, Point: PointOutage, At: outagePoint},
+	}
+}
+
+func with(e Entry, f func(*Entry)) Entry {
+	f(&e)
+	return e
+}
+
+// tableStep is one event of a sequence and the whole table and effect list StepTable answers it with.
+type tableStep struct {
+	event   TableEvent
+	table   Table
+	effects []TableEffect
+}
+
+// tableCase is one sequence from start: control names the fault in StepTable that the case fails on.
+type tableCase struct {
+	name    string
+	control string
+	start   Table
+	steps   []tableStep
+}
+
+func TestStepTable(t *testing.T) {
+	t.Parallel()
+	for _, c := range tableCases() {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s := c.start
+			for i, st := range c.steps {
+				given := cloneTable(s)
+				got, effects := StepTable(DefaultLimits(), s, st.event)
+				if !reflect.DeepEqual(s, given) {
+					t.Fatalf("event %d (%s) changed the table StepTable was given; this case catches: %s", i+1, st.event.Kind, c.control)
+				}
+				if !reflect.DeepEqual(got, st.table) {
+					t.Errorf("after event %d (%s) the table is\n%s\nwant\n%s\nthis case catches: %s", i+1, st.event.Kind, encoded(got), encoded(st.table), c.control)
+				}
+				if !reflect.DeepEqual(effects, st.effects) {
+					t.Errorf("event %d (%s) emitted\n%s\nwant\n%s\nthis case catches: %s", i+1, st.event.Kind, encoded(effects), encoded(st.effects), c.control)
+				}
+				s = st.table
+			}
+		})
+	}
+}
+
+func tableCases() []tableCase {
+	hi := highest(task)
+	open := Table{Entries: []Entry{entryAt(task)}, Highest: hi, LastEffect: 3}
+	ended := Table{Highest: hi, LastEffect: 3}
+	other := ID{Kind: "step", Subject: issue, Episode: 4}
+	lower := ID{Kind: "step", Subject: issue, Episode: 2}
+	notice := ID{Kind: "notice", Subject: issue, Episode: 1}
+	due := with(entryAt(task), func(e *Entry) { e.WorkDue = true })
+	told := with(due, func(e *Entry) { e.OwnerTold = true })
+	return []tableCase{
+		{
+			name:    "an open makes one entry with its points, asks for each point and raises its Highest",
+			control: "an open that makes no entry, computes a point from another limit, or leaves its Highest",
+			steps:   []tableStep{{opening(task), open, asks(1, task)}},
+		},
+		{
+			name:    "an open at or below its Highest makes nothing, also once its entry ended",
+			control: "an open that makes a second entry of one episode, or opens again an episode that ended or a lower one",
+			start:   open,
+			steps: []tableStep{
+				{OpenEvent(5_000, deliver(task)), open, nil},
+				{closing(6_000, task, "delivered"), ended, nil},
+				{OpenEvent(7_000, deliver(task)), ended, nil},
+				{OpenEvent(8_000, deliver(lower)), ended, nil},
+			},
+		},
+		{
+			name:    "a close or moot of an episode never opened is refused, and one at or below its Highest with no entry is late",
+			control: "a close of an episode never opened that the table takes or ignores, or a late one it refuses",
+			start:   open,
+			steps: []tableStep{
+				{closing(6_000, other, "delivered"), Table{Entries: open.Entries, Highest: hi, LastEffect: 4},
+					[]TableEffect{{ID: 4, Kind: RefuseEnd, Ref: other}}},
+				{mooting(7_000, lower, core.Backlog), Table{Entries: open.Entries, Highest: hi, LastEffect: 4}, nil},
+				{closing(8_000, notice, "told"), Table{Entries: open.Entries, Highest: hi, LastEffect: 5},
+					[]TableEffect{{ID: 5, Kind: RefuseEnd, Ref: notice}}},
+			},
+		},
+		{
+			name:    "a moot ends its entry only when a withdrawing event made it, and a late close changes nothing",
+			control: "a moot whose By is no withdrawing event that ends the entry, or a late close that changes the table",
+			start:   open,
+			steps: []tableStep{
+				{mooting(6_000, task, "the reviewer answered"), Table{Entries: open.Entries, Highest: hi, LastEffect: 4},
+					[]TableEffect{{ID: 4, Kind: RefuseMoot, Ref: task}}},
+				{mooting(7_000, task, core.Backlog), Table{Highest: hi, LastEffect: 4}, nil},
+				{closing(8_000, task, "delivered"), Table{Highest: hi, LastEffect: 4}, nil},
+			},
+		},
+		{
+			name:    "the work point goes to the core first, and its owner check tells the owner once",
+			control: "a work point that tells the owner itself, early, twice, or not at all",
+			start:   open,
+			steps: []tableStep{
+				{PointEvent(workPoint-1, task, PointWork), open, nil},
+				{OwnerCheckEvent(workPoint-1, task), open, nil},
+				{PointEvent(workPoint, task, PointWork), Table{Entries: []Entry{due}, Highest: hi, LastEffect: 4},
+					[]TableEffect{{ID: 4, Kind: AtWorkPoint, Ref: task}}},
+				{PointEvent(workPoint+5, task, PointWork), Table{Entries: []Entry{due}, Highest: hi, LastEffect: 4}, nil},
+				{OwnerCheckEvent(workPoint+5, task), Table{Entries: []Entry{told}, Highest: hi, LastEffect: 5},
+					[]TableEffect{{ID: 5, Kind: OwnerNotice, Ref: task, To: architect}}},
+				{OwnerCheckEvent(workPoint+6, task), Table{Entries: []Entry{told}, Highest: hi, LastEffect: 5}, nil},
+			},
+		},
+		{
+			name:    "an entry its core closes at the work point leaves its owner untold",
+			control: "an owner check that tells the owner of an entry that ended",
+			start:   open,
+			steps: []tableStep{
+				{PointEvent(workPoint, task, PointWork), Table{Entries: []Entry{due}, Highest: hi, LastEffect: 4},
+					[]TableEffect{{ID: 4, Kind: AtWorkPoint, Ref: task}}},
+				{closing(workPoint, task, "woke"), Table{Highest: hi, LastEffect: 4}, nil},
+				{OwnerCheckEvent(workPoint, task), Table{Highest: hi, LastEffect: 4}, nil},
+			},
+		},
+		{
+			name:    "the controller point tells the controller once",
+			control: "a controller point that tells nobody or tells twice",
+			start:   open,
+			steps: []tableStep{
+				{PointEvent(controllerPoint+20_000, task, PointController),
+					Table{Entries: []Entry{with(entryAt(task), func(e *Entry) { e.ControllerTold = true })}, Highest: hi, LastEffect: 4},
+					[]TableEffect{{ID: 4, Kind: ControllerNotice, Ref: task}}},
+				{PointEvent(controllerPoint+30_000, task, PointController),
+					Table{Entries: []Entry{with(entryAt(task), func(e *Entry) { e.ControllerTold = true })}, Highest: hi, LastEffect: 4}, nil},
+			},
+		},
+		{
+			name:    "a carried notice ends its entry only once a notice went",
+			control: "a carried notice that ends an entry nobody was told of",
+			start:   open,
+			steps: []tableStep{
+				{NoticeCarriedEvent(2_000, task), open, nil},
+				{PointEvent(workPoint, task, PointWork), Table{Entries: []Entry{due}, Highest: hi, LastEffect: 4},
+					[]TableEffect{{ID: 4, Kind: AtWorkPoint, Ref: task}}},
+				{OwnerCheckEvent(workPoint, task), Table{Entries: []Entry{told}, Highest: hi, LastEffect: 5},
+					[]TableEffect{{ID: 5, Kind: OwnerNotice, Ref: task, To: architect}}},
+				{NoticeCarriedEvent(workPoint+60_000, task), Table{Highest: hi, LastEffect: 5}, nil},
+			},
+		},
+		{
+			name:    "a restart keeps every entry",
+			control: "a restart that drops or changes an entry",
+			start:   open,
+			steps:   []tableStep{{RestartEvent(9_000), open, nil}},
+		},
+		{
+			name:    "a point of an entry that ended does nothing",
+			control: "a point that acts on an entry that ended",
+			start:   ended,
+			steps:   []tableStep{{PointEvent(outagePoint, task, PointOutage), ended, nil}},
+		},
+		outageCase(other),
+		{
+			name:    "the outage item count skips zero when it wraps",
+			control: "an outage item numbered 0, which names none",
+			start:   Table{Entries: open.Entries, Highest: hi, LastOutage: -1, LastEffect: 3},
+			steps: []tableStep{
+				{PointEvent(outagePoint, task, PointOutage),
+					Table{Entries: []Entry{with(entryAt(task), func(e *Entry) { e.Outage = 1 })}, Highest: hi, Outage: 1, LastOutage: 1, LastEffect: 4},
+					[]TableEffect{{ID: 4, Kind: OutageJoin, Ref: task, Item: 1}}},
+			},
+		},
+		untilCase(),
+		{
+			name:    "an open with no bound a core names and no Until is refused and makes no entry",
+			control: "an open of an invalid work limit that makes an entry",
+			start:   open,
+			steps: []tableStep{
+				{OpenEvent(2_000, core.Open{Kind: "wait", Subject: "w1", Episode: 1, Owner: architect}),
+					Table{Entries: open.Entries, Highest: hi, LastEffect: 4},
+					[]TableEffect{{ID: 4, Kind: RefuseOpen, Ref: ID{Kind: "wait", Subject: "w1", Episode: 1}}}},
+				{OpenEvent(3_000, core.Open{Kind: "wait", Subject: "w2", Episode: 1, Owner: architect, WorkLimit: "a bound no core names"}),
+					Table{Entries: open.Entries, Highest: hi, LastEffect: 5},
+					[]TableEffect{{ID: 5, Kind: RefuseOpen, Ref: ID{Kind: "wait", Subject: "w2", Episode: 1}}}},
+			},
+		},
+	}
+}
+
+// outageCase: two entries join outage item 1 at their outage points; the item ends when its last
+// entry ends, and a later outage point opens item 2.
+func outageCase(other ID) tableCase {
+	third := ID{Kind: "notice", Subject: issue, Episode: 9}
+	hs := highest(other, third)
+	one := with(entryAt(task), func(e *Entry) { e.Outage = 1 })
+	two := with(entryAt(other), func(e *Entry) { e.Outage = 1 })
+	return tableCase{
+		name:    "each entry open at its outage point joins the open outage item, which ends when none of it is open",
+		control: "an outage item that ends while an entry of it is open, or an entry that misses its item",
+		start:   Table{Entries: []Entry{entryAt(task), entryAt(other), entryAt(third)}, Highest: hs, LastEffect: 9},
+		steps: []tableStep{
+			{PointEvent(outagePoint, task, PointOutage),
+				Table{Entries: []Entry{one, entryAt(other), entryAt(third)}, Highest: hs, Outage: 1, LastOutage: 1, LastEffect: 10},
+				[]TableEffect{{ID: 10, Kind: OutageJoin, Ref: task, Item: 1}}},
+			{PointEvent(outagePoint+1, other, PointOutage),
+				Table{Entries: []Entry{one, two, entryAt(third)}, Highest: hs, Outage: 1, LastOutage: 1, LastEffect: 11},
+				[]TableEffect{{ID: 11, Kind: OutageJoin, Ref: other, Item: 1}}},
+			{closing(outagePoint+2, task, "delivered"),
+				Table{Entries: []Entry{two, entryAt(third)}, Highest: hs, Outage: 1, LastOutage: 1, LastEffect: 11}, nil},
+			{mooting(outagePoint+3, other, core.TaskStopped),
+				Table{Entries: []Entry{entryAt(third)}, Highest: hs, LastOutage: 1, LastEffect: 12},
+				[]TableEffect{{ID: 12, Kind: OutageEnd, Item: 1}}},
+			{PointEvent(outagePoint+4, third, PointOutage),
+				Table{Entries: []Entry{with(entryAt(third), func(e *Entry) { e.Outage = 2 })}, Highest: hs, Outage: 2, LastOutage: 2, LastEffect: 13},
+				[]TableEffect{{ID: 13, Kind: OutageJoin, Ref: third, Item: 2}}},
+		},
+	}
+}
+
+// untilCase: a declared wait names the time its work limit ends; its work point is that time, and
+// its other points count from it as from any work point.
+func untilCase() tableCase {
+	wait := ID{Kind: "wait", Subject: "w1", Episode: 1}
+	const until core.Time = 50_000
+	return tableCase{
+		name:    "an open with Until has its work point at Until, whatever its bound",
+		control: "an open that reads its bound's limit while it names Until",
+		steps: []tableStep{
+			{OpenEvent(opened, core.Open{Kind: wait.Kind, Subject: wait.Subject, Episode: wait.Episode, Owner: architect, WorkLimit: core.DeliverBound, Until: until}),
+				Table{Entries: []Entry{{
+					ID: wait, Owner: architect, Created: opened,
+					WorkPoint: until, ControllerPoint: until + 3_770_000 - 1_890_000, OutagePoint: until + 3_770_000 - 10_000, Deadline: until + 3_770_000,
+				}}, Highest: highest(wait), LastEffect: 3},
+				[]TableEffect{
+					{ID: 1, Kind: AskPoint, Ref: wait, Point: PointWork, At: until},
+					{ID: 2, Kind: AskPoint, Ref: wait, Point: PointController, At: until + 3_770_000 - 1_890_000},
+					{ID: 3, Kind: AskPoint, Ref: wait, Point: PointOutage, At: until + 3_770_000 - 10_000},
+				}},
+		},
+	}
+}
+
+func TestEachBoundNamesItsWorkLimit(t *testing.T) {
+	t.Parallel()
+	l := Limits{Runner: 1, Turn: 2, Start: 3, WorkStart: 40, WorkDeliver: 50, WorkNotice: 60}
+	for _, c := range []struct {
+		bound core.Bound
+		want  core.Time
+		named bool
+	}{
+		{core.StartBound, 40, true},
+		{core.DeliverBound, 50, true},
+		{core.NoticeBound, 60, true},
+		{"", 0, false},
+		{"a bound no core names", 0, false},
+	} {
+		if got, named := l.Work(c.bound); got != c.want || named != c.named {
+			t.Errorf("Work(%q) = %d, %t, want %d, %t", c.bound, got, named, c.want, c.named)
+		}
+	}
+}
+
+// R7: with r 10 s, n 1 min and s 1 h, the escalation budget P = s + 2n + 5r is 1 h 2 min 50 s.
+func TestTheDefaultBudgetIsOneHourTwoMinutesFiftySeconds(t *testing.T) {
+	t.Parallel()
+	if got, want := DefaultLimits().Budget(), core.Time((3600+2*60+50)*1000); got != want {
+		t.Errorf("Budget() = %d ms, want %d ms", got, want)
+	}
+}
+
+func cloneTable(t Table) Table {
+	t.Entries = slices.Clone(t.Entries)
+	t.Highest = slices.Clone(t.Highest)
+	return t
+}
+
+func encoded(v any) string {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err.Error()
+	}
+	return string(b)
+}
