@@ -136,13 +136,11 @@ type retroLive struct {
 	tree, r2, r3, r4 string
 	root             *retroAgent
 	// seq is the Dispatch sequence the next envelope the driver publishes carries; number is the
-	// next pull request number; issues numbers the issues the steps make; reviews numbers the
-	// reviews the driver submits.
-	mu      sync.Mutex
-	seq     int64
-	number  int
-	issues  int
-	reviews int
+	// next pull request number; issues numbers the issues the steps make.
+	mu     sync.Mutex
+	seq    int64
+	number int
+	issues int
 	// agents is the process of each claim the driver plays now, and registrations counts every
 	// process it has played, so a mark says which came after it.
 	agents        map[claim.Token]*retroAgent
@@ -1745,8 +1743,10 @@ func (r *retroLive) walkTo(key string, to phase.Phase) {
 		}},
 		{phase.Reviewing, phase.Accepting, func() {
 			reviewer := r.registerTask(key, tree, claim.RoleReviewer)
+			if submitted := r.d.submitReview(api.ReviewSubmitRequest{GrantID: reviewer.grant(), Event: record.ReviewApprove, Body: "Approved."}); submitted.Head != stepRecordsHead {
+				r.fail("the daemon posted %s's reviewer's approval at %s, want %s", key, submitted.Head, stepRecordsHead)
+			}
 			reviewer.endTurn()
-			r.publishReviewBy(r.pullRequestOf(key), reviewAppLogin, legionFooter(reviewer.session, stepRecordsHead))
 		}},
 		{phase.Accepting, phase.Retro, func() { r.signOff(key) }},
 	} {
@@ -1823,25 +1823,6 @@ func (r *retroLive) pullRequestOf(key string) int {
 	}
 	r.fail("GitHub holds no pull request on %s", claim.IssueBranch(key))
 	return 0
-}
-
-// publishReviewBy is author approving pull request number at stepRecordsHead, the body naming the
-// review's round and ending with footer, as Envoy relays GitHub's review.
-func (r *retroLive) publishReviewBy(number int, author, footer string) {
-	r.t.Helper()
-	r.mu.Lock()
-	r.reviews++
-	round := r.reviews
-	r.mu.Unlock()
-	payload, err := json.Marshal(map[string]string{
-		"action": "submitted", "kind": "review", "repo": liveRepo, "number": strconv.Itoa(number), "state": "approved",
-		"commit_id": stepRecordsHead, "head_sha": stepRecordsHead, "author": author, "body": "round " + strconv.Itoa(round) + footer,
-		"review_id": strconv.Itoa(number*10 + round), "submitted_at": time.Now().UTC().Format(time.RFC3339),
-	})
-	if err != nil {
-		r.fail("encode the review: %v", err)
-	}
-	r.publish(fmt.Sprintf("%s.pr.%d.review", r.githubSubjectPrefix(), number), "github", fmt.Sprintf("review-%d-%d", number, round), string(payload))
 }
 
 // signOff is the test root's architect answering in a turn of its own and signing off issue, a

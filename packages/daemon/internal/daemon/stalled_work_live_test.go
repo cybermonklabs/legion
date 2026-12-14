@@ -4,19 +4,18 @@
 //
 // Part one (TestTheArchitectIsToldOfStalledWorkFromTheCapLive) feeds one issue scripted review
 // events through a whole daemon from the head, in a scratch project with review_round_cap at
-// its default: five requests for changes by the review App, the third of
+// its default: five requests for changes by the reviewer, the third of
 // them ending a conflict round between the second counted round and the third, and reads the
 // notices the daemon sends the architect after each round. It runs on conflict_live_test.go's
 // harness (liveIssueProof grown for a conflict): the whole daemon through its HTTP routes, worker
 // stream and GitHub envelopes, each role a registered session the driver plays (liveClaimant)
-// that writes its handoff record and
-// completes through the completion route as a pane's `legion` tool does, GitHub's REST the
-// harness's stand-in (liveGitHub), and Envoy's listener the package's stand-in, which records
-// every message the daemon publishes to the architect's role topic. No workflow transition is
-// called directly, and no model takes part: what the part reads is the daemon's alone. Each round
-// is the implementer's completion at its head, the tester's pass, the reviewer's technical
-// completion and then the review App's request for changes at that head, with the Legion footer
-// naming the reviewer's session, as Envoy relays GitHub's review. Each round after the first moves
+// that completes through the completion route with its report as a pane's `legion` tool does,
+// GitHub's REST the harness's stand-in (liveGitHub), and Envoy's listener the package's stand-in,
+// which records every message the daemon publishes to the architect's role topic. No workflow
+// transition is called directly, and no model takes part: what the part reads is the daemon's
+// alone. Each round is the implementer's completion at its head, the tester's pass, the reviewer's
+// technical completion and then the reviewer's request for changes at that head, submitted through
+// the daemon's review submission route, which posts it as the review App and records it. Each round after the first moves
 // the head, so the daemon starts the reviewer's process again at that head, on its session, before
 // it sends the review task (supervise's ReviewHeadMoved), and the driver registers that launch as
 // the reviewer's pane does (reviewerAgain). The conflict round is the same,
@@ -66,8 +65,6 @@ const stalledSkill = "legion-stalled-work"
 type stalledRounds struct {
 	conflictLive
 	imp, tester, reviewer, architect *liveClaimant
-	// seq numbers the review App's reviews.
-	seq int64
 	// told is every pr-blocked notice the architect took, each with the round it came after.
 	told []stalledNotice
 	// failedAt is the assertion the running step failed at (fail), which step prints.
@@ -155,7 +152,8 @@ func TestTheArchitectIsToldOfStalledWorkFromTheCapLive(t *testing.T) {
 
 // round drives one review round at head: the implementer's completion there (after its push of
 // head, from the round before's head, but in the first round), the tester's pass, the reviewer's
-// technical completion and the review App's request for changes. In a conflict round GitHub answers
+// technical completion and its request for changes, which the daemon posts and records. In a
+// conflict round GitHub answers
 // head conflicting before the reviewer completes, and the reviewer's completion then has the daemon
 // ask the implementer to merge forward. It then reads the pr-blocked notices the architect took
 // since the round began: one, naming the stalled-work skill and the counted and conflict rounds,
@@ -171,9 +169,10 @@ func (r *stalledRounds) round(counted int, head string, conflict bool, wantCount
 	r.review(head, conflict)
 	r.published(r.key)
 	r.heard, r.refused = r.heardOn(r.key), r.refusalsOn(r.key)
-	reviewID := r.seq + 1
-	r.seq++
-	r.publishReviewAs(r.number, "changes_requested", head, legionFooter(r.reviewer.session, head), r.seq, reviewID)
+	if submitted := r.d.submitReview(api.ReviewSubmitRequest{GrantID: r.reviewer.grant(), Event: record.ReviewRequestChanges,
+		Body: "Changes needed at " + head + "."}); submitted.Head != head {
+		t.Fatalf("the daemon posted the reviewer's request for changes at %s, want %s", submitted.Head, head)
+	}
 	r.waitFor("the request for changes moving "+r.key+" to implementing", func(got api.Issue) bool { return got.Phase == phase.Implementing })
 	r.published(r.key)
 	if conflict {

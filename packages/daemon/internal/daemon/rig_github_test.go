@@ -278,7 +278,6 @@ type rigGitHubPull struct {
 	mergedAt           time.Time
 	before             string
 	conflicting        bool
-	rigReview          *githubReview
 }
 
 func (p rigGitHubPull) url() string {
@@ -307,7 +306,7 @@ func (p rigGitHubPull) answer(title string, labels []any) map[string]any {
 }
 
 // synchronizeRigPull updates the pull and the refs before publishing the webhook.
-func (g *doneByChecksGitHub) synchronizeRigPull(number int, push rigDaemonPush, mergeable bool, reviewer string, reviewID int64) {
+func (g *doneByChecksGitHub) synchronizeRigPull(number int, push rigDaemonPush, mergeable bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	pull := g.pulls[number]
@@ -319,13 +318,6 @@ func (g *doneByChecksGitHub) synchronizeRigPull(number int, push rigDaemonPush, 
 		g.refs[pull.base] = push.Main
 	}
 	g.parents[push.Head] = push.Parents
-	pull.rigReview = nil
-	if mergeable && reviewer != "" {
-		review := &githubReview{ID: reviewID, State: "APPROVED", CommitID: push.Head,
-			SubmittedAt: pull.updatedAt, Body: "Approved the merge forward." + legionFooter(reviewer, push.Head)}
-		review.User.Login = reviewAppLogin
-		pull.rigReview = review
-	}
 }
 
 // publishRigPull publishes the stand-in's pull request observation under envelope ID event.

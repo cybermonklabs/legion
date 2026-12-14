@@ -449,7 +449,10 @@ func testRigMoments(t *testing.T) {
 			}
 			r.wantMomentDelivery(pane, file, tc.at)
 			if file.Moment == "reviewing" {
-				r.relayMomentReview(rigPaneReview{Pull: r.number, Event: "REQUEST_CHANGES", Head: r.world.head}, pane.session)
+				if submitted := r.d.submitReview(api.ReviewSubmitRequest{GrantID: pane.grant(), Event: record.ReviewRequestChanges,
+					Body: "Changes needed."}); submitted.Head != r.world.head {
+					t.Fatalf("the daemon posted the reviewer's request for changes at %s, want %s", submitted.Head, r.world.head)
+				}
 				if status, body := r.complete(pane, api.HandoffCompleteRequest{
 					Summary: "reviewed the changes", Commit: r.world.head, Report: r.report(pane.session, "review"),
 				}); status != http.StatusOK {
@@ -556,43 +559,6 @@ func (r *rigDaemon) wantChildCommentAfterMove(issue string) {
 		}
 		return found
 	})
-}
-
-// rigPaneReview is the successful review observation written by gh-standin.ts for either
-// gh pr review or the REST create-review endpoint.
-type rigPaneReview struct {
-	Pull  int    `json:"pull"`
-	Event string `json:"event"`
-	Body  string `json:"body"`
-	Head  string `json:"head"`
-}
-
-func (r *rigDaemon) relayMomentReview(review rigPaneReview, session string) {
-	r.t.Helper()
-	if review.Pull != r.number || review.Head == "" {
-		return
-	}
-	var state string
-	switch review.Event {
-	case "REQUEST_CHANGES":
-		state = "CHANGES_REQUESTED"
-	case "APPROVE":
-		state = "APPROVED"
-	default:
-		return
-	}
-	// The pane's gh wrapper is the fixture, not the production gh wrapper that adds a
-	// Legion footer. The workflow identifies its own reviewer by App login and this session.
-	body := review.Body + legionFooter(session, review.Head)
-	r.standIn.mu.Lock()
-	github := &githubReview{ID: int64(review.Pull*10 + r.reviews + 1), State: state, CommitID: review.Head,
-		Body: body, SubmittedAt: time.Now().UTC()}
-	github.User.Login = reviewAppLogin
-	r.standIn.pulls[review.Pull].rigReview = github
-	r.standIn.mu.Unlock()
-	event := r.publishReviewBy(review.Pull, review.Head, state, reviewAppLogin, "\n\n"+body)
-	r.awaitProcessed("github", event)
-	r.t.Logf("GitHub recorded %s of #%d at %s as %s, envelope %s", state, review.Pull, review.Head, reviewAppLogin, event)
 }
 
 func (r *rigDaemon) wantMomentDelivery(pane *stepClaimant, file rigWorldFile, at phase.Phase) {
