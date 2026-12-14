@@ -76,7 +76,7 @@ import { type DocumentJSON, type DocumentMarkJSON, documentFromJSON } from "../s
 import { withoutLeafMarks } from "../src/editor/schema/leaf-marks";
 import { BLOCK_ID_ATTR, createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless";
 import { markdownWriterOptions } from "../src/markdown-writer-options";
-import { type MarksEditor, typeText, withMarksEditor } from "./marks-editor";
+import { typeText, withMarksEditor } from "./marks-editor";
 
 /** The phrasing content of a paragraph, as `toMarkdown` takes it. */
 type PhrasingContent = Extract<
@@ -1665,29 +1665,12 @@ const grid: readonly GridRow[] = gridValues.flatMap((value) => {
 const GRID_CHUNK = 500;
 
 describe("Go's grid", () => {
-  // One engine and one live editor write every row; the editor stays open from the first test of
-  // the grid to the last.
+  // One engine writes every row, and each chunk opens a live editor of its own: an editor's state
+  // grows with every document it loads, and one editor loading the whole grid wrote each later
+  // chunk slower, 0.8 s for the first 500 rows and 4 to 5 s for each of the last 8,000.
   let engine: HeadlessProofEditor;
-  let live: MarksEditor["handle"];
-  const held = Promise.withResolvers<void>();
-  let closed: Promise<void> = Promise.resolve();
   beforeAll(async () => {
     engine = await createHeadlessProof();
-    const opened = Promise.withResolvers<void>();
-    closed = withMarksEditor(
-      "",
-      ({ handle }) => {
-        live = handle;
-        opened.resolve();
-        return held.promise;
-      },
-      { proofMarks: false }
-    );
-    await Promise.race([opened.promise, closed]);
-  });
-  afterAll(async () => {
-    held.resolve();
-    await closed;
   });
 
   test("holds every row Go's test writes", () => {
@@ -1696,54 +1679,60 @@ describe("Go's grid", () => {
 
   for (let start = 0; start < grid.length; start += GRID_CHUNK) {
     const rows = grid.slice(start, start + GRID_CHUNK);
-    test(`both writers write rows ${start + 1} to ${start + rows.length} as Go's test says, and the engine reads that back`, () => {
+    test(`both writers write rows ${start + 1} to ${start + rows.length} as Go's test says, and the engine reads that back`, async () => {
       const mismatches: string[] = [];
-      for (const row of rows) {
-        // Go writes a bullet list's marker `-`, remark `*`.
-        const written = row.bulleted ? `*${row.editor.slice(1)}` : row.editor;
-        const tree = documentFromJSON(engine.schema, row.tree);
-        live.setDocumentJSON(row.tree);
-        for (const [writer, markdown] of [
-          ["the headless engine", engine.serializeMarkdown(tree)],
-          ["the live editor", live.getMarkdown()],
-        ] as const) {
-          if (markdown !== written) {
-            mismatches.push(
-              `${row.name}: ${writer} writes ${JSON.stringify(markdown)}, want ${JSON.stringify(written)}`
-            );
-          }
-          if (row.fixedPoint) {
-            const reread = engine.parseMarkdown(markdown);
-            let again: string;
-            if (writer === "the headless engine") {
-              again = engine.serializeMarkdown(reread);
-            } else {
-              live.setDocumentJSON(reread.toJSON() as DocumentJSON);
-              again = live.getMarkdown();
-              live.setDocumentJSON(row.tree);
+      await withMarksEditor(
+        "",
+        ({ handle: live }) => {
+          for (const row of rows) {
+            // Go writes a bullet list's marker `-`, remark `*`.
+            const written = row.bulleted ? `*${row.editor.slice(1)}` : row.editor;
+            const tree = documentFromJSON(engine.schema, row.tree);
+            live.setDocumentJSON(row.tree);
+            for (const [writer, markdown] of [
+              ["the headless engine", engine.serializeMarkdown(tree)],
+              ["the live editor", live.getMarkdown()],
+            ] as const) {
+              if (markdown !== written) {
+                mismatches.push(
+                  `${row.name}: ${writer} writes ${JSON.stringify(markdown)}, want ${JSON.stringify(written)}`
+                );
+              }
+              if (row.fixedPoint) {
+                const reread = engine.parseMarkdown(markdown);
+                let again: string;
+                if (writer === "the headless engine") {
+                  again = engine.serializeMarkdown(reread);
+                } else {
+                  live.setDocumentJSON(reread.toJSON() as DocumentJSON);
+                  again = live.getMarkdown();
+                  live.setDocumentJSON(row.tree);
+                }
+                if (again !== markdown) {
+                  mismatches.push(
+                    `${row.name}: ${writer}'s second output is ${JSON.stringify(again)}, first ${JSON.stringify(markdown)}`
+                  );
+                }
+              }
             }
-            if (again !== markdown) {
-              mismatches.push(
-                `${row.name}: ${writer}'s second output is ${JSON.stringify(again)}, first ${JSON.stringify(markdown)}`
-              );
+            // Go's writing, and this package's writers' where it is otherwise: none of a value no
+            // text holds, which no reader reads back.
+            const readings: (readonly [markdown: string, want: DocumentJSON])[] = [];
+            if (!row.asHeld) readings.push([row.markdown, row.read]);
+            if (!row.asHeld && row.editor !== row.markdown) readings.push([written, row.editorRead]);
+            for (const [markdown, want] of readings) {
+              const read = withoutBlockIds(engine.parseMarkdown(markdown).toJSON() as DocumentJSON);
+              const wanted = documentFromJSON(engine.schema, want).toJSON() as DocumentJSON;
+              if (!Bun.deepEquals(read, withoutBlockIds(wanted))) {
+                mismatches.push(
+                  `${row.name}: the engine reads ${JSON.stringify(markdown)} as ${JSON.stringify(read)}`
+                );
+              }
             }
           }
-        }
-        // Go's writing, and this package's writers' where it is otherwise: none of a value no text
-        // holds, which no reader reads back.
-        const readings: (readonly [markdown: string, want: DocumentJSON])[] = [];
-        if (!row.asHeld) readings.push([row.markdown, row.read]);
-        if (!row.asHeld && row.editor !== row.markdown) readings.push([written, row.editorRead]);
-        for (const [markdown, want] of readings) {
-          const read = withoutBlockIds(engine.parseMarkdown(markdown).toJSON() as DocumentJSON);
-          const wanted = documentFromJSON(engine.schema, want).toJSON() as DocumentJSON;
-          if (!Bun.deepEquals(read, withoutBlockIds(wanted))) {
-            mismatches.push(
-              `${row.name}: the engine reads ${JSON.stringify(markdown)} as ${JSON.stringify(read)}`
-            );
-          }
-        }
-      }
+        },
+        { proofMarks: false }
+      );
       expect(mismatches).toEqual([]);
     });
   }

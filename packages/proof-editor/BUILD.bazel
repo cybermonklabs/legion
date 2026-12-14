@@ -6,9 +6,12 @@ load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 # biome.json; tests/check-copies.test.ts copies biome.json and .gitignore into the trees it checks;
 # tests/patched-dependencies.test.ts reads the root manifest and bun.lock (//:bun_install_inputs,
 # which every target with the install holds); tests/entries.test.ts draws the dashboard's
-# display-tree fixture.
+# display-tree fixture. One process runs all 101 files: about 160 s on 24 cores here, and more than
+# Bazel's 300 s default on a test-arm64 leg, so it takes the long budget, inside the 17 minutes main
+# gave the job that ran it (dispatch-ui).
 bun_test(
     name = "bun_test",
+    timeout = "long",
     srcs = glob(["**/*.test.ts"]),
     data = glob(
         ["**"],
