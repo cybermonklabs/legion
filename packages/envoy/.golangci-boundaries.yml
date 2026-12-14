@@ -194,7 +194,6 @@ linters:
           files:
             - '**/packages/envoy/cmd/dispatch/**.go'
             - '**/packages/envoy/cmd/dispatch-seed/**.go'
-            - '**/packages/envoy/internal/dispatch/app/**.go'
             - '**/packages/envoy/internal/dispatch/api/apitest/**.go'
             - '**/packages/envoy/internal/dispatch/cmd/seed-issue-shape/**.go'
             - '!$test'
@@ -2164,7 +2163,6 @@ linters:
             - '**/packages/envoy/internal/dispatch/api/broadcasts.go'
             - '**/packages/envoy/cmd/dispatch/**.go'
             - '**/packages/envoy/cmd/dispatch-seed/**.go'
-            - '**/packages/envoy/internal/dispatch/app/**.go'
             - '**/packages/envoy/internal/dispatch/api/apitest/**.go'
             - '**/packages/envoy/internal/dispatch/cmd/seed-issue-shape/**.go'
             - '**/packages/envoy/internal/dispatch/architecture/**.go'
@@ -2314,7 +2312,6 @@ linters:
             - '**/packages/envoy/internal/dispatch/api/broadcasts.go'
             - '**/packages/envoy/cmd/dispatch/**.go'
             - '**/packages/envoy/cmd/dispatch-seed/**.go'
-            - '**/packages/envoy/internal/dispatch/app/**.go'
             - '**/packages/envoy/internal/dispatch/api/apitest/**.go'
             - '**/packages/envoy/internal/dispatch/cmd/seed-issue-shape/**.go'
             - '**/packages/envoy/internal/dispatch/architecture/**.go'
