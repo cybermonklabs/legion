@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -59,16 +60,31 @@ type VersionSource struct {
 }
 
 // QueueVersionSource queues the source's insert on b, so it commits with the version insert queued
-// before it on the same batch, in queued and in immediate mode alike.
-func QueueVersionSource(b *WriteBatch, src VersionSource) {
-	b.Queue("record the version's source", `
+// before it on the same batch, in queued and in immediate mode alike. inserted, unless nil, is
+// handed the insert's own time once it has run, which the statement reads on the server: from its
+// start to its row and index entries written, before its end-of-statement and commit-time checks.
+// The client cannot time it, since a batch's results are read only once all of its statements
+// have run (WriteBatch).
+func QueueVersionSource(b *WriteBatch, src VersionSource, inserted func(took time.Duration)) {
+	queued := b.Queue("record the version's source", `
 		insert into artifact_version_sources (artifact_id, version_number, markdown_sha256, codec_revision,
 			source_bytes, content_digest, content_revision_p, content_revision_s, basis, recording_build,
 			original_upload_bytes, qualification_evidence)
-		values ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+		values ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		returning (extract(epoch from clock_timestamp() - statement_timestamp()) * 1000000)::bigint`,
 		src.ArtifactID, src.VersionNumber, src.MarkdownSHA256[:], src.CodecRevision, src.SourceBytes,
 		src.ContentDigest[:], src.ContentRevisionP, src.ContentRevisionS, string(src.Basis), src.RecordingBuild,
 		src.OriginalUploadBytes, src.QualificationEvidence)
+	queued.QueryRow(func(row pgx.Row) error {
+		var micros int64
+		if err := row.Scan(&micros); err != nil {
+			return err
+		}
+		if inserted != nil {
+			inserted(time.Duration(micros) * time.Microsecond)
+		}
+		return nil
+	})
 }
 
 // ReadVersionSource reads the source of version of artifactID: false means no row; a malformed row

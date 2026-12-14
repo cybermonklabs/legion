@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -21,6 +22,9 @@ type VersionSourceInput struct {
 	markdownSHA256 [32]byte
 	source         []byte
 	digest         [32]byte
+	// prepareTook is how long preparing the input took, which the version write's capture line
+	// reports beside the insert's own time (queueVersionInsert).
+	prepareTook time.Duration
 }
 
 // errMissingVersionSource refuses a Markdown version whose writer holds no native input of that
@@ -38,6 +42,7 @@ func prepareVersionSource(tree *pmdoc.Node, markdown string) (VersionSourceInput
 	if tree == nil {
 		return VersionSourceInput{}, fmt.Errorf("%w: its writer holds no tree", errMissingVersionSource)
 	}
+	started := time.Now()
 	source, err := pmdoc.EncodeSource(tree)
 	if err != nil {
 		return VersionSourceInput{}, fmt.Errorf("encode the version's source: %w", err)
@@ -51,6 +56,7 @@ func prepareVersionSource(tree *pmdoc.Node, markdown string) (VersionSourceInput
 		markdownSHA256: sha256.Sum256([]byte(markdown)),
 		source:         source,
 		digest:         digest,
+		prepareTook:    time.Since(started),
 	}, nil
 }
 

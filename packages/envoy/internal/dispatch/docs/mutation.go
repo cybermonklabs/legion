@@ -3362,7 +3362,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 
 	// What the version's markdown was rendered from, so a text read of a document still standing
 	// there serves it rather than rendering the document again (storedText).
-	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, spec.authors, spec.named, spec.summary, spec.docUpdateVersion, renderStampOf(s.logger, artifactID, tree), source, s.recordingBuild())
+	version, err := queueVersionInsert(ctx, tx, s, artifactID, markdown, spec.authors, spec.named, spec.summary, spec.docUpdateVersion, renderStampOf(s.logger, artifactID, tree), source)
 	if err != nil {
 		return versionWriteResult{}, err
 	}
@@ -3436,12 +3436,13 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 // rather than from a table that holds the row only once the write phase has run (latestVersion,
 // PendingVersionMarkdown).
 //
-// source is the producer's input, bound here to the number the version takes and recorded by
+// source is the producer's input, bound here to the number the version takes and recorded by s's
 // build, and its insert follows the version's in the same step: queued, both run in the write
 // phase, and written at once (a ledger with no writer, joinAtOnce), both are in the transaction
 // before this returns, so its later statements read both. A version given no source of its own
-// markdown is refused before it takes a number.
-func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown string, authors []model.Actor, named bool, summary *string, docUpdateVersion *int64, stamp RenderStamp, source VersionSourceInput, build string) (model.Version, error) {
+// markdown is refused before it takes a number. Once the source's insert has run, s logs the
+// capture's timing line (logCaptureTiming).
+func queueVersionInsert(ctx context.Context, tx pgx.Tx, s *Service, artifactID, markdown string, authors []model.Actor, named bool, summary *string, docUpdateVersion *int64, stamp RenderStamp, source VersionSourceInput) (model.Version, error) {
 	if err := source.holds(artifactID, markdown); err != nil {
 		return model.Version{}, err
 	}
@@ -3455,8 +3456,9 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 	} else if cursor, err = transactionHead(ctx, tx, artifactID); err != nil {
 		return model.Version{}, err
 	}
-	bound := source.bind(artifactID, number, build)
-	version, insert, err := versionInsert(artifactID, markdown, authors, number, createdAt, named, summary, cursor, stamp, bound)
+	bound := source.bind(artifactID, number, s.recordingBuild())
+	inserted := func(took time.Duration) { s.logCaptureTiming(artifactID, number, source.prepareTook, took) }
+	version, insert, err := versionInsert(artifactID, markdown, authors, number, createdAt, named, summary, cursor, stamp, bound, inserted)
 	if err != nil {
 		return model.Version{}, err
 	}
@@ -3469,13 +3471,24 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 	return version, nil
 }
 
+// captureTimingMessage is the fixed message of the line each version write logs once its source
+// is inserted: the artifact and version number, with prepare_us and insert_us, the microseconds the
+// source took to prepare (prepareVersionSource) and to insert (store.QueueVersionSource). It holds
+// no document text. A run that compares builds sums these lines to set the capture's cost apart.
+const captureTimingMessage = "dispatch: a version write captured its source"
+
+func (s *Service) logCaptureTiming(artifactID string, number int, prepareTook, insertTook time.Duration) {
+	s.log().Info(captureTimingMessage, "artifact_id", artifactID, "version", number,
+		"prepare_us", prepareTook.Microseconds(), "insert_us", insertTook.Microseconds())
+}
+
 // versionInsert is a document version's row as its insert leaves it - its size is its markdown's
 // (model.VersionSize), its authors what they decode to - and the step that inserts it and then its
 // source. stamp is what the markdown was rendered from, stored with the head this insert meets, so
 // a text read of a document still standing there serves the stored markdown rather than rendering
 // the document again (storedText): the head and the transaction standing at it are read in the
 // insert itself, which the write phase runs after the appends this transaction queued before it.
-func versionInsert(artifactID, markdown string, authors []model.Actor, number int, createdAt time.Time, named bool, summary *string, docUpdateVersion int64, stamp RenderStamp, source store.VersionSource) (model.Version, WriteStep, error) {
+func versionInsert(artifactID, markdown string, authors []model.Actor, number int, createdAt time.Time, named bool, summary *string, docUpdateVersion int64, stamp RenderStamp, source store.VersionSource, sourceInserted func(time.Duration)) (model.Version, WriteStep, error) {
 	encodedAuthors, err := json.Marshal(authors)
 	if err != nil {
 		return model.Version{}, nil, fmt.Errorf("encode document version authors: %w", err)
@@ -3490,7 +3503,7 @@ func versionInsert(artifactID, markdown string, authors []model.Actor, number in
 			insert into artifact_versions (artifact_id, number, markdown, authors, named, summary, doc_update_version, created_at, `+RenderStampColumns+`)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, `+RenderStampValues+`, $9, $10)
 		`, artifactID, number, markdown, encodedAuthors, named, summary, docUpdateVersion, createdAt, stamp.Token, stamp.Renderer)
-		store.QueueVersionSource(b, source)
+		store.QueueVersionSource(b, source, sourceInserted)
 		return nil
 	}, nil
 }

@@ -31,7 +31,7 @@ func seedSourcedVersion(t *testing.T, store *Store, document string, number int,
 		b.Queue("seed the version", `
 			insert into artifact_versions (artifact_id, number, markdown, doc_update_version) values ($1::uuid, $2, $3, $4)
 		`, document, number, markdown, cursor)
-		QueueVersionSource(b, versionSourceOf(document, number, markdown))
+		QueueVersionSource(b, versionSourceOf(document, number, markdown), nil)
 	}); err != nil {
 		t.Fatalf("seed version %d of %s with its source: %v", number, document, err)
 	}
@@ -44,7 +44,7 @@ func recordRecoveredSource(t *testing.T, store *Store, document string, number i
 	src := versionSourceOf(document, number, markdown)
 	src.Basis = SourceAuthDirectCut
 	src.QualificationEvidence = json.RawMessage(`{"route":"auth_direct_cut","cursor":4}`)
-	if _, err := sendInOneTransaction(t, context.Background(), store, func(b *WriteBatch) { QueueVersionSource(b, src) }); err != nil {
+	if _, err := sendInOneTransaction(t, context.Background(), store, func(b *WriteBatch) { QueueVersionSource(b, src, nil) }); err != nil {
 		t.Fatalf("record the recovered source of version %d of %s: %v", number, document, err)
 	}
 }

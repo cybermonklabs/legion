@@ -89,7 +89,7 @@ func TestAVersionSourceRoundTripsThroughItsQueueAndItsRead(t *testing.T) {
 	for _, source := range []VersionSource{written, auth, upload} {
 		txid, err := sendInOneTransaction(t, ctx, db, func(b *WriteBatch) {
 			b.Queue("", `insert into artifact_versions (artifact_id, number, markdown) values ($1::uuid, $2, '# v')`, source.ArtifactID, source.VersionNumber)
-			QueueVersionSource(b, source)
+			QueueVersionSource(b, source, nil)
 		})
 		if err != nil {
 			t.Fatalf("write version %d with its %s source: %v", source.VersionNumber, source.Basis, err)
@@ -117,7 +117,7 @@ func TestAVersionSourceRoundTripsThroughItsQueueAndItsRead(t *testing.T) {
 	refused.VersionNumber, refused.Basis = 6, SourceAuthDirectCut
 	if _, err := sendInOneTransaction(t, ctx, db, func(b *WriteBatch) {
 		b.Queue("", `insert into artifact_versions (artifact_id, number, markdown) values ($1::uuid, $2, '# v')`, refused.ArtifactID, refused.VersionNumber)
-		QueueVersionSource(b, refused)
+		QueueVersionSource(b, refused, nil)
 	}); err == nil {
 		t.Fatal("an AUTH source with no evidence was written")
 	}

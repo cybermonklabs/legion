@@ -5,7 +5,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"log/slog"
 	"reflect"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -228,6 +233,144 @@ func TestAVersionWhoseSourceIsRefusedIsNotWritten(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Each version write logs one capture timing line once its source's insert has run, queued or
+// written at once: the version's artifact and number with the microseconds its source took to
+// prepare and to insert, and no other field, so no document text. A settle that writes no version
+// logs none, and neither does a version whose source the database refuses.
+//
+// Control: logging the line where the version is queued, before its source's insert has run, logs
+// one for the refused source; a line that also names the version's Markdown holds a field beyond
+// those four.
+func TestEachVersionWriteLogsOneCaptureTimingLine(t *testing.T) {
+	t.Parallel()
+	logs, logger := testLogger(slog.LevelInfo)
+	service, artifactID := newTestServiceTo(t, logger)
+	service.settle = time.Hour
+	const words = "Timed capture wording"
+	seedServiceText(t, service, artifactID, words+".\n")
+	ctx := context.Background()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+
+	commit := func(atOnce bool, write func(joined context.Context) error) error {
+		tx, err := service.store.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		var joined context.Context
+		var ledger *Ledger
+		if atOnce {
+			joined, ledger = service.joinAtOnce(ctx, tx)
+		} else {
+			joined, ledger = service.Join(ctx, tx)
+		}
+		defer ledger.Discard()
+		if err := write(joined); err != nil {
+			return err
+		}
+		return ledger.Commit(ctx)
+	}
+	requireLines := func(what string, from int, versions ...int) {
+		t.Helper()
+		lines := captureTimingLines(logs.String()[from:])
+		if len(lines) != len(versions) {
+			t.Fatalf("%s logged %d capture timing lines, want %d:\n%s", what, len(lines), len(versions), strings.Join(lines, ""))
+		}
+		for index, line := range lines {
+			fields := logFields(line)
+			keys := make([]string, 0, len(fields))
+			for key := range fields {
+				keys = append(keys, key)
+			}
+			slices.Sort(keys)
+			if want := []string{"artifact_id", "insert_us", "level", "msg", "prepare_us", "time", "version"}; !slices.Equal(keys, want) || strings.Contains(line, words) {
+				t.Fatalf("%s logged %q; want the fields %v alone and no document text", what, line, want)
+			}
+			if fields["artifact_id"] != artifactID || fields["version"] != strconv.Itoa(versions[index]) {
+				t.Fatalf("%s logged %q; want version %d of %s", what, line, versions[index], artifactID)
+			}
+			for _, key := range []string{"prepare_us", "insert_us"} {
+				if micros, err := strconv.ParseInt(fields[key], 10, 64); err != nil || micros < 0 {
+					t.Fatalf("%s logged %s=%q; want a whole number of microseconds", what, key, fields[key])
+				}
+			}
+		}
+	}
+
+	mark := logs.Len()
+	var settled VersionResult
+	if err := commit(true, func(joined context.Context) (err error) {
+		settled, err = service.SettleVersion(joined, artifactID, DecisionStepActor)
+		return err
+	}); err != nil || !settled.Wrote {
+		t.Fatalf("settle a version at once: wrote %t, %v; want a version written", settled.Wrote, err)
+	}
+	requireLines("a version written at once", mark, settled.Version.Number)
+
+	mark = logs.Len()
+	var again VersionResult
+	if err := commit(true, func(joined context.Context) (err error) {
+		again, err = service.SettleVersion(joined, artifactID, DecisionStepActor)
+		return err
+	}); err != nil || again.Wrote {
+		t.Fatalf("settle the unchanged document again: wrote %t, %v; want no version", again.Wrote, err)
+	}
+	requireLines("a settle that wrote no version", mark)
+
+	mark = logs.Len()
+	var named VersionResult
+	if err := commit(false, func(joined context.Context) (err error) {
+		named, err = service.NamedVersion(joined, artifactID, "Timed", alice)
+		return err
+	}); err != nil {
+		t.Fatalf("name a version: %v", err)
+	}
+	requireLines("a queued version", mark, named.Version.Number)
+
+	if _, err := service.store.Pool.Exec(ctx, `
+		create function refuse_version_source() returns trigger language plpgsql
+			as $$ begin raise exception 'the test refuses every version source'; end $$;
+		create trigger refuse_version_source before insert on artifact_version_sources
+			for each row execute function refuse_version_source();
+	`); err != nil {
+		t.Fatalf("install the refusal: %v", err)
+	}
+	mark = logs.Len()
+	if err := commit(false, func(joined context.Context) error {
+		_, err := service.NamedVersion(joined, artifactID, "Refused", alice)
+		return err
+	}); err == nil {
+		t.Fatal("a version whose source the database refuses committed")
+	}
+	requireLines("a version whose source was refused", mark)
+}
+
+// captureTimingLines is the lines of logged that carry the capture timing line's message.
+func captureTimingLines(logged string) []string {
+	var lines []string
+	for line := range strings.Lines(logged) {
+		if strings.Contains(line, `msg="`+captureTimingMessage+`"`) {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+var logField = regexp.MustCompile(`(\w+)=("(?:[^"\\]|\\.)*"|\S*)`)
+
+// logFields is the fields of one line of a text handler, each value unquoted.
+func logFields(line string) map[string]string {
+	fields := map[string]string{}
+	for _, match := range logField.FindAllStringSubmatch(line, -1) {
+		value := match[2]
+		if unquoted, err := strconv.Unquote(value); err == nil {
+			value = unquoted
+		}
+		fields[match[1]] = value
+	}
+	return fields
 }
 
 // A version its caller queues itself (QueueVersion) takes the input its transaction's whole-text

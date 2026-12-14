@@ -623,7 +623,7 @@ func (l *Ledger) QueueVersion(ctx context.Context, artifactID, markdown string, 
 		return model.Version{}, ErrQueueSealed
 	}
 	source := l.takeVersionSource(artifactID)
-	return queueVersionInsert(withLedger(ctx, l), l.writer, artifactID, markdown, authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, markdown), source, l.service.recordingBuild())
+	return queueVersionInsert(withLedger(ctx, l), l.writer, l.service, artifactID, markdown, authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, markdown), source)
 }
 
 // pendingRoom is a document's stored history (doc_updates) as the writes this transaction has
