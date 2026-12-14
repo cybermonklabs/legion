@@ -31,9 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -669,35 +667,19 @@ func (r *doneByChecksRig) publishPull(number int, action string) string {
 	return r.publishPullAs(number, action, fmt.Sprintf("pr-%d-%s", number, action))
 }
 
-// publishPullAs publishes the observation under envelope ID event.
+// publishPullAs publishes the observation under envelope ID event, with the prose the stand-in
+// holds for the pull request, or the rig's title and no body where it holds none.
 func (r *doneByChecksRig) publishPullAs(number int, action, event string) string {
 	r.t.Helper()
 	pull, held := r.standIn.pullRequest(number)
 	if !held {
 		r.t.Fatalf("GitHub holds no pull request #%d to publish %s of", number, action)
 	}
-	if pull.prose == nil {
-		return publishRigPull(&r.liveProof, pull.rigGitHubPull, doneByChecksTitle, action, event)
+	title, body := doneByChecksTitle, ""
+	if pull.prose != nil {
+		title, body = pull.prose.title, pull.prose.body
 	}
-	fields := map[string]string{
-		"action": action, "kind": "pr", "repo": pull.repository, "number": strconv.Itoa(pull.number), "title": pull.prose.title,
-		"url": pull.url(), "body": pull.prose.body, "author": stepRecordsPerson, "head_ref": pull.branch, "head_sha": pull.head,
-		"head_repo": pull.repository, "base_ref": pull.base, "merged": strconv.FormatBool(pull.merged),
-		"updated_at": pull.updatedAt.UTC().Format(time.RFC3339),
-	}
-	if action == "synchronize" && pull.before != "" {
-		fields["before"] = pull.before
-	}
-	if pull.merged {
-		fields["merge_commit_sha"], fields["merged_by"] = pull.merge, stepRecordsPerson
-		fields["merged_at"] = pull.mergedAt.UTC().Format(time.RFC3339)
-	}
-	payload, err := json.Marshal(fields)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	subject := fmt.Sprintf("%s.pr.%d", intake.GitHubRepositoryPrefix(ghrepo.MustParse(pull.repository)), pull.number)
-	return r.publish(subject, "github", event, string(payload))
+	return publishRigPull(&r.liveProof, pull.rigGitHubPull, title, body, action, event)
 }
 
 // record records verdict of doneByChecksCheck at commit (recordCheck).

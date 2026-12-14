@@ -33,8 +33,8 @@ import (
 // closeReadBoard is outboxDispatch answering the reads of an issue's close: its results (and its
 // results at one commit, each commit asked kept in askedAt), its children, and its Verification
 // document's approval and blocks at each version. resultsErr is what the results read answers in
-// place of all that. resultsGate holds the first Dispatch call at the existing gate. onResults
-// runs during that call, after the executor captured its issue snapshot.
+// place of all that. onResults runs at the start of each results read, the read's first Dispatch
+// call, after the executor captured its issue snapshot.
 type closeReadBoard struct {
 	*outboxDispatch
 	mu         sync.Mutex
@@ -46,14 +46,9 @@ type closeReadBoard struct {
 	blocks     map[int][]dispatch.DocumentBlock
 	resultsErr error
 	onResults  func()
-
-	resultsGate *gate
 }
 
 func (d *closeReadBoard) IssueResults(context.Context, string) (dispatch.IssueResults, error) {
-	if d.resultsGate != nil {
-		d.resultsGate.enter()
-	}
 	if d.onResults != nil {
 		d.onResults()
 	}
@@ -400,7 +395,7 @@ func TestACloseReadKeepsItsReadStartGeneration(t *testing.T) {
 			queuedPayload := string(row.Payload)
 			gate := newGate()
 			t.Cleanup(gate.open)
-			board := &closeReadBoard{results: dispatch.IssueResults{Issue: issue.Key}, resultsGate: gate}
+			board := &closeReadBoard{results: dispatch.IssueResults{Issue: issue.Key}, onResults: gate.enter}
 			handler := &outboxFactHandler{}
 			readAt := since.Add(time.Minute)
 			if !tc.inFlight {

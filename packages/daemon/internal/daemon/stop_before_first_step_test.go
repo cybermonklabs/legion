@@ -22,14 +22,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A stop before a next change's first step judges the task against the plan that step would take:
-// the change's own plan or the default steps, never the plan of the run that merged. The change
-// opens through the close judge's transition or through a person's todo on the merged work. An
-// obsolete task is refused without settling anything. A valid task stops at no act, held from
-// admitted, and no worker starts even once an admission slot frees under an open gate. Earlier
-// runs reach verifying through their merges. Generation 3 also keeps an earlier implementer's
-// ready claim and session. The booted daemon's own apply callback exposes the underlying error
-// api.factTaken withholds.
+// A stop before a re-admitted issue's first step judges the task against the plan that step would
+// take. A next change takes only its own plan or the default steps, never the plan of the run that
+// merged; it opens through the close judge's transition or through a person's todo on the merged
+// work. A person's todo on work they confirmed never merged is an ordinary re-admission, which takes
+// its owner's last plan from its start. An obsolete task is refused without settling anything. A
+// valid task stops at no act, held from admitted, and no worker starts even once an admission slot
+// frees under an open gate. Earlier runs reach verifying through their merges, or stand at their
+// merge where none came. Generation 3 also keeps an earlier implementer's ready claim and session.
+// The booted daemon's own apply callback exposes the underlying error api.factTaken withholds.
 func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -38,17 +39,18 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 		task        string
 		stopTask    string
 		refusedTask string
-		nextChange  bool
 		currentPlan bool
 		readyClaim  bool
-		todoChange  bool
+		todo        bool
+		neverMerged bool
 	}{
-		{name: "a next change refuses the last run's task and stops default", generation: 2, task: "document", stopTask: planmodel.DefaultTask, refusedTask: "document", nextChange: true},
-		{name: "a next change stops the task its own plan gives", generation: 2, task: "document", stopTask: "document", refusedTask: "", nextChange: true, currentPlan: true},
-		{name: "a person's todo on merged work opens a next change that refuses the last run's task and stops default", generation: 2, task: "document", stopTask: planmodel.DefaultTask, refusedTask: "document", nextChange: true, todoChange: true},
-		{name: "generation 3 with a ready implementer refuses obsolete a and stops default", generation: 3, task: "a", stopTask: planmodel.DefaultTask, refusedTask: "a", nextChange: true, readyClaim: true},
-		{name: "generation 3 with a ready implementer stops its own registered a", generation: 3, task: "a", stopTask: "a", refusedTask: planmodel.DefaultTask, nextChange: true, currentPlan: true, readyClaim: true},
-		{name: "generation 3 with a ready implementer takes a person's todo on merged work and stops default", generation: 3, task: "a", stopTask: planmodel.DefaultTask, refusedTask: "a", nextChange: true, readyClaim: true, todoChange: true},
+		{name: "a next change refuses the last run's task and stops default", generation: 2, task: "document", stopTask: planmodel.DefaultTask, refusedTask: "document"},
+		{name: "a next change stops the task its own plan gives", generation: 2, task: "document", stopTask: "document", refusedTask: "", currentPlan: true},
+		{name: "a person's todo on merged work opens a next change that refuses the last run's task and stops default", generation: 2, task: "document", stopTask: planmodel.DefaultTask, refusedTask: "document", todo: true},
+		{name: "a person's todo on work confirmed never merged takes the owner's last plan from its start", generation: 2, task: "document", stopTask: "document", refusedTask: planmodel.DefaultTask, todo: true, neverMerged: true},
+		{name: "generation 3 with a ready implementer refuses obsolete a and stops default", generation: 3, task: "a", stopTask: planmodel.DefaultTask, refusedTask: "a", readyClaim: true},
+		{name: "generation 3 with a ready implementer stops its own registered a", generation: 3, task: "a", stopTask: "a", refusedTask: planmodel.DefaultTask, currentPlan: true, readyClaim: true},
+		{name: "generation 3 with a ready implementer takes a person's todo on merged work and stops default", generation: 3, task: "a", stopTask: planmodel.DefaultTask, refusedTask: "a", readyClaim: true, todo: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -87,14 +89,18 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 			readmit := func(generation uint64) {
 				t.Helper()
 				lingerTree(t, pool, records, key)
+				if tc.neverMerged {
+					confirmOutboxNeverMerged(t, pool, key)
+				}
 				applyFact(t, pool, "dispatch", fmt.Sprintf("todo-again:%s:%d", key, generation),
 					intake.DispatchIssue{Key: key, ResolvedRepo: startedAgainRepo, Seq: int64(4 + generation),
 						Type: "issue.updated", Status: "todo", Title: key, Rank: key, HandedOver: true}, engine, admission)
-				if issue := readIssue(t, pool, key); issue.Generation != generation || issue.Phase != phase.Admitted || issue.Hold != nil || !record.OnNextChange(*issue) {
-					t.Fatalf("the request's next change = %+v, want generation %d admitted with no hold and its next change open", issue, generation)
+				if issue := readIssue(t, pool, key); issue.Generation != generation || issue.Phase != phase.Admitted || issue.Hold != nil || record.OnNextChange(*issue) == tc.neverMerged {
+					t.Fatalf("the todo's run = %+v, want generation %d admitted with no hold, its next change open unless the work never merged (%t)", issue, generation, tc.neverMerged)
 				}
 			}
-			mergeRun := func(generation uint64) {
+			// standAtMerge opens the spec gate of generation's run and stands its task at its merge.
+			standAtMerge := func(generation uint64) {
 				t.Helper()
 				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 					return records.PutGate(ctx, tx, openSpecGate(key, int(generation)))
@@ -123,6 +129,10 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 				}); err != nil {
 					t.Fatalf("stand the earlier task at its merge: %v", err)
 				}
+			}
+			mergeRun := func(generation uint64) {
+				t.Helper()
+				standAtMerge(generation)
 				mergingPhase(t, pool, key)
 				seedMergeablePullRequest(t, pool, key)
 				applyFact(t, pool, "api", fmt.Sprintf("old-merge:%s:%d", key, generation),
@@ -154,7 +164,11 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 						t.Fatalf("the intermediate run's slot holders = %v, want only %s before its first step", held, key)
 					}
 				}
-				mergeRun(generation)
+				if tc.neverMerged {
+					standAtMerge(generation)
+				} else {
+					mergeRun(generation)
+				}
 			}
 			// Another root holds the one slot until after the stop, so passes cannot start this
 			// run's first step. A retained ready worker is not a worker started by this run.
@@ -172,13 +186,17 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 				return stored
 			}
 			previous := make(map[uint64]*record.StoredPlan)
+			earlierState := record.TaskDone
+			if tc.neverMerged {
+				earlierState = record.TaskRunning
+			}
 			for generation := uint64(1); generation < tc.generation; generation++ {
 				previous[generation] = readPlan(generation)
-				if stored := previous[generation]; stored == nil || len(stored.Tasks) != 1 || stored.Tasks[0].Task != tc.task || stored.Tasks[0].State != record.TaskDone {
-					t.Fatalf("the merged run's plan at generation %d = %+v, want its %s task done", generation, stored, tc.task)
+				if stored := previous[generation]; stored == nil || len(stored.Tasks) != 1 || stored.Tasks[0].Task != tc.task || stored.Tasks[0].State != earlierState {
+					t.Fatalf("the earlier run's plan at generation %d = %+v, want its %s task %s", generation, stored, tc.task, earlierState)
 				}
 			}
-			if !tc.todoChange {
+			if !tc.todo {
 				// The close judge's transition opens the next generation, not a seeded counter.
 				if err := store.Transact(engine.OpenFact(ctx), pool, func(ctx context.Context, tx pgx.Tx) error {
 					if err := intake.SerializeFacts(ctx, tx); err != nil {
@@ -217,8 +235,8 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 			apply := testwait.Receive(t, "the booted daemon's fact apply callback", applies)
 			passed(t, pool, "before the unstarted task stops")
 			before := readIssue(t, pool, key)
-			if before.Generation != tc.generation || before.Phase != phase.Admitted || before.Hold != nil || record.OnNextChange(*before) != tc.nextChange {
-				t.Fatalf("before the stop %s = %+v, want generation %d admitted before its first step (next change %t)", key, before, tc.generation, tc.nextChange)
+			if before.Generation != tc.generation || before.Phase != phase.Admitted || before.Hold != nil || record.OnNextChange(*before) == tc.neverMerged {
+				t.Fatalf("before the stop %s = %+v, want generation %d admitted before its first step (next change unless the work never merged, %t)", key, before, tc.generation, tc.neverMerged)
 			}
 			if held := slotHolders(t, pool); !reflect.DeepEqual(held, []string{other}) {
 				t.Fatalf("before the stop the slot holders = %v, want only %s, not %s", held, other, key)

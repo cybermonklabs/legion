@@ -12,7 +12,7 @@
 // Nothing of the branch's path or of the completion's is stood in for. Dispatch is the real server
 // this checkout builds (startHandoffDispatch), on a database of its own on LEGION_TEST_PG_DSN's
 // server. The daemon is the whole daemon (run, through startDaemonLogging) with dispatch_url at that
-// server, booted on the owner's rig (newOwnerStepsRigSeeded) over four issues of one project. GitHub's
+// server, booted on the owner's rig (newOwnerStepsRig) over four issues of one project. GitHub's
 // acme/widgets is a real bare git repository (githubtest.GitRepo): the daemon's branch rows read and
 // write its refs through GitHub's REST routes, which the GitHub stand-in answers through that
 // repository's own Handler (stepRecordsGitHub.serveRepository). Each implementer's workspace is a
@@ -119,11 +119,11 @@ func newIssueBranchAfterMergeLive(t *testing.T) *issueBranchAfterMergeLive {
 	owner, name, _ := strings.Cut(liveRepo, "/")
 	l := &issueBranchAfterMergeLive{root: root, origin: githubtest.GitRepository(t, owner, name, "main"),
 		fixture: fixturegit.Isolated(t, t.TempDir()), shell: t.TempDir(), merges: map[string]priorMerge{}}
-	l.ownerStepsRig = newOwnerStepsRigSeeded(t, proof, startHandoffDispatch(t, root).scratchDispatch, 4, config.Project{}, l.seedHistory)
+	l.ownerStepsRig = newOwnerStepsRig(t, proof, startHandoffDispatch(t, root).scratchDispatch, 4, config.Project{}, l.seedHistory)
 	return l
 }
 
-// seedHistory builds, once newOwnerStepsRigSeeded has recorded the four issues, what each arm's
+// seedHistory builds, once newOwnerStepsRig has recorded the four issues, what each arm's
 // issue holds before the daemon boots, on origin with git and in the store, and has the GitHub
 // stand-in serve origin as acme/widgets and each of the three pull requests merged at its real head
 // and merge commit:

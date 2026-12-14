@@ -53,17 +53,11 @@ const (
 // each created with a spec, seeds the daemon's store of proof with each issue at admitted with no
 // design gate and no pull request (seedAdmitted), boots the daemon at Dispatch and registers each
 // tree's architect. Nothing of an issue starts until its gate opens (firstStep). The walk's steps act
-// on the first issue until on moves them. configure sets optional fixture overrides before boot.
+// on the first issue until on moves them. Each of configure runs once, in order, with the walk on
+// the last issue, after seedAdmitted has recorded every issue and before the daemon boots, to set
+// the fixture's overrides or to add what the test needs of the issues to the store or to the
+// stand-ins the daemon reads.
 func newOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, project config.Project, configure ...func(*ownerStepsRig)) *ownerStepsRig {
-	t.Helper()
-	return newOwnerStepsRigSeeded(t, proof, dispatch, issues, project, nil, configure...)
-}
-
-// newOwnerStepsRigSeeded is newOwnerStepsRig whose seed of the issues goes on with seed, called
-// once, with the walk on the last issue, after seedAdmitted has recorded every issue and before the
-// daemon boots: it adds to the store, or to the stand-ins the daemon reads, what the test needs of
-// the issues before the boot. A nil seed adds nothing.
-func newOwnerStepsRigSeeded(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, project config.Project, seed func(*ownerStepsRig), configure ...func(*ownerStepsRig)) *ownerStepsRig {
 	t.Helper()
 	// A Dispatch project key is at most ten characters, and the daemon's project is its Dispatch
 	// project, so the run's project is a short one of its own.
@@ -102,9 +96,6 @@ func newOwnerStepsRigSeeded(t *testing.T, proof liveProof, dispatch *scratchDisp
 		r.issues = append(r.issues, walkIssue{key: created.Key, title: walkTitles[place], number: int(number) + 1 + place})
 		r.on(created.Key)
 		r.seedAdmitted(created.Rank, created.LastSeq)
-	}
-	if seed != nil {
-		seed(r)
 	}
 	for _, setup := range configure {
 		setup(r)

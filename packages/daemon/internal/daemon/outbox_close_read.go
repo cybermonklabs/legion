@@ -58,10 +58,11 @@ import (
 // that the workflow kept the read nor what it judged, which the workflow logs itself.
 func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow) error {
 	const ended = "outbox close read ended"
-	r.log.Info("outbox close read starts", "row", row.ID, "issue", row.Issue, "attempt", row.Attempts+1)
+	log := r.log.With("row", row.ID, "issue", row.Issue)
+	log.Info("outbox close read starts", "attempt", row.Attempts+1)
 	if r.dispatch == nil {
 		err := errors.New("close read executor has no Dispatch client")
-		r.log.Info(ended, "row", row.ID, "issue", row.Issue, "outcome", "no_client", "error", err)
+		log.Info(ended, "outcome", "no_client", "error", err)
 		return err
 	}
 	issue, err := r.recordedIssue(ctx, row.Issue)
@@ -70,11 +71,11 @@ func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow) error {
 	}
 	if err != nil {
 		err = fmt.Errorf("read the record of %s for the read of its checks: %w", row.Issue, err)
-		r.log.Info(ended, "row", row.ID, "issue", row.Issue, "outcome", "record_failed", "error", storetext.FarSideError(err.Error()))
+		log.Info(ended, "outcome", "record_failed", "error", storetext.FarSideError(err.Error()))
 		return err
 	}
 	if issue == nil {
-		r.log.Warn("outbox close read found no record of its issue; the row finishes", "row", row.ID, "issue", row.Issue, "outcome", "no_record")
+		log.Warn("outbox close read found no record of its issue; the row finishes", "outcome", "no_record")
 		return nil
 	}
 	generation := issue.Generation
@@ -89,7 +90,7 @@ func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow) error {
 	result, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("close-read:%s:%d:%d", row.Issue, row.ID, row.Attempts+1), fact, r.handlers...)
 	if err != nil {
 		err = fmt.Errorf("apply the read of the checks of %s: %w", row.Issue, err)
-		r.log.Info(ended, "row", row.ID, "issue", row.Issue, "outcome", "apply_failed", "generation", generation, "read_at", readAt,
+		log.Info(ended, "outcome", "apply_failed", "generation", generation, "read_at", readAt,
 			"answered", readErr == nil, "failure", fact.Failure, "error", storetext.FarSideError(err.Error()))
 		return errors.Join(readErr, err)
 	}
@@ -97,7 +98,7 @@ func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow) error {
 	if result.Refusal != nil {
 		refusal = result.Refusal.Code
 	}
-	r.log.Info(ended, "row", row.ID, "issue", row.Issue, "outcome", "fact_committed", "generation", generation, "read_at", readAt,
+	log.Info(ended, "outcome", "fact_committed", "generation", generation, "read_at", readAt,
 		"answered", readErr == nil, "failure", fact.Failure, "refusal", refusal, "duplicate", result.Duplicate, "unspent", result.Unspent)
 	return readErr
 }

@@ -328,12 +328,13 @@ func (g *doneByChecksGitHub) synchronizeRigPull(number int, push rigDaemonPush, 
 	}
 }
 
-// publishRigPull publishes the stand-in's pull request observation under envelope ID event.
-func publishRigPull(p *liveProof, pull rigGitHubPull, title, action, event string) string {
+// publishRigPull publishes the stand-in's pull request observation, with title and body as its
+// prose, under envelope ID event.
+func publishRigPull(p *liveProof, pull rigGitHubPull, title, body, action, event string) string {
 	p.t.Helper()
 	fields := map[string]string{
 		"action": action, "kind": "pr", "repo": pull.repository, "number": strconv.Itoa(pull.number), "title": title,
-		"url": pull.url(), "body": "", "author": stepRecordsPerson, "head_ref": pull.branch, "head_sha": pull.head,
+		"url": pull.url(), "body": body, "author": stepRecordsPerson, "head_ref": pull.branch, "head_sha": pull.head,
 		"head_repo": pull.repository, "base_ref": pull.base, "merged": strconv.FormatBool(pull.merged),
 		"updated_at": pull.updatedAt.UTC().Format(time.RFC3339),
 	}
