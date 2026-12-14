@@ -2454,6 +2454,17 @@ func (w *loadWorkload) readKillWindow(caller, ctx context.Context, window *consu
 		}
 		result.restarts = append(result.restarts, reply)
 	}
+	switch os.Getenv("KW_CONTROL") {
+	case "named":
+		live = append(slices.Clone(survivors), window.Killed...)
+	case "never":
+		live = slices.Clone(survivors)
+	case "restarted":
+		live = slices.Clone(survivors)
+		for _, restart := range window.Restarted {
+			live = append(live, restart.Server)
+		}
+	}
 	switch {
 	case failed != nil:
 		return result, failed
