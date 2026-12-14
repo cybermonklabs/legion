@@ -76,6 +76,7 @@ func TestReaderRefuses(t *testing.T) {
 		{"a count past the end", []byte{5, 'a'}, func(r *Reader) { _ = r.String() }, "more than the 1 bytes"},
 		{"no count", []byte{0x80}, func(r *Reader) { _ = r.Len() }, "hold none"},
 		{"bytes after the value", []byte{1, 9}, func(r *Reader) { _ = r.Bool() }, "1 bytes remain"},
+		{"a string that is not UTF-8", []byte{1, 0xff}, func(r *Reader) { _ = r.String() }, "is not"},
 	}
 	for _, c := range cases {
 		r := NewReader(c.bytes)

@@ -2,7 +2,7 @@
 // Lean copies (internal/core/lean, Cores/Codec.lean, which proves that its reader undoes its
 // writer). An int64 is 8 bytes, little-endian two's complement. A bool is one byte, 0 or 1. A count,
 // a string's byte length or a list's length, is an unsigned varint (binary.AppendUvarint). A string
-// is its count and its bytes, which the Lean reader takes only as UTF-8. A list is its count and its
+// is its count and its UTF-8 bytes; both readers refuse other bytes. A list is its count and its
 // elements in order, so nil and empty encode the same. A struct is its fields in declaration order.
 // Only tests import this package: it carries a core's values to its Lean copy and back.
 package leancodec
@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"strconv"
+	"unicode/utf8"
 )
 
 // Writer appends encodings to its bytes.
@@ -118,9 +119,14 @@ func (r *Reader) Len() int {
 	return int(n)
 }
 
+// String refuses bytes that are not UTF-8, as the Lean reader does: a Lean String holds only UTF-8.
 func (r *Reader) String() string {
 	n := r.Len()
 	if r.err != nil {
+		return ""
+	}
+	if !utf8.Valid(r.buf[:n]) {
+		r.fail("leancodec: a string is UTF-8, and % x is not", r.buf[:n])
 		return ""
 	}
 	s := string(r.buf[:n])
@@ -160,9 +166,10 @@ func (r *Reader) Done() error {
 }
 
 // The marks of Cores/Codec.lean's Mark, which a Lean copy's round trip applies to the value it
-// decoded: each field changed by its place in its record, the first place 1. Go marks the value it
-// sent the same way and compares it with what came back, so a Go writer and reader that agree with
-// each other but swap two fields of one type still fail the round trip.
+// decoded, at place 1: a struct at place p marks its field j (the first is 1) at p+j, a list at place
+// p its element k (the first is 0) at p+k. Go marks the value it sent the same way and compares it
+// with what came back, so a Go writer and reader that agree with each other but swap two fields,
+// reverse a list or reverse a number's bytes still fail the round trip.
 
 func MarkString(place int64, s string) string { return s + "#" + strconv.FormatInt(place, 10) }
 
@@ -170,14 +177,14 @@ func MarkInt64(place, v int64) int64 { return v + place }
 
 func MarkBool(place int64, b bool) bool { return b != (place%2 == 1) }
 
-// MarkList marks each element at the list's place.
+// MarkList marks xs[k] at place+k.
 func MarkList[T any](place int64, xs []T, mark func(int64, T) T) []T {
 	if len(xs) == 0 {
 		return nil
 	}
 	out := make([]T, len(xs))
-	for i, x := range xs {
-		out[i] = mark(place, x)
+	for k, x := range xs {
+		out[k] = mark(place+int64(k), x)
 	}
 	return out
 }
