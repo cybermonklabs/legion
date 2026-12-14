@@ -61,6 +61,7 @@ export function fromEntry(entry: DecisionEntry): CardDecision {
               block_id: link.to.block_id,
               changed_since_tie: link.changed_since_tie,
               created_at: link.created_at,
+              event: link.event,
               ref: link.to.ref,
               stale: link.stale,
               text: link.to.text,

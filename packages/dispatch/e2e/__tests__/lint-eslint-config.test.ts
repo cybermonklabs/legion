@@ -144,21 +144,22 @@ async function rulesOfEach(
 }
 
 /** The rules R2 gives a file of `web/src`: each rule of the React hook plugin's `recommended`
- *  flat set at error, but the two that Biome holds and `incompatible-library` off; the switch
- *  rule at error; and the complexity rule at 15. */
+ *  flat set at error, `exhaustive-deps` among them, but `rules-of-hooks`, which Biome holds, and
+ *  `incompatible-library` off; the switch rule at error; and the complexity rule at 15. */
 async function webRules(): Promise<Record<string, unknown>> {
   // Loaded here, not at the top of the file: the package is a devDependency INFRA-7727 adds, and a
   // missing one must fail the two rows that read it, not every row of the file at its load.
   const { default: reactHooks } = await import("eslint-plugin-react-hooks");
   const recommended = Object.keys(reactHooks.configs.flat.recommended.rules);
-  const off = [
-    "react-hooks/rules-of-hooks",
-    "react-hooks/exhaustive-deps",
-    "react-hooks/incompatible-library",
-  ];
+  const off = ["react-hooks/rules-of-hooks", "react-hooks/incompatible-library"];
   // Each rule the expectation turns off or relies on is one of the set, so none of it is vacuous.
   expect(recommended).toEqual(
-    expect.arrayContaining([...off, refsRule, "react-hooks/unsupported-syntax"])
+    expect.arrayContaining([
+      ...off,
+      refsRule,
+      "react-hooks/exhaustive-deps",
+      "react-hooks/unsupported-syntax",
+    ])
   );
   return {
     ...Object.fromEntries(recommended.map((rule) => [rule, off.includes(rule) ? [0] : [2]])),
@@ -238,7 +239,7 @@ function problemsIn(printed: string, paths: readonly string[]): string[] {
 }
 
 test(
-  "a web/src file takes the recommended react-hooks rules with rules-of-hooks, exhaustive-deps and incompatible-library off, unsupported-syntax at error, switch-exhaustiveness-check at error and cognitive-complexity at 15, from packages/dispatch",
+  "a web/src file takes the recommended react-hooks rules with rules-of-hooks and incompatible-library off, exhaustive-deps and unsupported-syntax at error, switch-exhaustiveness-check at error and cognitive-complexity at 15, from packages/dispatch",
   async () => {
     const printed = await printedRules(dispatchPackage, [], "web/src/app.tsx");
     expect(printed).toEqual(await webRules());

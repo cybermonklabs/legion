@@ -1,11 +1,13 @@
 import { expect, mock, test } from "bun:test";
 import { within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactElement } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { precedes } from "../../__tests__/document-order";
+import { graphNode } from "../../__tests__/graph-fixture";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
-import type { DecisionEntry } from "../../api/types";
+import type { DecisionEntry, DecisionLink } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { fromEntry } from "./adapters";
@@ -42,15 +44,18 @@ const renderText: DecisionTextRenderer = (text) => (
   <p data-testid="decision-words">{text.markdown}</p>
 );
 
-function drawCard(
+interface CardOptions {
+  authorLine?: boolean;
+  change?: CardChangeAct;
+  keep?: CardKeepAct;
+}
+
+/** The card of `decision`, as a row draws it and draws it again (`rerender`). */
+function cardOf(
   decision: CardDecision,
-  {
-    authorLine = false,
-    change,
-    keep,
-  }: { authorLine?: boolean; change?: CardChangeAct; keep?: CardKeepAct } = {}
-) {
-  const view = render(
+  { authorLine = false, change, keep }: CardOptions = {}
+): ReactElement {
+  return (
     <MemoryRouter>
       <DecisionCard
         authorLine={authorLine}
@@ -63,6 +68,10 @@ function drawCard(
       />
     </MemoryRouter>
   );
+}
+
+function drawCard(decision: CardDecision, options: CardOptions = {}) {
+  const view = render(cardOf(decision, options));
   const card = view.container.querySelector<HTMLElement>("[data-decision-card]");
   if (card === null) throw new Error("the card drew no root marked data-decision-card");
   return { card, view };
@@ -406,8 +415,8 @@ const TREE_PERSON: CardDecision = {
 };
 
 /** An entry of `entries` with no decider, an agent's decision its maker was unsure of, kept by
- *  a person. */
-function bareMember(): CardDecision {
+ *  a person, with the ties `shaped` to the statements it shaped. */
+function bareMember(shaped: DecisionLink[] = []): CardDecision {
   const entry: DecisionEntry = {
     answer: null,
     answer_state: null,
@@ -444,7 +453,7 @@ function bareMember(): CardDecision {
     replaced: false,
     resolution: null,
     selected: null,
-    shaped: [],
+    shaped,
     text: ":::decision{#store}\n## Store notices in a table\n\nA table keeps them queryable.\n\nUnsure: the index may be slow.\n:::\n",
     text_sha256: "sha256:store",
     uncertainty: null,
@@ -454,6 +463,45 @@ function bareMember(): CardDecision {
   };
   return { ...fromEntry(entry), unsure: true };
 }
+
+/** A tie of the bare member to the spec's statement `p1`, written by `event`, all at one time. */
+function tieToP1(event: number, changed: boolean): DecisionLink {
+  return {
+    changed_since_tie: changed,
+    created_at: "2026-11-02T00:00:00Z",
+    created_version: 1,
+    event,
+    from_block: "store",
+    stale: false,
+    to: graphNode({
+      block_id: "p1",
+      id: `${KEY}/spec#p1`,
+      kind: "block",
+      ref: `dispatch://${KEY}/spec#b-p1`,
+      text: "Notices are stored.",
+    }),
+  };
+}
+
+test("a statement tied twice is two items, and the reader's focus on the second stays when the first goes", async () => {
+  await warmMarkdownRenderer();
+  const first = tieToP1(7, true);
+  const second = tieToP1(9, false);
+  const { card, view } = drawCard(bareMember([first, second]));
+  try {
+    const links = within(card).getAllByRole("link", { name: "Notices are stored." });
+    expect(links).toHaveLength(2);
+    const focused = links[1];
+    if (focused === undefined) throw new Error("the second tie drew no link");
+    focused.focus();
+    view.rerender(cardOf(bareMember([second])));
+    expect(within(card).getByRole("link", { name: "Notices are stored." })).toBe(focused);
+    expect(document.activeElement).toBe(focused);
+    expect(within(card).queryByText(DECISION_LINK_WORDS.changed_since)).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
 
 test("setting off: the bare member draws no author, Unsure as its one level word, and its state", () => {
   const { card, view } = drawCard(bareMember());

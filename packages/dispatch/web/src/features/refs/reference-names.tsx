@@ -598,7 +598,6 @@ export function ReferenceNamesProvider({ children }: { children: ReactNode }): R
     else all.set(reference, named);
     setVersion((count) => count + 1);
   }, []);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `version` counts each change of the map the ref holds.
   const projected = useMemo<Projected>(() => {
     const names = new Map<string, string>();
     const lines = new Map<string, string>();

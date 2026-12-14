@@ -2,7 +2,10 @@
  *  `correctness/noNestedComponentDefinitions` and `correctness/noUnusedFunctionParameters` at
  *  error over `packages/dispatch` and `packages/proof-editor`, and `style/noExcessiveLinesPerFile`
  *  at 400 lines for a production file and 1,000 for a test file, with a per-file ceiling from
- *  `packages/dispatch/biome-lengths.json`.
+ *  `packages/dispatch/biome-lengths.json`. One row holds the scope of the override that turns
+ *  `complexity/noImportantStyles` off for the copied `packages/proof-editor/src/lib.css` alone, and
+ *  one holds the `react` domain that R1's override turns on, which Biome 2.5.15 leaves off under a
+ *  manifest that names `react` as `catalog:`, as the dashboard's does.
  *
  *  Each row builds a tree of its own: the repository's root `biome.json` and
  *  `packages/dispatch/biome-lengths.json`, which that file extends, an ignore file for the root's
@@ -390,6 +393,32 @@ test(
 );
 
 test(
+  "an !important declaration passes in proof-editor's copied lib.css and is reported in any other stylesheet of the two packages",
+  async () => {
+    // The copied `src/lib.css` keeps the fork's `!important` declarations. The row reads each
+    // diagnostic's rule alone: the recommended preset, not R1, sets this rule's level.
+    const importantRule = "lint/complexity/noImportantStyles";
+    const declaration = ".probe {\n  display: none !important;\n}\n";
+    const copied = "packages/proof-editor/src/lib.css";
+    const others = [
+      "packages/proof-editor/src/zz-probe.css",
+      "packages/dispatch/web/src/zz-probe.css",
+    ];
+    const files = Object.fromEntries([copied, ...others].map((path) => [path, declaration]));
+    const found = await verdicts(treeOf(files), Object.keys(files));
+    const categories = Object.fromEntries(
+      Object.entries(found).map(([path, list]) => [path, list.map(({ category }) => category)])
+    );
+    expect(categories).toEqual({
+      [copied]: [],
+      [others[0]]: [importantRule],
+      [others[1]]: [importantRule],
+    });
+  },
+  rowLimit("short")
+);
+
+test(
   "a file outside the two packages takes none of the four rules",
   async () => {
     const inside = "packages/dispatch/web/src/features/lengths/every-breach.ts";
@@ -465,6 +494,39 @@ test(
       "packages/dispatch/web/src/features/lengths/grown-long.tsx": [tooLong(451, 450)],
       "packages/proof-editor/tests/known-long.test.ts": [],
       "packages/proof-editor/tests/grown-long.test.ts": [tooLong(1201, 1200)],
+    });
+  },
+  rowLimit("short")
+);
+
+test(
+  "under the dashboard's manifest a hook called inside an if fails useHookAtTopLevel, and a dependency an effect leaves out is ESLint's to refuse",
+  async () => {
+    const conditional = "packages/dispatch/web/src/features/hooks/conditional.tsx";
+    const leftOut = "packages/dispatch/web/src/features/hooks/left-out.tsx";
+    const files = {
+      "packages/dispatch/package.json": readFileSync(join(dispatchPackage, "package.json"), "utf8"),
+      [conditional]: `import { useState } from "react";
+export function Conditional({ on }: { on: boolean }) {
+  if (on) {
+    const [value] = useState(0);
+    return <p>{value}</p>;
+  }
+  return null;
+}
+`,
+      [leftOut]: `import { useEffect } from "react";
+export function LeftOut({ value }: { value: number }) {
+  useEffect(() => {
+    console.info(value);
+  }, []);
+  return null;
+}
+`,
+    };
+    expect(await verdicts(treeOf(files), [conditional, leftOut])).toEqual({
+      [conditional]: [breach("lint/correctness/useHookAtTopLevel")],
+      [leftOut]: [],
     });
   },
   rowLimit("short")

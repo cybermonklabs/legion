@@ -30,7 +30,7 @@ export default [
     rules: {
       ...reactHooks.configs.flat.recommended.rules,
       "react-hooks/rules-of-hooks": "off",
-      "react-hooks/exhaustive-deps": "off",
+      "react-hooks/exhaustive-deps": "error",
       "react-hooks/incompatible-library": "off",
       "react-hooks/unsupported-syntax": "error",
       "@typescript-eslint/switch-exhaustiveness-check": "error",

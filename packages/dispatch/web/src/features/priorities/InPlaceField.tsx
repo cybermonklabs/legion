@@ -353,7 +353,6 @@ export function InPlaceField({
 
   // A heading's box is as tall as the text it holds, so the title wraps in it as it does in the
   // heading, and what stands under it keeps its place as the field opens, closes or takes a line.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `draft` and `opened` are the triggers; the box is read as it stands
   useLayoutEffect(() => {
     const node = box.current;
     if (closed !== "heading" || node === null) return;

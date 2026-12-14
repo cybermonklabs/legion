@@ -545,7 +545,6 @@ export function useKeptDrafts({
     });
   };
   useEffect(() => () => keepDraft.current(), []);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the draft's own fields are the trigger; the write reads them as they stand
   useEffect(() => {
     const write = window.setTimeout(() => keepDraft.current(), KEEP_DRAFT_MS);
     return () => window.clearTimeout(write);
@@ -691,7 +690,6 @@ export function useKeptDrafts({
   // keeps the draft and the change is likely its own, so the field only takes the body.
   const editBody = edit?.body;
   const editedFrom = useRef(editBody);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the comment's body is the trigger; the field, the send and the keeps are read as they stand at the change
   useEffect(() => {
     if (editBody === undefined || editedFrom.current === editBody) return;
     const writtenOver = editedFrom.current;

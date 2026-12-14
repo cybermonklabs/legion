@@ -598,7 +598,6 @@ export function IssueBoard({
     laneId === null
       ? `[data-board-column="${status}"]`
       : `[data-board-column="${status}"][data-board-lane="${laneId}"]`;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `columns`/`boardLanes` are the trigger, not a read; `boardNode` reads a ref
   useEffect(() => {
     const pending = focusAfterMove.current;
     if (pending === null) {

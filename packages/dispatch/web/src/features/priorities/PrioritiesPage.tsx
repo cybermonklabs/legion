@@ -236,7 +236,6 @@ export function PrioritiesPage(): ReactNode {
   // of the commit, so the going reads the render React commits.
   const writtenNow = useRef(written);
   writtenNow.current = written;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `written` is the trigger, not a read; a change to false finds no share owed, since the change to true ended them all and the table's New priority adds none
   useEffect(() => {
     if (owedLandings.current === 0) return;
     owedLandings.current = 0;

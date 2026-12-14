@@ -384,7 +384,6 @@ export function MentionField({
 
   // A box in a host's look grows with what is typed and shrinks on deletion or a send, including
   // the host's own writes. A width or look change discards the previous minimum above.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the body is the trigger; the box is read as it stands
   useLayoutEffect(() => {
     const node = element.current;
     if (look === undefined || node === null) return;

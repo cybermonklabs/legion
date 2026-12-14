@@ -101,7 +101,7 @@ const TONES = {
  *  it, or the new issue page's. */
 export type CardPalette = keyof typeof TONES;
 
-/** One statement a decision shaped, by the tie the decision holds to it. */
+/** One statement a decision shaped, by the tie: `event` tells two ties of one statement apart. */
 export interface CardLink {
   /** The statement's block, which the caller's `paths.statement` opens. */
   readonly block_id: string;
@@ -112,6 +112,7 @@ export interface CardLink {
   readonly created_at: string;
   /** Whether the decision changed after the tie. */
   readonly stale: boolean;
+  readonly event?: number;
   /** The statement's own `dispatch://` address, by which the caller reads its words where the
    *  read of the decision holds none (`withStatementTexts`). */
   readonly ref?: string;
@@ -471,10 +472,9 @@ export function DecisionCard({
         )}
         {decision.links.length === 0 ? null : (
           <ul className="space-y-1 text-sm" data-decision-statements="">
-            {decision.links.map((link, index) => (
+            {decision.links.map((link) => (
               <StatementLink
-                // One statement can be tied twice, so the key holds the index.
-                key={`${link.block_id}:${index}`}
+                key={`${link.ref ?? link.block_id}@${link.event ?? link.created_at}`}
                 link={link}
                 marks={marks}
                 palette={palette}
