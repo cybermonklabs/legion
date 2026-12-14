@@ -22,9 +22,7 @@ const (
 )
 
 // capNotices is how many notices of kind the architect has been sent about the issue. The cap's
-// own notice is read by its kind and not by the number of notices, because every move back wakes
-// the architect with a phase-finished notice of its own: a count of every wake could not tell the
-// two apart, and would rise on a build that tells the cap once.
+// own notice is read by its kind rather than by the number of notices.
 func capNotices(t *testing.T, pool *pgxpool.Pool, kind record.NoticeKind) int {
 	t.Helper()
 	count := 0
@@ -56,8 +54,7 @@ func clearsGeneration(t *testing.T, pool *pgxpool.Pool) {
 // Seventeen moves back are driven past a cap of 3: six of them the review App's requests for
 // changes, which are the rounds the cap counts, six a tester's fail and five the merger's own move
 // back to the reviewer. The architect gets one cap message and one pr-blocked notice out of all of
-// them. The notice is counted by its kind: every move back wakes the architect with a
-// phase-finished notice, so a count of the architect's wakes would rise whatever the cap did.
+// them. The notice is counted by its kind.
 // Against the build before this change, which told the cap on every counted round at or above it,
 // the pr-blocked notices over these rounds were four.
 //
@@ -97,9 +94,8 @@ func TestTheArchitectIsToldOncePerCapValue(t *testing.T) {
 			t.Fatalf("over %d moves back the cap posted %q and %d pr-blocked notices, want the one message %q and one notice: the cap is told once for each value it holds",
 				capMoves, messages, blocked, want)
 		}
-		if finished := capNotices(t, pool, "phase-finished"); finished != capMoves {
-			t.Fatalf("the architect was sent %d phase-finished notices over %d moves back, want one each: this is what a count of the architect's wakes would read instead of the cap's own notice",
-				finished, capMoves)
+		if finished := capNotices(t, pool, "phase-finished"); finished != 0 {
+			t.Fatalf("the architect was sent %d phase-finished notices, want none", finished)
 		}
 	})
 

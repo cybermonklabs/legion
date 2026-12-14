@@ -181,6 +181,8 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestARetryOfATaskOfAnotherRoleIsToldItsOwnPullRequest"},
 	{file: "internal/workflow/scope.go", fn: "Engine.scopePullRequestRow"}: {reads: []string{"TaskPullRequestRows"}, class: itsScope, part: "P5",
 		test: "TestTwoCompletionsOfOneRoleAreOfTheirOwnTasks"},
+	{file: "internal/workflow/standing.go", fn: "acceptancePartForScope"}: {reads: []string{"TaskPullRequestRows"}, class: itsScope, part: "INFRA-8378",
+		test: "TestResentOwnerStepNamesAllOpenPullRequestsAtTheirHeads"},
 	{file: "internal/workflow/standing.go", fn: "Engine.standingPart"}: {reads: []string{"scopePullRequestRow"}, class: itsScope, part: "INFRA-5910",
 		test: "TestEachRolesTaskNamesEachOpenPullRequest"},
 	{file: "internal/workflow/steps.go", fn: "Engine.taskHead"}: {reads: []string{"PullRequestRow"}, class: theIssues, part: "P7",

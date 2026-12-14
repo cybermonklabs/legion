@@ -2081,7 +2081,7 @@ func TestDueRowsListsOnlyTheRowsALaneMayRunNow(t *testing.T) {
 		enqueue(tx, "LEGION-208", OrdinaryStatusWrite("retro", "testing", ""))
 		enqueue(tx, "LEGION-208", IssueBranch{Generation: 1})
 		enqueue(tx, "LEGION-208", SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 1})
-		enqueue(tx, "LEGION-209", Notice{Kind: "phase-finished", Role: claim.RoleTester, Summary: "Tests passed"})
+		enqueue(tx, "LEGION-209", Notice{Kind: "held", Role: claim.RoleTester, Summary: "Tests passed"})
 	})
 	due := func(tx pgx.Tx, issue string, kinds []OutboxKind) []string {
 		rows, err := records.DueRows(ctx, tx, "LEGION", issue, kinds, now)

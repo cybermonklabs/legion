@@ -745,6 +745,7 @@ go_test(
         "resume_rule_test.go",
         "retained_event_test.go",
         "retire_stopped_task_test.go",
+        "retired_notice_test.go",
         "retro_after_close_live_test.go",
         "retro_line_in_flight_test.go",
         "retro_return_test.go",

@@ -78,9 +78,8 @@ func tasksWaitingOn(stored *record.StoredPlan, task string) []string {
 // (ReturnFromChildren).
 //
 // At the gate's opening the run's plan node is written once, after the first task's status and
-// before its start (writePlanOn), and the architect is told the gate's opening once, after that
-// start (noticeFor), so the rows read status, node, start, notice for every plan; a gate that
-// starts no task writes neither. Each task's scope is read on stored as the writes before it left
+// before its start (writePlanOn), so the rows read status, node, start. A gate that starts no task
+// writes neither. Each task's scope is read on stored as the writes before it left
 // it (TaskScope.plan), so a ready start reads the plan twice: where the start gives the task its
 // branch (startTaskCopy) and where it writes the issue and its status (arrive's tasksStanding).
 //
@@ -197,9 +196,6 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			return err
 		}
 		if opening {
-			if err := e.notice(ctx, tx, issue.Key, noticeFor(TriggerGateOpened, s.issue, from, steps[0], record.PhaseRow{}, "", "")); err != nil {
-				return err
-			}
 			opening = false
 		}
 		if err := e.mergeForwardOnEntry(ctx, tx, s); err != nil {

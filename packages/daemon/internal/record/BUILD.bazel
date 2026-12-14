@@ -181,6 +181,7 @@ go_test(
         "record_test.go",
         "released_held_test.go",
         "rename_test.go",
+        "retired_notice_test.go",
         "retry_outbox_nul_test.go",
         "return_step_test.go",
         "role_runs_order_test.go",

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -131,6 +132,11 @@ func TestTheOwnersAcceptanceWayBackLeavesTheReleaseBeforeRowsItReads(t *testing.
 			for _, project := range []string{"LEGION", "OTHER"} {
 				for _, q := range rowsOf(project) {
 					row, err := record.NewOutboxRow(project+"-208", q.payload, queuedAt)
+					if notice, ok := q.payload.(record.Notice); ok && record.RetiredNotice(notice.Kind) {
+						var raw []byte
+						raw, err = json.Marshal(notice)
+						row = record.OutboxRow{Kind: record.OutboxKindNotice, Issue: project + "-208", Payload: raw, NextAt: queuedAt}
+					}
 					if err != nil {
 						t.Fatalf("queue %s of %s: %v", q.name, project, err)
 					}
@@ -169,6 +175,11 @@ func TestTheOwnersAcceptanceWayBackLeavesTheReleaseBeforeRowsItReads(t *testing.
 				}
 				row := record.OutboxRow{ID: q.id, Kind: record.OutboxKind(kind), Issue: q.project + "-208", Payload: payload}
 				queuedAs, err := record.NewOutboxRow(row.Issue, q.payload, queuedAt)
+				if notice, ok := q.payload.(record.Notice); ok && record.RetiredNotice(notice.Kind) {
+					var raw []byte
+					raw, err = json.Marshal(notice)
+					queuedAs = record.OutboxRow{Kind: record.OutboxKindNotice, Issue: row.Issue, Payload: raw, NextAt: queuedAt}
+				}
 				if err != nil {
 					t.Fatalf("queue %+v of %s: %v", q.payload, row.Issue, err)
 				}
