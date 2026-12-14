@@ -26,13 +26,12 @@ The pull-request lane stays admitted when the full lane's fast jobs run on the s
 Scheduled main also runs that caller alongside the full lane.
 Its grouped pull-request-or-schedule gate is read by the central ci-ok classifier, so a selected caller that skips, fails, is cancelled or is absent fails the daily verdict too.
 The merge queue, a workflow_dispatch and the nightly run run the full lane's slow shards too.
-The reference rows are a preview on a pull request that gates nothing; the pull-request lane's own legs run them after their rows ([their section](#the-third-lane-references)).
+The reference rows are a preview on a pull request that gates nothing there, and a gate of ci.yaml's scheduled run on main; the pull-request lane's own legs run them after their rows ([their section](#the-third-lane-references)).
 
 All eighteen shard targets carry `daily-compare`, the shared comparator's registration tag, and `external`.
-They stay `external` until the daily uncached run on main exists.
-Then a test whose services start inside its target from declared inputs, as each shard's file store and Postgres do, may be served from the cache, and a test that reads the network or a service outside its declared inputs never is.
-The configured catalog owns the shard invocation flags and output downloads; each public target owns tool activation through `with_tools_test` and the existing checkout runner.
-Before that configured run, the step "Declare the browser runtime inputs" builds `//tools/bazelci/cmd/runtime-inputs` itself, so a job without the remote cache (the nightly's, a fork's) runs it too, projects the job-supplied browser bytes with `runtime-inputs browser <lane>` and writes the `services` command's two identity assignments to `GITHUB_ENV`; `.bazelrc` forwards them into each test, on the configured run and on the by-name run alike.
+They run on every run until the daily uncached run on main exists; whether a shard may then be served from the cache is decided in a later change, once that run has compared them.
+The configured catalog owns the shard invocation flags; each public target owns tool activation through `with_tools_test` and the existing checkout runner.
+Before that configured run, the step "Declare the browser runtime inputs" builds `//tools/bazelci/cmd/runtime-inputs` itself, so a job without the remote cache (the nightly's, a fork's) runs it too, and writes `runtime-inputs browser <lane>`'s two identity assignments, of the job-supplied browser bytes, to `GITHUB_ENV`; `.bazelrc` forwards them into each test, on the configured run and on the by-name run alike.
 
 A reusable workflow, not a composite action, for the reason docs-site.yaml's head comment
 gives: `services:` is a job-level key and a composite action's step keys do not include
@@ -87,27 +86,36 @@ two: its call passes no `ci-ok-changes`, so the report step skips there and no c
 ## Bazel budgets
 
 The modelled jobs run rows as Bazel targets; ask-card retains its complete native command and setup.
-For modelled jobs, two steps come before the browser step, "Set up Bazel" (.github/actions/setup-bazel) and "Build the legs' data with Bazel" (`bazel build //packages/dispatch:e2e_data`), and the browser step is a .github/actions/bazel-test step that runs the leg's target.
+For modelled jobs, three steps come before the browser step, "Set up Bazel" (.github/actions/setup-bazel), "Publish the declared Bun checkout install" ([one install](#one-install)) and "Build the legs' data with Bazel" (`bazel build //packages/dispatch:e2e_data`), and the browser step is a .github/actions/bazel-test step that runs the leg's target.
 "Set up Bazel" restores the shared repository cache at `/tmp/legion-bazel`, one path outside the runner's work directory.
 The shard and alone jobs run in a `container:`, whose steps the runner gives `runner.temp` as a path under `/__w`; a restore under it hashes another path than the bare fill's save and finds no entry ([Why the caches are at /tmp/legion-bazel](ci-caches.md#why-the-caches-are-at-tmplegion-bazel) cites the runner's and the toolkit's lines).
-Each job's `timeout-minutes` is a ceiling that no change raises on ordinary runs.
+Each job's `timeout-minutes` is a ceiling that rises only for a step whose measured maximum the sum below cannot hold otherwise.
 So the rule above stays true through the browser step's bound and not the job's, where the browser step's own longest run allows it.
-The two Bazel steps carry no budget of their own, and the job counts each at its maximum over a run that restored no Bazel cache, so it built cold.
-A budget on each would cost the rule's two-minute floor twice, where the steps took 2 to 5 s and 43 to 62 s.
+The three steps carry no budget of their own, and the job counts each at its maximum over three runs of one tree: a cold one, with no remote cache, as the nightly runs and a fork's run would (49238021681, the nightly dispatched on this change's branch); the tree's first run with the cache, which built the web app and the Go programs (49188747410); and a run of the same tree again, which took every build from the cache (49198445024).
+A budget on each would cost the rule's two-minute floor three times.
+
+  step                                        cold        first      again      maximum
+  Set up Bazel                                2-6 s       15-28 s    18-26 s    28 s
+  Publish the declared Bun checkout install   29-32 s     21-26 s    24-27 s    32 s
+  Build the legs' data with Bazel             194-296 s   52-228 s   53-103 s   296 s
+
+The set-up is longest where the cache is: it then restores the repository cache.
+The data build is longest cold, where it compiles the six Go programs and runs the Vite build.
+Its 296 s, webkit-alone's cold leg, was read before this job published the declared install, so that step also ran a second install of the workspace; the shard legs, which published it, took 194 to 283 s cold, and the next cold run reads the step again.
 The browser step's bound is then what the job's ceiling leaves, in whole minutes, but never less than the step's own longest run plus 15 per cent, which would cancel a run that passes, and never more than the bound the step's own section derives:
 
-  job           set-up  data build  browser step, longest  x 1.15 ->  bound  job sum                 ceiling
-  shard            4 s        59 s  1,068 s                21 min     34   2,535 s, 42 min 15 s        56, 825 s left for 3 unread steps
-  alone           10 s        62 s    367 s                8 min      8     985 s, 16 min 25 s        18, 95 s left
-  multiprocess     2 s        43 s    431 s                9 min     10   1,584 s, 26 min 24 s        33, 396 s left
-  embedder         3 s        47 s     94 s                2 min      3     725 s, 12 min 5 s         19, 415 s left
-  visual           2 s        45 s    183 s                4 min      4     679 s, 11 min 19 s        15, 221 s left
+  job           browser step, longest  x 1.15 ->  bound  job sum                 ceiling
+  shard         1,599 s                31 min     34   2,828 s, 47 min 8 s         56, 532 s left for 3 unread steps
+  alone           367 s                8 min      8     1,269 s, 21 min 9 s         22, 51 s left
+  multiprocess    431 s                9 min     10   1,895 s, 31 min 35 s        33, 85 s left
+  embedder         94 s                2 min      3     1,031 s, 17 min 11 s        19, 109 s left
+  visual          183 s                4 min      4       988 s, 16 min 28 s        17, 32 s left
 
-The set-up and data-build maxima are over that job's own legs in that run (six shard legs, four alone legs, one of each other job), read from the jobs API; the browser step's longest is the most over that run, an earlier run of the same jobs, 40 green merge-group runs of main (72 alone legs at most 64 s, 18 embedder runs at most 94 s, 18 visual runs at most 130 s) and the runs its own section reads.
-Those maxima were read over a data build that compiled nothing of the legs' own: `:e2e_data` holds the web app and the Go programs Bazel builds for the legs ([what the legs take from Bazel](#what-the-legs-take-from-bazel)), so a run whose remote cache holds neither builds them in that step, which no reading here has timed.
-Each job sum is the sum its own section writes, with the browser step's bound replaced by the one above and the two Bazel steps added at their maxima; each job's head comment writes it out.
+The browser step's longest is the most over the runs its own section reads, 40 green merge-group runs of main (72 alone legs at most 64 s, 18 embedder runs at most 94 s, 18 visual runs at most 130 s) and the runs above.
+Each job sum is the sum its own section writes, with the browser step's bound replaced by the one above and the three steps added at their maxima, 28 + 32 + 296 = 356 s; each job's head comment writes it out.
+A job's `bun install` step, which the publish replaced, stays inside the figure its section counts for the steps without a budget, so each sum counts both, as an upper bound.
+The alone and visual ceilings rose from 18 and 15 minutes to 22 and 17 for the cold data build; the job totals of the cold run were 392 to 567 s for the alone legs and 401 s for visual.
 The alone row is chromium-alone's, whose browser step also runs `conversation-large.e2e.ts` and `deep-documents.e2e.ts`, and also the Dismissed timing row: its 367 s, which [the alone job's budget](#alone-budget) derives from the 333 s of job 151060783510 of run 49107222212 and the timing row's thirty-two counted pairs; the other legs' bound stays 3 minutes, from 141 s.
-Its set-up is 10 s, the most "Set up Bazel" took over the four alone legs of run 48960447382 (chromium-bus, job 150594178567), above the 5 s of the cold run the other maxima are read from; its data build keeps that cold run's 62 s, above the 44 to 53 s the legs of run 48960447382 took.
 Its Bazel target, `//packages/dispatch:e2e_chromium_alone`, takes Bazel's `long` timeout, 900 s, above the browser step's 8 minutes, so the step's bound fires first: the target's attempt in run 48960447382 took 273.68 s, and 274 x 1.15 = 315 s passes `moderate`'s 300 s, which the other three alone targets keep ([the alone job's budget](#alone-budget)).
 The multiprocess job's browser step runs the two-builds rows, the dashboard rows and the sign-in row in one target (//packages/dispatch:e2e_multiprocess), so its longest is the sum of the three steps' longest in the sections below: 216 s (the two-builds rows' pod figure with the retention rolls), 202 s and 13 s, 431 s.
 The two-builds rows run first (`bun run e2e:multiprocess:run -- two-builds.multiprocess`), with DISPATCH_E2E_WEB_DIST_B the `web/` of the previous build the job built under `$RUNNER_TEMP/dispatch-previous` and the retention step's build on DISPATCH_E2E_RETENTION_BUILD, which the step passes through `--test_env`; then `bun run e2e:multiprocess:run`, then the sign-in (`DISPATCH_E2E_SIGNIN=oidc bunx playwright test`).
@@ -115,17 +123,17 @@ The multiprocess and embedder steps pass HOME too: the Chromium their jobs' inst
 Its bound is 10 minutes, under the 11 those sections derive, and the embedder job's is 3 minutes, under the 4 its section derives: a change that only lowers a job's sum leaves its bound as it leaves its ceiling, and each bound is above its step's longest run plus 15 per cent.
 The multiprocess job's sum counts the fetch, the retention and the install steps at their budgets (2 + 3 + 4 min) and the steps without a budget at 279 s, as its section counts them.
 Every job's sum fits its ceiling; the shard job's leaves room for three steps no census has read yet ([its section](#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget)).
-The shard job's browser step has 34 minutes, the hang guard its own section derives, under the 47 its ceiling leaves beside the steps the job counts (3,360 - 495 = 2,865 s), and 21 minutes (the longest plus 15 per cent) is under the guard.
+The shard job's browser step has 34 minutes, the hang guard its own section derives, under the 42 its ceiling leaves beside the steps the job counts (3,360 - 788 = 2,572 s), and 31 minutes (the longest plus 15 per cent) is under the guard.
 The alone and visual jobs carry no bound beside the browser step's, and the rest of each sum is the measured maxima its section counts.
-So the alone and visual ceilings of 18 and 15 minutes are 95 s and 221 s above their sums, and the shard job's 56 minutes leave 825 s for its three unread steps.
+So the alone and visual ceilings of 22 and 17 minutes are 51 s and 32 s above their sums, and the shard job's 56 minutes leave 532 s for its three unread steps.
 The shard legs pass `LC_ALL` and `LANG` through `--test_env`: they are the image's C.UTF-8, which Bazel's test environment drops, and Chromium on Linux turns a download's name into a file name in the locale's own encoding, so in the C locale a name outside ASCII cannot be one and the file saves as `download` (net/base/filename_util_internal.cc, FilePathToString16, through base's SysNativeMBToWide).
 The suite script reads the sampler under GITHUB_WORKSPACE, makes its runtime directory under RUNNER_TEMP, writes its reports into Bazel test outputs for restoration before upload, and runs the image's browsers from its PLAYWRIGHT_BROWSERS_PATH, so the legs pass those too.
-The shard job's step has a 34-minute hang guard; under it the legs ran 670 to 1,048 s in the runs above, and main's 72 legs of its section's census 627 to 1,068 s.
+The shard job's step has a 34-minute hang guard; under it main's 72 legs of its section's census ran 627 to 1,068 s, and the six full-lane legs of the cold run 1,144 to 1,599 s, which held the historical web app's build.
 The shard job's pull-request lane runs a second browser step after its own, the reference rows' ([the third lane's section](#the-third-lane-references)), and carries 14 minutes for its own, less than what the job's 56 leave beside that step's 5, so that a hung leg ends sooner: 14 minutes hold the lane's own rows more than four times over (below), and only the full lane's longer rows need more.
 The lane's own rows took 155 s at most over 18 legs (155 x 1.15 = 178 s, 3 min), and the reference rows 92 s (92 x 1.15 = 106 s, 2 min; the hang guard from the runners' spread, 1.75 x the p90 of 90 s x 1.115, is 176 s, 3 min).
 Each reference target also starts its own file store and waits for it, runs the final no-growth check and stops the store: the store's S3 port opened 16.0 to 23.0 s after its master started in 76 of 77 starts and once 66.2 s ([the readiness wait's section](#why-the-stores-readiness-wait-writes-reads-and-deletes-an-object)), the check took under a second in each of CI's four shard legs that ran it as a step of its own, and the stop is a SIGKILL that waits for nothing ([the file store's stop](#the-file-stores-stop)).
 So a reference leg at the hang guard takes up to 176 + 66.2 + 1 = 243.2 s, and the step carries 5 minutes.
-A step cut at its bound fails by its name, which is this file's signal to derive it again; since no ordinary ceiling rises, a sum that then passes its ceiling is closed by making a step faster.
+A step cut at its bound fails by its name, which is this file's signal to derive it again; a sum that then passes its ceiling is closed by making a step faster where one can be, and else by raising the ceiling from the step's measured maximum, as the alone and visual ceilings were raised for the cold data build.
 The remote cache's drain, the post step "Set up Bazel" adds ([the remote cache](ci-caches.md#the-remote-cache)), is in no step's bound and in no sum above: it runs after the job's last step, under the bound of "Set up Bazel", which sets none, waits only while the job's uploads stay queued, at most 60 s, and then counts the job's remote hits.
 
 The slowest measured alone leg, chromium-alone in job 151060783510, took 492 s, 333 s of it its browser step.
@@ -153,7 +161,8 @@ names and the nine of the reading list's walk, with main's parse-count walk besi
 request that changes the reference framework gets those rows from CI at its head rather than from
 a run by hand.
 They run only where the pull-request lane runs; the full lane's held shards do not replace them on a pull request.
-They gate nothing.
+On a pull request they gate nothing: the reference step, its restore step and `merge-references` carry `continue-on-error`.
+On ci.yaml's scheduled run on main, which runs the pull-request lane too, the expression `not_daily` sets `continue-on-error` false, so a failure of any of the three fails that run.
 The selection's spec files are written in one place, the `references)` arm of
 .github/scripts/dispatch-browser-shard-suite.sh, the script the leg's browser steps run.
 
@@ -208,14 +217,22 @@ One tree builds one set of these bytes, and each leg's key holds their digests a
 The web app's entry chunk carries the constant stamp `bazel` (DISPATCH_BUILD, `packages/dispatch/BUILD.bazel#web_dist`) and not the run's commit: a stamp of the commit would make each commit's bundle other bytes, and with it each leg's key.
 The historical web app is the build of one pinned commit.
 A change that rebuilds one of them to the same bytes leaves the legs' keys as they were, since a test's key holds its inputs' digests and not the actions that made them: the build runs again and no leg runs again for it (early cutoff).
-The remote cache keeps each build, so a job builds one only where the cache holds none, and no job uploads or downloads any of them as an artifact of the run.
+The remote cache keeps each build, so a job reads one from it where an earlier job wrote it; jobs that start together before any of them wrote it each build it. No job uploads or downloads any of them as an artifact of the run.
 
 The step "Build the legs' data with Bazel" builds or fetches `:e2e_data`, which holds the web app and the Go programs.
 The historical web app is data of the full lane's shard targets alone, so their browser step's `bazel test` builds or fetches it.
-The maxima [the Bazel budgets](#bazel-budgets) count those two steps at were read over runs that built none of the three, so a run whose remote cache holds none of them builds them inside those steps, and the first such run measures what that costs.
+A run whose remote cache holds none of them builds them inside those steps: [the Bazel budgets](#bazel-budgets) count the data build at its cold maximum, and a full-lane shard's browser step builds the historical web app inside its 34 minutes, in which the six legs of the cold run took 1,144 to 1,599 s.
 The Go programs are built with cgo off, as `CGO_ENABLED=0 go build` builds, so each links no C library: one built on a runner or read from the remote cache runs in the shard and alone jobs' container, which carries no Go.
 The multiprocess job's retention step reads the web app outside a target.
 Its step "Find this tree's web dist, which the build above downloaded" names the directory the data build left under Bazel's execution root (`bazel info execution_root` with `bazel cquery --output=files`), which a hit downloads since it is a top-level output (`.github/actions/setup-bazel/remote-cache.sh`), and the retention step hands it to `retention-pair.ts --a` ([retention pair](#retention-pair)).
+
+## One install
+
+Each modelled job installs the workspace's packages once.
+`bazel run //bazel/tools:publish_bun_checkout` publishes `@bun_checkout`, the canonical archive of `@bun_deps`' install, into the checkout's `node_modules`, for the steps that read it outside Bazel (the contracts build, the API types).
+The data build reads the same install: `//packages/dispatch:web_dist` builds from that archive (`bazel/bun/build.sh`), and the targets that declare the `bun_checkout` tool verify the checkout against it before they run.
+A `bun install` of the job's own would be a second install, since `:e2e_data` reaches `@bun_deps` through `:web_dist` and Bazel fetches a repository to know the digests of an action's inputs even where the action is a hit.
+The publish took 21 to 32 s in the runs [the Bazel budgets](#bazel-budgets) read, against 4 to 15 s for the `bun install` it replaced, beside which the data build no longer runs a second install.
 
 ## Shard container
 
@@ -1009,9 +1026,9 @@ bound 113 s, so a row that spends more than that on missed deadlines ends the le
 step, which fails by name.
 
 The job's sum counts the longest leg's browser step, chromium-alone's 480 s, the 433 s above for
-the steps without a budget and the two Bazel steps at their maxima, 10 s and 62 s
-([the Bazel steps' section](#bazel-budgets)): 985 s, 16 min 25 s, 95 s under the job's ceiling
-of 18 minutes, which no change raises. Each leg's browser step fires first.
+the steps without a budget and the three steps before the browser step at their maxima, 28, 32
+and 296 s ([the Bazel steps' section](#bazel-budgets)): 1,269 s, 21 min 9 s, 51 s under the job's
+ceiling of 22 minutes. Each leg's browser step fires first.
 
 ## Bus leg
 
@@ -1258,7 +1275,7 @@ finds this tree's web dist ([what the legs take from Bazel](#what-the-legs-take-
 no reading yet and is in no sum. The job is 2 + 3 + 4 + 5 + 4 + 2 min - the fetch, the
 retention, the install, the two-builds, the dashboard and the sign-in steps - plus 279 s and
 120 s, 26 min 39 s, under its 33 minutes; [the Bazel budgets](#bazel-budgets) count the three
-browser steps as the one target's 10 minutes, beside the two Bazel steps, and leave 396 s of the
+browser steps as the one target's 10 minutes, beside the three steps before it, and leave 85 s of the
 33 minutes. The pod figures - the missed build, the retention walk and the two-builds rows -
 are measurements of another machine, two CPUs against the runner's four. Each is above every CI
 reading of its step, and the rule takes the measured maximum, so a CI run replaces one only by
@@ -1507,7 +1524,7 @@ No budget measured on this file's own runs yet, so the embedder job's two step b
 The job's Postgres is the harness's own, for the reason .github/ci-notes/dispatch-browser.md#multiprocess-rows gives, and the step that pulls its image counts at that job's 120 s.
 The job's sum is those two budgets, that job's measured 135 s maximum for every step without one and the pull: 4 + 4 min plus 135 s and 120 s = 12 min 15 s.
 The first runs replace these with readings of their own, as this file's head requires.
-Beside the Bazel steps the browser step's bound is 3 minutes, under the 4 counted above, and the job counts 4 + 3 min plus 135 + 120 + 3 + 47 s = 12 min 5 s, under its ceiling of 19 minutes ([the section on the Bazel steps](#bazel-budgets)).
+Beside the Bazel steps the browser step's bound is 3 minutes, under the 4 counted above, and the job counts 4 + 3 min plus 135 + 120 + 28 + 32 + 296 s = 17 min 11 s, under its ceiling of 19 minutes ([the section on the Bazel steps](#bazel-budgets)).
 
 ## Embedder contracts
 
@@ -1654,8 +1671,8 @@ are no steps of this job: the dashboard build (37 s at its maximum), the Go set-
 cache restore (17 s), since Bazel builds the dashboard and the server
 ([what the legs take from Bazel](#what-the-legs-take-from-bazel)). The steps without a budget
 total 333 - 37 - 9 - 17 = 270 s. The browser step, those steps and the container pull sum to
-240 + 270 + 120 = 630 s, and with the two Bazel steps and the API types' generation (2, 45 and
-2 s) 679 s, or 11 min 19 s, 221 s under the job's ceiling of 15 minutes
+240 + 270 + 120 = 630 s, and with the API types' generation (2 s) and the three steps before the
+browser step (28, 32 and 296 s) 988 s, or 16 min 28 s, 32 s under the job's ceiling of 17 minutes
 ([the section on the Bazel steps](#bazel-budgets)).
 
 ## Visual contracts

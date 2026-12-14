@@ -772,8 +772,6 @@ class BrowserProducerAdmission(unittest.TestCase):
         # setup-bazel, so $RUNNER_TEMP holds none here: the step must build the program itself.
         step = next(step for step in self.document["jobs"]["shard"]["steps"]
                     if step.get("id") == "browser-inputs")
-        images = '{"dispatch-browser":"image@sha256:aa"}'
-        settings = '{"dispatch-browser":{"tools":{}}}'
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "runner-temp").mkdir()
@@ -783,8 +781,7 @@ class BrowserProducerAdmission(unittest.TestCase):
             program.write_text(
                 "#!/bin/bash\nset -eu\n"
                 "case \"$1\" in\n"
-                "browser) printf 'images=%s\\nsettings=%s\\n' \"$IMAGES\" \"$SETTINGS\" ;;\n"
-                "services) printf '%s\\n' \"$@\" > \"$CALLS\"; "
+                "browser) printf '%s\\n' \"$@\" > \"$CALLS\"; "
                 "printf 'LEGION_SERVICE_IMAGES=images-key\\nLEGION_SERVICE_SETTINGS=settings-key\\n' ;;\n"
                 "*) exit 1 ;;\nesac\n")
             program.chmod(0o755)
@@ -810,14 +807,12 @@ class BrowserProducerAdmission(unittest.TestCase):
                                          "RUNNER_TEMP": str(root / "runner-temp"),
                                          "GITHUB_OUTPUT": str(output), "GITHUB_ENV": str(environment),
                                          "CALLS": str(calls), "BAZEL_CALLS": str(bazel_calls),
-                                         "EXECUTION_ROOT": str(execution_root),
-                                         "IMAGES": images, "SETTINGS": settings},
+                                         "EXECUTION_ROOT": str(execution_root)},
                                     text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("build --config=ci //tools/bazelci/cmd/runtime-inputs",
                           bazel_calls.read_text().splitlines())
-            self.assertEqual(calls.read_text().splitlines(),
-                             ["services", "--images-json", images, "--settings-json", settings])
+            self.assertEqual(calls.read_text().splitlines(), ["browser", "full"])
             self.assertEqual(environment.read_text(),
                              "LEGION_SERVICE_IMAGES=images-key\nLEGION_SERVICE_SETTINGS=settings-key\n")
 

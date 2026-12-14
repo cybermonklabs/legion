@@ -15,6 +15,6 @@ mkdir -p "$out"
 bazel test --config=ci \
   --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH \
   --test_env=LC_ALL --test_env=LANG --nozip_undeclared_test_outputs \
-  --remote_download_outputs=all --build_event_json_file="$out/bep.json" \
+  --build_event_json_file="$out/bep.json" \
   --nobuild_event_json_file_path_conversion \
   "//packages/dispatch:e2e_${lane//-/_}_shard_${shard}"

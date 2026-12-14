@@ -415,7 +415,6 @@
       "execution": "bazel",
       "command": "test",
       "flags": [
-        "--remote_download_outputs=all",
         "--test_env=GITHUB_WORKSPACE",
         "--test_env=RUNNER_TEMP",
         "--test_env=PLAYWRIGHT_BROWSERS_PATH",
@@ -528,7 +527,6 @@
       "execution": "bazel",
       "command": "test",
       "flags": [
-        "--remote_download_outputs=all",
         "--test_env=GITHUB_WORKSPACE",
         "--test_env=RUNNER_TEMP",
         "--test_env=PLAYWRIGHT_BROWSERS_PATH",
@@ -570,7 +568,6 @@
       "execution": "bazel",
       "command": "test",
       "flags": [
-        "--remote_download_outputs=all",
         "--test_env=GITHUB_WORKSPACE",
         "--test_env=RUNNER_TEMP",
         "--test_env=PLAYWRIGHT_BROWSERS_PATH",

@@ -288,9 +288,8 @@ filegroup(
 # clients. The workflow keys the browser image, its server and tools, the contracts it builds and
 # the effective settings through the shared runtime-input contract.
 # Reports and diagnostics are cached test outputs. Every target here stays `external` until the
-# daily uncached run on main exists; then a target whose services start inside it from declared
-# inputs, as the shards' file store and Postgres do, may be served from the cache, and one that
-# reads the network or a service outside its declared inputs never is.
+# daily uncached run on main exists; whether one may then be served from the cache is decided in a
+# later change, once that run has compared it.
 filegroup(
     name = "e2e_data",
     testonly = True,
