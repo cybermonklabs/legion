@@ -382,10 +382,11 @@ var knownGitNames = []string{
 	// repository inherit both, so they read the repository the push is made from; its git
 	// ls-remote of the destination runs in / without GIT_DIR (heldReadInherits).
 	"GIT_DIR", "GIT_WORK_TREE",
-	// Whether git may take the directory it runs in as a work tree: git sets it to 0, with
-	// GIT_DIR=., in the hook's environment of a push made from inside a bare repository (measured
-	// with git 2.43.0), so that the hook's gits find no work tree there. The guard's gits inherit
-	// it, as the push's own do, and it names no destination.
+	// Whether git may take the directory it runs in as a work tree: git sets it to 0, beside
+	// GIT_DIR, in the hook's environment of a push it runs in a git directory, a bare repository
+	// or a work tree's .git, or under `git --bare` (measured with git 2.43.0), so that the hook's
+	// gits find no work tree there. The guard's gits inherit it, as the push's own do; none of
+	// their reads needs a work tree, and git leaves it out of the destination's receive-pack.
 	"GIT_IMPLICIT_WORK_TREE",
 	// git's exec path, which git sets in every hook's environment (each push of c2, measured) and
 	// R1 (d) reads (ownExecPath).

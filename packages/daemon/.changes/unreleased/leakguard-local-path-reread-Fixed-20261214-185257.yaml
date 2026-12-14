@@ -2,7 +2,7 @@ kind: Fixed
 body: |-
     The pre-push hook now rereads the sources of a push that can only write to a local path, which it clears with no check, as it rereads every other push's, and refuses one whose source moved after git named it to the hook.
     Such a push was cleared with no reread; git's native transport still sent the object the hook was given, so nothing unread was sent.
-    The reread reads the refs the sources can match with one git for hundreds of sources, not one or two gits for each, so a push of thousands of refs takes about as long through the hook as before the reread.
+    The reread reads the refs a push's sources can match with one git for the whole push, by name for a few sources and by one listing of every ref for more, where it started one or two gits for each source, so a push of thousands of refs takes about as long through the hook as before the reread.
     The refusal now says the source ref moved after git named it to the hook, not during the checks.
     A push from inside a bare repository to a local path is now cleared as local: git sets `GIT_IMPLICIT_WORK_TREE=0` in that hook's environment, a name the hook did not know, so such a push ran the whole leak guard.
 time: 2026-12-14T18:52:57Z

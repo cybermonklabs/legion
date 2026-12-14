@@ -214,10 +214,9 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 // checked. A push over a remote helper resolves each source by name again after the hook returns,
 // so a source can move between the checks and the send; git's native transport, which a push to a
 // local path takes, sends the object it named to the hook, and its sources are read again by the
-// same rules. The refs any source can match are read once for the whole push, by as few gits as
-// their names allow (Guard.pushSourceRefs), so a push of many refs costs a few gits rather than
-// one or two for each source, and a push of deletions alone reads nothing. A read that fails, and
-// a source that matches more than one ref, refuse as a setup failure.
+// same rules. The refs any source can match are read with one git for the whole push
+// (Guard.pushSourceRefs), and a push of deletions alone reads nothing. A read that fails, and a
+// source that matches more than one ref, refuse as a setup failure.
 func (g *Guard) RecheckPushRefs(ctx context.Context, req PushRequest) error {
 	what := PushName(req.Remote)
 	notReread := func(update Update, err error) error {
@@ -257,10 +256,11 @@ func pushSourceMatches(source string) (strong [4]string, weak [2]string) {
 		[2]string{"refs/remotes/" + source, "refs/remotes/" + source + "/HEAD"}
 }
 
-// pushSourceRefArgBytes bounds the bytes of ref names one git of Guard.pushSourceRefs takes as
-// arguments, far under the kernel's limit on a command line's, so that a push of thousands of
-// refs is read by a few gits rather than by one that cannot start.
-const pushSourceRefArgBytes = 128 << 10
+// pushSourcePatternLimit is the most ref names Guard.pushSourceRefs reads by name. A read by name
+// grows with the count of names and one listing of every ref does not: in a repository of 20,000
+// packed refs (git 2.43.0), a read of 32 names took about as long as one listing, 25 to 41 ms,
+// and a read of 1,024 names 508 ms. So past this many names one listing is the cheaper read.
+const pushSourcePatternLimit = 32
 
 // pushSourceRefNames are the refs the sources of updates but a deletion's can match
 // (pushSourceMatches), each once, in a list and as a set: every one under refs/ but one a single
@@ -290,13 +290,14 @@ func pushSourceRefNames(updates []Update) (names []string, wanted map[string]boo
 }
 
 // pushSourceRefs is the object each ref names that the sources of updates can match
-// (pushSourceRefNames), kept for those refs alone; a ref that does not exist is absent. git
-// for-each-ref reads the refs by name, which finds each without listing the repository's other
-// refs, in as few gits as pushSourceRefArgBytes allows: one for a push of hundreds of refs.
+// (pushSourceRefNames), kept for those refs alone; a ref that does not exist is absent. One git
+// for-each-ref reads them: by name, the names on its standard input, where there are at most
+// pushSourcePatternLimit names, and by one listing of every ref where there are more.
 func (g *Guard) pushSourceRefs(ctx context.Context, dir string, updates []Update) (map[string]string, error) {
 	names, wanted := pushSourceRefNames(updates)
 	refs := make(map[string]string, len(names))
-	// A name also lists the refs below it (git-for-each-ref(1), <pattern>), which are no match.
+	// A name also lists the refs below it (git-for-each-ref(1), <pattern>), and a listing every
+	// ref: only the refs a source can match are kept.
 	read := func(out io.Reader) error {
 		lines := bufio.NewReader(out)
 		for {
@@ -312,16 +313,14 @@ func (g *Guard) pushSourceRefs(ctx context.Context, dir string, updates []Update
 			}
 		}
 	}
-	for len(names) > 0 {
-		n, size := 1, len(names[0])
-		for n < len(names) && size+len(names[n]) <= pushSourceRefArgBytes {
-			size += len(names[n])
-			n++
-		}
-		if _, err := g.gitPushSource(ctx, dir, read, slices.Concat([]string{"for-each-ref", "--format=%(objectname) %(refname)", "--"}, names[:n])...); err != nil {
-			return nil, err
-		}
-		names = names[n:]
+	c := child{dir: dir}
+	args := []string{"for-each-ref", "--format=%(objectname) %(refname)"}
+	if len(names) <= pushSourcePatternLimit {
+		c.stdin = strings.NewReader(strings.Join(names, "\n") + "\n")
+		args = append(args, "--stdin")
+	}
+	if _, err := g.gitPushSource(ctx, c, read, args...); err != nil {
+		return nil, err
 	}
 	return refs, nil
 }
@@ -341,7 +340,7 @@ func (g *Guard) pushSourceObject(ctx context.Context, dir string, refs map[strin
 	}
 	switch matched {
 	case 0:
-		object, err := g.gitPushSource(ctx, dir, nil, "rev-parse", "--verify", "--quiet", "--end-of-options", source)
+		object, err := g.gitPushSource(ctx, child{dir: dir}, nil, "rev-parse", "--verify", "--quiet", "--end-of-options", source)
 		return strings.TrimSpace(object), err
 	case 1:
 		return object, nil
@@ -825,10 +824,12 @@ func (g *Guard) gitFed(ctx context.Context, c child, stdout func(io.Reader) erro
 
 // gitPushSource is git with gitCommonPins alone, for the reread of a push's sources: git's push
 // resolves a source with replacement objects, and so does this. GIT_NO_REPLACE_OBJECTS from the
-// push is inherited, as git's push inherits it. stdout reads git's standard output as gitRun's
-// does, and where it is nil the output is the answer.
-func (g *Guard) gitPushSource(ctx context.Context, dir string, stdout func(io.Reader) error, args ...string) (string, error) {
-	return g.gitRun(ctx, child{dir: dir, argv: slices.Concat([]string{"git"}, gitCommonPins, args)}, stdout)
+// push is inherited, as git's push inherits it. c gives the directory and the standard input,
+// args git's command, and stdout reads git's standard output as gitRun's does; where it is nil
+// the output is the answer.
+func (g *Guard) gitPushSource(ctx context.Context, c child, stdout func(io.Reader) error, args ...string) (string, error) {
+	c.argv = slices.Concat([]string{"git"}, gitCommonPins, args)
+	return g.gitRun(ctx, c, stdout)
 }
 
 // gitRun runs c, a git whose argv c already holds, and captures its standard error separately,
