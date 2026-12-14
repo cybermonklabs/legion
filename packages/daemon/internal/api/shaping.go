@@ -2011,9 +2011,8 @@ func withoutClaimsToRefresh(state State) (State, bool) {
 // value the table gives a later arrival. The rule is the table's and not one value's, so a value
 // added later is served down by this same strip.
 //
-// The pair goes and the `waitingOn` block stays, which is where this parts company with
-// withoutUnadmittedStrandedStates: a stranded entry has nothing true left in it once its state
-// is gone, and most of a wait is true at every contract. A block dropped whole would tell a
+// The pair goes and the `waitingOn` block stays: most of a wait is true at every contract. A
+// block dropped whole would tell a
 // reader below the contract that the root waits on nobody, which is false and which that reader
 // cannot tell apart from a root that truly waits on no person; dropping the pair leaves `kind`,
 // `ask` or `gateVersion` and `artifactId`, and `since`, every one of them true at that
@@ -2149,8 +2148,7 @@ func withoutUnadmittedHoldReason(issue Issue, restore int) (Issue, bool) {
 // gives a later arrival. A reader from heldContract up to such a contract reads `reason` with a
 // `z.enum` of the words before it and refuses the whole body for another.
 //
-// The row is rewritten rather than dropped, which is where this parts company with
-// withoutUnadmittedStrandedStates: an older word does stand for it. A word an older word of the
+// The row is rewritten rather than dropped: an older word does stand for it. A word an older word of the
 // field stands in for is served as that word, with its `heldBy`, which names what that word names
 // (heldReasonStandIn): `awaiting_children` as `children_first`, the wait that word named before
 // gateBasisContract gave it its own, and `close_waits` as `at_work`, the word a merged issue whose

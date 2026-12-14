@@ -45,11 +45,7 @@ import (
 // widened field is a shape change exactly as an added key is (answers.go's EnumeratedFields).
 //
 // A record holds keys and the domains of the fields that table declares, so a serving-down that
-// moves neither is outside what it can see. Two serving-downs move no key. One is
-// withoutUnadmittedStrandedStates, which drops the entries of `strandedClaims` whose `state`
-// arrived above the caller's contract, today the word contract 56 added; the table does declare
-// that field, so a record below 56 admits two values where this daemon's own admits three, and a
-// body carrying the third below 56 is red here. The other is the roles' band
+// moves neither is outside what it can see. One serving-down moves no key: the roles' band
 // (withoutDeploymentRoleClaims, withoutDeploymentRoles). Below deploymentRolesContract's entry it
 // drops each entry of a role of the deployment and serves an issue at `step` as `implementing`.
 // The table declares those role fields with Legion's six and the phase fields with `step` from
@@ -2481,6 +2477,9 @@ func TestEveryDeclaredFieldOfAnAnswerIsRealisedByItsFixture(t *testing.T) {
 //
 // A value at the floor is not asked for. Every contract the records hold admits it, so no
 // comparison can find it unadmitted.
+//
+// A row of a key the daemon no longer writes (keyPathsNoLongerWritten) is not asked for: the
+// readers of older contracts still admit its values, so the row stays, but no body can carry one.
 func TestEveryDeclaredValueAndKeyPathIsCarriedByAFixtureBody(t *testing.T) {
 	fixtures := answerFixtures(t)
 	carriedPaths := map[AnswerID]map[string]bool{}
@@ -2497,6 +2496,12 @@ func TestEveryDeclaredValueAndKeyPathIsCarriedByAFixtureBody(t *testing.T) {
 
 	asked := 0
 	for _, field := range EnumeratedFields() {
+		if _, gone := keyPathsNoLongerWritten[field.KeyPath]; gone {
+			if carriedPaths[field.Answer][field.KeyPath] {
+				t.Errorf("the %s answer: a fixture body carries `%s`, which keyPathsNoLongerWritten says no body carries: the exemption is dead", field.Answer, field.KeyPath)
+			}
+			continue
+		}
 		if !carriedPaths[field.Answer][field.KeyPath] {
 			t.Errorf("the %s answer: answers.go's EnumeratedFields declares `%s`, and no fixture body carries that key path, so no record describes it and the value comparison reads no value there. Give a fixture body of the answer (answerFixtures) a value at that key path.",
 				field.Answer, field.KeyPath)
@@ -2516,6 +2521,23 @@ func TestEveryDeclaredValueAndKeyPathIsCarriedByAFixtureBody(t *testing.T) {
 	if asked == 0 {
 		t.Fatal("answers.go's EnumeratedFields declares no value above the floor; this proves nothing")
 	}
+	declared := map[string]bool{}
+	for _, field := range EnumeratedFields() {
+		declared[field.KeyPath] = true
+	}
+	for path := range keyPathsNoLongerWritten {
+		if !declared[path] {
+			t.Errorf("keyPathsNoLongerWritten names `%s`, which answers.go's EnumeratedFields does not declare: the exemption goes with the row", path)
+		}
+	}
+}
+
+// keyPathsNoLongerWritten is each enumerated row whose key the daemon stopped writing, with the
+// entry that stopped it. The suspension-removed entry serves a caller below it `strandedClaims: []`
+// (withStrandedClaimsStandIn), so no body carries a stranded entry's role or state.
+var keyPathsNoLongerWritten = map[string]string{
+	"strandedClaims.*.role":  "suspension-removed (20261214081740)",
+	"strandedClaims.*.state": "suspension-removed (20261214081740)",
 }
 
 // sortedAnswerFields is the keys of fields, by answer, then by type, then by field name.

@@ -82,7 +82,7 @@ func TestEachSuccessfulOperatorClaimRequestLogsOneInfoLine(t *testing.T) {
 
 	run(step{method: http.MethodPost, target: route(architectToken, "stop")}, http.StatusNotFound)
 	run(step{method: http.MethodPost, target: "/legion/v1/operator/claims", body: spawnBody()}, http.StatusCreated)
-	run(step{method: http.MethodPost, target: route(architectToken, "forget-session"), body: ForgetSessionRequest{Session: ""}}, http.StatusConflict)
+	run(step{method: http.MethodPost, target: route(architectToken, "forget-session"), body: ForgetSessionRequest{Session: "ses_architect"}}, http.StatusConflict)
 	h.registered(h.bootToken(architectToken), "ses_architect")
 	workerSpawn := spawnBody()
 	workerSpawn.Issue, workerSpawn.Role = "LEGION-209", claim.RoleImplementer

@@ -426,12 +426,12 @@ var stateEnumeratedFields = []EnumeratedField{
 	// below that contract whole (shaping.go's withoutMemory).
 	{Answer: AnswerState, KeyPath: "issues.*.memoryGroup", Values: memoryGroups},
 	{Answer: AnswerState, KeyPath: "issues.*.memoryDrawMode", Values: memoryDrawModes},
-	// `role` and `state` of one claim nothing will wake (api.StrandedClaim). The state's list
-	// grew: `retired` arrived at 56, and an entry carrying it is dropped whole below that
-	// contract (shaping.go's withoutUnadmittedStrandedStates), so no body below 56 carries the
-	// value and the gate passes without a serving-down of its own. The role is Legion's six below
-	// deploymentRolesContract's entry and open from it, as the wake's and the pause stop's below
-	// are (claimRoles says why).
+	// `role` and `state` of one claim nothing would wake, which the readers of the contracts
+	// below the suspension-removed entry still admit. The daemon serves those readers
+	// `strandedClaims: []` (withStrandedClaimsStandIn) and no entry, so the rows only keep the
+	// domains those readers were given: the state's list grew, `retired` arriving at 56, and the
+	// role is Legion's six below deploymentRolesContract's entry and open from it, as the wake's
+	// and the pause stop's below are (claimRoles says why).
 	{Answer: AnswerState, KeyPath: "strandedClaims.*.role", Values: claimRoles},
 	{Answer: AnswerState, KeyPath: "strandedClaims.*.state", Values: strandedStates},
 	// `role` of one wake the pacing holds (api.WakeWaiting.Role). It arrived with
@@ -557,10 +557,9 @@ var waitAnswers = []EnumeratedValue{
 	{Value: string(record.AnsweredByVersion), Since: ServingFloor},
 }
 
-// strandedStates is every state a claim nothing will wake can be in. `suspended` and `failed`
-// are older than the floor; `retired` arrived at retiredStrandedContract, and an entry carrying
-// it is left out of a body below that contract rather than rewritten, since nothing of such an
-// entry is true once its state is gone (shaping.go's withoutUnadmittedStrandedStates).
+// strandedStates is every state an entry of `strandedClaims` could be in, as the readers below the
+// suspension-removed entry admit it: `suspended` and `failed` are older than the floor, and
+// `retired` arrived at retiredStrandedContract.
 var strandedStates = []EnumeratedValue{
 	{Value: string(supervise.StateFailed), Since: ServingFloor},
 	{Value: string(supervise.StateRetired), Since: retiredStrandedContract},
