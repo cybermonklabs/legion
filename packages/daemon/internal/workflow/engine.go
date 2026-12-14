@@ -857,26 +857,24 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 // would have written is the one the record already held it was dropped at the queue and there is
 // no row at all. The row this line queues names the todo, so it is the one that writes.
 //
-// A hold of the root's plan (planHold) is not a failure a retry answers. A todo on a root held for
-// its stopped task ends the stop: a task whose work ran starts again at its first step
-// (startAtFirstStep), and a task stopped before its first step went out waits for that step again
-// (waitForFirstStep). Where a step of that task names a role the deployment no longer defines,
-// the stop stands instead and the owner is told again (keepLostStop). A todo on a root held before
-// its retro (record.HoldForChildren) leaves the hold, since the retro starts by itself once nothing
-// holds the root, keeps the observation, and logs why. It queues the status the record keeps, the
-// last step's, over the todo, with the reason the hold still stands posted beside it
+// A hold of the root's plan (planHold) is not a failure a retry answers. A todo on a root held
+// before its retro (record.HoldForChildren) leaves the hold, since the retro starts by itself once
+// nothing holds the root, keeps the observation, and logs why. It queues the status the record
+// keeps, the last step's, over the todo, with the reason the hold still stands posted beside it
 // (heldParentWait's reason), so the person who set the todo reads why the board went back, as the
 // release of any other hold queues the status of the phase it ends in: every later status write of
 // the issue is keyed on the record's status (Engine.status), the retro's that ends the hold among
-// them (StartHeldRetro), and finds the board at it only once this row has put it back.
+// them (StartHeldRetro), and finds the board at it only once this row has put it back. A stopped
+// task is no hold: a todo starts it nothing, and only its owner's later version of the plan does
+// (restartTask).
 //
 // A todo on a root held before its task's first act went out, from admitted or from no phase the
 // record knows (record.PlanTask.HoldOriginUnknown), ends the hold into the wait for that act, as a
-// task stopped there waits (retryPhase, waitAtNoAct): nothing ran to start again, the todo's
+// task never started waits (retryPhase, waitAtNoAct): nothing ran to start again, the todo's
 // re-admission waits on the task for its first step, and admitted has no status to queue.
 //
-// A root whose plan holds several tasks is held where no task runs and one is held or stopped
-// (issuePhaseOfTasks), so its hold is that of its held and stopped tasks together. The todo names
+// A root whose plan holds several tasks is held where no task runs and one is held
+// (issuePhaseOfTasks), so its hold is that of its held tasks together. The todo names
 // no task, so each is released in task id order on its scope, by the rule above, as the one task
 // of a plan of one is released. Each scope holds the observed issue; after the first release it
 // is read again from the record the preceding release wrote, with the observation (scopeAgain),
@@ -925,7 +923,7 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 		switch {
 		case !planHold(s) && w.Stored && !w.Place.Started():
 			// A task held before its first act went out has nothing of it to start again: it goes
-			// back into the wait for that act, as a task stopped there does (retryPhase, waitAtNoAct),
+			// back into the wait for that act, as a task never started waits (retryPhase, waitAtNoAct),
 			// and admitted, where its issue then stands, has no status of its own to write over the
 			// todo. A hold whose origin is unknown ends so too, and recovers none.
 			if _, err := e.retryPhase(ctx, tx, s, releaseReason, false); err != nil {
@@ -956,19 +954,6 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 			if err := e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(issue.Status, fact.Status, wait.reason())); err != nil {
 				return err
 			}
-		default:
-			lost, isLost := w.lostFrom(1, e.cfg.Deployment)
-			switch {
-			case isLost:
-				err = e.keepLostStop(ctx, tx, s, lost, fact)
-			case !w.Place.Started():
-				err = e.waitForFirstStep(ctx, tx, s, restartReason)
-			default:
-				err = e.startAtFirstStep(ctx, tx, s, restartReason)
-			}
-			if err != nil {
-				return err
-			}
 		}
 	}
 	switch {
@@ -990,11 +975,6 @@ const releaseReason = "the issue was set to todo while its phase was held"
 // operatorRetryReason is the reason of the operator's retry of a phase (restartPhase), which the
 // restarted role's task and the log line of the retry carry.
 const operatorRetryReason = "the operator retried this phase's worker"
-
-// restartReason is the daemon's own reason for a todo's end of a stopped task's stop, which the task
-// of its first step's worker and the log line of the restart carry, for the same reason, and the log
-// line of a task stopped before its first step that waits for that step again.
-const restartReason = "the issue was set to todo while its task was stopped"
 
 // retireSupersededSetBacks drops, in fact's own transaction, each set-back of fact's issue that
 // fact supersedes (record.SupersededSetBacks, through Store.DropOutboxRows): fact changed the
@@ -1493,11 +1473,11 @@ func (e *Engine) drawExperiments(ctx context.Context, tx pgx.Tx, issue string) e
 // reads it). Admitted is the architect's own phase, which completes nothing (handoff), and it comes
 // before every phase a worker works, so no worker's phase there is one the task moved on from:
 // the guard keeps the refusal a completion at admitted had while no role was named for that
-// phase. The two holds of an owner's plan are read where their task stands (TaskScope.standsAt),
-// so each report of a run an event ended before the hold is taken as it is without the hold. A
-// parent held for its children stands at its retro: the pass of its last step moved it there in
-// place of the retro, as an approval moves an issue into accepting, so the report of the run that
-// pass ended is taken as it is there. A task its owner stopped stands at the step the stop ended:
+// phase. A parent held for its children is read where its task stands (TaskScope.standsAt), so
+// each report of a run an event ended before the hold is taken as it is without the hold: it
+// stands at its retro, since the pass of its last step moved it there in place of the retro, as an
+// approval moves an issue into accepting, so the report of the run that pass ended is taken as it
+// is there. A task its owner stopped stands at the step the stop ended:
 // the report of a run that left that phase earlier - a review the review event moved back to
 // implementing before the stop - is taken as it is there, and the report of the role that works
 // the phase it stands at is none of a phase that role has left, so it is answered as the run the
@@ -1515,7 +1495,7 @@ func (e *Engine) drawExperiments(ctx context.Context, tx pgx.Tx, issue string) e
 func (e *Engine) leftItsPhase(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, entry record.Run, role claim.Role, token claim.Token) (bool, error) {
 	issue := s.issue
 	at := s.at()
-	if s.heldFor(record.HoldForChildren) || s.heldFor(record.HoldTaskStopped) {
+	if s.heldFor(record.HoldForChildren) {
 		at = s.standsAt()
 	}
 	if role == claim.RoleMerger && at == phase.Verifying && issue.MergerCompletionOwed {
@@ -1526,9 +1506,8 @@ func (e *Engine) leftItsPhase(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 	}
 	// No role works a phase no step runs at, and a role that works one there, the step its stopped
 	// task stood at among them (workingRoles), has left no phase.
-	works, err := workingRoles(ctx, e.store, tx, s, at)
-	if err != nil || len(works) == 0 || slices.Contains(works, role) {
-		return false, err
+	if works := workingRoles(s, at); len(works) == 0 || slices.Contains(works, role) {
+		return false, nil
 	}
 	return e.ranUnreported(issue, row, entry, token), nil
 }
@@ -1790,7 +1769,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	if err != nil {
 		return intake.Result{}, err
 	}
-	current := reported == at && s.stepIsOf(fact.Role)
+	current := reported == at && s.walk.State != record.TaskStopped && s.stepIsOf(fact.Role)
 	var late *intake.Refusal
 	if !current {
 		var now *intake.Refusal
@@ -2175,11 +2154,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	}
 	working := s.standsAt()
 	failure := noticeFailure(fact)
-	works, err := e.worksAt(ctx, tx, s, working, fact.Role)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if !works {
+	if !worksAt(s, working, fact.Role) {
 		// A merge owed to the role whose claim failed is asked again at the ready of that role's
 		// next launch (askAgainAtLaunch), and the notice its failure sends says so (owedAskClause),
 		// after the role's own clauses, and only for the claim that failed.
@@ -2207,7 +2182,9 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: s.at(), Failure: failure,
 			Reason: reason})
 	}
-	if s.at() == phase.Held {
+	// A held task is held already, and a stopped task wants no worker: the failure of its claim
+	// holds nothing.
+	if s.at() == phase.Held || s.walk.State == record.TaskStopped {
 		return intake.Result{}, nil
 	}
 	from := s.at()
@@ -3271,10 +3248,7 @@ func (e *Engine) retryOrEscalate(ctx context.Context, tx pgx.Tx, fact intake.Ret
 		// The role the hold is from is the role of the step that works the held task there
 		// (heldStepRole), read once: the refusal compares the claim of that role's step, and
 		// retryHold starts that role again.
-		role, err := heldStepRole(ctx, e.store, tx, s)
-		if err != nil {
-			return intake.Result{}, err
-		}
+		role := heldStepRole(s)
 		if refusal, err := e.stepMovedRefusal(ctx, tx, s, role, fact.Claim); err != nil || refusal != nil {
 			return intake.Result{Refusal: refusal}, err
 		}
@@ -3302,10 +3276,7 @@ func (e *Engine) escalateHold(ctx context.Context, tx pgx.Tx, s TaskScope, why s
 	// The escalation is a line of its own once the fact commits, as the hold's beginning is
 	// (claimFailed): it is the moment the hold became the controller's to act on. The role is
 	// the held phase's, as the held notice names it (heldNoticeOf).
-	held, err := heldNoticeOf(ctx, e.store, tx, s)
-	if err != nil {
-		return err
-	}
+	held := heldNoticeOf(s)
 	e.logOnCommit(ctx, phaseHeldLine, "issue", s.issue.Key, "tree", s.issue.Tree, "from", held.Phase,
 		"role", held.Role, "reason", held.Reason)
 	// The architect's own words where it named any, beside the cause the hold already names: the
@@ -3379,13 +3350,13 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 		return intake.Result{}, err
 	}
 	working := s.standsAt()
-	works, err := e.worksAt(ctx, tx, s, working, fact.Role)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if !InWorkflow(*issue) || !works {
+	if !InWorkflow(*issue) || !worksAt(s, working, fact.Role) {
 		return refused("PHASE_NOT_RESTARTED", fmt.Sprintf("the %s does not work %s's phase %s, so nothing restarted it",
 			fact.Role, issue.Key, working)), nil
+	}
+	if s.walk.Stored && s.walk.State == record.TaskStopped {
+		return refused("PHASE_NOT_RESTARTED", fmt.Sprintf("task %s of %s is stopped, so nothing restarted the %s: its owner's later version of the plan that changes it starts it again",
+			s.walk.Task, issue.Key, fact.Role)), nil
 	}
 	if refusal, err := e.planHoldRefusal(ctx, tx, s); err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
@@ -3457,11 +3428,7 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, s TaskScope, reason string, freshSession bool) (phase.Phase, error) {
 	// The role of the step that works the task at the phase it stands at (heldStepRole), read
 	// before any hold is cleared.
-	role, err := heldStepRole(ctx, e.store, tx, s)
-	if err != nil {
-		return "", err
-	}
-	return e.retryPhaseAs(ctx, tx, s, role, reason, freshSession)
+	return e.retryPhaseAs(ctx, tx, s, heldStepRole(s), reason, freshSession)
 }
 
 // retryPhaseAs is retryPhase that starts role, the role of the step that works s's task at the
@@ -5007,7 +4974,7 @@ func (e *Engine) holdBeforeRetro(ctx context.Context, tx pgx.Tx, s TaskScope, tr
 // the reconcile has recorded it.
 //
 // Each release out of held calls it after the start of the phase it releases into, as a move does
-// (startAtFirstStep, retryPhase, StartHeldRetro): a hold owes the issue nothing (record.OwedNews names a
+// (restartTask, retryPhase, StartHeldRetro): a hold owes the issue nothing (record.OwedNews names a
 // held issue UntoldHeld), so a version approved while it was held can reach the holder of the
 // phase entered with no change set recorded, which that start cannot carry and the reconcile
 // records and sends.
@@ -5109,11 +5076,12 @@ func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, ha
 // move out of admitted already tells (noticeFor).
 //
 // A first step whose role the engine's deployment no longer defines starts nothing: the move into
-// it (startReady) stops the task where it stands, at admitted, and holds the issue where no other
-// task of it runs (stopLostRole), whose owner the task-stopped notice tells. So a held issue is
-// told no start and logs none here, a root as well as a child. The start of a child's own
-// architect, which the gate's opening queues before the move (gateOpened), stays: that architect
-// owns the stopped child, and its next version of the plan starts the task again.
+// it (startReady) stops the task where it stands, at admitted (stopLostRole), whose owner the
+// task-stopped notice tells. So an issue that stands at admitted after the gate's opening, as one
+// whose task stopped there does, or held, is told no start and logs none here, a root as well as a
+// child. The start of a child's own architect, which the gate's opening queues before the move
+// (gateOpened), stays: that architect owns the stopped child, and its next version of the plan
+// starts the task again.
 func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, waited []string) error {
 	if err := e.gateOpened(ctx, tx, issue); err != nil {
 		return err
@@ -5122,7 +5090,7 @@ func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return err
 	}
-	if first == phase.Held {
+	if first == phase.Held || first == phase.Admitted {
 		return nil
 	}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
@@ -5191,10 +5159,9 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // while a task still had a step of it to run. The task stops where it stands as stop_task stops it
 // (stopTask), its step ending as end says, with the reason that names the step and the role, and
 // the model where the model is what was lost, and the task's owner is told once, in a task-stopped
-// notice that names the role. The owner's next version of the plan, or a person who defines the
-// role or lists the model again and sets the root back to todo, starts the task again. s's copy
-// stands where a hold can stand (stopRefusal answers nothing for it), so a refusal of the stop is
-// an error, as stopUnreturned's is.
+// notice that names the role. The owner's next version of the plan that changes the task starts
+// it again. s's copy stands where a stop can stand (stopRefusal answers nothing for it), so a
+// refusal of the stop is an error, as stopUnreturned's is.
 func (e *Engine) stopLostRole(ctx context.Context, tx pgx.Tx, s TaskScope, lost record.TaskPlace, end StepEnd) error {
 	why, told := lostStop(s, lost, e.cfg.Deployment)
 	refusal, err := e.stopTask(ctx, tx, s, why, told.Reason, end, false)
@@ -5203,36 +5170,6 @@ func (e *Engine) stopLostRole(ctx context.Context, tx pgx.Tx, s TaskScope, lost 
 	}
 	if refusal != nil {
 		return fmt.Errorf("stop task %s of %s at its lost role: %s", s.walk.Task, s.issue.Key, refusal.Message)
-	}
-	return e.notice(ctx, tx, s.issue.Key, told)
-}
-
-// keepLostStop answers a person's todo on a root held for its stopped task, s's, when a step of
-// the task no role may start (Walk.lostFrom from step 1, since every step of the task runs again
-// once it goes on): its role one neither the engine's deployment nor the plan in force defines, or
-// one the plan defines on a model the deployment does not list. Nothing starts, and the stop
-// stands, now for that step, which the owner's next version of the plan, or the role defined or
-// its model listed again, ends. A task its owner stopped before the role was lost, which the boot
-// leaves as it stands (stopLostRoles), takes the lost step's reason here. The issue is written
-// where its tasks put it (putScope), held for the stop, with the observation the todo brought,
-// which s's copy carries; the status the record keeps is written back over the todo with the
-// stop's reason, as a todo on a root held for its children has its status written back; and the
-// owner is told again, in the task-stopped notice that names the role. Nothing moved, so no
-// movement is marked and no process is stopped: the stop that held the issue stopped it.
-func (e *Engine) keepLostStop(ctx context.Context, tx pgx.Tx, s TaskScope, lost record.TaskPlace, fact intake.DispatchIssue) error {
-	why, told := lostStop(s, lost, e.cfg.Deployment)
-	if err := e.store.StopTask(ctx, tx, s.taskID, why); err != nil {
-		return err
-	}
-	kept := s.issue.Status
-	s.walk.State, s.walk.StoppedReason = record.TaskStopped, why
-	if _, err := e.putScope(ctx, tx, &s); err != nil {
-		return err
-	}
-	e.logOnCommit(ctx, "workflow: a todo starts no task whose step names a role the deployment no longer defines; the task stays stopped",
-		"issue", s.issue.Key, "tree", s.issue.Tree, "task", s.walk.Task, "step", lost.Position, "reason", why)
-	if err := e.enqueue(ctx, tx, s.issue.Key, record.OrdinaryStatusWrite(kept, fact.Status, told.Reason)); err != nil {
-		return err
 	}
 	return e.notice(ctx, tx, s.issue.Key, told)
 }
@@ -5250,10 +5187,9 @@ func lostStop(s TaskScope, lost record.TaskPlace, d plan.Deployment) (string, re
 // plan defines on a model the deployment does not list. Each task is stopped on its own scope
 // (scopes), read again from the record once a stop of another task of its issue wrote the issue
 // (scopeAgain): an engine's deployment is set when it is built (New), so a boot is where a role
-// leaves the deployment, or a model leaves `models`, while the store still names it. A task whose
-// copy its plan already holds (planHold) has nothing to stop: a todo on its root keeps it stopped
-// while one of its steps names a lost role (keepLostStop). A task whose stop cannot stand where its
-// copy stands now, since no hold is from that phase, is passed over with one log line: the pass
+// leaves the deployment, or a model leaves `models`, while the store still names it. A task its
+// plan holds (planHold), and a task already stopped, has nothing to stop. A task whose stop cannot
+// stand where its copy stands now is passed over with one log line: the pass
 // reads the stop's refusal first (stopRefusal), as stopTask does, for a root that waits on a
 // person before its first step in awaiting_person and for a parent that waits in
 // awaiting_children. Each stops later, on the move onto its lost step (transition), which for the
@@ -5296,7 +5232,7 @@ func (e *Engine) stopLostRoles(ctx context.Context, tx pgx.Tx) error {
 					return err
 				}
 			}
-			if planHold(s) {
+			if planHold(s) || s.walk.State == record.TaskStopped {
 				continue
 			}
 			lost, ok := s.walk.lostStep(e.cfg.Deployment)

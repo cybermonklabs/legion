@@ -831,12 +831,20 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 			return err
 		}
 	}
-	stopped, ok, err := e.store.StoppedStep(ctx, tx, issue, task)
-	if err != nil {
-		return err
+	// A stopped task's step is no running step, and its agent is told as it would be at that step:
+	// the task the settlement selected, else the first stopped task of an issue whose tasks are each
+	// stopped, done or left.
+	stoppedTask := task
+	if stoppedTask == "" && issue.TasksStopped && stored != nil {
+		for _, row := range stored.Tasks {
+			if row.State == record.TaskStopped {
+				stoppedTask = row.Task
+				break
+			}
+		}
 	}
-	if ok {
-		if err := tell(stopped.Task, stopped.Role); err != nil {
+	if role, ok := stored.StoppedRole(stoppedTask); ok {
+		if err := tell(stoppedTask, role); err != nil {
 			return err
 		}
 	}

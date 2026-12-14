@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -1012,4 +1013,57 @@ func TestAFirstStepHeldOnChildrenKeepsThePullRequestItResolved(t *testing.T) {
 		t.Fatalf("the return's queued start = %+v, want its entry %d with the kept bytes %q", start, run.Entry.Entry, wait.Task)
 	}
 	startRecordsHead(t, pool, root, run, writes, headX)
+}
+
+// A later version that changes a stopped task starts it again at the step where it stopped, and
+// one that alters an earlier step of it starts it again at that step. Task a walks `implementer
+// tester reviewer`, and its owner stops it at the reviewer's step, step 3. A version that changes
+// a's text alone starts the reviewer again there; one that gives step 2 another agent starts the
+// tester again at step 2. Neither starts the implementer, whose step neither version changed.
+//
+// The fault it catches is a start again at the task's first step (its control: the place of the
+// start again read as step 1, under which the implementer starts).
+func TestALaterVersionStartsAStoppedTaskAgainAtItsPlace(t *testing.T) {
+	t.Parallel()
+	steps := func(testerKey string) []plan.Step {
+		return []plan.Step{{Role: "implementer"}, {Role: "tester", Key: testerKey}, {Role: "reviewer"}}
+	}
+	for _, tc := range []struct {
+		name  string
+		given plan.Task
+		at    record.TaskPlace
+		works phase.Phase
+		role  claim.Role
+	}{
+		{"a version that changes its text alone starts it again at step 3", plan.Task{ID: "a", Text: "Build the widget. Again.", Steps: steps("")},
+			stepPlace(3), phase.Reviewing, claim.RoleReviewer},
+		{"a version that alters step 2 starts it again at step 2", plan.Task{ID: "a", Text: "Build the widget.", Steps: steps("second")},
+			stepPlace(2), phase.Testing, claim.RoleTester},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRoot(t, pool, phase.Admitted)
+			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
+			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+			move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
+			apply := applyFacts(t, pool, engine)
+			mustTake(t, "the owner's stop", apply("stop", ownersStop(t, root, "a")))
+			mark := lastOutboxID(t, pool)
+
+			mustTake(t, "version 3", apply("version-3", laterVersion(t, root.Key, root.Generation, 3, tc.given)))
+
+			if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskRunning || task.Place != tc.at || task.StoppedReason != "" || task.Counts.Pass != 1 {
+				t.Fatalf("task a after version 3 = %+v, want it running at %+v with no stop's reason and its pass raised to 1", task, tc.at)
+			}
+			if issue := issueOf(t, pool, engine, root.Key); issue.Phase != tc.works || issue.Hold != nil {
+				t.Fatalf("%s after version 3 stands in %s (hold %+v), want %s with no hold", root.Key, issue.Phase, issue.Hold, tc.works)
+			}
+			starts := startsSince(t, pool, root.Key, mark)
+			if len(starts) != 1 || starts[0].Role != tc.role || starts[0].Phase != tc.works || starts[0].PlanTask != "a" {
+				t.Fatalf("version 3 queued the starts %+v on %s, want the one of the %s's step of task a, in %s", starts, root.Key, tc.role, tc.works)
+			}
+		})
+	}
 }

@@ -342,7 +342,8 @@ func (w Walk) MovesBack(row Row) bool {
 // (TaskScope.standing, record.StandingOfTask, which keeps the issue's own states over it); and the
 // one reading of each task that issuePhaseOfTasks ranks. A held task is read by its own state
 // (record.TaskHeld), its own hold reason (Walk.HoldReason) and whether its hold's origin is unknown
-// (Walk.HoldOriginUnknown), not from the issue's hold.
+// (Walk.HoldOriginUnknown), not from the issue's hold. A stopped task stands at its place, with no
+// hold.
 func taskStanding(w Walk) (phase.Phase, *record.Hold) {
 	return record.TaskStanding(w.placePhase(), w.State, w.HoldReason, w.HoldOriginUnknown)
 }
@@ -379,11 +380,13 @@ func (w Walk) workPhase(issue record.Issue) phase.Phase {
 //     no hold. The slot (record.KeepsSlot), the Dispatch status (PhaseStatus) and the issue's work
 //     (record.AtWork) each read the issue's phase as one value, and each reads the least finished
 //     work: one task implementing and one in review keeps the slot and shows in_progress.
-//  3. No task runs, and a task is held or stopped: held, from the phase of the first such task in
-//     that order, for its hold's reason, task-stopped for a stopped task (taskStanding). A hold
-//     whose origin is unknown (Walk.HoldOriginUnknown) names no phase and ranks first, as the
-//     admitted of a task at no act does (orderRank), so the issue stands held from no phase.
-//  4. Else each task that is not done waits: admitted.
+//  3. No task runs, and a task is held: held, from the phase of the first such task in that order,
+//     for its hold's reason (taskStanding). A hold whose origin is unknown (Walk.HoldOriginUnknown)
+//     names no phase and ranks first, as the admitted of a task at no act does (orderRank), so the
+//     issue stands held from no phase.
+//  4. No task runs or is held, and a task is stopped: the phase of the place of the first such
+//     task in that order, with no hold. A stop is a state of its task, never a hold of the issue.
+//  5. Else each task that is not done waits: admitted.
 //
 // Of two tasks at one phase the first in task id order is taken. For one task it is where that
 // task stands (taskStanding). issues.phase so names the phase of no step but one: a reader that
@@ -398,9 +401,9 @@ func issuePhaseOfTasks(tasks []Walk) (phase.Phase, *record.Hold) {
 // on its open children holds the start of that task, its owner, so the other tasks' work puts the
 // issue where it stands while one of them runs.
 func tasksPhaseBesides(tasks []Walk, besides int) (phase.Phase, *record.Hold, bool) {
-	running, holding := -1, -1
+	running, holding, stopping := -1, -1, -1
 	waits := false
-	var runs phase.Phase
+	var runs, stops phase.Phase
 	var hold *record.Hold
 	for i, w := range tasks {
 		if i == besides {
@@ -414,9 +417,13 @@ func tasksPhaseBesides(tasks []Walk, besides int) (phase.Phase, *record.Hold, bo
 			if rank := orderRank(at); running < 0 || rank < running {
 				running, runs = rank, at
 			}
-		case record.TaskHeld, record.TaskStopped:
+		case record.TaskHeld:
 			if rank := orderRank(held.From); holding < 0 || rank < holding {
 				holding, hold = rank, held
+			}
+		case record.TaskStopped:
+			if rank := orderRank(at); stopping < 0 || rank < stopping {
+				stopping, stops = rank, at
 			}
 		default:
 			waits = true
@@ -427,6 +434,8 @@ func tasksPhaseBesides(tasks []Walk, besides int) (phase.Phase, *record.Hold, bo
 		return runs, nil, true
 	case holding >= 0:
 		return phase.Held, hold, false
+	case stopping >= 0:
+		return stops, nil, false
 	case waits:
 		return phase.Admitted, nil, false
 	}

@@ -406,8 +406,8 @@ func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 // The control of TestAFailedStepReturnsAndNoCountStopsATask: its review that requests changes
 // again, with its implementer step's stored type set to review before the review rejects. No step
 // before the reviewer is of the type implementation, so nothing can take the work back, and the
-// task stops as stop_task stops it: the task stopped with why, the issue held from reviewing for
-// the stopped task, the reviewer's step ended failed and returned nowhere, its process stopped
+// task stops as stop_task stops it: the task stopped with why, its issue held by nothing and
+// keeping no slot, the reviewer's step ended failed and returned nowhere, its process stopped
 // (step_stop) and its session kept, and the owner told once (task-stopped). The first test's
 // assertion of that review, that the issue stands in implementing, fails on it.
 func TestAReturnWithNoImplementationStepStopsTheTask(t *testing.T) {
@@ -434,8 +434,11 @@ func TestAReturnWithNoImplementationStepStopsTheTask(t *testing.T) {
 	if issue.Phase == phase.Implementing {
 		t.Fatalf("%s stands in implementing: the first test's assertion of a review that requests changes would pass on a task that no step can take back", root.Key)
 	}
-	if issue.Phase != phase.Held || !reflect.DeepEqual(issue.Hold, &record.Hold{From: phase.Reviewing, Reason: record.HoldTaskStopped, Since: new(stepClock)}) {
-		t.Fatalf("%s stands in %s with hold %+v, want held from reviewing for the stopped task since %s", root.Key, issue.Phase, issue.Hold, stepClock)
+	if issue.Phase != phase.Reviewing || issue.Hold != nil {
+		t.Fatalf("%s stands in %s with hold %+v, want reviewing, the stopped task's place, with no hold", root.Key, issue.Phase, issue.Hold)
+	}
+	if record.KeepsSlot(issue) {
+		t.Fatalf("%s, whose one task is stopped, keeps an admission slot, want none", root.Key)
 	}
 	const why = "step 3 (reviewer) failed and no earlier step of the type implementation can take the work"
 	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why ||

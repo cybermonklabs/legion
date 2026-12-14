@@ -365,7 +365,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 // issue's merge (record.StoredPlan.TaskOfBranch); the version would end its line at its last step
 // and give the merge to a task that started on none of that. A task that waits, and a stopped
 // task that starts again, start on whatever the plan in force gives them then (startReady,
-// startAtFirstStep), so a version that moves the merge away from one of those is taken. None where
+// restartTask), so a version that moves the merge away from one of those is taken. None where
 // refused, the reasons compareVersion gives already, names that task (a change of it beyond its
 // text, plan.RunningChange), so no task is named twice.
 func mergeMovedFromRunning(stored *record.StoredPlan, next plan.Plan, refused []plan.Refusal) []plan.Refusal {
@@ -604,12 +604,12 @@ func (e *Engine) removeTaskCopies(ctx context.Context, tx pgx.Tx, fact intake.Pl
 // version then in force, and the node names the plan the run walks now. A version taken before the
 // work starts writes none, since the start writes the version in force. Each stop the version ends
 // (stopsEnded) ends on the task read for it: where the work started, which the place of a task of
-// the version before says (record.TaskPlace.Started), the task starts again at its first step where
-// its needs are done, or waits for them (startAtFirstStep), and its worker is told which version
-// did it; before the work starts it waits for its first step, as a task never stopped does
-// (waitForFirstStep). Then, once the work started, each task whose needs are done starts
-// (startReady), in the version's transaction: a task the version adds, and a task left waiting
-// whose needs the version made done.
+// the version before says (record.TaskPlace.Started), the task starts again where its needs are
+// done, at the step where it stopped or the earliest step the version added or altered before it,
+// or waits for them (restartTask), and its worker is told which version did it; before the work
+// starts it waits for its first step, as a task never stopped does (waitForFirstStep). Then, once
+// the work started, each task whose needs are done starts (startReady), in the version's
+// transaction: a task the version adds, and a task left waiting whose needs the version made done.
 // Before the work starts nothing starts: the gate's opening starts each task whose needs are done
 // (gateOpened). A running task whose text alone the version changes goes on where it stands, and
 // nothing is written or sent for it: every start of it composed after the version reads the text
@@ -649,7 +649,11 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 		if !written.started {
 			err = e.waitForFirstStep(ctx, tx, s, reason)
 		} else {
-			err = e.startAtFirstStep(ctx, tx, s, reason)
+			var before []record.PlanStep
+			if given.stored != nil {
+				before = given.stored.Steps[end.task]
+			}
+			err = e.restartTask(ctx, tx, s, before, reason)
 		}
 		if err != nil {
 			return err

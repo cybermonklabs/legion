@@ -399,3 +399,52 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 		}
 	})
 }
+
+// The owner's stop of one task of a plan of several is a state of that task, never a hold: of
+// tasks a (`implementer:a`) and b (`implementer:b reviewer`), and c, which needs both, the first
+// step starts a and b. The owner stops a: b's step runs on, a's agent impl-a is stopped, and
+// nothing holds the issue or a task of it, neither while b implements nor once b is in review.
+//
+// The fault it catches is a stop that holds its task (its control: record.TaskStanding reading a
+// stopped task as held, under which a stands held and HeldTasks names it).
+func TestAnOwnersStopOfOneTaskHoldsNothing(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskWaiting},
+		planTask{id: "b", steps: []string{"implementer:b", "reviewer"}, agents: []claim.Agent{"impl-b", "reviewer"}, state: record.TaskWaiting},
+		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+	firstStep(t, pool, engine, root.Key)
+
+	mustTake(t, "the owner's stop of a", applyFacts(t, pool, engine)("stop-a", ownersStop(t, root, "a")))
+
+	tasks := tasksOf(t, pool, engine, root.Key)
+	assertTask(t, tasks, "a", record.TaskStopped, stepPlace(1))
+	assertTask(t, tasks, "b", record.TaskRunning, stepPlace(1))
+	if stops := superviseRowsOf(t, pool, root.Key, "step_stop"); len(stops) != 1 || stops[0].Claim != agentClaim(t, root.Key, "impl-a") {
+		t.Fatalf("the step stops of %s = %+v, want the one of a's agent impl-a", root.Key, stops)
+	}
+	holdsNothing := func(when string, at phase.Phase) {
+		t.Helper()
+		issue := issueOf(t, pool, engine, root.Key)
+		if issue.Phase != at || issue.Hold != nil {
+			t.Fatalf("%s %s stands in %s (hold %+v), want %s, where b runs, and no hold", root.Key, when, issue.Phase, issue.Hold, at)
+		}
+		stored := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
+		if held := record.HeldTasks(issue, stored); len(held) != 0 {
+			t.Fatalf("the held tasks of %s %s = %+v, want none: a stop holds no task", root.Key, when, held)
+		}
+		a, _ := stored.TaskOf("a")
+		if stands, hold := record.StandingOfTask(issue, a, record.Line(stored.Steps["a"], false)); stands != phase.Implementing || hold != nil {
+			t.Fatalf("the stopped task a of %s %s stands in %s (hold %+v), want implementing, its place, with no hold", root.Key, when, stands, hold)
+		}
+	}
+	holdsNothing("after a's stop", phase.Implementing)
+
+	seedTaskPRs(t, pool, root.Key, "b")
+	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
+	holdsNothing("once b's implementation passed", phase.Reviewing)
+}

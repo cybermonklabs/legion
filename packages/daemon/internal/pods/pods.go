@@ -385,7 +385,7 @@ func QueuedStartStandsSQL(row string) string {
 }
 
 // RunningRow is one task of an issue's plan rows as the read of its steps gives it (RunningColumn,
-// StoppedColumn, ActsColumn, AgentWaitersColumn): the task, whether it is held (record.TaskHeld),
+// ActsColumn, AgentWaitersColumn): the task, whether it is held (record.TaskHeld),
 // the place it stands at (record.TaskPlace's Kind and Position), and one plan step of the task:
 // the step at the place for a step, and for a retro and a merge the task's last step of the type
 // implementation, which runs its retro. That step's agent works a step and a retro. A merge is the
@@ -424,12 +424,6 @@ func RunningColumn(key, generation string) string {
 	return stepsColumn(key, generation, `t.state in ('running', 'held') and t.step_wait = ''`, `t.task`)
 }
 
-// StoppedColumn is RunningColumn's read of the tasks of the run in the state stopped instead:
-// the step each stands at, which its stop ended (record.StoppedStep).
-func StoppedColumn(key, generation string) string {
-	return stepsColumn(key, generation, `t.state = 'stopped'`, `t.task`)
-}
-
 // ActsColumn is RunningColumn's read of every task of the run that stands at an act, whatever its
 // state and its wait: a step that waits and a stopped one among them (record's TaskActsOf).
 func ActsColumn(key, generation string) string {
@@ -444,7 +438,7 @@ func AgentWaitersColumn(key, generation string) string {
 	return stepsColumn(key, generation, `t.state = 'running' and t.step_wait = 'agent'`, `t.step_wait_since, t.task`)
 }
 
-// stepsColumn is the read RunningColumn, StoppedColumn, ActsColumn and AgentWaitersColumn make, of
+// stepsColumn is the read RunningColumn, ActsColumn and AgentWaitersColumn make, of
 // the tasks the SQL condition which names, over their alias t, in the SQL order order names.
 // Pick the steps before resolving their distinct named agents, so sharing an agent across tasks
 // reads its claim once. Join those materialized roles as a set, not a per-step subquery.
@@ -562,7 +556,7 @@ func OfAnotherRoleSQL(step string) string {
 		(step + `.role <> agent_role.role)`)
 }
 
-// DecodeRunning reads what RunningColumn, StoppedColumn and ActsColumn answer: planned is false
+// DecodeRunning reads what RunningColumn, ActsColumn and AgentWaitersColumn answer: planned is false
 // for NULL, a run with no plan rows, and rows is the array otherwise, in its order.
 func DecodeRunning(ctx context.Context, raw []byte) (rows []RunningRow, planned bool, err error) {
 	if raw == nil {

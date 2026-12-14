@@ -55,10 +55,7 @@ func Seed(t testing.TB, pool Pool, issue record.Issue, at phase.Phase) record.Is
 //   - verifying stands on the default plan, its task done at its merge, with the issue's own state
 //     record.IssueVerifying.
 //   - Every other phase (planning, implementing, testing, reviewing, accepting, retro, merging,
-//     step, held and awaiting_children) stands on plan rows, with no state of the issue's own; but
-//     a stop held from admitted, the stop of a task its owner stopped before its first act, keeps
-//     record.IssueAdmitted, the state its admission wrote, since that stop moves no task and so
-//     writes no state of the issue's own (workflow's stopTask).
+//     step, held and awaiting_children) stands on plan rows, with no state of the issue's own.
 //   - Where the generation has no plan rows and the phase stands on them, SeedAt writes the default
 //     plan, as the first step of a run whose owner gave none writes it (workflow's defaultRows):
 //     version 0 of the source default, the one task default (plan.DefaultTask) waiting at no act,
@@ -71,9 +68,7 @@ func Seed(t testing.TB, pool Pool, issue record.Issue, at phase.Phase) record.Is
 //     for admitted and awaiting_person; running at the place of at on the task's line
 //     (record.PlaceOn), and at the place of the start the wait holds for awaiting_children
 //     (issue.ChildrenWait.Start, which it requires); at the place of the hold's phase for held
-//     (issue.Hold, which it requires), held there for the hold's reason, or stopped there for a
-//     stop (record.HoldTaskStopped); stopped at no act for a stop held from admitted, the stop of
-//     a task its owner stopped before its first act (workflow's stop of a waiting task); and done
+//     (issue.Hold, which it requires), held there for the hold's reason; and done
 //     at its merge for verifying and done. A task it puts at a place takes its branch as its first
 //     start gives it (record.Store.AssignTaskBranch). A plan of several tasks is the test's, its
 //     tasks standing where the test put them, but for verifying and done, where each task that is
@@ -94,11 +89,11 @@ func Seed(t testing.TB, pool Pool, issue record.Issue, at phase.Phase) record.Is
 //     earlier generation is left to the daemon's settle, but at a place the seed starts a run of,
 //     whose start ends it, since the store holds one open run of a place. Then each place
 //     before the task's (record.TaskPlace.Rank), and every place for a done task, has an ended run
-//     where it has no run at the generation; the task's own place has an ended run for a stop,
-//     since the stop ended its running step, and a task stopped at no act has no run, since none
-//     of its steps ran; and it has an open run at a working phase, as the entry into the phase
-//     opens it (workflow's enter and startStep), and under a hold of the task for a failed claim
-//     or its escalation, since a hold keeps the step's one run going and its retry starts none,
+//     where it has no run at the generation; the task's own place has an ended run for a stop
+//     (SeedStopped), since the stop ended its running step, and a task stopped at no act has no
+//     run, since none of its steps ran; and it has an open run at a working phase, as the entry into
+//     the phase opens it (workflow's enter and startStep), and under a hold of the task for a failed
+//     claim or its escalation, since a hold keeps the step's one run going and its retry starts none,
 //     where no open run of that place stands. A wait on the children (awaiting_children) and a
 //     hold for them (record.HoldForChildren) hold the start of the place, so the place has no open
 //     run: a task whose start the wait holds, or that its plan holds, stands in no step, so the
@@ -120,18 +115,43 @@ func Seed(t testing.TB, pool Pool, issue record.Issue, at phase.Phase) record.Is
 // on a person at any other phase (the record holds it only in its own phase: issues_awaiting_shape),
 // a wait on the children of a generation with no plan rows, a wait of a plan of one task at any
 // other phase than awaiting_children, a wait of a plan of several tasks that names no owner, and a
-// phase no place of the task's line stands in (a hold from admitted for any reason but a stop among
-// them). It writes no other check of its own: a caller that also holds the workflow to computing at
-// from these rows (workflow's derivedStanding, the workflow's one writer) calls that check after it.
+// phase no place of the task's line stands in (a hold from admitted among them). It writes no
+// other check of its own: a caller that also holds the workflow to computing at from these rows
+// (workflow's derivedStanding, the workflow's one writer) calls that check after it.
 func SeedAt(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, at phase.Phase) (record.Issue, error) {
+	s, err := standingAt(issue, at)
+	if err != nil {
+		return record.Issue{}, fmt.Errorf("seed %s at %s: %w", issue.Key, at, err)
+	}
+	return seedStanding(ctx, tx, records, issue, at, s)
+}
+
+// SeedStopped writes issue in tx, through records, with the one task of its plan stopped at the
+// place of at, as its owner's stop_task leaves it (workflow's stopTask), and answers the issue as
+// records reads it back. The task stopped at its place's phase, its run there ended; stopped at
+// no act for admitted, with no run and the issue's own state record.IssueAdmitted, since that stop
+// moves no task. The issue stands at at with no hold: a stop is a state of the task, never a hold
+// of its issue. It refuses what SeedAt refuses of at, and a hold or a wait at either.
+func SeedStopped(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, at phase.Phase) (record.Issue, error) {
+	if issue.Hold != nil || issue.Awaiting != nil || issue.ChildrenWait != nil {
+		return record.Issue{}, fmt.Errorf("seed %s stopped at %s: a stopped task's issue carries no hold, no wait on a person and no wait on its children", issue.Key, at)
+	}
+	s := standing{from: at, state: record.TaskStopped, run: endedRun, planned: true}
+	if at == phase.Admitted {
+		s = standing{state: record.TaskStopped, run: noRun, own: record.IssueAdmitted, planned: true}
+	} else if at != phase.Step && !slices.Contains(phase.Order, at) {
+		return record.Issue{}, fmt.Errorf("seed %s stopped at %s: %q is no phase a place of a task's line stands in", issue.Key, at, at)
+	}
+	return seedStanding(ctx, tx, records, issue, at, s)
+}
+
+// seedStanding writes issue standing at at as s says (SeedAt, SeedStopped).
+func seedStanding(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, at phase.Phase, s standing) (record.Issue, error) {
 	failed := func(err error) (record.Issue, error) {
 		return record.Issue{}, fmt.Errorf("seed %s at %s: %w", issue.Key, at, err)
 	}
-	s, err := standingAt(issue, at)
-	if err != nil {
-		return failed(err)
-	}
 	issue.OwnState, issue.Hold = s.own, s.hold
+	var err error
 	if issue, err = placeTasks(ctx, tx, records, issue, at, s); err != nil {
 		return failed(err)
 	}
@@ -319,16 +339,8 @@ func standingAt(issue record.Issue, at phase.Phase) (standing, error) {
 		if issue.Hold == nil {
 			return standing{}, errors.New("it names no hold (Hold)")
 		}
-		if issue.Hold.From == phase.Admitted && issue.Hold.Reason == record.HoldTaskStopped {
-			// A task stopped before its first act stands stopped at no act, no step of it ran, and
-			// the issue keeps the state of its own its admission wrote.
-			return standing{state: record.TaskStopped, run: noRun, own: record.IssueAdmitted, hold: issue.Hold, planned: true}, nil
-		}
 		s = standing{from: issue.Hold.From, state: record.TaskHeld, reason: issue.Hold.Reason, run: openRun, hold: issue.Hold, planned: true}
-		switch issue.Hold.Reason {
-		case record.HoldTaskStopped:
-			s.state, s.reason, s.run = record.TaskStopped, "", endedRun
-		case record.HoldForChildren:
+		if issue.Hold.Reason == record.HoldForChildren {
 			s.run = noRun
 		}
 	case phase.AwaitingChildren:

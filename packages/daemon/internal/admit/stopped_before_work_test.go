@@ -214,3 +214,34 @@ func TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep(t *testing.T) 
 		}
 	})
 }
+
+// An issue whose one task its owner stopped holds no admission slot, and the waiting line takes
+// it: under a cap of one, pathsRoot runs task a at its implementer's step while LEGION-300, a root
+// that never ran, waits for the slot. The owner stops a, and the next pass gives the slot to
+// LEGION-300, while pathsRoot stands at the stopped task's place with no hold.
+//
+// The fault it catches is a stopped task that keeps its issue's slot (its control: the slot rule
+// without its read of the stopped tasks, under which pathsRoot keeps the slot and LEGION-300 waits).
+func TestAnIssueWhoseOneTaskStoppedGivesItsSlotToTheLine(t *testing.T) {
+	t.Parallel()
+	const waiting = "LEGION-300"
+	pool := migratedPool(t)
+	admission := quiet(t, 1)
+	seedSlotted(t, pool, pathsRoot, "A")
+	seedGate(t, pool, record.DesignGate{Issue: pathsRoot, ArtifactID: "artifact-root", LatestVersion: 1, ApprovedVersion: new(1)})
+	applyOwnersCall(t, pool, admission, "plan-v1", ownersVersion(t, pathsRoot, 1, "Build the widget."))
+	assertStartsItsFirstStepOnce(t, pool, pathsRoot)
+	putIssue(t, pool, queuedRoot(waiting, "", "B", 1))
+	applyFact(t, pool, admission, "tick-before", intake.ControllerTick{})
+	assertWaiting(t, pool, []string{waiting})
+
+	applyOwnersCall(t, pool, admission, "stop", intake.TaskStopped{Issue: pathsRoot, Task: "a", By: architectClaim(t, pathsRoot), Generation: 1})
+	applyFact(t, pool, admission, "tick-after", intake.ControllerTick{})
+
+	if got := slots(t, pool); len(got) != 1 || got[0].Issue != waiting {
+		t.Fatalf("the slots after the stop = %+v, want the one slot %s's: a stopped task holds none", got, waiting)
+	}
+	if got := issue(t, pool, pathsRoot); got.Phase != phase.Implementing || got.Hold != nil || taskOf(t, pool, pathsRoot).State != record.TaskStopped {
+		t.Fatalf("%s after its owner's stop stands in %s (hold %+v), want implementing, its stopped task's place, with no hold", pathsRoot, got.Phase, got.Hold)
+	}
+}
