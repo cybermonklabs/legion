@@ -1,5 +1,5 @@
 -- Count GitHub's definite refusals of a staging push's CI dispatch in dispatch CI mode, with
--- the latest refusal's text. A refusal (a 4xx answer other than a rate limit) started no run:
+-- the latest refusal's text. Refusals include rate limits and refused Actions: write tokens:
 -- mergebotstore.Store.RefuseStagingDispatch releases the push's dispatch claim and counts it
 -- here, so the bot neither counts it as an outside cancel nor sends without bound. The bot
 -- ends the staging stalled, naming the refusal, at mergebot.CISendLimit refusals.
