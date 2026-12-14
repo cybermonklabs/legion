@@ -14,6 +14,7 @@ go_library(
         "giveup.go",
         "label_setter.go",
         "linked_pull_requests.go",
+        "own_write_ahead.go",
         "own_write_order.go",
         "position.go",
         "rank.go",
