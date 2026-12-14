@@ -34,12 +34,20 @@ deadline. -/
 def Entry.fixed (x : Entry) : ID × String × Time × Time × Time × Time × Time :=
   (x.id, x.owner, x.created, x.workPoint, x.controllerPoint, x.outagePoint, x.deadline)
 
-/-- How an event may end an entry: a Close of its ID (its work outcome), a Moot of its ID by a
-withdrawing event, or a carried notice of its ID once a notice of it went. -/
+/-- A non-notice Close, a withdrawing Moot, or a carry of a notice (or of an escalated
+non-notice) can end an entry. -/
 def PermittedEnd (x : Entry) (e : TableEvent) : Prop :=
-  (e.kind = "close" ∧ closeID e.close = x.id) ∨
+  (e.kind = "close" ∧ closeID e.close = x.id ∧ x.id.kind ≠ noticeKind) ∨
     (e.kind = "moot" ∧ mootID e.moot = x.id ∧ withdrawing e.moot.by_ = true) ∨
-    (e.kind = "notice_carried" ∧ e.ref = x.id ∧ (x.ownerTold = true ∨ x.controllerTold = true))
+    (e.kind = "notice_carried" ∧ e.ref = x.id ∧
+      (x.id.kind = noticeKind ∨ x.ownerTold = true ∨ x.controllerTold = true))
+/-- A held notice can leave only through its carry or a valid withdrawal. -/
+def NoticeDischarge (step : StepFn) : Prop :=
+  ∀ l t e id x, id.kind = noticeKind → find? id t.entries = some x →
+    find? id (step l t e).1.entries = none →
+    (e.kind = "notice_carried" ∧ e.ref = id) ∨
+      (e.kind = "moot" ∧ mootID e.moot = id ∧ withdrawing e.moot.by_ = true)
+
 
 /-- An Open names a work limit: a nonzero `until`, or a Bound a core names. -/
 def OpenValid (l : Limits) (o : Core.Open) : Prop :=
@@ -53,12 +61,9 @@ def HighestKept (t t' : Table) : Prop :=
 def EpisodesBelow (t : Table) : Prop :=
   ∀ x ∈ t.entries, ∃ h, highestOf x.id.kind x.id.subject t.highest = some h ∧ x.id.episode ≤ h
 
-/-- `obligation_kept`. An entry stays, with its identity, owner, creation time, points and deadline,
-unless the event is a permitted end that names it, and then it leaves the table. No event lowers a
-Highest. A Close or Moot of an identity with no entry changes nothing at or below its Highest (it is
-late) and is refused above it (the table never opened that episode). From the empty table, each
-entry's episode is at or below its Highest, so an entry that left is never opened again. A restart
-is an event, so it removes none. -/
+/-- `obligation_kept`. An entry stays with its fixed fields unless a permitted end names it,
+and a permitted end removes it. Highest never decreases. A non-notice Close or withdrawing Moot
+with no entry is late or refused according to its Highest. A restart removes no entry. -/
 def Kept (step : StepFn) : Prop :=
   (∀ l t e id x, find? id t.entries = some x →
     ((∃ x', find? id (step l t e).1.entries = some x' ∧ x'.fixed = x.fixed) ∨
@@ -68,7 +73,7 @@ def Kept (step : StepFn) : Prop :=
   (∀ l t e, e.kind = "moot" → withdrawing e.moot.by_ = false →
     (step l t e).1.entries = t.entries ∧ (step l t e).1.highest = t.highest ∧
     (step l t e).2 = [{ id := t.lastEffect + 1, kind := "refuse_moot", ref := mootID e.moot }]) ∧
-  (∀ l t e id, ((e.kind = "close" ∧ closeID e.close = id) ∨
+  (∀ l t e id, ((e.kind = "close" ∧ closeID e.close = id ∧ id.kind ≠ noticeKind) ∨
       (e.kind = "moot" ∧ mootID e.moot = id ∧ withdrawing e.moot.by_ = true)) →
     find? id t.entries = none →
     (above t.highest id = false → step l t e = (t, [])) ∧
@@ -157,7 +162,7 @@ def OwnerToldAtCheck (step : StepFn) : Prop :=
         ∃ i ep, i < k ∧ evs[i]? = some ep ∧ ep.kind = "point" ∧ ep.ref = a.ref ∧
           ep.point = pointWork ∧ x.workPoint ≤ ep.at_) ∧
       ∀ i ei, i < k → evs[i]? = some ei →
-        ((ei.kind = "close" ∧ closeID ei.close = a.ref) ∨
+        ((ei.kind = "close" ∧ closeID ei.close = a.ref ∧ a.ref.kind ≠ noticeKind) ∨
           (ei.kind = "moot" ∧ mootID ei.moot = a.ref ∧ withdrawing ei.moot.by_ = true)) →
         find? a.ref (stateAt step l evs i).entries = none
 
