@@ -161,8 +161,7 @@ type idleRigIssue struct {
 var idleRigChildOf = map[string]string{idleRigClosedWithRetroChild: idleRigClosedWithRetro}
 
 // idleRigIsParent is whether the rig issue called name is the root of a child of the rig
-// (idleRigChildOf): a parent whose child is open starts no phase (awaiting_children), so the boot
-// gives its role no start task.
+// (idleRigChildOf).
 func idleRigIsParent(name string) bool {
 	for _, root := range idleRigChildOf {
 		if root == name {

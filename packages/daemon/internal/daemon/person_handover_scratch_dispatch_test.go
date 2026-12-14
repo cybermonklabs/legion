@@ -1388,20 +1388,6 @@ func (r *personHandoverRig) registerGate(key, artifactID string, grant func() st
 	}
 }
 
-// cleaned waits for the cleanup of key's tree, which its park began, to be confirmed
-// (tree_lifecycles), as the blockers proof waits before it takes a tree back: a root handed back
-// while its cleanup still runs waits for it, and is promoted at the next fact.
-func (r *personHandoverRig) cleaned(key string) {
-	r.t.Helper()
-	testwait.Eventually(r.t, "the cleanup of "+key+"'s tree to be confirmed", func() bool {
-		var cleaned bool
-		if err := r.pool.QueryRow(r.t.Context(), `select cleanup_confirmed_at is not null from tree_lifecycles where tree = $1`, key).Scan(&cleaned); err != nil {
-			return false
-		}
-		return cleaned
-	})
-}
-
 // A2. A person's legion label on an unrecorded root in triage is that person's handover, and the
 // daemon queues the root's todo itself; a session's label is the controller's triage wake, as it
 // always was. The cap is one slot, held throughout by a root a session labelled and the person set
@@ -1494,8 +1480,8 @@ func TestAPersonsLabelOnATriageRootIsQueuedByTheDaemonAgainstScratchDispatch(t *
 // labelled unrecorded root A3 starts from.
 //
 //  1. a labelled root the person set todo takes the slot, its architect registers its gate, and
-//     the person parks it in backlog: a recorded root with a gate from its earlier run, whose tree's
-//     cleanup the proof waits out;
+//     the person parks it in backlog: a recorded root with a gate from its earlier run, whose park
+//     suspends its tree and queues no close of it (treerule.RootLeave);
 //  2. a second labelled root takes the slot for good, its architect registering its gate: the
 //     running root;
 //  3. a parked labelled root: the shared token's approval of its spec is refused 403
@@ -1532,8 +1518,7 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 	settled(t, r.d, "release the slot of "+recorded.Key+" once the person parked it", func(s api.State) bool {
 		return !slices.Contains(s.Admission.Active, recorded.Key)
 	})
-	r.cleaned(recorded.Key)
-	t.Logf("%s ran, registered its gate at version 1, and was parked by the person at Dispatch's sequence %d; its tree's cleanup is confirmed", recorded.Key, parkedRecorded.LastSeq)
+	t.Logf("%s ran, registered its gate at version 1, and was parked by the person at Dispatch's sequence %d", recorded.Key, parkedRecorded.LastSeq)
 
 	// 2. The running root takes the slot for good.
 	running := r.create(asSession, "Flagship tree occupies everything", labelled)

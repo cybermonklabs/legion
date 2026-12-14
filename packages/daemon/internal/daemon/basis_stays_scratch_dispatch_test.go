@@ -266,12 +266,12 @@ func (r *personHandoverRig) launches(token string) int {
 	return count
 }
 
-// readmit has the person move key, a running root, to the backlog and take it back once its tree's
-// cleanup is confirmed, as A3 moves a recorded root to the backlog and takes it back: the daemon
-// admits it as a new generation and launches its architect again, whose session the rig registers
-// as admit does. The rig holds the new generation's start task at its hand-over until the proof's
-// first read of the claim after that registration (handoverHold). It answers the task the claim
-// then holds (heldStartTask), and the state the re-admission left.
+// readmit has the person move key, a running root, to the backlog and take it back, as A3 moves a
+// recorded root to the backlog and takes it back: the daemon admits it as a new generation and
+// launches its architect again, whose session the rig registers as admit does. The rig holds the
+// new generation's start task at its hand-over until the proof's first read of the claim after
+// that registration (handoverHold). It answers the task the claim then holds (heldStartTask), and
+// the state the re-admission left.
 func (r *personHandoverRig) readmit(key string) (storedTask, api.State) {
 	t := r.t
 	t.Helper()
@@ -281,7 +281,6 @@ func (r *personHandoverRig) readmit(key string) (storedTask, api.State) {
 	settled(t, r.d, "release the slot of "+key+" once the person moved it to the backlog", func(s api.State) bool {
 		return !slices.Contains(s.Admission.Active, key)
 	})
-	r.cleaned(key)
 	token := r.architectToken(key)
 	launched := r.launches(string(token))
 	setDispatchStatus(t, r.baseURL, key, "todo")
@@ -977,13 +976,15 @@ func (r *personHandoverRig) pendingWorld(names []string, opt pendingOptions) pen
 			// The person files the member, as createBlockersIssue files a child.
 			run.member = r.create(asPerson, opt.member, map[string]any{"labels": []string{"legion"}, "parent": run.root.Key})
 			r.setStatus(run.member.Key, "todo")
-			// The member is an open Dispatch child of the root, whose own phases have started, so
-			// the admission pass moves the root to awaiting_children, where it holds no slot, for
-			// as long as the member is open (dispatch://INFRA-3320 R9, R11).
-			settled(t, r.d, "start the first phase of "+run.member.Key+", a member of "+run.root.Key+"'s tree, and move "+run.root.Key+" to awaiting_children", func(s api.State) bool {
-				return s.Issues[run.member.Key].Phase == phase.Planning && s.Issues[run.member.Key].Tree == run.root.Key &&
-					s.Issues[run.root.Key].Phase == phase.AwaitingChildren
+			state, body := settled(t, r.d, "start the first phase of "+run.member.Key+", a member of "+run.root.Key+"'s tree", func(s api.State) bool {
+				return s.Issues[run.member.Key].Phase == phase.Planning && s.Issues[run.member.Key].Tree == run.root.Key
 			})
+			// An open child stops no phase of its parent midway; only the parent's next start
+			// waits for it.
+			if root := state.Issues[run.root.Key]; root.Phase != phase.Planning || root.Slot == nil {
+				t.Fatalf("%s stands at %s with slot %+v once its member %s started, want it in planning in its slot\nstate %s",
+					run.root.Key, root.Phase, root.Slot, run.member.Key, body)
+			}
 		}
 		if opt.openedBefore {
 			r.moveRecord(run.root.Key, phase.Implementing)
@@ -1022,13 +1023,12 @@ func (r *personHandoverRig) registerOn(run basisRun) {
 // pendingRegistered is what k11's negative control reads after a pending registration of run's
 // root: its step is closed, the state and the row read it as pending on P's document, the version
 // and the request ask, its catch-up names that request, it keeps its phase (standing) and its
-// slot, or holds none where it waits on its open children in awaiting_children, and its
-// architect is told nothing of a basis; P's architect is told the pending registration (the
-// daemon's mark of that resting-root notice, restingTold, and a resting-root notice written on the
-// version the root waits on) wherever the daemon records P in a live tree (told), and no
-// resting-root notice at all elsewhere. The notices are read as they were written (writtenNotices),
-// whatever the outbox did with their rows since, so a notice wrongly queued and then finished
-// undelivered is read as well.
+// slot, and its architect is told nothing of a basis; P's architect is told the pending
+// registration (the daemon's mark of that resting-root notice, restingTold, and a resting-root
+// notice written on the version the root waits on) wherever the daemon records P in a live tree
+// (told), and no resting-root notice at all elsewhere. The notices are read as they were written
+// (writtenNotices), whatever the outbox did with their rows since, so a notice wrongly queued and
+// then finished undelivered is read as well.
 func (r *personHandoverRig) pendingRegistered(run basisRun, ask string, told bool, standing phase.Phase) {
 	t := r.t
 	t.Helper()
@@ -1045,12 +1045,9 @@ func (r *personHandoverRig) pendingRegistered(run basisRun, ask string, told boo
 		gate.Basis.Version != run.basisVersion {
 		t.Fatalf("the spec row of %s = %+v, want it closed, pending on %s", run.root.Key, gate, ask)
 	}
-	// A root in awaiting_children holds no slot while it waits on its open children
-	// (dispatch://INFRA-3320 R11); every other phase here keeps the slot it was started with.
 	issue := state.Issues[run.root.Key]
-	slotted := issue.Slot != nil && slices.Contains(state.Admission.Active, run.root.Key)
-	if issue.Phase != standing || slotted != (standing != phase.AwaitingChildren) {
-		t.Fatalf("%s stands at %s with slot %+v after the pending registration, want it at %s, in its slot unless it waits on its children\nstate %s",
+	if slotted := issue.Slot != nil && slices.Contains(state.Admission.Active, run.root.Key); issue.Phase != standing || !slotted {
+		t.Fatalf("%s stands at %s with slot %+v after the pending registration, want it at %s in its slot\nstate %s",
 			run.root.Key, issue.Phase, issue.Slot, standing, body)
 	}
 	if ended := writtenNotices(t, r.pool, run.root.Key, "basis-ended"); len(ended) != 0 {
@@ -1348,10 +1345,9 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 		r.pendingRegistered(run.basisRun, run.ask, true, phase.Admitted)
 		// The registration's own rows that read or write Dispatch for R run before the act, its
 		// pending-basis seed among them: the seed reads the daemon's store beside Dispatch
-		// (judgeBasisRead), and the settle of the fact it applies runs an admission pass, so a seed
-		// the outbox took up only after an act wrote P's record by hand (moveRecord) would read that
-		// record first: it would end the wait as the daemon recording P in retro before the move
-		// into merging, or move P from accepting to awaiting_children before its sign-off.
+		// (judgeBasisRead), so a seed the outbox took up only after an act wrote P's record by
+		// hand (moveRecord) would read that record first: it would end the wait as the daemon
+		// recording P in retro before the move into merging.
 		r.dispatchRowsDone(run.root.Key)
 		tc.act(run)
 		r.pendingEnded(run.basisRun, run.ask, tc.actor, true, phase.Admitted)
@@ -1392,10 +1388,10 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	// A member of R's tree in its first phase.
 	member := r.pendingWorld([]string{"Ski lift ticketing", "Mountain resort upgrade"}, pendingOptions{place: ancestorLive, member: "Gondola cabin heater"})
 	r.registerOn(member.basisRun)
-	r.pendingRegistered(member.basisRun, member.ask, true, phase.AwaitingChildren)
+	r.pendingRegistered(member.basisRun, member.ask, true, phase.Planning)
 	mark := r.markOpening(member.root.Key, member.member.Key, record.AudienceHolder, claim.Agent(claim.RolePlanner))
 	r.approve(member.parent.PrimaryArtifactID)
-	r.reopenedOnPending(member.basisRun, phase.AwaitingChildren)
+	r.reopenedOnPending(member.basisRun, phase.Planning)
 	// The planner is told the opening once: by a role message, or, where it is owed news of the
 	// approved design, by the task that carries that news (openingTold). Its words are written from
 	// R's spec row, which reopenedOnPending read open on P's approval.
