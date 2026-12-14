@@ -5,7 +5,6 @@ go_library(
     srcs = [
         "attempts.go",
         "decisions.go",
-        "hash_gate.go",
         "run.go",
         "settlement.go",
     ],
@@ -24,8 +23,6 @@ go_test(
         "decisions_export_test.go",
         "deploy_order_test.go",
         "fixtures_test.go",
-        "gate_basis_test.go",
-        "hash_gate_test.go",
         "late_settlement_status_test.go",
         "late_settlement_subset_test.go",
         "merge_state_test.go",
@@ -42,7 +39,6 @@ go_test(
         "skipped_decides_test.go",
         "skipped_says_nothing_test.go",
         "statuses_test.go",
-        "tree_steps_test.go",
     ],
     data = [
         "//packages/contracts:files_fixtures_classification_all",  # keep
@@ -52,7 +48,6 @@ go_test(
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/intake",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/record",
         "//packages/envoy/testcheckout",
