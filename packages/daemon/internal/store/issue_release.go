@@ -298,7 +298,7 @@ func (m releaseMark) suspendsNoRole() bool { return m.kind == releaseKindUnowned
 //     turn, starting, or of a launch not yet known — the states the idle rule refuses to release a
 //     pod in;
 //   - a claim this release suspended that is no longer suspended as `released`: something
-//     resumed it or took its suspension over — an operator's resume, a close, a linger — which
+//     resumed it or took its suspension over — a fresh session, a stop, a close, a linger — which
 //     leaves no wake of its own to read. The claim is the one the mark names by its token: another
 //     claim of its role — one an earlier release left released, one that failed or retired, or
 //     one this release has yet to stop — is none of the release's set.

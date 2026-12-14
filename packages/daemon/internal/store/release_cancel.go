@@ -794,8 +794,8 @@ func releasedTokens(claims []releasedClaimRow) []string {
 // count a pod return for a release that did not take that pod. With no first turn it would also be
 // warned and recorded stuck, and it would refuse the role's next wake until a later release closed
 // it. The wake's own start stays: it is the start of the path that took the claim over. It
-// finishes without acting under a close or a linger (decision 10 of dispatch://INFRA-3759), and it
-// waits for an operator's resume under an operator's suspension. The cancel has already told that
+// finishes without acting under a close or a linger (decision 10 of dispatch://INFRA-3759), and
+// under a stop. The cancel has already told that
 // start in the words of a release that did not finish (retellWakesOf), which read this resume as
 // the wake taken under the mark before this delete.
 //
@@ -826,13 +826,13 @@ func dropTakenOverWakes(ctx context.Context, tx pgx.Tx, project, issue string, t
 // (CancelIssueRelease), so that start is the role's one start, and it resumes the claim in the pod
 // that stayed. The stuck warning and the role's first turn read the resume. Its kind, its times
 // and its seen release stay. A resume of release 0 that no pause holds is the resume of no
-// release, as the first wake of an issue that no release took is, and the stranded report leaves
-// it out (UnfinishedPodResumesTx). A held wake already pairs with release 0, and this leaves it as
+// release, as the first wake of an issue that no release took is. A held wake already pairs with
+// release 0, and this leaves it as
 // it is. A cancel calls this whether the project runs or is paused (CancelIssueRelease).
 //
-// A claim whose stop the mark does not record and that a close, a linger or an operator took over
-// is not one of paired. Its wake's start finishes without acting, or waits for an
-// operator's resume, so the claim takes no first turn from it. A kept resume would then be warned
+// A claim whose stop the mark does not record and that a close, a linger or a stop took over
+// is not one of paired. Its wake's start finishes without acting, so the claim takes no first turn
+// from it. A kept resume would then be warned
 // and recorded stuck, and it would refuse the claim's next wake. The cancel deletes that resume
 // instead (dropTakenOverWakes).
 func pairUnrecordedWakesWithNoRelease(ctx context.Context, tx pgx.Tx, project, issue string, paired []string, wake int64) error {
