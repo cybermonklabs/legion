@@ -47,8 +47,9 @@ func walkTablesSSA(root string, tables []string, methods ...string) ([]*tableWal
 	}
 	walks := make([]*tableWalk, len(tables))
 	relations := make([]*tableRelation, len(tables))
+	readings := newLibpgReadings()
 	for i, table := range tables {
-		relations[i] = newTableRelation(table)
+		relations[i] = newTableRelation(table, readings)
 		walks[i] = &tableWalk{table: table, relation: relations[i]}
 	}
 	var declarations []Declaration
