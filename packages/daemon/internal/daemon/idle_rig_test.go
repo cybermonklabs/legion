@@ -136,8 +136,8 @@ type idleWakeRig struct {
 	// orphanSweep is the daemon's sweep interval (overrides.orphanSweep), which carries the pod
 	// update rounds a step among the rest; zero is the daemon's own minute.
 	orphanSweep time.Duration
-	// clock is the supervisor's clock (overrides.clock); nil is stillClock, whose timers never
-	// fire, so a test sees only what it drove.
+	// clock is the supervisor's clock (overrides.clock): idleRigOptions.Clock, which Tune can
+	// replace; nil is stillClock, whose timers never fire, so a test sees only what it drove.
 	clock supervise.Clock
 	// launchTools changes the runtime's options after newRuntime has set the rig's own, before
 	// sandbox.New: a driver that starts the real `legion` and Oh My Pi in place of the rig's
@@ -221,6 +221,9 @@ func newIdleWakeRig(t *testing.T, plans map[string]idleRigPlan, issues ...string
 type idleRigOptions struct {
 	ListenerEnv []string
 	Tune        func(*idleWakeRig)
+	BeforeBoot  func(*idleWakeRig)
+	Clock       supervise.Clock
+	Parents     map[string]string
 }
 
 // newIdleWakeRigWith is newIdleWakeRig with the parts opts changes.
@@ -290,16 +293,26 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	rig.kube.onPodGone = rig.pods.podGone
 	rig.kube.onSecret = rig.pods.project
 	rig.kube.run(t)
+	rig.clock = opts.Clock
+	if rig.clock == nil {
+		rig.clock = stillClock{}
+	}
 	if opts.Tune != nil {
 		opts.Tune(rig)
 	}
-
 	for i, name := range issues {
 		key, tree := cfg.Project+"-"+strconv.Itoa(i+1), ""
-		if root, child := idleRigChildOf[name]; child {
-			tree = rig.issue(root).key
+		parent, child := opts.Parents[name]
+		if !child {
+			parent, child = idleRigChildOf[name]
+		}
+		if child {
+			tree = rig.issue(parent).key
 		}
 		rig.issues = append(rig.issues, rig.seed(name, key, i, tree))
+	}
+	if opts.BeforeBoot != nil {
+		opts.BeforeBoot(rig)
 	}
 	for name, plan := range plans {
 		issue := rig.issue(name)

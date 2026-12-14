@@ -51,11 +51,8 @@
 // that head up until the pull request's next event.
 //
 // An object read from GitHub maps through contracts.GithubCIObservation, the mapping the webhook's
-// own body goes through, so a read over a run the listener already recorded changes nothing,
-// except to restore App metadata an earlier writer dropped. Restoring only that metadata writes
-// the record without re-arming the head or changing its quiet period. Reads write with a cistore
-// writer, which binds the listener's bucket and creates none (cistore.OpenWriter), so one record
-// per head is shared by both processes.
+// own body goes through. Reads write with a cistore writer, which binds the listener's bucket and
+// creates none (cistore.OpenWriter), so one record per head is shared by both processes.
 //
 // Where the token a read holds for a repository holds Commit statuses, it reads the commit
 // statuses of the head as well. Each status in success, failure or error is mapped through
@@ -159,10 +156,10 @@ const (
 type Reconciler struct {
 	// Pool reads the open pull request heads a pass takes up, stamps them and clears the stamp of
 	// one whose read leaves a record that carries nothing (unreadHeads, stampRead, leaveUnread),
-	// and reads the head a read request names (openHead).
+	// and reads a requested head's row (openHead, hasPullRow). That row proves no currentness.
 	Pool *store.Pool
-	// GitHub reads each head's check objects, as the App the listener's webhook is of (R5: no
-	// credential of its own).
+	// GitHub reads each head's check objects and its own pull request, as the App the listener's
+	// webhook is of (R5: no credential of its own).
 	GitHub *githubapp.Client
 	// Limits is the GitHub rate limits every Dispatch process shares (github_rate_limits). Nil
 	// shares none: the pass then stops only at GitHub's own answers, which is what a test that is
@@ -244,6 +241,10 @@ type Reconciler struct {
 	// never a pass, and a head is forgotten verifyForget after its last failure.
 	verifyFailed map[string]verifyFailure
 	readFailed   map[string]verifyFailure
+	// verifyCurrentness remembers the last named-pull read of an exact verify request, and whether
+	// its episode was retired, so a failed delete can be retried without another read or stop.
+	// Only Verify touches it. Each listing drops entries whose requests it no longer holds.
+	verifyCurrentness map[verifyCurrentnessKey]verifyCurrentness
 	// headWaits is the heads the pass left to read again on purpose: a head whose read
 	// failed, and a head whose record carries nothing after its read -- no webhook has marked it,
 	// or it holds no check run and no suite that holds it -- and, beside the older listener, a head
