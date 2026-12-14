@@ -690,10 +690,12 @@ func keepRoleMessage(cfg listenerDeliveryHandlerConfig, role string, item contra
 // storeKeptRoleCopy is the keep itself, within ctx, through publish.
 // The role and keep time choose the lane, but the message ID is the same across the role's lanes.
 //
-// It publishes under bus.KeptMsgID, the one id every listener that keeps this message writes it
-// under: each takes the same raw role publish on its own role-lane subscription, so several may
-// find the role undeliverable and keep it, and the stream's duplicate window collapses their
-// copies into the single stored one; Dispatch's outbox keeps under that id too. The envelope is
+// It publishes under bus.KeptMsgID of the message's bus.MsgIDKey, the one id every listener that
+// keeps this message writes it under: each takes the same raw role publish on its own role-lane
+// subscription, so several may find the role undeliverable and keep it, and the stream's duplicate
+// window collapses their copies into the single stored one; Dispatch's outbox keeps under that id
+// too. A Legion daemon outbox key's id carries the message's content as well, so a distinct message
+// under the same key is kept beside the first rather than taken for it. The envelope is
 // stored as it is, so its topic stays the role topic it was published on and the next holder is
 // handed the message as its sender sent it.
 //
@@ -718,7 +720,7 @@ func keepRoleMessage(cfg listenerDeliveryHandlerConfig, role string, item contra
 // that, so the answer never promises more than the walk keeps.
 func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, publish keptRolePublish, keep bus.Keep) (keptRoleCopy, error) {
 	subject := (keptLane{role: role, keepFor: keep.For}).subject()
-	first := bus.KeptMsgID(item.DedupeKey, role)
+	first := bus.KeptMsgID(bus.MsgIDKey(item), role)
 	msgID := first
 	for {
 		published := cfg.now()
@@ -1247,9 +1249,9 @@ func readKeptLaneHead(ctx context.Context, client *bus.Client, lane keptLane) (k
 // the walk released its claim on its way out (roleKeepLaneCursor.release), and the next one past
 // bus.KeptRoleClaimWindow where nothing was left to release it. What that costs is one more copy
 // when a walk ends between its forward and its confirm, which the walk reports
-// (roleKeepDrainResult): the repeat carries the same stable id (bus.ForwardMsgID of the
-// forward's dedupe key and the agent subject), so for the same holder the stream's duplicate
-// window keeps one stored copy and the holder's own dedupe_key drops the second.
+// (roleKeepDrainResult): the repeat carries the same stable id (roleForward.msgID), so for the
+// same holder the stream's duplicate window keeps one stored copy and the holder's own dedupe_key
+// drops the second.
 //
 // A copy owed a dead letter takes three writes the same way (endKeptCopyWithDeadLetter), its
 // claim naming why the copy gets one (bus.KeptRoleCursor.DeadLetter). A claim another walk left,
@@ -1414,7 +1416,8 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		// it twice while this forward is outstanding. A forward that failed clears it again, as
 		// the lane's failure does (finishRoleForward), since the copy stays on the lane and the
 		// next walk must offer it rather than pass it over as one the holder already took.
-		cfg.attemptCache.Record(item.DedupeKey, holder)
+		key := bus.MsgIDKey(item)
+		cfg.attemptCache.Record(key, holder)
 		// The forward is named as the lane's own forward of this message to this holder is
 		// (roleForward.msgID), so the stream keeps one copy of it for this holder however many
 		// walks forward it; a takeover's copy carries a dedupe key of its own
@@ -1426,7 +1429,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			forwarded = forwardPastLateFrame(ctx, cfg, role, subject, forward, msgID, ack.Sequence)
 		}
 		if errors.Is(forwarded, errLateFrameKeyConflict) {
-			cfg.attemptCache.Clear(item.DedupeKey, holder)
+			cfg.attemptCache.Clear(key, holder)
 			if err := endCopy(stored, keptKeyConflictVerdict(&cfg, role, stored, item, judged.at, claim.forwardUnconfirmed())); err != nil {
 				result.end, err = roleKeepWriteFailed(err)
 				return result, err
@@ -1444,7 +1447,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			// that cannot be written leaves the claim, which the next walk takes over once it
 			// is older than bus.KeptRoleClaimWindow; either way the copy is not lost, and
 			// neither is what its forward may have done.
-			cfg.attemptCache.Clear(item.DedupeKey, holder)
+			cfg.attemptCache.Clear(key, holder)
 			var unconfirmed uint64
 			if duplicate || claim.forwardUnconfirmed() || mayHaveStored(forwarded) {
 				unconfirmed = stored.Sequence

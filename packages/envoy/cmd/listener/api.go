@@ -759,9 +759,12 @@ type forwardVerdict struct {
 
 // beforeForward applies, to a message about to be forwarded to holder, whose session entry is
 // entry, the rules a role delivery applies before it forwards, in this order: the source session
-// holds the role (an echo, never forwarded back), seen reports the holder already took this dedupe
-// key (a repeat), and the holder cannot take the payload's delivery mode (deliveryModeVerdict). The
-// role lane (roleTopicDelivery) and the publish route (roleSend.settledBeforeForward) both judge by
+// holds the role (an echo, never forwarded back), seen reports the holder already took this
+// message's key (a repeat), and the holder cannot take the payload's delivery mode
+// (deliveryModeVerdict). The key is the one the stream names a stored copy by (bus.MsgIDKey),
+// which every record seen reads is written under, so a distinct message under a Legion daemon
+// outbox key another message took is no repeat. The role lane (roleTopicDelivery) and the publish
+// route (roleSend.settledBeforeForward) both judge by
 // it, each with the record it trusts as seen, so both refuse and skip the same messages. Guarding
 // after the dedupe check keeps a delivered repeat from being judged by the holder's current
 // capabilities, which can have changed since the original forward and would misreport a delivered
@@ -771,7 +774,7 @@ func beforeForward(item contracts.Envelope, holder string, entry session.Session
 	if item.SourceSession != "" && item.SourceSession == holder {
 		return forwardVerdict{kind: forwardEcho}
 	}
-	if seen(item.DedupeKey, holder) {
+	if seen(bus.MsgIDKey(item), holder) {
 		return forwardVerdict{kind: forwardRepeat}
 	}
 	return deliveryModeVerdict(holder, entry, item.Payload)
@@ -1680,9 +1683,10 @@ func publisherSourceRefusal(source string) string {
 // A publish to a topic the stream captures that the stream answers as a duplicate - a repeat whose
 // dedupe key names its event (contracts.DedupeKeyNamesTheUpstreamEvent), such as one under the
 // same idempotency_key the shared transport mints, which the route makes the minted dedupe key
-// publish.<key>, and so the same message id - stored nothing new, and is answered 200 with
-// duplicate and the copy the stream holds, read back at the sequence the verdict named
-// (publishHeld), as the send route answers its own repeat: never the envelope built for the
+// publish.<key>, and so the same message id, or a repeat of a Legion daemon outbox row, whose
+// message id carries the row's key and content (bus.MsgIDKey) - stored nothing new, and is
+// answered 200 with duplicate and the copy the stream holds, read back at the sequence the verdict
+// named (publishHeld), as the send route answers its own repeat: never the envelope built for the
 // repeat, whose event_id no stored message carries. A copy that cannot be read is the 503 with
 // Retry-After: 1 under storedCopyUnreadablePrefix.
 //

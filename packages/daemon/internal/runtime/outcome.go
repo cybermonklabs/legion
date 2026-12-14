@@ -54,6 +54,9 @@ const (
 	// prompt left (ErrBranchStartMarkUnavailable, supervise's Machine.branchStarted and
 	// Machine.markBranchStarted).
 	OutcomeBranchStartMarkUnavailable Outcome = "branch_start_mark_unavailable"
+	// OutcomeWorkerEventUnavailable is the daemon's store failing to record the prompt on the
+	// worker lane, before the prompt left (ErrWorkerEventUnavailable, supervise's Machine.startSend).
+	OutcomeWorkerEventUnavailable Outcome = "worker_event_unavailable"
 	// OutcomeTransportLost is a send that failed with no answer from the agent: a closed
 	// connection, no answer within the RPC timeout, a frame lost on the way (sendOutcome).
 	OutcomeTransportLost Outcome = "transport_lost"
@@ -103,7 +106,7 @@ const (
 // can edit the one the next reads.
 func Outcomes() []Outcome {
 	return []Outcome{OutcomeUnrecognised, OutcomeAgentBusy, OutcomePromptRefused, OutcomeAdoptionRefused,
-		OutcomeStartAtRefused, OutcomeIdentityUnavailable, OutcomeBranchStartMarkUnavailable,
+		OutcomeStartAtRefused, OutcomeIdentityUnavailable, OutcomeBranchStartMarkUnavailable, OutcomeWorkerEventUnavailable,
 		OutcomeTransportLost, OutcomeNoTurnStarted, OutcomeNoTurnRun, OutcomeProviderError,
 		OutcomeProcessDied, OutcomeLaunchFailed, OutcomeNeverRegistered, OutcomeStalePlugin,
 		OutcomeEarlierReleaseProcessEnded, OutcomeResumeByAgentUnregistered}
