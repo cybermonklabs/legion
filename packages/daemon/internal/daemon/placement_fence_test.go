@@ -234,7 +234,6 @@ func testDeferredProbeDrain(t *testing.T, returning, early bool) {
 		t.Fatal("the deferred probe was created before the current store fence")
 	}
 	r.askAndEnd(round, loc)
-	r.gate.Refresh(r.ctx)
 	testwait.Eventually(t, "the daemon to confirm before the deferred probe's fence", func() bool { return len(r.board.confirmations()) == 1 })
 	if r.gate.LaunchHold(r.ctx) == "" {
 		t.Fatal("launches opened before the deferred probe passed")

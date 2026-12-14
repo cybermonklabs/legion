@@ -377,9 +377,7 @@ func newPlacementRig(t *testing.T, project string, board http.Handler, edit ...f
 func (r *transitionRig) set(state dispatch.PrivacyState, since *time.Time, fenced bool) {
 	r.t.Helper()
 	r.board.set(state, since, fenced)
-	if read := r.gate.Refresh(r.ctx); read.Err != nil {
-		r.t.Fatal(read.Err)
-	}
+	r.pollPrivacy()
 }
 func (r *transitionRig) spec(role claim.Role, generation uint64) runtime.SpawnSpec {
 	token := claim.Token("legion-legion-legion-484-" + string(role))
@@ -433,6 +431,12 @@ func (r *transitionRig) round(loc runtime.Locator) *podUpdateRig {
 	role.locator = &loc
 	role.pod = loc.Sandbox.PodUID
 	got := newPodUpdateRigWith(r.t, podUpdateRigOptions{runtime: r.runtime, taskHold: privacyTaskHold(r.gate, r.runtime)}, role)
+	// Deletion waits otherwise hide whether the round kept or replaced its pod.
+	r.t.Cleanup(func() {
+		if r.t.Failed() {
+			r.t.Logf("placement round supervision log:\n%s", got.logs.String())
+		}
+	})
 	got.s.cfg.Runtime, got.s.cfg.DispatchTokenBroker = r.cfg.Runtime, true
 	got.s.plan.privacy = r.gate
 	// The shim double must answer from the same workspace the real launcher reads, or the round
@@ -449,15 +453,33 @@ func (r *transitionRig) round(loc runtime.Locator) *podUpdateRig {
 	}
 	return got
 }
+
+// Git work between rounds can outlast the fixture's last privacy read.
 func (r *transitionRig) askAndEnd(round *podUpdateRig, loc runtime.Locator) {
 	r.t.Helper()
+	r.pollPrivacy()
 	id := supervise.PodRound(loc.Sandbox.PodUID)
 	round.tick()
 	round.awaitRound(claim.RoleReviewer, id)
 	round.awaitAsked(claim.RoleReviewer, id)
+	r.endRound(round, "the placement round to end")
+}
+
+// Replacing the pod leaves a suspended Sandbox for the privacy-read loop to drain.
+func (r *transitionRig) endRound(round *podUpdateRig, what string) {
+	r.t.Helper()
 	round.clockAt(round.clock.Now().Add(2 * podUpdateGrace))
 	round.tick()
-	round.awaitClaim(claim.RoleReviewer, "the placement round to end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+	round.awaitClaim(claim.RoleReviewer, what, func(c supervise.Claim) bool { return c.UpdateRound == "" })
+	r.pollPrivacy()
+}
+
+// The rig drives reads explicitly instead of starting the daemon's wall-clock poller.
+func (r *transitionRig) pollPrivacy() {
+	r.t.Helper()
+	if read := r.gate.Refresh(r.ctx); read.Err != nil {
+		r.t.Fatal(read.Err)
+	}
 }
 func (r *transitionRig) readWork() runtime.WorkspaceWork {
 	r.t.Helper()

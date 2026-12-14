@@ -172,9 +172,7 @@ func runPlacementDrain(t *testing.T, private, keep, writer bool) *transitionRig 
 		t.Fatal("the placement round sent its role no request to push")
 	}
 	if keep {
-		round.clockAt(podUpdateStart.Add(2 * podUpdateGrace))
-		round.tick()
-		round.awaitClaim(claim.RoleReviewer, "a kept placement round to end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+		r.endRound(round, "a kept placement round to end")
 		if r.api.mode(r.key(loc)) != "Running" || !r.api.pod(r.key(loc)) {
 			t.Fatal("the round's time bound stopped an unpublished workspace")
 		}
@@ -211,11 +209,12 @@ func runPlacementDrain(t *testing.T, private, keep, writer bool) *transitionRig 
 		}
 		r.askAndEnd(round, loc)
 	} else {
-		round.clockAt(podUpdateStart.Add(2 * podUpdateGrace))
-		round.tick()
-		round.awaitClaim(claim.RoleReviewer, "a clean placement round to end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+		r.endRound(round, "a clean placement round to end")
 	}
-	testwait.Eventually(t, "the old issue Sandbox to be deleted", func() bool { return r.api.sandbox(r.key(loc)) == nil })
+	testwait.Until(t, "the old issue Sandbox to be deleted", func() (string, bool) {
+		mode := r.api.mode(r.key(loc))
+		return mode, mode == "deleted"
+	})
 	testwait.Eventually(t, "the old controller Sandbox to be deleted", func() bool { return r.api.sandbox(r.key(controller)) == nil })
 	if transcript != nil {
 		transcript.closedBeforeConfirmation(private)
