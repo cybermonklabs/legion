@@ -3839,14 +3839,16 @@ func readReplacementWith(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, o
 	// has always been.
 	if r.From == at.Content.From && pmdoc.TaskItemAt(tree.node, r.From) {
 		if checked, found, width := pmdoc.LeadingTaskCheckbox(replacement); found {
-			// A box with only white space after it ticks the item and empties the match, as an
-			// empty `with` does: that white space is the box's separator, not text the caller
-			// wrote, so the empty-text refusal LEGION-280 added to inlineReplacement does not
-			// read it as a `with` of white space alone.
-			replacement = replacement[width:]
-			if strings.TrimSpace(replacement) == "" {
-				replacement = ""
+			if strings.TrimSpace(replacement[width:]) == "" {
+				// The checkbox alone would tick the item and empty it of its words: the empty-text
+				// refusal LEGION-280 added to inlineReplacement must see the whole `with`, not the
+				// text past the box.
+				return replacementWith{}, &ErrInvalidOp{Field: "with", Reason: fmt.Sprintf(
+					"with %q sets the item's checkbox but leaves it no text; write the box and the item's text, or pass an empty with to delete the text",
+					op.With,
+				)}
 			}
+			replacement = replacement[width:]
 			read.tick = &checked
 		}
 	}

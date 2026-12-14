@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -115,30 +116,18 @@ func TestIssueProgressFollowsReplaceThatTicksAnItem(t *testing.T) {
 	waitForArtifactVersion(t, handler, issue.PrimaryArtifactID, 3)
 	wantCount(t, "tasks after the untick", progressOf(t, handler, issue.Key).Tasks, 0, 2)
 
-	// A box with no text behind it ticks the item and empties it of its words: the item keeps
-	// its box, written with the empty comment, and is no task until it has words again.
-	for index, test := range []struct{ with, box string }{{"[x] ", "[x]"}, {"[ ]\t", "[ ]"}, {"[x]   ", "[x]"}} {
-		boxed := createInteractionIssue(t, handler, "B"+string(rune('A'+index)), "Box alone", "- [ ] write it\n- [x] test it\n")
-		emptied := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+boxed.PrimaryArtifactID+"/edits", map[string]any{
-			"ops":   []map[string]string{{"op": "replace", "find": "write it", "with": test.with}},
+	// A box with no text behind it would tick the item and empty it of its words; it is refused
+	// before anything is written.
+	for _, with := range []string{"[x] ", "[ ]\t", "[x]   "} {
+		refused := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+			"ops":   []map[string]string{{"op": "replace", "find": "write it again", "with": with}},
 			"actor": sessionActor(),
 		})
-		if emptied.Code != http.StatusOK {
-			t.Fatalf("with %q: status=%d body=%s, want 200", test.with, emptied.Code, emptied.Body.String())
+		if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), `"code":"INVALID_OP"`) || !strings.Contains(refused.Body.String(), "leaves it no text") {
+			t.Fatalf("with %q: status=%d body=%s, want 400 INVALID_OP naming the emptied item", with, refused.Code, refused.Body.String())
 		}
-		waitForArtifactVersion(t, handler, boxed.PrimaryArtifactID, 2)
-		text := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+boxed.PrimaryArtifactID+"/text", nil, "alice")
-		if text.Code != http.StatusOK {
-			t.Fatalf("read text: status=%d body=%s", text.Code, text.Body.String())
-		}
-		want := "- " + test.box + " <!-- -->\n- [x] test it\n"
-		if got := decodeBody[struct {
-			Markdown string `json:"markdown"`
-		}](t, text).Markdown; got != want {
-			t.Fatalf("with %q: document = %q, want %q", test.with, got, want)
-		}
-		wantCount(t, fmt.Sprintf("tasks after %q", test.with), progressOf(t, handler, boxed.Key).Tasks, 1, 1)
 	}
+	wantCount(t, "tasks after the refusals", progressOf(t, handler, issue.Key).Tasks, 0, 2)
 }
 
 // An upload that replaces the spec recounts the issue in the upload's own transaction.

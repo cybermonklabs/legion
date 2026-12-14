@@ -525,12 +525,11 @@ func TestDocumentEditsEmptyingAContainersParagraphIsTaken(t *testing.T) {
 // A plain list item whose first paragraph is empty is written with its next block on the marker's
 // line, so a rule there is written `***`: `- ---` would be a thematic break at the list's level,
 // and the item and the list around it would be lost, here and in the browser editor. An edit that
-// empties a task item's first paragraph is taken, checked or not, with a block after it or none,
-// and so is a box alone over its words: the item keeps its box and is written with an empty
-// comment on its marker's line, which reads back as the task. The room's live tree holds the same
-// task, its first paragraph empty, so a browser holds the list items the stored text reads back
-// as, and every other item, under the emptied one or beside it, keeps the box it had before the
-// edit.
+// empties a task item's first paragraph is taken, checked or not, with a block after it or none:
+// the item keeps its box and is written with an empty comment on its marker's line, which reads
+// back as the task. The room's live tree holds the same task, its first paragraph empty, so a
+// browser holds the list items the stored text reads back as, and every other item, under the
+// emptied one or beside it, keeps the box it had before the edit.
 func TestDocumentEditsEmptyingAListItemsFirstParagraphKeepsTheItem(t *testing.T) {
 	t.Parallel()
 	documentService, handler, _ := browserDocumentService(t)
@@ -547,7 +546,6 @@ func TestDocumentEditsEmptyingAListItemsFirstParagraphKeepsTheItem(t *testing.T)
 		{"a task over a checked sublist beside a checked task", "- [ ] Body.\n  - [x] sub\n- [x] Sibling\n", "", "- [ ] <!-- -->\n  - [x] sub\n- [x] Sibling\n",
 			[]string{"[ ] ", "[x] sub", "[x] Sibling"}},
 		{"a task holding no other block", "- [ ] Body.\n- [x] two\n", "", "- [ ] <!-- -->\n- [x] two\n", []string{"[ ] ", "[x] two"}},
-		{"a box alone over a task's words", "- [ ] Body.\n  - sub\n- [x] two\n", "[x] ", "- [x] <!-- -->\n  - sub\n- [x] two\n", []string{"[x] ", "sub", "[x] two"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			issue := createInteractionIssue(t, handler, "L"+string(rune('A'+index)), test.name, test.spec)
