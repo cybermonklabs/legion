@@ -10,7 +10,6 @@ TABLE_PINS = [
 go_library(
     name = "supervise",
     srcs = [
-        "adoption_background.go",
         "answer.go",
         "budgets.go",
         "compact.go",
@@ -72,9 +71,7 @@ go_test(
     srcs = [
         "abandonedsession_test.go",
         "adopt_branch_test.go",
-        "adoption_copy_test.go",
         "adoption_refusal_test.go",
-        "adoption_retry_test.go",
         "agedsession_test.go",
         "answer_test.go",
         "backgroundturn_test.go",
@@ -137,6 +134,7 @@ go_test(
         "pause_holds_test.go",
         "pause_outside_test.go",
         "pause_test.go",
+        "phase_task_at_once_test.go",
         "plain_cause_order_test.go",
         "plain_cause_test.go",
         "plugin_refresh_wake_test.go",

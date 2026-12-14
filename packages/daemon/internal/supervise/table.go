@@ -46,14 +46,6 @@ type StreamTurnStart struct {
 // StreamTurnEnd is the agent's turn ending.
 type StreamTurnEnd struct{ Claim claim.Token }
 
-// IssueTurnEnded is a turn ending on another claim of this claim's issue, posted by the daemon to
-// every other claim of the issue once that turn's own machine has recorded its end. The roles of
-// an issue work one jj workspace, so a phase task this claim is holding rather than adopt that
-// working copy under an open turn (sendPending) may go now. It carries no fact of its own — the
-// send asks again which claims are in a turn — so one posted for a turn another role began
-// meanwhile simply holds again.
-type IssueTurnEnded struct{ Claim claim.Token }
-
 // StreamToolStep is one tool call of the agent's turn beginning or ending, as the stream read
 // the frame (stream.ToolStep): the only fact on the wire that says an agent mid-turn is still
 // moving. It is what the claim's step record is built from (toolStepped), and it is no part of
@@ -210,12 +202,6 @@ const (
 	// TimerPromptRetry is the wait before a task a provider error took back is sent to the same
 	// session again (promptRetryDelay), armed on that task's own delivery id.
 	TimerPromptRetry TimerKind = "prompt_retry"
-	// TimerAdoptionRetry is the grace deadline of a hold that keeps a phase task from adopting its
-	// working copy while a claim of its issue owes the report of a turn that has just ended
-	// (AdoptionBackgroundHold.RetryAt, armAdoptionRetry), armed on the held task's own delivery id.
-	// The hold lapses then, and the firing decides the adoption again (adoptionRetryDue) rather
-	// than leave the task to the next sweep.
-	TimerAdoptionRetry TimerKind = "adoption_retry"
 	// TimerPause is the gate's own stop of a claim whose launch it held while the project is paused
 	// (pauseGate, pauseStopDue): armed at once by the decision that held the launch, so the stop is
 	// the claim's next decision, and again at the probe interval when that stop fails. A claim with
@@ -306,7 +292,8 @@ type StaleTask struct {
 // Place is the place the boot took for that relaunch in the wake pacing, as RequestSpawn.Place is
 // for an unfinished launch: the boot places both in one pass, the relaunch of a charged death in
 // the pacing's first queue and that of an end from outside the pod in the second (WakeQueue,
-// dispatch://INFRA-5682 R2), and each queue's places in the order their claims' work was owed.
+// dispatch://INFRA-5682 R2), and each queue's places in the rank of their claims' issues and,
+// within one rank, the order their work was owed.
 // nil is a replay the gate joins a place for itself. A place the replay does not take up is given
 // up as its decision ends (Machine.handle).
 type RecordedDeath struct {
@@ -1079,7 +1066,6 @@ func (RuntimeObservation) isEvent()   {}
 func (StreamHello) isEvent()          {}
 func (StreamTurnStart) isEvent()      {}
 func (StreamTurnEnd) isEvent()        {}
-func (IssueTurnEnded) isEvent()       {}
 func (StreamToolStep) isEvent()       {}
 func (StreamAnswered) isEvent()       {}
 func (StreamPromptResult) isEvent()   {}
@@ -1132,7 +1118,6 @@ const (
 	onHello         eventKind = "stream_hello"
 	onTurnStart     eventKind = "stream_turn_start"
 	onTurnEnd       eventKind = "stream_turn_end"
-	onIssueTurnEnd  eventKind = "issue_turn_ended"
 	onToolStep      eventKind = "stream_tool_step"
 	onAnswered      eventKind = "stream_answered"
 	onPromptResult  eventKind = "stream_prompt_result"
@@ -1149,8 +1134,6 @@ const (
 	onWakeTimer     eventKind = timerPrefix + eventKind(TimerWake)
 	// The wait a turn that ended in a provider error arms (promptResulted).
 	onPromptRetryTimer eventKind = timerPrefix + eventKind(TimerPromptRetry)
-	// The grace deadline of an adoption hold that awaits a turn's report (armAdoptionRetry).
-	onAdoptionRetryTimer eventKind = timerPrefix + eventKind(TimerAdoptionRetry)
 	// The gate's own stop of a launch it held while the project is paused (pauseGate).
 	onPauseTimer eventKind = timerPrefix + eventKind(TimerPause)
 	// The grant of its issue pod's start to a launch parked at the pod's gate (askPod).
@@ -1217,8 +1200,6 @@ func kindOf(ev Event) eventKind {
 		return onTurnStart
 	case StreamTurnEnd:
 		return onTurnEnd
-	case IssueTurnEnded:
-		return onIssueTurnEnd
 	case StreamToolStep:
 		return onToolStep
 	case StreamAnswered:
@@ -1461,9 +1442,10 @@ func fillTable(t *builder) {
 	// What the runtime says about the process. A verdict that finds running a process a gone
 	// verdict took for dead during a compaction gives the claim back as that compaction's end does
 	// (judge, returnDroppedCompaction), in ready or idle, the state the compaction took it from
-	// (compacting.back).
-	t.row(onObservation, "judge the process; alive and ready or idle, send what is waiting, as does an uncertain reading of a stale process; working after an unanswered ask or a turn the agent reported, ask whether the turn is over", observe,
-		[]ClaimState{StateLaunching, StateFailed, StateWorking, StateReady, StateIdle}, live...)
+	// (compacting.back). A process gone with its pod while its claim owes no work ends in a
+	// suspension rather than a relaunch (relaunchIfOwed), from this row and every probe's.
+	t.row(onObservation, "judge the process; alive and ready or idle, send what is waiting, as does an uncertain reading of a stale process; working after an unanswered ask or a turn the agent reported, ask whether the turn is over; gone with its pod while the claim owes no work, suspend it with its session kept", observe,
+		[]ClaimState{StateLaunching, StateFailed, StateWorking, StateReady, StateIdle, StateSuspended}, live...)
 	t.ignore(onObservation, noProcess, processless...)
 
 	// The shim.
@@ -1477,8 +1459,9 @@ func fillTable(t *builder) {
 	t.ignore(onHello, noProcess, gone...)
 
 	// The probe judges what it finds (probe, judge), so a running verdict can give the claim back
-	// from a compaction a false death dropped, in ready or idle (returnDroppedCompaction).
-	t.row(onClosed, "the connection closed: probe the process", closed, []ClaimState{StateLaunching, StateFailed, StateReady, StateIdle}, live...)
+	// from a compaction a false death dropped, in ready or idle (returnDroppedCompaction), and a
+	// process gone with its pod while its claim owes no work suspends it (relaunchIfOwed).
+	t.row(onClosed, "the connection closed: probe the process", closed, []ClaimState{StateLaunching, StateFailed, StateReady, StateIdle, StateSuspended}, live...)
 	t.ignore(onClosed, noProcess, processless...)
 
 	// The prompt's own outcome, from the send's goroutine.
@@ -1517,12 +1500,6 @@ func fillTable(t *builder) {
 	t.ignore(onTurnEnd, "the agent is not ready, so no turn of a delivery is in flight", unready...)
 	t.ignore(onTurnEnd, noProcess, gone...)
 
-	t.row(onIssueTurnEnd, "a turn ended elsewhere on the issue: send the task that was waiting for the working copy they share",
-		issueTurnEnded, []ClaimState{StateWorking}, prompted...)
-	t.ignore(onIssueTurnEnd, "the claim is in a turn of its own; what it holds goes when that turn ends", StateWorking)
-	t.ignore(onIssueTurnEnd, noSend, unready...)
-	t.ignore(onIssueTurnEnd, noSend, gone...)
-
 	// The calls of a turn, which are the one thing that says an agent mid-turn is still moving.
 	// The row writes the claim's step columns through the store's own narrow call and leaves the
 	// claim exactly where it found it (toolStepped), so it is a row of every state a process of
@@ -1544,7 +1521,7 @@ func fillTable(t *builder) {
 
 	// Timers.
 	t.row(onBootTimer, "the boot interval: probe the unregistered process", bootInterval,
-		[]ClaimState{StateLaunching, StateFailed}, booting...)
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, booting...)
 	t.ignore(onBootTimer, "the agent registered, so its process is no longer probed each interval", StateRegistered, StateReady, StateWorking, StateIdle)
 	t.ignore(onBootTimer, "no boot is being watched", processless...)
 
@@ -1566,21 +1543,10 @@ func fillTable(t *builder) {
 	t.ignore(onPromptRetryTimer, noSend, unready...)
 	t.ignore(onPromptRetryTimer, noSend, gone...)
 
-	// The grace deadline of a hold that kept a phase task from adopting while a claim of its issue
-	// owed a turn's report. It decides the adoption again as a turn's end elsewhere on the issue
-	// does, and the probe of the agent it can make before the adoption can record the claim working
-	// (adoptionHeld). It is dropped with the task it is for (retirePending), once nothing holds the
-	// task or the hold names no deadline (adoptionHeld, armAdoptionRetry), and with the process it
-	// was armed under (letGo).
-	t.row(onAdoptionRetryTimer, "the grace for a turn's report that held a phase task's adoption is over: decide the adoption again", adoptionRetryDue,
-		[]ClaimState{StateWorking}, prompted...)
-	t.ignore(onAdoptionRetryTimer, "the claim is in a turn of its own; what it holds goes when that turn ends", StateWorking)
-	t.ignore(onAdoptionRetryTimer, noSend, unready...)
-	t.ignore(onAdoptionRetryTimer, noSend, gone...)
-
 	// The probe judges what it finds (probe, judge), so a running verdict can give the claim back
-	// from a compaction a false death dropped, in ready or idle (returnDroppedCompaction).
-	t.row(onProbeTimer, "probe the uncertain process again", reprobe, []ClaimState{StateLaunching, StateFailed, StateReady, StateIdle}, live...)
+	// from a compaction a false death dropped, in ready or idle (returnDroppedCompaction), and a
+	// process gone with its pod while its claim owes no work suspends it (relaunchIfOwed).
+	t.row(onProbeTimer, "probe the uncertain process again", reprobe, []ClaimState{StateLaunching, StateFailed, StateReady, StateIdle, StateSuspended}, live...)
 	t.ignore(onProbeTimer, noProcess, processless...)
 
 	t.row(onSuspendTimer, "the held suspension's deadline stops the turn, or its stop is tried again", suspendAtTimeout,
@@ -2042,9 +2008,7 @@ const unansweredAsksWarn = 3
 // A turn that is over is ended through turnEnded, which clears askFirst and busyTurn with the
 // turn. The agent is in no prompt, so no prompt of the task it acknowledged has a result still to
 // come (Machine.outstanding): the wait for them ends with the turn, so a prompt lost on the way
-// cannot hold the task, which the end sends again (afterTurn). The end is counted as every end is
-// (TurnsEnded), so the daemon posts it to the issue's other claims, whose phase tasks may have
-// been held for this turn (its wakeIssue).
+// cannot hold the task, which the end sends again (afterTurn).
 func (m *Machine) askTurnOver(ctx context.Context, ev Event) error {
 	if !m.askFirst && !m.busyTurn {
 		return nil
@@ -2169,17 +2133,12 @@ func (m *Machine) recordSessionAgent(ctx context.Context, p *Delivery) (recorded
 }
 
 // takeAck is what every acknowledgement of a prompt of the pending task does, whatever the claim's
-// state: it ends the send's own marks (helloDuringSend, heldSend), records the prompt outstanding
-// with the news it carried (awaitResult), and, for a phase task, records the agent working in
-// that task's working copy (agentCopy), since the agent took the prompt that puts it there. It
-// answers the pending delivery.
+// state: it ends the send's own marks (helloDuringSend, heldSend) and records the prompt
+// outstanding with the news it carried (awaitResult). It answers the pending delivery.
 func (m *Machine) takeAck(_ Event) *Delivery {
 	m.helloDuringSend, m.heldSend = false, ""
 	p := m.claim.Pending
 	m.awaitResult(p.ID, p.News)
-	if at, phase := p.phaseCopy(m.claim.Issue); phase {
-		m.agentCopy = at
-	}
 	return p
 }
 
@@ -2570,14 +2529,15 @@ func (m *Machine) recordBusyTurn(ctx context.Context) error {
 // recordAgentTurn records a ready or idle claim working from the agent's word that it is in a
 // turn, logged with line, which says what told the daemon of it: a busy answer to a prompt of the
 // pending task (recordBusyTurn), or the agent's get_state answer, asked before a phase task's
-// adoption (adoptionHeld) or before a held prompt goes again (noTurn). Either answer is the agent's
-// own statement that its session is in a prompt — the pinned Oh My Pi counts a session as streaming
-// from a prompt's admission through its turn, pre-turn work such as a memory recall included — so
-// the claim is in a turn this daemon has not seen begin, and sendPending's first guard holds the
-// task for that turn's end rather than sending or adopting again at every trigger. Left ready, the
-// claim was sent the task again at every sweep, hello and fenced acknowledgement, and answered busy
-// each time, about every 2.5 seconds for the length of the turn (dispatch://INFRA-3276 R4). A claim
-// already working is in the turn the stream showed it, and nothing is recorded.
+// adoption or its start at its branch (sendPending) or before a held prompt goes again (noTurn).
+// Either answer is the agent's own statement that its session is in a prompt — the pinned Oh My
+// Pi counts a session as streaming from a prompt's admission through its turn, pre-turn work such
+// as a memory recall included — so the claim is in a turn this daemon has not seen begin, and
+// sendPending's first guard holds the task for that turn's end rather than sending or adopting
+// again at every trigger. Left ready, the claim was sent the task again at every sweep, hello and
+// fenced acknowledgement, and answered busy each time, about every 2.5 seconds for the length of
+// the turn (dispatch://INFRA-3276 R4). A claim already working is in the turn the stream showed
+// it, and nothing is recorded.
 //
 // The agent's word that comes while an earlier prompt of the task is still outstanding
 // (Machine.outstanding) is recorded the same way. The turn the agent is preparing or running is
@@ -2953,10 +2913,6 @@ func (m *Machine) busyTurnBegun(delivery string) {
 // that wait: only the answer says whether the turn finished its task or a provider refused it,
 // and a stop made first would retire a refused task the role is still owed.
 //
-// Every end this records is counted (TurnsEnded), the compaction's below included, so the daemon
-// can post it to the issue's other claims once this decision is published (its wakeIssue): a phase
-// task one of them holds rather than adopt the working copy they share under this turn may go now.
-//
 // A claim working because its session is being compacted is left exactly where it is: a turn
 // can start and end under the compaction — an Envoy follow-up, or the turn of a prompt Oh My Pi
 // parked until the handoff ended (turnStartedWhileBusy) — and taking that turn's end for
@@ -2971,7 +2927,6 @@ func (m *Machine) busyTurnBegun(delivery string) {
 func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	m.clearTurnUndo()
 	m.endTurn()
-	m.turnsEnded.Add(1)
 	m.claim.LastTurnEnd = m.deps.Clock.Now()
 	m.claim.Budgets.Deaths = 0
 	// A finished turn is the session working: its run of ended launches starts again, and it is
@@ -3092,13 +3047,6 @@ func blindTurnEnded(m *Machine, ctx context.Context, _ Event) error {
 		"delivery", p.ID, "phase", string(p.Phase), "generation", p.Generation)
 	return m.sendPending(ctx)
 }
-
-// issueTurnEnded is a turn ending on another claim of this claim's issue. It carries nothing the
-// claim records: the send it may unblock asks for itself which claims of the issue are in a turn
-// (sendPending), so a wake that arrives while another role has started one holds the task again,
-// and a wake that never arrives — a turn whose process died instead of ending it — costs nothing,
-// because the sweep's next observation asks the same question.
-func issueTurnEnded(m *Machine, ctx context.Context, _ Event) error { return m.sendPending(ctx) }
 
 // promptResulted is Oh My Pi's answer to the one question the turn frames cannot settle: which
 // turn was this prompt's. The prompt's work is over, so the delivery's life is over with it —
@@ -3612,8 +3560,8 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 // question: the site names no outcome, asks the policy nothing and takes nothing back. A busy
 // answer the wait kept goes with that wait (answeredBusy), so the wait the re-send arms reads none.
 //
-// A phase task's agent is asked whether it is streaming here, before sendPending's adoption hold
-// can apply (adoptionHeld). At the pin a session streams from a prompt's admission, so one that
+// A phase task's agent is asked whether it is streaming here, before sendPending can send the task
+// again. At the pin a session streams from a prompt's admission, so one that
 // says it is has admitted the parked prompt and is in its pre-turn work: the held entry stays
 // outstanding and the claim is recorded working for that prompt's turn (recordAgentTurn), whose
 // start confirms the task and whose result settles it, and nothing is adopted under it. Otherwise

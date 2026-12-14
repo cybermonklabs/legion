@@ -235,7 +235,7 @@ func TestARefusedLetOutOfAHeldCatchUpIsRetriedUntilTheRowIsDue(t *testing.T) {
 		woken = append(woken, issue+" "+string(kind))
 	}
 	// The fresh pacer's first turn is spent, so the held row waits for the next one.
-	pacing.pacer.Join(wakepace.Second)
+	pacing.pacer.Join(wakepace.Second, wakepace.Rank{})
 	id := pacedCatchUp(t, pool, records, root, 1, wakeOrigin, record.CatchUpHeldAt)
 	open := refuseWrites(t, pool, "outbox", "old.next_at is distinct from new.next_at")
 

@@ -1568,10 +1568,9 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 // as it takes a role's.
 //
 // The walk takes no other task of the architect's: its steps are turns the walk begins itself (ownTurn).
-// The architect's send in flight holds adoption of the issue's shared working copy
-// (supervise's IssueInTurn), but its live turn does not. These automatic architect turns still
-// run and settle their reports, without the walk taking their tasks. The model answers nothing
-// in these turns, so a record of the architect's step names the model of the walk's own turn.
+// The architect's other turns still run and settle their reports, without the walk taking
+// their tasks. The model answers nothing in these turns, so a record of the architect's step names
+// the model of the walk's own turn.
 //
 // The turn runs on a goroutine of its own, which sh's end waits for (shim.serving): its report
 // waits on the daemon (settle), which serve must go on answering meanwhile. Each such turn waits

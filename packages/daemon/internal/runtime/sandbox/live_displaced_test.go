@@ -22,7 +22,8 @@ import (
 // architect still runs in it. The replacement's Suspended patch, one merge patch under the
 // restricted identity, names the replaced pod on the Sandbox (displacedAnnotation); the
 // architect's process ends with the pod and is observed Displaced at its recorded locator, the
-// verdict the supervisor resumes uncharged (supervise's displaced); and the architect's Resume
+// verdict the supervisor resumes uncharged where the claim owes work (supervise's displaced,
+// relaunchIfOwed); and the architect's Resume
 // starts in the displacer's new pod. The fault is an operator's (the restricted identity may not
 // delete a Secret), as kill-role-init's `kill -KILL` is; the replacement it causes is the runtime's
 // alone. The pod that went took its disk with it, so the new pod's is a claim of its own: the same

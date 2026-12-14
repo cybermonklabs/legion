@@ -887,21 +887,12 @@ func (f *lookIDFixture) grant(session *liveSession) string {
 // boot relaunched, comes up ready and takes the implementing task the daemon sends it at that
 // ready (liveClaimant.takeTask), as an agent answers each prompt it reads, and in that task's turn
 // completes implementing at lookIDHead, naming a handoff record of its own, which hands the
-// testing phase to the tester; the turn then ends. A send of that task left unanswered would stay
-// in flight while the tester comes up, which holds the tester's testing task (supervise's
-// issueInTurn), and that send's end at its deadline is no turn's end (IssueTurnEnded), while the
-// fake runtime makes no sweep that would send the held task then. The tester registers, takes the
-// testing task and works it. It answers the tester, in the turn of that task.
+// testing phase to the tester; the turn then ends. The tester registers, takes the testing task
+// and works it. It answers the tester, in the turn of that task.
 func (f *lookIDFixture) toTesting() *lookIDAgent {
 	t := f.t
 	t.Helper()
 	imp := f.claimant(claim.RoleImplementer, "ses_implementer")
-	// The tester's pin of a race an earlier form of this fixture lost in 3 of 10 runs: once
-	// the implementer is ready, the daemon sends it its implementing task, and this pause lets that
-	// send start before the turn below, as it can in any run. The fixture must still bring the
-	// tester its testing task. The daemon holds the tester's phase task while the implementer's send
-	// is in flight (supervise's issueInTurn), and the fake runtime runs no sweep to send it later.
-	time.Sleep(time.Second)
 	implementing := imp.takeTask("Phase: implementing")
 	f.r.seen.task(f.where, implementing.Message, f.r.base)
 	status, body := f.d.request(http.MethodPost, "/legion/v1/handoff/complete", api.HandoffCompleteRequest{

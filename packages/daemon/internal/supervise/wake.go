@@ -346,7 +346,7 @@ func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepac
 	// pacing could have held it: the daemon hands a Pacer only while the operator's rate is above
 	// 0 (the daemon's run).
 	now := m.deps.Clock.Now()
-	place := m.placeFor(carried, now)
+	place := m.placeFor(ctx, carried, now)
 	if let, out := m.bindWake(place); out {
 		m.wakeLetOut(let.At)
 		// A place the burst let out at its join waited nothing, and the launch writes its one
@@ -844,7 +844,8 @@ const messageLate = 45 * time.Minute
 // the machine's clock here, right before that work: the let-out is when the pacer's turn came,
 // and a machine whose lock another decision held, or whose lifecycle check took long, starts the
 // work later than that. A wake that runs is no longer one whose drop is owed, so the record of the
-// logged join goes (Machine.parkedWake).
+// logged join goes (Machine.parkedWake). A wake its bound let out (wakepace.Let.Overdue) writes
+// startOverdueLine beside this one (tellOverdue).
 func (m *Machine) wakeRan(kind WakeKind, paced bool, waitedFor time.Duration, let wakepace.Let, w *wake) {
 	late := !let.At.IsZero() && m.claim.MessageMarked() && let.At.Sub(m.claim.MessageMarkAt) > messageLate
 	level := slog.LevelInfo
@@ -862,6 +863,7 @@ func (m *Machine) wakeRan(kind WakeKind, paced bool, waitedFor time.Duration, le
 			m.parkedWake = parkedWake{}
 		}
 	}
+	m.tellOverdue(let)
 	m.log.Log(context.Background(), level, WakeRanMessage,
 		WakeRanFields(kind, paced, waitedFor, let, wakeReason(&m.claim), late, m.deps.WakePace.Rate, m.deps.WakePace.Burst,
 			WakeWait{DueAtJoin: due, PassedBy: passed, LeftAhead: left, RanAt: m.deps.Clock.Now()})...)

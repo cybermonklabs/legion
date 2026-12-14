@@ -16,10 +16,11 @@ import (
 
 // The boot's relaunch of the launches the previous daemon did not finish: the claims its restore
 // put back to launch_uncertain with no process (supervisor.restore), each released to queued once
-// the boot's orphan reconciliation proves no predecessor runs, and launched again in the order its
-// work was owed — and of the ends that daemon recorded decided, whose relaunches it held in the
-// same pacing (supervise.RecordedDeath): a charged death's ahead of them in the pacing's first
-// queue, and an end from outside the pod's among them in the second.
+// the boot's orphan reconciliation proves no predecessor runs, and launched again in the rank of
+// its issue and, within one rank, the order its work was owed — and of the ends that daemon
+// recorded decided, whose relaunches it held in the same pacing (supervise.RecordedDeath): a
+// charged death's ahead of them in the pacing's first queue, and an end from outside the pod's
+// among them in the second.
 
 // bootRelaunch is one claim launchUnfinished relaunches: its machine, the place taken for it in
 // the wake pacing (nil for none yet), and how its release ended.
@@ -73,9 +74,10 @@ func waitingLaunches(tokens []claim.Token) map[claim.Token]*wakepace.Place {
 // from it.
 //
 // It runs in three steps. Every claim's uncertain launch is released first, each on a goroutine of
-// its own. Then the waiting claims are placed in the wake pacing's queues, each queue in the order
-// their work was owed (placeRelaunches), and only then is every released launch posted at once,
-// each carrying its place (supervise.RequestSpawn.Place). Most of these claims were waiting in the
+// its own. Then the waiting claims are placed in the wake pacing's queues, each queue in the rank of
+// their issues and, within one rank, the order their work was owed (placeRelaunches), and only then
+// is every released launch posted at once, each carrying its place (supervise.RequestSpawn.Place).
+// Most of these claims were waiting in the
 // previous daemon's pacing when it stopped, and a wake is memory only, so this is the queue that
 // daemon was draining, rebuilt: placed instead as each goroutine reached the gate, its order was
 // chance, and a claim that had waited most of an hour went back to a random place behind hundreds
@@ -122,7 +124,7 @@ func (s *supervision) launchUnfinished(ctx context.Context, waiting map[claim.To
 			launches = append(launches, l)
 		}
 	}
-	s.placeRelaunches(launches)
+	s.placeRelaunches(ctx, launches)
 	var launching sync.WaitGroup
 	refused := map[claim.Token]*wakepace.Place{}
 	for _, l := range launches {
@@ -222,10 +224,12 @@ func (s *supervision) recordedDeath(token claim.Token) (*bootRelaunch, bool) {
 // in the wake pacing's queue its claim's class names (supervise.WakeQueue): the first queue for a
 // recorded charged death (dispatch://INFRA-5682 R2), for a claim whose message mark stands (R1)
 // and for a merger whose mark of the owner's sign-off stands, the second for every other, a
-// recorded end from outside the pod among them. Each queue is
-// handed out in the order its claims' work was owed (owedSince, compareOwed): the claim owed
-// longest takes the earliest place. The first queue is placed before the second, and every place
-// is joined (wakepace.Pacer.Join) in the order it is handed out, here, before any launch is
+// recorded end from outside the pod among them. Each queue is handed out in the rank admission
+// reads of its claims' issues (supervise.Deps.IssueRank, wakepace.Rank) and, within one rank, in
+// the order their work was owed (owedSince, compareOwed): the claim of the highest rank owed
+// longest takes the earliest place, and every place joined is joined at its claim's rank. The
+// first queue is placed before the second, and every place is joined (wakepace.Pacer.Join) in the
+// order it is handed out, here, before any launch is
 // posted, so no place depends on which goroutine reaches its gate first. The pass hands out no
 // moment: a place's turn is the pacer's to give. A launch the gate would not hold — the pacing
 // off, a project pause holding it (the pause's gate takes no place), the project controller's —
@@ -238,19 +242,21 @@ func (s *supervision) recordedDeath(token claim.Token) (*bootRelaunch, bool) {
 //
 // A claim whose release the store refused keeps the place it was handed for the sweep that retries
 // it, so a refusal that clears costs the claim no place: its place goes back into its queue's pool,
-// and each claim of the retry takes its place in owed order. The pool is what keeps that order when
-// places are let out: a kept place the pacer let out while its claim was refused — a turn spent,
-// since nothing was bound to it — is replaced by a place joined afresh at its queue's back, but the
-// pool sorts the places still waiting ahead of the fresh ones and hands the earliest to the claim
-// owed longest, so the claims owed longest do not launch last, and a place let out long ago is never
+// and each claim of the retry takes its place in rank and owed order. The pool is what keeps that
+// order when places are let out: a kept place the pacer let out while its claim was refused — a
+// turn spent, since nothing was bound to it — is replaced by a place joined afresh at the back of
+// its rank, but the pool sorts the places still waiting ahead of the fresh ones and hands the
+// earliest to the first claim in rank and owed order, so the claims owed longest do not launch
+// last, and a place let out long ago is never
 // run at once, which would let every claim a store outage held launch together outside the pace. A
 // refused claim whose place the pacer let out is handed none and joins none while it stays refused,
 // so a refusal that never clears does not take a turn of the pacing at every sweep; its release,
 // when it comes, joins it one.
-func (s *supervision) placeRelaunches(launches []*bootRelaunch) {
+func (s *supervision) placeRelaunches(ctx context.Context, launches []*bootRelaunch) {
 	deps := &s.supervisor.deps
 	type owed struct {
 		launch *bootRelaunch
+		rank   wakepace.Rank
 		since  time.Time
 	}
 	// Each queue's claims to place, and the places they kept that still wait in it, indexed by
@@ -286,7 +292,7 @@ func (s *supervision) placeRelaunches(launches []*bootRelaunch) {
 			}
 			l.place = nil
 		}
-		queues[queue].owed = append(queues[queue].owed, owed{launch: l, since: owedSince(c)})
+		queues[queue].owed = append(queues[queue].owed, owed{launch: l, rank: s.issueRank(ctx, c.Issue), since: owedSince(c)})
 	}
 	for _, queue := range []wakepace.Queue{wakepace.First, wakepace.Second} {
 		pool, waiting := queues[queue].kept, queues[queue].owed
@@ -300,17 +306,35 @@ func (s *supervision) placeRelaunches(launches []*bootRelaunch) {
 			return 0
 		})
 		slices.SortStableFunc(waiting, func(a, b owed) int {
-			return cmp.Or(compareOwed(a.since, b.since), cmp.Compare(a.launch.token, b.launch.token))
+			return cmp.Or(a.rank.Compare(b.rank), compareOwed(a.since, b.since), cmp.Compare(a.launch.token, b.launch.token))
 		})
 		next := 0
 		for _, w := range waiting {
 			var place *wakepace.Place
 			if place, next = handPlace(pool, next); place == nil {
-				place = deps.WakePace.Pacer.Join(queue)
+				place = deps.WakePace.Pacer.Join(queue, w.rank)
 			}
 			w.launch.place = place
 		}
 	}
+}
+
+// issueRank is the rank admission reads of issue (supervise.Deps.IssueRank), read under the RPC
+// timeout, for a place the pass joins or hands out. A read that fails is logged and answers the
+// zero Rank, which waits after every ranked place, as the machine's own read answers it.
+func (s *supervision) issueRank(ctx context.Context, issue string) wakepace.Rank {
+	read := s.supervisor.deps.IssueRank
+	if read == nil {
+		return wakepace.Rank{}
+	}
+	reading, cancel := context.WithTimeout(ctx, s.supervisor.deps.Timeouts.RPC)
+	defer cancel()
+	rank, err := read(reading, issue)
+	if err != nil {
+		s.log.Warn("supervise: could not read the rank of a relaunch's issue; it waits after every ranked one", "issue", issue, "error", err)
+		return wakepace.Rank{}
+	}
+	return rank
 }
 
 // handPlace is the first place of pool from next on that still waits, and the index after it.
