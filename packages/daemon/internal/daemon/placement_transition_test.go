@@ -274,6 +274,7 @@ func TestTheDaemonStopsPrivatePodsWhenItsProjectReadsPublic(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) { runPlacementDrain(t, true, tc.keep, tc.writer) })
 	}
 	t.Run("suspendedSandbox", func(t *testing.T) { testSuspendedLoginDrain(t, true) })
+	t.Run("publicWorkWaitsForBothReturnConfirmations", testPublicWorkWaitsForBothReturnConfirmations)
 }
 
 func testSuspendedPlacementDrain(t *testing.T) {
@@ -299,6 +300,78 @@ func testSuspendedLoginDrain(t *testing.T, private bool) {
 		return r.runtime.DrainPlacement(r.ctx) == nil && r.api.sandbox(r.key(loc)) == nil
 	})
 }
+
+// An issue role's start waits on the kept private pod's round whatever the confirmations say.
+// The controller has no pod in these rigs, so only the return hold can refuse its start.
+func requireReturnHeld(t *testing.T, r *transitionRig, what string) {
+	t.Helper()
+	r.pollPrivacy()
+	r.api.mu.Lock()
+	made := len(r.api.created)
+	r.api.mu.Unlock()
+	if _, err := r.runtime.Spawn(r.ctx, r.spec(claim.RoleController, 1)); err == nil || !strings.Contains(err.Error(), string(privacy.ReturnPending)) {
+		t.Fatalf("%s: public start = %v, want the %s hold", what, err, privacy.ReturnPending)
+	}
+	r.api.mu.Lock()
+	defer r.api.mu.Unlock()
+	if extra := r.api.created[made:]; len(extra) != 0 {
+		t.Fatalf("%s: a held start created Sandbox %v", what, extra)
+	}
+}
+
+func testPublicWorkWaitsForBothReturnConfirmations(t *testing.T) {
+	r := newTransitionRig(t, dispatch.PrivacyPrivate, nil, true)
+	loc := r.launch(claim.RoleReviewer, 1)
+	r.requireLogin(loc, privacy.LoginPrivate)
+	round := r.round(loc)
+	stamp := time.Now().UTC()
+	r.set(dispatch.PrivacyPublic, &stamp, true)
+	if !r.api.pod(r.key(loc)) {
+		t.Fatal("the private pod stopped before the store fence's return confirmation was read")
+	}
+	requireReturnHeld(t, r, "the store fence's confirmation beside a running private pod")
+	r.askAndEnd(round, loc)
+	// The daemon's loop confirms as soon as its census is empty. Draining without it leaves a read
+	// in which the store fence alone has confirmed and no private writer remains.
+	testwait.Eventually(t, "the ended private Sandbox to drain", func() bool {
+		r.pollPrivacy()
+		return r.runtime.DrainPlacement(r.ctx) == nil && r.api.sandbox(r.key(loc)) == nil
+	})
+	testwait.Eventually(t, "the daemon's census to find no private writer", func() bool {
+		r.pollPrivacy()
+		empty, err := r.runtime.PlacementEmpty(r.ctx, true, func(context.Context) error { return nil })
+		return err == nil && empty
+	})
+	r.pollPrivacy()
+	if got := r.board.confirmations(); len(got) != 0 {
+		t.Fatalf("the daemon confirmed the return before its loop ran: %+v", got)
+	}
+	requireReturnHeld(t, r, "the store fence's confirmation over a drained placement")
+	go round.s.privacyReads(r.ctx, r.gate, r.client)
+	testwait.Eventually(t, "the daemon's own return confirmation", func() bool { return len(r.board.confirmations()) == 1 })
+	if got := r.board.confirmations()[0]; !got.returning || !got.since.Equal(stamp) {
+		t.Fatalf("daemon confirmation = %+v, want the return at %s", got, stamp)
+	}
+	r.pollPrivacy()
+	r.requireLogin(r.launch(claim.RoleController, 1), privacy.LoginPublic)
+
+	daemonFirst := newTransitionRig(t, dispatch.PrivacyPrivate, nil, true)
+	loop := newPodUpdateRig(t)
+	loop.s.runtime = daemonFirst.runtime
+	loop.s.cfg.Runtime, loop.s.cfg.DispatchTokenBroker = daemonFirst.cfg.Runtime, true
+	go loop.s.privacyReads(daemonFirst.ctx, daemonFirst.gate, daemonFirst.client)
+	returned := time.Now().UTC()
+	daemonFirst.set(dispatch.PrivacyPublic, &returned, false)
+	testwait.Eventually(t, "the daemon's confirmation of a return with no private pod", func() bool { return len(daemonFirst.board.confirmations()) == 1 })
+	if got := daemonFirst.board.confirmations()[0]; !got.returning || !got.since.Equal(returned) {
+		t.Fatalf("daemon confirmation = %+v, want the return at %s", got, returned)
+	}
+	daemonFirst.pollPrivacy()
+	requireReturnHeld(t, daemonFirst, "the daemon's confirmation before the store fence's")
+	daemonFirst.set(dispatch.PrivacyPublic, &returned, true)
+	daemonFirst.requireLogin(daemonFirst.launch(claim.RoleController, 1), privacy.LoginPublic)
+}
+
 func testPlacementCreateInFlight(t *testing.T) {
 	r := newTransitionRig(t, dispatch.PrivacyPublic, nil, true)
 	entered, release := make(chan struct{}), make(chan struct{})
