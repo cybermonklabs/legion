@@ -562,6 +562,29 @@ func (e *Engine) closedHistoryMove(ctx context.Context, tx pgx.Tx, issue record.
 	return true, e.tellKeptTurns(ctx, tx, issue, fact.Status, movedBy(fact), retro, "", "")
 }
 
+// PersonsMoveDecides says whether a move of issue, out of the workflow, does what it does by who
+// made it: its request waits for its merge read (record.Issue.MergeReadWaits), so only a person's
+// backlog confirms that its work never merged (closedHistoryMove), or a person's request of it is
+// open, which only that person's done ends (doneOnClosed). A listing names no actor, so for such an
+// issue the daemon's boot listing reads who made the status it shows from the issue's event log,
+// whatever status it shows (the daemon's listedWrite), and admission gives the engine its done on
+// the issue at done (admit's applyListed), as the move's own event would reach dispatchIssue.
+func (e *Engine) PersonsMoveDecides(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+	if record.InWorkflow(issue) {
+		return false, nil
+	}
+	if issue.MergeReadWaits {
+		return true, nil
+	}
+	open, err := e.store.OpenDefects(ctx, tx, issue.Key)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(open, func(defect record.Defect) bool {
+		return defect.Kind == record.DefectKindRequest && defect.Role == record.RequesterPerson
+	}), nil
+}
+
 // unconfirmedMerge says whether history's known merge (ANSWERED) is one the merge read could not
 // confirm: the merge lacks its base or its final head, and the read that waited for them (pending)
 // ended unread or stopped. That read only ends so where GitHub's read of the merge's pull request

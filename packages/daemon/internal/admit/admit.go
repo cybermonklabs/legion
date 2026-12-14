@@ -1879,7 +1879,21 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	}
 	seq := max(stored.LastDispatchSeq, summary.Seq)
 	status := stored.Status
-	if summary.Status != stored.Status && stored.Behind(summary.Seq) {
+	moves := summary.Status != stored.Status
+	// A done Dispatch shows on an issue the record holds closed while Dispatch showed another
+	// status is a move all the same, which ends what its person may end (the engine's closedAgain
+	// and doneOnClosed). It reaches the engine where that move does what it does by who made it
+	// (workflow.Engine.PersonsMoveDecides): there the listing's preparation read who made the done
+	// from the issue's event log (the daemon's listedWrite).
+	if !moves && summary.Status == record.DoneStatus && stored.Phase == phase.Done && stored.DispatchStatus != record.DoneStatus &&
+		stored.Behind(summary.Seq) {
+		decides, err := a.engine.PersonsMoveDecides(ctx, tx, *stored)
+		if err != nil {
+			return fmt.Errorf("read whether a person's done of %s ends what it may end: %w", summary.Key, err)
+		}
+		moves = decides
+	}
+	if moves && stored.Behind(summary.Seq) {
 		// A snapshot that changes a recorded issue's status, strictly newer than what is stored
 		// (record.Issue.Behind), is the fact a live Dispatch event of the same change would carry,
 		// so it runs through the engine's own transition table first — leave/beginLinger out of
