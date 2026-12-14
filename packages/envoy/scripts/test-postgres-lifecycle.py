@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """The process-lifecycle cases of test-postgres.test.sh: each kills the reaper or the launcher,
 closes or blocks the launcher's error output, or holds a call of the harness's fake Docker client
-and signals the launcher meanwhile.
+or setsid and signals the launcher meanwhile.
 
 Usage: packages/envoy/scripts/test-postgres-lifecycle.py <launcher> <root> <case> [<option>...]
 
-<root> holds the fake client as bin/docker. One run of the case gets its own directory under
-<root>, named for the case and its options. The script exits 0 when the case holds, and raises
-with the reason when it does not.
+<root> holds the fake clients as bin/docker and bin/setsid. One run of the case gets its own
+directory under <root>, named for the case and its options. The script exits 0 when the case
+holds, and raises with the reason when it does not.
 """
 import argparse, fcntl, os, pathlib, select, signal, subprocess, time
 
@@ -18,9 +18,12 @@ parser.add_argument("case")
 parser.add_argument("--signal", choices=["SIGINT", "SIGTERM"])
 parser.add_argument("--sigpipe", choices=["default", "ignored"], default="default")
 parser.add_argument("--to", choices=["client", "timeout"])
+parser.add_argument("--at", choices=["setsid", "session"], default="setsid",
+                    help="where the coprocess that becomes the reaper waits: before setsid, or after it")
 parser.add_argument("--run", type=int, help="the number of this run, for a case the harness runs more than once")
 args = parser.parse_args()
 case = " ".join([args.case] + ([args.signal] if args.signal else []) + ([f"to {args.to}"] if args.to else [])
+                + ([f"at {args.at}"] if args.at != "setsid" else [])
                 + [f"sigpipe {args.sigpipe}"] + ([f"run {args.run}"] if args.run is not None else []))
 
 # The directory of the run: the fake's state, the launcher's TMPDIR, which holds its scratch
@@ -38,9 +41,10 @@ gated_command = ["python3", "-c", "import os, pathlib, sys, time\n"
                  "    time.sleep(0.05)\n", str(where / "command-started"), str(command_gate)]
 
 
-def start(command, stderr=None, **env):
+def start(command, stderr=None, **overrides):
     env = dict(os.environ, PATH=str(args.root / "bin") + os.pathsep + os.environ["PATH"],
-               FAKE_STATE=str(state), FAKE_CALLS=str(where / "calls"), TMPDIR=str(tmp), **env)
+               FAKE_STATE=str(state), FAKE_CALLS=str(where / "calls"), TMPDIR=str(tmp))
+    env.update(overrides)
     ignore_sigpipe = args.sigpipe == "ignored"
     return subprocess.Popen(["bash", args.script, "--", *command], env=env, stdout=subprocess.DEVNULL,
                             stderr=stderr or open(where / "stderr", "wb"), start_new_session=True,
@@ -130,6 +134,14 @@ def parent(pid):
     return int(pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
 
 
+def group_alive(pgid):
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
 proc = None
 try:
     if args.case == "reaper-removal-held":
@@ -156,6 +168,107 @@ try:
         if removals() != 1:
             raise RuntimeError(f"{case}: {removals()} removals sent")
         foreign_kept()
+    elif args.case in ("launcher-killed-before-reaper-starts", "group-killed-before-reaper-starts"):
+        # A SIGKILL to the launcher alone, or to its process group, while the coprocess that
+        # becomes the reaper waits before setsid, in the launcher's group, or with --at session
+        # after it, in a session of its own, before the reaper's Python starts. Nothing is left: a
+        # reaper that starts after the launcher died starts and removes the container and removes
+        # the scratch directory, and a coprocess killed before setsid makes neither. Before setsid
+        # no scratch directory exists yet, since no reaper would remove it.
+        gate = where / f"{args.at}-gate"
+        proc = start(["true"], **{"FAKE_SETSID_GATE" if args.at == "setsid" else "FAKE_SESSION_GATE": str(gate)})
+        until("the coprocess's wait", lambda: gate.with_suffix(".ready").exists(), proc)
+        before = sorted(p.name for p in tmp.iterdir())
+        if args.case == "group-killed-before-reaper-starts":
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            os.kill(proc.pid, signal.SIGKILL)
+        proc.wait(timeout=30)
+        gate.touch()
+        if args.case == "group-killed-before-reaper-starts" and args.at == "setsid":
+            until("the end of the launcher's group", lambda: not group_alive(proc.pid), None)
+            if (state / "run").exists():
+                raise RuntimeError(f"{case}: a coprocess killed before setsid started a container")
+        else:
+            until("the start and removal of the container",
+                  lambda: (state / "run").exists() and not (state / "exists").exists(), None)
+            reaper = int((state / "reaper").read_text())
+            until("the reaper's end", lambda: not pathlib.Path(f"/proc/{reaper}").exists(), None)
+            if len((state / "tmpdir-at-run").read_text().split()) != 1:
+                raise RuntimeError(f"{case}: TMPDIR held {(state / 'tmpdir-at-run').read_text().split()} "
+                                   "as the reaper started the container, not its scratch directory")
+            foreign_kept()
+        if any(tmp.iterdir()):
+            raise RuntimeError(f"{case}: the run left {[p.name for p in tmp.iterdir()]} in the launcher's TMPDIR")
+        if args.at == "setsid" and before:
+            raise RuntimeError(f"{case}: {before} was in the launcher's TMPDIR before the reaper had a session of its own")
+    elif args.case == "terminated-before-reaper-starts":
+        # A SIGTERM reaches the launcher while the coprocess waits before setsid: cleanup waits for
+        # the reaper's report that it made the scratch directory, then for its start and removal of
+        # the container.
+        gate = where / "setsid-gate"
+        proc = start(["true"], FAKE_SETSID_GATE=str(gate))
+        until("the coprocess's wait", lambda: gate.with_suffix(".ready").exists(), proc)
+        os.kill(proc.pid, signal.SIGTERM)
+        still_running_after(proc, 1, "the reaper started")
+        gate.touch()
+        stderr = finish(proc, 143)
+        if not (state / "run").exists():
+            raise RuntimeError(f"{case}: the reaper started no container, so the case shows nothing")
+        require(stderr, absent=["did not complete", "cannot list", "test-postgres.sh:"])
+    elif args.case == "job-control-inherited":
+        # The launcher starts with job control on, as SHELLOPTS=monitor in its environment makes
+        # it: the run still passes, cleanup reads the reaper's whole report, and nothing is left.
+        proc = start(["true"], SHELLOPTS="monitor")
+        require(finish(proc, 0), absent=["did not complete", "cannot list", "No such file", "test-postgres.sh:"])
+    elif args.case in ("reaper-fails-after-launcher-killed", "reaper-fails-launcher-alive"):
+        # The reaper's start of docker raises, after a SIGKILL ended the launcher while the
+        # coprocess waited after setsid, or with the launcher alive. The reaper still removes the
+        # scratch directory it made, and a launcher that lives reads the reaper's output to its
+        # end and exits 1 with no signal sent. A sitecustomize on PYTHONPATH makes the raise; a
+        # docker that cannot be executed would not, since subprocess then tries the next on PATH.
+        gate, hook = where / "session-gate", where / "hook"
+        hook.mkdir()
+        (hook / "sitecustomize.py").write_text(
+            "import subprocess\n"
+            "run = subprocess.run\n"
+            "def refused(command, *rest, **options):\n"
+            "    if list(command[:2]) == ['docker', 'run']:\n"
+            "        raise FileNotFoundError(2, 'No such file or directory', 'docker')\n"
+            "    return run(command, *rest, **options)\n"
+            "subprocess.run = refused\n")
+        proc = start(["true"], FAKE_SESSION_GATE=str(gate), PYTHONPATH=str(hook))
+        until("the coprocess's wait", lambda: gate.with_suffix(".ready").exists(), proc)
+        reaper = int(gate.with_suffix(".ready").read_text())
+        if args.case == "reaper-fails-after-launcher-killed":
+            os.kill(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=30)
+            gate.touch()
+        else:
+            gate.touch()
+            if proc.wait(timeout=30) != 1:
+                raise RuntimeError(f"{case}: status {proc.returncode}, want 1")
+        until("the reaper's end", lambda: not pathlib.Path(f"/proc/{reaper}").exists(), None)
+        if any(tmp.iterdir()):
+            raise RuntimeError(f"{case}: the run left {[p.name for p in tmp.iterdir()]} in the launcher's TMPDIR")
+        require((where / "stderr").read_bytes(), "test-postgres: the Docker reaper failed: ")
+    elif args.case == "launcher-killed-after-reaper-reports":
+        # The reaper has removed the container and reported it, and the launcher's lookup that
+        # confirms it is held when a SIGKILL ends the launcher: the reaper still removes the
+        # scratch directory.
+        ps_gate = where / "ps-gate"
+        proc = start(["true"], FAKE_PS_GATE=str(ps_gate), FAKE_PS_GATE_FOR="launcher")
+        until("the launcher's held lookup", lambda: ps_gate.with_suffix(".ready").exists(), proc)
+        if (state / "exists").exists() or not any(tmp.iterdir()):
+            raise RuntimeError(f"{case}: no removed container and scratch directory at the SIGKILL, so the case shows nothing")
+        os.kill(proc.pid, signal.SIGKILL)
+        proc.wait(timeout=30)
+        ps_gate.touch()
+        reaper = int((state / "reaper").read_text())
+        until("the reaper's end", lambda: not pathlib.Path(f"/proc/{reaper}").exists(), None)
+        foreign_kept()
+        if any(tmp.iterdir()):
+            raise RuntimeError(f"{case}: the run left {[p.name for p in tmp.iterdir()]} in the launcher's TMPDIR")
     elif args.case == "reaper-killed-during-command":
         # The launcher says the reaper failed; Bash's job notice, which quotes the reaper, stays out.
         proc = start(gated_command)
@@ -356,15 +469,7 @@ try:
         os.killpg(proc.pid, signal.SIGINT)
         stderr = finish(proc, 130, removed=False, seconds=5)
         require(stderr, f"inspect with: docker ps -a --filter label={owner()}")
-
-        def group_gone():
-            try:
-                os.killpg(proc.pid, 0)
-            except ProcessLookupError:
-                return True
-            return False
-
-        until("the drain's end", group_gone, None, seconds=2)
+        until("the drain's end", lambda: not group_alive(proc.pid), None, seconds=2)
         ps_gate.touch()
         until("the reaper's own removal", lambda: not (state / "exists").exists(), None)
         foreign_kept()
@@ -393,8 +498,10 @@ try:
         os.kill(proc.pid, signal.SIGINT)
         until("the blocked message", lambda: "pipe_write" in pathlib.Path(f"/proc/{proc.pid}/wchan").read_text(), proc)
         ps_gate.touch()
+        # The reaper stays the launcher's child until the launcher ends.
         children = pathlib.Path(f"/proc/{proc.pid}/task/{proc.pid}/children")
-        until("the lookup's end", lambda: not children.read_text().strip(), proc)
+        reaper = (state / "reaper").read_text().strip()
+        until("the lookup's end", lambda: set(children.read_text().split()) <= {reaper}, proc)
         while chunk := os.read(reader, 65536):
             output.extend(chunk)
         (where / "stderr").write_bytes(output.replace(b"\0", b""))
@@ -402,7 +509,7 @@ try:
     else:
         raise RuntimeError("unknown case " + args.case)
 finally:
-    for gate in ("run-gate", "rm-gate", "command-gate", "ps-gate"):
+    for gate in ("run-gate", "rm-gate", "command-gate", "ps-gate", "setsid-gate", "session-gate"):
         (where / gate).touch()
     if proc is not None and proc.poll() is None:
         os.killpg(proc.pid, signal.SIGKILL)

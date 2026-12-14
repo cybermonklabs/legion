@@ -9,6 +9,10 @@
 # lifecycle and recovery. The script needs Docker, setsid, timeout and Python 3 with PyYAML.
 set -euo pipefail
 shopt -s inherit_errexit
+# Job control, which SHELLOPTS=monitor in the environment turns on, starts each job in a process
+# group of its own: the reaper's coprocess would lead one, and setsid would then fork the reaper
+# away from the launcher, its parent while the launcher lives.
+set +m
 
 usage() {
   printf 'usage: %s -- <command> [<argument>...]\n' "$0" >&2
@@ -198,18 +202,26 @@ done
 
 name="test-postgres-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
 owner="legion.test-postgres.pid=$$-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
-readonly name owner
+scratch="${TMPDIR:-/tmp}/$name"
+readonly name owner scratch
 
 # The reaper owns the Docker start as well as removal: it waits for an in-flight start before it
 # searches for this invocation's random label, and its last line reports that cleanup. It runs in
 # another session, so group signals cannot interrupt its Docker clients. Closing the pipe,
-# including on SIGKILL, requests cleanup; when the launcher is gone, the reaper also removes its
-# scratch directory.
+# including on SIGKILL, requests cleanup.
 #
-# cleanup then reads the reaper's output to its end, which also waits for a start in flight when
-# the reaper has died, since that start holds the pipe too. It looks the label up again itself,
-# with its Docker clients in a session of their own as well, and removes what the reaper left.
-# It ignores HUP and TERM. Until its last report it runs every other program in the background,
+# The reaper also makes the scratch directory, in its own session, before it starts the container,
+# and reports that first. It is given the launcher's PID. After its last report, or an error, it
+# waits until its parent is no longer that PID, then removes the directory: the launcher removes it
+# as it ends, and after a SIGKILL of the launcher at any point, the reaper does. No scratch
+# directory exists before a process that would remove it has left the launcher's process group.
+#
+# cleanup keeps its files in that directory, so it first waits for the reaper's report that it
+# made it, unless the run read that report; without the report it takes no path for the run's.
+# It then reads the reaper's output to its end, which also waits for a start in flight when the
+# reaper has died, since that start holds the pipe too. It looks the label up again itself, with
+# its Docker clients in a session of their own as well, and removes what the reaper left. It
+# ignores HUP and TERM. Until its last report it runs every other program in the background,
 # where an interrupt cannot kill it, and waits for it there: the first interrupt says how to stop
 # waiting, the second one stops and names the label. It reads files with mapfile, since Bash 5.2
 # ends a shell under set -e when $(<file) cannot read the file, whatever follows it.
@@ -317,7 +329,7 @@ remove_owned() {
 abandon_cleanup() {
   trap '' INT
   say "stopped waiting for cleanup; inspect with: docker ps -a --filter label=$owner"
-  rm -rf "$scratch"
+  [ "$scratch_made" != made ] || rm -rf "$scratch"
   # The drain ignores TERM, as cleanup does.
   [ -z "${drain:-}" ] || kill -KILL "$drain" 2>/dev/null || true
   exit 130
@@ -349,30 +361,41 @@ cleanup() {
   if [ -n "${reaper_in:-}" ]; then
     local report=()
     exec {reaper_in}>&-
-    start_job drain "/dev/fd/$reaper_out" "$scratch/report" /dev/null cat
-    cleanup_wait "$drain" || true
-    # Once waited for, the drain's PID can belong to another process, which the abandon would kill.
-    drain=""
-    mapfile -t report <"$scratch/report" || true
-    [ "${report[*]: -1}" != "reaped 0" ] || reaped=yes
-    remove_owned
-    if [ "$reaped" = no ]; then
-      say "the Docker reaper did not complete its cleanup; the launcher looked up $owner itself"
-      [ "$result" -ne 0 ] || result=1
+    if [ "$scratch_made" != made ]; then
+      # A run interrupted while it read that line leaves the rest of it.
+      # shellcheck disable=SC2016 # expanded by the job's own bash
+      start_job drain "/dev/fd/$reaper_out" /dev/null /dev/null \
+        "$BASH" -c 'IFS= read -r line && [[ made == *"$line" ]]'
+      if cleanup_wait "$drain"; then scratch_made=made; fi
+      drain=""
     fi
-    if [ -n "$problem$unconfirmed" ]; then
-      [ -z "$detail" ] || say "$detail"
-      say "${problem:-$unconfirmed}; inspect with: docker ps -a --filter label=$owner"
-      [ -z "$problem" ] || [ "$result" -ne 0 ] || result=1
+    # A reaper that ended before it made the scratch directory started no container.
+    if [ "$scratch_made" = made ]; then
+      start_job drain "/dev/fd/$reaper_out" "$scratch/report" /dev/null cat
+      cleanup_wait "$drain" || true
+      # Once waited for, the drain's PID can belong to another process, which the abandon would kill.
+      drain=""
+      mapfile -t report <"$scratch/report" || true
+      [ "${report[*]: -1}" != "reaped 0" ] || reaped=yes
+      remove_owned
+      if [ "$reaped" = no ]; then
+        say "the Docker reaper did not complete its cleanup; the launcher looked up $owner itself"
+        [ "$result" -ne 0 ] || result=1
+      fi
+      if [ -n "$problem$unconfirmed" ]; then
+        [ -z "$detail" ] || say "$detail"
+        say "${problem:-$unconfirmed}; inspect with: docker ps -a --filter label=$owner"
+        [ -z "$problem" ] || [ "$result" -ne 0 ] || result=1
+      fi
     fi
   fi
   # Nothing is left to wait for, and an interrupt would kill rm and end the shell with its status.
   trap '' INT
-  rm -rf "$scratch"
+  [ "$scratch_made" != made ] || rm -rf "$scratch"
   exit "$result"
 }
-scratch="$(mktemp -d)"
-readonly scratch
+# The reaper's first line: made, once it has made the scratch directory.
+scratch_made=""
 trap cleanup EXIT
 # Each trap ignores the ending signals until cleanup sets its own traps, as leave does, and so does
 # the ERR trap before an exit under set -e. Bash runs the ERR trap only for a command that fails
@@ -398,16 +421,19 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 
-name, owner, scratch, *args = sys.argv[1:]
-launcher = os.getppid()
+name, owner, scratch, launcher, *args = sys.argv[1:]
+launcher = int(launcher)
+# Opened first, so that no later step needs a new descriptor to stop writing its report.
+devnull = os.open(os.devnull, os.O_WRONLY)
 
 
 def tell(line):
     try:
         print(line, flush=True)
     except BrokenPipeError:
-        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        os.dup2(devnull, sys.stdout.fileno())
 
 
 # An error output nobody reads drops these messages; the reaper still reaches its report.
@@ -415,39 +441,60 @@ def note(line):
     try:
         print(line, file=sys.stderr, flush=True)
     except OSError:
-        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stderr.fileno())
+        os.dup2(devnull, sys.stderr.fileno())
 
 
 def reaped(code):
-    # A launcher that is gone, as after a SIGKILL, leaves its scratch directory to the reaper.
-    if os.getppid() != launcher:
-        shutil.rmtree(scratch, ignore_errors=True)
     tell(f"reaped {code}")
     sys.exit(code)
 
 
-start_pipe = os.dup(sys.stdout.fileno())
-status = subprocess.run(["docker", "run", "-d", "--name", name, "--label", owner, *args],
-                        stdout=subprocess.DEVNULL, pass_fds=(start_pipe,)).returncode
-os.close(start_pipe)
-tell(status if status >= 0 else 128 - status)
-sys.stdin.buffer.read()
+try:
+    os.mkdir(scratch, 0o700)
+except OSError as error:
+    note(f"test-postgres: cannot make the scratch directory {scratch}: {error.strerror}")
+    sys.exit(1)
+start_pipe = None
+try:
+    tell("made")
+    start_pipe = os.dup(sys.stdout.fileno())
+    status = subprocess.run(["docker", "run", "-d", "--name", name, "--label", owner, *args],
+                            stdout=subprocess.DEVNULL, pass_fds=(start_pipe,)).returncode
+    os.close(start_pipe)
+    start_pipe = None
+    tell(status if status >= 0 else 128 - status)
+    sys.stdin.buffer.read()
 
-listing = subprocess.run(["docker", "ps", "-aq", "--filter", "label=" + owner],
-                         capture_output=True, text=True)
-if listing.returncode:
-    note(f"test-postgres: cannot list {owner}: {listing.stderr.strip()}")
-    reaped(1)
-ids = listing.stdout.split()
-if ids:
-    removal = subprocess.run(["docker", "rm", "-f", "-v", *ids], capture_output=True, text=True)
-    if removal.returncode:
-        note(f"test-postgres: could not remove {name} ({removal.stderr.strip()}); "
-             f"inspect with: docker ps -a --filter label={owner}")
+    listing = subprocess.run(["docker", "ps", "-aq", "--filter", "label=" + owner],
+                             capture_output=True, text=True)
+    if listing.returncode:
+        note(f"test-postgres: cannot list {owner}: {listing.stderr.strip()}")
         reaped(1)
-    note(f"test-postgres: removed {name} and its anonymous volumes")
-reaped(0)
-' "$name" "$owner" "$scratch" --cpus "$cpu_limit" --memory "$memory_limit" "${env_flags[@]}" -p 127.0.0.1::5432 \
+    ids = listing.stdout.split()
+    if ids:
+        removal = subprocess.run(["docker", "rm", "-f", "-v", *ids], capture_output=True, text=True)
+        if removal.returncode:
+            note(f"test-postgres: could not remove {name} ({removal.stderr.strip()}); "
+                 f"inspect with: docker ps -a --filter label={owner}")
+            reaped(1)
+        note(f"test-postgres: removed {name} and its anonymous volumes")
+    reaped(0)
+except Exception as error:
+    note(f"test-postgres: the Docker reaper failed: {error}")
+    sys.exit(1)
+finally:
+    # The report ends here, also after an error: every writer of it closes, so the launcher reads
+    # to its end. The reaper keeps the scratch directory until the launcher is gone.
+    if start_pipe is not None:
+        os.close(start_pipe)
+    os.dup2(devnull, sys.stdout.fileno())
+    while os.getppid() == launcher:
+        time.sleep(0.1)
+    # The removal opens the directory: the descriptors no longer needed leave it one.
+    os.close(devnull)
+    os.close(sys.stdin.fileno())
+    shutil.rmtree(scratch, ignore_errors=True)
+' "$name" "$owner" "$scratch" "$$" --cpus "$cpu_limit" --memory "$memory_limit" "${env_flags[@]}" -p 127.0.0.1::5432 \
     "${options[@]}" "$image" "${server_command[@]}"
 }
 # shellcheck disable=SC2153 # Bash assigns REAPER_PID for the coprocess.
@@ -458,6 +505,8 @@ reaper_in=${REAPER[1]}
 # cleanup reads the reaper's report, not its exit status, so the reaper is no job of this shell
 # and its death prints no job notice.
 disown "$reaper_pid"
+IFS= read -r -u "$reaper_out" scratch_made || die "the Docker reaper ended before it made $scratch"
+[ "$scratch_made" = made ] || die "the Docker reaper returned '$scratch_made', not made"
 IFS= read -r -u "$reaper_out" run_status || die "the Docker reaper ended before reporting the start"
 [[ $run_status =~ ^[0-9]+$ ]] || die "the Docker reaper returned invalid status: $run_status"
 [ "$run_status" -eq 0 ] || leave "$run_status"

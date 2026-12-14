@@ -39,6 +39,8 @@ case $1 in
     printf '%s\n' "$@" >"$state/run"
     printf '%s\n' "$PPID" >"$state/reaper"
     readlink "/proc/$PPID/fd/0" "/proc/$PPID/fd/1" >"$state/reaper-pipes" 2>/dev/null || true
+    # The launcher's TMPDIR as the reaper starts the container, where a case runs with one.
+    [ -z "${TMPDIR:-}" ] || ls -A "$TMPDIR" >"$state/tmpdir-at-run" 2>/dev/null || true
     mkdir -p "$state/containers"
     printf '%s\n' 'legion.test-postgres.pid=another-owner' >"$state/containers/sentinel-labelled"
     : >"$state/containers/sentinel-unlabelled"
@@ -189,6 +191,29 @@ case $1 in
 esac
 EOF
 chmod +x "${temporary_dir}/bin/docker"
+# The real setsid, but for the first call made with FAKE_SETSID_GATE or FAKE_SESSION_GATE set, the
+# coprocess's: it waits for that file before setsid runs, still in the launcher's process group,
+# or after it, in a session of its own, before the reaper's Python starts. The gate's .ready file
+# then holds the PID of the waiting process, which becomes the reaper.
+cat >"${temporary_dir}/bin/setsid" <<'EOF'
+#!/usr/bin/env bash
+self=$(cd "$(dirname "$0")" && pwd)
+real=""
+IFS=: read -ra dirs <<<"$PATH"
+for dir in "${dirs[@]}"; do
+  if [ "$dir" != "$self" ] && [ -x "$dir/setsid" ]; then real=$dir/setsid; break; fi
+done
+[ -n "$real" ] || { echo "fake setsid: no real setsid on PATH" >&2; exit 127; }
+if [ -n "${FAKE_SETSID_GATE:-}" ] && mkdir "$FAKE_SETSID_GATE.claimed" 2>/dev/null; then
+  printf '%s\n' "$$" >"$FAKE_SETSID_GATE.pid" && mv "$FAKE_SETSID_GATE.pid" "$FAKE_SETSID_GATE.ready"
+  while [ ! -e "$FAKE_SETSID_GATE" ]; do sleep 0.05; done
+elif [ -n "${FAKE_SESSION_GATE:-}" ] && mkdir "$FAKE_SESSION_GATE.claimed" 2>/dev/null; then
+  exec "$real" bash -c 'printf "%s\n" "$$" >"$1.pid" && mv "$1.pid" "$1.ready"
+    while [ ! -e "$1" ]; do sleep 0.05; done; shift; exec "$@"' bash "$FAKE_SESSION_GATE" "$@"
+fi
+exec "$real" "$@"
+EOF
+chmod +x "${temporary_dir}/bin/setsid"
 
 out="${temporary_dir}/out"
 err="${temporary_dir}/err"
@@ -489,8 +514,9 @@ else
   pass "a removal that fails: the launcher's own report, and the launcher fails"
 fi
 # lifecycle_case <case> [<option>...]: one run of a case of test-postgres-lifecycle.py, which kills
-# the reaper or the launcher, closes or blocks the launcher's error output, or holds a Docker call
-# and signals the launcher meanwhile, in a process and a directory under $temporary_dir of its own.
+# the reaper or the launcher, closes or blocks the launcher's error output, or holds a Docker or
+# setsid call and signals the launcher meanwhile, in a process and a directory under
+# $temporary_dir of its own.
 lifecycle_case() {
   : >"$out"
   : >"$calls"
@@ -510,6 +536,15 @@ reaper-removal-held
 reaper-removal-held --signal SIGINT
 reaper-removal-held --signal SIGTERM
 launcher-killed-during-command
+launcher-killed-before-reaper-starts
+launcher-killed-before-reaper-starts --at session
+group-killed-before-reaper-starts
+group-killed-before-reaper-starts --at session
+terminated-before-reaper-starts
+launcher-killed-after-reaper-reports
+reaper-fails-after-launcher-killed
+reaper-fails-launcher-alive
+job-control-inherited
 reaper-killed-during-command
 reaper-killed-during-start
 interrupt-after-reaper-death

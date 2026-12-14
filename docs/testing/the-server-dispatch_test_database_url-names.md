@@ -26,7 +26,9 @@ Each of its Docker calls has ten seconds to answer, which stops a daemon that ha
 It sends the removal again on each pass until ten seconds after its first removal answered or was cut off, so a removal that used up its ten seconds is always sent once more.
 The reaper's Docker clients and the launcher's run in separate sessions, so an interrupt to the launcher's process group does not cancel a lookup or removal in flight.
 A signal sent only to the launcher can wait for its foreground command to return; terminating the launcher does not terminate that command.
-After a SIGKILL, the reaper also removes the launcher's scratch directory under `$TMPDIR`.
+The reaper makes the launcher's scratch directory under `$TMPDIR` once it runs in a session of its own, before it starts the container, and keeps it until the launcher is gone.
+The launcher removes it as it ends; after a SIGKILL of the launcher the reaper removes it, also one that lands after the reaper's report, since the reaper then checks every tenth of a second for the launcher's end.
+So a SIGKILL to the launcher, or to its process group, at any point leaves no scratch directory, since before the reaper has a session of its own no directory exists yet; only a reaper killed as well leaves it, as it leaves the container (below).
 If the reaper dies, the launcher reports failure, waits for any in-flight Docker start to finish, and removes the labelled container itself.
 If the container is still there at the end of those ten seconds, or a lookup fails or does not answer, the launcher says which, prints the command to inspect the label, and exits nonzero.
 A lookup whose output the launcher cannot read counts as failed.
