@@ -5,13 +5,11 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -157,10 +155,11 @@ func rateLimitedRefusal(every time.Duration) *oauth.Refusal {
 // that URL is BROKER_EDGE_URL (RegisterEdge), so a proof made for either listener is refused at
 // the other. It first spends its source address's token bucket (DefaultTokenLimit), a refusal
 // being 429 invalid_request RATE_LIMITED with Retry-After, as the device authorization
-// endpoint's is.
+// endpoint's is. That refusal and a form that does not parse (readOAuthForm) come before anything
+// reads which grant the request is, so neither writes the registered-session delegation's refusal
+// line: the provider writes it for each delegation it refuses (oauth's writeDelegationError).
 func (s *server) oauthToken(w http.ResponseWriter, r *http.Request) {
 	if !s.tokenAllows(r) {
-		logOAuthTokenRefusal(r, "RATE_LIMITED")
 		oauth.WriteRefusal(w, &oauth.Refusal{
 			Status: http.StatusTooManyRequests, Code: "RATE_LIMITED",
 			Message:    "too many token requests; try again later",
@@ -169,21 +168,9 @@ func (s *server) oauthToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !readOAuthForm(w, r) {
-		logOAuthTokenRefusal(r, "REQUEST_INVALID")
 		return
 	}
 	s.deps.OAuth.Token(w, s.atPublicURL(r), s.deps.TokenHooks)
-}
-
-func logOAuthTokenRefusal(r *http.Request, code string) {
-	subject := "unavailable"
-	if types := r.PostForm[oauth.FormSubjectTokenType]; len(types) == 1 && types[0] == oauthwire.SubjectTokenTypeRegisteredSession {
-		subject = r.PostForm.Get("subject_token")
-		if !exchange.ValidSession(subject) || exchange.DaemonNamed(subject) {
-			subject = "invalid"
-		}
-	}
-	slog.Warn("broker: token request refused before authentication", "code", code, "actor", "unverified", "subject", subject)
 }
 
 // maxOAuthFormBytes caps an OAuth route's form body: a device authorization or token request is

@@ -91,6 +91,12 @@ type ExchangeSession struct {
 	// act from the account principal, but this profile attributes the act to the daemon session.
 	DelegatingSession string `json:"-"`
 
+	// VerifiedIssuer is the issuer URL of the permanent registration the registered-session trade
+	// checked (PodEvidence). Issuance compares it with the registration it locks, so a
+	// registration whose provenance changed meanwhile issues nothing. Like Principal it is no
+	// claim of the token and is not stored.
+	VerifiedIssuer string `json:"-"`
+
 	// Fleet is the service the machine's Google account is listed for
 	// (exchange.Claims.Fleet), empty for every other kind of caller. The provider records it on
 	// the launcher credential it mints for that machine in the exchange's own transaction, which
@@ -220,6 +226,7 @@ func (s *ExchangeSession) Clone() oauth2.Session {
 		Registrar:         s.Registrar,
 		Fleet:             s.Fleet,
 		DelegatingSession: s.DelegatingSession,
+		VerifiedIssuer:    s.VerifiedIssuer,
 		AccessLifetime:    s.AccessLifetime,
 		AccessDeadline:    s.AccessDeadline,
 		SubjectSignature:  s.SubjectSignature,
@@ -329,6 +336,17 @@ type PodSessionRegistration struct {
 	Replaced string
 }
 
+// PodEvidence is what a registration's verified pod token proved, kept with the session name's
+// permanent binding (pod_session_registrars) for a registered-session delegation: the pod's
+// account, and the URL of the issuer whose token proved it, as BROKER_K8S_OIDC_ISSUER spells it
+// and as a launcher credential or an enrollment records its issuer. A reader takes the URL back to
+// the issuer's current name (oidc.IssuerName), so renaming an issuer keeps what it proved, and an
+// issuer the broker no longer trusts names nothing. An empty Issuer is a token whose issuer the
+// broker could not name, which RegisterPodSession records as no evidence at all.
+type PodEvidence struct {
+	Account, Issuer string
+}
+
 // RegisterPodSession records that the registrar registrar lets the pod podUID exchange under the
 // session name session, until PodSessionRetention from now, and answers the registration as it
 // now stands, with whether this write set it and the key it replaced. A pod uid already
@@ -403,9 +421,12 @@ type PodSessionRegistration struct {
 // (SQLSTATE 40001) once the write it waited on commits, as the one statement's update of a row
 // committed after its snapshot does. So a ctx already carrying a transaction, whose level and
 // lifetime the write would not choose, is refused; no caller passes one.
-// account is the verified pod account, retained with the permanent name binding only when the
-// transient write applies. Old broker writers omit that column and neither require nor erase it.
-func (s *Store) RegisterPodSession(ctx context.Context, registrar, account, podUID, session, jkt string, generation int64) (PodSessionRegistration, error) {
+// verified is the verified pod's account and issuer, recorded with the permanent name binding,
+// in one statement, only when the transient write applies: both columns are written, or, for a
+// verified with no Issuer, both are cleared, so no earlier pod's evidence outlives a write of a
+// pod whose issuer the broker could not name. Old broker writers omit those columns and neither
+// require nor erase them.
+func (s *Store) RegisterPodSession(ctx context.Context, registrar string, verified PodEvidence, podUID, session, jkt string, generation int64) (PodSessionRegistration, error) {
 	if registrar == "" {
 		return PodSessionRegistration{}, errors.New("register the pod's session name: the write names no registrar, and a registration naming none admits nothing")
 	}
@@ -424,8 +445,12 @@ func (s *Store) RegisterPodSession(ctx context.Context, registrar, account, podU
 		stored, err = s.writePodSession(txCtx, registrar, podUID, session, jkt, generation)
 	}
 	if err == nil && stored.Applied {
-		_, err = s.db(txCtx).Exec(txCtx, `update pod_session_registrars set verified_account = $3
-			where session_name = $1 and registrar = $2`, session, registrar, account)
+		var account, issuer *string
+		if verified.Issuer != "" {
+			account, issuer = &verified.Account, &verified.Issuer
+		}
+		_, err = s.db(txCtx).Exec(txCtx, `update pod_session_registrars set verified_account = $3, verified_issuer = $4
+			where session_name = $1 and registrar = $2`, session, registrar, account, issuer)
 	}
 	if err == nil {
 		err = tx.Commit(ctx)

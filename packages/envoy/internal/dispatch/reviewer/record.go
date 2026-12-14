@@ -183,7 +183,7 @@ const (
 // acting for one; and "Dispatch" for the system.
 func Author(actor model.Actor, writer string) string {
 	switch {
-	case writer != "" && ((actor.Kind == "session" && actor.ID == writer) || (actor.Kind == "user" && actor.Act != nil && actor.Act.Session == writer)):
+	case writer != "" && writerOf(actor) == writer:
 		return authorWriter
 	case actor.Kind == "user" && actor.Act == nil:
 		return "person " + actor.ID

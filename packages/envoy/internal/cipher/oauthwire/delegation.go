@@ -11,6 +11,7 @@ const (
 	DelegationActorNotADaemon        = "DELEGATION_ACTOR_NOT_A_DAEMON"
 	DelegationSubjectNotRegistered   = "DELEGATION_SUBJECT_NOT_REGISTERED"
 	DelegationSubjectEvidenceMissing = "DELEGATION_SUBJECT_EVIDENCE_MISSING"
+	DelegationSubjectIssuerNotNamed  = "DELEGATION_SUBJECT_ISSUER_NOT_NAMED"
 	DelegationSubjectAccountUnlisted = "DELEGATION_SUBJECT_ACCOUNT_UNLISTED"
 	DelegationSubjectProjectMismatch = "DELEGATION_SUBJECT_PROJECT_MISMATCH"
 	DelegationSubjectNameHeld        = "DELEGATION_SUBJECT_NAME_HELD"

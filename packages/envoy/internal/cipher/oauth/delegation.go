@@ -108,20 +108,26 @@ func (h *registeredSessionHandler) HandleTokenEndpointRequest(ctx context.Contex
 		return delegationRefusal(oauthwire.DelegationActorNotADaemon, "The actor must be the current entry's own live ordinary Legion daemon token.")
 	}
 	name := request.GetRequestForm().Get("subject_token")
-	verified, found, err := h.store.ReadDelegationRegistration(ctx, name, account)
+	evidence, found, err := h.store.ReadDelegationRegistration(ctx, name, account)
 	if err != nil {
 		return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
 	if !found {
 		return delegationRefusal(oauthwire.DelegationSubjectNotRegistered, "This daemon's account has no permanent registration of the subject session.")
 	}
-	if verified == "" {
-		return delegationRefusal(oauthwire.DelegationSubjectEvidenceMissing, "Register this session again with a verified pod token: its permanent registration has no verified pod account.")
+	if evidence == nil {
+		return delegationRefusal(oauthwire.DelegationSubjectEvidenceMissing, "Register this session again with a verified pod token: its permanent registration has no verified pod account and issuer.")
 	}
+	verified := evidence.Account
 	principal := h.registry.PodPrincipal(verified)
 	subject, listed := h.registry.Policy().Listed(principal)
 	if !listed || principal == "" {
 		return delegationRefusal(oauthwire.DelegationSubjectAccountUnlisted, "No current exchange entry lists the subject's verified pod account.")
+	}
+	// The listing is the pod provider's, so only the issuer can be refused here.
+	if err := h.registry.Pods().IssuerNamed(verified, evidence.Issuer); err != nil {
+		return delegationRefusal(oauthwire.DelegationSubjectIssuerNotNamed,
+			fmt.Sprintf("The subject's current entry does not take a pod token of the issuer that verified its registration: %s.", err))
 	}
 	_, projects, _ := h.registry.Policy().MappedProjects(principal)
 	if len(projects) != 1 || projects[0] != entry.Project || subject.Job.Listed() && subject.Job.Scope() != exchange.ProjectScopeNamed {
@@ -138,6 +144,7 @@ func (h *registeredSessionHandler) HandleTokenEndpointRequest(ctx context.Contex
 	session.SetSubjectToken(map[string]any{"sub": name, "may_act": map[string]any{"sub": actor["sub"]}})
 	session.Subject, session.Username = name, principal
 	session.Principal, session.Registrar = principal, account
+	session.VerifiedIssuer = evidence.Issuer
 	session.DelegatingSession = entry.Session
 	session.AccessLifetime = delegationLifetime
 	session.Extra[ClaimSession] = name
@@ -296,12 +303,12 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 		p.writeDelegationError(w, r, request, actor, true, err)
 		return
 	}
-	verified, found, err := p.store.LockDelegationRegistration(txCtx, session.Subject, session.Registrar)
+	locked, found, err := p.store.LockDelegationRegistration(txCtx, session.Subject, session.Registrar)
 	if err != nil {
 		p.writeDelegationError(w, r, request, actor, true, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
 		return
 	}
-	if !found || verified == "" || p.exchange.Registry.PodPrincipal(verified) != session.Principal {
+	if !found || locked == nil || p.exchange.Registry.PodPrincipal(locked.Account) != session.Principal || locked.Issuer != session.VerifiedIssuer {
 		p.writeDelegationError(w, r, request, actor, true,
 			oauth2.ErrTemporarilyUnavailable.WithHint("The subject's permanent registration changed during delegation; try again."))
 		return
@@ -386,17 +393,25 @@ func (p *Provider) writeDelegationError(w http.ResponseWriter, r *http.Request, 
 	if errors.Is(err, oauthstore.ErrUnstorableText) {
 		code = "REQUEST_INVALID"
 	}
-	subject := "unavailable"
-	if types := r.PostForm[FormSubjectTokenType]; len(types) == 1 && types[0] == oauthwire.SubjectTokenTypeRegisteredSession {
-		subject = r.PostForm.Get("subject_token")
-		if !exchange.ValidSession(subject) || exchange.DaemonNamed(subject) {
-			subject = "invalid"
-		}
-	}
-	slog.Warn("broker: registered-session delegation refused", "code", code, "actor", name, "subject", subject)
+	slog.Warn("broker: registered-session delegation refused", "code", code, "actor", name, "subject", DelegationLogSubject(r.PostForm))
 	if isRefusal {
 		WriteRefusal(w, refused)
 		return
 	}
 	p.writeError(ctx, w, request, err)
+}
+
+// DelegationLogSubject is the subject a registered-session delegation's refusal line names for
+// form: the session form names under the registered-session subject type when it is a valid
+// session name and no daemon's, "invalid" for any other name under that type, and "unavailable"
+// when form names no such subject, so a line never carries token bytes.
+func DelegationLogSubject(form url.Values) string {
+	types := form[FormSubjectTokenType]
+	if len(types) != 1 || types[0] != oauthwire.SubjectTokenTypeRegisteredSession {
+		return "unavailable"
+	}
+	if subject := form.Get("subject_token"); exchange.ValidSession(subject) && !exchange.DaemonNamed(subject) {
+		return subject
+	}
+	return "invalid"
 }

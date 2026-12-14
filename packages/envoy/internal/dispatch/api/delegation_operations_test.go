@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -213,4 +215,109 @@ func TestDelegationAllowedOperations(t *testing.T) {
 	if wrong.Code != http.StatusBadRequest || gateRefusalOf(wrong).Code != "NUL_CHARACTER" {
 		t.Fatalf("ordinary computation input validation = %d %s; want 400 NUL_CHARACTER", wrong.Code, wrong.Body.String())
 	}
+	t.Run("computation reads preserve ordinary session checks", func(t *testing.T) {
+		other := seedProject(t, rig.brokerTokenRig, "OTHER", "Public computation reads")
+		for _, project := range []projectFixture{own, other} {
+			uploadDocument(t, rig.handler, "/api/v1/issues/"+project.issue, "verification.md", twoChecks)
+		}
+		storeRankOrder(t, rig.database, own.key, "board_rank_alone")
+		// The rank answers the issue and project sequences it read, so the two tokens' answers match
+		// only once no earlier write is still moving them.
+		settlePendingDocuments(t, rig.database, rig.served)
+		awaitBackgroundWrites(t, rig.served)
+		ordinaryToken, ordinaryCaller := delegationOrdinarySubjectToken(t, rig)
+		ordinary := func(t *testing.T, path string, body any) *httptest.ResponseRecorder {
+			t.Helper()
+			return rig.serve(ordinaryCaller.presenting(t, http.MethodPost, path, ordinaryToken, body))
+		}
+		resultCounts := func(t *testing.T) [2]int {
+			t.Helper()
+			var counts [2]int
+			if err := rig.database.Pool.QueryRow(t.Context(), `
+				select (select count(*) from check_results),
+				       (select count(*) from events where type = 'result.recorded')
+			`).Scan(&counts[0], &counts[1]); err != nil {
+				t.Fatal(err)
+			}
+			return counts
+		}
+		body := resultBody("k1", "pass", headCommit, map[string]any{"observed": "The computation answers without recording."})
+		delete(body, "role")
+		for _, prefix := range []string{"/api/v1", "/api/v2"} {
+			t.Run(prefix+"/delivery-rank", func(t *testing.T) {
+				path := prefix + "/projects/" + own.key + "/delivery-rank"
+				request := deliveryRankRequest{Returned: []string{}, Starting: []string{own.issue}}
+				bands := []deliveryrank.BandEntries{{Band: "all", Returned: []string{}, Starting: []string{own.issue}}}
+				named := requireDeliveryRank(t, ordinary(t, path, request), own.key, deliveryrank.BoardRankAlone, bands)
+				delegated := requireDeliveryRank(t, rig.send(t, http.MethodPost, path, request, ""), own.key, deliveryrank.BoardRankAlone, bands)
+				// Each call reads a new snapshot, so its timestamp need not match the other's.
+				delegated.ReadAt = named.ReadAt
+				if !reflect.DeepEqual(delegated, named) {
+					t.Fatalf("delegated rank = %+v; want ordinary named session's %+v", delegated, named)
+				}
+				foreign := prefix + "/projects/" + other.key + "/delivery-rank"
+				foreignBody := deliveryRankRequest{Returned: []string{}, Starting: []string{other.issue}}
+				namedRefusal := ordinary(t, foreign, foreignBody)
+				delegatedRefusal := rig.send(t, http.MethodPost, foreign, foreignBody, "")
+				assertRankRouteRefusal(t, namedRefusal, http.StatusForbidden, "PROJECT_SCOPE")
+				assertRankRouteRefusal(t, delegatedRefusal, http.StatusForbidden, "PROJECT_SCOPE")
+				if gateRefusalOf(delegatedRefusal) != gateRefusalOf(namedRefusal) {
+					t.Fatalf("foreign delegated rank = %s; want ordinary refusal %s", delegatedRefusal.Body.String(), namedRefusal.Body.String())
+				}
+				invalid := json.RawMessage(`{"returned":[],"starting":null}`)
+				assertRankRouteRefusal(t, ordinary(t, path, invalid), http.StatusBadRequest, "INVALID_BODY")
+				assertRankRouteRefusal(t, rig.send(t, http.MethodPost, path, invalid, ""), http.StatusBadRequest, "INVALID_BODY")
+			})
+			for _, project := range []projectFixture{own, other} {
+				t.Run(prefix+"/dry-run/"+project.key, func(t *testing.T) {
+					path := prefix + "/issues/" + project.issue + "/results/dry-run"
+					before := resultCounts(t)
+					want := "- Check k1 (before_merge): pass at " + headCommit + ", recorded with no role of the issue. The computation answers without recording."
+					for _, response := range []*httptest.ResponseRecorder{
+						ordinary(t, path, body),
+						rig.send(t, http.MethodPost, path, body, ""),
+					} {
+						requireDelegationStatus(t, "result dry run", response, http.StatusOK)
+						if got := decodeBody[resultDryRun](t, response).Line; got != want {
+							t.Fatalf("dry-run line = %q; want %q", got, want)
+						}
+						if after := resultCounts(t); after != before {
+							t.Fatalf("dry run changed result rows/events from %v to %v", before, after)
+						}
+					}
+					unknown := resultBody("k9", "pass", headCommit, nil)
+					for _, response := range []*httptest.ResponseRecorder{
+						ordinary(t, path, unknown),
+						rig.send(t, http.MethodPost, path, unknown, ""),
+					} {
+						assertRankRouteRefusal(t, response, http.StatusBadRequest, "UNKNOWN_CHECK")
+					}
+					if after := resultCounts(t); after != before {
+						t.Fatalf("refused dry run changed result rows/events from %v to %v", before, after)
+					}
+				})
+			}
+			lookup := prefix + "/credential-requests/machine-lookup"
+			if prefix == "/api/v2" {
+				lookup = prefix + "/machine-login-lookups"
+			}
+			for _, forbidden := range []struct {
+				path string
+				body any
+			}{
+				{prefix + "/issues/" + own.issue + "/results", body},
+				{lookup, map[string]any{"code": "ABCD-1234"}},
+			} {
+				t.Run(forbidden.path+" stays refused", func(t *testing.T) {
+					before, counts := delegationEffectSnapshot(t, rig), resultCounts(t)
+					refused := rig.send(t, http.MethodPost, forbidden.path, forbidden.body, "computation-refusal-"+strings.TrimPrefix(prefix, "/api/"))
+					requireDelegationRefusal(t, forbidden.path, refused)
+					delegationUnchanged(t, rig, before, forbidden.path)
+					if after := resultCounts(t); after != counts {
+						t.Fatalf("refused computation neighbor changed result rows/events from %v to %v", counts, after)
+					}
+				})
+			}
+		}
+	})
 }

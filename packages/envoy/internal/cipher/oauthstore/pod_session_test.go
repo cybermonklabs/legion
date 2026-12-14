@@ -22,10 +22,13 @@ import (
 // name. Every test but the three of the session name's binding writes as registrarA alone, so each
 // row it writes is its own registrar's and keeps the generation rule.
 const (
-	registrarA        = "system:serviceaccount:legion-system:legion-daemon-a"
-	registrarB        = "system:serviceaccount:legion-system:legion-daemon-b"
-	registeredAccount = "system:serviceaccount:example:worker"
+	registrarA = "system:serviceaccount:legion-system:legion-daemon-a"
+	registrarB = "system:serviceaccount:legion-system:legion-daemon-b"
 )
+
+// registeredAccount is what the pod token of every write below proved: one account, from one
+// issuer.
+var registeredAccount = oauthstore.PodEvidence{Account: "system:serviceaccount:example:worker", Issuer: "https://issuer.example"}
 
 // TestAWriteWithoutAThumbprintKeepsTheBinding: a registration bound to a role's key stays bound
 // while the row lives. A later write naming no key, which is how a session watch writes,

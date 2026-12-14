@@ -29,11 +29,17 @@ const (
 	delegationResolve         delegationWrite = "resolve"
 )
 
-// The declaration and its successor share one operation; no v2 row independently grants one.
+// A route file's declaration grants its operation to its successor too. A row grants a computation
+// read to each version that mounts it, unless a route file answers for the row: that file's
+// declaration grants the read then, so both versions of one operation admit alike.
 func applyDelegationPolicy(table []apiRoute, declared []routeDecl) []string {
 	position := make(map[string]int, len(table))
+	answered := map[string]bool{}
 	for at, route := range table {
 		position[route.Method+" "+route.Pattern] = at
+		if !route.columns && route.Successor.Method != "" {
+			answered[route.Successor.Method+" "+versionPrefix(apiV2)+route.Successor.Pattern] = true
+		}
 	}
 	type admission struct {
 		operation delegationWrite
@@ -94,6 +100,18 @@ func applyDelegationPolicy(table []apiRoute, declared []routeDecl) []string {
 		}
 		admitted[at] = admission{operation: declaration.Delegation, read: declaration.DelegationRead}
 		admitted[row] = grant
+	}
+	for _, route := range table {
+		if !route.columns || !route.DelegationRead {
+			continue
+		}
+		name := route.Method + " " + route.Pattern
+		switch {
+		case route.Method != http.MethodPost || route.Kind != kindComputation:
+			faults = append(faults, name+" states a computation read but is no POST computation that stores nothing")
+		case answered[name]:
+			faults = append(faults, name+" states a computation read that the /api/v1 route file answering for it must declare")
+		}
 	}
 	if len(faults) != 0 {
 		slices.Sort(faults)

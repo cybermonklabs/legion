@@ -33,6 +33,10 @@ var delegationComputationRows = map[string]bool{
 	"POST /api/v2/markdown-file-round-trips":       true,
 	"POST /api/v1/projects/{key}/related":          true,
 	"POST /api/v2/projects/{key}/related-searches": true,
+	"POST /api/v1/projects/{key}/delivery-rank":    true,
+	"POST /api/v2/projects/{key}/delivery-rank":    true,
+	"POST /api/v1/issues/{key}/results/dry-run":    true,
+	"POST /api/v2/issues/{key}/results/dry-run":    true,
 }
 
 func delegationInventoryRead(route apiRoute) bool {
@@ -69,6 +73,10 @@ func delegationInventoryProbe(t *testing.T, caller *brokerCaller, route apiRoute
 			body = json.RawMessage(`{}`)
 		case strings.HasSuffix(route.Pattern, "/reply"), strings.HasSuffix(route.Pattern, "/replies"):
 			body = json.RawMessage(`{"attempt":1,"body":"A text reply."}`)
+		case strings.HasSuffix(route.Pattern, "/delivery-rank"):
+			body = json.RawMessage(`{"returned":[],"starting":[]}`)
+		case strings.HasSuffix(route.Pattern, "/results/dry-run"):
+			body = json.RawMessage(`{"check":"k1","commit":"` + headCommit + `","verdict":"pass"}`)
 		case delegationComputationRows[route.Method+" "+route.Pattern]:
 			body = json.RawMessage(`{}`)
 		default:
@@ -115,7 +123,7 @@ func TestDelegationPolicyInventory(t *testing.T) {
 		}
 	})
 
-	walked, reads, computations, operations, writingGETs, refusedV2 := 0, 0, 0, 0, 0, 0
+	walked, reads, computations, refusedComputations, operations, writingGETs, refusedV2 := 0, 0, 0, 0, 0, 0, 0
 	for index, route := range readOnlyTable() {
 		name := route.Method + " " + route.Pattern
 		t.Run(name, func(t *testing.T) {
@@ -157,6 +165,12 @@ func TestDelegationPolicyInventory(t *testing.T) {
 				if route.Version == apiV2 {
 					refusedV2++
 				}
+				if route.Method == http.MethodPost && route.storesNothing {
+					if name != "POST /api/v1/credential-requests/machine-lookup" && name != "POST /api/v2/machine-login-lookups" {
+						t.Fatalf("%s stores nothing and is refused, but it is no machine-login lookup", name)
+					}
+					refusedComputations++
+				}
 				mounted := rig.serve(delegationInventoryProbe(t, caller, route, scene, token, key))
 				requireDelegationRefusal(t, "mounted "+name, mounted)
 				if delegationKeyCount(t, rig.database, key) != beforeKeys {
@@ -176,8 +190,9 @@ func TestDelegationPolicyInventory(t *testing.T) {
 		walked++
 	}
 	if mounted := len(rig.served.routeIndex) + len(rig.served.routeIndexV2); walked == 0 || walked != mounted ||
-		operations != 12 || computations != 6 || reads == 0 || writingGETs == 0 || refusedV2 == 0 {
-		t.Fatalf("inventory walked=%d mounted=%d operations=%d computations=%d reads=%d writing GETs=%d forbidden v2=%d", walked, mounted, operations, computations, reads, writingGETs, refusedV2)
+		operations != 12 || computations != 10 || refusedComputations != 2 || reads == 0 || writingGETs == 0 || refusedV2 == 0 {
+		t.Fatalf("inventory walked=%d mounted=%d operations=%d computations=%d refused computations=%d reads=%d writing GETs=%d forbidden v2=%d",
+			walked, mounted, operations, computations, refusedComputations, reads, writingGETs, refusedV2)
 	}
 
 	opened := 0
@@ -190,5 +205,58 @@ func TestDelegationPolicyInventory(t *testing.T) {
 	}
 	requireDelegationRefusal(t, "mounted live socket", rig.serve(caller.presenting(t, http.MethodGet, liveSocketPattern, token, nil)))
 	requireDelegationStatus(t, "document socket", rig.serve(caller.presenting(t, http.MethodGet, "/ws/doc/"+scene.document, token, nil)), http.StatusUnauthorized)
-	t.Logf("walked %d mounted v1/v2 rows, %d reads, all %d body computations, all %d answer operations, %d state-writing GETs and both sockets", walked, reads, computations, operations, writingGETs)
+	t.Logf("walked %d mounted v1/v2 rows, %d reads, all %d body computations, the %d refused machine-login lookups, all %d answer operations, %d state-writing GETs and both sockets",
+		walked, reads, computations, refusedComputations, operations, writingGETs)
+}
+
+// A row may state a computation read only for a POST computation that no route file answers for:
+// a route file's declaration grants it there, so both versions admit alike. The table refuses to
+// start on any other row's read.
+func TestDelegationPolicyHoldsRowReadsToComputations(t *testing.T) {
+	t.Parallel()
+	marked := func(row routeRow) []apiRoute {
+		mounted := mountRow(row)
+		for at := range mounted {
+			mounted[at].DelegationRead = true
+		}
+		return mounted
+	}
+	rank := routeRow{Method: http.MethodPost, Pattern: "/widget-ranks", Auth: authAny, Resource: "widget-ranks", Kind: kindComputation}
+	t.Run("a computation at both versions", func(t *testing.T) {
+		table := marked(rank)
+		if faults := applyDelegationPolicy(table, nil); len(faults) != 0 {
+			t.Fatalf("faults = %q; want none", faults)
+		}
+		for _, route := range table {
+			if !delegationAdmits(route) {
+				t.Fatalf("%s %s is refused to a delegated token; want it admitted", route.Method, route.Pattern)
+			}
+		}
+	})
+
+	collection := rank
+	collection.Pattern, collection.Resource, collection.Kind, collection.Versions = "/widgets", "widgets", kindCollection, onlyV2
+	state := rank
+	state.Method, state.Pattern, state.Kind, state.Versions = http.MethodPut, "/widgets/{id}/state", kindState, onlyV2
+	successorOfAFile := rank
+	successorOfAFile.Versions = onlyV2
+	routeFile := apiRoute{
+		routeRow: routeRow{Method: http.MethodPost, Pattern: "/api/v1/widgets/rank", Auth: authAny},
+		Version:  apiV1, Successor: successorIs(http.MethodPost, "/widget-ranks"),
+	}
+	for _, refused := range []struct {
+		name, route string
+		table       []apiRoute
+	}{
+		{"a POST collection", "POST /api/v2/widgets", marked(collection)},
+		{"a PUT state", "PUT /api/v2/widgets/{id}/state", marked(state)},
+		{"a computation a route file answers for", "POST /api/v2/widget-ranks", append(marked(successorOfAFile), routeFile)},
+	} {
+		t.Run(refused.name, func(t *testing.T) {
+			faults := applyDelegationPolicy(refused.table, nil)
+			if len(faults) != 1 || !strings.HasPrefix(faults[0], refused.route+" ") {
+				t.Fatalf("faults = %q; want one naming %s", faults, refused.route)
+			}
+		})
+	}
 }

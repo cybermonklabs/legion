@@ -208,7 +208,9 @@ Its project scope is `delegated`, its subject and session name that registered s
 Dispatch opts in with `ciphertoken.Options.ServesDelegation` and carries the decision on `model.Credential.Delegated`; its read visibility is the subject's ordinary named-project visibility.
 A verifier that has not opted in refuses it whole.
 
-It may call every semantic session read, including the markdown and file round trips and related-search POSTs, under the route's ordinary scopes and visibility.
+It may call every semantic session read under the route's ordinary scopes, visibility and handler checks.
+That includes the computations that store nothing which a session's token calls: the markdown and file round trips, the related search, a result's dry run (`POST /api/v1/issues/{key}/results/dry-run`, `POST /api/v2/issues/{key}/results/dry-run`) and the delivery rank (`POST /api/v1/projects/{key}/delivery-rank`, `POST /api/v2/projects/{key}/delivery-rank`).
+A dry run records no result and appends no event, and the delivery rank still answers only for the token's own project (`403 PROJECT_SCOPE` for another).
 The write restriction does not narrow those reads to the delegated project.
 State-writing GETs remain closed, because each writes a row a read may not: the going-request stream (`GET /api/v1/going/requests/{id}/stream`, `GET /api/v2/going-requests/{id}/stream`) and `GET /api/v1/delivery/{timeline,measures,pipeline}` with their `/api/v2` twins.
 The live socket and document-editing sockets remain closed too.
@@ -223,8 +225,10 @@ It may make only these text answer writes:
 | Message-delivery reply or follow-up | `POST /api/v1/messages/{id}/reply` | `POST /api/v2/messages/{id}/replies` |
 | Resolve a comment thread | `POST /api/v1/comments/{id}/resolve` | `PUT /api/v2/comments/{id}/state` with `state: resolved` |
 
-The v1 declarations state those operations and the resolution's state, and mark the three computation reads with `DelegationRead`.
-`applyDelegationPolicy` compiles those declarations onto their successors and refuses an invalid mapping at start.
+The v1 declarations state those operations and the resolution's state, and mark four computation reads with `DelegationRead`: the two round trips, the related search and the dry run.
+The delivery-rank row, which no v1 declaration answers for, states `DelegationRead` itself, so both of its mounts carry it.
+`applyDelegationPolicy` compiles those declarations onto their successors.
+At start it refuses an invalid mapping, a computation read on a route that is no POST computation, and a row's own mark where a v1 declaration answers for the row.
 The limited-token gate refuses other routes `403 DELEGATION_ONLY_TOKEN`, before scopes, login checks or keys.
 The body gate admits text and the operation's placement and threading fields only.
 A comment accepts no `mentions` or `delivery`, and its body may name no session or role outside code, because Dispatch would deliver to that party; an address in a code span or block, or a person, stays served.
@@ -233,7 +237,7 @@ A reply to the token's own delivery attempt or thread delivers as any reply does
 Suggestions, delivery errors, command outcomes, other states and upload or form bodies receive the same refusal, including mixed-case and duplicate forbidden members.
 It reads a v1 body within the route's bound and restores it; v2 reuses the decoder's bounded body and members.
 These checks precede key lookup, claim and replay, including the run-header layer's lookup.
-No ask answer, approval, credential mint, artifact upload or send-to-agent route is granted.
+No result record (`POST /api/v1/issues/{key}/results`, `POST /api/v2/issues/{key}/results`), machine-login lookup, ask answer, approval, credential mint, artifact upload or send-to-agent route is granted.
 
 Every write must belong to the delegated project, including a referenced comment parent, ask thread, message parent or anchor document.
 A target outside that project, public or private, is `403 DELEGATION_ONLY_TOKEN`.

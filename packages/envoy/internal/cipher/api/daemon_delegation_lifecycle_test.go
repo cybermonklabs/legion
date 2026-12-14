@@ -52,7 +52,7 @@ func TestDaemonDelegationTradeAfterPodStops(t *testing.T) {
 				t.Errorf("transient registrations after %s = %d, want %d", state, transient, wantTransient)
 			}
 			if got, want := delegationEvidence(t, f.Broker, f.Subject.Session),
-				ciphertest.DelegationDaemonAccount+" "+ciphertest.DelegationAccount; got != want {
+				ciphertest.DelegationDaemonAccount+" "+ciphertest.DelegationAccount+" "+f.Broker.PodIssuerURL(); got != want {
 				t.Fatalf("permanent evidence after %s = %q, want %q", state, got, want)
 			}
 			response := f.Trade(t, f.Subject.Session)
@@ -197,6 +197,71 @@ func TestDaemonDelegationEdgeRefusal(t *testing.T) {
 	}
 	if !matched {
 		t.Error("edge refusal log lacks code EDGE_GRANT_REFUSED, actor unverified and the requested subject session")
+	}
+}
+
+// TestDaemonDelegationEdgeRefusesQuietlyWhatIsNoDelegation: the edge's gate refusals stay as
+// quiet as before but for a delegation the gate can identify. A token request refused before
+// its form parses, for its caller's address, its body's type or a form that does not parse,
+// writes no delegation refusal line, even when its body carries delegation fields; a parsed form
+// of a grant the edge does not trade writes none when it carries no delegation field; and a
+// parsed form of any grant that carries one writes the line, naming EDGE_GRANT_REFUSED, no actor,
+// and the subject only where the form names a registered session. No line holds the request's
+// token bytes.
+func TestDaemonDelegationEdgeRefusesQuietlyWhatIsNoDelegation(t *testing.T) {
+	// Not parallel: logtest.SetDefault captures every line the edge writes to the process-wide logger.
+	capture := &logtest.Recorder{}
+	logtest.SetDefault(t, capture)
+	r := ciphertest.NewRig(t, ciphertest.WithEdge())
+	const formType = "application/x-www-form-urlencoded"
+	client := forwardedFor("", "203.0.113.91")
+	delegation := ciphertest.DelegationForm("acme-edge-agent", "not-logged-actor-token").Encode()
+	refresh := url.Values{"grant_type": {"refresh_token"}, "client_id": {oauthwire.ClientID}, "refresh_token": {"not-logged-refresh-token"}}
+	refreshWithActorType := url.Values{
+		"grant_type": {"refresh_token"}, "client_id": {oauthwire.ClientID}, "refresh_token": {"not-logged-refresh-token"},
+		"actor_token_type": {"urn:ietf:params:oauth:token-type:access_token"},
+	}
+	podTrade := ciphertest.PodExchangeForm("not-logged-subject-token", "acme-edge-agent")
+	for _, row := range []struct {
+		name, body, contentType, forwarded, code string
+		// subject is the delegation refusal line's subject, "" for a refusal that writes none.
+		subject string
+	}{
+		{"delegation_without_a_client_address", delegation, formType, "", "REQUEST_INVALID", ""},
+		{"delegation_of_another_body_type", delegation, "text/plain", client, "REQUEST_INVALID", ""},
+		{"delegation_form_that_does_not_parse", delegation + "&broken=%ZZ", formType, client, "REQUEST_INVALID", ""},
+		{"refresh_form_that_does_not_parse", refresh.Encode() + "&broken=%ZZ", formType, client, "REQUEST_INVALID", ""},
+		{"grant_the_edge_does_not_trade", url.Values{"grant_type": {"client_credentials"}, "client_id": {oauthwire.ClientID}}.Encode(), formType, client, "EDGE_GRANT_REFUSED", ""},
+		{"pod_trade", podTrade.Encode(), formType, client, "EDGE_GRANT_REFUSED", ""},
+		{"refresh_with_an_actor_token_type", refreshWithActorType.Encode(), formType, client, "EDGE_GRANT_REFUSED", "unavailable"},
+		{"registered_session_delegation", delegation, formType, client, "EDGE_GRANT_REFUSED", "acme-edge-agent"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			seen := len(capture.Records())
+			headers := map[string]string{"Content-Type": row.contentType}
+			if row.forwarded != "" {
+				headers["X-Forwarded-For"] = row.forwarded
+			}
+			got := send(t, http.DefaultClient, request(t, http.MethodPost, r.EdgeURL+"/v1/oauth/token", strings.NewReader(row.body), headers))
+			if refusal := decode[daemonDelegationRefusal](t, got.body); got.status != http.StatusBadRequest || refusal.Code != row.code {
+				t.Fatalf("edge token request = %d %s, want 400 %s", got.status, got.body, row.code)
+			}
+			lines := delegationRefusalLines(capture, seen)
+			switch {
+			case row.subject == "" && len(lines) != 0:
+				t.Errorf("a refusal that identifies no delegation wrote the delegation's refusal line %v", lines)
+			case row.subject != "" && (len(lines) != 1 || lines[0]["code"] != "EDGE_GRANT_REFUSED" || lines[0]["actor"] != "unverified" || lines[0]["subject"] != row.subject):
+				t.Errorf("a refused delegation wrote %v, want one line naming EDGE_GRANT_REFUSED, actor unverified and subject %s", lines, row.subject)
+			}
+			for _, record := range capture.Records()[seen:] {
+				record.Attrs(func(attr slog.Attr) bool {
+					if text, ok := attr.Value.Any().(string); ok && strings.Contains(text, "not-logged-") {
+						t.Errorf("a line of the refused edge request exposed token bytes: %s=%s", attr.Key, text)
+					}
+					return true
+				})
+			}
+		})
 	}
 }
 

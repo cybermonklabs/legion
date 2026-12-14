@@ -105,10 +105,28 @@ func delegationEvidence(t *testing.T, r *ciphertest.Rig, session string) string 
 	t.Helper()
 	var evidence string
 	if err := r.Store.Pool.QueryRow(testwait.Context(t),
-		`select registrar || ' ' || coalesce(verified_account, '<missing>') from pod_session_registrars where session_name = $1`, session).Scan(&evidence); err != nil {
+		`select registrar || ' ' || coalesce(verified_account, '<missing>') || ' ' || coalesce(verified_issuer, '<missing>')
+		from pod_session_registrars where session_name = $1`, session).Scan(&evidence); err != nil {
 		t.Fatal(err)
 	}
 	return evidence
+}
+
+// delegationRefusalLines is each line capture holds after its first seen that carries the
+// registered-session delegation refusal line's fields, an actor and a subject, with its message.
+func delegationRefusalLines(capture *logtest.Recorder, seen int) []map[string]any {
+	var lines []map[string]any
+	for _, record := range capture.Records()[seen:] {
+		fields := map[string]any{}
+		record.Attrs(func(attr slog.Attr) bool { fields[attr.Key] = attr.Value.Any(); return true })
+		_, actor := fields["actor"]
+		_, subject := fields["subject"]
+		if actor && subject {
+			fields["msg"] = record.Message
+			lines = append(lines, fields)
+		}
+	}
+	return lines
 }
 
 func delegationExec(t *testing.T, r *ciphertest.Rig, query string, args ...any) {
@@ -261,6 +279,36 @@ func TestDaemonDelegationRefusals(t *testing.T) {
 		delegationExec(t, f.Broker, `update pod_session_registrars set verified_account = null where session_name = $1`, f.Subject.Session)
 		refuse(t, ciphertest.DelegationForm(f.Subject.Session, f.Daemon.AccessToken), f.Daemon.Key,
 			"DELEGATION_SUBJECT_EVIDENCE_MISSING", ciphertest.DelegationDaemonSession, "register", "verified", "pod")
+		status, body := f.Broker.RegisterDelegationSubject(t, f.Subject)
+		if status != http.StatusOK {
+			t.Fatalf("verified re-registration cure = %d %s, want 200", status, body)
+		}
+		requireDaemonDelegationToken(t, f.Trade(t, f.Subject.Session))
+	})
+	t.Run("registration_records_its_issuer_url", func(t *testing.T) {
+		requireDaemonDelegationToken(t, f.Response)
+		if got, want := delegationEvidence(t, f.Broker, f.Subject.Session),
+			ciphertest.DelegationDaemonAccount+" "+ciphertest.DelegationAccount+" "+f.Broker.PodIssuerURL(); got != want {
+			t.Fatalf("the verified registration recorded %q, want %q", got, want)
+		}
+	})
+	t.Run("missing_issuer_evidence_and_verified_cure", func(t *testing.T) {
+		requireDaemonDelegationToken(t, f.Response)
+		delegationExec(t, f.Broker, `update pod_session_registrars set verified_issuer = null where session_name = $1`, f.Subject.Session)
+		refuse(t, ciphertest.DelegationForm(f.Subject.Session, f.Daemon.AccessToken), f.Daemon.Key,
+			"DELEGATION_SUBJECT_EVIDENCE_MISSING", ciphertest.DelegationDaemonSession, "register", "verified", "pod", "issuer")
+		status, body := f.Broker.RegisterDelegationSubject(t, f.Subject)
+		if status != http.StatusOK {
+			t.Fatalf("verified re-registration cure = %d %s, want 200", status, body)
+		}
+		requireDaemonDelegationToken(t, f.Trade(t, f.Subject.Session))
+	})
+	t.Run("issuer_the_broker_no_longer_trusts", func(t *testing.T) {
+		requireDaemonDelegationToken(t, f.Response)
+		const retired = "https://retired-issuer.example"
+		delegationExec(t, f.Broker, `update pod_session_registrars set verified_issuer = $2 where session_name = $1`, f.Subject.Session, retired)
+		refuse(t, ciphertest.DelegationForm(f.Subject.Session, f.Daemon.AccessToken), f.Daemon.Key,
+			"DELEGATION_SUBJECT_ISSUER_NOT_NAMED", ciphertest.DelegationDaemonSession, "issuer", `of "`+retired+`"`)
 		status, body := f.Broker.RegisterDelegationSubject(t, f.Subject)
 		if status != http.StatusOK {
 			t.Fatalf("verified re-registration cure = %d %s, want 200", status, body)
@@ -549,13 +597,23 @@ func TestDaemonDelegationRegistrationChangesBeforeLock(t *testing.T) {
 	f := &ciphertest.DelegationRig{Broker: r, Daemon: r.DelegationDaemon(t, ciphertest.DelegationDaemonAccount)}
 	f.Subject = f.RegisterSubject(t, "acme-reregistered-agent", ciphertest.DelegationAccount)
 	before := delegationTokenCounts(t, r)
-	responses := make(chan ciphertest.TokenResponse, 1)
-	go func() { responses <- f.Trade(t, f.Subject.Session) }()
 	ctx := testwait.Context(t)
+	responses := make(chan ciphertest.TokenResponse, 1)
+	failures := make(chan error, 1)
+	go func() {
+		response, err := ciphertest.PostTokenForm(ctx, r.URL, f.Daemon.Key, ciphertest.DelegationForm(f.Subject.Session, f.Daemon.AccessToken))
+		if err != nil {
+			failures <- err
+			return
+		}
+		responses <- response
+	}()
 	select {
 	case <-access.entered:
 	case response := <-responses:
 		t.Fatalf("delegation answered before checking the subject's project: %d %s", response.Status, response.Body)
+	case err := <-failures:
+		t.Fatal(err)
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
@@ -575,6 +633,8 @@ func TestDaemonDelegationRegistrationChangesBeforeLock(t *testing.T) {
 			t.Errorf("delegation after the verified account changed = %d %s, want 503 temporarily_unavailable naming the changed registration without tokens",
 				response.Status, response.Body)
 		}
+	case err := <-failures:
+		t.Fatal(err)
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
@@ -586,8 +646,176 @@ func TestDaemonDelegationRegistrationChangesBeforeLock(t *testing.T) {
 	assertDaemonDelegationIdentity(t, f, changed, response, time.Now())
 }
 
+// TestDaemonDelegationRegistrationIssuerChangesBeforeLock: issuance compares the issuer of the
+// registration it locks with the one the delegation's checks admitted, as it compares the
+// account. A registration of the same account's pod by a token of the second cluster, written
+// while the delegation waits on the subject's project, is refused 503 temporarily_unavailable
+// with no token, and the next trade is refused DELEGATION_SUBJECT_ISSUER_NOT_NAMED, since the
+// account's entry names the first cluster alone.
+func TestDaemonDelegationRegistrationIssuerChangesBeforeLock(t *testing.T) {
+	t.Parallel()
+	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
+		"ACME": {Visibility: "public", Owner: ciphertest.DelegationDaemonPerson},
+	}, nil)
+	access := &delegationProjectReadBarrier{
+		access:  projectaccess.New(dispatch.URL, dispatch.Account, nil),
+		entered: make(chan struct{}),
+		resume:  make(chan struct{}),
+	}
+	r := ciphertest.NewRig(t, ciphertest.WithDelegationAccounts(), ciphertest.WithProjectAccess(access), ciphertest.WithSecondPodIssuer())
+	f := &ciphertest.DelegationRig{Broker: r, Daemon: r.DelegationDaemon(t, ciphertest.DelegationDaemonAccount)}
+	f.Subject = f.RegisterSubject(t, "acme-reverified-agent", ciphertest.DelegationAccount)
+	before := delegationTokenCounts(t, r)
+	ctx := testwait.Context(t)
+	responses := make(chan ciphertest.TokenResponse, 1)
+	failures := make(chan error, 1)
+	go func() {
+		response, err := ciphertest.PostTokenForm(ctx, r.URL, f.Daemon.Key, ciphertest.DelegationForm(f.Subject.Session, f.Daemon.AccessToken))
+		if err != nil {
+			failures <- err
+			return
+		}
+		responses <- response
+	}()
+	select {
+	case <-access.entered:
+	case response := <-responses:
+		t.Fatalf("delegation answered before checking the subject's project: %d %s", response.Status, response.Body)
+	case err := <-failures:
+		t.Fatal(err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	changed := f.Subject
+	changed.SecondCluster = true
+	status, body := r.RegisterDelegationSubject(t, changed)
+	close(access.resume)
+	if status != http.StatusOK {
+		t.Fatalf("re-registration from the second cluster during the project read = %d %s, want 200 before issuance locks any row", status, body)
+	}
+	select {
+	case response := <-responses:
+		got := decode[daemonDelegationRefusal](t, response.Body)
+		if response.Status != http.StatusServiceUnavailable || got.Error != "temporarily_unavailable" ||
+			response.AccessToken != "" || response.RefreshToken != "" || !strings.Contains(got.Description, "permanent registration changed") {
+			t.Errorf("delegation after the verified issuer changed = %d %s, want 503 temporarily_unavailable naming the changed registration without tokens",
+				response.Status, response.Body)
+		}
+	case err := <-failures:
+		t.Fatal(err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if after := delegationTokenCounts(t, r); after != before {
+		t.Errorf("refused concurrent delegation changed token rows from %v to %v", before, after)
+	}
+	next := f.Trade(t, f.Subject.Session)
+	if got := decode[daemonDelegationRefusal](t, next.Body); next.Status != http.StatusBadRequest || got.Code != "DELEGATION_SUBJECT_ISSUER_NOT_NAMED" ||
+		next.AccessToken != "" || next.RefreshToken != "" {
+		t.Errorf("delegation of the second cluster's registration = %d %s, want 400 DELEGATION_SUBJECT_ISSUER_NOT_NAMED without tokens", next.Status, next.Body)
+	}
+}
+
+// TestDaemonDelegationSubjectIssuerNotNamed: a delegation holds the issuer that verified a
+// registration's pod token to the subject account's current entry, as that pod's own trade holds
+// its token. On a broker of two clusters, whose entries name the first alone, a registrar's
+// registration of the subject account's pod with a token of the second is applied and records the
+// second's URL; its delegation is refused DELEGATION_SUBJECT_ISSUER_NOT_NAMED with no token and a
+// refusal line, as that pod's own trade from the second is refused, while the first cluster's
+// registration issues. Where the entry names the second alone, the second's registration issues
+// and the first's is refused, each as its pod's own trade is answered there; an entry naming both
+// issues both, and the first's issues again once its entry names the first again.
+func TestDaemonDelegationSubjectIssuerNotNamed(t *testing.T) {
+	// Not parallel: logtest.SetDefault captures the issuer refusal's code and identities.
+	capture := &logtest.Recorder{}
+	logtest.SetDefault(t, capture)
+	f := ciphertest.NewDelegationRig(t, ciphertest.WithSecondPodIssuer())
+	requireDaemonDelegationToken(t, f.Response)
+	first := f.Subject
+	if got, want := delegationEvidence(t, f.Broker, first.Session),
+		ciphertest.DelegationDaemonAccount+" "+ciphertest.DelegationAccount+" "+f.Broker.PodIssuerURL(); got != want {
+		t.Fatalf("the first cluster's registration recorded %q, want %q", got, want)
+	}
+	second := first
+	second.Session, second.PodUID, second.Key, second.SecondCluster = "acme-second-cluster-agent", "acme-second-cluster-pod", newSigningKey(t), true
+	if status, body := f.Broker.RegisterDelegationSubject(t, second); status != http.StatusOK {
+		t.Fatalf("registering the second cluster's pod = %d %s, want 200", status, body)
+	}
+	if got, want := delegationEvidence(t, f.Broker, second.Session),
+		ciphertest.DelegationDaemonAccount+" "+ciphertest.DelegationAccount+" "+f.Broker.SecondPodIssuerURL(t); got != want {
+		t.Fatalf("the second cluster's registration recorded %q, want %q", got, want)
+	}
+	podTrade := func(t *testing.T, baseURL string, subject ciphertest.DelegationSubject) ciphertest.TokenResponse {
+		t.Helper()
+		token := f.Broker.MintSubjectToken(t, subject.Account, subject.PodUID)
+		if subject.SecondCluster {
+			token = f.Broker.SecondSubjectToken(t, subject.Account, subject.PodUID)
+		}
+		return ciphertest.TokenForm(t, baseURL, subject.Key, ciphertest.PodExchangeForm(token, subject.Session))
+	}
+	podTradeRefused := func(t *testing.T, baseURL string, subject ciphertest.DelegationSubject) {
+		t.Helper()
+		pod := podTrade(t, baseURL, subject)
+		got := decode[daemonDelegationRefusal](t, pod.Body)
+		if pod.Status != http.StatusBadRequest || got.Error != "invalid_request" || pod.AccessToken != "" || pod.RefreshToken != "" ||
+			!strings.Contains(got.Description, "issuer") {
+			t.Fatalf("%s's own trade = %d %s, want 400 invalid_request naming the issuer, without tokens", subject.Session, pod.Status, pod.Body)
+		}
+	}
+	podTradeServed := func(t *testing.T, baseURL string, subject ciphertest.DelegationSubject) {
+		t.Helper()
+		if pod := podTrade(t, baseURL, subject); pod.Status != http.StatusOK || pod.AccessToken == "" {
+			t.Fatalf("%s's own trade = %d %s, want 200 with a token", subject.Session, pod.Status, pod.Body)
+		}
+	}
+	trade := func(t *testing.T, baseURL string, subject ciphertest.DelegationSubject) ciphertest.TokenResponse {
+		t.Helper()
+		return ciphertest.TokenForm(t, baseURL, f.Daemon.Key, ciphertest.DelegationForm(subject.Session, f.Daemon.AccessToken))
+	}
+	refused := func(t *testing.T, baseURL string, subject ciphertest.DelegationSubject, issuer string) {
+		t.Helper()
+		requireDelegationRefusal(t, f.Broker, capture, baseURL, f.Daemon.Key, ciphertest.DelegationForm(subject.Session, f.Daemon.AccessToken),
+			"invalid_grant", "DELEGATION_SUBJECT_ISSUER_NOT_NAMED", ciphertest.DelegationDaemonSession, "issuer", `of "`+issuer+`"`)
+	}
+	entryNaming := func(issuers string) string {
+		return strings.Replace(ciphertest.DelegationAccounts,
+			ciphertest.DelegationAccount+"=ACME="+ciphertest.DelegationPerson,
+			ciphertest.DelegationAccount+"=ACME="+ciphertest.DelegationPerson+"=="+issuers, 1)
+	}
+
+	t.Run("entry_naming_the_first", func(t *testing.T) {
+		refused(t, f.Broker.URL, second, "second")
+		podTradeRefused(t, f.Broker.URL, second)
+		requireDaemonDelegationToken(t, trade(t, f.Broker.URL, first))
+	})
+	t.Run("entry_naming_the_second", func(t *testing.T) {
+		baseURL := f.Broker.DelegationReplica(t, entryNaming("second"))
+		podTradeServed(t, baseURL, second)
+		response := trade(t, baseURL, second)
+		requireDaemonDelegationToken(t, response)
+		assertDaemonDelegationIdentity(t, f, second, response, time.Now())
+		refused(t, baseURL, first, "first")
+		podTradeRefused(t, baseURL, first)
+	})
+	t.Run("entry_naming_both", func(t *testing.T) {
+		baseURL := f.Broker.DelegationReplica(t, entryNaming("first,second"))
+		requireDaemonDelegationToken(t, trade(t, baseURL, first))
+		requireDaemonDelegationToken(t, trade(t, baseURL, second))
+	})
+	t.Run("entry_naming_the_first_again", func(t *testing.T) {
+		requireDaemonDelegationToken(t, trade(t, f.Broker.URL, first))
+		refused(t, f.Broker.URL, second, "second")
+	})
+}
+
+// TestDaemonDelegationPrehandlerRefusals: on the broker's own address a token request's 429 comes
+// before its form is read, and a form that does not parse names no grant the broker can trust,
+// so neither identifies a delegation and neither writes the delegation's refusal line, whether
+// the request carries delegation fields or is an ordinary device code or refresh grant. Each still
+// answers its refusal, and no line the request writes holds its token or proof bytes. The
+// provider writes the line of each delegation it refuses (TestDaemonDelegationRefusals).
 func TestDaemonDelegationPrehandlerRefusals(t *testing.T) {
-	// Not parallel: logtest.SetDefault captures the pre-provider refusal from the process-wide logger.
+	// Not parallel: logtest.SetDefault captures every line the token route writes to the process-wide logger.
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	adjust := withOAuth(t, func(context.Context, url.Values, string) error { return nil })
@@ -595,20 +823,24 @@ func TestDaemonDelegationPrehandlerRefusals(t *testing.T) {
 		adjust(d)
 		d.TokenLimit = &ratelimit.Limit{Every: time.Hour, Burst: 2}
 	})
-	form := ciphertest.DelegationForm("acme-early-agent", "not-logged-actor-token")
+	delegation := ciphertest.DelegationForm("acme-early-agent", "not-logged-actor-token").Encode()
+	refresh := url.Values{
+		"grant_type": {"refresh_token"}, "client_id": {oauthwire.ClientID}, "refresh_token": {"not-logged-refresh-token"},
+	}.Encode()
+	deviceCode := url.Values{
+		"grant_type": {"urn:ietf:params:oauth:grant-type:device_code"}, "client_id": {oauthwire.ClientID}, "device_code": {"not-logged-device-code"},
+	}.Encode()
+	// The bucket holds two requests: the two forms that do not parse spend them, and every request
+	// after them is refused before its form is read.
 	for _, row := range []struct {
-		name, body, code, subject string
-		status                    int
+		name, body, code string
+		status           int
 	}{
-		{"malformed_form", form.Encode() + "&broken=%ZZ", "REQUEST_INVALID", "acme-early-agent", http.StatusBadRequest},
-		{"invalid_subject_not_logged", ciphertest.DelegationForm("not-logged-subject-token>", "not-logged-actor-token").Encode() + "&broken=%ZZ",
-			"REQUEST_INVALID", "invalid", http.StatusBadRequest},
-		{"rate_before_form", form.Encode(), "RATE_LIMITED", "unavailable", http.StatusTooManyRequests},
-		{"ordinary_subject_is_not_logged", url.Values{
-			"grant_type":         {"urn:ietf:params:oauth:grant-type:token-exchange"},
-			"subject_token_type": {oauthwire.SubjectTokenTypeAccessToken},
-			"subject_token":      {"not-logged-subject-token"},
-		}.Encode(), "RATE_LIMITED", "unavailable", http.StatusTooManyRequests},
+		{"delegation_form_that_does_not_parse", delegation + "&broken=%ZZ", "REQUEST_INVALID", http.StatusBadRequest},
+		{"refresh_form_that_does_not_parse", refresh + "&broken=%ZZ", "REQUEST_INVALID", http.StatusBadRequest},
+		{"delegation_rate_limited_before_its_form", delegation, "RATE_LIMITED", http.StatusTooManyRequests},
+		{"device_code_rate_limited", deviceCode, "RATE_LIMITED", http.StatusTooManyRequests},
+		{"refresh_rate_limited", refresh, "RATE_LIMITED", http.StatusTooManyRequests},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			seen := len(capture.Records())
@@ -633,22 +865,16 @@ func TestDaemonDelegationPrehandlerRefusals(t *testing.T) {
 			if row.status == http.StatusTooManyRequests && response.Header.Get("Retry-After") == "" {
 				t.Error("rate-limited token request lost Retry-After")
 			}
-			matched := false
-			for _, record := range capture.Records()[seen:] {
-				fields := map[string]any{}
-				record.Attrs(func(attr slog.Attr) bool { fields[attr.Key] = attr.Value.Any(); return true })
-				if fields["code"] == row.code && fields["actor"] == "unverified" && fields["subject"] == row.subject {
-					matched = true
-				}
-				for _, value := range fields {
-					if text, ok := value.(string); ok && (strings.Contains(text, "not-logged-actor-token") ||
-						strings.Contains(text, "not-logged-subject-token") || strings.Contains(text, "not-logged-proof")) {
-						t.Error("prehandler refusal log exposed token or proof bytes")
-					}
-				}
+			if lines := delegationRefusalLines(capture, seen); len(lines) != 0 {
+				t.Errorf("a token request refused before its grant was read wrote the delegation's refusal line %v", lines)
 			}
-			if !matched {
-				t.Errorf("prehandler refusal log lacks code=%s actor=unverified subject=%s", row.code, row.subject)
+			for _, record := range capture.Records()[seen:] {
+				record.Attrs(func(attr slog.Attr) bool {
+					if text, ok := attr.Value.Any().(string); ok && strings.Contains(text, "not-logged-") {
+						t.Errorf("a line of the refused token request exposed token or proof bytes: %s=%s", attr.Key, text)
+					}
+					return true
+				})
 			}
 		})
 	}
