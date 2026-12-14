@@ -1,7 +1,9 @@
 package webhook
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -144,6 +146,11 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// integration and the App's id, so a line that names it says which App delivered.
 		targetType := r.Header.Get("X-GitHub-Hook-Installation-Target-Type")
 		targetID := r.Header.Get("X-GitHub-Hook-Installation-Target-ID")
+		objectID, changeKey, digest := githubDeliveryIdentity(event, body)
+		repository, _ := githubIdentityValue(payload, "repository", "full_name")
+		action, _ := payload["action"].(string)
+		log.Printf("github delivery identity delivery=%q event=%q action=%q repository=%q object_id=%q change_key=%q target_id=%q payload_digest=%q",
+			delivery, event, action, repository, objectID, changeKey, targetID, digest)
 		// The body's signature covers neither these two headers nor X-GitHub-Delivery, so a signed
 		// body replayed with forged headers chooses them. Each line logs what it holds of them
 		// quoted (%q): the github sender line target_type, target_id and delivery, the github
@@ -164,12 +171,14 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// Actions job on the default branch, of a run with no pull request, records nothing and is
 		// published below.
 		if obs := contracts.GithubCIObservations(event, payload, verdictAppID); len(obs) > 0 {
+			recorded := false
 			for _, o := range obs {
 				if o.CheckName == "" {
 					if err := ci.RecordSuite(answer, o); err != nil {
 						failures.deliveryFailed(w, delivery, "github ci suite record", err)
 						return
 					}
+					recorded = true
 					continue
 				}
 				switch contracts.ReviewerVerdictDecision(o.CheckName, o.AppID, verdictAppID) {
@@ -187,7 +196,13 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					failures.deliveryFailed(w, delivery, "github ci record", err)
 					return
 				}
+				recorded = true
 			}
+			effect := "ignored"
+			if recorded {
+				effect = "ci-recorded"
+			}
+			log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q", delivery, targetID, effect)
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("ok"))
 			return
@@ -203,7 +218,6 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			EventID:  id.New(),
 			TraceID:  id.New(),
 		}, trigger)
-		action, _ := payload["action"].(string)
 		for _, item := range items {
 			if err := item.Validate(); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
@@ -228,6 +242,11 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				return
 			}
 		}
+		effect := "ignored"
+		if len(items) > 0 {
+			effect = "published"
+		}
+		log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q", delivery, targetID, effect)
 		// Only a comment or a review that mentions the trigger is published more than once for
 		// its mention (contracts.GithubEnvelopes); a workflow run of the default branch is
 		// published twice too, for its default-branch copy, and mentions nobody.
@@ -301,4 +320,79 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	n, err := c.r.Read(p)
 	c.n += int64(n)
 	return n, err
+}
+
+func githubIdentityValue(body map[string]any, path ...string) (string, bool) {
+	var value any = body
+	for _, key := range path {
+		m, ok := value.(map[string]any)
+		if !ok {
+			return "", false
+		}
+		value = m[key]
+	}
+	switch value := value.(type) {
+	case string:
+		return value, value != ""
+	case json.Number:
+		return string(value), value != ""
+	}
+	return "", false
+}
+
+func githubDeliveryIdentity(event string, raw []byte) (object, change, digest string) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var body map[string]any
+	if err := decoder.Decode(&body); err != nil {
+		return "", "", ""
+	}
+	get := func(path ...string) string {
+		value, _ := githubIdentityValue(body, path...)
+		return value
+	}
+	join := func(parts ...string) string {
+		for _, part := range parts {
+			if part == "" {
+				return ""
+			}
+		}
+		return strings.Join(parts, ":")
+	}
+	switch event {
+	case "pull_request":
+		object, change = get("pull_request", "number"), get("pull_request", "updated_at")
+	case "issues":
+		object, change = get("issue", "number"), get("issue", "updated_at")
+	case "issue_comment", "pull_request_review_comment":
+		object, change = get("comment", "id"), get("comment", "updated_at")
+	case "pull_request_review":
+		object = get("review", "id")
+		change = join(get("review", "state"), get("review", "submitted_at"))
+	case "check_run", "check_suite":
+		object, change = get(event, "id"), get(event, "status")
+	case "merge_group":
+		object = get("merge_group", "head_sha")
+		change = object
+	case "push":
+		object, change = get("ref"), get("after")
+	case "workflow_run":
+		object, change = get("workflow_run", "id"), get("workflow_run", "updated_at")
+	case "sub_issues":
+		object, change = get("parent_issue_id"), get("sub_issue_id")
+	case "status":
+		object = get("id")
+		change = join(get("sha"), get("context"), get("state"))
+	case "repository":
+		object, change = get("repository", "id"), get("repository", "updated_at")
+	case "installation":
+		object, change = get("installation", "id"), get("installation", "updated_at")
+	}
+	delete(body, "installation")
+	canonical, err := json.Marshal(body)
+	if err != nil {
+		return object, change, ""
+	}
+	sum := sha256.Sum256(canonical)
+	return object, change, fmt.Sprintf("%x", sum)
 }
