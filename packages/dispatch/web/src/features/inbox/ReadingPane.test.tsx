@@ -50,6 +50,7 @@ import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
 import { SendStoppedError } from "../writes/keyed-write";
 import { AskAssignWritesProvider } from "./AssignToMe";
 import { SnoozeWrites } from "./ask-snooze-fixture";
+import { decisionReadinessQuery } from "./decision-readiness";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
 import { inboxOpenResultSelector } from "./inbox-open-timing";
 import { mockMissingCommentReads } from "./inbox-page-fixture";
@@ -4325,9 +4326,11 @@ interface DrawnDecision {
 }
 
 /** The pane on the first of `decisions`, the decision blocks of one document, each read ready at
- *  once; `place` waits for the first one's early form and places it under its block. */
+ *  once; `place` waits for the first one's early form and places it under its block. The asks of
+ *  `elsewhere` are read too, and drawn in no block of it. */
 function renderDecisions(
-  decisions: readonly { readonly ask: InboxRow; readonly markdown: string }[]
+  decisions: readonly { readonly ask: InboxRow; readonly markdown: string }[],
+  elsewhere: readonly InboxRow[] = []
 ) {
   const readiness = spyOn(api, "blockReadiness").mockImplementation(async (_artifact, blockId) =>
     readinessOf(
@@ -4336,7 +4339,7 @@ function renderDecisions(
       decisions.find(({ ask }) => ask.block_id === blockId)?.markdown
     )
   );
-  const asks = mockAskReads(decisions.map(({ ask }) => ask));
+  const asks = mockAskReads([...decisions.map(({ ask }) => ask), ...elsewhere]);
   // Each block's node view, by block id, as the editor drew it.
   const views = new Map<string, { dom: HTMLElement; destroy(): void }>();
   const drawAll: (inner: CreateEditor) => CreateEditor = (inner) => async (root, options) => {
@@ -4459,46 +4462,61 @@ const REVIEW_IT_DECISION = {
 test("a placed decision's footer stays in its block while another decision of the document is selected, and neither block mounts its card or an option row again", async () => {
   const ship = SHIP_IT_DECISION.ask;
   const hold = HOLD_IT_DECISION.ask;
-  const pane = renderDecisions([SHIP_IT_DECISION, HOLD_IT_DECISION]);
-  const { blockOf, drawnIn, keeps } = pane;
+  // Each selection is an Inbox open of its own, which waits for its paint from the selection on.
+  let releaseRenewal: (() => void) | undefined;
+  const nextOpen = () => {
+    releaseRenewal?.();
+    releaseRenewal = claimInboxOpenRenewal();
+  };
   try {
-    await pane.place();
-    await userEvent.setup().click(within(blockOf("ship_it")).getByRole("radio", { name: "Hold" }));
-    const shipIt = drawnIn("ship_it");
-    const holdIt = drawnIn("hold_it");
-    expect(
-      [shipIt, holdIt].every(({ article, header }) => article !== null && header !== null)
-    ).toBe(true);
+    nextOpen();
+    const pane = renderDecisions([SHIP_IT_DECISION, HOLD_IT_DECISION]);
+    const { blockOf, drawnIn, keeps } = pane;
+    try {
+      await pane.place();
+      await userEvent
+        .setup()
+        .click(within(blockOf("ship_it")).getByRole("radio", { name: "Hold" }));
+      const shipIt = drawnIn("ship_it");
+      const holdIt = drawnIn("hold_it");
+      expect(
+        [shipIt, holdIt].every(({ article, header }) => article !== null && header !== null)
+      ).toBe(true);
 
-    await pane.select(hold);
-    expect(keeps("ship_it", shipIt)).toBe(true);
-    expect(keeps("hold_it", holdIt)).toBe(true);
-    expect(within(blockOf("ship_it")).getByRole("radio", { name: "Hold" })).toBeChecked();
-    // Left behind, the footer carries nothing of the Inbox's open.
-    expect(blockOf("ship_it").hasAttribute("data-inbox-decision")).toBe(false);
-    expect(
-      blockOf("ship_it").querySelector(
-        '[data-inbox-decision-footer], [data-inbox-placed], [data-inbox-open-body], [elementtiming^="inbox-open:"]'
-      )
-    ).toBeNull();
+      nextOpen();
+      await pane.select(hold);
+      expect(keeps("ship_it", shipIt)).toBe(true);
+      expect(keeps("hold_it", holdIt)).toBe(true);
+      expect(within(blockOf("ship_it")).getByRole("radio", { name: "Hold" })).toBeChecked();
+      // Left behind, the footer carries nothing of the Inbox's open.
+      expect(blockOf("ship_it").hasAttribute("data-inbox-decision")).toBe(false);
+      expect(
+        blockOf("ship_it").querySelector(
+          '[data-inbox-decision-footer], [data-inbox-placed], [data-inbox-open-body], [elementtiming^="inbox-open:"]'
+        )
+      ).toBeNull();
 
-    await pane.select(ship);
-    await waitFor(() =>
-      expect(blockOf("ship_it").querySelector(`[data-inbox-placed="${ship.id}"]`)).not.toBeNull()
-    );
-    expect(keeps("ship_it", shipIt)).toBe(true);
-    expect(keeps("hold_it", holdIt)).toBe(true);
-    expect(within(blockOf("ship_it")).getByRole("radio", { name: "Hold" })).toBeChecked();
-    expect(blockOf("hold_it").hasAttribute("data-inbox-decision")).toBe(false);
-    // Selected again, the footer is the open's once more.
-    expect(
-      blockOf("ship_it").querySelector(
-        `[data-inbox-decision-footer="${ship.id}"] [data-inbox-open-body]`
-      ) !== null
-    ).toBe(true);
-    expect(pane.view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
+      nextOpen();
+      await pane.select(ship);
+      await waitFor(() =>
+        expect(blockOf("ship_it").querySelector(`[data-inbox-placed="${ship.id}"]`)).not.toBeNull()
+      );
+      expect(keeps("ship_it", shipIt)).toBe(true);
+      expect(keeps("hold_it", holdIt)).toBe(true);
+      expect(within(blockOf("ship_it")).getByRole("radio", { name: "Hold" })).toBeChecked();
+      expect(blockOf("hold_it").hasAttribute("data-inbox-decision")).toBe(false);
+      // Selected again, the footer is the open's once more.
+      expect(
+        blockOf("ship_it").querySelector(
+          `[data-inbox-decision-footer="${ship.id}"] [data-inbox-open-body]`
+        ) !== null
+      ).toBe(true);
+      expect(pane.view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
+    } finally {
+      pane.restore();
+    }
   } finally {
-    pane.restore();
+    releaseRenewal?.();
   }
 });
 
@@ -4740,21 +4758,181 @@ test("the early form holds the selected decision's footer element alone after th
   );
   const asks = mockAskReads([first, next]);
   getArtifact.mockImplementation(() => new Promise(() => {}));
-  const { rerender, view } = renderPane({ ask: first });
-  const footerOf = (ask: InboxRow) =>
-    view.container.querySelector(`[data-inbox-decision-footer="${ask.id}"]`);
+  // Each selection is an Inbox open of its own, which waits for its paint from the selection on.
+  let releaseRenewal: (() => void) | undefined;
+  const nextOpen = () => {
+    releaseRenewal?.();
+    releaseRenewal = claimInboxOpenRenewal();
+  };
+  try {
+    nextOpen();
+    const { rerender, view } = renderPane({ ask: first });
+    const footerOf = (ask: InboxRow) =>
+      view.container.querySelector(`[data-inbox-decision-footer="${ask.id}"]`);
+    try {
+      await earlyDecision(view.container);
+      nextOpen();
+      rerender(next);
+      await waitFor(() => expect(footerOf(next)).not.toBeNull());
+      const section = await earlyDecision(view.container);
+      nextOpen();
+      rerender(first);
+      await waitFor(() => expect(footerOf(first)).not.toBeNull());
+      expect(await earlyDecision(view.container)).toBe(section);
+      // The footer's own element, and the holder the early form moved it into.
+      const holder = footerOf(first)?.parentElement?.parentElement;
+      expect(holder?.children.length).toBe(1);
+    } finally {
+      view.unmount();
+    }
+  } finally {
+    releaseRenewal?.();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// A document retired after its live editor drew the decision's block takes that editor, and the
+// block's own card with it, away: the decision draws its early form with the retired notice, and
+// its retired context, in their place, never a skeleton.
+test("a decision whose document is retired after its live editor drew the block draws its early form and its retired notice", async () => {
+  jest.useFakeTimers();
+  const ask = decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const held = Promise.withResolvers<BlockReadiness>();
+  const readiness = spyOn(api, "blockReadiness").mockImplementation(() => held.promise);
+  const asks = mockAskReads([ask]);
+  const { runtime, view } = renderPane({
+    ask,
+    createEditor: drawLiveAskBlock(SHIP_IT_BLOCK),
+    seed: (client) => {
+      seedDocument(client, document());
+      client.setQueryData(["asks", "CORE-1"], [ask]);
+    },
+  });
+  try {
+    // The open's bound passes with the readiness read still out, so the document is built and
+    // its editor draws the block's own card.
+    await tick(PRESS_LIMIT_MS + DOCUMENT_SETTLE_MS);
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    act(() => runtime.sync());
+    await tick(100);
+    await waitFor(() => expect(view.container.querySelectorAll("[data-ask-card]")).toHaveLength(1));
+    await act(async () => held.resolve(readinessOf(retired("writable"))));
+    await tick(100);
+    const early = view.container.querySelector(
+      '[data-inbox-pane-early] section[aria-label="Decision"]'
+    );
+    expect(early?.textContent?.includes("This document is retired.")).toBe(true);
+    expect(view.container.querySelector("[data-inbox-retired-context]") !== null).toBe(true);
+    expect(view.container.querySelector('[role="status"][aria-label^="Opening"]')).toBeNull();
+  } finally {
+    view.unmount();
+    realClock();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// Only the selected document's own drawn editor holds a decision's early form back: from a
+// document whose editor has drawn it, a decision of another document whose readiness the column
+// holds draws its early form in the commit that selects it, with no skeleton before it.
+test("a decision of another document draws its early form at once after a document whose editor has drawn", async () => {
+  const elsewhere = decisionAsk({
+    block_artifact: { id: "artifact-2", primary: false, slug: "talk-md" },
+    block_id: "elsewhere",
+    id: "ask-elsewhere",
+    question: "Ship elsewhere?",
+  });
+  const pane = renderDecisions([SHIP_IT_DECISION, HOLD_IT_DECISION], [elsewhere]);
+  const skeleton = '[role="status"][aria-label^="Opening"]';
+  const skeletons: Element[] = [];
+  const seen = (records: readonly MutationRecord[]) => {
+    for (const { addedNodes } of records) {
+      for (const node of addedNodes) {
+        if (!(node instanceof Element)) continue;
+        if (node.matches(skeleton)) skeletons.push(node);
+        skeletons.push(...node.querySelectorAll(skeleton));
+      }
+    }
+  };
+  const watch = new MutationObserver(seen);
+  try {
+    await pane.place();
+    await waitFor(() =>
+      expect(pane.view.container.querySelector(`[${DOCUMENT_DRAWN_ATTRIBUTE}]`)).not.toBeNull()
+    );
+    pane.client.setQueryData(
+      decisionReadinessQuery("artifact-2", "elsewhere").queryKey,
+      readinessOf({ state: "writable" }, {}, ":::ask{#elsewhere}\nShip elsewhere?\n:::\n")
+    );
+    watch.observe(pane.view.container, { childList: true, subtree: true });
+    pane.rerender(elsewhere);
+    await earlyDecision(pane.view.container);
+    seen(watch.takeRecords());
+    expect(skeletons.length).toBe(0);
+  } finally {
+    watch.disconnect();
+    pane.restore();
+  }
+});
+
+// Two asks of one block - the one it held, and one asked of it again - can each move a footer into
+// it while its editor is still building. The block then holds the selected one's footer, and the
+// one it took the place of is released, not kept off the page.
+test("a decision footer whose place in its block another ask's footer takes is released", async () => {
+  const older = SHIP_IT_DECISION.ask;
+  const newer = decisionAsk({
+    id: "ask-newer",
+    options: [{ description: "Release it", label: "Ship" }, { label: "Hold" }],
+  });
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const asks = mockAskReads([older, newer]);
+  const { client, rerender, runtime, view } = renderPane({
+    ask: older,
+    seed: (client) => {
+      seedDocument(client, document());
+      client.setQueryData(["asks", "CORE-1"], [older, newer]);
+    },
+  });
+  // The editor's build is held, so it draws the block before it has drawn the whole document.
+  const releaseBuild = runtime.holdBuilds();
+  const readers = (askId: string) =>
+    client
+      .getQueryCache()
+      .findAll({ queryKey: ["ask-thread", askId] })
+      .reduce((count, query) => count + query.getObserversCount(), 0);
   try {
     await earlyDecision(view.container);
-    rerender(next);
-    await waitFor(() => expect(footerOf(next)).not.toBeNull());
-    const section = await earlyDecision(view.container);
-    rerender(first);
-    await waitFor(() => expect(footerOf(first)).not.toBeNull());
-    expect(await earlyDecision(view.container)).toBe(section);
-    // The footer's own element, and the holder the early form moved it into.
-    const holder = footerOf(first)?.parentElement?.parentElement;
-    expect(holder?.children.length).toBe(1);
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    act(() => runtime.sync());
+    await waitFor(() => expect(runtime.editors).toHaveLength(1));
+    const editor = runtime.editors[0];
+    if (editor === undefined) throw new Error("no editor was built");
+    const construct = (
+      editor.viewProps.nodeViews as Record<string, (node: ProseMirrorNode) => { dom: HTMLElement }>
+    ).ask;
+    if (construct === undefined) throw new Error("the ask node view was not installed");
+    act(() => {
+      editor.root.append(construct(askNodeOf(SHIP_IT_BLOCK)).dom);
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector(`[data-inbox-placed="${older.id}"]`)).not.toBeNull()
+    );
+    expect(readers(older.id)).toBeGreaterThan(0);
+
+    rerender(newer);
+    await waitFor(() =>
+      expect(view.container.querySelector(`[data-inbox-placed="${newer.id}"]`)).not.toBeNull()
+    );
+    const slot = view.container.querySelector(
+      '[data-dispatch-ask-block="ship_it"] [data-dispatch-ask-footer]'
+    );
+    expect(slot?.firstElementChild?.children.length).toBe(1);
+    await waitFor(() => expect(readers(older.id)).toBe(0));
   } finally {
+    releaseBuild();
     view.unmount();
     readiness.mockRestore();
     asks.mockRestore();
