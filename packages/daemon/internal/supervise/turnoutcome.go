@@ -160,11 +160,12 @@ func (c Claim) LastRefusal() string {
 // (promptResulted), so one that arrives after a later plugin turn's refused report was counted ends
 // the run that refusal began. Either way the notice at providerErrorRunTold comes later, or not at
 // all for a run of exactly six, and no claim fails or is held for it. A result the Claude Code
-// bridge numbers with its turn's report (StreamPromptResult.TurnSequence) is ordered as that report
-// is: an errorless one ends no run a newer refused report is part of (refusedTurnAfter), and an
-// error one counts in no run a newer clean report ended (providerErrored). A refused report marked
-// prompted is still judged by nothing: its prompt's result counts it. The same two bounds hold for
-// every judgment: new to the window, and of the generation the claim runs now.
+// bridge numbers with its turn's report (StreamPromptResult.TurnSequence) is compared with the
+// reports the window already holds: an errorless one does not end the run when the newest report
+// held is a refused report numbered after its turn (refusedTurnAfter), and an error one counts in
+// no run when a clean report numbered after its turn is already held (providerErrored). A refused
+// report marked prompted is still judged by nothing: its prompt's result counts it. The same two
+// bounds hold for every judgment: new to the window, and of the generation the claim runs now.
 func turnOutcome(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(RequestTurnOutcome)
 	m.turnOutcomeFailed = false
