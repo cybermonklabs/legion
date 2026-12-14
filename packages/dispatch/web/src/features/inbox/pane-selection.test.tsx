@@ -17,6 +17,7 @@ import { ApiError, api } from "../../api/client";
 import { inboxQuery, inboxThreadsQuery } from "../../api/queries";
 import type { MyReplyRow } from "../../api/types";
 import { useHistoryEntry } from "../../lib/page-address";
+import { setPeriodForTests } from "../../lib/periods";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { replyRow } from "../threads/replies-fixture";
@@ -150,9 +151,14 @@ async function landThreads(inbox: MountedInbox): Promise<void> {
   await waitFor(() => expect(rowIds()).toContain("reply:c1"));
 }
 
+/** The motion hold's settle period (`motionHold`) as `travelOverList` sets it: past the row's
+ *  guard, so a later move in the row arms no timer that runs on the real clock. */
+const MOTION_HOLD_SETTLE_MS = 61_000;
+
 /** Holds only the motion timers armed by this move; reads and user-event keep their real clock.
  *  Running the saved callbacks lets the pointer settle without depending on runner speed. */
 function travelOverList(target: HTMLElement): () => void {
+  setPeriodForTests("motionHold", MOTION_HOLD_SETTLE_MS);
   const realTimeout = window.setTimeout.bind(window);
   const settles: (() => void)[] = [];
   const timer = spyOn(window, "setTimeout").mockImplementation(((
@@ -160,7 +166,7 @@ function travelOverList(target: HTMLElement): () => void {
     delay?: number,
     ...args: unknown[]
   ) => {
-    if (delay !== 400) return realTimeout(handler, delay, ...args);
+    if (delay !== MOTION_HOLD_SETTLE_MS) return realTimeout(handler, delay, ...args);
     if (typeof handler !== "function") throw new Error("the motion hold armed a string timer");
     settles.push(() => handler());
     return -settles.length;

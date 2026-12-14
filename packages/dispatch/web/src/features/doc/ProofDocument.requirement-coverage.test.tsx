@@ -10,6 +10,7 @@ import {
   type FakeEditor,
   fakeDocumentRuntime,
 } from "../../__tests__/document-runtime";
+import { jump, onFakeClock } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { answerRequests } from "../../__tests__/network";
 import {
@@ -387,7 +388,11 @@ test("a second editor of the same mount draws each mark once", async () => {
 
     // The server refuses the socket, so the page tears its editor down and connects again, and
     // builds a second editor in the same root, which draws the blocks again.
-    act(() => fake.refuse());
+    await onFakeClock(async () => {
+      act(() => fake.refuse());
+      await jump(0);
+      await waitFor(() => expect(fake.connections).toHaveLength(2));
+    });
     const second = await syncedEditor(fake, 2);
     await drawRequirement(second, "r1");
     await drawRequirement(second, "r2");

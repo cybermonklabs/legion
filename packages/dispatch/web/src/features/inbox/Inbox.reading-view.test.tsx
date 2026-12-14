@@ -5,7 +5,7 @@
  * the server's own moves do to it. Each row stays at happy-dom's own 1024 px, or says where it
  * moves the window (`movableReadingPaneWidth`). The column beside the list is `Inbox.test.tsx`'s.
  */
-import { afterEach, beforeAll, describe, expect, type Mock, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, describe, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { turn as afterTask } from "@legion/test-fixtures/fake-clock";
 import type { QueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps the motion hold's bare pointermove over the hidden list and its pointerleave, which user-event has no form for: its hover sends a fixed mouse sequence to a row, which the list's hand would hold.
@@ -14,7 +14,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import { disarm } from "../../__tests__/armed-press";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { jump, onFakeClock, tick } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { elementPaint, elementTimingObserver, spyOnRum } from "../../__tests__/first-screen-timing";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pickIn } from "../../__tests__/issue-picks";
@@ -27,6 +27,7 @@ import {
   answerInboxDismisses,
   answerIssuePatches,
 } from "../../__tests__/send-answers";
+import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { inboxQuery, myRepliesKey } from "../../api/queries";
 import type { Comment, InboxRow, Issue, MyRepliesResponse, MyReplyRow } from "../../api/types";
@@ -61,6 +62,7 @@ import {
   shortRow,
   soon,
 } from "./inbox-page-fixture";
+import { DOCUMENT_SETTLE_MS } from "./PaneDocument";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -1654,7 +1656,8 @@ test("below 1280 px `1`-`9` and `y` on a focused ask row open it and act in its 
 // without it. The focus on the body as the card draws is that update's doing, so the pick presses
 // no option and moves no focus.
 test("below 1280 px a pick whose option draws after a live update took away the control the reader moved to presses nothing and leaves the focus on the body", async () => {
-  const user = userEvent.setup();
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
   const open = inboxIssue("ask-a", "CORE-1", "Which approach?");
   const decision = inboxIssue("ask-d", "CORE-3", "Ship behind a flag?", {
     block_artifact: { id: "artifact-1", primary: true, slug: "spec" },
@@ -1689,7 +1692,9 @@ test("below 1280 px a pick whose option draws after a live update took away the 
     shortRow("ask-d").focus();
     await user.keyboard("2");
     const view = await screen.findByTestId("inbox-reading-view");
-    // The view draws its head and a skeleton while the block's document is read.
+    // The view draws its head and a skeleton while the block's document is read, once the
+    // selection settles (`documentSettle`).
+    await jump(DOCUMENT_SETTLE_MS);
     await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-1"));
     expect(view.querySelector("[data-ask-option]")).toBeNull();
 
@@ -1711,6 +1716,7 @@ test("below 1280 px a pick whose option draws after a live update took away the 
     expect(document.activeElement).toBe(document.body);
   } finally {
     unmount();
+    realClock();
     getArtifactTextWithBlocks.mockRestore();
     getArtifactText.mockRestore();
     getArtifact.mockRestore();

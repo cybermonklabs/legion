@@ -1166,6 +1166,9 @@ test("a margin reply a reload interrupted before it went out, under a root delet
     await jump(KEPT_SEND_RESUME_MS + 1);
     endAsAReload(() => {});
     const after = signedInAsReader(newQueryClient());
+    // Read from the cache: a read sent on the fake clock answers after the row hands the real
+    // one back, and its answer would arm the request's deadline there.
+    seedUnread(after, { issue: "CORE-1" }, []);
     const sent = createComment.mock.calls.length;
     view = renderCard(
       thread({ root: { comment: deletedRoot, kind: "comment" } }),

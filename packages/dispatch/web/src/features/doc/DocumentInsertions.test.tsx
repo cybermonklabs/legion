@@ -280,9 +280,16 @@ test.each([
   ["P7: 503", () => Response.json({ error: "try again" }, { status: 503 }), false],
   ["P9: a lost answer", () => HttpResponse.error(), true],
 ] as const)("%s retries under its key and resolves the picture", async (_name, first, replayed) => {
+  jest.useFakeTimers();
   const { address, attempt, dispose, editor, route, view } = await start();
   try {
     await respond(attempt, first());
+    const writes = writesOf(view.queryClient);
+    await onRealTurns(
+      () => writes.rows().some((write) => write.retried),
+      "the failed attempt to reach the write store"
+    );
+    await tick(FIRST_BACKOFF_MS);
     const again = await route.at(1);
     expect(again).toMatchObject({ bytes: attempt.bytes, key: attempt.key, name: attempt.name });
     expect(attempt.key).toBeString();
@@ -298,6 +305,7 @@ test.each([
   } finally {
     view.unmount();
     dispose();
+    realClock();
   }
 });
 

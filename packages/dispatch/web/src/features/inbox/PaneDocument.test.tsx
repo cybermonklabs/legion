@@ -382,8 +382,10 @@ test("the section bar of a section a fold hides stands at the fold, reading no b
     }
     return real.call(this);
   });
+  jest.useFakeTimers();
   const { runtime, view } = renderPane(issueThread(), drawDocument([], FOLDED_DOCUMENT));
   try {
+    await tick(DOCUMENT_SETTLE_MS);
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     act(() => runtime.sync());
     const bar = await screen.findByTestId("pane-section-bar");
@@ -395,6 +397,7 @@ test("the section bar of a section a fold hides stands at the fold, reading no b
   } finally {
     view.unmount();
     rect.mockRestore();
+    realClock();
   }
 });
 
@@ -434,9 +437,11 @@ test("a mark a fold hides is brought into view at its fold, reading none of its 
     }
     return real.call(this);
   });
+  jest.useFakeTimers();
   const { runtime, view } = renderPane(issueThread(), drawDocument([], FOLDED_MARK_DOCUMENT));
   try {
     const writes = recordScrollWrites(screen.getByTestId("inbox-pane-scroller"));
+    await tick(DOCUMENT_SETTLE_MS);
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     act(() => runtime.sync());
     await waitFor(() => expect(writes.length).toBeGreaterThanOrEqual(2));
@@ -448,6 +453,7 @@ test("a mark a fold hides is brought into view at its fold, reading none of its 
   } finally {
     view.unmount();
     rect.mockRestore();
+    realClock();
   }
 });
 
@@ -456,11 +462,13 @@ test("a mark a fold hides is brought into view at its fold, reading none of its 
 // view holds no schema to install the anchored block's node views on, so the thread's anchor is
 // left out, as `drawDocument` leaves it out.
 test("the pane's editor draws a requirement with no slot", async () => {
+  jest.useFakeTimers();
   const { runtime, view } = renderPane(
     issueThread(),
     (inner) => (root, options) => inner(root, { ...options, anchoredBlock: undefined })
   );
   try {
+    await tick(DOCUMENT_SETTLE_MS);
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     act(() => runtime.sync());
     await waitFor(() => expect(runtime.editors).toHaveLength(1));
@@ -479,5 +487,6 @@ test("the pane's editor draws a requirement with no slot", async () => {
     expect(drawn?.querySelectorAll("[data-requirement-slot]")).toHaveLength(0);
   } finally {
     view.unmount();
+    realClock();
   }
 });

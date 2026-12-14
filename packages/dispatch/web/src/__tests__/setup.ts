@@ -88,6 +88,7 @@
 // - web/src/features/credentials/MachineLoginPage.test.tsx
 // - web/src/features/credentials/MachineLoginsSection.test.tsx
 // - web/src/features/credentials/RevocableList.test.tsx
+// - web/src/features/dashboard/ThreadItem.test.tsx
 // - web/src/features/dashboard/draft-matrix.thread-item.test.tsx
 // - web/src/features/delivery/DeliveryPage.test.tsx
 // - web/src/features/delivery/DeliverySettingsForm.test.tsx
@@ -98,6 +99,7 @@
 // - web/src/features/doc/DocumentInsertions.test.tsx
 // - web/src/features/doc/DocumentRefPicker.test.tsx
 // - web/src/features/doc/ProofDocument.admission.test.tsx
+// - web/src/features/doc/ProofDocument.requirement-coverage.test.tsx
 // - web/src/features/doc/ProofDocument.spec-marks.test.tsx
 // - web/src/features/doc/ProofDocument.test.tsx
 // - web/src/features/doc/VersionView.test.tsx

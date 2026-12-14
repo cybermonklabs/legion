@@ -1,8 +1,8 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, jest, spyOn, test } from "bun:test";
 import { focusManager, hashKey, QueryClient, QueryObserver } from "@tanstack/react-query";
 
 import { appQueryClient } from "../__tests__/app-query-client";
-import { settle } from "../__tests__/fake-clock";
+import { realClock, settle } from "../__tests__/fake-clock";
 import { api } from "./client";
 import { eventRefreshTargets } from "./event-refresh";
 import {
@@ -230,10 +230,11 @@ test("a write of the viewer's threads moves their Replies and no count read", ()
 });
 
 test("a focus after 30 s and the feed's start after a gap read the count reads again", async () => {
+  jest.useFakeTimers();
+  jest.setSystemTime(Date.parse("2026-12-06T12:00:00Z"));
   const client = appQueryClient();
   // Mounted, as `QueryClientProvider` mounts the page's: focus reaches only a mounted client.
   client.mount();
-  const now = spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-06T12:00:00Z"));
   const waiting = spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 });
   const project = spyOn(api, "getProjectAsksWaitingCount").mockResolvedValue({ count: 1 });
   const sessions = spyOn(api, "getSessionAskCounts").mockResolvedValue({ sessions: [] });
@@ -252,13 +253,13 @@ test("a focus after 30 s and the feed's start after a gap read the count reads a
     focusManager.setFocused(true);
     await settle();
     expect(reads()).toEqual([1, 1, 1]);
-    now.mockReturnValue(Date.parse("2026-12-06T12:00:31Z"));
+    jest.setSystemTime(Date.parse("2026-12-06T12:00:31Z"));
     focusManager.setFocused(false);
     focusManager.setFocused(true);
     await settle();
     expect(reads()).toEqual([2, 2, 2]);
 
-    now.mockReturnValue(Date.parse("2026-12-06T12:00:40Z"));
+    jest.setSystemTime(Date.parse("2026-12-06T12:00:40Z"));
     refreshQueries(client);
     await settle();
     expect(reads()).toEqual([3, 3, 3]);
@@ -267,7 +268,7 @@ test("a focus after 30 s and the feed's start after a gap read the count reads a
     focusManager.setFocused(undefined);
     client.unmount();
     client.clear();
-    now.mockRestore();
+    realClock();
     waiting.mockRestore();
     project.mockRestore();
     sessions.mockRestore();

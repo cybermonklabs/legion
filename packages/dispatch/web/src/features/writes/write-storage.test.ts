@@ -299,6 +299,7 @@ test("unknown outcome: a write a reload interrupted after its PUT went out may h
 // A write a reload interrupted after its request went out, read back once Dispatch has forgotten
 // its key, keeps today's words: a Retry of it is a new write.
 test("unknown outcome: a write a reload interrupted after its request went out comes back expired once its key is spent", () => {
+  jest.useFakeTimers();
   const spent = PRESSED_AT + IDEMPOTENCY_KEY_TTL_MS;
   const refusal = refusalFrom(keptRefusal(new SendInterruptedError()), KEY, "POST", spent);
   expect(refusal).toBeInstanceOf(SendExpiredError);
