@@ -982,6 +982,7 @@ A completed line also has `age_after`, the actual catalog `relfrozenxid`, `cutof
 A successful unchanged freeze under an old snapshot can omit that report.
 The actual catalog value is still read and logged.
 The notice handler matches the exact heap, never its separate TOAST summary.
+When the server's shutdown cuts a pass short, each remaining qualifying heap still gets its line, with `outcome=error` and the shutdown's `context canceled`, and the inventory below still follows them.
 
 The first successfully read pass also logs one INFO `dispatch: HNSW freeze inventory` after its table attempts.
 It includes `threshold` and `tables`.

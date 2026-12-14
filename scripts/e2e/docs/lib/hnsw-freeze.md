@@ -15,7 +15,7 @@ On plain PostgreSQL, creating `pg_textsearch` requires a superuser; an installed
 These are scratch-server prerequisites; do not change production flags or restart a production server for the proof.
 
 The helper builds `cmd/dispatch` and `cmd/dispatch-freeze-test` from the checkout and records the checkout commit and each binary's SHA-256.
-Scenario mode uses `dispatch-freeze-test --mode mutants` to write checked source overlays outside the checkout, then builds the five wrong server binaries.
+Scenario mode uses `dispatch-freeze-test --mode mutants` to write checked source overlays outside the checkout, then builds the six wrong server binaries.
 Seed mode archives the recorded main commit into its own scratch directory and builds that server, then builds the checkout's unmodified `cmd/dispatch-seed`.
 Only seed mode stamps its two server builds with production's `-ldflags "-X main.buildCommit=<full-source-SHA>"` syntax.
 The head stamp is the recorded `git rev-parse HEAD` value, shared by the exact same warm, high-control and low binary.
@@ -129,7 +129,7 @@ An unfinished stage's begin line and latest labelled records identify where exec
 
 ## Wrong-build overlays
 
-The proof command's `mutants` mode writes five explicit wrong versions of `hnswfreeze/freeze.go` and their Go overlay maps.
+The proof command's `mutants` mode writes six explicit wrong versions of `hnswfreeze/freeze.go` and their Go overlay maps.
 It requires only `--root` and `--output`: it needs no database, `DATABASE_URL` or `--binary`.
 
 ```bash
@@ -144,6 +144,8 @@ The output parent may exist, but each named per-mutant directory must be new; an
 Each overlay has absolute source and replacement paths in its `Replace` map.
 
 - `index-cleanup-on` changes only the VACUUM's `INDEX_CLEANUP OFF` to `ON`; case a must reject the reported index scan.
+
+- `no-freeze` drops `FREEZE` from the VACUUM; case a must reject a catalog `relfrozenxid` that stays short of the removable cutoff, in a run with no checkpoint between the tables' creation and the pass.
 
 - `no-lock-timeout` sets that statement's lock timeout to zero; case d must reject a wait beyond 30 seconds.
 

@@ -803,7 +803,7 @@
     },
     {
       "script": "hnsw-freeze-scenarios.sh",
-      "needs": "a builds Job with go, git, tar, jq, python3 and libpq, disk-backed TMPDIR and PostgreSQL storage, and DATABASE_URL naming a loopback PostgreSQL 18 with pgvector and preloaded pg_textsearch (pg_textsearch.compress_segments=off for pg_textsearch 1.5.1). Its login must create databases and any required extensions not inherited from the template. Supply the recorded full 40-hex main --base-commit and an empty absolute --output directory. Use the scratch-server freeze settings and connection capacity in scripts/e2e/docs/hnsw-freeze-scenarios.md; never run it in an issue pod or on a GitHub-hosted runner"
+      "needs": "a builds Job with go, git, tar, jq, python3 and libpq, disk-backed TMPDIR and PostgreSQL storage, and DATABASE_URL naming a loopback PostgreSQL 18 with pgvector and preloaded pg_textsearch (pg_textsearch.compress_segments=off for pg_textsearch 1.5.1). Its login must create databases and any required extensions not inherited from the template, and run CHECKPOINT. Supply the recorded full 40-hex main --base-commit and an empty absolute --output directory. Use the scratch-server freeze settings and connection capacity in scripts/e2e/docs/hnsw-freeze-scenarios.md; never run it in an issue pod or on a GitHub-hosted runner"
     },
     {
       "script": "hnsw-freeze-seed.sh",

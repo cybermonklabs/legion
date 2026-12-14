@@ -112,9 +112,9 @@ func (w *Worker) Pass(ctx context.Context) {
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), connectionTimeout)
 		defer cancel()
-		// Never send an unlock after cancellation or an error: a backend still doing work
-		// must retain its lock until it exits. Closing is sufficient, with no cancellation
-		// of this or any other backend and no explicit transaction holding a snapshot.
+		// Never send an unlock after cancellation or an error. A cancelled statement makes pgx
+		// send a CancelRequest for this backend, but a VACUUM that took its lock before that
+		// cancel arrived goes on working, and it must keep the work lock until its backend exits.
 		if ordinary && ctx.Err() == nil {
 			var unlocked bool
 			if err := conn.QueryRow(cleanup, `select pg_advisory_unlock($1, 0)`, WorkNamespace).Scan(&unlocked); err != nil {
@@ -168,9 +168,6 @@ func (w *Worker) Pass(ctx context.Context) {
 	}
 	ordinary = true
 	for _, t := range tables {
-		if ctx.Err() != nil {
-			return
-		}
 		if t.Age <= threshold {
 			continue
 		}
@@ -188,10 +185,7 @@ func (w *Worker) Pass(ctx context.Context) {
 			w.log().Warn("dispatch: HNSW freeze", append(fields, "outcome", outcome, "error", err)...)
 			// Server refusals leave this session usable. If it was lost, each later
 			// candidate still gets its connection error rather than disappearing from
-			// the pass's account. Cancellation alone stops the pass early.
-			if ctx.Err() != nil {
-				return
-			}
+			// the pass's account, and after cancellation each gets the context's error.
 			continue
 		}
 		heap, err := parseReport(report)
@@ -226,6 +220,11 @@ type frozen struct {
 // vacuum scopes both session settings to the one VACUUM, outside an explicit transaction.
 // Catalog reads before and after it keep the connection's original timeouts.
 func vacuum(ctx context.Context, conn *pgx.Conn, t table) (result frozen, err error) {
+	// After a shutdown cut an earlier VACUUM short, pgx has closed the connection. A table
+	// reached after that reports the shutdown's own error rather than the closed connection's.
+	if err = ctx.Err(); err != nil {
+		return
+	}
 	var lock, statement string
 	if err = conn.QueryRow(ctx, `select current_setting('lock_timeout'), current_setting('statement_timeout')`).Scan(&lock, &statement); err != nil {
 		return

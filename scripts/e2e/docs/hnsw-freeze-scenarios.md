@@ -1,6 +1,6 @@
 # hnsw-freeze-scenarios.sh
 
-This is `cf-scenarios`: seven cases against real `envoy-dispatch` processes and five wrong builds that must fail their assigned behavioral checks.
+This is `cf-scenarios`: seven cases against real `envoy-dispatch` processes and six wrong builds that must fail their assigned behavioral checks.
 Run it only in a builds Job, never in an issue pod.
 
 ```bash
@@ -12,7 +12,7 @@ DATABASE_URL="$DISPATCH_TEST_DATABASE_URL" \
 The scratch server must be PostgreSQL 18 with the pgvector and pg_textsearch extension files installed.
 Start that server with `pg_textsearch` in `shared_preload_libraries`.
 Set `pg_textsearch.compress_segments=off` in that scratch server's startup command for pg_textsearch 1.5.1.
-The login must be able to create databases and any required extensions not inherited from their template.
+The login must be able to create databases and any required extensions not inherited from their template, and to run `CHECKPOINT` (superuser, or a member of `pg_checkpoint`).
 On plain PostgreSQL, creating `pg_textsearch` requires a superuser; an installed extension inherited from the template needs no extension-creation privilege.
 These are scratch-server prerequisites; do not change production flags or restart a production server for the proof.
 The existing libpq guard requires `DATABASE_URL` to name exactly `127.0.0.1`, `localhost` or `::1` and refuses other inputs before any directory creation or build.
@@ -29,7 +29,8 @@ Case e then holds one repeatable-read snapshot across both freeze passes.
 
 The cases check:
 
-- a: two HNSW heaps with dead versions, including two indexes on one heap, freeze with zero index scans; a heap without HNSW does not change.
+- a: two HNSW heaps with dead versions, including two indexes on one heap, freeze with zero index scans, and each heap's catalog `relfrozenxid` equals the removable cutoff its run line names; a heap without HNSW does not change.
+  The case takes a checkpoint before it creates its tables and refuses a run in which another checkpoint is performed before the pass (predicate `checkpoint`): PostgreSQL also freezes a page without `FREEZE` when the vacuum writes its first full-page image after a checkpoint, so only then does the no-`FREEZE` wrong build fail.
 
 - b: a heap created after the first completed pass is discovered by a later pass.
 
@@ -51,10 +52,11 @@ The native package legs skip all seven tests even on pull requests, where `envoy
 This placement keeps other package binaries sharing the service from changing PostgreSQL's server-wide XID counter or snapshot horizon during the freeze fixtures.
 Case f remains in the regular `dispatch_test` target.
 
-The [shared build helper](lib/hnsw-freeze.md) builds head, asks the proof command to write the [wrong-build overlays](lib/hnsw-freeze.md#wrong-build-overlays), and builds their five server binaries.
-A control counts only when its process exits 1 and its durable verdict names the expected failed predicate: `index_scans`, `lock_timeout`, `rediscovery`, `threshold` or `cutoff`.
-Case e must also reject the deliberately wrong expectation that the frozen xid equals the current transaction ID while the old snapshot remains open.
-Its JSON records the measured SQL comparison as `current_xid_equals_relfrozenxid`, and the wrapper requires that value to be `false`.
+The [shared build helper](lib/hnsw-freeze.md) builds head, asks the proof command to write the [wrong-build overlays](lib/hnsw-freeze.md#wrong-build-overlays), and builds their six server binaries.
+A control counts only when its process exits 1 and its durable verdict names the expected failed predicate: `index_scans`, `frozen_to_cutoff`, `lock_timeout`, `rediscovery`, `threshold` or `cutoff`.
+Case e must also reject the deliberately wrong expectation that the frozen xid reaches a transaction ID that committed after the old snapshot was taken and before the pass.
+A run without the snapshot's hold would reach it, so the comparison can fail.
+Its JSON records the measured comparison as `relfrozenxid_reaches_aged_xid`, beside that transaction ID as `aged_xid`, and the wrapper requires the comparison to be `false`.
 A build, migration, boot or fixture failure is not a rejected mutant.
 
 `--output` retains build logs, source and binary identities, each server's full log, each case's SQL-derived results, the exact mutant source and overlay, and per-case `verdict.json` files.

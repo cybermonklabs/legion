@@ -134,7 +134,7 @@ build() {
 
 # Seed mode stamps its server builds as the image build does (packages/envoy/docker/Dockerfile),
 # so every process of one binary names one build to the Legion facts consumer. Scenario mode's
-# builds, the five wrong builds among them, stay unstamped.
+# builds, the six wrong builds among them, stay unstamped.
 if [ "$mode" = seed ]; then
   build dispatch-head "$root" ./cmd/dispatch -ldflags "-X main.buildCommit=$head"
 else
@@ -174,15 +174,16 @@ case "$mode" in
       return "$stored"
     }
     control index-cleanup-on a index_scans
+    control no-freeze a frozen_to_cutoff
     control no-lock-timeout d lock_timeout
     control cached-catalog b rediscovery
     control server-limit a threshold
     control omitted-cutoff e cutoff
-    jq -e '.current_xid_equals_relfrozenxid == false' "$output/head/e/e.json" > /dev/null
+    jq -e '.relfrozenxid_reaches_aged_xid == false' "$output/head/e/e.json" > /dev/null
     for scenario in a b c d e f g; do
       jq -e '.pass == true' "$output/head/$scenario/verdict.json" > /dev/null
     done
-    printf '{"check":"cf-scenarios","pass":true,"cases":7,"wrong_builds_rejected":5}\n' > "$output/verdict.json"
+    printf '{"check":"cf-scenarios","pass":true,"cases":7,"wrong_builds_rejected":6}\n' > "$output/verdict.json"
     ;;
   seed)
     # A baseline is a real recorded tree, never a switch that disables the feature in head.

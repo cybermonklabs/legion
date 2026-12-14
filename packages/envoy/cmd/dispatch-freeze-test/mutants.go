@@ -14,7 +14,7 @@ type mutantIdentity struct {
 	Overlay      string `json:"overlay"`
 }
 
-// writeMutants writes the five specified wrong builds outside the checkout. Every source
+// writeMutants writes the six specified wrong builds outside the checkout. Every source
 // substitution is checked before the first mutant directory is created, and an existing
 // per-mutant directory is refused rather than overwritten.
 func writeMutants(root, output string) error {
@@ -45,9 +45,10 @@ func writeMutants(root, output string) error {
 	}
 
 	type wrongBuild struct{ name, source string }
-	mutants := make([]wrongBuild, 0, 5)
+	mutants := make([]wrongBuild, 0, 6)
 	for _, change := range []struct{ name, old, new string }{
 		{"index-cleanup-on", "VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE)", "VACUUM (FREEZE, INDEX_CLEANUP ON, VERBOSE)"},
+		{"no-freeze", "VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE)", "VACUUM (INDEX_CLEANUP OFF, VERBOSE)"},
 		{"no-lock-timeout", "set_config('lock_timeout', '30s', false)", "set_config('lock_timeout', '0', false)"},
 		{"server-limit", "current_setting('autovacuum_freeze_max_age')::bigint - $1", "current_setting('autovacuum_freeze_max_age')::bigint - ($1 * 0)"},
 		{"omitted-cutoff", `"cutoff", heap.cutoff, "cutoff_age", heap.cutoffAge,`, ""},

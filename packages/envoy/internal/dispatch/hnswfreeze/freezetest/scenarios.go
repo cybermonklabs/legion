@@ -213,6 +213,17 @@ func (h Harness) xid(ctx context.Context, name string) (string, error) {
 	return value, err
 }
 
+// checkpoint performs a checkpoint, which needs superuser or pg_checkpoint, and returns the
+// count of checkpoints performed so far.
+func (h Harness) checkpoint(ctx context.Context) (int64, error) {
+	if err := h.exec(ctx, `checkpoint`); err != nil {
+		return 0, err
+	}
+	var done int64
+	err := h.DB.Pool.QueryRow(ctx, `select num_done from pg_stat_checkpointer`).Scan(&done)
+	return done, err
+}
+
 func (h Harness) completed(ctx context.Context, line, name string, requireNew bool) error {
 	if field(line, "index_scans") != "0" {
 		return failed("index_scans", "%s", line)
@@ -236,6 +247,9 @@ func (h Harness) completed(ctx context.Context, line, name string, requireNew bo
 	if actual != field(line, "relfrozenxid") {
 		return failed("relfrozenxid", "catalog %s != log: %s", actual, line)
 	}
+	if actual != field(line, "cutoff") {
+		return failed("frozen_to_cutoff", "catalog relfrozenxid %s did not reach the removable cutoff: %s", actual, line)
+	}
 	reported := field(line, "reported_new_relfrozenxid")
 	if (requireNew && reported == "") || (reported != "" && actual != reported) {
 		return failed("relfrozenxid", "catalog %s != reported new: %s", actual, line)
@@ -257,6 +271,16 @@ func (h Harness) Scenario(ctx context.Context, which string) (err error) {
 	}
 	if which == "f" {
 		return h.empty(ctx)
+	}
+	var checkpointsBefore int64
+	if which == "a" {
+		// PostgreSQL freezes a page even without FREEZE when the vacuum writes its first full-page
+		// image after a checkpoint (pruneheap.c). The no-FREEZE wrong build therefore fails (a) only
+		// when no checkpoint runs between the tables' creation and the pass: this case takes one now,
+		// which restarts the timed schedule, and refuses a run in which another one is performed.
+		if checkpointsBefore, err = h.checkpoint(ctx); err != nil {
+			return err
+		}
 	}
 	if err = h.makeTable(ctx, "first", true, 100); err != nil {
 		return err
@@ -300,6 +324,18 @@ func (h Harness) Scenario(ctx context.Context, which string) (err error) {
 	// The first barrier is bounded for the deliberate no-vacuum wrong-threshold build too.
 	if err = h.inventory(ctx, p); err != nil {
 		return err
+	}
+	if which == "a" {
+		var checkpointsAfter int64
+		if err = h.DB.Pool.QueryRow(ctx, `select num_done from pg_stat_checkpointer`).Scan(&checkpointsAfter); err != nil {
+			return err
+		}
+		if err = h.record("a-checkpoints", map[string]any{"before": checkpointsBefore, "after": checkpointsAfter}); err != nil {
+			return err
+		}
+		if checkpointsAfter != checkpointsBefore {
+			return failed("checkpoint", "%d checkpoints ran between the tables' creation and the pass", checkpointsAfter-checkpointsBefore)
+		}
 	}
 	for _, name := range []string{"freeze_proof.first", "freeze_proof.second"} {
 		if which != "a" && name == "freeze_proof.second" {
@@ -376,6 +412,12 @@ func (h Harness) snapshot(ctx context.Context, threshold int64) (err error) {
 	if err = h.age(ctx, threshold+1000); err != nil {
 		return err
 	}
+	// This transaction commits after the snapshot and before the pass. Without the open
+	// transaction's hold, the run's cutoff would pass it; a frozen xid that reaches it shows no hold.
+	var aged string
+	if err = h.DB.Pool.QueryRow(ctx, `select (pg_current_xact_id()::text::bigint % 4294967296)::text`).Scan(&aged); err != nil {
+		return err
+	}
 	p, err := h.start("e", h.Threshold, time.Second)
 	if err != nil {
 		return err
@@ -391,16 +433,16 @@ func (h Harness) snapshot(ctx context.Context, threshold int64) (err error) {
 	if err = h.completed(ctx, line, "freeze_proof.first", true); err != nil {
 		return err
 	}
-	var bounded, actualBounded, wrongCurrent bool
-	err = h.DB.Pool.QueryRow(ctx, `select age($1::xid)>=age($2::xid), age($3::xid)>=age($1::xid), $3::xid::text=(pg_current_xact_id()::text::bigint % 4294967296)::text`, field(line, "cutoff"), xmin, field(line, "relfrozenxid")).Scan(&bounded, &actualBounded, &wrongCurrent)
+	var bounded, actualBounded, reachesAged bool
+	err = h.DB.Pool.QueryRow(ctx, `select age($1::xid)>=age($2::xid), age($3::xid)>=age($1::xid), age($3::xid)<=age($4::xid)`, field(line, "cutoff"), xmin, field(line, "relfrozenxid"), aged).Scan(&bounded, &actualBounded, &reachesAged)
 	if err != nil {
 		return err
 	}
 	if !bounded || !actualBounded {
 		return failed("snapshot", "xmin=%s; %s", xmin, line)
 	}
-	if wrongCurrent {
-		return failed("current_xid_control", "old snapshot did not reject current xid: %s", line)
+	if reachesAged {
+		return failed("aged_xid_control", "the old snapshot did not hold relfrozenxid below transaction %s, which committed after it: %s", aged, line)
 	}
 	// The next real pass under the same snapshot completes without a fabricated new-xid line.
 	mark := len(p.Logs())
@@ -414,7 +456,7 @@ func (h Harness) snapshot(ctx context.Context, threshold int64) (err error) {
 	if field(second, "relfrozenxid") != field(line, "relfrozenxid") {
 		return failed("unchanged", "%s\n%s", line, second)
 	}
-	return h.record("e", map[string]any{"xmin": xmin, "first": line, "second": second, "current_xid_equals_relfrozenxid": wrongCurrent})
+	return h.record("e", map[string]any{"xmin": xmin, "aged_xid": aged, "first": line, "second": second, "relfrozenxid_reaches_aged_xid": reachesAged})
 }
 
 func (h Harness) autovacuum(ctx context.Context, which string, threshold int64) (err error) {
