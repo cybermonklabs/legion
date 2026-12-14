@@ -107,7 +107,8 @@ jobs:
   # capture of the current population: run 49199429149 (job 151353237415) recorded all 225
   # rows in 2,690 s with two workers and the serial layout cap. The step's budget is
   # ceil(2,690 x 1.15 / 60) = 52 minutes; the job's is 52 + the 4-minute Chromium install +
-  # the 250 s its unbudgeted steps took, rounded up: 61 minutes.
+  # the 250 s its unbudgeted steps took, rounded up: 61 minutes. That job ran 2,953 s, billed as
+  # 50 minutes at GitHub's $0.006 a minute: $0.30 a run, $0.60 a day for the two scheduled starts.
   re-record:
     runs-on: ubuntu-24.04
     timeout-minutes: 61
