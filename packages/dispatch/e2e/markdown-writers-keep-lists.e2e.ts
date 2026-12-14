@@ -1,4 +1,13 @@
-/** Go renders the spec's room tree; descriptions save getMarkdown, so both write paths need edits.
+/** A list, a quote, a paragraph or a task edited in the Proof editor keeps its shape through a
+ *  save and a reload, in the Markdown each writer stores: Go's renderer for an issue's spec, and
+ *  the editor's own `getMarkdown` for a priority's description. That Markdown holds no thematic
+ *  break, no code block the editor's tree does not hold and no backslash that ends a paragraph, it
+ *  keeps a hard break that only a space follows, that space and a bold mark on it, a task whose
+ *  words are a space alone, with its box and the code block or sublist under it, and a task whose
+ *  words are deleted before a paragraph, with its box, its empty first paragraph and that
+ *  paragraph, and the headless engine and Go each read it back as the tree the editor showed,
+ *  each list item at its depth. Where the edit leaves a text of spaces alone, `getMarkdown` writes
+ *  what the headless engine writes of the editor's tree.
  *  @stack real an issue's live spec, which Go's renderer stores, and a priority's description,
  *  which stores what the editor writes, against a local Dispatch and PostgreSQL */
 import { execFileSync } from "node:child_process";
@@ -72,8 +81,9 @@ interface Run {
   /** A selector for what the edit draws that no reading of Markdown holds, where there is such a
    *  thing: one element in the editor matches it once the edit is made, and none before. */
   readonly editDraws?: string;
+  /** What the editor shows once the edit is made: what every reload and every reading of the
+   *  stored Markdown must show too. */
   readonly edited: Shown;
-  // Markdown drops an emptied task's box, but a spec reload binds the room's unchanged task tree.
   readonly readBack?: Shown;
   readonly reloadedRoom?: Shown;
   /** The types of the edited document's top-level blocks, as the headless engine reads them. */
@@ -94,6 +104,40 @@ const PLAIN = {
   tasks: [],
 } as const;
 
+function deletingTaskWords(checked: boolean): Run {
+  const task: Shown = {
+    ...PLAIN,
+    items: [["", null, 1]],
+    paragraphs: ["", "After"],
+    tasks: [["", checked]],
+  };
+  return {
+    property: `Deleting the words of ${checked ? "a checked" : "an unchecked"} task before a paragraph keeps its box, its empty first paragraph and After, in the stored Markdown and in getMarkdown's, and each reload shows them`,
+    seed: checked ? "task-words-then-a-paragraph-checked" : "task-words-then-a-paragraph",
+    anchor: "After",
+    seeded: {
+      ...PLAIN,
+      items: [["Gone", null, 1]],
+      paragraphs: ["Gone", "After"],
+      tasks: [["Gone", checked]],
+    },
+    caret: {
+      edge: "before",
+      quote: "Gone",
+      // Task paragraphs are inline, so Shift+End would also select After on the same visual line.
+      move: ["Shift+ArrowRight", "Shift+ArrowRight", "Shift+ArrowRight", "Shift+ArrowRight"],
+      at: ["Gone", 0],
+      focus: ["Gone", 4],
+    },
+    steps: [{ keys: (page) => page.keyboard.press("Backspace"), lands: null }],
+    rewrites: true,
+    edited: task,
+    readBack: task,
+    reloadedRoom: task,
+    blocks: ["bullet_list"],
+  };
+}
+
 // One run for each list, quote, paragraph or task shape whose stored Markdown can read back as
 // another document: list markers alone on a line, which can read as a rule; words and a hard break
 // typed into an empty outer item in a quote; an empty sub-item under the item Enter splits off; a
@@ -103,7 +147,8 @@ const PLAIN = {
 // delimiters around a space written as it is would read as a rule; and a task whose words are a
 // space alone, which, written as it is, would read back with no box and with the code block or
 // sublist under it out of the item; and a task whose words are deleted before a paragraph, whose
-// empty first paragraph, written as nothing, reads back lost, leaving the item only `After`.
+// empty first paragraph, written as nothing, would read back lost with its box, leaving a plain
+// item that holds only `After`.
 // Each item is held at its depth, so an empty item that moves a level up or down under an empty
 // parent fails the row. The four runs of a space (`spacesAlone`) also hold getMarkdown's writing
 // to the headless engine's writing of the same tree.
@@ -345,44 +390,8 @@ const RUNS: readonly Run[] = [
     },
     blocks: ["bullet_list"],
   },
-  {
-    property:
-      "Deleting a task's words before a paragraph keeps the item's empty first paragraph and After, in the stored Markdown and in getMarkdown's, and each reload shows both",
-    seed: "task-words-then-a-paragraph",
-    anchor: "After",
-    seeded: {
-      ...PLAIN,
-      items: [["Gone", null, 1]],
-      paragraphs: ["Gone", "After"],
-      tasks: [["Gone", false]],
-    },
-    caret: {
-      edge: "before",
-      quote: "Gone",
-      // Task paragraphs are inline, so Shift+End would also select After on the same visual line.
-      move: ["Shift+ArrowRight", "Shift+ArrowRight", "Shift+ArrowRight", "Shift+ArrowRight"],
-      at: ["Gone", 0],
-      focus: ["Gone", 4],
-    },
-    steps: [{ keys: (page) => page.keyboard.press("Backspace"), lands: null }],
-    rewrites: true,
-    edited: {
-      ...PLAIN,
-      items: [["", null, 1]],
-      paragraphs: ["", "After"],
-      tasks: [["", false]],
-    },
-    // The writers write no box for an item whose first paragraph is empty, so the Markdown reads
-    // back as a plain item, while the room keeps the task the editor held.
-    readBack: { ...PLAIN, items: [["", null, 1]], paragraphs: ["", "After"] },
-    reloadedRoom: {
-      ...PLAIN,
-      items: [["", null, 1]],
-      paragraphs: ["", "After"],
-      tasks: [["", false]],
-    },
-    blocks: ["bullet_list"],
-  },
+  deletingTaskWords(false),
+  deletingTaskWords(true),
 ];
 
 /** The lines of each paragraph of `paragraphs` whose words go on past a hard break, as
@@ -616,6 +625,9 @@ async function expectTheEdit(
   }
 }
 
+/** Makes `run`'s edit in an issue's spec, which the server stores step by step as Go renders it,
+ *  reloads the page, and answers the stored Markdown once the reload shows what the editor showed
+ *  before the reload. */
 async function editTheSpec(page: Page, run: Run, testInfo: TestInfo): Promise<string> {
   const issue = await createIssue({
     project: "CORE",
@@ -657,6 +669,12 @@ async function editTheSpec(page: Page, run: Run, testInfo: TestInfo): Promise<st
   return (await getArtifactText(issue.primary_artifact_id)).markdown;
 }
 
+/** Makes `run`'s edit in a priority's description and leaves the editor, which then writes the
+ *  Markdown its `getMarkdown` gives where the edit changed it, reloads the page, and answers that
+ *  Markdown, the write's own body, once the reload shows what the editor showed before the write
+ *  and the server holds it. An edit that changes no Markdown leaves the editor nothing to write,
+ *  and it answers the description the server holds. For a run of spaces alone (`spacesAlone`),
+ *  it also asserts that the write is what the headless engine writes of the editor's tree. */
 async function editTheDescription(page: Page, run: Run, testInfo: TestInfo): Promise<string> {
   const priority = await createPriority({
     description: fixture(run.seed).markdown,
@@ -732,6 +750,9 @@ function expectNoFlaw(markdown: string, what: string): void {
     .not.toMatch(BACKSLASH_ENDING_A_PARAGRAPH);
 }
 
+/** Asserts each reader reads `markdown`, which a writer stored for `run`'s edit, as the editor
+ *  showed the edit: the headless engine, and Go, whose reading the editor draws when it opens a
+ *  new issue holding `markdown`. */
 async function expectReadings(page: Page, run: Run, what: string, markdown: string): Promise<void> {
   expectNoFlaw(markdown, what);
   const { blocks, ...engine } = engineTree(markdown);

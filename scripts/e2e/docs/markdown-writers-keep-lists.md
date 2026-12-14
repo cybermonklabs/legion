@@ -6,21 +6,21 @@ The default spec is `packages/dispatch/e2e/markdown-writers-keep-lists.e2e.ts`.
 The existing projects select Firefox and WebKit rows by the spec's `@firefox` and `@webkit` tags.
 The driver does not add tags, change assertions or broaden those projects' selection.
 
-The deletion row starts from the corpus fixture `task-words-then-a-paragraph`: an unchecked task holding `Gone`, then a second paragraph holding `After`.
-It selects `Gone` with four Shift+ArrowRight presses and deletes it with Backspace on both surfaces.
+Two deletion rows start from the corpus fixtures `task-words-then-a-paragraph` and `task-words-then-a-paragraph-checked`.
+Each seed holds a task with `Gone`, unchecked in the first and checked in the second, then a second paragraph holding `After`.
+Each row selects `Gone` with four Shift+ArrowRight presses and deletes it with Backspace on both surfaces.
 Task paragraphs share a visual line, so Shift+End would select `After` too.
-This row has no engine or `@pr` tag, so only Chromium selects it.
+These rows have no engine or `@pr` tag, so only Chromium selects them.
 
-Before the save, the editor keeps the task box, an empty first paragraph and `After`.
-The stored Markdown and both readers' readings must keep both paragraphs in a plain item.
-Go writes `- []()\n\n  After\n`; the editor's `getMarkdown` writes `* []()\n\n  After\n`.
-The description reload reads that Markdown and therefore shows the plain item.
-The spec reload instead loads the room's tree, which retains the unchecked task and both paragraphs.
-The row gives those states separate `edited`, `readBack` and `reloadedRoom` expectations.
-Other rows leave the two optional expectations unset and continue to use `edited` everywhere.
+Before the save, the editor keeps the task box as seeded, an empty first paragraph and `After`.
+The stored Markdown and both readers' readings must keep that same task.
+Go writes `- [ ] []()\n\n  After\n` or `- [x] []()\n\n  After\n`.
+The editor's `getMarkdown` writes the same form after `*`, such as `* [ ] []()\n\n  After\n`.
+The description reload reads that Markdown, and the spec reload loads the room's tree.
+Both must show the task with its seeded checked state, its empty first paragraph and `After`.
 
-At the deletion control `8d26bf9c73068d797d594ec9899c0e6901d83fb9`, the row waits for the edit without requiring the fixed Markdown's bytes.
-The description reload or the readers then fail because the old writers lose the empty first paragraph.
+The box control `6723d4fc90f2b30537a125fee53339c3fe3d553c` runs these deletion rows before the writers keep the box, and each must fail on the lost box.
+At the earlier deletion control `8d26bf9c73068d797d594ec9899c0e6901d83fb9`, the writers lose the empty first paragraph, so the unchanged deletion row failed at the description reload.
 The earlier control `497e31d84cba23496552152d7d30d45b53b01400` still runs every old row, including both task-typing rows in each of Chromium, Firefox and WebKit.
 
 ## Commands
