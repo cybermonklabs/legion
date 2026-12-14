@@ -381,16 +381,15 @@ func (p *deliveryRankProof) refusal() {
 	a.newWinner(n1, working.Key)
 }
 
-// The returned decision must survive a title-only event while its response is in flight.
+// The returned decision must survive a title-only event while its response is in flight: the
+// daemon takes it with no unread state and starts the issue it ranks first.
 // A second response is held so a retry cannot conceal a rejected first decision.
 func (p *deliveryRankProof) unrelatedDuringRead() {
 	a, _, proxy := p.unreadBoards(1)
 	a.boot()
 	holder := a.putWorkerHolder("Slot holder")
 	first, second := a.file("First waiting issue", 2, nil), a.file("Second waiting issue", 2, nil)
-	a.todo(first, second)
-	a.line(rankBoard, first, second)
-	held := p.holdAfterFree(a, proxy, holder, first.Key, second.Key)
+	held := p.holdForNewLine(a, proxy, holder, func() { a.todo(first, second) }, first.Key, second.Key)
 	retry := proxy.hold(p.t)
 	original := p.rankDecision(held.snapshot).ReadAt
 	changed := a.patch(first.Key, asPerson, map[string]any{"title": "First waiting issue renamed"})
@@ -398,20 +397,23 @@ func (p *deliveryRankProof) unrelatedDuringRead() {
 	held.openLive(p.t)
 	if !testwait.Holds(5*time.Second, 25*time.Millisecond, func() bool {
 		state := a.d.state()
-		return state.Admission.Rank != nil && state.Admission.Rank.ReadAt != nil &&
-			state.Admission.Rank.ReadAt.Equal(original) && slices.Contains(holders(state), first.Key)
+		return state.Admission.Rank != nil && state.Admission.Rank.Unread == nil &&
+			state.Admission.Rank.ReadAt != nil && state.Admission.Rank.ReadAt.Equal(original) &&
+			slices.Contains(holders(state), first.Key)
 	}) {
-		p.t.Fatal("unrelated invalidation assertion: the original answer did not admit the issue")
+		p.t.Fatalf("unrelated invalidation assertion: the original answer did not admit the issue: %s", rankStateText(a.d.state()))
 	}
 	retry.open()
 	a.newWinner(first)
 }
 
-// An old Dispatch event lacks a revision. It must fence the answer by the legacy sequence.
 // dispatchWithoutRankRevisions is a commit of main whose Dispatch writes no rank_revision:
 // legacyDuringRead's older Dispatch.
 const dispatchWithoutRankRevisions = "f7705423a455c87742034d80b5b62f0f02a56b96"
 
+// An old Dispatch event lacks a revision. It must fence the answer by the legacy sequence: the
+// daemon keeps that answer with the change as its unread reason, starts the issue it ranks, and
+// reads again.
 func (p *deliveryRankProof) legacyDuringRead() {
 	p.buildBaseAt(dispatchWithoutRankRevisions)
 	board := p.board()
@@ -421,8 +423,6 @@ func (p *deliveryRankProof) legacyDuringRead() {
 	a.boot()
 	holder := a.putWorkerHolder("Slot holder")
 	first := a.file("Waiting issue", 2, nil)
-	a.todo(first)
-	a.line(rankBoard, first)
 	// The old process starts before the answer is held, so its boot does not outlast the
 	// daemon's request deadline. It shares the first server's signing key, as a rollout does.
 	key, err := os.ReadFile(filepath.Join(board.server.home, ".local", "share", "dispatch", "signing-key"))
@@ -434,7 +434,7 @@ func (p *deliveryRankProof) legacyDuringRead() {
 	old.env = append(old.env, "DISPATCH_SIGNING_KEY="+strings.TrimSpace(string(key)))
 	old.start()
 	p.t.Cleanup(func() { old.stop() })
-	held := p.holdAfterFree(a, proxy, holder, first.Key)
+	held := p.holdForNewLine(a, proxy, holder, func() { a.todo(first) }, first.Key)
 	retry := proxy.hold(p.t)
 	currentURL := a.baseURL
 	a.baseURL = old.base
@@ -453,29 +453,28 @@ func (p *deliveryRankProof) legacyDuringRead() {
 		p.t.Fatalf("old Dispatch's event unexpectedly carries a rank revision: %s", payload)
 	}
 	held.openLive(p.t)
-	var next rankExchange
-	testwait.WithinPolling(p.t, 5*time.Second, 25*time.Millisecond, "the fenced answer to trigger a reread", func() bool {
-		select {
-		case next = <-retry.arrived:
-			return true
-		default:
-			if state := a.d.state(); slices.Contains(holders(state), first.Key) {
-				p.t.Fatalf("legacy invalidation assertion: stale answer started %s", first.Key)
-			}
-			return false
-		}
+	testwait.WithinPolling(p.t, 5*time.Second, 25*time.Millisecond, "the fenced answer to reach the rank state", func() bool {
+		state := a.d.state()
+		return state.Admission.Rank != nil && state.Admission.Rank.Unread != nil &&
+			strings.Contains(state.Admission.Rank.Unread.Reason, first.Key)
 	})
-	// A stale answer takes the slot before the daemon asks again, so the reread names its holder.
-	if state := a.d.state(); len(holders(state)) != 0 {
-		p.t.Fatalf("legacy invalidation assertion: stale answer started %v", holders(state))
+	fenced := a.wait("the fenced answer kept, its issue started and another read asked", func(s api.State) bool {
+		return slices.Equal(holders(s), []string{first.Key}) && s.Admission.Rank != nil && s.Admission.Rank.Unread != nil
+	})
+	p.note("the answer read before the old process's event is kept, unread %q, and started %s",
+		fenced.Admission.Rank.Unread.Reason, first.Key)
+	select {
+	case <-retry.arrived:
+	case <-time.After(testwait.Bounded(p.t, 5*time.Second, time.Second)):
+		p.t.Fatal("legacy invalidation assertion: the fenced answer asked for no further read")
 	}
-	retry.arrived <- next
-	p.snapshot(retry, first.Key)
 	retry.open()
 	a.newWinner(first)
 }
 
-// The priority source and the intermediate ancestor of a foreign lender are part of the read.
+// The priority source and the intermediate ancestor of a foreign lender are part of the read, so
+// the grandparent's priority fences the answer: the daemon keeps it with that change as its
+// unread reason, starts the issue it ranks first, and reads again for the new order.
 func (p *deliveryRankProof) ancestorDuringRead() {
 	board := p.board()
 	a, foreign := board.project("A", rankPriority, 1), board.project("Q", rankPriority, 1)
@@ -487,9 +486,7 @@ func (p *deliveryRankProof) ancestorDuringRead() {
 	grand := foreign.file("Priority grandparent", 3, nil)
 	parent := foreign.create(asSession, "Priority parent", map[string]any{"parent": grand.Key, "force": true})
 	foreign.create(asSession, "Priority lender", map[string]any{"parent": parent.Key, "blocked_by": []string{second.Key}, "force": true})
-	a.todo(first, second)
-	a.line(rankPriority, first, second)
-	held := p.holdAfterFree(a, proxy, holder, first.Key, second.Key)
+	held := p.holdForNewLine(a, proxy, holder, func() { a.todo(first, second) }, first.Key, second.Key)
 	retry := proxy.hold(p.t)
 	changed := foreign.patch(grand.Key, asPerson, map[string]any{"priority": 0})
 	var eventID string
@@ -529,32 +526,31 @@ func (p *deliveryRankProof) ancestorDuringRead() {
 		return err == nil && info.AckFloor.Stream >= streamSequence
 	})
 	held.openLive(p.t)
-	var next rankExchange
-	testwait.WithinPolling(p.t, 5*time.Second, 25*time.Millisecond, "the invalidated answer to trigger a reread", func() bool {
-		select {
-		case next = <-retry.arrived:
-			return true
-		default:
-			if state := a.d.state(); slices.Contains(holders(state), first.Key) {
-				p.t.Fatalf("grandparent invalidation assertion: stale answer started %s", first.Key)
-			}
-			return false
-		}
+	testwait.WithinPolling(p.t, 5*time.Second, 25*time.Millisecond, "the fenced answer to reach the rank state", func() bool {
+		state := a.d.state()
+		return state.Admission.Rank != nil && state.Admission.Rank.Unread != nil &&
+			strings.Contains(state.Admission.Rank.Unread.Reason, grand.Key)
 	})
-	for _, holder := range p.rankDecision(next).Holders {
-		if holder.Issue == first.Key {
-			p.t.Fatalf("grandparent invalidation assertion: stale answer started %s", first.Key)
-		}
-	}
-	retry.arrived <- next
-	p.snapshot(retry, second.Key, first.Key)
-	if state := a.d.state(); len(holders(state)) != 0 {
-		p.t.Fatalf("grandparent change failed to fence the answer: holders %v", holders(state))
+	fenced := a.wait("the fenced answer kept and its first issue started", func(s api.State) bool {
+		return slices.Equal(holders(s), []string{first.Key}) && s.Admission.Rank != nil && s.Admission.Rank.Unread != nil
+	})
+	p.note("the answer read before %s changed priority is kept, unread %q, and started %s",
+		grand.Key, fenced.Admission.Rank.Unread.Reason, first.Key)
+	select {
+	case <-retry.arrived:
+	case <-time.After(testwait.Bounded(p.t, 5*time.Second, time.Second)):
+		p.t.Fatal("grandparent invalidation assertion: the fenced answer asked for no further read")
 	}
 	retry.open()
+	// The reread ranks what still waits by the grandparent's new priority, and the slot the first
+	// issue holds goes to it next.
+	a.line(rankPriority, second)
+	a.free(first, "backlog")
 	a.newWinner(second)
 }
 
+// A board move while the answer is in flight fences it: the daemon keeps it with the move as its
+// unread reason, starts the issue it ranks first, and the reread ranks the line the move left.
 func (p *deliveryRankProof) moveDuringRead() {
 	a, b, proxy := p.unreadBoards(1)
 	a.boot()
@@ -563,15 +559,26 @@ func (p *deliveryRankProof) moveDuringRead() {
 	b.putHolder("Beta slot holder")
 	n1, n2 := a.file("Earlier board place", 2, nil), a.file("Later board place", 2, nil)
 	m := b.file("Beta line member", 2, nil)
-	a.todo(n1, n2)
 	b.todo(m)
-	a.line(rankBoard, n1, n2)
 	b.line(rankBoard, m)
-	held := p.holdAfterFree(a, proxy, holder, n1.Key, n2.Key)
+	held := p.holdForNewLine(a, proxy, holder, func() { a.todo(n1, n2) }, n1.Key, n2.Key)
+	retry := proxy.hold(p.t)
 	moved := a.before(n2.Key, n1.Key)
 	a.waitIssueApplied(moved)
 	held.open()
 	p.note("released the pre-move answer after Alpha recorded %s at sequence %d", n2.Key, moved.LastSeq)
+	fenced := a.wait("the pre-move answer kept and its first issue started", func(s api.State) bool {
+		return slices.Equal(holders(s), []string{n1.Key}) && s.Admission.Rank != nil && s.Admission.Rank.Unread != nil
+	})
+	p.note("the pre-move answer is kept, unread %q, and started %s", fenced.Admission.Rank.Unread.Reason, n1.Key)
+	select {
+	case <-retry.arrived:
+	case <-time.After(testwait.Bounded(p.t, 5*time.Second, time.Second)):
+		p.t.Fatal("move assertion: the fenced answer asked for no further read")
+	}
+	retry.open()
+	a.line(rankBoard, n2)
+	a.free(n1, "backlog")
 	a.newWinner(n2)
 }
 
@@ -594,6 +601,8 @@ func (r *rankProject) waitIssueAppliedWithin(issue scratchIssue, bound time.Dura
 	})
 }
 
+// Work that comes back while the answer is in flight is new to the line, so it waits for the
+// fresh read while the answer's first ranked issue takes the free slot.
 func (p *deliveryRankProof) returnDuringRead() {
 	a, b, proxy := p.unreadBoards(1)
 	returned := a.file("Returned work", 2, nil)
@@ -606,23 +615,38 @@ func (p *deliveryRankProof) returnDuringRead() {
 	m := b.file("Beta pending start", 2, nil)
 	a.before(n2.Key, returned.Key)
 	a.before(n1.Key, n2.Key)
-	a.todo(n1, n2)
 	b.todo(m)
-	a.line(rankBoard, n1, n2)
 	b.line(rankBoard, m)
-	held := p.holdAfterFree(a, proxy, holder, n1.Key, n2.Key)
+	held := p.holdForNewLine(a, proxy, holder, func() { a.todo(n1, n2) }, n1.Key, n2.Key)
+	retry := proxy.hold(p.t)
 	a.sendBack(returned)
 	held.open()
 	p.note("released the answer to the line without %s", returned.Key)
+	a.wait("the answer's first issue started while the returned work waits for the fresh read", func(s api.State) bool {
+		return slices.Equal(holders(s), []string{n1.Key}) && slices.Contains(s.Admission.Waiting, returned.Key)
+	})
+	select {
+	case <-retry.arrived:
+	case <-time.After(testwait.Bounded(p.t, 5*time.Second, time.Second)):
+		p.t.Fatal("return assertion: the line the return changed asked for no further read")
+	}
+	retry.open()
+	a.free(n1, "backlog")
 	a.returnedWinner(returned)
 }
 
-// holdAfterFree holds the answer requested by the pass that frees the slot, not an
-// earlier answer that the change of holders would make stale by itself.
-func (p *deliveryRankProof) holdAfterFree(a *rankProject, proxy *rankProxy, holder scratchIssue, order ...string) *rankGate {
+// holdForNewLine frees the holder's slot while the line is empty, then holds the answer to the
+// read that the issues joining the line ask for. The stored decision ranks none of them
+// (record.LineFacts.RankRanked), so none starts while that answer is held and the slot stands
+// free. The held answer lists no holder, so the freeing is no part of what makes it stale.
+func (p *deliveryRankProof) holdForNewLine(a *rankProject, proxy *rankProxy, holder scratchIssue, join func(), order ...string) *rankGate {
 	p.t.Helper()
-	held := proxy.hold(p.t)
 	a.free(holder, "backlog")
+	a.wait("the freed slot with an empty line", func(s api.State) bool {
+		return len(holders(s)) == 0 && len(s.Admission.Waiting) == 0 && s.Admission.Rank != nil && s.Admission.Rank.Unread == nil
+	})
+	held := proxy.hold(p.t)
+	join()
 	answer := p.rankDecision(p.snapshot(held, order...))
 	if len(answer.Holders) != 0 {
 		p.t.Fatalf("held answer lists holders %+v, want none after freeing %s", answer.Holders, holder.Key)
@@ -630,7 +654,17 @@ func (p *deliveryRankProof) holdAfterFree(a *rankProject, proxy *rankProxy, hold
 	if answer.Revisions == nil {
 		p.t.Fatal("held answer carries no rank revisions")
 	}
-	a.wait("slot free with the new answer held", func(s api.State) bool { return len(holders(s)) == 0 })
+	a.wait("the issues new to the line waiting for the held answer with the slot free", func(s api.State) bool {
+		if len(holders(s)) != 0 || s.Admission.Rank == nil || s.Admission.Rank.Unread == nil {
+			return false
+		}
+		for _, key := range order {
+			if !slices.Contains(s.Admission.Waiting, key) {
+				return false
+			}
+		}
+		return true
+	})
 	return held
 }
 
