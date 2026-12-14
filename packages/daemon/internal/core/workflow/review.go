@@ -58,8 +58,8 @@ type Push struct {
 	SHA    string
 }
 
-// Message is the payload of a post on the issue (To and Role ""), a role message to the claim To,
-// and the round cap's prompt to the claim To of an agent of Role.
+// Message is the payload of a post on the issue (To and Role "") and of a role message to the claim
+// To of an agent of Role.
 type Message struct {
 	To   string
 	Role string
