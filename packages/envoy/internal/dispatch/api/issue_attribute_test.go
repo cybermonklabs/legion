@@ -78,6 +78,11 @@ func TestAVersionsBlocksCarryTheIssueOfATaskBlock(t *testing.T) {
 	older, _ := versionBlocksProcess(t, database)
 	newer := dispatchRequest(t, older, http.MethodGet, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true", nil, "alice")
 	expectRefusal(t, "older reader", newer, http.StatusConflict, "DOC_NEWER_CONTENT")
+	// The refusal names the declared schema, not issue, so a plan without issue must still read:
+	// only issue lifts this document above the older build's schema.
+	if control := dispatchRequest(t, older, http.MethodGet, "/api/v1/artifacts/"+plain.ID+"/versions/1?blocks=true", nil, "alice"); control.Code != http.StatusOK {
+		t.Fatalf("older reader refused a plan without issue: %d %s", control.Code, control.Body.String())
+	}
 	requireCommittedFixture(t, versionBlocksFixtures, "plan-with-issue.json", read.Body.Bytes(), sameVersionRead)
 }
 
