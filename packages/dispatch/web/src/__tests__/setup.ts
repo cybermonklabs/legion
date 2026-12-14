@@ -17,6 +17,7 @@
 // - web/src/__tests__/ask-card.test.tsx
 // - web/src/__tests__/client.test.ts
 // - web/src/__tests__/event-feed-socket.test.tsx
+// - web/src/__tests__/first-screen-replaced-entries.test.tsx
 // - web/src/__tests__/product-period-inventory.test.ts
 // - web/src/__tests__/responsive-shell.test.tsx
 // - web/src/__tests__/search-tier-route.test.tsx
@@ -25,6 +26,8 @@
 // - web/src/api/corrected-post-families.test.ts
 // - web/src/api/corrected-post-messages.test.ts
 // - web/src/api/corrected-post-versions.test.ts
+// - web/src/api/inbox-counts-refresh.test.ts
+// - web/src/api/issue-map.test.ts
 // - web/src/api/issue-summary-refresh.test.ts
 // - web/src/api/live-socket.test.ts
 // - web/src/api/query-client.test.ts
@@ -40,12 +43,15 @@
 // - web/src/components/MultiSelect.test.tsx
 // - web/src/components/Pill.test.tsx
 // - web/src/components/SelectionBar.test.tsx
+// - web/src/components/TableShell.test.tsx
 // - web/src/components/focus-hand-off-inventory.test.tsx
 // - web/src/components/focus-place.test.ts
+// - web/src/components/scroll-box-names.test.tsx
 // - web/src/components/useScrollEnds.test.tsx
 // - web/src/draft-matrix.sign-in.test.tsx
 // - web/src/features/agent-view/AgentConversationPage.test.tsx
 // - web/src/features/agent-view/AgentThread.refs.test.tsx
+// - web/src/features/agent-view/MountedLiveViews.test.tsx
 // - web/src/features/agent-view/SessionSettings.test.tsx
 // - web/src/features/agent-view/live-views.test.ts
 // - web/src/features/agent-view/use-live-follow.test.tsx
@@ -66,6 +72,8 @@
 // - web/src/features/ask-body/AskHeader.test.tsx
 // - web/src/features/conversation/ConversationTab.test.tsx
 // - web/src/features/conversation/MentionComposer.test.tsx
+// - web/src/features/conversation/MentionField.test.tsx
+// - web/src/features/conversation/conversation-comments.test.ts
 // - web/src/features/conversation/delivery.test.ts
 // - web/src/features/conversation/draft-matrix.docked.test.tsx
 // - web/src/features/conversation/draft-matrix.edit.test.tsx
@@ -75,6 +83,7 @@
 // - web/src/features/conversation/draft-matrix.phone-thread.test.tsx
 // - web/src/features/conversation/held-sends.address.test.ts
 // - web/src/features/conversation/held-sends.test.ts
+// - web/src/features/conversation/near-cards.test.tsx
 // - web/src/features/credentials/CredentialRequestsSection.test.tsx
 // - web/src/features/credentials/MachineLoginPage.test.tsx
 // - web/src/features/credentials/MachineLoginsSection.test.tsx
@@ -86,6 +95,7 @@
 // - web/src/features/delivery/SessionGroupsEditor.test.tsx
 // - web/src/features/delivery/SourceFreshness.test.tsx
 // - web/src/features/doc/ApprovalChip.test.tsx
+// - web/src/features/doc/DocumentInsertions.test.tsx
 // - web/src/features/doc/DocumentRefPicker.test.tsx
 // - web/src/features/doc/ProofDocument.admission.test.tsx
 // - web/src/features/doc/ProofDocument.spec-marks.test.tsx
@@ -93,34 +103,43 @@
 // - web/src/features/doc/VersionView.test.tsx
 // - web/src/features/doc/connection.test.ts
 // - web/src/features/doc/document-references.test.tsx
-// - web/src/features/doc/pending-edits.test.ts
-// - web/src/features/doc/pending-sync.test.ts
 // - web/src/features/doc/pending-waiter.test.ts
 // - web/src/features/doc/refocus-when-settled.test.ts
 // - web/src/features/doc/scroll-block.test.ts
 // - web/src/features/document/DocumentPage.test.tsx
+// - web/src/features/inbox/ApprovalRequestReview.test.tsx
 // - web/src/features/inbox/AskCard.stopped-writes.test.tsx
 // - web/src/features/inbox/AskCard.test.tsx
 // - web/src/features/inbox/AskRecipients.stopped-writes.test.tsx
 // - web/src/features/inbox/AskRecipients.test.tsx
 // - web/src/features/inbox/AskThread.test.tsx
+// - web/src/features/inbox/BlockedOnYou.test.tsx
+// - web/src/features/inbox/ComposeDialog.test.tsx
 // - web/src/features/inbox/DeclineControl.test.tsx
+// - web/src/features/inbox/DefinePopover.test.tsx
 // - web/src/features/inbox/Inbox.no-broker.test.tsx
 // - web/src/features/inbox/Inbox.reading-view.test.tsx
 // - web/src/features/inbox/Inbox.test.tsx
 // - web/src/features/inbox/PaneDocument.test.tsx
 // - web/src/features/inbox/ReadingPane.test.tsx
 // - web/src/features/inbox/ThreadPane.test.tsx
+// - web/src/features/inbox/define-write.test.ts
 // - web/src/features/inbox/dismiss.test.tsx
 // - web/src/features/inbox/draft-matrix.message-box.test.tsx
 // - web/src/features/inbox/draft-matrix.thread-box.test.tsx
+// - web/src/features/inbox/inbox-counts.test.ts
+// - web/src/features/inbox/inbox-send-hold.test.tsx
 // - web/src/features/inbox/mark-all.test.tsx
 // - web/src/features/inbox/motion-hold.test.tsx
 // - web/src/features/inbox/pane-placement.test.ts
 // - web/src/features/inbox/read-state.test.tsx
+// - web/src/features/inbox/useAskAnswerForm.test.tsx
 // - web/src/features/inbox/useAskHandOn.test.tsx
 // - web/src/features/inbox/useAskSnooze.test.tsx
 // - web/src/features/inbox/useInboxThreadRows.test.tsx
+// - web/src/features/issue-map/IssueMap.test.tsx
+// - web/src/features/issue-page/ChoiceSwapRange.test.tsx
+// - web/src/features/issue-page/DecisionActions.test.tsx
 // - web/src/features/issue-page/HistoryHandoff.test.tsx
 // - web/src/features/issue-page/IssueClaimControl.test.tsx
 // - web/src/features/issue-page/IssueCollaboratorList.test.tsx
@@ -131,6 +150,7 @@
 // - web/src/features/issue-page/IssueReadMark.test.tsx
 // - web/src/features/issue-page/IssueTree.test.tsx
 // - web/src/features/issue-page/NodeRow.drawn.test.tsx
+// - web/src/features/issue-page/StagedDocument.test.tsx
 // - web/src/features/issue-page/clamp-measurer.test.tsx
 // - web/src/features/issue-page/details-focus-keeper.test.tsx
 // - web/src/features/issue-page/details-more.test.tsx
@@ -138,11 +158,13 @@
 // - web/src/features/issue-page/handoff-body-loader.test.ts
 // - web/src/features/issue-page/margin-reads.test.tsx
 // - web/src/features/issue-page/node-references/NodeReferences.test.tsx
+// - web/src/features/issue-page/one-line.test.ts
 // - web/src/features/issue-page/outline-reads.test.tsx
 // - web/src/features/issue-page/outline-writer.test.tsx
 // - web/src/features/issue-page/referenced-by-page.test.tsx
 // - web/src/features/issue-page/row-tab-stops.test.tsx
 // - web/src/features/issue-page/shared-writes.test.ts
+// - web/src/features/issue-page/slots/stage.test.tsx
 // - web/src/features/issue-page/spec-filter/SpecFilterBody.drawn.test.tsx
 // - web/src/features/issue-page/threads/ThreadRecord.test.tsx
 // - web/src/features/issue-page/threads/ThreadsView.live.test.tsx
@@ -151,6 +173,7 @@
 // - web/src/features/issue-page/useIssueTree.test.tsx
 // - web/src/features/issue-page/verification-filter/VerificationFilterBody.drawn.test.tsx
 // - web/src/features/issue/AssigneeControl.test.tsx
+// - web/src/features/issue/ChildrenTab.test.tsx
 // - web/src/features/issue/ClaimChip.test.tsx
 // - web/src/features/issue/CreateIssueDialog.test.tsx
 // - web/src/features/issue/DecisionsPanel.test.tsx
@@ -196,6 +219,7 @@
 // - web/src/features/refs/RefPreview.test.tsx
 // - web/src/features/refs/Timestamp.test.tsx
 // - web/src/features/refs/Unfurl.test.tsx
+// - web/src/features/refs/agent-registry.test.tsx
 // - web/src/features/refs/markdown-surfaces.test.tsx
 // - web/src/features/refs/mermaid-diagrams.test.tsx
 // - web/src/features/refs/question-map-load.test.tsx
@@ -215,10 +239,12 @@
 // - web/src/features/shell/keymap.test.ts
 // - web/src/features/shell/sign-in-channel.test.ts
 // - web/src/features/shell/useDwell.test.tsx
+// - web/src/features/shell/useQueriesOnScreen.test.ts
 // - web/src/features/steps/StepsTab.test.tsx
 // - web/src/features/steps/steps-refresh.test.tsx
 // - web/src/features/threads/thread-message-write.test.ts
 // - web/src/features/threads/useMarkThreadRead.test.tsx
+// - web/src/features/writes/KeptWrites.test.tsx
 // - web/src/features/writes/PendingWritesIndicator.test.tsx
 // - web/src/features/writes/kept-files.test.ts
 // - web/src/features/writes/keyed-write.test.ts
@@ -227,15 +253,21 @@
 // - web/src/features/writes/write-storage.test.ts
 // - web/src/features/writes/write-store.test.ts
 // - web/src/hooks/useSettled.test.ts
+// - web/src/lib/browser-timings.test.ts
+// - web/src/lib/first-screen-remounted.test.ts
+// - web/src/lib/first-screen-scrolled.test.ts
 // - web/src/lib/periods.test.ts
 // - web/src/lib/send-key.test.ts
+// - web/src/lib/timing-bound.test.ts
 // End clock-moving web unit test files.
 
 import { afterAll, afterEach, beforeEach, expect, jest } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { timeLeft } from "@legion/test-fixtures/wait";
 import { configure, getConfig } from "@testing-library/react";
-// happy-dom has no IndexedDB; the store of a document's unsent edits (`pending-edits.ts`) runs on
-// this in-memory one, which keeps IndexedDB's transaction ordering.
+// happy-dom has no IndexedDB; the store of a document's unsent edits (`@legion/proof-editor`'s
+// `pending-edits.ts`) runs on this in-memory one, which keeps IndexedDB's transaction ordering.
 import "fake-indexeddb/auto";
 import { notifyManager } from "@tanstack/react-query";
 import { resetPageGoing } from "../api/client";
@@ -251,9 +283,11 @@ import { resetPinState } from "../features/issue/pin-write";
 import { resetRowReferenceReadings } from "../features/issue-page/row-references";
 import { resetTimestampTick } from "../features/refs/Timestamp";
 import { resetOpenedHits } from "../features/search/opened-hits";
+import { resetQuotes } from "../features/threads/quote-reply";
 import { resetWriteStorage } from "../features/writes/write-storage";
 import { type Writes, watchWriteStores } from "../features/writes/write-store";
 import { holdPeriodsInertForTests, resetPeriodsForTests } from "../lib/periods";
+import { themeTokenDeclarations } from "../theme/built-css-tokens";
 import {
   failOnActMessages,
   installActMessageRecorder,
@@ -335,6 +369,27 @@ class WebSocketStub {
 
 globalThis.WebSocket = WebSocketStub as unknown as typeof WebSocket;
 
+// happy-dom loads no style sheet, so a script that reads a colour token's value off the root
+// element (`theme/color-tokens.ts`: a collaborator's presence colour, the delivery charts) would
+// read "" in every unit test. The tokens such a script reads are those of `styles.css`'s
+// `@theme static` block, so each of them is set on the root element's own style, with the light
+// scheme's value as that block declares it: read from the style sheet itself, so no test keeps a
+// copy of a value. They are set as this file loads, for what a test file's module scope reads,
+// and again before each row, since a row may set one of its own or remove one. Only a token
+// whose value differs is written: each write rewrites the root element's `style` attribute.
+const STATIC_COLOR_TOKENS: readonly (readonly [property: string, value: string])[] =
+  themeTokenDeclarations(readFileSync(join(import.meta.dir, "..", "styles.css"), "utf8"))
+    .filter(({ block }) => block === "@theme static")
+    .map(({ property, value }) => [property, value] as const);
+function setStaticColorTokens(): void {
+  const style = document.documentElement.style;
+  for (const [property, value] of STATIC_COLOR_TOKENS) {
+    if (style.getPropertyValue(property) !== value) style.setProperty(property, value);
+  }
+}
+setStaticColorTokens();
+beforeEach(setStaticColorTokens);
+
 // A failing assertion prints the values it compared, and happy-dom's DOM nodes print as their
 // whole object graph - megabytes for one element, which buries or replaces the failure. Nodes
 // print as their own markup instead. Bun asks a value for this only when a single-value matcher
@@ -413,6 +468,10 @@ afterEach(resetPeriodsForTests);
 // the page holds only while it is mounted - the reader's scroll and press - is let go by that part
 // as it unmounts, and needs nothing here.
 afterEach(resetWhereThePageLeftIt);
+// A quote no reply box has taken yet (`quote-reply.ts`) is kept by the name of the box's send,
+// which a thread's id names. Rows draw their threads under the same ids, so a quote one row handed
+// to a box that never mounted would land in the next row's box of that name.
+afterEach(resetQuotes);
 // Each text a row reads is kept in one module-level cache (`row-references.ts`), and so is the id of
 // each list of keys it was read against. A rerun of the file keeps both with the module: a row that
 // counts the readings it makes found its texts read by the run before and counted fewer reads than

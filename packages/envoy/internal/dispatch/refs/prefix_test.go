@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -172,7 +173,7 @@ func resolvedPrefix(t *testing.T, tx pgx.Tx, kind string, scope Scope, prefix st
 // no-match signal. Where ResolvePrefixes is the same function (bothResolve), it fails the test
 // unless ResolvePrefixes, asked the same id alone as the same reader, answers no entry for it in
 // either of its answers.
-func requireNoPrefixMatch(t *testing.T, q Queryer, kind string, scope Scope, prefix string, viewer Viewer) {
+func requireNoPrefixMatch(t *testing.T, q store.Queryer, kind string, scope Scope, prefix string, viewer Viewer) {
 	t.Helper()
 	candidate, err := ResolvePrefix(context.Background(), q, prefixReader, kind, scope, prefix, viewer)
 	if !errors.Is(err, pgx.ErrNoRows) {
@@ -190,7 +191,7 @@ func requireNoPrefixMatch(t *testing.T, q Queryer, kind string, scope Scope, pre
 // requireShortIDAmbiguous fails the test unless ResolvePrefixes, asked the id alone, marks it
 // ambiguous and names no item for it. Each test that asks ResolvePrefix for ErrPrefixAmbiguous
 // asks this of the same id, since both functions answer by one rule (choosePrefixCandidate).
-func requireShortIDAmbiguous(t *testing.T, q Queryer, kind string, scope Scope, prefix string) {
+func requireShortIDAmbiguous(t *testing.T, q store.Queryer, kind string, scope Scope, prefix string) {
 	t.Helper()
 	id := ShortID{Kind: kind, Scope: scope, Prefix: prefix}
 	if whole, ambiguous := shortIDAnswers(t, q, id, text.Origins{}); len(whole) != 0 || len(ambiguous) != 1 || !ambiguous[id] {
@@ -201,7 +202,7 @@ func requireShortIDAmbiguous(t *testing.T, q Queryer, kind string, scope Scope, 
 // shortIDAnswers is the two answers of ResolvePrefixes asked id alone as prefixReader, with
 // origins the server's, whose dashboard URLs its first lines cut around, failing the test on an
 // error.
-func shortIDAnswers(t *testing.T, q Queryer, id ShortID, origins text.Origins) (map[ShortID]Candidate, map[ShortID]bool) {
+func shortIDAnswers(t *testing.T, q store.Queryer, id ShortID, origins text.Origins) (map[ShortID]Candidate, map[ShortID]bool) {
 	t.Helper()
 	reader := prefixReader
 	whole, ambiguous, err := ResolvePrefixes(context.Background(), q, &reader, []ShortID{id}, origins)
@@ -345,14 +346,14 @@ func TestResolvePrefixReadsTheBlocksOfTheDocumentVersionNamed(t *testing.T) {
 	insertPrefixBlock(t, tx, notesID, notes, "bbbb11111", "The notes block.", 1)
 	wantSpec := Candidate{
 		Kind: "block", ID: "bbbb11110", Ref: "dispatch://CORE-1/spec#b-bbbb11110",
-		IssueKey: "CORE-1", FirstLine: "The spec block.",
+		IssueKey: "CORE-1", FirstLine: "The spec block.", FirstLinePiece: true,
 	}
 	if got := resolvedPrefix(t, tx, "block", Scope{Document: spec}, "bbbb1111", Viewer{Human: true}); !reflect.DeepEqual(got, wantSpec) {
 		t.Fatalf("the block of the spec = %#v, want %#v", got, wantSpec)
 	}
 	wantNotes := Candidate{
 		Kind: "block", ID: "bbbb11111", Ref: "dispatch://CORE-1/artifact/notes#b-bbbb11111",
-		IssueKey: "CORE-1", FirstLine: "The notes block.",
+		IssueKey: "CORE-1", FirstLine: "The notes block.", FirstLinePiece: true,
 	}
 	if got := resolvedPrefix(t, tx, "block", Scope{Document: notes}, "bbbb1111", Viewer{Human: true}); !reflect.DeepEqual(got, wantNotes) {
 		t.Fatalf("the block of the notes = %#v, want %#v", got, wantNotes)
@@ -376,7 +377,7 @@ func TestResolvePrefixReadsTheBlocksOfTheDocumentVersionNamed(t *testing.T) {
 	insertPrefixBlockText(t, tx, notesID, "cccc11111", 1, &notesOne)
 	wantPinned := Candidate{
 		Kind: "block", ID: "cccc11110", Ref: "dispatch://CORE-1/spec#b-cccc11110",
-		IssueKey: "CORE-1", FirstLine: one,
+		IssueKey: "CORE-1", FirstLine: one, FirstLinePiece: true,
 	}
 	if got := resolvedPrefix(t, tx, "block", Scope{Document: spec, Version: 1}, "cccc1111", Viewer{Human: true}); !reflect.DeepEqual(got, wantPinned) {
 		t.Fatalf("the block of the spec at version 1 = %#v, want %#v", got, wantPinned)
@@ -414,11 +415,11 @@ func TestResolvePrefixNamesTheBlockWrittenExactlyAsThePrefix(t *testing.T) {
 	for _, want := range []Candidate{
 		{
 			Kind: "block", ID: "deadbeef", Ref: "dispatch://CORE-1/spec#b-deadbeef",
-			IssueKey: "CORE-1", FirstLine: "The lowercase block.",
+			IssueKey: "CORE-1", FirstLine: "The lowercase block.", FirstLinePiece: true,
 		},
 		{
 			Kind: "block", ID: "Deadbeef", Ref: "dispatch://CORE-1/spec#b-Deadbeef",
-			IssueKey: "CORE-1", FirstLine: "The capitalised block.",
+			IssueKey: "CORE-1", FirstLine: "The capitalised block.", FirstLinePiece: true,
 		},
 	} {
 		if got := resolvedPrefix(t, tx, "block", Scope{Document: spec}, want.ID, Viewer{Human: true}); !reflect.DeepEqual(got, want) {
@@ -653,7 +654,7 @@ func TestResolvePrefixesHoldsTheScopeChecksOfResolvePrefix(t *testing.T) {
 	insertPrefixBlockText(t, tx, planID, "cccc11110", 4, &rewritten)
 	wantGone := Candidate{
 		Kind: "block", ID: "eeee11110", Ref: "dispatch://CORE-1/artifact/plan#b-eeee11110",
-		IssueKey: "CORE-1", FirstLine: gone,
+		IssueKey: "CORE-1", FirstLine: gone, FirstLinePiece: true,
 	}
 	if got := resolvedPrefix(t, tx, "block", Scope{Document: plan, Version: 1}, "eeee1111", Viewer{}); !reflect.DeepEqual(got, wantGone) {
 		t.Fatalf("the block of the plan at version 1 = %#v, want %#v", got, wantGone)

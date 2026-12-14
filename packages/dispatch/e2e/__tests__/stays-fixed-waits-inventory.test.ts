@@ -8,8 +8,12 @@ import {
   propertyReceiver,
   visitSource,
 } from "../../web/src/__tests__/clock-movers";
+import {
+  collectedDirectory,
+  collectedTestFile,
+  sourceFiles,
+} from "../../web/src/__tests__/source-files";
 import { staysHarnessFiles } from "../harness-lane-files";
-import { collectedDirectory, collectedTestFile, sourceFiles } from "../source-files";
 
 const dispatchDir = resolve(import.meta.dir, "../..");
 

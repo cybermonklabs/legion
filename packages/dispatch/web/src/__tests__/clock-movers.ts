@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
-import { collectedTestFile } from "../../../e2e/source-files";
-import { relativeImport, resolveRelative } from "../../../e2e/source-imports";
+import { collectedTestFile } from "./source-files";
+import { relativeImport, resolveRelative } from "./source-imports";
 
 const clockCall = /^(?:useFakeTimers|advanceTimers\w*|run\w*Timers\w*|setSystemTime)$/;
 const typescriptFile = /\.tsx?$/i;

@@ -277,8 +277,12 @@ func rewriteApprovalAsk(
 	if err != nil {
 		return fmt.Errorf("index approval ask: %w", err)
 	}
+	// The edit's time beside the spec of the request's issue, in one statement: a request is on
+	// no block and has no anchor, so its question map document, which its ask.edited names, is the
+	// project document that owns it, else that spec (refs.AskScopeOf).
 	var editedAt time.Time
-	if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&editedAt); err != nil {
+	var issueSpec *string
+	if err := tx.QueryRow(ctx, `select clock_timestamp(), `+refs.IssueSpec(`$1::text`), ask.IssueKey).Scan(&editedAt, &issueSpec); err != nil {
 		return fmt.Errorf("read approval ask edit time: %w", err)
 	}
 	ask.EditedAt = askTimestamp(&editedAt)
@@ -293,7 +297,7 @@ func rewriteApprovalAsk(
 	if err != nil {
 		return fmt.Errorf("index the parts of approval ask %s: %w", ask.ID, err)
 	}
-	payload := model.NewAskEditEventPayload(row, previous, actor, changes)
+	payload := model.NewAskEditEventPayload(row, previous, actor, changes, refs.AskScopeOf(row, stringOf(issueSpec)))
 	payload.Quiet = quiet
 	return write(ctx, tx, func(b *store.WriteBatch) error {
 		b.Queue("rewrite approval ask", `

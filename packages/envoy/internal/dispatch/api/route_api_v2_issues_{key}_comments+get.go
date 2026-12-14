@@ -18,11 +18,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"no proven when the request only named it. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  s.listIssueCommentsV2,
 		Resource: "comments", Kind: kindCollection, Key: "{id}",
-		Query: issueCommentsV2Query{},
-		Shape: routeShape{
-			Status: http.StatusOK, Response: page[shapedComment]{},
-			Also: []routeAnswer{{Status: http.StatusNotModified}},
-		},
+		Query:    issueCommentsV2Query{},
+		Shape:    routeShape{Status: http.StatusOK, Response: page[shapedComment]{}},
 		Refusals: listRefusals(issueMissingRefusal),
 	}
 })

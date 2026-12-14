@@ -1,3 +1,5 @@
+/** @stack real times the page against six hundred sessions of the fake registry and a limit-sized
+ *  transcript the relay replays, both of which a recording would freeze */
 import { judgeMedian, judgeSameLoad, sampleLine, takeEvery } from "./agent-workspace-timing-stats";
 import { type FakeSession, setLiveSessions } from "./agents";
 import { publishAgentStreamFrame, putAgentState } from "./api";

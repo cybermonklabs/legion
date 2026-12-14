@@ -8,25 +8,25 @@
  * output with the markdown engine Dispatch renders with, not by reading the Go. So the filter's
  * output for every probe of that suite is committed as a golden
  * (`packages/envoy/going/testdata/filtered-answers.json`, written by
- * `packages/envoy/going/filter_golden_test.go`), and this file parses each answer with the plugin
- * list `src/lib-headless.ts` parses a body with and fails on a `link`, an `image` or an `html`
- * node in the tree.
+ * `packages/envoy/going/filter_golden_test.go`), and this file parses each answer with the list of
+ * remark plugins `src/lib-headless.ts` parses a body with and fails on a `link`, an `image` or an
+ * `html` node in the tree.
  *
  * The tree, not HTML: the app never renders markdown to HTML. `createHeadlessProof` hands the
  * parsed mdast tree to Milkdown's `ParserState`, and no rehype package is installed here, so a
  * test that compiled HTML would assert on a pipeline no reader runs.
  *
- * That list is `src/lib-headless.ts`'s exported `APP_PARSE_PLUGINS`, which its `buildParser`
- * builds every parser from, and this file parses with that export itself, so no copy of the list
- * stands here to drift from the app's.
+ * The list is the one the engine registers, `MARKDOWN_REMARK_PLUGINS` of `src/remark-plugins.ts`,
+ * registered here as the engine registers it, and `tests/parse-order.test.ts` holds that the
+ * engine's parser registers that list under every policy, a body's `rawHtml: 'text'` among them.
  */
 
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import remarkParse from "remark-parse";
 import { unified } from "unified";
-import { remarkSoftBreakAsSpace } from "../src/dispatch-soft-breaks.js";
-import { APP_PARSE_PLUGINS } from "../src/lib-headless.js";
+import { applyParseRemarkPlugins } from "../src/remark-plugins.js";
 
 /** The golden the Go suite writes: every probe it holds, and what the filter emitted for it. */
 interface FilteredAnswer {
@@ -56,22 +56,22 @@ interface TreeNode {
 const LINKING: Record<string, true> = { link: true, image: true, html: true };
 
 /**
- * The app's parse chain up to the soft-break policy (`APP_PARSE_PLUGINS`), then the document
- * default, `'space'`: a single newline inside a paragraph is a space. The live view's `'line'`
- * policy differs only in what it makes of that newline, which links nothing.
- *
- * Three plugins of that list read HTML rather than links: `remarkStrictHtmlFlow` ends a block of
- * HTML where the browser editor's own grammar ends it, `remarkRawHtmlAsText` is the body policy's
- * step (`rawHtml: 'text'`, which drops HTML comments and leaves other raw HTML as text, and which
- * `buildParser` leaves out of a document's parse), and `remarkHtmlBlockParagraphs` turns a block
- * of HTML into a paragraph holding the same text, which the schema has a node for. All three are
- * in the parse here, because a tag is one of the three things a reader can follow (`LINKING`) and
- * this file is the ground truth of what the app's parse makes of a body. The two `buildParser`
- * installs after the policy (`remarkTypedBlocks` with `remarkUnfitTypedBlocks`, or
- * `remarkReadOnlyDirectives`) shape typed blocks against a block schema and a ProseMirror schema;
- * they make no link, and they need an engine, so the parse here ends at the policy.
+ * A body's parse, as the engine builds it for the body policy: an HTML comment draws as nothing
+ * and other raw HTML reads as the text it is (`rawHtml: 'text'`), and a single newline inside a
+ * paragraph is a space (`softBreaks: 'space'`, the document default; the live view's `'line'`
+ * differs only in what it makes of that newline, which links nothing). Three of the list's
+ * plugins read HTML rather than links - `remarkStrictHtmlFlow` ends a block of HTML where the
+ * browser editor's own grammar ends it, the raw-HTML step, and `remarkHtmlBlockParagraphs` turns a
+ * block of HTML into a paragraph holding the same text - and all three are in the parse here,
+ * because a tag is one of the three things a reader can follow (`LINKING`) and this file is the
+ * ground truth of what the app's parse makes of a body. The typed-block step shapes typed blocks
+ * against a block schema and makes no link; with none here it does nothing (`mode: 'none'`).
  */
-const answerParser = unified().use(APP_PARSE_PLUGINS).use(remarkSoftBreakAsSpace);
+const answerParser = applyParseRemarkPlugins(unified().use(remarkParse), {
+  rawHtml: "text",
+  softBreaks: "space",
+  typedBlocks: { mode: "none" },
+});
 
 /** The renderer this file is the ground truth of, named from the `remark-gfm` the install
  *  resolved and not from the range `package.json` pins (`^4.0.1`), which names no one version:

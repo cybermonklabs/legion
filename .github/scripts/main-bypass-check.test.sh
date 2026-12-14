@@ -30,7 +30,6 @@ queued=1dc54c7e8a9b0f2d3c4e5a6b7c8d9e0f1a2b3c4d
 bypassed=3f8a2b4c6d8e0f2a4b6c8d0e2f4a6b8c0d2e4f6a
 elsewhere=5b0c4d6e8f0a2b4c6d8e0f2a4b6c8d0e2f4a6b8c
 
-# list <json>...: the JSON array of them, in the order given.
 list() { printf '%s\n' "$@" | jq -s '.'; }
 
 # mg_run <head sha> <conclusion>: one row of
@@ -43,14 +42,11 @@ mg_run() {
       workflowName: "CI"}'
 }
 
-# ci_ok_run <conclusion>: one ci-ok check run of the check-runs read, conclusion as it gives it.
 ci_ok_run() {
   jq -n --arg conclusion "$1" \
     '{name: "ci-ok", conclusion: (if $conclusion == "" then null else $conclusion end)}'
 }
 
-# run_bypass <head sha> <head message> <runs> <ci-ok runs>: sets out (stdout, the token), err
-# (stderr, the reasoning) and status.
 run_bypass() {
   set +e
   out=$(HEAD_SHA=$1 HEAD_MESSAGE=$2 RUNS=$3 CI_OK=$4 timeout 60 "$script_dir/main-bypass-check.sh" 2>"$work/err")
@@ -118,7 +114,6 @@ for trailer in 'skip-checks:true' 'skip-checks: true'; do
   check "  and the subject, not the trailer line, is what the reasoning quotes" \
     "$(contains "$err" "^commit $bypassed (docs: fold the changelog) carries the skip marker $trailer, so no run was ever expected for it: passed over\$")"
 done
-# The control: the same words in the subject are no trailer, and that head is read.
 run_bypass "$bypassed" "docs: say what skip-checks: true does" '[]' '[]'
 check "the trailer's words inside a subject line are no trailer" "$(is "$out" "dispatch $bypassed")"
 
@@ -210,9 +205,6 @@ check "no run: step of main-bypass-check.yaml runs under a shell without pipefai
   "$(is "$no_pipefail" "")"
 
 echo "case: the workflow hands the decision the push's head and reads no other commit of it"
-# The other half of the head-only contract is the job's wiring: the decision's HEAD_SHA and
-# HEAD_MESSAGE come from the push payload's head, and no step walks `github.event.commits` or
-# falls back to the compare API, which the walk over every commit of the push needed.
 head_env=$(yq -r '[.jobs[].steps[]
   | select(has("run"))
   | (.env // {})

@@ -217,9 +217,12 @@ func lostWithSharedUpdates(logger *slog.Logger, room string, check *lossCheck, b
 // so the version the write records is its own state; this copy is read for the lost-write check
 // and dropped. It is nil when no room holds the document, or when the room has committed nothing
 // since the read (committedSince): the fork is then that document already. A cold fork has no
-// read point, so any room that holds the document is merged.
+// read point, so any room that holds the document is merged. The room is asked for through the one
+// door (residentRoomAt), by the count the write's read found (liveWrite.deletes): a stale
+// instance - one a browser typed into while the document was deleted, which the write's fork,
+// read from the store, never held - is absent, and a valid edit is not refused as lost to it.
 func (s *Service) mergedSinceRead(write *liveWrite) (*crdt.Doc, error) {
-	live := s.srv.GetDoc(write.artifactID)
+	live := s.residentRoomAt(write.artifactID, write.deletes)
 	if live == nil || !s.committedSince(write.artifactID, live, write.point) {
 		return nil, nil
 	}
@@ -248,11 +251,20 @@ func (c *lossCheck) lost(doc *crdt.Doc) ([]int, error) {
 	if c == nil || doc == nil {
 		return nil, nil
 	}
+	return c.lostInFragment(doc.GetXmlFragment(fragmentName))
+}
+
+// lostInFragment is lost over a fragment the caller already holds, taking no document lock so it
+// runs inside crdt.Doc.View (lostAtStoredHead).
+func (c *lossCheck) lostInFragment(fragment *crdt.YXmlFragment) ([]int, error) {
+	if c == nil || fragment == nil {
+		return nil, nil
+	}
 	written := make(map[string]struct{}, len(c.inserted))
 	for block := range c.inserted {
 		written[block] = struct{}{}
 	}
-	held, err := pmdoc.AuthoredTextRuns(doc.GetXmlFragment(fragmentName), c.client, c.since, written)
+	held, err := pmdoc.AuthoredTextRuns(fragment, c.client, c.since, written)
 	if err != nil {
 		return nil, documentSchemaError(err)
 	}

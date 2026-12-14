@@ -2,8 +2,6 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as ts from "typescript";
 
-import { literalText, testCalls } from "../../../e2e/tools/census/rule";
-
 /**
  * Classification of every key in `web/src/__tests__/shared-control-keys.txt` (captured from the
  * `want` table of the deleted class-string test of
@@ -1677,10 +1675,10 @@ export function titlesIn(relFile: string): ReadonlySet<string> | undefined {
 
 /**
  * Reads the literal title (a string or a no-substitution template literal) of every test that
- * `absoluteFilePath` declares, as the test census reads a test (`testCalls` of
- * `e2e/tools/census/rule.ts`): a call of `test` or `it`, or of one of their modifiers (`.only`,
- * `.skip`, `.todo`, `.failing` and the rest), with its title first and its body as a function after
- * it. A `test.describe` or a `test.step` is no test. Undefined where no file is at the path.
+ * `absoluteFilePath` declares with `test(...)` or `it(...)`, or with `test.each(rows)(...)` or
+ * `it.each(rows)(...)`: its title first and its body a function after it, so a `test.describe` or
+ * a `test.step` is no test. The census reads tests in the e2e program (`testCalls`), which this
+ * program cannot import. Undefined where no file is at the path.
  */
 function readTestTitles(absoluteFilePath: string): ReadonlySet<string> | undefined {
   let sourceText: string;
@@ -1700,9 +1698,28 @@ function readTestTitles(absoluteFilePath: string): ReadonlySet<string> | undefin
     kind
   );
   const titles = new Set<string>();
-  for (const call of testCalls(sourceFile)) {
-    const title = literalText(call.arguments[0]);
-    if (title !== undefined) titles.add(title);
-  }
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node)) {
+      const called = node.expression;
+      const callee =
+        ts.isCallExpression(called) &&
+        ts.isPropertyAccessExpression(called.expression) &&
+        called.expression.name.text === "each"
+          ? called.expression.expression
+          : called;
+      const [title, ...rest] = node.arguments;
+      if (
+        ts.isIdentifier(callee) &&
+        (callee.text === "test" || callee.text === "it") &&
+        title !== undefined &&
+        (ts.isStringLiteral(title) || ts.isNoSubstitutionTemplateLiteral(title)) &&
+        rest.some((body) => ts.isArrowFunction(body) || ts.isFunctionExpression(body))
+      ) {
+        titles.add(title.text);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
   return titles;
 }

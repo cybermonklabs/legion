@@ -1,8 +1,9 @@
-import { expect, jest, setSystemTime } from "bun:test";
+import { expect, jest, setSystemTime, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider, type QueryKey, useQuery } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
+import { markCorrectedPost } from "../api/corrected-post";
 import { useEventFeed } from "../api/event-feed";
 import { liveSocketFor } from "../api/live-socket";
 import { whoAmIQuery } from "../api/queries";
@@ -52,11 +53,44 @@ export function correction(
   } as unknown as DispatchEvent;
 }
 
+/**
+ * Sends `event`, delivered to `viewer`, as the feed does (`markCorrectedPost`), while a read of the
+ * query `queryKey` is out, and asserts that the read is kept: no cancel names a key that opens
+ * with `queryKey`'s first element (`comments` for a comments read), and the query is still
+ * fetching on the same promise.
+ */
+export function expectReadKept(
+  client: QueryClient,
+  queryKey: QueryKey,
+  event: DispatchEvent,
+  viewer: string
+): void {
+  const [family] = queryKey;
+  const query = client.getQueryCache().find({ exact: true, queryKey });
+  const pending = query?.promise;
+  expect(pending).toBeDefined();
+  const cancel = spyOn(client, "cancelQueries");
+  try {
+    act(() => markCorrectedPost(client, event, viewer));
+
+    expect(cancel.mock.calls.filter(([filters]) => filters?.queryKey?.[0] === family)).toEqual([]);
+    expect(query?.promise).toBe(pending);
+    expect(query?.state.fetchStatus).toBe("fetching");
+  } finally {
+    cancel.mockRestore();
+  }
+}
+
 /** The page's event feed on a fake live socket, as `correctionFeed` drives it. */
 export interface CorrectionFeed {
   /** Opens the socket the feed asked for and starts its events subscription with nothing to
    *  replay; called once the page has rendered and read what it shows. */
   start(): void;
+  /** Delivers `event` on the subscription as Dispatch sends it, and returns once the feed has
+   *  handled it: what the feed does at once - its cache writes, and a read such a write gives up
+   *  and asks again - is done, and the refresh it batches, which waits out the batch's window, is
+   *  not yet asked. */
+  receive(event: DispatchEvent): void;
   /**
    * Delivers `event` on the subscription as Dispatch sends it and advances past batching and
    * refetch throttling on a fake clock. It waits until every read the page draws under each
@@ -70,7 +104,7 @@ export interface CorrectionFeed {
 /**
  * The page's event feed (`useEventFeed`) on a fake live socket, for a row that delivers a post's
  * correction through the feed and reads what a read of the post keeps once the refetch the event
- * sends fails (dispatch://INFRA-1523, R2 and R3). Made before the page renders, since the feed
+ * sends fails. Made before the page renders, since the feed
  * opens its socket on mount. A row can keep its own fake clock; otherwise delivery installs one
  * just for the event and its refetch.
  */
@@ -87,6 +121,11 @@ export function correctionFeed(client: QueryClient): CorrectionFeed {
         .filter((query) => query.isActive())
         .map((query) => query.state.errorUpdateCount)
     );
+  const receive = (event: DispatchEvent) => {
+    if (subscription === undefined) throw new Error("the feed was not started");
+    const { socket, sub } = subscription;
+    act(() => socket.receive({ type: "event", sub, id: String(event.id), event }));
+  };
   return {
     start() {
       const socket = sockets.latest();
@@ -95,13 +134,12 @@ export function correctionFeed(client: QueryClient): CorrectionFeed {
       act(() => socket.receive({ type: "events_start", sub, since: "0", replay_complete: true }));
       subscription = { socket, sub };
     },
+    receive,
     async deliver(event, failing) {
-      if (subscription === undefined) throw new Error("the feed was not started");
-      const { socket, sub } = subscription;
       const before = failures(failing);
       expect(before.length, "the reads the delivery should fail are held").toBeGreaterThan(0);
       const deliver = async () => {
-        act(() => socket.receive({ type: "event", sub, id: String(event.id), event }));
+        receive(event);
         // Cross the batch window and the scheduler's one-refetch-per-second interval.
         await tick(2 * MIN_REFETCH_INTERVAL_MS);
         await waitFor(() => expect(failures(failing)).toEqual(before.map((count) => count + 1)));

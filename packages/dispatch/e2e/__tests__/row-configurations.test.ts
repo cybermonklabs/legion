@@ -14,10 +14,12 @@ import {
   projectConfigurations,
   projectsOnCommandLine,
   rowsOfListing,
+  viewAckTimingProjectNames,
+  viewAckTimingSpecPattern,
 } from "../configurations";
 import { harnessProcessCount } from "../harness-processes";
 import realConfig from "../playwright.config";
-import { runBounded } from "./bounded-subprocess";
+import { rowLimit, runBounded } from "./bounded-subprocess";
 import doubledConfig, { doubledProject, doubledSpec } from "./fixtures/doubled-project.config";
 import { listings, readHarnessListing, taggedListings } from "./harness-listings";
 import { retained } from "./playwright-listing";
@@ -29,8 +31,9 @@ import { retained } from "./playwright-listing";
 
 const realListing = retained(readHarnessListing(import.meta.url, listings.configurationDefault));
 const doubledListing = retained(readHarnessListing(import.meta.url, listings.configurationDoubled));
-// The default selection omits the wall-clock and bus projects. In two-process mode
-// those projects are not declared at all, so there is no second selection to read.
+// The default selection omits the clock, on-demand view timing and bus projects
+// (`outOfDefaultProjectNames`, e2e/configurations.ts). In two-process mode those projects are
+// not declared at all, so there is no second selection to read.
 const outOfDefaultListing =
   listings.configurationClockAndBus === undefined
     ? undefined
@@ -74,9 +77,10 @@ function keyOfRow(configurations: Map<string, string>): (row: ListedRow) => stri
 
 /** Whether a project's own `testMatch` selects a wall-clock spec file, which is what makes a
  *  project a wall-clock one: these projects select by file, where `webkit` and `firefox` select
- *  by an engine tag (e2e/playwright.config.ts, above `aloneProjects`). The question is asked of
- *  the config rather than of `clockProjectNames`, because whether a project is named in that
- *  list is exactly what the test below reads this answer to check.
+ *  by an engine tag (e2e/README.md, "The Playwright configuration", the paragraph of
+ *  `aloneProjects`). The question is asked of the config rather than of `clockProjectNames`,
+ *  because whether a project is named in that list is exactly what the test below reads this
+ *  answer to check.
  *
  *  Every `testMatch` of the config is a RegExp, read at this head. A `string` is a glob, which
  *  this cannot expand and which holds no spec's own name: a glob of two stars, a slash and
@@ -125,12 +129,8 @@ test("no row runs twice in one configuration, and every project has a configurat
 
   // Every project of the configuration owns at least one row of those listings. The question
   // is asked of the rows and never of `listedProjects(report)`: Playwright reports every
-  // project of the resolved configuration whatever the command selected - this head's
-  // wall-clock listing names three projects and reports all fifteen - so an assertion over
-  // the project list could not fail, and would pass with the wall-clock listing missing
-  // altogether. Measured at this head, the two listings hold 1,427 rows and every project
-  // owns some: the smallest is `firefox-download-navigation` with one, and the wall-clock
-  // three hold 23, 14 and 17.
+  // project of the resolved configuration whatever the command selected. An assertion over
+  // the project list alone would pass even with the wall-clock listing missing.
   const projectsWithRows = new Set(rows.map((row) => row.project));
   const namedProjects = (realConfig.projects ?? [])
     .map((project) => project.name)
@@ -140,9 +140,18 @@ test("no row runs twice in one configuration, and every project has a configurat
     "These projects of the configuration own no row of the listings this file reads, so " +
       "nothing here accounts for what they run. A project out of the default selection " +
       "(`default: false`) is listed only where a command names it, and the names this file " +
-      "passes are `clockProjectNames`' and `busProjectNames`' (e2e/configurations.ts): write " +
-      "the project's name in the one its rows belong to. Otherwise its selectors match no file."
+      "passes are `outOfDefaultProjectNames`' (e2e/configurations.ts): write the project's " +
+      "name in the list its rows belong to. Otherwise its selectors match no file."
   ).toEqual([]);
+
+  if (harnessProcessCount === 1) {
+    expect(
+      rows
+        .filter((row) => row.file.endsWith("inbox-dismissed-timing.e2e.ts"))
+        .map((row) => row.project),
+      "the Dismissed timing runs once, only in Chromium on its own worker"
+    ).toEqual(["chromium-alone"]);
+  }
 
   // The config as it stands has no repeat - that is what this run found when it was first
   // written - so this assertion proves nothing about the change that brought it. It is the
@@ -180,9 +189,10 @@ test("a project that repeats another's rows in its configuration is caught", asy
 // The four fields that give a wall-clock row its quiet machine and keep it out of a bare run,
 // and the list that is how every accounting of this suite finds those rows at all. Nothing else
 // in the suite reads them: `workers: 1` and `retries: 0` are what make a reading the page's own
-// work rather than the other workers', `default: false` is what keeps 51 rows out of a run that
+// work rather than the other workers', `default: false` is what keeps clock rows out of a run that
 // names no project, and a `dependencies` is what pulled the whole suite in behind a file filter
-// until dispatch://INFRA-1280 (e2e/playwright.config.ts, above `aloneProjects`).
+// until dispatch://INFRA-1280 (e2e/README.md, "The Playwright configuration", the paragraph of
+// `aloneProjects`).
 //
 // This reads the imported configuration and no listing, so it holds in two-process mode as it
 // stands: that mode declares one project, which selects the multiprocess specs and is no
@@ -299,9 +309,9 @@ test("the bus project runs the rows of the bus files, and no other project runs 
 // The fields that keep the bus project's rows on a stack of their own and out of a bare run:
 // `default: false`, since a bus run is one the hook refuses to mix with any other project
 // (`busRunOf`, e2e/configurations.ts); `workers: 1`, one stack and one bus; and `retries: 0`, so
-// a copy the outbox lost once is a failure and not a flake (e2e/playwright.config.ts, above
-// `busProjects`). Two-process mode declares the multiprocess project alone, and so no bus
-// project.
+// a copy the outbox lost once is a failure and not a flake (e2e/README.md, "The Playwright
+// configuration", the paragraph of `busProjects`). Two-process mode declares the multiprocess
+// project alone, and so no bus project.
 test("each bus project is out of the default selection and runs one row at a time", () => {
   for (const name of busProjectNames) {
     const project = (realConfig.projects ?? []).find((candidate) => candidate.name === name);
@@ -327,3 +337,95 @@ test("`bun run e2e:bus` names every bus project", () => {
       "packages/dispatch/package.json as `--project=<name>`, in the list's order."
   ).toEqual([...busProjectNames]);
 });
+
+// What a view-switch timing row's reading rests on: that it runs only where a command names its
+// project, never in CI or in `bun run e2e:clock`, one row at a time with no retry and no trace,
+// with no other project pulled in before it, and that no other project runs its file
+// (e2e/README.md, "The Playwright configuration", the paragraph of `viewAckTimingProjects`). The
+// rows are read of the listings rather than of the config's `testIgnore`, so a project added later
+// with selectors of its own is caught by the rows it lists. Two-process mode declares the
+// multiprocess project alone, and so no timing project.
+test(
+  "view-switch timing runs alone on demand, outside default and CI clock selections",
+  async () => {
+    const clockScript = scriptProjects("e2e:clock");
+    for (const name of viewAckTimingProjectNames) {
+      expect(
+        clockScript,
+        `\`e2e:clock\` names ${name}, whose rows are a measurement taken by hand and add no ` +
+          "time to CI or to the wall-clock run. Delete its `--project=` from that script in " +
+          "packages/dispatch/package.json."
+      ).not.toContain(name);
+      const project = (realConfig.projects ?? []).find((candidate) => candidate.name === name);
+      if (harnessProcessCount !== 1) {
+        expect(
+          project,
+          `${name} is declared in two-process mode, which runs the multiprocess project alone. ` +
+            "Declare it only in the one-process project list, beside `aloneProjects`."
+        ).toBeUndefined();
+        continue;
+      }
+      expect(
+        project,
+        `\`viewAckTimingProjectNames\` (e2e/configurations.ts) names ${name}, which is no ` +
+          "project of e2e/playwright.config.ts. Declare it in `viewAckTimingProjects` there, or " +
+          "take the name out of the list."
+      ).toBeDefined();
+      expect(
+        project?.default,
+        `${name} sets \`default: ${JSON.stringify(project?.default)}\`, so a run that names no ` +
+          "project, CI's among them, would run its rows beside other lanes. Set `default: false`."
+      ).toBe(false);
+      expect(
+        project?.workers,
+        `${name} sets \`workers: ${JSON.stringify(project?.workers)}\`, and each of its rows ` +
+          "reads a view switch against a wall-clock bound, which a second row drawing at once " +
+          "makes a reading of the other's work. Set `workers: 1`."
+      ).toBe(1);
+      expect(
+        project?.retries,
+        `${name} sets \`retries: ${JSON.stringify(project?.retries)}\`, and a switch that ` +
+          "misses its bound on the first attempt and meets it on a retry is reported flaky and " +
+          "leaves the run green. Set `retries: 0`."
+      ).toBe(0);
+      expect(
+        project?.use?.trace,
+        `${name} sets \`use.trace\` to ${JSON.stringify(project?.use?.trace)}, and a trace ` +
+          "records DOM snapshots on the page's main thread around each action and `expect`, " +
+          'inside the interaction a row times. Set `trace: "off"` in its `use`.'
+      ).toBe("off");
+      expect(
+        project?.dependencies ?? [],
+        `${name} names \`dependencies\`: a file filter narrows the project it selects and never ` +
+          "one selected to run before it, so a dependency pulls the rest of the suite in behind " +
+          "any command that names the timing file. Delete them; `--project` runs this project."
+      ).toEqual([]);
+    }
+    const named = (rows: readonly ListedRow[]) =>
+      rows.map((row) => `${row.project} runs ${row.file} › ${row.title}`).sort();
+    expect(
+      named(
+        rowsOfListing(await realListing).filter((row) => viewAckTimingSpecPattern.test(row.file))
+      ),
+      "A project of the default selection lists a row of the view-switch timing file " +
+        "(`viewAckTimingSpecPattern`, e2e/configurations.ts), so a run that names no project, " +
+        "CI's among them, would run it beside other rows. Name `viewAckTimingSpecPattern` in " +
+        "that project's `testIgnore`."
+    ).toEqual([]);
+    if (outOfDefaultListing === undefined) return;
+    expect(
+      named(
+        rowsOfListing(await outOfDefaultListing).filter(
+          (row) =>
+            viewAckTimingSpecPattern.test(row.file) &&
+            !viewAckTimingProjectNames.includes(row.project)
+        )
+      ),
+      "A project out of the default selection that is no view-switch timing project lists a row " +
+        "of the timing file (`viewAckTimingSpecPattern`, e2e/configurations.ts), where it runs " +
+        "without that project's settings. Name `viewAckTimingSpecPattern` in that project's " +
+        "`testIgnore`."
+    ).toEqual([]);
+  },
+  rowLimit({ atOnce: ["listing", "listing"] })
+);

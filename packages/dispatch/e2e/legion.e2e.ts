@@ -1,3 +1,5 @@
+/** @stack real the Settings page's Legion daemon field: naming a project's daemon, refusing a state
+ *  URL that is not a daemon's in the server's own words, and removing it */
 // The Settings page's Legion daemon field (dispatch://INFRA-1077). No dashboard page draws a
 // daemon's board, so the one Legion surface a browser drives is the Settings section where a
 // project's daemon is named, listed, refused a bad URL, and removed.

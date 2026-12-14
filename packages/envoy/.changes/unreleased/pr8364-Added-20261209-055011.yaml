@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Typed blocks support the generic `minutes` attribute kind through Markdown, JSON and Yjs.
+  Values are whole non-negative minutes in JavaScript's safe integer range; written hours and
+  minutes normalize to total minutes followed by `m`. Days, bare numbers and invalid numeric
+  values are refused. No deployed block declaration, schema version or store migration changes.
+time: 2026-12-09T05:50:11Z
+custom:
+  Issue: pr8364

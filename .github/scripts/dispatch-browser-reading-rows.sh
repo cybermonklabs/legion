@@ -20,9 +20,7 @@
 #
 # The conclusions and the job are arguments rather than keys of the step's `env:`, for the reason
 # .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
-# gives: a step `env:` key outside ci_filter_coverage.py's ENV_ALLOWED drops that job
-# out of check-ci-filters.sh's reduction of what a go command compiles. GH_TOKEN is in that set,
-# so that reason does not hold for the token, which is a key of the step's `env:`.
+# gives. The token is a key of the step's `env:`, never an argument, as said above.
 #
 # It reads $RUNNER_TEMP/selected-blobs, with one or more blobs and one summed row count per leg,
 # and $RUNNER_TEMP/report.json, the merged report; it writes $RUNNER_TEMP/jobs.json, which
@@ -86,7 +84,6 @@ elif [ "$downloaded" != success ]; then
 else
   input=selection
 fi
-# how_ended <conclusion>: the words for a step that did not succeed.
 how_ended() {
   case "$1" in
     skipped) echo "did not run (it concluded skipped)" ;;
@@ -100,12 +97,11 @@ how_ended() {
 # this workflow already holds it.
 # This run's attempt's jobs, read once here and read again by reading three below.
 # The call writes $RUNNER_TEMP/jobs.json: the array of {id, name, conclusion, leg}
-# that both readings take. The jobs API also lists other callers of this workflow, such as
-# dispatch-references beside dispatch-browser-pr when a pull request changes the reference
-# rows' inputs. The script therefore holds the
-# name to `<caller> / `, or `<outer> / <caller> / ` where ci.yaml is itself called (as
-# `.github/workflows/large-pr-lanes.yaml#approval` calls it), and to this lane's jobs. Each job
-# that runs rows gets a leg; a failed producer remains identifiable by its job name.
+# that both readings take. The jobs API also lists the jobs of the run's other callers and of
+# the outer workflow's own. The script therefore holds the
+# name to `<caller> / `, or `<outer> / <caller> / ` under one outer caller, and to this lane's jobs.
+# Each job that uploads a blob report gets a leg: the shard and alone matrix rows, visual,
+# embedder and multiprocess; a failed producer remains identifiable by its job name.
 #
 # The route is `.../runs/<id>/attempts/<n>/jobs?per_page=30` and not `filter=all`.
 # `filter=all` lists every attempt's jobs, so each re-run made the read heavier:
@@ -143,14 +139,14 @@ how_ended() {
 .github/scripts/dispatch-browser-run-reads.sh jobs "$jobs" "$caller"
 # The legs this lane owed, read from those jobs rather than written out a second time
 # here. A leg skipped by its job's `if:` owes nothing: alone, multiprocess and visual on the
-# pull-request lane, and those three plus embedder on the references lane. A leg that failed
-# before it could upload is in the list and still owes its blob.
+# pull-request lane. A leg that failed before it could upload is in the list and still owes its
+# blob.
 # A read that fails leaves the list empty, and the check below says so: `|| true` keeps
 # pipefail and `set -e` from ending the script on jq's status first.
 legs=$(jq -r '.[] | select(.leg != null and .conclusion != "skipped") | .leg' "$jobs" |
   sort) || true
 if [ -z "$legs" ]; then
-  echo "::error::this run's jobs hold no shard or alone leg, so there is nothing to" \
+  echo "::error::this run's jobs hold no leg that owes a blob report, so there is nothing to" \
     "hold the merged report against"
   exit 1
 fi
@@ -230,9 +226,6 @@ if [ -f "$report" ]; then
     esac
   fi
 fi
-# With no whole number of rows from a merged report there is nothing to hold against the legs'
-# counts, so the notice and the summary say what this job saw instead, and give each leg's count
-# as this job read it.
 if [ "$report_state" = read ]; then
   if [ -z "$unread_legs" ]; then
     printed_words="$printed_total printed by the legs"

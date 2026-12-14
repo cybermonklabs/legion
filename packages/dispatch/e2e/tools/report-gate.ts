@@ -328,6 +328,9 @@ const jobEnvironments: Record<JobTag, Record<string, string>[]> = {
   "job-visual": stockEnvironment,
   "job-embedder": [{ DISPATCH_E2E_EMBEDDER: "fake" }],
   "job-multiprocess": [
+    // The job's two-builds run names a B build, which selects the two-builds spec; a listing
+    // reads no build, so any path serves.
+    { DISPATCH_E2E_PROCESSES: "2", DISPATCH_E2E_EMBEDDER: "1", DISPATCH_E2E_WEB_DIST_B: "web/dist" },
     { DISPATCH_E2E_PROCESSES: "2", DISPATCH_E2E_EMBEDDER: "1" },
     { DISPATCH_E2E_PROCESSES: "2", DISPATCH_E2E_SIGNIN: "oidc" },
   ],

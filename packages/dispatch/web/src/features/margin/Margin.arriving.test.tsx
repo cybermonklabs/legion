@@ -6,6 +6,8 @@
  * here holds one path on which it must clear, or must not be set at all:
  *
  * - the arrival runs, and what it brings back (a thread whose reply is held) is open as it clears;
+ * - the arrival runs after the reader acted elsewhere: what it holds stays where it is - the
+ *   thread shut, its reply held for it - and moves no focus, and the flag clears all the same;
  * - the document holds no drafts, so the arrival has nothing to bring back;
  * - the document's threads read fails, and the arrival runs over the failure;
  * - the issue read fails, so there is no document to arrive on, and the margin is never busy;
@@ -32,9 +34,12 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import {
   BODY,
+  heldIn,
   marginCard,
   marginClient,
   noteIn,
+  openMarginThread,
+  replyField,
   threadA,
   threadB,
 } from "../../__tests__/draft-matrix-fixture";
@@ -212,6 +217,53 @@ test("the margin is aria-busy until its arrival has run, and the thread it opens
       expanded: marginCard(threadA.id).getAttribute("aria-expanded"),
       note: noteIn(marginCard(threadA.id)),
     }).toEqual({ expanded: "true", note: "stopped" });
+  } finally {
+    page.restore();
+    createComment.mockRestore();
+  }
+});
+
+// The same arrival after the reader's own act: the thread whose reply is held stays shut, the
+// reply held for it, and no focus moves (`useMarginSheet`'s `answersArrival`); the reader's own
+// press opens the thread with the reply and its note, the focus in its field. The module doc of
+// `components/focus-place.ts` states the rule.
+test("an arrival after the reader acted elsewhere opens no held thread and moves no focus, and still clears", async () => {
+  const queryClient = threadsUnread();
+  const createComment = spyOn(api, "createComment");
+  const replyKey = marginReplySendKey(threadA.id);
+  await stopSend(
+    queryClient,
+    replyKey,
+    sentRequest(BODY, {
+      actor: threadA.author,
+      excerpt: "",
+      id: threadA.id,
+      parentKind: "comment",
+    }),
+    [createComment]
+  );
+  const page = drawPage(queryClient);
+  try {
+    expect(busy()).toBe("true");
+    await page.user.keyboard("{Shift}");
+    await page.answer(issue.key, [threadA, threadB]);
+    await marginArrives();
+    expect(document.activeElement, "the arrival took the focus into the held thread").toBe(
+      document.body
+    );
+    expect({
+      expanded: marginCard(threadA.id).getAttribute("aria-expanded"),
+      held: heldSends(queryClient).get(replyKey) !== undefined,
+    }).toEqual({ expanded: "false", held: true });
+
+    await openMarginThread(page.user, threadA.id);
+    await waitFor(() =>
+      expect(
+        replyField(marginCard(threadA.id)),
+        "the reader's own press put no focus in the reply"
+      ).toHaveFocus()
+    );
+    expect(heldIn(marginCard(threadA.id))).toEqual({ note: "stopped", text: BODY });
   } finally {
     page.restore();
     createComment.mockRestore();

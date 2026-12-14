@@ -249,6 +249,41 @@ func TestTheSessionPeerCheckKnowsAWrappedAgentOnlyOnceTheWrapperHasExeced(t *tes
 	}
 }
 
+const sessionPeerTestOMPWrapper = `#!/bin/sh
+# agent-session omp wrapper: installed entry point
+real="$(dirname -- "$(readlink -f -- "$0")")/omp.real"
+exec "$real" "$@"
+`
+
+func TestTheSessionPeerCheckAdmitsTheAgentBehindAnInstalledOMPWrapper(t *testing.T) {
+	r := newPeerRig(t)
+	entry := filepath.Join(t.TempDir(), "omp")
+	backing := entry + ".real"
+	if err := testexec.WriteFile(backing, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r.start.AgentExecutable = entry
+	r.pod.add(guardProcess{
+		pid: peerAgent, ppid: peerShim, exe: backing,
+		args: []string{backing, "--mode", "rpc"}, ns: testerNamespace,
+	})
+
+	const unmarked = "#!/bin/sh\n# This is not the marked installation wrapper.\nexec \"$0.real\" \"$@\"\n"
+	if err := testexec.WriteFile(entry, []byte(unmarked), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.check(t).admit(sessionproxy.Peer{PID: peerAgent}); err == nil {
+		t.Fatal("a sibling executable was admitted for an unmarked entry")
+	}
+
+	if err := testexec.WriteFile(entry, []byte(sessionPeerTestOMPWrapper), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.check(t).admit(sessionproxy.Peer{PID: peerAgent}); err != nil {
+		t.Fatalf("the agent behind the installed wrapper was refused: %v", err)
+	}
+}
+
 // A Claude Code generation has no agent that connects: the launcher keeps its session. So its
 // check admits the launcher alone, and it needs no agent executable.
 func TestTheSessionPeerCheckOfAClaudeCodeGenerationAdmitsOnlyTheLauncher(t *testing.T) {

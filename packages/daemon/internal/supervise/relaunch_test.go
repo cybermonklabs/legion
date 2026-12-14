@@ -26,7 +26,7 @@ import (
 // wantEndedTold is whether the claim's record of what its last let-go ended has been told, and by
 // the confirmation of which delivery (EndedWork.ToldBy), as the machine holds it and as the store
 // holds it: confirmCarrying writes the mark with the confirmation. by "" names no delivery: a
-// record still untold, or one the abandonment of its session told (forgetSession), which no
+// record still untold, or one the abandonment of its session told (forgetStored), which no
 // take-back of a confirmation untells.
 func (h *harness) wantEndedTold(told bool, by, when string) {
 	h.t.Helper()
@@ -273,7 +273,7 @@ func TestARelaunchSentenceIsTheWholeOfTheRelaunchDelivery(t *testing.T) {
 
 // A fresh session is not told the old session's record of what the last let-go of its process
 // ended: the operator's forget of the session ends that record, told by no delivery
-// (forgetSession), and the abandoned session's sentence says that everything of the old session
+// (forgetStored), and the abandoned session's sentence says that everything of the old session
 // is gone. So the claim gets no delivery of the daemon's own at its ready, and its first task
 // carries the abandoned session's sentence and not the record's. The turn that takes that task
 // tells the abandonment and leaves the record as the forget left it.
@@ -292,7 +292,7 @@ func TestARelaunchSentenceGivesWayToTheAbandonedSession(t *testing.T) {
 
 	first := h.wantPrompts(1)[0]
 	sent := first.Message
-	if want := abandonedTask(h.claim(), true) + "implement the plan"; sent != want {
+	if want := abandonedTask(h.claim(), nil, true) + "implement the plan"; sent != want {
 		t.Fatalf("the fresh session's first task was sent as %q, want %q", sent, want)
 	}
 	if strings.Contains(sent, "Your previous process ended") || strings.Contains(sent, "Your process ended") {
@@ -306,7 +306,7 @@ func TestARelaunchSentenceGivesWayToTheAbandonedSession(t *testing.T) {
 }
 
 // A claim whose record of its last let-go still tells is given a fresh session, and that session
-// is never told the record (forgetSession). The relaunch that finds its session in no store
+// is never told the record (forgetStored). The relaunch that finds its session in no store
 // forgets it in the launch itself (startFresh), after the launch let the old process go and
 // recorded what it ended; the forget marks that record told by no delivery, in memory and in the
 // store.
@@ -352,7 +352,7 @@ func TestARelaunchSentenceIsNotToldToAFreshSession(t *testing.T) {
 		if relaunchTask(first.DeliveryID) {
 			t.Fatalf("the fresh agent was sent %s, want its task", first.DeliveryID)
 		}
-		want := abandonedTask(h.claim(), true) + "implement the plan"
+		want := abandonedTask(h.claim(), nil, true) + "implement the plan"
 		if first.Message != want {
 			t.Fatalf("the fresh agent's first prompt is %q, want %q: the abandoned session's sentence alone in front of the task", first.Message, want)
 		}
@@ -456,9 +456,9 @@ func TestARelaunchSentenceOfTheFreshProcessFollowsTheAbandonedSentence(t *testin
 				t.Fatalf("the claim records the abandoned session %+v, want it still to tell", h.claim().Abandoned)
 			}
 			next := h.wantPrompts(base + 1)[base]
-			want := abandonedTask(h.claim(), false) + RelaunchSentence(ended)
+			want := abandonedTask(h.claim(), nil, false) + RelaunchSentence(ended)
 			if tc.task != "" {
-				want = abandonedTask(h.claim(), false) + relaunchSentence(ended, true) + "\n\n" + tc.task
+				want = abandonedTask(h.claim(), nil, false) + relaunchSentence(ended, true) + "\n\n" + tc.task
 			}
 			if next.Message != want {
 				t.Fatalf("the next prompt is %q, want %q: the abandoned session's sentence, then the fresh process's record", next.Message, want)
@@ -519,7 +519,7 @@ func TestARelaunchSentenceGoesAloneWhenTheHeldTaskIsDropped(t *testing.T) {
 	if sent.DeliveryID != p.ID || sent.Message != RelaunchSentence(ended) {
 		t.Fatalf("the relaunched claim was sent %+v, want the record's sentence alone under %s", sent, p.ID)
 	}
-	if lines := h.logs.lines("the issue has left the phase this task was queued for"); len(lines) != 1 {
+	if lines := h.logs.lines("the issue has left the phase, run or entry this task was queued for"); len(lines) != 1 {
 		t.Errorf("the drop logged %q, want one line", lines)
 	}
 

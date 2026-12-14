@@ -34,6 +34,19 @@ def worker_causes(stderr: Path):
     return crashed, interrupted
 
 
+def overruns(path: Path):
+    """The files dispatch-unit-repeat-leg.sh projected past the deadline, each with its runs ended,
+    the reruns, its fastest run, its projected end and the deadline, the times in ms."""
+    if not path.is_file():
+        return []
+    return [(file, *map(int, numbers)) for file, *numbers in
+            (line.split("\t") for line in path.read_text().splitlines() if line.count("\t") == 5)]
+
+
+def duration(ms: int) -> str:
+    return f"{ms / 1000:.1f} s" if ms >= 100 else f"{ms} ms"
+
+
 def cell(text: str) -> str:
     return html.escape(text).replace("|", "&#124;").replace("\n", "<br>")
 
@@ -67,6 +80,8 @@ def main() -> int:
         stop = "the deadline stopped the leg"
     elif signal := leg.get("cancelled"):
         stop = f"the runner cancelled the leg ({signal})"
+    elif leg.get("projected") == "yes":
+        stop = "the leg stopped early, as a file's runs could not end by the deadline"
     if stop:
         detail = stop
         if leg.get("killed") == "yes":
@@ -76,6 +91,10 @@ def main() -> int:
         add("Stopped", detail)
     elif leg.get("killed") == "yes":
         add("Stopped", "timeout sent KILL")
+    if leg.get("projected") == "yes":
+        for file, ended, reruns, fastest, end, limit in overruns(args.leg / "overruns.tsv"):
+            add("Stopped", f"its {reruns} runs cannot end by the {limit / 1000:g} s deadline: {ended} ended, the fastest "
+                f"in {duration(fastest)}, so the last would end {duration(end)} after the leg began", file)
     if pids := leg.get("survivors_alive"):
         add("Failed", f"the leg left live processes: {pids}")
 

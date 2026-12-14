@@ -7,7 +7,6 @@ import { timeLeft } from "@legion/test-fixtures/wait";
 import { configure, getConfig, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import ts from "typescript";
-import { collectedDirectory, collectedTestFile, sourceFiles } from "../../../e2e/source-files";
 import { definedPeriods } from "../lib/periods";
 import {
   type ClockMoverFacts,
@@ -20,6 +19,7 @@ import {
   propertyReceiver,
   visitSource,
 } from "./clock-movers";
+import { collectedDirectory, collectedTestFile, sourceFiles } from "./source-files";
 import { suiteArguments } from "./suite-arguments";
 import { decide } from "./timer-crossings";
 

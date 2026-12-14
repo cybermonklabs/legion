@@ -1,12 +1,12 @@
 /** Job: The budget the pull-request lane is held to, read from the config the lane runs.
  *
  *  `.github/workflows/dispatch-browser.yaml`'s shard job runs the pull-request lane as
- *  `--project=chromium --project=iphone --project=stub --project=stub-phone` with
- *  `--grep=(^|\s)@pr(\s|$)`, and the full lane as every project with no grep. This lists the
- *  config exactly that way - the grep is `tagged("pr")`'s own source, so the two readings of
- *  the lane cannot select different rows - and holds the lane to two numbers, so a row added
- *  without a thought about which lane answers it fails here rather than on the day the lane is
- *  ten minutes slower than it was.
+ *  `--project=chromium --project=iphone --project=stub --project=stub-phone
+ *  --project=stub-layout` with `--grep=(^|\s)@pr(\s|$)`, and the full lane as every project with
+ *  no grep. This lists the config exactly that way - the grep is `tagged("pr")`'s own source, so
+ *  the two readings of the lane cannot select different rows - and holds the lane to two
+ *  numbers, so a row added without a thought about which lane answers it fails here rather than
+ *  on the day the lane is ten minutes slower than it was.
  *
  *  The budget is dispatch://INFRA-1407's R1: 350. It was 330 for a while, twenty rows held for
  *  dispatch://INFRA-1410 and dispatch://INFRA-1511, and both of those are done.
@@ -15,12 +15,14 @@
  *  three fakes, a sign-in and a database reset, and R1 holds the lane to 150 of them. The rest
  *  of the lane is the stubbed layer, which pays none of that.
  *
- *  A row with no `@pr` tag is not lost: it runs on the full lane, which `ci.yaml` runs for every
- *  merge group and `.github/workflows/dispatch-browser-nightly.yaml` runs daily, so `main` is
- *  gated exactly as it was. What such a row loses is feedback on the pull request itself.
+ *  Except for the manual-only view-switch timing rows, a row with no `@pr` tag runs on the full
+ *  lane, which `ci.yaml` runs for every merge group and
+ *  `.github/workflows/dispatch-browser-nightly.yaml` runs daily, so `main` is gated exactly as it
+ *  was. What such a full-lane row loses is feedback on the pull request itself.
  */
 import { expect, test } from "bun:test";
 
+import { laneArm, laneProjects, laneValue } from "../../web/src/__tests__/reference-lane";
 import {
   pullRequestLaneProjects,
   rowsOfListing,
@@ -28,11 +30,19 @@ import {
   tagged,
 } from "../configurations";
 import config from "../playwright.config";
-import { laneArm, laneProjects, laneValue } from "../reference-lane";
-import { fullArm, fullProjects, listings, readHarnessListing } from "./harness-listings";
+import { rowLimit } from "./bounded-subprocess";
+import {
+  askCardCommand,
+  fullArm,
+  fullProjects,
+  listings,
+  readHarnessListing,
+} from "./harness-listings";
 import { retained } from "./playwright-listing";
 
-/** The pull-request lane and the full lane list the same config side by side. */
+/** The pull-request lane, the full lane and the native ask-card command's selection list the
+ *  same config side by side. The full listing must cover both selections that the full lane
+ *  replaces on a pull-request head. */
 const lane = retained(readHarnessListing(import.meta.url, listings.pullRequest));
 
 // Hold both arms to the selections compared below, not a second list that can miss a script change.
@@ -40,6 +50,9 @@ const pullRequestArm = laneArm("pull-request");
 const pullRequestProjects = laneProjects(pullRequestArm);
 const pullRequestGrep = laneValue(pullRequestArm, "lane_grep");
 const fullSelection = retained(readHarnessListing(import.meta.url, listings.full));
+const askCardSelection = retained(readHarnessListing(import.meta.url, listings.askCard));
+const rowKey = (row: { project: string; file: string; title: string }) =>
+  JSON.stringify([row.project, row.file, row.title]);
 
 test("the full lane includes every row of the pull-request lane it replaces", async () => {
   expect(fullProjects.length).toBeGreaterThan(0);
@@ -49,12 +62,45 @@ test("the full lane includes every row of the pull-request lane it replaces", as
   expect(laneValue(fullArm, "lane_grep")).toBe("");
   expect(laneValue(fullArm, "lane_files")).toBe("");
   const subset = rowsOfListing(await lane);
-  const rowKey = (row: { project: string; file: string; title: string }) =>
-    JSON.stringify([row.project, row.file, row.title]);
   const full = new Set(rowsOfListing(await fullSelection).map(rowKey));
   expect(subset.length).toBeGreaterThan(0);
   expect(subset.filter((row) => !full.has(rowKey(row))).map(rowKey)).toEqual([]);
 });
+
+test(
+  "the full lane covers all four ask-card specs across Chromium and iPhone",
+  async () => {
+    expect(askCardCommand.slice(0, 4)).toEqual([
+      "playwright",
+      "test",
+      "--config",
+      "e2e/playwright.config.ts",
+    ]);
+    const files = [
+      "ask-card-rewrite.e2e.ts",
+      "ask-card-define.e2e.ts",
+      "ask-card-menu.e2e.ts",
+      "ask-card-quote.e2e.ts",
+    ];
+    const projects = ["chromium", "iphone"];
+    const askCard = rowsOfListing(await askCardSelection);
+    expect([...new Set(askCard.map((row) => row.project))].sort()).toEqual([...projects].sort());
+    expect([...new Set(askCard.map((row) => row.file))].sort()).toEqual([...files].sort());
+    const full = rowsOfListing(await fullSelection);
+    for (const project of projects) {
+      for (const file of files) {
+        const expected = askCard.filter((row) => row.project === project && row.file === file);
+        expect(
+          full
+            .filter((row) => row.project === project && row.file === file)
+            .map(rowKey)
+            .sort()
+        ).toEqual(expected.map(rowKey).sort());
+      }
+    }
+  },
+  rowLimit("listing")
+);
 
 /** The number of rows the pull-request lane may schedule (dispatch://INFRA-1407's R1). */
 const laneBudget = 350;
@@ -76,7 +122,7 @@ test("the pull-request lane stays inside its budget, and inside its real-stack s
     `${realStack.length} rows of the pull-request lane drive the real stack, and the budget ` +
       `is ${realStackBudget}: a real-stack row pays a Go server, a Postgres, three fakes, a ` +
       "sign-in and a database reset. Move the row to the stubbed layer " +
-      '(packages/dispatch/README.md, "The stubbed layer") or take its `@pr` tag off.'
+      '(packages/dispatch/e2e/stub/README.md, "The stubbed layer") or take its `@pr` tag off.'
   ).toBeLessThanOrEqual(realStackBudget);
 });
 

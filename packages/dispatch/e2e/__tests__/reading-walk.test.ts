@@ -7,8 +7,8 @@ import { fileURLToPath } from "node:url";
 import { DISPATCH_READING_SURFACES, type DispatchReadingProof } from "@legion/contracts";
 import * as ts from "typescript";
 
+import { referencesLaneFiles } from "../../web/src/__tests__/reference-lane";
 import { type ListedRow, rowsOfListing } from "../configurations";
-import { referencesLaneFiles } from "../reference-lane";
 import { listings, readHarnessListing } from "./harness-listings";
 import { retained } from "./playwright-listing";
 

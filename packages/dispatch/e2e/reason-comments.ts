@@ -50,7 +50,7 @@
 
 import * as ts from "typescript";
 
-import { sourceFiles } from "./source-files";
+import { sourceFiles } from "../web/src/__tests__/source-files";
 
 /** How many words a reason must run to. See THE MEASURE above for what this measure is for and
  *  what it cannot do. A word is a run of non-space characters holding a letter, so `// 300` is

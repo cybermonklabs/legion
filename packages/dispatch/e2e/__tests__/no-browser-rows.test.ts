@@ -163,9 +163,9 @@ function reportEvidence() {
   const [multiprocess, signIn] = evidence.twoProcess;
   // The assertions in both rows prove the union is scannedFiles.
   console.log(
-    "no-browser rows: read the default, DISPATCH_E2E_PROCESSES=2, DISPATCH_E2E_SIGNIN=oidc " +
-      "DISPATCH_E2E_PROCESSES=2 and wall-clock- and bus-project listings " +
-      `(${plain}, ${multiprocess}, ${signIn} and ${clock} files, ${scannedFiles.length} together); scanned ` +
+    "no-browser rows: read the default, DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WEB_DIST_B, " +
+      "DISPATCH_E2E_SIGNIN=oidc DISPATCH_E2E_PROCESSES=2 and wall-clock- and bus-project " +
+      `listings (${plain}, ${multiprocess}, ${signIn} and ${clock} files, ${scannedFiles.length} together); scanned ` +
       `${scannedFiles.length} files and ${realRows.length} rows; found no unexplained ` +
       "no-browser row and no stale exemption."
   );
@@ -553,7 +553,7 @@ test("a row is read whatever the test that declares it is called", () => {
   ]);
 });
 
-// What taking the package's `tsconfig.json` whole is worth, which no other control measures:
+// What taking the e2e program's `tsconfig.json` whole is worth, which no other control measures:
 // each of these two is read wrong under a picked set that leaves out the option it needs. The
 // first row's callback is imported from a `.tsx` module, which resolves only with `jsx` among
 // the options — without it the import is refused (TS6142) and the row is read with no

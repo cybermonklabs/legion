@@ -14,6 +14,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/apifixture"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // The registry's tests (contracts.go) build their registries through buildContractRegistry, the
@@ -520,7 +522,12 @@ func TestEveryEntryHasOneFixture(t *testing.T) {
 	if *updateGolden {
 		t.Skip("the entry fixtures are being written; run the suite again without -update")
 	}
-	dir := apifixture.Path("contracts")
+	// The checkout's copy of the directory: under Bazel each file of the runfiles tree is a link,
+	// which no entry fixture is.
+	dir, err := testcheckout.Path(apifixture.Path("contracts"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if info, err := os.Lstat(dir); err == nil && !info.IsDir() {
 		t.Fatalf("%s is a %s, not a directory: it holds the entry fixtures", dir, kindOf(info.Mode()))
 	}

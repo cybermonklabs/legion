@@ -241,7 +241,8 @@ func vmOneLine(msg string) string {
 	return msg
 }
 
-// vmReading is one block of vm/sample.sh's output: its "key value" lines up to "end".
+// vmReading is one block of vm/sample.sh's output: its "key value" lines up to "end". memoryMax is
+// memory.max's text, digits or "max", and "" for a reading without it, as the machine's is.
 type vmReading struct {
 	role      string
 	container string
@@ -250,15 +251,19 @@ type vmReading struct {
 	cpuMax    string
 	memory    *int64
 	inactive  *int64
+	memoryMax string
 	errs      []string
 }
 
 // sample is the cgroup.jsonl line this reading writes, stamped at: the numbers when the VM read
 // every one of them and reported no unreadable file, and a failed read otherwise, never a zero.
+// memory.max goes with the numbers when the reading has it; it is not one of them, since the
+// machine's reading has none.
 func (rd *vmReading) sample(at time.Time, pod string) cgroupSample {
 	s := cgroupSample{At: at, Role: rd.role, Pod: pod, Container: rd.container}
 	if len(rd.errs) == 0 && rd.usage != nil && rd.throttled != nil && rd.memory != nil && rd.inactive != nil && vmCPUMaxOK(rd.cpuMax) {
 		s.UsageUsec, s.ThrottledUsec, s.CPUMax, s.MemoryCurrent, s.InactiveFile = rd.usage, rd.throttled, rd.cpuMax, rd.memory, rd.inactive
+		s.MemoryMax = rd.memoryMax
 		return s
 	}
 	why := strings.Join(rd.errs, "; ")
@@ -332,6 +337,12 @@ func parseVMReadings(r io.Reader, t *vmTarget, now func() time.Time, emit func(c
 			rd.memory = number(key, value)
 		case "inactive_file":
 			rd.inactive = number(key, value)
+		case "memory_max":
+			if value == "max" || vmWholeNumber(value) {
+				rd.memoryMax = value
+			} else {
+				rd.errs = append(rd.errs, fmt.Sprintf("memory_max is neither a number of bytes nor max: %q", value))
+			}
 		case "error":
 			rd.errs = append(rd.errs, value)
 		case "end":

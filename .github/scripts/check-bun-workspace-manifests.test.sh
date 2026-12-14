@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `check-bun-workspace-manifests.sh`: a frozen Bun install must have every root workspace
-# manifest in its own Docker stage, and the check must say what it inspected.
-#
-# Run from anywhere: .github/scripts/check-bun-workspace-manifests.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 

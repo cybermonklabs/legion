@@ -6,7 +6,9 @@
  * (`CALL_WRAPPERS`). `readTrees` (`trees.ts`) walks up from each mount and each place once and
  * keeps the walk on it (`Mount.walked`, `Edge.walked`): the trees read its branches, keys, routes
  * and early returns, and the forms (`forms.ts`) read the same items and each element it passes,
- * so the two never read two walks that could differ.
+ * so the two never read two walks that could differ. The place of a page of `ROUTES`, which
+ * `app.tsx` draws in a map over `ROUTES`, is not walked: `readTrees` gives it the route lines of
+ * its entry instead (`routeWalk`).
  */
 import * as ts from "typescript";
 
@@ -57,7 +59,9 @@ export interface Item {
   /** Whether the walk reached it inside a component it does not climb out of, whose props its
    *  callers decide: a slot's receiver, or the component registering a function it followed. */
   readonly inside: boolean;
-  /** The element the walk ends at, where it reached a route. */
+  /** Whether the item is a route line, where a climb stops: the walk makes one where it reaches
+   *  the element of a `<Route>`, and `readTrees` gives the place of a page of `ROUTES` one for
+   *  each path of its entry (`routeWalk`). */
   readonly route?: boolean;
   /** The expression the item turns on, which the forms read for the layout. */
   readonly node?: ts.Node;
@@ -101,6 +105,27 @@ export function containsReturn(node: ts.Node): boolean {
   };
   visit(node);
   return found;
+}
+
+/** Keys a route by its path, even where the router imports a literal from another module. */
+function routePath(program: Program, path: ts.JsxAttribute | undefined): string {
+  if (path === undefined) return "(no path)";
+  const initializer = path.initializer;
+  if (initializer !== undefined && ts.isJsxExpression(initializer)) {
+    const value = initializer.expression;
+    if (value !== undefined && ts.isIdentifier(value)) {
+      const declaration = declOf(program, resolveLocal(program, modOf(program, value), value.text));
+      if (
+        declaration !== undefined &&
+        ts.isVariableDeclaration(declaration) &&
+        declaration.initializer !== undefined &&
+        ts.isStringLiteralLike(declaration.initializer)
+      ) {
+        return `path=${JSON.stringify(declaration.initializer.text)}`;
+      }
+    }
+  }
+  return text(path);
 }
 
 /** Walks up from `start`, a mount or a place a component is drawn, in `comp`. */
@@ -219,11 +244,11 @@ function walkFrom(
       const tag = text(tagOf(element) as ts.Node);
       const name = current.name.getText();
       if (name === "element" && tag === "Route") {
-        const routePath = attribute(element, "path");
+        const path = routePath(walk.program, attribute(element, "path"));
         push({
           at: where(element),
           deps: [],
-          expression: `<Route ${routePath === undefined ? "(no path)" : text(routePath)}>`,
+          expression: `<Route ${path}>`,
           kind: "route",
           route: true,
         });
@@ -762,7 +787,9 @@ function followElement(
 
 /** Where `receiver` draws what it was handed as `prop` (at `subpath` inside it, for an object
  *  handed over), and what decides whether it does: a class component's through `this.props`.
- *  Answers why the census cannot follow it, where it cannot. */
+ *  A function component that spreads its whole props into a component's element hands the slot
+ *  on to it (`handsOn`), and the census follows it there. Answers why the census cannot follow
+ *  it, where it cannot. */
 function followSlot(
   walk: Walk,
   receiverId: string,
@@ -791,6 +818,15 @@ function followSlot(
         ) {
           start = parent;
         }
+        if (
+          found.kind === "props-object" &&
+          ts.isJsxSpreadAttribute(parent) &&
+          handsOn(parent, prop)
+        ) {
+          drawn = true;
+          walk.receivers.add(receiverId);
+          followSpread(walk, parent, receiver, prop, subpath, depth);
+        }
       }
     } else if (
       receiver.cls !== undefined &&
@@ -810,4 +846,51 @@ function followSlot(
   };
   visit(receiver.fn.body);
   return drawn ? undefined : `draws its ${prop} nowhere the census can see`;
+}
+
+/** Whether `spread`, a component's whole props spread into an element (`<Inner {...props} />`),
+ *  hands `prop` on to that element: the element is a component's, no attribute or spread after
+ *  the spread may pass it again, and, for `children`, the element wraps nothing of its own. A
+ *  plain element is not followed, so a slot spread onto one alone is unread. */
+function handsOn(spread: ts.JsxSpreadAttribute, prop: string): boolean {
+  const element = spread.parent.parent;
+  if (isPlainTag(tagOf(element) as ts.JsxTagNameExpression)) return false;
+  const { properties } = spread.parent;
+  const after = properties.slice(properties.indexOf(spread) + 1);
+  if (after.some((other) => ts.isJsxSpreadAttribute(other) || other.name.getText() === prop)) {
+    return false;
+  }
+  return !(
+    prop === "children" &&
+    ts.isJsxOpeningElement(element) &&
+    element.parent.children.some(
+      (child) => !(ts.isJsxText(child) && child.containsOnlyTriviaWhiteSpaces)
+    )
+  );
+}
+
+/** Follows a slot `receiver` hands on in a spread of its whole props (`handsOn`), as the walk
+ *  follows one passed on by name: into the component the element draws, and up from the element
+ *  in `receiver`. */
+function followSpread(
+  walk: Walk,
+  spread: ts.JsxSpreadAttribute,
+  receiver: Comp,
+  prop: string,
+  subpath: readonly string[],
+  depth: number
+): void {
+  const element = spread.parent.parent;
+  const passed = `<${text(tagOf(element) as ts.Node)} ${text(spread)}>`;
+  walk.items.push({
+    at: where(spread),
+    deps: [],
+    expression: `passed as ${passed}`,
+    inside: true,
+    kind: "slot",
+    unit: receiver,
+  });
+  const why = followElement(walk, receiver, element, prop, subpath, depth + 1);
+  if (why !== undefined) unreadAt(walk, spread, `${passed} ${why}`);
+  walkFrom(walk, ts.isJsxOpeningElement(element) ? element.parent : element, receiver, true, depth);
 }

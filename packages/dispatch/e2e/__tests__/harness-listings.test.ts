@@ -117,7 +117,7 @@ test("file paths select their listings, and Bun option values do not select file
       "--preload",
       other,
     ])
-  ).toEqual([listings.pullRequest, listings.full]);
+  ).toEqual([listings.pullRequest, listings.full, listings.askCard]);
   expect(select(["e2e/__tests__/harness-listings.test.ts"])).toEqual([]);
   expect(select(["./e2e/__tests__/row-map.test.ts"])).toEqual([
     listings.default,

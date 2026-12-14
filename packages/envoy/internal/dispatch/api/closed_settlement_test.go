@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -79,7 +80,7 @@ func closedSettlementHandlerOn(t *testing.T, deps docs.Deps) (http.Handler, *sto
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		deps.Store, deps.Identity, deps.CloseMargin = database, headerIdentity(database), pastTheRun
 		documentService = docs.New(deps)
-		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
 	return handler, database, documentService

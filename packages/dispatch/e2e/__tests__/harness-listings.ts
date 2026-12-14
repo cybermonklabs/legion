@@ -8,14 +8,9 @@
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import {
-  busProjectNames,
-  clockProjectNames,
-  pullRequestLaneProjects,
-  tagged,
-} from "../configurations";
+import { laneArm, laneProjects } from "../../web/src/__tests__/reference-lane";
+import { outOfDefaultProjectNames, pullRequestLaneProjects, tagged } from "../configurations";
 import { harnessProcessCount } from "../harness-processes";
-import { laneArm, laneProjects } from "../reference-lane";
 import type { BoundName } from "./bounded-subprocess";
 import type { CacheLog } from "./listing-cache";
 import { listing } from "./playwright-listing";
@@ -117,9 +112,17 @@ const requestedCount = process.env.DISPATCH_E2E_PROCESSES;
 const ambientEnvironment: Command["environment"] =
   requestedCount === undefined ? {} : { DISPATCH_E2E_PROCESSES: requestedCount };
 const ambientDefaultReaders = requestedCount === undefined ? [configurationReader] : [];
-const clockAndBus = projectArguments([...clockProjectNames, ...busProjectNames]);
+const outOfDefault = projectArguments(outOfDefaultProjectNames);
 const pullRequest = [...projectArguments(pullRequestLaneProjects), "--grep", tagged("pr").source];
 const twoProcesses = { DISPATCH_E2E_PROCESSES: "2" };
+// A's own dist, as a path from packages/envoy (`webDistOf`, e2e/harness-processes.ts), names a B
+// so the two-builds spec is listed; e2e/cross-build.multiprocess.e2e.ts refuses any other B dist
+// that has no B binary beside it.
+const twoProcessesWithBuildB = { ...twoProcesses, DISPATCH_E2E_WEB_DIST_B: "../dispatch/web/dist" };
+const manifest = JSON.parse(
+  readFileSync(new URL("../../package.json", import.meta.url), "utf8")
+) as { scripts: Record<string, string> };
+export const askCardCommand = manifest.scripts["e2e:ask-card:run"].split(/\s+/u);
 const defaultListing = define("default", [
   shardReader,
   noBrowserReader,
@@ -131,14 +134,14 @@ const clockListing = define(
   "clock-and-bus",
   [noBrowserReader, ...mapReaders, ...ambientDefaultReaders],
   {
-    extra: clockAndBus,
+    extra: outOfDefault,
   }
 );
 const twoProcessListing = define(
   "two-process",
   [noBrowserReader, ...(requestedCount === "2" ? [configurationReader] : [])],
   {
-    environment: twoProcesses,
+    environment: twoProcessesWithBuildB,
   }
 );
 
@@ -152,6 +155,8 @@ export const listings = {
   }),
   // The shard test splits the same selection: the full arm filters by projects alone.
   full: define("full-lane", [prReader, shardReader], { extra: projectArguments(fullProjects) }),
+  // The native ask-card command's selection, which the full lane must cover.
+  askCard: define("ask-card", [prReader], { extra: askCardCommand.slice(4) }),
   reading: define("reading-walk", ["e2e/__tests__/reading-walk.test.ts"], {
     // The references lane's project and a path filter that does not match inbox-reading-pane.
     extra: [...projectArguments(["chromium"]), "e2e/reading-"],
@@ -175,7 +180,7 @@ export const listings = {
         ? clockListing
         : define("configuration-clock-and-bus", [configurationReader], {
             environment: ambientEnvironment,
-            extra: clockAndBus,
+            extra: outOfDefault,
           }),
 };
 
@@ -203,6 +208,13 @@ const taggedJobs: readonly {
     tag: "@job-multiprocess",
     environment: { DISPATCH_E2E_PROCESSES: "2", DISPATCH_E2E_EMBEDDER: "1" },
     projects: [],
+  },
+  {
+    name: "multiprocess two-builds",
+    tag: "@job-multiprocess",
+    environment: { ...twoProcessesWithBuildB, DISPATCH_E2E_EMBEDDER: "1" },
+    projects: [],
+    files: ["two-builds.multiprocess"],
   },
   {
     name: "multiprocess sign-in",

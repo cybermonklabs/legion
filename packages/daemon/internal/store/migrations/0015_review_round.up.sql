@@ -3,6 +3,8 @@
 -- ends: its state, its body (handed to the next round's implementer), the head it was written on
 -- and its GitHub id. review_seen, kept across rounds, is the id of the newest deciding review the
 -- issue has had: a deciding review no newer than it was written before one already processed.
+--
+-- It carries no way back.
 alter table phases add column decision jsonb;
 alter table phases add column review_seen bigint not null default 0;
 

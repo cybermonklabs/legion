@@ -1,5 +1,6 @@
 import { onTestFinished } from "bun:test";
 
+import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { createHeadlessProof, type HeadlessProofEditor } from "@legion/proof-editor/headless";
 import { turn } from "@legion/test-fixtures/fake-clock";
 
@@ -7,7 +8,7 @@ import { compiledBlockSchema } from "../doc/schema";
 import { setParseWorkerFactory, warmMarkdownRenderer } from "./markdown-engine";
 // The worker's own protocol, which this fake answers; a type import, so nothing of the worker's
 // module runs in the test's process.
-import type { DocumentJSON, ParseReply, ParseRequest } from "./markdown-parse.worker";
+import type { ParseReply, ParseRequest } from "./markdown-parse.worker";
 
 /**
  * The page's parse worker, faked in process, for the rows that prove what a reader sees while a

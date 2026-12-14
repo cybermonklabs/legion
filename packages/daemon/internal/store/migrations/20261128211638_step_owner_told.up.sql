@@ -37,19 +37,26 @@
 -- notice ended, which delays that pass by at most the bound.
 --
 -- This release also queues notices of the kind owner-step, which the release before does not
--- decode: docs/kubernetes.md, "Rolling back below the release whose owner does a step", gives the
--- statement that deletes them for the project that rolls back, which runs before this block.
+-- decode and refuses at every attempt, so its row retries for ever on its issue's lane. A rollback
+-- deletes those rows of the project that rolls back while that project's daemon is stopped.
 --
--- There is no down file. This directory keeps none, so the way back is the one transaction that
--- closes this header, its last paragraph (migrations.WayBack), run with every daemon of the
--- database stopped and before the release before starts, through psql '<postgres_dsn>' -X -v
--- ON_ERROR_STOP=1. The release before needs neither statement to run, since it never names the
+-- There is no down file. This directory keeps none, so the way back is the last paragraph of this
+-- header (migrations.WayBack), each block run in one PGPASSFILE=<pgpass file> psql '<postgres_url>'
+-- -X -v ON_ERROR_STOP=1 session. Block A runs for each project that rolls back, with that project's
+-- daemon stopped and <PROJECT> its key: it deletes the queued owner-step rows of that project and
+-- no row of another. Block B, the one transaction after it, runs only where every daemon of the
+-- database rolls back, with each of them stopped and before the release before starts; where a
+-- daemon of another project stays on this release, the columns and the version row stay as they
+-- are. The release before needs neither statement of block B to run, since it never names the
 -- columns: the delete of this migration's row is what makes the version the store reports that
 -- release's own again, and the drop is what lets this file run again at the roll-forward, which
--- then adds the columns at their defaults. What the drop costs is the marks: after the
--- roll-forward the next launch of each owner at an acceptance tells it the acceptance once more,
--- and the owner's silence runs from its last step alone until a notice of the run ends again.
+-- then adds the columns at their defaults. What the drop costs is the marks: after the roll-forward
+-- the next launch of each owner at an acceptance tells it the acceptance once more, and the owner's
+-- silence runs from its last step alone until a notice of the run ends again.
 --
+-- -- Block A: once for each project that rolls back, with <PROJECT> its key.
+-- delete from outbox where kind = 'notice' and payload->>'kind' = 'owner-step' and split_part(issue, '-', 1) = '<PROJECT>';
+-- -- Block B: once, only where every daemon of the database rolls back.
 -- begin;
 -- alter table step_starts drop column if exists owner_told_launch, drop column if exists owner_told_session, drop column if exists owner_notice_ended_at;
 -- delete from schema_version where version = 20261128211638;

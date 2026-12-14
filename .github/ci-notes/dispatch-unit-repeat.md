@@ -219,6 +219,21 @@ window, and set the matrix's measurements and budgets from the new reading by th
 leg that ends by itself above a lane's `slowest_seconds` is read the same way: it moves the
 slowest, and the budgets follow it, so a budget never rests on a margin its own window breaks.
 
+Of the 31 runs above, 26 were pull-request runs and 5 were started by hand, and a push to a pull
+request now starts no run: the workflow has no `pull_request` trigger
+([below](#why-a-pull-request-starts-no-run)). A new reading comes from the weekly scheduled run on
+main, and from a run started by hand on a branch with
+`gh workflow run dispatch-unit-repeat.yaml --ref <branch>`, which is also how a change to the
+workflow, the leg script, its summary or a preload gets a run before its merge.
+
+## Why a pull request starts no run
+
+The workflow's `pull_request` trigger was removed for its cost: in the 7 days to 2026-12-04 it
+started 200 runs on pull-request pushes across 6 pull requests, about 49,000 runner-minutes, 1.5%
+of the repository's runner time that week (the runner-capacity report,
+dispatch://INFRA-6469/artifact/ci-review-runners-md). A change that needs a run before its merge
+gets one by hand, with the command the workflow's head gives.
+
 ## A leg's deadline, and what a stopped leg names
 
 Each leg builds the contracts, draws and logs its seed, and runs `bun test` through `.github/scripts/bun_test_run.py` with Bun's own randomization, repeat and JUnit flags.
@@ -229,15 +244,15 @@ GNU `timeout` starts the wrapped command in its own process group and signals th
 
 `repeat-leg/bun.stderr` holds both Bun's output on stderr and the signals `timeout --verbose` says it sent.
 `repeat-leg/deadline.txt` holds `status=` from `timeout` and `killed=yes` if `timeout` sent SIGKILL.
-It marks `deadline=yes` only if `timeout` sent its TERM before the runner signalled the leg.
-A TERM sent because the runner cancelled the step looks like a deadline in `timeout`'s log, so the script records the runner's signal as `cancelled=` before forwarding it.
+It marks `deadline=yes` only if `timeout` sent its TERM before the runner or the projection stopped the leg.
+A TERM sent because the runner cancelled the step, or because a file's runs could not end in time ([below](#a-file-whose-runs-cannot-end-by-the-deadline)), looks like a deadline in `timeout`'s log, so the script records `cancelled=` with the runner's signal, or `projected=yes`, before forwarding it.
 An exit code of 137 alone proves neither a deadline nor `timeout`'s KILL: a command killed before its deadline can also exit 137.
 
 The summary reads the shared JUnit record and reports each failure with its file, the seed and a command to rerun the file with the leg's rerun count.
-For a `(worker crashed)` entry, Bun's `Interrupted while still running:` block identifies files it was running when the deadline or cancellation stopped it.
+For a `(worker crashed)` entry, Bun's `Interrupted while still running:` block identifies files it was running when the deadline, the projection or a cancellation stopped it.
 The summary names those files, not a row that Bun did not report.
 It says the record is incomplete, or that which files ran is unknown if no report was written.
-The artifact keeps the shared report directory, `bun.stderr` and `deadline.txt`.
+The artifact keeps the shared report directory, `bun.stderr`, `deadline.txt`, `progress.tsv` and, after a stop by the projection, `overruns.tsv`.
 
 ### When Bun ends early, with no stop
 
@@ -257,3 +272,54 @@ If any are still live at that bound, it records `survivors_alive=<pids>` and fai
 
 GitHub sends SIGINT to the step process, then SIGTERM 7.5 s later and SIGKILL 2.5 s after that.
 If that final signal ends the script before it writes the final status, the artifact may have only its first `cancelled=` record and a partial or missing wrapper report.
+
+## A file whose runs cannot end by the deadline
+
+The historical readings below come from #5333, not a measurement of the current head.
+
+Bun runs every run of a test file one after another, in the one worker that loaded it, so a file
+whose one run takes long holds its worker for that run times the reruns, whatever the other
+workers do. A deadline then stops the leg with every row passing, and names only the files that
+were running at that moment, which reads as a hang.
+
+That is what held every harness leg of runs 45178675944, 45187075981, 45219952088, 45274062391
+and 45276453023 (2026-11-23) to its 7,800 s deadline. In each of their 15 legs
+`e2e/__tests__/outside-agent-codex.test.ts` was in its run 13 to 18 of 20 at the stop, with no
+row failed and the row in hand 2.1 to 24.4 s in. Read from each leg's `progress.jsonl`, each run
+of that file that ended took 439 to 493 s, from its first run to its last, and no row of it more
+than 57 s: its 20 runs alone take at least 8,780 s. In the 59 to 65 file legs, every other file
+had ended by 3,853 to 5,951 s. Its rows waited on fixed sleeps in the leg and its stand-ins, which
+#5247 ended on their facts. At a merge of main with #5247 the same file took about 66 to 78 s a
+run, and three harness legs in build-cluster pods on 4 CPUs ended by themselves in 1,961, 2,119
+and 2,514 s.
+
+So the test step loads `.github/scripts/dispatch-unit-repeat-progress.ts` after the lane's own preloads.
+Where the leg script sets `REPEAT_LEG_PROGRESS`, that preload appends a `run` and a `done` line to `repeat-leg/progress.tsv` as each run of a file begins and ends: under `--parallel`, Bun's own output names no file that passes, so its log cannot say where a leg is.
+While Bun runs, the leg script reads that file, nominally every 5 s, and for each file with a run ended projects the soonest its last run can end: the end of its latest ended run, then each run still to come, up to the command's `--rerun-each`, as fast as its fastest ended one.
+Where that comes past the deadline, the leg cannot pass unless a later run of the file is faster than every one before it, so the script stops the leg then: it writes each such file to `repeat-leg/overruns.tsv`, records `projected=yes` and sends `timeout` the TERM the deadline would.
+The summary then names each such file with its runs ended of the reruns, its fastest run and its projected end, and the command that runs its runs again, before the files Bun reports as interrupted, and the leg fails.
+
+What the projection does not do:
+
+- A file whose projection stays inside the deadline does not trigger a stop.
+  Another file's projection can still stop the whole leg.
+  The script takes each run to come as fast as the fastest that ended, so a file triggers a stop only where it could end in time only by a later run faster than every earlier one: a first run much slower than all the runs after it can stop a leg that would have fit.
+  It counts from the start of `timeout`, as the deadline does.
+- It reads one file's runs, not the lane's: a leg whose files each fit but whose sum on the
+  runner's workers does not still runs to the deadline, which names the files then running.
+- It decides no row's verdict. Like the budgets, it only ends a leg its projection says will not
+  end in time.
+- It needs one run of the file to end. A first run that never ends is the deadline's to stop.
+- A command that does not load the preload, as a run of the lane by hand, writes no progress, and the script projects nothing.
+
+`REPEAT_LEG_PROJECTION_SECONDS` sets how often the script reads, nominally (5 s by default).
+Each read decides from the runs that had ended by then.
+A value that is not a number of seconds above 0 is refused with exit 2 before the leg starts.
+`.github/scripts/bun_test_reports.test.sh` holds the stop to its rows: a file of 60 runs of 0.3 s under a 10 s deadline is stopped after its first runs and named with its projection, and the same file's 4 runs under a 30 s deadline run to their end.
+
+## The full issue-draft sweep
+
+`web/src/features/issue/useIssueDrafts.exploration.test.ts` plays a seeded sample of its sequences in `test:web`, and all 186,538 of them where `DISPATCH_EXPLORATION_FULL=1` is set.
+The step "Run the full issue-draft exploration" runs it so in the first web leg of each run, the weekly scheduled one included, with `--timeout 1100000` in place of `test:web`'s 60 s guard.
+The full sweep took 383 to 482 s under load when it moved out of `test:web`.
+The step's 20 minutes leave room for that guard's 1,100 s, and the web lane's `job_minutes` counts all 20 minutes before the repeat step's 135, so the job's budget cannot stop the repeat step before it writes its deadline report.

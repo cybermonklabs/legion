@@ -16,7 +16,9 @@
  * own (the nightly), which run the full lane; a pull request's run is passed over unless `--run`
  * names it, since it times the pull request's code and not main's.
  * `--cache <dir>` keeps each extracted report as <dir>/<run id>.json and reads it from there next
- * time instead of downloading it again.
+ * time instead of downloading it again; each zip it downloads is deleted once extracted, so only
+ * <run id>.json is kept. Without `--cache` the tool works in a temporary directory, which it
+ * removes when it ends, whether it succeeded or failed.
  * `e2e/tools/report-gate.ts record` uses the same listing and downloader, but keeps only reports
  * with no unexpected rows and records each row's slowest passing result instead of its median.
  * The merge job reads that record without using the API budget.
@@ -49,20 +51,10 @@
  * table is more than 7 days old or a tenth of its rows are estimated (`tableWarnings`,
  * e2e/shard-split.ts): read it again then.
  */
-import { spawnSync } from "node:child_process";
-import {
-  closeSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { type SpawnSyncReturns, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 
 import { titleSeparator } from "../configurations";
@@ -179,15 +171,42 @@ export function weightsOf(
   };
 }
 
-/** `gh` with these arguments, its stdout as bytes or sent straight to a file. */
-function gh(args: readonly string[]): Buffer;
-function gh(args: readonly string[], stdout: number): void;
-function gh(args: readonly string[], stdout: "pipe" | number = "pipe"): Buffer | undefined {
-  const result = spawnSync("gh", args, { maxBuffer: 1 << 30, stdio: ["ignore", stdout, "pipe"] });
-  if (result.status !== 0) {
-    throw new Error(`gh ${args.join(" ")} exited ${result.status}:\n${result.stderr}`);
+/** What ends the tool before it writes the table: the message it prints to stderr, and the status
+ *  it exits with, 1 for a failed call or read and 2 for a usage error. */
+class Stop extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
   }
-  if (stdout === "pipe") return result.stdout;
+}
+
+/** What one `gh` call gives back, in the fields the tool reads: its exit status, null when it
+ *  did not exit, its stdout and its stderr, as `spawnSync` gives them. */
+export type GhResult = Pick<SpawnSyncReturns<Buffer>, "status" | "stderr" | "stdout">;
+
+/** The parts of the tool's reach a caller replaces: how it runs `gh`, and the file it writes the
+ *  table to. */
+export type Reach = {
+  readonly gh: (args: readonly string[]) => GhResult;
+  readonly table: URL | string;
+};
+
+/** The tool's own reach: the `gh` on PATH, and e2e/shard-weights.json. */
+const hostReach: Reach = {
+  gh: (args) => spawnSync("gh", args, { maxBuffer: 1 << 30 }),
+  table: new URL("../shard-weights.json", import.meta.url),
+};
+
+/** `gh` with these arguments, run as `reach` runs it, its stdout as bytes; a failed call stops the
+ *  tool with its stderr. */
+function gh(reach: Reach, args: readonly string[]): Buffer {
+  const result = reach.gh(args);
+  if (result.status !== 0) {
+    throw new Stop(`gh ${args.join(" ")} exited ${result.status}:\n${result.stderr}`, 1);
+  }
+  return result.stdout;
 }
 
 /** An artifact as GitHub's API lists it, in the fields the tool reads; the API documents its
@@ -212,9 +231,10 @@ type RunArtifact = { readonly commit: string; readonly id: number; readonly run:
 
 export type MainArtifact = RunArtifact & { readonly branch: string };
 
-function artifactPage(page: number): { readonly artifacts: readonly Artifact[] } {
+/** One page of a hundred merged report artifacts, newest first, listed through `reach`. */
+function artifactPage(reach: Reach, page: number): { readonly artifacts: readonly Artifact[] } {
   return JSON.parse(
-    gh([
+    gh(reach, [
       "api",
       `repos/{owner}/{repo}/actions/artifacts?name=${artifactName}&per_page=100&page=${page}`,
     ]).toString()
@@ -222,7 +242,10 @@ function artifactPage(page: number): { readonly artifacts: readonly Artifact[] }
 }
 
 /** Main's merged report artifacts in GitHub's newest-first order; fetch pages only as needed. */
-export function* mainArtifacts(listPage = artifactPage): Generator<MainArtifact> {
+export function* mainArtifacts(
+  listPage: (page: number) => { readonly artifacts: readonly Artifact[] } = (page) =>
+    artifactPage(hostReach, page)
+): Generator<MainArtifact> {
   for (let page = 1; page <= pagesAtMost; page += 1) {
     const { artifacts } = listPage(page);
     for (const artifact of artifacts) {
@@ -264,78 +287,75 @@ export function namedArtifactOf(
   return { commit: runAnswer().head_sha, id: artifact.id, run };
 }
 
-/** The artifact of the merged report of run `run`, which `--run` named; a run that has none, or
- *  whose artifact has expired, ends the tool. */
-function namedArtifact(run: number): RunArtifact {
+/** The artifact of the merged report of run `run`, which `--run` named, found through `reach`; a
+ *  run that has none, or whose artifact has expired, ends the tool. */
+function namedArtifact(run: number, reach: Reach): RunArtifact {
   const chosen = namedArtifactOf(
     run,
     JSON.parse(
-      gh([
+      gh(reach, [
         "api",
         `repos/{owner}/{repo}/actions/runs/${run}/artifacts?name=${artifactName}`,
       ]).toString()
     ) as { artifacts: readonly Artifact[] },
     () =>
-      JSON.parse(gh(["api", `repos/{owner}/{repo}/actions/runs/${run}`]).toString()) as {
+      JSON.parse(gh(reach, ["api", `repos/{owner}/{repo}/actions/runs/${run}`]).toString()) as {
         head_sha: string;
       }
   );
-  if ("refusal" in chosen) {
-    console.error(chosen.refusal);
-    process.exit(1);
-  }
+  if ("refusal" in chosen) throw new Stop(chosen.refusal, 1);
   return chosen;
 }
 
-/** Reuse an extracted report or download just its report.json, without buffering the archive. */
-export function downloadReport({ id }: Pick<RunArtifact, "id">, file: string): string {
-  if (existsSync(file)) return file;
-  const scratch = mkdtempSync(`${file}.`);
-  const zip = join(scratch, "report.zip");
-  const extracted = join(scratch, "report.json");
+/** The merged report of artifact `id` as `file`, a `<run id>.json`: reused where an earlier read
+ *  left it, else downloaded through `reach` as the `<run id>.zip` beside it and extracted into it.
+ *  The zip is deleted once `unzip` has run, whether it succeeded or not, and so is a zip already
+ *  beside a reused `file`. */
+export function downloadReport(
+  { id }: Pick<RunArtifact, "id">,
+  file: string,
+  reach: Reach = hostReach
+): string {
+  const zip = join(dirname(file), `${basename(file, ".json")}.zip`);
   try {
-    const archive = openSync(zip, "wx");
-    try {
-      gh(["api", `repos/{owner}/{repo}/actions/artifacts/${id}/zip`], archive);
-    } finally {
-      closeSync(archive);
-    }
-    const output = openSync(extracted, "wx");
-    try {
-      const unzip = spawnSync("unzip", ["-p", zip, "report.json"], {
-        stdio: ["ignore", output, "pipe"],
-      });
+    if (!existsSync(file)) {
+      writeFileSync(zip, gh(reach, ["api", `repos/{owner}/{repo}/actions/artifacts/${id}/zip`]));
+      const unzip = spawnSync("unzip", ["-p", zip, "report.json"], { maxBuffer: 1 << 30 });
       if (unzip.status !== 0) {
-        throw new Error(`unzip -p ${zip} report.json exited ${unzip.status}:\n${unzip.stderr}`);
+        throw new Stop(`unzip -p ${zip} report.json exited ${unzip.status}:\n${unzip.stderr}`, 1);
       }
-    } finally {
-      closeSync(output);
+      writeFileSync(file, unzip.stdout);
     }
-    renameSync(extracted, file);
   } finally {
-    rmSync(scratch, { recursive: true, force: true });
+    rmSync(zip, { force: true });
   }
   return file;
 }
 
 function readWeightsReport(
   artifact: RunArtifact,
-  cache: string
+  cache: string,
+  reach: Reach
 ): Parameters<typeof weightsOf>[0][number] {
   const { commit, run } = artifact;
-  const file = downloadReport(artifact, join(cache, `${run}.json`));
+  const file = downloadReport(artifact, join(cache, `${run}.json`), reach);
   const rows = rowTimes(JSON.parse(readFileSync(file, "utf8")));
   console.error(`run ${run} at ${commit.slice(0, 10)}: ${rows.size} rows`);
   return { commit, rows, run };
 }
 
-function main() {
-  let count = 0;
-  let runs: number[] = [];
-  let cache = "";
+/** The arguments of the tool's command line in `args`: the directory `--cache` names, if any, the
+ *  count `--main` gives and each run `--run` names, once; arguments the usage does not take stop
+ *  the tool with it. */
+function parseArguments(args: readonly string[]): {
+  readonly cache: string | undefined;
+  readonly count: number;
+  readonly runs: number[];
+} {
   try {
     const { positionals, values } = parseArgs({
       allowPositionals: true,
+      args: [...args],
       options: {
         cache: { type: "string" },
         main: { type: "string" },
@@ -343,55 +363,78 @@ function main() {
       },
       strict: true,
     });
-    count = Number(values.main);
+    const count = Number(values.main);
     if (positionals.length > 0 || !Number.isInteger(count) || count < 1) throw new Error(usage);
     const named = (values.run ?? []).map(Number);
     if (named.some((run) => !Number.isSafeInteger(run) || run < 1)) throw new Error(usage);
     // A run named twice is read, and named in the command, once.
-    runs = [...new Set(named)];
-    cache = values.cache ?? mkdtempSync(join(tmpdir(), "shard-weights-"));
+    return { cache: values.cache, count, runs: [...new Set(named)] };
   } catch {
-    console.error(usage);
-    process.exit(2);
+    throw new Stop(usage, 2);
   }
-  mkdirSync(cache, { recursive: true });
-  // Every artifact is found before any is downloaded, so a named run the tool refuses costs no
-  // download; a named run that is also among main's newest is read once, as main's.
-  const artifacts: RunArtifact[] = [];
-  for (const artifact of mainArtifacts()) {
-    artifacts.push(artifact);
-    if (artifacts.length === count) break;
-  }
-  if (artifacts.length < count) {
-    throw new Error(
-      `the newest ${pagesAtMost * 100} ${artifactName} artifacts hold ${artifacts.length} of main's ` +
-        `full-lane runs, fewer than the ${count} asked for: ask for fewer`
-    );
-  }
-  for (const run of runs) {
-    if (!artifacts.some((artifact) => artifact.run === run)) artifacts.push(namedArtifact(run));
-  }
-  const weights = weightsOf(
-    artifacts.map((artifact) => readWeightsReport(artifact, cache)),
-    new Date().toISOString(),
-    `bun e2e/tools/shard-weights.ts --main ${count}${runs.map((run) => ` --run ${run}`).join("")}`
-  );
-  const out = new URL("../shard-weights.json", import.meta.url);
-  writeFileSync(out, `${JSON.stringify(weights, null, 2)}\n`);
-  const files = Object.values(weights.files).reduce(
-    (sum, perFile) => sum + Object.keys(perFile).length,
-    0
-  );
-  console.error(
-    `wrote ${out.pathname}: ${Object.keys(weights.projects).length} projects, ${files} files`
-  );
 }
 
-if (import.meta.main) {
+/** Runs the tool with `args`, the arguments its command line takes, through `reach`, and returns
+ *  the status it exits with: 0 once it wrote the table, 1 when a call or a read failed, 2 for a
+ *  usage error, each failure's message printed to stderr. The temporary directory it makes when
+ *  `--cache` is not given is removed before it returns or throws. */
+export function shardWeights(args: readonly string[], reach: Reach = hostReach): number {
+  // The directory the tool made, removed when it ends; none when `--cache` named one.
+  let made: string | undefined;
   try {
-    main();
+    const { cache: named, count, runs } = parseArguments(args);
+    // Made after the arguments are read, so a directory that cannot be made is that error and not
+    // a usage error.
+    let cache: string;
+    if (named === undefined) {
+      made = mkdtempSync(join(tmpdir(), "shard-weights-"));
+      cache = made;
+    } else {
+      cache = named;
+      mkdirSync(cache, { recursive: true });
+    }
+    // Every artifact is found before any is downloaded, so a named run the tool refuses costs no
+    // download; a named run that is also among main's newest is read once, as main's.
+    const artifacts: RunArtifact[] = [];
+    for (const artifact of mainArtifacts((page) => artifactPage(reach, page))) {
+      artifacts.push(artifact);
+      if (artifacts.length === count) break;
+    }
+    if (artifacts.length < count) {
+      throw new Stop(
+        `the newest ${pagesAtMost * 100} ${artifactName} artifacts hold ${artifacts.length} of ` +
+          `main's full-lane runs, fewer than the ${count} asked for: ask for fewer`,
+        1
+      );
+    }
+    for (const run of runs) {
+      if (!artifacts.some((artifact) => artifact.run === run)) {
+        artifacts.push(namedArtifact(run, reach));
+      }
+    }
+    const weights = weightsOf(
+      artifacts.map((artifact) => readWeightsReport(artifact, cache, reach)),
+      new Date().toISOString(),
+      `bun e2e/tools/shard-weights.ts --main ${count}${runs.map((run) => ` --run ${run}`).join("")}`
+    );
+    const out = reach.table;
+    writeFileSync(out, `${JSON.stringify(weights, null, 2)}\n`);
+    const files = Object.values(weights.files).reduce(
+      (sum, perFile) => sum + Object.keys(perFile).length,
+      0
+    );
+    console.error(
+      `wrote ${out instanceof URL ? out.pathname : out}: ` +
+        `${Object.keys(weights.projects).length} projects, ${files} files`
+    );
+    return 0;
   } catch (error) {
-    console.error(error instanceof Error ? error.message : error);
-    process.exitCode = 1;
+    if (!(error instanceof Stop)) throw error;
+    console.error(error.message);
+    return error.status;
+  } finally {
+    if (made !== undefined) rmSync(made, { force: true, recursive: true });
   }
 }
+
+if (import.meta.main) process.exit(shardWeights(process.argv.slice(2)));

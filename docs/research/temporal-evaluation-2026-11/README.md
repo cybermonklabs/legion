@@ -108,7 +108,7 @@ To build or test the Go program by hand, from this directory:
 cd prototype && GOWORK=off go vet ./...
 ```
 
-`GOWORK=off` is required, because the repository's root `go.work` binds only `packages/daemon` and `packages/envoy` and this module is in no workspace.
+`GOWORK=off` is required, because the repository's root `go.work` does not bind this module and the module is in no workspace.
 
 ## Checking the answer's citations
 

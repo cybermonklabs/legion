@@ -18,11 +18,10 @@
 #
 # Both are arguments rather than keys of the step's `env:`, for the reason
 # .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
-# gives: a step `env:` key outside ci_filter_coverage.py's ENV_ALLOWED drops that job out of
-# check-ci-filters.sh's reduction of what a go command compiles.
+# gives.
 #
 # The step keeps its own `timeout-minutes` and its working directory, packages/dispatch, which
-# is the root the Playwright config path and the reporter path below are read from.
+# is the root the Playwright config path below is read from.
 #
 # It reads two variables the runner sets for every step: $RUNNER_TEMP, under which this leg's
 # reports, record and run directory are written, and $GITHUB_WORKSPACE, the checkout the sampler
@@ -66,9 +65,10 @@ trap 'kill "$sampler" 2>/dev/null || true' EXIT
 export DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin
 # Read in the binaries job, since this container has no Go (e2e/harness-postgres.ts).
 export DISPATCH_E2E_PG_CONNECTIONS=$connections
-# What the binaries job built, which run-server.sh and run-broker.sh
-# execute instead of building: the server by its path, the broker's three by the
-# directory that holds them.
+# What the binaries job built, which this leg executes instead of building: run-server.sh
+# executes the server by its path, and harness-bus.ts executes the natsd of the chromium-bus leg
+# from the directory that holds it. These projects select no row of broker-approval.e2e.ts, so
+# this leg starts no run-broker.sh (packages/dispatch/e2e/harness-real-broker.ts).
 export DISPATCH_E2E_SERVER_BIN="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker/dispatch"
 export DISPATCH_E2E_BROKER_BIN_DIR="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker"
 # `--project` and `--workers=1` are the whole selection, and the first of them selects
@@ -91,7 +91,8 @@ export DISPATCH_E2E_BROKER_BIN_DIR="$GITHUB_WORKSPACE/packages/envoy/out/dispatc
 # and the failure reporter, which tells teardown whether to keep logs. The configured
 # shard reporter does nothing here because the run has no `--shard`.
 status=0
-bash "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-record-blob.sh" "$RUNNER_TEMP" "alone-$project" "" \
+NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" \
+  bash "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-record-blob.sh" "$RUNNER_TEMP" "alone-$project" "" \
   bunx playwright test --config e2e/playwright.config.ts --project="$project" --workers=1 \
   --add-reporter=blob || status=$?
 kill "$sampler" 2>/dev/null || true

@@ -12,6 +12,7 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { panelOf, pickNamed } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import { documentSurfaceHandlers, artifact as specDocument } from "../../__tests__/proof-document";
+import { answerAskAnswers } from "../../__tests__/send-answers";
 import {
   type ExportedConstant,
   type HolderEntry,
@@ -69,7 +70,6 @@ import {
   architecture,
   caseOf,
   classOf,
-  decisionsEntry,
   doc,
   GONE_SESSION,
   idlePriorityWrite,
@@ -514,13 +514,6 @@ test("draws the named colour of each `colour` entry", async () => {
           <ApprovalSteps
             entries={[
               specEntry({ latest_version: 1, state: "awaiting", waiting_on: "human" }),
-              decisionsEntry({
-                by: { id: "bob", kind: "user" },
-                latest_version: 3,
-                reason: "Tighten the intro.",
-                state: "changes_requested",
-                version: 3,
-              }),
               { document: undefined, label: "Verification", step: "criteria" },
             ]}
             primaryArtifactId={SPEC_ID}
@@ -1466,6 +1459,9 @@ test("draws the named colour of each `colour` entry", async () => {
       id: `ask-changing-${surface}`,
       state: "answered",
     });
+    answerAskAnswers().mockImplementation(async () => {
+      throw new ApiError(409, { code: "ASK_EDITED", error: "question changed" });
+    });
     const moreCards = drawSeeded(
       <>
         <div data-case="compact">
@@ -1478,9 +1474,6 @@ test("draws the named colour of each `colour` entry", async () => {
         </div>
         <div data-case="edited">
           <AskCard
-            answerAsk={async () => {
-              throw new ApiError(409, { code: "ASK_EDITED", error: "question changed" });
-            }}
             ask={edited}
             getAskThread={async () => threadOf(edited)}
             initialThread={threadOf(edited)}

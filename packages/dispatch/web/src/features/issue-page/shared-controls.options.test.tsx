@@ -13,21 +13,25 @@ import {
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
-
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { COMPOSING, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { panelOf, pickNamed, valuedRows } from "../../__tests__/list-picks";
 import { artifact as specDocument } from "../../__tests__/proof-document";
-import { answerIssuePatches } from "../../__tests__/send-answers";
+import { statesOf } from "../../__tests__/registry-states";
+import {
+  answerArtifactReviews,
+  answerAskAnswers,
+  answerIssueComments,
+  answerIssuePatches,
+} from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type {
   Actor,
   AnswerAskInput,
   ArchitectureSource,
   Artifact,
-  ArtifactApproval,
   ArtifactReview,
   Ask,
   AskRead,
@@ -58,10 +62,10 @@ import {
   pageQuietText,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
+import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { AskCard } from "../inbox/AskCard";
 import { UnsentReply } from "../inbox/AskThread";
-import { EMPTY_DRAFT_REFUSAL } from "../inbox/draft-store";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl } from "../issue/AssigneeControl";
 import { ClaimChip } from "../issue/ClaimChip";
@@ -90,7 +94,6 @@ import {
   CLAIMED_AT,
   caseOf,
   classOf,
-  decisionsEntry,
   doc,
   draw,
   FOCUS_VARIANTS,
@@ -114,6 +117,7 @@ import {
   splitToken,
   threadOf,
   tokens,
+  type UncarriedApproval,
   undraw,
   VERIFICATION_ID,
 } from "./shared-controls-fixture";
@@ -133,7 +137,7 @@ import { useIssueHeaderWrites } from "./useIssueHeaderWrites";
 // pace with, so the engine is loaded before the rows begin.
 beforeAll(warmMarkdownRenderer);
 
-function verificationEntry(approval?: ArtifactApproval): StepEntry {
+function verificationEntry(approval?: UncarriedApproval): StepEntry {
   return {
     document: doc(VERIFICATION_ID, "verification.md", approval),
     label: "Verification",
@@ -171,11 +175,13 @@ interface Stubs {
   readonly getArtifact: Mock<typeof api.getArtifact>;
   readonly getArtifactBlocks: Mock<typeof api.getArtifactBlocks>;
   readonly getArtifactText: Mock<typeof api.getArtifactText>;
+  readonly getArtifactTextWithBlocks: Mock<typeof api.getArtifactTextWithBlocks>;
   readonly getDocumentRead: Mock<typeof api.getDocumentRead>;
   readonly getIssueDecisions: Mock<typeof api.getIssueDecisions>;
   readonly getIssueSubscribers: Mock<typeof api.getIssueSubscribers>;
   readonly getReferences: Mock<typeof api.getReferences>;
   readonly listAgents: Mock<typeof api.listAgents>;
+  readonly listAgentStates: Mock<typeof api.listAgentStates>;
   readonly listIssueAsks: Mock<typeof api.listIssueAsks>;
   readonly listPriorities: Mock<typeof api.listPriorities>;
   readonly listProjectArchitectureSources: Mock<typeof api.listProjectArchitectureSources>;
@@ -194,6 +200,10 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  const registry = [
+    listed(LIVE_SESSION, "Implementer"),
+    listed(STALLED_SESSION, "Reviewer", "unresponsive"),
+  ];
   stubs = {
     getArchitecture: spyOn(api, "getArchitecture").mockResolvedValue(architecture),
     getArtifact: spyOn(api, "getArtifact").mockResolvedValue(specDocument),
@@ -214,6 +224,14 @@ beforeEach(() => {
       version: null,
       unsettled: true,
     }),
+    // An open decision's card reads its block's document for the question's marks
+    // (`useBlockQuestion`); the spec holds no such block, so the card shows the ask's own question.
+    getArtifactTextWithBlocks: spyOn(api, "getArtifactTextWithBlocks").mockResolvedValue({
+      blocks: [],
+      markdown: "The live document",
+      token: "sha256:spec-text",
+      version: null,
+    } as never),
     getDocumentRead: spyOn(api, "getDocumentRead").mockImplementation(async (id) => ({
       artifact_id: id,
       read_at: null,
@@ -222,6 +240,7 @@ beforeEach(() => {
     getIssueDecisions: spyOn(api, "getIssueDecisions").mockResolvedValue({
       decisions: [],
       document: null,
+      entries: [],
       open_questions: [],
     }),
     getIssueSubscribers: spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
@@ -229,10 +248,8 @@ beforeEach(() => {
       edges: [],
       node: graphNode({ id: "ask-1", kind: "ask" }),
     }),
-    listAgents: spyOn(api, "listAgents").mockResolvedValue([
-      listed(LIVE_SESSION, "Implementer"),
-      listed(STALLED_SESSION, "Reviewer", "unresponsive"),
-    ]),
+    listAgents: spyOn(api, "listAgents").mockResolvedValue(registry),
+    listAgentStates: spyOn(api, "listAgentStates").mockImplementation(statesOf(registry)),
     listIssueAsks: spyOn(api, "listIssueAsks").mockResolvedValue([]),
     listPriorities: spyOn(api, "listPriorities").mockResolvedValue(priorities),
     listProjectArchitectureSources: spyOn(api, "listProjectArchitectureSources").mockResolvedValue([
@@ -315,7 +332,6 @@ function componentsIssue(components: IssueComponents, key = "CORE-1") {
 test("an approval entry links its document at the version the request asks about", () => {
   const entries = [
     specEntry({ latest_version: 2, state: "awaiting", waiting_on: "human" }),
-    decisionsEntry({ latest_version: 3, state: "stale", version: 2 }),
     verificationEntry({
       by: { id: "bob", kind: "user" },
       latest_version: 4,
@@ -336,9 +352,6 @@ test("an approval entry links its document at the version the request asks about
     const scope = within(details.container);
     expect(scope.getByRole("link", { name: "spec.md, version 1" }).getAttribute("href")).toBe(
       "/issues/CORE-1/artifacts/spec-md?v=1"
-    );
-    expect(scope.getByRole("link", { name: "decisions.md, version 2" }).getAttribute("href")).toBe(
-      "/issues/CORE-1/artifacts/decisions-md?v=2"
     );
     expect(
       scope.getByRole("link", { name: "verification.md, version 4" }).getAttribute("href")
@@ -378,14 +391,60 @@ test("an approval entry links its document at the version the request asks about
     );
     expect(scope.queryByTestId("issue-approval-steps")).toBeNull();
     expect(scope.getByRole("button", { name: "Awaiting approval" })).toBeInTheDocument();
-    expect(
-      scope.getByRole("button", { name: `Approved v2 · ${CONTROL_LABELS.approval_latest} v3` })
-    ).toBeInTheDocument();
     expect(scope.getByRole("button", { name: "Changes requested" })).toBeInTheDocument();
     expect(scope.queryAllByRole("link")).toHaveLength(0);
     expect(scope.queryByRole("button", { name: /^Approve( v\d+)?$/ })).toBeNull();
     expect(scope.queryByRole("button", { name: "Request changes" })).toBeNull();
     expect(header.container.querySelector("[data-approval-step-reason]")).toBeNull();
+  } finally {
+    undraw(header);
+  }
+});
+
+// A gate has two steps, so the stale approval the case above has no step left for is a gate of
+// its own: Details' entry for a verification approved at a version before its latest links the
+// version the review approved, not the latest, and the header's copy draws its chip and links
+// nothing.
+test("an approval entry links a stale document at the version the review approved", () => {
+  const entries = [
+    specEntry({ latest_version: 2, state: "awaiting", waiting_on: "human" }),
+    verificationEntry({ latest_version: 3, state: "stale", version: 2 }),
+  ];
+  const details = draw(
+    <ApprovalSteps
+      entries={entries}
+      primaryArtifactId={SPEC_ID}
+      versions={{ asks: [specRequest], issueKey: "CORE-1" }}
+    />,
+    "inside"
+  );
+  try {
+    expect(
+      within(details.container)
+        .getByRole("link", { name: "verification.md, version 2" })
+        .getAttribute("href")
+    ).toBe("/issues/CORE-1/artifacts/verification-md?v=2");
+  } finally {
+    undraw(details);
+  }
+
+  const header = draw(
+    <ApprovalSteps
+      actions={false}
+      entries={entries}
+      primaryArtifactId={SPEC_ID}
+      reasons={false}
+      size="compact"
+      testId="issue-header-approval-steps"
+    />,
+    "inside"
+  );
+  try {
+    const scope = within(header.container);
+    expect(
+      scope.getByRole("button", { name: `Approved v2 · ${CONTROL_LABELS.approval_latest} v3` })
+    ).toBeInTheDocument();
+    expect(scope.queryAllByRole("link")).toHaveLength(0);
   } finally {
     undraw(header);
   }
@@ -649,7 +708,7 @@ test("the compact size draws the chip and both actions at the header's size, wit
       const approve = classOf(scope.getByRole("button", { name: "Approve" }));
       expect(approve).toContain("min-h-6");
       expect(approve).toContain("bg-page-ink");
-      expect(approve).not.toContain("bg-sky-700");
+      expect(approve).not.toContain("bg-primary");
       expect(classOf(scope.getByRole("button", { name: "Request changes" }))).toEqual(
         expect.arrayContaining(tokens(pageHeaderControl))
       );
@@ -662,70 +721,100 @@ test("the compact size draws the chip and both actions at the header's size, wit
   }
 });
 
-/** A gate's three steps as the layout cases draw them: the spec awaiting its review, the
- *  decisions with no request, and the verification sent back with a reason. */
-function layoutEntries(): StepEntry[] {
+/** Where the layout cases' verification stands: sent back with a reason, or a document nobody
+ *  has asked to review. A gate has two steps, so the cases draw a gate for each. */
+type LayoutVerification = "not requested" | "sent back";
+
+const LAYOUT_VERIFICATIONS: readonly LayoutVerification[] = ["sent back", "not requested"];
+
+/** A gate's two steps as the layout cases draw them: the spec awaiting its review, and the
+ *  verification where `verification` says it stands. */
+function layoutEntries(verification: LayoutVerification): StepEntry[] {
   return [
     specEntry({ latest_version: 1, state: "awaiting", waiting_on: "human" }),
-    decisionsEntry(),
-    verificationEntry({
-      by: { id: "bob", kind: "user" },
-      latest_version: 4,
-      reason: "The checks name no command.",
-      state: "changes_requested",
-      version: 4,
-    }),
+    verification === "sent back"
+      ? verificationEntry({
+          by: { id: "bob", kind: "user" },
+          latest_version: 4,
+          reason: "The checks name no command.",
+          state: "changes_requested",
+          version: 4,
+        })
+      : verificationEntry(),
   ];
+}
+
+/** What of `items` is not its line's own: each element between an item and `line` that draws a
+ *  box of its own, as the item's text and the box's tag. */
+function boxedBelow(line: Element, items: readonly Element[]): string[] {
+  return items.flatMap((item) => {
+    const boxed: string[] = [];
+    for (let at = parentOf(item); at !== line; at = parentOf(at)) {
+      if (!classOf(at).includes("contents")) {
+        boxed.push(`${item.textContent}: <${at.tagName.toLowerCase()}>`);
+      }
+    }
+    return boxed;
+  });
 }
 
 // `layout` defaults to `block`, which is `main`'s list. The list and each entry are boxes of their
 // own that wrap within themselves, and the primary document's chip and its two actions are each
 // its entry's own item, with no box around the actions. Given or not, `block` draws the same
-// markup, with `main`'s options and with the header's, on both surfaces.
+// markup, with `main`'s options and with the header's, on both surfaces, for each gate of
+// `layoutEntries`.
 test("ApprovalSteps at its default layout draws main's list", async () => {
-  const pairs: readonly (readonly [string, () => ReactNode, () => ReactNode])[] = [
-    [
-      "main's options",
-      () => <ApprovalSteps entries={layoutEntries()} primaryArtifactId={SPEC_ID} />,
-      () => <ApprovalSteps entries={layoutEntries()} layout="block" primaryArtifactId={SPEC_ID} />,
-    ],
-    [
-      "the header's options",
-      () => (
-        <ApprovalSteps
-          actionsOn={[SPEC_ID, VERIFICATION_ID]}
-          entries={layoutEntries()}
-          primaryArtifactId={SPEC_ID}
-          reasons={false}
-          size="compact"
-          testId="issue-header-approval-steps"
-        />
-      ),
-      () => (
-        <ApprovalSteps
-          actionsOn={[SPEC_ID, VERIFICATION_ID]}
-          entries={layoutEntries()}
-          layout="block"
-          primaryArtifactId={SPEC_ID}
-          reasons={false}
-          size="compact"
-          testId="issue-header-approval-steps"
-        />
-      ),
-    ],
-  ];
   const changed: string[] = [];
-  for (const surface of ["outside", "inside"] as const) {
-    for (const [name, plain, given] of pairs) {
-      if ((await markupOf(given(), surface)) !== (await markupOf(plain(), surface))) {
-        changed.push(`${name}, ${surface}`);
+  for (const verification of LAYOUT_VERIFICATIONS) {
+    const pairs: readonly (readonly [string, () => ReactNode, () => ReactNode])[] = [
+      [
+        "main's options",
+        () => <ApprovalSteps entries={layoutEntries(verification)} primaryArtifactId={SPEC_ID} />,
+        () => (
+          <ApprovalSteps
+            entries={layoutEntries(verification)}
+            layout="block"
+            primaryArtifactId={SPEC_ID}
+          />
+        ),
+      ],
+      [
+        "the header's options",
+        () => (
+          <ApprovalSteps
+            actionsOn={[SPEC_ID, VERIFICATION_ID]}
+            entries={layoutEntries(verification)}
+            primaryArtifactId={SPEC_ID}
+            reasons={false}
+            size="compact"
+            testId="issue-header-approval-steps"
+          />
+        ),
+        () => (
+          <ApprovalSteps
+            actionsOn={[SPEC_ID, VERIFICATION_ID]}
+            entries={layoutEntries(verification)}
+            layout="block"
+            primaryArtifactId={SPEC_ID}
+            reasons={false}
+            size="compact"
+            testId="issue-header-approval-steps"
+          />
+        ),
+      ],
+    ];
+    for (const surface of ["outside", "inside"] as const) {
+      for (const [name, plain, given] of pairs) {
+        if ((await markupOf(given(), surface)) !== (await markupOf(plain(), surface))) {
+          changed.push(`${name}, the verification ${verification}, ${surface}`);
+        }
       }
     }
   }
   expect(changed).toEqual([]);
 
   const view = draw(
-    <ApprovalSteps entries={layoutEntries()} primaryArtifactId={SPEC_ID} />,
+    <ApprovalSteps entries={layoutEntries("sent back")} primaryArtifactId={SPEC_ID} />,
     "outside"
   );
   try {
@@ -736,7 +825,7 @@ test("ApprovalSteps at its default layout draws main's list", async () => {
     expect(classOf(list)).toEqual(expect.arrayContaining(["flex-wrap", "min-w-0"]));
     expect(classOf(parentOf(list))).toEqual(expect.arrayContaining(["flex", "flex-col"]));
     const entries = within(list).getAllByRole("listitem");
-    expect(entries).toHaveLength(3);
+    expect(entries).toHaveLength(2);
     for (const entry of entries) {
       expect(classOf(entry)).toEqual(expect.arrayContaining(["flex-wrap", "min-w-0"]));
     }
@@ -804,7 +893,7 @@ test("ApprovalSteps with layout contents adds no box of its own and keeps each e
       <div className="flex flex-wrap" data-case="line">
         <ApprovalSteps
           actionsOn={[SPEC_ID, VERIFICATION_ID]}
-          entries={layoutEntries()}
+          entries={layoutEntries("sent back")}
           layout="contents"
           primaryArtifactId={SPEC_ID}
           size="compact"
@@ -815,24 +904,12 @@ test("ApprovalSteps with layout contents adds no box of its own and keeps each e
     );
     try {
       const line = caseOf(view.container, "line");
-      /** Each element between `element` and the caller's line that draws a box of its own. */
-      const boxesAbove = (element: Element) => {
-        const boxes: Element[] = [];
-        for (let at = parentOf(element); at !== line; at = parentOf(at)) {
-          if (!classOf(at).includes("contents")) boxes.push(at);
-        }
-        return boxes;
-      };
       const list = within(line).getByRole("list", { name: "Approvals" });
       expect(list.dataset.testid).toBe("issue-header-approval-steps");
       const entries = within(list).getAllByRole("listitem");
-      expect(entries.map((entry) => entry.dataset.approvalStep)).toEqual([
-        "spec",
-        "decisions",
-        "criteria",
-      ]);
-      const [spec, decisions, verification] = entries;
-      if (spec === undefined || decisions === undefined || verification === undefined) {
+      expect(entries.map((entry) => entry.dataset.approvalStep)).toEqual(["spec", "criteria"]);
+      const [spec, verification] = entries;
+      if (spec === undefined || verification === undefined) {
         throw new Error("an entry is missing");
       }
 
@@ -860,22 +937,51 @@ test("ApprovalSteps with layout contents adds no box of its own and keeps each e
         if (name === null) throw new Error(`the ${entry.dataset.approvalStep} entry draws nothing`);
         return name;
       });
-      expect(names.map((name) => name.textContent)).toEqual(["Spec", "Decisions", "Verification"]);
+      expect(names.map((name) => name.textContent)).toEqual(["Spec", "Verification"]);
       const items: Element[] = [
         ...names,
         within(spec).getByRole("button", { name: "Awaiting approval" }),
-        within(decisions).getByText(
-          surface === "inside" ? CONTROL_LABELS.not_requested : "Not requested"
-        ),
         within(verification).getByRole("button", { name: "Changes requested" }),
         ...groups,
         reason,
       ];
-      // No box up to the line draws one, so each item is the line's own.
-      const boxed = items.flatMap((item) =>
-        boxesAbove(item).map((box) => `${item.textContent}: <${box.tagName.toLowerCase()}>`)
+      // Each item's every box up to the line draws none, so the item is the line's own.
+      expect(boxedBelow(line, items)).toEqual([]);
+    } finally {
+      undraw(view);
+    }
+  }
+});
+
+// A gate has two steps, so the step with no request the case above has no step left for is a
+// gate of its own: at `layout="contents"` its "Not requested" pill is an item of the caller's
+// line too. `layout` acts on every surface.
+test("ApprovalSteps with layout contents draws a step with no request as an item of the line", () => {
+  for (const surface of ["inside", "outside"] as const) {
+    const view = draw(
+      <div className="flex flex-wrap" data-case="line">
+        <ApprovalSteps
+          actionsOn={[SPEC_ID, VERIFICATION_ID]}
+          entries={layoutEntries("not requested")}
+          layout="contents"
+          primaryArtifactId={SPEC_ID}
+          size="compact"
+          testId="issue-header-approval-steps"
+        />
+      </div>,
+      surface
+    );
+    try {
+      const line = caseOf(view.container, "line");
+      const list = within(line).getByRole("list", { name: "Approvals" });
+      const entries = within(list).getAllByRole("listitem");
+      expect(entries.map((entry) => entry.dataset.approvalStep)).toEqual(["spec", "criteria"]);
+      const [, verification] = entries;
+      if (verification === undefined) throw new Error("the verification's entry is missing");
+      const pill = within(verification).getByText(
+        surface === "inside" ? CONTROL_LABELS.not_requested : "Not requested"
       );
-      expect(boxed).toEqual([]);
+      expect(boxedBelow(line, [pill])).toEqual([]);
     } finally {
       undraw(view);
     }
@@ -1056,11 +1162,11 @@ async function readClaim<T>(
   read: (chip: HTMLElement) => T
 ): Promise<T> {
   if (state === "unchecked") {
-    stubs.listAgents.mockRejectedValueOnce(new Error("Envoy listener unreachable"));
+    stubs.listAgentStates.mockRejectedValueOnce(new Error("Envoy listener unreachable"));
   }
   const view = draw(claimIn(state, inRow), surface);
   try {
-    await waitFor(() => expect(stubs.listAgents).toHaveBeenCalled());
+    await waitFor(() => expect(stubs.listAgentStates).toHaveBeenCalled());
     await settleReads();
     return read(within(view.container).getByTestId("issue-claim"));
   } finally {
@@ -1217,7 +1323,7 @@ test("the priorities' trigger has the height of its siblings in Details", async 
       } else {
         // Outside, the trigger is a hit area that draws nothing, 44 px tall and 32 px from `md`
         // as the P0-P3 tag's beside it is, around the bordered square it draws, whose hover and
-        // dimming it keys (`group`).
+        // dimming it keys (`group`); on a phone, after a chip, its square stands 8 px after it.
         expect(classOf(trigger).filter((token) => token.startsWith("md:min-h-"))).toEqual([
           "md:min-h-8",
         ]);
@@ -1473,7 +1579,7 @@ function AuthorProbe({
 }: {
   actors: readonly (readonly [string, Actor | undefined])[];
 }): ReactNode {
-  const text = useAgentText();
+  const text = useAgentText(actors);
   return (
     <ul>
       {actors.map(([name, actor]) => (
@@ -1490,8 +1596,8 @@ function AuthorProbe({
  *  rather than says what is drawn: `sessionText`, and the title of the mention picker's option for
  *  that session listed untitled, the `@` text a sent message keeps. */
 function SpelledProbe(): ReactNode {
-  const text = useAgentText();
-  const option = mentionOptions([listed(NAMELESS_SESSION, "")], text).find(
+  const text = useAgentText(NAMELESS_SESSION);
+  const option = mentionOptions([listed(NAMELESS_SESSION, "")], text.cached).find(
     (each) => each.target === `session:${NAMELESS_SESSION}`
   );
   return (
@@ -1725,57 +1831,6 @@ test("outside NoTooltips an explicit component set makes no architecture read", 
   expect(await reads(true, "outside")).toBe(0);
   expect(await reads(false, "inside")).toBe(0);
   expect(await reads(true, "inside")).toBe(1);
-});
-
-// Outside `NoTooltips` a value that wraps inside it is drawn as `main` draws it: a labelled
-// CopyButton's words break nowhere of their own, and a route marker that names its route, as
-// today's issue header draws it, cuts that name to its line.
-test("outside NoTooltips a labelled CopyButton's words and a route marker's route keep main's classes", () => {
-  const view = draw(
-    <>
-      <div data-case="copy">
-        <CopyButton value="session-1" what="session ID">
-          session-1
-        </CopyButton>
-      </div>
-      <div data-case="route">
-        <UnresponsiveRouteMarker
-          issue={{
-            route: "role:reviewer",
-            route_holder: STALLED_SESSION,
-            route_status: "holder_unresponsive",
-            route_status_reason: null,
-          }}
-          showRoute
-        />
-        <UnreachableRouteMarker
-          issue={{
-            route: "role:architect",
-            route_holder: null,
-            route_status: "no_holder",
-            route_status_reason: null,
-          }}
-          showRoute
-        />
-      </div>
-    </>,
-    "outside"
-  );
-  try {
-    const words = within(caseOf(view.container, "copy")).getByText("session-1");
-    expect(words.tagName).toBe("SPAN");
-    expect(words).not.toHaveClass("[overflow-wrap:anywhere]");
-    const routes = [...caseOf(view.container, "route").querySelectorAll("span")].filter((span) =>
-      /^role:(reviewer|architect):$/.test(span.textContent ?? "")
-    );
-    expect(routes).toHaveLength(2);
-    for (const route of routes) {
-      expect(route).toHaveClass("min-w-0", "truncate");
-      expect(route).not.toHaveClass("[overflow-wrap:anywhere]");
-    }
-  } finally {
-    undraw(view);
-  }
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -2735,6 +2790,7 @@ function specReview(state: ArtifactReview["state"], reason: string | null = null
     actor: { id: "alice", kind: "user" },
     artifact_id: SPEC_ID,
     ask_id: null,
+    carries_version: null,
     content_sha256: null,
     content_sha256_source: null,
     created_at: "2026-09-11T00:00:00Z",
@@ -2799,9 +2855,7 @@ test("inside NoTooltips Approve pressed by Enter keeps the focus until the appro
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-      () => written.promise
-    );
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(<ReadApprovalChip id={SPEC_ID} />, surface);
     try {
       const scope = within(view.container);
@@ -2859,9 +2913,7 @@ test("inside NoTooltips Approve keeps the focus when its write fails and takes t
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-      () => written.promise
-    );
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(<ReadApprovalChip id={SPEC_ID} />, surface);
     try {
       const scope = within(view.container);
@@ -2902,9 +2954,7 @@ test("inside NoTooltips Approve leaves a focus the reader moved elsewhere where 
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-      () => written.promise
-    );
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(
       <>
         <ReadApprovalChip id={SPEC_ID} />
@@ -2963,9 +3013,7 @@ test("inside NoTooltips the Request changes dialog keeps its focus until the cha
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-      () => written.promise
-    );
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     // The registry's dialog binding is what Escape reaches the dialog by.
     const view = draw(
       <KeymapProvider>
@@ -3113,9 +3161,7 @@ test("inside NoTooltips Escape closes the Request changes dialog while its chang
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-      () => written.promise
-    );
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(
       <KeymapProvider>
         <ReadApprovalChip id={SPEC_ID} />
@@ -3202,9 +3248,7 @@ test("inside NoTooltips the Request changes dialog's Close closes it while its c
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-      () => written.promise
-    );
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(
       <KeymapProvider>
         <ReadApprovalChip id={SPEC_ID} />
@@ -3306,7 +3350,7 @@ test("inside NoTooltips a refused change request keeps its dialog, its error and
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const refuse: ((error: Error) => void)[] = [];
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(() => {
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => {
       const written = Promise.withResolvers<ArtifactReview>();
       refuse.push(written.reject);
       return written.promise;
@@ -3367,9 +3411,7 @@ test("inside NoTooltips a change request refused after its dialog closed lets th
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-      () => written.promise
-    );
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(
       <KeymapProvider>
         <ReadApprovalChip id={SPEC_ID} />
@@ -3428,9 +3470,7 @@ test("inside NoTooltips Request changes opens no dialog while Approve's write is
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-      () => written.promise
-    );
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(<ReadApprovalChip id={SPEC_ID} />, surface);
     try {
       const scope = within(view.container);
@@ -3505,7 +3545,7 @@ test("inside NoTooltips a change request whose read removes Request changes hand
   for (const surface of ["inside", "outside"] as const) {
     let read = awaitingSpec();
     stubs.getArtifact.mockImplementation(async () => read);
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(async () => {
+    const createArtifactReview = answerArtifactReviews().mockImplementation(async () => {
       read = changesRequested;
       return specReview("changes_requested", "The plan names no owner");
     });
@@ -3550,9 +3590,7 @@ test("inside NoTooltips a change request whose dialog was closed hands the focus
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-      () => written.promise
-    );
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(
       <KeymapProvider>
         <ReadWaitingApprovalChip id={SPEC_ID} />
@@ -4421,16 +4459,26 @@ interface AskCardControl {
   readonly again: (scope: CardScope, user: UserEvent, control: HTMLElement) => Promise<void>;
 }
 
+/** The card's answer box, by the name it has in either mode: the answer's, or the question
+ *  back's while the action asks one. */
 function answerBoxOf(scope: CardScope): HTMLTextAreaElement {
-  return scope.getByRole("textbox", { name: "Your answer" }) as HTMLTextAreaElement;
+  return scope.getByRole("textbox", {
+    name: /^(Your answer|Ask a question back)$/,
+  }) as HTMLTextAreaElement;
 }
 
 async function radioOf(scope: CardScope, name: string): Promise<HTMLInputElement> {
   return (await scope.findByRole("radio", { name })) as HTMLInputElement;
 }
 
+/** The card's Ask back: the question offers options and none is picked, so the split button's
+ *  action is Ask back, which sends the question back; answers that action. */
+function askBackOf(scope: CardScope): HTMLElement {
+  return scope.getByRole("button", { name: "Ask back" });
+}
+
 /** Types a question-shaped answer and sends it from the box, which offers to ask it back
- *  instead; answers the choice's two actions once drawn. */
+ *  instead, on a question that offers no options; answers the choice's two actions once drawn. */
 async function offerToAskBack(
   scope: CardScope,
   user: UserEvent
@@ -4535,7 +4583,7 @@ const ASK_CARD_CONTROLS: readonly AskCardControl[] = [
     name: "Ask back",
     press: async (scope, user) => {
       await user.type(answerBoxOf(scope), "Stage it before the release");
-      const askBack = scope.getByRole("button", { name: "Ask back" });
+      const askBack = askBackOf(scope);
       act(() => {
         askBack.focus();
       });
@@ -4546,6 +4594,7 @@ const ASK_CARD_CONTROLS: readonly AskCardControl[] = [
   },
   {
     again: pressEnter,
+    ask: { options: [] },
     name: "Ask back instead",
     press: async (scope, user) => {
       const { instead } = await offerToAskBack(scope, user);
@@ -4556,6 +4605,7 @@ const ASK_CARD_CONTROLS: readonly AskCardControl[] = [
   },
   {
     again: pressEnter,
+    ask: { options: [] },
     heldOutside: (_scope, pressed) => pressed,
     name: "Answer with it anyway",
     press: async (scope, user) => {
@@ -4667,9 +4717,9 @@ for (const control of ASK_CARD_CONTROLS) {
         const unemulate = emulateChromiumFocusFixup();
         const ask = openAsk({ ...control.ask, id: `ask-${surface}-${write}` });
         const answered = Promise.withResolvers<Ask>();
-        const answerAsk = spyOn(api, "answerAsk").mockImplementation(() => answered.promise);
+        const answerAsk = answerAskAnswers().mockImplementation(() => answered.promise);
         const said = Promise.withResolvers<Comment>();
-        const createComment = spyOn(api, "createComment").mockImplementation(() => said.promise);
+        const createComment = answerIssueComments().mockImplementation(() => said.promise);
         const sent = control.write === "answer" ? answerAsk : createComment;
         const view = draw(<AskRow ask={ask} changing={control.changing} />, surface);
         try {
@@ -4733,7 +4783,7 @@ test("inside NoTooltips AskCard's Answer leaves a focus the reader moved elsewhe
     const unemulate = emulateChromiumFocusFixup();
     const ask = openAsk({ id: `ask-${surface}` });
     const answered = Promise.withResolvers<Ask>();
-    const answerAsk = spyOn(api, "answerAsk").mockImplementation(() => answered.promise);
+    const answerAsk = answerAskAnswers().mockImplementation(() => answered.promise);
     const view = draw(
       <>
         <AskRow ask={ask} />
@@ -4829,7 +4879,7 @@ test("inside NoTooltips an answer that lands with no answer body keeps the ask c
     const ask = openAsk({ id: `ask-${surface}` });
     const reads = askReads(ask);
     const answered = Promise.withResolvers<Ask>();
-    const answerAsk = spyOn(api, "answerAsk").mockImplementation(() => answered.promise);
+    const answerAsk = answerAskAnswers().mockImplementation(() => answered.promise);
     const view = draw(<AskRow ask={ask} getAskThread={reads.read} />, surface);
     try {
       const scope = within(view.container);
@@ -4902,13 +4952,13 @@ test("inside NoTooltips Ask back keeps the focus until the ask is read again", a
     const ask = openAsk({ id: `ask-${surface}` });
     const reads = askReads(ask);
     const said = Promise.withResolvers<Comment>();
-    const createComment = spyOn(api, "createComment").mockImplementation(() => said.promise);
+    const createComment = answerIssueComments().mockImplementation(() => said.promise);
     const view = draw(<AskRow ask={ask} getAskThread={reads.read} />, surface);
     try {
       const scope = within(view.container);
       await settleReads();
       await user.type(answerBoxOf(scope), "Stage it before the release");
-      const askBack = scope.getByRole("button", { name: "Ask back" });
+      const askBack = askBackOf(scope);
       act(() => {
         askBack.focus();
       });
@@ -4947,11 +4997,13 @@ test("inside NoTooltips Ask back keeps the focus until the ask is read again", a
       answerReread(threadOf(ask));
       await waitFor(() => expect(askBack.getAttribute("aria-describedby")).not.toBeNull());
       await settleReads();
+      // No option is picked, so the split button's action stays Ask back once it lands, and
+      // refuses the emptied box with its reason while keeping the reader's focus.
       expect(askBack.hasAttribute("disabled")).toBe(false);
       expect(askBack.getAttribute("aria-disabled")).toBe("true");
       expect(
         document.getElementById(askBack.getAttribute("aria-describedby") ?? "")?.textContent
-      ).toBe(EMPTY_DRAFT_REFUSAL);
+      ).toBe(ASK_FORM_WORDS.refused.empty);
       expect(document.activeElement).toBe(askBack);
       expect(focus.moved).toHaveLength(0);
       expect(createComment).toHaveBeenCalledTimes(1);
@@ -4977,10 +5029,10 @@ test("inside NoTooltips Ask back instead keeps the focus until the ask is read a
   for (const surface of ["inside", "outside"] as const) {
     const unemulate = emulateChromiumFocusFixup();
     const focus = recordFocusMoves();
-    const ask = openAsk({ id: `ask-${surface}` });
+    const ask = openAsk({ id: `ask-${surface}`, options: [] });
     const reads = askReads(ask);
     const said = Promise.withResolvers<Comment>();
-    const createComment = spyOn(api, "createComment").mockImplementation(() => said.promise);
+    const createComment = answerIssueComments().mockImplementation(() => said.promise);
     const view = draw(<AskRow ask={ask} getAskThread={reads.read} />, surface);
     try {
       const scope = within(view.container);
@@ -5028,28 +5080,36 @@ test("inside NoTooltips Ask back instead keeps the focus until the ask is read a
   }
 });
 
-// Outside `NoTooltips` the card never waits for a read of the ask. A question back empties the
-// box as it lands, leaves the option the reader picked still picked, and reads the ask again:
-// while that read is out nothing of the form is refused, and Answer pressed then sends the answer
-// at once, as on `main`. Inside, the same press sends nothing while the read is out, and Answer
-// pressed once the read is drawn sends the answer: on both sides the first press comes while the
-// read is out.
+// Outside `NoTooltips` the card never waits for a read of the ask. A question back - asked with
+// `b` over the option the reader picked - empties the box as it lands, leaves that option still
+// picked, and reads the ask again: while that read is out nothing of the form is refused, and
+// Answer pressed then sends the answer at once, as on `main`. Inside, the same press sends nothing
+// while the read is out, and Answer pressed once the read is drawn sends the answer: on both sides
+// the first press comes while the read is out.
 test("outside NoTooltips AskCard sends an answer pressed while the ask is read again after a question back", async () => {
   const user = userEvent.setup();
   for (const surface of ["inside", "outside"] as const) {
     const ask = openAsk({ id: `ask-${surface}` });
     const reads = askReads(ask);
     const said = Promise.withResolvers<Comment>();
-    const createComment = spyOn(api, "createComment").mockImplementation(() => said.promise);
+    const createComment = answerIssueComments().mockImplementation(() => said.promise);
     const answered = Promise.withResolvers<Ask>();
-    const answerAsk = spyOn(api, "answerAsk").mockImplementation(() => answered.promise);
-    const view = draw(<AskRow ask={ask} getAskThread={reads.read} />, surface);
+    const answerAsk = answerAskAnswers().mockImplementation(() => answered.promise);
+    const view = draw(
+      <KeymapProvider>
+        <AskRow ask={ask} getAskThread={reads.read} />
+      </KeymapProvider>,
+      surface
+    );
     try {
       const scope = within(view.container);
       await settleReads();
-      await user.click(await radioOf(scope, "Ship"));
+      const ship = await radioOf(scope, "Ship");
+      await user.click(ship);
       await user.type(answerBoxOf(scope), "Stage it before the release");
-      await user.click(scope.getByRole("button", { name: "Ask back" }));
+      act(() => ship.focus());
+      // `b` sends what the box holds as a question back in one press.
+      await user.keyboard("b");
       await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
       await settleReads();
 
@@ -5130,7 +5190,9 @@ test("inside NoTooltips an unsent answer draws in the page's colours, and its wo
   );
   try {
     await settleReads();
-    await user.click(within(openCard.container).getByRole("textbox", { name: "Your answer" }));
+    await user.click(
+      within(openCard.container).getByRole("textbox", { name: "Ask a question back" })
+    );
     await user.paste(typed);
   } finally {
     undraw(openCard);

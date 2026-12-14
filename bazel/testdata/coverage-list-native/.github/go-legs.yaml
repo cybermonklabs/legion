@@ -1,0 +1,10 @@
+mod:
+  plain:
+    1: [a]
+    2: [b]
+  race:
+    1:
+      - docs: 1
+    2:
+      - docs: 2
+  unlisted: plain

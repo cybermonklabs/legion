@@ -1,78 +1,80 @@
 import { expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import ts from "typescript";
-import { memberName, parseSource, visitSource } from "../../web/src/__tests__/clock-movers";
+import {
+  collectedDirectory,
+  collectedTestFile,
+  sourceFiles,
+} from "../../web/src/__tests__/source-files";
 import { staysHarnessFiles } from "../harness-lane-files";
-import { limitsOfFiles } from "../row-limits";
-import { collectedDirectory, collectedTestFile, sourceFiles } from "../source-files";
+import { type CensusFile, calleeName, forEachNode, parseCode } from "../tools/census/rule";
+import { rule as rowGuard } from "../tools/census/rules/row-guard";
 
 const dispatchDir = resolve(import.meta.dir, "../..");
-const temporary = temporaryDirectories("dispatch-guard-inventory");
 
-function guardSites(directory: string, files: readonly string[]): string[] {
-  const sites = new Map<string, string>();
+const hooks = new Set(["beforeAll", "afterAll", "beforeEach", "afterEach", "onTestFinished"]);
+
+/** Each guard the files set: a row's own timeout or a `rowLimit` call outside one, as the census's
+ *  `row-guard` rule names them, and the hook and file guards that rule leaves out: a hook's
+ *  timeout after its function, and `setDefaultTimeout` or `jest.setTimeout`. */
+async function guardSites(files: readonly CensusFile[]): Promise<string[]> {
+  const sites = (await rowGuard.find(files)).map(({ file, content }) => `${file} row ${content}`);
   for (const file of files) {
-    const source = parseSource(file, readFileSync(join(directory, file), "utf8"));
-    for (const { stated, line, kind, title } of limitsOfFiles(directory, [file], () => source)) {
-      if (stated) {
-        const at = `${file}:${line} ${stated.text}`;
-        sites.set(at, `${file}:${line} ${kind} ${title}: ${stated.text}`);
-      }
-    }
-    const callbackFactories = new Set<string>();
-    visitSource(source, (node) => {
-      if (
-        ts.isFunctionDeclaration(node) &&
-        node.name &&
-        node.type &&
-        ts.isFunctionTypeNode(node.type)
-      ) {
-        callbackFactories.add(node.name.text);
-      }
-    });
-    visitSource(source, (node) => {
+    const source = parseCode(file);
+    forEachNode(source, (node) => {
       if (!ts.isCallExpression(node)) return;
-      const line = source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
-      const at = `${file}:${line} ${node.getText(source)}`;
-      const name = memberName(node.expression);
-      if (name === "rowLimit" && !sites.has(at)) sites.set(at, at);
-      // The legacy scan treats some callback factories as guard expressions.
-      if (name && ts.isIdentifier(node.expression) && callbackFactories.has(name)) sites.delete(at);
+      const name = calleeName(node);
+      const callee = node.expression.getText(source);
+      let limit: ts.Expression | undefined;
+      let kind: string;
+      if (name !== undefined && hooks.has(name)) {
+        limit = node.arguments[1];
+        kind = "hook";
+      } else if (name === "setDefaultTimeout" || callee === "jest.setTimeout") {
+        limit = node.arguments[0];
+        kind = "file";
+      } else return;
+      if (limit === undefined) return;
+      const line = source.getLineAndCharacterOfPosition(limit.getStart(source)).line + 1;
+      sites.push(`${file.path}:${line} ${kind} ${callee}: ${limit.getText(source)}`);
     });
   }
-  return [...sites.values()].sort();
+  return sites.sort();
 }
 
-function assertNoOwnGuards(files: readonly string[]): void {
+async function assertNoOwnGuards(files: readonly string[]): Promise<void> {
   if (files.length === 0) throw new Error("UNKNOWN: read no files for row guards");
-  const sites = guardSites(dispatchDir, files);
+  // The census names a file by its path from the repository root, and its `row-guard` rule
+  // chooses the files it reads by that path.
+  const sites = await guardSites(
+    files.map((file) => ({
+      path: `packages/dispatch/${file}`,
+      text: readFileSync(join(dispatchDir, file), "utf8"),
+    }))
+  );
   if (sites.length > 0) throw new Error(`Found row, hook or file guards:\n${sites.join("\n")}`);
 }
 
-test("no web/src test file sets a row, hook or file guard of its own", () => {
+test("no web/src test file sets a row, hook or file guard of its own", async () => {
   const files = sourceFiles(join(dispatchDir, "web/src"), {
     directory: collectedDirectory,
     file: (name) => collectedTestFile.test(name),
   });
-  assertNoOwnGuards(files.map((file) => `web/src/${file}`));
+  await assertNoOwnGuards(files.map((file) => `web/src/${file}`));
 });
 
-test("no STAYS file of e2e/__tests__ sets a row, hook or file guard of its own", () => {
+test("no STAYS file of e2e/__tests__ sets a row, hook or file guard of its own", async () => {
   const files = staysHarnessFiles(dispatchDir);
   expect(files).toContain("e2e/__tests__/harness-up-interrupt.test.ts");
   expect(files).toContain("e2e/__tests__/signal-ignores.test.ts");
-  assertNoOwnGuards(files.filter((file) => !file.startsWith("e2e/__tests__/fixtures/")));
+  await assertNoOwnGuards(files.filter((file) => !file.startsWith("e2e/__tests__/fixtures/")));
 });
 
-test("a planted named-constant guard, options guard and hook guard are each found", () => {
-  const directory = temporary();
-  const name = "planted.test.ts";
-  writeFileSync(
-    join(directory, name),
-    `
-    import { beforeAll, test } from "bun:test";
+test("a planted named-constant guard, options guard, hook guard and file guard are each found", async () => {
+  const path = "packages/dispatch/e2e/__tests__/planted.test.ts";
+  const text = `
+    import { beforeAll, jest, setDefaultTimeout, test } from "bun:test";
     const explorationTimeout = 60_000;
     test.skipIf(false)("named", () => {}, explorationTimeout);
     test.each([1])("options", { timeout: 60_000 }, () => {});
@@ -80,15 +82,19 @@ test("a planted named-constant guard, options guard and hook guard are each foun
       () => {},
       60_000,
     );
+    beforeAll(() => {});
+    setDefaultTimeout(30_000);
+    jest.setTimeout(20_000);
     test("no guard", () => {});
     function wrap(fn: () => void): () => void { return fn; }
     test("a callback factory is not a guard", wrap(() => {}));
-  `
-  );
-  expect(guardSites(directory, [name])).toEqual([
-    `${name}:4 row "named": explorationTimeout`,
-    `${name}:5 row "options": 60_000`,
-    `${name}:8 hook beforeAll: 60_000`,
+  `;
+  expect(await guardSites([{ path, text }])).toEqual([
+    `${path} row named`,
+    `${path} row options`,
+    `${path}:11 file setDefaultTimeout: 30_000`,
+    `${path}:12 file jest.setTimeout: 20_000`,
+    `${path}:8 hook beforeAll: 60_000`,
   ]);
 });
 

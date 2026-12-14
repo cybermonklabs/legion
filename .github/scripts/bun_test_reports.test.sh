@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests for the record of a bun test run: bun_test_record.py's rule, bun_test_run.py, the wrapper
 # that writes the record, and bun_test_reports.py, the reader of a run's artifacts.
-# The repeat leg cases also drive its deadline, cleanup and failed-row summary.
+# The repeat leg cases also drive its deadline, its stop at a projected overrun, its cleanup and
+# its failed-row summary.
 #
 # The cases follow the rule's five clauses: for each, the run that keeps it reads whole, and each
 # way a run can break it (the instances bun 1.4.4 was seen or probed to give) reads as an unknown
@@ -21,15 +22,10 @@ python=$(python3 -c 'import sys; print(sys.executable)')
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-# The runner the wrapper writes under: its workspace holds the scratch packages, and its temp
-# directory the records, as a job's do.
 ws="$work/ws"
 export GITHUB_WORKSPACE="$ws"
 mkdir -p "$work/empty"
 
-# wrap <runner temp> <package> <name> <command...>: the wrapper in $ws/packages/<package>, as a
-# step runs it there, with WRAP_PATH as its PATH when that is set; sets wrapped (its exit status)
-# and wrap_log (what it printed).
 wrap() {
   local temp=$1 package=$2
   shift 2
@@ -63,13 +59,9 @@ with subprocess.Popen([sys.executable, *sys.argv[1:]], stdin=subprocess.PIPE,
   wrapped=$?
   set -e
 }
-# package <name> <file> <text>: a scratch package's test file.
 package() { mkdir -p "$ws/packages/$1/src" && printf '%s\n' "$3" > "$ws/packages/$1/src/$2"; }
 imports='import { afterAll, beforeAll, describe, expect, test } from "bun:test";'
 
-# store <dir> [<runner temp>]: a store whose one job uploaded the records the wrapper wrote under
-# <runner temp> (job 101, attempt 1; by default the outcomes run), one job with no bun test
-# (102), and the jobs.json the reader keeps.
 store() {
   local dir=$1 temp=${2:-$work/t-outcomes}
   mkdir -p "$dir"
@@ -80,7 +72,6 @@ store() {
 EOF
 }
 
-# two_job_store <dir>: two jobs with whole reports, before a case changes the first job's record.
 two_job_store() {
   local dir=$1
   store "$dir" "$work/t-ok"
@@ -113,10 +104,8 @@ for line in sys.stdin:
 }
 
 unknowns() { grep -c '"unknown"' <<<"$out" || true; }
-# exit_of <report>: the wrapper's .exit beside it.
 exit_of() { cat "$1.exit" 2>/dev/null || echo none; }
 
-# A scratch package with one test of each outcome, two of them under nested describe blocks.
 package pkg outcomes.test.ts "$imports
 describe(\"outer\", () => {
   describe(\"inner\", () => {
@@ -132,17 +121,12 @@ outcomes_status=$wrapped
 outcomes_log=$wrap_log
 written="$work/t-outcomes/bun-test-reports/packages/pkg/test.xml"
 
-# A package whose one file passes: the honest run each instance below is read beside.
 package ok ok.test.ts "$imports
 test(\"passes\", () => {});"
 wrap "$work/t-ok" ok test bun test
 ok_status=$wrapped
 honest="$work/t-ok/bun-test-reports/packages/ok/test.xml"
-# beside <temp> <name>: runs the passing file again under <temp>, as another run of the same job,
-# so the job's artifact holds the honest record beside the instance's.
 beside() { WRAP_PATH="" wrap "$1" ok "ok-$2" bun test; }
-# clean_beside <name>: the honest run beside the instance reads as its one pass row and no unknown
-# line of its own.
 clean_beside() {
   check "the honest run beside it still reads clean" \
     "$(is "$(grep -c "\"report\": \"packages/ok/ok-$1.xml\", .*\"status\": \"pass\"" <<<"$out"):$(grep -c "\"report\": \"packages/ok/ok-$1.xml\", \"unknown\"" <<<"$out" || true)" 1:0)"
@@ -192,7 +176,6 @@ check "one pass row and no unknown line" "$(is "$(grep -c '"status": "pass"' <<<
 # A test that takes long enough to be stopped in.
 package slow slow.test.ts "$imports
 test(\"slow\", async () => { await Bun.sleep(1500); });"
-# until_file <path>: waits up to 30 s for it to exist.
 until_file() { for _ in $(seq 300); do [ -e "$1" ] && return 0; sleep 0.1; done; return 1; }
 # start_slow <runner temp> [setsid|step]: the wrapper on the slow file in the background: as is, in
 # a session of its own (setsid), or as the last command of a step script bash runs, as the runner
@@ -336,7 +319,6 @@ EOF
 chmod +x "$work/standin/bun"
 summary_ok=' 1 pass\n 0 fail\nRan 1 test across 1 file. [1.00ms]\n'
 printf '<testsuites name="bun test" tests="1"><testsuite name="src/ok.test.ts" file="src/ok.test.ts">' > "$work/cut.xml"
-# standin <temp> <name> <report|""> <stderr> <exit>: the wrapper on the stand-in bun.
 standin() {
   STANDIN_REPORT=$3 STANDIN_STDERR=$4 STANDIN_EXIT=$5 WRAP_PATH="$work/standin:$PATH" wrap "$1" ok "$2" bun test
 }
@@ -710,7 +692,6 @@ check "bun exits 1 and the wrapper records one error" \
   "$(is "$wrapped:$(exit_of "$work/t-load-alone/bun-test-reports/packages/load/test.xml")" '1:{"status": 1, "errors": 1}')"
 
 echo "case: bun exits non-zero on an unhandled rejection between tests"
-# Whichever file runs first leaves a callback. The other file calls it before its test starts.
 between="$imports
 test(\"passes\", () => {
   globalThis.rejectBetweenTests ??= () => { Promise.reject(new Error(\"between tests\")); };
@@ -872,7 +853,6 @@ store "$work/s-hooks" "$work/t-hooks"
 read_store "$work/s-hooks"
 check "exits 0, printing the two tests and no entry of a hook" \
   "$(is "$status:$(grep -o '"name": "[^"]*"' <<<"$out" | tr '\n' ';')" '0:"name": "skipped with hooks > inner";"name": "plain";')"
-# entry <dir> <python>: edits the first (unnamed) entry of the store's hooks report.
 entry() {
   store "$1" "$work/t-hooks"
   python3 - "$1/bun-test-reports-101/packages/hooks/test.xml" "$2" <<'EOF'
@@ -904,7 +884,6 @@ check "the reader exits 1, naming clause 5" \
 check "and prints the test the report holds" "$(contains "$(row passes)" '"status": "pass"')"
 
 echo "case: a run given -t keeps its pattern, and a test it did not select is unselected, not skipped"
-# bun writes a test its -t pattern leaves out as <skipped />, as it writes a test.skip.
 package sel selection.test.ts "$imports
 describe(\"group\", () => {
   test(\"picked one\", () => {});
@@ -959,7 +938,6 @@ cat > "$ws/packages/ok/package.json" <<'EOF'
   "dots": "bun test --reporter=dots"
 }}
 EOF
-# refused <name> <command...>: sets refusal, true when the wrapper exits 2 and wrote no marker.
 refused() {
   local name=$1
   shift
@@ -1390,5 +1368,32 @@ repeat_bun no-tests ok 10 1 bun test --randomize --seed 42 --rerun-each 1 no-suc
 repeat_summary ok 'bun test --randomize no-such-file'
 repeat_check "a repeat leg that ran no test prints UNKNOWN and fails" \
   "$repeat_status:$(contains "$repeat_out" 'UNKNOWN.*no test result was read')" 1:true
+
+package repeat-overrun runs.test.ts "$imports
+test('takes a while a run', async () => { await Bun.sleep(300); });"
+cp "$ws/packages/repeat-wait/src/quick.test.ts" "$ws/packages/repeat-overrun/src/"
+progress_preload="$script_dir/dispatch-unit-repeat-progress.ts"
+overrun_lane='bun test --parallel=2 --timeout 60000 --randomize src'
+SECONDS=0
+REPEAT_LEG_PROJECTION_SECONDS=0.2 repeat_bun overrun repeat-overrun 10 1 \
+  bun test --parallel=2 --preload "$progress_preload" --timeout 60000 --randomize --seed 42 --rerun-each 60 src
+overrun_seconds=$SECONDS
+repeat_summary repeat-overrun "$overrun_lane" 60
+repeat_check "a file whose ended runs project its last run past the deadline stops the leg before it and is named with the projection" \
+  "$((leg_status != 0)):$(repeat_record projected=yes):$(repeat_record deadline=no):$(repeat_record killed=no):$((overrun_seconds < 10)):$repeat_status:$(contains "$repeat_out" 'Stopped | src/runs.test.ts | its 60 runs cannot end by the 10 s deadline: [1-9][0-9]* ended, the fastest in 0\.[0-9] s, so the last would end [0-9.]* s after the leg began | 42 | bun test --parallel=2 --timeout 60000 --randomize src/runs.test.ts --seed=42 --rerun-each=60'):$(contains "$repeat_out" 'src/runs.test.ts | clause 4: the file was running when the leg stopped early, as a file&#x27;s runs could not end by the deadline')" \
+  1:true:true:true:1:1:true:true
+
+REPEAT_LEG_PROJECTION_SECONDS=0.2 repeat_bun overrun-fits repeat-overrun 30 1 \
+  bun test --parallel=2 --preload "$progress_preload" --timeout 60000 --randomize --seed 42 --rerun-each 4 src
+repeat_summary repeat-overrun "$overrun_lane" 4
+repeat_check "a file whose projection stays inside the deadline does not stop the leg" \
+  "$leg_status:$(repeat_record projected=yes):$(repeat_record deadline=no):$repeat_status:$repeat_out" \
+  '0:false:true:0:No failed rows.'
+
+REPEAT_LEG_PROJECTION_SECONDS=soon start_repeat bad-interval ok 10 1 bash -c 'touch "$REPEAT_READY"'
+wait_repeat
+repeat_check "a projection interval that is no number of seconds above 0 is refused before the leg starts" \
+  "$leg_status:$(contains "$(cat "$repeat_temp/log")" "REPEAT_LEG_PROJECTION_SECONDS is a number of seconds above 0, not 'soon'"):$([[ -e "$repeat_temp/ready" ]] && echo ran || echo 'not run')" \
+  '2:true:not run'
 
 summary "bun_test_record.py, bun_test_run.py, bun_test_reports.py and the repeat leg"

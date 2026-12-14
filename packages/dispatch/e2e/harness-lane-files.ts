@@ -1,8 +1,12 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import ts from "typescript";
-import { collectedDirectory, collectedTestFile, sourceFiles } from "./source-files";
-import { relativeImport, resolveRelative } from "./source-imports";
+import {
+  collectedDirectory,
+  collectedTestFile,
+  sourceFiles,
+} from "../web/src/__tests__/source-files";
+import { relativeImport, resolveRelative } from "../web/src/__tests__/source-imports";
 
 function readHarnessFiles(dispatchDir: string): string[] {
   const files = sourceFiles(join(dispatchDir, "e2e/__tests__"), {

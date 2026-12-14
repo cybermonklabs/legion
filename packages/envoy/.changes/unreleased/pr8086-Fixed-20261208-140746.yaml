@@ -1,0 +1,5 @@
+kind: Fixed
+body: The a burst queues one read subtest in internal/dispatch/legion waits for every burst message to enter INFRA’s runner before releasing its cursor lock.
+time: 2026-12-08T14:07:46.537603431Z
+custom:
+    Issue: pr8086

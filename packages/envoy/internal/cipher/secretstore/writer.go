@@ -118,7 +118,9 @@ type TagCheck struct {
 // own write has already landed beside the other writer's, and marks it so (TagsLanded).
 var ErrTagsChanged = errors.New("another write changed the secret after this retag read it")
 
-// TagsLanded is a tag write's error that came after the write itself landed. Its text is the
+// TagsLanded is a write's error that came after the write itself landed: a tag write's, or a value
+// write's that found another write between its read and itself, which the value write may have
+// undone (1Password through op, which takes a write naming an older version). Its text is the
 // error's own; it only marks the error, so a message can say the write landed (Landed).
 type TagsLanded struct{ Err error }
 
@@ -127,12 +129,12 @@ func (e TagsLanded) Error() string { return e.Err.Error() }
 // Unwrap is the error, so errors.Is still finds ErrTagsChanged through it.
 func (e TagsLanded) Unwrap() error { return e.Err }
 
-// TagsUnknown is a tag write's error that leaves open whether the write landed: the store answered
+// OutcomeUnknown is a store write's error that leaves open whether the write landed: the store answered
 // with no definite refusal, which may follow a call it carried out. It has no Unwrap: the store's
 // error is in its text alone, so no reader of a refusal takes an open outcome for one.
-type TagsUnknown struct{ Err error }
+type OutcomeUnknown struct{ Err error }
 
-func (e TagsUnknown) Error() string {
+func (e OutcomeUnknown) Error() string {
 	return e.Err.Error() + "; the store's answer leaves open whether this write landed"
 }
 
@@ -142,7 +144,7 @@ func Landed(err error) bool {
 }
 
 func Unknown(err error) bool {
-	var unknown TagsUnknown
+	var unknown OutcomeUnknown
 	return errors.As(err, &unknown)
 }
 

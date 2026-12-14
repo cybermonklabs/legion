@@ -2,11 +2,9 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import { seedAgents } from "./agents";
 import { seedDeliveryFixture } from "./delivery-seed";
+import { functionInPage } from "./function-in-page";
 import { sql } from "./psql";
-
-/** How far below its first reading the top of a list's first row may sit once a narrowing is
- *  on: one more line of chips, a 44 px control and the row's own 8 px gap. */
-export const CHIP_LINE = 52;
+import { MORE_CHIPS } from "./table-controls";
 
 /** The window the delivery fixture's two pull requests were merged in, with the list drawn. */
 export const DELIVERY_WINDOW = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
@@ -87,9 +85,9 @@ export function chipNames(within: Locator): Promise<string[]> {
 }
 
 /** The controls of the chips line of the control row `row` that the reader does not see whole
- *  (`shownOf`, handed in as `measure`): each chip, `+N more` and Clear filters, by its name. */
-export function cutInChipsLine(row: Element, measure: string): string[] {
-  const shown = new Function(`return (${measure})`)() as typeof shownOf;
+ *  (`shown`, `shownOf` as a handle in the page, `functionInPage`): each chip, `+N more` and Clear
+ *  filters, by its name. */
+export function cutInChipsLine(row: Element, shown: typeof shownOf): string[] {
   const line = row.lastElementChild;
   return [...(line?.querySelectorAll("a[href], button") ?? [])].flatMap((control) => {
     const reading = shown(control);
@@ -98,10 +96,6 @@ export function cutInChipsLine(row: Element, measure: string): string[] {
     return [`"${name}" (${Math.round(reading.shown)} of ${Math.round(reading.width)}px shown)`];
   });
 }
-
-/** The name of the row's `+N more`, `<N> more filters`, as a screen reader hears what it opens,
- *  and of the panel it opens. */
-export const MORE_FILTERS = /^\d+ more filters?$/;
 
 /** The chips line of the control row `row` once it stands for the `count` narrowings that are on:
  *  the chips it draws, by name and in their order, and how many its `+N more` names (`left`). The
@@ -113,7 +107,7 @@ export async function settledChipsLine(
   count: number,
   where: string
 ): Promise<{ left: number; line: string[] }> {
-  const more = row.getByRole("button", { name: MORE_FILTERS });
+  const more = row.getByRole("button", { name: MORE_CHIPS });
   let left = 0;
   await expect
     .poll(
@@ -132,7 +126,8 @@ export async function settledChipsLine(
     .toBe(count);
   // Every chip was drawn when the poll above passed, and the line is laid out again only when its
   // room or a chip changes size, so what it cuts is read from a settled line.
-  const cut = await row.evaluate(cutInChipsLine, shownOf.toString());
+  const shown = await functionInPage(row.page(), shownOf);
+  const cut = await row.evaluate(cutInChipsLine, shown);
   expect(cut, `${where}: the chips line cuts ${cut.join(", ")}`).toEqual([]);
   return { left, line: await chipNames(row) };
 }
@@ -152,8 +147,8 @@ export async function chipsInLineAndPanel(
   let { line } = settled;
   let listed: string[] = [];
   if (settled.left > 0) {
-    await row.getByRole("button", { name: MORE_FILTERS }).click();
-    const panel = page.getByRole("dialog", { name: MORE_FILTERS });
+    await row.getByRole("button", { name: MORE_CHIPS }).click();
+    const panel = page.getByRole("dialog", { name: MORE_CHIPS });
     await expect(panel, `${where}: +N more opened no panel named for it`).toBeVisible();
     // The panel lists the chips the line leaves out in the commit that draws it, which was waited
     // for above, so the line and the panel are read here as one split of the chips.
@@ -232,4 +227,14 @@ export function focusPlace(
       scrollY,
     };
   }, inside ?? null);
+}
+
+/** The row holding the keyboard focus, by the value of `rowAttribute` it carries, or null where
+ *  the focus is in no such row. */
+export async function focusedRowOf(page: Page, rowAttribute: string): Promise<string | null> {
+  return page.evaluate(
+    (attribute) =>
+      document.activeElement?.closest(`[${attribute}]`)?.getAttribute(attribute) ?? null,
+    rowAttribute
+  );
 }

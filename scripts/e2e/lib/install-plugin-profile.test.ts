@@ -97,7 +97,6 @@ esac
     dest,
     omp: realpathSync(join(installDir, "bin", "omp")),
     calls: existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [],
-    // Each call the Oh My Pi of standInOmp recorded, where a row named it.
     ompPathCalls: existsSync(ompPathLog) ? readFileSync(ompPathLog, "utf8").trim().split("\n") : [],
     wrapperRan: existsSync(wrapperRan),
     code: result.exitCode,
@@ -105,9 +104,6 @@ esac
   };
 }
 
-// standInOmp(run) writes the Oh My Pi a --omp-path row names, in RUN, and returns its path. Each
-// call appends its arguments, HOME, OMP_PROFILE and working directory to RUN/omp-path.log, one
-// tab-separated line, and `plugin list` answers with the plugin enabled at that directory.
 function standInOmp(run: string): string {
   const bin = join(run, "omp-path");
   mkdirSync(bin);

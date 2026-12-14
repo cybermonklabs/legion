@@ -1,0 +1,18 @@
+{
+  "properties": {
+    "artifact": {
+      "$ref": "#/components/schemas/Artifact"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "to_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "to_id"
+  ],
+  "type": "object"
+}
