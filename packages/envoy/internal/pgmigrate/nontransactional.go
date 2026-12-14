@@ -198,8 +198,6 @@ type IndexBuild struct {
 	Definition string
 }
 
-// migration is build as the marked migration that holds its statement, and that statement as
-// concurrentIndex reads it.
 func (b IndexBuild) migration() (Migration, concurrentStatement) {
 	table := pgx.Identifier{b.Table}
 	if b.Schema != "" {
@@ -243,8 +241,6 @@ func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 	return l.execConcurrent(ctx, conn, migration, statement, signIn, sent)
 }
 
-// execConcurrent runs migration's one statement, read as statement, on conn: the steps
-// ExecNonTransactional describes after its refusals.
 func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration Migration, statement concurrentStatement, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) (err error) {
 	// The settings are set before the leftover check so the drop below is bounded by l's
 	// IndexBuildTimeout for every caller, whatever bound the caller's session carries (the

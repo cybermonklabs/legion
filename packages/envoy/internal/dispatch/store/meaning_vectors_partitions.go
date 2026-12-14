@@ -8,6 +8,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+const meaningVectorsPartitionAttachLockKey int64 = 0x4d56454350415254
+
 // EnsureMeaningVectorPartitions creates missing project partitions outside request transactions.
 // The default partition keeps a project's rows until the attach transaction moves them.
 func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
@@ -60,9 +62,8 @@ func (s *Store) attachMeaningVectorPartition(ctx context.Context, key, table str
 		if _, err := tx.Exec(ctx, `set local lock_timeout='500ms'`); err != nil {
 			return err
 		}
-		// Serialize attach attempts without taking any lock in a project creation request.
 		var locked bool
-		if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, int64(0x4d56454350415254)).Scan(&locked); err != nil {
+		if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, meaningVectorsPartitionAttachLockKey).Scan(&locked); err != nil {
 			return err
 		}
 		if !locked {

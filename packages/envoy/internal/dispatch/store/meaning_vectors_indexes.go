@@ -22,9 +22,6 @@ const (
 
 var ErrMeaningVectorIndexBuildHeld = errors.New("another process holds the meaning vector index build lock")
 
-// meaningVectorIndexesPending reads, in one statement, whether the fill is done and unpaused,
-// whether a project's partition still lacks a valid graph, and how many rows the default
-// partition holds (counted only once the fill is done and unpaused).
 const meaningVectorIndexesPending = `select f.done and not f.paused,
 	exists (select 1 from pg_inherits h
 		join pg_class c on c.oid = h.inhrelid join pg_namespace n on n.oid = c.relnamespace
@@ -32,7 +29,7 @@ const meaningVectorIndexesPending = `select f.done and not f.paused,
 		where h.inhparent = 'public.meaning_vectors'::regclass and n.nspname = 'public'
 		  and not exists (select 1 from pg_class x join pg_index i on i.indexrelid = x.oid
 			where x.relnamespace = c.relnamespace and x.relname = c.relname || '_hnsw' and i.indrelid = c.oid
-			  and i.indisvalid and i.indisready and i.indislive)),
+			  and ` + searchIndexReadable + `)),
 	case when f.done and not f.paused then (select count(*) from public.meaning_vectors_default) else 0 end
 	from public.meaning_vectors_fill f where f.singleton`
 
@@ -71,7 +68,7 @@ func (s *Store) BuildMeaningVectorIndexes(ctx context.Context) (built []string, 
 	if !done || paused {
 		return nil, nil
 	}
-	rows, err := conn.Query(ctx, `select c.relname, coalesce(p.key, ''), coalesce(i.indisvalid and i.indisready and i.indislive, false)
+	rows, err := conn.Query(ctx, `select c.relname, coalesce(p.key, ''), coalesce(`+searchIndexReadable+`, false)
 		from pg_inherits h
 		join pg_class c on c.oid = h.inhrelid join pg_namespace n on n.oid = c.relnamespace
 		left join public.projects p on c.relname = public.meaning_vectors_partition_name(p.key)

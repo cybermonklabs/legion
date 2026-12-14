@@ -53,13 +53,12 @@ func runMeaningVectorsFillOn(ctx context.Context, c clock.Clock, database *store
 				work += elapsed
 				if err != nil {
 					if errors.Is(err, store.ErrMeaningVectorsFillPaused) {
-						if batch.Paused {
-							if !saidPaused {
-								slog.Info("dispatch: meaning vector fill is paused; resume its progress row when ready")
-								saidPaused = true
-							}
-						} else {
+						switch {
+						case !batch.Paused:
 							slog.Info("dispatch: meaning vector fill yielded to a writer; retrying", "written", written)
+						case !saidPaused:
+							slog.Info("dispatch: meaning vector fill is paused; resume its progress row when ready")
+							saidPaused = true
 						}
 					}
 					return written, err
