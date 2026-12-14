@@ -30,18 +30,24 @@ func wakeTask(w Wait, n int64) string {
 	return "wait:" + waitSubject(w) + ":" + strconv.FormatInt(n, 10)
 }
 
+// waitDeclared stores the agent's wait. It opens no obligation while a backlog or a pause holds the
+// agent: the wait is kept withdrawn, as one those events withdrew, so no work point tells an owner
+// of an issue a person put in backlog or of a project a person paused.
 func (st *stepping) waitDeclared(ev WaitDeclared) {
 	if ev.For <= 0 || strings.Contains(ev.Wait, "/") {
 		return
 	}
-	if _, ok := st.agentAt(ev.Agent); !ok {
+	i, ok := st.agentAt(ev.Agent)
+	if !ok {
 		return
 	}
-	if j, ok := st.waitOf(ev.Agent); ok {
+	if j, held := st.waitOf(ev.Agent); held {
 		st.endWait(j, waitNewWait)
 	}
 	w := Wait{ID: ev.Wait, Agent: ev.Agent, Run: ev.Run, Until: st.s.Now + ev.For}
-	w.Episode = st.openWait(w)
+	if b := st.blocked(st.s.Agents[i]); b != BlockedBacklog && b != BlockedPaused {
+		w.Episode = st.openWait(w)
+	}
 	st.s.Waits = put(st.s.Waits, w, func(x, y Wait) int { return cmp.Compare(x.Agent, y.Agent) })
 }
 
@@ -171,13 +177,17 @@ func (st *stepping) reopenWaits(in func(Agent) bool) {
 	}
 }
 
-// dropWithdrawn removes the waits of the agents in that a withdrawal left with no open obligation,
-// and emits nothing: their issue closed, so no run is left to owe them, and an open would tell its
-// architect of a wait of a closed issue.
-func (st *stepping) dropWithdrawn(in func(Agent) bool) {
+// endWaitsAtClose ends every wait of the agents in: its issue closed, so no run is left to owe it.
+// One a backlog or a pause withdrew is only dropped, with nothing emitted, as an open obligation of
+// it is the only thing to end.
+func (st *stepping) endWaitsAtClose(in func(Agent) bool) {
 	st.s.Waits = listed(slices.DeleteFunc(st.s.Waits, func(w Wait) bool {
 		i, ok := st.agentAt(w.Agent)
-		return ok && w.Episode == 0 && in(st.s.Agents[i])
+		if !ok || !in(st.s.Agents[i]) {
+			return false
+		}
+		st.moot(w, core.RunEnd)
+		return true
 	}))
 }
 
