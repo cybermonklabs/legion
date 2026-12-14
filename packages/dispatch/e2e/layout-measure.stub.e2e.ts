@@ -15,7 +15,6 @@ import { fileURLToPath } from "node:url";
 import { expect, type Page, type Route } from "@playwright/test";
 
 import {
-  checkLayout,
   expectDrawnInPinnedFaces,
   judgeReading,
   type LayoutFailure,
@@ -24,7 +23,7 @@ import {
   pinFontFaces,
 } from "./layout-check";
 import { type LayoutBreach, type LayoutReading, measureLayout } from "./layout-measure";
-import { type LayoutRoute, type LayoutSeed, openCappedGroups } from "./layout-routes";
+import { openCappedGroups } from "./layout-routes";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { trackDocumentRequests, waitForRouteSettled } from "./review-routes";
 import { stubbed } from "./stub/stub-test";
@@ -830,75 +829,6 @@ test("the settle wait of a page answered from routes waits on the Inbox mark and
   const settledOnMark = Date.now();
   await unmark;
   expect(settledOnMark).toBeGreaterThanOrEqual(unmarkedAt);
-});
-
-/** Where the resize row's page is served from. */
-const REDRAWING_ORIGIN = "http://layout-resize.test";
-
-/** How far past the viewport the resize row's page draws its box when it redraws. */
-const REDRAWN_PAST_PX = 40;
-
-/** The heading the resize row's route waits for. */
-const REDRAWING_HEADING = "A page that redraws after a resize";
-
-/** A page whose size observer redraws it once the window's width has changed, as a page whose
- *  layout reads its own width does: in the animation frame after the observer sees a new width, it
- *  makes one box `REDRAWN_PAST_PX` wider than the viewport. Loaded at any width, it draws nothing
- *  past it. Its 120 entries lift its own region over a reading's floor (`MIN_ELEMENTS`). */
-const redrawingPage = `<!doctype html><html><body style="margin: 0">
-<main data-testid="main-content"><h1>${REDRAWING_HEADING}</h1>
-<div data-testid="redrawn" style="height: 20px"></div>${entries(120)}</main>
-<script>
-let seen;
-new ResizeObserver(() => {
-  const width = document.documentElement.clientWidth;
-  if (seen !== undefined && width !== seen) {
-    requestAnimationFrame(() => {
-      const box = document.querySelector('[data-testid="redrawn"]');
-      box.style.width = width + ${REDRAWN_PAST_PX} + "px";
-    });
-  }
-  seen = width;
-}).observe(document.documentElement);
-</script></body></html>`;
-
-/** The resize row's route, read as a layout row reads one: loaded fresh at 360, 900 and 1280 px,
- *  and resized from there to 1440 and 1920 px (`reuseWide`). */
-const redrawingRoute: LayoutRoute = {
-  name: "resize-redraw",
-  path: () => `${REDRAWING_ORIGIN}/`,
-  // `checkLayout` reads no router pattern, and this page is no route of the router's: `*` is the
-  // router's pattern for a path no route of its own takes.
-  pattern: "*",
-  ready: (page) => [page.getByRole("heading", { name: REDRAWING_HEADING })],
-  reuseWide: true,
-};
-
-// `checkLayout` reads a `reuseWide` route at 1440 and 1920 px by resizing the page it read at the
-// width before, and before it reads a resized width it waits for the page to draw the resize and
-// what that starts (`resizeDrawn`: the rendering step at the new width, which runs the page's size
-// observers, and the animation frame after it) and then to settle again (`waitForRouteSettled`).
-// This row holds that wait. Its page's size observer redraws in the frame after it sees a new
-// width, and each resized reading must report what it drew, a page `REDRAWN_PAST_PX` wider than
-// the viewport, while no width loaded fresh reports it.
-test("checkLayout reads a resized width only once the page has redrawn for it @pr", async ({
-  page,
-}) => {
-  await page.route(`${REDRAWING_ORIGIN}/`, (route) =>
-    route.fulfill({ body: redrawingPage, contentType: "text/html" })
-  );
-  // `checkLayout` reads one field of its seed, `seededAt`, where it pins the page's clock; this
-  // route's path reads none.
-  const seed = { seededAt: "2026-01-01T00:00:00.000Z" } as LayoutSeed;
-  const failure = await checkLayout(page, redrawingRoute, seed).then(
-    () => "",
-    (error: Error) => error.message
-  );
-  const redrawnAt = (width: number) => `page ${width + REDRAWN_PAST_PX}px in a ${width}px viewport`;
-  expect(failure.match(/page \d+px in a \d+px viewport/g)).toEqual([
-    redrawnAt(1440),
-    redrawnAt(1920),
-  ]);
 });
 
 test("a layout reading fails on a blank page, and on any breach of a drawn one @pr", async ({

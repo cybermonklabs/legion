@@ -619,8 +619,9 @@ const RESIZED_WIDTHS: ReadonlySet<LayoutWidth> = new Set<LayoutWidth>([1440, 192
  * every one they asked for. Under the clock `checkLayout` pins (`setFixedTime`) the page's
  * `requestAnimationFrame` is Playwright's own timer, which runs frame callbacks in the order they
  * were asked for, so the frame keeps that order without being a frame the browser draws.
+ * `e2e/__tests__/resize-drawn.test.ts` holds both waits.
  */
-async function resizeDrawn(page: Page, width: number): Promise<void> {
+export async function resizeDrawn(page: Page, width: number): Promise<void> {
   await page.evaluate(async (width) => {
     const drawn = Promise.withResolvers<void>();
     const observer = new ResizeObserver(() => {
@@ -705,10 +706,7 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
     await page.setViewportSize({ height: HEIGHT, width });
     if (resized) {
       // The page draws the new width, and what its observers and listeners draw for it
-      // (`resizeDrawn`), before it settles again. The row "checkLayout reads a resized width only
-      // once the page has redrawn for it" of `e2e/layout-measure.stub.e2e.ts` holds this wait: its
-      // page's size observer redraws in the frame after it sees the new width, and with this wait
-      // taken out the row reads each resized width before that redraw and fails.
+      // (`resizeDrawn`), before it settles again.
       await resizeDrawn(page, width);
       await waitForRouteSettled(page, route, requests);
     } else {
