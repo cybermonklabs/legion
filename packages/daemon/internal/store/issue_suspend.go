@@ -56,7 +56,7 @@ type IssueClose struct {
 // too where a claim of the issue started a turn after it (claims.last_turn_start, compared on the
 // database's own precision): the stop of that claim's role held for the same turn, and that turn
 // may have made work the close's read did not see. The claim may stop later by another route, an
-// operator's suspension or its relaunches running out, and a suspension still waiting would then
+// operator's stop or its relaunches running out, and a suspension still waiting would then
 // delete the disk with no read; finished now, nothing of the close outlives the hold, and the next
 // idle pass decides the close again (workflow.LeftPodClose).
 func (s *Store) IssueSuspension(ctx context.Context, project string, close IssueClose, outOfWorkflow func(status string) bool) (bool, error) {

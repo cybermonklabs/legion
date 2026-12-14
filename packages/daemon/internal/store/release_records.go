@@ -68,7 +68,7 @@ type PodResume struct {
 	// ClockAt is when the resume's stuck clock started (pod_resumes.clock_at): the wake's own
 	// moment, moved later to the moment the wake pacing let its launch out and to the moment a
 	// project's resume ended the pause that held it (decision 14 of dispatch://INFRA-3759). The
-	// stuck warning and the stranded report measure from it.
+	// stuck warning measures from it.
 	ClockAt time.Time
 	// Pause is the project pause that held the wake (pod_resumes.pause_id), 0 for a wake no pause
 	// held. A held wake pairs with no release (Release is 0), and the release measurements leave
@@ -271,8 +271,8 @@ func (s *Store) RecordPodRelease(ctx context.Context, rel PodRelease) (id int64,
 // resume pairs with release 0. The release it ends has no row, and the release before it, which
 // the take read (LatestPodRelease), did not take this pod. A
 // resume of release 0 that no pause holds is the resume of no release, as the first wake of an
-// issue is: the stranded report leaves it out (UnfinishedPodResumesTx), and the stuck warning
-// still reads it. Its seen_release stays the issue's newest release when the wake was taken
+// issue is, and the stuck warning reads it. Its seen_release stays the issue's newest release
+// when the wake was taken
 // (RecordPodWakeTx). While the mark stands, a record of the issue's release names that mark
 // (RecordPodRelease), none does, and this writes none, so that is still the issue's newest
 // release. Its time and its stuck clock (clock_at) move to at where they were earlier, as the

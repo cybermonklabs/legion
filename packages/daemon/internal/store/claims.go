@@ -901,7 +901,7 @@ const ClaimsPageLimit = 1000
 // daemon that loaded it would believe in a process it has no way to act on.
 //
 // Only the three answers that hold every claim the daemon records may call it: the boot (the
-// supervisor's machines and the stranded report), the operator's list asked with no parameter, and
+// supervisor's machines), the operator's list asked with no parameter, and
 // the whole state and its view observed (EveryClaimOfProjectTx). Every other caller reads the
 // claims its answer names: one claim, one issue's or a set of issues' claims, one tree's live
 // claims or the project's live claims.
@@ -911,9 +911,9 @@ func (s *Store) EveryClaimOfProject(ctx context.Context, project string) ([]supe
 	})
 }
 
-// EveryClaimOfProjectTx is EveryClaimOfProject through tx's snapshot. The whole state and the
-// stranded report read it with their durable issue and outbox reads, so a claim's state and the
-// queued start that might wake it cannot come from two moments.
+// EveryClaimOfProjectTx is EveryClaimOfProject through tx's snapshot. The whole state reads it
+// with its durable issue and outbox reads, so a claim's state and the queued start that might
+// wake it cannot come from two moments.
 func (s *Store) EveryClaimOfProjectTx(ctx context.Context, tx pgx.Tx, project string) ([]supervise.Claim, error) {
 	return readClaims(ctx, tx, " where c.project = $1", project)
 }

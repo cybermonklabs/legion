@@ -37,7 +37,7 @@ var (
 // answer (api's claims/ready-for-update), and replaces the pod once every asked role has
 // answered, no turn runs and no claim's activity report holds it (internal/daemon's
 // roundEnd.holding), or at the round's bound (pod_update_grace_minutes) whatever the roles
-// answered and whatever runs, a holding suspension excepted. PodDrift is what the round is opened
+// answered and whatever runs. PodDrift is what the round is opened
 // on, and ReplacePod what ends the round, or ReplaceIssuePod where no role process is left in the
 // pod to name it through; the round itself, its ask and its sweep are the daemon's
 // (internal/daemon).
@@ -432,7 +432,7 @@ func podImageDrift(s *sandbox, want string) bool {
 // displacing) and it is waiting that pod out. Such a pod is answered for as a pod that is
 // there and has not drifted — no reasons and no error — so a sweep that reads the Sandbox between
 // the suspension and the pod's end ends the round as the replacement it is. Any other suspended
-// Sandbox is some other act's: an operator's suspension, a tree moved on, or a launch replacing
+// Sandbox is some other act's: a stop, a tree moved on, or a launch replacing
 // the pod, which names it as displaced too (displacedAnnotation) and takes its disk with whatever
 // the workers have not pushed. Nothing the round decides over such a pod is true, and the round
 // that was opened on it ends as a round whose pod went.

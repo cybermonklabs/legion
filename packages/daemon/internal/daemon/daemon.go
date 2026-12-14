@@ -94,7 +94,7 @@ const (
 	// the daemon makes itself — the machines' own events, the workflow's outbox, the controller
 	// keeper — and the boot's own steps, so work that answers to its context ends at once. The API's
 	// drain, which starts with the stop, gets the budget's first four fifths (8 s): a decision a
-	// route asked for runs on until the drain ends, so an operator's suspension whose process is
+	// route asked for runs on until the drain ends, so an operator's stop whose process is
 	// already exiting is recorded rather than undone at the next boot. The last fifth leaves room
 	// for the work the drain's end cuts short to return before the budget runs out. A commit whose
 	// caller's context the stop or the drain's end cancels waits at most store.CommitSettleBound
@@ -4550,7 +4550,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 // source answers the state route out of one repeatable-read snapshot: the daemon itself, the cap
 // it admits under, every stored claim filed under the issue it is on, and the project's controller.
 // A machine persists its claim before it publishes it to supervision, so the durable snapshot
-// prevents a claim view and strandedClaims from describing different instants.
+// prevents two claim views from describing different instants.
 type source struct {
 	store        *store.Store
 	records      record.Store
@@ -4736,7 +4736,7 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 // what Dispatch observes — wakes the project's state lane the same way, through the call the store
 // makes once it has queued the row (publishRecordStates). wake is nil where there is no workflow
 // to wake, or where the writer wakes its own lanes once it commits: the API-only daemon, the state
-// route's reads, the stranded report and the project's pause (projectPause.stopped).
+// route's reads and the project's pause (projectPause.stopped).
 //
 // And it is where the refresher learns that the live records may have changed: each write that can
 // add a record to the live set or take one out of it — PutStanding, which writes an issue's status
@@ -5452,8 +5452,8 @@ func (s *source) Claim(ctx context.Context, tx pgx.Tx, token claim.Token) (super
 // contract from the claims, as it does for State, so the view and the contract it is cut to come
 // from one snapshot. It reads only what the view needs: the schema version, the boots, the state
 // publication, the project's claims and the P0 bound in force (`p0BoundView`) here, and what
-// projection.Observe reads there; it judges nothing the view does not serve: no stranded claims,
-// no stalled architects, no paced wakes.
+// projection.Observe reads there; it judges nothing the view does not serve: no stalled
+// architects, no paced wakes.
 func (s *source) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
 	version, err := s.store.SchemaVersionTx(ctx, tx)
 	if err != nil {

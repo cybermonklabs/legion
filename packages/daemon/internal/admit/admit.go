@@ -4353,8 +4353,8 @@ func slottedIssues(slots []record.Slot) map[string]struct{} {
 // reads the records again.
 //
 // The mark is what says a member waits for its tree's first run: a suspended member is no sign of
-// it, since an idle release, a tester between production-check looks and an operator's suspension
-// leave the same state, and only the re-admission knows which trees it left mid-phase.
+// it, since an idle release and a tester between production-check looks leave the same state, and
+// only the re-admission knows which trees it left mid-phase.
 //
 // heldKeys is the promotion's own hold (promoteHolds): a root the Dispatch consumer's pending
 // Reconcile summary or the boot's catch-up still holds is passed over, as the promotion stops at

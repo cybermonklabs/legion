@@ -186,7 +186,7 @@ type Options struct {
 	Stopping context.Context
 	// Drained is done once the daemon's stop has drained the API, or the drain ran out, and ends
 	// every decision a route asked of a machine (decision). A decision in flight at the stop's
-	// start gets the drain to finish, so an operator's suspension whose process is already exiting
+	// start gets the drain to finish, so an operator's stop whose process is already exiting
 	// is recorded. Nil is never.
 	Drained context.Context
 	// Decisions is where the routes record the claims whose decisions they are running, for the

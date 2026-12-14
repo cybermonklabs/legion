@@ -712,7 +712,7 @@ func (s *Store) SetResumeQueued(ctx context.Context, project, issue string, toke
 // queue had stopped (pod_resumes.queued), at at and never backwards, and answers how many it
 // started. It is the boot's: the queue is the daemon's memory, so the launches the previous daemon
 // left waiting in it wait in none now, and a clock nothing starts again would keep its resume out
-// of the stuck warning and the stranded report for good. project is the project token, as
+// of the stuck warning for good. project is the project token, as
 // pod_resumes holds it.
 func (s *Store) StartQueuedResumeClocks(ctx context.Context, project string, at time.Time) (int64, error) {
 	var started int64

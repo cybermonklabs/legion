@@ -2600,10 +2600,9 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // told in the order the notices were written: on its backoff (errNoticeWaits), or, when the
 // earlier row is itself due at a moment still ahead, at that moment and once (wait.Until). A role
 // topic with no live holder refuses the publish (notify.ErrNoHolder): while the architect's claim
-// can hold its role again — relaunching, a suspended root whoever suspended it (the operator's or
-// the controller's suspension until that holder's resume, or the operator's, lifts it), or the
-// architect of a catch-up's own issue suspended while that issue is in the workflow, which its
-// next start, or the resume that lifts a hold over it, starts again — the row is held for it; once
+// can hold its role again — relaunching, a suspended root, or the architect of a catch-up's own
+// issue suspended while that issue is in the workflow, which its next start starts again — the
+// row is held for it; once
 // nobody will hold that role for this notice — the claim has failed or retired, or its tree lingers
 // or has closed — the row finishes
 // undelivered with one log line. So does a row whose architect cannot be resolved from the record
@@ -4573,9 +4572,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				brought = fmt.Errorf("start claim %s: %w", token, err)
 			}
 		case supervise.StateSuspended:
-			// The role owns the issue's phase this start is for: the rule resumes it, unless the
-			// operator or the controller suspended it meanwhile (supervise's
-			// Claim.RuleHolds), when the task's delivery below waits instead. A check start resumes
+			// The role owns the issue's phase this start is for: the rule resumes it. A check start resumes
 			// the role the check records the close or the linger suspended, in a Sandbox the resume
 			// relaunches (runtime/sandbox's relaunch), and a retro's start resumes the retro's
 			// agent the close, the linger or an idle release suspended, or the root's architect the
@@ -4815,8 +4812,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	case "suspend", "step_stop":
 		// A step stop is a suspend of the process of the step a stopped task ran (workflow's
 		// stopTask): the same fence, the same source (the daemon), so the session stays, the
-		// step's pending task retires with it (supervise's RetiresPhaseTask), the stranded report
-		// passes over it and an idle release cannot take it over. It is an op of its own only so
+		// step's pending task retires with it (supervise's RetiresPhaseTask) and an idle release
+		// cannot take it over. It is an op of its own only so
 		// the open-issue invariant can tell it from the stop of an issue the workflow takes out.
 		if !found {
 			return r.stopWithoutMachine(ctx, row, token)
@@ -6951,8 +6948,7 @@ func (r *outbox) designGateStandsInDispatch(ctx context.Context, issue record.Is
 // leaves the wait untold: the try still answers the wait, in the untold form, so the row stays a
 // start that waits for its pod, its wait keeps the date of its first try (awaits_pod_since), and
 // its next try asks again. Where the release is on and no decline holds the pod, the idle release
-// of a pod no claim holds ends the wait, and its pass tells a suspension that holds the pod
-// (releaseUnownedPod).
+// of a pod no claim holds ends the wait (releaseUnownedPod).
 func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, issue record.Issue, slot claim.Agent, role claim.Role) error {
 	podRoles, ok := r.supervisor.deps.Runtime.(runtime.IssuePodRoles)
 	if !ok {

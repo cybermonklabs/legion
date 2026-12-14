@@ -670,8 +670,7 @@ func (s *supervision) podPauseHolds(ctx context.Context, claims []supervise.Clai
 // A group whose claims record a pod the runtime cannot read decides nothing at that sweep: no
 // round opens over it and none ends (groupDrift, podUnread), and the next sweep reads it again.
 // Past the bound of a round open over it, that read holds the round, and the controller is told
-// of it once; where a suspension that holds is over an agent of the round, the notice names each
-// such hold and its holder in its place (tellUnreadPod, tellUpdateStalled).
+// of it once (tellUnreadPod, tellUpdateStalled).
 //
 // A pod a launch replaced as its round's own replacement (roundPodEndsAtLaunch) is read gone by
 // the same readings, and the round it was the pod of ends at whichever comes first as the
@@ -1174,21 +1173,18 @@ func (s *supervision) roundTerms(group []supervise.Claim, round string) string {
 // gone ends the round. A pod it answers there is replaced by issue where nothing holds it
 // (roundPodEnds, dispatch://INFRA-4109 R7), so no launch goes into a pod the round is about to
 // replace. Once opened, a round ends by replacing its pod or because that pod is gone, and no
-// locator is no evidence either way. The pod is asked about before a suspension that holds is
-// weighed: a gone pod ends its round whatever the hold, and the hold keeps its place wherever the
-// pod is there.
+// locator is no evidence either way.
 //
-// Four readings hold a round past its bound, and each is told once, at the bound, naming the
-// reading (tellLateRound): a suspension that holds, named with its holder (tellUpdateStalled); no
-// process in the round's pod; two pods at once; and a pod the runtime cannot read. No process in
+// Three readings hold a round past its bound, and each is told once, at the bound, naming the
+// reading (tellLateRound): no process in the round's pod; two pods at once; and a pod the runtime
+// cannot read. No process in
 // the round's pod holds the round past its bound only where the runtime replaces no pod by issue
 // (runtime.IssuePodReplacer). Where it does, the pod is replaced at the bound, and only a
 // replacement by issue that the runtime refuses holds the round, which is told as a refused
 // ReplacePod is (replaceIssuePodForRound). A pod the runtime cannot read is read so either before
 // this is reached (reconcileIssuePodUpdate's podUnread) or when the round's own pod is asked about
-// (roundWithNoProcessInItsPod). Such a read decides nothing, and a suspension that holds read in
-// the same live group is told in its place (tellUnreadPod): one round is told once, and only a
-// resume can end that hold. A round that waits for an answer, a turn or a report of background
+// (roundWithNoProcessInItsPod). Such a read decides nothing, and is told once (tellUnreadPod). A
+// round that waits for an answer, a turn or a report of background
 // work before its bound tells nobody: the bound ends that wait by itself.
 //
 // A pod a project's pause holds waits whatever the clock says,
@@ -1573,10 +1569,10 @@ type podReplacement struct {
 // one of their own: the sweep read the holds before its walk read the claims, so the walk can read
 // a claim that a pause's stop has stopped and miss the hold that stop wrote with it. The holds are
 // read after the claims, and that order is the rule (the read says why). A read of the holds that
-// fails gives this replacement up and is logged, and nothing ends. The seven readings that hold a
+// fails gives this replacement up and is logged, and nothing ends. The six readings that hold a
 // replacement back are taken again over those reads and at the clock as it stands now, through a
 // roundClock of its own, by the one predicate the walk itself asked (readReplacement), and each of
-// them gives this replacement up: a suspension that holds, a project's pause's hold of the pod (as
+// them gives this replacement up: a project's pause's hold of the pod (as
 // this step read it, podPauseHolds), a claim that has not answered before the bound
 // (unansweredClaims), no live claim
 // recording a process in the round's own pod nor one whose launch waits on it (podProcess), a turn
@@ -1585,13 +1581,13 @@ type podReplacement struct {
 // claims recording two pods. This read takes each report from the store as it stands now, so a
 // report that came after the walk's snapshot is weighed here (roundGroup). None of them ends
 // anything: the round stays open, and the next sweep decides it afresh from claims it reads then.
-// A suspension that holds and two pods at once are not stepped over by the bound, so each is told
+// Two pods at once are not stepped over by the bound, so that is told
 // once the bound has come (tellLateRound), as the walk tells them; a pause's hold is told to
 // nobody. No process in the round's pod is decided by the walk alone, which asks the runtime
 // first whether the pod is there at all (roundWithNoProcessInItsPod) and then replaces it by
-// issue or tells of it. That includes a round with no live process in its pod whose agent a
-// holding suspension holds, or whose pod a pause holds: the hold is weighed only once that read
-// finds the pod there, and a pod it finds gone ends the round whatever the hold.
+// issue or tells of it. That includes a round with no live process in its pod whose pod a pause
+// holds: the hold is weighed only once that read finds the pod there, and a pod it finds gone
+// ends the round whatever the hold.
 //
 // That read is no replacement for the daemon's last word inside the runtime (replacementDue),
 // which it stands in front of rather than in place of: ReplacePod takes the pod's launch turn
@@ -3400,7 +3396,7 @@ func (s *supervision) machinesGroup(issue string) []supervise.Claim {
 // holds it (unansweredClaims, dispatch://INFRA-4109 R8), no turn runs and no claim with a process
 // in the round's pod reports background work that runs or has sent no report since its last turn
 // started (roundEnd.holding), or at the round's bound (pod_update_grace_minutes) whatever the
-// roles answered and whatever runs, a suspension that holds excepted.
+// roles answered and whatever runs.
 //
 // What it reads is each machine's published view (Machine.View), never Machine.Claim: Claim
 // waits out the decision in flight, and that decision can be a Sandbox relaunch that holds the
@@ -3498,11 +3494,11 @@ func masked(read []supervise.Claim, deciding []int) []supervise.Claim {
 // still has not replaced its pod (tellUpdateStalled). It is the sweep's one writer of the
 // late-round notice. It tells nothing before the bound: a round waiting on its roles is no stall,
 // because the bound ends that wait by itself. Its callers are the readings that hold a round past
-// its bound — a suspension that holds, no process in the round's pod, two pods at once, a pod the
+// its bound — no process in the round's pod, two pods at once, a pod the
 // runtime cannot read (tellUnreadPod) — and the act of the replacement itself that holds it, a
 // replacement the runtime refused, through a process or by issue. why is the reason the notice
-// gives, naming that reading and, for a suspension that holds, each agent held and its holder
-// (stallReason). The issue is written nothing: there is no instruction for its roles here, and
+// gives, naming that reading (stallReason). The issue is written nothing: there is no
+// instruction for its roles here, and
 // the controller, which can end what holds the round or ask the operator to, reads it in a
 // notice.
 //
@@ -4188,9 +4184,9 @@ func (s *supervision) markUpdateTold(ctx context.Context, group []supervise.Clai
 // publish under and end, so every tick would enqueue it again.
 //
 // A claim whose agent has not said it is ready (supervise.SaidReady) is asked at a later tick. Such
-// a claim is queued, launching, registered but not ready, under a suspension that holds (the
-// operator's or the controller's), or records an agent a project's pause stopped and still owes a
-// launch, by the one exception (podHolds.owes; the round asks no other claim the daemon suspended:
+// a claim is queued, launching, registered but not ready, or records an agent a project's pause
+// stopped and still owes a launch, by the one exception (podHolds.owes; the round asks no other
+// claim the daemon suspended:
 // roundAsks, roundClock.passesOver). No live session of it holds the role's topic, so the publish
 // would end at notify.ErrNoHolder at every sweep, and the machine refuses the ask of an agent the
 // pause stopped before any publish (supervise's UpdateAskSuspended): a row and a log line a

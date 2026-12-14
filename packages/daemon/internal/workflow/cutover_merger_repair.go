@@ -61,8 +61,8 @@ const cutoverMergerTold = "The cutover from a Legion build with the phase `await
 //     awaiting_merge issue there, and a hold from merging is the architect's to retry, which
 //     starts the merger (restart).
 //   - the merger's claim is suspended by `released`: every other claim has a starter of its own.
-//     A claim the daemon or its exit suspended gets booted's resume, and an operator's suspension
-//     holds for the operator. The owners' read answers no live claim, which runs on its process
+//     A claim the daemon or its exit suspended gets booted's resume. The owners' read answers no
+//     live claim, which runs on its process
 //     and whose relaunch's ready gives it its phase's task (readyWorkerTask); at a new plugin
 //     contract an idle one is relaunched by its next task, not by the boot. Nor does it answer a
 //     failed claim, which waits for the architect.

@@ -1023,8 +1023,7 @@ func (e *Engine) backstopWaits(ctx context.Context, tx pgx.Tx, fact intake.PodBa
 // of the role. So such a wake is refused as the wake of every operator's spawn of an issue with no
 // record is: it takes nothing and queues nothing. What brings such a claim back is what brings back
 // every operator's spawn: the resume of the pause that stopped it owing a launch
-// (internal/daemon's resumeOwedSpawns), or the operator's own resume or delivery
-// (`legion claims resume`, `legion claims deliver`).
+// (internal/daemon's resumeOwedSpawns), or the operator's own delivery (`legion claims deliver`).
 //
 // A wake of a claim whose resume is already open wakes nothing a second time: that pod is coming
 // back, and the start row of the wake that took it carries the task. A wake that takes it records

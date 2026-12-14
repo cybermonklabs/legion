@@ -185,8 +185,8 @@ func (k *controllerKeeper) keep() error {
 		// would leave nobody able to say what that wave is doing.
 		request = supervise.RequestSpawn{Claim: token}
 	case supervise.StateSuspended:
-		// The daemon keeps its controller running by rule, which holds an operator's suspension:
-		// only the operator's resume runs a controller the operator suspended.
+		// The daemon keeps its controller running by rule, so its own suspension of the
+		// controller ends here.
 		request = supervise.RequestRuleResume{Claim: token, Reason: "the daemon keeps its controller running"}
 	case supervise.StateFailed, supervise.StateRetired:
 		now := k.now()
@@ -284,9 +284,9 @@ func (k *controllerKeeper) leaveHeld() { k.heldLogged, k.heldReason = "", "" }
 // A start message still pending from an
 // earlier launch — its turn interrupted by the death this launch replaced — is sent on this ready
 // instead, so none is queued behind it. The message is the daemon's own and resumes nothing
-// (RequestDeliver.ResumesNothing): a claim an operator suspended at or after this ready — between
-// the ready and the message, or while it was launching, the suspension held until this ready and
-// ended there — refuses it and stays suspended, and the next launch's ready sends it again.
+// (RequestDeliver.ResumesNothing): a claim suspended at or after this ready — between the ready
+// and the message, or while it was launching, the suspension held until this ready and ended
+// there — refuses it and stays suspended, and the next launch's ready sends it again.
 //
 // First it confirms the record of the generation whose ready the machine took (confirmLaunch),
 // which a deployment reads as the profile its controller came up on.
