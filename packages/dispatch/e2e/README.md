@@ -962,10 +962,11 @@ A `@phone-only` row has no desktop case to make, the one row of `delivery-live.e
 `webkit`: WebKit runs the rows a WebKit decision can change, and nothing else:
 it selects by the `@webkit` tag, so each row it runs carries that tag and a comment naming the clause below it exercises.
 Every clause here names one engine behaviour and the rows that exercise it.
-Auto table layout over each column's narrowest and one-line widths, and a reference's cap in a cell: `markdown-table-width`'s wide-places rows.
+Auto table layout over each column's narrowest and one-line widths, and a reference's cap in a cell: `markdown-table-width`'s wide-places rows, and `markdown-table-controls`'s row that sorts a column a worded link to an issue sets.
 Collapsed borders and cell alignment: `markdown-table-width`'s looks row.
 Column widths and scroll containment in each host: `markdown-table-width`'s each-place rows.
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
+A sorted table's `columnheader` and `aria-sort` states, and its natural collator order in the rows an editor's and a post's table show: `markdown-table-controls`'s sort row.
 Where a caret lands beside a collaborator's own caret: `collab-cursor`'s three rows.
 The edit the engine makes for a text inserted in one piece, as an input method's commit or
 autocorrect inserts it, which ProseMirror reads back as one text input the editor's input rules
@@ -1122,10 +1123,11 @@ Both name `webkitPhoneDeliveryRow`, the one place that title fragment is written
 `firefox`: Firefox runs the rows a Firefox decision can change, and nothing else:
 it selects by the `@firefox` tag, so each row it runs carries that tag and a comment naming the clause below it exercises.
 Every clause here names one engine behaviour and the rows that exercise it.
-Auto table layout over each column's narrowest and one-line widths, and a reference's cap in a cell: `markdown-table-width`'s wide-places rows.
+Auto table layout over each column's narrowest and one-line widths, and a reference's cap in a cell: `markdown-table-width`'s wide-places rows, and `markdown-table-controls`'s row that sorts a column a worded link to an issue sets.
 Collapsed borders and cell alignment: `markdown-table-width`'s looks row.
 Column widths and scroll containment in each host: `markdown-table-width`'s each-place rows.
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
+A sorted table's `columnheader` and `aria-sort` states, and its natural collator order in the rows an editor's and a post's table show: `markdown-table-controls`'s sort row.
 Native editing over what follows a block's last line break, which this engine mishandles:
 `code-line-replace`'s two rows.
 The edit the engine makes for a text inserted in one piece, as an input method's commit or

@@ -1011,7 +1011,11 @@ test("sort cycles, stays stable and clears @phone @webkit @firefox", async ({ br
 // SLOW(>=2s): seeds a spec whose first column a worded link to an issue sets, and sorts it. A sort
 // shows the rows as copies; they draw that link as the editor's own rows do, so its column keeps
 // its width.
-test("a sort moves no column that a worded link to an issue sets", async ({ page }) => {
+// @webkit @firefox: auto table layout over each column's narrowest and one-line widths, and a
+// reference's words in a cell, which each engine draws at its own width.
+test("a sort moves no column that a worded link to an issue sets @webkit @firefox", async ({
+  page,
+}) => {
   test.setTimeout(90_000);
   await page.setViewportSize(DESKTOP);
   await createProject({ key: "CORE", name: "Core" });
