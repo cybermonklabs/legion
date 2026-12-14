@@ -20,10 +20,13 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const (
@@ -839,6 +842,7 @@ func fieldRowBindRequestPath(t testing.TB, built *identifierBuiltRequest, leftSt
 		if err := leftStack.Pool.QueryRow(context.Background(), `SELECT id::text FROM asks WHERE issue_key = $1 AND question = $2`, naturalKey, naturalValue).Scan(&leftID); err != nil {
 			t.Fatalf("read B ask path identity: %v", err)
 		}
+		fieldRowBindAskScope(t, leftStack, rightStack, leftID, rightID, binder)
 	case "comments":
 		rightID, source = path[4], "comments.id"
 		if err := rightStack.Pool.QueryRow(context.Background(), `SELECT issue_key, body FROM comments WHERE id = $1::uuid`, rightID).Scan(&naturalKey, &naturalValue); err != nil {
@@ -880,6 +884,29 @@ func fieldRowBindRequestPath(t testing.TB, built *identifierBuiltRequest, leftSt
 	}
 	if err := binder.BindPair(leftID, rightID, source); err != nil {
 		t.Fatalf("bind request path from %s: %v", source, err)
+	}
+}
+
+// fieldRowAskScope reads an ask's scope with Dispatch's own expressions (refs.AskScopeColumn), the
+// document every ask.* event of the ask names as scope_artifact_id; null for an ask on no document.
+var fieldRowAskScope = `SELECT ` + refs.AskScopeColumn("a", "sp") + `::text FROM asks a ` + refs.AskScopeJoin("a", "sp") + ` WHERE a.id = $1::uuid`
+
+// fieldRowBindAskScope binds the scope of each side's own ask to its counterpart. A side whose ask
+// belongs to no document binds nothing, so a scope the other side names stays a difference.
+func fieldRowBindAskScope(t testing.TB, leftStack, rightStack *identifierRoleStack, leftAsk, rightAsk string, binder *identifierIDBinder) {
+	t.Helper()
+	var lScope, rScope *string
+	if err := leftStack.Pool.QueryRow(context.Background(), fieldRowAskScope, leftAsk).Scan(&lScope); err != nil {
+		t.Fatalf("read %s ask scope: %v", leftStack.Role, err)
+	}
+	if err := rightStack.Pool.QueryRow(context.Background(), fieldRowAskScope, rightAsk).Scan(&rScope); err != nil {
+		t.Fatalf("read %s ask scope: %v", rightStack.Role, err)
+	}
+	if lScope == nil || rScope == nil {
+		return
+	}
+	if err := binder.BindPair(*lScope, *rScope, "artifacts.id"); err != nil {
+		t.Fatalf("bind ask scope: %v", err)
 	}
 }
 
@@ -991,4 +1018,129 @@ func fieldRowDeliverySettingsPayload(field, val string) map[string]any {
 		body[field] = val
 	}
 	return body
+}
+
+// TestFieldRowAskScopeBindingRejectsOtherDocuments holds the follower path binder's scope pair to
+// each side's own ask, in a follower event's stored row and in its notification: the document
+// Dispatch reads as the ask's scope binds, and another issue's spec fails, as does the issue's own
+// spec where the ask stands on another document.
+func TestFieldRowAskScopeBindingRejectsOtherDocuments(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	type seeded struct {
+		stack                                      *identifierRoleStack
+		ask, blockAsk, spec, notes, otherIssueSpec string
+	}
+	seed := func(role string) seeded {
+		t.Helper()
+		database := storetest.Open(t)
+		pool, err := pgxpool.New(ctx, database.Pool.Config().ConnString())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(pool.Close)
+		s := seeded{stack: &identifierRoleStack{Role: role, Pool: pool}}
+		for _, statement := range []string{
+			`insert into projects (key, name, default_assignee) values ('FSCP', 'Ask scope', 'alice')`,
+			`insert into issues (key, project_key, number, title, created_by, rank) values
+				('FSCP-1', 'FSCP', 1, 'Followed', '{"kind":"session","id":"s"}', 'U'),
+				('FSCP-2', 'FSCP', 2, 'Other', '{"kind":"session","id":"s"}', 'V')`,
+		} {
+			if _, err := pool.Exec(ctx, statement); err != nil {
+				t.Fatalf("seed the asks' issues: %v", err)
+			}
+		}
+		document := func(issue, slug string, primary bool) string {
+			t.Helper()
+			var id string
+			if err := pool.QueryRow(ctx, `
+				insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+				values ($1, 'FSCP', $2, $2 || '.md', 'doc', $3, '{"kind":"session","id":"s"}') returning id::text
+			`, issue, slug, primary).Scan(&id); err != nil {
+				t.Fatalf("seed document %s of %s: %v", slug, issue, err)
+			}
+			return id
+		}
+		s.spec = document("FSCP-1", "spec", true)
+		s.notes = document("FSCP-1", "notes", false)
+		s.otherIssueSpec = document("FSCP-2", "spec", true)
+		if err := pool.QueryRow(ctx, `
+			insert into asks (issue_key, author, question) values ('FSCP-1', '{"kind":"session","id":"s"}', 'Who follows?')
+			returning id::text
+		`).Scan(&s.ask); err != nil {
+			t.Fatalf("seed the issue's ask: %v", err)
+		}
+		if err := pool.QueryRow(ctx, `
+			insert into asks (issue_key, author, question, block_artifact_id, block_id)
+			values ('FSCP-1', '{"kind":"session","id":"s"}', 'Which block?', $1::uuid, 'q1') returning id::text
+		`, s.notes).Scan(&s.blockAsk); err != nil {
+			t.Fatalf("seed the block's ask: %v", err)
+		}
+		return s
+	}
+	left, right := seed("W"), seed("B")
+	start := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	rWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)}
+	effects := func(win identifierTimeWindow, eventID, ask, scope string) *identifierRequestEffectDelta {
+		t.Helper()
+		payload := map[string]any{"ask_id": ask, "session_id": "idref-follower", "scope_artifact_id": scope}
+		data, err := json.Marshal(map[string]any{"type": "ask.follower_added", "payload": payload})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &identifierRequestEffectDelta{
+			Tables: map[string][]r4TableRow{"events": {{Key: "id=" + eventID, Columns: map[string]any{
+				"operation": "added",
+				"after":     map[string]any{"id": json.Number(eventID), "type": "ask.follower_added", "payload": payload},
+			}}}},
+			Probes: map[string]int64{},
+			Calls: map[string][]map[string]any{"nats": {{
+				"stream": "S", "sequence": json.Number("1"), "subject": "notifications.dispatch.issue.FSCP-1.ask.follower_added",
+				"headers": map[string]any{}, "data": identifierEffectPayload(data),
+			}}},
+			Window: win,
+		}
+	}
+	compare := func(askOf func(seeded) string, lScope, rScope string) identifierComparisonResult {
+		t.Helper()
+		binder := newIdentifierIDBinder()
+		built := identifierBuiltRequest{Method: http.MethodPut, Path: "/api/v2/asks/" + askOf(right) + "/followers/idref-follower"}
+		fieldRowBindRequestPath(t, &built, left.stack, right.stack, binder)
+		answer := func(d *identifierRequestEffectDelta) identifierObservedAnswer {
+			return identifierObservedAnswer{Method: http.MethodPut, Status: http.StatusOK, Header: http.Header{}, Body: []byte("{}"), Window: d.Window, RequestEffects: d}
+		}
+		return compareIdentifierAnswersUnrecorded(
+			answer(effects(lWin, "5", askOf(left), lScope)),
+			answer(effects(rWin, "9", askOf(right), rScope)),
+			identifierComparisonConfig{Mode: compareWToB, IDBinder: binder},
+		)
+	}
+	issueAsk := func(s seeded) string { return s.ask }
+	blockAsk := func(s seeded) string { return s.blockAsk }
+
+	t.Run("each-side's-issue-spec-binds", func(t *testing.T) {
+		if res := compare(issueAsk, left.spec, right.spec); !res.Equal {
+			t.Fatalf("the scope each side's own ask belongs to must bind: %v", res.Differences)
+		}
+	})
+	t.Run("another-issue's-spec-fails", func(t *testing.T) {
+		res := compare(issueAsk, left.spec, right.otherIssueSpec)
+		if res.Equal {
+			t.Fatal("the right side naming another issue's spec passed")
+		}
+		t.Logf("rejected another issue's spec: %v", res.Differences)
+	})
+	t.Run("an-ask-on-a-block-binds-its-document", func(t *testing.T) {
+		if res := compare(blockAsk, left.notes, right.notes); !res.Equal {
+			t.Fatalf("the document each side's own ask stands on must bind: %v", res.Differences)
+		}
+	})
+	t.Run("the-issue-spec-of-an-ask-on-a-block-fails", func(t *testing.T) {
+		res := compare(blockAsk, left.spec, right.spec)
+		if res.Equal {
+			t.Fatal("the issue's spec passed as the scope of an ask that stands on another document")
+		}
+		t.Logf("rejected the issue's spec: %v", res.Differences)
+	})
 }
