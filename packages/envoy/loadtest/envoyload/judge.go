@@ -990,6 +990,7 @@ type jvPhase struct {
 	StartedAt               time.Time          `json:"started_at"`
 	RampEndAt               time.Time          `json:"ramp_end_at"`
 	EndedAt                 time.Time          `json:"ended_at"`
+	SettledAt               *time.Time         `json:"settled_at"`
 	RequestAnswers          *ObservationParts  `json:"request_answers"`
 	Registrations           json.RawMessage    `json:"registration_transcripts"`
 	Frames                  json.RawMessage    `json:"recipient_transcripts"`
@@ -1722,24 +1723,41 @@ func judgeEventsSideA(ctx context.Context, in *JudgeInput) ([]ClauseVerdict, err
 		}
 		return issues, fmt.Sprintf("the peak and end memory and CPU of each of %d processes", len(v.processes))
 	})
-	out.from(v, "events.no-loss", phases, func() ([]string, string) {
-		var issues issueList
-		clean := 0
-		for _, p := range v.phases {
-			if p.Fault != nil {
-				continue
-			}
-			clean++
-			if p.Counts == nil {
-				issues.addf("phase %s holds no counts", p.Name)
-			} else if p.Counts.Lost > 0 {
-				issues.addf("phase %s lost %d deliveries with no planted fault", p.Name, p.Counts.Lost)
-			}
-		}
-		return issues, fmt.Sprintf("no delivery lost in the %d phase(s) with no planted fault", clean)
-	})
-	out = append(out, dropVerdict(v), countAtSendVerdict(v), storeFaultsVerdict(v))
+	out = append(out, noLossVerdict(v), dropVerdict(v), countAtSendVerdict(v), storeFaultsVerdict(v))
 	return out, nil
+}
+
+// noLossVerdict judges events.no-loss: no phase with no planted fault lost a delivery. A count that
+// ended before its step's settle (settled_at null) holds what was owed at its cut, not what was
+// lost, so it leaves the clause incomplete unless a settled phase fails it.
+func noLossVerdict(v *judgeView) ClauseVerdict {
+	const id = "events.no-loss"
+	if why, absent := v.absent["phases"]; absent {
+		return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: why}
+	}
+	var issues, unsettled issueList
+	clean := 0
+	for _, p := range v.phases {
+		if p.Fault != nil {
+			continue
+		}
+		clean++
+		switch {
+		case p.Counts == nil:
+			issues.addf("phase %s holds no counts", p.Name)
+		case p.SettledAt == nil:
+			unsettled.addf("phase %s ended before its settle: its %d lost deliveries are what was owed at its cut", p.Name, p.Counts.Lost)
+		case p.Counts.Lost > 0:
+			issues.addf("phase %s lost %d deliveries with no planted fault", p.Name, p.Counts.Lost)
+		}
+	}
+	switch {
+	case len(issues) > 0:
+		return ClauseVerdict{ID: id, Status: ClauseFail, Detail: joinIssues(issues)}
+	case len(unsettled) > 0:
+		return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: joinIssues(unsettled)}
+	}
+	return ClauseVerdict{ID: id, Status: ClausePass, Detail: fmt.Sprintf("no delivery lost in the %d settled phase(s) with no planted fault", clean)}
 }
 
 // consumerReadsVerdict judges events.consumer-reads: the consumers are read every 10 seconds, no

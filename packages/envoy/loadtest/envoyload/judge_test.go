@@ -116,6 +116,7 @@ func judgePhase(name string) jobj {
 		"offered": judgeOffered(),
 		"counts": jobj{"stored": 1000, "eligible": 2000, "delivered": 2000, "delivered_twice": 0, "lost": 0, "absent": 0, "gaps": 0,
 			"storage_to_receipt": jlatency(2000)},
+		"lost_deliveries": []any{}, "settled_at": jt(11*time.Minute + 10*time.Second), "comparison_cut_at": jt(11*time.Minute + 11*time.Second),
 		"answers": jobj{"send_direct": janswers(10, jobj{"200": 10}), "send_role": janswers(10, jobj{"200": 10}),
 			"publish": janswers(10, jobj{"200": 10}), "webhook": janswers(10, jobj{"200": 10})},
 		"kv_writes_per_s":   jobj{"envoy_sessions": 3.5},
@@ -663,6 +664,12 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			{"no key-value rate", fails("events.kv-rate"), func(m jobj) { phaseOf(m, 0)["kv_writes_per_s"] = jobj{} }},
 			{"the harness unmeasured", fails("events.resources"), func(m jobj) { m["processes"] = m["processes"].([]any)[:2] }},
 			{"a loss with no fault", fails("events.no-loss"), func(m jobj) { phaseOf(m, 0)["counts"].(jobj)["lost"] = 5 }},
+			// A count cut before its settle holds what was owed at its cut: neither a loss nor its absence.
+			{"an owed count with no settle", map[string]ClauseStatus{"events.no-loss": ClauseIncomplete}, func(m jobj) {
+				phaseOf(m, 0)["settled_at"] = nil
+				phaseOf(m, 0)["counts"].(jobj)["lost"] = 5
+			}},
+			{"no loss with no settle", map[string]ClauseStatus{"events.no-loss": ClauseIncomplete}, func(m jobj) { phaseOf(m, 0)["settled_at"] = nil }},
 			{"the planted drop", fails("events.drop"), drop},
 			{"the drop far from 1%", map[string]ClauseStatus{"events.drop": ClauseIncomplete}, func(m jobj) {
 				drop(m)
