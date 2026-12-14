@@ -1487,9 +1487,18 @@ func (s *server) refuseResultScreenshots(ctx context.Context, q queryer, issueKe
 // and it is answered before the database is read, since no head this read found could be used.
 //
 // It never fails the record: the row is written, and a head Dispatch could not learn leaves
-// the result read exactly as it would have been without the call.
+// the result read exactly as it would have been without the call. A repository the caller may
+// not read (repositoryVisible) is not read through, nor is one whose visibility read failed.
 func (s *server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha string, repo *string) {
 	if repo == nil || s.deps.Store == nil || s.deps.Store.Pool == nil {
+		return
+	}
+	visible, err := s.repositoryVisible(ctx, *repo)
+	if err != nil {
+		slog.Warn("dispatch: read repository visibility for a recorded result", "issue", checkIssueKey, "repo", *repo, "error", err)
+		return
+	}
+	if !visible {
 		return
 	}
 	known, err := s.deps.Attributor.HeadAttributedTo(ctx, s.deps.Store.Pool, checkIssueKey, sha)

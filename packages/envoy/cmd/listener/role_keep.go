@@ -1087,13 +1087,50 @@ func handOverWhenAnswered(cfg listenerDeliveryHandlerConfig, role, project, what
 // token's projects alone at the edge (edgeScope.roles), but that role when its claim lands), the
 // registration's, the keep's, the session relay's (sessionRelays.takeOverFrame) and a takeover
 // pass's (runTakeoverPass), each runKeptRoleDrain, and the sweep's (sweepKeptRoleLanes).
+//
+// err is the handover's error (keptRoleDrainError). Where the listener's shutdown ended the
+// handover, a lane's failure that its NATS connection caused (unanswered), that left no copy
+// unconfirmed and that the grant did not refuse (bus.ErrPublishDenied, which a reconnect error
+// can join) is no fault: nothing of it was lost, and the lane is left to the next listener's
+// claim and to the sweep, the hand-over a deploy relies on. So each such failure is logged once at
+// WARN, and the others at ERROR, in one line that says whether a walk it reports left a copy
+// unconfirmed, whether the handover's window ended it, and whether it holds a failure of the
+// discovery of the role's keep-time lanes, whose error need not say so
+// (bus.Client.KeptRoleForLaneSubjects returns its wait for the connection's error as it is). An
+// error of any other type is one failure at ERROR, of which nothing more is known.
 func reportKeptRoleDrain(cfg listenerDeliveryHandlerConfig, role string, err error) {
 	if err == nil {
 		return
 	}
+	var failure *keptRoleDrainError
+	if !errors.As(err, &failure) {
+		failure = &keptRoleDrainError{lanes: []keptLaneFailure{{err: err}}}
+	}
+	standing := make([]error, 0, 1+len(failure.lanes))
+	if failure.discovery != nil {
+		standing = append(standing, failure.discovery)
+	}
+	unconfirmed := false
+	for _, lane := range failure.lanes {
+		if failure.shutDown && !lane.unconfirmed && unanswered(lane.err) && !errors.Is(lane.err, bus.ErrPublishDenied) {
+			cfg.logger.Warn("listener kept role drain stopped at the listener's shutdown on a failure of its NATS connection",
+				slog.String("role", role),
+				slog.String("failed", lane.failed),
+				slog.String("error", lane.err.Error()))
+			continue
+		}
+		standing = append(standing, lane.err)
+		unconfirmed = unconfirmed || lane.unconfirmed
+	}
+	if len(standing) == 0 {
+		return
+	}
 	cfg.logger.Error("listener kept role drain failed",
 		slog.String("role", role),
-		slog.String("error", err.Error()))
+		slog.String("error", errors.Join(standing...).Error()),
+		slog.Bool("unconfirmed", unconfirmed),
+		slog.Bool("window_ended", failure.windowEnded),
+		slog.Bool("discovery", failure.discovery != nil))
 }
 
 // roleKeepDrainEnd is what ended one walk of a role's kept lane (walkKeptRole), which decides
@@ -1135,8 +1172,11 @@ type roleKeepDrainResult struct {
 	// window, from which the sweep reads for a copy that wakes the role (raiseKeptRoleWake).
 	waiting uint64
 	// unconfirmed is a copy this walk forwarded, or sent the dead letter of, and could not confirm
-	// (roleKeepLaneCursor.confirm), which the next walk forwards or sends again, so this walk's
-	// failure is worth reporting however the walk ended (handOverKeptRole).
+	// (roleKeepLaneCursor.confirm), or whose failed forward it released still named as one that may
+	// have reached the holder (roleKeepLaneCursor.release's forwardUnconfirmed). The next walk
+	// forwards or sends it again, so this walk's failure stands until a later walk sets the lane's
+	// result, and is reported at ERROR however the handover ended (keptLaneHandover.pass,
+	// reportKeptRoleDrain).
 	unconfirmed bool
 }
 
@@ -1519,6 +1559,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 				unconfirmed = stored.Sequence
 			}
 			lane.release(ctx, kept, unconfirmed)
+			result.unconfirmed = unconfirmed != 0
 			result.end = roleKeepDrainFailed
 			return result, fmt.Errorf("forward role %s's kept message %s to %s: %w", role, item.EventID, holder, forwarded)
 		}

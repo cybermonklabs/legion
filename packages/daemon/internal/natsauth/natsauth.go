@@ -19,9 +19,9 @@ import (
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natsurl"
 	"github.com/sjawhar/envoy/subjectforms"
+	"github.com/sjawhar/envoy/tlsalert"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/tlsalert"
 )
 
 // SeedFileKey is the configuration key naming the seed's file, in `legion.yaml` and the operator's

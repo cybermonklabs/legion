@@ -430,9 +430,19 @@ func TestASessionNamedInTheBodyWritesAPublicProjectWhileAProjectIsPrivate(t *tes
 		trace := &refusedStatements{}
 		tour := newRouteTourTraced(t, trace)
 		ctx := t.Context()
-		const earlier, later = rlsListed, rlsGrouped
+		const earlier, later = "retained-earlier@example.test", "retained-later@example.test"
 		const follower = "ses_retained_person_follower"
 		seedRLSPeople(t, tour.database)
+		if _, err := tour.database.Pool.Exec(ctx, `
+			insert into people (email, member_kind) values ($1, 'restricted'), ($2, 'restricted')
+		`, earlier, later); err != nil {
+			t.Fatalf("seed the subcase's restricted people: %v", err)
+		}
+		if _, err := tour.database.Pool.Exec(ctx, `
+			insert into access_group_members (group_name, person) values ($1, $2)
+		`, rlsGroup, later); err != nil {
+			t.Fatalf("seed the later writer's group membership: %v", err)
+		}
 		created(t, "create the shared project", dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/projects",
 			map[string]any{"key": rlsList, "name": rlsList, "default_assignee": rlsOwner}, rlsOwner))
 		for _, principal := range []string{"people/" + earlier, "groups/" + rlsGroup} {

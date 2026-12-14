@@ -437,8 +437,8 @@ func TestTheReopenOpensNoAskOfADeletedDocument(t *testing.T) {
 	requireAskReads(t, handler, designAsk, "design.md's ask after the restore", "open", "")
 }
 
-// These fixtures run no settlement resumption, and one holds the debounce at an hour to keep
-// another document malformed, so their setup must settle the intended issue explicitly.
+// These fixtures keep selected documents unsettled, so their setup must settle the intended issue
+// explicitly.
 func settleRepairDocuments(t *testing.T, database *store.Store, documents *docs.Service, issue string, ids ...string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(testwait.Context(t), time.Minute)
@@ -1043,7 +1043,7 @@ func TestTheRestoreAsksNoRoomFlushUnderTheDocumentsLock(t *testing.T) {
 
 func TestDocumentMarkRepairsAForeignHiddenAskAtomically(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, specRoots: "PRIV-1"})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun, specRoots: "PRIV-1"})
 	createTestProject(t, handler, "PUB", "PRIV")
 	visibleIssue := issueIn(t, handler, "PUB", "The visible document")
 	hiddenIssue := issueIn(t, handler, "PRIV", "The hidden linked ask")
@@ -1067,6 +1067,9 @@ func TestDocumentMarkRepairsAForeignHiddenAskAtomically(t *testing.T) {
 		askBlockText("closed_hidden_q", "Which store keeps the closed records?"))).Artifact
 	settleRepairDocuments(t, database, documents, visibleIssue, document.ID)
 	indexed := requireBlockAsk(t, handler, visibleIssue, document.ID, "closed_hidden_q")
+	if _, err := database.Pool.Exec(t.Context(), `delete from events where type = 'ask.opened' and payload->>'id' = $1`, indexed); err != nil {
+		t.Fatalf("delete the discarded ask's opening event: %v", err)
+	}
 	if _, err := database.Pool.Exec(t.Context(), `delete from asks where id = $1`, indexed); err != nil {
 		t.Fatal(err)
 	}
@@ -1114,7 +1117,8 @@ func TestDocumentMarkRepairsAForeignHiddenAskAtomically(t *testing.T) {
 		}
 	}
 	makeRLSPrivate(t, database, deps.Events, "PRIV")
-	awaitQuietDatabase(t, database, true)
+	// The malformed covered document must stay pending while active writers and transactions drain.
+	awaitQuietDatabase(t, database, false)
 	before := documentMutationState(t, database, document.ID)
 	if _, err := database.Pool.Exec(t.Context(), `
 		create function refuse_document_mark() returns trigger language plpgsql as $$

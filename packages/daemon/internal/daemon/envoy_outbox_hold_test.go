@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/privacy"
@@ -70,7 +71,7 @@ func TestTheOutboxKeepsAListenerPublicationUntilAStateReadPermitsIt(t *testing.T
 		if got := requests.Load(); got != 0 {
 			t.Fatalf("held row sent %d listener requests", got)
 		}
-		clock = clock.Add(record.RetryBackoffMost + time.Second)
+		clock = clock.Add(fault.BackoffMost + time.Second)
 	}
 	attempt() // Before the first answer, even the controller role read must not consume the row.
 	state = dispatch.PrivacyPrivate
@@ -182,7 +183,7 @@ func testEveryHeldPublicationExecutorSendsAfterTheFirstRead(t *testing.T) {
 				t.Fatal("the pre-first-read hold dropped or published its row")
 			}
 			gate.Refresh(t.Context())
-			at = at.Add(record.RetryBackoffMost + time.Second)
+			at = at.Add(fault.BackoffMost + time.Second)
 			if err := runner.runRow(t.Context(), queued); err != nil {
 				t.Fatal(err)
 			}

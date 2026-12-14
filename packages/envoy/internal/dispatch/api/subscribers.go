@@ -140,12 +140,7 @@ func (s *server) listArtifactSubscribers(w http.ResponseWriter, r *http.Request)
 	s.writeSubscribers(w, r, documentSubscriberBase(artifact.Project, artifact.Slug))
 }
 
-// requireSeenIssue holds a subscriber route of the issue key to the projects its caller may read
-// (requireSeenProject), and returns its stored project and whether the route may go on.
-// An issue no row holds and an issue of a project the caller does not see are one answer, 404
-// ISSUE_NOT_FOUND, written here. Both versions of the issue's list and of its removal call it
-// first for every caller, a person among them, before any other refusal and before the listener
-// is asked.
+// requireSeenIssue checks sight before the listener so hidden and absent issues are indistinguishable.
 func (s *server) requireSeenIssue(w http.ResponseWriter, r *http.Request, key string) (string, bool) {
 	if _, _, err := s.optionalActor(r); err != nil {
 		s.writeAuthenticationError(w, r, err)
@@ -213,8 +208,7 @@ func (s *server) requireProjectDocument(w http.ResponseWriter, r *http.Request, 
 // its person sees and its list covers, so the shared token, which names nobody and lists nothing,
 // sees the public projects. A subscriber list belongs to its issue's or its document's project,
 // and reads the listener's answer without reading the row, so it holds the caller here before
-// the listener is asked; so does every removal of a subscription, a person's among them, whose
-// events the request role may append only on an issue or a document its viewer sees.
+// the listener is asked.
 func (s *server) requireSeenProject(w http.ResponseWriter, r *http.Request, project string, missing error) bool {
 	if viewer, _ := store.ViewerFrom(r.Context()); project != "" && viewer.SeesProject(project) {
 		return true
@@ -339,19 +333,34 @@ func hiddenSubscriberSessions(ctx context.Context, q queryer, interests []listen
 	return hiddenDeliverySessions(ctx, q, ids)
 }
 
-// unsubscribeIssueSession answers DELETE /api/v1/issues/{key}/subscribers/{session_id}: the issue
-// held to the projects its caller may read first (requireSeenIssue), then the writer the removal
-// takes (subscriptionRemoverV1). The caller is resolved once, for each step.
 func (s *server) unsubscribeIssueSession(w http.ResponseWriter, r *http.Request) {
 	r = s.withResolvedCaller(r)
 	key := r.PathValue("key")
-	project, ok := s.requireSeenIssue(w, r, key)
-	if !ok {
+	caller, human, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
+	}
+	viewer, _ := store.ViewerFrom(r.Context())
+	// Only an unrestricted viewer can keep the legacy missing-issue behavior without exposing a hidden target.
+	unrestrictedPerson := viewer.ReadsEveryRow() && (human || caller.Credential.Holds(model.ScopePerson))
+	var project string
+	var ok bool
+	if !unrestrictedPerson {
+		project, ok = s.requireSeenIssue(w, r, key)
+		if !ok {
+			return
+		}
 	}
 	actor, ok := s.subscriptionRemoverV1(w, r)
 	if !ok {
 		return
+	}
+	if unrestrictedPerson {
+		project, ok = s.subscriberIssueProject(w, r, key)
+		if !ok {
+			return
+		}
 	}
 	s.unsubscribeSession(w, r, actor, issueOwner(key), issueSubscriberBases(project, key)...)
 }
@@ -382,11 +391,9 @@ var unsubscribeOfAnotherSessionRefusal = apicode.Refusal{
 
 // subscriptionRemover is whom the removal of the subscription of the session the path names is
 // recorded as, for the subscriber DELETEs of an issue and of a project document on both versions,
-// and ok is false once it has written the refusal. Each DELETE asks it after the object check it
-// makes, which holds the object to the projects the caller sees (requireSeenIssue, seenDocument)
-// whoever the caller is. named is the actor of the request's optional body actorInput, which each
-// version reads its own way (subscriptionRemoverV1, v2Body). It is the writer askFollowerActor
-// resolves for an ask's follower, with another refusal.
+// and ok is false once it has written the refusal. named is the actor of the request's optional
+// body actorInput, which each version reads its own way (subscriptionRemoverV1, v2Body). It is the
+// writer askFollowerActor resolves for an ask's follower, with another refusal.
 // A person at a browser removes any session's subscription, recorded as themselves (actingPerson),
 // whatever named says. The session every other credential acts as - the one a broker-issued token
 // proved, else the one named names (bearerSessionActor) - removes its own subscription, recorded
