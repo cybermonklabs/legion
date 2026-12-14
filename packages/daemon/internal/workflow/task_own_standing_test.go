@@ -158,3 +158,121 @@ func TestADeferredReviewOfATaskAheadOfAnotherExpires(t *testing.T) {
 		t.Fatalf("the review-stuck notices = %+v, want one of b's stuck round", notices)
 	}
 }
+
+// The wait of a deferred review outlives a hold of its task from reviewing, on a plan of two tasks
+// (b held while a still reviews) and on a plan of one: while the task is held the entry sweep's
+// gate reads no due review, so the hold runs no sweep each period, the expiry sends no notice and
+// the wait stands; once the task's release puts it back at its review, the gate reads it due again
+// and the next expiry tells the architect of the stuck round. The fault: the expiry cleared the
+// wait of every row whose task stood outside reviewing, a held task's at held among them, so the
+// release found no wait and the round's review-stuck notice was lost (its control:
+// expireDeferredReviews clearing a row whose task's standing is held); and the gate read a held
+// task's row due, which kept the sweep running for the whole hold (its control: dueReviewRows
+// reading the row of a held task).
+func TestADeferredReviewOfATaskHeldFromReviewingOutlivesTheHold(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// seed seeds the plan with task held from reviewing and the open pull request number at
+		// head, and answers the engine and the release of task's hold.
+		seed       func(t *testing.T, pool *pgxpool.Pool) (engine *Engine, release func())
+		task, head string
+		number     int
+		place      int
+	}{
+		{
+			name: "a plan of two tasks", task: "b", head: ownTaskHeadB, number: 45, place: 3,
+			seed: func(t *testing.T, pool *pgxpool.Pool) (*Engine, func()) {
+				engine := twoAgentTasks(t, pool, phase.Reviewing, []claim.Agent{"impl-b", "test-b", "rev-b"}, nil)
+				onB := func(act func(ctx context.Context, tx pgx.Tx, records record.Store, b record.TaskID) error) {
+					seedRecord(t, pool, func(tx pgx.Tx) error {
+						records := record.NewStore()
+						return act(t.Context(), tx, records, storedTaskID(t, tx, records, "LEGION-208", 1, "b"))
+					})
+					standAsRows(t, pool, "LEGION-208")
+				}
+				onB(func(ctx context.Context, tx pgx.Tx, records record.Store, b record.TaskID) error {
+					return records.HoldTask(ctx, tx, b, "")
+				})
+				if issue := issueOf(t, pool, engine, "LEGION-208"); issue.Phase != phase.Reviewing {
+					t.Fatalf("UNKNOWN: LEGION-208 stands in %s while a reviews and b is held, want reviewing: the case's premise", issue.Phase)
+				}
+				return engine, func() {
+					onB(func(ctx context.Context, tx pgx.Tx, records record.Store, b record.TaskID) error {
+						return records.ReleaseTask(ctx, tx, b)
+					})
+				}
+			},
+		},
+		{
+			name: "a plan of one task", task: "default", head: "head", number: 42, place: 4,
+			seed: func(t *testing.T, pool *pgxpool.Pool) (*Engine, func()) {
+				root := stepRoot(t, pool, phase.Held)
+				root.Hold = &record.Hold{From: phase.Reviewing}
+				seedAt(t, pool, root, phase.Held)
+				return returnEngine(), func() {
+					root.Hold = nil
+					seedAt(t, pool, root, phase.Reviewing)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine, release := tc.seed(t, pool)
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleReviewer),
+				StepTask: tc.task, StepPlace: tc.place, Entry: 1, CompletedAt: engine.now().Add(-classify.NullMergeableTellAfter - time.Minute),
+				HandoffRecord: "review-held", HandoffVersion: 1, Decision: &record.ReviewDecision{State: "approved", Head: tc.head,
+					DeferredStuck: &record.DeferredReviewStuck{Repo: "sjawhar/legion", Number: tc.number, Head: tc.head, HandoffRecord: "review-held", HandoffVersion: 1}}})
+			expire := func() {
+				t.Helper()
+				if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
+					return engine.expireDeferredReviews(t.Context(), tx)
+				}); err != nil {
+					t.Fatalf("expireDeferredReviews: %v", err)
+				}
+			}
+			due := func() bool {
+				t.Helper()
+				var owed bool
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					var err error
+					owed, err = HasDeferredReviewDue(t.Context(), tx, record.NewStore(), engine.cfg.Project, engine.now())
+					return err
+				})
+				return owed
+			}
+
+			if due() {
+				t.Fatalf("the entry sweep's gate reads a due review while %s is held, want none", tc.task)
+			}
+			expire()
+			if notices := noticesOf(t, pool, "LEGION-208", "review-stuck"); len(notices) != 0 {
+				t.Fatalf("the review-stuck notices while %s is held = %+v, want none", tc.task, notices)
+			}
+			var waits bool
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				rows, err := record.NewStore().Phases(t.Context(), tx, "LEGION-208")
+				for _, row := range rows {
+					if row.Role == claim.RoleReviewer && row.StepTask == tc.task && row.StepPlace == tc.place {
+						waits = row.Decision != nil && row.Decision.DeferredStuck != nil
+					}
+				}
+				return err
+			})
+			if !waits {
+				t.Fatalf("the expiry while %s is held from reviewing cleared the wait of its deferred review, want it kept", tc.task)
+			}
+
+			release()
+			if !due() {
+				t.Fatalf("the entry sweep's gate reads no due review once %s's hold is released, want its stuck round", tc.task)
+			}
+			expire()
+			if notices := noticesOf(t, pool, "LEGION-208", "review-stuck"); len(notices) != 1 {
+				t.Fatalf("the review-stuck notices once %s's hold is released = %+v, want one of its stuck round", tc.task, notices)
+			}
+		})
+	}
+}
