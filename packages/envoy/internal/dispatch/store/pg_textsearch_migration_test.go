@@ -10,7 +10,7 @@ import (
 )
 
 // pgTextsearchVersion creates the extension pg_textsearch and holds no other statement.
-// Search's keyword half ranks by BM25 through its bm25 index access method.
+// A search of the present ranks its keyword half by BM25 through its bm25 index access method.
 const pgTextsearchVersion = 20261208053027
 
 // pgTextsearchExtversion answers the version pg_extension records for pg_textsearch in store's
