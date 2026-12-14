@@ -1,16 +1,22 @@
-import { beforeAll, expect, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import { waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import type { Comment } from "../../api/types";
-import { InboxOpenPaintScope } from "../../lib/inbox-open-paint";
+import { claimInboxOpenRenewal, InboxOpenPaintScope } from "../../lib/inbox-open-paint";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskCard } from "./AskCard";
 import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
 
 beforeAll(warmMarkdownRenderer);
 installAskCardApiMocks();
+// Each case renders as it would for an Inbox open that is waiting for its paint.
+let releaseRenewal: (() => void) | undefined;
+beforeEach(() => {
+  releaseRenewal = claimInboxOpenRenewal();
+});
+afterEach(() => releaseRenewal?.());
 
 for (const kind of ["question", "approval"] as const) {
   test(`an Inbox ${kind} marks authored content, not control labels or its heading`, async () => {

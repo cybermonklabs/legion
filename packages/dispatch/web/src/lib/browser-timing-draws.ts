@@ -73,11 +73,15 @@ export const DRAW_ATTRIBUTES = [
   "elementtiming",
   "hidden",
 ];
-const INBOX_OPEN_ATTRIBUTES = [...DRAW_ATTRIBUTES, INBOX_OPEN_BODY_ATTRIBUTE];
+// An inline style can hide, show or move a holder without any other counted change.
+const INBOX_OPEN_ATTRIBUTES = [...DRAW_ATTRIBUTES, INBOX_OPEN_BODY_ATTRIBUTE, "style"];
 const INBOX_OPEN_BODIES = `[${INBOX_OPEN_BODY_ATTRIBUTE}]`;
 // The live view's targets sit in its front view (`data-front`). No other screen's target reads it,
 // so there a change of it only queues a sample like any other change of the page.
 const FIRST_SCREEN_ATTRIBUTES = [...DRAW_ATTRIBUTES, "data-front"];
+/** The ratios at which the visibility observer reports: a holder entering or leaving view, and one
+ *  only touching an edge starting or stopping to overlap it, which `boxInView` tells apart. */
+const VIEW_CROSSINGS = [0, 1e-6];
 
 export function visible(element: Element, allowPendingMarkdown = false): boolean {
   const hidden = allowPendingMarkdown
@@ -92,6 +96,11 @@ export function visible(element: Element, allowPendingMarkdown = false): boolean
   ) {
     return false;
   }
+  return boxInView(element);
+}
+
+/** Whether the element's box overlaps the window, and its nearest scrollport, by some area. */
+function boxInView(element: Element): boolean {
   const rect = element.getBoundingClientRect();
   if (
     rect.width <= 0 ||
@@ -160,9 +169,9 @@ export class BrowserDraws {
   /** Each watcher's per-entry callback, and what it runs once a batch of entries has passed. */
   readonly #drawings = new Map<(entry: ElementPaint) => void, (() => void) | undefined>();
   readonly #inboxHolds = new Set<InboxPaintHold>();
-  /** Page changes any Inbox result watch saw: mutations, armings and changes of a candidate
-   *  holder's visibility. A watch armed again for the same body never reuses a count an earlier
-   *  watch gave its renewal owner. */
+  /** Page changes any Inbox result watch saw: mutations, armings, candidate holders crossing into
+   *  or out of view, image loads and ended opacity or visibility changes. A watch armed again for
+   *  the same body never reuses a count an earlier watch gave its renewal owner. */
   #layoutChanges = 0;
 
   holdInboxPaints(): InboxPaintHold {
@@ -296,35 +305,76 @@ export class BrowserDraws {
         ? undefined
         : (inboxOpen.held?.clipped ?? new WeakMap<Element, number>());
     const owner = root.ownerDocument ?? document;
-    // Mutations and a candidate holder's change of visibility can change which holder is usable;
+    // Mutations, a candidate holder crossing into or out of view, an image loading, and an opacity
+    // or visibility transition or animation ending can each change which holder is usable;
     // selection and focus changes only queue a sample, whose renewal owner judges them against the
     // body itself.
     const relayout = () => {
       this.#layoutChanges++;
     };
-    // A scroll, a resize, an image, a font or a style can each move a holder into or out of view,
-    // so the watch observes the visibility itself rather than each of its causes.
+    const pageChanged = () => {
+      relayout();
+      watch.queue();
+    };
+    const inBody = (target: EventTarget | null) =>
+      target instanceof Element &&
+      (target.closest(INBOX_OPEN_BODIES) !== null ||
+        target.querySelector(INBOX_OPEN_BODIES) !== null);
+    // The observer reports a box crossing the edge of the view; an image growing from nothing where
+    // it lies, or an opacity or visibility that a transition or an animation ends, crosses none.
+    const loaded = (event: Event) => {
+      if (event.target instanceof HTMLImageElement && inBody(event.target)) pageChanged();
+    };
+    const restyled = (event: Event) => {
+      const property = "propertyName" in event ? event.propertyName : undefined;
+      if (
+        (property === undefined || property === "opacity" || property === "visibility") &&
+        inBody(event.target)
+      ) {
+        pageChanged();
+      }
+    };
+    // A scroll, a resize, or a font or an image above a holder can each move it into or out of
+    // view, so the watch observes the visibility itself rather than each of those causes.
     let sight: IntersectionObserver | undefined;
+    let answers: WeakMap<Element, boolean> | undefined;
     const observeCandidates = (body: Element) => {
       if (inboxOpen === undefined) return;
-      if (sight === undefined) {
-        const reported = new WeakSet<Element>();
-        const observer = new IntersectionObserver((entries) => {
-          let changed = false;
-          for (const { target } of entries) {
-            // A holder's removal is a mutation the watch already counts.
-            if (!target.isConnected) observer.unobserve(target);
-            // The first report only says where the holder stood when the watch began observing it.
-            else if (reported.has(target)) changed = true;
-            else reported.add(target);
-          }
-          if (!changed) return;
-          relayout();
-          watch.queue();
-        });
+      if (sight === undefined || answers === undefined) {
+        const known = new WeakMap<Element, boolean>();
+        const observer = new IntersectionObserver(
+          (entries) => {
+            let changed = false;
+            for (const { intersectionRect, isIntersecting, target } of entries) {
+              // A holder's removal is a mutation the watch already counts.
+              if (!target.isConnected) {
+                observer.unobserve(target);
+                known.delete(target);
+                continue;
+              }
+              const inView =
+                isIntersecting && intersectionRect.width > 0 && intersectionRect.height > 0;
+              if (known.get(target) === inView) continue;
+              known.set(target, inView);
+              changed = true;
+            }
+            if (changed) pageChanged();
+          },
+          { threshold: VIEW_CROSSINGS }
+        );
         sight = observer;
+        answers = known;
+        root.addEventListener("load", loaded, true);
+        root.addEventListener("transitionend", restyled, true);
+        root.addEventListener("animationend", restyled, true);
       }
-      for (const holder of body.querySelectorAll(inboxOpen.candidates)) sight.observe(holder);
+      for (const holder of body.querySelectorAll(inboxOpen.candidates)) {
+        if (answers.has(holder)) continue;
+        // The answer this decision's layout gives: any report that differs, the first included,
+        // is a change the decision did not see.
+        answers.set(holder, boxInView(holder));
+        sight.observe(holder);
+      }
     };
     if (inboxOpen?.held !== undefined) inboxOpen.held.watchers++;
     const finish = (): boolean => {
@@ -334,7 +384,12 @@ export class BrowserDraws {
         owner.removeEventListener("selectionchange", watch.queue);
         owner.removeEventListener("focusin", watch.queue, true);
         owner.removeEventListener("focusout", watch.queue, true);
-        sight?.disconnect();
+      }
+      if (sight !== undefined) {
+        sight.disconnect();
+        root.removeEventListener("load", loaded, true);
+        root.removeEventListener("transitionend", restyled, true);
+        root.removeEventListener("animationend", restyled, true);
       }
       if (inboxOpen?.held !== undefined) inboxOpen.held.watchers--;
       stopped();

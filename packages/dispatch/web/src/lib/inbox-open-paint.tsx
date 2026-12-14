@@ -136,6 +136,21 @@ interface Recovery {
 }
 
 let batch: QueuedRenewal[] | undefined;
+/** The pending Inbox opens' claims on renewal: an open claims it from its press until its paint
+ *  hold is released and its result watch has stopped, whichever comes later. */
+let claims = 0;
+
+/** Lets renewals serve an Inbox open until the returned release: a body that completes, or is
+ *  drawn again, while no open waits keeps its nodes, so a live refresh adds no work to its frame. */
+export function claimInboxOpenRenewal(): () => void {
+  claims++;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    claims--;
+  };
+}
 
 /** A root's renewal follows the root through detachment, without keeping an unmounted body alive. */
 const latest = new WeakMap<Element, InboxOpenRenewal>();
@@ -299,6 +314,12 @@ function renewBatch(): void {
   for (const { reason, renewal } of queued) {
     recoveryOf(renewal).queued = undefined;
     if (!renewal.root.isConnected || !renewal.current()) continue;
+    // The renewal stays registered, so the next open's watch renews this body when it rescans; the
+    // completion still hands back no target, which ends the body's deferred drawing.
+    if (claims === 0) {
+      if (reason === "complete") renewal.done(undefined);
+      continue;
+    }
     const prior = renewals.get(renewal);
     if (prior === undefined || REASON_RANK[reason] > REASON_RANK[prior]) {
       renewals.set(renewal, reason);

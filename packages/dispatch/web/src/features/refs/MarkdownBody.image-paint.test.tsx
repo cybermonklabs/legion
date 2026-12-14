@@ -1,15 +1,21 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { act, waitFor } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
 
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
 import type { IssueReferenceSummary } from "../../api/types";
-import { InboxOpenPaintScope } from "../../lib/inbox-open-paint";
+import { claimInboxOpenRenewal, InboxOpenPaintScope } from "../../lib/inbox-open-paint";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 
 beforeAll(warmMarkdownRenderer);
+// Each case renders as it would for an Inbox open that is waiting for its paint.
+let releaseRenewal: (() => void) | undefined;
+beforeEach(() => {
+  releaseRenewal = claimInboxOpenRenewal();
+});
+afterEach(() => releaseRenewal?.());
 
 test("an image-only Inbox body renews the real text block when its image fails", async () => {
   const page = window as unknown as HappyDOMWindow;

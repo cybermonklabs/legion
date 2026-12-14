@@ -19,6 +19,7 @@ import { queryRetry } from "../../api/query-client";
 import type { Artifact, Comment, InboxRow, Message, MyReplyRow } from "../../api/types";
 import type { ElementPaint } from "../../lib/browser-timing-draws";
 import * as timings from "../../lib/browser-timings";
+import * as paint from "../../lib/inbox-open-paint";
 import { PRESS_LIMIT_MS } from "../../lib/timing-contract";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
@@ -890,6 +891,37 @@ for (const failure of ["lead", "nonlead"] as const) {
             );
           }
 
+          const completions: {
+            readonly root: HTMLElement;
+            readonly done: (HTMLElement | undefined)[];
+            renewed: number;
+          }[] = [];
+          const taggedBefore = new Set(pane.querySelectorAll("[elementtiming]"));
+          if (afterBound) {
+            const register = paint.renewInboxOpenContent;
+            const registering = spyOn(paint, "renewInboxOpenContent").mockImplementation(
+              (renewal) => {
+                const completion = {
+                  done: [] as (HTMLElement | undefined)[],
+                  renewed: 0,
+                  root: renewal.root,
+                };
+                completions.push(completion);
+                register({
+                  ...renewal,
+                  done: (fresh) => {
+                    completion.done.push(fresh);
+                    renewal.done(fresh);
+                  },
+                  renewed: (previous, current) => {
+                    completion.renewed++;
+                    renewal.renewed(previous, current);
+                  },
+                });
+              }
+            );
+            restores.push(() => registering.mockRestore());
+          }
           await reads.refuse(
             failedId,
             attempts === 3
@@ -912,7 +944,34 @@ for (const failure of ["lead", "nonlead"] as const) {
             expect(within(pane).getByRole("button", { name: "Approve" })).toBeVisible();
             expect(within(pane).queryByTestId(`ask-${approvalId}`)).toBeNull();
           }
-          const result = await paintApprovalResult(pane, visit.paint);
+          let result: HTMLElement;
+          if (afterBound) {
+            // The press and its watch ended at the bound, so no open waits for this result's
+            // paint: a body it completes is neither renewed nor tagged.
+            result =
+              within(pane).queryByTestId(`ask-${approvalId}`) ??
+              within(pane).getByTestId("pane-approval-question");
+            if (failure === "lead") {
+              await onRealTurns(
+                () =>
+                  completions.some(
+                    (completion) => result.contains(completion.root) && completion.done.length > 0
+                  ),
+                "the lead failure's question card completed"
+              );
+            }
+            await tick(1);
+            const finished = completions.flatMap((completion) => completion.done);
+            expect(finished.filter((fresh) => fresh !== undefined).length).toBe(0);
+            expect(completions.every((completion) => completion.renewed === 0)).toBe(true);
+            expect(
+              [...pane.querySelectorAll("[elementtiming]")].filter(
+                (element) => !taggedBefore.has(element)
+              ).length
+            ).toBe(0);
+          } else {
+            result = await paintApprovalResult(pane, visit.paint);
+          }
           expect(visit.mark).toHaveBeenCalledTimes(1);
           if (!afterBound) {
             expect(visit.mark).toHaveBeenCalledWith(

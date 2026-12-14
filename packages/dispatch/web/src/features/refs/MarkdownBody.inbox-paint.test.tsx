@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { act, waitFor, within } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import { MemoryRouter } from "react-router-dom";
@@ -9,6 +9,7 @@ import { stepPageTasks } from "../../__tests__/page-tasks";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
 import {
+  claimInboxOpenRenewal,
   InboxOpenInlinePaintOwner,
   InboxOpenPaintScope,
   renewInboxOpenBodies,
@@ -24,6 +25,12 @@ import { ReferenceHostIs } from "./reference-host";
 
 beforeAll(warmMarkdownRenderer);
 afterEach(restoreParseWorker);
+// Each case renders as it would for an Inbox open that is waiting for its paint.
+let releaseRenewal: (() => void) | undefined;
+beforeEach(() => {
+  releaseRenewal = claimInboxOpenRenewal();
+});
+afterEach(() => releaseRenewal?.());
 
 function bodyOf(container: HTMLElement): HTMLElement {
   const body = container.querySelector<HTMLElement>(".dispatch-markdown");

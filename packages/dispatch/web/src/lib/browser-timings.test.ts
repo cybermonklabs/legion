@@ -1847,6 +1847,12 @@ function markdownBody(
   };
 }
 
+/** Whether `layOutByTop` puts `element` on the screen: the observer stub's first report of it. */
+function onScreen(element: Element): boolean {
+  const top = Number(element.getAttribute("data-top") ?? Number.NaN);
+  return top > -40 && top < window.innerHeight;
+}
+
 /** The end of the task: the renewal batch queued in it has run. */
 async function batchesRun(): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
@@ -2175,7 +2181,7 @@ test("a focused selected Inbox paragraph keeps its target and reader state throu
 
 test("a different untagged holder can enter view while its Inbox body stays continuously shown", async () => {
   const restore = layOutByTop();
-  const intersection = installIntersectionObserver();
+  const intersection = installIntersectionObserver(onScreen);
   try {
     await withNativeInboxOpen(async ({ timings, press, result, content, pane, screen, frame }) => {
       pane.setAttribute("data-inbox-pane-scroller", "");
@@ -2194,8 +2200,6 @@ test("a different untagged holder can enter view while its Inbox body stays cont
         await batchesRun();
         expect(target()).toBe(first);
       }
-      // Chromium's first report of an observed holder says where it stood.
-      intersection.hide(later);
       pane.scrollTop = 1_000;
       later.setAttribute("data-top", "0");
       pane.dispatchEvent(new Event("scroll"));
@@ -2258,7 +2262,7 @@ test("focus outside a still-protected Inbox body does not create a new renewal a
 
 test("an Inbox body with no tagged target renews a holder that later enters view", async () => {
   const restore = layOutByTop();
-  const intersection = installIntersectionObserver();
+  const intersection = installIntersectionObserver(onScreen);
   try {
     await withNativeInboxOpen(async ({ timings, press, result, content, pane, screen, frame }) => {
       pane.setAttribute("data-inbox-pane-scroller", "");
@@ -2276,8 +2280,6 @@ test("an Inbox body with no tagged target renews a holder that later enters view
         await batchesRun();
         expect(body.querySelector("[elementtiming]")).toBeNull();
       }
-      // Chromium's first report of an observed holder says where it stood.
-      intersection.hide(later);
       later.setAttribute("data-top", "0");
       pane.dispatchEvent(new Event("scroll"));
       intersection.show(later);
@@ -2295,7 +2297,7 @@ test("an Inbox body with no tagged target renews a holder that later enters view
 
 test("an untagged holder that enters view with no scroll and no counted change permits a rescan", async () => {
   const restore = layOutByTop();
-  const intersection = installIntersectionObserver();
+  const intersection = installIntersectionObserver(onScreen);
   try {
     await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame }) => {
       const { body, target } = markdownBody(result, content, [
@@ -2311,10 +2313,10 @@ test("an untagged holder that enters view with no scroll and no counted change p
         await batchesRun();
         expect(target()).toBe(first);
       }
-      expect(intersection.observed()).toContain(later);
-      // Chromium's first report of an observed holder says where it stood, and takes no sample.
-      intersection.hide(later);
-      // A style, an image or a font moves it: no scroll, and no attribute the watch counts.
+      expect(intersection.observed().includes(later)).toBe(true);
+      // The observer's first report found the holder where the decision did, and took no sample.
+      expect(screen.pendingFrame).toBeUndefined();
+      // A layout change above it, such as a font loading, moves it: no scroll, nothing counted.
       later.setAttribute("data-top", "0");
       expect(screen.pendingFrame).toBeUndefined();
       intersection.show(later);
@@ -2362,6 +2364,8 @@ async function clippedWithoutTarget({
   const selection = document.getSelection();
   selection?.setBaseAndExtent(text, 2, text, 10);
   first.setAttribute("data-top", "0");
+  // The watch counts the inline style write before the clipped paint is answered.
+  await batchesRun();
   window.dispatchEvent(new Event("scroll"));
   frame(266);
   await batchesRun();
@@ -2576,6 +2580,391 @@ test("a rescan renews a nested body's holder whose words changed since its last 
     });
   } finally {
     document.getSelection()?.removeAllRanges();
+    restore();
+  }
+});
+
+/** An open whose body is shown with its tagged opening above the screen and a later paragraph
+ *  below it, watched until the first decision found nothing usable in view. */
+async function laterBelowScreen({
+  timings,
+  press,
+  result,
+  content,
+  frame,
+}: Parameters<Parameters<typeof withNativeInboxOpen>[0]>[0]) {
+  const { body, target } = markdownBody(result, content, [
+    ["Opening paragraph", -100],
+    ["Later paragraph", 1_000],
+  ]);
+  const later = body.lastElementChild as HTMLElement;
+  const cancel = timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
+  await batchesRun();
+  const first = target();
+  frame(216);
+  await batchesRun();
+  expect(target() === first).toBe(true);
+  return { body, cancel, first, later, target };
+}
+
+test("a holder that enters view before the observer's first report of it permits a rescan", async () => {
+  const restore = layOutByTop();
+  const intersection = installIntersectionObserver(onScreen);
+  try {
+    await withNativeInboxOpen(async (page) => {
+      const { first, later, target } = await laterBelowScreen(page);
+      // The column scrolls after the decision and before the observer's first report.
+      later.setAttribute("data-top", "0");
+      for (const at of [232, 248]) {
+        page.frame(at);
+        await batchesRun();
+      }
+      expect(target()?.textContent).toBe("Later paragraph");
+      expect(target() === first).toBe(false);
+    });
+  } finally {
+    intersection.restore();
+    restore();
+  }
+});
+
+test("a removed holder's report stops its observation without counting a change", async () => {
+  const restore = layOutByTop();
+  const intersection = installIntersectionObserver(onScreen);
+  try {
+    await withNativeInboxOpen(async (page) => {
+      const { later } = await laterBelowScreen(page);
+      page.frame(232);
+      await batchesRun();
+      expect(intersection.observed().includes(later)).toBe(true);
+      later.remove();
+      await batchesRun();
+      intersection.hide(later);
+      expect(intersection.observed().includes(later)).toBe(false);
+    });
+  } finally {
+    intersection.restore();
+    restore();
+  }
+});
+
+test.each(["completes", "is cancelled"] as const)(
+  "an Inbox open stops observing its holders when it %s",
+  async (end) => {
+    const restore = layOutByTop();
+    const intersection = installIntersectionObserver(onScreen);
+    try {
+      await withNativeInboxOpen(async (page) => {
+        const { cancel, later, target } = await laterBelowScreen(page);
+        expect(intersection.observed().includes(later)).toBe(true);
+        if (end === "is cancelled") {
+          cancel?.();
+        } else {
+          later.setAttribute("data-top", "0");
+          intersection.show(later);
+          page.frame(232);
+          await batchesRun();
+          const fresh = target() as HTMLElement;
+          expect(fresh.textContent).toBe("Later paragraph");
+          page.to(250);
+          page.screen.emit([elementPaint(fresh, 240)]);
+          expect(page.screen.mark).toHaveBeenCalledTimes(1);
+        }
+        expect(intersection.observed().length).toBe(0);
+      });
+    } finally {
+      intersection.restore();
+      restore();
+    }
+  }
+);
+
+test("a holder added after observation began is observed and its entry into view counts", async () => {
+  const restore = layOutByTop();
+  const intersection = installIntersectionObserver(onScreen);
+  try {
+    await withNativeInboxOpen(async (page) => {
+      const { body, target } = await laterBelowScreen(page);
+      const added = document.createElement("p");
+      added.textContent = "Added paragraph";
+      added.setAttribute("data-top", "1000");
+      body.append(added);
+      await batchesRun();
+      page.frame(232);
+      await batchesRun();
+      expect(intersection.observed().includes(added)).toBe(true);
+      page.frame(248);
+      await batchesRun();
+      added.setAttribute("data-top", "0");
+      intersection.show(added);
+      page.frame(264);
+      await batchesRun();
+      expect(target()?.textContent).toBe("Added paragraph");
+    });
+  } finally {
+    intersection.restore();
+    restore();
+  }
+});
+
+test("the watch observes the holders of a nested body and a body's images", async () => {
+  const restore = layOutByTop();
+  const intersection = installIntersectionObserver(onScreen);
+  try {
+    await withNativeInboxOpen(async (page) => {
+      const { body } = markdownBody(page.result, page.content, [["Opening paragraph", 1_000]]);
+      const nested = document.createElement("div");
+      nested.setAttribute(INBOX_OPEN_BODY_ATTRIBUTE, "");
+      nested.innerHTML = '<p data-top="1000">Nested paragraph</p>';
+      const image = document.createElement("img");
+      image.setAttribute("data-top", "1000");
+      body.append(nested, image);
+      page.timings.drawInboxOpenResult(page.press, OPEN_RESULT, () => true, false, "row-1");
+      await batchesRun();
+      page.frame(216);
+      await batchesRun();
+      const observed = intersection.observed();
+      expect(observed.includes(nested.firstElementChild as Element)).toBe(true);
+      expect(observed.includes(image)).toBe(true);
+    });
+  } finally {
+    intersection.restore();
+    restore();
+  }
+});
+
+test("a clipped paint answered with nothing usable is answered again after a page change", async () => {
+  const restore = layOutByTop();
+  try {
+    await withNativeInboxOpen(async (page) => {
+      const { first, renewals, selection, target } = await clippedWithoutTarget(page);
+      try {
+        const added = document.createElement("p");
+        added.textContent = "Added paragraph words";
+        added.setAttribute("data-top", "0");
+        first.after(added);
+        await batchesRun();
+        page.frame(282);
+        await batchesRun();
+        expect(renewals()).toBe(2);
+        expect(target()?.textContent).toBe("Added paragraph words");
+        expect(selection?.anchorNode === first.firstChild).toBe(true);
+      } finally {
+        selection?.removeAllRanges();
+      }
+    });
+  } finally {
+    restore();
+  }
+});
+
+test("an inline style change that moves a holder into view permits a rescan", async () => {
+  const restore = layOutByTop();
+  const intersection = installIntersectionObserver(onScreen);
+  try {
+    await withNativeInboxOpen(async (page) => {
+      const { later, target } = await laterBelowScreen(page);
+      page.frame(232);
+      await batchesRun();
+      expect(page.screen.pendingFrame).toBeUndefined();
+      later.setAttribute("data-top", "0");
+      later.setAttribute("style", "margin-top: 0");
+      await batchesRun();
+      expect(page.screen.pendingFrame).toBeDefined();
+      page.frame(248);
+      await batchesRun();
+      expect(target()?.textContent).toBe("Later paragraph");
+    });
+  } finally {
+    intersection.restore();
+    restore();
+  }
+});
+
+test.each(["transitionend", "animationend"] as const)(
+  "an opacity a %s finishes in a body permits a rescan, and a color transition does not",
+  async (type) => {
+    const restore = layOutByTop();
+    const intersection = installIntersectionObserver(onScreen);
+    try {
+      await withNativeInboxOpen(async (page) => {
+        const { later, target } = await laterBelowScreen(page);
+        page.frame(232);
+        await batchesRun();
+        later.setAttribute("data-top", "0");
+        later.dispatchEvent(
+          Object.assign(new Event("transitionend", { bubbles: true }), { propertyName: "color" })
+        );
+        expect(page.screen.pendingFrame).toBeUndefined();
+        later.dispatchEvent(
+          Object.assign(
+            new Event(type, { bubbles: true }),
+            type === "transitionend" ? { propertyName: "opacity" } : {}
+          )
+        );
+        expect(page.screen.pendingFrame).toBeDefined();
+        page.frame(248);
+        await batchesRun();
+        expect(target()?.textContent).toBe("Later paragraph");
+      });
+    } finally {
+      intersection.restore();
+      restore();
+    }
+  }
+);
+
+test("an image that loads where it lies in a body permits a rescan", async () => {
+  const restore = layOutByTop();
+  const intersection = installIntersectionObserver(onScreen);
+  try {
+    await withNativeInboxOpen(async (page) => {
+      const { body, target } = markdownBody(page.result, page.content, [
+        ["Opening paragraph", -100],
+      ]);
+      const image = document.createElement("img");
+      image.setAttribute("data-top", "1000");
+      body.append(image);
+      page.timings.drawInboxOpenResult(page.press, OPEN_RESULT, () => true, false, "row-1");
+      await batchesRun();
+      for (const at of [216, 232]) {
+        page.frame(at);
+        await batchesRun();
+      }
+      expect(target()?.textContent).toBe("Opening paragraph");
+      expect(page.screen.pendingFrame).toBeUndefined();
+      // Chromium counts a 0 x 0 image as in view, so the observer reports nothing when it loads
+      // and grows where it lies: only its load event tells.
+      image.setAttribute("data-top", "0");
+      image.dispatchEvent(new Event("load"));
+      expect(page.screen.pendingFrame).toBeDefined();
+      page.frame(248);
+      await batchesRun();
+      expect(target()?.tagName).toBe("IMG");
+    });
+  } finally {
+    intersection.restore();
+    restore();
+  }
+});
+
+test("a body that completes after its press and before its watch arms takes its completion renewal", async () => {
+  const restore = layOutByTop();
+  try {
+    await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
+      const { renewals, target } = markdownBody(result, content, [["Opening paragraph", 0]]);
+      await batchesRun();
+      const first = target() as HTMLElement;
+      expect(first.textContent).toBe("Opening paragraph");
+      expect(renewals()).toBe(1);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
+      for (const at of [216, 232]) {
+        frame(at);
+        await batchesRun();
+      }
+      expect(renewals()).toBe(1);
+      to(250);
+      screen.emit([elementPaint(first, 240)]);
+      expect(screen.mark.mock.calls).toEqual([
+        [
+          "dispatch.inbox.open",
+          {
+            duration_ms: 140,
+            element_timing: "supported",
+            estimate_ms: 132,
+            press_to_mark_ms: 150,
+            render_source: "element",
+          },
+        ],
+      ]);
+    });
+  } finally {
+    restore();
+  }
+});
+
+/** The open of a one-paragraph body, completed at its renewed paragraph's paint; then a live
+ *  refresh draws the body again as its next completed paint generation, with no open waiting. */
+async function refreshedAfterMark({
+  timings,
+  press,
+  result,
+  content,
+  screen,
+  to,
+}: Parameters<Parameters<typeof withNativeInboxOpen>[0]>[0]) {
+  const { body, target } = markdownBody(result, content, [["Opening paragraph", 0]]);
+  timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
+  await batchesRun();
+  const first = target() as HTMLElement;
+  to(250);
+  screen.emit([elementPaint(first, 240)]);
+  expect(screen.mark).toHaveBeenCalledTimes(1);
+  let refreshed = 0;
+  const finished: (HTMLElement | undefined)[] = [];
+  renewInboxOpenContent({
+    current: () => true,
+    done: (fresh) => {
+      if (fresh !== first) first.removeAttribute("elementtiming");
+      finished.push(fresh);
+    },
+    identifier: "inbox-open:row-1:body:paint:2:text:0",
+    portalHosts: [],
+    renewed: () => {
+      refreshed++;
+    },
+    root: body,
+  });
+  await batchesRun();
+  return { body, finished, refreshed: () => refreshed };
+}
+
+test("a body drawn again after its open's mark is not renewed and still ends its deferred drawing", async () => {
+  const restore = layOutByTop();
+  try {
+    await withNativeInboxOpen(async (page) => {
+      const { body, finished, refreshed } = await refreshedAfterMark(page);
+      expect(refreshed()).toBe(0);
+      expect(finished).toEqual([undefined]);
+      expect(body.querySelector("[elementtiming]")).toBeNull();
+    });
+  } finally {
+    restore();
+  }
+});
+
+test("the next press completes natively on a body drawn while no open waited", async () => {
+  const restore = layOutByTop();
+  try {
+    await withNativeInboxOpen(async (page) => {
+      const { body, refreshed } = await refreshedAfterMark(page);
+      const { timings, result, screen, frame, to } = page;
+      to(400);
+      const next = timings.beginNamedPress("dispatch.inbox.open", {
+        isTrusted: true,
+        target: result,
+        timeStamp: 400,
+        type: "click",
+      });
+      if (next?.name !== "dispatch.inbox.open") throw new Error("The next open was not timed");
+      timings.armInboxOpenBound(
+        next,
+        () => true,
+        () => undefined
+      );
+      to(500);
+      timings.drawInboxOpenResult(next, OPEN_RESULT, () => true, false, "row-1");
+      frame(516);
+      await batchesRun();
+      expect(refreshed()).toBe(1);
+      const fresh = body.querySelector<HTMLElement>('[elementtiming$=":paint:2:text:0"]');
+      expect(fresh?.textContent).toBe("Opening paragraph");
+      to(540);
+      screen.emit([elementPaint(fresh as HTMLElement, 530)]);
+      expect(screen.mark).toHaveBeenCalledTimes(2);
+      expect(screen.mark.mock.calls[1]?.[1]).toMatchObject({ render_source: "element" });
+    });
+  } finally {
     restore();
   }
 });

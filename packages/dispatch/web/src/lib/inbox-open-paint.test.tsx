@@ -1,10 +1,18 @@
-import { expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 
 import {
+  claimInboxOpenRenewal,
   type InboxOpenRenewal,
   renewInboxOpenBodies,
   renewInboxOpenContent,
 } from "./inbox-open-paint";
+
+// Each case renews as it would for an Inbox open that is waiting for its paint.
+let releaseRenewal: (() => void) | undefined;
+beforeEach(() => {
+  releaseRenewal = claimInboxOpenRenewal();
+});
+afterEach(() => releaseRenewal?.());
 
 /** The element the batch renews `root`'s text in, once the task that queued it has ended. */
 function renewed(
