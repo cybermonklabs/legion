@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { answer, isJson, routeOf } from "@legion/test-fixtures/contracts";
+import { Ajv2020, type ErrorObject } from "ajv/dist/2020";
 import fc from "fast-check";
 import { callOf, type FakeDispatchOptions, fakeDispatchFetch } from "../fake-dispatch";
 import { answersOf, instance, type Schema } from "../route-answers";
@@ -18,7 +18,9 @@ import { answerFor } from "./answer-for";
  * /api/v1 operation, its parameters filled, which the route table names or does not; a query; a
  * canned answer the operation's declared answer takes or refuses; and now and then a handler.
  * Each answer is compared by its status, its `content-type` and its body bytes. A difference that
- * `ALLOWED` does not allow fails the test, naming the input.
+ * `ALLOWED` does not allow fails the test, naming the input. Whether a difference is allowed rests
+ * on the row's own reading of the document (`verdictOf`), never on the helper the replacement
+ * answers with, so a fault of that helper cannot also excuse the output it changes.
  */
 
 const SEED = 6472;
@@ -96,9 +98,7 @@ function recordedInputs(): Input[] {
       ...Object.keys(table.routes)
         .filter((pathname) => !called.has(pathname))
         .map((pathname) => ({
-          method:
-            METHODS.find((method) => routeOf(DOCUMENT.paths, method, pathname) !== undefined) ??
-            "GET",
+          method: METHODS.find((method) => templateOf(method, pathname) !== undefined) ?? "GET",
           path: pathname,
         })),
       { method: "GET", path: UNNAMED },
@@ -288,19 +288,152 @@ function generatedInputs(): Input[] {
   });
 }
 
-/** What the row reads of an input before either copy answers it. A call the route table answers
- * has its `route`: the status the row says its operation declares, whether that status declares
- * content, the canned answer, and either the media type the shared `answer` holds the canned
- * answer to there, none where the status declares no content, or, where the document does not
- * declare the canned answer there, why not, as `answer` words it. A handler's call and a call to a
- * pathname no route names have none. */
+/** Whether `part`, a segment of a document's template, is a parameter, such as `{key}`. */
+const isParameter = (part: string) => part.startsWith("{") && part.endsWith("}");
+
+/** Of two templates one pathname matches, the one with a literal segment where the other has a
+ * parameter, at the first segment where they differ in that. */
+function literalFirst(one: string, other: string): string {
+  const theirs = other.split("/");
+  for (const [index, part] of one.split("/").entries()) {
+    const parameter = isParameter(part);
+    if (parameter !== isParameter(theirs[index] ?? "")) return parameter ? other : one;
+  }
+  throw new Error(`the document declares ${one} and ${other}, which no call tells apart`);
+}
+
+/** The template of the document that a call of `method` to `pathname` is on: of the templates
+ * that declare the method and match the pathname segment by segment (a literal segment only
+ * itself, a parameter any segment that is not empty), the `literalFirst` one. */
+function templateOf(method: string, pathname: string): string | undefined {
+  const segments = pathname.split("/");
+  let chosen: string | undefined;
+  for (const [template, operations] of Object.entries(DOCUMENT.paths)) {
+    const parts = template.split("/");
+    const matches =
+      method.toLowerCase() in operations &&
+      parts.length === segments.length &&
+      parts.every((part, index) =>
+        isParameter(part) ? segments[index] !== "" : part === segments[index]
+      );
+    if (matches) chosen = chosen === undefined ? template : literalFirst(chosen, template);
+  }
+  return chosen;
+}
+
+function isJson(mediaType: string): boolean {
+  const type = (mediaType.split(";", 1)[0] ?? "").trim();
+  return type === "application/json" || type.endsWith("+json");
+}
+
+function isDate(value: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (match === null) return false;
+  const [year, month, day] = match.slice(1).map(Number) as [number, number, number];
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  return days !== undefined && day >= 1 && day <= days;
+}
+
+/** RFC 3339's date-time, whose `T` a reader may also take as `t` or a space. */
+const DATE_TIME = /^(.{10})[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:[Zz]|[+-](\d{2}):(\d{2}))$/;
+
+function isDateTime(value: string): boolean {
+  const match = DATE_TIME.exec(value);
+  if (match === null) return false;
+  const [, date = "", hour, minute, second, offsetHour = "0", offsetMinute = "0"] = match;
+  return (
+    isDate(date) &&
+    Number(hour) <= 23 &&
+    Number(minute) <= 59 &&
+    Number(second) <= 60 &&
+    Number(offsetHour) <= 23 &&
+    Number(offsetMinute) <= 59
+  );
+}
+
+/** The formats the document's answers name: `date-time`, checked as JSON Schema 2020-12 checks
+ * it, and OpenAPI's number and encoding formats, which take any value, as the readers' checks
+ * take them (docs/contracts.md). Ajv holds no check of a format it is not given. */
+const FORMATS = {
+  base64: true,
+  "date-time": isDateTime,
+  double: true,
+  float: true,
+  int32: true,
+  int64: true,
+} as const;
+
+/** Where the row's Ajv holds the document, so each `$ref` of a schema resolves within it. */
+const DOCUMENT_ID = "urn:sameoutput:dispatch-api-v1";
+
+const AJV = new Ajv2020({
+  allErrors: true,
+  strict: false,
+  // Ajv takes every value of a format it holds no check of, and only warns: the row fails instead.
+  logger: {
+    log: console.log,
+    warn: (...message: unknown[]) => {
+      throw new Error(message.join(" "));
+    },
+    error: console.error,
+  },
+});
+for (const [name, check] of Object.entries(FORMATS)) AJV.addFormat(name, check);
+AJV.addSchema({ ...DOCUMENT, $id: DOCUMENT_ID });
+
+/** The reference the row's Ajv reads the document's schema at `tokens` by; each token escapes `~`
+ * and `/` as a JSON pointer's does (RFC 6901). */
+function schemaAt(tokens: readonly string[]): string {
+  const escaped = tokens.map((token) => token.replaceAll("~", "~0").replaceAll("/", "~1"));
+  return `${DOCUMENT_ID}#/${escaped.join("/")}`;
+}
+
+/** What the replacement's failure holds where it names a member `error` finds at fault: the
+ * member's place, where it is below the answer's top, and, quoted as Ajv quotes it, the name of a
+ * member that a closed object does not declare or that a required one lacks. */
+function membersNamed(error: ErrorObject): string[] {
+  const named = error.params.missingProperty ?? error.params.additionalProperty;
+  return [
+    ...(error.instancePath === "" ? [] : [error.instancePath]),
+    ...(typeof named === "string" ? [`'${named}'`] : []),
+  ];
+}
+
+/** Nothing where `declared`, the answer of `mediaType` at `at` in the document, takes `canned`;
+ * else each member the replacement's failure must name. A JSON type takes the JSON value the
+ * canned answer is, and any other type only a text; each holds it to the schema the type
+ * declares, if it declares one. */
+function faultsOf(
+  at: readonly string[],
+  declared: unknown,
+  mediaType: string,
+  canned: unknown
+): string[] | undefined {
+  if (!isJson(mediaType) && typeof canned !== "string") return [];
+  const declaresSchema = typeof declared === "object" && declared !== null && "schema" in declared;
+  if (!declaresSchema) return undefined;
+  const validate = AJV.getSchema(schemaAt([...at, "schema"]));
+  if (validate === undefined) throw new Error(`the document holds no schema at ${at.join(" ")}`);
+  return validate(canned) ? undefined : (validate.errors ?? []).flatMap(membersNamed);
+}
+
+/** What the row reads of an input before either copy answers it, from the document alone and
+ * never through the helper the replacement answers with. A call the route table answers has its
+ * `route`: the call, the status the row says its operation declares, whether that status declares
+ * content, the canned answer, and either the first of the status's media types, in sorted order,
+ * that takes the canned answer, none where the status declares no content, or `refused`, where
+ * the document does not take it: each member the replacement's failure must name, none where the
+ * fault is the whole answer or the call's operation. A handler's call and a call to a pathname no
+ * route names have none. */
 interface Verdict {
   readonly route?: {
+    readonly call: string;
     readonly status: number;
     readonly content: boolean;
     readonly canned: unknown;
     readonly mediaType?: string;
-    readonly refused?: string;
+    readonly refused?: readonly string[];
   };
 }
 
@@ -309,18 +442,27 @@ function verdictOf(input: Input): Verdict {
   const pathname = new URL(input.path, BASE).pathname;
   const canned = input.routes[pathname];
   if (canned === undefined) return {};
-  const template = routeOf(DOCUMENT.paths, input.method, pathname);
-  const status = template === undefined ? 200 : declaredStatus(input.method, template);
-  const content = template !== undefined && mediaTypes(input.method, template, status).length > 0;
-  try {
-    const mediaType = answer(DOCUMENT, input.method, pathname, status, canned);
-    return {
-      route: { status, content, canned, ...(mediaType === undefined ? {} : { mediaType }) },
-    };
-  } catch (error) {
-    const refused = error instanceof Error ? error.message : String(error);
-    return { route: { status, content, canned, refused } };
+  const call = `${input.method} ${pathname}`;
+  const template = templateOf(input.method, pathname);
+  if (template === undefined) {
+    return { route: { call, status: 200, content: false, canned, refused: [] } };
   }
+  const operation = input.method.toLowerCase();
+  const status = declaredStatus(input.method, template);
+  const response = DOCUMENT.paths[template]?.[operation]?.responses?.[String(status)];
+  const types = Object.keys(response?.content ?? {}).sort();
+  const route = { call, status, content: types.length > 0, canned };
+  if (response === undefined) return { route: { ...route, refused: [] } };
+  if (types.length === 0) return { route: canned === null ? route : { ...route, refused: [] } };
+  if (canned === null) return { route: { ...route, refused: [] } };
+  const refused: string[] = [];
+  for (const mediaType of types) {
+    const at = ["paths", template, operation, "responses", String(status), "content", mediaType];
+    const faults = faultsOf(at, response.content?.[mediaType], mediaType, canned);
+    if (faults === undefined) return { route: { ...route, mediaType } };
+    refused.push(...faults);
+  }
+  return { route: { ...route, refused } };
 }
 
 /** An answer as the row compares it: its status, its `content-type` and its body bytes (base64);
@@ -381,7 +523,8 @@ const ALLOWED: readonly AllowedDifference[] = [
       route?.refused !== undefined &&
       answered(old)?.status === 200 &&
       "failed" in now &&
-      now.failed.includes(route.refused),
+      now.failed.includes(route.call) &&
+      (route.refused.length === 0 || route.refused.some((member) => now.failed.includes(member))),
   },
   {
     names: NAMES,
