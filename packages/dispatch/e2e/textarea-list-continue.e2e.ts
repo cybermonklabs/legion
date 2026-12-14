@@ -482,9 +482,19 @@ for (const box of ["agent live composer", "issue page composer"] as const) {
   });
 }
 
+/** `item` as the document stores it where the box writes an empty task, `- [ ] `, which GFM reads
+ *  as an item whose words are `[ ]`: the document stores the editor's empty task as an empty
+ *  plain item, `- ` (R7's first difference). */
+const asStoredEmptyTask = ([words, parent, depth, box]: GfmItem): GfmItem => [
+  words === "[ ]" ? "" : words,
+  parent === "[ ]" ? "" : parent,
+  depth,
+  box,
+];
+
 for (const { after, before, keys, paragraph, quote } of [
   {
-    after: "- \n- [ ] words",
+    after: "- [ ] \n- [ ]\n  words",
     before: "- [ ]\n  words",
     keys: [],
     paragraph: "words",
@@ -500,11 +510,12 @@ for (const { after, before, keys, paragraph, quote } of [
 ] as const) {
   // SLOW(>=2s): Opens a real spec and a real comment, presses Enter at the same place in each one
   // and compares their items. On a blank marker line whose item still holds content below it,
-  // the newline key splits the item as the editor's Enter does: the line keeps an empty item, and
-  // the new item takes the task's box and the content. An empty task cannot be written in
-  // Markdown, and the editor writes the empty item it makes as a plain item, so the box's text is
-  // compared with the Markdown the document stores, as GFM reads both: each item's words, parent,
-  // depth and box. The box keeps the focus, and one undo takes back the key.
+  // the newline key splits the item as the editor's Enter does: a new empty item goes above, and
+  // the item keeps its box and its content. Where the item is a task, the box writes that empty
+  // item as an unchecked empty task, which GFM reads as the words `[ ]`, and the document stores
+  // the editor's as a plain empty item (R7's first difference), so the box's text is compared with
+  // the Markdown the document stores with that one difference taken out: each item's words,
+  // parent, depth and box. The box keeps the focus, and one undo takes back the key.
   test(`comment: Enter on a blank marker line splits an item that holds more as the editor does: ${JSON.stringify(before)}`, async ({
     page,
   }) => {
@@ -542,7 +553,7 @@ for (const { after, before, keys, paragraph, quote } of [
     await caret(field, before.indexOf("\n"));
     await field.press("Enter");
     await expect(field).toHaveValue(after);
-    expect(gfmItems(after)).toEqual(editorItems);
+    expect(gfmItems(after).map(asStoredEmptyTask)).toEqual(editorItems);
     await expect(field).toBeFocused();
     // The caret ends where the editor's stands, at the start of the new item's words: on its
     // marker line, after its box where it has one, or at that line's end where it holds none.
