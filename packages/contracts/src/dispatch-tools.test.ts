@@ -438,25 +438,47 @@ describe("dispatchToolSpecs", () => {
     expectNotAProjectKey(schema, [{ project: "infra" }, { project: "" }]);
   });
 
-  test("dispatch_project_update takes a project key and on or off, and nothing else", () => {
+  test("dispatch_project_update takes a project key and exactly one setting, with null clearing the repository", () => {
     const schema = schemaFor("dispatch_project_update");
 
     for (const proven_sessions of ["on", "off"]) {
-      expect(schema.safeParse({ project: "CORE", proven_sessions }).success, proven_sessions).toBe(
-        true
-      );
+      const parsed = schema.parse({ project: "CORE", proven_sessions });
+      expect(parsed).toEqual({ project: "CORE", proven_sessions });
+      expect(parsed).not.toHaveProperty("default_repository");
     }
-    expect(schema.safeParse({ project: "CORE" }).success).toBe(false);
+    for (const default_repository of ["acme/infra", null]) {
+      expect(schema.parse({ project: "CORE", default_repository })).toEqual({
+        project: "CORE",
+        default_repository,
+      });
+    }
+    for (const args of [
+      { project: "CORE" },
+      { project: "CORE", default_repository: undefined },
+      { project: "CORE", proven_sessions: "on", default_repository: "acme/infra" },
+      { project: "CORE", proven_sessions: "off", default_repository: null },
+    ]) {
+      const refused = schema.safeParse(args);
+      expect(refused.success).toBe(false);
+      expect(refused.error?.issues).toHaveLength(1);
+      expect(refused.error?.issues[0]?.message).toContain("exactly one");
+      expect(refused.error?.issues[0]?.message).toContain("proven_sessions");
+      expect(refused.error?.issues[0]?.message).toContain("default_repository");
+    }
     expect(schema.safeParse({ project: "CORE", proven_sessions: true }).success).toBe(false);
     expect(schema.safeParse({ project: "CORE", proven_sessions: "yes" }).success).toBe(false);
+    expect(schema.safeParse({ project: "CORE", proven_sessions: null }).success).toBe(false);
+    expect(schema.safeParse({ project: "CORE", default_repository: true }).success).toBe(false);
     expect(schema.safeParse({ project: "CORE", proven_sessions: "on", name: "Core" }).success).toBe(
       false
     );
-    // An empty key would send `PUT /api/v1/projects//proven-sessions`, so it is refused like any
-    // other.
     expectNotAProjectKey(schema, [
       { project: "core", proven_sessions: "on" },
       { project: "", proven_sessions: "off" },
+      { project: "core", default_repository: "acme/infra" },
+      { project: "", default_repository: null },
+      { project: "core" },
+      { project: "core", proven_sessions: "on", default_repository: null },
     ]);
   });
 

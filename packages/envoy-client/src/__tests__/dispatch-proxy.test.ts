@@ -2524,6 +2524,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   settleNode: "settle",
   convertPremortem: "premortem-convert",
   createProject: "project",
+  putProjectDefaultRepository: "project-update",
   turnOnProvenSessions: "project-update",
   turnOffProvenSessions: "project-update",
   related: "related",

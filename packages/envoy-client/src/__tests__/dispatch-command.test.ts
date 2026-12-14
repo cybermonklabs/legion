@@ -194,18 +194,27 @@ describe("the dispatch command surface", () => {
     });
   });
 
-  test("dispatch project-update takes the project and on or off as one flag each", () => {
+  test("dispatch project-update derives proven-session and nullable repository flags", () => {
     expect(commandName("dispatch_project_update")).toBe("project-update");
     expect(commandFlags("dispatch_project_update")).toEqual(
-      expect.arrayContaining(["--project", "--proven-sessions"])
+      expect.arrayContaining([
+        "--project",
+        "--proven-sessions",
+        "--default-repository",
+        "--default-repository-file",
+        "--clear-default-repository",
+      ])
     );
-    for (const setting of ["on", "off"]) {
-      expect(
-        parseCommand(["project-update", "--project", "CORE", "--proven-sessions", setting], noFiles)
-      ).toEqual({
+    for (const [flags, setting] of [
+      [["--proven-sessions", "on"], { proven_sessions: "on" }],
+      [["--proven-sessions", "off"], { proven_sessions: "off" }],
+      [["--default-repository", "acme/infra"], { default_repository: "acme/infra" }],
+      [["--clear-default-repository"], { default_repository: null }],
+    ] as const) {
+      expect(parseCommand(["project-update", "--project", "CORE", ...flags], noFiles)).toEqual({
         kind: "call",
         tool: "dispatch_project_update",
-        args: { project: "CORE", proven_sessions: setting },
+        args: { project: "CORE", ...setting },
         dryRun: false,
       });
     }

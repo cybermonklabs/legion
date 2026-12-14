@@ -95,6 +95,8 @@ import type {
   PremortemReport,
   Priorities,
   Project,
+  ProjectDefaultRepository,
+  ProjectDefaultRepositoryInput,
   ProjectPlans,
   RecordCheckResultInput,
   RelatedCheckInput,
@@ -2659,6 +2661,17 @@ export class DispatchClient {
   /** `GET /api/v1/projects`: every project, ordered by key. */
   async listProjects(): Promise<Project[]> {
     return this.#json("GET", ["api", "v1", "projects"]);
+  }
+
+  /** `PUT /api/v1/projects/{key}/default-repository`: set the project's default repository, or
+   *  clear it with a null `repo`. It answers the project and the repository Dispatch stored, null
+   *  for none. The write belongs to the deployment, so a token scoped to one project is 403
+   *  PROJECT_SCOPE_DEPLOYMENT, its own project included. */
+  async putProjectDefaultRepository(
+    project: string,
+    input: ProjectDefaultRepositoryInput
+  ): Promise<WithWriteRecipients<ProjectDefaultRepository>> {
+    return this.#json("PUT", ["api", "v1", "projects", project, "default-repository"], input);
   }
 
   /** `PUT /api/v1/projects/{key}/proven-sessions`: turn the project's proven-sessions setting on.

@@ -1,8 +1,9 @@
-import type { ArchitectureSource, CreatedProject, Project } from "@legion/contracts";
+import type { ArchitectureSource, CreatedProject } from "@legion/contracts";
 import {
   type CommandContext,
   type DispatchToolResult,
   defined,
+  optionalNullableString,
   optionalString,
   stringArg,
 } from "./context";
@@ -94,30 +95,38 @@ export async function projectsCommand(context: CommandContext): Promise<Dispatch
   };
 }
 
-/** `dispatch project-update`: turn a project's proven-sessions setting on or off. */
+/** `dispatch project-update`: set or clear a project's default repository, or turn its
+ *  proven-sessions setting on or off. The contract's validation lets exactly one through. */
 export async function projectUpdateCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor } = context;
   const key = stringArg(args, "project");
-  let project: Project;
+  const repo = optionalNullableString(args, "default_repository");
   try {
-    project =
+    if (repo !== undefined) {
+      const answer = await client.putProjectDefaultRepository(key, { repo, actor });
+      return withWriteRecipients(
+        {
+          text: `Project ${answer.project}: default repository ${answer.repo ?? "none"}.`,
+          details: { project: answer.project, default_repository: answer.repo },
+        },
+        answer
+      );
+    }
+    const project =
       stringArg(args, "proven_sessions") === "on"
         ? await client.turnOnProvenSessions(key, { actor })
         : await client.turnOffProvenSessions(key);
+    const setting = project.proven_sessions ? "on" : "off";
+    return withWriteRecipients(
+      {
+        text: `Project ${project.key} (${project.name}): proven sessions ${setting}.`,
+        details: { project: project.key, proven_sessions: project.proven_sessions },
+      },
+      project
+    );
   } catch (error) {
-    // OAUTH_SCOPE_REQUIRED (an off without the person scope) and PROJECT_SCOPE (a token scoped
-    // to one project, for a project that does not exist or a private project that it does not
-    // name) ask for different things, and the description names both by code.
     throw refusalWithCode(error);
   }
-  const setting = project.proven_sessions ? "on" : "off";
-  return withWriteRecipients(
-    {
-      text: `Project ${project.key} (${project.name}): proven sessions ${setting}.`,
-      details: { project: project.key, proven_sessions: project.proven_sessions },
-    },
-    project
-  );
 }
 
 /** `dispatch architecture-sync`: import one project's architecture model from its sources. */

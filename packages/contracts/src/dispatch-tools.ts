@@ -1246,6 +1246,26 @@ const projectKeyValidation: NonNullable<DispatchToolSpec["validation"]> = {
   message: `project is not a project key: ${PROJECT_KEY_RULE}`,
 };
 
+const PROJECT_UPDATE_SETTING_RULE =
+  "Name exactly one setting: proven_sessions (--proven-sessions on|off) or default_repository " +
+  "(--default-repository owner/name or --clear-default-repository).";
+
+const projectUpdateValidation: NonNullable<DispatchToolSpec["validation"]> = {
+  check: (value) => {
+    const { proven_sessions, default_repository } = value as {
+      readonly proven_sessions?: unknown;
+      readonly default_repository?: unknown;
+    };
+    return (
+      projectKeyValidation.check(value) &&
+      (proven_sessions !== undefined) !== (default_repository !== undefined)
+    );
+  },
+  message: `${projectKeyValidation.message}; ${PROJECT_UPDATE_SETTING_RULE}`,
+  refusal: (value) =>
+    projectKeyValidation.check(value) ? PROJECT_UPDATE_SETTING_RULE : projectKeyValidation.message,
+};
+
 /** A GitHub repository as `owner/name`, as the three source commands send it in a request path:
  *  `dispatch architecture-sync --repo` in
  *  `/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync`,
@@ -3788,9 +3808,18 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_project_update",
-    example: { project: "CORE", proven_sessions: "on" },
+    example: { project: "CORE", default_repository: "acme/infra" },
     description:
-      "Turn a project's proven-sessions setting on or off. With it on, a role-holder publication " +
+      "Change exactly one setting of a project: default_repository or proven_sessions. " +
+      "default_repository is the repository, as owner/name, that an issue resolves to when " +
+      "neither the issue nor an issue above it names one. A string sets it, and null clears it. " +
+      "It sends PUT /api/v1/projects/{key}/default-repository with repo as that string or null. " +
+      "A deployment credential or a signed-in person may make this write. A credential scoped to " +
+      "one project gets 403 PROJECT_SCOPE_DEPLOYMENT, also for its own project. Dispatch refuses " +
+      "a repository it cannot store with 400 INVALID_PROJECT, and an unknown project with 404 " +
+      "PROJECT_NOT_FOUND. The answer names the project and the repository Dispatch stored, or " +
+      "none. proven_sessions turns the project's proven-sessions setting on or off. With it on, a " +
+      "role-holder publication " +
       "passes only on a credential that " +
       "proves legion-daemon:<project>, or legion-daemon:<P> of another project's daemon on a " +
       "broker token that names P. A result recorded on an issue of the project then stores the " +
@@ -3806,14 +3835,22 @@ export const dispatchToolSpecs = [
       "tokens. Turned on before that, it stops every role-holder publication on the shared " +
       "token, and stores every result recorded on the shared token " +
       "with no role, until a person turns it off. The answer names the " +
-      "project and the setting as Dispatch stored it.",
+      "project and the setting as Dispatch stored it. Name exactly one setting per call.",
     arguments: (z) => ({
       project: z.string().describe("Project key whose setting to change, such as CORE."),
       proven_sessions: z
         .enum(["on", "off"])
-        .describe("on turns the setting on; off turns it off and needs the person scope."),
+        .describe("on turns the setting on. off turns it off and needs the person scope.")
+        .optional(),
+      default_repository: z
+        .string()
+        .nullable()
+        .optional()
+        .describe(
+          "The project's default repository as owner/name, or null to clear it. A deployment credential or a signed-in person may set it. A credential scoped to one project gets 403 PROJECT_SCOPE_DEPLOYMENT. Name this or proven_sessions, not both."
+        ),
     }),
-    validation: projectKeyValidation,
+    validation: projectUpdateValidation,
     strict: true,
   },
   {

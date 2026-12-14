@@ -2589,6 +2589,33 @@ and example. `dispatch-command.ts` derives one command and its flags from each s
 adds aliases or descriptions of its own. No spec defines `dispatch proxy` or `dispatch login`,
 which `dispatch-command.ts` lists in `COMMANDS_OUTSIDE_THE_SPECS`: `dispatch-proxy-command.ts`
 holds the proxy's parser and help, and `dispatch-login-command.ts` holds the login's help.
+
+`dispatch project-update` changes exactly one setting of the project named by `--project`:
+
+```sh
+dispatch project-update --project CORE --default-repository acme/infra
+dispatch project-update --project CORE --clear-default-repository
+dispatch project-update --project CORE --proven-sessions on
+```
+
+`--default-repository owner/name` sets the repository an issue resolves to when neither the issue
+nor an issue above it names one.
+`--clear-default-repository` clears that default.
+Both send `PUT /api/v1/projects/{key}/default-repository` with `{repo: string|null, actor}`, where
+`actor` is the calling session.
+The result prints the project and the stored repository Dispatch answers, or `none` after a clear.
+Dispatch canonicalizes repository names and refuses an invalid one with `400 INVALID_PROJECT`;
+an unknown project is `404 PROJECT_NOT_FOUND`.
+A deployment credential or a signed-in person may set or clear the default.
+A project-scoped credential is still refused with `403 PROJECT_SCOPE_DEPLOYMENT`, even for its
+own project; the command grants no additional authority.
+The command prints the server's refusal code and message and exits 1.
+`--proven-sessions on|off` keeps its existing permissions: turning it on needs a credential that
+may write the project's issues, and turning it off needs the person scope.
+A call with no setting, or with both settings (a clear included), is refused before any write
+with exit 2, naming the choices.
+The shared validation applies to normal calls, `--dry-run` and native tool calls.
+
 `dispatch issue-update` reads the issue first and sends `PATCH /api/v1/issues/{key}` as the
 session actor: `status` (a Legion lifecycle status), `title`, `labels` (`--label`, replacing the
 set), `labels_add` (`--labels-add`, repeated, adding to the labels the issue holds inside

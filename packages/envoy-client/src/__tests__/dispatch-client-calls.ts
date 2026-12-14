@@ -76,6 +76,8 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   credentialPending: (client) => client.credentialPending(),
   createProject: (client) => client.createProject({ key: "DSP", name: "Dispatch" } as never),
   listProjects: (client) => client.listProjects(),
+  putProjectDefaultRepository: (client) =>
+    client.putProjectDefaultRepository("DSP", { repo: "acme/infra", actor }),
   turnOnProvenSessions: (client) => client.turnOnProvenSessions("DSP", { actor }),
   turnOffProvenSessions: (client) => client.turnOffProvenSessions("DSP"),
   listArchitectureSources: (client) => client.listArchitectureSources("DSP"),

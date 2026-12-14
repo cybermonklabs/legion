@@ -144,6 +144,11 @@ export const WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v1/projects", commands: ["project"] },
   {
     method: "PUT",
+    pattern: "/api/v1/projects/{key}/default-repository",
+    commands: ["project-update"],
+  },
+  {
+    method: "PUT",
     pattern: "/api/v1/projects/{key}/proven-sessions",
     commands: ["project-update"],
   },

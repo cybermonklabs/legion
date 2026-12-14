@@ -472,6 +472,10 @@ function answerFor(
     if (rest === "artifacts") return response([]);
     if (rest === "plans") return response(plansBody());
     if (rest === "proven-sessions") return response(projectBody(method === "PUT"));
+    if (rest === "default-repository" && method === "PUT") {
+      const sent = typeof body === "string" ? (JSON.parse(body) as { repo?: unknown }) : {};
+      return response({ project: "CORE", repo: sent.repo === null ? null : "acme/infra" });
+    }
   }
   throw new Error(`unexpected request: ${route}`);
 }
@@ -594,6 +598,8 @@ const writeCommands = [
 const writeVariants = [
   { tool: "dispatch_claim", args: { issue: ISSUE, release: true } },
   { tool: "dispatch_project_update", args: { project: "CORE", proven_sessions: "off" } },
+  { tool: "dispatch_project_update", args: { project: "CORE", proven_sessions: "on" } },
+  { tool: "dispatch_project_update", args: { project: "CORE", default_repository: null } },
   { tool: "dispatch_architecture_sync", args: { project: "CORE" } },
   {
     tool: "dispatch_architecture_source",
@@ -773,6 +779,21 @@ const commentRef = `dispatch://${ISSUE}/comment/${UUID}`;
  * Each is written whole, so the call that makes a problem is readable beside the problem it makes.
  */
 const refusals: readonly RefusalCase[] = [
+  {
+    tool: "dispatch_project_update",
+    call: "no setting",
+    args: { project: "CORE" },
+  },
+  {
+    tool: "dispatch_project_update",
+    call: "repository beside proven sessions",
+    args: { project: "CORE", default_repository: "acme/infra", proven_sessions: "on" },
+  },
+  {
+    tool: "dispatch_project_update",
+    call: "clear repository beside proven sessions",
+    args: { project: "CORE", default_repository: null, proven_sessions: "off" },
+  },
   {
     tool: "dispatch_ask",
     call: "artifact with no anchor",

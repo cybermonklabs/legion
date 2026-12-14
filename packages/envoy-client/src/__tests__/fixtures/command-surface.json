@@ -2483,15 +2483,64 @@
     },
     {
       "tool": "dispatch_project_update",
-      "call": "valid",
+      "call": "refusal: clear repository beside proven sessions",
       "args": {
+        "default_repository": null,
+        "project": "CORE",
+        "proven_sessions": "off"
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch project-update was not called: 1 problem",
+        "- Name exactly one setting: proven_sessions (--proven-sessions on|off) or default_repository (--default-repository owner/name or --clear-default-repository).",
+        "- Allowed flags: --project, --project-file, --proven-sessions, --proven-sessions-file, --default-repository, --default-repository-file, --clear-default-repository, --help, --dry-run",
+        "- Example: dispatch project-update --project CORE --default-repository acme/infra"
+      ]
+    },
+    {
+      "tool": "dispatch_project_update",
+      "call": "refusal: no setting",
+      "args": {
+        "project": "CORE"
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch project-update was not called: 1 problem",
+        "- Name exactly one setting: proven_sessions (--proven-sessions on|off) or default_repository (--default-repository owner/name or --clear-default-repository).",
+        "- Allowed flags: --project, --project-file, --proven-sessions, --proven-sessions-file, --default-repository, --default-repository-file, --clear-default-repository, --help, --dry-run",
+        "- Example: dispatch project-update --project CORE --default-repository acme/infra"
+      ]
+    },
+    {
+      "tool": "dispatch_project_update",
+      "call": "refusal: repository beside proven sessions",
+      "args": {
+        "default_repository": "acme/infra",
         "project": "CORE",
         "proven_sessions": "on"
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch project-update was not called: 1 problem",
+        "- Name exactly one setting: proven_sessions (--proven-sessions on|off) or default_repository (--default-repository owner/name or --clear-default-repository).",
+        "- Allowed flags: --project, --project-file, --proven-sessions, --proven-sessions-file, --default-repository, --default-repository-file, --clear-default-repository, --help, --dry-run",
+        "- Example: dispatch project-update --project CORE --default-repository acme/infra"
+      ]
+    },
+    {
+      "tool": "dispatch_project_update",
+      "call": "valid",
+      "args": {
+        "default_repository": "acme/infra",
+        "project": "CORE"
       },
       "requests": [
         {
           "method": "PUT",
-          "path": "/api/v1/projects/CORE/proven-sessions",
+          "path": "/api/v1/projects/CORE/default-repository",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2508,13 +2557,14 @@
                 "machine": "test-machine",
                 "session_title": "Record the command surface"
               }
-            }
+            },
+            "repo": "acme/infra"
           }
         }
       ],
       "outcome": "result",
       "text": [
-        "Project CORE (Core): proven sessions on."
+        "Project CORE: default repository acme/infra."
       ]
     },
     {
