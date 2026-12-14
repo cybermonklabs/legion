@@ -821,16 +821,23 @@ func TestTheOutboxPublishesEachEventOnceAcrossBothProcesses(t *testing.T) {
 		}
 		return fmt.Sprintf("%d publisher connections, %d still open", publishers, open), publishers >= 2 && open == 0
 	})
-	const marker = "test.outbox-producers-stopped"
-	data, err := json.Marshal(contracts.Envelope{DedupeKey: contracts.RoleForwardDedupePrefix + marker, SourceEventID: marker})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := conn.Publish(contracts.LegacyAgentSubject(outboxRoleHolder), data); err != nil {
-		t.Fatalf("publish the marker after both outboxes stopped: %v", err)
+	// Each subscription delivers on a goroutine of its own, so the holder's subject and the role's
+	// topic each get a marker, and each is read up to its own.
+	const marker, laneMarker = "test.outbox-producers-stopped", "test.outbox-producers-stopped-lane"
+	for subject, id := range map[string]string{
+		contracts.LegacyAgentSubject(outboxRoleHolder): marker,
+		contracts.RoleTopicPrefix + outboxRoleLane:     laneMarker,
+	} {
+		data, err := json.Marshal(contracts.Envelope{DedupeKey: contracts.RoleForwardDedupePrefix + id, SourceEventID: id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Publish(subject, data); err != nil {
+			t.Fatalf("publish the marker on %s after both outboxes stopped: %v", subject, err)
+		}
 	}
 	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush the marker: %v", err)
+		t.Fatalf("flush the markers: %v", err)
 	}
 	received := collectEnvelopesThrough(t, forwards, marker)
 	perEvent := map[string]int{}
@@ -849,8 +856,8 @@ func TestTheOutboxPublishesEachEventOnceAcrossBothProcesses(t *testing.T) {
 				eventID, count, perEvent)
 		}
 	}
-	if carried := len(lane); carried != 0 {
-		t.Errorf("the role's topic carried %d envelopes, want none: the outbox forwards to the holder itself", carried)
+	if carried := collectEnvelopesThrough(t, lane, laneMarker); len(carried) != 0 {
+		t.Errorf("the role's topic carried %d envelopes, want none: the outbox forwards to the holder itself:\n%v", len(carried), carried)
 	}
 
 	perMessage := map[string]int{}
