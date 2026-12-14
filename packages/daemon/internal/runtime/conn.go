@@ -25,8 +25,10 @@ var ErrPromptRefused = errors.New("runtime: the agent refused the prompt")
 // jj's working-copy lock that outlasted the adoption's budget, a wait for either lock that the
 // shim's end cut off, a lock the shim could not take, a freshness check that could not read the
 // working copy, an update of a stale working copy that failed, and a change that jj commands kept
-// overwriting through each of its runs. AdoptWorkingCopy wraps it for a refusal and for nothing
-// else, and the supervisor reads it as OutcomeAdoptionRefused. It is the far side's own answer
+// overwriting through each of its runs. AdoptWorkingCopy wraps it for a refusal and for an answer
+// the daemon could not act on (shimwire.AdoptWorkingCopyResult.Validate), whose reason is the
+// daemon's check rather than the shim's words, and for nothing else, and the supervisor reads it
+// as OutcomeAdoptionRefused. It is the far side's own answer
 // about this workspace, so it says the worker is live and costs the claim no prompt budget: a
 // relaunch would run the same jj on the same working copy. The task waits for the next send, and
 // each refusal is counted on the pending task, so a claim waiting on a wedged working copy shows

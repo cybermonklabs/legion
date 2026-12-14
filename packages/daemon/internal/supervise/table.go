@@ -2229,7 +2229,9 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 // `worker-stalled` notice to the issue's architect once the task's answered failures reach the
 // prompt-failure limit (answeredFailure, Deps.PromptAnswersReached), not a retirement. The
 // refusal's text is never read to classify it, only carried into the log and the record below,
-// where the shim's words name the command, or the stale lock's path and its age.
+// where the shim's words name the command, or the stale lock's path and its age, or, for an answer
+// the daemon could not act on (shimwire.AdoptWorkingCopyResult.Validate), its check says what was
+// wrong with the answer.
 //
 // A send lost to the transport is not charged and waits for the shim's next hello — which may
 // already have come while the send was out, and then that hello sends it again. So does an

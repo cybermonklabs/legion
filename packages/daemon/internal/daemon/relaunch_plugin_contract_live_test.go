@@ -74,6 +74,10 @@
 //     (rigCalls), and GET /legion/v1/operator/claims?token= for the claim's pluginContract,
 //     generation and session. The first registration of the relaunched generation must be on D: a
 //     later generation on D after a refusal is no pass;
+//   - the stale registration's refusal: on stale-claim/explicit-pair and replaced-pod, the
+//     daemon's own "api: refused a claim request" line for the claim on D-1 (registerRefusals),
+//     since the relaunch the refusal raises can stop the registering process before the daemon's
+//     answer reaches the recorder;
 //   - the pod: its uid on the stand-in (controllerSandboxPodOf) and its launcher starts
 //     (idleRigPods.starts).
 //
