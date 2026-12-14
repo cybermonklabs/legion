@@ -128,7 +128,9 @@ func (c *censusRecords) write(kind string, held bool, attrs ...slog.Attr) {
 	}, attrs...)...)
 }
 
-// tick writes a process record at every interval until stop.
+// tick writes a process record at every interval until stop. The test build may hold it once a
+// record is written, before it waits for the next tick, so it issues no number while held
+// (censusHookProcessTicker).
 func (c *censusRecords) tick(interval time.Duration) {
 	defer close(c.ticked)
 	ticker := time.NewTicker(interval)
@@ -139,6 +141,7 @@ func (c *censusRecords) tick(interval time.Duration) {
 			return
 		case <-ticker.C:
 			c.write(censusRecordProcess, false)
+			c.hooks.reach(censusHookProcessTicker)
 		}
 	}
 }
@@ -147,13 +150,15 @@ func (c *censusRecords) tick(interval time.Duration) {
 // it stops the process-record ticker and waits for its goroutine, so a write in progress has
 // finished, then names the pending producers, whether the HTTP server's Shutdown returned with no
 // error (shutdownErr), and final, true only when Shutdown completed and nothing is pending, the
-// one case in which this record is the process's last.
+// one case in which this record is the process's last. The test build may hold it after the
+// ticker's end, before it reads the count (censusHookStoppingBeforePending).
 func (c *censusRecords) stopping(shutdownErr error) {
 	if c == nil {
 		return
 	}
 	close(c.stop)
 	<-c.ticked
+	c.hooks.reach(censusHookStoppingBeforePending)
 	pending := c.pending.Load()
 	completed := shutdownErr == nil
 	c.write(censusRecordStopping, false, slog.Int64("pending", pending), slog.Bool("shutdown_completed", completed), slog.Bool("final", completed && pending == 0))
@@ -170,6 +175,14 @@ func (c *censusRecords) join() {
 func (c *censusRecords) leave() {
 	if c != nil {
 		c.pending.Add(-1)
+	}
+}
+
+// socketLeft says, in the test build, that the relay socket opened under pairing has left the
+// pending count (censusHookSocketLeft); it holds nothing.
+func (c *censusRecords) socketLeft(pairing uint64) {
+	if c != nil {
+		c.hooks.signal(censusHookSocketLeft, slog.Uint64("pairing", pairing))
 	}
 }
 
@@ -212,13 +225,19 @@ func (c *censusRecords) socketClosed(pairing uint64, sessionID string, code int,
 // registrationRoute is the registration route's handler next behind the record wrapper: the
 // wrapper joins the pending count before any other work, and its deferred function writes one
 // registration record on a return and while a panic unwinds, with no recover and no status of its
-// own. The test build's hold of a request before it enters the wrapper stands outside it.
+// own. The test build's hold of a request before it enters the wrapper stands outside it, and so
+// does its one registration served by next alone (censusHookWithoutWrapper), which a test compares
+// the wrapper with.
 func (c *censusRecords) registrationRoute(next http.Handler) http.Handler {
 	if c == nil {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c.hooks.reach(censusHookBeforeWrapper)
+		if c.hooks.take(censusHookWithoutWrapper) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		c.join()
 		note := &registrationNote{}
 		returned := false
@@ -363,22 +382,34 @@ const (
 	censusHookPanicBeforeStatus censusRecordHook = "registration-panic-before-status"
 	// censusHookPanicAfterCommit panics in a registration after its 200 is written.
 	censusHookPanicAfterCommit censusRecordHook = "registration-panic-after-commit"
+	// censusHookWithoutWrapper serves one registration by the route's handler alone, without the
+	// record wrapper, which then neither joins the pending count nor writes a record.
+	censusHookWithoutWrapper censusRecordHook = "registration-without-wrapper"
 	// censusHookBeforeIssue holds a registration's record before its number is issued.
 	censusHookBeforeIssue censusRecordHook = "registration-before-issue"
 	// censusHookRecordHeld holds a registration's record after its number is issued and before
 	// it is written.
 	censusHookRecordHeld censusRecordHook = "registration-record-held"
+	// censusHookProcessTicker holds the process-record ticker once it has written a process
+	// record, before it waits for its next tick.
+	censusHookProcessTicker censusRecordHook = "process-record-ticker"
 	// censusHookSocketInUpgrade holds a relay socket inside its upgrade, once its connection is
 	// hijacked and before the upgrade answers.
 	censusHookSocketInUpgrade censusRecordHook = "socket-in-upgrade"
 	// censusHookSocketBeforeAttach holds a relay socket after its upgrade and before attach.
 	censusHookSocketBeforeAttach censusRecordHook = "socket-before-attach"
+	// censusHookSocketLeft is no hold and is never armed: each relay socket writes its line, with
+	// the socket's pairing, once its deferred leave of the pending count has run.
+	censusHookSocketLeft censusRecordHook = "socket-left"
+	// censusHookStoppingBeforePending holds the stopping record once the process-record ticker
+	// has ended, before it reads the pending count.
+	censusHookStoppingBeforePending censusRecordHook = "stopping-before-pending"
 	// censusHookExit holds the process's exit after its stopping record.
 	censusHookExit censusRecordHook = "exit"
 )
 
 // censusRecordHookLine is the message of the line a hold writes when it is armed, reached and
-// released, its hook and step in their fields.
+// released, and of the line a signal writes, its hook and step in their fields.
 const censusRecordHookLine = "census record hook"
 
 // censusRecordHooks are the test build's holds: armed holds no reach has caught yet, and holds
@@ -478,6 +509,15 @@ func (h *censusRecordHooks) reach(hook censusRecordHook) {
 	h.logger.Info(censusRecordHookLine, slog.String("hook", string(hook)), slog.String("step", "held"))
 	<-released
 	h.logger.Info(censusRecordHookLine, slog.String("hook", string(hook)), slog.String("step", "released"))
+}
+
+// signal writes the line of hook at step signalled, with attrs after its fields, and holds
+// nothing.
+func (h *censusRecordHooks) signal(hook censusRecordHook, attrs ...slog.Attr) {
+	if h == nil {
+		return
+	}
+	h.logger.Info(censusRecordHookLine, append([]slog.Attr{slog.String("hook", string(hook)), slog.String("step", "signalled")}, attrs...)...)
 }
 
 // upgradeWriter is w for a relay socket's upgrade: where the test build armed
