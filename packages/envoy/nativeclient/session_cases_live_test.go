@@ -725,25 +725,28 @@ func TestLibsVClocksThePresenceIsWrittenAgainOnlyWhenTheHeldClockReachesItsPerio
 
 // libs-v-clocks-go, the catch-up read on controlled clocks: the real service answers the session's
 // first read, and every message it sends for that request, its frames and its answer, is lost on
-// the way back (the proxy holds each). The read's answer wait R (Periods.CatchupAnswer) is armed on
-// the session's clock as the request goes. Once the service has ended that read (readsEnded), the
-// clock moves: to a second short of R, it fires nothing and no second request goes; to R, it
-// fires: the attempt is lost, and the next goes under a new request id from the same durable
-// cursor. With that request held back on its way, libs-v-protocol-go's "an answer that names an
-// ended attempt's request id and arrives after a new attempt": the proxy lets the ended attempt's
-// frames and answer go on, and they change nothing, as "the late answer of the ended attempt
-// changes nothing" says. Each frame is counted as one of an ended request, the answer as one on a
-// reply token the new attempt's send ended, the host is shown nothing, the position stays and no
-// third request goes. Once the new request goes on, the real service answers it, and the host
-// gets each copy once, in order. Catches: an answer wait on the wall clock, which no move of the
-// session's clock ends, a read asked again before R, a retry under the lost attempt's request id,
-// and a session that accepts the ended attempt's late answer as the pending attempt's, which ends
-// the new attempt with the old one's result.
+// the way back (the proxy holds each). The session's clock stands half of R (Periods.CatchupAnswer)
+// ahead of the wall clock, moved on before the start, so a deadline taken from a wall-clock read
+// lands half of R off. The read's answer wait R is armed on the session's clock as the request
+// goes. Once the service has ended that read (readsEnded), the clock moves: to a second short of R,
+// it fires nothing and no second request goes; to R, it fires: the attempt is lost, and the next
+// goes under a new request id from the same durable cursor. With that request held back on its
+// way, libs-v-protocol-go's "an answer that names an ended attempt's request id and arrives after a
+// new attempt": the proxy lets the ended attempt's frames and answer go on, and they change nothing,
+// as "the late answer of the ended attempt changes nothing" says. Each frame is counted as one of an
+// ended request, the answer as one on a reply token the new attempt's send ended, the host is shown
+// nothing, the position stays and no third request goes. Once the new request goes on, the real
+// service answers it, and the host gets each copy once, in order. Catches: an answer wait armed from
+// a wall-clock read or on the wall clock, which no move of the session's clock ends on time, a read
+// asked again before R, a retry under the lost attempt's request id, and a session that accepts the
+// ended attempt's late answer as the pending attempt's, which ends the new attempt with the old
+// one's result.
 func TestLibsVClocksALostCatchupReadIsAskedAgainOnlyOnceTheHeldClockReachesR(t *testing.T) {
 	t.Parallel()
 	r := newLiveRig(t, true)
 	r.position()
 	seqs := []uint64{r.store(1), r.store(2)}
+	r.clock.Advance(sessionPeriods.CatchupAnswer / 2)
 	read := serviceSubject(t, listenerwire.CatchupVerbCatchup, r.ctx)
 	proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())
 	held := proxy.Withhold(read, "")
