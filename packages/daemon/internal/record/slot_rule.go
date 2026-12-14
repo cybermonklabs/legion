@@ -32,7 +32,8 @@ type SlotRule struct {
 	// with a live binding of the effective review approval of its head (Issue.LiveSlotBinding).
 	// The engine writes the binding at that approval under such a rule alone. A parent held
 	// before its retro (HeldForChildren) keeps no slot, and no wait on another issue gives a
-	// slot back in those three phases (blockers.waitsOf).
+	// slot back in those three phases but a parent's in accepting on the open children its sign-off
+	// waits for (blockers.waitsOf).
 	BindsPastReview bool
 	// LinkWaitGivesBack says whether a started issue that waits on an unfinished Dispatch
 	// blocked_by link gives its slot back for the wait (blockers.waitsOf). A started parent that

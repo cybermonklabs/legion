@@ -59,6 +59,11 @@ func TestAChildSetTodoUnderAMergingRootStartsAndTheRootsCloseWaitsForIt(t *testi
 	rig := newWaitRig(t, "")
 	rig.seedRoot(phase.Merging, "retro")
 	seedGate(t, rig.pool, record.DesignGate{Issue: waitRoot, ArtifactID: "spec-208", LatestVersion: 1, ApprovedVersion: new(1)})
+	// The root's run began before its merge, as a run in merging did. Without the row, the child's
+	// first phase writes that start at the clock, and the merge then reads as one made before it.
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		return record.NewStore().MarkRunStarted(t.Context(), tx, waitRoot, waitGeneration, waitRoot, waitMergedAt.Add(-time.Hour), true)
+	})
 
 	applyRefusingNothing(t, rig.pool, testEngine(config.DesignGateRootIssues, nil),
 		intake.DispatchIssue{Key: waitChild, ResolvedRepo: waitRepo, Seq: 3, Type: "issue.updated", Status: "todo", Title: "child", Parent: waitRoot, Rank: "Z"})
@@ -66,9 +71,8 @@ func TestAChildSetTodoUnderAMergingRootStartsAndTheRootsCloseWaitsForIt(t *testi
 	if !lineOffersASlot(t, rig, waitChild) {
 		t.Fatalf("the line offers %s no slot while %s merges, want its first phase offered", waitChild, waitRoot)
 	}
-	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-		return rig.engine.StartFirstPhase(t.Context(), tx, rig.issue(waitChild), nil)
-	})
+	child := rig.issue(waitChild)
+	applyInTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error { return rig.engine.StartFirstPhase(ctx, tx, child, nil) })
 	if got := rig.issue(waitChild); got.Phase != phase.Planning {
 		t.Fatalf("%s after its first phase started = %s, want planning", waitChild, got.Phase)
 	}
