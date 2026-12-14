@@ -448,8 +448,15 @@ test(`placements equal a full read ${BLOCKS}`, async ({ browser, page }) => {
       const before = await page.evaluate(() =>
         (window as unknown as CheckWindow).placementChecks.ids()
       );
-      await other.keyboard.press("Enter");
-      await other.keyboard.insertText(INSERTED);
+      // Another party inserts the block by an edit of the document, which moves no reader's
+      // caret. The other reader's Enter would also take their caret out of the paragraph above:
+      // that caret, held to the paragraph's last word, reflows its last lines when it goes, and a
+      // read that takes the reflow with the insertion rightly reads every block.
+      await editArtifact(
+        issue.primary_artifact_id,
+        { ops: [{ before: "heading:Section 11", markdown: INSERTED, op: "insert" }] },
+        AGENT
+      );
       await expect(editor).toContainText(INSERTED);
       const moved = (report: { blocks: number; marks: Places }) =>
         report.blocks > grown.blocks &&
@@ -527,7 +534,7 @@ async function heldPicture(page: Page, issueKey: string, slug: string) {
  *  the row settles the editor's box. A request the page makes after `release` goes on at once.
  *  `requested` counts the reads held. `drawn` waits until the page has what the release set off:
  *  each held read answered, the answer card of each of `decisions`, and each card's own read of
- *  its ask (`GET /api/v1/asks/<id>`). */
+ *  its ask (`GET /api/v1/asks/<id>`, by the id the card carries in `data-ask-card`). */
 async function heldAsks(page: Page, issueKey: string) {
   const { promise, resolve } = Promise.withResolvers<void>();
   let requested = 0;
@@ -570,14 +577,14 @@ async function heldAsks(page: Page, issueKey: string) {
         .poll(() => answered, { message: "every held read of the asks was answered" })
         .toBe(requested);
       for (const decision of decisions) {
-        await expect(
-          decision.locator("[data-ask-card]"),
-          "the decision's answer card"
-        ).toBeVisible();
+        const card = decision.locator("[data-ask-card]");
+        await expect(card, "the decision's answer card").toBeVisible();
+        const id = await card.getAttribute("data-ask-card");
+        if (id === null) throw new Error("the answer card carries no ask id");
+        await expect
+          .poll(() => askReads.has(`/api/v1/asks/${id}`), { message: `card ${id} read its ask` })
+          .toBe(true);
       }
-      await expect
-        .poll(() => askReads.size, { message: "each card read its ask" })
-        .toBeGreaterThanOrEqual(decisions.length);
     },
   };
 }
@@ -642,7 +649,7 @@ const DOCUMENTS = {
       "## Rest",
       "Local words",
       "Join me",
-      "Heading-to-be words",
+      "##Heading-to-be words",
       "Target words",
     ],
     last: "Target words",
@@ -681,7 +688,7 @@ const DOCUMENTS = {
       "Local words",
       "Join me",
       "Peer anchor words",
-      "Heading-to-be words",
+      "##Heading-to-be words",
       "Target words",
       ...DECISIONS,
       ...Array.from({ length: 30 }, (_, index) => `Filler paragraph ${index + 1}.`),
@@ -867,9 +874,35 @@ for (const { label, viewport } of WIDTHS) {
               await expect(hidden).toBeVisible();
             },
             "a paragraph turns into a heading": async () => {
+              // The paragraph's words begin with ##, and the space goes into the text that holds
+              // them, so the input rule runs inside ProseMirror's read of that change. The caret
+              // stays at the heading's start, on the page and in the editor.
               await placeCaret(page, "before", "Heading-to-be words");
-              await page.keyboard.type("## ");
+              await page.keyboard.type(" ");
               await expect(editor.locator("h2", { hasText: "Heading-to-be words" })).toHaveCount(1);
+              const caret = await editor.evaluate((element) => {
+                const head =
+                  window.__dispatchEditorHandles?.get(element)?.view.state.selection.$head;
+                const page = element.ownerDocument.getSelection();
+                const block = page?.focusNode?.parentElement?.closest("h2");
+                const before = element.ownerDocument.createRange();
+                if (page?.focusNode && block) {
+                  before.setStart(block, 0);
+                  before.setEnd(page.focusNode, page.focusOffset);
+                }
+                return {
+                  editor: head && {
+                    block: head.parent.textContent,
+                    offset: head.parentOffset,
+                    type: head.parent.type.name,
+                  },
+                  page: block ? { block: block.textContent, before: before.toString() } : null,
+                };
+              });
+              expect(caret, "the caret is not at the heading's start").toEqual({
+                editor: { block: "Heading-to-be words", offset: 0, type: "heading" },
+                page: { block: "Heading-to-be words", before: "" },
+              });
             },
             "a picture loads": async () => {
               loads.release();
@@ -914,6 +947,9 @@ for (const { label, viewport } of WIDTHS) {
                 .poll(asks.requested, { message: "the page asked for the issue's asks" })
                 .toBeGreaterThan(0);
               asks.release();
+              // The cards it lets in draw while the box settles, and the loop waits for them
+              // before the last settle, so this step's checks judge the drawn cards.
+              return () => asks.drawn(decisions);
             },
             "the worker redraws a diagram": async () => {
               const drawn = editor.getByRole("img", {
@@ -946,14 +982,14 @@ for (const { label, viewport } of WIDTHS) {
                 ROW_FACE
               );
             },
-          } satisfies Record<string, () => Promise<void>>;
+          } satisfies Record<string, () => Promise<void | (() => Promise<void>)>>;
           type Step = keyof typeof every;
           // Each event runs where its document holds what it acts on.
           const holds: Record<Step, boolean> = {
             "an edit of its own joins two paragraphs": has("Join me"),
             "a fold closes": has("## Folded"),
             "the fold opens": has("## Folded"),
-            "a paragraph turns into a heading": has("Heading-to-be words"),
+            "a paragraph turns into a heading": has("##Heading-to-be words"),
             "a picture loads": pictured,
             "an agent's edit inserts a block with a picture": has("Peer anchor words"),
             "the inserted block's picture loads": has("Peer anchor words"),
@@ -997,14 +1033,11 @@ for (const { label, viewport } of WIDTHS) {
           for (const [index, name] of order.entries()) {
             const before = (await readNow()).fresh;
             const rootBefore = await height();
-            await every[name]();
+            const drawn = await every[name]();
             await reportsSettled(page);
             await height();
-            // The asks step judges the cards it let in, which draw while the box settles.
-            if (name === "each decision's ask arrives after the page's reports went quiet") {
-              if (asks === undefined) throw new Error("the document holds no decision");
-              await asks.drawn(decisions);
-            }
+            // A step whose result draws while the box settles hands back its wait for it.
+            await drawn?.();
             await reportsSettled(page);
             const { fresh: after, places, root: rootAfter } = await readNow();
             const differ = differences(places, after);

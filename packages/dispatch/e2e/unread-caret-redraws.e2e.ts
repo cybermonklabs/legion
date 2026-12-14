@@ -18,6 +18,7 @@ import {
   holdSelectionReads,
   keepDocumentView,
   paragraph,
+  readCarets,
 } from "./unread-caret";
 
 const FIRST_LINE = "abcdef = 1";
@@ -380,6 +381,7 @@ test("a click into a decision enters it when a mark's glow ends before the brows
   const decision = editor.locator('[data-dispatch-ask-block="first"]');
   await expect(decision.locator("[data-ask-card]"), "the decision's answer card").toBeVisible();
   await placeCaret(page, "after", "Below the decision");
+  await keepDocumentView(page);
   await page.mouse.move(0, 0);
 
   const comment = await createComment(issue.key, {
@@ -397,7 +399,19 @@ test("a click into a decision enters it when a mark's glow ends before the brows
   await expect(glow, "nothing repainted the mark in its 2 seconds").toHaveClass(/proof-mark-new/);
 
   await holdSelectionReads(page);
-  await decision.getByText("First question?").click();
+  const question = decision.getByText("First question?");
+  await question.click();
+  // The click stands where this row is about: no repaint came after it, and ProseMirror has not
+  // read its caret.
+  const clicked = await readCarets(question);
+  await expect(glow, "a repaint came between the click and the hover").toHaveClass(
+    /proof-mark-new/
+  );
+  expect(clicked.browser, "the browser's caret is not in the question").not.toBeNull();
+  expect(
+    clicked.proseMirror < 0 || clicked.proseMirror > "First question?".length,
+    `ProseMirror read the click before the repaint: ${JSON.stringify(clicked)}`
+  ).toBe(true);
   // The pointer moves on over another block, and the outline controls follow it in a transaction
   // that sets no selection. Its repaint drops the glow before the browser reports the click.
   await editor.getByText("Below the decision").hover();
