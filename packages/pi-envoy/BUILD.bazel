@@ -176,10 +176,11 @@ bun_script_test(
 # natsd, fixturebuckets and listener binaries, which each target inherits from the run, they and
 # the role takeover smoke below use those and build none of them.
 
-# Job test-arm64: the stall test of pi-envoy, the test script on extensions/envoy.test.ts (one test,
-# by name). The `--timeout` after the script's own is the suite's guard: bun takes the last
-# `--timeout` of its command line. envoy.test.ts imports route-answers, so the copy assembles
-# the API document first, as for bun_test (GEN_API).
+# Job test-arm64: the stall test of pi-envoy, the test:main script on extensions/envoy.test.ts (one
+# test, by name): the `test` script is the four lanes', so a target of one file runs the one
+# `bun test` of test:main, which runs no Oh My Pi file. The `--timeout` after the script's own is
+# the suite's guard: bun takes the last `--timeout` of its command line. envoy.test.ts imports
+# route-answers, so the copy assembles the API document first, as for bun_test (GEN_API).
 bun_test(
     name = "bun_test_stall",
     srcs = ["extensions/envoy.test.ts"],
@@ -201,13 +202,15 @@ bun_test(
         "LEGION_E2E_ENVOY_STACK": "1",
     },
     env_inherit = ["LEGION_ENVOY_STACK_BIN"],
+    script = "test:main",
     tags = [
         "no-sandbox",
         "requires-network",
     ],
 )
 
-# Job test-arm64: role topics across a relaunch (the test script on extensions/role-topics.test.ts).
+# Job test-arm64: role topics across a relaunch (the test:main script on
+# extensions/role-topics.test.ts, as bun_test_stall runs envoy.test.ts).
 bun_test(
     name = "bun_test_role_topics",
     srcs = ["extensions/role-topics.test.ts"],
@@ -222,6 +225,7 @@ bun_test(
         "LEGION_E2E_ENVOY_STACK": "1",
     },
     env_inherit = ["LEGION_ENVOY_STACK_BIN"],
+    script = "test:main",
     tags = [
         "no-sandbox",
         "requires-network",
