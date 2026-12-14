@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -62,7 +64,7 @@ func settlingCarryDocuments(t *testing.T, settle time.Duration) (http.Handler, *
 	t.Helper()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		service := docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: settle})
+		service := docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Identity: headerIdentity(database), Settle: settle})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 		documentService = service
 		return service

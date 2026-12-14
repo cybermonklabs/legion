@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -424,7 +426,7 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 		var service *docs.Service
 		var gate *firstReplaceGate
 		handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
-			service = docs.New(docs.Deps{Store: database, Settle: time.Hour})
+			service = docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Settle: time.Hour})
 			testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 			gate = &firstReplaceGate{
 				API: service, firstEntered: make(chan struct{}), releaseFirst: make(chan struct{}), secondEntered: make(chan struct{}),
@@ -485,7 +487,7 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 	t.Run("a unique violation", func(t *testing.T) {
 		var service *docs.Service
 		handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
-			service = docs.New(docs.Deps{Store: database, Settle: time.Hour})
+			service = docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Settle: time.Hour})
 			testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 			return service
 		})
@@ -528,7 +530,7 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 	t.Run("a comment whose event collides", func(t *testing.T) {
 		var service *docs.Service
 		handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
-			service = docs.New(docs.Deps{Store: database, Settle: time.Hour})
+			service = docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Settle: time.Hour})
 			testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 			return service
 		})
@@ -556,7 +558,7 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 	// of their own (store.RunWrite): the event's collision takes the message's row with it.
 	t.Run("a message whose event collides", func(t *testing.T) {
 		handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
-			service := docs.New(docs.Deps{Store: database, Settle: time.Hour})
+			service := docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Settle: time.Hour})
 			testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 			return service
 		})

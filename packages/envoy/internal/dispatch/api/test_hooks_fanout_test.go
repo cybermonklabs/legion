@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
@@ -228,7 +229,7 @@ func secondHookProcess(t *testing.T, database *store.Store) *httptest.Server {
 	t.Helper()
 	second := storetest.SecondProcess(t, database)
 	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: second, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond})
+	documents := docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: second, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	deps, err := NewDeps(DepsInput{
 		Store:            second,

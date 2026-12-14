@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
@@ -57,11 +58,12 @@ func headerIdentity(database *store.Store) identity.HeaderIdentity {
 // directly.
 func testServiceDeps(database *store.Store) Deps {
 	return Deps{
-		Store:    database,
-		Events:   events.NewBroker(),
-		Identity: headerIdentity(database),
-		Origins:  testOrigins,
-		Settle:   20 * time.Millisecond,
+		ProcessID: uuid.NewString(),
+		Store:     database,
+		Events:    events.NewBroker(),
+		Identity:  headerIdentity(database),
+		Origins:   testOrigins,
+		Settle:    20 * time.Millisecond,
 	}
 }
 
@@ -390,7 +392,7 @@ func TestSettlementStampingBlockIDsWritesNoVersion(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
+	service := New(Deps{ProcessID: uuid.NewString(), Store: database, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
@@ -424,7 +426,7 @@ func TestSettlementRepairThatRendersTheSameMarkdownRecordsNoContentChange(t *tes
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "snake_case here")
 	seedUnidentifiedProofDocument(t, database, artifactID, "snake_case here")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
+	service := New(Deps{ProcessID: uuid.NewString(), Store: database, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
@@ -4402,7 +4404,7 @@ func TestSettleStampsPersistedLegacyProofDocument(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
+	service := New(Deps{ProcessID: uuid.NewString(), Store: database, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
@@ -4438,6 +4440,7 @@ func TestSettleCapturesOnlyItsOwnIdentityUpdate(t *testing.T) {
 	}
 	captured := make(chan []byte, 1)
 	service := New(Deps{
+		ProcessID:   uuid.NewString(),
 		Store:       database,
 		Persistence: captureAppendUpdateTxStore{VersionedStore: NewPgVersioned(database), captured: captured},
 		Events:      events.NewBroker(),
@@ -4524,7 +4527,7 @@ func TestSettleStampsLegacyChangeInExactlyOneVersion(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
+	service := New(Deps{ProcessID: uuid.NewString(), Store: database, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
@@ -4559,7 +4562,7 @@ func TestSettleDiscardsIdentityUpdateWhenVersionTransactionFails(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
+	service := New(Deps{ProcessID: uuid.NewString(), Store: database, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
@@ -4640,6 +4643,7 @@ func TestFailedSettlementDoesNotDiscardSuccessorRoomUpdate(t *testing.T) {
 		release:        release,
 	}
 	service := New(Deps{
+		ProcessID:   uuid.NewString(),
 		Store:       database,
 		Persistence: persistence,
 		Events:      events.NewBroker(),
@@ -4703,7 +4707,7 @@ func TestBackfillStampsClosedIssueDocument(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
+	service := New(Deps{ProcessID: uuid.NewString(), Store: database, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
@@ -4736,7 +4740,7 @@ func TestAClosedIssuesDocumentReadsItsBlocksWithoutFailingItsRoom(t *testing.T) 
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
+	service := New(Deps{ProcessID: uuid.NewString(), Store: database, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
@@ -4766,7 +4770,7 @@ func TestBackfillDoesNotBypassClosedIssueForConcurrentApplyOps(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
+	service := New(Deps{ProcessID: uuid.NewString(), Store: database, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
@@ -4824,7 +4828,7 @@ func TestBackfillReportsStoppingDocumentAsSkipped(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
+	service := New(Deps{ProcessID: uuid.NewString(), Store: database, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
@@ -4862,7 +4866,7 @@ func TestBackfillLeavesOutADeletedDocument(t *testing.T) {
 	deleted := createIssueDocument(t, database, 2, "gone")
 	seedUnidentifiedProofDocument(t, database, deleted, "gone")
 	markDocumentDeleted(t, database, "DOC-2", deleted)
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
+	service := New(Deps{ProcessID: uuid.NewString(), Store: database, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
@@ -4942,7 +4946,7 @@ func TestBackfillReportsADocumentDeletedAfterTheListAsSkipped(t *testing.T) {
 			database := storetest.Open(t)
 			artifactID := createDocument(t, database, "before")
 			seedUnidentifiedProofDocument(t, database, artifactID, "before")
-			service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
+			service := New(Deps{ProcessID: uuid.NewString(), Store: database, Events: events.NewBroker(), Settle: time.Hour})
 			testcleanup.Add(t, func() {
 				if err := service.Shutdown(context.Background()); err != nil {
 					t.Errorf("shutdown document service: %v", err)
@@ -4976,7 +4980,8 @@ func TestBackfillReportsDocumentPersistenceFailure(t *testing.T) {
 	artifactID := createDocument(t, database, "before")
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
 	service := New(Deps{
-		Store: database,
+		ProcessID: uuid.NewString(),
+		Store:     database,
 		Persistence: failingBackfillVersionedStore{
 			VersionedStore: NewPgVersioned(database),
 			err:            errors.New("persist identity update"),
@@ -5010,7 +5015,7 @@ func TestSettleWritesArtifactOwnedEventForUnlinkedDocument(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createProjectDocument(t, database, "before")
 	broker := events.NewBroker()
-	service := New(Deps{Store: database, Events: broker, Settle: 20 * time.Millisecond})
+	service := New(Deps{ProcessID: uuid.NewString(), Store: database, Events: broker, Settle: 20 * time.Millisecond})
 	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
@@ -5039,7 +5044,7 @@ func TestUnlinkedDocumentIsAlwaysOpen(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createProjectDocument(t, database, "before")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
+	service := New(Deps{ProcessID: uuid.NewString(), Store: database, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
@@ -5667,7 +5672,7 @@ func TestShutdownDrainsPendingUpdateBeforeSettling(t *testing.T) {
 	if err := service.Shutdown(ctx); err != nil {
 		t.Fatalf("shutdown with pending document update: %v", err)
 	}
-	reloaded := New(Deps{Store: service.store, Events: events.NewBroker(), Settle: time.Hour})
+	reloaded := New(Deps{ProcessID: uuid.NewString(), Store: service.store, Events: events.NewBroker(), Settle: time.Hour})
 	defer reloaded.Shutdown(context.Background())
 	if got, err := reloaded.Text(context.Background(), artifactID); err != nil || got != "after\n" {
 		t.Fatalf("text after shutdown = %q (%v), want after", got, err)
@@ -5762,7 +5767,7 @@ func TestShutdownCompletesCompactionBeforeTestStoreCloses(t *testing.T) {
 		compactionAfterClose: make(chan struct{}, 1),
 	}
 	serviceClock := clocktest.New(time.Now())
-	service := New(Deps{Store: database, Persistence: persistence, Events: events.NewBroker(), Settle: time.Hour, Clock: serviceClock})
+	service := New(Deps{ProcessID: uuid.NewString(), Store: database, Persistence: persistence, Events: events.NewBroker(), Settle: time.Hour, Clock: serviceClock})
 	service.settle = 0
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 
@@ -5839,7 +5844,7 @@ func TestShutdownBoundsAdvisoryLockedAppendAndPreservesUpdate(t *testing.T) {
 		t.Fatalf("release append lock: %v", err)
 	}
 	waitForPersistedUpdates(t, service, artifactID, 2)
-	reloaded := New(Deps{Store: service.store, Events: events.NewBroker(), Settle: time.Hour})
+	reloaded := New(Deps{ProcessID: uuid.NewString(), Store: service.store, Events: events.NewBroker(), Settle: time.Hour})
 	defer reloaded.Shutdown(context.Background())
 	if got, err := reloaded.Text(context.Background(), artifactID); err != nil || got != "after\n" {
 		t.Fatalf("text after delayed shutdown = %q (%v), want after", got, err)
@@ -5856,7 +5861,7 @@ func TestAdversarialSettlementDoesNotMissAppendAfterClassConsume(t *testing.T) {
 		entered:        entered,
 		release:        release,
 	}
-	service := New(Deps{Store: database, Persistence: persistence, Events: events.NewBroker(), Settle: time.Hour})
+	service := New(Deps{ProcessID: uuid.NewString(), Store: database, Persistence: persistence, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() {
 		if persistence.released.CompareAndSwap(false, true) {
 			close(release)
@@ -5951,7 +5956,7 @@ func TestShutdownThatCutsASettlementShortLeavesItToTheNextLoad(t *testing.T) {
 		t.Fatalf("the settlement shutdown cut short indexed %d asks", asks)
 	}
 
-	restarted := New(Deps{Store: service.store, Events: events.NewBroker(), Settle: 10 * time.Millisecond})
+	restarted := New(Deps{ProcessID: uuid.NewString(), Store: service.store, Events: events.NewBroker(), Settle: 10 * time.Millisecond})
 	testcleanup.Add(t, func() {
 		if err := restarted.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown restarted document service: %v", err)
@@ -6034,6 +6039,7 @@ func TestCancelledTextLoadDoesNotQuarantineRoom(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	service := New(Deps{
+		ProcessID:   uuid.NewString(),
 		Store:       database,
 		Persistence: failingVersionedStore{VersionedStore: NewPgVersioned(database), respectContext: true},
 		Events:      events.NewBroker(),

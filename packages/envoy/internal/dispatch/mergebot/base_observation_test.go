@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -132,6 +134,7 @@ func TestOlderReconcilerRefreshesForTheNewestLiveEvaluator(t *testing.T) {
 	registerReplica := func(name string, since time.Time) {
 		t.Helper()
 		registration, err := processes.Register(t.Context(), w.h.Store.Pool, processes.Instance{
+			ID:     uuid.NewString(),
 			Commit: name, SigningKeys: []string{"same-test-fingerprint"}, MergeableReadSince: since,
 		})
 		if err != nil {

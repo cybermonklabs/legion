@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -475,7 +477,7 @@ func TestAskAskedOf(t *testing.T) {
 	t.Run("the ask read and every ask event the census lists carry the field", func(t *testing.T) {
 		var documentService *docs.Service
 		handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-			documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
+			documentService = docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
 			testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 			return documentService
 		})

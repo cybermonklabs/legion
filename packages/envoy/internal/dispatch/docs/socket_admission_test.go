@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -486,6 +487,7 @@ func TestConcurrentSocketOpensStayWithinTheCapsAndAreRefusedWith503(t *testing.T
 		t.Helper()
 		database := storetest.Open(t)
 		service := New(Deps{
+			ProcessID:         uuid.NewString(),
 			Store:             database,
 			Events:            events.NewBroker(),
 			Identity:          headerIdentity(database),

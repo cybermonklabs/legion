@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -30,7 +32,7 @@ import (
 func TestApprovalRequestsSentAtOnceReadTheirApprovalInTheirTransaction(t *testing.T) {
 	t.Parallel()
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documents := docs.New(docs.Deps{Store: database, Settle: time.Hour})
+		documents := docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Settle: time.Hour})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 		return documents
 	})

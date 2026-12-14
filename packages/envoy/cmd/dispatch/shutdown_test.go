@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -122,7 +123,7 @@ func TestDispatchArmsNATSExitBeforeClosingHTTPListener(t *testing.T) {
 			t.Errorf("the listener returned %d when the NATS exit deadline was armed", response.StatusCode)
 		}
 	}
-	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
+	service := docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Events: events.NewBroker()})
 	deadline, err := serveUntilStopped(ctx, stop, server, listener, service, database.Pool,
 		arm, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0))
 	if err != nil || armed.IsZero() || !armed.Equal(deadline) {
@@ -598,7 +599,7 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
-	documentService := docs.New(docs.Deps{Store: database, Events: broker})
+	documentService := docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Events: broker})
 	lifetime, stop := context.WithCancel(context.Background())
 	defer stop()
 	appCtx, err := appContextFor(t, resolveWith(t, nil), routes.AppContextOptions{
@@ -711,7 +712,7 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	database := storetest.Open(t)
 	observer := storetest.SecondProcess(t, database)
 	broker := events.NewBroker()
-	documentService := docs.New(docs.Deps{Store: database, Events: broker})
+	documentService := docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Events: broker})
 	lifetime, stop := context.WithCancel(context.Background())
 	defer stop()
 	appCtx, err := appContextFor(t, resolveWith(t, nil), routes.AppContextOptions{
@@ -807,7 +808,7 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 func TestShutdownGivesUpOnAnOutboxThatNeverStopsByTheExitDeadline(t *testing.T) {
 	// Not parallel: it swaps the process-wide default logger (logtest.SetDefault).
 	database := storetest.Open(t)
-	documentService := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
+	documentService := docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Events: events.NewBroker()})
 	server := httptest.NewServer(http.NotFoundHandler())
 	defer server.Close()
 	var logged logtest.Buffer
@@ -971,7 +972,7 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	documentService := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
+	documentService := docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Events: events.NewBroker()})
 	served := make(chan error, 1)
 	go func() {
 		// As main does: the stop of the intakes, which begins as ctx is cancelled, is what shutdown
@@ -1257,7 +1258,7 @@ func requireShutdownDecidesByTheExitDeadline(t *testing.T) {
 	if _, err := pool.Exec(ctx, "select 1"); err != nil {
 		t.Fatalf("open a shared connection through the relay: %v", err)
 	}
-	documentService := docs.New(docs.Deps{Store: &store.Store{Pool: pool}, Events: events.NewBroker()})
+	documentService := docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: &store.Store{Pool: pool}, Events: events.NewBroker()})
 	relay.freeze()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

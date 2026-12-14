@@ -45,7 +45,7 @@ func TestGitHubAPIBaseRefusesAValueThatIsNoHTTPURL(t *testing.T) {
 				t.Errorf("the boot refusal %q holds part of the token", err)
 			}
 			var out bytes.Buffer
-			code := redeliverWebhooks(t.Context(), []string{"--since", "1h"}, envGetter(map[string]string{
+			code := redeliverWebhooks(t.Context(), newProcessIdentity(), []string{"--since", "1h"}, envGetter(map[string]string{
 				"DATABASE_URL":             "postgres://dispatch@127.0.0.1:1/nonexistent",
 				"DISPATCH_GITHUB_API_BASE": base,
 			}), &out)

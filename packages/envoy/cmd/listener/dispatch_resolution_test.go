@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -366,11 +367,12 @@ func queueingDispatchMux(
 	// settlement, and a service nobody ended would still be warming that document after the
 	// database pool had closed.
 	documents := docs.New(docs.Deps{
-		Store:    database,
-		Events:   broker,
-		Identity: caller,
-		Origins:  text.NewOrigins("https://dispatch.example"),
-		Settle:   20 * time.Millisecond,
+		ProcessID: uuid.NewString(),
+		Store:     database,
+		Events:    broker,
+		Identity:  caller,
+		Origins:   text.NewOrigins("https://dispatch.example"),
+		Settle:    20 * time.Millisecond,
 	})
 	t.Cleanup(func() {
 		if err := documents.Shutdown(context.Background()); err != nil {

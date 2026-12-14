@@ -41,13 +41,13 @@ const projectOwnerUsage = "project-owner: give a project to another owner with `
 // DISPATCH_PROJECT_OWNER_FALLBACK. It exits 0 once the change commits or when there is nothing to
 // change, 2 for wrong arguments, a key no project holds, or an email that is not a full member's,
 // writing nothing, and 1 when the database cannot be opened or written.
-func giveProject(ctx context.Context, args []string, databaseURL string, stdout, stderr io.Writer) int {
+func giveProject(ctx context.Context, identity processIdentity, args []string, databaseURL string, stdout, stderr io.Writer) int {
 	if len(args) != 2 {
 		fmt.Fprintln(stderr, projectOwnerUsage)
 		return 2
 	}
 	key, owner := args[0], args[1]
-	database, ok := openMigrated(ctx, "project-owner", databaseURL, stderr)
+	database, ok := openMigrated(ctx, identity, "project-owner", databaseURL, stderr)
 	if !ok {
 		return 1
 	}

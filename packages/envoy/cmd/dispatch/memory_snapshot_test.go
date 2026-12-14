@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -82,7 +83,7 @@ func withMemorySeedRouter(database *store.Store, seed func(http.Handler) error) 
 	sessions := store.NewPgSessionStore(database.Pool)
 	identity := requestIdentityFor(boot, signingKey, people, sessions, nil)
 	broker := events.NewBroker()
-	documents, _ := newDocumentService(boot, "", docs.Deps{Store: database, Events: broker, Identity: identity})
+	documents, _ := newDocumentService(boot, "", docs.Deps{ProcessID: uuid.NewString(), Store: database, Events: broker, Identity: identity})
 	lifetime, cancel := context.WithCancel(context.Background())
 	var waitBackground func()
 	defer func() {

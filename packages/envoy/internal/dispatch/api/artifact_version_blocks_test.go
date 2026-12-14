@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -544,7 +546,7 @@ func TestAVersionsBlocksCarryTheOwnerOfATaskBlock(t *testing.T) {
 // (pmdoc.UseManifestForTest). The test's end stops a process the test did not.
 func versionBlocksProcess(t *testing.T, database *store.Store) (http.Handler, func()) {
 	t.Helper()
-	service := docs.New(docs.Deps{Store: database, Origins: testOrigins, Settle: 20 * time.Millisecond})
+	service := docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Origins: testOrigins, Settle: 20 * time.Millisecond})
 	deps, err := NewDeps(DepsInput{
 		Store:       database,
 		Identity:    headerIdentity(database),

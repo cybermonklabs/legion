@@ -306,7 +306,8 @@ func newIAPDocumentRig(t *testing.T, heartbeat time.Duration, clk, judged clock.
 	broker := events.NewBroker()
 	giveUp := clock.DeadlineAt(testwait.GiveUpAt(t))
 	documents := docs.New(docs.Deps{
-		Store: database, Events: broker, Identity: rig.switched, Clock: clocktest.New(time.Now()),
+		ProcessID: uuid.NewString(),
+		Store:     database, Events: broker, Identity: rig.switched, Clock: clocktest.New(time.Now()),
 		PeerWriteDeadline: giveUp, CloseFrameDeadline: giveUp,
 	})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })

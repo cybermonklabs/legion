@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/google/uuid"
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
@@ -55,7 +56,7 @@ func standInEventLog(ctx *AppContext, head int64) {
 func storeRouter(t *testing.T, database *store.Store) http.Handler {
 	t.Helper()
 	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Events: broker})
+	documents := docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Events: broker})
 	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	people := store.NewPgPeopleStore(database.Pool, testSigningKey, nil)
 	ctx, err := BuildAppContext(AppContextOptions{

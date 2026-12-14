@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -131,7 +132,7 @@ func TestADecisionResolvedJustBeforeTheCloseTakesTheIssueLeavesItsCopyResolved(t
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		// An hour, so the only settlements are the ones this test runs: the one the resolution
 		// arms for the copy never fires while the test runs.
-		documents = docs.New(docs.Deps{Store: database, Settle: time.Hour})
+		documents = docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Settle: time.Hour})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 		wrapper.API = documents
 		return wrapper
@@ -196,7 +197,7 @@ func TestADecisionAnsweredJustBeforeTheCloseTakesTheIssueLeavesItsCopyAnswered(t
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		// An hour, so the only settlements are the ones this test runs: the one the answer arms
 		// for the copy never fires while the test runs.
-		documents = docs.New(docs.Deps{Store: database, Settle: time.Hour})
+		documents = docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Settle: time.Hour})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 		wrapper.API = documents
 		return wrapper
@@ -261,7 +262,7 @@ func TestClosingAnIssueLeavesTheSettledAnswerInADecisionsCopy(t *testing.T) {
 	var documents *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		// An hour, so the only settlements are the ones this test runs.
-		documents = docs.New(docs.Deps{Store: database, Settle: time.Hour})
+		documents = docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Settle: time.Hour})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 		return documents
 	})
@@ -411,7 +412,7 @@ func TestClosingAnIssueWaitsForTheSettlementOfItsDocumentInFlight(t *testing.T) 
 	var releaseOnce sync.Once
 	releaseSettlement := func() { releaseOnce.Do(func() { close(release) }) }
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documents = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
+		documents = docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Settle: 20 * time.Millisecond})
 		documents.AfterSettleLockForTest(func(room string) {
 			if target := hold.Load(); target != nil && *target == room && hold.CompareAndSwap(target, nil) {
 				close(held)
@@ -521,7 +522,7 @@ func TestAClientHangingUpOnItsCloseStillLetsTheDocumentsSettle(t *testing.T) {
 	var cancelClose atomic.Pointer[context.CancelFunc]
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		// An hour, so the only settlement is the close's own.
-		documents := docs.New(docs.Deps{Store: database, Settle: time.Hour})
+		documents := docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Settle: time.Hour})
 		documents.AfterSettleLockForTest(func(room string) {
 			if target := cancelOn.Load(); target != nil && *target == room && cancelOn.CompareAndSwap(target, nil) {
 				(*cancelClose.Load())()

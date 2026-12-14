@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -132,7 +133,7 @@ func (r *storeWriterRig) approvalRequest() storeWriter {
 // A settlement runs on the service's own goroutine, so a run's write ends once the block's ask is
 // there, which the settlement's commit puts there.
 func (r *storeWriterRig) askBlockSettle(t *testing.T) storeWriter {
-	settler := docs.New(docs.Deps{Store: r.callStore, Events: r.direct.deps.Events, Origins: testOrigins, Clock: clocktest.New(time.Now())})
+	settler := docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: r.callStore, Events: r.direct.deps.Events, Origins: testOrigins, Clock: clocktest.New(time.Now())})
 	shutDownAtEnd(t, settler)
 	return storeWriter{
 		name: "createAskBlock",

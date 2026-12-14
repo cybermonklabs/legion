@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -342,7 +344,7 @@ func TestARestoredDecidedWordingMovesTheAsksPartRevision(t *testing.T) {
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		// Settling past the run (pastTheRun), so no settlement restores the wording before the
 		// test's own restoration does.
-		documentService = docs.New(docs.Deps{Store: database, Origins: testOrigins, Settle: pastTheRun})
+		documentService = docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Origins: testOrigins, Settle: pastTheRun})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})

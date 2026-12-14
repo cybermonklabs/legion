@@ -47,12 +47,13 @@ const applicationName = "envoy-dispatch delivery-audit"
 // whose value is the text psql would quote into the statement (bind); a variable script reads that
 // variables lacks, or one script never reads, is refused before the database is opened.
 //
-// It holds one connection of its own (store.Connect) and migrates nothing, and it runs every
-// statement in one read-only transaction, so a statement that writes is refused (SQLSTATE 25006)
-// and the error Run returns unwraps to that *pgconn.PgError. A failure to reach the database is
-// named with no password (pgdsn.ConnectError). The results of the statements before one that
-// failed stay written, as psql's do.
-func Run(ctx context.Context, databaseURL, script string, variables map[string]string, out io.Writer) error {
+// It holds one connection of its own (store.Connect), configured with opts, the process identity a
+// command passes among them, and migrates nothing, and it runs every statement in one read-only
+// transaction, so a statement that writes is refused (SQLSTATE 25006) and the error Run returns
+// unwraps to that *pgconn.PgError. A failure to reach the database is named with no password
+// (pgdsn.ConnectError). The results of the statements before one that failed stay written, as
+// psql's do.
+func Run(ctx context.Context, databaseURL, script string, variables map[string]string, out io.Writer, opts ...store.OpenOption) error {
 	statements, err := prepare(script, variables)
 	if err != nil {
 		return err
@@ -60,7 +61,7 @@ func Run(ctx context.Context, databaseURL, script string, variables map[string]s
 	if err := pgdsn.Refusal(store.DSNSetting, databaseURL); err != nil {
 		return err
 	}
-	conn, err := store.Connect(ctx, databaseURL, applicationName)
+	conn, err := store.Connect(ctx, databaseURL, applicationName, opts...)
 	if err != nil {
 		return pgdsn.ConnectError(store.DSNSetting, databaseURL, err)
 	}

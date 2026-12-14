@@ -20,8 +20,9 @@ import (
 // commit-order lock ($1, $2: its classid and objid), and those not idle whose statement names
 // doc_updates; then how many of them are not on Dispatch's room pools (dispatch-room-appends,
 // dispatch-rooms) or its compaction pool (dispatch-compaction), the shared pool's share.
-// The query uses the part of application_name after the last slash as the pool name.
-// A prefix from DATABASE_URL (for example, <name>/dispatch-rooms) does not change the pool.
+// The query uses the part of application_name after the last slash, up to a space before the
+// process's instance, as the pool name. A prefix from DATABASE_URL (for example,
+// <name>/dispatch-rooms) or the instance (dispatch-rooms <instance>) does not change the pool.
 // loadgen's own backends (application_name loadgen-*) are left out.
 const roomConnectionsQuery = `
 with held as (
@@ -33,7 +34,7 @@ with held as (
   select a.pid from pg_stat_activity a
   where a.datname = current_database() and a.state is distinct from 'idle' and a.query ilike '%doc\_updates%')
 select count(*)::int,
-       (count(*) filter (where regexp_replace(coalesce(a.application_name, ''), '^.*/', '') not in ('dispatch-room-appends', 'dispatch-rooms', 'dispatch-compaction')))::int
+       (count(*) filter (where split_part(regexp_replace(coalesce(a.application_name, ''), '^.*/', ''), ' ', 1) not in ('dispatch-room-appends', 'dispatch-rooms', 'dispatch-compaction')))::int
 from held h left join pg_stat_activity a on a.pid = h.pid
 where coalesce(a.application_name, '') not like 'loadgen-%'`
 

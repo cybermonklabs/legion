@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -59,7 +61,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		// Its readers: main builds the form of The Spec from it (api.NewSpecForm) before the boot's
 		// restoration, and each backfill command builds one for the service it writes through
 		// (gatedDocumentService), so a value that is no issue key refuses each of them.
-		documents := docs.New(docs.Deps{Events: events.NewBroker()})
+		documents := docs.New(docs.Deps{ProcessID: uuid.NewString(), Events: events.NewBroker()})
 		t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
 		refused := map[string]string{"DISPATCH_SPEC_ROOTS": "acme-1"}
 		if _, err := api.NewSpecForm(resolveWith(t, refused).SpecRoots, text.Origins{}, documents); err == nil || !strings.Contains(err.Error(), "DISPATCH_SPEC_ROOTS") {
@@ -69,7 +71,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		refused["XDG_CONFIG_HOME"] = t.TempDir()
 		for _, backfill := range []string{"backfill-block-ids", "backfill-anchor-blocks"} {
 			var stdout, stderr bytes.Buffer
-			if code := runSubcommand(context.Background(), []string{backfill}, envGetter(refused), &stdout, &stderr); code != 1 ||
+			if code := runSubcommand(context.Background(), newProcessIdentity(), []string{backfill}, envGetter(refused), &stdout, &stderr); code != 1 ||
 				!strings.Contains(stdout.String(), backfill+": invalid DISPATCH_SPEC_ROOTS") {
 				t.Errorf("%s with DISPATCH_SPEC_ROOTS=acme-1: exit %d, stdout %q, want exit 1 and a refusal naming DISPATCH_SPEC_ROOTS", backfill, code, stdout.String())
 			}

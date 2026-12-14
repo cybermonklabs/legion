@@ -211,6 +211,8 @@ func (state *startupState) serve() {
 		embedderIdentity = embedder.Identity()
 	}
 	registration, err := joinRegistry(ctx, database, processes.Instance{
+		ID:                 state.identity.Instance,
+		Capabilities:       state.identity.Capabilities,
 		Commit:             buildCommit,
 		DashboardBuild:     dashboardBuild.Build,
 		SigningKeys:        signingKey.Fingerprints(),

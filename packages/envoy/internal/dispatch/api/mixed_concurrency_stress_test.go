@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -45,7 +46,7 @@ func pooledDocumentHandlerWith(
 		}
 		database.Pool = store.NewPool(pool)
 		testcleanup.Add(t, pool.Close)
-		service = docs.New(docs.Deps{Store: database, Settle: settle})
+		service = docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Settle: settle})
 		testcleanup.Add(t, func() {
 			shut := make(chan error, 1)
 			go func() { shut <- service.Shutdown(context.Background()) }()

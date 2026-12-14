@@ -4147,9 +4147,10 @@ func TestSyncedEditorWaitsForItsOwnAppend(t *testing.T) {
 	var began atomic.Int64
 	go func() { marked <- pair.markEditor(t.Name(), pair.a, dispatchTestLogin, artifactID, editor, &began) }()
 	// The tab's append is stored on the room-appends pool, whose connections name themselves
-	// dispatch-room-appends in pg_stat_activity (store's roomAppendsApplicationName). Every other
-	// insert into doc_updates - a settlement's, a server write's (docs' append_writes.go and
-	// persistence.go) - runs on another pool, so the name tells the marker's append from them.
+	// dispatch-room-appends in pg_stat_activity (store's roomAppendsApplicationName), followed by a
+	// space and their process's instance. Every other insert into doc_updates - a settlement's, a
+	// server write's (docs' append_writes.go and persistence.go) - runs on another pool, so the name
+	// tells the marker's append from them.
 	testwait.Until(t, "the marker's append to be waiting on the lock", func() (string, bool) {
 		select {
 		case err := <-marked:
@@ -4158,8 +4159,8 @@ func TestSyncedEditorWaitsForItsOwnAppend(t *testing.T) {
 		}
 		var appends, others int
 		if err := pair.database.Pool.QueryRow(context.Background(), `
-			select count(*) filter (where application_name = 'dispatch-room-appends'),
-			       count(*) filter (where application_name <> 'dispatch-room-appends')
+			select count(*) filter (where split_part(application_name, ' ', 1) = 'dispatch-room-appends'),
+			       count(*) filter (where split_part(application_name, ' ', 1) <> 'dispatch-room-appends')
 			from pg_stat_activity
 			where datname = current_database() and `+lockwaittest.Waiting+` and query like '%insert into doc_updates%'
 		`).Scan(&appends, &others); err != nil {

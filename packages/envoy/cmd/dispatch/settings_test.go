@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -89,7 +91,7 @@ func TestSettingsTableNamesEachVariableOnce(t *testing.T) {
 func TestSettingsSubcommandPrintsEveryRow(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
-	if code := runSubcommand(context.Background(), []string{"settings"}, envGetter(nil), &stdout, &stderr); code != 0 {
+	if code := runSubcommand(context.Background(), newProcessIdentity(), []string{"settings"}, envGetter(nil), &stdout, &stderr); code != 0 {
 		t.Fatalf("envoy-dispatch settings: exit %d, stderr %q", code, stderr.String())
 	}
 	var printed struct {
@@ -472,7 +474,7 @@ func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions
 			options.Events = events.NewBroker()
 		}
 		origins := documentDeps(boot, options.ServerURL, docs.Deps{}).Origins
-		documents := docs.New(docs.Deps{Store: options.Store, Events: options.Events, Identity: options.Identity, Origins: origins})
+		documents := docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: options.Store, Events: options.Events, Identity: options.Identity, Origins: origins})
 		t.Cleanup(func() {
 			if err := documents.Shutdown(context.Background()); err != nil {
 				t.Errorf("shut the document service down: %v", err)
@@ -907,7 +909,7 @@ func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 		MaxDocConnections: 16,
 		TestHooksEnabled:  true,
 	}
-	got := documentDeps(boot, "", docs.Deps{})
+	got := documentDeps(boot, "", docs.Deps{ProcessID: uuid.NewString()})
 	for _, field := range []struct {
 		name      string
 		got, want any
@@ -934,7 +936,7 @@ func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 func TestDocumentDepsReadLinksAsTheAPIDoes(t *testing.T) {
 	t.Parallel()
 	boot := bootConfig{ServedOrigins: []string{"https://b.example.test"}, FormerOrigins: []string{"https://old.example.test"}}
-	documents := docs.New(docs.Deps{})
+	documents := docs.New(docs.Deps{ProcessID: uuid.NewString()})
 	t.Cleanup(func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut the document service down: %v", err)
@@ -967,7 +969,7 @@ func documentCapReachesTheService(t *testing.T, name string, capOf func(rooms, c
 	t.Helper()
 	for value, want := range map[string]int{"": 1000, " 25 ": 25} {
 		boot := resolveWith(t, map[string]string{name: value})
-		documents, _ := newDocumentService(boot, "", docs.Deps{})
+		documents, _ := newDocumentService(boot, "", docs.Deps{ProcessID: uuid.NewString()})
 		t.Cleanup(func() {
 			if err := documents.Shutdown(context.Background()); err != nil {
 				t.Errorf("shut the document service down: %v", err)

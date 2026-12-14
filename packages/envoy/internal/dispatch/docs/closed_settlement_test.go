@@ -105,6 +105,7 @@ func newClosedSettlementFixtureTo(t *testing.T, logger *slog.Logger) closedSettl
 		release:        make(chan struct{}),
 	}
 	service := New(Deps{
+		ProcessID:   uuid.NewString(),
 		Store:       database,
 		Persistence: held,
 		Events:      events.NewBroker(),

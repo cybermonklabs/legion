@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -159,7 +161,7 @@ func seedDryRunIssue(t *testing.T, database *store.Store) []string {
 			t.Fatalf("seed the issue: %v", err)
 		}
 	}
-	server := docs.New(docs.Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
+	server := docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Events: events.NewBroker(), Settle: time.Hour})
 	t.Cleanup(func() { _ = server.Shutdown(context.Background()) })
 	const ask = ":::ask{#q-open urgency=\"low\" multiple=\"false\"}\nWhich region goes first?\n\n- East: The quiet one.\n- West: The busy one.\n:::\n"
 	const region = "## Which region goes first\n\n" + ask + "\nWe lean east until someone rules.\n"
@@ -260,7 +262,7 @@ func decisionsStepCommand(t *testing.T, database *store.Store) func(args ...stri
 		t.Helper()
 		var stdout bytes.Buffer
 		var stderr logtest.Buffer
-		code := runSubcommand(context.Background(), args, env, &stdout, &stderr)
+		code := runSubcommand(context.Background(), newProcessIdentity(), args, env, &stdout, &stderr)
 		return code, stdout.String(), stderr.String()
 	}
 }
@@ -272,7 +274,7 @@ func TestBackfillBlockIDsSaysWhenNoDocumentWasOwed(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	var stdout, stderr bytes.Buffer
-	code := runSubcommand(ctx, []string{"backfill-block-ids"},
+	code := runSubcommand(ctx, newProcessIdentity(), []string{"backfill-block-ids"},
 		envGetter(map[string]string{"DATABASE_URL": database.Pool.Config().ConnString()}), &stdout, &stderr)
 	if printed := stdout.String() + stderr.String(); code != 0 || !strings.Contains(printed, "backfill-block-ids: documents=0\n") {
 		t.Errorf("backfill-block-ids over a database with no document exited %d and printed %q; want exit 0 and a documents=0 line", code, printed)

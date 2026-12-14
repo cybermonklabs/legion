@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -104,7 +106,7 @@ func TestTheCompactionQueueFoldsTheOldRowsOfADocumentItsWritesNoted(t *testing.T
 func TestTheCompactionQueueCompactsALoadedDocumentOnlyWhenItIsDue(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour})
+	service := New(Deps{ProcessID: uuid.NewString(), Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	steps := quickCompactionQueue(service, 50*time.Millisecond)
 	loads := map[string]func(t *testing.T, artifactID string){
@@ -238,7 +240,7 @@ func TestDecisionDryRunsLeaveDocumentStorageUnchanged(t *testing.T) {
 
 			start := time.Now()
 			fake := clocktest.New(start)
-			service := New(Deps{Store: issue.database, Events: events.NewBroker(), Origins: testOrigins, Clock: fake, NoCompactionQueue: test.noCompactionQueue})
+			service := New(Deps{ProcessID: uuid.NewString(), Store: issue.database, Events: events.NewBroker(), Origins: testOrigins, Clock: fake, NoCompactionQueue: test.noCompactionQueue})
 			testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 			service.SetFormGate(formKept)
 			steps := recordCompactionSteps(service)
@@ -322,7 +324,7 @@ func TestTheCompactionQueueRetriesACompactionAPruneDropped(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	persist := NewPgVersioned(database)
-	service := New(Deps{Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
+	service := New(Deps{ProcessID: uuid.NewString(), Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	backoff := 50 * time.Millisecond
 	steps := quickCompactionQueue(service, backoff)
@@ -367,7 +369,7 @@ func TestTheCompactionQueueRetriesACompactionAPruneDropped(t *testing.T) {
 func TestTheCompactionQueueRetriesABusyDocumentUntilItsLockIsFree(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
+	service := New(Deps{ProcessID: uuid.NewString(), Store: database, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	backoff := 20 * time.Millisecond
 	steps := quickCompactionQueue(service, backoff)
@@ -404,7 +406,7 @@ func TestTheCompactionQueueRetriesABusyDocumentUntilItsLockIsFree(t *testing.T) 
 func TestTheCompactionQueueComesBackToARetriedDocumentWhenItsYoungRowsComeDue(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
+	service := New(Deps{ProcessID: uuid.NewString(), Store: database, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	steps := quickCompactionQueue(service, 20*time.Millisecond)
 	artifactID := storeAgedRows(t, database, 4, 20*time.Minute)
@@ -456,7 +458,7 @@ func TestTheCompactionQueueKeepsANoteThatComesWhileItsDocumentsStepRuns(t *testi
 	t.Parallel()
 	database := storetest.Open(t)
 	persist := NewPgVersioned(database)
-	service := New(Deps{Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
+	service := New(Deps{ProcessID: uuid.NewString(), Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	steps := quickCompactionQueue(service, 50*time.Millisecond)
 	artifactID := createDocument(t, database, "renoted")
@@ -523,7 +525,7 @@ func TestABurstAfterAQuietCheckBringsTheDocumentsCheckForward(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	persist := NewPgVersioned(database)
-	service := New(Deps{Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
+	service := New(Deps{ProcessID: uuid.NewString(), Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	steps := quickCompactionQueue(service, 50*time.Millisecond)
 	artifactID := createDocument(t, database, "burst")
@@ -620,7 +622,7 @@ func TestShutdownFinishesTheCompactionQueuesCompactionAndStopsItsWorker(t *testi
 	t.Parallel()
 	database := storetest.Open(t)
 	persist := NewPgVersioned(database)
-	service := New(Deps{Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
+	service := New(Deps{ProcessID: uuid.NewString(), Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	steps := quickCompactionQueue(service, 50*time.Millisecond)
 	compacting := storeAgedRows(t, database, 4, 20*time.Minute)
@@ -694,7 +696,7 @@ func TestQuiesceWaitsForTheCompactionQueueAndReopensIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	persist := NewPgVersioned(database)
-	service := New(Deps{Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
+	service := New(Deps{ProcessID: uuid.NewString(), Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	steps := quickCompactionQueue(service, 50*time.Millisecond)
 	compacting := storeAgedRows(t, database, 4, 20*time.Minute)
@@ -764,7 +766,7 @@ func TestShutdownsCompactionLeavesTheYoungRowsAsWritten(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
+	service := New(Deps{ProcessID: uuid.NewString(), Store: database, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	seedServiceText(t, service, artifactID, "First.\n")
 	editLiveTree(t, service, artifactID, appendBlocks(t, "Second.\n"))

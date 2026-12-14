@@ -224,7 +224,7 @@ func runPersonDropRestore(t *testing.T, ctx context.Context, databaseURL string)
 		}
 		return "", false
 	})
-	code := runSubcommand(ctx, []string{"restore-answered-asks", "--project", "PSD"}, env, &out, &errOut)
+	code := runSubcommand(ctx, newProcessIdentity(), []string{"restore-answered-asks", "--project", "PSD"}, env, &out, &errOut)
 	t.Logf("restore-answered-asks --project PSD exited %d and printed:\n%s%s", code, out.String(), errOut.String())
 	if code != 0 {
 		t.Fatalf("restore-answered-asks --project PSD exited %d:\n%s%s", code, out.String(), errOut.String())

@@ -62,7 +62,7 @@ func censusBody(t *testing.T, body any) string {
 func storeCensusOf(t *testing.T, databaseURL, when string) (int, string) {
 	t.Helper()
 	var out, errOut bytes.Buffer
-	code := census(context.Background(), []string{"--store"}, databaseURL, &out, &errOut)
+	code := census(context.Background(), newProcessIdentity(), []string{"--store"}, databaseURL, &out, &errOut)
 	t.Logf("census --store %s exited %d:\n%s%s", when, code, out.String(), errOut.String())
 	return code, out.String()
 }

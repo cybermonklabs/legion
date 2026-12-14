@@ -17,9 +17,12 @@ import (
 
 func prepareStartup() *startupState {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	// One identity for whatever the process runs, the server or a subcommand, made before either
+	// connects, so every connection and the registry carry the same instance.
+	identity := newProcessIdentity()
 	env := processSettings()
 	if len(os.Args) > 1 {
-		os.Exit(runSubcommand(context.Background(), os.Args[1:], env, os.Stdout, os.Stderr))
+		os.Exit(runSubcommand(context.Background(), identity, os.Args[1:], env, os.Stdout, os.Stderr))
 	}
 	boot, err := resolveBootConfig(env)
 	if err != nil {
@@ -92,6 +95,7 @@ func prepareStartup() *startupState {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	return &startupState{
+		identity:    identity,
 		env:         env,
 		boot:        boot,
 		envoyConfig: envoyConfig,

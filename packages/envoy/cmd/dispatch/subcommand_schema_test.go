@@ -36,7 +36,7 @@ func TestTheDocumentSubcommandsInstallTheStoresSchema(t *testing.T) {
 	// Each run starts from the file's schema, which the hook also puts back once the test is over.
 	pmdoctest.UseBlockSchema(t, file)
 	var out bytes.Buffer
-	opened, ok := openMigrated(ctx, "backfill-block-ids", databaseURL, &out)
+	opened, ok := openMigrated(ctx, newProcessIdentity(), "backfill-block-ids", databaseURL, &out)
 	if !ok {
 		t.Fatalf("open the database as a document subcommand does: %s", out.String())
 	}
@@ -69,7 +69,7 @@ func TestBackfillFilesRunsOnAStoreWhoseSchemaThisBuildCannotInstall(t *testing.T
 	pmdoctest.UseBlockSchema(t, decodeSchema(t, pmdoc.SchemaJSON()))
 
 	var refusal bytes.Buffer
-	if opened, ok := openMigrated(ctx, "backfill-block-ids", databaseURL, &refusal); ok {
+	if opened, ok := openMigrated(ctx, newProcessIdentity(), "backfill-block-ids", databaseURL, &refusal); ok {
 		opened.Pool.Close()
 		t.Fatalf("a document subcommand opened a store whose claim type no build renders: this build installs that schema, so the run below proves nothing")
 	}

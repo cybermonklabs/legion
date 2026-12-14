@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
@@ -125,7 +126,7 @@ func TestARoomThatFailsWhileItIsLoadingRecovers(t *testing.T) {
 		room:           artifactID,
 		failed:         make(chan struct{}),
 	}
-	service := New(Deps{Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
+	service := New(Deps{ProcessID: uuid.NewString(), Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() {
 		stop, cancel := context.WithTimeout(context.Background(), recoveryBound)
 		defer cancel()
@@ -180,7 +181,7 @@ func TestAPublishRefusedByAFailedRoomLeavesTheReplacementAlone(t *testing.T) {
 		room:           artifactID,
 		failed:         make(chan struct{}),
 	}
-	service := New(Deps{Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
+	service := New(Deps{ProcessID: uuid.NewString(), Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() {
 		stop, cancel := context.WithTimeout(context.Background(), recoveryBound)
 		defer cancel()
@@ -806,7 +807,7 @@ func TestAWriteWhoseRoomFailsBeforeItsFirstAppendFailsFast(t *testing.T) {
 		entered:        make(chan struct{}),
 		release:        make(chan struct{}),
 	}
-	service := New(Deps{Store: database, Persistence: store, Events: events.NewBroker(), Settle: time.Hour})
+	service := New(Deps{ProcessID: uuid.NewString(), Store: database, Persistence: store, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	seedServiceText(t, service, artifactID, "before")
 	liveTree(t, service, artifactID)

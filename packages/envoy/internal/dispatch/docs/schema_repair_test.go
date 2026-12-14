@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/crdt"
 
@@ -26,10 +27,11 @@ import (
 
 func newSchemaRepairService(database *store.Store) *Service {
 	return New(Deps{
-		Store:   database,
-		Events:  events.NewBroker(),
-		Origins: testOrigins,
-		Settle:  20 * time.Millisecond,
+		ProcessID: uuid.NewString(),
+		Store:     database,
+		Events:    events.NewBroker(),
+		Origins:   testOrigins,
+		Settle:    20 * time.Millisecond,
 	})
 }
 

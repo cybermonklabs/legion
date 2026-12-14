@@ -77,7 +77,7 @@ func TestThePremortemMapFileIsRefusedNamingTheLine(t *testing.T) {
 			t.Fatalf("write the map file: %v", err)
 		}
 		var stdout, stderr bytes.Buffer
-		code := runSubcommand(context.Background(), []string{"premortem-convert", "--issue", "CORE-1",
+		code := runSubcommand(context.Background(), newProcessIdentity(), []string{"premortem-convert", "--issue", "CORE-1",
 			"--artifact", "graph-premortem-md", "--prevented-by", path}, envGetter(map[string]string{}), &stdout, &stderr)
 		if code != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), path+":3: ") ||
 			!graphstoretest.NamesAsAWord(stderr.String(), refused.names...) {
@@ -89,12 +89,12 @@ func TestThePremortemMapFileIsRefusedNamingTheLine(t *testing.T) {
 	// The refusal of a missing flag is its first line, which names the flag; the usage that
 	// follows it names every flag.
 	var stdout, stderr bytes.Buffer
-	if code := runSubcommand(context.Background(), []string{"premortem-convert", "--issue", "CORE-1"},
+	if code := runSubcommand(context.Background(), newProcessIdentity(), []string{"premortem-convert", "--issue", "CORE-1"},
 		envGetter(map[string]string{}), &stdout, &stderr); code != 2 || !graphstoretest.NamesAsAWord(strings.SplitN(stderr.String(), "\n", 2)[0], "--artifact") {
 		t.Errorf("premortem-convert without --artifact exited %d with stderr %q, want 2 naming the flag", code, stderr.String())
 	}
 	stderr.Reset()
-	if code := runSubcommand(context.Background(), []string{"premortem-convert", "-h"},
+	if code := runSubcommand(context.Background(), newProcessIdentity(), []string{"premortem-convert", "-h"},
 		envGetter(map[string]string{}), &stdout, &stderr); code != 0 || !strings.Contains(stderr.String(), "three fields separated by\none tab each") {
 		t.Errorf("premortem-convert -h exited %d with stderr %q, want 0 and the usage giving the map file's format", code, stderr.String())
 	}

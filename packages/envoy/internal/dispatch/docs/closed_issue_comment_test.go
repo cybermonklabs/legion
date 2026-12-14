@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -473,7 +475,8 @@ func closedIssueRoomService(t *testing.T, database *store.Store, artifactID stri
 		release:        make(chan struct{}),
 	}
 	service := New(Deps{
-		Store: database, Persistence: held, Events: events.NewBroker(),
+		ProcessID: uuid.NewString(),
+		Store:     database, Persistence: held, Events: events.NewBroker(),
 		Identity: identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
 		Settle:   time.Hour,
 	})

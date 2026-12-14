@@ -25,7 +25,7 @@ func TestTheProbesMountedAreTheDeclaredRows(t *testing.T) {
 func TestMountedPathsPrintsEveryDeclaredPath(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
-	if code := runSubcommand(t.Context(), []string{"mounted-paths"}, envGetter(nil), &stdout, &stderr); code != 0 {
+	if code := runSubcommand(t.Context(), newProcessIdentity(), []string{"mounted-paths"}, envGetter(nil), &stdout, &stderr); code != 0 {
 		t.Fatalf("envoy-dispatch mounted-paths: exit %d, stderr %q", code, stderr.String())
 	}
 	var output struct {
@@ -78,7 +78,7 @@ func TestMountedPathsPrintsEveryDeclaredPath(t *testing.T) {
 func TestMountedPathsRefusesAnArgument(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
-	code := runSubcommand(t.Context(), []string{"mounted-paths", "extra"}, envGetter(nil), &stdout, &stderr)
+	code := runSubcommand(t.Context(), newProcessIdentity(), []string{"mounted-paths", "extra"}, envGetter(nil), &stdout, &stderr)
 	if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), `"extra"`) {
 		t.Fatalf("envoy-dispatch mounted-paths extra: exit %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
 	}

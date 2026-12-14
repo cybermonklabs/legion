@@ -739,7 +739,7 @@ func TestRedeliverWebhooksRefusesACredentialInTheGitHubAPIBase(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var out bytes.Buffer
-			code := redeliverWebhooks(t.Context(), []string{"--since", "1h"}, envGetter(map[string]string{
+			code := redeliverWebhooks(t.Context(), newProcessIdentity(), []string{"--since", "1h"}, envGetter(map[string]string{
 				"DATABASE_URL":             "postgres://dispatch@127.0.0.1:1/nonexistent",
 				"DISPATCH_GITHUB_API_BASE": base,
 			}), &out)
@@ -1782,9 +1782,9 @@ type slowPostgresDials struct {
 // slowPostgres puts a proxy in front of upstream and returns its address and dial counts. It
 // reads each connection's first message (slowPostgresFirstMessage) and rejects SSLRequest.
 // With delayEveryDial it delays every startup and CancelRequest it forwards by dialDelay.
-// Otherwise it delays only startups naming dispatch-health and forwards the rest at once. Nothing
-// is ever black-holed. The proxy is how a test makes a process pay for a cold dial what a loaded
-// database charges for one.
+// Otherwise it delays only startups naming dispatch-health, alone or followed by a space and the
+// process's instance, and forwards the rest at once. Nothing is ever black-holed. The proxy is how a
+// test makes a process pay for a cold dial what a loaded database charges for one.
 func slowPostgres(t *testing.T, upstream string, dialDelay time.Duration, delayEveryDial bool) (string, *slowPostgresDials) {
 	t.Helper()
 	dials := new(slowPostgresDials)
@@ -1870,7 +1870,7 @@ func slowPostgresFirstMessage(message []byte) postgresFirstAction {
 	}
 	switch startup := startup.(type) {
 	case *pgproto3.StartupMessage:
-		if startup.Parameters["application_name"] == "dispatch-health" {
+		if name := startup.Parameters["application_name"]; name == "dispatch-health" || strings.HasPrefix(name, "dispatch-health ") {
 			return postgresDelay
 		}
 		return postgresForward
@@ -2106,7 +2106,7 @@ func TestWriteAnchorBlockBackfillReport(t *testing.T) {
 func TestRebuildRefsRefusesWithoutServerURL(t *testing.T) {
 	t.Parallel()
 	var output bytes.Buffer
-	if code := rebuildRefs(context.Background(), "postgres://unused", "  ", text.Origins{}, &output); code != 1 {
+	if code := rebuildRefs(context.Background(), newProcessIdentity(), "postgres://unused", "  ", text.Origins{}, &output); code != 1 {
 		t.Fatalf("rebuild-refs without server URL exited %d, want 1", code)
 	}
 	got := output.String()
@@ -2114,7 +2114,7 @@ func TestRebuildRefsRefusesWithoutServerURL(t *testing.T) {
 		t.Fatalf("rebuild-refs refusal = %q, want DISPATCH_SERVER_URL and dispatch.serverUrl, not dispatch.server_url", got)
 	}
 	output.Reset()
-	if code := rebuildRefs(context.Background(), "", "https://dispatch.example", text.NewOrigins("https://dispatch.example"), &output); code != 1 || !strings.Contains(output.String(), "DATABASE_URL is required") {
+	if code := rebuildRefs(context.Background(), newProcessIdentity(), "", "https://dispatch.example", text.NewOrigins("https://dispatch.example"), &output); code != 1 || !strings.Contains(output.String(), "DATABASE_URL is required") {
 		t.Fatalf("rebuild-refs without DATABASE_URL: code=%d output=%q", code, output.String())
 	}
 }
@@ -2127,7 +2127,7 @@ func TestRunSubcommandRefusesAnUnknownSubcommand(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"cenus", "backfill-embeddings"} {
 		var stdout, stderr bytes.Buffer
-		code := runSubcommand(context.Background(), []string{name}, envGetter(nil), &stdout, &stderr)
+		code := runSubcommand(context.Background(), newProcessIdentity(), []string{name}, envGetter(nil), &stdout, &stderr)
 		if code != 2 {
 			t.Fatalf("%s: exit %d, want 2", name, code)
 		}
@@ -2149,21 +2149,21 @@ func TestVersionsSubcommandExitCodes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	var out, errOut bytes.Buffer
-	if code := versions(ctx, "", &out, &errOut); code != 2 || !strings.Contains(errOut.String(), "DATABASE_URL is required") {
+	if code := versions(ctx, newProcessIdentity(), "", &out, &errOut); code != 2 || !strings.Contains(errOut.String(), "DATABASE_URL is required") {
 		t.Errorf("no URL: exit %d, stderr %q", code, errOut.String())
 	}
 	database := storetest.Open(t)
 	url := database.Pool.Config().ConnString()
 	out.Reset()
 	errOut.Reset()
-	if code := versions(ctx, url, &out, &errOut); code != 0 || !strings.HasSuffix(strings.TrimSpace(out.String()), "versions: ok") {
+	if code := versions(ctx, newProcessIdentity(), url, &out, &errOut); code != 0 || !strings.HasSuffix(strings.TrimSpace(out.String()), "versions: ok") {
 		t.Fatalf("control, a migrated database: exit %d, stderr %q, stdout:\n%s", code, errOut.String(), out.String())
 	}
 	if _, err := database.Pool.Exec(ctx, "update schema_migrations set name = '0001_another_branch.up.sql' where version = 1"); err != nil {
 		t.Fatalf("record another file under version 1: %v", err)
 	}
 	out.Reset()
-	if code := versions(ctx, url, &out, &errOut); code != 1 || !strings.Contains(out.String(), "versions: REFUSED version 1 is recorded as 0001_another_branch.up.sql") {
+	if code := versions(ctx, newProcessIdentity(), url, &out, &errOut); code != 1 || !strings.Contains(out.String(), "versions: REFUSED version 1 is recorded as 0001_another_branch.up.sql") {
 		t.Errorf("another file under version 1: exit %d, stdout:\n%s", code, out.String())
 	}
 }
@@ -2618,7 +2618,7 @@ func runBackfillFiles(t *testing.T, database *store.Store, bucket string, args .
 	t.Helper()
 	env := envGetter(map[string]string{"DATABASE_URL": database.Pool.Config().ConnString(), "DISPATCH_FILE_STORE_BUCKET": bucket})
 	var stdout, stderr bytes.Buffer
-	code := runSubcommand(context.Background(), append([]string{"backfill-files"}, args...), env, &stdout, &stderr)
+	code := runSubcommand(context.Background(), newProcessIdentity(), append([]string{"backfill-files"}, args...), env, &stdout, &stderr)
 	return code, stdout.String() + stderr.String()
 }
 
@@ -2631,7 +2631,7 @@ func runBackfillFilesWithS3(database *store.Store, fake *filestest.S3, bucket st
 		return files.NewS3FromConfig(fake.Config(), setting), nil
 	}
 	var out bytes.Buffer
-	code := backfillFiles(context.Background(), args, database.Pool.Config().ConnString(), bucket, openStore, &out)
+	code := backfillFiles(context.Background(), newProcessIdentity(), args, database.Pool.Config().ConnString(), bucket, openStore, &out)
 	return code, out.String()
 }
 
@@ -2641,7 +2641,7 @@ func TestTheBackfillFilesSubcommandPassesItsFlagsOn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	var stdout, stderr bytes.Buffer
-	code := runSubcommand(ctx, []string{"backfill-files", "--verify-only", "--restore"}, envGetter(nil), &stdout, &stderr)
+	code := runSubcommand(ctx, newProcessIdentity(), []string{"backfill-files", "--verify-only", "--restore"}, envGetter(nil), &stdout, &stderr)
 	const want = "backfill-files: --verify-only and --restore cannot both be set\n"
 	if code != 2 || stdout.String() != want {
 		t.Fatalf("backfill-files --verify-only --restore: exit %d, stdout %q, stderr %q; want exit 2 and stdout %q", code, stdout.String(), stderr.String(), want)
@@ -2760,7 +2760,7 @@ func runKeywordVersionsRestore(t *testing.T, database *store.Store) (int, string
 	t.Helper()
 	env := envGetter(map[string]string{"DATABASE_URL": database.Pool.Config().ConnString()})
 	var stdout, stderr bytes.Buffer
-	code := runSubcommand(t.Context(), []string{"keyword-versions-restore"}, env, &stdout, &stderr)
+	code := runSubcommand(t.Context(), newProcessIdentity(), []string{"keyword-versions-restore"}, env, &stdout, &stderr)
 	return code, stdout.String() + stderr.String()
 }
 
@@ -2856,6 +2856,7 @@ func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 		// It is deregistered when the parent test ends, so the later leaves restore beside it too.
 		const commit = "restore0commit"
 		registration, err := processes.Register(t.Context(), database.Pool, processes.Instance{
+			ID:     uuid.NewString(),
 			Commit: commit, SigningKeys: []string{"keyword-versions-restore-test-key"},
 		})
 		if err != nil {

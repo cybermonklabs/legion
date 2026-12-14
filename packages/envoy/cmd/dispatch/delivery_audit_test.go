@@ -21,7 +21,7 @@ func TestDeliveryAuditAnswersHelpAndRefusesBadArguments(t *testing.T) {
 	unreachable := map[string]string{"DATABASE_URL": dsn.String()}
 	run := func(env map[string]string, args ...string) (int, string, string) {
 		var stdout, stderr bytes.Buffer
-		code := runSubcommand(context.Background(), append([]string{"delivery-audit"}, args...), envGetter(env), &stdout, &stderr)
+		code := runSubcommand(context.Background(), newProcessIdentity(), append([]string{"delivery-audit"}, args...), envGetter(env), &stdout, &stderr)
 		return code, stdout.String(), stderr.String()
 	}
 	const (

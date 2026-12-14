@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -66,7 +67,8 @@ func newServedOriginsRig(t *testing.T) *servedOriginsRig {
 	people := headerIdentity(database)
 	served, former := []string{readersServed}, []string{readersFormer}
 	documents := docs.New(docs.Deps{
-		Store: database, Events: broker, Identity: people,
+		ProcessID: uuid.NewString(),
+		Store:     database, Events: broker, Identity: people,
 		Origins: text.ServerOrigins(readersCanonical, served, former),
 		// No settlement runs while a row reads what a write indexed.
 		Settle: time.Hour,

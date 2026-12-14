@@ -86,7 +86,7 @@ func TestRedeliverWebhooksRaisesAnR1RedeliveryBucketToTheReplicaSetting(t *testi
 
 	var stdout logtest.Buffer
 	var stderr bytes.Buffer
-	code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(map[string]string{
+	code := runSubcommand(context.Background(), newProcessIdentity(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(map[string]string{
 		"NATS_URLS":                cluster.URL(),
 		"DATABASE_URL":             database.Pool.Config().ConnString(),
 		"XDG_CONFIG_HOME":          t.TempDir(),

@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -237,7 +239,7 @@ func TestAWriteNamingEachBlockIDOnceIsStoredAsBefore(t *testing.T) {
 				t.Fatal(err)
 			}
 			handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-				documentService := docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
+				documentService := docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
 				testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 				return documentService
 			})

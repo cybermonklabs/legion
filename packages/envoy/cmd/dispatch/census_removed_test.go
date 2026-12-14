@@ -10,7 +10,7 @@ func TestCensusWithoutStoreRefusesBeforeReadingTheDatabase(t *testing.T) {
 	t.Parallel()
 	for _, url := range []string{"", "not a PostgreSQL URL"} {
 		var out, errOut strings.Builder
-		code := census(context.Background(), nil, url, &out, &errOut)
+		code := census(context.Background(), newProcessIdentity(), nil, url, &out, &errOut)
 		if code != 2 || out.Len() != 0 {
 			t.Errorf("census with DATABASE_URL %q = %d, stdout %q; want 2 and no report", url, code, out.String())
 		}

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
 
@@ -133,10 +134,11 @@ func TestVerifyMarkWaitsForTheBrowserUpdate(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "")
 	service := New(Deps{
-		Store:    database,
-		Events:   events.NewBroker(),
-		Settle:   time.Hour,
-		MarkWait: 300 * time.Millisecond,
+		ProcessID: uuid.NewString(),
+		Store:     database,
+		Events:    events.NewBroker(),
+		Settle:    time.Hour,
+		MarkWait:  300 * time.Millisecond,
 	})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	seedServiceText(t, service, artifactID, "The quick brown fox")
@@ -241,10 +243,11 @@ func TestVerifyMarkReadsTheDocumentAgainWhenItsWaitEnds(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "")
 	service := New(Deps{
-		Store:    database,
-		Events:   events.NewBroker(),
-		Settle:   time.Hour,
-		MarkWait: 300 * time.Millisecond,
+		ProcessID: uuid.NewString(),
+		Store:     database,
+		Events:    events.NewBroker(),
+		Settle:    time.Hour,
+		MarkWait:  300 * time.Millisecond,
 	})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	seedServiceText(t, service, artifactID, "The quick brown fox")
@@ -712,6 +715,7 @@ func newUnrecordedMarkService(t *testing.T) (*Service, string, func(age time.Dur
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "")
 	service := New(Deps{
+		ProcessID:         uuid.NewString(),
 		Store:             database,
 		Events:            events.NewBroker(),
 		Settle:            time.Hour,
@@ -931,6 +935,7 @@ func TestSettleKeepsTheAnchoredMarkOfAnAskThatAlsoNamesABlock(t *testing.T) {
 	documentB := createDocument(t, database, "")
 	const ttl = time.Minute
 	service := New(Deps{
+		ProcessID:         uuid.NewString(),
 		Store:             database,
 		Events:            events.NewBroker(),
 		Settle:            time.Hour,

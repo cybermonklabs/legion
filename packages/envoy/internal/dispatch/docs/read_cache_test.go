@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
@@ -366,6 +367,7 @@ func (s *timeoutLoadStore) LoadDocument(ctx context.Context, room string) (Loade
 func newReadCacheService(t *testing.T, database *store.Store, persistence VersionedStore) *Service {
 	t.Helper()
 	service := New(Deps{
+		ProcessID:   uuid.NewString(),
 		Store:       database,
 		Persistence: persistence,
 		Events:      events.NewBroker(),

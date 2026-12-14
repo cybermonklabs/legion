@@ -639,7 +639,10 @@ func TestALargeVersionWritesNoMentionRowAndItsDrainsOnlyTheChangedOnes(t *testin
 	}{
 		{
 			name: "fresh head schema",
-			open: storetest.Open,
+			open: func(t testing.TB) *store.Store {
+				t.Helper()
+				return storetest.Open(t)
+			},
 			sides: []*largeVersionSide{
 				{name: "served by this build alone", stage: func(t *testing.T, database *store.Store) {
 					registerProcess(t, database, "")
