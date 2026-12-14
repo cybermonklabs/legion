@@ -257,7 +257,8 @@ main()
 // readPodChanges runs podChangesScript in pod over the working copy at dir, against commit's tree
 // as `git ls-tree -r -z` wrote it, and answers each tracked file that differs, in the tree's
 // order, or gone where the directory is.
-func readPodChanges(ctx context.Context, pods projectPods, pod, dir, commit string, tree []byte) (changes []fileChange, gone bool, err error) {
+func readPodChanges(ctx context.Context, pods projectPods, pod, dir, commit string, trees [][]byte, index []indexEntry) (changes []fileChange, gone bool, err error) {
+	tree := trees[0]
 	algorithm := "sha1"
 	if len(commit) == 64 {
 		algorithm = "sha256"
@@ -305,9 +306,20 @@ type podClone struct {
 	worktrees map[string]*worktreeRecord
 }
 
-// worktreeRecord is one git worktree of a clone: the HEAD and the gitdir its directory holds.
+// worktreeRecord is one git worktree of a clone: the HEAD and the gitdir its directory holds, and
+// the entries of its index.
 type worktreeRecord struct {
 	head, gitdir string
+	index        []indexEntry
+}
+
+// indexEntry is one entry of a git index: its path, mode, object and stage, and its intent-to-add
+// and skip-worktree flags.
+type indexEntry struct {
+	path, oid                 string
+	mode                      uint32
+	stage                     int
+	intentToAdd, skipWorktree bool
 }
 
 // listingMember is the shape of each file the listing can hold, below the pod's tree root.
@@ -318,6 +330,39 @@ var objectID = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
 // listingFileLimit bounds what the run reads of one file of the listing.
 const listingFileLimit = 64 << 20
+
+// listingLimit bounds the listing of one pod's disk (podListingScript): the files it holds are
+// refs, pointers and a packed-refs, and a project's pods are read eight at a time, so a disk whose
+// listing is larger than this is one no run reads into memory.
+const listingLimit = 256 << 20
+
+// boundedBuffer keeps what a pod wrote up to limit bytes and refuses the write that passes it, so
+// a file a role made large, or a listing with no end, stops that pod's read instead of this
+// process.
+type boundedBuffer struct {
+	limit int
+	held  bytes.Buffer
+}
+
+func (b *boundedBuffer) Write(p []byte) (int, error) {
+	if b.held.Len()+len(p) > b.limit {
+		return 0, fmt.Errorf("the listing passed the %d bytes one pod's disk may list", b.limit)
+	}
+	return b.held.Write(p)
+}
+
+// listPodDisk lists pod's disk with podListingScript and reads the listing.
+func listPodDisk(ctx context.Context, pods projectPods, pod string) (podDisk, error) {
+	listing := &boundedBuffer{limit: listingLimit}
+	if err := pods.exec(ctx, pod, nil, listing, "sh", "-c", podListingScript, "sh", sandbox.TreeRoot); err != nil {
+		return podDisk{}, fmt.Errorf("list its clones and working copies: %w", err)
+	}
+	disk, err := readPodDisk(bytes.NewReader(listing.held.Bytes()))
+	if err != nil {
+		return podDisk{}, fmt.Errorf("read the listing of its disk: %w", err)
+	}
+	return disk, nil
+}
 
 // readPodDisk reads the tar podListingScript wrote.
 func readPodDisk(listing io.Reader) (podDisk, error) {
@@ -426,7 +471,7 @@ func (c *podClone) workingCopies(disk podDisk, issue string) (copies, refused []
 				err: fmt.Errorf("its record names %s, which is no working copy of %s, so the run did not read it", terminalText(record.gitdir), issue)})
 			continue
 		}
-		copied := copySave{repo: c.repo, name: filepath.Base(dir), part: part, head: head, err: err, dir: dir}
+		copied := copySave{repo: c.repo, name: filepath.Base(dir), part: part, head: head, index: record.index, err: err, dir: dir}
 		if err == nil && head == "" {
 			copied.err = errors.New("its HEAD names no commit yet, so the run read none of its files")
 		}

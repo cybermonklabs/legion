@@ -244,7 +244,9 @@ type copySave struct {
 	part string
 	dir  string
 	head string
-	err  error
+	// index is the entries of the git index of the copy's worktree, as the listing read it.
+	index []indexEntry
+	err   error
 	// commits is how many commits under head origin lacks; branch, where they went; pushed, how
 	// the push went there; withheld, why they were not pushed.
 	commits  int
@@ -266,6 +268,8 @@ type copySave struct {
 type fileChange struct {
 	status byte
 	path   string
+	// reason is why a file of status ? could not be compared.
+	reason string
 }
 
 // branchSave is a local branch of a pod's clone whose commits origin lacks and no working copy
@@ -287,14 +291,9 @@ func (r *saveRun) savePod(ctx context.Context, pod projectPod) podSave {
 		result.err = fmt.Errorf("its issue label %q is no issue key", pod.issue)
 		return result
 	}
-	listing := &boundedBuffer{limit: listingLimit}
-	if err := r.pods.exec(ctx, pod.name, nil, listing, "sh", "-c", podListingScript, "sh", sandbox.TreeRoot); err != nil {
-		result.err = fmt.Errorf("list its clones and working copies: %w", err)
-		return result
-	}
-	disk, err := readPodDisk(bytes.NewReader(listing.held.Bytes()))
+	disk, err := listPodDisk(ctx, r.pods, pod.name)
 	if err != nil {
-		result.err = fmt.Errorf("read the listing of its disk: %w", err)
+		result.err = err
 		return result
 	}
 	if len(disk.clones) == 0 {
@@ -395,7 +394,7 @@ func (r *saveRun) readChanges(ctx context.Context, pod projectPod, origin *origi
 		c.changesErr = err
 		return
 	}
-	c.changes, c.gone, c.changesErr = readPodChanges(ctx, r.pods, pod.name, c.dir, against, tree)
+	c.changes, c.gone, c.changesErr = readPodChanges(ctx, r.pods, pod.name, c.dir, against, [][]byte{tree}, c.index)
 }
 
 // unsavedBranches is each local branch of clone whose commits origin lacks and none of held holds.
@@ -729,24 +728,4 @@ func counted(n int, one, many string) string {
 		return "1 " + one
 	}
 	return fmt.Sprintf("%d %s", n, many)
-}
-
-// listingLimit bounds the listing of one pod's disk (podListingScript): the files it holds are
-// refs, pointers and a packed-refs, and a project's pods are read eight at a time, so a disk whose
-// listing is larger than this is one no run reads into memory.
-const listingLimit = 256 << 20
-
-// boundedBuffer keeps what a pod wrote up to limit bytes and refuses the write that passes it, so
-// a file a role made large, or a listing with no end, stops that pod's read instead of this
-// process.
-type boundedBuffer struct {
-	limit int
-	held  bytes.Buffer
-}
-
-func (b *boundedBuffer) Write(p []byte) (int, error) {
-	if b.held.Len()+len(p) > b.limit {
-		return 0, fmt.Errorf("the listing passed the %d bytes one pod's disk may list", b.limit)
-	}
-	return b.held.Write(p)
 }
