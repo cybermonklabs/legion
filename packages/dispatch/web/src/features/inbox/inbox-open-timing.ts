@@ -16,7 +16,9 @@ import {
   agentMessageReadOrder,
   agentMessagesQuery,
   askThreadQuery,
+  issueQuery,
 } from "../../api/queries";
+import type { AskRead } from "../../api/types";
 import {
   armInboxOpenBound,
   beginNamedPress,
@@ -27,6 +29,8 @@ import {
 } from "../../lib/browser-timings";
 import { TIMING_MARK } from "../../lib/timing-contract";
 import { commentQuery, messageQuery } from "../refs/reference-target";
+import { isDecisionAsk } from "./ask-decision";
+import { decisionReadinessQuery } from "./decision-readiness";
 import type { InboxListRow } from "./list-row";
 
 export interface InboxOpenTiming {
@@ -236,10 +240,22 @@ export const inboxMessageQuery = (
     queryFn: () => read((press) => api.getMessage(issueKey, threadId, press)),
   });
 
-const inboxAskQuery = (threadId: string, read: InboxOpenReader = untimedRead) =>
+const inboxAskQuery = (
+  threadId: string,
+  read: InboxOpenReader = untimedRead,
+  answered?: (answer: AskRead) => void
+) =>
   queryOptions({
     ...askThreadQuery(threadId),
-    queryFn: () => read((press) => api.getAsk(threadId, press)),
+    queryFn: () => {
+      const reading = read((press) => api.getAsk(threadId, press));
+      return answered === undefined
+        ? reading
+        : reading.then((answer) => {
+            answered(answer);
+            return answer;
+          });
+    },
   });
 
 export const inboxAgentQuery = (sessionId: string, read: InboxOpenReader = untimedRead) =>
@@ -267,6 +283,17 @@ export function startPressRead<T, TKey extends QueryKey>(
     .build(client, options)
     .fetch(options)
     .catch(() => {});
+}
+
+/** Sends the reads a decision block's column draws its early form from (`DocumentPane`) - its
+ *  issue's and its block's readiness, under that column's own keys - as soon as the ask's own read
+ *  answers which they are, rather than once the column has drawn the ask and mounted. The column
+ *  then joins them, and keeps the queries and their errors. */
+function startDecisionDocumentReads(client: QueryClient, answer: AskRead, threadId: string): void {
+  const { ask } = answer;
+  if (ask.id !== threadId || !isDecisionAsk(ask)) return;
+  if (ask.issue_key !== null) startPressRead(client, issueQuery(ask.issue_key));
+  startPressRead(client, decisionReadinessQuery(ask.block_artifact.id, ask.block_id));
 }
 
 /** Starts only the pressed thread's own cold read; its body keeps the query and its errors. */
@@ -308,7 +335,15 @@ export function startInboxRowRead(
       }
     );
   } else if (thread.kind === "ask") {
-    start(DISPATCH_TIMING_GET_ROUTES.ask, (read) => inboxAskQuery(thread.thread_id, read));
+    // A decision block's ask opens its document's column, whose reads need the ask's block: they
+    // go out from the ask's answer, while the open is still the reader's.
+    start(DISPATCH_TIMING_GET_ROUTES.ask, (read) =>
+      inboxAskQuery(thread.thread_id, read, (answer) => {
+        if (open === undefined || open.isCurrent()) {
+          startDecisionDocumentReads(client, answer, thread.thread_id);
+        }
+      })
+    );
   } else if (thread.kind === "message") {
     const issueKey = thread.issue?.key;
     if (issueKey !== undefined) {

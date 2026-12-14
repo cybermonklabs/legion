@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
 import {
   DISPATCH_TIMING_HEADER,
   DISPATCH_TIMING_ID_HEADER,
@@ -9,6 +9,7 @@ import userEvent from "@testing-library/user-event";
 
 import { inABrowser } from "../../__tests__/app-query-client";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { holdNotifications } from "../../__tests__/commits";
 import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { elementPaint, elementTimingObserver, spyOnRum } from "../../__tests__/first-screen-timing";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
@@ -16,7 +17,7 @@ import { statesOf } from "../../__tests__/registry-states";
 import { ApiError, api, createApiClient } from "../../api/client";
 import { agentMessageReadOrder } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
-import type { Artifact, Comment, InboxRow, Message, MyReplyRow } from "../../api/types";
+import type { Artifact, AskRead, Comment, InboxRow, Message, MyReplyRow } from "../../api/types";
 import type { ElementPaint } from "../../lib/browser-timing-draws";
 import * as timings from "../../lib/browser-timings";
 import * as paint from "../../lib/inbox-open-paint";
@@ -469,6 +470,113 @@ test("repeated presses and a return to a still-out read keep only the original r
   } finally {
     unmount();
     queryClient.clear();
+  }
+});
+
+const decisionRoot = "pressed-decision";
+const decisionRow = replyRow(decisionRoot, {
+  ask_type: "decision",
+  issue: { key: "CORE-7", title: "Ship it" },
+  kind: "ask",
+  ref: `/issues/CORE-7/asks/${decisionRoot}`,
+});
+
+/** The decision block's Reply row served beside two others, its ask's read held until `answer`,
+ *  and each read of its document counted: its issue's, its block's readiness and the document
+ *  itself, the last two held out. */
+function serveDecision() {
+  serve(decisionRow);
+  const ask = Promise.withResolvers<AskRead>();
+  const reads = {
+    artifact: spyOn(api, "getArtifact").mockImplementation(() => new Promise(() => {})),
+    ask: spyOn(api, "getAsk").mockImplementation(() => ask.promise),
+    readiness: spyOn(api, "blockReadiness").mockImplementation(() => new Promise(() => {})),
+  };
+  restores.push(...Object.values(reads).map((mock) => () => mock.mockRestore()));
+  const issues = api.getIssue as Mock<typeof api.getIssue>;
+  return {
+    answer: () =>
+      act(async () => {
+        ask.resolve(
+          askRead(
+            answeredAsk({
+              block_artifact: { id: "artifact-7", primary: true, slug: "spec" },
+              block_id: "ship_it",
+              id: decisionRoot,
+              issue_key: "CORE-7",
+              options: [],
+            })
+          )
+        );
+        await ask.promise;
+      }),
+    issueReads: () => issues.mock.calls.filter(([key]) => key === "CORE-7").length,
+    reads,
+  };
+}
+
+test("a pressed decision block's Reply row sends its document's issue and readiness reads as its ask answers, before the column draws the ask, and the column reads each once", async () => {
+  restores.push(movableReadingPaneWidth(1440).restore);
+  const decision = serveDecision();
+  timedVisit();
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+  });
+  const { unmount } = renderInbox("/?item=reply:not-opened", { client, main: true });
+  try {
+    const id = `reply:${decisionRoot}`;
+    await waitFor(() => expect(rowIds()).toContain(id));
+    press(shortRow(id));
+    await waitFor(() => expect(selectedIds()).toEqual([id]));
+    expect(decision.issueReads()).toBe(0);
+    expect(decision.reads.readiness).not.toHaveBeenCalled();
+    // No observer hears the ask's answer while TanStack holds its notifications, so the column
+    // has not drawn the ask: whatever reads go out now went out from the answer itself.
+    const held = holdNotifications();
+    restores.push(held.tell);
+    await decision.answer();
+    expect(decision.issueReads()).toBe(1);
+    expect(
+      decision.reads.readiness.mock.calls.map(([artifact, block]) => [artifact, block])
+    ).toEqual([["artifact-7", "ship_it"]]);
+    held.tell();
+    await waitFor(() =>
+      expect(document.querySelector('[data-inbox-pane-body="ask"]')).not.toBeNull()
+    );
+    expect(decision.issueReads()).toBe(1);
+    expect(decision.reads.readiness).toHaveBeenCalledTimes(1);
+  } finally {
+    unmount();
+    client.clear();
+  }
+});
+
+test("a reader who leaves a pressed decision block's Reply row before its ask answers sends no read of its document", async () => {
+  restores.push(movableReadingPaneWidth(1440).restore);
+  const decision = serveDecision();
+  timedVisit();
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+  });
+  const { unmount } = renderInbox("/?item=reply:not-opened", { client, main: true });
+  try {
+    await waitFor(() => expect(rowIds()).toContain(`reply:${decisionRoot}`));
+    press(shortRow(`reply:${decisionRoot}`));
+    press(shortRow("reply:also-not-opened"));
+    await waitFor(() => expect(selectedIds()).toEqual(["reply:also-not-opened"]));
+    await decision.answer();
+    // Past the settle, after which a column still showing the row would read its document.
+    await act(async () => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setTimeout(resolve, DOCUMENT_SETTLE_MS * 2);
+      await promise;
+    });
+    expect(decision.issueReads()).toBe(0);
+    expect(decision.reads.readiness).not.toHaveBeenCalled();
+    expect(decision.reads.artifact).not.toHaveBeenCalled();
+  } finally {
+    unmount();
+    client.clear();
   }
 });
 
