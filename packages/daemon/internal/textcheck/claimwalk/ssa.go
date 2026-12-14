@@ -105,8 +105,8 @@ func loadSourceProgram(root, target string) (*sourceProgram, error) {
 		return nil, fmt.Errorf("load %s: %w", root, err)
 	}
 	for _, pkg := range loaded {
-		if len(pkg.Errors) > 0 {
-			return nil, fmt.Errorf("load %s: %s", pkg.PkgPath, pkg.Errors[0])
+		if failed := loadFailure(pkg); failed != nil {
+			return nil, fmt.Errorf("load %s: %s", failed.PkgPath, failed.Errors[0])
 		}
 	}
 	program, bodies := ssautil.Packages(loaded, ssa.BuildSerially|ssa.InstantiateGenerics|ssa.GlobalDebug)
@@ -196,6 +196,25 @@ func loadSourceProgram(root, target string) (*sourceProgram, error) {
 	out.collectEntrySignatures()
 	out.indexFunctionFlow()
 	return out, nil
+}
+
+// loadFailure is the package whose error fails the load of pkg, a package of
+// the input, or nil when pkg loaded whole. pkg fails when it holds an error,
+// and when it is ill-typed because a package it imports, directly or not,
+// holds one: go list records a build that failed, such as a compiler the host
+// could not start, on the package it built, not on the input package that
+// imports it. Of the packages ill-typed by an error of their own, loadFailure
+// takes the first, dependencies first, so the error it names is the cause.
+func loadFailure(pkg *packages.Package) *packages.Package {
+	if len(pkg.Errors) == 0 && !pkg.IllTyped {
+		return nil
+	}
+	for failed := range packages.Postorder([]*packages.Package{pkg}) {
+		if len(failed.Errors) > 0 && (failed.IllTyped || failed == pkg) {
+			return failed
+		}
+	}
+	return nil
 }
 
 func functionPackage(function *ssa.Function) *types.Package {

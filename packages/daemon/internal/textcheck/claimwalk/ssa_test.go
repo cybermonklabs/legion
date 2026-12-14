@@ -6,11 +6,13 @@ import (
 	"go/token"
 	"go/types"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testexec"
 	"golang.org/x/tools/go/ssa"
 )
 
@@ -228,6 +230,48 @@ func main() {}
 		if strings.Contains(err.Error(), path) {
 			t.Errorf("the walk names %s, which is no such file: %v", path, err)
 		}
+	}
+}
+
+// A go command that stops before it lists a package (a runtime that cannot
+// start a thread on a host out of processes) writes nothing to its standard
+// output. The load of types and syntax lists with -export=true, and fails then
+// with the go command's own message, not with a list that holds no package.
+func TestSourceProgramNamesTheFailureOfAGoCommandThatListedNothing(t *testing.T) {
+	// Not parallel: t.Setenv of PATH puts the failing go command first.
+	realGo, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const failure = "runtime: failed to create new OS thread (planted by the test)"
+	bin := t.TempDir()
+	script := "#!/bin/sh\nfor arg in \"$@\"; do\n\tif [ \"$arg\" = -export=true ]; then\n\t\techo '" + failure + "' >&2\n\t\texit 2\n\tfi\ndone\n" +
+		"exec '" + strings.ReplaceAll(realGo, "'", `'\''`) + "' \"$@\"\n"
+	if err := testexec.WriteFile(filepath.Join(bin, "go"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	root := plantSSA(t, map[string]string{"main.go": "package main\nfunc main() {}\n"})
+	if _, err := loadSourceProgram(root, "linux"); err == nil || !strings.Contains(err.Error(), failure) {
+		t.Fatalf("the load gives %v, want it to fail with the go command's message %q", err, failure)
+	}
+}
+
+// An input package that holds no error is ill-typed when a package it imports
+// failed to build, and the load fails naming that package and its error. The
+// dependency's type error stands for any build of it that failed, such as a
+// compiler the host could not start, which go list records on that package too.
+func TestSourceProgramNamesTheImportThatFailedToLoad(t *testing.T) {
+	t.Parallel()
+	root := plantSSA(t, map[string]string{
+		"go.mod":            "module example\n\ngo 1.27.3\n\nrequire example.test/dep v0.0.0\n\nreplace example.test/dep => ./dependency\n",
+		"dependency/go.mod": "module example.test/dep\n\ngo 1.27.3\n",
+		"dependency/dep.go": "package dep\n\nvar Broken int = \"text\"\n",
+		"main.go":           "package main\n\nimport \"example.test/dep\"\n\nfunc main() { _ = dep.Broken }\n",
+	})
+	_, err := loadSourceProgram(root, "linux")
+	if err == nil || !strings.HasPrefix(err.Error(), "load example.test/dep: ") || !strings.Contains(err.Error(), "dep.go:3") {
+		t.Fatalf("the load gives %v, want it to fail naming example.test/dep and its error at dep.go:3", err)
 	}
 }
 
