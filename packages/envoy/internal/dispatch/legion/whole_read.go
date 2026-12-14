@@ -244,12 +244,15 @@ type wholeRead struct {
 	started time.Time
 	at      time.Time
 	took    time.Duration
-	// The pre-fetch stream floor keeps later live messages reachable. Replay can extend it over
-	// recorded arrivals, but not over a suffix above the snapshot's counter.
+	// floor is the stream end observed before the request, nil if that read failed. It stays fixed:
+	// a snapshot-store message stored after it is observably after the existing cursor's baseline.
 	floor *int64
 	// The snapshot prefix needs its own counter while the durable cursor still identifies the
 	// old run/store; otherwise a retry can confuse restored low counters with old high ones.
-	replaySeq, replayFloor int64
+	replaySeq int64
+	// replayFloor advances only over messages the replay recorded. A moving read's cursor takes the
+	// later of it and floor, without changing the original observation on a record retry.
+	replayFloor int64
 	// A good answer may not yet authorize the baseline switch across an interleaved live suffix.
 	deferred bool
 	// failure is why the read is a failed one, nil for a good read.

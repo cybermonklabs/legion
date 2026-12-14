@@ -1,14 +1,18 @@
 package legion
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // lineageUnplacedLine is the WARN line of the retained state messages a scan of a cursor with no
@@ -97,24 +101,56 @@ type lineageRow struct {
 	// by is what the first position line of the row's scans may name: the read's and the fill's
 	// race on the runner, so a row where they name different observables lists both. None for a
 	// row that logs no position line.
-	by      []string
-	restart bool
+	by []string
+	// A restart is exercised only after the replay committed a message. These describe the
+	// rows without that boundary, rather than counting a restart before any work as coverage.
+	noReplayCommit  string
+	noAddressReplay bool
+	// addressWant, addressUnplaced and addressBy are the outcome where an address read that keeps
+	// the cursor comes before the fill: its good read row ends the delivery evidence (row 16's
+	// case), so what the delivery placed is unplaced. The address path always meets it; on path T
+	// the take-over's read and the first delivery's fill race, and the first scan line names which.
+	addressWant     []string
+	addressUnplaced []int
+	addressBy       []string
+	failedFloor     bool
 }
 
 func (row lineageRow) open() bool {
 	return len(row.unplaced) > 0
 }
 
-// lineagePath is how a row's intake takes the retained messages: the take-over's address read of
-// a typed address (T), the deliveries on a retired one (R), or on a retired one after a replay
-// that stopped before its record (restart).
+// Direct reads isolate each reason from the race between take-over and delivery. The T and R
+// paths retain that race and the production fill-first order.
 type lineagePath int
 
 const (
 	lineageTakeOver lineagePath = iota
 	lineageDelivery
-	lineageRestart
+	lineageAddress
+	lineageGap
+	lineageAddressRestart
+	lineageGapRestart
 )
+
+func (path lineagePath) reason() string {
+	switch path {
+	case lineageAddress, lineageAddressRestart:
+		return ReadReasonAddress
+	case lineageGap, lineageGapRestart:
+		return ReadReasonGap
+	default:
+		return ""
+	}
+}
+
+func (path lineagePath) restarts() bool {
+	return path == lineageAddressRestart || path == lineageGapRestart
+}
+
+func (path lineagePath) typed() bool {
+	return path == lineageTakeOver || path.reason() == ReadReasonAddress
+}
 
 func lineageRows() []lineageRow {
 	r1 := slices.Concat(lineageBoot("t", 1), lineageMoves("t", 2, 4))
@@ -131,10 +167,10 @@ func lineageRows() []lineageRow {
 			onR: true, by: []string{"cursor-run"}},
 		{num: 2, name: "L3 successor boot at next", stream: slices.Concat(lineageBoot("b", 51), lineageMoves("b", 52, 54)),
 			snap: lineagePoint{letter: "b", seq: 54}, want: []string{"b 52", "b 53", "b 54"}, at: lineagePoint{letter: "b", seq: 54},
-			onR: true, by: []string{"store-sequence"}, restart: true},
+			onR: true, by: []string{"store-sequence"}},
 		{num: 3, name: "L3 third run", stream: slices.Concat(lineageBoot("b", 51), lineageMoves("b", 52, 54), lineageBoot("c", 55), lineageMoves("c", 56, 56)),
 			snap: lineagePoint{letter: "c", seq: 56}, want: []string{"b 52", "b 53", "b 54", "c 56"}, at: lineagePoint{letter: "c", seq: 56},
-			onR: true, by: []string{"store-sequence"}, restart: true},
+			onR: true, by: []string{"store-sequence"}},
 		{num: 4, name: "L4a boot past a gap", stream: slices.Concat(lineageBoot("b", 53), lineageMoves("b", 54, 56)),
 			snap: lineagePoint{letter: "b", seq: 56}, want: []string{"b 54", "b 55", "b 56"}, at: lineagePoint{letter: "b", seq: 56},
 			onR: true, by: []string{"store-sequence"}},
@@ -147,13 +183,13 @@ func lineageRows() []lineageRow {
 			onR: true, by: []string{"snapshot-run"}},
 		{num: 7, name: "L1 changed store, known position", keepsPosition: true, stream: r1,
 			snap: lineagePoint{letter: "t", seq: 4}, want: []string{"t 2", "t 3", "t 4"}, at: lineagePoint{letter: "t", seq: 4},
-			onR: true, restart: true},
+			onR: true},
 		{num: 8, name: "L5a changed store after retained baseline", stream: slices.Concat(lineageMoves("a", 50, 50), r1),
 			snap: lineagePoint{letter: "t", seq: 4}, want: []string{"t 2", "t 3", "t 4"}, at: lineagePoint{letter: "t", seq: 4},
 			onR: true, by: []string{"cursor-run"}},
 		{num: 9, name: "L5b O6", delivered: true, stream: r1,
 			snap: lineagePoint{letter: "t", seq: 4}, want: []string{"t 2", "t 3", "t 4"}, at: lineagePoint{letter: "t", seq: 4},
-			onR: true, by: []string{"delivery"}, restart: true},
+			onR: true, by: []string{"delivery"}},
 		{num: 10, name: "O6 with the baseline retained",
 			after: func(t *testing.T, rig *intakeRig) {
 				t.Helper()
@@ -173,16 +209,19 @@ func lineageRows() []lineageRow {
 			onR: true, by: []string{"delivery"}},
 		{num: 13, name: "L5a' O6", delivered: true, stream: slices.Concat(lineageMoves("c", 45, 45), lineageMoves("a", 51, 52)),
 			snap: lineagePoint{letter: "a", seq: 52}, want: []string{"c 45", "a 51", "a 52"}, at: lineagePoint{letter: "a", seq: 52},
-			onR: true, by: []string{"kept", "delivery"}},
+			onR: true, by: []string{"delivery"}, noAddressReplay: true,
+			addressWant: []string{"a 51", "a 52"}, addressUnplaced: []int{0}, addressBy: []string{"kept"}},
 		{num: 14, name: "L5a'", stream: slices.Concat(lineageMoves("c", 45, 45), lineageMoves("a", 51, 52)),
 			snap: lineagePoint{letter: "a", seq: 52}, want: []string{"a 51", "a 52"}, at: lineagePoint{letter: "a", seq: 52},
-			unplaced: []int{0}, onR: true, by: []string{"kept", "cursor-run"}},
+			unplaced: []int{0}, onR: true, by: []string{"kept", "cursor-run"}, noAddressReplay: true},
 		{num: 15, name: "L5b", stream: r1,
 			snap: lineagePoint{letter: "t", seq: 4}, want: []string{"t 4"}, at: lineagePoint{letter: "t", seq: 4},
-			unplaced: unplacedR1, onR: true, by: []string{"none"}, restart: true},
+			unplaced: unplacedR1, onR: true, by: []string{"none"},
+			noReplayCommit: "every retained message is unplaced; only the snapshot changes the record"},
 		{num: 16, name: "O6 boundary: newer good read", delivered: true, after: recentRead, stream: r1,
 			snap: lineagePoint{letter: "t", seq: 4}, want: []string{"t 4"}, at: lineagePoint{letter: "t", seq: 4},
-			unplaced: unplacedR1, by: []string{"none"}},
+			unplaced: unplacedR1, by: []string{"none"},
+			noReplayCommit: "the newer good read blocks O6 and every retained message is unplaced"},
 		{num: 17, name: "O6 boundary: last move over a week ago", delivered: true,
 			after: func(t *testing.T, rig *intakeRig) {
 				t.Helper()
@@ -192,24 +231,30 @@ func lineageRows() []lineageRow {
 				}
 			},
 			stream: r1, snap: lineagePoint{letter: "t", seq: 4}, want: []string{"t 4"}, at: lineagePoint{letter: "t", seq: 4},
-			unplaced: unplacedR1, by: []string{"none"}},
+			unplaced: unplacedR1, by: []string{"none"},
+			noReplayCommit: "the expired delivery evidence places no message"},
 		{num: 18, name: "O5 boundary: snapshot of another store",
 			stream: slices.Concat(lineageBoot("b", 30), lineageMoves("b", 31, 31), lineageBoot("t", 1), lineageMoves("t", 2, 2)),
 			snap:   lineagePoint{letter: "t", seq: 2}, want: []string{"t 2"}, at: lineagePoint{letter: "t", seq: 2},
-			unplaced: []int{0, 1, 2, 3}, onR: true, by: []string{"none"}},
+			unplaced: []int{0, 1, 2, 3}, onR: true, by: []string{"none"},
+			noReplayCommit: "neither store has a retained message placed after the baseline"},
 		{num: 19, name: "O5 boundary: another run first",
 			stream: slices.Concat(lineageBoot("b", 30), lineageMoves("b", 31, 31), lineageBoot("c", 32), lineageMoves("c", 33, 33)),
 			snap:   lineagePoint{letter: "c", seq: 33}, want: []string{"c 33"}, at: lineagePoint{letter: "c", seq: 33},
-			unplaced: []int{0, 1, 2, 3}, onR: true, by: []string{"none"}},
+			unplaced: []int{0, 1, 2, 3}, onR: true, by: []string{"none"},
+			noReplayCommit: "neither retained run is placed after the baseline"},
 		{num: 20, name: "L4c", stream: slices.Concat(lineageBoot("b", 30), lineageMoves("b", 31, 31)),
 			snap: lineagePoint{letter: "d", seq: 35}, want: []string{"d 35"}, at: lineagePoint{letter: "d", seq: 35},
-			unplaced: []int{0, 1}, onR: true, by: []string{"none"}},
+			unplaced: []int{0, 1}, onR: true, by: []string{"none"},
+			noReplayCommit: "the retained run is unplaced and the snapshot run has no retained message"},
 		{num: 21, name: "O4: take-over read fails, then another store", when: liveAfterFailedRead, live: r1,
 			snap: lineagePoint{letter: "t", seq: 4}, want: []string{"t 4"}, at: lineagePoint{letter: "t", seq: 4},
-			unplaced: unplacedR1, by: []string{"failed"}},
+			unplaced: unplacedR1, by: []string{"failed"},
+			noReplayCommit: "the refused read commits no replay; its later read covers only unplaced messages"},
 		{num: 22, name: "O4 bound: a message between the floor and the scan", when: liveDuringHeldRead, live: lineageMoves("a", 51, 51),
 			snap: lineagePoint{letter: "a", seq: 50}, snapPhase: "planning", want: []string{"a 51"}, at: lineagePoint{letter: "a", seq: 51},
-			by: []string{"cursor-run"}},
+			by:             []string{"stream-end"},
+			noReplayCommit: "a 51 is above snapshot a 50 and remains for delivery"},
 		{num: 23, name: "snapshot before the retained tail, same store", when: liveDuringHeldRead,
 			stream: slices.Concat(lineageBoot("b", 51), lineageMoves("b", 52, 52)), live: lineageMoves("b", 53, 54),
 			snap: lineagePoint{letter: "b", seq: 52}, want: []string{"b 52", "b 53", "b 54"}, at: lineagePoint{letter: "b", seq: 54},
@@ -220,7 +265,7 @@ func lineageRows() []lineageRow {
 			by: []string{"store-sequence"}},
 		{num: 25, name: "O4: nothing of the project retained",
 			snap: lineagePoint{letter: "b", seq: 54}, want: []string{"b 54"}, at: lineagePoint{letter: "b", seq: 54},
-			by: []string{"stream-end"}},
+			by: []string{"stream-end"}, noReplayCommit: "the stream has no project message to replay"},
 		{num: 26, name: "a message of the cursor's run between two skipped spans",
 			stream: slices.Concat(lineageBoot("b", 30), lineageMoves("b", 31, 31), lineageMoves("a", 49, 49), lineageMoves("c", 45, 45),
 				lineageBoot("d", 51), lineageMoves("d", 52, 52)),
@@ -229,7 +274,23 @@ func lineageRows() []lineageRow {
 		{num: 27, name: "a third store's message inside the unplaced span",
 			stream: slices.Concat(lineageBoot("t", 1), lineageMoves("u", 7, 7), lineageMoves("t", 2, 4)),
 			snap:   lineagePoint{letter: "t", seq: 4}, want: []string{"t 4"}, at: lineagePoint{letter: "t", seq: 4},
-			unplaced: []int{0, 2, 3, 4}, onR: true, by: []string{"none"}},
+			unplaced: []int{0, 2, 3, 4}, onR: true, by: []string{"none"},
+			noReplayCommit: "the snapshot-store messages are unplaced; the third store is unrelated"},
+		{num: 28, name: "another store between the pre-request floor and the scan", when: liveDuringHeldRead, live: r1,
+			snap: lineagePoint{letter: "t", seq: 4}, want: []string{"t 2", "t 3", "t 4"}, at: lineagePoint{letter: "t", seq: 4},
+			by: []string{"stream-end"}},
+		{num: 29, name: "the cursor's store between the pre-request floor and the scan", when: liveDuringHeldRead,
+			live: slices.Concat(lineageBoot("b", 51), lineageMoves("b", 52, 54)),
+			snap: lineagePoint{letter: "b", seq: 54}, want: []string{"b 52", "b 53", "b 54"}, at: lineagePoint{letter: "b", seq: 54},
+			by: []string{"stream-end"}},
+		{num: 30, name: "another store on both sides of the pre-request floor", when: liveDuringHeldRead,
+			stream: slices.Concat(lineageBoot("t", 1), lineageMoves("t", 2, 2)), live: lineageMoves("t", 3, 5),
+			snap: lineagePoint{letter: "t", seq: 5}, want: []string{"t 3", "t 4", "t 5"}, at: lineagePoint{letter: "t", seq: 5},
+			unplaced: []int{0, 1}, by: []string{"stream-end"}},
+		{num: 31, name: "a failed pre-request floor supplies no ordering evidence", when: liveDuringHeldRead, live: r1,
+			snap: lineagePoint{letter: "t", seq: 4}, want: []string{"t 4"}, at: lineagePoint{letter: "t", seq: 4},
+			unplaced: unplacedR1, by: []string{"none"}, failedFloor: true,
+			noReplayCommit: "the floor failed and every snapshot-store message is unplaced"},
 	}
 }
 
@@ -239,10 +300,9 @@ func lineageRows() []lineageRow {
 // recorded once, in its order, and the snapshot's values after them; the cursor catches up at the
 // snapshot's run, store and sequence owing nothing. A row is ordered where every retained message
 // is placed, and open where some are not: those are passed unapplied, named on a WARN line. Each row
-// runs where the project's address is typed, so its take-over makes an address read beside the
-// deliveries (T), where deliveries on a retired address drive it (R), and for some rows where a
-// replay of an intake stopped before its record came first (restart). On path T the first scan of
-// the cursor, the take-over's read or a delivery's fill, logs what placed the cursor.
+// runs with a typed take-over (T), retired-address deliveries (R), and independent address and gap
+// reads before any delivery. Where a replay commits messages, a separate path stops after those
+// commits and makes the next read on a fresh intake before checking the same final history.
 func TestTheLineageMatrix(t *testing.T) {
 	t.Parallel()
 	for _, row := range lineageRows() {
@@ -252,20 +312,30 @@ func TestTheLineageMatrix(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			t.Run("T", func(t *testing.T) {
-				t.Parallel()
-				runLineageRow(t, row, lineageTakeOver)
-			})
-			if row.onR {
-				t.Run("R", func(t *testing.T) {
-					t.Parallel()
-					runLineageRow(t, row, lineageDelivery)
-				})
+			notApplicable := map[lineagePath]string{}
+			if !row.onR {
+				notApplicable[lineageDelivery] = "the row needs the take-over's held or refused read, or setup only a typed take-over drives"
 			}
-			if row.restart {
-				t.Run("restart", func(t *testing.T) {
+			if row.noReplayCommit != "" {
+				notApplicable[lineageAddressRestart], notApplicable[lineageGapRestart] = row.noReplayCommit, row.noReplayCommit
+			}
+			if row.noAddressReplay {
+				notApplicable[lineageAddressRestart] = "the address read keeps the cursor and replays no message"
+			}
+			for _, path := range []struct {
+				name string
+				path lineagePath
+			}{
+				{"T", lineageTakeOver}, {"R", lineageDelivery}, {"address", lineageAddress}, {"gap", lineageGap},
+				{"address-restart", lineageAddressRestart}, {"gap-restart", lineageGapRestart},
+			} {
+				if why := notApplicable[path.path]; why != "" {
+					t.Logf("%s not applicable: %s", path.name, why)
+					continue
+				}
+				t.Run(path.name, func(t *testing.T) {
 					t.Parallel()
-					runLineageRow(t, row, lineageRestart)
+					runLineageRow(t, row, path.path)
 				})
 			}
 		})
@@ -275,7 +345,7 @@ func TestTheLineageMatrix(t *testing.T) {
 func runLineageRow(t *testing.T, row lineageRow, path lineagePath) {
 	rig := newIntakeRig(t)
 	daemon := newFakeDaemon(t, "")
-	if path == lineageTakeOver {
+	if path.typed() {
 		seedTypedProject(t, rig.database, "INFRA", daemon.URL)
 	} else {
 		seedLegionProject(t, rig.database, "INFRA", daemon.URL)
@@ -346,25 +416,27 @@ func runLineageRow(t *testing.T, row lineageRow, path lineagePath) {
 		daemon.serves(snapshot)
 	}
 	rig.clock.advance(ReadRetryAfter + time.Second)
-	if path == lineageRestart {
-		replayBeforeAStop(t, rig, daemon, want)
-	}
-	rig.start()
-	switch row.when {
-	case liveAfterFailedRead:
-		var reads []readRecord
-		rig.waitFor(20*time.Second, func() bool {
-			reads = wholeReadsOf(t, rig.database, "INFRA")
-			return len(reads) >= 2 && !reads[1].ok
-		}, func() string {
-			return fmt.Sprintf("control: the take-over's read of INFRA was not recorded failed: whole reads %v", reads)
-		})
-		daemon.serves(snapshot)
-		publish(row.live)
-	case liveDuringHeldRead:
-		daemon.awaitServed(t, "the take-over's read of INFRA's daemon, which the daemon holds", 2)
-		publish(row.live)
-		release()
+	if path.reason() != "" {
+		runLineageRead(t, rig, daemon, row, path, snapshot, release, func() { publish(row.live) }, want)
+		rig.start()
+	} else {
+		rig.startWith(func(in *Intake) { failLineageFloor(in, rig, row.failedFloor) })
+		switch row.when {
+		case liveAfterFailedRead:
+			var reads []readRecord
+			rig.waitFor(20*time.Second, func() bool {
+				reads = wholeReadsOf(t, rig.database, "INFRA")
+				return len(reads) >= 2 && !reads[1].ok
+			}, func() string {
+				return fmt.Sprintf("control: the take-over's read of INFRA was not recorded failed: whole reads %v", reads)
+			})
+			daemon.serves(snapshot)
+			publish(row.live)
+		case liveDuringHeldRead:
+			daemon.awaitServed(t, "the take-over's read of INFRA's daemon, which the daemon holds", 2)
+			publish(row.live)
+			release()
+		}
 	}
 
 	if !rig.runUntil(func() bool {
@@ -378,6 +450,15 @@ func runLineageRow(t *testing.T, row lineageRow, path lineagePath) {
 	}
 	rig.drained("INFRA")
 
+	first := firstLineagePosition(rig)
+	phases, unplaced, by := row.want, row.unplaced, row.by
+	if row.addressWant != nil && (path.reason() == ReadReasonAddress || path == lineageTakeOver && first["by"] == "kept") {
+		phases, unplaced, by = row.addressWant, row.addressUnplaced, row.addressBy
+	}
+	want = want[:len(want)-len(row.want)]
+	for _, phase := range phases {
+		want = append(want, strconv.Quote(phase))
+	}
 	if got := history(t, rig.database, "INFRA", "INFRA-1", FieldPhase); !slices.Equal(got, want) {
 		t.Errorf("INFRA-1's phase history is %v, want %v", got, want)
 	}
@@ -390,82 +471,171 @@ func runLineageRow(t *testing.T, row lineageRow, path lineagePath) {
 		t.Errorf("INFRA's cursor is %s, want it at %d of run %s in store %s", c, row.at.seq, at.run, at.store)
 	}
 	requireCaughtUp(t, rig.database, int64(row.at.seq))
-	requireLineageUnplaced(t, rig, row, seqs)
-	if path == lineageTakeOver {
-		requireLineagePosition(t, rig, row.by)
+	requireLineageUnplaced(t, rig, unplaced, seqs)
+	if path != lineageDelivery {
+		requireLineagePosition(t, first, by)
 	}
 }
 
-// replayBeforeAStop is an intake's gap read of INFRA that replays the stream and stops before its
-// record, and a second intake's read after it, as a stop and the take-over after it leave them:
-// what the first replayed must be a start of want, so no move the second takes is recorded twice.
-func replayBeforeAStop(t *testing.T, rig *intakeRig, daemon *fakeDaemon, want []string) {
+// runLineageRead drives one reason before deliveries, so the replay cannot be bypassed by a fill.
+// A restart must leave persisted replay work, but no snapshot record, for the fresh intake.
+func runLineageRead(t *testing.T, rig *intakeRig, daemon *fakeDaemon, row lineageRow, path lineagePath,
+	snapshot string, release, publishLive func(), want []string) {
 	t.Helper()
 	ctx := t.Context()
-	source := ReadSource{Project: "INFRA", StateURL: daemon.URL}
-	owed := readOf(source, ReadReasonGap)
-	first := newIntake(rig.database.Pool, nil)
-	first.clock, first.log, first.stored = rig.clock, rig.logger, rig.publisher
-	floor, started := first.streamFloor(ctx), rig.clock.Now().UTC()
-	if err := writeReadStart(ctx, rig.database.Pool, "INFRA", started); err != nil {
-		t.Fatalf("write the first intake's read start: %v", err)
+	source, err := ReadSourceOf(ctx, rig.database.Pool, "INFRA")
+	if err != nil {
+		t.Fatal(err)
 	}
-	read := first.fetchWhole(ctx, source, started)
-	read.floor = floor
-	if err := first.replaySnapshot(ctx, owed, read); err != nil {
-		t.Logf("the first intake's replay: %v", err)
+	owed := readOf(source, path.reason())
+	makeIntake := func() *Intake {
+		in := newIntake(rig.database.Pool, nil)
+		in.clock, in.log, in.stored = rig.clock, rig.logger, rig.publisher
+		failLineageFloor(in, rig, row.failedFloor)
+		return in
+	}
+	first := makeIntake()
+	if row.when == liveAfterFailedRead {
+		var pending *wholeRead
+		read, err := first.readWhole(ctx, owed, &pending)
+		if err != nil || read == nil || read.failure == nil {
+			t.Fatalf("the first read should fail: read=%+v error=%v", read, err)
+		}
+		daemon.serves(snapshot)
+		publishLive()
+		rig.clock.advance(ReadRetryAfter + time.Second)
+	}
+	type answer struct {
+		read *wholeRead
+		err  error
+	}
+	before := daemon.served()
+	done := make(chan answer, 1)
+	go func() {
+		if path.restarts() {
+			floor, started := first.streamFloor(ctx), rig.clock.Now().UTC()
+			if err := writeReadStart(ctx, rig.database.Pool, "INFRA", started); err != nil {
+				done <- answer{err: err}
+				return
+			}
+			read := first.fetchWhole(ctx, source, started)
+			read.floor = floor
+			done <- answer{read: read}
+			return
+		}
+		var pending *wholeRead
+		read, err := first.readWhole(ctx, owed, &pending)
+		done <- answer{read, err}
+	}()
+	if row.when == liveDuringHeldRead {
+		daemon.awaitServed(t, "the independently driven read held by the daemon", before+1)
+		publishLive()
+		release()
+	}
+	result := testwait.Receive(t, "the independently driven whole read", done)
+	if result.err != nil || result.read == nil || result.read.failure != nil {
+		t.Fatalf("the %s read failed: read=%+v error=%v", path.reason(), result.read, result.err)
+	}
+	if !path.restarts() {
+		return
+	}
+	reads := len(wholeReadsOf(t, rig.database, "INFRA"))
+	var eventsBefore int
+	if err := rig.database.Pool.QueryRow(ctx, `select count(*) from legion_reads where project = 'INFRA' and kind = 'events'`).Scan(&eventsBefore); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.replaySnapshot(ctx, owed, result.read); err != nil {
+		t.Fatal(err)
+	}
+	var eventsAfter int
+	if err := rig.database.Pool.QueryRow(ctx, `select count(*) from legion_reads where project = 'INFRA' and kind = 'events'`).Scan(&eventsAfter); err != nil {
+		t.Fatal(err)
+	}
+	if eventsAfter <= eventsBefore || len(wholeReadsOf(t, rig.database, "INFRA")) != reads {
+		t.Fatal("restart boundary requires committed replay messages and no snapshot record")
 	}
 	if got := history(t, rig.database, "INFRA", "INFRA-1", FieldPhase); len(got) > len(want) || !slices.Equal(got, want[:len(got)]) {
-		t.Errorf("INFRA-1's phase history after the first intake's replay is %v, want a start of %v", got, want)
+		t.Errorf("phase history before the restart is %v, want a prefix of %v", got, want)
 	}
-	second := newIntake(rig.database.Pool, nil)
-	second.clock, second.log, second.stored = rig.clock, rig.logger, rig.publisher
+	// The live suffix was committed while the first answer was held. A fresh read sees its state,
+	// rather than serving the first, now stale snapshot above those retained messages.
+	at := lineageRuns[row.at.letter]
+	daemon.serves(daemonStateIn("INFRA", row.at.seq, inPhase(row.want[len(row.want)-1]), at.store, at.run))
+	rig.clock.advance(ReadRetryAfter + time.Second)
+	second := makeIntake()
 	var pending *wholeRead
-	if _, err := second.readWhole(ctx, owed, &pending); err != nil {
-		t.Logf("the second intake's read: %v", err)
+	read, err := second.readWhole(ctx, owed, &pending)
+	if err != nil || read == nil || read.failure != nil {
+		t.Fatalf("the read after the restart failed: read=%+v error=%v", read, err)
+	}
+}
+
+// failLineageFloor makes the intake's first read of the stream's last sequence fail, which is the
+// floor its first whole read reads before it asks the daemon (streamFloor): the read then has no
+// observation of where the stream stood when it began.
+func failLineageFloor(in *Intake, rig *intakeRig, fail bool) {
+	if !fail {
+		return
+	}
+	var failed atomic.Bool
+	in.stored = interceptedStoredMessages{
+		storedMessages: rig.publisher,
+		next:           rig.publisher.NextStoredMessage,
+		last: func(ctx context.Context, subject string) (uint64, error) {
+			if failed.CompareAndSwap(false, true) {
+				return 0, errors.New("stream floor unavailable")
+			}
+			return rig.publisher.LastStoredSequence(ctx, subject)
+		},
 	}
 }
 
 // requireLineageUnplaced fails an ordered row that logged lineageUnplacedLine, and an open row
 // that logged none or one that does not name its unplaced messages.
-func requireLineageUnplaced(t *testing.T, rig *intakeRig, row lineageRow, seqs []uint64) {
+func requireLineageUnplaced(t *testing.T, rig *intakeRig, unplaced []int, seqs []uint64) {
 	t.Helper()
 	records := rig.logRecords(lineageUnplacedLine)
-	if !row.open() {
+	if len(unplaced) == 0 {
 		if len(records) != 0 {
 			t.Errorf("logged %v, want no %q line: every retained message is placed", records, lineageUnplacedLine)
 		}
 		return
 	}
-	from, through := seqs[row.unplaced[0]], seqs[row.unplaced[len(row.unplaced)-1]]
+	from, through := seqs[unplaced[0]], seqs[unplaced[len(unplaced)-1]]
 	if len(records) == 0 {
-		t.Errorf("logged no %q line, want one naming stream sequences %d to %d, %d messages", lineageUnplacedLine, from, through, len(row.unplaced))
+		t.Errorf("logged no %q line, want one naming stream sequences %d to %d, %d messages", lineageUnplacedLine, from, through, len(unplaced))
 	}
 	for _, record := range records {
 		reason, _ := record["reason"].(string)
 		if record["level"] != "WARN" || record["project"] != "INFRA" || reason == "" || record["from"] != float64(from) ||
-			record["through"] != float64(through) || record["messages"] != float64(len(row.unplaced)) {
-			t.Errorf("logged %v, want WARN for INFRA with a reason, from %d, through %d and %d messages", record, from, through, len(row.unplaced))
+			record["through"] != float64(through) || record["messages"] != float64(len(unplaced)) {
+			t.Errorf("logged %v, want WARN for INFRA with a reason, from %d, through %d and %d messages", record, from, through, len(unplaced))
 		}
 	}
 }
 
-// requireLineagePosition fails unless the first lineagePositionLine, of a read or of a fill, names
-// INFRA and one of by, or, where by is empty, unless no such line was logged.
-func requireLineagePosition(t *testing.T, rig *intakeRig, by []string) {
+// firstLineagePosition is the first lineagePositionLine the rig's intakes logged, nil for none.
+func firstLineagePosition(rig *intakeRig) map[string]any {
+	if records := rig.logRecords(lineagePositionLine); len(records) > 0 {
+		return records[0]
+	}
+	return nil
+}
+
+// requireLineagePosition fails unless first, the first lineagePositionLine, of a read or of a
+// fill, names INFRA and one of by, or, where by is empty, unless no such line was logged.
+func requireLineagePosition(t *testing.T, first map[string]any, by []string) {
 	t.Helper()
-	records := rig.logRecords(lineagePositionLine)
 	if len(by) == 0 {
-		if len(records) != 0 {
-			t.Errorf("logged %v, want no %q line: the cursor kept its stream position", records, lineagePositionLine)
+		if first != nil {
+			t.Errorf("logged %v, want no %q line: the cursor kept its stream position", first, lineagePositionLine)
 		}
 		return
 	}
-	if len(records) == 0 {
+	if first == nil {
 		t.Errorf("logged no %q line, want the first scan's, by one of %v", lineagePositionLine, by)
 		return
 	}
-	first := records[0]
 	named, _ := first["by"].(string)
 	if first["level"] != "INFO" || first["project"] != "INFRA" || (first["scan"] != "read" && first["scan"] != "fill") ||
 		!slices.Contains(by, named) {

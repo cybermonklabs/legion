@@ -51,8 +51,9 @@ const (
 	// stream removes a project's messages oldest first, so with that baseline gone every retained
 	// message was stored after it. It holds while no operator deletes or purges state messages.
 	placedDelivery = "delivery"
-	// placedStreamEnd is a read that met no message of the cursor's store or of the snapshot's: its
-	// position is the stream end read before it (wholeRead.floor).
+	// placedStreamEnd is the stream end read before the request (wholeRead.floor): a message of the
+	// cursor's store or the snapshot's stored above it was stored after the read began, so after the
+	// baseline, and where nothing of those stores is retained, it is the read's position.
 	placedStreamEnd = "stream-end"
 	// placedKept is a read that kept the cursor where it stands (cursor.keeps): the fill places it.
 	placedKept = "kept"

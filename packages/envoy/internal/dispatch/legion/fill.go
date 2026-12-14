@@ -511,8 +511,10 @@ func (in *Intake) streamFloor(ctx context.Context) *int64 {
 // position is placed as the scan goes (placement): the replay records nothing until a message
 // places the baseline behind it, skips what it met before as the baseline's or older where a
 // message of the cursor's run at or below its sequence placed it, and otherwise logs it as
-// unplaced (unplacedLine), which the snapshot then covers. Each read of such a cursor logs
-// positionLine.
+// unplaced (unplacedLine), which the snapshot then covers. A message of the cursor's store or the
+// snapshot's stored above the stream end read before the request (wholeRead.floor) was stored
+// after the read began, so after the baseline, and places it; a floor that could not be read
+// places nothing. Each read of such a cursor logs positionLine.
 func (in *Intake) replaySnapshot(ctx context.Context, owed owedRead, read *wholeRead) error {
 	if in.stored == nil {
 		return nil
@@ -624,13 +626,14 @@ func (in *Intake) replayPass(ctx context.Context, owed owedRead, read *wholeRead
 		ofSnapshot := inSnapshotStore && (read.stateRun == nil || message.Run == *read.stateRun)
 		wasFirst := first
 		first = false
+		afterFloor := (inCursorStore || inSnapshotStore) && read.floor != nil && int64(stored.Sequence) > *read.floor
 		if !place.past {
 			switch {
 			case ofCursor && message.Seq <= *current.lastSeq:
 				place.lost, place.baselineMet, place.by = unplaced{}, true, placedCursorRun
 				place.past = message.Seq == *current.lastSeq
 				continue
-			case inCursorStore && message.Seq > *current.lastSeq:
+			case afterFloor || inCursorStore && message.Seq > *current.lastSeq:
 				if place.lost.count > 0 {
 					if again, err := in.placeByDelivery(ctx, project, place); err != nil || again {
 						return again, err
@@ -641,7 +644,9 @@ func (in *Intake) replayPass(ctx context.Context, owed owedRead, read *wholeRead
 				place.past = true
 				if place.by == "" {
 					place.by = placedStoreSequence
-					if ofCursor {
+					if afterFloor {
+						place.by = placedStreamEnd
+					} else if ofCursor {
 						place.by = placedCursorRun
 					}
 				}
@@ -679,10 +684,7 @@ func (in *Intake) replayPass(ctx context.Context, owed owedRead, read *wholeRead
 		if ofCursor && !message.More {
 			lastCursor = max(lastCursor, message.Seq)
 		}
-		if read.floor == nil || int64(stored.Sequence) > *read.floor {
-			read.replayFloor = int64(stored.Sequence)
-			read.floor = &read.replayFloor
-		}
+		read.replayFloor = max(read.replayFloor, int64(stored.Sequence))
 	}
 	return finish()
 }

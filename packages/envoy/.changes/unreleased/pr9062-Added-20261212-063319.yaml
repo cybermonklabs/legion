@@ -45,9 +45,10 @@ body: |-
   has been acknowledged unapplied, and before any read other than an address/schema-only read.
   A legacy cursor with no stream position scans retained messages from the stream's start, and
   records each one that something places after its baseline: a message of its run, a message of
-  its store above its sequence whatever the run (a boot at its next sequence among them), the
-  project's first retained message where it is of the snapshot's run serving the cursor's store,
-  or, where its last move came by a delivered message that has left the stream (its newest
+  its store above its sequence whatever the run (a boot at its next sequence among them), a message
+  of its store or the snapshot's stored after the stream end the read read before it asked the
+  daemon, the project's first retained message where it is of the snapshot's run serving the
+  cursor's store, or, where its last move came by a delivered message that has left the stream (its newest
   `legion_reads` row by id, of kind `events` or a good read, is of kind `events` and under a week
   old), every retained message. A message nothing places is logged with its project, a reason and
   its stream range, and the snapshot covers it. Stream failures retry without treating retained

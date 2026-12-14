@@ -1105,6 +1105,9 @@ func (c cursor) afterRead(owed owedRead, read *wholeRead) cursor {
 		seq = *c.lastSeq
 	} else {
 		next.lastSeq, next.stateID, next.schemaVersion, next.streamSeq = read.stateSeq, read.stateID, read.schemaVersion, read.floor
+		if read.replayFloor > 0 && (next.streamSeq == nil || read.replayFloor > *next.streamSeq) {
+			next.streamSeq = &read.replayFloor
+		}
 		if !c.holdsStore(*read.stateID) {
 			next.streamSubject = nil
 		}
