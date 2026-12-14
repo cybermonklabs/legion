@@ -383,6 +383,11 @@ func (e *Engine) pullRequestLinkRead(ctx context.Context, tx pgx.Tx, fact intake
 		_, err := e.judgeMergeWait(ctx, tx, issue.Key, nil, fmt.Sprintf("its link of %s is refused as a fork's", name))
 		return intake.Result{}, err
 	}
+	if fact.DefaultBranch != "" {
+		if err := e.store.PutRepositoryDefaultBranch(ctx, tx, fact.BaseRepo, fact.DefaultBranch); err != nil {
+			return intake.Result{}, err
+		}
+	}
 	recorded, err := e.replacedPullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil {
 		return intake.Result{}, err

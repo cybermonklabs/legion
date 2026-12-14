@@ -491,3 +491,39 @@ func TestALinkedPullRequestReopenedTakesNoSlotFromAStartedIssue(t *testing.T) {
 		}
 	})
 }
+
+// A recorded blocker's linked pull request in another repository counts once the read of the link
+// kept that repository's default branch: until then the merge is unread and holds the wait.
+func TestARecordedBlockersLinkedMergeCountsOnceItsDefaultBranchIsKept(t *testing.T) {
+	pool := migratedPool(t)
+	ctx := context.Background()
+	records := record.NewStore()
+	const waiting, blocker = "LEGION-1", "LEGION-9"
+	inTx(t, pool, func(tx pgx.Tx) {
+		seedMergeWaiter(t, tx, records, waiting, blocker, "verifying")
+		if err := records.PutIssue(ctx, tx, record.Issue{Key: blocker, Tree: blocker, Project: testProject, Title: blocker, Status: "verifying",
+			Phase: phase.Merging, Generation: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", HandedOver: true}); err != nil {
+			t.Fatal(err)
+		}
+		if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: blocker, Repo: "other/repo", Number: 11, Branch: "work", Base: "trunk",
+			State: record.PullRequestMerged, HeadSHA: "head11", MergedAt: mergedAt}); err != nil {
+			t.Fatal(err)
+		}
+		judge := func() []string {
+			rows, err := Load(ctx, tx, records, testProject, []string{waiting})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return Unfinished(rows, waiting)
+		}
+		if got := judge(); !slices.Equal(got, []string{blocker}) {
+			t.Fatalf("with the linked repository's default branch unread the blocker holds %s on %v, want %s", waiting, got, blocker)
+		}
+		if err := records.PutRepositoryDefaultBranch(ctx, tx, "Other/Repo", "trunk"); err != nil {
+			t.Fatal(err)
+		}
+		if got := judge(); len(got) != 0 {
+			t.Fatalf("with the linked repository's default branch kept the blocker holds %s on %v, want nothing", waiting, got)
+		}
+	})
+}

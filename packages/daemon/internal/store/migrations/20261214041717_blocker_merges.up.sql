@@ -38,6 +38,7 @@
 -- begin;
 -- drop table if exists blocker_merges;
 -- drop table if exists blocker_acceptances;
+-- drop table if exists repository_default_branches;
 -- alter table dispatch_issues drop column if exists reopened_at;
 -- delete from schema_version where version = 20261214041717;
 -- commit;
@@ -56,3 +57,9 @@ create table blocker_acceptances (
   primary key (dependent, blocker)
 );
 alter table dispatch_issues add column reopened_at timestamptz;
+-- The default branch of each repository a linked pull request merges into, as the read of the link
+-- found it (record.Store.PutRepositoryDefaultBranch), keyed by the repository in lower case.
+create table repository_default_branches (
+  repo text primary key check (repo = lower(repo)),
+  default_branch text not null check (default_branch <> '')
+);

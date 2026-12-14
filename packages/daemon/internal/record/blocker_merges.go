@@ -90,6 +90,20 @@ func (s *Postgres) AcceptBlockers(ctx context.Context, tx pgx.Tx, dependent stri
 	return nil
 }
 
+// PutRepositoryDefaultBranch keeps branch as the default branch of repo, compared without case, as
+// the read of a linked pull request found it: the branch a recorded blocker's merge in that
+// repository must have merged into (DispatchIssuesOf). A later read replaces it.
+func (s *Postgres) PutRepositoryDefaultBranch(ctx context.Context, tx pgx.Tx, repo, branch string) error {
+	tag, err := tx.Exec(ctx, `insert into repository_default_branches (repo, default_branch) values (lower($1), $2)
+		on conflict (repo) do update set default_branch = excluded.default_branch
+		where repository_default_branches.default_branch <> excluded.default_branch`, repo, branch)
+	if err != nil {
+		return fmt.Errorf("keep %s as the default branch of %s: %w", branch, repo, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
 // scanBlockerMerge is the stored merge read of key from DispatchIssuesOf's columns, nil where the
 // row has none (readAt null).
 func scanBlockerMerge(key string, readAt *time.Time, known *bool, pulls []byte, historyKnown *bool, reopened *time.Time) (*BlockerMerge, error) {

@@ -1852,6 +1852,10 @@ type PullRequestLinkReadDone struct {
 	NotFound  bool
 	Unserved  string
 	Cleared   bool
+	// DefaultBranch is the default branch of BaseRepo, the repository the pull request merges
+	// into, as the read of the link read it (record.Store.PutRepositoryDefaultBranch), "" where it
+	// read none.
+	DefaultBranch string
 }
 
 func (f PullRequestLinkReadDone) namedIssue() (string, bool) { return f.Issue, true }

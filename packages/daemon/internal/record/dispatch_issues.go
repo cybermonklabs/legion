@@ -187,7 +187,8 @@ func (s *Postgres) DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []strin
 			m.read_at, m.known, m.pull_requests, m.history_known, m.reopened_at,
 			(select jsonb_object_agg(a.blocker, a.generation) from blocker_acceptances a where a.dependent = i.key),
 			(select coalesce(jsonb_agg(jsonb_build_object('repo', p.repo, 'number', p.number, 'state', p.state, 'base', p.base,
-					'defaultBranch', case when lower(p.repo) in (lower(r.repo), lower(r.github_repo)) then r.default_branch else '' end,
+					'defaultBranch', case when lower(p.repo) in (lower(r.repo), lower(r.github_repo)) then r.default_branch
+						else coalesce((select d.default_branch from repository_default_branches d where d.repo = lower(p.repo)), '') end,
 					'mergedAt', p.merged_at)), '[]'::jsonb)
 				from issues r left join pull_requests p on p.issue = r.key where r.key = i.key group by r.key),
 			i.reopened_at

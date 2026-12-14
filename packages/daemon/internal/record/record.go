@@ -3874,6 +3874,9 @@ type Store interface {
 	// merged its work, so a later pull request or reopen of those blockers takes no slot from that
 	// generation of it (DispatchIssueRow.Accepted). No blockers writes nothing.
 	AcceptBlockers(ctx context.Context, tx pgx.Tx, dependent string, generation uint64, blockers []string) error
+	// PutRepositoryDefaultBranch keeps branch as the default branch of repo, as a read of a linked
+	// pull request found it, for the judgement of a recorded blocker's merge in that repository.
+	PutRepositoryDefaultBranch(ctx context.Context, tx pgx.Tx, repo, branch string) error
 	// DispatchChildren is every mirrored issue, of any Dispatch project, whose parent is one of
 	// parents, grouped by parent and in key order within each group; a parent with no children has
 	// no entry, and no parents reads nothing. A later step reads it to decide whether a parent's
