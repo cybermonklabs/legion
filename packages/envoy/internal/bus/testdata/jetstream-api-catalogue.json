@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "source_commit": "e2b0a865bc3c1db4c961ae4e59c02c6a487a9e7c",
+  "source_commit": "372fa77c1c4caaa9cc5ac0231447e5978cf30a85",
   "captured_by": {
     "test": "TestCaptureAPIObservationCatalogue",
     "package": "./internal/bus",
@@ -10,12 +10,11 @@
       "-test.timeout=10m0s",
       "-test.count=1",
       "-test.run=^TestCaptureAPIObservationCatalogue$",
-      "-test.v=true",
       "-capture"
     ],
-    "captured_at": "2026-12-12T05:24:25.17210663Z",
+    "captured_at": "2026-12-14T11:06:01.555789794Z",
     "object": "bus.test",
-    "sha256": "07959936ef40e4d567f1818b37baa7c4047ac72ecc6eb28be0411ec8b446e4c6"
+    "sha256": "24ef7da217a1bbac316cb69efe10260ec0141b4d6c658076a3363274e97ba213"
   },
   "server_versions": {
     "compiled_catalogue": "v2.15.1",
@@ -24,7 +23,12 @@
   "series": {
     "envoy_jetstream_api_answers_total": {
       "type": "counter",
-      "labels": ["family", "origin", "caller", "code"],
+      "labels": [
+        "family",
+        "origin",
+        "caller",
+        "code"
+      ],
       "label_values": {
         "caller": [
           "none",
@@ -41,6 +45,7 @@
           "stream_subjects",
           "mcp_bridge",
           "tail",
+          "topology",
           "other"
         ],
         "code": [
@@ -318,12 +323,20 @@
           "ACCOUNT.STREAM.CANCEL_MOVE",
           "other"
         ],
-        "origin": ["sdk", "raw", "other"]
+        "origin": [
+          "sdk",
+          "raw",
+          "other"
+        ]
       }
     },
     "envoy_jetstream_api_attempts_total": {
       "type": "counter",
-      "labels": ["family", "origin", "caller"],
+      "labels": [
+        "family",
+        "origin",
+        "caller"
+      ],
       "label_values": {
         "caller": [
           "none",
@@ -340,6 +353,7 @@
           "stream_subjects",
           "mcp_bridge",
           "tail",
+          "topology",
           "other"
         ],
         "family": [
@@ -381,7 +395,11 @@
           "ACCOUNT.STREAM.CANCEL_MOVE",
           "other"
         ],
-        "origin": ["sdk", "raw", "other"]
+        "origin": [
+          "sdk",
+          "raw",
+          "other"
+        ]
       }
     },
     "envoy_jetstream_api_cut_timestamp_seconds": {
@@ -394,10 +412,23 @@
     },
     "envoy_jetstream_api_lifetime_id": {
       "type": "gauge",
-      "labels": ["part"],
-      "part_values": ["0", "1", "2", "3"],
+      "labels": [
+        "part"
+      ],
+      "part_values": [
+        "0",
+        "1",
+        "2",
+        "3"
+      ],
       "label_values": {
-        "part": ["0", "1", "2", "3", "other"]
+        "part": [
+          "0",
+          "1",
+          "2",
+          "3",
+          "other"
+        ]
       }
     },
     "envoy_jetstream_api_lifetime_start_seconds": {
@@ -406,7 +437,11 @@
     },
     "envoy_jetstream_api_raw_refusals_total": {
       "type": "counter",
-      "labels": ["family", "caller", "cause"],
+      "labels": [
+        "family",
+        "caller",
+        "cause"
+      ],
       "label_values": {
         "caller": [
           "session_consumers",
@@ -422,9 +457,15 @@
           "stream_subjects",
           "mcp_bridge",
           "tail",
+          "topology",
           "other"
         ],
-        "cause": ["draining", "max_payload", "reconnect_buffer", "other"],
+        "cause": [
+          "draining",
+          "max_payload",
+          "reconnect_buffer",
+          "other"
+        ],
         "family": [
           "INFO",
           "STREAM.CREATE",
@@ -468,7 +509,9 @@
     },
     "envoy_jetstream_api_unresolved_balance": {
       "type": "gauge",
-      "labels": ["family"],
+      "labels": [
+        "family"
+      ],
       "label_values": {
         "family": [
           "INFO",
@@ -513,7 +556,12 @@
     },
     "envoy_jetstream_operation_outcomes_total": {
       "type": "counter",
-      "labels": ["caller", "kind", "outcome", "code"],
+      "labels": [
+        "caller",
+        "kind",
+        "outcome",
+        "code"
+      ],
       "label_values": {
         "caller": [
           "session_consumers",
@@ -529,6 +577,7 @@
           "stream_subjects",
           "mcp_bridge",
           "tail",
+          "topology",
           "other"
         ],
         "code": [
@@ -767,12 +816,24 @@
           "500",
           "other"
         ],
-        "kind": ["api", "publish", "other"],
-        "outcome": ["success", "coded_error", "returned_error", "other"]
+        "kind": [
+          "api",
+          "publish",
+          "other"
+        ],
+        "outcome": [
+          "success",
+          "coded_error",
+          "returned_error",
+          "other"
+        ]
       }
     }
   },
-  "origins": ["sdk", "raw"],
+  "origins": [
+    "sdk",
+    "raw"
+  ],
   "callers": [
     "none",
     "session_consumers",
@@ -788,6 +849,7 @@
     "stream_subjects",
     "mcp_bridge",
     "tail",
+    "topology",
     "other"
   ],
   "families": {
@@ -834,8 +896,15 @@
     "ErrMaxPayload": "max_payload",
     "ErrReconnectBufExceeded": "reconnect_buffer"
   },
-  "operation_kinds": ["api", "publish"],
-  "operation_outcomes": ["success", "coded_error", "returned_error"],
+  "operation_kinds": [
+    "api",
+    "publish"
+  ],
+  "operation_outcomes": [
+    "success",
+    "coded_error",
+    "returned_error"
+  ],
   "codes": {
     "ordinary": [
       "10002",
@@ -1066,11 +1135,24 @@
       "10227",
       "10228"
     ],
-    "extra": ["none", "other"],
-    "direct_get": ["404", "408", "412", "413", "500", "none", "other"]
+    "extra": [
+      "none",
+      "other"
+    ],
+    "direct_get": [
+      "404",
+      "408",
+      "412",
+      "413",
+      "500",
+      "none",
+      "other"
+    ]
   },
   "cut_valid": {
     "valid": 1,
-    "invalid": [0]
+    "invalid": [
+      0
+    ]
   }
 }
