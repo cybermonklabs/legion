@@ -125,6 +125,7 @@ go_test(
         "citation_corpus_test.go",
         "citation_reach_test.go",
         "commit_held_test.go",
+        "comparison_reads_owed_pass_test.go",
         "comparison_reads_owed_test.go",
         "conclusion_readers_test.go",
         "consumer_replicas_test.go",
