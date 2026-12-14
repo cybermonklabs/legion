@@ -478,15 +478,18 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	// text the fork was stored as before the write, where that tree was inside the schema
 	// (batchWrite.judgeStored). A write that leaves the text as it was stores nothing to judge.
 	// The blocks the judgement excused are logged only once it has refused nothing, so a batch it
-	// refuses logs none of them. The judgement's read of markdown is kept for the version that
-	// stores those bytes, which the settlement after this write indexes (versionReads).
+	// refuses logs none of them. The judgement's read of markdown is kept for the settlement after
+	// this write, which stores those bytes and indexes them in its own request (versionReads),
+	// unless the text holds more blocks than a write indexes itself (indexDocument).
 	if opts.refuse != nil && !unchanged {
 		excused, read, err := opts.refuse.judgeStored(weighedFrom != nil, beforeMarkdown, tree.Node(), markdown)
 		if err != nil {
 			return err
 		}
 		s.logExcusedBlocks(artifactID, excused)
-		s.versionReads.put(artifactID, read)
+		if read != nil && len(read.Blocks) <= s.blockIndexBound {
+			s.versionReads.put(artifactID, read)
+		}
 	}
 	// An agent's or API write is refused when a check block it introduces breaks a rule of a check
 	// CI proves or of `ci_repo`, a block pointer it introduces names a block of a type its

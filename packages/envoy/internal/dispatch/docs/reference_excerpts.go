@@ -437,7 +437,9 @@ func fleetOwesExcerptsByRow(ctx context.Context, db store.Queryer) (bool, error)
 // against where the reconciliation carried the index's rows through that version (carriedRows,
 // refs.VersionBlocks.Carried). It records what this one leaves for a later indexing of the same
 // document (recordBlockIndex). Each block's excerpt is cut in the plan, around the dashboard URLs
-// of the server's origins, version.Origins.
+// of the server's origins, version.Origins. Where the write handed it no read of the version's
+// text, the plan takes the read an edit's judgement made of the text its settlement stores
+// (versionReads), which no later indexing then holds.
 func (s *Service) planBlockIndex(ctx context.Context, tx pgx.Tx, version refs.VersionBlocks) ([]refs.Target, WriteStep, graphstore.Uncaused, bool, error) {
 	index, err := heldBlockIndex(ctx, tx, version.ArtifactID)
 	if err != nil {
@@ -452,14 +454,15 @@ func (s *Service) planBlockIndex(ctx context.Context, tx pgx.Tx, version refs.Ve
 	if err != nil {
 		return nil, nil, graphstore.Uncaused{}, false, err
 	}
-	version.Reads = s.versionReads.held(version.ArtifactID)
+	if judged := s.versionReads.take(version.ArtifactID); version.Read.ForMarkdown(version.Markdown) == nil {
+		version.Read = judged
+	}
 	indexing, err := refs.PlanBlocks(ctx, tx, index, s.markingRule, now, version)
 	if err != nil {
 		return nil, nil, graphstore.Uncaused{}, false, err
 	}
 	if indexing.Won() {
 		s.readings.add(indexing.Readings(), indexing.Parses())
-		s.versionReads.put(version.ArtifactID, indexing.VersionRead())
 	}
 	if err := indexing.KeepRespelled(ctx, tx); err != nil {
 		return nil, nil, graphstore.Uncaused{}, false, err
