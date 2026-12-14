@@ -298,10 +298,11 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		completion(t, h.complete(completionOf(t, reviewer, "review", headSHA, 1)))
 	})
 
-	// The record holds the implementer's ask from an earlier review. The merger starts
-	// while that ask is still owed, so it is held rather than asked to perform the same merge.
-	// The hold does not fence a completion at the head the pull request stands at.
-	t.Run("merger held in merging by another role's earlier ask", func(t *testing.T) {
+	// The record holds the implementer's ask from an earlier review. Past the review the merge of
+	// the base is the merger's (INFRA-3570 L25): that ask holds no one in merging, so the merger
+	// owes merging at the head the pull request stands at, and its completion there is taken. The
+	// hold an earlier release put on the merger here is gone.
+	t.Run("merger owes merging past another role's earlier ask", func(t *testing.T) {
 		h, _, _ := newEntryHarness(t)
 		owedIssue(t, h)
 		setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Phase = phase.Reviewing })
@@ -311,9 +312,9 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 			asked.Phase != phase.Reviewing || asked.Landed != "" {
 			t.Fatalf("the record's merge forward = %+v, want the implementer's ask of %s made in reviewing, not landed: the case's own premise", asked, headSHA)
 		}
-		merger.owesNothing(t)
-		if !queuedMergeForward(t, h, claim.RoleMerger, record.MergeForwardHold) || queuedMergeForward(t, h, claim.RoleMerger, record.MergeForwardAsk) {
-			t.Error("the move into merging did not hold the merger, or asked it: the implementer's ask keeps the merge")
+		merger.owes(t, "the merging phase of LEGION-208")
+		if queuedMergeForward(t, h, claim.RoleMerger, record.MergeForwardHold) {
+			t.Error("the move into merging held the merger behind the implementer's earlier ask: past the review the merge of the base is the merger's")
 		}
 		completion(t, h.complete(mergerCompletion(t, merger, headSHA)))
 	})
@@ -344,16 +345,16 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		completion(t, h.complete(mergerCompletion(t, merger, headSHA)))
 	})
 
-	// The implementer's ask made in reviewing held the merger when the issue entered merging, and
-	// its merge has landed since: nothing holds the merger any more, so it owes merging at the
-	// head the merge left, and its completion there is taken.
-	t.Run("an earlier ask that has landed", func(t *testing.T) {
+	// The implementer's ask made in reviewing holds no one in merging (L25), so the merger owes
+	// merging from the move in; when that merge lands anyway, the merger owes merging at the head
+	// it left, and its completion there is taken.
+	t.Run("an earlier ask that lands while the merger owes merging", func(t *testing.T) {
 		h, engine, _ := newEntryHarness(t)
 		owedIssue(t, h)
 		setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Phase = phase.Reviewing })
 		legacyMergeForwardAsked(t, h, phase.Reviewing)
 		merger := retroIntoMerging(t, h)
-		merger.owesNothing(t)
+		merger.owes(t, "the merging phase of LEGION-208")
 		mergeForwardLands(t, h, engine)
 		merger.owes(t, "the merging phase of LEGION-208")
 		completion(t, h.complete(mergerCompletion(t, merger, forwardSHA)))
