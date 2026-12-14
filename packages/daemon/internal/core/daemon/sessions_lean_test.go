@@ -16,10 +16,12 @@ type composedStepFunc func(daemon.SessionsLimits, daemon.SessionsState, daemon.S
 
 // The planted faults of the composed comparison, each a subtest of TestSessionsStepAgreesWithLean:
 // the four rules of the routing before its queue, a request dropped each way, an obligation dropped,
-// a request given as the wrong event or passed out, and a declared wait's work point given to the
-// wrong core or owner-checked before its core acts.
+// a request given as the wrong event or passed out, a declared wait's work point given to the wrong
+// core or owner-checked before its core acts, and a list of the state or of an effect answered empty
+// and not nil.
 var plantedComposedFaults = []composedFault{lifoQueue, partialCommit, foreignCheckAtPoint, immediateRequests, dropWake,
-	dropWork, dropOpen, wakeAsNotice, requestPassesOut, waitToDelivery, waitCheckFirst}
+	dropWork, dropOpen, wakeAsNotice, requestPassesOut, waitToDelivery, waitCheckFirst, checkUnqueued, emptyStateList,
+	emptyEffectList}
 
 // The composed step and its Lean copy (Cores/Daemon/Sessions.lean) agree on the whole next state and
 // every effect after each event of the fixed composed sequences; each planted fault in the routing
@@ -101,8 +103,8 @@ func firstComposedDifference(t *testing.T, run composedRun, step composedStepFun
 // composedEmptyNotNil names a list of the composed answer, at any depth of the state of either core,
 // that is empty and not nil, "" where none is: the bytes cannot tell it from nil.
 func composedEmptyNotNil(s daemon.SessionsState, effects []daemon.SessionsEffect) string {
-	if effects != nil && len(effects) == 0 {
-		return "the effects"
+	if p := emptyNotNilIn(reflect.ValueOf(effects), "the effects"); p != "" {
+		return p
 	}
 	return emptyNotNilIn(reflect.ValueOf(s), "the state")
 }

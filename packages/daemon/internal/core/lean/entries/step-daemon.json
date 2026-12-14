@@ -477,6 +477,24 @@
       "kind": "go",
       "test": "TestSessionsStepAgreesWithLean/the_owner_check_of_a_declared_wait's_work_point_runs_before_the_sessions_core_acts",
       "refutes": "TestSessionsStepAgreesWithLean"
+    },
+    {
+      "id": "go-owner-check-before-the-wait-work-point-is-queued",
+      "kind": "go",
+      "test": "TestSessionsStepAgreesWithLean/the_owner_check_of_a_declared_wait_runs_before_its_work_point_is_queued",
+      "refutes": "TestSessionsStepAgreesWithLean"
+    },
+    {
+      "id": "go-empty-state-list",
+      "kind": "go",
+      "test": "TestSessionsStepAgreesWithLean/the_step_answers_a_list_of_the_state_empty_and_not_nil",
+      "refutes": "TestSessionsStepAgreesWithLean"
+    },
+    {
+      "id": "go-empty-effect-list",
+      "kind": "go",
+      "test": "TestSessionsStepAgreesWithLean/the_step_answers_a_list_inside_an_effect_empty_and_not_nil",
+      "refutes": "TestSessionsStepAgreesWithLean"
     }
   ]
 }

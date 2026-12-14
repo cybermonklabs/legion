@@ -207,11 +207,16 @@ def Composing.checksThen (l : SessionsLimits) : List (Time × ID) → Composing 
     | some cf => Composing.checksThen l ks cf
     | none => none
 
-/-- Go's `l.Requests` as the requests a step may apply: none at 0 or below. -/
-def SessionsLimits.fuel (l : SessionsLimits) : Nat := l.requests.toInt.toNat
+/-- `budget`: how many requests a step from `s` may apply, in Go's `int64` arithmetic. -/
+def SessionsLimits.budget (l : SessionsLimits) (s : SessionsState) : Int64 :=
+  l.requests * Int64.ofNat (1 + s.sessions.agents.length + s.delivery.delivery.sessions.length)
+
+/-- The budget as the requests a step may apply: none at 0 or below. -/
+def SessionsLimits.fuel (l : SessionsLimits) (s : SessionsState) : Nat := (l.budget s).toInt.toNat
 
 /-- The step's own effect when it is refused. -/
-def overflowEffect (l : SessionsLimits) : SessionsEffect := ⟨"step", {}, default, default, l.requests⟩
+def overflowEffect (l : SessionsLimits) (s : SessionsState) : SessionsEffect :=
+  ⟨"step", {}, default, default, l.budget s⟩
 
 /-- `StepSessions`: applies `e` to `s` under `l`. -/
 def stepSessions (l : SessionsLimits) (s : SessionsState) (e : SessionsEvent) :
@@ -226,10 +231,10 @@ def stepSessions (l : SessionsLimits) (s : SessionsState) (e : SessionsEvent) :
         (c, [(e.point.at_, e.point.ref)])
       else (c, [])
     else (c, [])
-  match Composing.drain l l.fuel c with
-  | none => (s, [overflowEffect l])
+  match Composing.drain l (l.fuel s) c with
+  | none => (s, [overflowEffect l s])
   | some cf => match Composing.checksThen l checks cf with
-    | none => (s, [overflowEffect l])
+    | none => (s, [overflowEffect l s])
     | some (c, _) => (c.s, c.out)
 
 /-- The state after each event of a sequence, from `s`. -/

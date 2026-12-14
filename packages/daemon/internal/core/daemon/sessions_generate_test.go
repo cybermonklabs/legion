@@ -108,8 +108,9 @@ func TestComposedSeedsReachEveryBranch(t *testing.T) {
 		t.Error("the witness sees a wake in sequences that hold no event of the sessions core")
 	}
 	// Under DefaultSessionsRequests no step of the fixed sequences is refused, and the most requests
-	// one step applies stays far below it.
-	most := 0
+	// one step applies for each unit of its budget (each agent of either core, and the step) stays
+	// far below it.
+	most := 0.0
 	for _, run := range seqs {
 		if run.limits.Requests != daemon.DefaultSessionsRequests {
 			continue
@@ -126,11 +127,12 @@ func TestComposedSeedsReachEveryBranch(t *testing.T) {
 					applied++
 				}
 			}
-			most = max(most, applied)
+			most = max(most, float64(applied)/float64(1+len(s.Sessions.Agents)+len(s.Delivery.Delivery.Sessions)))
 			s = next
 		}
 	}
-	t.Logf("the most requests one step applies under the default limit: %d of %d", most, daemon.DefaultSessionsRequests)
+	t.Logf("the most requests one step applies for each unit of its budget under the default: %.2f of %d", most,
+		daemon.DefaultSessionsRequests)
 }
 
 // The delivery events' world is the sessions generator's: its controller and its four workers.
@@ -171,7 +173,7 @@ func composedSequence(seed uint64) (daemon.SessionsLimits, daemon.SessionsState,
 	case 0:
 		l.Requests = 0
 	case 2:
-		l.Requests = 3
+		l.Requests = 1
 	}
 	g := &composedGen{r: r, l: l, sg: sessionscopy.NewGen(seed), frame: map[string]int64{}}
 	if seed%3 == 0 {

@@ -7,15 +7,24 @@ import (
 )
 
 // SessionsLimits are the limits of the sessions core and of the delivery core's place (both its
-// cores), and Requests: how many requests one step may apply.
+// cores), and Requests: how many requests a step may apply for each agent either core holds, and once
+// more for the step itself.
 type SessionsLimits struct {
 	Sessions sessions.Limits
 	Delivery DeliveryLimits
 	Requests int64
 }
 
-// DefaultSessionsRequests is far above the requests any step of the fixed sequences applies.
-const DefaultSessionsRequests = 256
+// DefaultSessionsRequests is far above the requests per agent any step of the fixed sequences
+// applies.
+const DefaultSessionsRequests = 16
+
+// budget is how many requests a step from s may apply: l.Requests for each agent the sessions core
+// holds, each session the delivery core holds, and the step itself, so an event that touches every
+// agent, such as a pause, needs no more per agent in a large project than in a small one.
+func (l SessionsLimits) budget(s SessionsState) int64 {
+	return l.Requests * int64(1+len(s.Sessions.Agents)+len(s.Delivery.Delivery.Sessions))
+}
 
 func DefaultSessionsLimits() SessionsLimits {
 	return SessionsLimits{
@@ -65,8 +74,8 @@ type SessionsEffect struct {
 	Sessions sessions.Effect
 	Delivery delivery.Effect
 	Table    TableEffect
-	// Overflow refuses the step: its event needs more than Overflow requests. It is the step's only
-	// effect, and the state is the one before the event.
+	// Overflow refuses the step: its event needs more than Overflow requests, the step's budget. It
+	// is the step's only effect, and the state is the one before the event.
 	Overflow int64
 }
 
@@ -111,9 +120,10 @@ func NewSessionsOwnerCheck(at core.Time, ref ID) SessionsEvent {
 // obligation acts on its work point, and on all that follows from it, before its owner is told, and a
 // wait the sessions core ends there tells no one.
 //
-// A step applies at most l.Requests requests. An event that needs more is refused whole: the step
-// answers s and the one effect Overflow, so no request is left out of a commit. Each core keeps its
-// own effect identities, and the step returns nil for no effects.
+// A step applies at most l.Requests requests for each agent either core holds, and once more. An
+// event that needs more is refused whole: the step answers s and the one effect Overflow, so no
+// request is left out of a commit. Each core keeps its own effect identities, and the step returns
+// nil for no effects.
 func StepSessions(l SessionsLimits, s SessionsState, e SessionsEvent) (SessionsState, []SessionsEffect) {
 	c := &composing{l: l, s: s}
 	var checks []ownerCheck
@@ -130,14 +140,14 @@ func StepSessions(l SessionsLimits, s SessionsState, e SessionsEvent) (SessionsS
 			checks = []ownerCheck{{at: e.Point.At, ref: e.Point.Ref}}
 		}
 	}
-	fuel := l.Requests
+	fuel := l.budget(s)
 	if !c.drain(&fuel) {
-		return s, []SessionsEffect{{Core: coreStep, Overflow: l.Requests}}
+		return s, []SessionsEffect{{Core: coreStep, Overflow: l.budget(s)}}
 	}
 	for _, k := range checks {
 		c.ownerCheck(k)
 		if !c.drain(&fuel) {
-			return s, []SessionsEffect{{Core: coreStep, Overflow: l.Requests}}
+			return s, []SessionsEffect{{Core: coreStep, Overflow: l.budget(s)}}
 		}
 	}
 	return c.s, c.effects
