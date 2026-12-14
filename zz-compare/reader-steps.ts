@@ -3,9 +3,10 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type * as TypeScript from "typescript";
 import type { FunctionDeclaration, Node, ReturnStatement, SourceFile } from "typescript";
-import { generateTexts, itemPlaces, offsetOf, pieceFamilyErrors, planSet } from "./cases.ts";
+import { type CaseSpec, generateTexts, itemPlaces, offsetOf, pieceFamilyErrors, planSet, type TextPlan } from "./cases.ts";
+import { frozenSet, SAMPLED_LINES, sampledSet } from "./key-census-corpus.ts";
 
-const USAGE = "usage: bun reader-steps.ts <root> [<out.json>] [--texts <regexp>]";
+const USAGE = "usage: bun reader-steps.ts <root> [<out.json>] [--set 1|2] [--texts <regexp>]";
 const CONVERSATION = "packages/dispatch/web/src/features/conversation";
 const KEY = "textarea-list-newline.ts";
 const INTENT = "textarea-list-newline-intent.ts";
@@ -19,6 +20,14 @@ const FORM_PATHS: Readonly<Record<string, string>> = {
 const PATHS = ["form1", "form2", "form3", "form4", "X1", "X2", "X3", "X4", "browser-owned", "unlisted"] as const;
 type CensusPath = (typeof PATHS)[number];
 type Compiler = typeof TypeScript;
+const PATH_CODES: Readonly<Record<CensusPath, string>> = {
+  form1: "1", form2: "2", form3: "3", form4: "4", X1: "A", X2: "B", X3: "C", X4: "D", "browser-owned": "o", unlisted: "U",
+};
+const GENERATORS: Readonly<Record<"generated" | "1" | "2", readonly string[]>> = {
+  generated: ["cases.ts", "items.ts"],
+  "1": ["key-census-corpus.ts", "build-key-census.ts", "key-census-set1.json"],
+  "2": ["key-census-corpus.ts", "reader-equivalence.ts", "cases.ts", "items.ts", "named.ts", "noop.ts", "typing.ts"],
+};
 
 class SetupError extends Error {}
 
@@ -26,17 +35,24 @@ interface Args {
   readonly root: string;
   readonly out: string | undefined;
   readonly texts: string | undefined;
+  readonly set: "1" | "2" | undefined;
 }
 
 function parseArgs(argv: readonly string[]): Args {
   const positional: string[] = [];
   let texts: string | undefined;
+  let set: "1" | "2" | undefined;
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index];
     if (arg === "--texts") {
       if (texts !== undefined) throw new SetupError(`--texts is given twice; ${USAGE}`);
       texts = argv[++index];
       if (texts === undefined || texts.startsWith("--")) throw new SetupError(`--texts takes a regexp; ${USAGE}`);
+    } else if (arg === "--set") {
+      if (set !== undefined) throw new SetupError(`--set is given twice; ${USAGE}`);
+      const value = argv[++index];
+      if (value !== "1" && value !== "2") throw new SetupError(`--set takes 1 or 2; ${USAGE}`);
+      set = value;
     } else if (arg.startsWith("--")) {
       throw new SetupError(`unknown argument ${arg}; ${USAGE}`);
     } else {
@@ -44,7 +60,7 @@ function parseArgs(argv: readonly string[]): Args {
     }
   }
   if (positional.length < 1 || positional.length > 2) throw new SetupError(USAGE);
-  return { out: positional[1] === undefined ? undefined : resolve(positional[1]), root: resolve(positional[0]), texts };
+  return { out: positional[1] === undefined ? undefined : resolve(positional[1]), root: resolve(positional[0]), set, texts };
 }
 
 function sha256(source: string): string {
@@ -122,13 +138,14 @@ class CopySource {
     return JSON.stringify(tokens);
   }
 
-  seam(fn: FunctionDeclaration, source: string, name: string): Node {
-    const expected = this.ts.createSourceFile("seam.ts", source, this.ts.ScriptTarget.Latest, true).statements[0];
-    const signature = this.signature(source);
-    const node = this.one(
-      this.nodes(fn.body).filter((each) => each.kind === expected.kind && this.signature(each.getText(this.file)) === signature),
-      `${fn.name?.text}: ${name}`
-    );
+  seam(fn: FunctionDeclaration, source: string | readonly string[], name: string): Node {
+    const candidates = typeof source === "string" ? [source] : source;
+    const matches = candidates.flatMap((candidate) => {
+      const expected = this.ts.createSourceFile("seam.ts", candidate, this.ts.ScriptTarget.Latest, true).statements[0];
+      const signature = this.signature(candidate);
+      return this.nodes(fn.body).filter((each) => each.kind === expected.kind && this.signature(each.getText(this.file)) === signature);
+    });
+    const node = this.one(matches, `${fn.name?.text}: ${name}`);
     this.seams.push({ line: this.file.getLineAndCharacterOfPosition(node.getStart(this.file)).line + 1, name, source: node.getText(this.file) });
     return node;
   }
@@ -168,10 +185,15 @@ function instrument(source: CopySource): boolean {
   if (basename(source.path) === KEY) {
     const empty = source.fn("emptyItemPlan", 5);
     source.markReturn(source.seam(empty, 'if (found.after.length > 0) return "unchanged";', "X2 parent blocks"), 'note("X2")');
-    source.markReturn(
-      source.seam(empty, 'if (parent === undefined || parent.indent === current.indent) return "unchanged";', "inherited unnamed guard"),
-      'note("unlisted", { guard: parent === undefined ? "unreadable parent marker" : "no-column-change lift" })'
-    );
+    const liftGuard = source.seam(empty, [
+      'if (parent === undefined || parent.indent === current.indent) return "unchanged";',
+      'if (lift === "unchanged") return "unchanged";',
+    ], "inherited unnamed guard");
+    const extracted = source.signature(liftGuard.getText(source.file)) === source.signature('if (lift === "unchanged") return "unchanged";');
+    if (extracted) source.seam(empty, "const lift = itemLiftPlan(text, found);", "extracted lift plan");
+    source.markReturn(liftGuard, extracted
+      ? 'note("unlisted", { guard: "itemLiftPlan returned unchanged" })'
+      : 'note("unlisted", { guard: parent === undefined ? "unreadable parent marker" : "no-column-change lift" })');
     const key = source.fn("listNewlineEdit", 3);
     source.seam(key, "const plan = newlinePlan(text, caret);", "real planner");
     source.markReturn(source.seam(key, "if (plan === undefined) return undefined;", "browser-owned"), 'note("browser-owned")');
@@ -251,6 +273,28 @@ type Outcome =
   | { readonly kind: "unchanged" | "edited"; readonly edit: Edit; readonly text: string; readonly caret: number }
   | { readonly kind: "throw"; readonly error: ErrorReport };
 
+interface CaseEvidence {
+  readonly caseId: number;
+  readonly from: CaseSpec["from"];
+  readonly scope: CaseSpec["scope"];
+  readonly text: string;
+  readonly textId: string;
+  readonly actual: Outcome;
+  readonly caret: number;
+  readonly copied: Outcome;
+  readonly trace: Trace;
+}
+
+interface SetUnlisted {
+  readonly textId: string;
+  readonly text: string;
+  readonly caret: number | null;
+  readonly reasons: readonly string[];
+  readonly actual: Outcome;
+  readonly copied: Outcome;
+  readonly trace: Trace | null;
+}
+
 function invoke(key: Key, text: string, caret: number): Outcome {
   try {
     const result = key(text, caret);
@@ -265,6 +309,13 @@ function invoke(key: Key, text: string, caret: number): Outcome {
   } catch (error) {
     return { error: errorOf(error), kind: "throw" };
   }
+}
+
+/** A throw message keeps its fixed prefix: the key's unlisted report appends a JSON case after it. */
+function outcomeKey(outcome: Outcome): string {
+  if (outcome.kind !== "throw") return outcome.kind;
+  const message = outcome.error.message.split("\n")[0].split("{")[0].replace(/[0-9]+/g, "#").trim().slice(0, 160);
+  return `${outcome.error.name}: ${message}`;
 }
 
 async function census(args: Args) {
@@ -329,29 +380,62 @@ async function census(args: Args) {
     const shadow: { listNewlineEdit: Key } = await import(shadowPath);
     const observer: { reset(): void; take(): Trace } = await import(observerPath);
     // Loading the real helper installs the checkout's parser nesting bound before case generation.
-    const generated = generateTexts();
-    const set = planSet((text) =>
-      itemPlaces(text, fromMarkdown(text, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] }), (name) => decodeNamedCharacterReference(name) !== false)
-    );
-    const selected = set.plans.filter(({ spec }) => filter === undefined || filter.test(spec.id));
-    if (selected.length === 0) throw new SetupError(`--texts matches no generated text: ${JSON.stringify(args.texts)}`);
+    const parse = (text: string) => fromMarkdown(text, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
+    const coverageErrors: string[] = [];
+    let generated: readonly { readonly id: string; readonly text: string }[];
+    let set: { readonly plans: TextPlan[]; readonly total: number };
+    let corpus: Record<string, unknown> | undefined;
+    let sourcesOf: ReadonlyMap<string, readonly string[]> | undefined;
+    if (args.set === "1") {
+      const frozen = frozenSet();
+      let next = 0;
+      generated = frozen.corpus.texts;
+      set = {
+        plans: frozen.corpus.texts.map(({ id, text }): TextPlan => ({
+          cases: Array.from({ length: text.length + 1 }, (_, caret): CaseSpec => ({ from: { item: 0, name: `at-${caret}` }, id: next++, key: "Enter", scope: "caret", textId: id })),
+          items: [],
+          spec: { id, kind: "bullet", shape: "census-all-carets", text },
+        })),
+        total: frozen.corpus.sizes.carets,
+      };
+      sourcesOf = new Map(frozen.corpus.texts.map(({ id, sources }) => [id, sources.map(({ path }) => path)]));
+      corpus = { definition: frozen.corpus.definition, path: frozen.path, sha256: frozen.sha256, sizes: frozen.corpus.sizes, sources: frozen.corpus.sources, textsSha256: frozen.corpus.textsSha256 };
+    } else if (args.set === "2") {
+      const sampled = sampledSet(ts, generateTexts(), parse);
+      generated = sampled.texts;
+      set = sampled;
+      coverageErrors.push(...sampled.errors.map((each) => `list item lines could not be read: ${JSON.stringify(each)}`));
+      corpus = { audit: sampled.source, definition: SAMPLED_LINES, entries: sampled.entries, lines: sampled.lines, repeats: Object.fromEntries(sampled.repeats), texts: sampled.plans.length };
+    } else {
+      generated = generateTexts();
+      set = planSet((text) => itemPlaces(text, parse(text), (name) => decodeNamedCharacterReference(name) !== false));
+    }
+    const selected = set.plans.filter(({ spec }) => filter === undefined || filter.test(spec.id) || (sourcesOf?.get(spec.id) ?? []).some((path) => filter.test(path)));
+    if (selected.length === 0) throw new SetupError(`--texts matches no ${args.set === undefined ? "generated" : "census"} text: ${JSON.stringify(args.texts)}`);
     const enterRows = (plans: typeof set.plans) =>
       plans.reduce((count, plan) => count + plan.cases.filter((spec) => spec.key === "Enter").length, 0);
     const expected = { enterRows: enterRows(selected), texts: selected.length };
-    if (expected.enterRows === 0) throw new SetupError("the selected texts have no generated Enter rows");
-    const coverageErrors = pieceFamilyErrors(set.plans);
-    if (generated.length !== set.plans.length || generated.some((spec, index) => JSON.stringify(spec) !== JSON.stringify(set.plans[index].spec))) {
-      coverageErrors.push("planSet does not retain every generated text, in order, with its original specification");
+    if (expected.enterRows === 0) throw new SetupError(`the selected texts have no ${args.set === undefined ? "generated " : ""}Enter rows`);
+    if (args.set === undefined) {
+      coverageErrors.push(...pieceFamilyErrors(set.plans));
+      if (generated.length !== set.plans.length || generated.some((spec, index) => JSON.stringify(spec) !== JSON.stringify(set.plans[index].spec))) {
+        coverageErrors.push("planSet does not retain every generated text, in order, with its original specification");
+      }
+    } else if (generated.length !== set.plans.length || generated.some(({ id, text }, index) => set.plans[index].spec.id !== id || set.plans[index].spec.text !== text)) {
+      coverageErrors.push("the census plans do not retain every input text, in order");
     }
-    if (set.total !== set.plans.reduce((total, plan) => total + plan.cases.length, 0)) coverageErrors.push("planSet's total differs from its case rows");
+    if (set.total !== set.plans.reduce((total, plan) => total + plan.cases.length, 0)) coverageErrors.push(args.set === undefined ? "planSet's total differs from its case rows" : "the census total differs from its case rows");
     const counts = Object.fromEntries(PATHS.map((path) => [path, 0])) as Record<CensusPath, number>;
     const rows: { caseId: number; textId: string; caret: number | null; path: CensusPath }[] = [];
+    const textPaths: { textId: string; text: string; paths: string; carets?: number[] }[] = [];
     const unlisted: unknown[] = [];
+    const facts: SetUnlisted[] = [];
     const errors: unknown[] = [];
-    const shadowMismatches: unknown[] = [];
+    const shadowMismatches: CaseEvidence[] = [];
     const processed = { enterRows: 0, realCalls: 0, shadowCalls: 0, texts: 0 };
     const inputs = createHash("sha256");
     for (const plan of selected) {
+      let paths = "";
       for (const spec of plan.cases) {
         if (spec.key !== "Enter") continue;
         const input = { caseId: spec.id, from: spec.from, scope: spec.scope, text: plan.spec.text, textId: plan.spec.id };
@@ -362,7 +446,9 @@ async function census(args: Args) {
           const failure = { ...input, caret: null, error: errorOf(error) };
           errors.push(failure);
           unlisted.push(failure);
-          rows.push({ caret: null, caseId: spec.id, path: "unlisted", textId: plan.spec.id });
+          facts.push({ actual: { error: failure.error, kind: "throw" }, caret: null, copied: { error: failure.error, kind: "throw" }, reasons: ["the census caret could not be read"], text: plan.spec.text, textId: plan.spec.id, trace: null });
+          if (args.set === undefined) rows.push({ caret: null, caseId: spec.id, path: "unlisted", textId: plan.spec.id });
+          else paths += PATH_CODES.unlisted;
           counts.unlisted++;
           processed.enterRows++;
           continue;
@@ -383,7 +469,7 @@ async function census(args: Args) {
         const expectedKind = path.startsWith("form") ? "edited" : path === "browser-owned" ? "browser-owned" : "unchanged";
         if (path === "unlisted") reasons.push("the copy reached an unlisted path");
         else if (copied.kind !== expectedKind) reasons.push(`${path} returned ${copied.kind}, expected ${expectedKind}`);
-        const evidence = { ...input, actual, caret, copied, trace };
+        const evidence: CaseEvidence = { ...input, actual, caret, copied, trace };
         if (actual.kind === "throw" || copied.kind === "throw") {
           errors.push(evidence);
           reasons.push("the real key or copied key threw");
@@ -392,10 +478,15 @@ async function census(args: Args) {
         if (reasons.length > 0) {
           path = "unlisted";
           unlisted.push({ ...evidence, reasons });
+          facts.push({ actual, caret, copied, reasons, text: plan.spec.text, textId: plan.spec.id, trace });
         }
-        rows.push({ caret, caseId: spec.id, path, textId: plan.spec.id });
+        if (args.set === undefined) rows.push({ caret, caseId: spec.id, path, textId: plan.spec.id });
+        else paths += PATH_CODES[path];
         counts[path]++;
         processed.enterRows++;
+      }
+      if (args.set !== undefined) {
+        textPaths.push({ ...(args.set === "2" ? { carets: plan.cases.map((spec) => offsetOf(plan.items, spec.from)) } : {}), paths, text: plan.spec.text, textId: plan.spec.id });
       }
       processed.texts++;
     }
@@ -411,40 +502,82 @@ async function census(args: Args) {
       ...(unlisted.length > 0 ? ["unlisted"] : []),
       ...(shadowMismatches.length > 0 ? ["shadow-mismatch"] : []),
     ];
+    const coverage = {
+      all: { enterRows: enterRows(set.plans), texts: generated.length },
+      errors: coverageErrors,
+      expected,
+      omitted: { enterRows: enterRows(set.plans) - expected.enterRows, texts: generated.length - expected.texts },
+      processed,
+      processedInputsSha256: inputs.digest("hex"),
+      unseenPaths: PATHS.filter((path) => path !== "unlisted" && counts[path] === 0),
+    };
+    const provenance = {
+      bun: Bun.version,
+      compiler: { path: compilerPath, version: ts.version },
+      dependencies: [...dependencies.values()],
+      generator: GENERATORS[args.set ?? "generated"].map((name) => ({ path: join(import.meta.dir, name), sha256: sha256(readFileSync(join(import.meta.dir, name), "utf8")) })),
+      inputProtocol: args.set === undefined ? "planSet/itemPlaces; every Enter, including duplicate offsets; offsetOf without remapping" : corpus!.definition,
+      lockfile: { path: join(args.root, "bun.lock"), sha256: sha256(readFileSync(join(args.root, "bun.lock"), "utf8")) },
+      observerSha256: sha256(OBSERVER_SOURCE),
+      parser: { characters: characterPath, fromMarkdown: parserPath, gfm: gfmPath, gfmTree: gfmTreePath },
+      root: args.root,
+      sources,
+      tool: { path: import.meta.path, sha256: sha256(readFileSync(import.meta.path, "utf8")) },
+    };
+    const verdict = failures.length > 0 ? "FAIL" : filter === undefined ? "PASS" : "PARTIAL";
+    if (args.set !== undefined) {
+      const groups = new Map<string, { count: number; texts: Set<string>; example: SetUnlisted }>();
+      const bySource = new Map<string, { carets: number; texts: Set<string> }>();
+      for (const fact of facts) {
+        const events = fact.trace?.events ?? [];
+        const guard = events.flatMap(({ details }) =>
+          typeof details === "object" && details !== null && "guard" in details && typeof details.guard === "string" ? [details.guard] : []);
+        const key = [fact.reasons.join("; "), `trace ${events.map(({ path }) => path).join(",") || "none"}${guard.length > 0 ? ` (${guard.join(",")})` : ""}`,
+          `real ${outcomeKey(fact.actual)}`, `copy ${outcomeKey(fact.copied)}`].join(" | ");
+        const group = groups.get(key) ?? { count: 0, example: fact, texts: new Set<string>() };
+        group.count++;
+        group.texts.add(fact.textId);
+        groups.set(key, group);
+        for (const source of sourcesOf?.get(fact.textId) ?? [fact.textId.slice(0, fact.textId.indexOf("/"))]) {
+          const each = bySource.get(source) ?? { carets: 0, texts: new Set<string>() };
+          each.carets++;
+          each.texts.add(fact.textId);
+          bySource.set(source, each);
+        }
+      }
+      return {
+        corpus,
+        counts: { enter: processed.enterRows, ...counts },
+        coverage,
+        errors,
+        failures,
+        filter: args.texts ?? null,
+        mode: filter === undefined ? "FULL" : "PARTIAL",
+        pathCodes: PATH_CODES,
+        provenance,
+        schema: `newline-key-census-set${args.set}-v192` as const,
+        shadowMismatches,
+        texts: textPaths,
+        unlisted: facts,
+        unlistedBySource: Object.fromEntries([...bySource].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([source, { carets, texts }]) => [source, { carets, texts: texts.size }])),
+        unlistedGroups: [...groups].sort(([, a], [, b]) => b.count - a.count).map(([key, { count, example, texts }]) => ({ count, example, key, texts: texts.size })),
+        verdict,
+      };
+    }
     return {
       counts: { enter: processed.enterRows, ...counts },
-      coverage: {
-        all: { enterRows: enterRows(set.plans), texts: generated.length },
-        errors: coverageErrors,
-        expected,
-        omitted: { enterRows: enterRows(set.plans) - expected.enterRows, texts: generated.length - expected.texts },
-        processed,
-        processedInputsSha256: inputs.digest("hex"),
-        unseenPaths: PATHS.filter((path) => path !== "unlisted" && counts[path] === 0),
-      },
+      coverage,
       errors,
       failures,
       filter: args.texts ?? null,
       mode: filter === undefined ? "FULL" : "PARTIAL",
-      provenance: {
-        bun: Bun.version,
-        compiler: { path: compilerPath, version: ts.version },
-        dependencies: [...dependencies.values()],
-        generator: ["cases.ts", "items.ts"].map((name) => ({ path: join(import.meta.dir, name), sha256: sha256(readFileSync(join(import.meta.dir, name), "utf8")) })),
-        inputProtocol: "planSet/itemPlaces; every Enter, including duplicate offsets; offsetOf without remapping",
-        lockfile: { path: join(args.root, "bun.lock"), sha256: sha256(readFileSync(join(args.root, "bun.lock"), "utf8")) },
-        observerSha256: sha256(OBSERVER_SOURCE),
-        parser: { characters: characterPath, fromMarkdown: parserPath, gfm: gfmPath, gfmTree: gfmTreePath },
-        root: args.root,
-        sources,
-        tool: { path: import.meta.path, sha256: sha256(readFileSync(import.meta.path, "utf8")) },
-      },
+      provenance,
       rows,
-      schema: "newline-path-census-v177",
+      schema: "newline-path-census-v177" as const,
       shadowMismatches,
       texts: selected.map(({ spec }) => ({ text: spec.text, textId: spec.id })),
       unlisted,
-      verdict: failures.length > 0 ? "FAIL" : filter === undefined ? "PASS" : "PARTIAL",
+      verdict,
     };
   } finally {
     rmSync(copy, { force: true, recursive: true });
@@ -462,12 +595,26 @@ try {
     errors: result.errors.length,
     failures: result.failures,
     mode: result.mode,
+    ...(result.schema !== "newline-path-census-v177" ? { set: args.set, unlistedGroups: result.unlistedGroups.length } : {}),
     shadowMismatches: result.shadowMismatches.length,
     unlisted: result.unlisted.length,
     verdict: result.verdict,
   })}`);
-  for (const each of result.unlisted) console.log(`READER_UNLISTED ${JSON.stringify(each)}`);
-  for (const each of result.shadowMismatches) console.log(`READER_SHADOW_MISMATCH ${JSON.stringify(each)}`);
+  if (result.schema !== "newline-path-census-v177") {
+    // The complete evidence, traces included, is in the output file; the log keeps one line per case.
+    for (const { count, example, key, texts } of result.unlistedGroups) {
+      console.log(`READER_UNLISTED_GROUP ${JSON.stringify({ count, example: { caret: example.caret, text: example.text, textId: example.textId }, key, texts })}`);
+    }
+    for (const fact of result.unlisted) {
+      console.log(`READER_UNLISTED ${JSON.stringify({ caret: fact.caret, copied: outcomeKey(fact.copied), real: outcomeKey(fact.actual), reasons: fact.reasons, text: fact.text, textId: fact.textId })}`);
+    }
+    for (const each of result.shadowMismatches) {
+      console.log(`READER_SHADOW_MISMATCH ${JSON.stringify({ caret: each.caret, copied: each.copied, real: each.actual, text: each.text, textId: each.textId })}`);
+    }
+  } else {
+    for (const each of result.unlisted) console.log(`READER_UNLISTED ${JSON.stringify(each)}`);
+    for (const each of result.shadowMismatches) console.log(`READER_SHADOW_MISMATCH ${JSON.stringify(each)}`);
+  }
   process.exitCode = result.verdict === "FAIL" ? 1 : result.verdict === "PARTIAL" ? 3 : 0;
 } catch (error) {
   const result = { error: errorOf(error), mode: args?.texts === undefined ? "FULL" : "PARTIAL", verdict: "SETUP_ERROR" };
