@@ -1,0 +1,60 @@
+--- a/packages/envoy/cmd/dispatch/twobuild_writer_transition_test.go
++++ b/packages/envoy/cmd/dispatch/twobuild_writer_transition_test.go
+@@ -1978,28 +1978,56 @@
+ 				continue
+ 			}
+ 			paragraph := writerTransitionParagraph("Written before the delete.")
++			diagStart := time.Now()
++			diag := func(event string) {
++				run.t.Logf("DIAG restore input=%s copy=%s other=%s build=%s doc=%s t=%s +%dms owed=%v %s", input.Name, doc.copy, run.buildName(other), run.buildName(build), doc.id,
++					time.Now().UTC().Format(time.RFC3339Nano), time.Since(diagStart).Milliseconds(), settlementOwed(run.t, run.builds.database, doc.id), event)
++			}
++			diag("before-dial")
+ 			editor, err := run.dial(other, doc.id, run.pages[other], nil)
+ 			if err != nil {
+ 				run.add(doc, "once", other, "room", "not observed: "+err.Error(), "")
+ 				continue
+ 			}
++			diag("dialed")
+ 			err = writerTransitionEdit(editor, func(tree *pmdoc.Node) error {
+ 				tree.Children = append(tree.Children, writerTransitionClone(paragraph))
+ 				return nil
+ 			})
++			diag(fmt.Sprintf("edited err=%v", err))
+ 			if err == nil {
+ 				_, err = writerTransitionRoom(editor)
++				diag(fmt.Sprintf("room-read err=%v", err))
+ 			}
+ 			editor.Close()
++			diag("closed")
+ 			if err != nil {
+ 				run.add(doc, "once", other, "room", "not observed: "+err.Error(), "")
+ 				continue
+ 			}
+ 			deadline := time.Now().Add(writerTransitionSettleDelay)
++			last := settlementOwed(run.t, run.builds.database, doc.id)
++			diag("poll-start")
+ 			for !settlementOwed(run.t, run.builds.database, doc.id) && time.Now().Before(deadline) {
+ 				time.Sleep(20 * time.Millisecond)
++				if now := settlementOwed(run.t, run.builds.database, doc.id); now != last {
++					last = now
++					diag("poll-change")
++				}
+ 			}
+-			if !settlementOwed(run.t, run.builds.database, doc.id) {
++			owedAtDeadline := settlementOwed(run.t, run.builds.database, doc.id)
++			diag(fmt.Sprintf("poll-end owed-at-deadline=%v", owedAtDeadline))
++			if !owedAtDeadline {
++				// Diagnosis only: watch 15 s more, so a row written or cleared after the deadline shows.
++				after := time.Now().Add(15 * time.Second)
++				for time.Now().Before(after) {
++					time.Sleep(20 * time.Millisecond)
++					if now := settlementOwed(run.t, run.builds.database, doc.id); now != last {
++						last = now
++						diag("after-deadline-change")
++					}
++				}
++				diag("after-deadline-end")
+ 				run.add(doc, "once", other, "settlement", "the room edit was never stored as owing a settlement, so the delete does not cross one", "")
+ 				continue
+ 			}

@@ -1,0 +1,242 @@
+DIAG restore input=top copy=through-earlier other=current build build=previous build (bd820770ac44) +0ms owed=false before-dial
+DIAG restore input=top copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false dialed
+DIAG restore input=top copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false edited err=<nil>
+DIAG restore input=top copy=through-earlier other=current build build=previous build (bd820770ac44) +7ms owed=false room-read err=<nil>
+DIAG restore input=top copy=through-earlier other=current build build=previous build (bd820770ac44) +7ms owed=false closed
+DIAG restore input=top copy=through-earlier other=current build build=previous build (bd820770ac44) +7ms owed=false poll-start
+DIAG restore input=top copy=through-earlier other=current build build=previous build (bd820770ac44) +70ms owed=true poll-change
+DIAG restore input=top copy=through-earlier other=current build build=previous build (bd820770ac44) +71ms owed=true poll-end owed-at-deadline=true
+DIAG restore input=top copy=through-current other=previous build (bd820770ac44) build=current build +0ms owed=false before-dial
+DIAG restore input=top copy=through-current other=previous build (bd820770ac44) build=current build +5ms owed=false dialed
+DIAG restore input=top copy=through-current other=previous build (bd820770ac44) build=current build +5ms owed=false edited err=<nil>
+DIAG restore input=top copy=through-current other=previous build (bd820770ac44) build=current build +6ms owed=false room-read err=<nil>
+DIAG restore input=top copy=through-current other=previous build (bd820770ac44) build=current build +7ms owed=false closed
+DIAG restore input=top copy=through-current other=previous build (bd820770ac44) build=current build +7ms owed=false poll-start
+DIAG restore input=top copy=through-current other=previous build (bd820770ac44) build=current build +71ms owed=true poll-change
+DIAG restore input=top copy=through-current other=previous build (bd820770ac44) build=current build +71ms owed=true poll-end owed-at-deadline=true
+DIAG restore input=ordered-item copy=through-earlier other=current build build=previous build (bd820770ac44) +0ms owed=false before-dial
+DIAG restore input=ordered-item copy=through-earlier other=current build build=previous build (bd820770ac44) +6ms owed=false dialed
+DIAG restore input=ordered-item copy=through-earlier other=current build build=previous build (bd820770ac44) +6ms owed=false edited err=<nil>
+DIAG restore input=ordered-item copy=through-earlier other=current build build=previous build (bd820770ac44) +12ms owed=false room-read err=<nil>
+DIAG restore input=ordered-item copy=through-earlier other=current build build=previous build (bd820770ac44) +12ms owed=false closed
+DIAG restore input=ordered-item copy=through-earlier other=current build build=previous build (bd820770ac44) +13ms owed=false poll-start
+DIAG restore input=ordered-item copy=through-earlier other=current build build=previous build (bd820770ac44) +75ms owed=true poll-change
+DIAG restore input=ordered-item copy=through-earlier other=current build build=previous build (bd820770ac44) +76ms owed=true poll-end owed-at-deadline=true
+DIAG restore input=ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +0ms owed=false before-dial
+DIAG restore input=ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +5ms owed=false dialed
+DIAG restore input=ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +5ms owed=false edited err=<nil>
+DIAG restore input=ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +7ms owed=false room-read err=<nil>
+DIAG restore input=ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +7ms owed=false closed
+DIAG restore input=ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +7ms owed=false poll-start
+DIAG restore input=ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +70ms owed=true poll-change
+DIAG restore input=ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +70ms owed=true poll-end owed-at-deadline=true
+DIAG restore input=typed-in-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +0ms owed=false before-dial
+DIAG restore input=typed-in-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false dialed
+DIAG restore input=typed-in-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false edited err=<nil>
+DIAG restore input=typed-in-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +7ms owed=false room-read err=<nil>
+DIAG restore input=typed-in-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +7ms owed=false closed
+DIAG restore input=typed-in-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +7ms owed=false poll-start
+DIAG restore input=typed-in-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +70ms owed=true poll-change
+DIAG restore input=typed-in-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +70ms owed=true poll-end owed-at-deadline=true
+DIAG restore input=typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +0ms owed=false before-dial
+DIAG restore input=typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +8ms owed=false dialed
+DIAG restore input=typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +9ms owed=false edited err=<nil>
+DIAG restore input=typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +15ms owed=false room-read err=<nil>
+DIAG restore input=typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +15ms owed=false closed
+DIAG restore input=typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +15ms owed=false poll-start
+DIAG restore input=typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +10024ms owed=false poll-end owed-at-deadline=false
+DIAG restore input=typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +25041ms owed=false after-deadline-end
+DIAG restore input=top-ordered-inner-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +0ms owed=false before-dial
+DIAG restore input=top-ordered-inner-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +7ms owed=false dialed
+DIAG restore input=top-ordered-inner-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +8ms owed=false edited err=<nil>
+DIAG restore input=top-ordered-inner-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +9ms owed=false room-read err=<nil>
+DIAG restore input=top-ordered-inner-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +10ms owed=false closed
+DIAG restore input=top-ordered-inner-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +10ms owed=false poll-start
+DIAG restore input=top-ordered-inner-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +73ms owed=true poll-change
+DIAG restore input=top-ordered-inner-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +73ms owed=true poll-end owed-at-deadline=true
+DIAG restore input=top-ordered-inner-nocode copy=through-current other=previous build (bd820770ac44) build=current build +0ms owed=false before-dial
+DIAG restore input=top-ordered-inner-nocode copy=through-current other=previous build (bd820770ac44) build=current build +5ms owed=false dialed
+DIAG restore input=top-ordered-inner-nocode copy=through-current other=previous build (bd820770ac44) build=current build +5ms owed=false edited err=<nil>
+DIAG restore input=top-ordered-inner-nocode copy=through-current other=previous build (bd820770ac44) build=current build +6ms owed=false room-read err=<nil>
+DIAG restore input=top-ordered-inner-nocode copy=through-current other=previous build (bd820770ac44) build=current build +6ms owed=false closed
+DIAG restore input=top-ordered-inner-nocode copy=through-current other=previous build (bd820770ac44) build=current build +7ms owed=false poll-start
+DIAG restore input=top-ordered-inner-nocode copy=through-current other=previous build (bd820770ac44) build=current build +10011ms owed=false poll-end owed-at-deadline=false
+DIAG restore input=top-ordered-inner-nocode copy=through-current other=previous build (bd820770ac44) build=current build +25013ms owed=false after-deadline-end
+DIAG restore input=footnote-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +0ms owed=false before-dial
+DIAG restore input=footnote-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false dialed
+DIAG restore input=footnote-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +6ms owed=false edited err=<nil>
+DIAG restore input=footnote-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +7ms owed=false room-read err=<nil>
+DIAG restore input=footnote-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +8ms owed=false closed
+DIAG restore input=footnote-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +8ms owed=false poll-start
+DIAG restore input=footnote-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +71ms owed=true poll-change
+DIAG restore input=footnote-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +71ms owed=true poll-end owed-at-deadline=true
+DIAG restore input=footnote-nocode copy=through-current other=previous build (bd820770ac44) build=current build +0ms owed=false before-dial
+DIAG restore input=footnote-nocode copy=through-current other=previous build (bd820770ac44) build=current build +5ms owed=false dialed
+DIAG restore input=footnote-nocode copy=through-current other=previous build (bd820770ac44) build=current build +6ms owed=false edited err=<nil>
+DIAG restore input=footnote-nocode copy=through-current other=previous build (bd820770ac44) build=current build +8ms owed=false room-read err=<nil>
+DIAG restore input=footnote-nocode copy=through-current other=previous build (bd820770ac44) build=current build +8ms owed=false closed
+DIAG restore input=footnote-nocode copy=through-current other=previous build (bd820770ac44) build=current build +8ms owed=false poll-start
+DIAG restore input=footnote-nocode copy=through-current other=previous build (bd820770ac44) build=current build +10016ms owed=false poll-end owed-at-deadline=false
+DIAG restore input=footnote-nocode copy=through-current other=previous build (bd820770ac44) build=current build +25023ms owed=false after-deadline-end
+DIAG restore input=written-with-blank copy=through-earlier other=current build build=previous build (bd820770ac44) +0ms owed=false before-dial
+DIAG restore input=written-with-blank copy=through-earlier other=current build build=previous build (bd820770ac44) +6ms owed=false dialed
+DIAG restore input=written-with-blank copy=through-earlier other=current build build=previous build (bd820770ac44) +6ms owed=false edited err=<nil>
+DIAG restore input=written-with-blank copy=through-earlier other=current build build=previous build (bd820770ac44) +8ms owed=false room-read err=<nil>
+DIAG restore input=written-with-blank copy=through-earlier other=current build build=previous build (bd820770ac44) +8ms owed=false closed
+DIAG restore input=written-with-blank copy=through-earlier other=current build build=previous build (bd820770ac44) +9ms owed=false poll-start
+DIAG restore input=written-with-blank copy=through-earlier other=current build build=previous build (bd820770ac44) +71ms owed=true poll-change
+DIAG restore input=written-with-blank copy=through-earlier other=current build build=previous build (bd820770ac44) +72ms owed=true poll-end owed-at-deadline=true
+DIAG restore input=written-with-blank copy=through-current other=previous build (bd820770ac44) build=current build +0ms owed=false before-dial
+DIAG restore input=written-with-blank copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false dialed
+DIAG restore input=written-with-blank copy=through-current other=previous build (bd820770ac44) build=current build +5ms owed=false edited err=<nil>
+DIAG restore input=written-with-blank copy=through-current other=previous build (bd820770ac44) build=current build +6ms owed=false room-read err=<nil>
+DIAG restore input=written-with-blank copy=through-current other=previous build (bd820770ac44) build=current build +6ms owed=false closed
+DIAG restore input=written-with-blank copy=through-current other=previous build (bd820770ac44) build=current build +7ms owed=false poll-start
+DIAG restore input=written-with-blank copy=through-current other=previous build (bd820770ac44) build=current build +69ms owed=false poll-change
+DIAG restore input=written-with-blank copy=through-current other=previous build (bd820770ac44) build=current build +91ms owed=false poll-change
+DIAG restore input=written-with-blank copy=through-current other=previous build (bd820770ac44) build=current build +10014ms owed=false poll-end owed-at-deadline=false
+DIAG restore input=written-with-blank copy=through-current other=previous build (bd820770ac44) build=current build +25034ms owed=false after-deadline-end
+DIAG restore input=blank-nofence-top copy=through-earlier other=current build build=previous build (bd820770ac44) +0ms owed=false before-dial
+DIAG restore input=blank-nofence-top copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false dialed
+DIAG restore input=blank-nofence-top copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false edited err=<nil>
+DIAG restore input=blank-nofence-top copy=through-earlier other=current build build=previous build (bd820770ac44) +7ms owed=false room-read err=<nil>
+DIAG restore input=blank-nofence-top copy=through-earlier other=current build build=previous build (bd820770ac44) +7ms owed=false closed
+DIAG restore input=blank-nofence-top copy=through-earlier other=current build build=previous build (bd820770ac44) +8ms owed=false poll-start
+DIAG restore input=blank-nofence-top copy=through-earlier other=current build build=previous build (bd820770ac44) +71ms owed=true poll-change
+DIAG restore input=blank-nofence-top copy=through-earlier other=current build build=previous build (bd820770ac44) +71ms owed=true poll-end owed-at-deadline=true
+DIAG restore input=blank-nofence-top copy=through-current other=previous build (bd820770ac44) build=current build +0ms owed=false before-dial
+DIAG restore input=blank-nofence-top copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false dialed
+DIAG restore input=blank-nofence-top copy=through-current other=previous build (bd820770ac44) build=current build +5ms owed=false edited err=<nil>
+DIAG restore input=blank-nofence-top copy=through-current other=previous build (bd820770ac44) build=current build +6ms owed=false room-read err=<nil>
+DIAG restore input=blank-nofence-top copy=through-current other=previous build (bd820770ac44) build=current build +6ms owed=false closed
+DIAG restore input=blank-nofence-top copy=through-current other=previous build (bd820770ac44) build=current build +7ms owed=false poll-start
+DIAG restore input=blank-nofence-top copy=through-current other=previous build (bd820770ac44) build=current build +10019ms owed=false poll-end owed-at-deadline=false
+DIAG restore input=blank-nofence-top copy=through-current other=previous build (bd820770ac44) build=current build +25032ms owed=false after-deadline-end
+DIAG restore input=blank-nofence-top-ordered-inner copy=through-earlier other=current build build=previous build (bd820770ac44) +0ms owed=false before-dial
+DIAG restore input=blank-nofence-top-ordered-inner copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false dialed
+DIAG restore input=blank-nofence-top-ordered-inner copy=through-earlier other=current build build=previous build (bd820770ac44) +6ms owed=false edited err=<nil>
+DIAG restore input=blank-nofence-top-ordered-inner copy=through-earlier other=current build build=previous build (bd820770ac44) +7ms owed=false room-read err=<nil>
+DIAG restore input=blank-nofence-top-ordered-inner copy=through-earlier other=current build build=previous build (bd820770ac44) +7ms owed=false closed
+DIAG restore input=blank-nofence-top-ordered-inner copy=through-earlier other=current build build=previous build (bd820770ac44) +7ms owed=false poll-start
+DIAG restore input=blank-nofence-top-ordered-inner copy=through-earlier other=current build build=previous build (bd820770ac44) +71ms owed=true poll-change
+DIAG restore input=blank-nofence-top-ordered-inner copy=through-earlier other=current build build=previous build (bd820770ac44) +71ms owed=true poll-end owed-at-deadline=true
+DIAG restore input=blank-nofence-top-ordered-inner copy=through-current other=previous build (bd820770ac44) build=current build +0ms owed=false before-dial
+DIAG restore input=blank-nofence-top-ordered-inner copy=through-current other=previous build (bd820770ac44) build=current build +5ms owed=false dialed
+DIAG restore input=blank-nofence-top-ordered-inner copy=through-current other=previous build (bd820770ac44) build=current build +5ms owed=false edited err=<nil>
+DIAG restore input=blank-nofence-top-ordered-inner copy=through-current other=previous build (bd820770ac44) build=current build +6ms owed=false room-read err=<nil>
+DIAG restore input=blank-nofence-top-ordered-inner copy=through-current other=previous build (bd820770ac44) build=current build +6ms owed=false closed
+DIAG restore input=blank-nofence-top-ordered-inner copy=through-current other=previous build (bd820770ac44) build=current build +7ms owed=false poll-start
+DIAG restore input=blank-nofence-top-ordered-inner copy=through-current other=previous build (bd820770ac44) build=current build +10013ms owed=false poll-end owed-at-deadline=false
+DIAG restore input=blank-nofence-top-ordered-inner copy=through-current other=previous build (bd820770ac44) build=current build +25021ms owed=false after-deadline-end
+DIAG restore input=blank-nofence-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +0ms owed=false before-dial
+DIAG restore input=blank-nofence-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false dialed
+DIAG restore input=blank-nofence-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false edited err=<nil>
+DIAG restore input=blank-nofence-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +6ms owed=false room-read err=<nil>
+DIAG restore input=blank-nofence-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +7ms owed=false closed
+DIAG restore input=blank-nofence-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +7ms owed=false poll-start
+DIAG restore input=blank-nofence-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +69ms owed=true poll-change
+DIAG restore input=blank-nofence-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +70ms owed=true poll-end owed-at-deadline=true
+DIAG restore input=blank-nofence-quote copy=through-current other=previous build (bd820770ac44) build=current build +0ms owed=false before-dial
+DIAG restore input=blank-nofence-quote copy=through-current other=previous build (bd820770ac44) build=current build +5ms owed=false dialed
+DIAG restore input=blank-nofence-quote copy=through-current other=previous build (bd820770ac44) build=current build +5ms owed=false edited err=<nil>
+DIAG restore input=blank-nofence-quote copy=through-current other=previous build (bd820770ac44) build=current build +6ms owed=false room-read err=<nil>
+DIAG restore input=blank-nofence-quote copy=through-current other=previous build (bd820770ac44) build=current build +7ms owed=false closed
+DIAG restore input=blank-nofence-quote copy=through-current other=previous build (bd820770ac44) build=current build +7ms owed=false poll-start
+DIAG restore input=blank-nofence-quote copy=through-current other=previous build (bd820770ac44) build=current build +10009ms owed=false poll-end owed-at-deadline=false
+DIAG restore input=blank-nofence-quote copy=through-current other=previous build (bd820770ac44) build=current build +25017ms owed=false after-deadline-end
+DIAG restore input=blank-nofence-bullet-item copy=through-earlier other=current build build=previous build (bd820770ac44) +0ms owed=false before-dial
+DIAG restore input=blank-nofence-bullet-item copy=through-earlier other=current build build=previous build (bd820770ac44) +8ms owed=false dialed
+DIAG restore input=blank-nofence-bullet-item copy=through-earlier other=current build build=previous build (bd820770ac44) +9ms owed=false edited err=<nil>
+DIAG restore input=blank-nofence-bullet-item copy=through-earlier other=current build build=previous build (bd820770ac44) +11ms owed=false room-read err=<nil>
+DIAG restore input=blank-nofence-bullet-item copy=through-earlier other=current build build=previous build (bd820770ac44) +11ms owed=false closed
+DIAG restore input=blank-nofence-bullet-item copy=through-earlier other=current build build=previous build (bd820770ac44) +12ms owed=false poll-start
+DIAG restore input=blank-nofence-bullet-item copy=through-earlier other=current build build=previous build (bd820770ac44) +74ms owed=true poll-change
+DIAG restore input=blank-nofence-bullet-item copy=through-earlier other=current build build=previous build (bd820770ac44) +75ms owed=true poll-end owed-at-deadline=true
+DIAG restore input=blank-nofence-bullet-item copy=through-current other=previous build (bd820770ac44) build=current build +0ms owed=false before-dial
+DIAG restore input=blank-nofence-bullet-item copy=through-current other=previous build (bd820770ac44) build=current build +5ms owed=false dialed
+DIAG restore input=blank-nofence-bullet-item copy=through-current other=previous build (bd820770ac44) build=current build +6ms owed=false edited err=<nil>
+DIAG restore input=blank-nofence-bullet-item copy=through-current other=previous build (bd820770ac44) build=current build +7ms owed=false room-read err=<nil>
+DIAG restore input=blank-nofence-bullet-item copy=through-current other=previous build (bd820770ac44) build=current build +8ms owed=false closed
+DIAG restore input=blank-nofence-bullet-item copy=through-current other=previous build (bd820770ac44) build=current build +8ms owed=false poll-start
+DIAG restore input=blank-nofence-bullet-item copy=through-current other=previous build (bd820770ac44) build=current build +71ms owed=true poll-change
+DIAG restore input=blank-nofence-bullet-item copy=through-current other=previous build (bd820770ac44) build=current build +71ms owed=true poll-end owed-at-deadline=true
+DIAG restore input=blank-nofence-ordered-item copy=through-earlier other=current build build=previous build (bd820770ac44) +0ms owed=false before-dial
+DIAG restore input=blank-nofence-ordered-item copy=through-earlier other=current build build=previous build (bd820770ac44) +6ms owed=false dialed
+DIAG restore input=blank-nofence-ordered-item copy=through-earlier other=current build build=previous build (bd820770ac44) +6ms owed=false edited err=<nil>
+DIAG restore input=blank-nofence-ordered-item copy=through-earlier other=current build build=previous build (bd820770ac44) +7ms owed=false room-read err=<nil>
+DIAG restore input=blank-nofence-ordered-item copy=through-earlier other=current build build=previous build (bd820770ac44) +8ms owed=false closed
+DIAG restore input=blank-nofence-ordered-item copy=through-earlier other=current build build=previous build (bd820770ac44) +8ms owed=false poll-start
+DIAG restore input=blank-nofence-ordered-item copy=through-earlier other=current build build=previous build (bd820770ac44) +71ms owed=true poll-change
+DIAG restore input=blank-nofence-ordered-item copy=through-earlier other=current build build=previous build (bd820770ac44) +72ms owed=true poll-end owed-at-deadline=true
+DIAG restore input=blank-nofence-ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +0ms owed=false before-dial
+DIAG restore input=blank-nofence-ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false dialed
+DIAG restore input=blank-nofence-ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +5ms owed=false edited err=<nil>
+DIAG restore input=blank-nofence-ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +6ms owed=false room-read err=<nil>
+DIAG restore input=blank-nofence-ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +6ms owed=false closed
+DIAG restore input=blank-nofence-ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +7ms owed=false poll-start
+DIAG restore input=blank-nofence-ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +10009ms owed=false poll-end owed-at-deadline=false
+DIAG restore input=blank-nofence-ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +25019ms owed=false after-deadline-end
+DIAG restore input=blank-nofence-ordered-item-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +0ms owed=false before-dial
+DIAG restore input=blank-nofence-ordered-item-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false dialed
+DIAG restore input=blank-nofence-ordered-item-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false edited err=<nil>
+DIAG restore input=blank-nofence-ordered-item-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +6ms owed=false room-read err=<nil>
+DIAG restore input=blank-nofence-ordered-item-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +7ms owed=false closed
+DIAG restore input=blank-nofence-ordered-item-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +7ms owed=false poll-start
+DIAG restore input=blank-nofence-ordered-item-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +70ms owed=true poll-change
+DIAG restore input=blank-nofence-ordered-item-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +71ms owed=true poll-end owed-at-deadline=true
+DIAG restore input=blank-nofence-ordered-item-quote copy=through-current other=previous build (bd820770ac44) build=current build +0ms owed=false before-dial
+DIAG restore input=blank-nofence-ordered-item-quote copy=through-current other=previous build (bd820770ac44) build=current build +5ms owed=false dialed
+DIAG restore input=blank-nofence-ordered-item-quote copy=through-current other=previous build (bd820770ac44) build=current build +5ms owed=false edited err=<nil>
+DIAG restore input=blank-nofence-ordered-item-quote copy=through-current other=previous build (bd820770ac44) build=current build +7ms owed=false room-read err=<nil>
+DIAG restore input=blank-nofence-ordered-item-quote copy=through-current other=previous build (bd820770ac44) build=current build +7ms owed=false closed
+DIAG restore input=blank-nofence-ordered-item-quote copy=through-current other=previous build (bd820770ac44) build=current build +7ms owed=false poll-start
+DIAG restore input=blank-nofence-ordered-item-quote copy=through-current other=previous build (bd820770ac44) build=current build +10023ms owed=false poll-end owed-at-deadline=false
+DIAG restore input=blank-nofence-ordered-item-quote copy=through-current other=previous build (bd820770ac44) build=current build +25029ms owed=false after-deadline-end
+DIAG restore input=blank-nofence-footnote copy=through-earlier other=current build build=previous build (bd820770ac44) +0ms owed=false before-dial
+DIAG restore input=blank-nofence-footnote copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false dialed
+DIAG restore input=blank-nofence-footnote copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false edited err=<nil>
+DIAG restore input=blank-nofence-footnote copy=through-earlier other=current build build=previous build (bd820770ac44) +7ms owed=false room-read err=<nil>
+DIAG restore input=blank-nofence-footnote copy=through-earlier other=current build build=previous build (bd820770ac44) +7ms owed=false closed
+DIAG restore input=blank-nofence-footnote copy=through-earlier other=current build build=previous build (bd820770ac44) +7ms owed=false poll-start
+DIAG restore input=blank-nofence-footnote copy=through-earlier other=current build build=previous build (bd820770ac44) +70ms owed=true poll-change
+DIAG restore input=blank-nofence-footnote copy=through-earlier other=current build build=previous build (bd820770ac44) +70ms owed=true poll-end owed-at-deadline=true
+DIAG restore input=blank-nofence-footnote copy=through-current other=previous build (bd820770ac44) build=current build +0ms owed=false before-dial
+DIAG restore input=blank-nofence-footnote copy=through-current other=previous build (bd820770ac44) build=current build +5ms owed=false dialed
+DIAG restore input=blank-nofence-footnote copy=through-current other=previous build (bd820770ac44) build=current build +5ms owed=false edited err=<nil>
+DIAG restore input=blank-nofence-footnote copy=through-current other=previous build (bd820770ac44) build=current build +6ms owed=false room-read err=<nil>
+DIAG restore input=blank-nofence-footnote copy=through-current other=previous build (bd820770ac44) build=current build +7ms owed=false closed
+DIAG restore input=blank-nofence-footnote copy=through-current other=previous build (bd820770ac44) build=current build +7ms owed=false poll-start
+DIAG restore input=blank-nofence-footnote copy=through-current other=previous build (bd820770ac44) build=current build +70ms owed=true poll-change
+DIAG restore input=blank-nofence-footnote copy=through-current other=previous build (bd820770ac44) build=current build +70ms owed=true poll-end owed-at-deadline=true
+DIAG restore input=blank-nofence-typed copy=through-earlier other=current build build=previous build (bd820770ac44) +0ms owed=false before-dial
+DIAG restore input=blank-nofence-typed copy=through-earlier other=current build build=previous build (bd820770ac44) +4ms owed=false dialed
+DIAG restore input=blank-nofence-typed copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false edited err=<nil>
+DIAG restore input=blank-nofence-typed copy=through-earlier other=current build build=previous build (bd820770ac44) +6ms owed=false room-read err=<nil>
+DIAG restore input=blank-nofence-typed copy=through-earlier other=current build build=previous build (bd820770ac44) +6ms owed=false closed
+DIAG restore input=blank-nofence-typed copy=through-earlier other=current build build=previous build (bd820770ac44) +7ms owed=false poll-start
+DIAG restore input=blank-nofence-typed copy=through-earlier other=current build build=previous build (bd820770ac44) +69ms owed=true poll-change
+DIAG restore input=blank-nofence-typed copy=through-earlier other=current build build=previous build (bd820770ac44) +70ms owed=true poll-end owed-at-deadline=true
+DIAG restore input=blank-nofence-typed copy=through-current other=previous build (bd820770ac44) build=current build +0ms owed=false before-dial
+DIAG restore input=blank-nofence-typed copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false dialed
+DIAG restore input=blank-nofence-typed copy=through-current other=previous build (bd820770ac44) build=current build +5ms owed=false edited err=<nil>
+DIAG restore input=blank-nofence-typed copy=through-current other=previous build (bd820770ac44) build=current build +6ms owed=false room-read err=<nil>
+DIAG restore input=blank-nofence-typed copy=through-current other=previous build (bd820770ac44) build=current build +6ms owed=false closed
+DIAG restore input=blank-nofence-typed copy=through-current other=previous build (bd820770ac44) build=current build +7ms owed=false poll-start
+DIAG restore input=blank-nofence-typed copy=through-current other=previous build (bd820770ac44) build=current build +10017ms owed=false poll-end owed-at-deadline=false
+DIAG restore input=blank-nofence-typed copy=through-current other=previous build (bd820770ac44) build=current build +25019ms owed=false after-deadline-end
+DIAG restore input=blank-nofence-typed-in-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +0ms owed=false before-dial
+DIAG restore input=blank-nofence-typed-in-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false dialed
+DIAG restore input=blank-nofence-typed-in-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +6ms owed=false edited err=<nil>
+DIAG restore input=blank-nofence-typed-in-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +7ms owed=false room-read err=<nil>
+DIAG restore input=blank-nofence-typed-in-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +7ms owed=false closed
+DIAG restore input=blank-nofence-typed-in-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +8ms owed=false poll-start
+DIAG restore input=blank-nofence-typed-in-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +71ms owed=true poll-change
+DIAG restore input=blank-nofence-typed-in-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +71ms owed=true poll-end owed-at-deadline=true
+DIAG restore input=blank-nofence-typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +0ms owed=false before-dial
+DIAG restore input=blank-nofence-typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +6ms owed=false dialed
+DIAG restore input=blank-nofence-typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +6ms owed=false edited err=<nil>
+DIAG restore input=blank-nofence-typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +7ms owed=false room-read err=<nil>
+DIAG restore input=blank-nofence-typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +8ms owed=false closed
+DIAG restore input=blank-nofence-typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +8ms owed=false poll-start
+DIAG restore input=blank-nofence-typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +10016ms owed=false poll-end owed-at-deadline=false
+DIAG restore input=blank-nofence-typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +25028ms owed=false after-deadline-end
