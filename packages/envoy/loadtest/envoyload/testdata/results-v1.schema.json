@@ -453,14 +453,38 @@
             }
           }
         },
+        "restart_reads": {
+          "type": "array",
+          "items": {
+            "$comment": "A /varz read of a killed server whose restart by the harness had completed and that had not answered a read of its own since, made beside the /jsz reads; its answer, stored byte-for-byte after the timed read, counts where that server (its server_name) gave it before the /jsz reads ended. No answer has a null completed_at and object and its error, and fails nothing.",
+            "type": "object",
+            "required": ["server", "read"],
+            "properties": {
+              "server": { "type": "string", "minLength": 1 },
+              "read": { "$ref": "#/$defs/read" }
+            }
+          }
+        },
         "kill_window": {
-          "$comment": "From when the harness asked the node for the kill until the first complete sample whose answers name, for every consumer, one leader on a server the kill left running: ended_at is when that sample's last answer came, null in the samples before it.",
+          "$comment": "From when the harness asked the node for the kill until the first complete sample whose answers name, for every consumer, one leader on a live server: one the kill left running, or a killed server in restarted with an answered_at. ended_at is when that sample's last answer came, null in the samples before it. restarted holds each killed server whose restart by the harness has completed, and when it first answered a read of its own since (restart_reads), null until then; it is absent before any restart completed and from samples recorded before it.",
           "type": "object",
           "required": ["killed", "started_at", "ended_at"],
           "properties": {
             "killed": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
             "started_at": { "$ref": "#/$defs/time" },
-            "ended_at": { "$ref": "#/$defs/nullable_time" }
+            "ended_at": { "$ref": "#/$defs/nullable_time" },
+            "restarted": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["server", "restarted_at", "answered_at"],
+                "properties": {
+                  "server": { "type": "string", "minLength": 1 },
+                  "restarted_at": { "$ref": "#/$defs/time" },
+                  "answered_at": { "$ref": "#/$defs/nullable_time" }
+                }
+              }
+            }
           }
         }
       },
@@ -491,7 +515,7 @@
         },
         {
           "if": { "properties": { "source": { "const": "api" } }, "required": ["source"] },
-          "then": { "properties": { "jsz_reads": false, "kill_window": false } }
+          "then": { "properties": { "jsz_reads": false, "restart_reads": false, "kill_window": false } }
         }
       ]
     },
