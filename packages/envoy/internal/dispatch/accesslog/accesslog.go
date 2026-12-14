@@ -172,8 +172,8 @@ type recorder struct {
 // listener fetch behind roster_wait_ms and its write of the stored copy (api's readRouteRoster),
 // the work a request hands to the background, which is a broadcast's delivery, a question's
 // answering run and the store of display trees (api's detachedFrom, each on a context that
-// masks the request's line), and a websocket's heartbeat checks of its caller (api's
-// whileCallerResolves). Each add is atomic:
+// masks the request's line), and a websocket's credential checks of its caller, once a second
+// (api's whileCallerResolves, api.Deps.CredentialCheck). Each add is atomic:
 // statements a request runs side by side each add their own time, so db_ms can pass elapsed_ms.
 // The time is the real clock's, whatever clock elapsed_ms is read on (HandlerOn), and each sum
 // is kept in nanoseconds and cut to milliseconds once, when the line is written.
@@ -464,10 +464,10 @@ func MarkedClosedByClient(ctx context.Context) bool {
 }
 
 // Detached returns ctx with its request's recorder masked, so a caller resolved on it names no
-// one on the line. A connection that resolves its caller again on every heartbeat
-// (api.whileCallerResolves: the document socket and the live socket) does so on it: the line
-// names the caller the request was admitted as, and a heartbeat that resolves only the bearer's
-// credential would otherwise replace the session the request named.
+// one on the line. A connection that resolves its caller again on its credential check
+// (api.whileCallerResolves: the document socket and the live socket, every api.Deps.CredentialCheck)
+// does so on it: the line names the caller the request was admitted as, and a check that resolves
+// only the bearer's credential would otherwise replace the session the request named.
 func Detached(ctx context.Context) context.Context {
 	return context.WithValue(ctx, callerKey{}, (*recorder)(nil))
 }

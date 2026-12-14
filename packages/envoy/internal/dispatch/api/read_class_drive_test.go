@@ -13,8 +13,16 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+<<<<<<< HEAD
+=======
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
+>>>>>>> 557663e7d859de28527679c3306073543c07c286
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -561,6 +569,49 @@ type driveTally struct {
 // proofInsert is the insert that spends a broker token's proof.
 var proofInsert = statementOf(`^\s*insert\s+into\s+dpop_proofs\b`)
 
+<<<<<<< HEAD
+=======
+// History refuses the read-only credential the general drive traces. Trace a person-scoped
+// request too, so the successful path that receives the host's page cannot write to Postgres.
+// The server's identity cache runs on a clock each version's request moves past the entry the
+// request before it kept (identity.IdentityCacheTTL), so each looks its token up, as the drive's
+// personal pairs do (startPersonalPair).
+func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
+	t.Parallel()
+	const page = `{"v":1,"kind":"history","session_id":"` + plannerSessionID + `","frames":[{"kind":"message","seq":1}],"earlier":"older"}`
+	source := agentstream.NewMemory()
+	source.SetHistory(plannerSessionID, "cursor", agentstream.Frame(page))
+	world := &driveWorld{raw: storetest.Open(t), tracer: &poolStatements{}, entries: clocktest.New(time.Now())}
+	world.rig = newBrokerTokenRigOn(t, testServerOptions{store: world.raw, tracer: world.tracer, agentStream: source, identityCache: identity.NewCache(world.entries)})
+	world.rig.served.readWorkers = &duty.Work{}
+	world.tracer.waitWork = world.waitReadWork
+	viewer := personalSend("a person-scoped token", personalTokenHolding(t, world.raw, model.ScopePerson))
+	world.tracer.settle(t, "before requesting history")
+
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			target := "/api/" + version + agentHistoryPath + "?before=cursor"
+			world.entries.Advance(identity.IdentityCacheTTL)
+			var answer *httptest.ResponseRecorder
+			statements := world.tracer.window(t, target, 0, func() {
+				answer = world.rig.serve(viewer.request(t, target))
+			})
+			requireHistoryPage(t, answer, page)
+			if !holdsStatement(statements, agentTokenLookup) {
+				t.Fatalf("the window did not trace the request's credential lookup:\n%s", statementList(statements))
+			}
+			for _, statement := range statements {
+				if statement.readable && (len(statement.writes) == 0 ||
+					len(statement.writes) == 1 && lastUsedUpdate.MatchString(statement.sql)) {
+					continue
+				}
+				t.Errorf("the history request ran a statement that was not a read or the credential's last-use update: %s", statement.sql)
+			}
+		})
+	}
+}
+
+>>>>>>> 557663e7d859de28527679c3306073543c07c286
 // TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter: every read row of the table
 // (readWritesNothing), sent on a seeded store (newDriveWorld) by two pairs of credentials, each
 // a read-only credential and its writer: the golden file's answer of a machine login's narrowed

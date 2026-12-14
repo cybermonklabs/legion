@@ -132,8 +132,8 @@ gofile "$root/plain_test.go" '' 'func TestWithNoConstraint(t *testing.T) {}'
 run_lister demo "$root"
 check "exits non-zero" "$(is "$((status != 0))" 1)"
 check "prints nothing on standard output" "$(is "$out" "")"
-check "says no file carries it" \
-  "$(contains "$err" "no \*_test.go file in '$root' is constrained by '//go:build demo' alone")"
+check "says no file carries it" "$(contains "$err" \
+  "no \*_test.go file in '$root' is constrained by '//go:build demo', alone or in a disjunction")"
 
 echo "case: a tagged file that declares no test"
 root=$(fixture notests)
@@ -146,7 +146,8 @@ check "says the tagged files declare none" \
 
 echo "case: a constraint shape it refuses"
 shape_number=0
-for shape in 'demo && linux' '!demo' 'demo || linux' '(demo || othertag) && linux'; do
+for shape in 'demo && linux' '!demo' '(demo || othertag) && linux' '!demo || linux' \
+  'demo || !linux'; do
   shape_number=$((shape_number + 1))
   root=$(fixture "shape$shape_number")
   gofile "$root/ok_test.go" demo 'func TestOfTheTag(t *testing.T) {}'
@@ -189,8 +190,8 @@ check "its tests are the tag's" "$(is "$out" '^(TestOfTheCompound)$')"
 
 echo "case: a line joining the base tag in a shape it refuses"
 shape_number=0
-for shape in 'natslive || testhooks' 'testhooks || natslive' '!natslive && testhooks' \
-  'natslive && testhooks && linux' '(natslive && testhooks)' 'natslive && !testhooks'; do
+for shape in '!natslive && testhooks' 'natslive && testhooks && linux' '(natslive && testhooks)' \
+  'natslive && !testhooks' 'natslive && testhooks || linux'; do
   shape_number=$((shape_number + 1))
   root=$(fixture "base-shape$shape_number")
   gofile "$root/ok_test.go" natslive 'func TestOfTheTag(t *testing.T) {}'
@@ -210,6 +211,48 @@ run_lister testhooks "$root"
 check "exits non-zero" "$(is "$((status != 0))" 1)"
 check "names the compound file, whose tests the base tag adds only beside natslive" \
   "$(contains "$err" "$root/compound_test.go: '//go:build natslive && testhooks' names 'testhooks' in a shape")"
+
+echo "case: a disjunction with the base tag is a disjunction like any other"
+# Go builds a 'natslive || testhooks' file under -tags natslive,testhooks, so its tests are the
+# tag's, as a disjunction's are.
+root=$(fixture base-either)
+gofile "$root/bare_test.go" natslive 'func TestOfTheBareTag(t *testing.T) {}'
+gofile "$root/either_test.go" 'testhooks || natslive' 'func TestOfTheDisjunction(t *testing.T) {}'
+run_lister natslive "$root"
+check "exits 0" "$(is "$status" 0)"
+check "its test is the tag's" "$(is "$out" '^(TestOfTheBareTag|TestOfTheDisjunction)$')"
+
+echo "case: a disjunction naming the tag, beside a bare-tag file"
+# Go builds a file under -tags demo when any one term of its disjunction is demo.
+root=$(fixture disjunction)
+gofile "$root/bare_test.go" demo 'func TestOfTheBareTag(t *testing.T) {}'
+gofile "$root/either_test.go" 'demo || linux' \
+  'func TestOfTheDisjunction(t *testing.T) {}' \
+  'func newSharedHarness(t *testing.T) {}'
+gofile "$root/spaced_test.go" 'othertag||demo ||  third' \
+  'func TestAnAlsoTaggedOne(t *testing.T) {}'
+run_lister demo "$root"
+check "exits 0" "$(is "$status" 0)"
+check "every file's tests, sorted" \
+  "$(is "$out" '^(TestAnAlsoTaggedOne|TestOfTheBareTag|TestOfTheDisjunction)$')"
+check "says nothing on standard error" "$(is "$err" "")"
+
+echo "case: a disjunction naming the tag as the only constrained file"
+root=$(fixture disjunctiononly)
+gofile "$root/either_test.go" 'othertag || demo' 'func TestOfTheDisjunction(t *testing.T) {}'
+gofile "$root/plain_test.go" '' 'func TestWithNoConstraint(t *testing.T) {}'
+run_lister demo "$root"
+check "exits 0" "$(is "$status" 0)"
+check "its test is named" "$(is "$out" '^(TestOfTheDisjunction)$')"
+
+echo "case: a disjunction that does not name the tag contributes nothing"
+root=$(fixture disjunctionother)
+gofile "$root/other_test.go" 'othertag || linux' \
+  'func TestOfTheOtherDisjunction(t *testing.T) {}'
+gofile "$root/wanted_test.go" demo 'func TestOfTheTag(t *testing.T) {}'
+run_lister demo "$root"
+check "exits 0" "$(is "$status" 0)"
+check "it is not named, and it is no error" "$(is "$out" '^(TestOfTheTag)$')"
 
 echo "case: a constraint that merely begins with the tag is no refusal"
 root=$(fixture neighbour)
@@ -250,10 +293,17 @@ check "names the path" "$(contains "$err" "'$work/no-such-directory' is not a di
 
 echo "case: this repository's own tree"
 # packages/envoy/cmd/listener/server_change_test.go is the one serverchange file today, and
-# TestServerChange the one test it declares.
+# TestServerChange the one test it declares. packages/envoy/cmd/dispatch/broker_rig_test.go carries
+# `//go:build multiprocess || failover` and declares no test; the multiprocess list is not pinned
+# whole here, only that it reads past that file to a test of the multiprocess files.
 run_lister serverchange "$repo_root/packages/envoy/cmd/listener"
 check "exits 0" "$(is "$status" 0)"
 check "the listener's serverchange test" "$(is "$out" '^(TestServerChange)$')"
+run_lister multiprocess "$repo_root/packages/envoy/cmd/dispatch"
+check "the dispatch multiprocess run exits 0" "$(is "$status" 0)"
+check "the dispatch multiprocess list is an anchored alternation" "$(contains "$out" '^\^(')"
+check "the dispatch multiprocess list names the revocation test" \
+  "$(contains "$out" 'TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds')"
 
 # Exercise the cross-platform helper's real Go listing and the Darwin vet macro's actual command.
 echo "case: cross-platform tag sets include negated, legacy, Unicode and tag-only packages"

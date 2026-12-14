@@ -39,8 +39,8 @@ func fixedDatabaseClock(t *testing.T, database *store.Store, at time.Time) *stor
 }
 
 // A confirmation's age comes from the database. With its clock fixed two hours behind the test's
-// start, a confirmation a minute short of MembershipMaxAge still stands, and one a minute past
-// that age lapses. A process clock would see both as lapsed.
+// start, a confirmation a minute short of MembershipMaxAge still stands, for the minute it has
+// left, and one a minute past that age lapses. A process clock would see both as lapsed.
 func TestMembershipAgesAConfirmationByTheDatabasesClock(t *testing.T) {
 	databaseNow := time.Now().Add(-2 * time.Hour)
 	ctx := testwait.Context(t)
@@ -67,15 +67,15 @@ func TestMembershipAgesAConfirmationByTheDatabasesClock(t *testing.T) {
 		}
 	}
 
-	if err := membership.Confirm(ctx, memberEmail); err != nil || refreshes.Load() != 0 {
-		t.Fatalf("Confirm right after the sign-in: err=%v refreshes=%d, want nil and none", err, refreshes.Load())
+	if stands, err := membership.Confirm(ctx, memberEmail); err != nil || stands != MembershipMaxAge || refreshes.Load() != 0 {
+		t.Fatalf("Confirm right after the sign-in: stands %s, err=%v refreshes=%d, want %s, nil and none", stands, err, refreshes.Load(), MembershipMaxAge)
 	}
 	confirmedAgo(MembershipMaxAge - time.Minute)
-	if err := membership.Confirm(ctx, memberEmail); err != nil || refreshes.Load() != 0 {
-		t.Fatalf("Confirm of a confirmation the database dates %s old: err=%v refreshes=%d, want nil and none", MembershipMaxAge-time.Minute, err, refreshes.Load())
+	if stands, err := membership.Confirm(ctx, memberEmail); err != nil || stands != time.Minute || refreshes.Load() != 0 {
+		t.Fatalf("Confirm of a confirmation the database dates %s old: stands %s, err=%v refreshes=%d, want a minute, nil and none", MembershipMaxAge-time.Minute, stands, err, refreshes.Load())
 	}
 	confirmedAgo(MembershipMaxAge + time.Minute)
-	if err := membership.Confirm(ctx, memberEmail); !errors.Is(err, ErrSignInUnavailable) || refreshes.Load() != 1 {
+	if _, err := membership.Confirm(ctx, memberEmail); !errors.Is(err, ErrSignInUnavailable) || refreshes.Load() != 1 {
 		t.Fatalf("Confirm of a confirmation the database dates %s old: err=%v refreshes=%d, want ErrSignInUnavailable after one refresh", MembershipMaxAge+time.Minute, err, refreshes.Load())
 	}
 }
