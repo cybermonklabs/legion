@@ -223,7 +223,10 @@ func (s *Service) inheritable(ctx context.Context, in *inheritance, pred string,
 	if frame.Mailbox != native.MailboxKindSession || frame.MailboxSession != pred || frame.Item.Type != native.ItemTypeCopy || item == nil {
 		return false, nil
 	}
-	if !directTo(item.OriginSubject, pred) {
+	// A predecessor's own agent input is its direct mail; the successor must receive it only to
+	// refuse and dead-letter it, never as ordinary mail.
+	input := native.ParseAgentInputSubject(item.OriginSubject)
+	if !directTo(item.OriginSubject, pred) && (input.Class != native.AgentInputInFamily || input.Input.Session != pred) {
 		return false, nil
 	}
 	floor, err := s.floor(ctx, floors, frame.MailboxContext)
