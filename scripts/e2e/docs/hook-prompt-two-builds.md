@@ -5,7 +5,7 @@
   Runs `TestIdleReleaseAndWake/TheHookPromptsOfAReleasedRoleReachItsWokenSessionOnce` with a real daemon, listener, JetStream and loopback PostgreSQL.
   Without `--legacy-case`, use `legion-v23.21.0` as `--base-commit`.
   The base daemon delivers both prompts with the base listener but loses them at this checkout's default 404 refusal.
-  This checkout's daemon waits and delivers each prompt once with this checkout's listener.
+  This checkout no longer has the daemon test of idle release, so the comparison does not run it against this checkout's daemon.
   The mixed run's archived rig provisions its NATS buckets before this checkout's listener starts.
   The base-only control runs unmodified.
 
@@ -32,9 +32,7 @@
 
   The test empties that server's streams.
   The server must be nats-server 2.15.3 or later.
-  In the `this-build` case, this checkout's `testnats` refuses an older server and names the version that its `/varz` reports.
-  It reads that version once and fails the case when the read fails, so start the proof only once `curl -fsS http://127.0.0.1:8222/varz` succeeds.
-  The `base-alone`, `earlier-daemon-loses` and `--legacy-case` cases use the `testnats` of the `--base-commit` tree, not this checkout's, so this refusal and this one read are not assumed for them.
+  The `base-alone`, `earlier-daemon-loses` and `--legacy-case` cases use the `testnats` of the `--base-commit` tree.
   Never use a shared server or a local port forward to one.
   Both URLs must use `127.0.0.1` or `[::1]` with explicit ports and no credentials, paths, queries or fragments.
 

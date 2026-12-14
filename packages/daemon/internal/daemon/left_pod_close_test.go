@@ -474,6 +474,9 @@ func TestALeftPodWithALiveRoleIsReadBeforeItsClose(t *testing.T) {
 	if len(messages) != 1 || !strings.Contains(messages[0], idleRigUnpushed.Commits[0]) {
 		t.Fatalf("messages to %s = %q, want one naming the commit %s", rig.token, messages, idleRigUnpushed.Commits[0])
 	}
+	if !strings.Contains(messages[0], "did not close") || strings.Contains(messages[0], "idle release") {
+		t.Fatalf("close decline message = %q, want the close named without an idle release", messages[0])
+	}
 
 	rows := rig.sequenceValue(t, "outbox")
 	for range idleRigPasses {

@@ -604,8 +604,8 @@ func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, 
 			"Besides it, only the look at the check's bound and the retry of a look nobody reported start one. " +
 			"A time less than a minute ahead is moved out to a minute. " +
 			"A time at or after the check's own bound starts no look of its own. " +
-			"The session stays reachable between looks until ordinary idle release stops its process and frees its pod. " +
-			"A message resumes the same saved session after release, without starting a look. " +
+			"The session remains reachable between looks while its process is running. " +
+			"A message does not start a look. " +
 			"Your next look gives it a task naming the summary you gave as what woke it.")
 	}
 	text.WriteString(" Wait for nothing in this session: end the turn with the report.")
@@ -940,9 +940,8 @@ func checkRoleFailedReason(fact intake.ClaimFailed, check record.ProductionCheck
 // the check as not run. Every other look names when the check is next looked at (nameWake: the
 // clamped wake the record already carries, with reason as what wakes it), which is the one thing
 // that starts the look after this one — nothing else reads production any more. Ending a look
-// retires its task, not its session. The checking role remains live and messageable until the
-// ordinary idle release frees otherwise-unused compute, including after the issue's close.
-// That release keeps its workspace checks and every other role's activity fence.
+// retires its task, not its session. The checking role remains live and messageable between looks;
+// the check's close ends that claim.
 func (e *Engine) endLookPending(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, reason string) error {
 	if check.Last {
 		return e.closeCheck(ctx, tx, check, record.CheckNotRun)

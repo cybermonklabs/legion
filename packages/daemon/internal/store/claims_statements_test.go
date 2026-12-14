@@ -21,9 +21,9 @@ import (
 
 // planSeed is the rows the store's plan rows read beside pgplan.ClaimsFixture: LEGION-44, a child
 // of LEGION-5 that left the workflow done, its claims stopped (the issue suspension, the left
-// pods); LEGION-45, a child in the workflow whose claims a release suspended, with an unowned
+// pods); LEGION-45, a child in the workflow whose claims the daemon suspended, with an unowned
 // release mark (the release decisions, the unowned pods); LEGION-46 and LEGION-47, the second
-// candidate of each probe; a pause holding the pods of LEGION-7 and LEGION-8; a confirmed
+// candidate of each probe; a project pause; a confirmed
 // pending delivery of LEGION-7's implementer (the put back of a retaken confirmation); and the plan
 // of LEGION-41 at its generation 0, whose steps name the agents of the fixture's two claims of it,
 // the claims each read of plan steps probes by token (pods.AgentRoleSQL): task a runs at the step
@@ -41,16 +41,13 @@ insert into claims (token, project, tree, issue, role, generation, session, sess
 	launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
 	('legion-legion-legion-44-implementer', 'legion', 'LEGION-5', 'LEGION-44', 'implementer', 1, 'ses-44a', '', 'suspended', 'operator', 0, 0, 0, 0),
 	('legion-legion-legion-44-tester', 'legion', 'LEGION-5', 'LEGION-44', 'tester', 1, 'ses-44b', '', 'retired', '', 0, 0, 0, 0),
-	('legion-legion-legion-45-implementer', 'legion', 'LEGION-5', 'LEGION-45', 'implementer', 1, 'ses-45a', '', 'suspended', 'released', 0, 0, 0, 0),
-	('legion-legion-legion-45-reviewer', 'legion', 'LEGION-5', 'LEGION-45', 'reviewer', 1, 'ses-45b', '', 'suspended', 'released', 0, 0, 0, 0),
+	('legion-legion-legion-45-implementer', 'legion', 'LEGION-5', 'LEGION-45', 'implementer', 1, 'ses-45a', '', 'suspended', 'daemon', 0, 0, 0, 0),
+	('legion-legion-legion-45-reviewer', 'legion', 'LEGION-5', 'LEGION-45', 'reviewer', 1, 'ses-45b', '', 'suspended', 'daemon', 0, 0, 0, 0),
 	('legion-legion-legion-46-implementer', 'legion', 'LEGION-9', 'LEGION-46', 'implementer', 1, 'ses-46a', '', 'retired', '', 0, 0, 0, 0),
 	('legion-legion-legion-47-implementer', 'legion', 'LEGION-9', 'LEGION-47', 'implementer', 1, 'ses-47a', '', 'failed', '', 0, 0, 0, 0);
 insert into issue_releases (project, issue, generation, boundary_row, started_row, role, first_row, last_row, kind) values
 	('legion', 'LEGION-45', 1, 5, 0, '', 1, 10, 'unowned');
-with paused as (insert into project_pauses (project, began_at, by_kind, reason) values ('LEGION', now(), 'operator', 'the plan rows')
-	returning id)
-insert into project_pause_pod_holds (pause_id, project, issue, held_at)
-	select id, 'LEGION', issue, now() from paused, (values ('LEGION-7'), ('LEGION-8')) as held (issue);
+insert into project_pauses (project, began_at, by_kind, reason) values ('LEGION', now(), 'operator', 'the plan rows');
 insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, confirmed_at) values
 	('legion-legion-legion-7-implementer', 'delivery-kept', 'the task', now(), now());
 insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at) values

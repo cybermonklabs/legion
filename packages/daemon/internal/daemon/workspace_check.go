@@ -23,25 +23,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// checkIssueWorkspace is the first act of an idle pod's release: it asks the shim of the claim the
-// release named (record.IssueWorkspaceCheck.Claim, else its role's own claim: checkedClaim) — a
-// process still running in the pod, because this row runs before the `release` rows that stop
-// them — to read whether the workspace every claim of the issue shares holds work that no branch
-// or tag on origin holds (runtime.WorkspaceWorkReader, workspace.WorkRevset): a commit under a
-// working copy or a local bookmark that no remote branch or tag reaches, or a change in the
-// working copy. The shim runs the `jj` of the workspace it already works in, and it dies with its
-// claim's process. The daemon keeps no copy of the workspace: a pod whose workspace holds such
-// work is not released at all.
+// checkIssueWorkspace reads the workspace before the close of a departed child's pod or the
+// release of a pod no claim owns can delete its disk. A live role's shim reads the workspace
+// (runtime.WorkspaceWorkReader); where no role runs in the pod, its launcher makes the same read
+// (payload.Launcher, workflow.UnownedPodRelease's Read). Work that no branch or tag on origin
+// holds keeps the pod.
+// A launcher's decline tells the issue's architect (declineFor).
 //
-// It is the first act of the release of a pod no claim owns too, where that release deletes the
-// disk (payload.Launcher, workflow.UnownedPodRelease's Read): no role process runs in that pod, so
-// the pod's launcher makes the same read (runtime.PodWorkspaceReader, R6 of
-// #5285), and a decline tells the issue's architect (declineFor).
-//
-// A read that finds nothing lets the release go on to its role stops and its teardown, which
-// deletes the pod's disk: nothing on it is lost, since all of it is on origin. A read that finds
-// work declines the release, and so does a read that fails, since it cannot show that the
-// workspace holds nothing (declineRelease). The daemon pushes nothing on a role's behalf.
+// A clean read lets the close or release go on to its teardown. A read that finds work or fails
+// keeps the pod, since it cannot establish that deleting the disk loses nothing. The daemon
+// pushes nothing on a role's behalf.
 //
 // A read that finds no path of the pod that can read the workspace (runtime.ErrNoWorkspaceReader,
 // noReaderOf) declines the release too, under hold workspace_no_reader, and tells the issue's
@@ -58,9 +49,8 @@ import (
 // read through the pod's launcher or a read that found no reader among them, is evidence of that
 // pod alone, and cancels the release before it decides anything.
 //
-// A check of a release that is over does nothing. One that finds the project paused cancels the
-// release as before, and so does one that finds the pod given work since the release's mark — a
-// wake, a start, a claim in a turn or a turn after the mark's newest — before any read
+// A check of a release that is over does nothing. One that finds the project paused or the pod
+// given work since the mark cancels the release before any read
 // (store.IssueReleaseCheck, ReleaseCausePaused and ReleaseCauseOvertaken).
 func (r *outbox) checkIssueWorkspace(ctx context.Context, row record.OutboxRow, payload record.IssueWorkspaceCheck) error {
 	if r.supervisor == nil {
@@ -899,20 +889,10 @@ func keptNoticeDecline(issue, pod string, readAt time.Time, work runtime.Workspa
 	return decline, nil
 }
 
-// declineRelease ends a release whose workspace check found work that no branch or tag on origin
-// holds on a working copy or a local bookmark (failed nil), or could not read the workspace
-// (failed, the read's error). A decline at the check's first attempt cancels the release before any
-// role stopped, so the pod stays exactly as it was; where that attempt failed and the same pass's
-// role stop has run, a later attempt's decline queues each stopped role's resume, as a cancel does.
-// In the cancel's own transaction the store records the decline
-// (store.DeclineIssueRelease, declineFor), which the idle rule reads to keep the pod under that
-// reason with no new mark and no new read while it stands (pods.IdleDecline.Stands). So a pod that
-// keeps its work is asked once, and its role is told once: a read after a turn that finds the same
-// work keeps the decline and tells nobody. A decline made while the project is paused, where the
-// release had stopped a role, records each such role as stopped by the pause rather than resuming
-// it, holds the pod and arms the open phase's worker's backstop as a cancel does, by the same rule
-// (pausedCancel, outbox.getsBackstop). Its hold carries the read's sentence as its detail, where a
-// cancel's carries none, and is otherwise recorded as a cancel's is (cancelRelease), as is its line.
+// declineRelease cancels the release of a pod no claim owns when its workspace read found work
+// origin does not hold or could not read the workspace. The store records the decline in the
+// cancel's transaction (store.DeclineIssueRelease), so the pod remains until a later read can
+// establish that its disk can go.
 //
 // A read that found no path of the pod that can read the workspace (noReaderOf) is decided in that
 // transaction first, under the lifecycle serializer: where a person's confirmation of that pod
@@ -1004,17 +984,13 @@ func commitList(ids []string) string {
 	return fmt.Sprint(ids)
 }
 
-// declineMessage is what the role is told when the release's check finds work in the workspace
-// that origin does not hold: what the read found, that the release waits for the role's push, and
-// that the daemon pushes nothing. The role reads it in its session; people read it in the role's
-// history, so it follows ASD-STE100. The commit ids in it are 40 hexadecimal digits each, since the
-// daemon reads no other answer from the shim (shimwire.WorkspaceWorkResult.Validate).
+// declineMessage tells a live role why the close of a departed child's pod kept its workspace,
+// what the read found and what the role can do to preserve the work.
 func declineMessage(issue string, work runtime.WorkspaceWork) string {
-	found := append([]string{"The daemon did not release this issue's idle pod. Its workspace holds work that no branch or tag on origin holds."},
+	found := append([]string{"The daemon did not close this issue's pod. Its workspace holds work that no branch or tag on origin holds."},
 		workFound(work)...)
 	found = append(found,
-		"The idle release does not take a pod whose workspace holds such work, so the pod stays and the release waits for your push. "+
-			"The daemon does not push for you.",
+		"The pod stays until that work is resolved. The daemon does not push for you.",
 		fmt.Sprintf("Push the work that you keep to legion/%s, and abandon the work that you do not keep. "+
 			"You are told this once: the daemon reads the workspace again after a turn of a role of this issue, and tells you again only if it finds other work.", issue))
 	return strings.Join(found, " ")

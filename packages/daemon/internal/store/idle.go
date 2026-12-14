@@ -407,11 +407,10 @@ func (s *Store) ReleaseIdleIssue(ctx context.Context, project, issue string, dec
 	if CommitScoped(ctx) {
 		return false, fmt.Errorf("release the idle pod of %s: %w", issue, errReleaseInOpenTransaction)
 	}
-	records := s.idleRecordsOf()
 	var view pods.IdleView
 	if err := TransactWith(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		view, err = readIdleView(ctx, tx, project, issue, records)
+		view, err = readIdleView(ctx, tx, project, issue)
 		return err
 	}); err != nil {
 		return false, fmt.Errorf("release the idle pod of %s: %w", issue, err)
@@ -430,7 +429,7 @@ func (s *Store) ReleaseIdleIssue(ctx context.Context, project, issue string, dec
 	var wrote bool
 	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		if wrote, err = releaseIdleIssueTx(ctx, tx, project, issue, records, decide); err != nil || !wrote || marked == nil {
+		if wrote, err = releaseIdleIssueTx(ctx, tx, project, issue, decide); err != nil || !wrote || marked == nil {
 			return err
 		}
 		return marked(ctx)
@@ -484,19 +483,19 @@ func (s *Store) ReleaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issu
 	if project == "" || issue == "" {
 		return false, errors.New("an idle release needs its project and its issue")
 	}
-	marked, err := releaseIdleIssueTx(ctx, tx, project, issue, s.idleRecordsOf(), decide)
+	marked, err := releaseIdleIssueTx(ctx, tx, project, issue, decide)
 	if err != nil {
 		return false, fmt.Errorf("release the idle pod of %s: %w", issue, err)
 	}
 	return marked, nil
 }
 
-// releaseIdleIssueTx is ReleaseIdleIssueTx's body, with records the idle view's record reader.
-func releaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issue string, records IdleRecords, decide IdleReleaseDecide) (bool, error) {
+// releaseIdleIssueTx is ReleaseIdleIssueTx's body.
+func releaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issue string, decide IdleReleaseDecide) (bool, error) {
 	if err := treelifecycle.Serialize(ctx, tx); err != nil {
 		return false, err
 	}
-	view, err := readIdleView(ctx, tx, project, issue, records)
+	view, err := readIdleView(ctx, tx, project, issue)
 	if err != nil {
 		return false, err
 	}
@@ -1088,40 +1087,6 @@ func deleteIssueRelease(ctx context.Context, tx pgx.Tx, project, issue string) e
 	return err
 }
 
-// IdleRecords is the record's half of the idle view: through tx, the view's own transaction, it
-// gives each of claims, the claims of issue's pod while issue stands where standing says (the
-// issue's phase and its running steps, pods.IdleView's StepStanding), what the workflow's record
-// holds of its role (pods.IdleClaim's RowEntry, RowCompleted, MergeForwardHeld and
-// MergedInMerging), in a fixed number of statements per issue and never one per claim. Its one
-// implementation is record.FillIdleClaims. The running steps name the worker a merge forward holds
-// at step (record.MergeForwardHolds), which the phase alone cannot.
-//
-// The store reads none of it itself. The rules those four fields are written by are record's
-// (record.PhaseRow.Completed, record.MergeForwardHolds, record.MergedInMerging), as are the reads
-// of the phases rows and the pull request they are read from, and this package cannot import
-// record: record's own tests import this package. So the daemon hands the reader in
-// (ReadIdleRecordsWith), as it hands UnownedPods and CancelIssueRelease the workflow's rule for a
-// status out of the workflow (record.OutOfWorkflow).
-type IdleRecords func(ctx context.Context, tx pgx.Tx, issue string, generation uint64, standing pods.StepStanding, claims []pods.IdleClaim) error
-
-// ReadIdleRecordsWith hands the idle view the record's half of it (IdleRecords): from this call
-// on, each view ReleaseIdleIssue reads gives its claims what the record holds of their roles,
-// which is what the reminder hold asks of a claim that works the open phase (record.PhaseOwed,
-// workflow.IdleRelease). The daemon calls it where it wires the idle release (internal/daemon's
-// attachIdleRelease). Until it is called the view reads none of it, as on a store a test builds
-// by hand: every claim reads its role as having no phases row, no merge forward and no merged
-// pull request.
-func (s *Store) ReadIdleRecordsWith(read IdleRecords) {
-	s.idleRecords.Store(&read)
-}
-
-// idleRecordsOf is the reader ReadIdleRecordsWith handed the store, nil while none was.
-func (s *Store) idleRecordsOf() IdleRecords {
-	if read := s.idleRecords.Load(); read != nil {
-		return *read
-	}
-	return nil
-}
 
 // idleIssueSQL is readIdleView's read of the issue and its tree root. The root's generation it
 // reads is the tree's run, root.tree_generation, which fences the release and the close it decides:
@@ -1155,8 +1120,8 @@ var idleIssueSQL = builtSQL(`with claims as materialized (
 // (pods.IdleView.RetroHolds) is read in the same statement (retroHoldsPod, idleIssueSQL), and so are
 // the view's running steps, the read record.issueColumns makes of them (pods.RunningColumn), beside
 // the phase its hold is from, so the workflow reads them as the issue's own record reads them
-// (record.IssueStanding). The record reader supplies each claim's own stored-run work and entries.
-func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records IdleRecords) (pods.IdleView, error) {
+// (record.IssueStanding).
+func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string) (pods.IdleView, error) {
 	view := pods.IdleView{Issue: issue, Project: project}
 	var issueGeneration, rootGeneration int64
 	var issuePhase, rootPhase, heldFrom string
@@ -1177,18 +1142,12 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 		return pods.IdleView{}, fmt.Errorf("read %s for its idle view: %w", issue, err)
 	}
 	view.Generation, view.Root.Generation = uint64(issueGeneration), uint64(rootGeneration)
-	// Read each claim's idle facts and the inputs to ServingAt together. The record reader fills
-	// the claim's stored-run work below, then ReadServing applies the supervisor's one rule to
-	// this same claim snapshot; two agents on one role never share serving entries.
-	var served []supervise.Claim
+	// The pod decisions read these facts from one claim snapshot.
 
 	claims, err := tx.Query(ctx, `select c.token, c.role, c.state, c.plugin_contract,
 		c.last_start_row, c.activity_at, c.activity_background, c.activity_kinds, c.activity_next_reminder_at,
 		c.update_round, c.updated_at, c.locator is not null, c.suspended_by,
-		greatest(d.delivered_at, d.confirmed_at), c.last_turn_start,
-		c.serving_generation, c.served_entry, c.role_entries, c.update_signalled_at,
-		d.delivery_id is not null, coalesce(d.delivery_id, ''), coalesce(d.phase, ''), coalesce(d.generation, 0), coalesce(d.entry, 0),
-		d.delivered_at, d.confirmed_at, coalesce(d.prompted, false), coalesce(d.role, '')
+		greatest(d.delivered_at, d.confirmed_at), c.last_turn_start
 		from claims c left join pending_task_deliveries d on d.claim_token = c.token
 		where c.project = $1 and c.issue = $2 order by c.token`, project, issue)
 	if err != nil {
@@ -1197,21 +1156,11 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	defer claims.Close()
 	for claims.Next() {
 		var c pods.IdleClaim
-		var of supervise.Claim
-		var pending supervise.Delivery
-		var servingGeneration, pendingGeneration int64
-		var roleEntries []byte
-		var pendingPhase, pendingRole string
-		var hasPending bool
-		var delivered, confirmed *time.Time
 		var token, role, state, kinds, suspendedBy string
 		var activityAt, reminder, lastTurn, lastTurnStart *time.Time
 		if err := claims.Scan(&token, &role, &state, &c.PluginContract, &c.LastStartRow,
 			&activityAt, &c.ActivityBackground, &kinds, &reminder, &c.UpdateRound, &c.UpdatedAt,
-			&c.HasProcess, &suspendedBy, &lastTurn, &lastTurnStart,
-			&servingGeneration, &of.ServedEntry, &roleEntries, &of.UpdateSignalledAt,
-			&hasPending, &pending.ID, &pendingPhase, &pendingGeneration, &pending.Entry,
-			&delivered, &confirmed, &pending.Prompted, &pendingRole); err != nil {
+			&c.HasProcess, &suspendedBy, &lastTurn, &lastTurnStart); err != nil {
 			return pods.IdleView{}, fmt.Errorf("read the claims of %s for its idle view: %w", issue, err)
 		}
 		c.Token, c.Role, c.State = claim.Token(token), claim.Role(role), supervise.ClaimState(state)
@@ -1222,31 +1171,9 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 			c.ActivityKinds = strings.Split(kinds, ",")
 		}
 		view.Claims = append(view.Claims, c)
-		of.Token, of.Role, of.ServingGeneration, of.UpdateRound = c.Token, c.Role, uint64(servingGeneration), c.UpdateRound
-		if of.RoleEntries, err = supervise.DecodeRoleEntries(roleEntries); err != nil {
-			return pods.IdleView{}, fmt.Errorf("read the entries of claim %s for its idle view: %w", token, err)
-		}
-		if hasPending {
-			pending.Phase, pending.Role, pending.Generation = phase.Phase(pendingPhase), claim.Role(pendingRole), uint64(pendingGeneration)
-			pending.DeliveredAt, pending.ConfirmedAt = orZero(delivered), orZero(confirmed)
-			of.Pending = &pending
-		}
-		served = append(served, of)
 	}
 	if err := claims.Err(); err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the claims of %s for its idle view: %w", issue, err)
-	}
-	if records != nil {
-		if err := records(ctx, tx, issue, view.Generation, view.StepStanding, view.Claims); err != nil {
-			return pods.IdleView{}, fmt.Errorf("read the record of %s's roles for its idle view: %w", issue, err)
-		}
-	}
-	for i := range view.Claims {
-		at := view.Phase
-		if view.Claims[i].WorkTask != "" {
-			at = view.Claims[i].WorkPhase
-		}
-		view.Claims[i].ReadServing(served[i], view.Generation, at)
 	}
 
 	// Read the outstanding role and pod effects beside queued deliveries. Active look ownership

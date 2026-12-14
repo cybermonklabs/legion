@@ -50,9 +50,9 @@ var ErrReasonRequired = errors.New("a pause needs a reason")
 // as well.
 const HeldRowReleasedMessage = "pause: a held row released"
 
-// Effects is what the daemon does once a pause or a resume has committed: the machines, the pod
-// holds, the outbox lanes and the admission pass are the daemon's, so it supplies these steps, and
-// a test runs the service with a fake of them. Each runs after the flag is set or cleared, under
+// Effects is what the daemon does once a pause or a resume has committed: the machines, outbox
+// lanes and admission pass are the daemon's, so it supplies these steps. Each runs after the flag is
+// set or cleared, under
 // the service's lock, so the next act, Load and Refresh wait for it: it must call nothing of the
 // Service but Paused. The act's line is a hook of the act's commit, so it is written before them.
 // Its context is never cancelled, because the transaction it follows has committed.
@@ -278,8 +278,7 @@ func (s *Service) logPaused(pause store.Pause, asked []store.PauseStopClaim, tol
 
 // Resume ends the project's pause, by `by` (decisions 22 and 24). The store's resume transaction
 // marks each row the pause holds with the pause, and reads those rows, before it ends the pause
-// (record.Postgres.MarkPauseHeldRows), so a row that runs after the resume and wakes a released
-// role takes that pause's held wake; it refuses a project that is not paused with the
+// (record.Postgres.MarkPauseHeldRows). It refuses a project that is not paused with the
 // *store.NotPausedError it returns unchanged, and the flag then holds no pause. The resume's line,
 // and one line for each held row it released, are a hook of that commit (logResumed). Once the
 // commit returns, Resume clears the flag and runs Effects.Resumed. A resume whose outcome the store
