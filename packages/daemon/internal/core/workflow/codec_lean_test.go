@@ -230,7 +230,7 @@ func (g *codecGen) effect() workflow.Effect {
 		Open: core.Open{Kind: g.text(), Subject: g.text(), Episode: g.num(), Owner: g.text(),
 			WorkLimit: core.Bound(g.text()), Until: core.Time(g.num())},
 		Close: core.Close{Kind: g.text(), Subject: g.text(), Episode: g.num(), Outcome: g.text()},
-		Moot:  core.Moot{Kind: g.text(), Subject: g.text(), Episode: g.num(), By: g.text()},
+		Moot:  core.Moot{Kind: g.text(), Subject: g.text(), Episode: g.num(), By: core.Withdrawal(g.text())},
 		Step:  g.stepRecord(), Read: g.pullRequestKey(), Tell: g.tell(), Late: g.lateReview(),
 		Inputs: g.readInputs(), Join: g.join(), Message: g.message()}
 }

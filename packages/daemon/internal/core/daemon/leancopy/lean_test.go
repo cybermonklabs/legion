@@ -8,10 +8,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/leanlink"
 )
 
-var proofs = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Daemon.TableProofs", Names: []string{
+var proofs = leanlink.NewTheorems("../../lean", "Cores.Daemon.TableProofs",
 	"Daemon.obligation_created", "Daemon.obligation_kept", "Daemon.outage_item_holds", "Daemon.deadline_met",
 	"Daemon.owner_told_at_check", "Daemon.effects_emitted",
-}}
+)
 
 func TestLean_obligation_created(t *testing.T)  { proofs.Check(t, "Daemon.obligation_created") }
 func TestLean_obligation_kept(t *testing.T)     { proofs.Check(t, "Daemon.obligation_kept") }
@@ -20,11 +20,11 @@ func TestLean_deadline_met(t *testing.T)        { proofs.Check(t, "Daemon.deadli
 func TestLean_owner_told_at_check(t *testing.T) { proofs.Check(t, "Daemon.owner_told_at_check") }
 func TestLean_effects_emitted(t *testing.T)     { proofs.Check(t, "Daemon.effects_emitted") }
 
-var witnesses = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Daemon.TableWitnesses", Names: []string{
+var witnesses = leanlink.NewTheorems("../../lean", "Cores.Daemon.TableWitnesses",
 	"Daemon.Witness.everyPoint_reached", "Daemon.Witness.wakeAtWorkPoint_tells_no_one",
 	"Daemon.Witness.endings_reached", "Daemon.Witness.pastAllowance_breaks_deadline",
 	"Daemon.Witness.outageWrap_reached",
-}}
+)
 
 func TestLean_everyPoint_reached(t *testing.T) {
 	witnesses.Check(t, "Daemon.Witness.everyPoint_reached")
@@ -49,8 +49,7 @@ func TestLean_outageWrap_reached(t *testing.T) {
 var faultChecks = map[string]*leanlink.Theorems{}
 
 func fault(module, theorem string) *leanlink.Theorems {
-	th := &leanlink.Theorems{Project: "../../lean", Module: "Cores.Daemon.Faults." + module,
-		Names: []string{"Daemon.Faults." + theorem}}
+	th := leanlink.NewTheorems("../../lean", "Cores.Daemon.Faults."+module, "Daemon.Faults."+theorem)
 	faultChecks[theorem] = th
 	return th
 }

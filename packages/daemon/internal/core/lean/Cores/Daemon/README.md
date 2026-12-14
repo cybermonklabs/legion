@@ -82,8 +82,8 @@ Its Lean files:
 | `workflow_owner_told_at_check` | At a point event of an entry's work point, at or after it, the owner is told in the same step, after the core's step; no other event tells an owner. | `WorkflowNoOwnerCheck`, over the comparison fault of `Faults/WorkflowCompare.lean` |
 
 `workflow_keeps_inv`: a routed step keeps `Inv`, so it holds for every table the routed step reaches from the empty one.
-The coverage witnesses reach each statement's case: a planner's pass and an auditor's fail that stops its task make their obligations; a tester's fail withdraws the implementer's task it supersedes, and a delivery closes it; a work point tells the owner.
-The theorems rest on the workflow core's part of C5 (`Cores/Workflow/C5.lean`): each Open names its bound, each Moot a withdrawing event, and a work point changes nothing.
+The coverage witnesses, over issue states of their own in `WorkflowProofs.lean`, reach each statement's case: a planner's pass and an auditor's fail that stops its task make their obligations; a tester's fail withdraws the implementer's task it supersedes, and a delivery closes it; a work point tells the owner.
+The theorems rest on the workflow core's part of C5 (`Cores/Workflow/C5.lean`): each Open names its bound, each Moot one of the shared leaf's withdrawals (`Core.TaskStopped`, `Core.EntrySuperseded`), which the table's `withdrawing` holds, and a work point changes nothing.
 
 With LEGION's workflow core, which answers a work point with nothing, the order of the core's step and the owner check cannot be observed, by the comparison or by a theorem over this core: a route that gives the owner check first answers the same.
 The route keeps the order that a core which ends a wait at its work point needs.

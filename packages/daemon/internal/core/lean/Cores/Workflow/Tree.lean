@@ -133,11 +133,14 @@ def retroHeldWords (parent : String) (hold : RetroHold) : String := Id.run do
   return words
 
 def stepsPhrase (steps : List String) : String :=
-  if steps.length == 1 then steps.headD "" ++ " step"
+  if steps.length == 0 then ""
+  else if steps.length == 1 then steps.headD "" ++ " step"
   else ", ".intercalate (steps.take (steps.length - 1)) ++ " and " ++ steps.getLastD "" ++ " steps"
 
 def restingNames (roots : List RestingRoot) : String :=
-  ", ".intercalate (roots.map fun root => s!"{root.key} (its {stepsPhrase root.steps}, in {root.phase})")
+  ", ".intercalate (roots.map fun root =>
+    let steps := stepsPhrase root.steps
+    if steps != "" then s!"{root.key} (its {steps}, in {root.phase})" else s!"{root.key} (in {root.phase})")
 
 def openChildNames («open» : List OpenChild) : String :=
   ", ".intercalate («open».map fun child => s!"{child.key} ({child.status})")

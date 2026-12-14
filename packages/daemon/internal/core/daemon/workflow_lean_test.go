@@ -309,8 +309,9 @@ func (g *wfGen) issue(key string) workflow.State {
 		}
 		if line[t.At-1].Phase == workflow.Reviewing {
 			s.Rows = append(s.Rows, workflow.Row{Task: id, Place: t.At, Role: workflow.Reviewer, Claim: cur.Claim,
-				Decision:     []string{"", workflow.DecisionApproved, workflow.DecisionChangesRequested}[r.IntN(3)],
-				DecisionHead: "h2"})
+				Decision: workflow.ReviewDecision{
+					State: []string{"", workflow.DecisionApproved, workflow.DecisionChangesRequested}[r.IntN(3)],
+					Head:  "h2"}})
 		}
 		s.Tasks = append(s.Tasks, t)
 	}
@@ -406,7 +407,7 @@ func (g *wfGen) unsent() daemon.TableEvent {
 			Outcome: workflow.OutcomeDelivered})
 	case 2:
 		return daemon.MootEvent(g.at, core.Moot{Kind: id.Kind, Subject: id.Subject, Episode: id.Episode,
-			By: daemon.MootBacklog})
+			By: core.Backlog})
 	}
 	return daemon.OwnerCheckEvent(g.at, id)
 }
@@ -482,7 +483,7 @@ func (g *wfGen) report(is workflow.State) workflow.Report {
 var wfRules = []string{
 	"open step makes its entry", "open notice makes its entry",
 	"close delivered ends its entry", "close advanced ends its entry", "close of no entry",
-	"moot entry superseded ends its entry", "moot task stopped ends its entry",
+	"moot entry_superseded ends its entry", "moot task_stopped ends its entry",
 	"table refuse_end", "table ask_point", "table owner_notice", "table controller_notice", "table outage_join",
 	"table outage_end",
 	"work point of a step obligation", "work point of a notice obligation",
@@ -537,7 +538,7 @@ func wfReached(seen map[string]bool) func(daemon.WorkflowState, daemon.WorkflowE
 				case workflow.EffectClose:
 					id, name = daemon.ID{Kind: f.Close.Kind, Subject: f.Close.Subject, Episode: f.Close.Episode}, "close "+f.Close.Outcome
 				case workflow.EffectMoot:
-					id, name = daemon.ID{Kind: f.Moot.Kind, Subject: f.Moot.Subject, Episode: f.Moot.Episode}, "moot "+f.Moot.By
+					id, name = daemon.ID{Kind: f.Moot.Kind, Subject: f.Moot.Subject, Episode: f.Moot.Episode}, "moot "+string(f.Moot.By)
 				default:
 					continue
 				}

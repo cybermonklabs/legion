@@ -67,7 +67,7 @@ def coreEffect (l : Limits) (issue : String) (at_ : Time) (st : Routing) (f : Wo
 
 /-- Go's `slices.BinarySearchFunc` of the issues for the key `issue`. -/
 def issueIndex (issues : List Workflow.State) (issue : String) : Nat × Bool :=
-  Workflow.binarySearchFunc issues { (default : Workflow.State) with issue } fun x y => compare x.issue y.issue
+  Workflow.binarySearchFunc issues issue fun s issue => compare s.issue issue
 
 /-- `core`. -/
 def core (l : Limits) (st : Routing) (issue : String) (e : Workflow.Event) : Routing :=
