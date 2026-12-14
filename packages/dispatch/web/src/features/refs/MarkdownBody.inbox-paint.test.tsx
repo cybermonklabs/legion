@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { act, type RenderResult, waitFor, within } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
-import type { ReactNode } from "react";
+import { Profiler, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
@@ -592,6 +592,65 @@ for (const preservePaintedNodes of [false, true]) {
       expect(mutations()).toEqual([]);
       expect(target.hasAttribute("elementtiming")).toBe(false);
       expect(body.querySelector("[elementtiming]")).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+for (const preservePaintedNodes of [false, true]) {
+  test(`a ${preservePaintedNodes ? "preserving" : "replacing"} Inbox body edited while no open waits draws its new words in the commit that receives them, and commits nothing after it`, async () => {
+    releaseRenewal?.();
+    releaseRenewal = undefined;
+    const drawn: string[] = [];
+    let body: HTMLElement | undefined;
+    const draw = (reply: string) => (
+      <InboxOpenPaintScope threadId="thread-1">
+        <Profiler id="body" onRender={(_id, phase) => { console.log("DIAG commit", phase, body?.textContent); drawn.push(body?.textContent ?? ""); }}>
+          <MarkdownBody
+            markdown={reply}
+            preservePaintedNodes={preservePaintedNodes}
+            tree={displayTree(reply)}
+          />
+        </Profiler>
+      </InboxOpenPaintScope>
+    );
+    const view = render(draw("A reply before its edit."));
+    try {
+      body = bodyOf(view.container);
+      await taskEnds();
+      const before = drawn.length;
+      const key = Object.keys(body).find((k) => k.startsWith("__reactFiber$")) as string;
+      // biome-ignore lint: diag
+      const fiber = (body as any)[key].return;
+      // biome-ignore lint: diag
+      const name = (f: any) => f?.type?.name ?? String(f?.type ?? f?.tag);
+      for (let f = fiber, i = 0; f && i < 6; f = f.return, i++) console.log("DIAG fiber", name(f), f.lanes, f.alternate?.lanes, f.childLanes, f.alternate?.childLanes);
+      const held = (await import("../../__tests__/commits")).holdNotifications();
+      let alt: unknown = null;
+      Object.defineProperty(fiber, "alternate", {
+        configurable: true,
+        get: () => alt,
+        set: (next) => {
+          alt = next;
+          if (next === null) return;
+          let lanes = next.lanes;
+          Object.defineProperty(next, "lanes", {
+            configurable: true,
+            get: () => lanes,
+            set: (v) => {
+              if (v !== 0) console.log("DIAG lane write", v, new Error().stack?.split("\n").slice(1, 9).map((l) => l.trim().split(" (")[0]).join(" < "));
+              lanes = v;
+            },
+          });
+        },
+      });
+      view.rerender(draw("A reply after its edit."));
+      console.log("DIAG held", held.held());
+      const edited = drawn.slice(before);
+      held.tell();
+      await taskEnds();
+      expect(edited).toEqual(["A reply after its edit."]);
     } finally {
       view.unmount();
     }

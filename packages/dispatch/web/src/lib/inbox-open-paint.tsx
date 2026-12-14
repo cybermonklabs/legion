@@ -247,6 +247,11 @@ export function claimInboxOpenRenewal(): () => void {
   };
 }
 
+/** Whether an Inbox open waits for its paint: only then does a body's renewal move any node. */
+export function inboxOpenWaits(): boolean {
+  return claims > 0;
+}
+
 /** The wrappers renewal made around words that sit in no text block. */
 const wrappers = new WeakSet<Element>();
 
