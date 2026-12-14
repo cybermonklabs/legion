@@ -1,44 +1,9 @@
 package intake
 
 import (
-	"fmt"
-	"slices"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
-
-// AttestationReport refuses ambiguous failures before the route applies any fact. The workflow
-// repeats this check against its locked read. A single input is unambiguous without a list.
-func AttestationReport(stored *record.StoredPlan, task string, position int, failed []string, fails bool) ([]string, *Refusal) {
-	inputs := stored.AttestedInputs(task, position)
-	bad := func(code, why string) ([]string, *Refusal) {
-		return nil, &Refusal{Status: 409, Code: code, Message: why + ". Nothing was recorded."}
-	}
-	if len(inputs) == 0 {
-		if len(failed) > 0 {
-			return bad("FAILED_TASKS_UNEXPECTED", "this step attests no implementation inputs")
-		}
-		return nil, nil
-	}
-	if !fails && len(failed) > 0 {
-		return bad("FAILED_TASKS_NEED_FAILURE", "a passing report cannot name failedTasks")
-	}
-	seen := make(map[string]bool, len(failed))
-	for _, id := range failed {
-		if !slices.Contains(inputs, id) || seen[id] {
-			return bad("FAILED_TASK_INVALID", fmt.Sprintf("failedTasks names %q, which is not a distinct implementation input of task %s", id, task))
-		}
-		seen[id] = true
-	}
-	if fails && len(failed) == 0 {
-		if len(inputs) != 1 {
-			return bad("FAILED_TASKS_REQUIRED", fmt.Sprintf("task %s reads implementation tasks %v; its failure must identify every failed input with failedTasks", task, inputs))
-		}
-		return inputs, nil
-	}
-	return failed, nil
-}
 
 // LateAttestationReport is the first handoff of the exact stored reviewer run whose rejection
 // already returned its inputs. It records the report without rerunning ancestry on repaired work.

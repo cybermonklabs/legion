@@ -552,16 +552,18 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// summary is: the first completion the core took is what stands, so a retry that rates again is
 	// answered already received and the first rating stands, and a completion the core refused for
 	// its rating leaves the key unspent, so the same completion, corrected, applies.
-	var through []intake.Handler
-	if s.completions != nil {
-		through = append(through, workflowcore.Completion(s.completions, eventID))
-	}
-	result, err := s.apply(r.Context(), "api", eventID, intake.HandoffComplete{Generation: issue.Generation, Serving: serving, ClaimHolds: notCurrent,
+	fact := intake.HandoffComplete{Generation: issue.Generation, Serving: serving, ClaimHolds: notCurrent,
 		OwnClaim: ownClaim(*issue, role, grant.Claim), Issue: grant.Issue, Role: role, Claim: grant.Claim, Task: position.task,
 		Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit, GitHubUnread: githubUnread,
 		HandoffRecord: wrote.ID, HandoffVersion: wrote.Version, Report: req.Report, Session: recordedSession(wrote, c.Session),
 		PlanRating: rating, MustRate: c.PluginContract >= PlanRatingContract,
-		ReturnTo: returnTo, Entry: entry, FailedTasks: req.FailedTasks, AttestationRead: proof}, through...)
+		ReturnTo: returnTo, Entry: entry, FailedTasks: req.FailedTasks, AttestationRead: proof}
+	var result intake.Result
+	if s.completions != nil {
+		result, err = s.apply(r.Context(), "api", eventID, fact, workflowcore.Completion(s.completions, eventID))
+	} else {
+		result, err = s.apply(r.Context(), "api", eventID, fact)
+	}
 	if err != nil {
 		s.logRequestFailure(r, err, "api: apply a completion", "issue", grant.Issue, "role", role)
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply handoff fact")

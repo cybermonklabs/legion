@@ -26,6 +26,8 @@ func (c Core) Carry(ctx context.Context, tx pgx.Tx, subject string, _ core.Time,
 	switch f.Kind {
 	case workflow.EffectOweTask:
 		return c.oweTask(ctx, tx, subject, f)
+	case workflow.EffectTakeMerge:
+		return c.queueTakeMerge(ctx, tx, subject, f)
 	case workflow.EffectStop, workflow.EffectNotice, workflow.EffectPost, workflow.EffectRoleMessage, workflow.EffectTell:
 		if q, ok := ctx.Value(startsKey{}).(*starts); ok && len(q.queued) > 0 {
 			q.queued = append(q.queued, queued{subject: subject, message: f})
@@ -189,11 +191,14 @@ type start struct {
 // start of the step where the task stands (Engine.StartStep), each naming the owe effect; then the
 // check that the run it opened holds the entry owed (raised).
 func (c Core) start(ctx context.Context, tx pgx.Tx, s start) error {
-	o := s.owe.Owe
 	issue, err := c.issue(ctx, tx, s.subject)
 	if err != nil {
 		return err
 	}
+	if s.owe.Kind == workflow.EffectTakeMerge {
+		return c.takeMerge(ctx, tx, issue, s)
+	}
+	o := s.owe.Owe
 	if s.enters {
 		err = c.flow.EnterStep(ctx, tx, issue, o.Task, s.on.place, s.on.line.phases[o.Place-1], s.handoff, o.MovedBack, s.reason, int64(s.owe.ID))
 	} else {
@@ -203,6 +208,34 @@ func (c Core) start(ctx context.Context, tx pgx.Tx, s start) error {
 		return err
 	}
 	return c.raised(ctx, tx, s.on, o)
+}
+
+// queueTakeMerge queues the take of f, a merge GitHub already made of the task's pull request as the
+// issue's own, behind the end of the step the move ended, as an owed start waits for it.
+func (c Core) queueTakeMerge(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
+	on, err := c.owedOn(ctx, tx, subject, f.Step.Task, f.Step.Place)
+	if err != nil {
+		return err
+	}
+	s := start{subject: subject, owe: f, on: on, enters: claimMove(ctx, f.Step.Task, f.Step.Place)}
+	if q, ok := ctx.Value(startsKey{}).(*starts); ok {
+		q.queued = append(q.queued, queued{subject: subject, start: &s})
+		return nil
+	}
+	return c.start(ctx, tx, s)
+}
+
+// takeMerge takes s's merge already made through the engine's own move into merging
+// (Engine.EnterStep), which every mover shares: the move into the merge place, the merge step's
+// record written whole with no merger started, the retro beside the merge, the news, the merge
+// forward, and the take of the merge, which stands the issue in verifying or closes it where its
+// close waits for nothing. The move Save left to it is the move into verifying at the merge.
+func (c Core) takeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, s start) error {
+	if !s.enters {
+		return fmt.Errorf("take the merge of %s#%d for task %s of %s: the step moved the task into its merge place in no move Save left",
+			s.owe.Merge.Repo, s.owe.Merge.Number, s.owe.Step.Task, issue.Key)
+	}
+	return c.flow.EnterStep(ctx, tx, issue, s.owe.Step.Task, s.on.place, s.on.line.phases[s.owe.Step.Place-1], record.PhaseRow{}, false, "", 0)
 }
 
 // handoffOf is the phases row of h's role on on's task whose completion h is, newest first where two
@@ -215,7 +248,8 @@ func (c Core) handoffOf(ctx context.Context, tx pgx.Tx, on owed, h workflow.Hand
 	var found record.PhaseRow
 	var place int64
 	for _, row := range rows {
-		if string(row.Role) != h.Role || row.StepTask != on.line.task.Task || !row.Completed() || row.HandoffVersion != int(h.Version) ||
+		completed := row.Completed() || !row.CompletedAt.IsZero()
+		if string(row.Role) != h.Role || row.StepTask != on.line.task.Task || !completed || row.HandoffVersion != int(h.Version) ||
 			row.HandoffSession != h.Session || row.HandoffReport != h.Body || row.HandoffCommit != h.Head || row.Verdict != h.Verdict ||
 			row.Summary != h.Summary {
 			continue
@@ -407,21 +441,22 @@ type queued struct {
 	message workflow.Effect
 }
 
-// deferred is a move Save left to the owe_task carrier: the task of subject, on its line, into
-// the core's place at, which runStarts writes where no carrier entered the place.
+// deferred is a move Save left to its carrier: the task of subject, on its line, into the core's
+// place at, in state, which runStarts writes where no carrier entered the place.
 type deferred struct {
 	subject string
 	line    line
 	at      int64
+	state   workflow.TaskState
 }
 
 func withStarts(ctx context.Context, owns bool) context.Context {
 	return context.WithValue(ctx, startsKey{}, &starts{owns: owns})
 }
 
-// deferMove leaves the move of l's task of subject into the core's place at to the owe_task carrier
-// that enters it; false, leaving it to the caller, where ctx holds no queue.
-func deferMove(ctx context.Context, subject string, l line, at int64) bool {
+// deferMove leaves the move of l's task of subject into the core's place at, in state, to the
+// carrier that enters it; false, leaving it to the caller, where ctx holds no queue.
+func deferMove(ctx context.Context, subject string, l line, at int64, state workflow.TaskState) bool {
 	q, ok := ctx.Value(startsKey{}).(*starts)
 	if !ok {
 		return false
@@ -429,7 +464,7 @@ func deferMove(ctx context.Context, subject string, l line, at int64) bool {
 	if q.moves == nil {
 		q.moves = map[string]deferred{}
 	}
-	q.moves[l.task.Task] = deferred{subject: subject, line: l, at: at}
+	q.moves[l.task.Task] = deferred{subject: subject, line: l, at: at, state: state}
 	return true
 }
 
@@ -457,10 +492,10 @@ func deferredMove(ctx context.Context, task string) bool {
 	return ok
 }
 
-// writeMove writes m as Save writes any move: the task's place, running, and the issue where its
+// writeMove writes m as Save writes any move: the task's place and state, and the issue where its
 // tasks put it (Engine.PutTaskStanding).
 func (c Core) writeMove(ctx context.Context, tx pgx.Tx, m deferred) error {
-	if err := c.store.MoveTask(ctx, tx, m.line.task.ID, m.line.taskPlace(m.at), record.TaskRunning); err != nil {
+	if err := c.store.MoveTask(ctx, tx, m.line.task.ID, m.line.taskPlace(m.at), recordState(m.state)); err != nil {
 		return err
 	}
 	issue, err := c.issue(ctx, tx, m.subject)
