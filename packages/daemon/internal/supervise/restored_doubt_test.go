@@ -1415,7 +1415,7 @@ func TestALetGoTakesARestoredDoubtBack(t *testing.T) {
 			t.Fatalf("after the suspension the store holds %+v, want the task unconfirmed: the let-go took the confirmation back", stored)
 		}
 		before := len(h.prompts())
-		h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+		h.must(RequestResume{Claim: h.token, By: AskedByOperator})
 		h.relaunched()
 
 		wantTaskSentToTheNextProcess(h, doubt, deliver.Task, before)
@@ -2533,7 +2533,7 @@ func TestAStoppedClaimDropsALeftPhaseTaskInDoubtForANewerStart(t *testing.T) {
 		h.start(queuedClaim())
 		h.reach(StateReady)
 		doubt := workingInDoubt(h, phaseTask)
-		h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
+		h.must(RequestStop{Claim: h.token, By: AskedByOperator})
 		h.wantState(StateRetired)
 		stored, ok := h.store.delivery(h.token)
 		if p := h.claim().Pending; !ok || p == nil || p.ID != doubt || !stored.ConfirmedAt.IsZero() {

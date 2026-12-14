@@ -97,8 +97,8 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		h := controllerUp(t)
 		// An operator's suspension and resume is a launch the machine charges nothing for: the
 		// resumed session starts with no end counted.
-		h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
-		h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+		h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon})
+		h.must(RequestResume{Claim: h.token, By: AskedByOperator})
 		h.wantState(StateLaunching)
 		h.wantEnds(0)
 
@@ -178,10 +178,10 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 
 		// An operator suspends the claim and resumes it.
 		h.relaunched()
-		h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+		h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon})
 		h.wantState(StateSuspended)
 		resumes, spawns = h.startsSoFar()
-		h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+		h.must(RequestResume{Claim: h.token, By: AskedByOperator})
 
 		h.wantResumedSince(resumes, spawns, session)
 		h.wantEnds(1)

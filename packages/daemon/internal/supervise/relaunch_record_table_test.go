@@ -182,7 +182,7 @@ func relaunchesOntoTheCurrentPlugin(c *letGoCell) {
 // retired (RequestAskedRetry's row, askedRetry).
 func stopsForTheOperator(c *letGoCell) {
 	c.h.t.Helper()
-	c.h.must(RequestStop{Claim: c.h.token, By: SuspendedByOperator})
+	c.h.must(RequestStop{Claim: c.h.token, By: AskedByOperator})
 }
 
 // backstopsTheStall is the daemon's stall backstop once the claim's last step is past its role's
@@ -196,23 +196,24 @@ func backstopsTheStall(c *letGoCell) {
 	h.must(h.backstop(last))
 }
 
-// operatorSuspension is the operator's suspension every suspension row asks for.
-func operatorSuspension(h *harness) RequestSuspend {
-	return RequestSuspend{Claim: h.token, By: SuspendedByOperator, Reason: "the operator is draining the daemon"}
+// daemonSuspension is the daemon's suspension every suspension row asks for, which a hold stops
+// at the stop timeout from its arrival.
+func daemonSuspension(h *harness) RequestSuspend {
+	return RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "the tree lingers", Deadline: h.clock.Now().Add(testStop)}
 }
 
-// suspendsAtOnce is the operator's suspension of a claim nothing runs on, decided where it
-// arrives (suspend, suspendNow).
+// suspendsAtOnce is the daemon's suspension of a claim nothing runs on, decided where it arrives
+// (suspend, suspendNow).
 func suspendsAtOnce(c *letGoCell) {
 	c.h.t.Helper()
-	c.h.must(operatorSuspension(c.h))
+	c.h.must(daemonSuspension(c.h))
 }
 
-// holdsTheSuspension is the operator's suspension of a claim working for a turn or a compaction,
-// held for its end and bounded by the stop timeout (holdSuspension).
+// holdsTheSuspension is the daemon's suspension of a claim working for a turn or a compaction,
+// held for its end and bounded by its deadline (holdSuspension).
 func holdsTheSuspension(h *harness) {
 	h.t.Helper()
-	if err := h.handle(operatorSuspension(h)); !errors.Is(err, ErrSuspendHeld) {
+	if err := h.handle(daemonSuspension(h)); !errors.Is(err, ErrSuspendHeld) {
 		h.t.Fatalf("the suspension answered %v, want it held for what the claim is working for", err)
 	}
 }
@@ -273,7 +274,7 @@ func relaunchedToReady(h *harness) {
 // (resume, revive).
 func resumedByTheOperator(h *harness) {
 	h.t.Helper()
-	h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestResume{Claim: h.token, By: AskedByOperator})
 	h.relaunched()
 }
 
@@ -281,7 +282,7 @@ func resumedByTheOperator(h *harness) {
 // (askedRetry, retry, revive).
 func retriedByTheOperator(h *harness) {
 	h.t.Helper()
-	h.must(RequestAskedRetry{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestAskedRetry{Claim: h.token, By: AskedByOperator})
 	h.relaunched()
 }
 
@@ -536,7 +537,7 @@ func TestARelaunchRecordsEveryLetGoKindInEveryClaimState(t *testing.T) {
 		died         = endDied(runtime.Observation{Kind: runtime.Gone})
 		stalledTurn  = endStalled(backstopBound, true)
 		stalledClaim = endStalled(backstopBound, false)
-		suspended    = endSuspended(SuspendedByOperator)
+		suspended    = endSuspended(SuspendedByDaemon)
 	)
 	for _, row := range []relaunchRecordRow{
 		{kind: retirement, state: noTurn, record: recorded{cause: endRetired}, sent: sentTask, says: saysNoTurn},

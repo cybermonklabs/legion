@@ -123,7 +123,7 @@ func TestViewSaysAProcessIsStoppingOnlyWhenItsClaimDoesNotRunAgain(t *testing.T)
 		stopping bool
 	}{
 		{name: "the operator's suspension", reach: StateIdle, stopping: true,
-			stop: func(h *harness) { _ = h.m.Handle(h.ctx, RequestSuspend{Claim: testToken, By: SuspendedByOperator}) }},
+			stop: func(h *harness) { _ = h.m.Handle(h.ctx, RequestSuspend{Claim: testToken, By: SuspendedByDaemon}) }},
 		{name: "the registration deadline's retirement and relaunch", reach: StateLaunching,
 			stop: func(h *harness) { h.clock.Advance(deadline) }},
 	} {
@@ -262,7 +262,7 @@ func TestTheJointWriteOfAClaimAndItsTaskPublishesTheClaimTheStoreTakes(t *testin
 	// What only a claim recording a compatible running process may hold, on a claim that is ready
 	// and records none: the write takes neither, so neither may the publish.
 	h.m.mu.Lock()
-	h.m.claim.Locator, h.m.claim.SuspendedBy, h.m.claim.DeathCharged = nil, SuspendedByOperator, true
+	h.m.claim.Locator, h.m.claim.SuspendedBy, h.m.claim.DeathCharged = nil, SuspendedByDaemon, true
 	err := h.m.putClaimAndPending(h.ctx)
 	published := h.m.Published()
 	h.m.mu.Unlock()

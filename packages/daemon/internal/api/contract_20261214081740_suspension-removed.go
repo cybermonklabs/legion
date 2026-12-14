@@ -17,8 +17,8 @@ func init() {
 		id: suspensionRemovedContract, slug: "suspension-removed",
 		standIns: []standIn{{contract: suspensionRemovedContract, state: withStrandedClaimsStandIn}},
 		removedRoutes: map[string]int{
-			"POST /legion/v1/agents/suspend":                   suspensionRemovedContract,
-			"POST /legion/v1/agents/resume":                    suspensionRemovedContract,
+			"POST /legion/v1/agents/suspend":                  suspensionRemovedContract,
+			"POST /legion/v1/agents/resume":                   suspensionRemovedContract,
 			"POST /legion/v1/operator/claims/{token}/suspend": suspensionRemovedContract,
 			"POST /legion/v1/operator/claims/{token}/resume":  suspensionRemovedContract,
 		},

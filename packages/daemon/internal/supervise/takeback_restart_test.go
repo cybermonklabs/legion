@@ -297,12 +297,12 @@ func wantTakeBackPending(h *harness, task string) {
 	}
 }
 
-// wantSuspensionWritesTheClaimAlone is the operator's suspension written with the claim alone: the
-// store holds the claim suspended beside the task still pending and unconfirmed, and no carry
-// stands.
+// wantSuspensionWritesTheClaimAlone is an idle release's suspension, which keeps the pending task
+// whatever its phase (SuspendSource.RetiresPhaseTask), written with the claim alone: the store
+// holds the claim suspended beside the task still pending and unconfirmed, and no carry stands.
 func wantSuspensionWritesTheClaimAlone(h *harness, task string) {
 	h.t.Helper()
-	err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+	err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByReleased})
 	stored := h.store.load(h.token)
 	if stored.State != StateSuspended || err != nil {
 		h.t.Errorf("suspension returned %v and stored state %s, want nil and %s", err, stored.State, StateSuspended)

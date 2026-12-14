@@ -148,12 +148,12 @@ func TestARelaunchSentenceSaysTheTasksTurnOnlyInFrontOfTheTaskTakenBack(t *testi
 			cause: endStopped,
 			letGo: func(h *harness) string {
 				h.t.Helper()
-				h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
+				h.must(RequestStop{Claim: h.token, By: AskedByOperator})
 				h.wantState(StateRetired)
 				if p := h.claim().Pending; p != nil {
 					h.t.Fatalf("the stopped claim holds %+v, want the task its turn confirmed retired", p)
 				}
-				h.must(RequestAskedRetry{Claim: h.token, By: SuspendedByOperator})
+				h.must(RequestAskedRetry{Claim: h.token, By: AskedByOperator})
 				h.must(RequestDeliver{Claim: h.token, Task: next, Generation: 5})
 				h.relaunched()
 				return next
@@ -283,7 +283,7 @@ func TestARelaunchSentenceGivesWayToTheAbandonedSession(t *testing.T) {
 	c.EndedWork = EndedWork{At: epoch, Cause: endDisplaced, Generation: 1, Turn: true,
 		Background: true, Kinds: []string{"subagent"}, Reported: true}
 	h := newHarnessOf(t, c)
-	h.must(RequestForgetSession{Claim: testToken, Session: "ses-old", By: SuspendedByOperator})
+	h.must(RequestForgetSession{Claim: testToken, Session: "ses-old", By: AskedByOperator})
 	h.wantEndedTold(true, "", "at the forget")
 	h.reach(StateReady)
 	h.wantPrompts(0)
@@ -434,7 +434,7 @@ func TestARelaunchSentenceOfTheFreshProcessFollowsTheAbandonedSentence(t *testin
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
 			h.reach(StateIdle)
-			h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
+			h.must(RequestStop{Claim: testToken, By: AskedByOperator})
 			h.must(RequestRetry{Claim: testToken, FreshSession: true})
 			h.wantState(StateLaunching)
 			h.registerFresh()
@@ -802,9 +802,9 @@ func TestARelaunchSentenceStaysToldWhenTheTurnThatReadItIsInterrupted(t *testing
 			end: func(t *testing.T, h *harness) {
 				h.observe(runtime.Gone)
 			}},
-		{name: "a held suspension's deadline stops that turn", cause: endSuspended(SuspendedByOperator),
+		{name: "a held suspension's deadline stops that turn", cause: endSuspended(SuspendedByDaemon),
 			end: func(t *testing.T, h *harness) {
-				if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
+				if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Deadline: h.clock.Now().Add(testStop)}); !errors.Is(err, ErrSuspendHeld) {
 					t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
 				}
 				h.advance(testStop)
@@ -901,17 +901,17 @@ func TestARelaunchSentenceIsToldAgainWhenATurnTakenBeforeItsPromptsResultIsCutOf
 			},
 			idle:   func(t *testing.T, h *harness) { h.observe(runtime.Gone) },
 			resend: func(t *testing.T, h *harness) { h.relaunched() }},
-		{name: "a held suspension's deadline stops the turn", cause: endSuspended(SuspendedByOperator), takesBackFirst: true,
+		{name: "a held suspension's deadline stops the turn", cause: endSuspended(SuspendedByDaemon), takesBackFirst: true,
 			cut: func(t *testing.T, h *harness) {
-				if err := h.m.Handle(h.ctx, RequestSuspend{Claim: h.token, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
+				if err := h.m.Handle(h.ctx, RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Deadline: h.clock.Now().Add(testStop)}); !errors.Is(err, ErrSuspendHeld) {
 					t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
 				}
 				h.clock.Advance(testStop)
 			},
-			idle: func(t *testing.T, h *harness) { h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator}) },
+			idle: func(t *testing.T, h *harness) { h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon}) },
 			resend: func(t *testing.T, h *harness) {
 				h.wantState(StateSuspended)
-				h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+				h.must(RequestResume{Claim: h.token, By: AskedByOperator})
 				h.relaunched()
 			}},
 		{name: "a stale address replaces the turn's process", cause: endRepointed, takesBackFirst: true,

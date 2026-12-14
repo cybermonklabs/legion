@@ -236,7 +236,7 @@ func TestARefusalRebuildKeepsUnwrittenBackgroundLoss(t *testing.T) {
 			}
 			mark := s.mark()
 			s.refuseCalls("PutClaim")
-			if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator, NeverHold: true}); !errors.Is(err, s.err) {
+			if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, NeverHold: true}); !errors.Is(err, s.err) {
 				t.Fatalf("the suspension returned %v, want the store's refusal", err)
 			}
 			s.wantOneRefusalLast(t, mark, "PutClaim")
@@ -295,7 +295,7 @@ func TestEveryClaimWriteOfTheMachinePassesTheRule(t *testing.T) {
 		{"AdmitClaim", func(h *harness, _ *pauseFlag, refuse func()) error {
 			h.reach(StateSuspended)
 			refuse()
-			return h.handle(RequestResume{Claim: h.token, By: SuspendedByOperator})
+			return h.handle(RequestResume{Claim: h.token, By: AskedByOperator})
 		}},
 		{"ReleaseHolds", func(h *harness, _ *pauseFlag, refuse func()) error {
 			h.reach(StateReady)
@@ -655,13 +655,13 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 			name: "idle: an operator's suspension", claim: queuedClaim(),
 			before: func(h *harness) *orderedConn { h.reach(StateIdle); h.reportActivity(); return nil },
 			refuse: refuseMethod("PutClaim"),
-			decide: func(h *harness) error { return h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator}) },
+			decide: func(h *harness) error { return h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon}) },
 		},
 		{
 			name: "suspended: an operator's resume", claim: queuedClaim(),
 			before: func(h *harness) *orderedConn { h.reach(StateSuspended); return nil },
 			refuse: refuseMethod("AdmitClaim"),
-			decide: func(h *harness) error { return h.handle(RequestResume{Claim: h.token, By: SuspendedByOperator}) },
+			decide: func(h *harness) error { return h.handle(RequestResume{Claim: h.token, By: AskedByOperator}) },
 		},
 		{
 			name: "failed: a retry", claim: failed,
@@ -900,11 +900,11 @@ func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
 		h.deps.Store = s
 		first := h.podRole(claim.RoleImplementer, StateSuspended)
 		second := h.podRole(claim.RoleTester, StateSuspended)
-		h.mustPostTo(first.m, RequestResume{Claim: first.token, By: SuspendedByOperator})
-		h.parks(second, RequestResume{Claim: second.token, By: SuspendedByOperator}, 0)
+		h.mustPostTo(first.m, RequestResume{Claim: first.token, By: AskedByOperator})
+		h.parks(second, RequestResume{Claim: second.token, By: AskedByOperator}, 0)
 
 		s.refuseWhere(func(method string, c Claim) bool { return method == "PutClaim" && c.Token == second.token })
-		if err := h.postTo(second.m, RequestSuspend{Claim: second.token, By: SuspendedByOperator}); !errors.Is(err, s.err) {
+		if err := h.postTo(second.m, RequestSuspend{Claim: second.token, By: SuspendedByDaemon}); !errors.Is(err, s.err) {
 			t.Fatalf("the suspension of the parked start returned %v, want the store's refusal", err)
 		}
 
@@ -1323,10 +1323,10 @@ func TestALaunchThatMeetsTheWindowIsMadeAfterIt(t *testing.T) {
 			before: func(h *harness) { h.reach(StateSuspended) },
 			refuse: func(method string, _ Claim) bool { return method == "AdmitClaim" },
 			open: func(h *harness) error {
-				return h.handle(RequestResume{Claim: h.token, By: SuspendedByOperator})
+				return h.handle(RequestResume{Claim: h.token, By: AskedByOperator})
 			},
 			inside: func(t *testing.T, h *harness, _ time.Time) bool {
-				if err := h.handle(RequestResume{Claim: h.token, By: SuspendedByOperator}); err != nil {
+				if err := h.handle(RequestResume{Claim: h.token, By: AskedByOperator}); err != nil {
 					t.Errorf("the resume inside the window answered %v, want it taken", err)
 				}
 				return false

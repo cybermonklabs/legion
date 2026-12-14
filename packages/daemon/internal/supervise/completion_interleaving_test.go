@@ -95,7 +95,7 @@ func TestRepairKeepsALaterUnwrittenBackgroundInvalidation(t *testing.T) {
 			if tc.invalidate {
 				h.reportActivity("subagent")
 				h.store.fail("PutClaim", errBoom)
-				err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator, NeverHold: true})
+				err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, NeverHold: true})
 				if err != nil && !errors.Is(err, errBoom) {
 					t.Fatalf("the background-loss event returned %v", err)
 				}

@@ -49,7 +49,7 @@ func TestAForgetOfASessionTheClaimDoesNotHoldWaitsForItsRole(t *testing.T) {
 	processless := func(t *testing.T, elsewhere []Hold, a answer) (*harness, *int) {
 		h := newHarness(t)
 		h.reach(StateIdle)
-		h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
+		h.must(RequestStop{Claim: h.token, By: AskedByOperator})
 		h.wantState(StateRetired)
 		for _, name := range elsewhere {
 			h.store.setHold(name, holder)
@@ -84,7 +84,7 @@ func TestAForgetOfASessionTheClaimDoesNotHoldWaitsForItsRole(t *testing.T) {
 		event func(h *harness) Event
 	}{
 		{"forget-session", func(h *harness) Event {
-			return RequestForgetSession{Claim: h.token, Session: session, By: SuspendedByOperator}
+			return RequestForgetSession{Claim: h.token, Session: session, By: AskedByOperator}
 		}},
 		{"retry in a new session", func(h *harness) Event { return RequestRetry{Claim: h.token, FreshSession: true} }},
 	}
@@ -148,7 +148,7 @@ func TestAForgetOfASessionTheClaimDoesNotHoldWaitsForItsRole(t *testing.T) {
 	}
 	t.Run("a claim holding its own session forgets without asking", func(t *testing.T) {
 		h, asked := processless(t, nil, answer{session, "live", nil})
-		h.must(RequestForgetSession{Claim: h.token, Session: session, By: SuspendedByOperator})
+		h.must(RequestForgetSession{Claim: h.token, Session: session, By: AskedByOperator})
 		if *asked != 0 {
 			t.Fatalf("the listener was asked %d times, want none: the claim holds %s", *asked, session)
 		}
@@ -165,7 +165,7 @@ func TestAForgetOfASessionTheClaimDoesNotHoldWaitsForItsRole(t *testing.T) {
 		for _, name := range every {
 			h.store.setHold(name, "")
 		}
-		err := h.handle(RequestForgetSession{Claim: h.token, Session: session, By: SuspendedByOperator})
+		err := h.handle(RequestForgetSession{Claim: h.token, Session: session, By: AskedByOperator})
 		if *asked != 1 || !errors.Is(err, ErrForgetWaitsForRole) || !strings.Contains(err.Error(), "the process registered under it") {
 			t.Fatalf("the forget of a session held for no claim = %v, asked %d; want a wait naming no claim, asked once", err, *asked)
 		}
@@ -177,7 +177,7 @@ func TestAForgetOfASessionTheClaimDoesNotHoldWaitsForItsRole(t *testing.T) {
 		h, asked := processless(t, every, answer{session, "live", nil})
 		h.deps.RoleHolder = nil
 		h.restart()
-		h.must(RequestForgetSession{Claim: h.token, Session: session, By: SuspendedByOperator})
+		h.must(RequestForgetSession{Claim: h.token, Session: session, By: AskedByOperator})
 		if *asked != 0 {
 			t.Fatalf("the listener was asked %d times, want none: the daemon has none", *asked)
 		}
@@ -189,7 +189,7 @@ func TestAForgetOfASessionTheClaimDoesNotHoldWaitsForItsRole(t *testing.T) {
 		h, asked := processless(t, every, answer{session, "live", nil})
 		down := errors.New("the database is unreachable")
 		h.store.fail("HoldSessions", down)
-		err := h.handle(RequestForgetSession{Claim: h.token, Session: session, By: SuspendedByOperator})
+		err := h.handle(RequestForgetSession{Claim: h.token, Session: session, By: AskedByOperator})
 		var refused *RefusedError
 		if !errors.Is(err, down) || errors.As(err, &refused) || errors.Is(err, wait.ErrWaiting) {
 			t.Fatalf("the forget while the store fails = %v; want the store's error, no refusal and no wait", err)
@@ -217,7 +217,7 @@ func TestAControllersForgetOfASessionTheClaimDoesNotHoldWaitsForItsRole(t *testi
 	const holder = claim.Token("legion-legion-LEGION-209-tester")
 	h := newHarness(t)
 	h.reach(StateIdle)
-	h.must(RequestStop{Claim: h.token, By: SuspendedByController})
+	h.must(RequestStop{Claim: h.token, By: AskedByController})
 	h.wantState(StateRetired)
 	for _, name := range RecordedHolds(session, sessionFile) {
 		h.store.setHold(name, holder)
@@ -232,7 +232,7 @@ func TestAControllersForgetOfASessionTheClaimDoesNotHoldWaitsForItsRole(t *testi
 	}
 	h.restart()
 
-	err := h.handle(RequestForgetSession{Claim: h.token, Session: session, By: SuspendedByController})
+	err := h.handle(RequestForgetSession{Claim: h.token, Session: session, By: AskedByController})
 	var refused *RefusedError
 	if !errors.As(err, &refused) || !errors.Is(err, ErrForgetWaitsForRole) {
 		t.Fatalf("the controller's forget while the listener names %s as the role's live holder = %v, want mayForget's wait", session, err)
@@ -251,7 +251,7 @@ func TestAControllersForgetOfASessionTheClaimDoesNotHoldWaitsForItsRole(t *testi
 
 	// Once no claim names the role, the controller's forget clears the session.
 	named, state = "", ""
-	h.must(RequestForgetSession{Claim: h.token, Session: session, By: SuspendedByController})
+	h.must(RequestForgetSession{Claim: h.token, Session: session, By: AskedByController})
 	if c := h.claim(); c.Session != "" || c.Abandoned.Session != session || !strings.Contains(c.Abandoned.Why, "the project's controller asked") {
 		t.Fatalf("the claim records %q (abandoned %q because %q), want %s cleared at the controller's request", c.Session, c.Abandoned.Session, c.Abandoned.Why, session)
 	}

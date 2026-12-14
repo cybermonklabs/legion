@@ -151,7 +151,7 @@ func TestAStoppedTasksReplacingVersionReplacesItsDeliveredStartAtRelaunch(t *tes
 	if c := machine.Claim(); c.State != supervise.StateSuspended || c.Pending == nil || !c.Pending.Interrupted {
 		t.Fatalf("after the process died the claim = %+v, want it suspended holding its interrupted task", c)
 	}
-	send(supervise.RequestResume{Claim: token, By: supervise.SuspendedByController})
+	send(supervise.RequestResume{Claim: token, By: supervise.AskedByController})
 	replacing := supervise.RequestDeliver{Claim: token, ID: fmt.Sprintf("outbox:%d", id), Row: id, Task: start.Task,
 		PlanTask: start.PlanTask, Phase: start.Phase, Generation: start.Generation, Entry: start.Entry, Agent: start.Agent}
 	if err := machine.StartedBy(ctx, id, &replacing); err != nil {

@@ -869,8 +869,8 @@ func TestRetryRelaunchesAFailedClaimOnItsSessionWithFreshBudgets(t *testing.T) {
 		retry Event
 	}{
 		{"the architect's retry of a worker", queuedClaim(), RequestRetry{Claim: testToken}},
-		{"the operator's retry of an architect", rootClaim(), RequestAskedRetry{Claim: rootToken, By: SuspendedByOperator}},
-		{"the operator's retry of a phase worker", queuedClaim(), RequestAskedRetry{Claim: testToken, By: SuspendedByOperator}},
+		{"the operator's retry of an architect", rootClaim(), RequestAskedRetry{Claim: rootToken, By: AskedByOperator}},
+		{"the operator's retry of a phase worker", queuedClaim(), RequestAskedRetry{Claim: testToken, By: AskedByOperator}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarnessOf(t, tc.claim)
@@ -919,7 +919,7 @@ func TestTheOperatorsRetryOfTheControllerIsRefused(t *testing.T) {
 			h.advance(time.Hour)
 			before, calls, puts := h.claim(), len(h.rt.Calls()), len(h.store.history())
 
-			err := h.handle(RequestAskedRetry{Claim: tc.claim.Token, By: SuspendedByOperator})
+			err := h.handle(RequestAskedRetry{Claim: tc.claim.Token, By: AskedByOperator})
 
 			var refused *RefusedError
 			if !errors.As(err, &refused) || !errors.Is(err, ErrRetryNotTheController) || refused.State != StateFailed ||

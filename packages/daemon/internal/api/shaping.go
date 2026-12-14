@@ -1523,8 +1523,8 @@ func ofFloorRoles[T any](list []T, role func(T) claim.Role) (kept, left []T) {
 
 // wakeRole and stopRole are the role of a waiting wake and of a stop the open pause waits on, by
 // which ofFloorRoles splits each list.
-func wakeRole(wake WakeWaiting) claim.Role    { return wake.Role }
-func stopRole(stop PauseStopView) claim.Role  { return stop.Role }
+func wakeRole(wake WakeWaiting) claim.Role   { return wake.Role }
+func stopRole(stop PauseStopView) claim.Role { return stop.Role }
 
 // deploymentRoleWorkers is each role of issue's `workers` outside floorRoles (floorRole), sorted:
 // the workers the band leaves out of the issue (withoutDeploymentRoles) and the log names

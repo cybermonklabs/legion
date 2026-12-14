@@ -729,7 +729,7 @@ func TestARepairedEndIsPublishedWhenItsWriteLands(t *testing.T) {
 		event func(claim.Token) supervise.Event
 	}{
 		{supervise.StateRetired, func(token claim.Token) supervise.Event {
-			return supervise.RequestStop{Claim: token, By: supervise.SuspendedByOperator}
+			return supervise.RequestStop{Claim: token, By: supervise.AskedByOperator}
 		}},
 		{supervise.StateSuspended, func(token claim.Token) supervise.Event {
 			return supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByOperator}

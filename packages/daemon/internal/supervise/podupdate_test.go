@@ -365,7 +365,7 @@ func TestPodUpdateLeavesTheTaskAWorkingClaimHolds(t *testing.T) {
 // ask is a message on the role's topic, a topic no live session holds is asked nothing, and the
 // round ends at its bound whether or not the role answers (dispatch://INFRA-2981 R1).
 func TestPodUpdateRecordsTheRoundOnASuspendedClaimAndRevivesNothing(t *testing.T) {
-	for _, by := range []SuspendSource{SuspendedByDaemon, SuspendedByOperator} {
+	for _, by := range []SuspendSource{SuspendedByDaemon, SuspendedByDaemon} {
 		t.Run(string(by), func(t *testing.T) {
 			h := updateHarness(t, PodUpdateContract)
 			h.reach(StateIdle)
@@ -571,22 +571,19 @@ func TestPodUpdatePublishUpdateAskWaitsForNoLock(t *testing.T) {
 	h.markAsked(testRound)
 }
 
-// An ask of the round to a claim the daemon suspended publishes nothing and marks nothing
+// An ask of the round to a suspended claim publishes nothing and marks nothing
 // (dispatch://INFRA-4109 R1): the outbox's row ends at UpdateAskSuspended before the publish.
 // Such a claim runs no process and no turn in the pod, so the ask would reach no session. A
 // publish to a role with no holder is not free either: the Envoy listener raises a role wake for
-// it, and that wake would bring back a pod the daemon released. Every source but the operator's
-// is such a suspension: the daemon's, a root's exit, an idle release, and one older than its
-// source. A root's exit and a source-less suspension reach no claim through RequestSuspend, so
-// the store holds them and a restart restores them, as a boot does.
-//
-// The control is the operator's suspension, which the round still asks (dispatch://INFRA-2981
-// R5): its ask is published as before, and the claim is marked asked.
+// it, and that wake would bring back a pod the daemon released. Every source is such a
+// suspension: the daemon's, a root's exit, an idle release, and one older than its source. A
+// root's exit and a source-less suspension reach no claim through RequestSuspend, so the store
+// holds them and a restart restores them, as a boot does.
 func TestPublishUpdateAskPublishesNothingToAClaimTheDaemonSuspended(t *testing.T) {
 	suspend := func(h *harness, by SuspendSource) {
 		h.t.Helper()
 		switch by {
-		case SuspendedByOperator, SuspendedByDaemon, SuspendedByReleased:
+		case SuspendedByDaemon, SuspendedByReleased:
 			h.must(RequestSuspend{Claim: h.token, By: by})
 		default:
 			h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon})
@@ -622,25 +619,6 @@ func TestPublishUpdateAskPublishesNothingToAClaimTheDaemonSuspended(t *testing.T
 			h.wantState(StateSuspended)
 		})
 	}
-
-	t.Run(string(SuspendedByOperator), func(t *testing.T) {
-		h := updateHarness(t, PodUpdateContract)
-		h.reach(StateIdle)
-		suspend(h, SuspendedByOperator)
-		h.openUpdate(testRound, testReasons)
-		h.wantRound(testRound)
-
-		reached := &askPublisher{delivered: true}
-		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, reached.publish); err != nil || outcome != UpdateAskDelivered {
-			t.Fatalf("the ask to a claim the operator suspended = %v, %v; want it delivered", outcome, err)
-		}
-		if reached.calls != 1 {
-			t.Fatalf("the ask to a claim the operator suspended was published %d times, want once", reached.calls)
-		}
-		if stored := h.store.load(h.token); stored.UpdateTaskedAt == nil {
-			t.Fatal("stored UpdateTaskedAt = nil, want the ask marked")
-		}
-	})
 }
 
 // An ask an older daemon queued as a task for the round the claim is still in is dropped and
@@ -703,60 +681,6 @@ func TestPodUpdateTheEndOfTheTurnOfAnOlderDaemonsAskIsNoAnswer(t *testing.T) {
 				t.Errorf("the prompt after the turn = %q, want the next task", sent.Message)
 			}
 		})
-	}
-}
-
-// An operator suspended a claim of an open pod round under an older daemon, and that daemon queued
-// its ask of the round as a task that waits for the operator's resume. This daemon restores the
-// claim suspended and holding that task. While the suspension stands nothing is sent: the sweep's
-// posts of the round revive nothing and hand the task to nobody. The resume relaunches the claim,
-// and at ready the older daemon's task is dropped and never sent, though it names the round the
-// claim is still in (dispatch://INFRA-2981 R1). The role gets the round's Envoy ask instead, which
-// the sweep publishes and this machine does not. The one prompt the resume sends is the daemon's
-// own delivery of what the operator's suspension ended (dispatch://INFRA-3276 R3): the drop leaves
-// the claim holding nothing while that record tells (relaunchAfterDrop).
-//
-// The negative control is sendPending's drop narrowed to the rule before this one, an ask of a
-// round the claim is not in now or has left (`asks && (round != m.claim.UpdateRound ||
-// m.claim.LeftPodRound(round))`): the resume then sends the ask, and a prompt carries it.
-func TestPodUpdateAnOperatorsSuspendedClaimDropsTheOlderDaemonsAskAtItsResume(t *testing.T) {
-	h := updateHarness(t, PodUpdateContract)
-	h.reach(StateIdle)
-	sent := len(h.prompts())
-	h.openUpdate(testRound, testReasons)
-	h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
-	h.wantState(StateSuspended)
-	ask := h.unsentAsk(testRound)
-	if c := h.claim(); c.State != StateSuspended || c.SuspendedBy != SuspendedByOperator {
-		t.Fatalf("the restored claim is %s, suspended by %q, want it suspended by the operator", c.State, c.SuspendedBy)
-	}
-
-	h.openUpdate(testRound, testReasons)
-	h.wantState(StateSuspended)
-	h.wantCalls("Resume", 0)
-	h.wantPrompts(sent)
-	if p := h.claim().Pending; p == nil || p.ID != ask.ID {
-		t.Fatalf("pending = %+v while the operator's suspension stands, want the older daemon's ask %s held unsent", p, ask.ID)
-	}
-
-	h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
-	h.relaunched()
-
-	prompts := h.wantPrompts(sent + 1)
-	for _, p := range prompts {
-		if carriesAsk(p, ask) {
-			t.Fatalf("prompt %+v carries the older daemon's ask %s, want it dropped at the resume and never sent", p, ask.ID)
-		}
-	}
-	if told := prompts[sent]; !relaunchTask(told.DeliveryID) {
-		t.Fatalf("the prompt at the resume is %+v, want the daemon's own delivery of what the suspension ended", told)
-	}
-	c := h.wantRound(testRound)
-	if HoldsTask(c.Pending) {
-		t.Fatalf("pending = %+v after the resume, want the older daemon's ask dropped", c.Pending)
-	}
-	if d, held := h.store.delivery(h.token); held && HoldsTask(&d) {
-		t.Errorf("the store still holds %+v, want the older daemon's ask deleted", d)
 	}
 }
 
@@ -1106,7 +1030,7 @@ func TestPodUpdateSignalIsFenced(t *testing.T) {
 func TestPodUpdateARetiredClaimLeavesNoRoundBehind(t *testing.T) {
 	for name, retire := range map[string]func(*harness){
 		"the agent reports its exit": func(h *harness) { h.exit() },
-		"the workflow stops it":      func(h *harness) { h.must(RequestStop{Claim: h.token, By: SuspendedByOperator}) },
+		"the workflow stops it":      func(h *harness) { h.must(RequestStop{Claim: h.token, By: AskedByOperator}) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := updateHarness(t, PodUpdateContract)
@@ -1426,7 +1350,7 @@ func TestAPluginRoundAnEarlierDaemonLeftEndsAndReleasesTheTaskItHeld(t *testing.
 			h.must(RequestDeliver{Claim: h.token, Task: next, ID: "outbox:42", Row: 42, Generation: 7})
 			h.wantPrompts(sent + 1)
 			if tc.suspend {
-				h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+				h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon})
 				h.wantState(StateSuspended)
 			}
 
@@ -1451,7 +1375,7 @@ func TestAPluginRoundAnEarlierDaemonLeftEndsAndReleasesTheTaskItHeld(t *testing.
 				// round or none (sendPending): the resume is what brings its process back and
 				// sends the task the round no longer holds.
 				h.wantPrompts(sent + 1)
-				h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+				h.must(RequestResume{Claim: h.token, By: AskedByOperator})
 				h.relaunched()
 			}
 
@@ -1908,7 +1832,7 @@ func TestPodUpdateASuspensionKeepsAClaimOutOfTheRoundItLeft(t *testing.T) {
 	h.wantPrompts(1)
 	h.diesIntoPod(testOtherPod)
 
-	h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon})
 
 	h.wantState(StateSuspended)
 	c := h.claim()

@@ -1221,21 +1221,20 @@ func TestACompactionWhoseClaimItsDeathFailedGivesItBackNothing(t *testing.T) {
 	}
 }
 
-// An operator's suspension that arrives under the compaction is held for its end, and its stop
-// timeout is what ends the wait when the compaction outlasts it: the process is stopped and the
-// claim suspended, which only the operator's resume starts again. The end of the compaction
-// finds a claim with no compaction recorded, which it must give nothing back — taken for a
-// compaction that ran it would idle the suspended claim and prompt the process the stop ended.
+// A daemon's suspension that arrives under the compaction is held for its end, and its deadline
+// is what ends the wait when the compaction outlasts it: the process is stopped and the claim
+// suspended. The end of the compaction finds a claim with no compaction recorded, which it must
+// give nothing back — taken for a compaction that ran it would idle the suspended claim and prompt
+// the process the stop ended.
 func TestACompactionAHeldSuspensionStoppedGivesTheClaimBackNothing(t *testing.T) {
 	notices := 0
 	h := ladderStuck(t, &notices)
-	owed := h.pending().ID
 	release := h.conn.HoldCompact()
 	compacted := make(chan error, 1)
 	go func() { compacted <- h.m.Compact(h.ctx, testCompactInstructions) }()
 	waitForCompacting(t, h)
 
-	held := RequestSuspend{Claim: h.token, By: SuspendedByOperator, Reason: "the operator is draining the daemon"}
+	held := RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "the tree lingers", Deadline: h.clock.Now().Add(testStop)}
 	if err := h.handle(held); !errors.Is(err, ErrSuspendHeld) {
 		t.Fatalf("the suspension answered %v, want it held for the compaction's end", err)
 	}
@@ -1248,31 +1247,25 @@ func TestACompactionAHeldSuspensionStoppedGivesTheClaimBackNothing(t *testing.T)
 	}
 	h.m.Wait()
 	h.wantState(StateSuspended)
-	if got := h.claim().SuspendedBy; got != SuspendedByOperator {
-		t.Fatalf("the claim is suspended by %q, want the operator whose stop ended it", got)
+	if got := h.claim().SuspendedBy; got != SuspendedByDaemon {
+		t.Fatalf("the claim is suspended by %q, want the daemon whose stop ended it", got)
 	}
 	h.wantPrompts(ladderSends)
-	if got := h.pending(); got.ID != owed || !got.ConfirmedAt.IsZero() {
-		t.Fatalf("the claim holds %+v, want the task %s still owed and unconfirmed", got, owed)
-	}
 }
 
-// An operator's suspension that arrives under the compaction and lands at its end leaves the
-// claim suspended with its process stopped and the task it owes unsent, so the compaction
-// answers what became of the claim rather than nil: nil is the claim back and its task gone
-// again, which its caller reports as a recovery that worked (ErrCompactSuspended, api's
-// CompactResponse). Only the operator's resume starts such a claim again, and the task goes
-// then.
+// A daemon's suspension that arrives under the compaction and lands at its end leaves the claim
+// suspended with its process stopped, so the compaction answers what became of the claim rather
+// than nil: nil is the claim back and its task gone again, which its caller reports as a recovery
+// that worked (ErrCompactSuspended, api's CompactResponse).
 func TestACompactionAHeldSuspensionEndsSaysTheClaimWasNotGivenBack(t *testing.T) {
 	notices := 0
 	h := ladderStuck(t, &notices)
-	owed := h.pending().ID
 	release := h.conn.HoldCompact()
 	compacted := make(chan error, 1)
 	go func() { compacted <- h.m.Compact(h.ctx, testCompactInstructions) }()
 	waitForCompacting(t, h)
 
-	held := RequestSuspend{Claim: h.token, By: SuspendedByOperator, Reason: "the operator is draining the daemon"}
+	held := RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "the tree lingers"}
 	if err := h.handle(held); !errors.Is(err, ErrSuspendHeld) {
 		t.Fatalf("the suspension answered %v, want it held for the compaction's end", err)
 	}
@@ -1283,13 +1276,10 @@ func TestACompactionAHeldSuspensionEndsSaysTheClaimWasNotGivenBack(t *testing.T)
 	}
 	h.m.Wait()
 	h.wantState(StateSuspended)
-	if got := h.claim().SuspendedBy; got != SuspendedByOperator {
-		t.Fatalf("the claim is suspended by %q, want the operator whose hold ended the compaction", got)
+	if got := h.claim().SuspendedBy; got != SuspendedByDaemon {
+		t.Fatalf("the claim is suspended by %q, want the daemon whose hold ended the compaction", got)
 	}
 	h.wantPrompts(ladderSends)
-	if got := h.pending(); got.ID != owed || !got.ConfirmedAt.IsZero() {
-		t.Fatalf("the claim holds %+v, want the task %s still owed and unconfirmed", got, owed)
-	}
 }
 
 // A turn Oh My Pi started under the compaction keeps the claim working at the compaction's end,
@@ -1307,7 +1297,7 @@ func TestACompactionThatEndsInATurnUnderAHeldSuspensionSaysTheClaimWasNotGivenBa
 	waitForCompacting(t, h)
 
 	h.must(StreamTurnStart{Claim: h.token})
-	held := RequestSuspend{Claim: h.token, By: SuspendedByOperator, Reason: "the operator is draining the daemon"}
+	held := RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "the tree lingers"}
 	if err := h.handle(held); !errors.Is(err, ErrSuspendHeld) {
 		t.Fatalf("the suspension answered %v, want it held for the turn's end", err)
 	}
@@ -1349,7 +1339,7 @@ func TestACompactionOfAClaimASuspensionIsHeldOverIsNotTaken(t *testing.T) {
 	h := newHarness(t)
 	suspendedBy(h, SuspendedByDaemon)
 	h.must(RequestRuleResume{Claim: testToken, Reason: "it owns its issue's phase"})
-	if err := h.handle(RequestSuspend{Claim: testToken, Reason: "the operator suspended it", By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
+	if err := h.handle(RequestSuspend{Claim: testToken, Reason: "the operator suspended it", By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
 		t.Fatalf("operator suspend during launch = %v, want ErrSuspendHeld", err)
 	}
 	h.connect()
@@ -1381,7 +1371,7 @@ func TestACompactionOfAClaimASuspensionIsHeldOverIsNotTaken(t *testing.T) {
 		t.Fatalf("Oh My Pi was asked %+v, want nothing: the claim was never taken", asked)
 	}
 	h.wantState(StateReady)
-	if got := h.claim(); !got.SuspensionHeld || got.SuspensionHeldBy != SuspendedByOperator || got.Compacting {
+	if got := h.claim(); !got.SuspensionHeld || got.SuspensionHeldBy != SuspendedByDaemon || got.Compacting {
 		t.Fatalf("the refused claim holds %v by %q and reports Compacting %v, want the operator's hold and no compaction",
 			got.SuspensionHeld, got.SuspensionHeldBy, got.Compacting)
 	}

@@ -3335,10 +3335,10 @@ func holderClaims(ctx context.Context, tx pgx.Tx, statement string, args ...any)
 	claims := []HolderClaim{}
 	for rows.Next() {
 		var (
-			held                                                            HolderClaim
-			token, role, state, by                                          string
+			held                                                           HolderClaim
+			token, role, state, by                                         string
 			turnStart, turnEnd, queuedAt, startingSince, startQueued, wake *time.Time
-			processEnded, startOwed                                         *time.Time
+			processEnded, startOwed                                        *time.Time
 		)
 		if err := rows.Scan(&token, &held.Issue, &role, &held.Tree, &state, &by, &turnStart, &turnEnd, &queuedAt, &startingSince,
 			&startQueued, &wake, &held.Pending, &processEnded, &startOwed); err != nil {

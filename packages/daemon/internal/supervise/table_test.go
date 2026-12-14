@@ -162,6 +162,7 @@ func samples(t *testing.T) map[string][]Event {
 		"MessageMarked":        {MessageMarked{}},
 		"SignOffMarked":        {SignOffMarked{}},
 		"PodSessionTaken":      {PodSessionTaken{}},
+		"SessionConflict":      {SessionConflict{}},
 	}
 	for _, kind := range timers {
 		byType["Timer"] = append(byType["Timer"], Timer{Kind: kind})
@@ -406,19 +407,19 @@ func fenced(ev Event, c Claim) Event {
 	case RequestReady:
 		return RequestReady{Claim: c.Token, Generation: c.Generation, Session: session}
 	case RequestSuspend:
-		return RequestSuspend{Claim: c.Token, By: SuspendedByOperator}
+		return RequestSuspend{Claim: c.Token, By: SuspendedByDaemon}
 	case RequestResume:
-		return RequestResume{Claim: c.Token, By: SuspendedByOperator}
+		return RequestResume{Claim: c.Token, By: AskedByOperator}
 	case RequestRuleResume:
 		return RequestRuleResume{Claim: c.Token, Reason: "it owns its issue's phase"}
 	case RequestStop:
-		return RequestStop{Claim: c.Token, By: SuspendedByOperator}
+		return RequestStop{Claim: c.Token, By: AskedByOperator}
 	case RequestRetry:
 		return RequestRetry{Claim: c.Token}
 	case RequestAskedRetry:
-		return RequestAskedRetry{Claim: c.Token, By: SuspendedByOperator}
+		return RequestAskedRetry{Claim: c.Token, By: AskedByOperator}
 	case RequestForgetSession:
-		return RequestForgetSession{Claim: c.Token, Session: c.Session, By: SuspendedByOperator}
+		return RequestForgetSession{Claim: c.Token, Session: c.Session, By: AskedByOperator}
 	case RequestDeliver:
 		return RequestDeliver{Claim: c.Token, Task: "another task"}
 	case RequestExit:
@@ -431,6 +432,8 @@ func fenced(ev Event, c Claim) Event {
 		return RequestCompact{Claim: c.Token}
 	case CompactEnded:
 		return CompactEnded{Claim: c.Token, Generation: c.Generation, Compacted: true}
+	case SessionConflict:
+		return SessionConflict{Claim: c.Token, Reason: "the session name is another claim's"}
 	}
 	panic("unhandled sample")
 }
@@ -551,7 +554,7 @@ func wantsRefusal(ev Event) bool {
 	case RequestSpawn, RequestRegister, RequestReady, RequestSuspend, RequestResume, RequestStop,
 		RequestRetry, RequestAskedRetry, RequestForgetSession, RequestDeliver, RequestExit, RequestCompact,
 		RequestSpawnRetire,
-		RequestTurnOutcome, PodUpdateSignalled:
+		RequestTurnOutcome, PodUpdateSignalled, SessionConflict:
 		return true
 	}
 	return false

@@ -1775,7 +1775,7 @@ func TestASuspensionWhileTheSendIsInFlightKeepsTheTaskOwed(t *testing.T) {
 		}
 	}
 
-	if err := h.m.Handle(h.ctx, RequestSuspend{Claim: testToken, By: SuspendedByOperator}); err != nil {
+	if err := h.m.Handle(h.ctx, RequestSuspend{Claim: testToken, By: SuspendedByDaemon}); err != nil {
 		t.Fatalf("suspend: %v", err)
 	}
 	h.wantState(StateSuspended)
@@ -1810,7 +1810,7 @@ func TestASuspensionsTakeBackOfAConfirmationIsOneWriteWithTheClaim(t *testing.T)
 	}
 	h.store.fail("PutDelivery", errBoom)
 
-	_ = h.m.Handle(h.ctx, RequestSuspend{Claim: testToken, By: SuspendedByOperator})
+	_ = h.m.Handle(h.ctx, RequestSuspend{Claim: testToken, By: SuspendedByDaemon})
 
 	wantNoSuspendedConfirmed := func(after string) {
 		t.Helper()
@@ -1860,7 +1860,7 @@ func TestAPromptsResultEndsTheDoubtItsSendInFlightLeft(t *testing.T) {
 		t.Fatalf("after the prompt's result: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
 	}
 
-	if err := h.m.Handle(h.ctx, RequestSuspend{Claim: testToken, By: SuspendedByOperator}); err != nil {
+	if err := h.m.Handle(h.ctx, RequestSuspend{Claim: testToken, By: SuspendedByDaemon}); err != nil {
 		t.Fatalf("suspend: %v", err)
 	}
 	gated.release <- struct{}{}
@@ -2331,7 +2331,7 @@ func TestAnOperatorsTaskSurvivesASuspensionAndGoesOnResume(t *testing.T) {
 	h.must(RequestDeliver{Claim: testToken, Task: "look at the tree"})
 	h.wantPrompts(0)
 
-	h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
+	h.must(RequestSuspend{Claim: testToken, By: SuspendedByDaemon})
 	h.wantState(StateSuspended)
 
 	if pending := h.pending(); pending.Task != "look at the tree" {
@@ -2341,7 +2341,7 @@ func TestAnOperatorsTaskSurvivesASuspensionAndGoesOnResume(t *testing.T) {
 		t.Fatalf("stored delivery across the suspension = %+v (%v), want the operator's task kept", stored, ok)
 	}
 
-	h.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
+	h.must(RequestResume{Claim: testToken, By: AskedByOperator})
 	h.reach(StateReady)
 
 	if sent := h.wantPrompts(1)[0]; sent.Message != "look at the tree" {

@@ -22,27 +22,23 @@ func waitingPlace(t *testing.T, m *Machine) *wakepace.Place {
 	return m.wake.place
 }
 
-// The controller's suspension or stop of a claim whose launch waits in the pacing keeps that
-// launch's position, and the claim's next launch — a resume, a phase retry, a resume of a fresh
-// session — takes it back after the old turn has passed: in the queue it was kept in, with its
-// original join, ahead of a place that joined that queue while the claim was suspended, and its
-// line names the kept position. A position kept in the first queue stays there once the
-// suspension has cleared the charged death that put it there, and a claim whose own rule names
-// the first queue now (a message mark) takes a position kept in the second back in the first.
+// The controller's stop of a claim whose launch waits in the pacing keeps that launch's position,
+// and the claim's next launch, a phase retry, takes it back after the old turn has passed: in the
+// queue it was kept in, with its original join, ahead of a place that joined that queue while the
+// claim was stopped, and its line names the kept position. A position kept in the first queue
+// stays there once the stop has cleared the charged death that put it there, and a claim whose own
+// rule names the first queue now (a message mark) takes a position kept in the second back in the
+// first.
 //
 // The negative control is the next launch joining the back of its queue: it then waits behind the
 // younger place, under a join of its own.
-func TestASuspendedOrStoppedLaunchKeepsItsPositionForTheNextLaunch(t *testing.T) {
+func TestAStoppedLaunchKeepsItsPositionForTheNextLaunch(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
-		stop     bool
-		fresh    bool
 		charged  bool
 		ownFirst bool
 	}{
-		{name: "controller suspension"},
-		{name: "controller stop and phase retry", stop: true},
-		{name: "fresh session", fresh: true},
+		{name: "controller stop and phase retry"},
 		{name: "charged death retains First", charged: true},
 		{name: "own First wins over kept Second", ownFirst: true},
 	} {
@@ -67,24 +63,19 @@ func TestASuspendedOrStoppedLaunchKeepsItsPositionForTheNextLaunch(t *testing.T)
 			}
 			original := waitingPlace(t, h.m)
 			if tc.charged && (original.Queue() != wakepace.First || !h.claim().DeathCharged) {
-				t.Fatalf("the charged death's relaunch waits in %s, charged %t; want the first queue before the suspension",
+				t.Fatalf("the charged death's relaunch waits in %s, charged %t; want the first queue before the stop",
 					original.Queue(), h.claim().DeathCharged)
 			}
 			joined := original.JoinedAt()
-			if tc.stop {
-				h.must(RequestStop{Claim: h.token, By: SuspendedByController})
-				h.wantState(StateRetired)
-			} else {
-				h.must(RequestSuspend{Claim: h.token, By: SuspendedByController, Reason: "restart this agent"})
-				h.wantState(StateSuspended)
-			}
+			h.must(RequestStop{Claim: h.token, By: AskedByController})
+			h.wantState(StateRetired)
 			if !original.Estimate().IsZero() {
-				t.Fatal("a suspended launch still occupies the pacing queue")
+				t.Fatal("a stopped launch still occupies the pacing queue")
 			}
 			if tc.charged && h.claim().DeathCharged {
-				t.Fatal("the suspension did not clear the charged death")
+				t.Fatal("the stop did not clear the charged death")
 			}
-			// Stay suspended beyond the old turn: the kept position spends no turn.
+			// Stay stopped beyond the old turn: the kept position spends no turn.
 			h.clock.Advance(2 * (wakeInterval + wakePart))
 			pacer.Join(wakepace.Second, wakepace.Rank{}) // Spend the refilled burst.
 			queue := wakepace.Second
@@ -95,14 +86,7 @@ func TestASuspendedOrStoppedLaunchKeepsItsPositionForTheNextLaunch(t *testing.T)
 			if tc.ownFirst {
 				h.must(MessageMarked{Claim: h.token, At: h.clock.Now()})
 			}
-			if tc.fresh {
-				h.must(RequestForgetSession{Claim: h.token, By: SuspendedByController})
-			}
-			if tc.stop {
-				h.must(RequestRetry{Claim: h.token})
-			} else {
-				h.must(RequestResume{Claim: h.token, By: SuspendedByController})
-			}
+			h.must(RequestRetry{Claim: h.token})
 			returned := waitingPlace(t, h.m)
 			if returned.Queue() != queue || !returned.Before(younger) || !returned.JoinedAt().Equal(joined) {
 				t.Fatalf("the returned place waits in %s, joined %s, until %s, the younger place until %s; want the old join %s and an earlier turn in %s",
@@ -142,7 +126,7 @@ func TestASignOffPromotesAKeptSecondPlaceWithoutLosingItsPosition(t *testing.T) 
 		t.Fatalf("the unsigned launch waits in %s, want the second queue", original.Queue())
 	}
 	joined := original.JoinedAt()
-	h.must(RequestStop{Claim: h.token, By: SuspendedByController})
+	h.must(RequestStop{Claim: h.token, By: AskedByController})
 	h.wantState(StateRetired)
 	if !original.Estimate().IsZero() {
 		t.Fatal("the stopped launch still occupies the pacing queue")
@@ -202,9 +186,9 @@ func TestAnOperatorsRetryOfAStoppedKeptLaunchIsStillImmediate(t *testing.T) {
 	pacer := h.deps.WakePace.Pacer
 	pacer.Join(wakepace.Second, wakepace.Rank{})
 	h.must(RequestSpawn{Claim: h.token})
-	h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestStop{Claim: h.token, By: AskedByOperator})
 	younger := pacer.Join(wakepace.Second, wakepace.Rank{})
-	h.must(RequestAskedRetry{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestAskedRetry{Claim: h.token, By: AskedByOperator})
 	h.wantStarts(h.token, 1)
 	if h.m.View().WakeWaiting != nil {
 		t.Fatal("the operator's retry waited for the kept place")
@@ -216,20 +200,27 @@ func TestAnOperatorsRetryOfAStoppedKeptLaunchIsStillImmediate(t *testing.T) {
 }
 
 // A returned launch whose turn comes while its wake event still waits for the machine has had its
-// turn: a controller's or daemon's suspension that then reaches the machine keeps nothing, and the
-// launch a later resume raises joins behind a place that joined after that suspension.
+// turn: a stop or a daemon's suspension that then reaches the machine keeps nothing, and the
+// launch a later retry or resume raises joins behind a place that joined after that end.
 //
-// The negative control is the suspension keeping the position of the place already let out: the
-// next launch then goes ahead of the younger place on a turn spent twice.
+// The negative control is the end keeping the position of the place already let out: the next
+// launch then goes ahead of the younger place on a turn spent twice.
 func TestALetOutKeptPlaceCannotBeKeptAgain(t *testing.T) {
-	for _, by := range []SuspendSource{SuspendedByController, SuspendedByDaemon} {
-		t.Run(string(by), func(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		end, next Event
+	}{
+		{"a stop", RequestStop{Claim: testToken, By: AskedByController}, RequestRetry{Claim: testToken}},
+		{"a daemon's suspension", RequestSuspend{Claim: testToken, By: SuspendedByDaemon, Reason: "suspend after the let-out"},
+			RequestRuleResume{Claim: testToken, Reason: "it owns its issue's phase"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			h := pacedHarness(t, wakeRate)
 			pacer := h.deps.WakePace.Pacer
 			pacer.Join(wakepace.Second, wakepace.Rank{})
 			h.must(RequestSpawn{Claim: h.token})
-			h.must(RequestSuspend{Claim: h.token, By: SuspendedByController, Reason: "restart this agent"})
-			h.must(RequestResume{Claim: h.token, By: SuspendedByController})
+			h.must(RequestStop{Claim: h.token, By: AskedByController})
+			h.must(RequestRetry{Claim: h.token})
 			returned := waitingPlace(t, h.m)
 			// Let the pacer win, while the machine has not handled its wake event yet.
 			// Binding none models that event still waiting in the supervisor's inbox.
@@ -238,12 +229,12 @@ func TestALetOutKeptPlaceCannotBeKeptAgain(t *testing.T) {
 			if _, out := returned.Let(); !out {
 				t.Fatal("the returned place did not have its turn")
 			}
-			h.must(RequestSuspend{Claim: h.token, By: by, Reason: "suspend after the let-out"})
+			h.must(tc.end)
 			younger := pacer.Join(wakepace.Second, wakepace.Rank{})
-			h.must(RequestResume{Claim: h.token, By: SuspendedByController})
+			h.must(tc.next)
 			fresh := waitingPlace(t, h.m)
 			if !younger.Before(fresh) {
-				t.Fatal("a place let out before the suspension was kept and used twice")
+				t.Fatalf("a place let out before %s was kept and used twice", tc.name)
 			}
 		})
 	}
@@ -251,7 +242,7 @@ func TestALetOutKeptPlaceCannotBeKeptAgain(t *testing.T) {
 
 // A kept position taken back once the pacer has gone idle and its bucket refilled is let out at
 // once, and its line counts the wait and the turns from the original join: the pending turn the
-// launch waited for came while the claim was suspended.
+// launch waited for came while the claim was stopped.
 //
 // The negative control is the return starting the place's join again: the line then names no
 // wait and no turn.
@@ -261,19 +252,19 @@ func TestAKeptPlaceReturnedToAnIdlePacerKeepsItsOldJoinTime(t *testing.T) {
 	pacer.Join(wakepace.Second, wakepace.Rank{})
 	h.must(RequestSpawn{Claim: h.token})
 	joined := waitingPlace(t, h.m).JoinedAt()
-	h.must(RequestSuspend{Claim: h.token, By: SuspendedByController, Reason: "restart after the old turn"})
+	h.must(RequestStop{Claim: h.token, By: AskedByController})
 	h.clock.Advance(2 * (wakeInterval + wakePart))
 	waited := h.clock.Now().Sub(joined)
-	h.must(RequestResume{Claim: h.token, By: SuspendedByController})
+	h.must(RequestRetry{Claim: h.token})
 	h.wantStarts(h.token, 1)
 	h.wantWakeLine(h.token, "paced=true", "keptPlace=true", "waited=true", "waitedFor="+waited.String(), "turnsWaited=1")
 }
 
-// Only the controller's or the operator's suspension or stop keeps a waiting launch's position, and
-// that position lasts until the claim's next let-out or ready agent. A returned launch that the
+// Only the controller's or the operator's stop keeps a waiting launch's position, and that
+// position lasts until the claim's next let-out or ready agent. A returned launch that the
 // daemon's own suspension then ends — its issue closed while it waited — gives up the place it
-// waited at, and the position stays the claim's: the launch a later resume raises takes it again,
-// ahead of a place that joined after the daemon's suspension, and runs before that place.
+// waited at, and the position stays the claim's: the launch a later rule resume raises takes it
+// again, ahead of a place that joined after the daemon's suspension, and runs before that place.
 //
 // The negative control is letGo ending the kept position wherever its cause keeps none: the
 // machine then holds no position after the daemon's suspension, and the next launch joins the back
@@ -283,8 +274,8 @@ func TestADaemonSuspensionOfAReturnedLaunchLeavesItsKeptPositionToTheNextLaunch(
 	pacer := h.deps.WakePace.Pacer
 	pacer.Join(wakepace.Second, wakepace.Rank{})
 	h.must(RequestSpawn{Claim: h.token})
-	h.must(RequestSuspend{Claim: h.token, By: SuspendedByController, Reason: "restart this agent"})
-	h.must(RequestResume{Claim: h.token, By: SuspendedByController})
+	h.must(RequestStop{Claim: h.token, By: AskedByController})
+	h.must(RequestRetry{Claim: h.token})
 	returned := waitingPlace(t, h.m)
 
 	h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "the issue closed"})
@@ -299,7 +290,7 @@ func TestADaemonSuspensionOfAReturnedLaunchLeavesItsKeptPositionToTheNextLaunch(
 	}
 
 	later := pacer.Join(wakepace.Second, wakepace.Rank{})
-	h.must(RequestResume{Claim: h.token, By: SuspendedByController})
+	h.must(RequestRuleResume{Claim: h.token, Reason: "it owns its issue's phase"})
 	next := waitingPlace(t, h.m)
 	if !next.JoinedAt().Equal(returned.JoinedAt()) || !next.Before(later) {
 		t.Fatalf("the next launch joined %s and waits until %s, the later place until %s; want the kept join %s, ahead of the later place",
@@ -324,12 +315,12 @@ func TestAnOperatorsRetryOfAReturnedWaitingLaunchNamesItsKeptPlace(t *testing.T)
 	pacer := h.deps.WakePace.Pacer
 	pacer.Join(wakepace.Second, wakepace.Rank{})
 	h.must(RequestSpawn{Claim: h.token})
-	h.must(RequestSuspend{Claim: h.token, By: SuspendedByController, Reason: "restart this agent"})
-	h.must(RequestResume{Claim: h.token, By: SuspendedByController})
+	h.must(RequestStop{Claim: h.token, By: AskedByController})
+	h.must(RequestRetry{Claim: h.token})
 	waitingPlace(t, h.m)
 	younger := pacer.Join(wakepace.Second, wakepace.Rank{})
 
-	h.must(RequestAskedRetry{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestAskedRetry{Claim: h.token, By: AskedByOperator})
 
 	h.wantStarts(h.token, 1)
 	if held := h.m.View().WakeWaiting; held != nil {
@@ -449,20 +440,12 @@ func TestAReleasedKeptPositionIsNotReusedWhenAPauseOpens(t *testing.T) {
 		ask     Event
 	}{
 		{
-			name: "the operator's resume of a controller-resumed launch",
-			restore: func(h *harness) {
-				h.must(RequestSuspend{Claim: h.token, By: SuspendedByController, Reason: "restart this agent"})
-				h.must(RequestResume{Claim: h.token, By: SuspendedByController})
-			},
-			ask: RequestResume{Claim: testToken, By: SuspendedByOperator},
-		},
-		{
 			name: "the operator's retry of a phase-retried launch",
 			restore: func(h *harness) {
-				h.must(RequestStop{Claim: h.token, By: SuspendedByController})
+				h.must(RequestStop{Claim: h.token, By: AskedByController})
 				h.must(RequestRetry{Claim: h.token})
 			},
-			ask: RequestAskedRetry{Claim: testToken, By: SuspendedByOperator},
+			ask: RequestAskedRetry{Claim: testToken, By: AskedByOperator},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -522,8 +505,8 @@ func TestAReleasedKeptPositionIsNotReusedAfterARefusedWrite(t *testing.T) {
 	})
 	pacer := h.deps.WakePace.Pacer
 	joined := releasedKeptPlace(t, h, func() {
-		h.must(RequestSuspend{Claim: h.token, By: SuspendedByController, Reason: "restart this agent"})
-		h.must(RequestResume{Claim: h.token, By: SuspendedByController})
+		h.must(RequestStop{Claim: h.token, By: AskedByController})
+		h.must(RequestRetry{Claim: h.token})
 	})
 
 	mark := s.mark()

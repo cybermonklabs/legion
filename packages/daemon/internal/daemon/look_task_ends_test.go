@@ -399,7 +399,7 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 
 		// Operator resumes the claim and the agent comes back ready.
 		if err := machine.Handle(r.ctx, supervise.RequestResume{
-			Claim: token, By: supervise.SuspendedByOperator,
+			Claim: token, By: supervise.AskedByOperator,
 		}); err != nil {
 			t.Fatalf("operator resume: %v", err)
 		}

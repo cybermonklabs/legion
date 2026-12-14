@@ -239,7 +239,7 @@ func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 	h.wantJoinLine(behind, "other", 3, 0, 2, 2)
 
 	// The first message wake, ahead of the other queue's under the share rule, leaves.
-	h.mustPostTo(first, RequestSuspend{Claim: firstMessage, Reason: "the operator drains it", By: SuspendedByOperator})
+	h.mustPostTo(first, RequestSuspend{Claim: firstMessage, Reason: "the operator drains it", By: SuspendedByDaemon})
 
 	// The next turn is the second message wake's, and the one after it the other queue's, whose
 	// timer arms the turn behind it held back.
@@ -399,7 +399,7 @@ func TestAWakeRanLineReadsWhenItsWorkStarted(t *testing.T) {
 	h.mustPostTo(pulled, RequestSpawn{Claim: pulledToken})
 	pulledDue := field(t, h.wantJoinLine(pulled, "other", 0, 0, 0, 1), "due").Time()
 	h.clock.Advance(wakeInterval / 4)
-	h.mustPostTo(pulled, RequestAskedRetry{Claim: pulledToken, By: SuspendedByOperator})
+	h.mustPostTo(pulled, RequestAskedRetry{Claim: pulledToken, By: AskedByOperator})
 	h.wantStarts(pulledToken, 1)
 	ran := h.ranLineOf(pulledToken)
 	wantTime(t, ran, "dueAtJoin", pulledDue)
@@ -588,7 +588,7 @@ func TestAWakeTakenUpAgainAtItsPlaceWritesNoDropLine(t *testing.T) {
 	forgot := h.machineFor(wakeClaim(forgotToken, StateSuspended))
 	h.mustPostTo(forgot, RequestRuleResume{Claim: forgotToken, Reason: "it owns its issue's phase"})
 	forgotJoin := h.wantJoinLine(forgot, "other", 0, 0, 0, 1)
-	h.mustPostTo(forgot, RequestForgetSession{Claim: forgotToken, Session: forgot.Claim().Session, By: SuspendedByOperator})
+	h.mustPostTo(forgot, RequestForgetSession{Claim: forgotToken, Session: forgot.Claim().Session, By: AskedByOperator})
 	h.clock.Advance(waitingAt(t, forgot).Sub(h.clock.Now()))
 	forgot.Wait()
 	ranOnce(forgotToken, forgotJoin)

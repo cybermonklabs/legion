@@ -237,7 +237,7 @@ func TestARetirementWhoseRelaunchTheTreeLifecycleRefusesLeavesNoLiveClaimWithout
 		event func(h *harness, store *epochStore) Event
 	}{
 		{"the operator's suspend", func(h *harness, _ *epochStore) Event {
-			return RequestSuspend{Claim: h.token, Reason: "drain", By: SuspendedByOperator}
+			return RequestSuspend{Claim: h.token, Reason: "drain", By: SuspendedByDaemon}
 		}},
 		{"the root's exit", func(h *harness, _ *epochStore) Event {
 			return RequestExit{Claim: h.token, Generation: h.generation(), Session: session, Reason: "done"}
@@ -402,36 +402,9 @@ func TestARetirementWhoseRelaunchTheStoreDoesNotCheckKeepsItsTaskAndRelaunchesAt
 	}
 }
 
-// A suspension that reaches a retirement's relaunch while it waits for the store is held, as one of
-// any launching claim is, and the retry ends the wait in that suspension rather than a relaunch,
-// with no process left to stop. An operator's suspension keeps the phase's task for its resume.
-func TestASuspensionOfARelaunchWaitingForTheStoreSuspendsTheClaimAtItsRetry(t *testing.T) {
-	store := &epochStore{epoch: 1}
-	h := lifecycleHarness(t, store, queuedClaim())
-	h.reach(StateRegistered)
-	h.must(RequestDeliver{Claim: h.token, Task: "the task", Phase: phase.Implementing})
-	h.m.deps.Runtime = &unansweredSuspend{Runtime: h.rt, store: store, checks: 1}
-	h.advance(deadline)
-	h.wantState(StateLaunching)
-
-	if err := h.handleWithoutPanic(RequestSuspend{Claim: h.token, Reason: "drain", By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("the operator's suspend of the waiting relaunch = %v, want it held", err)
-	}
-	h.advance(testProbe)
-
-	c := h.claim()
-	if c.State != StateSuspended || c.SuspendedBy != SuspendedByOperator || c.Locator != nil {
-		t.Fatalf("after the retry the claim is %s by %q with locator %+v, want suspended by the operator with none", c.State, c.SuspendedBy, c.Locator)
-	}
-	if p := c.Pending; p == nil || p.Phase != phase.Implementing {
-		t.Errorf("the operator's suspension left the pending task %+v, want the phase's task kept", p)
-	}
-	h.wantCalls("Suspend", 1)
-	h.wantCalls("Resume", 0)
-}
-
-// A daemon's suspension that reaches a retirement's relaunch while it waits for the store ends the
-// wait in that suspension at the retry, as the operator's does, and ends the claim's phase with
+// A suspension that reaches a retirement's relaunch while it waits for the store is held, as one
+// of any launching claim is, and the retry ends the wait in that suspension rather than a
+// relaunch, with no process left to stop. The daemon's suspension ends the claim's phase with
 // it: the phase's task is retired, in memory as in the store, so the next start hands the session
 // its new phase's task. Nothing is launched.
 func TestADaemonSuspensionOfARelaunchWaitingForTheStoreRetiresThePhasesTask(t *testing.T) {
@@ -535,7 +508,7 @@ func TestWhatLetsAWaitingRelaunchsClaimGoDropsTheRelaunchWithItsTimer(t *testing
 		t.Fatalf("the unchecked relaunch armed %v with relaunch %t, want its retry waiting", h.m.timers, h.m.relaunch != nil)
 	}
 
-	h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestStop{Claim: h.token, By: AskedByOperator})
 
 	h.wantState(StateRetired)
 	if _, ok := h.m.timers[TimerRelaunch]; ok || h.m.relaunch != nil {

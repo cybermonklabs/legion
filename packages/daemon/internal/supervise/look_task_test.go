@@ -358,7 +358,7 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 				h.reach(StateReady)
 				h.conns.Remove(testToken)
 				h.must(reqL1)
-				h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator, Reason: "operator hold"})
+				h.must(RequestSuspend{Claim: testToken, By: SuspendedByDaemon, Reason: "operator hold"})
 				h.wantState(StateSuspended)
 
 				fence.end()
@@ -370,7 +370,7 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 					t.Fatalf("pending after RetireLookTask = %+v, want nil", p)
 				}
 
-				h.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
+				h.must(RequestResume{Claim: testToken, By: AskedByOperator})
 				h.connect()
 				h.register()
 				h.ready()
@@ -1012,15 +1012,15 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 			},
 		},
 		{
-			name: "R5 operator suspension at turn end retires the ended look L1",
+			name: "R5 daemon suspension at turn end retires the ended look L1",
 			run: func(t *testing.T) {
 				h, fence := newLookHarness(t, queuedClaim())
 				questioned(h, fence, reqL1)
 				fence.end()
 				keptByTheReport(h, 0)
 
-				landsAtTheTurnsEnd(h, operatorSuspension(h))
-				wantRetired(h, reqL1.ID, "the operator's suspension landed at the end of the turn the question confirmed")
+				landsAtTheTurnsEnd(h, daemonSuspension(h))
+				wantRetired(h, reqL1.ID, "the daemon's suspension landed at the end of the turn the question confirmed")
 				wantServing(h, "after the retirement", look1)
 			},
 		},

@@ -610,7 +610,7 @@ func TestAnEndFromOutsideThePodIsToldAsSuchAndOnlyTheDaemonsReplacementAsAReplac
 			}
 			h.reportActivity("subagent")
 			if tc.held {
-				held := RequestSuspend{Claim: h.token, By: SuspendedByOperator, Reason: "the operator is draining the daemon"}
+				held := RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "the operator is draining the daemon"}
 				if err := h.handle(held); !errors.Is(err, ErrSuspendHeld) {
 					t.Fatalf("the suspension answered %v, want it held for the turn's end", err)
 				}
@@ -625,7 +625,7 @@ func TestAnEndFromOutsideThePodIsToldAsSuchAndOnlyTheDaemonsReplacementAsAReplac
 			sent := len(h.prompts())
 			if tc.held {
 				h.wantState(StateSuspended)
-				h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+				h.must(RequestResume{Claim: h.token, By: AskedByOperator})
 				h.reach(StateReady)
 			} else {
 				h.relaunched()

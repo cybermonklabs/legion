@@ -165,7 +165,7 @@ func TestAWaitForAPodRoundNamesThePodItWaitsOn(t *testing.T) {
 		t.Fatalf("the second death's relaunch answered %v, want the runtime's wait for the pod's round", err)
 	}
 	wantAwaits(&awaited, "at a new wait's refusal,")
-	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
+	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
 		t.Fatalf("the operator's suspension of the waiting claim answered %v, want it held for the wait's retry", err)
 	}
 	wantAwaits(&awaited, "while the operator's suspension is held for the retry,")

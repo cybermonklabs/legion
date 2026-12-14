@@ -59,7 +59,7 @@ func TestARootClaimsExitSuspendsIt(t *testing.T) {
 				t.Errorf("stored %+v, want the suspension persisted", stored)
 			}
 
-			h.must(RequestResume{Claim: rootToken, By: SuspendedByOperator})
+			h.must(RequestResume{Claim: rootToken, By: AskedByOperator})
 			if resume := h.wantCalls("Resume", 1)[0]; resume.Previous == nil || *resume.Previous != loc || resume.Spec.ResumeSessionFile != sessionFile {
 				t.Errorf("resumed %+v waiting out %+v, want the session after the suspended incarnation", resume.Spec, resume.Previous)
 			}
@@ -86,7 +86,7 @@ func TestARootExitWhoseSuspendFailsStillSuspendsIt(t *testing.T) {
 		t.Errorf("logged %v, want the failed suspension named once", lines)
 	}
 	h.rt.FailSuspend(nil)
-	h.must(RequestResume{Claim: rootToken, By: SuspendedByOperator})
+	h.must(RequestResume{Claim: rootToken, By: AskedByOperator})
 	if resume := h.wantCalls("Resume", 1)[0]; resume.Previous == nil || *resume.Previous != loc {
 		t.Errorf("resumed waiting out %+v, want the exited process %+v", resume.Previous, loc)
 	}
@@ -143,7 +143,7 @@ func TestARetryAfterAFailedRootExitAndRefusedResumesWaitsOutTheExitedProcess(t *
 	h.wantState(StateSuspended)
 	still := errors.New("previous incarnation still running")
 	h.rt.ScriptResume(fake.SpawnResult{Err: still}, fake.SpawnResult{Err: still}, fake.SpawnResult{Err: still})
-	if err := h.handle(RequestResume{Claim: rootToken, By: SuspendedByOperator}); !errors.Is(err, still) {
+	if err := h.handle(RequestResume{Claim: rootToken, By: AskedByOperator}); !errors.Is(err, still) {
 		t.Fatalf("resume returned %v, want the runtime's refusal", err)
 	}
 	h.wantState(StateFailed)
@@ -211,7 +211,7 @@ func TestAStopThatIsNotTheTreesCloseNeverRetiresItsRoot(t *testing.T) {
 	wantRefused := func(t *testing.T, h *harness, state ClaimState, want string) {
 		t.Helper()
 		before := h.claim()
-		err := h.handle(RequestStop{Claim: rootToken, By: SuspendedByOperator})
+		err := h.handle(RequestStop{Claim: rootToken, By: AskedByOperator})
 		if !errors.Is(err, ErrRootStop) || err.Error() != want {
 			t.Fatalf("stop of a root in %s returned %v, want ErrRootStop saying %q", state, err, want)
 		}
@@ -274,7 +274,7 @@ func TestAStopThatIsNotTheTreesCloseNeverRetiresItsRoot(t *testing.T) {
 		}
 		h.start(root)
 		h.reach(StateReady)
-		if err := h.handle(RequestStop{Claim: rootToken, By: SuspendedByOperator}); err == nil || err.Error() != "stop "+string(rootToken)+": store down" {
+		if err := h.handle(RequestStop{Claim: rootToken, By: AskedByOperator}); err == nil || err.Error() != "stop "+string(rootToken)+": store down" {
 			t.Fatalf("stop with the tree unreadable returned %v, want the stop's own failure", err)
 		}
 		h.wantCalls("Release", 0)
@@ -291,7 +291,7 @@ func TestARegisteredRootCanBeSuspendedAndResumed(t *testing.T) {
 	h.reach(StateRegistered)
 	loc := h.locator()
 
-	h.must(RequestSuspend{Claim: rootToken, By: SuspendedByOperator})
+	h.must(RequestSuspend{Claim: rootToken, By: SuspendedByDaemon})
 
 	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != loc {
 		t.Errorf("suspended %+v, want the registered process %+v", suspend.Locator, loc)
@@ -301,7 +301,7 @@ func TestARegisteredRootCanBeSuspendedAndResumed(t *testing.T) {
 		t.Errorf("stored %+v, want it suspended with its capability revoked and its session kept", stored)
 	}
 
-	h.must(RequestResume{Claim: rootToken, By: SuspendedByOperator})
+	h.must(RequestResume{Claim: rootToken, By: AskedByOperator})
 	if resume := h.wantCalls("Resume", 1)[0]; resume.Spec.ResumeSessionFile != sessionFile || resume.Previous == nil || *resume.Previous != loc {
 		t.Errorf("resumed %+v, want the recorded session after the suspended process", resume)
 	}

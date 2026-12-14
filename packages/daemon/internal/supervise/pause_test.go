@@ -1027,7 +1027,7 @@ func TestAPausesRequestKeepsAHeldDaemonSuspensionsSource(t *testing.T) {
 func TestAPauseStopNamesTheReleasesSourceAndAPausesID(t *testing.T) {
 	for _, request := range []RequestSuspend{
 		{By: SuspendedByDaemon, Pause: 7},
-		{By: SuspendedByOperator, Pause: 7},
+		{By: SuspendedByDaemon, Pause: 7},
 		{By: SuspendedByReleased, Pause: -1},
 	} {
 		h, flag, stops := pauseHarness(t, queuedClaim())
@@ -1068,10 +1068,10 @@ func TestAPauseStopWhosePauseHasEndedStopsNothing(t *testing.T) {
 		{name: "a claim already suspended", reach: func(h *harness) { suspendedBy(h, SuspendedByReleased) }, state: StateSuspended},
 		{name: "a claim the operator's held suspension holds", reach: func(h *harness) {
 			h.reach(StateWorking)
-			if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator, Reason: "the operator drains the daemon"}); !errors.Is(err, ErrSuspendHeld) {
+			if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "the operator drains the daemon"}); !errors.Is(err, ErrSuspendHeld) {
 				h.t.Fatalf("the operator's suspension of a turn = %v, want it held", err)
 			}
-		}, state: StateWorking, heldBy: SuspendedByOperator},
+		}, state: StateWorking, heldBy: SuspendedByDaemon},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, flag, stops := pauseHarness(t, queuedClaim())
@@ -1644,12 +1644,12 @@ func TestAWaitThatEndsWithNoLetOutIsToldAtItsEnd(t *testing.T) {
 	h.mustPostTo(second, RequestRuleResume{Claim: secondToken, Reason: "it owns its issue's phase"})
 	want(t, 1)
 
-	h.mustPostTo(second, RequestForgetSession{Claim: secondToken, Session: second.Claim().Session, By: SuspendedByOperator})
+	h.mustPostTo(second, RequestForgetSession{Claim: secondToken, Session: second.Claim().Session, By: AskedByOperator})
 	h.wantStarts(secondToken, 0)
 	want(t, 1)
 
 	h.clock.Advance(wakePart)
-	h.mustPostTo(second, RequestResume{Claim: secondToken, By: SuspendedByOperator})
+	h.mustPostTo(second, RequestResume{Claim: secondToken, By: AskedByOperator})
 	h.wantStarts(secondToken, 1)
 	want(t, 1, h.clock.Now())
 }

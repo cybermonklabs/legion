@@ -135,9 +135,9 @@ func TestAStopSpendsAQueuedRestartAndItsProcessLifetime(t *testing.T) {
 		name  string
 		event func(*harness) Event
 	}{
-		{"operator suspension", func(h *harness) Event { return RequestSuspend{Claim: h.token, By: SuspendedByOperator} }},
+		{"operator suspension", func(h *harness) Event { return RequestSuspend{Claim: h.token, By: SuspendedByDaemon} }},
 		{"released suspension", func(h *harness) Event { return RequestSuspend{Claim: h.token, By: SuspendedByReleased} }},
-		{"operator stop", func(h *harness) Event { return RequestStop{Claim: h.token, By: SuspendedByOperator} }},
+		{"operator stop", func(h *harness) Event { return RequestStop{Claim: h.token, By: AskedByOperator} }},
 		{"issue close", func(h *harness) Event { return RequestIssueClose{Claim: h.token} }},
 		{"tree close", func(h *harness) Event { return RequestTreeClose{Claim: h.token} }},
 	} {

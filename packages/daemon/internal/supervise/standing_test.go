@@ -22,7 +22,7 @@ func TestARequestsStandingIsJudgedUnderTheLockAtItsFirstAct(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)
 		ctx := Standing(context.Background(), func(context.Context) (bool, error) { return false, nil })
-		if err := h.m.Handle(ctx, RequestSuspend{Claim: testToken, By: SuspendedByOperator}); !errors.Is(err, ErrStepLeft) {
+		if err := h.m.Handle(ctx, RequestSuspend{Claim: testToken, By: SuspendedByDaemon}); !errors.Is(err, ErrStepLeft) {
 			t.Fatalf("the suspension = %v, want ErrStepLeft", err)
 		}
 		if got := h.claim().State; got != StateReady || len(h.calls("Suspend")) != 0 {
@@ -34,11 +34,11 @@ func TestARequestsStandingIsJudgedUnderTheLockAtItsFirstAct(t *testing.T) {
 		h.reach(StateReady)
 		reads, holds := 0, true
 		ctx := Standing(context.Background(), func(context.Context) (bool, error) { reads++; return holds, nil })
-		if err := h.m.Handle(ctx, RequestSuspend{Claim: testToken, By: SuspendedByOperator}); err != nil {
+		if err := h.m.Handle(ctx, RequestSuspend{Claim: testToken, By: SuspendedByDaemon}); err != nil {
 			t.Fatalf("the suspension: %v", err)
 		}
 		holds = false
-		if err := h.m.Handle(ctx, RequestResume{Claim: testToken, By: SuspendedByOperator}); err != nil {
+		if err := h.m.Handle(ctx, RequestResume{Claim: testToken, By: AskedByOperator}); err != nil {
 			t.Fatalf("the resume of the same request: %v", err)
 		}
 		if got := h.claim().State; got != StateLaunching || reads != 2 {
@@ -102,7 +102,7 @@ func startInTheRuntime(t *testing.T, h *harness) (finish func(), cut, dying chan
 //     suspension's row suspends the claim it left launching with no process. Refused there, the
 //     claim would stay launching with nothing running behind an answer that nothing changed.
 func TestARequestRefusedForItsStandingCutsNoStartInFlight(t *testing.T) {
-	suspension := RequestSuspend{Claim: testToken, Reason: "the controller asked for a fresh session", By: SuspendedByController, NeverHold: true}
+	suspension := RequestSuspend{Claim: testToken, Reason: "the controller asked for a fresh session", By: SuspendedByDaemon, NeverHold: true}
 	t.Run("the step left before the suspension arrived", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateIdle)
@@ -137,7 +137,7 @@ func TestARequestRefusedForItsStandingCutsNoStartInFlight(t *testing.T) {
 		if err := testwait.ReceiveWithin(t, helperWait(t), "the suspension decision", "the relaunch has ended", suspended); err != nil {
 			t.Fatalf("the suspension that cut the start = %v after %d reads of its standing, want it decided on the check at the cancel", err, reads)
 		}
-		if c := h.claim(); c.State != StateSuspended || c.SuspendedBy != SuspendedByController || reads != 1 {
+		if c := h.claim(); c.State != StateSuspended || c.SuspendedBy != SuspendedByDaemon || reads != 1 {
 			t.Fatalf("the claim is %s by %q after %d reads, want it suspended by the controller on the one read made at the cancel", c.State, c.SuspendedBy, reads)
 		}
 	})

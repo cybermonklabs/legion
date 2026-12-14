@@ -821,7 +821,7 @@ func (w *outsideWalk) suspend() {
 	w.ending = true
 	w.step("an operator's suspension", func() error {
 		h := w.h
-		err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+		err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon})
 		switch {
 		case errors.Is(err, ErrSuspendHeld):
 			w.held++
@@ -1039,7 +1039,7 @@ func (w *outsideWalk) relaunch() {
 	}
 	if h.claim().State == StateSuspended {
 		w.step("the operator's resume", func() error {
-			return h.handle(RequestResume{Claim: h.token, By: SuspendedByOperator})
+			return h.handle(RequestResume{Claim: h.token, By: AskedByOperator})
 		})
 		if h.m.View().WakeWaiting != nil {
 			w.step("the resumed launch's turn", func() error { h.advanceToTurn(h.m); return nil })

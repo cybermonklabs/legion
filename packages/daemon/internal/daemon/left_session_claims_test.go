@@ -1578,7 +1578,7 @@ var leftPaths = []leftPath{
 		token := r.implementing("ses-asked")
 		r.dispatch.takes(leftRoot, "ses-asked")
 		r.operator(token, "stop", nil, http.StatusOK)
-		r.must(token, supervise.RequestAskedRetry{Claim: token, FreshSession: true, By: supervise.SuspendedByOperator})
+		r.must(token, supervise.RequestAskedRetry{Claim: token, FreshSession: true, By: supervise.AskedByOperator})
 		return token, "ses-asked"
 	}},
 	{"the table's forgetSession, from the operator's legion claims forget-session", func(r *leftRig) (claim.Token, string) {

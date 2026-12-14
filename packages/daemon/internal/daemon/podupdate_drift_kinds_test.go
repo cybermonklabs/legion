@@ -433,7 +433,7 @@ func TestALaunchBeforeTheBootsFirstReadingKeepsTheRoundsPod(t *testing.T) {
 
 	token := rig.tokens[claim.RoleImplementer]
 	rig.intoPod(claim.RoleImplementer, podUpdatePod)
-	rig.sup.post(token, supervise.RequestResume{Claim: token, By: supervise.SuspendedByOperator})
+	rig.sup.post(token, supervise.RequestResume{Claim: token, By: supervise.AskedByOperator})
 	c := rig.awaitClaim(claim.RoleImplementer, "its launch to record its process", func(c supervise.Claim) bool { return c.Locator != nil })
 	if pod := podOf(c.Locator); pod != podUpdatePod {
 		t.Fatalf("the implementer was launched into pod %s, want the round's pod %s kept: no sweep has read its drift since the boot", pod, podUpdatePod)
@@ -632,7 +632,7 @@ func TestALaunchHeldWhileTheSweepEndsTheBootRoundKeepsThePod(t *testing.T) {
 
 	token := rig.tokens[claim.RoleImplementer]
 	holding, let := rig.holdNextResume(claim.RoleImplementer, podUpdatePod)
-	rig.sup.post(token, supervise.RequestResume{Claim: token, By: supervise.SuspendedByOperator})
+	rig.sup.post(token, supervise.RequestResume{Claim: token, By: supervise.AskedByOperator})
 	select {
 	case <-holding:
 	case <-time.After(10 * time.Second):
@@ -712,7 +712,7 @@ func TestALaunchBeforeTheFirstSweepWritesABreakingRoundsReasonsAgain(t *testing.
 			tc.read(rig)
 			token := rig.tokens[claim.RoleImplementer]
 			rig.intoPod(claim.RoleImplementer, podUpdatePod)
-			rig.sup.post(token, supervise.RequestResume{Claim: token, By: supervise.SuspendedByOperator})
+			rig.sup.post(token, supervise.RequestResume{Claim: token, By: supervise.AskedByOperator})
 			rig.awaitClaim(claim.RoleImplementer, "its launch to record its process", func(c supervise.Claim) bool { return c.Locator != nil })
 			if got := len(rig.rt.CallsOf("ReplaceRoundPodAtLaunch")); got != tc.replaced {
 				t.Fatalf("the launch replaced the round's pod %d times, want %d", got, tc.replaced)
@@ -775,7 +775,7 @@ func TestALaunchDuringTheBootRoundsEndKeepsThePod(t *testing.T) {
 
 	token := rig.tokens[claim.RoleImplementer]
 	holding, letLaunch := rig.holdNextResume(claim.RoleImplementer, podUpdatePod)
-	rig.sup.post(token, supervise.RequestResume{Claim: token, By: supervise.SuspendedByOperator})
+	rig.sup.post(token, supervise.RequestResume{Claim: token, By: supervise.AskedByOperator})
 	select {
 	case <-holding:
 	case <-time.After(10 * time.Second):

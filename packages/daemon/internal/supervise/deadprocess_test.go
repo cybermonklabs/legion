@@ -236,14 +236,14 @@ func TestASuspendOverADeadProcessLandsWhereItArrives(t *testing.T) {
 	held := h.pending().ID
 
 	err := h.handle(RequestSuspend{Claim: testToken, Reason: "a fresh session was asked for",
-		By: SuspendedByOperator, NeverHold: true})
+		By: SuspendedByDaemon, NeverHold: true})
 
 	if err != nil {
 		t.Fatalf("the suspension of a claim over a dead process returned %v, want it landed", err)
 	}
 	h.wantState(StateSuspended)
 	c := h.claim()
-	if c.Locator != nil || c.SuspensionHeld || c.SuspendedBy != SuspendedByOperator {
+	if c.Locator != nil || c.SuspensionHeld || c.SuspendedBy != SuspendedByDaemon {
 		t.Fatalf("the suspended claim is %+v, want its process let go, nothing held, and the operator named as the source", c)
 	}
 	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != dead {
@@ -279,7 +279,7 @@ func TestASuspendOverADeadProcessAfterARestartLandsOnceTheReadFindsItGone(t *tes
 	}
 
 	if err := h.handle(RequestSuspend{Claim: testToken, Reason: "a fresh session was asked for",
-		By: SuspendedByOperator, NeverHold: true}); err != nil {
+		By: SuspendedByDaemon, NeverHold: true}); err != nil {
 		t.Fatalf("the suspension of the restored claim returned %v, want it landed", err)
 	}
 
@@ -345,7 +345,7 @@ func TestASuspendOverAProcessTheReadFoundGoneStopsTheDeadSessionAndKeepsTheEndsN
 				}
 
 				if err := h.handle(RequestSuspend{Claim: testToken, Reason: "a fresh session was asked for",
-					By: SuspendedByOperator, NeverHold: true}); err != nil {
+					By: SuspendedByDaemon, NeverHold: true}); err != nil {
 					t.Fatalf("the suspension over the process the read found gone returned %v, want it landed", err)
 				}
 
@@ -426,7 +426,7 @@ func TestASuspendOverADeadProcessWhoseTakeBackTheStoreRefusesSendsNoStop(t *test
 			h.store.fail("PutDelivery", tc.err)
 
 			err := h.handle(RequestSuspend{Claim: testToken, Reason: "a fresh session was asked for",
-				By: SuspendedByOperator, NeverHold: true})
+				By: SuspendedByDaemon, NeverHold: true})
 
 			if !errors.Is(err, tc.err) {
 				t.Fatalf("the suspension whose take-back the store did not take returned %v, want the store's error", err)
@@ -467,7 +467,7 @@ func TestASuspendOverADeadProcessWhoseTakeBackTheStoreRefusesSendsNoStop(t *test
 				}
 			}
 			if err := h.handle(RequestSuspend{Claim: testToken, Reason: "a fresh session was asked for",
-				By: SuspendedByOperator, NeverHold: true}); err != nil {
+				By: SuspendedByDaemon, NeverHold: true}); err != nil {
 				t.Fatalf("the suspension asked again once the store answers returned %v, want it landed", err)
 			}
 			h.wantState(StateSuspended)
@@ -512,7 +512,7 @@ func TestASuspendIsHeldOverALiveTurnWhereADeadProcessWouldLandIt(t *testing.T) {
 
 	var refused *RefusedError
 	err := h.handle(RequestSuspend{Claim: testToken, Reason: "a fresh session was asked for",
-		By: SuspendedByOperator, NeverHold: true})
+		By: SuspendedByDaemon, NeverHold: true})
 
 	if !errors.As(err, &refused) || refused.State != StateWorking {
 		t.Fatalf("the suspension that may not be held returned %v, want a refusal naming %s", err, StateWorking)
