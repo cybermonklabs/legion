@@ -844,6 +844,7 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   "release-records": [LegionReleaseRecordsResponse],
   grant: [LegionGrantResponse],
   "handoff-complete": [LegionHandoffCompleteResponse],
+  "review-submit": [LegionReviewSubmitResponse],
   "empty-object": [LegionEmptyResponse],
   "fresh-session": [LegionFreshSessionResponse],
   compact: [LegionCompactResponse],
@@ -863,6 +864,16 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   wait: [LegionWaitResponse],
   "wait-news": [LegionWaitNewsResponse],
 };
+
+test("the review-submission record is checked against its response schema", () => {
+  const build = daemonApiRecords(fixtureDir);
+  const record = build.records.find(
+    (candidate) => candidate.contract === build.contract && candidate.answer === "review-submit"
+  );
+  expect(record).toBeDefined();
+  expect(record?.keyPaths.slice().sort()).toEqual(["head", "reviewId"]);
+  expect(RECORD_SCHEMAS["review-submit"]).toEqual([LegionReviewSubmitResponse]);
+});
 
 /** The reason the refusal's `reasons` is named by no schema of this module. */
 const PLAN_REASONS_STRIPPED =
