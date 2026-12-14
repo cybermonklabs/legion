@@ -750,7 +750,9 @@ func KeepUnchangedVersion(ctx context.Context, q store.Queryer, texts *VersionTe
 // is; one with no markdown, one that does not read back, and one that holds no block of that id
 // or holds it more than once, as a paste of the block beside itself leaves it, does not hold it,
 // since the reconciliation carries no row whose group of identical siblings changed its count
-// there. The listings are checked first, so a change they show parses nothing.
+// there. The listings are checked first, so a change they show parses nothing, and the versions
+// with no listing are read once for the whole document (VersionTexts.unlistedSums), however many
+// of its blocks a request reads.
 func unchangedSince(ctx context.Context, q store.Queryer, texts *VersionTexts, artifactID, blockID, sum string, indexed, owed int, listed []byte) (bool, error) {
 	var rows [][3]json.RawMessage
 	if err := json.Unmarshal(listed, &rows); err != nil {
@@ -771,19 +773,21 @@ func unchangedSince(ctx context.Context, q store.Queryer, texts *VersionTexts, a
 		}
 		known[version] = true
 	}
+	var unlisted []int
 	for version := indexed + 1; version <= owed; version++ {
-		if known[version] {
-			continue
-		}
-		text, held, err := texts.OnlyBlockText(ctx, q, artifactID, version, blockID)
-		if err != nil {
-			return false, err
-		}
-		if !held || BlockTextSum(text) != sum {
-			return false, nil
+		if !known[version] {
+			unlisted = append(unlisted, version)
 		}
 	}
-	return true, nil
+	if len(unlisted) == 0 {
+		return true, nil
+	}
+	sums, err := texts.unlistedSums(ctx, q, artifactID, indexed, owed, unlisted)
+	if err != nil {
+		return false, err
+	}
+	held, kept := sums[blockID]
+	return kept && hex.EncodeToString(held[:]) == sum, nil
 }
 
 // LatestHolder is, for block blockID of document artifactID, which the block index holds and its
