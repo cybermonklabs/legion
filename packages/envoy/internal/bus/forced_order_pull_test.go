@@ -80,8 +80,10 @@ func TestForcedOrderAPullWaitsForItsConsumersExactPullSubscription(t *testing.T)
 		info, err := testnats.ReadAgain(ctx, reads, func(ctx context.Context) (*jetstream.ConsumerInfo, error) { return consumers.info(ctx, name) })
 		return info, err == nil && consumerLed(conn, info)
 	})
-	if info.Cluster.Leader != cluster.Name(host) {
-		t.Fatalf("consumer leader = %q, want the stream's host %s", info.Cluster.Leader, cluster.Name(host))
+	// consumerLed holds with no cluster information on a connection that names no cluster, so the
+	// info is read for its leader only once it carries some.
+	if info.Cluster == nil || info.Cluster.Leader != cluster.Name(host) {
+		t.Fatalf("consumer info = %+v, want the stream's host %s named as its leader", info.Cluster, cluster.Name(host))
 	}
 	if testnats.HasExactSubscription(t, conn, pull) {
 		t.Fatalf("control: %s already holds the withheld exact subscription %s", cluster.Name(client), pull)

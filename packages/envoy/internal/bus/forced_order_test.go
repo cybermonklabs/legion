@@ -225,12 +225,16 @@ func (r *forcedRig) publish(t *testing.T, subject string, n int) []uint64 {
 
 // delivered reads what a pull of the consumer delivers, acking each, until it has every one of
 // until or forcedWindow passes, and answers the stream sequences, sorted and once each. pull starts
-// a pull; a pull that ends early because a connection event lost its request
-// (ErrSessionPullReconnected: a connection the restart replaced) is started again, and a pull that
-// ends any other way fails t with its error, so a loss is reported where it happened rather than
-// left to the comparison of what arrived. The window begins once the first pull has started,
-// within forcedLed: a pull starts only once the consumer can be pulled on its connection
-// (forcedPull), and a registration can answer a consumer before it is led.
+// a pull. A pull that ends early because a connection event lost its request
+// (ErrSessionPullReconnected: a connection the restart replaced), because its next request was sent
+// while the connection reconnected (ErrReconnecting), or because no server answered that request
+// (ErrSessionConsumerNotFound: after a 409 leadership change the pull asks again at once, which can
+// reach the client's server before the new leader's pull subscription does) is started again, once
+// the consumer can be pulled on its connection again (forcedPull); a consumer that is really gone
+// starts no pull, and the comparison of what arrived reports its loss. A pull that ends any other
+// way fails t with its error, so that loss is reported where it happened. The window begins once
+// the first pull has started, within forcedLed: a pull starts only once the consumer can be pulled
+// on its connection (forcedPull), and a registration can answer a consumer before it is led.
 func delivered(t *testing.T, until []uint64, pull func(context.Context) (*SessionPull, error)) []uint64 {
 	t.Helper()
 	ledCtx, cancelLed := context.WithTimeout(context.Background(), forcedLed)
@@ -262,7 +266,7 @@ func delivered(t *testing.T, until []uint64, pull func(context.Context) (*Sessio
 		for !complete() {
 			msg, err := p.Next(ctx)
 			if err != nil {
-				if ctx.Err() == nil && !errors.Is(err, ErrSessionPullReconnected) {
+				if ctx.Err() == nil && !startedAgain(err) {
 					p.Stop()
 					t.Fatalf("%s (nats-server %s): the pull of %s ended: %v (delivered %v of %v)", t.Name(), natsserver.VERSION, p.name, err, seqs, until)
 				}
@@ -281,6 +285,14 @@ func delivered(t *testing.T, until []uint64, pull func(context.Context) (*Sessio
 	return slices.Compact(seqs)
 }
 
+// startedAgain reports whether a pull that ended with err is one delivered starts again: a
+// connection event lost its request, its next request was sent while the connection reconnected,
+// or no server answered that request.
+func startedAgain(err error) bool {
+	return errors.Is(err, ErrSessionPullReconnected) || errors.Is(err, ErrReconnecting) ||
+		errors.Is(err, ErrSessionConsumerNotFound)
+}
+
 // requireDelivered fails t unless got is exactly want.
 func requireDelivered(t *testing.T, got, want []uint64, what string) {
 	t.Helper()
@@ -292,9 +304,9 @@ func requireDelivered(t *testing.T, got, want []uint64, what string) {
 	}
 }
 
-// pullReadiness is one read of awaitPullReady: the server the pull's connection is on, the leader
-// the consumer's info names, whether that server holds the consumer's exact pull subscription, and
-// the read's error.
+// pullReadiness is one read of a pull's readiness (pullReady): the server the pull's connection is
+// on, the leader the consumer's info names, whether that server holds the consumer's exact pull
+// subscription, and the read's error.
 type pullReadiness struct {
 	Server string
 	Leader string
@@ -302,36 +314,45 @@ type pullReadiness struct {
 	Err    error
 }
 
-// awaitPullReady waits within ctx until a pull of consumer name on the connection conn answers can
-// be served, and fails with what it last read once ctx ends: the consumer answers led
-// (consumerLed), and the server that connection is on holds the consumer's exact pull subscription
-// (testnats.HasExactSubscription). The leader subscribes to the pull subject on its own server, and
-// another member learns of that subscription over its route, which can come after the info names
-// the leader. The $JS.API.> service-import wildcard matches the pull subject on every member but
-// serves no pull, so generic interest is no readiness, and a pull sent before the routed
-// subscription arrives is answered "no responders"
-// (TestForcedOrderAPullWaitsForItsConsumersExactPullSubscription). Each read of the info is sent
+// pullReady reads once whether a pull of the consumer read answers, on connection c, can be served:
+// the consumer answers led (consumerLed), and the server c is on holds the consumer's exact pull
+// subscription subject (testnats.HasExactSubscription). The leader subscribes to the pull subject
+// on its own server, and another member learns of that subscription over its route, which can come
+// after the info names the leader. The $JS.API.> service-import wildcard matches the pull subject
+// on every member but serves no pull, so generic interest is no readiness, and a pull sent before
+// the routed subscription arrives is answered "no responders"
+// (TestForcedOrderAPullWaitsForItsConsumersExactPullSubscription). The read of the info is sent
 // again while the server leaves it unanswered (testnats.ReadAgain): nats-server v2.15.1 answers a
 // CONSUMER.INFO from no member while a new consumer's group elects its leader, and nats.go sends a
 // request once, so one send bound to the whole of ctx could wait out ctx with the consumer led.
+func pullReady(t *testing.T, ctx context.Context, reads *testnats.ReadLimit, c *natsgo.Conn, subject string, read func(context.Context) (*jetstream.ConsumerInfo, error)) (pullReadiness, bool) {
+	t.Helper()
+	var reading pullReadiness
+	info, err := testnats.ReadAgain(ctx, reads, read)
+	if reading.Err = err; c == nil || err != nil {
+		return reading, false
+	}
+	reading.Server = c.ConnectedServerName()
+	if info.Cluster != nil {
+		reading.Leader = info.Cluster.Leader
+	}
+	if consumerLed(c, info) && c.IsConnected() {
+		reading.Exact = testnats.HasExactSubscription(t, c, subject)
+	}
+	return reading, reading.Exact
+}
+
+// awaitPullReady waits within ctx until a pull of consumer name on the connection conn answers can
+// be served (pullReady), and returns an error naming what it last read once ctx ends: forcedPull's
+// caller reads that error rather than failing the test.
 func awaitPullReady(t *testing.T, ctx context.Context, conn func() *natsgo.Conn, name string, read func(context.Context) (*jetstream.ConsumerInfo, error)) error {
 	t.Helper()
 	subject := consumerAPI("MSG.NEXT", name)
 	reads := testnats.NewReadLimit()
 	for {
-		var reading pullReadiness
-		var info *jetstream.ConsumerInfo
-		info, reading.Err = testnats.ReadAgain(ctx, reads, read)
-		if c := conn(); c != nil && reading.Err == nil {
-			reading.Server = c.ConnectedServerName()
-			if info.Cluster != nil {
-				reading.Leader = info.Cluster.Leader
-			}
-			if consumerLed(c, info) && c.IsConnected() {
-				if reading.Exact = testnats.HasExactSubscription(t, c, subject); reading.Exact {
-					return nil
-				}
-			}
+		reading, ready := pullReady(t, ctx, reads, conn(), subject, read)
+		if ready {
+			return nil
 		}
 		select {
 		case <-ctx.Done():
@@ -347,10 +368,10 @@ func awaitPullReady(t *testing.T, ctx context.Context, conn func() *natsgo.Conn,
 // released after the new consumer's own, and a restart. The new consumer must lose the messages the
 // old one had acked (the measured M4): otherwise this topology does not reproduce the collision,
 // and no row's pass means anything. Each of its fetches starts once the consumer can be pulled on
-// the rig's connection (controlConsumer) and fails on its batch's error, so a fetch that drew no
-// delivery cannot pass for the loss. Its read after the restart ends once the consumer's leader
-// reports that it has delivered and had acked every message published (drained), or when
-// forcedWindow passes.
+// the rig's connection (controlConsumer) and fails on its batch's error, and its read after the
+// restart must deliver something, so neither a fetch the server refused nor one that drew nothing
+// can pass for the loss. Its read after the restart ends once the consumer's leader reports that
+// it has delivered and had acked every message published (drained), or when forcedWindow passes.
 func (r *forcedRig) sameNameControl(t *testing.T) {
 	t.Helper()
 	const session = "ses_forced_control"
@@ -397,7 +418,14 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 	if err := js.DeleteConsumer(Stream, name); err != nil {
 		t.Fatalf("control: delete %s: %v", name, err)
 	}
-	if _, err := js.AddConsumer(Stream, config); err != nil {
+	// On a cluster, no member answers the consumer read AddConsumer sends before its create until
+	// the meta leader has applied the delete, and nats.go sends that read once
+	// (docs/testing/a-request-after-a-delete-on-a-cluster.md), so the create is sent again while no
+	// server answers it.
+	if err := testnats.AwaitReply(t, "control: create "+name+" again", func(wait time.Duration) error {
+		_, err := js.AddConsumer(Stream, config, natsgo.MaxWait(wait))
+		return err
+	}); err != nil {
 		t.Fatalf("control: create %s again: %v", name, err)
 	}
 	r.awaitNewerWrites(t, mark, held.Stores)
@@ -421,7 +449,12 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 			}
 			_ = msg.Ack()
 		}
-		if err := batch.Error(); err != nil {
+		if err := batch.Error(); errors.Is(err, jetstream.ErrConsumerLeadershipChanged) {
+			// The leader that took the request is gone: pull from the new one once a pull of it
+			// can be served on the rig's connection.
+			consumer = r.controlConsumer(t, name)
+			continue
+		} else if err != nil {
 			t.Fatalf("control: %s (nats-server %s): fetch %s after the restart batch: %v (delivered %v)", t.Name(), natsserver.VERSION, name, err, got)
 		}
 		if drained(js, name, seqs[len(seqs)-1], r.Cluster != nil, reads, deadline) {
@@ -430,6 +463,9 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 	}
 	slices.Sort(got)
 	got = slices.Compact(got)
+	if len(got) == 0 {
+		t.Fatalf("control: %s (nats-server %s): the same-name re-creation delivered nothing within %s after the restart, so it shows no loss", t.Name(), natsserver.VERSION, forcedWindow)
+	}
 	if slices.Contains(got, seqs[0]) {
 		t.Fatalf("control: the same-name re-creation delivered %v after the restart, its first message included: the held write did not reach it, so this topology does not reproduce the collision", got)
 	}
@@ -437,16 +473,18 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 }
 
 // controlConsumer is consumer name of Stream on the rig's own connection, once a pull of it there
-// can be served (awaitPullReady), within forcedLed. Its acknowledgements wait for the server's
-// answer as long as the control's other calls do.
+// can be served (pullReady). The control fails the test when it cannot, so the wait's one bound is
+// the test's own deadline (testwait.Until). Its acknowledgements wait for the server's answer as
+// long as the control's other calls do.
 func (r *forcedRig) controlConsumer(t *testing.T, name string) jetstream.Consumer {
 	t.Helper()
 	js, err := jetstream.New(r.conn, jetstream.WithDefaultTimeout(30*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), forcedLed)
-	defer cancel()
+	ctx := testwait.Context(t)
+	reads := testnats.NewReadLimit()
+	subject := consumerAPI("MSG.NEXT", name)
 	var consumer jetstream.Consumer
 	read := func(ctx context.Context) (*jetstream.ConsumerInfo, error) {
 		c, err := js.Consumer(ctx, Stream, name)
@@ -456,9 +494,11 @@ func (r *forcedRig) controlConsumer(t *testing.T, name string) jetstream.Consume
 		consumer = c
 		return c.CachedInfo(), nil
 	}
-	if err := awaitPullReady(t, ctx, func() *natsgo.Conn { return r.conn }, name, read); err != nil {
-		t.Fatalf("control: %v", err)
-	}
+	what := fmt.Sprintf("control: %s (nats-server %s): consumer %s led, and the exact subscription of %s on the rig's server",
+		t.Name(), natsserver.VERSION, name, subject)
+	testwait.Until(t, what, func() (pullReadiness, bool) {
+		return pullReady(t, ctx, reads, r.conn, subject, read)
+	})
 	return consumer
 }
 
