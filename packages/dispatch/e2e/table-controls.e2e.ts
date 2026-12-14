@@ -234,8 +234,8 @@ test("k-bar: the phone Inbox puts its switch, Filter, View and Mark all read in 
 // SLOW(>=2s): two pages over two seeded fixtures, each read at rest and under one, three or six
 // narrowings.
 // k-bar on the Agents page and the Delivery page (`expectBarDesign`, `table-controls.ts`): the
-// search box, Filter and the chips, and no other control.
-test("k-bar: the Agents page and the Delivery page draw the search box, Filter and the chips and no other control, quiet at rest, with Filter's count, its chips and its panel's list @phone", async ({
+// search box, Filter and the chips, the Delivery list's Columns menu, and no other control.
+test("k-bar: the Agents page and the Delivery page draw the search box, Filter and the chips, and the Delivery list its Columns menu, and no other control, quiet at rest, with Filter's count, its chips and its panel's list @phone", async ({
   page,
 }, testInfo) => {
   test.setTimeout(180_000);
@@ -3544,9 +3544,10 @@ type LinedList = Extract<ItemList, "project Board" | "Agents page">;
  * its size 12% and 40% larger), these were the only sizes of R8's four lists that moved, in either
  * project: the Board's cards from 129 to 130 px, and an Agents row from 126 to 174 px, at 390.
  *
- * - A Board card: its `border` (1 px) and `p-3` (12 px) above and below; the line box its title
- *   link stands in, read from the page as the space from the top of the card's content box to the
- *   margin of its row of controls - the font's part; that row's `mt-3` (12 px); and the row, each
+ * - A Board card: its `border` (1 px) and `p-3` (12 px) above and below; the first line, where
+ *   its title link and its Move button stand, read from the page as the space from the top of the
+ *   card's content box to the margin of its row of controls - the font's part, and the Move
+ *   button's 44 px; that row's `mt-3` (12 px); and the row, each
  *   of its lines the 44 px of its tallest control (PriorityControl's badge wrapper, `min-h-11`),
  *   with `gap-2` (8 px) between two.
  * - An Agents row: its `border` (1 px) and `py-1.5` (6 px) above and below, and `gap-y-1` (4 px)
@@ -3589,7 +3590,8 @@ async function linedHeights(items: Locator, list: LinedList): Promise<number[]> 
     };
     return nodes.map((node): number => {
       if (which === "project Board") {
-        const row = node.querySelector("[data-issue-link]")?.nextElementSibling;
+        const firstLine = node.querySelector("[data-issue-link]")?.parentElement;
+        const row = firstLine?.nextElementSibling;
         if (row === null || row === undefined) return Number.NaN;
         const card = getComputedStyle(node);
         const contentTop = rect(node).top + px(card.borderTopWidth) + px(card.paddingTop);
@@ -3945,12 +3947,19 @@ function priorityAtTheHead(parts: string): string {
   return parts.replace(/"([^"]*)" \| combobox "Priority of [A-Z]+-\d+"/g, 'button "$1"');
 }
 
+/** The parts a Board card draws now where it drew `parts` at the base: the base's, with the
+ *  card's Move button after its link, the single-pointer way of the card's drag (INFRA-7684). */
+function moveAtTheHead(parts: string): string {
+  return parts.replace(/^(link "([A-Z]+-\d+) [^"]*")/, '$1 | button "Move $2"');
+}
+
 // R8: "The rows, the cards, the reading pane and the panes' widths do not change." The Inbox's
 // rows and its reading pane are the stub row's (`table-controls.stub.e2e.ts`), and the tables
 // with no controls the row above; this one holds the Board's cards and the rows of the Agents
 // page, the project List and the Delivery list to what they drew at the base
 // (`ITEMS_AT_THE_BASE`), item by item: the same parts, in the same order, save the priority's,
-// which is the shared list's trigger now (`priorityAtTheHead`), in a box of the same
+// which is the shared list's trigger now (`priorityAtTheHead`), and a Board card's Move button
+// (`moveAtTheHead`), in a box of the same
 // size, where a height the fonts decide is the one its lines and the base's classes give it
 // (`linedHeights`). It holds the issue header's Assignee badge to its height at the base too,
 // and the Repository row's value in the header's Details to the
@@ -4037,9 +4046,10 @@ test.describe("R8's rows and cards", () => {
           const item = drawn[index];
           if (item === undefined) continue;
           const at = `the ${name}'s ${noun} ${index + 1}`;
-          if (item.parts !== priorityAtTheHead(was.parts)) {
+          const parts = name === "project Board" ? moveAtTheHead(was.parts) : was.parts;
+          if (item.parts !== priorityAtTheHead(parts)) {
             differs.push(
-              `${at} draws ${item.parts}, and at the base ${was.parts}, which is ${priorityAtTheHead(was.parts)} with the priority's list`
+              `${at} draws ${item.parts}, and at the base ${was.parts}, which is ${priorityAtTheHead(parts)} with the priority's list${parts === was.parts ? "" : " and the card's Move button"}`
             );
           }
           const [height, width, listWidth] = was.box;

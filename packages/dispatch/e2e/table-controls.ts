@@ -2087,8 +2087,13 @@ export function barDesign(name: SurfaceName, narrow: boolean, phone = false): st
       return ['search-box "Search issues"', 'panel-trigger "Filters"'];
     case "Agents page":
       return ['search-box "Search agents"', 'panel-trigger "Filter"'];
+    // Every reading opens the List view (`mode=list`), whose Columns menu the bar draws.
     case "Delivery page":
-      return ['search-box "Search pull requests"', 'panel-trigger "Filter"'];
+      return [
+        'search-box "Search pull requests"',
+        'panel-trigger "Filter"',
+        'columns-menu "Columns"',
+      ];
     case "search bar":
       return ['search-box "Search"', 'panel-trigger "Filter"'];
     case "Artifacts tab":
