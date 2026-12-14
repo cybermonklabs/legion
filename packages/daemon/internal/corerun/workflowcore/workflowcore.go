@@ -38,6 +38,12 @@ type Engine interface {
 	CloseHeld(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
 	// LostSteps is the reason each step of task's line is lost to the deployment, by place.
 	LostSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (map[record.TaskPlace]string, error)
+	// TellCloseHolds tells the architect of each link of the issue's set that holds the close of a
+	// merge already made, once each.
+	TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Issue) error
+	// StopStep stops task where it stands through the engine's own stop: the task stopped, the issue
+	// written and its hold dated, the movement marked and the stopped step's process stopped.
+	StopStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task, why string) error
 	// SendOwedEntryOfStep sends the claim of run, which is behind its entry, the task of that entry.
 	SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep, run record.Run) error
 	// WriteIssue is the engine's one writer of an issue, which derives where it stands from its tasks.
@@ -170,7 +176,7 @@ func (Core) Effect(f workflow.Effect) corerun.Effect {
 	case workflow.EffectStop, workflow.EffectNotice, workflow.EffectEndStep, workflow.EffectReportStep, workflow.EffectRateRetro,
 		workflow.EffectJudgeClose, workflow.EffectReadMergeState, workflow.EffectAwaitChildren, workflow.EffectPost,
 		workflow.EffectRoleMessage, workflow.EffectTell, workflow.EffectLateReview, workflow.EffectReadInputs, workflow.EffectJoin,
-		workflow.EffectTakeMerge:
+		workflow.EffectTakeMerge, workflow.EffectAwaitAgent, workflow.EffectTellCloseHolds:
 		view.Carry = true
 	case workflow.EffectOpen:
 		view.Keep = true

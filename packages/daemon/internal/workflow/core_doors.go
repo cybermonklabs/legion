@@ -46,6 +46,37 @@ func (e *Engine) CloseHeld(ctx context.Context, tx pgx.Tx, issue record.Issue) (
 	return e.awaitsBoot(ctx, tx)
 }
 
+// TellCloseHolds tells issue's architect of each link of its set that holds the close of a merge
+// already made and that no notice named yet (setHolds, tellHolds), as the take of that merge at the
+// move into merging does; nothing where no link holds, the boot's wait among them.
+func (e *Engine) TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key)
+	if err != nil {
+		return err
+	}
+	return e.tellHolds(ctx, tx, issue, holds)
+}
+
+// StopStep stops task id of issue where it stands, for why, through the engine's own stop
+// (stopTask), which every stopper shares: the end of the step it stood in named as a stop, the task
+// stopped and the issue written where its tasks put it, the hold dated where the issue enters it,
+// the movement marked and the stopped step's process stopped with its session kept. The workflow
+// core tells the stop's notice and names the step's end itself, after this.
+func (e *Engine) StopStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id, why string) error {
+	s, err := e.scopeOf(ctx, tx, issue, id)
+	if err != nil {
+		return err
+	}
+	refusal, err := e.stopTask(ctx, tx, s, why, why, StepEnd{Result: ResultStopped}, false)
+	if err != nil {
+		return err
+	}
+	if refusal != nil {
+		return fmt.Errorf("stop task %s of %s: %s", id, issue.Key, refusal.Message)
+	}
+	return nil
+}
+
 // LostSteps is the reason each step of task id's line is lost to the deployment (Walk.lostWork:
 // its role nobody defines for the issue, or a plan role on a model the deployment no longer lists),
 // by place, in the words the task's stop gives; a step a role may start has none.

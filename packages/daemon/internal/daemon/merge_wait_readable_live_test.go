@@ -51,6 +51,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -659,20 +660,34 @@ func (r *mergeWaitReadableLive) submitReview(key, event, head string) {
 }
 
 // reviewerGrant is a grant of key's reviewer claim, as its `legion` tool mints one per operation.
-// The claim the seed released is resumed by the operator once, and each launch of it the fake
-// runtime records is registered under the session the claim kept: a head that moves starts the
-// reviewer again (supervise's ReviewHeadMoved), and the registration of the launch before it
-// holds no capability of the new one.
+// The claim the seed released is resumed by the operator while it stands suspended; a resume the
+// daemon's own launch has overtaken is refused "not suspended", which is that launch and no
+// failure. Each launch the fake runtime records is registered under the session the claim kept: a
+// head that moves starts the reviewer again (supervise's ReviewHeadMoved), and the registration of
+// the launch before it holds no capability of the new one.
 func (r *mergeWaitReadableLive) reviewerGrant(key string) string {
 	t := r.t
 	t.Helper()
 	token := r.token(key, claim.RoleReviewer)
-	if !r.launchedClaim(token) {
-		if status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/resume", nil, true); status/100 != 2 {
-			t.Fatalf("the operator's resume of %s = %d %s", token, status, body)
+	resumed := false
+	testwait.Eventually(t, "the launch of "+string(token), func() bool {
+		if r.launchedClaim(token) {
+			return true
 		}
-		testwait.Eventually(t, "the launch of "+string(token), func() bool { return r.launchedClaim(token) })
-	}
+		if !resumed && slices.ContainsFunc(r.d.claims(), func(c api.OperatorClaim) bool { return c.Token == token && c.State == "suspended" }) {
+			status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/resume", nil, true)
+			switch {
+			case status/100 == 2:
+				resumed = true
+			case status == http.StatusConflict && strings.Contains(string(body), "not suspended"):
+				// The daemon began the launch between the read of the claim and this resume.
+				resumed = true
+			default:
+				t.Fatalf("the operator's resume of %s = %d %s", token, status, body)
+			}
+		}
+		return false
+	})
 	launch := lastLaunch(t, r.rt, token)
 	held := r.reviewers[key]
 	if held == nil || held.generation != launch.Generation {

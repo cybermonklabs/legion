@@ -326,6 +326,32 @@ func lostStop(id core.EffectID, result string, returnedTo int64) []Effect {
 		Why: "task a of LEG-7 was stopped: " + lostWhy}}, openNotice(id+1, "LEG-7/a", int64(id)), testerEnd(id+2, 1, result, returnedTo)}
 }
 
+// busyReviewer is atTesting with task m's step, the reviewer's, under the reviewer's claim, so the
+// claim of task a's step 4 is busy; waits is m's step's wait.
+func busyReviewer(waits string) State {
+	return with(atTesting(), func(s *State) {
+		s.Tasks = append(s.Tasks, Task{ID: "m", At: 1, State: TaskRunning, Wait: waits, Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer}}})
+	})
+}
+
+// waitsForReviewer is start once the tester's pass at 200 moved task a to step 4, which waits for
+// its busy agent.
+func waitsForReviewer(start State) State {
+	return with(start, func(s *State) {
+		s.Applied = []Applied{{Key: "tester-pass", Report: testBody}}
+		s.Rows = append(s.Rows, testedRow(200))
+		s.MovedAt = 200
+		s.Tasks[0].At, s.Tasks[0].Wait = 4, WaitAgent
+		s.LastEffect = 3
+	})
+}
+
+func awaitReviewer() []Effect {
+	return []Effect{{ID: 1, Kind: EffectAwaitAgent, Owe: Owe{Claim: cReviewer, Role: Reviewer, Task: "a", Place: 4, Phase: Reviewing,
+		Report: testHandoff(VerdictPass, "tests pass", testBody)}},
+		finished(2, "a", 3, Tester, Testing, "tests pass", VerdictPass), testerEnd(3, 1, ResultPassed, 0)}
+}
+
 // reviewerEnd is the end, with result, of task a's reviewer run of entry 1, its completion's record
 // rec-review, at the head its decision names (h2), the work returning to returnedTo (0 for none).
 func reviewerEnd(id core.EffectID, result string, returnedTo int64) Effect {
@@ -476,7 +502,7 @@ func retroOwesMerger(start State) State {
 		s.Tasks[0].At = 6
 		s.Runs = append(s.Runs, run(6, Merger, cMerger, 1))
 		s.Owed = []Owed{{Effect: 1, Claim: cMerger, Task: "a", Place: 6, Role: Merger, Entry: 1}}
-		s.LastEffect = 5
+		s.LastEffect = 6
 	})
 }
 
@@ -484,8 +510,9 @@ func retroOwesMergerEffects() []Effect {
 	return []Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cMerger, Role: Merger, Task: "a", Place: 6, Phase: Merging, Entry: 1,
 		Report: Handoff{Role: Implementer, Head: "h2", Summary: "retro"}}}, openStep(2, "LEG-7/a/6/merger/1", 1),
 		finished(3, "a", 5, Implementer, Retro, "retro", ""),
-		stepEnd(4, StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2, Result: ResultPassed, Commit: "h2"}),
-		{ID: 5, Kind: EffectRateRetro, Step: StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2,
+		{ID: 4, Kind: EffectTellCloseHolds, Merge: PullRequestKey{Repo: "acme/widgets", Number: 12}},
+		stepEnd(5, StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2, Result: ResultPassed, Commit: "h2"}),
+		{ID: 6, Kind: EffectRateRetro, Step: StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2,
 			Rating: 4, Reason: "fit"}}}
 }
 
@@ -900,6 +927,18 @@ func sequences() []sequence {
 			}), []Effect{{ID: 1, Kind: EffectStop, Notice: Notice{To: owner, Kind: NoticeTaskStopped, Task: "a", Place: 3, Role: Implementer, Phase: Testing,
 				Why: "task a of LEG-7 was stopped: step 2 names the role implementer, which the deployment no longer defines"}},
 				openNotice(2, "LEG-7/a", 1), testerEnd(3, 1, ResultFailed, 2)}}},
+		},
+		{
+			name:    "a move into a step whose agent works another task's step waits for the agent: no entry, no run, no task owed",
+			control: "a step whose agent is busy is owed its task",
+			start:   busyReviewer(""),
+			steps:   []step{{NewReport(200, testerPass()), waitsForReviewer(busyReviewer("")), awaitReviewer()}},
+		},
+		{
+			name:    "a move into a step whose agent another task already waits for waits behind it",
+			control: "a task that waits for the agent does not hold it",
+			start:   busyReviewer(WaitAgent),
+			steps:   []step{{NewReport(200, testerPass()), waitsForReviewer(busyReviewer(WaitAgent)), awaitReviewer()}},
 		},
 		{
 			name:    "a restart between events keeps every record and owed task",
@@ -1357,8 +1396,8 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name:    "a move into merging over a merge already made owes the merger where the issue's set holds the close",
-			control: "the take of a merge already made reads no hold of the issue's set",
+			name:    "a move into merging over a merge already made owes the merger where the issue's set holds the close, and has the owner told what holds it",
+			control: "the take of a merge already made reads no hold of the issue's set; or the move that owes the merger tells no hold of the close",
 			start:   with(mergedAtRetro(), func(s *State) { s.CloseHeld = true }),
 			steps: []step{
 				{NewReport(300, retroReport(4, "fit")), retroOwesMerger(with(mergedAtRetro(), func(s *State) { s.CloseHeld = true })), retroOwesMergerEffects()},
