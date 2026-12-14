@@ -10,6 +10,8 @@
 -- nor reads it.
 create table document_version_listings (
   artifact_id uuid not null references artifacts(id) on delete cascade,
+  -- A version is an artifact_versions number, an integer column, as in document_indexed_versions.
+  -- squawk-ignore prefer-bigint-over-int
   version integer not null,
   carried boolean not null,
   blocks jsonb not null,
