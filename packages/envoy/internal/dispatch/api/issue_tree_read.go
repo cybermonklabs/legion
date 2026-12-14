@@ -24,7 +24,7 @@ import (
 
 // The issue tree read assembles legacy sources: the issue row, its artifacts, document blocks
 // (docs.Service.TextWithBlocks), Decisions entries, asks, comments and conversation messages.
-// refs.Nodes and issueTreeBlockFacts apply visibility and resolve node identity, author and state.
+// refs.Nodes and issueTreeBlockFactsStatement apply visibility and resolve node identity, author and state.
 // issue_tree_page.go cuts the resulting walk into bounded pages.
 
 // issueTreeQuery is GET /api/v1/issues/{key}/tree's query: the cursor of a page past the first of

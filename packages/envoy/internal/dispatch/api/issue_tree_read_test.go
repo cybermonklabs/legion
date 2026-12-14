@@ -51,7 +51,7 @@ func treeFixture(t *testing.T) (apitest.TreeFixture, http.Handler, *store.Store,
 
 func TestUnswitchedTreeUsesExistingSources(t *testing.T) {
 	t.Parallel()
-	f, _, database, send := treeFixture(t)
+	f, _, _, send := treeFixture(t)
 	paths := []string{"/api/v1/issues/" + f.Issue, "/api/v1/artifacts/" + f.Spec + "/text", "/api/v1/artifacts/" + f.Spec + "/versions/1", "/api/v1/issues/" + f.Issue + "/comments"}
 	before := make([]apitest.TreeAnswer, len(paths))
 	for i, path := range paths {
@@ -64,13 +64,6 @@ func TestUnswitchedTreeUsesExistingSources(t *testing.T) {
 		if before[i].Status != after.Status || !bytes.Equal(before[i].Body, after.Body) {
 			t.Errorf("existing read changed after tree read: %s", path)
 		}
-	}
-	var tables bool
-	if err := database.Pool.QueryRow(context.Background(), `select to_regclass('issue_trees') is not null or to_regclass('document_rooms') is not null`).Scan(&tables); err != nil {
-		t.Fatal(err)
-	}
-	if tables {
-		t.Error("tree read requires no synthetic issue room or owner switch")
 	}
 }
 

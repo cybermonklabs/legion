@@ -4,7 +4,7 @@ body: |-
   `legion-skill-scenarios/<release>` in place of Bun's default, which Dispatch refuses
   `400 AS_OF_CLIENT_NOT_SERVED` where a read at a case's cut leaves out a document's kind. Such a
   read no longer fails the case: the capture keeps the kind it was not given unknown, records
-  `Dispatch-As-Of-Absent` with the answer, takes no document or file read of that artifact and keeps
+  `Dispatch-As-Of-Absent` with the answer, follows no document read of that artifact and keeps
   the issue's other reads, and the stand-in serves that header with the captured answer. A replay
   write whose answer turns on that kind (an edit, an upload, an approval request or an anchored
   comment) is answered `404 REBUILD_NOT_CAPTURED`.

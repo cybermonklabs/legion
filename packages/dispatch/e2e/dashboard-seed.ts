@@ -669,8 +669,8 @@ export async function seedDashboard(
     },
   });
   if (holds.treeRead) {
-    // Where `main` holds the tree read, the issue is born converted, and the rows read its
-    // converted path.
+    // Where the tree read answers a new issue `converted: true`, the issue is born converted, and
+    // the rows read its converted path.
     const tree = await fetch(new URL(`/api/v1/issues/${key}/tree`, baseUrl), {
       headers: await userHeaders(READER),
     });

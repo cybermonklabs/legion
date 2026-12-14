@@ -143,6 +143,7 @@ func (b *issueTreeBuilder) readTreeDescendants(requirements []string) error {
 			join artifacts a on a.id = s.artifact_id
 			where t.node_id = any($1) and t.type = 'requirement'
 			  and s.type = 'check' and a.issue_key = any($2)
+			  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
 			  and `+refs.VisibleKind(refs.BlockNodeKind, "s.node_id", "$3")+`
 			  and `+notProposedServingSQL("$3")+`
 			order by a.issue_key, s.node_id`, requirements, descendants, refs.VisibilityArg(b.who))
@@ -294,7 +295,9 @@ func (b *issueTreeBuilder) addTreeCheckAnswers(key string, answer issueCheckResu
 func (b *issueTreeBuilder) readTreeOwnChecks() error {
 	rows, err := b.s.deps.Store.Pool.Query(b.ctx, `select d.node_id from document_blocks d
 		join artifacts a on a.id = d.artifact_id
-		where a.issue_key = $1 and d.type = 'check' and `+refs.VisibleKind(refs.BlockNodeKind, "d.node_id", "$2")+`
+		where a.issue_key = $1 and d.type = 'check'
+		and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
+		and `+refs.VisibleKind(refs.BlockNodeKind, "d.node_id", "$2")+`
 		order by d.node_id`, b.key, refs.VisibilityArg(b.who))
 	if err != nil {
 		return err
@@ -371,6 +374,7 @@ func (b *issueTreeBuilder) loadTreeBlocks(targets []refs.Target) error {
 	}
 	rows, err := b.s.deps.Store.Pool.Query(b.ctx, `select a.id::text, a.ref_key, a.slug, a.issue_key
 		from artifacts a where a.ref_key = any($1) and a.kind = 'doc'
+		and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
 		and `+refs.VisibleKind(graphstore.KindArtifact, "a.ref_key", "$2")+` order by a.ref_key`, slices.Sorted(maps.Keys(wanted)), refs.VisibilityArg(b.who))
 	if err != nil {
 		return err

@@ -2,10 +2,7 @@ kind: Changed
 body: |-
   Nothing of the `dispatch` reader changed. Dispatch now names `kind`, `role`, `approval` and each
   version's `token` in `Dispatch-As-Of-Absent` where a read at a past time leaves out the kind of an
-  issue's document, and the reader already words each of them on its `Left out at` line. Its test
-  now reads those members from the server's table rather than holding them as words the reader ships
-  first, and holds that a pointer with an array index in place of a `*` is worded as the table's
-  pointer is.
+  issue's document, and the reader already words each of them on its `Left out at` line.
 time: 2026-12-14T03:12:49Z
 custom:
   Issue: INFRA-8072

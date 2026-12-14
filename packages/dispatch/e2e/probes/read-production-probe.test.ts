@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -132,7 +132,7 @@ test("owned baseline refuses proof and locally served head passes the read probe
             samples: [{ kind: "block", id: "", ref: "", words: "Current second requirement" }],
           },
         ],
-        comment: { issue: second.key, id: comment.comment.id, words: "Visible comment" },
+        comment: { issue: second.key, id: comment.id, words: "Visible comment" },
         decision: {
           issue: second.key,
           kind: "block",
@@ -235,6 +235,7 @@ test("owned baseline refuses proof and locally served head passes the read probe
         const report = JSON.parse(await readFile(join(evidence, "result.json"), "utf8"));
         expect(report.exit).toBe(expected);
         expect(report.probe_sha256).toBe(digest(await readFile(probe)));
+        expect((await stat(evidence)).mode & 0o777).toBe(0o700);
         return { evidence, report };
       };
       const negative = await execute("baseline-negative-control", baseURL, 3);
@@ -251,6 +252,14 @@ test("owned baseline refuses proof and locally served head passes the read probe
         { issue: first.key, converted: false },
         { issue: second.key, converted: false },
       ]);
+      for (const issue of manifest.issues) {
+        for (const role of ["spec", "verification", "plan"]) {
+          expect(passing.report.assertions).toContainEqual({
+            assertion: `${issue.key}:${role}-id`,
+            passed: true,
+          });
+        }
+      }
       expect(
         passing.report.assertions.some(
           (assertion: { assertion: string; passed: boolean }) =>

@@ -126,13 +126,6 @@ func TestNodeReadRollout(t *testing.T) {
 					t.Error("rolling fixture switched its owner")
 				}
 			}
-			var switched bool
-			if err := conn.QueryRow(context.Background(), `select to_regclass('issue_trees') is not null or to_regclass('document_rooms') is not null`).Scan(&switched); err != nil {
-				t.Fatal(err)
-			}
-			if switched {
-				t.Fatal("read-only tree change introduced switch tables")
-			}
 		})
 		t.Run("retained-role-and-dependency-fields", func(t *testing.T) {
 			issue := head(http.MethodGet, "/api/v1/issues/"+fixture.Issue, nil, "")

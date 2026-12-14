@@ -207,6 +207,45 @@ func TestVerificationViewIncludesUnservedRequirements(t *testing.T) {
 	})
 }
 
+// A deleted document keeps its rows (artifact_deletions marks it), so each statement that finds a
+// view's checks must test the mark as the issue's document list does.
+func TestTreeViewsLeaveOutDeletedDocuments(t *testing.T) {
+	t.Parallel()
+	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
+	send := treeTestSender(t, handler)
+	f := apitest.SeedTreeViewFixture(t, database.Pool, send, "VIEWDEL")
+	own := apitest.TreeUploadedDocument(t, send, f.Issue, "own-evidence.md", checkServing("own-gone", "dispatch://"+f.Issue+"/spec#b-r1"))
+	child := apitest.TreeUploadedDocument(t, send, f.Child, "child-evidence.md", checkServing("child-gone", "dispatch://"+f.Issue+"/spec#b-r1"))
+	ownCheck := apitest.TreeRefKey(t, database.Pool, own) + "#own-gone"
+	childCheck := apitest.TreeRefKey(t, database.Pool, child) + "#child-gone"
+	reads := map[string][]string{"view=verification": {ownCheck, childCheck}, "kind=check": {ownCheck}}
+	answered := func(query string) map[string]bool {
+		ids := map[string]bool{}
+		for _, node := range apitest.TreeJSON(t, send(http.MethodGet, "/api/v1/issues/"+f.Issue+"/tree?"+query, nil, "")).Nodes {
+			ids[node.ID] = true
+		}
+		return ids
+	}
+	for query, checks := range reads {
+		ids := answered(query)
+		for _, check := range checks {
+			if !ids[check] {
+				t.Fatalf("before the delete, the %s read must answer %s", query, check)
+			}
+		}
+	}
+	removedDocument(t, handler, own)
+	removedDocument(t, handler, child)
+	for query, checks := range reads {
+		ids := answered(query)
+		for _, check := range checks {
+			if ids[check] {
+				t.Errorf("the %s read answers %s, a check of a deleted document", query, check)
+			}
+		}
+	}
+}
+
 func TestTreeKindFilterUsesOneWalk(t *testing.T) {
 	t.Parallel()
 	counter := &roundTrips{}

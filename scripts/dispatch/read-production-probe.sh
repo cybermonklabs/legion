@@ -7,7 +7,7 @@ fi
 export BUN_RUNTIME_TRANSPILER_CACHE_PATH=0
 exec bun - "$0" "$@" <<'PROBE'
 import { createHash } from 'node:crypto';
-import { access, appendFile, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
+import { access, appendFile, chmod, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -15,6 +15,8 @@ import { pathToFileURL } from 'node:url';
 const usage = `Usage: bash read-production-probe.sh --url URL --merge FULL_SHA --fixtures JSON_FILE --evidence NEW_DIRECTORY
 Run from a Legion checkout with its installed Bun workspace dependencies and Playwright Chromium.
 Exit: pass 0; failed assertion 1; invalid input or operational failure 2; older deployment 3.
+The URL must use HTTPS, except on 127.0.0.0/8, ::1 or localhost.
+The evidence directory must be new or empty; this script sets its mode to 0700.
 The fixture JSON names reader (the existing browser login), browser_storage_state (an existing
 Playwright storageState file, relative to the manifest), and exactly two issues. Each issue has
 key, converted (the independently expected boolean), and samples: [{kind,id,ref,words}]. Samples
@@ -23,9 +25,10 @@ node's canonical dispatch:// reference. Each issue needs at least one document b
 comment: {issue,id,words} and decision: {issue,kind,id,ref,words} both name the second issue.
 old_version: {issue:"INFRA-1098",role:"spec",version:183,file,sha256} names independently retained
 UTF-8 bytes and their SHA-256, not bytes fetched by this probe. Paths are manifest-relative.
-The API credential resolves exactly as dispatch does. Its person must equal reader; cut or
-project-scoped credentials cannot establish the browser's identical visibility. Browser sign-in
-must already exist; this script never signs in, refreshes, or saves that state.
+The API credential resolves exactly as dispatch does. Its person must equal reader.
+Credentials with a cut, a project, or any project_scope value are refused, including person,
+public and none. Browser sign-in must already exist; this script never signs in, refreshes,
+or saves that state.
 Only evidence files are written: result.json, fixture-manifest.json (no browser state), probe.sh,
 health*.json, requests.jsonl, responses/*, assertions.json, old-version-*.md, screenshots/*,
 and the browser's temporary files under tmp/. Missing Git history is fetched into git/ here,
@@ -109,8 +112,10 @@ try {
   }
   if (Object.keys(options).length !== 4 || !/^[0-9a-f]{40}$/.test(options['--merge'])) throw new Stop(2, 'arguments');
   const url = new URL(options['--url']);
-  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash ||
-      url.pathname !== '/' || url.port === '0') throw new Stop(2, 'url');
+  const loopback = url.hostname === 'localhost' || url.hostname === '[::1]' ||
+    /^127(?:\.[0-9]{1,3}){3}$/.test(url.hostname);
+  if (!['http:', 'https:'].includes(url.protocol) || (url.protocol !== 'https:' && !loopback) ||
+      url.username || url.password || url.search || url.hash || url.pathname !== '/' || url.port === '0') throw new Stop(2, 'url');
   const fixturePath = resolve(options['--fixtures']);
   const input = JSON.parse(await readFile(fixturePath, 'utf8'));
   const issueKey = /^[A-Z][A-Z0-9]*-[1-9][0-9]*$/;
@@ -138,6 +143,7 @@ try {
   const target = resolve(options['--evidence']);
   await mkdir(target, { recursive: true, mode: 0o700 });
   if ((await readdir(target)).length !== 0) throw new Stop(2, 'evidence-not-empty');
+  await chmod(target, 0o700);
   evidence = await realpath(target);
   await mkdir(join(evidence, 'responses'));
   await mkdir(join(evidence, 'screenshots'));
@@ -222,7 +228,10 @@ try {
       insist(first.documents && issueNode.documents && JSON.stringify(first.documents) === JSON.stringify(issueNode.documents), `${issue.key}:role-document-ids`);
       for (const role of ['spec', 'verification', 'plan']) {
         const id = first.documents[role];
-        const listed = (details.artifacts ?? []).filter((item) => item.kind === 'doc' && item.role === role);
+        // The issue's artifact list excludes retired documents.
+        const listed = (details.artifacts ?? []).filter((item) => item.kind === 'doc' &&
+          (role === 'spec' ? item.primary === true : item.role === role ||
+            ((item.role == null || item.role === '') && item.issue_key != null && item.slug === `${role}-md`)));
         insist(id === null ? listed.length === 0 : uuid.test(id) && listed.length === 1 && listed[0].id === id, `${issue.key}:${role}-id`);
         if (id !== null) {
           const document = (await get(`/api/v1/artifacts/${id}`, `${issue.key}-${role}.json`)).json();

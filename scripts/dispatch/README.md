@@ -1,5 +1,78 @@
 # Dispatch scripts
 
+## Read-only production probe
+
+`read-production-probe.sh` is the payload of the Dispatch document `read-production-probe-sh`, which `c-read-production` runs after a deployment.
+It compares two existing issues' API trees with their document identities, comments, decisions and browser text, and checks independently retained bytes of version 183 of the `INFRA-1098` spec.
+It checks that the deployed commit contains the required merge before reading issues and again after the browser reads.
+The probe creates no fixture, credential, login, server or database.
+
+Run from a Legion checkout with Git, Bun, the installed Bun workspace dependencies and Playwright Chromium:
+
+```bash
+bash scripts/dispatch/read-production-probe.sh \
+  --url "$DISPATCH_URL" \
+  --merge "$MERGE_SHA" \
+  --fixtures "$FIXTURE_MANIFEST" \
+  --evidence "$TMPDIR/read-production-evidence"
+```
+
+All four options are required and may appear only once.
+
+- `--url` is the deployment's origin, with no credentials, query, fragment or non-root path.
+  It must use HTTPS, except for loopback hosts in `127.0.0.0/8`, `::1` and `localhost`.
+  Other schemes are refused, including on loopback, and port 0 is refused.
+  The URL gate runs before any request or credential resolution.
+
+- `--merge` is the required commit's full 40-character lowercase hexadecimal SHA.
+  Missing or shallow Git history is fetched from the checkout's `origin` into the evidence directory's `git/`, never into the checkout.
+
+- `--fixtures` names a JSON manifest.
+  It names `reader`, an existing lowercase browser login, and `browser_storage_state`, an existing Playwright storageState file.
+  It names exactly two `issues`, first `INFRA-1098`, each with `key`, an independently expected boolean `converted`, and ordered `samples: [{kind,id,ref,words}]`.
+  Each sample names a current tree node, its canonical `dispatch://` reference and a literal visible phrase; each issue needs a document block sample.
+  `comment: {issue,id,words}` and `decision: {issue,kind,id,ref,words}` name the second issue.
+  `old_version: {issue:"INFRA-1098",role:"spec",version:183,file,sha256}` names independently retained UTF-8 bytes and their SHA-256, not bytes fetched by the probe.
+  The browser-state and old-version file paths are relative to the manifest.
+
+- `--evidence` names a new or empty directory.
+  The probe creates it if needed and sets its mode to `0700`, including when an empty directory already exists.
+  A non-empty directory is refused without being reused.
+  It keeps the probe and fixture manifest without the browser state, health and API responses, request logs, assertions, old-version bytes, screenshots and the result.
+  Browser temporary files stay under its `tmp/`.
+  Evidence contains issue content: keep it private and outside the repository.
+
+The API credential resolves through `sessionDispatchSettings` as `dispatch` does, with `--url` selecting the server.
+Its person must equal `reader`.
+The probe refuses any credential carrying a `cut`, a `project` or any `project_scope` value, including `named`, `person`, `public` and `none`.
+The supplied browser state must already sign in that same reader; the probe never signs in, refreshes or saves it.
+API calls use GET, and browser mutations, authentication actions other than the identity read, event streams and all WebSockets are blocked before page navigation.
+
+The final stdout line is `result <verdict> exit=<code> stage=<stage>`.
+Once evidence is initialized, `result.json` records the outcome and `assertions.json` records the assertions reached.
+Only a pass sets `production_proof` to `true`.
+
+- Exit `0`, `pass`, `stage=complete`: every requested assertion passed.
+
+- Exit `1`, `fail`: an assertion failed, a read returned an unexpected non-operational status, or the served commit diverged from the required commit.
+  An assertion failure names the assertion as its stage, for example `INFRA-1098:spec-id`.
+
+- Exit `2`, `could-not-run`: invalid input or an operational failure, never a pass.
+  Input refusals include `arguments`, `url`, `fixtures`, `old-version-fixture` and `evidence-not-empty`; other input read or parse failures use `input`.
+  Operational stages include `runtime`, `health`, the `git-*` stages, `credential`, `reader-identity`, `reader-capability`, `strict-comments`, `decision`, `old-version`, `old-version-id`, `browser-runtime`, `browser-sign-in`, `browser-navigation`, `browser-requests`, `browser-page-tree-agreement`, `health-after` and `evidence-write`.
+
+- Exit `3`, `pending`, `stage=deployed-commit`: the served commit precedes the required commit.
+
+The cheap tests run the exact Bash payload against a local HTTP fixture and Git histories, without Chromium, Postgres or a Dispatch server:
+
+```bash
+bun test scripts/dispatch/__tests__/read-production-probe.test.ts
+```
+
+The off-pod manual target is `//packages/dispatch:e2e_read_production_probe`.
+It runs `packages/dispatch/e2e/probes/read-production-probe.test.ts` against owned head and baseline Dispatch processes, Postgres and Chromium.
+Its build, browser, database and evidence inputs are documented in `packages/dispatch/e2e/README.md`, under “Read-only production probe test”.
+
 ## Ask census
 
 `ask-census.ts` reproduces the question and approval-request counting used for LEGION-470. It
