@@ -411,6 +411,8 @@ type runtimeTestBuild struct {
 // and it runs unchanged inside a contained process.
 // A nonzero process exit alone is never a causal failure: each named test must
 // have a terminal event, and a failing control must emit its assertion's reason.
+// The result keeps, for each failing test, that reason and the output line that
+// holds it (targetVerdict), so a reader sees why a control failed.
 // observations reads, for each test it names that passes, that test's structured observation from
 // its output, which the result keeps; a passing test whose observation is missing or refused is
 // UNKNOWN. No other output is kept. A test's output includes its subtests'.
@@ -495,29 +497,17 @@ func runtimeTargetTests(t *testing.T, module, pkg string, names []string, causes
 			}
 		}
 	}
-	status := auditPass
-	for _, name := range names {
-		switch verdicts[name] {
-		case "pass":
-		case "fail":
-			causal := false
-			for _, cause := range causes[name] {
-				if strings.Contains(outputs[name], cause) {
-					causal = true
-				}
-			}
-			if !causal {
-				return auditUnknown, map[string]any{"test": name, "terminal": "fail", "reason": "no declared causal assertion"}
-			}
-			status = auditFail
-		default:
-			return auditUnknown, map[string]any{"test": name, "terminal": verdicts[name], "reason": "missing or skipped named target test"}
-		}
+	status, matched, unknown := targetVerdict(names, verdicts, outputs, causes)
+	if unknown != nil {
+		return auditUnknown, unknown
 	}
 	if processExit != 0 && status == auditPass {
 		return auditUnknown, map[string]any{"reason": "target process failed outside the named assertions"}
 	}
 	result := map[string]any{"tests": verdicts, "target_sha256": build.digest, "source_module": module, "contained": len(contained) == 1, "resource_scenario_complete": bytes.Contains(out, []byte("RESOURCE_SCENARIO_COMPLETE"))}
+	if len(matched) > 0 {
+		result["causal_assertions"] = matched
+	}
 	kept := map[string]any{}
 	for name, read := range observations {
 		if verdicts[name] != "pass" {
@@ -533,6 +523,47 @@ func runtimeTargetTests(t *testing.T, module, pkg string, names []string, causes
 		result["observations"] = kept
 	}
 	return status, result
+}
+
+// causalMatch is the declared cause a failing named test's output held, and the line that held it.
+type causalMatch struct {
+	Cause string `json:"cause"`
+	Line  string `json:"line"`
+}
+
+// targetVerdict judges names from their terminal events and outputs: PASS when each passed, FAIL
+// when one failed by a declared cause, whose match it keeps, and otherwise UNKNOWN with the reason.
+func targetVerdict(names []string, verdicts, outputs map[string]string, causes map[string][]string) (auditStatus, map[string]causalMatch, map[string]any) {
+	status := auditPass
+	matched := map[string]causalMatch{}
+	for _, name := range names {
+		switch verdicts[name] {
+		case "pass":
+		case "fail":
+			match, causal := causalAssertion(outputs[name], causes[name])
+			if !causal {
+				return auditUnknown, nil, map[string]any{"test": name, "terminal": "fail", "reason": "no declared causal assertion"}
+			}
+			matched[name] = match
+			status = auditFail
+		default:
+			return auditUnknown, nil, map[string]any{"test": name, "terminal": verdicts[name], "reason": "missing or skipped named target test"}
+		}
+	}
+	return status, matched, nil
+}
+
+// causalAssertion answers the first line of output that holds one of causes, trimmed of the
+// indentation go test gives it, with the cause it holds.
+func causalAssertion(output string, causes []string) (causalMatch, bool) {
+	for line := range strings.Lines(output) {
+		for _, cause := range causes {
+			if strings.Contains(line, cause) {
+				return causalMatch{Cause: cause, Line: strings.TrimSpace(line)}, true
+			}
+		}
+	}
+	return causalMatch{}, false
 }
 
 func runtimeWorkPool(t *testing.T, e *auditEvidence, in auditInputs, module string) {
@@ -756,5 +787,37 @@ func TestTheRedialObservationMustShowEachNewBackendsOwnMintAndPasswordSignIn(t *
 		if got, err := readRedialObservation(output); err == nil {
 			t.Errorf("observation with %s = %+v, want it refused", name, got)
 		}
+	}
+}
+
+// A failing named test is causal only by a declared assertion. The evidence keeps the cause it
+// matched and the line of its output that held it, so a reader can see why a control failed: the
+// first such line, whole, and no other line of the output. A failure with no declared assertion,
+// or a named test with no terminal event, stays UNKNOWN and keeps nothing.
+func TestATargetFailureIsCausalOnlyByADeclaredAssertionAndKeepsItsLine(t *testing.T) {
+	t.Parallel()
+	const redial = "TestWorkPoolSignsEachNewConnectionWithItsOwnToken"
+	output := "=== RUN   " + redial + "\n" +
+		"    workpool_test.go:153: minted 4 tokens, want request Open's one and four work connections\n" +
+		"    workpool_test.go:197: replacement work connection 1: sign-in refused after the token change (SQLSTATE 28P01), want it signed in with the changed token: refused\n" +
+		"--- FAIL: " + redial + " (0.40s)\n"
+	failed := map[string]string{redial: "fail"}
+	outputs := map[string]string{redial: output}
+	status, matched, unknown := targetVerdict([]string{redial}, failed, outputs, map[string][]string{redial: {"sign-in refused after the token change"}})
+	want := causalMatch{Cause: "sign-in refused after the token change", Line: "workpool_test.go:197: replacement work connection 1: sign-in refused after the token change (SQLSTATE 28P01), want it signed in with the changed token: refused"}
+	if status != auditFail || unknown != nil || matched[redial] != want {
+		t.Fatalf("a declared failure = %s, %+v, %v; want FAIL keeping %+v", status, matched, unknown, want)
+	}
+	if _, matched, _ := targetVerdict([]string{redial}, failed, outputs, map[string][]string{redial: {"minted ", "sign-in refused after the token change"}}); matched[redial].Cause != "minted " || !strings.HasPrefix(matched[redial].Line, "workpool_test.go:153: minted 4 tokens") {
+		t.Errorf("with two declared assertions the kept match is %+v; want the first line that holds either", matched[redial])
+	}
+	if status, matched, unknown := targetVerdict([]string{redial}, failed, outputs, map[string][]string{redial: {"grant-log read with work saturated"}}); status != auditUnknown || matched != nil || unknown["reason"] != "no declared causal assertion" {
+		t.Errorf("a failure with no declared assertion = %s, %+v, %v; want UNKNOWN keeping nothing", status, matched, unknown)
+	}
+	if status, _, unknown := targetVerdict([]string{redial}, map[string]string{}, outputs, nil); status != auditUnknown || unknown["reason"] != "missing or skipped named target test" {
+		t.Errorf("a named test with no terminal event = %s, %v; want UNKNOWN", status, unknown)
+	}
+	if status, matched, unknown := targetVerdict([]string{redial}, map[string]string{redial: "pass"}, outputs, nil); status != auditPass || len(matched) != 0 || unknown != nil {
+		t.Errorf("a passing named test = %s, %+v, %v; want PASS keeping no match", status, matched, unknown)
 	}
 }
