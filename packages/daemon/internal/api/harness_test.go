@@ -413,9 +413,15 @@ func (h *harness) serveWith(options Options) {
 // which engine raises its pull request events through, as the daemon wires it into
 // Options.Completions.
 func workflowCompletions(h *harness, records record.Store, engine *workflow.Engine) workflowcore.CompletionRunner {
+	return coreRunner(h.store.Pool(), records, engine)
+}
+
+// coreRunner is the workflow core's runner over engine's writes and records on pool, which engine
+// raises its pull request events through.
+func coreRunner(pool store.TxPool, records record.Store, engine *workflow.Engine) workflowcore.CompletionRunner {
 	adapter := workflowcore.New(records, engine)
-	runner := workflowcore.Runner(h.store.Pool(), adapter)
-	engine.UseCoreEvents(workflowcore.NewEvents(h.store.Pool(), runner, adapter))
+	runner := workflowcore.Runner(pool, adapter)
+	engine.UseCoreEvents(workflowcore.NewEvents(pool, runner, adapter))
 	return runner
 }
 
