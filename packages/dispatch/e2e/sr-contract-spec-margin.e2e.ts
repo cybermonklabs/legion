@@ -1,6 +1,8 @@
 /**
  * The server keeps the document marks, thread changes, decision reviews and keyed writes that
  * drive these live regions. A row controls only an answer it needs to delay, refuse or lose.
+ * @stack real the server keeps the document marks, thread changes, decision reviews and keyed
+ * writes these regions speak of
  */
 import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";

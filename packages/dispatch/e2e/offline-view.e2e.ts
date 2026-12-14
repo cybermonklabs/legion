@@ -1,5 +1,7 @@
 /** These rows take Chromium offline and reconnect it to the real Dispatch server. They check the
- * live regions, the page while it cannot read, and the writes Dispatch records on reconnect. */
+ * live regions, the page while it cannot read, and the writes Dispatch records on reconnect.
+ * @stack real the server records each write the page kept offline once Chromium reconnects, and
+ * its answers decide what Pending changes says */
 import type { DispatchEvent } from "@legion/contracts";
 
 import { RETRY_TEXT } from "../web/src/components/component-words";
@@ -790,9 +792,16 @@ test("[off-message] [sr-spec-composer-send-refused] a message a reload ended whi
   await rowField.fill(behind);
   await button(agents, "Send").click();
   await page.clock.fastForward(KEPT_SEND_RESUME_MS + 1_000);
-  const kept = await keptAges(page);
-  expect(kept.map(({ status }) => status).sort()).toEqual(["late", "queued"]);
-  for (const { age } of kept) expect(age).toBeGreaterThan(KEPT_SEND_RESUME_MS);
+  await expect
+    .poll(async () =>
+      (await keptAges(page))
+        .map(({ age, status }) => ({ pastResume: age > KEPT_SEND_RESUME_MS, status }))
+        .sort((a, b) => a.status.localeCompare(b.status))
+    )
+    .toEqual([
+      { pastResume: true, status: "late" },
+      { pastResume: true, status: "queued" },
+    ]);
   expect(wire.map(({ body }) => body)).toEqual(wire.map(() => ahead));
 
   await page.reload();

@@ -1,6 +1,7 @@
 /**
  * These rows check what the Shell announces on its real sign-in, write, and deployment paths.
  * Chromium supplies the live-region DOM, keyboard events, tab storage, and live socket.
+ * @stack real the server's sign-in, keyed writes and live socket decide what the Shell announces
  */
 import { RETRY_TEXT, suppliedMessage } from "../web/src/components/component-words";
 import { DRAFT_KEPT_UNITS, STORE_KEPT_UNITS } from "../web/src/features/inbox/draft-store";

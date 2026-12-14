@@ -1,6 +1,8 @@
 /**
  * These rows use Chromium to read the actual Inbox and Ask card live regions after a reader acts.
  * Dispatch supplies the records and reads. The rows control only the outcomes they need to see.
+ * @stack real the server's records, reads and keyed writes decide what each Inbox and Ask card
+ * region says
  */
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 

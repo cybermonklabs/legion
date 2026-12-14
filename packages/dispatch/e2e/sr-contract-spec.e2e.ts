@@ -2,6 +2,8 @@
  * These Chromium rows read the live regions a reader meets in the Spec tab and its shared controls.
  * They open real documents and use browser controls to copy, review, name versions and upload files.
  * The rows change only the API answers needed to draw a state that the real stack cannot reliably produce.
+ * @stack real the server serves the documents, versions, reviews and uploads whose answers these
+ * regions speak
  */
 import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";

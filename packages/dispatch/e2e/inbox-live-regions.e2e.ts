@@ -1,6 +1,7 @@
 /**
  * Use the real stack so writes outside the tab reach the open Inbox through its live feed.
  * Chromium's DOM records what the two live regions say, including any text they replace.
+ * @stack real writes made outside the tab reach the open Inbox only through the server's live feed
  */
 
 import {

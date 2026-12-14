@@ -1,5 +1,7 @@
 /** @stack real a failed pin's retry, one comment from a double Submit, and a pin removed from
  *  Pinned */
+
+import { pendingRefusedText } from "../web/src/features/writes/write-words";
 import {
   createComment,
   createIssue,
@@ -9,6 +11,7 @@ import {
   putIssueState,
 } from "./api";
 import { barAction, selectEditorText } from "./editor";
+import { pendingWrites } from "./keyed-writes";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -53,7 +56,13 @@ test("a failed pin shows a retryable error, never lies to the sidebar, and recov
   await expect(page.getByRole("heading", { name: "Pinned" })).toHaveCount(0);
 
   await header.getByRole("button", { name: "Pin issue" }).click();
-  await expect(header.getByRole("alert")).toContainText("Could not save pin status.");
+  // Pending changes lists the refused pin, so its row is the one alert and the header's line is
+  // plain text.
+  await expect(header.getByText("Could not save pin status.", { exact: true })).toBeVisible();
+  await expect(header.getByRole("alert")).toHaveCount(0);
+  await expect(pendingWrites(page).getByRole("alert")).toHaveText(
+    pendingRefusedText(`${issue.key} pinned`, "Dispatch refused the pin")
+  );
   const retry = header.getByRole("button", { name: "Retry" });
   await expect(retry).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("pin-error-retry.png"), fullPage: true });

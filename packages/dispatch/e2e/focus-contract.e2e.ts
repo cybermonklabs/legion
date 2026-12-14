@@ -1,6 +1,8 @@
 /**
  * Use Chromium's real tab order and focus after the server changes the Inbox or records a review.
  * These destinations depend on which controls the browser removes or disables after each write.
+ * @stack real the server's writes remove or disable the controls that decide where the focus goes,
+ * and its live feed redraws the Inbox after each one
  */
 import { setLiveSessions } from "./agents";
 import {
