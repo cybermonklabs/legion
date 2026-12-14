@@ -237,58 +237,63 @@ var Types = []Type{
 	}, Local: func(n int, seed uint64) error {
 		return localRoundTrip(Values[sessions.WorkPoint](n, seed), PutWorkPoint, GetWorkPoint)
 	}},
+	{Name: "ReleaseKept", Check: func(m leanlink.Module, n int, seed uint64) error {
+		return leancodec.RoundTrip(m, 45, Values[sessions.ReleaseKept](n, seed), PutReleaseKept, GetReleaseKept, MarkReleaseKept)
+	}, Local: func(n int, seed uint64) error {
+		return localRoundTrip(Values[sessions.ReleaseKept](n, seed), PutReleaseKept, GetReleaseKept)
+	}},
 	{Name: "Event", Check: func(m leanlink.Module, n int, seed uint64) error {
-		return leancodec.RoundTrip(m, 45, Values[sessions.Event](n, seed), PutEvent, GetEvent, MarkEvent)
+		return leancodec.RoundTrip(m, 46, Values[sessions.Event](n, seed), PutEvent, GetEvent, MarkEvent)
 	}, Local: func(n int, seed uint64) error {
 		return localRoundTrip(Values[sessions.Event](n, seed), PutEvent, GetEvent)
 	}},
 	{Name: "StartSession", Check: func(m leanlink.Module, n int, seed uint64) error {
-		return leancodec.RoundTrip(m, 46, Values[sessions.StartSession](n, seed), PutStartSession, GetStartSession, MarkStartSession)
+		return leancodec.RoundTrip(m, 47, Values[sessions.StartSession](n, seed), PutStartSession, GetStartSession, MarkStartSession)
 	}, Local: func(n int, seed uint64) error {
 		return localRoundTrip(Values[sessions.StartSession](n, seed), PutStartSession, GetStartSession)
 	}},
 	{Name: "StopSession", Check: func(m leanlink.Module, n int, seed uint64) error {
-		return leancodec.RoundTrip(m, 47, Values[sessions.StopSession](n, seed), PutStopSession, GetStopSession, MarkStopSession)
+		return leancodec.RoundTrip(m, 48, Values[sessions.StopSession](n, seed), PutStopSession, GetStopSession, MarkStopSession)
 	}, Local: func(n int, seed uint64) error {
 		return localRoundTrip(Values[sessions.StopSession](n, seed), PutStopSession, GetStopSession)
 	}},
 	{Name: "PodWork", Check: func(m leanlink.Module, n int, seed uint64) error {
-		return leancodec.RoundTrip(m, 48, Values[sessions.PodWork](n, seed), PutPodWork, GetPodWork, MarkPodWork)
+		return leancodec.RoundTrip(m, 49, Values[sessions.PodWork](n, seed), PutPodWork, GetPodWork, MarkPodWork)
 	}, Local: func(n int, seed uint64) error {
 		return localRoundTrip(Values[sessions.PodWork](n, seed), PutPodWork, GetPodWork)
 	}},
 	{Name: "SavedWork", Check: func(m leanlink.Module, n int, seed uint64) error {
-		return leancodec.RoundTrip(m, 49, Values[sessions.SavedWork](n, seed), PutSavedWork, GetSavedWork, MarkSavedWork)
+		return leancodec.RoundTrip(m, 50, Values[sessions.SavedWork](n, seed), PutSavedWork, GetSavedWork, MarkSavedWork)
 	}, Local: func(n int, seed uint64) error {
 		return localRoundTrip(Values[sessions.SavedWork](n, seed), PutSavedWork, GetSavedWork)
 	}},
 	{Name: "Up", Check: func(m leanlink.Module, n int, seed uint64) error {
-		return leancodec.RoundTrip(m, 50, Values[sessions.Up](n, seed), PutUp, GetUp, MarkUp)
+		return leancodec.RoundTrip(m, 51, Values[sessions.Up](n, seed), PutUp, GetUp, MarkUp)
 	}, Local: func(n int, seed uint64) error {
 		return localRoundTrip(Values[sessions.Up](n, seed), PutUp, GetUp)
 	}},
 	{Name: "Down", Check: func(m leanlink.Module, n int, seed uint64) error {
-		return leancodec.RoundTrip(m, 51, Values[sessions.Down](n, seed), PutDown, GetDown, MarkDown)
+		return leancodec.RoundTrip(m, 52, Values[sessions.Down](n, seed), PutDown, GetDown, MarkDown)
 	}, Local: func(n int, seed uint64) error {
 		return localRoundTrip(Values[sessions.Down](n, seed), PutDown, GetDown)
 	}},
 	{Name: "AgentFacts", Check: func(m leanlink.Module, n int, seed uint64) error {
-		return leancodec.RoundTrip(m, 52, Values[sessions.AgentFacts](n, seed), PutAgentFacts, GetAgentFacts, MarkAgentFacts)
+		return leancodec.RoundTrip(m, 53, Values[sessions.AgentFacts](n, seed), PutAgentFacts, GetAgentFacts, MarkAgentFacts)
 	}, Local: func(n int, seed uint64) error {
 		return localRoundTrip(Values[sessions.AgentFacts](n, seed), PutAgentFacts, GetAgentFacts)
 	}},
 	{Name: "Tell", Check: func(m leanlink.Module, n int, seed uint64) error {
-		return leancodec.RoundTrip(m, 53, Values[sessions.Tell](n, seed), PutTell, GetTell, MarkTell)
+		return leancodec.RoundTrip(m, 54, Values[sessions.Tell](n, seed), PutTell, GetTell, MarkTell)
 	}, Local: func(n int, seed uint64) error {
 		return localRoundTrip(Values[sessions.Tell](n, seed), PutTell, GetTell)
 	}},
 	{Name: "Wake", Check: func(m leanlink.Module, n int, seed uint64) error {
-		return leancodec.RoundTrip(m, 54, Values[sessions.Wake](n, seed), PutWake, GetWake, MarkWake)
+		return leancodec.RoundTrip(m, 55, Values[sessions.Wake](n, seed), PutWake, GetWake, MarkWake)
 	}, Local: func(n int, seed uint64) error {
 		return localRoundTrip(Values[sessions.Wake](n, seed), PutWake, GetWake)
 	}},
 	{Name: "Effect", Check: func(m leanlink.Module, n int, seed uint64) error {
-		return leancodec.RoundTrip(m, 55, Values[sessions.Effect](n, seed), PutEffect, GetEffect, MarkEffect)
+		return leancodec.RoundTrip(m, 56, Values[sessions.Effect](n, seed), PutEffect, GetEffect, MarkEffect)
 	}, Local: func(n int, seed uint64) error {
 		return localRoundTrip(Values[sessions.Effect](n, seed), PutEffect, GetEffect)
 	}},
@@ -354,45 +359,51 @@ func PutOp(w *leancodec.Writer, v sessions.Op) {
 	w.String(string(v.Then))
 	w.String(v.Cause)
 	leancodec.List(w, v.Manifest, PutSavedCopy)
+	w.Bool(v.SaveTold)
+	w.Bool(v.UnsavedTold)
 }
 
 func GetOp(r *leancodec.Reader) sessions.Op {
 	return sessions.Op{
-		Kind:      sessions.OpKind(r.String()),
-		Phase:     sessions.OpPhase(r.String()),
-		Epoch:     r.Int64(),
-		Target:    GetTarget(r),
-		Admission: r.Int64(),
-		Effect:    core.EffectID(r.Int64()),
-		Attempts:  r.Int64(),
-		RetryAt:   core.Time(r.Int64()),
-		DrainBy:   core.Time(r.Int64()),
-		Final:     r.Bool(),
-		Frozen:    r.Bool(),
-		Back:      r.Bool(),
-		Then:      sessions.OpKind(r.String()),
-		Cause:     r.String(),
-		Manifest:  leancodec.ReadList(r, GetSavedCopy),
+		Kind:        sessions.OpKind(r.String()),
+		Phase:       sessions.OpPhase(r.String()),
+		Epoch:       r.Int64(),
+		Target:      GetTarget(r),
+		Admission:   r.Int64(),
+		Effect:      core.EffectID(r.Int64()),
+		Attempts:    r.Int64(),
+		RetryAt:     core.Time(r.Int64()),
+		DrainBy:     core.Time(r.Int64()),
+		Final:       r.Bool(),
+		Frozen:      r.Bool(),
+		Back:        r.Bool(),
+		Then:        sessions.OpKind(r.String()),
+		Cause:       r.String(),
+		Manifest:    leancodec.ReadList(r, GetSavedCopy),
+		SaveTold:    r.Bool(),
+		UnsavedTold: r.Bool(),
 	}
 }
 
 func MarkOp(p int64, v sessions.Op) sessions.Op {
 	return sessions.Op{
-		Kind:      sessions.OpKind(leancodec.MarkString(p+1, string(v.Kind))),
-		Phase:     sessions.OpPhase(leancodec.MarkString(p+2, string(v.Phase))),
-		Epoch:     leancodec.MarkInt64(p+3, v.Epoch),
-		Target:    MarkTarget(p+4, v.Target),
-		Admission: leancodec.MarkInt64(p+5, v.Admission),
-		Effect:    core.EffectID(leancodec.MarkInt64(p+6, int64(v.Effect))),
-		Attempts:  leancodec.MarkInt64(p+7, v.Attempts),
-		RetryAt:   core.Time(leancodec.MarkInt64(p+8, int64(v.RetryAt))),
-		DrainBy:   core.Time(leancodec.MarkInt64(p+9, int64(v.DrainBy))),
-		Final:     leancodec.MarkBool(p+10, v.Final),
-		Frozen:    leancodec.MarkBool(p+11, v.Frozen),
-		Back:      leancodec.MarkBool(p+12, v.Back),
-		Then:      sessions.OpKind(leancodec.MarkString(p+13, string(v.Then))),
-		Cause:     leancodec.MarkString(p+14, v.Cause),
-		Manifest:  leancodec.MarkList(p+15, v.Manifest, MarkSavedCopy),
+		Kind:        sessions.OpKind(leancodec.MarkString(p+1, string(v.Kind))),
+		Phase:       sessions.OpPhase(leancodec.MarkString(p+2, string(v.Phase))),
+		Epoch:       leancodec.MarkInt64(p+3, v.Epoch),
+		Target:      MarkTarget(p+4, v.Target),
+		Admission:   leancodec.MarkInt64(p+5, v.Admission),
+		Effect:      core.EffectID(leancodec.MarkInt64(p+6, int64(v.Effect))),
+		Attempts:    leancodec.MarkInt64(p+7, v.Attempts),
+		RetryAt:     core.Time(leancodec.MarkInt64(p+8, int64(v.RetryAt))),
+		DrainBy:     core.Time(leancodec.MarkInt64(p+9, int64(v.DrainBy))),
+		Final:       leancodec.MarkBool(p+10, v.Final),
+		Frozen:      leancodec.MarkBool(p+11, v.Frozen),
+		Back:        leancodec.MarkBool(p+12, v.Back),
+		Then:        sessions.OpKind(leancodec.MarkString(p+13, string(v.Then))),
+		Cause:       leancodec.MarkString(p+14, v.Cause),
+		Manifest:    leancodec.MarkList(p+15, v.Manifest, MarkSavedCopy),
+		SaveTold:    leancodec.MarkBool(p+16, v.SaveTold),
+		UnsavedTold: leancodec.MarkBool(p+17, v.UnsavedTold),
 	}
 }
 
@@ -1671,6 +1682,25 @@ func MarkWorkPoint(p int64, v sessions.WorkPoint) sessions.WorkPoint {
 	}
 }
 
+func PutReleaseKept(w *leancodec.Writer, v sessions.ReleaseKept) {
+	w.String(v.Issue)
+	w.String(v.By)
+}
+
+func GetReleaseKept(r *leancodec.Reader) sessions.ReleaseKept {
+	return sessions.ReleaseKept{
+		Issue: r.String(),
+		By:    r.String(),
+	}
+}
+
+func MarkReleaseKept(p int64, v sessions.ReleaseKept) sessions.ReleaseKept {
+	return sessions.ReleaseKept{
+		Issue: leancodec.MarkString(p+1, v.Issue),
+		By:    leancodec.MarkString(p+2, v.By),
+	}
+}
+
 func PutEvent(w *leancodec.Writer, v sessions.Event) {
 	w.String(string(v.Kind))
 	w.Int64(int64(v.At))
@@ -1707,6 +1737,7 @@ func PutEvent(w *leancodec.Writer, v sessions.Event) {
 	PutFail(w, v.Fail)
 	PutWork(w, v.Work)
 	PutWorkPoint(w, v.WorkPoint)
+	PutReleaseKept(w, v.ReleaseKept)
 }
 
 func GetEvent(r *leancodec.Reader) sessions.Event {
@@ -1746,6 +1777,7 @@ func GetEvent(r *leancodec.Reader) sessions.Event {
 		Fail:            GetFail(r),
 		Work:            GetWork(r),
 		WorkPoint:       GetWorkPoint(r),
+		ReleaseKept:     GetReleaseKept(r),
 	}
 }
 
@@ -1786,6 +1818,7 @@ func MarkEvent(p int64, v sessions.Event) sessions.Event {
 		Fail:            MarkFail(p+33, v.Fail),
 		Work:            MarkWork(p+34, v.Work),
 		WorkPoint:       MarkWorkPoint(p+35, v.WorkPoint),
+		ReleaseKept:     MarkReleaseKept(p+36, v.ReleaseKept),
 	}
 }
 
