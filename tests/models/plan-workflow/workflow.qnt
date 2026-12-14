@@ -2181,6 +2181,7 @@ module workflow {
     val after = proposal.plan
     val changed = changedTasks(before, after).union(
       w.versions[0].refs.exclude(proposal.refs).union(proposal.refs.exclude(w.versions[0].refs)).map(r => r.from))
+      .union(w.present.exclude(proposal.present))
     val additions = taskIds(after).exclude(taskIds(before)).union(proposal.present.exclude(w.present))
     val editable = changed.forall(t => Set(Wait, Stopped).contains(w.phase.get(t)))
     val owned = changed.forall(t => authority(w, t) == proposal.owner) and
@@ -3457,6 +3458,7 @@ module workflow {
     changedTasks(before.versions[0].plan, after.versions[0].plan).union(
       before.versions[0].refs.exclude(after.versions[0].refs)
         .union(after.versions[0].refs.exclude(before.versions[0].refs)).map(r => r.from))
+      .union(before.present.exclude(after.present))
   // Recovery history is observational only, including in whole-state preservation audits.
   pure def withoutRecoveryWitness(w: WorkflowState): WorkflowState = w.with("recoveredDefects", Set())
   // Transition audits read effects, independently of the named rules that permit them.
