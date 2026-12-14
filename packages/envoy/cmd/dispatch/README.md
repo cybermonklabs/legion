@@ -8079,8 +8079,11 @@ The issuer serves `/.well-known/openid-configuration` and its advertised key set
 The minter serves `POST /v1/tokens`.
 `{"subject":"system:serviceaccount:example:stopper"}` returns `{"token","expires_at"}`, a projected-token stand-in for that subject, with Dispatch's audience and one hour of life.
 For negative controls, that subject body also accepts `issuer`, `audience`, `iat` and `exp`; the times are Unix seconds.
-With the local issuer, the minter signs these chosen claims with the same fixture key, without exporting it, so a driver can test wrong issuers, audiences and expired tokens through the real verifier.
-Omitting the controls preserves the default audience and one-hour lifetime.
+With an external issuer, the minter forwards these claims to that persistent `cmd/dev-oidc-issuer` process's real `POST /_dev/mint` route.
+The local issuer signs them with its fixture key.
+Neither path exports the signing key, so a driver can test wrong issuers, audiences and expired tokens through the real verifier.
+Omitted controls preserve the issuer, Dispatch audience, current issue time and one-hour lifetime.
+An explicit zero `iat` or `exp` remains zero.
 Signing controls cannot accompany `person`.
 `{"person":"harness-writer@example.com"}` returns a real Dispatch personal bearer for that seeded person.
 Only seeded people may be minted.
@@ -8152,7 +8155,9 @@ Use inherited listening sockets held by the driver when an endpoint must keep it
 
 For process-proof restarts, keep the external issuer process alive across service restarts.
 Its signing key is in memory alone: keeping a directory or restarting that issuer on the same address does not preserve signing trust.
-The minter sends `{"subject":"…","audience":"dispatch"}` to `POST /_dev/mint`, reads the returned JWT's expiry and retains the one-hour token lifetime.
+For an ordinary subject request, the minter sends `{"subject":"…","audience":"dispatch"}` to `POST /_dev/mint`.
+It also forwards any chosen `issuer`, `audience`, `iat` and `exp`, including explicit zero times.
+It reads the returned JWT's signed expiry for `expires_at`.
 The issuer's mint control accepts loopback callers only, so the harness and issuer run on the same host.
 The issuer's `--token <audience>=<account>=<file>` options keep service token files renewed at four fifths of their one-hour lifetime.
 The run must renew any supplied token file not managed that way.
@@ -8239,13 +8244,21 @@ The bucket dependency controls are mounted only in process-proof mode:
 | `POST /harness/bucket/{writes\|deletes}/fail` | The same JSON selector; fails matching dependency calls without replacing any authorization or state answer. |
 | `POST /harness/bucket/{writes\|deletes}/wait` | No body. Waits until an armed hold or failure observes an actual matching dependency invocation, not until a bucket state holds. |
 | `POST /harness/bucket/{writes\|deletes}/release` | No body. Idempotently clears the fault and lets held real dependency calls proceed. |
-| `POST /harness/bucket/projects/{key}` | Writes the exact canonical `privatebucket.Project` JSON bytes to the existing bucket through the actual NATS connection, bypassing only the hold/fail wrappers; permits a driver to present a stale generation without changing Dispatch state. |
+| `POST /harness/bucket/projects/{key}` | Writes the exact canonical `privatebucket.Project` JSON bytes to the existing bucket through the direct NATS connection, bypassing only the hold/fail proxy; permits a driver to present a stale generation without changing Dispatch state. |
 
 The first four answer `200 {"operation":"writes|deletes","control":"hold|fail|wait|release"}`, with the selected operation and control.
 Arming an already armed operation is `409`; malformed selector JSON is `400`.
 `wait` returns `409` when no fault is armed, it was released before observation, or its request context ends.
 Always release a hold in cleanup.
 These controls supply no state, completeness, count, fence or grant decision.
+
+Bucket writes use a separate authenticated connection through the test-only NATS proxy.
+The proxy targets the configured NATS URL and uses the same service-token settings as the direct outbox and raw-generation client.
+These controls require a plaintext, single-server NATS fixture.
+The constructor refuses TLS, WebSocket and connections that advertise alternate server URLs, which could bypass the proxy on reconnect.
+A held publication reaches the real server only after release.
+A failed publication carries a mismatched expected-stream precondition, so the real server refuses it without storing the mutation.
+The proxy fabricates no acknowledgement and changes no grant.
 
 The direct write body must be canonical JSON with sorted unique lists, a matching project key and a UTC microsecond timestamp, with no trailing newline or whitespace:
 

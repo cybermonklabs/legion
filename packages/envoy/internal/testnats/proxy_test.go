@@ -3,9 +3,12 @@
 package testnats
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -193,6 +196,200 @@ func TestAWithheldRequestReachesTheServerOnlyOnceReleasedWhileALaterPublishCross
 	}
 	if got := testwait.Receive(t, "the released request's answer", answered); got.err != nil || string(got.msg.Data) != "answered" {
 		t.Fatalf("the released request ended with %v, %v; want its answer", got.msg, got.err)
+	}
+}
+
+func TestPublicationControlsReadOnlyCompleteFramedHeaders(t *testing.T) {
+	t.Parallel()
+	wire := []byte("PUB private.DATA inbox 21\r\nKV-Operation: DEL\r\n\x00x\r\n" +
+		"HPUB private.DELETE reply 42 45\r\nNATS/1.0\r\nKV-Operation: DEL\r\nX-Bin: \x00\xff\r\n\r\n\x00\r\n\r\n" +
+		"PING\r\n")
+	for _, width := range []int{1, 7, len(wire)} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			proxy := &Proxy{}
+			var seen []Publication
+			control := proxy.ControlPublications("private.", func(publication Publication) PublicationControl {
+				publication.Headers = bytes.Clone(publication.Headers)
+				publication.Data = bytes.Clone(publication.Data)
+				seen = append(seen, publication)
+				return PublicationControl{}
+			})
+			defer control.Release()
+			queue := &relayQueue{chunks: make(chan proxyChunk, 32)}
+			parser := &clientOperations{}
+			var forwarded []byte
+			for start := 0; start < len(wire); start += width {
+				out := parser.split(wire[start:min(start+width, len(wire))], []*Withheld{control}, queue, time.Time{})
+				for len(queue.chunks) > 0 {
+					forwarded = append(forwarded, (<-queue.chunks).data...)
+				}
+				forwarded = append(forwarded, out...)
+			}
+			if !bytes.Equal(forwarded, wire) {
+				t.Fatalf("forwarded %q, want %q", forwarded, wire)
+			}
+			if len(seen) != 2 {
+				t.Fatalf("controlled publications = %v, want both complete publications", seen)
+			}
+			if seen[0].Subject != "private.DATA" || seen[0].Reply != "inbox" || len(seen[0].Headers) != 0 ||
+				!bytes.Equal(seen[0].Data, []byte("KV-Operation: DEL\r\n\x00x")) || seen[0].Header("KV-Operation") != "" {
+				t.Fatalf("PUB boundaries = %+v", seen[0])
+			}
+			if seen[1].Subject != "private.DELETE" || seen[1].Reply != "reply" ||
+				!bytes.Equal(seen[1].Headers, []byte("NATS/1.0\r\nKV-Operation: DEL\r\nX-Bin: \x00\xff\r\n\r\n")) ||
+				!bytes.Equal(seen[1].Data, []byte("\x00\r\n")) || seen[1].Header("KV-Operation") != "DEL" {
+				t.Fatalf("HPUB boundaries = %+v", seen[1])
+			}
+		})
+	}
+}
+
+func TestPublicationControlsHoldOneKeyWhileLaterOperationsCross(t *testing.T) {
+	t.Parallel()
+	uri := URL(t)
+	proxy := StartProxy(t, uri)
+	client := Connect(t, proxy.URL())
+	t.Cleanup(client.Close)
+	direct := Connect(t, uri)
+	t.Cleanup(direct.Close)
+	received := make(chan *natsgo.Msg, 4)
+	if _, err := direct.ChanSubscribe("proxy.control.>", received); err != nil {
+		t.Fatal(err)
+	}
+	if err := direct.FlushWithContext(Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	control := proxy.ControlPublications("proxy.control.", func(publication Publication) PublicationControl {
+		return PublicationControl{Hold: publication.Subject == "proxy.control.held" && publication.Header("KV-Operation") != "DEL"}
+	})
+	defer control.Release()
+	held := &natsgo.Msg{Subject: "proxy.control.held", Header: natsgo.Header{"X-Bin": {"\x00\xff"}}, Data: []byte("KV-Operation: DEL\r\n\x00")}
+	if err := client.PublishMsg(held); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the selected complete publication", control.Held())
+	if err := client.PublishMsg(&natsgo.Msg{Subject: "proxy.control.held", Header: natsgo.Header{"KV-Operation": {"DEL"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Publish("proxy.control.other", []byte("later")); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.FlushWithContext(Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	if got := testwait.Receive(t, "the actual delete header passing the hold", received); got.Header.Get("KV-Operation") != "DEL" {
+		t.Fatalf("first publication = %v, want the delete", got)
+	}
+	if got := testwait.Receive(t, "the other key passing the hold", received); got.Subject != "proxy.control.other" {
+		t.Fatalf("second publication = %v, want the other key", got)
+	}
+	control.Release()
+	if got := testwait.Receive(t, "the released binary publication", received); got.Subject != held.Subject ||
+		!bytes.Equal(got.Data, held.Data) || got.Header.Get("X-Bin") != "\x00\xff" {
+		t.Fatalf("released publication = %v, want %v", got, held)
+	}
+}
+
+func TestPublicationControlsObtainRealStreamRejectionWithoutMutation(t *testing.T) {
+	t.Parallel()
+	uri := URL(t)
+	direct := Connect(t, uri)
+	t.Cleanup(direct.Close)
+	received := make(chan *natsgo.Msg, 4)
+	if _, err := direct.ChanSubscribe("proxy.reject.>", received); err != nil {
+		t.Fatal(err)
+	}
+	if err := direct.FlushWithContext(Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	js, err := direct.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.AddStream(&natsgo.StreamConfig{Name: "PROXY_CONTROL", Subjects: []string{"proxy.reject.>"}, Storage: natsgo.MemoryStorage, AllowRollup: true}); err != nil {
+		t.Fatal(err)
+	}
+	proxy := StartProxy(t, uri)
+	client := Connect(t, proxy.URL())
+	t.Cleanup(client.Close)
+	proxiedJS, err := client.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	control := proxy.ControlPublications("proxy.reject.", func(Publication) PublicationControl {
+		return PublicationControl{ExpectedStream: "NOT_PROXY_CONTROL"}
+	})
+	for _, headers := range []natsgo.Header{
+		nil,
+		{natsgo.ExpectedStreamHdr: {"PROXY_CONTROL"}, "KV-Operation": {"PURGE"}, natsgo.MsgRollup: {natsgo.MsgRollupSubject}, natsgo.ExpectedLastSubjSeqHdr: {"0"}, "X-Bin": {"\x00\xff"}},
+	} {
+		msg := &natsgo.Msg{Subject: "proxy.reject.DATA", Header: headers, Data: []byte("binary\x00\r\npayload")}
+		_, err := proxiedJS.PublishMsg(msg, natsgo.Context(Context(t)))
+		if !errors.Is(err, &natsgo.APIError{ErrorCode: 10060}) {
+			t.Fatalf("actual server rejection = %v, want stream precondition error 10060", err)
+		}
+		state, err := js.StreamInfo("PROXY_CONTROL")
+		if err != nil || state.State.Msgs != 0 || state.State.LastSeq != 0 {
+			t.Fatalf("rejected publication changed the real stream: %v, %v", state, err)
+		}
+		got := testwait.Receive(t, "the actual rejected publication on its original subject", received)
+		if got.Subject != msg.Subject || got.Reply == "" || !bytes.Equal(got.Data, msg.Data) || got.Header.Get(natsgo.ExpectedStreamHdr) != "NOT_PROXY_CONTROL" {
+			t.Fatalf("the proxy changed the rejected request's subject, reply, payload or precondition: %v", got)
+		}
+		for name, values := range headers {
+			if name != natsgo.ExpectedStreamHdr && !slices.Equal(got.Header.Values(name), values) {
+				t.Fatalf("the proxy changed header %q: %q, want %q", name, got.Header.Values(name), values)
+			}
+		}
+	}
+	control.Release()
+	if _, err := proxiedJS.Publish("proxy.reject.DATA", []byte("released"), natsgo.Context(Context(t))); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := js.GetLastMsg("PROXY_CONTROL", "proxy.reject.DATA"); err != nil || string(got.Data) != "released" {
+		t.Fatalf("released publication = %v, %v", got, err)
+	}
+}
+
+func TestPublicationControlsDiscardHeldWorkAcrossReconnectAndShutdown(t *testing.T) {
+	t.Parallel()
+	uri := URL(t)
+	proxy := StartProxy(t, uri)
+	client, down, up := proxiedClient(t, proxy)
+	direct := Connect(t, uri)
+	t.Cleanup(direct.Close)
+	received := make(chan *natsgo.Msg, 4)
+	if _, err := direct.ChanSubscribe("proxy.discard", received); err != nil {
+		t.Fatal(err)
+	}
+	if err := direct.FlushWithContext(Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	hold := func() *Withheld {
+		t.Helper()
+		control := proxy.ControlPublications("proxy.discard", func(Publication) PublicationControl {
+			return PublicationControl{Hold: true}
+		})
+		if err := client.Publish("proxy.discard", []byte("held")); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Receive(t, "the held publication before disconnect", control.Held())
+		return control
+	}
+	first := hold()
+	proxy.Cut()
+	testwait.Receive(t, "the held connection to disconnect", down)
+	proxy.Restore()
+	testwait.Receive(t, "the client to reconnect through the proxy", up)
+	first.Release()
+	second := hold()
+	proxy.Close()
+	second.Release()
+	if err := direct.Publish("proxy.discard", []byte("marker")); err != nil {
+		t.Fatal(err)
+	}
+	if got := testwait.Receive(t, "the marker after shutdown", received); string(got.Data) != "marker" {
+		t.Fatalf("shutdown forwarded held socket work: %q", got.Data)
 	}
 }
 

@@ -37,6 +37,16 @@ const accessBucketLockSQL = `select pg_advisory_xact_lock(hashtext('dispatch-env
 // so it opens and creates the bucket, and the hub refuses each key it puts.
 func startAccessBucketHub(t *testing.T) (writer, putDenied *bus.Client) {
 	t.Helper()
+	hub := startAccessBucketHubFixture(t)
+	return hub.connect(t, "writer"), hub.connect(t, "putdenied")
+}
+
+type accessBucketHubFixture struct {
+	uri string
+}
+
+func startAccessBucketHubFixture(t *testing.T) accessBucketHubFixture {
+	t.Helper()
 	_, uri := testnats.StartConfig(t, fmt.Sprintf(`max_payload: %d
 jetstream {}
 authorization {
@@ -46,21 +56,28 @@ authorization {
   ]
 }
 `, accessBucketHubMaxPayload, privatebucket.Bucket), []string{"-js"}, false)
-	connect := func(user string) *bus.Client {
-		t.Helper()
-		target, err := url.Parse(uri)
-		if err != nil {
-			t.Fatalf("parse the hub URL %q: %v", uri, err)
-		}
-		target.User = url.UserPassword(user, user)
-		client, err := bus.Connect([]string{target.String()}, bus.WithName("dispatch-access-bucket-"+user), bus.WithEnvironment(testnats.SeedOnly("")))
-		if err != nil {
-			t.Fatalf("connect %s: %v", user, err)
-		}
-		testcleanup.Add(t, client.Close)
-		return client
+	return accessBucketHubFixture{uri: uri}
+}
+
+func (hub accessBucketHubFixture) connection(t testing.TB, user string) (string, []bus.ConnectOption) {
+	t.Helper()
+	target, err := url.Parse(hub.uri)
+	if err != nil {
+		t.Fatalf("parse the hub URL %q: %v", hub.uri, err)
 	}
-	return connect("writer"), connect("putdenied")
+	target.User = url.UserPassword(user, user)
+	return target.String(), []bus.ConnectOption{bus.WithName("dispatch-access-bucket-" + user), bus.WithEnvironment(testnats.SeedOnly(""))}
+}
+
+func (hub accessBucketHubFixture) connect(t testing.TB, user string) *bus.Client {
+	t.Helper()
+	target, options := hub.connection(t, user)
+	client, err := bus.Connect([]string{target}, options...)
+	if err != nil {
+		t.Fatalf("connect %s: %v", user, err)
+	}
+	testcleanup.Add(t, client.Close)
+	return client
 }
 
 // settlingPool is the system pool of the rows' bucket, on which the settle of each access write,

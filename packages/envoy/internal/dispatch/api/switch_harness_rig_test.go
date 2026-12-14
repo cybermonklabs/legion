@@ -387,11 +387,39 @@ func (rig *switchHarnessRig) renewServiceToken(path, subject, audience string) {
 	}()
 }
 
+type switchHarnessServiceTokenRequest struct {
+	Subject   string  `json:"subject"`
+	Issuer    *string `json:"issuer,omitempty"`
+	Audience  *string `json:"audience,omitempty"`
+	IssuedAt  *int64  `json:"iat,omitempty"`
+	ExpiresAt *int64  `json:"exp,omitempty"`
+}
+
 func (rig *switchHarnessRig) mintServiceToken(ctx context.Context, subject, audience string) (string, time.Time, error) {
-	if rig.issuer != nil {
-		return rig.issuer.mint(subject, audience)
+	return rig.mintServiceTokenWith(ctx, switchHarnessServiceTokenRequest{Subject: subject, Audience: &audience})
+}
+
+func (rig *switchHarnessRig) mintServiceTokenWith(ctx context.Context, input switchHarnessServiceTokenRequest) (string, time.Time, error) {
+	audience := serviceTokenAudience
+	if input.Audience != nil {
+		audience = *input.Audience
 	}
-	payload, err := json.Marshal(map[string]string{"subject": subject, "audience": audience})
+	if rig.issuer != nil {
+		now := time.Now().UTC().Truncate(time.Second)
+		issuer, issued, expires := rig.issuer.url, now, now.Add(time.Hour)
+		if input.Issuer != nil {
+			issuer = *input.Issuer
+		}
+		if input.IssuedAt != nil {
+			issued = time.Unix(*input.IssuedAt, 0).UTC()
+		}
+		if input.ExpiresAt != nil {
+			expires = time.Unix(*input.ExpiresAt, 0).UTC()
+		}
+		return rig.issuer.mintWith(input.Subject, issuer, audience, issued, expires)
+	}
+	input.Audience = &audience
+	payload, err := json.Marshal(input)
 	if err != nil {
 		return "", time.Time{}, err
 	}
@@ -583,8 +611,8 @@ func newSwitchHarnessRig(t *testing.T, ports switchHarnessPorts) *switchHarnessR
 	bucketBus := privatebucket.NewClient(rig.bus)
 	var bucketControls *switchHarnessBucketControls
 	if options.ProcessProof {
-		wrapped, controls := newSwitchHarnessBusClient(ctx, rig.bus)
-		bucketBus, bucketControls = privatebucket.NewClient(wrapped), controls
+		controlled, controls := newSwitchHarnessBusClient(t, ctx, rig.bus, rig.NATSURL, busOptions...)
+		bucketBus, bucketControls = privatebucket.NewClient(controlled), controls
 	}
 	privateBucket := access.NewBucket(func(context.Context) (access.BusClient, error) { return bucketBus, nil }, 1, rig.Database.Pool)
 	var conversation agentstream.Source
@@ -779,13 +807,8 @@ func (rig *switchHarnessRig) mint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input struct {
-		Subject string `json:"subject"`
-		Person  string `json:"person"`
-		// The test-only signing controls, each defaulting to what a projected token carries.
-		Issuer    *string `json:"issuer"`
-		Audience  *string `json:"audience"`
-		IssuedAt  *int64  `json:"iat"`
-		ExpiresAt *int64  `json:"exp"`
+		switchHarnessServiceTokenRequest
+		Person string `json:"person"`
 	}
 	if err := decodeJSON(r, &input); err != nil {
 		rig.API.writeHandlerError(w, r, err)
@@ -809,27 +832,7 @@ func (rig *switchHarnessRig) mint(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, 200, map[string]any{"token": token, "expires_at": nil})
 		return
 	}
-	now := time.Now().UTC().Truncate(time.Second)
-	issuer, audience, issued, expires := rig.issuer.url, serviceTokenAudience, now, now.Add(time.Hour)
-	if input.Issuer != nil {
-		issuer = *input.Issuer
-	}
-	if input.Audience != nil {
-		audience = *input.Audience
-	}
-	if input.IssuedAt != nil {
-		issued = time.Unix(*input.IssuedAt, 0).UTC()
-	}
-	if input.ExpiresAt != nil {
-		expires = time.Unix(*input.ExpiresAt, 0).UTC()
-	}
-	var token string
-	var err error
-	if signing {
-		token, expires, err = rig.issuer.mintWith(input.Subject, issuer, audience, issued, expires)
-	} else {
-		token, expires, err = rig.mintServiceToken(r.Context(), input.Subject, serviceTokenAudience)
-	}
+	token, expires, err := rig.mintServiceTokenWith(r.Context(), input.switchHarnessServiceTokenRequest)
 	if err != nil {
 		http.Error(w, "cannot sign disposable service token", 500)
 		return

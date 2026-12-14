@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/url"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -133,7 +134,7 @@ func StartProxy(t testing.TB, target string, options ...ProxyOption) *Proxy {
 		option(p)
 	}
 	go p.serve()
-	t.Cleanup(p.close)
+	t.Cleanup(p.Close)
 	return p
 }
 
@@ -249,6 +250,44 @@ func (p *Proxy) Withhold(subject, contains string) *Withheld {
 	return w
 }
 
+type Publication struct {
+	Subject string
+	Reply   string
+	Headers []byte
+	Data    []byte
+}
+
+func (p Publication) Header(name string) string {
+	for remaining := p.Headers; len(remaining) > 0; {
+		line, rest, ok := bytes.Cut(remaining, []byte("\r\n"))
+		if !ok || len(line) == 0 {
+			break
+		}
+		remaining = rest
+		key, value, found := bytes.Cut(line, []byte(":"))
+		if found && bytes.EqualFold(key, []byte(name)) {
+			return string(bytes.TrimSpace(value))
+		}
+	}
+	return ""
+}
+
+type PublicationControl struct {
+	Hold           bool
+	ExpectedStream string
+}
+
+// ControlPublications judges complete publications on a plaintext connection.
+// The callback must not block or mutate its borrowed header and payload slices.
+// ExpectedStream changes only that precondition; the real server answers it.
+func (p *Proxy) ControlPublications(prefix string, decide func(Publication) PublicationControl) *Withheld {
+	w := &Withheld{proxy: p, prefix: prefix, decide: decide, held: make(chan struct{})}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.withholds = append(slices.Clip(p.withholds), w)
+	return w
+}
+
 // stopWithholding takes w out of the Withholds in force.
 func (p *Proxy) stopWithholding(w *Withheld) {
 	p.mu.Lock()
@@ -264,6 +303,8 @@ type Withheld struct {
 	proxy    *Proxy
 	subject  string
 	contains []byte
+	prefix   string
+	decide   func(Publication) PublicationControl
 	// held is closed at the first publish held back.
 	held chan struct{}
 
@@ -320,6 +361,52 @@ func (w *Withheld) hold(queue *relayQueue, op []byte) bool {
 	}
 	w.ops = append(w.ops, withheldOp{queue: queue, data: op})
 	return true
+}
+
+func (w *Withheld) selects(subject []byte) bool {
+	if w.decide != nil {
+		return bytes.HasPrefix(subject, []byte(w.prefix))
+	}
+	return w.subject == string(subject)
+}
+
+func (p Publication) expectingStream(stream string) []byte {
+	headers := make([]byte, 0, len(p.Headers)+len(stream)+32)
+	if len(p.Headers) == 0 {
+		headers = append(headers, "NATS/1.0\r\n"...)
+	} else {
+		for remaining := p.Headers; len(remaining) > 0; {
+			line, rest, ok := bytes.Cut(remaining, []byte("\r\n"))
+			if !ok || len(line) == 0 {
+				break
+			}
+			remaining = rest
+			key, _, found := bytes.Cut(line, []byte(":"))
+			if found && bytes.EqualFold(key, []byte("Nats-Expected-Stream")) {
+				continue
+			}
+			headers = append(headers, line...)
+			headers = append(headers, "\r\n"...)
+		}
+	}
+	headers = append(headers, "Nats-Expected-Stream: "...)
+	headers = append(headers, stream...)
+	headers = append(headers, "\r\n\r\n"...)
+	out := make([]byte, 0, len(p.Subject)+len(p.Reply)+len(headers)+len(p.Data)+40)
+	out = append(out, "HPUB "...)
+	out = append(out, p.Subject...)
+	out = append(out, ' ')
+	if p.Reply != "" {
+		out = append(out, p.Reply...)
+		out = append(out, ' ')
+	}
+	out = strconv.AppendInt(out, int64(len(headers)), 10)
+	out = append(out, ' ')
+	out = strconv.AppendInt(out, int64(len(headers)+len(p.Data)), 10)
+	out = append(out, "\r\n"...)
+	out = append(out, headers...)
+	out = append(out, p.Data...)
+	return append(out, "\r\n"...)
 }
 
 // Traffic is what the proxy has read of the NATS operations it relays, read from each connection's
@@ -714,6 +801,8 @@ type clientOperations struct {
 	// is kept; subject is where its subject lies in it and body where its headers and payload start.
 	message []byte
 	subject [2]int
+	reply   [2]int
+	headers int
 	body    int
 	// broken says the stream cannot be read as NATS protocol.
 	broken bool
@@ -822,7 +911,7 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 	}
 	s.sub, s.notSub = s.sub[:0], false
 	if !s.skip {
-		subject, reply, size, err := messageLine(s.line)
+		subject, reply, size, headers, err := messageLine(s.line)
 		if err != nil {
 			s.broken = true
 			if kept {
@@ -836,9 +925,10 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 		}
 		switch {
 		case !kept:
-		case slices.ContainsFunc(withholds, func(w *Withheld) bool { return w.subject == string(s.line[subject[0]:subject[1]]) }):
+		case slices.ContainsFunc(withholds, func(w *Withheld) bool { return w.selects(s.line[subject[0]:subject[1]]) }):
 			s.message = append(make([]byte, 0, len(s.line)+min(s.payload, proxyReadBuffer)), s.line...)
 			s.subject, s.body = subject, len(s.line)
+			s.reply, s.headers = reply, headers
 		default:
 			out = append(out, s.line...)
 		}
@@ -853,7 +943,30 @@ func (s *clientOperations) withhold(withholds []*Withheld, queue *relayQueue) bo
 	subject := s.message[s.subject[0]:s.subject[1]]
 	body := s.message[s.body : len(s.message)-len("\r\n")]
 	for _, w := range withholds {
-		if w.subject == string(subject) && bytes.Contains(body, w.contains) && w.hold(queue, s.message) {
+		if !w.selects(subject) {
+			continue
+		}
+		if w.decide != nil {
+			publication := Publication{
+				Subject: string(subject),
+				Reply:   string(s.message[s.reply[0]:s.reply[1]]),
+				Headers: body[:s.headers],
+				Data:    body[s.headers:],
+			}
+			w.mu.Lock()
+			var decision PublicationControl
+			if !w.released {
+				decision = w.decide(publication)
+			}
+			w.mu.Unlock()
+			if decision.ExpectedStream != "" {
+				s.message = publication.expectingStream(decision.ExpectedStream)
+				return false
+			}
+			if decision.Hold && w.hold(queue, s.message) {
+				return true
+			}
+		} else if bytes.Contains(body, w.contains) && w.hold(queue, s.message) {
 			return true
 		}
 	}
@@ -901,12 +1014,12 @@ func mayBeOperation(line []byte, name string) bool {
 // read it otherwise. The line's first field names its operation, in any case, as the server reads
 // an operation. It returns where the line's subject lies in it, where its reply subject lies (the
 // field after the subject of a PUB line of four fields or of an HPUB line of five), zero for a
-// line that names none, and how many bytes its message holds before the message's CRLF, an HPUB's
-// headers and payload together, or an error, which quotes line, that says why the line is not of
-// a form the server accepts: PUB <subject> [reply-to] <#bytes> or HPUB <subject> [reply-to]
+// line that names none, the total message bytes before its CRLF, and the actual header bytes
+// (zero for PUB), or an error quoting a line outside the accepted forms:
+// PUB <subject> [reply-to] <#bytes> or HPUB <subject> [reply-to]
 // <#header bytes> <#total bytes>, each size a messageSize and an HPUB's header bytes no more than
 // its total. A limit of the connection, such as its largest payload, is the server's to judge.
-func messageLine(line []byte) (subject, reply [2]int, size int, err error) {
+func messageLine(line []byte) (subject, reply [2]int, size, headers int, err error) {
 	end := len(line)
 	if end > 0 && line[end-1] == '\n' {
 		end--
@@ -940,34 +1053,35 @@ func messageLine(line []byte) (subject, reply [2]int, size int, err error) {
 	switch {
 	case hpub:
 		if count != 4 && count != 5 {
-			return subject, reply, 0, fmt.Errorf("an HPUB line has %d arguments: %q", count-1, line)
+			return subject, reply, 0, 0, fmt.Errorf("an HPUB line has %d arguments: %q", count-1, line)
 		}
 	case isOperation(operation, "PUB"):
 		if count != 3 && count != 4 {
-			return subject, reply, 0, fmt.Errorf("a PUB line has %d arguments: %q", count-1, line)
+			return subject, reply, 0, 0, fmt.Errorf("a PUB line has %d arguments: %q", count-1, line)
 		}
 	default:
-		return subject, reply, 0, fmt.Errorf("a client's message line names neither PUB nor HPUB: %q", line)
+		return subject, reply, 0, 0, fmt.Errorf("a client's message line names neither PUB nor HPUB: %q", line)
 	}
 	last := fields[count-1]
 	size, ok := messageSize(line[last[0]:last[1]])
 	if !ok {
-		return subject, reply, 0, fmt.Errorf("a message line's size is not a count of bytes: %q", line)
+		return subject, reply, 0, 0, fmt.Errorf("a message line's size is not a count of bytes: %q", line)
 	}
 	if hpub {
 		field := fields[count-2]
-		headers, valid := messageSize(line[field[0]:field[1]])
+		var valid bool
+		headers, valid = messageSize(line[field[0]:field[1]])
 		if !valid {
-			return subject, reply, 0, fmt.Errorf("an HPUB line's header size is not a count of bytes: %q", line)
+			return subject, reply, 0, 0, fmt.Errorf("an HPUB line's header size is not a count of bytes: %q", line)
 		}
 		if headers > size {
-			return subject, reply, 0, fmt.Errorf("an HPUB line's %d header bytes are more than its %d bytes in all: %q", headers, size, line)
+			return subject, reply, 0, 0, fmt.Errorf("an HPUB line's %d header bytes are more than its %d bytes in all: %q", headers, size, line)
 		}
 	}
 	if hpub && count == 5 || !hpub && count == 4 {
 		reply = fields[2]
 	}
-	return fields[1], reply, size, nil
+	return fields[1], reply, size, headers, nil
 }
 
 // isOperation reports whether field, a control line's first field, is the operation name, in
@@ -1063,16 +1177,24 @@ func (p *Proxy) gatedReaders() map[string]bool {
 	return maps.Clone(p.atGate)
 }
 
-// close stops listening, closes every relayed connection and releases every copy a freeze holds.
-func (p *Proxy) close() {
+// Close discards relayed socket work before any held publications can be released.
+func (p *Proxy) Close() {
 	p.closing.Do(func() {
 		p.stop()
 		_ = p.listener.Close()
 		p.mu.Lock()
-		defer p.mu.Unlock()
+		withholds := p.withholds
+		p.withholds = nil
 		for conn := range p.conns {
 			_ = conn.Close()
 		}
 		clear(p.conns)
+		p.mu.Unlock()
+		for _, w := range withholds {
+			w.mu.Lock()
+			w.released = true
+			w.ops = nil
+			w.mu.Unlock()
+		}
 	})
 }

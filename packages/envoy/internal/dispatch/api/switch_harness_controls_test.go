@@ -5,11 +5,13 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -23,11 +25,11 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/privatebucket"
 )
-
-var errSwitchHarnessBucketFault = errors.New("switch harness: private bucket dependency fault")
 
 type switchHarnessBucketFault struct {
 	key     string
@@ -35,23 +37,45 @@ type switchHarnessBucketFault struct {
 	reached chan struct{}
 	release chan struct{}
 	once    sync.Once
+	wire    *testnats.Withheld
 }
 
-// A control acts only before a real bucket mutation. It neither supplies a bucket
-// read nor changes any authorization answer. An empty key selects every key.
 type switchHarnessBucketControl struct {
-	ctx   context.Context
-	mu    sync.Mutex
-	fault *switchHarnessBucketFault
+	ctx      context.Context
+	proxy    *testnats.Proxy
+	deleting bool
+	mu       sync.Mutex
+	fault    *switchHarnessBucketFault
 }
 
 func (c *switchHarnessBucketControl) arm(key string, fail bool) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if err := c.ctx.Err(); err != nil {
+		return err
+	}
 	if c.fault != nil {
 		return errors.New("release the existing bucket fault before arming another")
 	}
-	c.fault = &switchHarnessBucketFault{key: key, fail: fail, reached: make(chan struct{}), release: make(chan struct{})}
+	fault := &switchHarnessBucketFault{key: key, fail: fail, reached: make(chan struct{}), release: make(chan struct{})}
+	c.fault = fault
+	prefix := "$KV." + privatebucket.Bucket + "."
+	fault.wire = c.proxy.ControlPublications(prefix, func(publication testnats.Publication) testnats.PublicationControl {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.fault != fault || fault.key != "" && publication.Subject != prefix+fault.key {
+			return testnats.PublicationControl{}
+		}
+		operation := publication.Header("KV-Operation")
+		if deleting := operation == "DEL" || operation == "PURGE"; deleting != c.deleting {
+			return testnats.PublicationControl{}
+		}
+		fault.once.Do(func() { close(fault.reached) })
+		if fault.fail {
+			return testnats.PublicationControl{ExpectedStream: "switch_harness_rejected_private_bucket"}
+		}
+		return testnats.PublicationControl{Hold: true}
+	})
 	return nil
 }
 
@@ -60,15 +84,20 @@ func (c *switchHarnessBucketControl) Fail(key string) error { return c.arm(key, 
 
 func (c *switchHarnessBucketControl) Release() {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.fault != nil {
-		close(c.fault.release)
+	fault := c.fault
+	if fault != nil {
+		close(fault.release)
 		c.fault = nil
+	}
+	c.mu.Unlock()
+	if fault != nil {
+		if c.ctx.Err() != nil {
+			c.proxy.Close()
+		}
+		fault.wire.Release()
 	}
 }
 
-// Wait acknowledges an actual call reaching the armed mutation, not a stored
-// value, revision, membership count or switch decision.
 func (c *switchHarnessBucketControl) Wait(ctx context.Context) error {
 	c.mu.Lock()
 	fault := c.fault
@@ -91,134 +120,55 @@ func (c *switchHarnessBucketControl) Wait(ctx context.Context) error {
 	}
 }
 
-func (c *switchHarnessBucketControl) before(key string) error {
-	c.mu.Lock()
-	fault := c.fault
-	c.mu.Unlock()
-	if fault == nil || fault.key != "" && fault.key != key {
-		return nil
-	}
-	fault.once.Do(func() { close(fault.reached) })
-	if fault.fail {
-		return errSwitchHarnessBucketFault
-	}
-	select {
-	case <-fault.release:
-		return nil
-	case <-c.ctx.Done():
-		return c.ctx.Err()
-	}
-}
-
 type switchHarnessBucketControls struct {
 	Writes     *switchHarnessBucketControl
 	Deletes    *switchHarnessBucketControl
 	connection func() *nats.Conn
 }
 
-type switchHarnessBusClient struct {
-	*bus.Client
-	controls *switchHarnessBucketControls
-	mu       sync.Mutex
-	js       *switchHarnessJetStream
-}
-
-// The wrapper retains the client's actual NATS connection, including for raw
-// stale-generation writes. Only the private bucket's mutation methods are wrapped.
-func newSwitchHarnessBusClient(ctx context.Context, real *bus.Client) (*switchHarnessBusClient, *switchHarnessBucketControls) {
-	controls := &switchHarnessBucketControls{
-		Writes:     &switchHarnessBucketControl{ctx: ctx},
-		Deletes:    &switchHarnessBucketControl{ctx: ctx},
-		connection: real.Connection,
+func newSwitchHarnessBusClient(t testing.TB, ctx context.Context, direct *bus.Client, target string, options ...bus.ConnectOption) (*bus.Client, *switchHarnessBucketControls) {
+	t.Helper()
+	uri, err := url.Parse(target)
+	if err != nil || uri.Scheme != "nats" || uri.Host == "" {
+		t.Fatal("bucket fault controls require one plaintext nats:// fixture URL")
 	}
-	return &switchHarnessBusClient{Client: real, controls: controls}, controls
-}
-
-func (c *switchHarnessBusClient) JS() nats.JetStreamContext {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	real := c.Client.JS()
-	if real == nil {
-		return nil
-	}
-	// privatebucket.Client keeps each Connection's identity stable until the bus replaces it.
-	// Preserve the wrapped JetStream context until the actual context changes.
-	if c.js == nil || c.js.JetStreamContext != real {
-		c.js = &switchHarnessJetStream{JetStreamContext: real, controls: c.controls}
-	}
-	return c.js
-}
-
-type switchHarnessJetStream struct {
-	nats.JetStreamContext
-	controls *switchHarnessBucketControls
-}
-
-func (js *switchHarnessJetStream) wrap(bucket string, kv nats.KeyValue, err error) (nats.KeyValue, error) {
-	if err != nil || bucket != privatebucket.Bucket {
-		return kv, err
-	}
-	return &switchHarnessKeyValue{KeyValue: kv, controls: js.controls}, nil
-}
-
-func (js *switchHarnessJetStream) KeyValue(bucket string) (nats.KeyValue, error) {
-	kv, err := js.JetStreamContext.KeyValue(bucket)
-	return js.wrap(bucket, kv, err)
-}
-
-func (js *switchHarnessJetStream) CreateKeyValue(config *nats.KeyValueConfig) (nats.KeyValue, error) {
-	kv, err := js.JetStreamContext.CreateKeyValue(config)
+	requireSwitchHarnessPlaintextHub(t, direct.Connection())
+	proxy := testnats.StartProxy(t, target)
+	client, err := bus.Connect([]string{proxy.URL()}, options...)
 	if err != nil {
-		return kv, err
+		t.Fatalf("connect the controlled private bucket client: %v", err)
 	}
-	return js.wrap(config.Bucket, kv, nil)
+	closeClient := func() {
+		proxy.Close()
+		client.Close()
+	}
+	stop := context.AfterFunc(ctx, closeClient)
+	testcleanup.Add(t, func() {
+		stop()
+		closeClient()
+	})
+	requireSwitchHarnessPlaintextHub(t, client.Connection())
+	controls := &switchHarnessBucketControls{
+		Writes:     &switchHarnessBucketControl{ctx: ctx, proxy: proxy},
+		Deletes:    &switchHarnessBucketControl{ctx: ctx, proxy: proxy, deleting: true},
+		connection: direct.Connection,
+	}
+	return client, controls
 }
 
-type switchHarnessKeyValue struct {
-	nats.KeyValue
-	controls *switchHarnessBucketControls
-}
-
-func (kv *switchHarnessKeyValue) Put(key string, value []byte) (uint64, error) {
-	if err := kv.controls.Writes.before(key); err != nil {
-		return 0, err
+func requireSwitchHarnessPlaintextHub(t testing.TB, conn *nats.Conn) {
+	t.Helper()
+	if conn == nil || !conn.IsConnected() {
+		t.Fatal("bucket fault controls require a connected disposable NATS fixture")
 	}
-	return kv.KeyValue.Put(key, value)
-}
-
-func (kv *switchHarnessKeyValue) PutString(key, value string) (uint64, error) {
-	if err := kv.controls.Writes.before(key); err != nil {
-		return 0, err
+	uri, err := url.Parse(conn.ConnectedUrl())
+	_, tlsErr := conn.TLSConnectionState()
+	if err != nil || uri.Scheme != "nats" || tlsErr == nil || conn.Opts.Secure || conn.Opts.TLSConfig != nil {
+		t.Fatal("bucket fault controls require actual plaintext NATS, not TLS or WebSocket transport")
 	}
-	return kv.KeyValue.PutString(key, value)
-}
-
-func (kv *switchHarnessKeyValue) Create(key string, value []byte) (uint64, error) {
-	if err := kv.controls.Writes.before(key); err != nil {
-		return 0, err
+	if conn.ConnectedClusterName() != "" || len(conn.Servers()) != 1 || len(conn.DiscoveredServers()) != 0 {
+		t.Fatal("bucket fault controls require an unclustered fixture without advertised alternate client URLs")
 	}
-	return kv.KeyValue.Create(key, value)
-}
-
-func (kv *switchHarnessKeyValue) Update(key string, value []byte, revision uint64) (uint64, error) {
-	if err := kv.controls.Writes.before(key); err != nil {
-		return 0, err
-	}
-	return kv.KeyValue.Update(key, value, revision)
-}
-
-func (kv *switchHarnessKeyValue) Delete(key string, options ...nats.DeleteOpt) error {
-	if err := kv.controls.Deletes.before(key); err != nil {
-		return err
-	}
-	return kv.KeyValue.Delete(key, options...)
-}
-
-func (kv *switchHarnessKeyValue) Purge(key string, options ...nats.DeleteOpt) error {
-	if err := kv.controls.Deletes.before(key); err != nil {
-		return err
-	}
-	return kv.KeyValue.Purge(key, options...)
 }
 
 // The rig registers these routes only in process-proof mode. No control sets
@@ -544,8 +494,6 @@ func (p *switchHarnessDatabasePause) endOperation(ctx context.Context, key switc
 
 var (
 	_ access.BusClient      = (*privatebucket.Client)(nil)
-	_ nats.JetStreamContext = (*switchHarnessJetStream)(nil)
-	_ nats.KeyValue         = (*switchHarnessKeyValue)(nil)
 	_ pgx.QueryTracer       = (*switchHarnessDatabasePause)(nil)
 	_ pgx.BatchTracer       = (*switchHarnessDatabasePause)(nil)
 	_ pgxpool.AcquireTracer = (*switchHarnessDatabasePause)(nil)
@@ -556,11 +504,13 @@ func TestSwitchHarnessBucketControlsHoldFailReleaseRealWritesAndDeletes(t *testi
 	t.Parallel()
 	for _, opener := range []string{"Ensure", "Open"} {
 		t.Run(opener, func(t *testing.T) {
-			real, denied := startAccessBucketHub(t)
-			wrapped, controls := newSwitchHarnessBusClient(t.Context(), real)
+			hub := startAccessBucketHubFixture(t)
+			real := hub.connect(t, "writer")
+			target, options := hub.connection(t, "writer")
+			controlled, controls := newSwitchHarnessBusClient(t, t.Context(), real, target, options...)
 			defer controls.Writes.Release()
 			defer controls.Deletes.Release()
-			client := privatebucket.NewClient(wrapped)
+			client := privatebucket.NewClient(controlled)
 			connection := client.Current()
 			if connection != client.Current() {
 				t.Fatal("the privatebucket client changed connection identity without reconnecting")
@@ -688,32 +638,85 @@ func TestSwitchHarnessBucketControlsHoldFailReleaseRealWritesAndDeletes(t *testi
 					}
 				})
 			}
+			t.Run("put_reconciled", func(t *testing.T) {
+				for _, fault := range []string{"hold_release", "fail"} {
+					t.Run(fault, func(t *testing.T) {
+						revision, err := observer.PutString(privatebucket.ReconciledKey, "before marker")
+						if err != nil {
+							t.Fatal(err)
+						}
+						state, err := handle.ReadStreamState(t.Context())
+						if err != nil {
+							t.Fatal(err)
+						}
+						defer controls.Writes.Release()
+						mutate := func() error {
+							return handle.PutReconciled(t.Context(), []byte("after marker"), state.LastSeq)
+						}
+						if fault == "fail" {
+							if err := controls.Writes.Fail(""); err != nil {
+								t.Fatal(err)
+							}
+							if err := mutate(); !errors.Is(err, &nats.APIError{ErrorCode: 10060}) {
+								t.Fatalf("reconciled marker server refusal = %v", err)
+							}
+							if err := controls.Writes.Wait(testwait.Context(t)); err != nil {
+								t.Fatal(err)
+							}
+						} else {
+							if err := controls.Writes.Hold(""); err != nil {
+								t.Fatal(err)
+							}
+							returned := make(chan error, 1)
+							go func() { returned <- mutate() }()
+							requireSwitchHarnessHeldBucketCall(t, controls.Writes, returned, observer, privatebucket.ReconciledKey)
+							read(t, privatebucket.ReconciledKey, []byte("before marker"), revision)
+							controls.Writes.Release()
+							if err := testwait.Receive(t, "the released reconciled marker", returned); err != nil {
+								t.Fatal(err)
+							}
+							read(t, privatebucket.ReconciledKey, []byte("after marker"), 0)
+							return
+						}
+						read(t, privatebucket.ReconciledKey, []byte("before marker"), revision)
+						controls.Writes.Release()
+						if err := mutate(); err != nil {
+							t.Fatal(err)
+						}
+						read(t, privatebucket.ReconciledKey, []byte("after marker"), 0)
+					})
+				}
+			})
 			t.Run("raw_generation_write", func(t *testing.T) {
 				if err := controls.Writes.Fail(""); err != nil {
 					t.Fatal(err)
 				}
 				defer controls.Writes.Release()
-				rawJS, err := wrapped.Connection().JetStream()
-				if err != nil {
-					t.Fatal(err)
+				mux := http.NewServeMux()
+				installSwitchHarnessDependencyControls(mux, controls)
+				wire := []byte(`{"key":"CONTROL","slack_channels":[],"people":[],"private_since":"2026-11-29T14:49:17.123456Z"}`)
+				answer := httptest.NewRecorder()
+				mux.ServeHTTP(answer, httptest.NewRequest(http.MethodPost, "/harness/bucket/projects/CONTROL", bytes.NewReader(wire)))
+				if answer.Code != http.StatusOK {
+					t.Fatalf("raw-generation dependency write = HTTP %d: %s", answer.Code, answer.Body.String())
 				}
-				rawBucket, err := rawJS.KeyValue(privatebucket.Bucket)
-				if err != nil {
-					t.Fatal(err)
+				var result struct {
+					Revision uint64 `json:"revision"`
 				}
-				revision, err := rawBucket.PutString("CONTROL", "raw generation")
-				if err != nil {
-					t.Fatal(err)
+				if err := json.Unmarshal(answer.Body.Bytes(), &result); err != nil || result.Revision == 0 {
+					t.Fatalf("raw-generation write revision = %d, %v", result.Revision, err)
 				}
-				read(t, "CONTROL", []byte("raw generation"), revision)
+				read(t, "CONTROL", wire, result.Revision)
 			})
 			t.Run("permission_refusal", func(t *testing.T) {
 				revision, err := observer.PutString("CONTROL", "before permission refusal")
 				if err != nil {
 					t.Fatal(err)
 				}
-				deniedWrapped, _ := newSwitchHarnessBusClient(t.Context(), denied)
-				deniedBucket, err := privatebucket.NewClient(deniedWrapped).Current().Open(t.Context())
+				denied := hub.connect(t, "putdenied")
+				target, options := hub.connection(t, "putdenied")
+				deniedControlled, _ := newSwitchHarnessBusClient(t, t.Context(), denied, target, options...)
+				deniedBucket, err := privatebucket.NewClient(deniedControlled).Current().Open(t.Context())
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -759,8 +762,10 @@ func switchHarnessBucketObservation(observer nats.KeyValue, key string) string {
 
 func TestSwitchHarnessBucketControlsForwardOnlyTheDriversExactProjectRecord(t *testing.T) {
 	t.Parallel()
-	real, _ := startAccessBucketHub(t)
-	_, controls := newSwitchHarnessBusClient(t.Context(), real)
+	hub := startAccessBucketHubFixture(t)
+	real := hub.connect(t, "writer")
+	target, options := hub.connection(t, "writer")
+	_, controls := newSwitchHarnessBusClient(t, t.Context(), real, target, options...)
 	observer, err := real.JS().CreateKeyValue(privatebucket.KeyValueConfig(1))
 	if err != nil {
 		t.Fatal(err)
@@ -771,7 +776,6 @@ func TestSwitchHarnessBucketControlsForwardOnlyTheDriversExactProjectRecord(t *t
 	defer controls.Writes.Release()
 	mux := http.NewServeMux()
 	installSwitchHarnessDependencyControls(mux, controls)
-	// These are driver-supplied bytes, including the earlier generation's time.
 	wire := []byte(`{"key":"CONTROL","slack_channels":["C0123ABC"],"people":["a@example.com"],"private_since":"2026-11-29T14:49:17.123456Z"}`)
 	request := httptest.NewRequest(http.MethodPost, "/harness/bucket/projects/CONTROL", bytes.NewReader(wire))
 	answer := httptest.NewRecorder()
@@ -802,16 +806,18 @@ func TestSwitchHarnessBucketControlsForwardOnlyTheDriversExactProjectRecord(t *t
 
 func TestSwitchHarnessBucketControlsSurviveRealBucketRecreationAndKeepCASOutcomes(t *testing.T) {
 	t.Parallel()
-	real, _ := startAccessBucketHub(t)
-	wrapped, controls := newSwitchHarnessBusClient(t.Context(), real)
+	hub := startAccessBucketHubFixture(t)
+	real := hub.connect(t, "writer")
+	target, options := hub.connection(t, "writer")
+	controlled, controls := newSwitchHarnessBusClient(t, t.Context(), real, target, options...)
 	defer controls.Writes.Release()
 	defer controls.Deletes.Release()
-	other, err := wrapped.JS().CreateKeyValue(&nats.KeyValueConfig{Bucket: "switch_harness_other", Storage: nats.MemoryStorage})
+	other, err := controlled.JS().CreateKeyValue(&nats.KeyValueConfig{Bucket: "switch_harness_other", Storage: nats.MemoryStorage})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
-		kv, err := wrapped.JS().CreateKeyValue(privatebucket.KeyValueConfig(1))
+		kv, err := controlled.JS().CreateKeyValue(privatebucket.KeyValueConfig(1))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -823,11 +829,10 @@ func TestSwitchHarnessBucketControlsSurviveRealBucketRecreationAndKeepCASOutcome
 			"Create":    func() error { _, err := kv.Create("CONTROL", []byte("refused")); return err },
 			"Update":    func() error { _, err := kv.Update("CONTROL", []byte("refused"), 0); return err },
 		} {
-			if err := write(); !errors.Is(err, errSwitchHarnessBucketFault) {
+			if err := write(); !errors.Is(err, &nats.APIError{ErrorCode: 10060}) {
 				t.Fatalf("armed %s = %v", name, err)
 			}
 		}
-		// A different bucket is not controlled, even with an all-key fault armed.
 		if _, err := other.PutString("CONTROL", "uncontrolled bucket"); err != nil {
 			t.Fatal(err)
 		}
@@ -837,24 +842,24 @@ func TestSwitchHarnessBucketControlsSurviveRealBucketRecreationAndKeepCASOutcome
 			t.Fatal(err)
 		}
 		if _, err := kv.Create("CONTROL", []byte("duplicate")); err == nil {
-			t.Fatal("the wrapper replaced the hub's duplicate-Create refusal")
+			t.Fatal("the controlled client replaced the hub's duplicate-Create refusal")
 		}
 		updated, err := kv.Update("CONTROL", []byte("updated"), revision)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if _, err := kv.Update("CONTROL", []byte("stale CAS"), revision); err == nil {
-			t.Fatal("the wrapper replaced the hub's stale-revision refusal")
+			t.Fatal("the controlled client replaced the hub's stale-revision refusal")
 		}
 		if err := controls.Deletes.Fail("CONTROL"); err != nil {
 			t.Fatal(err)
 		}
-		if err := kv.Purge("CONTROL", nats.LastRevision(updated)); !errors.Is(err, errSwitchHarnessBucketFault) {
+		if err := kv.Purge("CONTROL", nats.LastRevision(updated)); !errors.Is(err, &nats.APIError{ErrorCode: 10060}) {
 			t.Fatalf("armed Purge = %v", err)
 		}
 		controls.Deletes.Release()
 		if err := kv.Delete("CONTROL", nats.LastRevision(revision)); err == nil {
-			t.Fatal("the wrapper lost Delete's real revision fence")
+			t.Fatal("the controlled client lost Delete's real revision fence")
 		}
 		if err := kv.Purge("CONTROL", nats.LastRevision(updated)); err != nil {
 			t.Fatal(err)
@@ -867,36 +872,58 @@ func TestSwitchHarnessBucketControlsSurviveRealBucketRecreationAndKeepCASOutcome
 
 func TestSwitchHarnessBucketControlsCancelHeldCallsWithoutChangingOtherKeys(t *testing.T) {
 	t.Parallel()
-	testwait.Bubble(t, func(t testing.TB) {
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		control := &switchHarnessBucketControl{ctx: ctx}
-		defer control.Release()
-		if err := control.Hold("CONTROL"); err != nil {
-			t.Fatal(err)
-		}
-		if err := control.Fail("OTHER"); err == nil {
-			t.Fatal("an armed hold was silently replaced")
-		}
-		returned := make(chan error, 1)
-		go func() { returned <- control.before("CONTROL") }()
-		synctest.Wait()
-		requireHarnessSchedulingBlocked(t, returned, "a held dependency invocation")
-		if err := control.Wait(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if err := control.before("OTHER"); err != nil {
-			t.Fatalf("a key outside the hold was changed: %v", err)
-		}
-		cancel()
-		if err := testwait.Receive(t, "the lifetime-cancelled dependency invocation", returned); !errors.Is(err, context.Canceled) {
-			t.Fatalf("cancelled dependency invocation = %v", err)
-		}
-		control.Release()
-		if err := control.Wait(context.Background()); err == nil {
-			t.Fatal("an unarmed control reported a dependency invocation")
-		}
-	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	hub := startAccessBucketHubFixture(t)
+	real := hub.connect(t, "writer")
+	target, options := hub.connection(t, "writer")
+	controlled, controls := newSwitchHarnessBusClient(t, ctx, real, target, options...)
+	handle, err := privatebucket.NewClient(controlled).Current().Ensure(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observer, err := real.JS().KeyValue(privatebucket.Bucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revision, err := observer.PutString("CONTROL", "before cancellation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	control := controls.Writes
+	defer control.Release()
+	if err := control.Hold("CONTROL"); err != nil {
+		t.Fatal(err)
+	}
+	if err := control.Fail("OTHER"); err == nil {
+		t.Fatal("an armed hold was silently replaced")
+	}
+	returned := make(chan error, 1)
+	go func() {
+		_, err := handle.Put(t.Context(), "CONTROL", []byte("must not reach the server"))
+		returned <- err
+	}()
+	requireSwitchHarnessHeldBucketCall(t, control, returned, observer, "CONTROL")
+	if _, err := handle.Put(t.Context(), "OTHER", []byte("uncontrolled")); err != nil {
+		t.Fatalf("a key outside the hold was changed: %v", err)
+	}
+	cancel()
+	if err := testwait.Receive(t, "the lifetime-cancelled dependency invocation", returned); !errors.Is(err, nats.ErrConnectionClosed) &&
+		!errors.Is(err, nats.ErrDisconnected) && !errors.Is(err, bus.ErrRequestLostWithConnection) && !errors.Is(err, context.Canceled) {
+		t.Fatalf("the lifetime-cancelled dependency invocation did not end with its lost connection: %v", err)
+	}
+	control.Release()
+	if err := control.Wait(context.Background()); err == nil {
+		t.Fatal("an unarmed control reported a dependency invocation")
+	}
+	entry, err := observer.Get("CONTROL")
+	if err != nil || entry.Revision() != revision || string(entry.Value()) != "before cancellation" {
+		t.Fatalf("lifetime cancellation forwarded held socket work: %v, %v", entry, err)
+	}
+	other, err := observer.Get("OTHER")
+	if err != nil || string(other.Value()) != "uncontrolled" {
+		t.Fatalf("lifetime cancellation changed another key: %v, %v", other, err)
+	}
 }
 
 func TestSwitchHarnessDatabasePauseDrainsAcquisitionsAndLeavesTransactionsAndHTTPUntouched(t *testing.T) {
