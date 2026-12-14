@@ -486,3 +486,50 @@ func TestACheckCIProvesUsesOnlyItsScopedSubjects(t *testing.T) {
 		}
 	}
 }
+
+// TestAFailedDiscoveryLeavesABranchCheckNotKnown reads a check that names a branch none of the
+// issue's stored pull requests is on (pull request 41 is open at headCommit on legion/work) and
+// that holds a pass at a commit no head names. Where the discovery of that commit's pull requests
+// fails, the pull request it missed may be on the check's branch, so the check compares with
+// nothing for read_failed and its pass is not known, never no_pull_request_on_branches.
+func TestAFailedDiscoveryLeavesABranchCheckNotKnown(t *testing.T) {
+	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
+	useTheNextReleasesManifest(t)
+	appKey := fixtureAppPEM(t)
+	const (
+		branchCheck = ":::check{#b1 surface=\"cli\" run=\"go test ./...\" branches=\"" + partRef + "\"}\nThe server records a result against a check.\n:::\n"
+		branchPass  = "b1's pass at a commit no head names"
+	)
+	for _, row := range []struct {
+		name                  string
+		fails                 bool
+		attempts              int
+		nothing, pass, stands string
+	}{
+		{"control: the discovery answers, naming no pull request", false, 1, model.ReasonNoPullRequestOnBranches,
+			model.PassStandsNo + " (" + model.ReasonNoPullRequestOnBranches + ")", model.CommitOtherCommit},
+		{"commit-pulls answers 502 until its retries are spent", true, pageAttempts, model.ReasonReadFailed, notKnownPass, notKnownResult},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			for _, caller := range discoveryCallers {
+				t.Run(caller.who, func(t *testing.T) {
+					rig := newDiscoveryRig(t, appKey, "FDR")
+					rig.upload(t, branchCheck)
+					storeParityHead(t, rig.stack.rig.database, 41, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
+					rig.record(t, branchPass, "b1", "pass", unheadedCommit)
+					if row.fails {
+						rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryBadGateway)
+					}
+					read, asked := rig.read(t, caller, row.name)
+					wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), row.attempts)
+					if nothing := checkOf(t, read, "b1").ComparedNothing; nothing != row.nothing {
+						t.Errorf("b1 compares with nothing for %q, want %q", nothing, row.nothing)
+					}
+					wantComparedWith(t, read, "b1")
+					rig.wantStands(t, read, "b1", branchPass, row.stands)
+					wantPass(t, read, "b1", row.pass)
+				})
+			}
+		})
+	}
+}

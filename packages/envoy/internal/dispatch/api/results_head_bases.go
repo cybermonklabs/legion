@@ -54,6 +54,14 @@ func (c *comparisonReader) attributedHeads(ctx context.Context, issueKey string)
 // Dispatch holds is a fact about the work whatever the App can see today, so a result at one
 // stands at it, and only a result at no head of the list needs the repository read at all
 // (commitStands).
+//
+// Where this read's discovery of a result commit's pull requests failed for the issue, in a
+// repository the check reads (discoveryFailedFor: any, for a check of no scope, and that one, for
+// a check scoped to one), the pull request the discovery missed may be a head of the check, open
+// and so a subject, or a head on its branches, so the comparison is unread for
+// model.ReasonReadFailed: beside the bases where there are any, each keeping its state, and beside
+// the reason where there are none, since a head the discovery missed would have been one. An open
+// part among the heads it did read still makes a whole-issue check not yet due.
 func (c *comparisonReader) headBases(ctx context.Context, check displaymodel.CheckBlock, scope string) comparison {
 	issueKey := check.IssueKey
 	heads, err := c.attributedHeads(ctx, issueKey)
@@ -63,39 +71,50 @@ func (c *comparisonReader) headBases(ctx context.Context, check displaymodel.Che
 		compared.headReadErr = err
 		return compared
 	}
+	unread := ""
+	if c.discoveryFailedFor(issueKey, scope) {
+		unread = model.ReasonReadFailed
+	}
 	if scope != "" {
 		heads = repositoryHeads(heads, scope)
-		if len(heads) == 0 {
-			return noBases(c.nothingReason(ctx, issueKey))
+	}
+	if scope == "" || len(heads) > 0 {
+		if len(check.Branches) == 0 {
+			if parts := c.partBranches[issueKey]; len(parts) != 0 && slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool {
+				return head.Open && parts.Matches(head.Repo, head.HeadRef)
+			}) {
+				return noBases(model.ReasonNotYetDue)
+			}
+		} else {
+			branches := check.BranchScope
+			if scope == "" {
+				// heads is the memo's own (attributedHeads) unless repositoryHeads copied it.
+				heads = slices.Clone(heads)
+			}
+			heads = slices.DeleteFunc(heads, func(head delivery.AttributedHead) bool {
+				return !branches.Matches(head.Repo, head.HeadRef)
+			})
+			if len(heads) == 0 && unread == "" {
+				return noBases(model.ReasonNoPullRequestOnBranches)
+			}
 		}
 	}
-	if len(check.Branches) == 0 {
-		if parts := c.partBranches[issueKey]; len(parts) != 0 && slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool {
-			return head.Open && parts.Matches(head.Repo, head.HeadRef)
-		}) {
-			return noBases(model.ReasonNotYetDue)
-		}
-	} else {
-		branches := check.BranchScope
-		if scope == "" {
-			// heads is the memo's own (attributedHeads) unless repositoryHeads copied it.
-			heads = slices.Clone(heads)
-		}
-		heads = slices.DeleteFunc(heads, func(head delivery.AttributedHead) bool {
-			return !branches.Matches(head.Repo, head.HeadRef)
-		})
-		if len(heads) == 0 {
-			return noBases(model.ReasonNoPullRequestOnBranches)
-		}
+	var issueRepo *string
+	if len(heads) > 0 {
+		issueRepo, _ = c.repositoryOf(ctx, issueKey)
 	}
-	if len(heads) == 0 {
-		return noBases(c.nothingReason(ctx, issueKey))
-	}
-	issueRepo, _ := c.repositoryOf(ctx, issueKey)
 	open := slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool { return head.Open })
 	ordered := open || c.mergedInOrder(ctx, heads)
 	bases, subjects := pullRequestBases(heads, issueRepo, open, ordered)
-	return comparison{bases: bases, subjects: subjects, unordered: !ordered}
+	switch {
+	case len(bases) > 0:
+		return comparison{bases: bases, unread: unread, subjects: subjects, unordered: !ordered}
+	case unread != "":
+		compared := noBases(unread)
+		compared.unread = unread
+		return compared
+	}
+	return noBases(c.nothingReason(ctx, issueKey))
 }
 
 // learnPartBranches parses each check's scope once for this results read and collects, per issue,
