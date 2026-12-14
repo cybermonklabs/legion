@@ -63,10 +63,11 @@ type ArchitectStart struct {
 	// The reader reads it with Carried.
 	GateCarried bool
 	// PhaseFinished says the phase a carried root stands in is over by its own terminating fact
-	// on every open step of it (StepFinished): it stands in merging and the own pull request of
-	// each task at its merge has merged, so the daemon starts no worker of that phase again: the
-	// promotion that opens its tree passes each such step over (admit's startMidPhaseMembers). The
-	// reader reads it for a carried root alone, the one root whose task names that phase's worker.
+	// for every task at its merge (StepFinished's rule, carriedPhaseFinishedBy): it stands in
+	// merging and the own pull request of each such task has merged, so the daemon starts no
+	// worker of that phase again: the promotion that opens its tree passes each such step over
+	// (admit's startMidPhaseMembers). The reader reads it for a carried root alone, the one root
+	// whose task names that phase's worker.
 	PhaseFinished bool
 	// StackedMerge is the pull request whose merge finished a carried root's phase (PhaseFinished)
 	// where that merge went into another issue's branch (record.MergedIntoIssueBranch),
@@ -194,23 +195,29 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 }
 
 // carriedPhaseFinishedBy is the pull request whose merge finished the merging phase root stands
-// in, by StepFinished's rule on each of root's open steps, the steps the promotion would start:
-// nil while any of them is not finished, the first one's own merge where all are. So another task
-// that merges by itself, its pull request merged into another issue's branch, ends nothing of a
-// task whose own pull request is open. A root that stands in no merging, or one with no open step
-// (a root held there), reads phaseFinishedByRun's issue-wide row.
+// in, by StepFinished's rule on each task of root's plan that stands at its merge and has not
+// ended there, a held or stopped one among them, whose step is no open step until its hold is
+// released: nil while any of them is not finished, the first one's own merge where all are. So
+// another task that merges by itself, its pull request merged into another issue's branch, ends
+// nothing of a task whose own pull request is open. A root that stands in no merging is not
+// finished; a run with no plan rows reads phaseFinishedByRun's row, its one task's.
 func carriedPhaseFinishedBy(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, root record.Issue) (*record.PullRequest, error) {
-	steps := OpenStepsOf(root)
-	if root.Phase != phase.Merging || len(steps) == 0 {
-		return phaseFinishedByRun(ctx, store, renames, tx, root.Key, root.Phase)
+	if root.Phase != phase.Merging {
+		return nil, nil
 	}
 	stored, err := store.Plan(ctx, tx, root.Key, root.Generation)
 	if err != nil {
 		return nil, err
 	}
+	if stored == nil {
+		return phaseFinishedByRun(ctx, store, renames, tx, root.Key, root.Phase)
+	}
 	var first *record.PullRequest
-	for _, step := range steps {
-		pr, err := taskPhaseFinishedOn(ctx, store, renames, tx, root, stored, step.Task, step.Phase)
+	for _, task := range stored.Tasks {
+		if task.Place.Kind != record.PlaceMerge || task.State == record.TaskDone || task.State == record.TaskLeft {
+			continue
+		}
+		pr, err := taskPhaseFinishedOn(ctx, store, renames, tx, root, stored, task.Task, phase.Merging)
 		if err != nil || pr == nil {
 			return nil, err
 		}
