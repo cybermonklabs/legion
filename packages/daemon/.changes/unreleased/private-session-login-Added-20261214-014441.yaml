@@ -1,9 +1,11 @@
 kind: Added
 body: >
-  Daemon workers select a private session-login CSI volume after the current store
-  fence confirms, without placing its URL in a Kubernetes Secret. New work waits
-  for fresh project state and current transition proofs; pods with unpushed work
-  retain their login until a safe replacement.
+  Daemon workers use runtime.kubernetes.private_session_dsn_class and
+  runtime.kubernetes.private_session_dsn_file to select a private session-login
+  CSI volume after the current store fence confirms, without placing its URL in
+  a Kubernetes Secret. New work waits for fresh project state and current
+  transition proofs; pods with unpushed work retain their login until a safe
+  replacement.
 time: 2026-12-14T01:44:41.190Z
 custom:
   Issue: pr7481
