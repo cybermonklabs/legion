@@ -13,7 +13,8 @@
     "packages/daemon/internal/core/leanlink/**"
   ],
   "lean": {
-    "modules": ["Cores.Delivery.Codec", "Cores.Delivery.Step", "Cores.Delivery.Link"],
+    "modules": ["Cores.Delivery.Codec", "Cores.Delivery.Step", "Cores.Delivery.Link", "Cores.Delivery.SendProofs",
+      "Cores.Delivery.Witnesses", "Cores.Delivery.Faults.L14", "Cores.Delivery.C5Proofs"],
     "archive": "Cores.Delivery.Link"
   },
   "go": {
@@ -43,6 +44,30 @@
       "name": "Delivery.limits_decode_encode",
       "test": "TestLean_limits_decode_encode",
       "says": "the limits the Go wrote decode in the copy as the same limits"
+    },
+    {
+      "name": "Delivery.send_not_held_by_other_claim",
+      "module": "Cores.Delivery.SendProofs",
+      "test": "TestLean_send_not_held_by_other_claim",
+      "says": "after every step, an agent that may be sent to and holds a ready task has a send under way, whatever another agent's turn or report (L14)"
+    },
+    {
+      "name": "Delivery.Witness.otherBusy_reached",
+      "module": "Cores.Delivery.Witnesses",
+      "test": "TestLean_otherBusy_reached",
+      "says": "a reachable state has the reviewer in a turn with its background job reporting, the worker free"
+    },
+    {
+      "name": "Delivery.Witness.otherBusy_sends",
+      "module": "Cores.Delivery.Witnesses",
+      "test": "TestLean_otherBusy_sends",
+      "says": "in that state, the step that makes the worker's task ready renders it"
+    },
+    {
+      "name": "Delivery.Witness.otherBusy_ready",
+      "module": "Cores.Delivery.Witnesses",
+      "test": "TestLean_otherBusy_ready",
+      "says": "the theorem's hypotheses (free, a ready task) hold in a reachable state"
     }
   ],
   "faults": [
@@ -51,6 +76,16 @@
       "name": "a send held while another claim of the issue is in a turn (L14)",
       "test": "TestStepAgreesWithLean_PlantedFault",
       "says": "the comparison names the first event at which the faulted step and the copy differ, and the unchanged step passes in the same run"
+    },
+    {
+      "id": "l14-adoption-held",
+      "kind": "lean",
+      "module": "Cores.Delivery.Faults.L14",
+      "refutes": "Delivery.send_not_held_by_other_claim",
+      "witness": "Delivery.Faults.L14.refutes",
+      "test": "TestLean_held_send_breaks_send_not_held_by_other_claim",
+      "valid": "Delivery.Faults.L14.valid",
+      "valid_test": "TestLean_unchanged_copy_sends_where_the_fault_holds"
     },
     {
       "kind": "go",

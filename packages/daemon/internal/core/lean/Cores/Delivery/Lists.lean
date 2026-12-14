@@ -55,6 +55,20 @@ theorem mem_insertBy_of_mem {α : Type} (lt : α → α → Bool) (x : α) {z : 
     · simp only [List.mem_cons] at h ⊢
       exact Or.inr h
 
+theorem mem_insertBy_cases {α : Type} (lt : α → α → Bool) (x : α) {z : α} :
+    ∀ xs : List α, z ∈ insertBy lt x xs → z = x ∨ z ∈ xs
+  | [], h => by simpa [insertBy] using h
+  | y :: ys, h => by
+    unfold insertBy at h
+    split at h
+    · simp only [List.mem_cons] at h ⊢
+      rcases h with h | h
+      · exact Or.inr (Or.inl h)
+      · rcases mem_insertBy_cases lt x ys h with h | h
+        · exact Or.inl h
+        · exact Or.inr (Or.inr h)
+    · simpa using h
+
 theorem filter_modifyIdx {α : Type} (p : α → Bool) (f : α → α) :
     ∀ (i : Nat) (xs : List α), (∀ y, xs[i]? = some y → p y = false ∧ p (f y) = false) →
       (modifyIdx i f xs).filter p = xs.filter p
