@@ -145,7 +145,28 @@ func tableCases() []tableCase {
 					[]TableEffect{{ID: 4, Kind: RefuseEnd, Ref: other}}},
 				{mooting(7_000, lower, core.Backlog), Table{Entries: open.Entries, Highest: hi, LastEffect: 4}, nil},
 				{closing(8_000, notice, "told"), Table{Entries: open.Entries, Highest: hi, LastEffect: 5},
-					[]TableEffect{{ID: 5, Kind: RefuseEnd, Ref: notice}}},
+					[]TableEffect{{ID: 5, Kind: "refuse_close", Ref: notice}}},
+			},
+		},
+		{
+			name:    "notice close is refused and its carry ends it without escalation",
+			control: "a notice close that prunes it, or a carry that requires an escalation flag",
+			start:   Table{Entries: []Entry{entryAt(notice)}, Highest: highest(notice), LastEffect: 3},
+			steps: []tableStep{
+				{closing(2_000, notice, "published"),
+					Table{Entries: []Entry{entryAt(notice)}, Highest: highest(notice), LastEffect: 4},
+					[]TableEffect{{ID: 4, Kind: "refuse_close", Ref: notice}}},
+				{TableEvent{Kind: "publish_result", At: 2_500, Ref: notice},
+					Table{Entries: []Entry{entryAt(notice)}, Highest: highest(notice), LastEffect: 4}, nil},
+				{NoticeCarriedEvent(3_000, notice), Table{Highest: highest(notice), LastEffect: 4}, nil},
+			},
+		},
+		{
+			name:    "notice can end by withdrawal",
+			control: "a notice withdrawal that is refused or ignored",
+			start:   Table{Entries: []Entry{entryAt(notice)}, Highest: highest(notice), LastEffect: 3},
+			steps: []tableStep{
+				{mooting(2_000, notice, core.RunEnd), Table{Highest: highest(notice), LastEffect: 3}, nil},
 			},
 		},
 		{

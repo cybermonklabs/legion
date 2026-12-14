@@ -24,12 +24,11 @@
 //     core that opened the entry, applies the Close or Moot that core answers, and then gives the
 //     table an owner check; an owner check of an entry whose work point came tells its owner, once.
 //     So a wait that its core ends at its work point, such as a declared wait's wake, tells no one.
-//   - An entry ends, and leaves the table, only by a Close of its ID (its work outcome), a Moot of its
-//     ID whose By is a withdrawing event, or a NoticeCarried of its ID once a notice of it went. When
-//     the last entry of the open outage item ends, the item ends. A Close, or a withdrawing Moot, of an
-//     ID with no entry is late, and changes nothing, when its episode is at or below its Highest;
-//     above it, the table never opened the episode, and the step answers RefuseEnd. A Moot whose By
-//     names no withdrawing event changes nothing, and the step answers RefuseMoot.
+//   - A notice obligation ("notice") ends only when carried or withdrawn; Close is refused.
+//     Other entries end by Close, a withdrawing Moot, or a NoticeCarried after a notice was sent.
+//     When the last entry of an outage ends, the item ends. A Close of an unheld non-notice ID,
+//     or a withdrawing Moot of any unheld ID, is late at or below its Highest and refused above it.
+//     A Moot whose By names no withdrawing event is refused.
 //   - A restart changes nothing: no field lives only in memory.
 //
 // No event moves an entry's deadline or a point, and no event lowers a Highest, so an episode that
@@ -96,6 +95,9 @@ type ID struct {
 	Subject string
 	Episode int64
 }
+
+// NoticeKind names obligations that end only on a carried notice or withdrawal.
+const NoticeKind = "notice"
 
 // withdrawing says whether a Moot's By is one of the shared leaf's withdrawals.
 func withdrawing(by core.Withdrawal) bool {
@@ -226,6 +228,8 @@ const (
 	RefuseEnd TableEffectKind = "refuse_end"
 	// RefuseMoot answers a Moot of Ref whose By names no withdrawing event; it changes nothing.
 	RefuseMoot TableEffectKind = "refuse_moot"
+	// RefuseClose rejects a generic Close for a notice obligation.
+	RefuseClose TableEffectKind = "refuse_close"
 )
 
 type TableEffect struct {
@@ -245,7 +249,12 @@ func StepTable(l Limits, t Table, e TableEvent) (Table, []TableEffect) {
 	case TableOpen:
 		st.open(l, e.At, e.Open)
 	case TableClose:
-		st.end(ID{Kind: e.Close.Kind, Subject: e.Close.Subject, Episode: e.Close.Episode})
+		id := ID{Kind: e.Close.Kind, Subject: e.Close.Subject, Episode: e.Close.Episode}
+		if id.Kind == NoticeKind {
+			st.emit(TableEffect{Kind: RefuseClose, Ref: id})
+		} else {
+			st.end(id)
+		}
 	case TableMoot:
 		id := ID{Kind: e.Moot.Kind, Subject: e.Moot.Subject, Episode: e.Moot.Episode}
 		if withdrawing(e.Moot.By) {
@@ -254,7 +263,7 @@ func StepTable(l Limits, t Table, e TableEvent) (Table, []TableEffect) {
 			st.emit(TableEffect{Kind: RefuseMoot, Ref: id})
 		}
 	case TableNoticeCarried:
-		if i := st.find(e.Ref); i >= 0 && (st.t.Entries[i].OwnerTold || st.t.Entries[i].ControllerTold) {
+		if i := st.find(e.Ref); i >= 0 && (e.Ref.Kind == NoticeKind || st.t.Entries[i].OwnerTold || st.t.Entries[i].ControllerTold) {
 			st.prune(e.Ref)
 		}
 	case TablePoint:
