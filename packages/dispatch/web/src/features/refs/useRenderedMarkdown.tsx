@@ -640,6 +640,12 @@ export function useRenderedMarkdown(
   const preserving = buildInSlices !== undefined;
   const onRenderedRef = useRef(onRendered);
   onRenderedRef.current = onRendered;
+  // A body joins or leaves an Inbox open's scope without painting again: its identifier and tags
+  // reach it only through renewal, never through the painted HTML.
+  const inboxOpenTimingRef = useRef(inboxOpenTiming);
+  inboxOpenTimingRef.current = inboxOpenTiming;
+  const onCompletedPaintRef = useRef(onCompletedPaint);
+  onCompletedPaintRef.current = onCompletedPaint;
   const Card = useContext(TextAskCard);
   const host = useReferenceHost();
   const [referenceAnchors, setReferenceAnchors] = useState<readonly ReferenceAnchor[]>(NO_ANCHORS);
@@ -771,9 +777,15 @@ export function useRenderedMarkdown(
         return pending;
       };
       const notifyRendered = (): void => {
-        if ((inboxOpenTiming !== undefined || onCompletedPaint !== undefined) && !owed()) {
+        if (!owed()) {
+          // Kept for a body that joins an open's scope after it painted, which renews this paint.
           completedRender.current = render;
-          setCompletedPaint((version) => version + 1);
+          if (
+            inboxOpenTimingRef.current !== undefined ||
+            onCompletedPaintRef.current !== undefined
+          ) {
+            setCompletedPaint((version) => version + 1);
+          }
         }
         if (replacesPending) {
           for (const listener of [...latePaintListeners]) {
@@ -819,7 +831,7 @@ export function useRenderedMarkdown(
             stopDiagrams();
           };
         };
-        if (inboxOpenTiming === undefined || owed()) bindDrawing();
+        if (inboxOpenTimingRef.current === undefined || owed()) bindDrawing();
         else afterCompletion.current = bindDrawing;
         notifyRendered();
       };
@@ -971,9 +983,7 @@ export function useRenderedMarkdown(
     buildInSlices,
     decorate,
     host,
-    inboxOpenTiming,
     markdown,
-    onCompletedPaint,
     paint,
     paintInSlices,
     rawHtml,
@@ -1006,7 +1016,7 @@ export function useRenderedMarkdown(
     if (
       element === null ||
       isPending ||
-      completedPaint === 0 ||
+      completedRender.current === 0 ||
       completedRender.current !== renders.current
     )
       return;
@@ -1069,21 +1079,22 @@ export function useRenderedMarkdown(
             preserving ? `ref-${portalKey(host)}` : key
           )
       ),
-      ...portals.pictures.map(({ anchor, caption, key, route }) =>
-        createPortal(
+      ...portals.pictures.map(({ anchor, caption, key, route }) => {
+        const portal = preserving ? `picture-${portalKey(anchor)}` : key;
+        return createPortal(
           <DispatchPicture
             caption={caption}
-            elementTiming={
-              completionIdentifier === undefined ? undefined : `${completionIdentifier}:${key}`
+            inboxOpenTiming={
+              inboxOpenTiming === undefined ? undefined : `${inboxOpenTiming}:${portal}`
             }
             onContentChange={inboxOpenTiming === undefined ? undefined : renewText}
             route={route}
             variant={pictures}
           />,
           anchor,
-          preserving ? `picture-${portalKey(anchor)}` : key
-        )
-      ),
+          portal
+        );
+      }),
       ...(Card === undefined
         ? []
         : askHosts.map((host) => (

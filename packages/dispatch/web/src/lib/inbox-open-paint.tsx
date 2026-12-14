@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 
 import { type InboxOpenRecovery, visible } from "./browser-timing-draws";
 import { INBOX_OPEN_BODY_ATTRIBUTE, inboxOpenElementTiming } from "./timing-contract";
@@ -16,16 +17,22 @@ export const InboxOpenInlinePaintContext = createContext<((bodyId: string) => vo
 );
 const InboxOpenPaintContext = createContext<string | undefined>(undefined);
 
-/** Scope only the selected result, using its underlying thread or ask ID rather than its row ID. */
+/** Scope only the selected result, using its underlying thread or ask ID rather than its row ID.
+ *  A scope with no thread leaves the enclosing one in place, so a surface can keep one scope
+ *  element around each result whether or not it is selected, and a change of selection re-renders
+ *  the result rather than mounting it again. */
 export function InboxOpenPaintScope({
   children,
   threadId,
 }: {
   children: ReactNode;
-  threadId: string;
+  threadId: string | undefined;
 }): ReactNode {
+  const enclosing = useContext(InboxOpenPaintContext);
   return (
-    <InboxOpenPaintContext.Provider value={threadId}>{children}</InboxOpenPaintContext.Provider>
+    <InboxOpenPaintContext.Provider value={threadId ?? enclosing}>
+      {children}
+    </InboxOpenPaintContext.Provider>
   );
 }
 
@@ -33,6 +40,57 @@ export function useInboxOpenElementTiming(): string | undefined {
   const threadId = useContext(InboxOpenPaintContext);
   const bodyId = useId();
   return threadId === undefined ? undefined : inboxOpenElementTiming(threadId, bodyId);
+}
+
+/** What a React-owned holder of a body's words or picture draws its element with. `ref` registers
+ *  the holder with the body around it, so a renewal of that body reaches it, and each renewal
+ *  while an open waits moves `key` once, so the element mounts afresh carrying `tag`. A holder has
+ *  neither before its first such renewal: while no open waits it draws as it would outside the
+ *  Inbox. A tag serves only the identifier it was renewed under: a change of identifier, such as
+ *  a result leaving the selection and coming back, removes it and remounts nothing, and the
+ *  holder carries no tag again until it renews. `renew` asks for a renewal where the holder's own
+ *  content completed. */
+export interface InboxOpenHolder {
+  readonly key: string | undefined;
+  readonly ref: (element: HTMLElement | null) => (() => void) | undefined;
+  readonly renew: () => void;
+  readonly tag: string | undefined;
+}
+
+export function useInboxOpenHolder(identifier: string | undefined): InboxOpenHolder {
+  const [renewal, setRenewal] = useState({ count: 0, live: false });
+  const [holder] = useState<ReactHolder>(() => ({
+    renew: () => setRenewal(({ count }) => ({ count: count + 1, live: true })),
+    wait: undefined,
+  }));
+  const [renewedFor, setRenewedFor] = useState(identifier);
+  if (renewedFor !== identifier) {
+    setRenewedFor(identifier);
+    if (renewal.live) setRenewal({ count: renewal.count, live: false });
+  }
+  const tag = renewal.live && identifier !== undefined ? identifier : undefined;
+  const tagged = tag !== undefined;
+  const ref = useCallback(
+    (element: HTMLElement | null) => {
+      if (element === null || identifier === undefined) return;
+      if (tagged) keepTagged(element);
+      const body = element.closest(`[${INBOX_OPEN_BODY_ATTRIBUTE}]`);
+      if (body === null) return;
+      const held = bodyHolders.get(body) ?? new Set<ReactHolder>();
+      bodyHolders.set(body, held);
+      held.add(holder);
+      return () => {
+        held.delete(holder);
+      };
+    },
+    [holder, identifier, tagged]
+  );
+  const renew = useCallback(() => {
+    if (identifier === undefined || claims === 0) return;
+    holder.wait = waits;
+    holder.renew();
+  }, [holder, identifier]);
+  return { key: renewal.count > 0 ? String(renewal.count) : undefined, ref, renew, tag };
 }
 
 /** The existing flex item owns inline text's layout; only its text subtree is renewed. */
@@ -48,37 +106,37 @@ export function InboxOpenInlinePaintOwner({
   parts: number;
 }): ReactNode {
   const identifier = useInboxOpenElementTiming();
+  const { key, ref, renew, tag } = useInboxOpenHolder(identifier);
   const generation = `${identifier}:${contentKey}`;
-  const [ready, setReady] = useState<string>();
-  const completed = useRef({ generation, bodies: new Set<string>() });
+  const completed = useRef<{
+    readonly generation: string;
+    readonly bodies: Set<string>;
+    wait: number | undefined;
+  }>({ bodies: new Set(), generation, wait: undefined });
   if (completed.current.generation !== generation) {
-    completed.current = { generation, bodies: new Set<string>() };
+    completed.current = { bodies: new Set(), generation, wait: undefined };
   }
   const complete = useCallback(
     (bodyId: string) => {
-      if (completed.current.generation !== generation) return;
-      completed.current.bodies.add(bodyId);
-      // Like a body's renewal, the fresh tagged text serves only an open that waits for its paint.
-      if (completed.current.bodies.size >= parts && claims > 0) setReady(generation);
+      const current = completed.current;
+      if (current.generation !== generation) return;
+      current.bodies.add(bodyId);
+      // Like a body's renewal, completed text takes a fresh tag only for an open waiting for its
+      // paint, and once in that wait.
+      if (current.bodies.size < parts || claims === 0 || current.wait === waits) return;
+      current.wait = waits;
+      renew();
     },
-    [generation, parts]
+    [generation, parts, renew]
   );
   const text = (
-    <span
-      className={className}
-      key={identifier === undefined ? undefined : `${identifier}:${ready === generation}`}
-      ref={ready === generation ? keepTagged : undefined}
-      {...{
-        elementtiming: identifier !== undefined && ready === generation ? identifier : undefined,
-      }}
-    >
+    <span className={className} key={key} ref={ref} {...{ elementtiming: tag }}>
       {children}
     </span>
   );
-  return identifier === undefined ? (
-    text
-  ) : (
-    <InboxOpenInlinePaintContext.Provider value={complete}>
+  // The provider stands whether or not the owner is scoped, so a change of scope remounts no text.
+  return (
+    <InboxOpenInlinePaintContext.Provider value={identifier === undefined ? undefined : complete}>
       {text}
     </InboxOpenInlinePaintContext.Provider>
   );
@@ -145,14 +203,26 @@ let claims = 0;
 /** Each wait, from the first claim to the last release, counts once: a later wait's rescan renews
  *  the holder an earlier wait chose, whose tag that wait's end removed. */
 let waits = 0;
-/** The elements renewal and inline owners tagged while an open waited. A tag lives only while an
- *  open waits, so a later redraw of the body moves and rewrites no timed element. */
+/** The elements renewal and React-owned holders tagged while an open waited. A tag lives only
+ *  while an open waits, so a later redraw of the body moves and rewrites no timed element. */
 const tagged = new Set<HTMLElement>();
 
-/** An inline owner's tagged text joins the tags the last release removes; text that mounts after
- *  that release, from a completion an open claimed, loses its tag before it paints. */
-function keepTagged(element: HTMLElement | null): void {
-  if (element === null) return;
+/** A React-owned holder: its renewal remounts its element, which renewal cannot move. */
+interface ReactHolder {
+  readonly renew: () => void;
+  /** The wait in which the holder last renewed: a rescan renews it once per wait. */
+  wait: number | undefined;
+}
+
+/** The React-owned holders under each body, by the nearest body around them. A body's holders
+ *  renew where it has no renewal of its own, or where its renewal finds nothing usable. */
+const bodyHolders = new WeakMap<Element, Set<ReactHolder>>();
+/** The holders the next batch renews once its nodes have moved. */
+const queuedHolders = new Set<ReactHolder>();
+
+/** A React-owned holder's tagged element joins the tags the last release removes; one that
+ *  mounts after that release, from a renewal an open claimed, loses its tag before it paints. */
+function keepTagged(element: HTMLElement): void {
   if (claims > 0) tagged.add(element);
   else element.removeAttribute("elementtiming");
 }
@@ -174,6 +244,9 @@ export function claimInboxOpenRenewal(): () => void {
     tagged.clear();
   };
 }
+
+/** The wrappers renewal made around words that sit in no text block. */
+const wrappers = new WeakSet<Element>();
 
 /** A root's renewal follows the root through detachment, without keeping an unmounted body alive. */
 const latest = new WeakMap<Element, InboxOpenRenewal>();
@@ -203,17 +276,31 @@ function recoveryOf(renewal: InboxOpenRenewal): Recovery {
   return recovery;
 }
 
+function scheduleBatch(): QueuedRenewal[] {
+  if (batch === undefined) {
+    batch = [];
+    queueMicrotask(renewBatch);
+  }
+  return batch;
+}
+
 function queueRenewal(renewal: InboxOpenRenewal, reason: RenewalReason): void {
   const recovery = recoveryOf(renewal);
   if (recovery.queued !== undefined && REASON_RANK[recovery.queued] >= REASON_RANK[reason]) return;
   recovery.queued = reason;
-  const queued = { reason, renewal };
-  if (batch !== undefined) {
-    batch.push(queued);
-    return;
+  scheduleBatch().push({ reason, renewal });
+}
+
+/** Queues the holders of a body with no renewal of its own, each once per wait, while an open
+ *  waits: a later wait's rescan renews a holder an earlier wait renewed and untagged. */
+function queueHolders(root: Element): void {
+  const held = bodyHolders.get(root);
+  if (held === undefined || claims === 0 || !root.isConnected) return;
+  for (const holder of held) {
+    if (holder.wait === waits) continue;
+    queuedHolders.add(holder);
+    scheduleBatch();
   }
-  batch = [queued];
-  queueMicrotask(renewBatch);
 }
 
 /** Renew the body at the end of this task, with every other body that completed in it. A visibility
@@ -229,12 +316,14 @@ export function renewInboxOpenContent(renewal: InboxOpenRenewal): void {
 function eachRenewal(body: Element, found: (root: Element, renewal: InboxOpenRenewal) => void) {
   for (const root of [body, ...body.querySelectorAll(`[${INBOX_OPEN_BODY_ATTRIBUTE}]`)]) {
     const renewal = latest.get(root);
-    if (renewal !== undefined) found(root, renewal);
+    if (renewal === undefined) queueHolders(root);
+    else found(root, renewal);
   }
 }
 
 /** Renews each of `bodies` at the end of this task, whose readiness changed after completion: a
- *  body whose latest renewal is still current and on the page takes a fresh target. */
+ *  body whose latest renewal is still current and on the page takes a fresh target, and a body
+ *  with no renewal of its own renews its React-owned holders. */
 export function renewInboxOpenBodies(bodies: readonly Element[]): void {
   for (const body of bodies) {
     eachRenewal(body, (root, renewal) => {
@@ -339,6 +428,8 @@ function sameCandidate(left: Candidate | undefined, right: Candidate): boolean {
 function renewBatch(): void {
   const queued = batch ?? [];
   batch = undefined;
+  const remounts = new Set(queuedHolders);
+  queuedHolders.clear();
   const renewals = new Map<InboxOpenRenewal, RenewalReason>();
   for (const { reason, renewal } of queued) {
     recoveryOf(renewal).queued = undefined;
@@ -373,10 +464,20 @@ function renewBatch(): void {
     recovery.wait = waits;
     if (target === null) {
       if (reason === "complete") renewal.done(undefined);
+      // What the body shows may be React's alone, as a picture-only body's picture is.
+      for (const holder of bodyHolders.get(renewal.root) ?? []) remounts.add(holder);
       continue;
     }
     renewal.done(renew(renewal, target));
   }
+  if (claims === 0 || remounts.size === 0) return;
+  // Remounted now, the holders paint in the same frame as the nodes this batch moved.
+  flushSync(() => {
+    for (const holder of remounts) {
+      holder.wait = waits;
+      holder.renew();
+    }
+  });
 }
 
 const TEXT_BLOCKS = "p, li, pre, h1, h2, h3, h4, h5, h6, td, th";
@@ -484,22 +585,26 @@ function renew(
     renewed(element, element);
     return element;
   }
+  // A body an earlier renewal wrapped is renewed through that wrapper, never wrapped again.
+  const only = root.childNodes.length === 1 ? root.firstElementChild : null;
+  const holder = target ?? (only instanceof HTMLElement && wrappers.has(only) ? only : undefined);
   const fresh =
-    target === undefined
+    holder === undefined
       ? root.ownerDocument.createElement("div")
-      : (target.cloneNode(false) as HTMLElement);
+      : (holder.cloneNode(false) as HTMLElement);
   fresh.setAttribute("elementtiming", identifier);
   tagged.add(fresh);
-  if (target !== undefined) holders.set(fresh, holders.get(target) ?? target);
+  if (target === undefined) wrappers.add(fresh);
+  else holders.set(fresh, holders.get(target) ?? target);
   renewedAt.set(fresh, performance.now());
-  if (target === undefined) {
+  if (holder === undefined) {
     fresh.append(...root.childNodes);
     root.append(fresh);
   } else {
-    fresh.append(...target.childNodes);
-    target.replaceWith(fresh);
-    tagged.delete(target);
+    fresh.append(...holder.childNodes);
+    holder.replaceWith(fresh);
+    tagged.delete(holder);
   }
-  renewed(target, fresh);
+  renewed(holder, fresh);
   return fresh;
 }

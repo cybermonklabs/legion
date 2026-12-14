@@ -1614,26 +1614,22 @@ export function ProofDocument({
         {askBlockHosts.map((host) => {
           const blockId = String(host.node.attrs.blockId);
           const selected = selectedDecision?.blockId === blockId ? selectedDecision : undefined;
-          const card = (
-            <AskBlockCard
-              ask={blockAsks.find((candidate) => candidate.block_id === blockId)}
-              footer={selected?.footer}
-              host={host}
-              inBody={false}
-              inboxResult={selected?.threadId}
-              key={host.key}
-              onAnswered={blockAnswered}
-              owner={owner.kind === "document" ? owner : undefined}
-              readOnly={blocksReadOnly}
-              rowResolution={isClosed}
-              served={servedAsks.get(blockId)}
-            />
-          );
-          return selected === undefined ? (
-            card
-          ) : (
-            <InboxOpenPaintScope key={host.key} threadId={selected.threadId}>
-              {card}
+          // Every block's card sits under one scope element, so moving the selection from one
+          // block to another re-renders both cards and mounts neither again.
+          return (
+            <InboxOpenPaintScope key={host.key} threadId={selected?.threadId}>
+              <AskBlockCard
+                ask={blockAsks.find((candidate) => candidate.block_id === blockId)}
+                footer={selected?.footer}
+                host={host}
+                inBody={false}
+                inboxResult={selected?.threadId}
+                onAnswered={blockAnswered}
+                owner={owner.kind === "document" ? owner : undefined}
+                readOnly={blocksReadOnly}
+                rowResolution={isClosed}
+                served={servedAsks.get(blockId)}
+              />
             </InboxOpenPaintScope>
           );
         })}

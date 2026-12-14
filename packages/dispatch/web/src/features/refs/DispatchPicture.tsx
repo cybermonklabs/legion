@@ -1,6 +1,7 @@
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { artifactVersionPath } from "../../api/client";
+import { type InboxOpenHolder, useInboxOpenHolder } from "../../lib/inbox-open-paint";
 import { borderDefault } from "../../theme/shell-classes";
 import { isPlainClick, openPictureLightbox } from "./picture-lightbox";
 import { pictureThumbnailClassName, RefLink } from "./RefLink";
@@ -54,16 +55,29 @@ export function collectPictureAnchors(root: HTMLElement): PictureAnchor[] {
  *  the page (a body re-rendered or gone, another page). */
 function BlockPicture({
   caption,
-  elementTiming,
+  holderRef,
   onError,
   src,
+  tag,
 }: {
   caption: string;
-  elementTiming?: string | undefined;
+  holderRef: InboxOpenHolder["ref"];
   onError: () => void;
   src: string;
+  tag: string | undefined;
 }): ReactNode {
   const picture = useRef<HTMLImageElement>(null);
+  const ref = useCallback(
+    (element: HTMLImageElement | null) => {
+      picture.current = element;
+      const release = holderRef(element);
+      return () => {
+        picture.current = null;
+        release?.();
+      };
+    },
+    [holderRef]
+  );
   useEffect(() => {
     const element = picture.current;
     if (element === null) return;
@@ -86,9 +100,9 @@ function BlockPicture({
       className={pictureClassName}
       loading="lazy"
       onError={onError}
-      ref={picture}
+      ref={ref}
       src={src}
-      {...{ elementtiming: elementTiming }}
+      {...{ elementtiming: tag }}
     />
   );
 }
@@ -107,18 +121,21 @@ function BlockPicture({
  */
 export function DispatchPicture({
   caption,
-  elementTiming,
+  inboxOpenTiming,
   onContentChange,
   route,
   variant,
 }: {
   caption: string;
-  elementTiming?: string | undefined;
+  /** The selected Inbox result's identifier for this picture, which keeps no tag of its own:
+   *  the picture takes one where its body's renewal finds nothing else to time. */
+  inboxOpenTiming?: string | undefined;
   /** Image/text transitions need a fresh text target without replacing other pictures. */
   onContentChange?: (() => void) | undefined;
   route: DispatchReferenceRoute;
   variant: "block" | "inline";
 }): ReactNode {
+  const holder = useInboxOpenHolder(inboxOpenTiming);
   const [failedSrc, setFailedSrc] = useState<string>();
   const named = referencedArtifact(route);
   const pinned = named?.version;
@@ -134,7 +151,7 @@ export function DispatchPicture({
         : artifactVersionPath(named.owner, named.slug, pinned);
   const fallback = src === undefined || src === failedSrc;
   const metadataPending =
-    elementTiming !== undefined && pinned === undefined && latest.artifactPending;
+    inboxOpenTiming !== undefined && pinned === undefined && latest.artifactPending;
   const content = metadataPending ? "pending" : fallback ? "text" : "image";
   const drawnContent = useRef(content);
   useLayoutEffect(() => {
@@ -154,21 +171,23 @@ export function DispatchPicture({
       <img
         alt=""
         className={pictureThumbnailClassName}
-        key={elementTiming}
+        key={holder.key}
         loading="lazy"
         onError={() => setFailedSrc(src)}
+        ref={holder.ref}
         src={src}
-        {...{ elementtiming: elementTiming }}
+        {...{ elementtiming: holder.tag }}
       />{" "}
       {caption}
     </>
   ) : (
     <BlockPicture
       caption={caption}
-      elementTiming={elementTiming}
-      key={elementTiming}
+      holderRef={holder.ref}
+      key={holder.key}
       onError={() => setFailedSrc(src)}
       src={src}
+      tag={holder.tag}
     />
   );
 }

@@ -1,5 +1,6 @@
-import { type ReactNode, useEffect } from "react";
+import { type ReactNode, useEffect, useLayoutEffect } from "react";
 
+import { useInboxOpenHolder } from "../../lib/inbox-open-paint";
 import { INBOX_OPEN_BODY_ATTRIBUTE } from "../../lib/timing-contract";
 import { textMutedOnSurface } from "../../theme/shell-classes";
 import { AgentName } from "./AgentName";
@@ -50,6 +51,10 @@ export function DeletedBody({
   onRendered?: () => void;
 }): ReactNode {
   useEffect(() => onRendered?.(), [onRendered]);
+  const holder = useInboxOpenHolder(inboxOpenTiming);
+  const { renew } = holder;
+  // The line is complete once it is drawn: an open waiting then takes it fresh, before its paint.
+  useLayoutEffect(() => renew(), [renew]);
   const actor =
     deleted.by === null
       ? undefined
@@ -77,7 +82,7 @@ export function DeletedBody({
     <span {...attributes}>{line}</span>
   ) : (
     <div {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: "" }}>
-      <div key={inboxOpenTiming} {...attributes} {...{ elementtiming: inboxOpenTiming }}>
+      <div key={holder.key} ref={holder.ref} {...attributes} {...{ elementtiming: holder.tag }}>
         {line}
       </div>
     </div>

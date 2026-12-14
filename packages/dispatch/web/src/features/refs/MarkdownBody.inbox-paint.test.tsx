@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import { act, waitFor, within } from "@testing-library/react";
+import { act, type RenderResult, waitFor, within } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
+import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
@@ -12,6 +13,7 @@ import {
   claimInboxOpenRenewal,
   InboxOpenInlinePaintOwner,
   InboxOpenPaintScope,
+  recoverInboxOpenBodies,
   renewInboxOpenBodies,
 } from "../../lib/inbox-open-paint";
 import { AskChoiceRow } from "../ask-body/AskOptionRow";
@@ -230,7 +232,7 @@ test("a body outside Inbox scope keeps its existing DOM and timing behaviour", a
   }
 });
 
-test("a sliced image-only Inbox body attaches tagged real images only in the final portal commit", () => {
+test("a sliced image-only Inbox body attaches real images only in the final portal commit, and its renewal tags them", async () => {
   const page = window as unknown as HappyDOMWindow;
   const originalURL = location.href;
   page.happyDOM.setURL("https://dispatch.test/");
@@ -248,9 +250,12 @@ test("a sliced image-only Inbox body attaches tagged real images only in the fin
     expect(body).toHaveAttribute("data-markdown-pending");
     expect(body.querySelector("img, [elementtiming]")).toBeNull();
     tasks.stepUntil(() => !body.hasAttribute("data-markdown-pending"));
-    const images = body.querySelectorAll("img");
-    expect(images).toHaveLength(300);
+    expect(body.querySelectorAll("img").length).toBe(300);
     expect(body.textContent).toBe("");
+    // A body with no words to time renews its pictures, at the end of the task it completed in.
+    await taskEnds();
+    const images = body.querySelectorAll("img");
+    expect(images.length).toBe(300);
     for (const image of images) {
       expect(image.getAttribute("elementtiming")).toStartWith("inbox-open:thread-1:");
     }
@@ -592,3 +597,334 @@ for (const preservePaintedNodes of [false, true]) {
     }
   });
 }
+
+/** The next open's wait: the open before it has ended, and a new one claims renewal. */
+function nextWait(): void {
+  releaseRenewal?.();
+  releaseRenewal = claimInboxOpenRenewal();
+}
+
+let layoutChanges = 0;
+/** The rescan a result watch asks for once it has armed and finds `body` shown without a visible
+ *  witness, after a page change it counted, run to the end of its batch. */
+function rescan(body: Element): Promise<void> {
+  layoutChanges++;
+  return act(async () => recoverInboxOpenBodies([{ body }], layoutChanges));
+}
+
+const DELETED = { at: "2026-12-12T00:00:00Z", by: null };
+
+function post(deleted: typeof DELETED | null) {
+  return (
+    <InboxOpenPaintScope threadId="thread-1">
+      <PostBody deleted={deleted} markdown={deleted === null ? "Words before the delete." : ""} />
+    </InboxOpenPaintScope>
+  );
+}
+
+function deletedLine(container: HTMLElement): { body: HTMLElement; line: HTMLElement } {
+  const line = container.querySelector<HTMLElement>("[data-post-deleted]");
+  const body = line?.closest<HTMLElement>("[data-inbox-open-body]");
+  if (line === null || body === null || body === undefined) {
+    throw new Error("The deleted line did not mount in its body.");
+  }
+  return { body, line };
+}
+
+/** How many deleted lines left the page under `root`, until the returned read. */
+function removedLines(root: HTMLElement): () => number {
+  let removed = 0;
+  const count = (records: MutationRecord[]) => {
+    for (const record of records) {
+      for (const node of record.removedNodes) {
+        if (
+          node instanceof Element &&
+          (node.matches("[data-post-deleted]") ||
+            node.querySelector("[data-post-deleted]") !== null)
+        ) {
+          removed++;
+        }
+      }
+    }
+  };
+  const observer = new MutationObserver(count);
+  observer.observe(root, { childList: true, subtree: true });
+  return () => {
+    count(observer.takeRecords());
+    observer.disconnect();
+    return removed;
+  };
+}
+
+test("a deleted line that appears while no open waits carries no tag, and a renewal writes none", async () => {
+  releaseRenewal?.();
+  releaseRenewal = undefined;
+  const view = render(post(null));
+  try {
+    await waitFor(() => expect(view.container.textContent).toBe("Words before the delete."));
+    const timed = timedMutations(view.container);
+    const removed = removedLines(view.container);
+    view.rerender(post(DELETED));
+    const { body, line } = deletedLine(view.container);
+    expect(view.container.querySelector("[elementtiming]")).toBeNull();
+    renewInboxOpenBodies([body]);
+    await rescan(body);
+    expect(deletedLine(view.container).line === line).toBe(true);
+    expect(view.container.querySelector("[elementtiming]")).toBeNull();
+    expect(removed()).toBe(0);
+    expect(timed()).toEqual([]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a deleted line tagged while an open waits is untagged in place by the last release", async () => {
+  const view = render(post(DELETED));
+  try {
+    const { line } = deletedLine(view.container);
+    expect(line.getAttribute("elementtiming")).toStartWith("inbox-open:thread-1:");
+    releaseRenewal?.();
+    releaseRenewal = undefined;
+    expect(line.hasAttribute("elementtiming")).toBe(false);
+    expect(deletedLine(view.container).line === line).toBe(true);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a reopen of a still-mounted deleted line renews it through the rescan, with no stale tag", async () => {
+  const view = render(post(DELETED));
+  try {
+    const { body, line: first } = deletedLine(view.container);
+    nextWait();
+    expect(body.querySelector("[elementtiming]")).toBeNull();
+    await rescan(body);
+    const { body: after, line: fresh } = deletedLine(view.container);
+    expect(after === body).toBe(true);
+    expect(fresh === first).toBe(false);
+    expect(first.isConnected).toBe(false);
+    expect(fresh.getAttribute("elementtiming")).toStartWith("inbox-open:thread-1:");
+    expect(fresh.textContent).toBe(first.textContent);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("repeated waits renew a still-mounted deleted line once each and add no elements", async () => {
+  const view = render(post(DELETED));
+  try {
+    const { body, line } = deletedLine(view.container);
+    const elements = body.querySelectorAll("*").length;
+    let previous = line;
+    for (let wait = 0; wait < 3; wait++) {
+      nextWait();
+      await rescan(body);
+      const fresh = deletedLine(view.container).line;
+      expect(fresh === previous).toBe(false);
+      expect(fresh.hasAttribute("elementtiming")).toBe(true);
+      await rescan(body);
+      expect(deletedLine(view.container).line === fresh).toBe(true);
+      expect(body.querySelectorAll("*").length).toBe(elements);
+      previous = fresh;
+    }
+  } finally {
+    view.unmount();
+  }
+});
+
+function optionRow(label: string) {
+  return (
+    <InboxOpenPaintScope threadId="thread-1">
+      <AskChoiceRow
+        checked={false}
+        multiple={false}
+        name="option"
+        onChange={() => {}}
+        option={{ label }}
+        renderText={markdownText}
+      />
+    </InboxOpenPaintScope>
+  );
+}
+
+/** An open ask's option row, once its text completed while an open waited. */
+async function completedOption(view: RenderResult) {
+  const input = view.getByRole("radio");
+  await waitFor(() =>
+    expect(input.nextElementSibling?.getAttribute("elementtiming")).toStartWith(
+      "inbox-open:thread-1:"
+    )
+  );
+  const row = input.closest<HTMLElement>("[data-inbox-open-body]");
+  if (row === null) throw new Error("The option row is no Inbox body.");
+  return { holder: input.nextElementSibling as HTMLElement, input, row };
+}
+
+test("an option whose words change while no open waits keeps its text holder and writes no tag", async () => {
+  const view = render(optionRow("First choice"));
+  try {
+    const { holder, input } = await completedOption(view);
+    releaseRenewal?.();
+    releaseRenewal = undefined;
+    view.rerender(optionRow("Changed choice"));
+    await waitFor(() => expect(input.nextElementSibling?.textContent).toBe("Changed choice"));
+    await act(async () => {});
+    expect(input.nextElementSibling === holder).toBe(true);
+    expect(view.container.querySelector("[elementtiming]")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a reopen of a still-mounted open ask renews its option's text holder through the rescan", async () => {
+  const view = render(optionRow("First choice"));
+  try {
+    const { holder: first, input, row } = await completedOption(view);
+    nextWait();
+    expect(row.querySelector("[elementtiming]")).toBeNull();
+    await rescan(row);
+    const fresh = input.nextElementSibling;
+    expect(fresh === first).toBe(false);
+    expect(first.isConnected).toBe(false);
+    expect(fresh?.getAttribute("elementtiming")).toStartWith("inbox-open:thread-1:");
+    expect(fresh?.textContent).toBe("First choice");
+    expect(view.getByRole("radio") === input).toBe(true);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("repeated waits renew a still-mounted option's text holder once each and add no elements", async () => {
+  const view = render(optionRow("First choice"));
+  try {
+    const { holder, input, row } = await completedOption(view);
+    const elements = row.querySelectorAll("*").length;
+    let previous: Element | null = holder;
+    for (let wait = 0; wait < 3; wait++) {
+      nextWait();
+      await rescan(row);
+      const fresh = input.nextElementSibling;
+      expect(fresh === previous).toBe(false);
+      expect(fresh?.hasAttribute("elementtiming")).toBe(true);
+      await rescan(row);
+      expect(input.nextElementSibling === fresh).toBe(true);
+      expect(row.querySelectorAll("*").length).toBe(elements);
+      previous = fresh;
+    }
+  } finally {
+    view.unmount();
+  }
+});
+
+/** A result that the Inbox's selection holds or has left, as a decision block of a document is
+ *  drawn whichever decision is selected: one scope element, with no thread while unselected. */
+function selectable(selected: boolean, result: ReactNode) {
+  return (
+    <InboxOpenPaintScope threadId={selected ? "thread-1" : undefined}>{result}</InboxOpenPaintScope>
+  );
+}
+
+const TWO_PARAGRAPHS = "The question opens here.\n\nIts second paragraph.";
+
+test("a body the selection leaves keeps its painted nodes and loses only its open's marker", async () => {
+  const view = render(selectable(true, <MarkdownBody markdown={TWO_PARAGRAPHS} />));
+  try {
+    await taskEnds();
+    const body = bodyOf(view.container);
+    expect(witness(body).textContent).toBe("The question opens here.");
+    const painted = [...body.childNodes];
+    nextWait();
+    view.rerender(selectable(false, <MarkdownBody markdown={TWO_PARAGRAPHS} />));
+    await taskEnds();
+    expect(bodyOf(view.container) === body).toBe(true);
+    expect(body.childNodes.length).toBe(painted.length);
+    expect([...body.childNodes].every((node, index) => node === painted[index])).toBe(true);
+    expect(view.container.querySelector("[data-inbox-open-body], [elementtiming]")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a body the selection comes back to takes one fresh target and paints nothing again", async () => {
+  const view = render(selectable(true, <MarkdownBody markdown={TWO_PARAGRAPHS} />));
+  try {
+    await taskEnds();
+    const body = bodyOf(view.container);
+    const [opening, second] = [...body.querySelectorAll("p")];
+    nextWait();
+    view.rerender(selectable(false, <MarkdownBody markdown={TWO_PARAGRAPHS} />));
+    await taskEnds();
+    nextWait();
+    view.rerender(selectable(true, <MarkdownBody markdown={TWO_PARAGRAPHS} />));
+    await taskEnds();
+    expect(body.hasAttribute("data-inbox-open-body")).toBe(true);
+    await rescan(body);
+    const targets = body.querySelectorAll('[elementtiming^="inbox-open:thread-1:"]');
+    expect(targets.length).toBe(1);
+    expect(targets[0] === opening).toBe(false);
+    expect(targets[0]?.isConnected).toBe(true);
+    expect(targets[0]?.textContent).toBe("The question opens here.");
+    expect(body.querySelectorAll("p")[1] === second).toBe(true);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a body painted before the selection first reaches it takes its completion's renewal then", async () => {
+  const view = render(selectable(false, <MarkdownBody markdown={TWO_PARAGRAPHS} />));
+  try {
+    await waitFor(() => expect(view.container.querySelectorAll("p").length).toBe(2));
+    const [opening, second] = [...view.container.querySelectorAll("p")];
+    expect(view.container.querySelector("[data-inbox-open-body], [elementtiming]")).toBeNull();
+    view.rerender(selectable(true, <MarkdownBody markdown={TWO_PARAGRAPHS} />));
+    await taskEnds();
+    const body = bodyOf(view.container);
+    const targets = body.querySelectorAll('[elementtiming^="inbox-open:thread-1:"]');
+    expect(targets.length).toBe(1);
+    expect(targets[0] === opening).toBe(false);
+    expect(targets[0]?.textContent).toBe("The question opens here.");
+    expect(body.querySelectorAll("p")[1] === second).toBe(true);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an option the selection leaves and comes back to keeps its row, and its holder renews once", async () => {
+  const row = (selected: boolean) =>
+    selectable(
+      selected,
+      <AskChoiceRow
+        checked={false}
+        multiple={false}
+        name="option"
+        onChange={() => {}}
+        option={{ label: "First choice" }}
+        renderText={markdownText}
+      />
+    );
+  const view = render(row(true));
+  try {
+    const { holder, input, row: label } = await completedOption(view);
+    const words = [...holder.childNodes];
+    nextWait();
+    view.rerender(row(false));
+    await taskEnds();
+    expect(input.closest("label") === label).toBe(true);
+    expect(input.nextElementSibling === holder).toBe(true);
+    expect([...holder.childNodes].every((node, index) => node === words[index])).toBe(true);
+    expect(view.container.querySelector("[data-inbox-open-body], [elementtiming]")).toBeNull();
+    nextWait();
+    view.rerender(row(true));
+    await taskEnds();
+    expect(input.nextElementSibling === holder).toBe(true);
+    expect(holder.hasAttribute("elementtiming")).toBe(false);
+    await rescan(label);
+    const fresh = input.nextElementSibling;
+    expect(input.closest("label") === label).toBe(true);
+    expect(fresh === holder).toBe(false);
+    expect(fresh?.getAttribute("elementtiming")).toStartWith("inbox-open:thread-1:");
+    expect(label.querySelectorAll('[elementtiming^="inbox-open:thread-1:"]').length).toBe(1);
+  } finally {
+    view.unmount();
+  }
+});

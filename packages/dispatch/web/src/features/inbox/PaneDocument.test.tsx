@@ -348,9 +348,12 @@ test("a successful document places the already drawn thread without replacing it
   getArtifact.mockImplementation(() => held.promise);
   getComment.mockResolvedValue(THREAD_READ);
   // The pane draws the thread as the Inbox open that selected it, which waits for its paint.
-  const releaseRenewal = claimInboxOpenRenewal();
-  const { runtime, view } = renderPane(issueThread(), drawAnchoredBlock);
+  let releaseRenewal: (() => void) | undefined;
+  let rendered: ReturnType<typeof renderPane> | undefined;
   try {
+    releaseRenewal = claimInboxOpenRenewal();
+    rendered = renderPane(issueThread(), drawAnchoredBlock);
+    const { runtime, view } = rendered;
     // The completed text takes a fresh block once, for Chromium to time its paint: the block the
     // reader sees is that one, and placement must keep it and its thread.
     await waitFor(() =>
@@ -375,8 +378,8 @@ test("a successful document places the already drawn thread without replacing it
       "comment-1"
     );
   } finally {
-    releaseRenewal();
-    view.unmount();
+    releaseRenewal?.();
+    rendered?.view.unmount();
   }
 });
 

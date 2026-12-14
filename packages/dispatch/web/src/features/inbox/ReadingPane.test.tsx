@@ -4331,9 +4331,12 @@ test("a decision's early question is its own open's result, with its painted tex
   const asks = mockAskReads([first, next]);
   getArtifact.mockImplementation(() => new Promise(() => {}));
   // Each decision draws as the Inbox open that selected it, which waits for its paint.
-  const releaseRenewal = claimInboxOpenRenewal();
-  const { rerender, view } = renderPane({ ask: first });
+  let releaseRenewal: (() => void) | undefined;
+  let rendered: ReturnType<typeof renderPane> | undefined;
   try {
+    releaseRenewal = claimInboxOpenRenewal();
+    rendered = renderPane({ ask: first });
+    const { rerender, view } = rendered;
     const witnessOf = async (question: string) =>
       waitFor(() => {
         const early = view.container.querySelector("[data-inbox-pane-early]");
@@ -4353,8 +4356,8 @@ test("a decision's early question is its own open's result, with its painted tex
     expect(firstQuestion.closest(inboxOpenResultSelector(next.id, "ask"))).toBeNull();
     expect(nextQuestion.closest(inboxOpenResultSelector(first.id, "ask"))).toBeNull();
   } finally {
-    releaseRenewal();
-    view.unmount();
+    releaseRenewal?.();
+    rendered?.view.unmount();
     readiness.mockRestore();
     asks.mockRestore();
   }

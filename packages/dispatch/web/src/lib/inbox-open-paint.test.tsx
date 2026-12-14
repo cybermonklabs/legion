@@ -474,3 +474,26 @@ test("only the last claim's release untags the renewal's targets", async () => {
     root.remove();
   }
 });
+
+test("a later wait renews words in no text block through the earlier wrapper, not inside it", async () => {
+  const root = document.createElement("div");
+  root.textContent = "Words in no block.";
+  document.body.append(root);
+  try {
+    const first = await renewed(root);
+    expect(first?.parentElement === root).toBe(true);
+    releaseRenewal?.();
+    releaseRenewal = claimInboxOpenRenewal();
+    renewInboxOpenBodies([root]);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(root.children.length).toBe(1);
+    const fresh = root.firstElementChild;
+    expect(fresh === first).toBe(false);
+    expect(fresh?.children.length).toBe(0);
+    expect(fresh?.getAttribute("elementtiming")).toBe("inbox-open:thread:body");
+    expect(root.textContent).toBe("Words in no block.");
+  } finally {
+    root.remove();
+  }
+});

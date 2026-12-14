@@ -357,9 +357,12 @@ test("Inbox completion keeps the decision card's portal hosts and recorded optio
     </MemoryRouter>
   );
   // The body draws as the selected result of an Inbox open that waits for its paint.
-  const releaseRenewal = claimInboxOpenRenewal();
-  const view = renderWithQueries(draw(markdown));
+  let releaseRenewal: (() => void) | undefined;
+  let unmount: (() => void) | undefined;
   try {
+    releaseRenewal = claimInboxOpenRenewal();
+    const view = renderWithQueries(draw(markdown));
+    unmount = () => view.unmount();
     await waitFor(() =>
       expect(view.container.querySelector("[data-dispatch-ask-footer]")?.textContent).toContain(
         "first"
@@ -379,7 +382,7 @@ test("Inbox completion keeps the decision card's portal hosts and recorded optio
     expect(footer?.textContent).toContain("first");
     expect(footer?.textContent).toContain("second");
   } finally {
-    releaseRenewal();
-    view.unmount();
+    releaseRenewal?.();
+    unmount?.();
   }
 });

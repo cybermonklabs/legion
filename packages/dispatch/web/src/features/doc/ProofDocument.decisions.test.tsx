@@ -660,6 +660,77 @@ test("a pane's decision block hosts its answer form and tells its host which que
   }
 });
 
+// Moving the Inbox's selected decision between two blocks of one document re-renders both
+// blocks' cards: the block left behind loses its open's markers and keeps its nodes.
+test("moving a pane's selected decision from one block to another and back mounts no card again", async () => {
+  const second: Ask = { ...blockAsk, block_id: "b-2", id: "ask-2", question: "Should we wait?" };
+  const queryClient = createQueryClient();
+  queryClient.setQueryData(["asks", "CORE-1"], [blockAsk, second]);
+  issueAskRows = [blockAsk, second].map((ask) => ({ ...ask, last_reply: null }));
+  const getAsk = spyOn(api, "getAsk").mockImplementation(async (id) => ({
+    ask: id === second.id ? second : blockAsk,
+    answers: [],
+    edits: [],
+    claimant: null,
+    followers: [],
+    route: null,
+    route_status: null,
+    route_holder: null,
+    route_status_reason: null,
+    replies: [],
+  }));
+  const { editors, rerender, sync, view } = renderProofDocument({ queryClient, surface: "pane" });
+  const select = (blockId: string, threadId: string) =>
+    act(() => rerender({ selectedDecision: { blockId, footer: undefined, threadId } }));
+
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    const editor = editors[0];
+    if (editor === undefined) throw new Error("editor missing");
+    const nodeViews = editor.viewProps.nodeViews as Record<
+      string,
+      (node: ProseMirrorNode) => { dom: HTMLElement; destroy(): void }
+    >;
+    const construct = nodeViews.ask;
+    if (construct === undefined) throw new Error("the ask node view was not installed");
+    act(() => {
+      editor.root.append(construct(askNode({ blockId: "b-1", urgency: "high" })).dom);
+      editor.root.append(construct(askNode({ blockId: "b-2", urgency: "high" })).dom);
+    });
+    const sections = editor.root.querySelectorAll<HTMLElement>("section[data-dispatch-ask-block]");
+    expect(sections.length).toBe(2);
+    const first = sections[0];
+    select("b-1", blockAsk.id);
+    const card = await within(first).findByRole("article", { name: "Urgency: High" });
+    await within(first).findByRole("radio", { name: "Ship Release it" });
+    const optionRows = () =>
+      [...first.querySelectorAll('input[type="radio"]')].map((radio) => radio.closest("label"));
+    const rows = optionRows();
+    expect(rows.length).toBeGreaterThan(1);
+    expect(first.querySelector("[data-inbox-open-body]") !== null).toBe(true);
+    const kept = () =>
+      within(first).getByRole("article", { name: "Urgency: High" }) === card &&
+      optionRows().length === rows.length &&
+      optionRows().every((row, index) => row !== null && row === rows[index]);
+
+    select("b-2", second.id);
+    expect(kept()).toBe(true);
+    expect(
+      first.querySelector('[data-inbox-open-body], [elementtiming^="inbox-open:"]')
+    ).toBeNull();
+    expect(first.hasAttribute("data-inbox-decision")).toBe(false);
+
+    select("b-1", blockAsk.id);
+    expect(kept()).toBe(true);
+    expect(first.querySelector("[data-inbox-open-body]") !== null).toBe(true);
+    expect(first.getAttribute("data-inbox-decision")).toBe(blockAsk.id);
+  } finally {
+    getAsk.mockRestore();
+    view.unmount();
+  }
+});
+
 // The live text's asks answer a copy's source, its state and its answer, and its markdown holds
 // none of them; a Dispatch of the release before sends no asks and renders them on the copy's
 // opening line instead, which the page reads where the member is absent.
