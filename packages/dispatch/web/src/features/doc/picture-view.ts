@@ -1,11 +1,13 @@
-import { DOMSerializer, type Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
-import { Plugin, PluginKey, TextSelection } from "@milkdown/kit/prose/state";
-import type {
-  EditorView,
-  NodeView,
-  NodeViewConstructor,
-  ViewMutationRecord,
-} from "@milkdown/kit/prose/view";
+import {
+  DOMSerializer,
+  type EditorView,
+  type NodeView,
+  type NodeViewConstructor,
+  type ProseMirrorNode,
+  TextSelection,
+  type ViewMutationRecord,
+} from "@legion/proof-editor";
+import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
 
 import { artifactVersionPath } from "../../api/client";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -15,6 +17,7 @@ import { isPlainClick, openPictureLightbox } from "../refs/picture-lightbox";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,
+  pendingPictureSpec,
   pictureReference,
   referenceHref,
   shortForm,
@@ -198,9 +201,11 @@ const ignoreMutation = (mutation: ViewMutationRecord) => mutation.type !== "sele
  * `fallbackLink`; a version-less source shows that link while no latest version is known, and a
  * source that names something other than an artifact is that link at once. `placeCaretAfter` puts
  * the editor's caret just after the node, which the link calls on a primary-button mousedown (the
- * comment in `fallbackLink` says why). Any other source - a picture on another website, a relative
- * path, a `dispatch://` string the reference grammar refuses - is the schema's own `toDOM`, inside
- * a `data-dispatch-doc-picture-external` wrapper.
+ * comment in `fallbackLink` says why). A picture still uploading (`pendingPictureSpec`) is its
+ * placeholder alone, with no wrapper and no Move controls; once the upload lands its node is a
+ * new one, which this view draws with its controls. Any other source - a picture on another
+ * website, a relative path, a `dispatch://` string the reference grammar refuses - is the
+ * schema's own `toDOM`, inside a `data-dispatch-doc-picture-external` wrapper.
  *
  * Each view is one wrapper `span` for its whole life, whatever it shows, holding two groups in
  * this order: Picture (the drawn picture, its link, or the schema's picture; a swap replaces it
@@ -215,6 +220,15 @@ export function pictureView(
   watchPicture: WatchPicture,
   editor?: PictureEditor
 ): PictureView {
+  const pending = pendingPictureSpec(node.attrs);
+  if (pending !== undefined) {
+    const dom = DOMSerializer.renderSpec(document, pending).dom as HTMLSpanElement;
+    dom.style.backgroundColor = "color-mix(in oklab, currentColor 8%, transparent)";
+    dom.style.borderRadius = "0.25rem";
+    dom.style.padding = "0 0.25rem";
+    return { dom, sync: () => {} };
+  }
+
   const picture = pictureReference(node.attrs);
   const dom = document.createElement("span");
   const alt = typeof node.attrs.alt === "string" ? node.attrs.alt.trim() : "";

@@ -225,7 +225,7 @@ func requireAskAttributesInStep(t *testing.T, markdown, blockID string, ask mode
 	}
 	var block *pmdoc.Node
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); node.Type == "ask" && id == blockID {
+		if node.Type == "ask" && node.ID() == blockID {
 			block = node
 		}
 		return block == nil
@@ -249,7 +249,7 @@ func requireAskAttributesInStep(t *testing.T, markdown, blockID string, ask mode
 		want["copied_from_document"] = copied
 	}
 	for _, name := range []string{"state", "answered_by", "answered_at", "selected", "answer", "copied_from", "copied_from_document"} {
-		got, held := block.Attrs[name]
+		got, held := block.Attrs.Block[name]
 		wanted, isWanted := want[name]
 		gotJSON, _ := json.Marshal(got)
 		wantJSON, _ := json.Marshal(wanted)

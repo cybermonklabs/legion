@@ -1,7 +1,5 @@
 package cipher
 
-//ci:reads packages/envoy/internal/cipher/api/testdata/unreadable-key-set-answers.json keySetOutage reads the broker's answer through an unreadable key set from ../../../envoy/internal/cipher/api/testdata for the RetryAfter tests' stand-ins
-
 import (
 	"bytes"
 	"context"

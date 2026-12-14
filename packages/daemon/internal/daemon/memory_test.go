@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -79,7 +80,7 @@ func TestAProjectThatNamesOverlaysHandsThemToTheTmuxRuntimeAtEveryMode(t *testin
 		{"no block", config.Memory{}, fileless},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := tmuxOptions(memoryConfig(tc.memory), "test", nil, "", "", quietLogger()).ExperimentVariants
+			got := tmuxOptions(memoryConfig(tc.memory), "test", nil, "", "", tmuxReads{}, quietLogger()).ExperimentVariants
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("tmux ExperimentVariants = %v, want %v", got, tc.want)
 			}
@@ -312,7 +313,7 @@ func TestTheTmuxBootGateReadsAMemoryRolesWholeValue(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	image := capabilities.Image{Launch: omp, Env: []string{"PATH=" + os.Getenv("PATH")}, WorkDir: dir}
+	image := capabilities.Image{Launch: shellprefix.Word(omp), Env: []string{"PATH=" + os.Getenv("PATH")}, WorkDir: dir}
 	cfg := config.Config{
 		Project:         "test",
 		Runtime:         config.Runtime{Name: "tmux"},

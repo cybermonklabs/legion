@@ -28,6 +28,7 @@ function issue(key: string, status: IssueStatus, priority: PriorityLane = null):
     progress: { tasks: null, children: null },
     parent: null,
     blocked_by: [],
+    needs: [],
     primary_artifact_id: "artifact-1",
     assignee: null,
     claim: null,

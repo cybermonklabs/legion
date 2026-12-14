@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -74,7 +74,7 @@ func TestAPIAuthRefusesAHeldBrokerToken(t *testing.T) {
 	})
 	serve := func(request *http.Request) (*httptest.ResponseRecorder, string) {
 		t.Helper()
-		var logged bytes.Buffer
+		var logged logtest.Buffer
 		response := httptest.NewRecorder()
 		apiAuth(listenerAPIAuth{brokers: tokens, logger: logging.NewWithWriter("test-machine", &logged)}, next).ServeHTTP(response, request)
 		return response, logged.String()
@@ -146,7 +146,7 @@ func TestAPIAuthRefusesAnExpiredStanding(t *testing.T) {
 	})
 	serve := func(token string) (*httptest.ResponseRecorder, string, string) {
 		t.Helper()
-		var logged bytes.Buffer
+		var logged logtest.Buffer
 		request := brokerTokenRequest(t, caller, http.MethodPost, "/v1/messages/publish", token, `{}`)
 		response := httptest.NewRecorder()
 		apiAuth(listenerAPIAuth{brokers: tokens, logger: logging.NewWithWriter("test-machine", &logged)}, next).ServeHTTP(response, request)

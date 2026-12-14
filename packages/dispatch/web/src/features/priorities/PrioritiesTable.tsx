@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import type { PriorityRow } from "../../api/types";
 import {
   DataTable,
@@ -15,7 +15,7 @@ import { ALL_ROWS, PAGE_SIZES } from "../project/issues-table-model";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { NOTHING_KEPT, usedOn } from "./field-arrival";
 import { ChangedMeanwhile } from "./InPlaceField";
-import { NewPriority } from "./NewPriority";
+import { newPriorityActionIn, useNewPriority } from "./NewPriority";
 import { PRIORITY_COLUMN_DEFS, PriorityRowActionsContext } from "./priorities-columns";
 import {
   buildPriorityItems,
@@ -121,6 +121,8 @@ export function PrioritiesTable({ rows }: { rows: readonly PriorityRow[] }): Rea
   const [openId, setOpenId] = useState<string>();
   const [dragging, setDragging] = useState<string>();
   const [openFilter, setOpenFilter] = useState<string>();
+  const section = useRef<HTMLElement>(null);
+  const newPriority = useNewPriority({ opener: () => newPriorityActionIn(section.current) });
   const items = useMemo(() => buildPriorityItems(rows), [rows]);
   const order = useMemo(() => items.map((item) => item.priority.id), [items]);
   // A drag writes the place the reader can see. Under another sort, a grouping or a page of
@@ -303,17 +305,17 @@ export function PrioritiesTable({ rows }: { rows: readonly PriorityRow[] }): Rea
   const visibleColumns = table.getVisibleLeafColumns().length;
 
   return (
-    <section aria-label="Priorities" className="space-y-3">
+    <section aria-label="Priorities" className="space-y-3" ref={section}>
       <div className="space-y-3" ref={attachAbove}>
         <TableToolbar
+          actions={newPriority.action === undefined ? undefined : [newPriority.action]}
           layout={layout}
           phone={phone}
           searchLabel="Search priorities"
-          searchPlaceholder="Search priorities: title, owner"
           table={table}
-        >
-          <NewPriority />
-        </TableToolbar>
+        />
+        {/* What New priority opens stands under the bar, outside it. */}
+        {newPriority.form}
         {undrawn.map(({ item, mine }) => (
           <ChangedMeanwhile
             key={item.priority.id}

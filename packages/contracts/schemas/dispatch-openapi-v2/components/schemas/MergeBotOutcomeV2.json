@@ -1,0 +1,58 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "ended_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "group_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "group_sha": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "head": {
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "landed",
+        "left_own_failure",
+        "left_other"
+      ],
+      "type": "string"
+    },
+    "number": {
+      "type": "integer"
+    },
+    "run": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "test": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "number",
+    "head",
+    "kind",
+    "ended_at",
+    "group_sha",
+    "group_id",
+    "run",
+    "test"
+  ],
+  "type": "object"
+}

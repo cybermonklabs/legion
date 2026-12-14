@@ -34,8 +34,9 @@ type taskBranchRig struct {
 // plannedTask is a task of the stored plan: its id and the ids it needs. Each has one implementer
 // step.
 type plannedTask struct {
-	id    string
-	needs []string
+	id       string
+	needs    []string
+	stepType stepplan.Type
 }
 
 // plannedRows is the rows of version of the plan of taskBranchIssue that gives tasks, each waiting
@@ -45,10 +46,15 @@ func plannedRows(version int, tasks []plannedTask) ([]record.PlanTask, []record.
 	var rows []record.PlanTask
 	var steps []record.PlanStep
 	for _, task := range tasks {
+		role, kind := "implementer", task.stepType
+		if kind == "" {
+			kind = stepplan.TypeImplementation
+		} else if kind == stepplan.TypeReview {
+			role = "reviewer"
+		}
 		rows = append(rows, record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: task.id, PlanVersion: version, BlockText: "Task " + task.id + ".",
 			Needs: task.needs, State: record.TaskWaiting})
-		steps = append(steps, record.PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: task.id, Position: 1, Role: "implementer",
-			Type: stepplan.TypeImplementation})
+		steps = append(steps, record.PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: task.id, Position: 1, Role: role, Type: kind})
 	}
 	return rows, steps
 }
@@ -56,11 +62,9 @@ func plannedRows(version int, tasks []plannedTask) ([]record.PlanTask, []record.
 // newTaskBranchRig stores taskBranchIssue and its plan of tasks, gives each task its branch in the
 // order of their ids as the start of tasks does (record.Store.AssignTaskBranch), and stands up the
 // executor and the fake GitHub. Any request the fake does not serve fails the test. Each task stays
-// waiting at no act: the executor reads no task's state or place, and the store of this release
-// reads at most one task of a run at a step (pods.StepRoleSQL, whose subquery a second row would
-// fail in every read of the issue). Production writes no such plan at this release: register_plan
-// takes no plan of several tasks or with needs (plan.Supported), so no start queues a task_branch
-// row yet.
+// waiting at no act: the executor reads no task's state or place. Production writes no such plan
+// at this release: register_plan takes no plan of several tasks or with needs (plan.Supported),
+// so no start queues a task_branch row yet.
 func newTaskBranchRig(t *testing.T, tasks ...plannedTask) *taskBranchRig {
 	t.Helper()
 	ctx := context.Background()
@@ -246,8 +250,8 @@ func TestARowThatRunsAgainMovesNoRef(t *testing.T) {
 }
 
 // A row of a task whose branch GitHub has, where an earlier start left it before a later version
-// gave the task another need, joins the need that branch lacks: the work of every need the task
-// has now is in its branch, and the branch keeps the head it had as the first parent of the join.
+// gave the task another need, joins both needs on the separate join branch, then merges that
+// branch into the task's branch, keeping the task's earlier head as the first parent.
 func TestAStartAgainJoinsANeedItLacks(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, twoNeeds...)
@@ -257,9 +261,17 @@ func TestAStartAgainJoinsANeedItLacks(t *testing.T) {
 
 	rig.run(t, "d")
 
+	// A multi-need join now puts the needs' heads on .join, not directly on d.
+	join := rig.github.Head(t, rig.branch(t, "d")+".join")
+	if join == "" {
+		t.Fatal("GitHub has no join branch for task d")
+	}
+	if parents := rig.parents(t, join); !slices.Equal(parents, []string{a, c}) {
+		t.Fatalf("the parents of the join head %s = %v, want task a's head %s and task c's head %s", join, parents, a, c)
+	}
 	head := rig.github.Head(t, rig.branch(t, "d"))
-	if parents := rig.parents(t, head); !slices.Equal(parents, []string{a, c}) {
-		t.Fatalf("the parents of task d's head %s = %v, want task a's head %s and task c's head %s", head, parents, a, c)
+	if parents := rig.parents(t, head); !slices.Equal(parents, []string{a, join}) {
+		t.Fatalf("the parents of task d's head %s = %v, want its earlier head %s and its join branch's head %s", head, parents, a, join)
 	}
 	if conflicts := rig.task(t, "d").JoinConflicts; len(conflicts) != 0 {
 		t.Fatalf("task d's join conflicts = %v, want none", conflicts)

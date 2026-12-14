@@ -26,15 +26,21 @@ export interface DispatchAuthor {
  * Dispatch message, which the same message carries as `dispatch:<id>` when only the stored copy
  * is shown. `deleted` and `edited` are the marks a stored issue message carries once its author
  * corrected it: a deleted message's text is cleared, so the turn draws the deleted line in its
- * place.
+ * place. `withdrawnBody` is Dispatch's stored text for a withdrawn message and is what Send
+ * again sends, even if the streamed turn also shows a shell report or a picture.
  */
 export interface DispatchMarks {
   readonly author?: DispatchAuthor;
   readonly deleted?: PostDeletion;
+  /** The durable turn key of a locally keyed Send once its stored message is known. */
+  readonly dispatchTurn?: string;
   readonly dispatch?: true;
   readonly edited?: string;
+  /** The stable row key used to find the held Send's controls in the live view. */
+  readonly heldSendRowKey?: string;
   readonly model?: string;
   readonly turn?: string;
+  readonly withdrawnBody?: string;
 }
 
 /** The `metadata` a stored message is handed to assistant-ui with. */
@@ -74,10 +80,13 @@ export function readDispatchMarks(custom: Readonly<Record<string, unknown>>): Di
   return {
     author: readAuthor(custom.author),
     deleted: readDeleted(custom.deleted),
+    dispatchTurn: typeof custom.dispatchTurn === "string" ? custom.dispatchTurn : undefined,
     dispatch: custom.dispatch === true ? true : undefined,
     edited: typeof custom.edited === "string" ? custom.edited : undefined,
+    heldSendRowKey: typeof custom.heldSendRowKey === "string" ? custom.heldSendRowKey : undefined,
     model: typeof custom.model === "string" ? custom.model : undefined,
     turn: typeof custom.turn === "string" ? custom.turn : undefined,
+    withdrawnBody: typeof custom.withdrawnBody === "string" ? custom.withdrawnBody : undefined,
   };
 }
 
@@ -96,5 +105,10 @@ export type KeyedMessage = ThreadMessageLike & { readonly id: string };
  * sides spell the key here rather than each in its own expression.
  */
 export function turnKey(custom: Readonly<Record<string, unknown>>, id: string): string {
-  return readDispatchMarks(custom).turn ?? id;
+  return typeof custom.turn === "string" ? custom.turn : id;
+}
+
+/** The transcript key, whether it names a streamed turn, a stored message, or a local Send. */
+export function messageKey({ id, metadata }: KeyedMessage): string {
+  return metadata?.custom === undefined ? id : turnKey(metadata.custom, id);
 }

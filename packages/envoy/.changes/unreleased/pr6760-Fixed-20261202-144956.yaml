@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  `infra/scripts/operator-token-minters.sh` reads an account, principal or project whose name holds
+  a space, a tab, `*` or `?` whole. Five loops read the sorted keys unquoted, so such a name was
+  split or matched against the files of the working directory; a Google service account an RBAC
+  finding names whose name starts with a space was recorded as checked without its space, read as
+  new on every pass, and the check never ended. Each loop now reads one key a line.
+time: 2026-12-02T14:49:56Z
+custom:
+    Issue: pr6760

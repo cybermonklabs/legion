@@ -4,10 +4,14 @@ import { checkboxAccent, surfaceMutedHoverBg } from "../theme/classes";
 import { focusVisibleRing, textMutedOnSurface } from "../theme/shell-classes";
 import { CONTROL, type ControlSize } from "./control-names";
 import { focusedPress } from "./held-press";
-import { PanelTrigger } from "./PanelTrigger";
+import { PanelTrigger, type PanelTriggerAppearance } from "./PanelTrigger";
 import { reorder, type TableLayoutModel } from "./table-layout";
 
 export interface ColumnsMenuProps<TData> {
+  /** How the trigger is drawn (`PanelTriggerAppearance`): in the control bar's look where the bar
+   *  draws the menu, quiet. A menu outside any bar is given none and keeps `PanelTrigger`'s own
+   *  look. */
+  readonly appearance?: PanelTriggerAppearance;
   /** The table whose columns the menu shows, hides, moves and sizes. */
   readonly table: Table<TData>;
   /** The table's layout (`useTableLayout`): the order a Move saves, and the widths the reader
@@ -226,11 +230,17 @@ function ColumnEntry<TData>({
  * - Default width is the edge's double click (`column.resetSize()`), held while the reader has
  *   set no width.
  */
-export function ColumnsMenu<TData>({ layout, size, table }: ColumnsMenuProps<TData>): ReactNode {
+export function ColumnsMenu<TData>({
+  appearance,
+  layout,
+  size,
+  table,
+}: ColumnsMenuProps<TData>): ReactNode {
   const [open, setOpen] = useState(false);
   return (
     <PanelTrigger
       align="right"
+      appearance={appearance}
       control={CONTROL.columnsMenu}
       label="Columns"
       onOpenChange={setOpen}

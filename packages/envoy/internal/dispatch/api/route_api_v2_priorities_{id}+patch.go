@@ -6,7 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -35,7 +35,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:  s.patchPriorityV2,
 		Resource: "priorities", Kind: kindItem, Key: "{id}",
 		Body:     requestBody{Kind: bodyJSON, Type: patchPriorityInput{}},
-		Shape:    routeShape{Status: http.StatusOK, Response: model.Priority{}},
+		Shape:    routeShape{Status: http.StatusOK, Response: displaymodel.Priority{}},
 		Scope:    scopeDeployment,
 		IDs:      &idRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, priorityMissingRefusal, priorityInputRefusal, rankInvalidRefusal, priorityWrittenRefusal},

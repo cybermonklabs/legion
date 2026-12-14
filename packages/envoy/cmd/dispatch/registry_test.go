@@ -12,7 +12,7 @@ import (
 )
 
 // bootProbeDialDelay is the delay the proxy adds to each chosen dial. Three seconds exceeds the
-// warm probe's two-second bound (store.healthProbeTimeout), so the health pool's cold dial needs
+// warm probe's two-second bound (store.HealthProbeTimeout), so the health pool's cold dial needs
 // the boot probe's own bound.
 const bootProbeDialDelay = 3 * time.Second
 
@@ -98,7 +98,7 @@ func checkBootWithSlowPostgres(t *testing.T, delayEveryDial bool) {
 	if status != http.StatusOK || !health.DB {
 		t.Fatalf("the first /healthz answered %d with db %t, want 200 with db true: the boot's probe opened the "+
 			"health pool, so this read paid no dial; a 503 says this read was that pool's first and paid the "+
-			"%s dial inside store.healthProbeTimeout's two seconds:\n%s",
+			"%s dial inside store.HealthProbeTimeout's two seconds:\n%s",
 			status, health.DB, bootProbeDialDelay, process.Output.String())
 	}
 	if failed := process.logLines("dispatch: health probe failed"); len(failed) > 0 {

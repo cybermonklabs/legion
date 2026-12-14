@@ -1,0 +1,18 @@
+{
+  "properties": {
+    "blocks": {
+      "additionalProperties": {
+        "additionalProperties": {},
+        "type": "object"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "blocks"
+  ],
+  "type": "object"
+}

@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -125,7 +124,11 @@ func resumeTaskOf(t testing.TB, pool *store.Pool, engine *workflow.Engine, key s
 	if err != nil || issue == nil {
 		t.Fatalf("read the record of %s: %+v, %v", key, issue, err)
 	}
-	task, err := engine.ResumeTask(ctx, tx, *issue)
+	s, err := engine.PromotedScope(ctx, tx, *issue, workflow.RoleFor(issue.Phase))
+	if err != nil {
+		t.Fatalf("read the scope of %s for its resume task: %v", key, err)
+	}
+	task, err := engine.ResumeTask(ctx, tx, s)
 	if err != nil {
 		t.Fatalf("compose the resume task of %s: %v", key, err)
 	}
@@ -383,10 +386,11 @@ func readmissionRig(t *testing.T, suspend func(*supervisor, claim.Token)) (rt *f
 		githubAPI: newBranchGitHub(t, nil, branchExists).url,
 		dispatch:  &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}}, handlers: []intake.Handler{engine, admission},
 		now: func() time.Time { return clock }, log: quietLogger(),
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+		acts: outboxActs{
+			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+			},
 		},
-		remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 	}
 	tick = func(by time.Duration) {
 		t.Helper()
@@ -401,17 +405,13 @@ func readmissionRig(t *testing.T, suspend func(*supervisor, claim.Token)) (rt *f
 	}
 	readmit = func() {
 		t.Helper()
-		if _, err := intake.ApplyFact(ctx, pool, "dispatch", "todo-again", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "todo",
-			Title: root.Title, Rank: root.Rank, HandedOver: true}, engine, admission); err != nil {
-			t.Fatalf("apply the todo: %v", err)
-		}
+		applyFact(t, pool, "dispatch", "todo-again", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "todo",
+			Title: root.Title, Rank: root.Rank, HandedOver: true}, engine, admission)
 		// The re-admission writes the mid-phase child's start owing a slot (admit's
 		// startMidPhaseMembers through workflow.StartOrOwe), and that row is written after this
 		// pass read its waiting line, so the slot it waits for is the next pass's to grant. Every
 		// fact and every tick makes such a pass; here the controller's tick is it.
-		if _, err := intake.ApplyFact(ctx, pool, "controller", "tick-after-the-readmission", intake.ControllerTick{}, engine, admission); err != nil {
-			t.Fatalf("apply the tick that gives the child its slot: %v", err)
-		}
+		applyFact(t, pool, "controller", "tick-after-the-readmission", intake.ControllerTick{}, engine, admission)
 		// The first run creates the branches the starts wait for; the second runs the starts.
 		tick(0)
 		tick(0)
@@ -482,6 +482,9 @@ func TestReadmissionSpawnsAFreshArchitectAfterForgettingItsSession(t *testing.T)
 	if cleared := architectMachine.Claim(); cleared.Session != "" || cleared.SessionFile != "" {
 		t.Fatalf("architect after forget = %+v, want no recorded session", cleared)
 	}
+	// The refused resumes filled the architect's hour of failed launches. The re-admission is a
+	// person's todo on the root, a person's retry, so the start it writes names that re-admission
+	// (record.SuperviseRequest.Readmission) and launches the architect at once, with no hour passed.
 	before := len(rt.CallsOf("Spawn"))
 	resumed := len(resumesOf(rt, architect))
 

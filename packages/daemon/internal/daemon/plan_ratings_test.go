@@ -59,7 +59,8 @@ func TestTheReadOfAProjectHoldsEachRetrosRating(t *testing.T) {
 // daemon takes it and writes no rating. The case is the one a deploy meets: the implementer is in
 // its retro's turn when the daemon of the release before stops, and the daemon of this release
 // boots on the store it left, where the claim records the contract its plugin registered,
-// PlanRatingContract-1. That release wrote no plan: this one writes the run's plan at the move out
+// PlanRatingContract-1. The run is one of that release, whose sign-off moves the issue into its
+// retro (walkTodaysLine). That release wrote no plan: this one writes the run's plan at the move out
 // of admitted (workflow's defaultPlan), so the walk to the retro, which this daemon makes, writes
 // one, and the deploy deletes it from Dispatch's store, its node and its tuples, once the outbox
 // holds no row of it. Dispatch then holds what the release before wrote of the run: its step
@@ -79,6 +80,7 @@ func TestTheReadOfAProjectHoldsEachRetrosRating(t *testing.T) {
 func TestAnOldPluginsRetroCompletesWithNoRatingAcrossTheDeploy(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)
+	r.walkTodaysLine()
 	r.walkToRetro()
 	implementer := r.worker(claim.RoleImplementer)
 	implementer.take()
@@ -333,7 +335,8 @@ func (r *stepRecordsRig) waitClosed() {
 }
 
 // walkToRetro walks the issue through planning, implementing, testing, an approving review and
-// the architect's sign-off, to its retro.
+// the architect's sign-off, to its retro: the retro phase on the line of the release before
+// (walkTodaysLine), and the retro beside the merge, in merging, on every other run (accept).
 func (r *stepRecordsRig) walkToRetro() {
 	r.t.Helper()
 	r.plan()

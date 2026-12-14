@@ -1,3 +1,4 @@
+/** @stack real mention targets posted and their delivery failures */
 import { type FakeSession, getSentMessages, setLiveSessions, setSessionSendStatus } from "./agents";
 import { createIssue, createProject, patchIssue } from "./api";
 import { pickReference } from "./ref-picker";

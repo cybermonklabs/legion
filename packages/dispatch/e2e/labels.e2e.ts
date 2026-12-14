@@ -1,3 +1,4 @@
+/** @stack real label writes and a server-filtered list; writes labels, then reloads and measures */
 import { createIssue, createProject, getIssue, patchIssue } from "./api";
 import { filterPicker, pickFilterOption } from "./filters";
 import { expect, type Locator, test } from "./test";

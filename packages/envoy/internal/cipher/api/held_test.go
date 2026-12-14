@@ -181,6 +181,7 @@ func (b *holdBroker) introspectAs(t *testing.T, token string) (int, oauthwire.In
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.Header.Set("Authorization", "Bearer "+b.uiToken)
+	sent := time.Now()
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		t.Fatalf("POST /v1/oauth/introspect: %v", err)
@@ -190,6 +191,9 @@ func (b *holdBroker) introspectAs(t *testing.T, token string) (int, oauthwire.In
 	var refusal wireError
 	if response.StatusCode == http.StatusOK {
 		err = json.NewDecoder(response.Body).Decode(&answer)
+		if err == nil {
+			ciphertest.RequireValidFor(t, answer, sent, time.Now())
+		}
 	} else {
 		err = json.NewDecoder(response.Body).Decode(&refusal)
 	}

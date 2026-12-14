@@ -3,6 +3,7 @@ package claim
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -186,10 +187,11 @@ func (c BootCaller) named() bool { return c.BootToken != "" }
 // by pi-legion from Oh My Pi's own classifier (`isCyberPolicyRefusal` of `@oh-my-pi/pi-ai/error`,
 // the same reading that sets a prompt_result's `code`), and nothing for every other refusal and
 // every clean turn. A Claude Code producer sends none. The daemon reads it off an Unprompted
-// report alone, beside the status: such a refusal fails the claim at once with cause
-// cyber_policy, whatever the status (supervise's unpromptedTurnEnded), since a later prompt of
-// the daemon's would end Oh My Pi's hold and send the refused content again. It takes any other
-// word as no code, with a warning that names it (api's turnOutcome).
+// report alone, before the status: such a refusal fails nothing, whatever the status, and is
+// named in the claim's run of provider-error turns unless the clean report of a later turn reached
+// the daemon first (supervise's unpromptedTurnEnded, cleanTurnAfter, classifyProviderError), since
+// the plugin has moved the session to the next model of its chain.
+// It takes any other word as no code, with a warning that names it (api's turnOutcome).
 //
 // The caller is exactly one of AgentCaller and BootCaller, embedded so that each is a shape of
 // its own on the wire as well as in Go (@legion/contracts' LegionTurnOutcomeRequest is the same
@@ -227,10 +229,11 @@ func (r TurnOutcomeRequest) Caller() (TurnOutcomeCaller, bool) {
 // Failed is whether this report failed the claim. A run of refused turns fails no claim
 // (dispatch://INFRA-4508), so only one kind of report does: that of a turn that ran no prompt of
 // the daemon's (TurnOutcomeRequest.Unprompted) and that the provider refused with a status that
-// cannot clear, a 4xx other than 401, 403, 408 and 429, or that the producer classed as OpenAI's
-// cyber-policy refusal (TurnOutcomeRequest.Code), whatever its status. Either fails the claim at
-// once and holds the issue for its architect, as such a prompt's result does; the second under
-// cause cyber_policy. A daemon from before dispatch://INFRA-4508 set it when the report took the
+// cannot clear, a 4xx other than 401, 403, 408 and 429, and that the producer did not class as
+// OpenAI's cyber-policy refusal (TurnOutcomeRequest.Code). It fails the claim at once and holds
+// the issue for its architect, as such a prompt's result does. A refusal with that class fails
+// nothing, whatever its status; a daemon before this one failed the claim for it under cause
+// cyber_policy. A daemon from before dispatch://INFRA-4508 set it when the report took the
 // run to the launch failure limit. This is where the rule is stated, with its TypeScript mirror
 // (LegionTurnOutcomeResponse in packages/contracts/src/legion-api.ts); every other reader of
 // Failed points here.
@@ -365,6 +368,50 @@ func SessionNameTooLong(what string, bytes int) Refusal {
 func SessionFileNotClean(file string) Refusal {
 	return Refusal{Status: http.StatusBadRequest, Message: fmt.Sprintf(
 		"the session file %q is not a clean path; a session file is the path of the file the agent writes, as filepath.Clean writes it: no `.` part, no `..` part but at the start of a relative path, and no doubled or trailing `/`", file)}
+}
+
+// SessionFileOutsideThePanesData refuses a registration whose session file stands under none of
+// dirs, the directories the pane's own harness keeps its data in, under a deployment whose panes
+// run as a Unix user of their own (`runtime.tmux.pane_user`): that user's HOME, the
+// XDG_DATA_HOME the pane is given, and, for a Claude Code claim, that claim's own Claude Code
+// directory and no other claim's (supervise's checkSessionNames, over the directories the
+// runtime that launched the claim names). A pane registers the path of the file its own agent
+// writes, and that file stands where that agent keeps its data; a path anywhere else is a file
+// of the daemon's own that the pane named — its legion.yaml, its ~/.pgpass, its NATS seed —
+// which the claim's next launch would otherwise carry into the pane user's own sessions
+// directory for it to read. It is a 400: the request names a file no agent of this pane wrote.
+// Nothing of the registration is recorded, so the claim keeps the session it records and the
+// daemon's record of a file outside these directories stays what it was, one from before the
+// deployment named a pane user.
+func SessionFileOutsideThePanesData(file string, dirs []string) Refusal {
+	return Refusal{Status: http.StatusBadRequest, Message: fmt.Sprintf(
+		"the session file %q stands under none of the directories this pane keeps its own data in (%s); a pane registers the session file its own agent wrote",
+		file, NamedDirs(dirs))}
+}
+
+// SessionFileUnnamed refuses a registration that names no session file at all, under a
+// deployment whose panes run as a Unix user of their own (SessionFileOutsideThePanesData names
+// the same directories). Every harness the daemon launches writes its session as a file and
+// registers that path, so a registration without one records a claim the daemon could later
+// resume only by searching for its session id — and under a pane user it is exactly a claim
+// recording an id and no file that the daemon takes for one recorded before the deployment
+// named that user, and searches its own panes' sessions directories for. It is a 400, as
+// SessionFileOutsideThePanesData is; the route refuses an empty `ompSessionFile` before this
+// (api's register, which requires the field), so this is the supervisor's own guarantee.
+func SessionFileUnnamed(dirs []string) Refusal {
+	return Refusal{Status: http.StatusBadRequest, Message: fmt.Sprintf(
+		"this registration names no session file; a pane registers the session file its own agent wrote, under %s", NamedDirs(dirs))}
+}
+
+// NamedDirs is how a refusal names a list of directories: each as it stands, in the order given,
+// the last joined with `or`. The refusals here name the directories a pane keeps its own data
+// in, and the launch's own refusal of a session it found in none of its sessions directories
+// (internal/runtime/tmux) names those, so both read one join.
+func NamedDirs(dirs []string) string {
+	if len(dirs) < 2 {
+		return strings.Join(dirs, "")
+	}
+	return strings.Join(dirs[:len(dirs)-1], ", ") + " or " + dirs[len(dirs)-1]
 }
 
 // SessionNameUnheldRefusal refuses a claim that records a session name the daemon cannot hold: one

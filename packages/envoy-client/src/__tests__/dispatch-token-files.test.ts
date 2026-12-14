@@ -38,6 +38,9 @@ const { servers, tempDir, stubBroker } = brokerStandIns("dispatch-token-files");
 
 const TOKEN_FILE = "DISPATCH_BROKER_TOKEN_FILE";
 const KEY_FILE = "DISPATCH_BROKER_DPOP_KEY_FILE";
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
 
 beforeEach(() => {
   // Each command is its own process in production: nothing the library remembers carries over.
@@ -383,7 +386,10 @@ const REFUSED: readonly {
       // A command, which the check reads by the field's presence and never runs.
       const marker = path.join(copy.dir, "command-ran");
       const chosen = path.join(copy.dir, "chosen.json");
-      writeFileSync(chosen, JSON.stringify({ dispatch: { token: `!touch ${marker}` } }));
+      writeFileSync(
+        chosen,
+        JSON.stringify({ dispatch: { token: `!touch ${shellQuote(marker)}` } })
+      );
       return { env: { ENVOY_CONFIG_FILE: chosen }, ranNothing: () => !existsSync(marker) };
     },
   },

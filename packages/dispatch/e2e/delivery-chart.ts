@@ -27,9 +27,11 @@ export interface TimelineChart {
 }
 
 /** The chart's live ECharts instance, as a handle to evaluate in the page, and a handle to null
- *  until the chart's host and its instance exist: the page loads the echarts chunk once, so
- *  importing the same URL here hands back that module, whose `getInstanceByDom` finds the chart.
- *  The caller disposes of the handle. */
+ *  until the chart's host and its instance exist. The page loads ECharts through one module,
+ *  `features/delivery/echarts-parts.ts`, whose chunk the build names `echarts-parts-<hash>.js`
+ *  and whose exports hold `getInstanceByDom`. The page loads that chunk once, so importing the
+ *  same URL here hands back that module, whose `getInstanceByDom` finds the chart. The caller
+ *  disposes of the handle. */
 export function chartInstance(page: Page): Promise<JSHandle<TimelineChart | null>> {
   return page.evaluateHandle(async () => {
     const host = document.querySelector<HTMLElement>("[data-testid=delivery-chart]");
@@ -37,7 +39,7 @@ export function chartInstance(page: Page): Promise<JSHandle<TimelineChart | null
     const chunks = performance
       .getEntriesByType("resource")
       .map((resource) => resource.name)
-      .filter((name) => /\/assets\/index-[\w-]+\.js$/.test(name));
+      .filter((name) => /\/assets\/echarts-parts-[\w-]+\.js$/.test(name));
     for (const chunk of chunks) {
       // The page's own chunks, found by URL at run time: no specifier is known in advance.
       const loaded = (await import(chunk)) as {

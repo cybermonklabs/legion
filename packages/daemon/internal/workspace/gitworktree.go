@@ -420,8 +420,8 @@ func lockGitWorktree(cloneDir, dir string) error {
 // restoreGitWorktree re-creates the shared clone's git worktree entry for the workspace at dir when
 // the entry its .git names is gone, as a bare `git worktree prune` from a process that could not see
 // dir leaves it: git fails there while jj keeps working, and `git worktree repair` cannot rebuild a
-// missing entry. It writes what `git worktree add` would -- gitdir, commondir, and HEAD at the
-// working-copy commit's first parent, as jj keeps it, then the index from HEAD with `git read-tree`,
+// missing entry. It writes what `git worktree add` would -- gitdir, commondir, and HEAD where jj
+// last left it for the workspace (restoredHead), then the index from HEAD with `git read-tree`,
 // which writes no working-tree file -- into a temporary sibling directory, and renames it onto
 // target only once every step succeeds, so target is either the complete entry or still absent even
 // across a kill (a SIGKILL, an OOM, a pod eviction, a daemon restart) that runs no Go defer. A
@@ -468,13 +468,9 @@ func restoreGitWorktree(ctx context.Context, run Runner, workspace Workspace, lo
 	if filepath.Dir(target) != worktrees {
 		return fmt.Errorf("workspace %s's .git, which a tree agent can write, names %s outside the shared clone's %s; provisioning refuses to create or write it. Remove the workspace so the next provisioning adds it again", workspace.Dir, target, worktrees)
 	}
-	parents, err := RunCheckedIn(ctx, run, workspace, []string{"jj", "log", "-r", "@", "--no-graph", "--ignore-working-copy", "-T", `parents.map(|c| c.commit_id()).join("\n")`})
+	head, err := restoredHead(ctx, run, workspace)
 	if err != nil {
 		return err
-	}
-	head, _, _ := strings.Cut(strings.TrimSpace(parents.Stdout), "\n")
-	if !commitID.MatchString(head) {
-		return fmt.Errorf("workspace %s: jj printed no parent commit for its working copy: %q", workspace.Dir, parents.Stdout)
 	}
 	// git removes .git/worktrees along with its last entry, so the directory may be absent when the
 	// temporary entry is built; it is (re)created first. A random suffix under a leading dot: git
@@ -579,4 +575,132 @@ func restoreGitWorktree(ctx context.Context, run Runner, workspace Workspace, lo
 	}
 	log(fmt.Sprintf("Workspace %s had lost its git worktree entry %s (a git worktree prune that could not see the workspace deletes it): restored it %s, the working copy untouched", workspace.Dir, target, where))
 	return nil
+}
+
+// restoredHead uses the git HEAD recorded by jj (recordedGitHead). Another workspace can rebase @
+// without updating this workspace's git HEAD. Restoring at the new parent would look like a
+// checkout made in git, and jj would replace @ with a new snapshot on its next command. Where
+// recordedGitHead reports no entry for the workspace, the first parent of @ is the fallback;
+// recordedGitHead's errors are returned as they are, with no fallback.
+func restoredHead(ctx context.Context, run Runner, workspace Workspace) (string, error) {
+	if recorded, ok, err := recordedGitHead(ctx, run, workspace); err != nil || ok {
+		return recorded, err
+	}
+	parents, err := RunCheckedIn(ctx, run, workspace, []string{"jj", "log", "-r", "@", "--no-graph", "--ignore-working-copy", "-T", `parents.map(|c| c.commit_id()).join("\n")`})
+	if err != nil {
+		return "", err
+	}
+	head, _, _ := strings.Cut(strings.TrimSpace(parents.Stdout), "\n")
+	if !commitID.MatchString(head) {
+		return "", fmt.Errorf("workspace %s: jj printed no parent commit for its working copy: %q", workspace.Dir, parents.Stdout)
+	}
+	return head, nil
+}
+
+// recordedGitHead is the commit jj's view at the repository's head operation records as git's HEAD
+// of workspace (the view's git_heads, under the workspace's name, its directory's base name), which
+// no stable jj command shows: the head operation names its view (`jj debug object operation`), and
+// the view its git heads (`jj debug object view`). ok is false only where the view's git_heads map
+// holds no entry for the workspace (an empty map included). Output of either command that names no
+// view, a view with no git_heads field, or an entry under the workspace's name that does not parse
+// as one resolved commit id is an error rather than a guess, since the debug output's form is the
+// pinned jj's.
+func recordedGitHead(ctx context.Context, run Runner, workspace Workspace) (head string, ok bool, err error) {
+	op, err := RunCheckedIn(ctx, run, workspace, []string{"jj", "op", "log", "-n1", "--no-graph", "-T", "id", "--ignore-working-copy"})
+	if err != nil {
+		return "", false, err
+	}
+	operation, err := RunCheckedIn(ctx, run, workspace, []string{"jj", "debug", "object", "operation", strings.TrimSpace(op.Stdout), "--ignore-working-copy"})
+	if err != nil {
+		return "", false, err
+	}
+	viewID, found := quotedAfter(operation.Stdout, "view_id: ViewId(")
+	if !found {
+		return "", false, fmt.Errorf("workspace %s: jj's head operation names no view: %q", workspace.Dir, operation.Stdout)
+	}
+	view, err := RunCheckedIn(ctx, run, workspace, []string{"jj", "debug", "object", "view", viewID, "--ignore-working-copy"})
+	if err != nil {
+		return "", false, err
+	}
+	head, ok, err = gitHeadInView(view.Stdout, filepath.Base(workspace.Dir))
+	if err != nil {
+		return "", false, fmt.Errorf("workspace %s: %w", workspace.Dir, err)
+	}
+	return head, ok, nil
+}
+
+// quotedAfter is the first double-quoted string in out after marker.
+func quotedAfter(out, marker string) (string, bool) {
+	_, rest, found := strings.Cut(out, marker)
+	if !found {
+		return "", false
+	}
+	_, rest, found = strings.Cut(rest, `"`)
+	if !found {
+		return "", false
+	}
+	quoted, _, found := strings.Cut(rest, `"`)
+	return quoted, found
+}
+
+// gitHeadInView reads, from a view as `jj debug object view` prints it, the commit its git_heads
+// map records for the workspace named name: the map's entry
+//
+//	WorkspaceNameBuf(
+//	    "<name>",
+//	): Resolved(
+//	    Some(
+//	        CommitId(
+//	            "<commit>",
+//
+// ok is false with a nil error only when the view has a git_heads map that holds no entry for name
+// (an empty map included). A view with no git_heads field, an unclosed git_heads map, or an entry
+// under name that does not parse as one resolved commit id is an error.
+func gitHeadInView(view, name string) (string, bool, error) {
+	lines := strings.Split(view, "\n")
+	start := -1
+	var indent string
+	for i, line := range lines {
+		trimmed := strings.TrimLeft(line, " \t")
+		switch trimmed {
+		case "git_heads: {},", "git_heads: {}":
+			return "", false, nil
+		case "git_heads: {":
+			start = i + 1
+			indent = line[:len(line)-len(trimmed)]
+		}
+		if start >= 0 {
+			break
+		}
+	}
+	if start < 0 {
+		return "", false, fmt.Errorf("jj's view holds no git_heads field: %q", view)
+	}
+	closing1, closing2 := indent+"},", indent+"}"
+	for i := start; i < len(lines); i++ {
+		if lines[i] == closing1 || lines[i] == closing2 {
+			return "", false, nil
+		}
+		if strings.TrimSpace(lines[i]) != "WorkspaceNameBuf(" || i+1 >= len(lines) || strings.TrimSpace(lines[i+1]) != `"`+name+`",` {
+			continue
+		}
+		entry := lines[i+2:]
+		want := []string{"): Resolved(", "Some(", "CommitId("}
+		if len(entry) <= len(want) {
+			return "", false, fmt.Errorf("jj's view entry for %q is truncated", name)
+		}
+		for j, prefix := range want {
+			if strings.TrimSpace(entry[j]) != prefix {
+				return "", false, fmt.Errorf("jj's view entry for %q has unexpected line %q, want %q", name, strings.TrimSpace(entry[j]), prefix)
+			}
+		}
+		raw := strings.TrimSpace(entry[len(want)])
+		commit, hasPrefix := strings.CutPrefix(raw, `"`)
+		commit, hasSuffix := strings.CutSuffix(commit, `",`)
+		if !hasPrefix || !hasSuffix || !commitID.MatchString(commit) {
+			return "", false, fmt.Errorf("jj's view records git's HEAD of %q at %q, which is no commit id", name, raw)
+		}
+		return commit, true, nil
+	}
+	return "", false, fmt.Errorf("jj's view has an unclosed git_heads field: %q", view)
 }

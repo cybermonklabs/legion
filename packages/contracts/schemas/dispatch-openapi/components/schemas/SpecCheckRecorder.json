@@ -1,0 +1,18 @@
+{
+  "properties": {
+    "principal": {
+      "type": "string"
+    },
+    "read": {
+      "$ref": "#/components/schemas/SpecCheckRead"
+    },
+    "session": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "session",
+    "principal"
+  ],
+  "type": "object"
+}

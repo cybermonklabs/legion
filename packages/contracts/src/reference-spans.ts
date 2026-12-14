@@ -43,7 +43,7 @@ export function referenceSpans(text: string, prefix = ""): ReferenceSpan[] {
 
 /**
  * The reference `text` writes at `[start, end)`, one span the pattern matched, as the server's
- * `text.spanReference` reads it. A span that stands as an inline link's or a picture's address -
+ * `text.SpanReference` reads it. A span that stands as an inline link's or a picture's address -
  * it starts right after the `](` of `[words](` or `![caption](` - ends at the link's own `)`, the
  * first in it that no `(` in it opened, as CommonMark reads a link's address (`linkAddress`): a
  * word written straight after the link, `[@Bob](dispatch://agent/abc)hello`, is the link's next

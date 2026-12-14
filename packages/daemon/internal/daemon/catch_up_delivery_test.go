@@ -360,9 +360,9 @@ const (
 	fillWindowAsk      = "dispatch://LEGION-1/ask/ask-named"
 )
 
-// fillWindowAsks is the request of approval of version that the sentence makes.
+// fillWindowAsks is the version the queued approval task asks the architect to address.
 func fillWindowAsks(version int) string {
-	return fmt.Sprintf("is now at version %d. Request approval of version %d,", version, version)
+	return fmt.Sprintf("version %d", version)
 }
 
 // fillWindow is a catch-up of LEGION-1 that waits for its delivery in a fill window. It is queued

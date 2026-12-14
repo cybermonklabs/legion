@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -84,13 +85,13 @@ func TestTheReasonOfAnUnknownCheckNamesAPassAndAFailAtAnyOfItsHeads(t *testing.T
 	t.Parallel()
 	const unread, both = "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1", "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2"
 	moved := false
-	at := func(id, verdict string, minute int) model.CheckResult {
-		return model.CheckResult{ID: id, Verdict: verdict, CommitSHA: both, Role: "ci",
+	at := func(id, verdict string, minute int) displaymodel.CheckResult {
+		return displaymodel.CheckResult{ID: id, Verdict: verdict, CommitSHA: both, Role: "ci",
 			CommitStands: &model.ResultCommitStands{Answer: model.CommitAtBasis}, CheckWordsMoved: &moved,
 			CreatedAt: time.Date(2026, 11, 19, 0, minute, 0, 0, time.UTC)}
 	}
-	check := model.CheckBlock{BlockID: "c1", When: docs.CheckWhenBeforeMerge,
-		Results: []model.CheckResult{at("fail", "fail", 2), at("pass", "pass", 1)}}
+	check := displaymodel.CheckBlock{BlockID: "c1", When: docs.CheckWhenBeforeMerge,
+		Results: []displaymodel.CheckResult{at("fail", "fail", 2), at("pass", "pass", 1)}}
 	const repo = "acme/widgets"
 	seventy, seventyOne := 70, 71
 	unreadHead := headSubject{basis: model.CheckBasis{Kind: model.CheckBasisPullRequest, Commit: unread, PullRequest: &seventy}, repo: repo}

@@ -4,9 +4,10 @@
  * request list, the priorities table, and the issue tables of the project List, the priorities
  * page's two fault tabs and a priority's own page) and reads, from what each table draws, a Move
  * pair in its Columns menu for each column whose header drags and a width pair for each column
- * whose edge is drawn. The tables read the server's rows: the pull requests the Delivery read
- * stores, the priorities and their counts, the project's issues and the two fault lists the
- * server computes.
+ * whose edge is drawn.
+ *
+ * @stack real the tables read the server's rows: the pull requests the Delivery read stores, the
+ * priorities and their counts, the project's issues and the two fault lists the server computes
  */
 import { CONTROL } from "../web/src/components/control-names";
 

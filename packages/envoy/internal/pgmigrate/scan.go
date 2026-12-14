@@ -40,12 +40,10 @@ func misplacedMarker(name, sql string) error {
 // everything in this file is a reader of the tokens that transcription hands out. A reading takes
 // one standard_conforming_strings, because a backslash inside a plain literal, and inside the
 // N'…' that is one under another name, escapes the byte after it only when the setting is off,
-// and because U&'…' is refused outright when it is off. Three readers ask for the setting on, the
-// default: checkCensus's reading of a census file (censusTokens), the census's reading of a
-// migration (readMigration) and its reading of a migration's lock timeouts
-// (migrationLockTimeouts), all of them reading this repository's own migration files, which are
-// written with the setting on. redactedQuery, which reads another session's query text and is
-// told neither setting, reads that text whole under both.
+// and because U&'…' is refused outright when it is off. The readers of this repository's own
+// migration files (readMigration, misplacedMarker, readReplaces) ask for the setting on, the
+// default, since those files are written with it on. redactedQuery, which reads another session's
+// query text and is told neither setting, reads that text whole under both.
 
 // sqlTokenKind is the kind of one token scanSQL reads.
 type sqlTokenKind int
@@ -73,18 +71,17 @@ func (k sqlTokenKind) opaque() bool {
 	return false
 }
 
-// sqlToken is one token scanSQL reads, including the decoded name of a quoted identifier.
+// sqlToken is one token scanSQL reads.
 type sqlToken struct {
 	kind       sqlTokenKind
 	start, end int
-	identifier string
 }
 
 // scanSQL reads text token by token as Postgres reads it with standard_conforming_strings on,
 // calling visit with each token. It returns the first error visit returns and calls visit no
 // further after one. Where scan.l would refuse the text - an unterminated literal, trailing
-// junk after a number - the tokens carry on, the readers of a census and a migration wanting
-// what is there rather than Postgres's refusal; redactedQuery, which is shown texts Postgres
+// junk after a number - the tokens carry on, the readers of a migration wanting what is there
+// rather than Postgres's refusal; redactedQuery, which is shown texts Postgres
 // has refused, reads the refusal with lexSQL instead.
 func scanSQL(text string, visit func(sqlToken) error) error {
 	var failure error

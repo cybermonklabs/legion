@@ -1,0 +1,11 @@
+{
+  "properties": {
+    "asked_of": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "asked_of"
+  ],
+  "type": "object"
+}

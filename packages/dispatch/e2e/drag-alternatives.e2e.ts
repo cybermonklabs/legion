@@ -1,10 +1,12 @@
 /**
  * The single-pointer way of each of Dispatch's ten drags (WCAG 2.2, success criterion 2.5.7):
  * one row per drag, which moves the drag's item by presses alone and fails on any pointer or
- * mouse move with a button held. The board, priority and editor-picture rows read back what the
- * server decides of each press - the status, priority and rank it stores for an issue, the rank
- * it stores for a priority, and the spec Markdown it stores for a moved picture - and the other
- * seven rows share the file so that one spec holds all ten rows.
+ * mouse move with a button held.
+ *
+ * @stack real the board, priority and editor-picture rows read back what the server decides of
+ * each press - the status, priority and rank it stores for an issue, the rank it stores for a
+ * priority, and the spec Markdown it stores for a moved picture - and the other seven rows share
+ * the file so that one spec holds all ten rows
  */
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { CONTROL } from "../web/src/components/control-names";

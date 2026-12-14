@@ -23,13 +23,10 @@ import re
 URL_RE = re.compile(r"https?://\S+|dispatch://\S+")
 KEY_RE = re.compile(r"\b[A-Z][A-Z0-9]{1,}-\d+\b")
 SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z`\"'(])")
-# A line's own markers, stripped in this order: a list bullet, then an ordered-list number, then
-# a checkbox, so `- [ ] Do the thing` is `Do the thing`.
 _LINE_MARKERS = (re.compile(r"^[-*+]\s+"), re.compile(r"^\d+\.\s+"), re.compile(r"^\[[ x]\]\s+"))
 
 
 def clean_sentence(text):
-    """A sentence's own words: no URL, no markup, single spaces."""
     text = URL_RE.sub(" ", text)
     text = re.sub(r"`([^`]*)`", r"\1", text)
     text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
@@ -38,7 +35,6 @@ def clean_sentence(text):
 
 
 def extract_document_span(markdown, offset, length):
-    """The query a document range yields."""
     kept = []
     for line in markdown[offset : offset + length].splitlines():
         stripped = line.strip()
@@ -49,13 +45,11 @@ def extract_document_span(markdown, offset, length):
 
 
 def extract_ask_span(question, offset, length):
-    """The query an ask's question range yields."""
     text = clean_sentence(" ".join(question[offset : offset + length].split()))
     return " ".join(KEY_RE.sub(" ", text).split())
 
 
 def _drops(stripped):
-    """A line that carries no prose of its own."""
     return (
         stripped.startswith(("```", "~~~", ":::", "#", "|", ">"))
         or (stripped.startswith("<") and stripped.endswith(">"))
@@ -63,14 +57,12 @@ def _drops(stripped):
 
 
 def strip_markers(stripped):
-    """A line without its list, number or checkbox marker."""
     for marker in _LINE_MARKERS:
         stripped = marker.sub("", stripped)
     return stripped
 
 
 def _marker_width(stripped):
-    """How many characters strip_markers takes off the front of stripped."""
     return len(stripped) - len(strip_markers(stripped))
 
 
@@ -112,7 +104,6 @@ def document_sentence_spans(markdown):
 
 
 def _lines(text):
-    """Each line with the offset it starts at."""
     start = 0
     for line in text.splitlines(keepends=True):
         yield start, line.rstrip("\r\n")
@@ -120,8 +111,6 @@ def _lines(text):
 
 
 def _join(paragraph):
-    """A paragraph's lines as one whitespace-collapsed string, with each character's own offset
-    in the markdown."""
     pieces, positions = [], []
     for start, text in paragraph:
         if pieces:
@@ -150,7 +139,6 @@ def _join(paragraph):
 
 
 def _sentence_bounds(text):
-    """Each sentence's half-open bounds in text."""
     bounds, start = [], 0
     for match in SENTENCE_SPLIT_RE.finditer(text):
         bounds.append((start, match.start()))

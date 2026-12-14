@@ -34,13 +34,11 @@ import { useOpenedGroups } from "../../components/CappedGroup";
 import { Chip } from "../../components/Chip";
 import { ControlRow } from "../../components/ControlRow";
 import { EmptyState } from "../../components/EmptyState";
-import { filterChips } from "../../components/filter-chips";
 import { focusedPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { MultiSelect } from "../../components/MultiSelect";
 import { PanelTrigger } from "../../components/PanelTrigger";
 import { Pill, StatusPill } from "../../components/Pill";
-import { SearchBox } from "../../components/SearchBox";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { copyText } from "../../lib/clipboard";
 import {
@@ -409,11 +407,14 @@ function BoardCardMoveMenu({ issue }: { issue: IssueSummary }): ReactNode {
     >
       <PanelTrigger
         align="right"
+        appearance={{
+          className: `inline-flex min-h-[24px] min-w-[24px] shrink-0 items-center justify-center rounded border outline-none focus-visible:ring-2 ${focusVisibleRing} ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnCanvas} ${surfaceMutedHoverBg}`,
+          kind: "class",
+        }}
         label={<MoveIcon />}
         onOpenChange={setOpen}
         open={open}
         title={`Move ${issue.key}`}
-        triggerClassName={`inline-flex min-h-[24px] min-w-[24px] shrink-0 items-center justify-center rounded border outline-none focus-visible:ring-2 ${focusVisibleRing} ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnCanvas} ${surfaceMutedHoverBg}`}
         triggerMarks={BOARD_MOVE_MARKS}
       >
         {(close) => <BoardCardMovePanel close={close} issue={issue} moveButton={moveButton} />}
@@ -563,9 +564,7 @@ const BoardColumnView = memo(function BoardColumnView({
       tabIndex={-1}
     >
       <header
-        className={`min-h-[52px] rounded-xl border px-3 py-2 ${borderDefault} ${surfaceMutedBg} ${
-          isOver ? selectedCardBorder : ""
-        }`}
+        className={`min-h-[52px] rounded-xl border px-3 py-2 ${isOver ? selectedCardBorder : borderDefault} ${surfaceMutedBg}`}
         data-testid="board-column-header"
       >
         <div
@@ -624,6 +623,9 @@ const BoardLaneRow = memo(function BoardLaneRow({
   userState: UserState | undefined;
 }): ReactNode {
   const count = boardLane.columns.reduce((total, column) => total + column.issues.length, 0);
+  const drawsCard = boardLane.columns.some(
+    (column) => column.issues.length > 0 && !isCollapsed(column.status)
+  );
   return (
     <section aria-label={`${laneLabel(boardLane.lane)} lane`}>
       <h2
@@ -632,23 +634,20 @@ const BoardLaneRow = memo(function BoardLaneRow({
         {laneLabel(boardLane.lane)}
         <Pill>{count}</Pill>
       </h2>
+      {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-label is given only with role="group", while the lane draws no card and keeps its Tab stop */}
       <div
+        aria-label={drawsCard ? undefined : `${laneLabel(boardLane.lane)} lane columns`}
         className={`overflow-x-auto pb-3 ${dragging ? "" : "snap-x snap-mandatory"}`}
         data-layout-scroll="board"
         data-testid="board-lane-scroll-container"
+        role={drawsCard ? undefined : "group"}
         // Firefox makes a box that scrolls and holds controls a Tab stop of its own, which
         // Chromium and WebKit do not: -1 takes that stop away while the lane draws a card, whose
         // link still takes the focus by Tab and is scrolled into view. A collapsed rail draws no
         // card. A lane that draws none keeps the browser's default, so a reader can still reach it
         // and scroll it by keys: the board's `j`/`k`/`h`/`l` keys rove within one lane and never
-        // into another.
-        tabIndex={
-          boardLane.columns.some(
-            (column) => column.issues.length > 0 && !isCollapsed(column.status)
-          )
-            ? -1
-            : undefined
-        }
+        // into another. That stop is a named group, never a stop that reads as nothing.
+        tabIndex={drawsCard ? -1 : undefined}
       >
         <div className="flex w-max items-stretch gap-4">
           {boardLane.columns.map((column) =>
@@ -715,12 +714,14 @@ export function IssueBoard({
 }): ReactNode {
   const queryClient = useQueryClient();
   const openedLabels = useOpenedGroups();
-  const filters = useIssueFilters();
+  // Every issue of the project, whatever the labels pick: the issues the Unclaimed filter judges
+  // are among them, so the filters name each one's claim holder.
+  const allIssues = useQuery(projectIssuesQuery(project, []));
+  const filters = useIssueFilters(allIssues.data);
   const { activeFilterCount, activeFilters, labels, matches, setLabels } = filters;
   // The same query-key pair the List keeps: the plain project list, or the server-filtered
   // list while labels are active - shared keys, shared caches.
   const queryKey = projectIssuesQueryKey(project, labels);
-  const allIssues = useQuery(projectIssuesQuery(project, []));
   const labelledIssues = useQuery({
     ...projectIssuesQuery(project, labels),
     enabled: labels.length > 0,
@@ -1224,56 +1225,52 @@ export function IssueBoard({
         columnAround(document.activeElement) === document.activeElement,
     },
   ]);
-  // One row holds the Board's search and filtering, above whatever the board itself is showing
-  // - its cards, the skeleton or a refusal - so a reader who has narrowed the list keeps the
-  // controls that did it. Nothing they can press here makes the header taller:
-  // the filter panel is portalled over the page (`AnchoredPanel`), and the chips are the one
-  // part of the row that may take a second line.
+  // One bar holds the Board's search and filtering (`ControlRow`), above whatever the board
+  // itself is showing - its cards, the skeleton or a refusal - so a reader who has narrowed the
+  // list keeps the controls that did it: the search box, **Filters** over the labels and the
+  // three flags, and the chips, which the trigger's panel lists at its top too. Nothing they can
+  // press here makes the header taller: the bar is one line that never wraps, the chips stand in
+  // it, and the filter panel is portalled over the page (`AnchoredPanel`). Show Icebox & Done and
+  // Show lanes stay in the project's header.
   const controls = (
     <>
       <ControlRow
-        chips={filterChips(activeFilters)}
+        chips={activeFilters}
         className="mb-4"
-        search={
-          <SearchBox
-            className="w-full"
-            label="Search issues"
-            onChange={filters.setSearch}
-            placeholder="Issue key or title"
-            value={filters.search}
-          />
-        }
-        trigger={
-          <PanelTrigger
-            count={activeFilterCount}
-            focusOnOpen={pressedOpen}
-            label="Filters"
-            onOpenChange={openFilterPanel}
-            open={filtersExpanded}
-            stacked
-          >
-            {() => (
-              <>
-                <MultiSelect
-                  {...filterPanel("labels")}
-                  emptyMessage="No labels yet."
-                  label="Labels"
-                  onChange={setLabels}
-                  options={availableLabels}
-                  searchLabel="Search labels"
-                  selected={labels}
-                />
-                <IssueFlagChips />
-                <Chip
-                  onClick={() => filters.setUnclaimed(!filters.unclaimed)}
-                  selected={filters.unclaimed}
-                >
-                  Unclaimed
-                </Chip>
-              </>
-            )}
-          </PanelTrigger>
-        }
+        search={{
+          label: "Search issues",
+          onChange: filters.setSearch,
+          placeholder: "Issue key or title",
+          value: filters.search,
+        }}
+        trigger={{
+          children: () => (
+            <>
+              <MultiSelect
+                {...filterPanel("labels")}
+                emptyMessage="No labels yet."
+                label="Labels"
+                onChange={setLabels}
+                options={availableLabels}
+                searchLabel="Search labels"
+                selected={labels}
+              />
+              <IssueFlagChips />
+              <Chip
+                onClick={() => filters.setUnclaimed(!filters.unclaimed)}
+                selected={filters.unclaimed}
+              >
+                Unclaimed
+              </Chip>
+            </>
+          ),
+          count: activeFilterCount,
+          focusOnOpen: pressedOpen,
+          label: "Filters",
+          onOpenChange: openFilterPanel,
+          open: filtersExpanded,
+          stacked: true,
+        }}
       />
       <UnclaimedUnchecked reason={filters.unclaimedUnchecked} />
     </>

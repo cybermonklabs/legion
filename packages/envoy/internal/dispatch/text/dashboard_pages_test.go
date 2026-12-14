@@ -73,8 +73,6 @@ func TestDocumentPagesAreThePagesTheDashboardDrawsTheDocumentOn(t *testing.T) {
 			[]string{"/issues/ACME-1/verification", "/issues/ACME-1/artifacts/verification-md", "/issues/ACME-1/artifact/verification-md"}},
 		{DocumentOwner{IssueKey: "ACME-1", Slug: "plan-md", Role: "plan"},
 			[]string{"/issues/ACME-1/plan", "/issues/ACME-1/artifacts/plan-md", "/issues/ACME-1/artifact/plan-md"}},
-		{DocumentOwner{IssueKey: "ACME-1", Slug: "decisions-md", Role: "decisions"},
-			[]string{"/issues/ACME-1/decisions", "/issues/ACME-1/artifacts/decisions-md", "/issues/ACME-1/artifact/decisions-md"}},
 		{DocumentOwner{IssueKey: "ACME-1", Slug: "terms-md"},
 			[]string{"/issues/ACME-1/artifacts/terms-md", "/issues/ACME-1/artifact/terms-md"}},
 		{DocumentOwner{Project: "ACME", Slug: "notes-md"}, []string{"/projects/ACME/documents/notes-md"}},

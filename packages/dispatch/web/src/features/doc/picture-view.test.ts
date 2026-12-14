@@ -1,10 +1,10 @@
 import { afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
+import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
 import { createHeadlessProof, type HeadlessProofEditor } from "@legion/proof-editor/headless";
 import { EditorState, NodeSelection, type Transaction } from "@milkdown/kit/prose/state";
 import { dropPoint } from "@milkdown/kit/prose/transform";
 import { DecorationSet, EditorView, type ViewMutationRecord } from "@milkdown/kit/prose/view";
 import type { Window as HappyDOMWindow } from "happy-dom";
-import { type Node as ProseMirrorNode, Schema } from "prosemirror-model";
 import { prosemirrorToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
 import { fixture } from "../../__tests__/pmdoc-fixtures";
@@ -105,6 +105,33 @@ beforeEach(() => {
 
 afterEach(() => {
   testWindow.happyDOM.setURL(pageBefore);
+});
+
+test.each([
+  ["shot.png", "shot.png"],
+  ["  ", "picture"],
+  [" shot.png ", "shot.png"],
+])("a pending picture with alt %p shows Uploading <caption>… with no image", (alt, caption) => {
+  const latest = fakeWatch();
+  const view = pictureView(
+    picture("pending-upload:01234567-89ab-4cde-8fab-0123456789ab", alt),
+    document,
+    noCaret,
+    latest.watch
+  );
+  const dom = view.dom as HTMLElement;
+
+  expect(dom.tagName).toBe("SPAN");
+  expect(dom).toHaveAttribute("data-dispatch-pending-picture", "");
+  expect(dom).toHaveAttribute("role", "img");
+  expect(dom).toHaveAttribute("aria-label", `Uploading ${caption}`);
+  expect(dom.textContent).toBe(`Uploading ${caption}…`);
+  expect(dom.querySelector("img")).toBeNull();
+  expect(latest.asked).toEqual([]);
+  expect(view.contentDOM).toBeUndefined();
+  expect(view.update).toBeUndefined();
+  dom.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+  expect(document.querySelector('[data-testid="picture-lightbox"]')).toBeNull();
 });
 
 test("an issue's picture at a version draws from the version's bytes route, captioned by its alt", () => {
@@ -597,6 +624,20 @@ test("P2: a read-only document draws no Move picture button for any of the three
     const img = external?.querySelector("img");
     expect(img?.getAttribute("src")).toBe(LOGO_SRC);
     expect(img?.getAttribute("alt")).toBe("logo");
+  } finally {
+    editor.close();
+  }
+});
+
+test("in an editable document a picture still uploading is its placeholder alone, with no Move picture button", () => {
+  const editor = editorOf(
+    "![shot.png](pending-upload:01234567-89ab-4cde-8fab-0123456789ab)\n\nAfter the picture."
+  );
+  try {
+    const placeholder = editor.view.dom.querySelector("[data-dispatch-pending-picture]");
+    expect(placeholder?.textContent).toBe("Uploading shot.png…");
+    expect(picturesIn(editor.view.dom)).toHaveLength(0);
+    expect(editor.view.dom.querySelectorAll("button, [data-picture-controls]")).toHaveLength(0);
   } finally {
     editor.close();
   }

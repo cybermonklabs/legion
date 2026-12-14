@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
 // The authorities of the ask rows (authorities_v2.go): a value that reads or
@@ -59,7 +60,7 @@ var (
 func askOpenRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(anchorRefusals([]apicode.Refusal{
 		undeclaredKeyRefusal, valuePastBoundRefusal, anchorInvalidRefusal, artifactNotDocumentRefusal,
-		askInvalidRefusal,
+		askInvalidRefusal, assigneeNotSignedInRefusal,
 		{Condition: apicode.AskKindRefused, Code: apicode.AskKindInput},
 	}...), more...)
 }
@@ -108,6 +109,13 @@ type askWriteV2 struct {
 	// of the source's document this row is the ask of: the block a #id in the source's text names,
 	// which a copy of an ask in another block holds under an id of its own.
 	QuestionBlockID string `json:"question_block_id,omitempty"`
+	// ScopeArtifactID is the document whose question map the ask is in, read with the row
+	// (askScopeColumn): the document its block is on, else the one its anchor names, else the one
+	// that owns it, else its issue's spec, as every ask.* event names it
+	// (model.AskEventPayload.ScopeArtifactID). Absent for an ask on no document. A keyed repeat of
+	// a write answers the bytes its key kept, so the repeat of a write made before the field
+	// carries none.
+	ScopeArtifactID string `json:"scope_artifact_id,omitempty"`
 }
 
 // askV2 is the ask row of /api/v2's reads (the route map's J4 and J24): the ask as a write
@@ -253,8 +261,8 @@ func (read askV2Read) clause() string {
 }
 
 // askV2Columns are what a /api/v2 read of asks selects beyond askReadColumns, off askReadFrom's
-// joins.
-const askV2Columns = `, i.key, i.title, i.assignee, i.priority, ar.project_key, ar.slug, ar.name`
+// joins and askScopeJoin's. It is a var, as askScopeColumn is.
+var askV2Columns = `, i.key, i.title, i.assignee, i.priority, ar.project_key, ar.slug, ar.name, ` + askScopeColumn
 
 // askV2Rows reads the rows read lists, in its order, one page of them where page is given and
 // every one where it is nil. A row is the ask as askReadColumns reads it with what askV2Columns
@@ -268,7 +276,7 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = ` + read.argument(read.markOf)
 	}
 	statement := `select ` + askReadColumns + askV2Columns + `, ` + snooze + `
-		` + askReadFrom + snoozeJoin + `
+		` + askReadFrom + askScopeJoin + snoozeJoin + `
 		where ` + read.clause() + `
 		order by ` + read.order
 	if page != nil {
@@ -282,14 +290,14 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 	listed := []askV2{}
 	for rows.Next() {
 		var row askV2
-		var issueKey, issueTitle, issueAssignee, documentProject, documentSlug, documentName *string
+		var issueKey, issueTitle, issueAssignee, documentProject, documentSlug, documentName, scope *string
 		var snoozedUntil *time.Time
 		ask, reply, err := scanAskRead(rows, &issueKey, &issueTitle, &issueAssignee, &row.Priority,
-			&documentProject, &documentSlug, &documentName, &snoozedUntil)
+			&documentProject, &documentSlug, &documentName, &scope, &snoozedUntil)
 		if err != nil {
 			return nil, err
 		}
-		row.Ask, row.LastReply = ask, reply
+		row.Ask, row.LastReply, row.ScopeArtifactID = ask, reply, deref(scope)
 		if issueKey != nil {
 			row.Issue = &inboxIssue{Key: *issueKey, Title: *issueTitle, Assignee: issueAssignee}
 		}
@@ -312,12 +320,13 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 }
 
 // completeAsksV2 fills in what every row of rows a read of asks lists carries beyond its read
-// (askV2Rows): its identity event, its backlink count and its part ids (prepareAsksV2), its address
-// and its trees (finishAsksV2), its anchor's block position on the read of one ask (single) alone,
-// and the thread where include asks for it, read with the rows' texts through one reader, so the
-// texts are one query and one store.
-func (s *server) completeAsksV2(ctx context.Context, r *http.Request, rows []askV2, thread, single bool) error {
-	who := s.requestReader(r)
+// (askV2Rows): its identity event, its backlink count, its part ids and its rewrite
+// (prepareAsksV2), its address and its trees (finishAsksV2), its anchor's block position on the
+// read of one ask (single) alone, and the thread where include asks for it, read with the rows'
+// texts through one reader, so the texts are one query and one store. It reads them as who, the
+// caller's credential as a read of the graph takes it (actingReader, requestReader), which its
+// caller resolves rather than this.
+func (s *server) completeAsksV2(ctx context.Context, r *http.Request, who model.Actor, rows []askV2, thread, single bool) error {
 	if err := s.prepareAsksV2(ctx, who, rows, single); err != nil {
 		return err
 	}
@@ -372,11 +381,11 @@ func (s *server) completeWrittenAskV2(ctx context.Context, r *http.Request, rows
 	return rows[0].askWriteV2, nil
 }
 
-// prepareAsksV2 fills in the identity event, the inbound backlink count and the part ids a
-// list of asks batches (loadAskDetails), and the anchor's block position on the read of one ask
-// (single).
+// prepareAsksV2 fills in the identity event, the inbound backlink count, the part ids and the
+// rewrite a list of asks batches (loadAskReadDetails), and the anchor's block position on the read
+// of one ask (single).
 func (s *server) prepareAsksV2(ctx context.Context, who model.Actor, rows []askV2, single bool) error {
-	if err := loadAskDetails(ctx, s.deps.Store.Pool, who, askV2Pointers(rows)); err != nil {
+	if err := loadAskReadDetails(ctx, s.deps.Store.Pool, who, askV2Pointers(rows)); err != nil {
 		return err
 	}
 	if single {
@@ -385,7 +394,8 @@ func (s *server) prepareAsksV2(ctx context.Context, who model.Actor, rows []askV
 	return nil
 }
 
-// askV2Pointers addresses each row's ask in place, which loadAskDetails fills.
+// askV2Pointers addresses each row's ask in place, which loadAskDetails or loadAskReadDetails
+// fills.
 func askV2Pointers(rows []askV2) []*model.Ask {
 	pointers := make([]*model.Ask, len(rows))
 	for index := range rows {
@@ -457,13 +467,14 @@ func askNotFoundV2(id string) *apiError {
 	return &apiError{code: apicode.AskNotFound, message: "no ask has the id " + id}
 }
 
-// readAskV2 reads the ask id names as GET /api/v2/asks/{id} answers it, with include's members.
-func (s *server) readAskV2(ctx context.Context, r *http.Request, id string, include askV2Include) (askV2, error) {
+// readAskV2 reads the ask id names as GET /api/v2/asks/{id} answers it, with include's members,
+// as who (completeAsksV2).
+func (s *server) readAskV2(ctx context.Context, r *http.Request, who model.Actor, id string, include askV2Include) (askV2, error) {
 	rows, err := s.askV2ByID(ctx, s.deps.Store.Pool, id, include.markOf)
 	if err != nil {
 		return askV2{}, err
 	}
-	if err := s.completeAsksV2(ctx, r, rows, include.thread, true); err != nil {
+	if err := s.completeAsksV2(ctx, r, who, rows, include.thread, true); err != nil {
 		return askV2{}, err
 	}
 	return rows[0], nil
@@ -578,7 +589,7 @@ func askListOrder(sort querySort) string {
 }
 
 // askStateCondition is the condition of an ask list's state, the state written in as a literal. A
-// state is the ask's node's (askNodeStateOf), which every row the list shows carries
+// state is the ask's node's (asks.NodeStateOf), which every row the list shows carries
 // (scanAskRead), so a list by state is picked by the state it shows (R3), as the owner lists of
 // /api/v1 pick it. Only the open list across projects keeps the partial index of open asks
 // (asks_open) usable, since a generic plan reads its row's state as that literal: an open ask
@@ -592,23 +603,23 @@ func askStateCondition(state string, acrossProjects bool) string {
 		if acrossProjects {
 			return askOpenOf("a") + " and (i.key is null or i.closed_at is null)"
 		}
-		return askNodeStateOf("a") + " = '" + asks.StateOpen + "'"
+		return asks.NodeStateOf("a") + " = '" + asks.StateOpen + "'"
 	case "answered":
-		return askNodeStateOf("a") + " = '" + asks.StateAnswered + "'"
+		return asks.NodeStateOf("a") + " = '" + asks.StateAnswered + "'"
 	case "resolved":
-		return askNodeStateOf("a") + " = '" + asks.StateResolved + "'"
+		return asks.NodeStateOf("a") + " = '" + asks.StateResolved + "'"
 	}
 	return ""
 }
 
 // askSource reads source=<kind>:<id> into the kind and id of a reference source, the kinds
 // refs.ScopeOf reads (questionSourceKinds), the id a whole uuid or an id written short
-// (text.IsIDPrefix): any other value names no source, and is refused as a malformed query.
+// (mentions.IsIDPrefix): any other value names no source, and is refused as a malformed query.
 func askSource(source string) (kind, id string, err error) {
 	kind, id, found := strings.Cut(source, ":")
 	id = strings.TrimSpace(id)
 	_, notUUID := uuid.Parse(id)
-	if !found || !slices.Contains(questionSourceKinds, kind) || (notUUID != nil && !text.IsIDPrefix(id)) {
+	if !found || !slices.Contains(questionSourceKinds, kind) || (notUUID != nil && !mentions.IsIDPrefix(id)) {
 		return "", "", errorf(apicode.InvalidQuery,
 			"source is <kind>:<id>, the kind one of %s and the id a whole uuid or a prefix of one", strings.Join(questionSourceKinds, ", "))
 	}
@@ -625,6 +636,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
+	who := actor.Recorded()
 	query := v2Query[askListV2Query](r)
 	include, ok := s.askIncludeOf(w, r, query.Include)
 	if !ok {
@@ -639,7 +651,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		answer, ok := s.readQuestionMap(w, r, actor.Recorded(), kind, id, human)
+		answer, ok := s.readQuestionMap(w, r, who, kind, id, human)
 		if !ok {
 			return
 		}
@@ -702,11 +714,11 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 			rows, err = s.askV2Rows(r.Context(), tx, read, nil)
 			return err
 		}
-		// An open ask is counted by the state its row shows, its node's (askNodeStateOf), as the
+		// An open ask is counted by the state its row shows, its node's (asks.NodeStateOf), as the
 		// rows of a question map count it below.
 		if err := tx.QueryRow(r.Context(), `select count(*),
-				count(*) filter (where `+askNodeStateOf("a")+` = 'open' and `+waitingOnExpression+` = 'human'),
-				count(*) filter (where `+askNodeStateOf("a")+` = 'open' and `+waitingOnExpression+` = 'agent')
+				count(*) filter (where `+asks.NodeStateOf("a")+` = 'open' and `+waitingOnExpression+` = 'human'),
+				count(*) filter (where `+asks.NodeStateOf("a")+` = 'open' and `+waitingOnExpression+` = 'agent')
 			`+askReadFrom+`
 			where `+read.clause(), read.arguments...).Scan(&answer.Count, &answer.WaitingOnHuman, &answer.WaitingOnAgent); err != nil {
 			return fmt.Errorf("count the asks: %w", err)
@@ -719,7 +731,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := s.completeAsksV2(r.Context(), r, rows, include.thread, false); err != nil {
+	if err := s.completeAsksV2(r.Context(), r, who, rows, include.thread, false); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -759,7 +771,8 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 
 // getAskV2 answers GET /api/v2/asks/{id}: the one ask, its thread with include=thread.
 func (s *server) getAskV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	who, ok := s.actingReader(w, r)
+	if !ok {
 		return
 	}
 	id := r.PathValue("id")
@@ -770,7 +783,7 @@ func (s *server) getAskV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	row, err := s.readAskV2(r.Context(), r, id, include)
+	row, err := s.readAskV2(r.Context(), r, who, id, include)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -843,6 +856,7 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if ask.State == "answered" && ask.Answer != nil {
+			warnLoneCRActSession(r, actor, body.Actor)
 			// Before the compare, as recordAnswer holds every answer to it: an answer actor may not
 			// make is refused, never answered as it stands by a no-op, and an approve-only token's
 			// answer of an ask that is no approval request is 403 APPROVE_ONLY_TOKEN. A request that
@@ -876,8 +890,11 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if resolution := ask.Resolution; ask.State == "resolved" && resolution != nil && resolution.Kind == body.State {
+			// The reasons compared with line feeds alone: the sent one as recordResolution stores
+			// it, trimmed, and the stored one as every reader of it reads it, so a reason an
+			// earlier write stored with its carriage returns is still the reason sent again.
 			sent, current := body, body
-			sent.Reason, current.Reason = strings.TrimSpace(sent.Reason), resolution.Reason
+			sent.Reason, current.Reason = strings.TrimSpace(pmdoc.LineFeeds(sent.Reason)), pmdoc.LineFeeds(resolution.Reason)
 			if putChangesNothing(sent, current, setBy(actorIdentity(resolution.Actor)), actorIdentity(actor)) {
 				written.writeUnchanged(w, r, http.StatusOK, id)
 				return
@@ -892,12 +909,17 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if resolution := ask.Resolution; ask.State == "resolved" && resolution != nil && resolution.Kind == model.AskResolutionDeclined {
+			warnLoneCRActSession(r, actor, body.Actor)
+			// The notes compared with line feeds alone: the sent one as recordDecline stores it,
+			// trimmed, and the stored one as every reader of it reads it, so a note an earlier
+			// write stored with its carriage returns is still the note sent again.
 			note := ""
 			if body.Reason != nil {
-				note = strings.TrimSpace(*body.Reason)
+				note = strings.TrimSpace(pmdoc.LineFeeds(*body.Reason))
 			}
+			stored := pmdoc.LineFeeds(resolution.Reason)
 			sent, current := body, body
-			sent.Reason, current.Reason = &note, &resolution.Reason
+			sent.Reason, current.Reason = &note, &stored
 			if putChangesNothing(sent, current, setBy(actorIdentity(resolution.Actor)), actorIdentity(actor)) {
 				written.writeUnchanged(w, r, http.StatusOK, id)
 				return
@@ -924,9 +946,10 @@ func actorIdentity(actor model.Actor) string {
 
 // changeAskFollowerV2 is the follower write the /api/v2 follower routes make, as /api/v1's
 // (changeAskFollower) make it, once the path's ask is held to exist: the session named in the path
-// put on or taken off the ask's followers, recorded as who the credential acts for, with readBack,
-// where it is given, reading what the route answers of the ask and the session on the write's own
-// transaction before it commits (writeAskFollower). It writes a refusal itself and answers false.
+// (followerPathSession) put on or taken off the ask's followers, recorded as who the credential
+// acts for, with readBack, where it is given, reading what the route answers of the ask and the
+// session on the write's own transaction before it commits (writeAskFollower). It writes a refusal
+// itself and answers false.
 func (s *server) changeAskFollowerV2(
 	w http.ResponseWriter, r *http.Request, follow bool, readBack func(ctx context.Context, q queryer, askID, sessionID string) error,
 ) bool {
@@ -939,16 +962,14 @@ func (s *server) changeAskFollowerV2(
 	if !s.requireAskV2(w, r, askID) {
 		return false
 	}
-	sessionID := strings.TrimSpace(r.PathValue("session_id"))
-	if sessionID == "" {
-		writeError(w, r, apicode.FollowerInput, "follower session id is required")
+	sessionID, ok := followerPathSession(w, r)
+	if !ok {
 		return false
 	}
 	// A person at a browser writes as themselves (followerActor); every other credential acts
 	// as the addressed session, or as a person on another, as its body and scopes say.
 	actor = actor.Recorded()
 	if !human {
-		var ok bool
 		if actor, ok = s.askFollowerActor(w, r, actor, s.callerHoldsScope(r, model.ScopePerson), sessionID, v2Body[actorInput](r).Actor); !ok {
 			return false
 		}
@@ -977,7 +998,7 @@ func (s *server) followAskV2(w http.ResponseWriter, r *http.Request) {
 				return nil
 			}
 		}
-		return fmt.Errorf("session %s follows ask %s, and its read of the followers finds no such row", sessionID, askID)
+		return fmt.Errorf("a session follows ask %s, and its read of the followers finds no such row", askID)
 	}) {
 		return
 	}
@@ -995,7 +1016,8 @@ func (s *server) unfollowAskV2(w http.ResponseWriter, r *http.Request) {
 // listIssueAsksV2 answers GET /api/v2/issues/{key}/asks: an issue's asks, oldest first, one page
 // of them.
 func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	who, ok := s.actingReader(w, r)
+	if !ok {
 		return
 	}
 	key := r.PathValue("key")
@@ -1023,7 +1045,7 @@ func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := s.completeAsksV2(r.Context(), r, rows, include.thread, false); err != nil {
+	if err := s.completeAsksV2(r.Context(), r, who, rows, include.thread, false); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

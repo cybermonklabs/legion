@@ -2,12 +2,15 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 
 	"github.com/spf13/cobra"
@@ -138,18 +141,37 @@ func newRoot(dir string, stdout, stderr io.Writer) *cobra.Command {
 		return m.List(stdout, asJSON)
 	})
 	list.Flags().BoolVar(&asJSON, "json", false, "print the manifest data as JSON")
+	reads := command("reads", "Print the paths each model makes the command read, with their roles, as JSON", func(cmd *cobra.Command, repo string) error {
+		ctx := cmd.Context()
+		_, err := manifest.Load(ctx, repo)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			return err
+		}
+		byModel, err := manifest.ValidationInputsByModel(ctx, repo)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			return err
+		}
+		paths := make(map[string][]manifest.ReadPath, len(byModel))
+		for _, model := range byModel {
+			slices.SortFunc(model.Paths, func(a, b manifest.ReadPath) int {
+				return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Role, b.Role))
+			})
+			paths[model.Model] = slices.Compact(model.Paths)
+		}
+		encoder := json.NewEncoder(stdout)
+		encoder.SetIndent("", "  ")
+		return encoder.Encode(paths)
+	})
 	tools := command("tools", "Install the pinned Quint tools", func(cmd *cobra.Command, repo string) error {
 		return modeltools.Install(cmd.Context(), repo, java, stdout, stderr)
 	})
 	tools.Flags().BoolVar(&java, "java", false, "also install the pinned Java runtime and Apalache")
-	reads := command("reads", "Print the manifest's CI read paths", func(cmd *cobra.Command, repo string) error {
-		data, err := manifest.DerivedReads(cmd.Context(), repo)
-		if err != nil {
-			return err
-		}
-		_, err = io.WriteString(stdout, data)
-		return err
-	})
-	root.AddCommand(validate, list, tools, reads, newRun(dir, stdout, stderr), newSelect(dir, stdout, stderr), newJob(dir, stdout), newBuildGo(dir, stdout, stderr))
+	root.AddCommand(validate, list, reads, tools, newRun(dir, stdout, stderr), newSelect(dir, stdout, stderr), newJob(dir, stdout), newBuildGo(dir, stdout, stderr))
 	return root
 }
