@@ -21,7 +21,6 @@ The module `github.com/sjawhar/envoy/infra` in `packages/envoy/infra` holds the 
 
 `.github/workflows/release-envoy-listener.yaml` builds the Envoy image from `docker/Dockerfile`, the merge window's image from `docker/merge-window.Dockerfile`, and the archives of each `legion-envoy-v` release.
 Development, test and operator tools also live in these modules, but are not deployment programs.
-The operator tools `cmd/natsprobe` and `cmd/natstail` ship in no image or release.
 
 ## Secrets
 
@@ -96,8 +95,8 @@ questions for Dispatch: `POST /v1/conflicts` asks whether landing a pull request
 the layer below it in a stack, adds a conflict to another pull request's head, by the method of
 `.github/scripts/priority-conflicts.sh` at `MethodVersion`; `POST /v1/forward-merges` asks
 whether a head's new commits only merge the base in; `GET /livez` answers while it serves.
-A request carries at most 64 questions or pairs, and
-the Go client sends any number of forward-merge pairs 64 at a time; a repository that is not
+A request carries at most `maxQuestions` questions or pairs (each value this section names in that form is a constant of `conflicts`), and
+the Go client sends any number of forward-merge pairs `maxQuestions` at a time; a repository that is not
 `<owner>/<name>` in GitHub's characters, or a commit that is not a full 40-digit SHA, is refused
 `400` before any git runs.
 Dispatch's `GET /api/v2/repositories/{owner}/{repo}/forward-merge` route shares the same production `conflicts.Client` instance as the merge window evaluator to answer one pair against a freshly resolved base branch commit.
@@ -110,8 +109,8 @@ Each commit must have exactly two parents, at least one of which `base` reaches,
 Both rules reject ordinary commits, clean merges with an edited tree, and merges of three or more parents.
 
 A forward-merge request may carry `deadline`, an RFC 3339 time when its caller stops waiting.
-For a future deadline, the worker returns all completed pairs five seconds before it, or sooner if every pair has finished.
-It responds immediately if fewer than five seconds remain.
+For a future deadline, the worker returns all completed pairs `deadlineMargin` before it, or sooner if every pair has finished.
+It responds immediately if less than `deadlineMargin` remains.
 Each unfinished pair gets an error naming the deadline, with both `forward_merge_only` and `base_merges_only` false and `conflict_merges` null.
 The worker cancels the remaining pair work, which stops at its next cancellation point; a stopped re-merge keeps no verdict.
 A request with no deadline, or one already past, waits for every pair as before.
@@ -119,13 +118,13 @@ A worker built before `deadline` was added ignores it.
 The Go client sends its context's deadline and retains completed requests' answers.
 Each pair in a failed, malformed-length or unsent request gets an error answer, and the client returns the combined error beside the answers.
 The worker kills a git command when its context ends.
-After cancellation or the command's own exit, it waits at most 10 seconds for output pipes held by a descendant, such as a lazy blob fetch.
+After cancellation or the command's own exit, it waits at most `gitWaitDelay` for output pipes held by a descendant, such as a lazy blob fetch.
 If those pipes remain open, it closes them and treats even a successful exit as a failure because the output may be incomplete.
 
 An answer is `clean`, `conflict`, `change_conflicts_base` or `error`.
-`files` holds the first 100 of the files git names, sorted, up to 8 KiB of names, and `file_count` counts them all, so a response stays within the size the client reads.
+`files` holds the first `maxAnswerFiles` of the files git names, sorted, up to `maxAnswerFileBytes` of names, and `file_count` counts them all, so a response stays within the size the client reads.
 A stacked head is judged only when the layer below it is one of its ancestors; otherwise the answer is `error`, naming the stack as not up to date.
-The worker keeps up to 200,000 answers in memory, keyed by `MethodVersion` and the commits: every verdict, and that `error`, which is a fact about the commits.
+The worker keeps up to `cacheSize` answers in memory, keyed by `MethodVersion` and the commits: every verdict, and that `error`, which is a fact about the commits.
 It keeps no other `error`, so the next request asks git again.
 
 It keeps one bare, blobless clone per repository and fetches, once for a request, only the commits it lacks, each under a ref of its own (`refs/fetched/<fetch time>/<sha>`), so the server sends only what the clone does not hold.
@@ -134,7 +133,7 @@ If the batch fetch fails, each question fetches its own commits.
 A commit the origin no longer serves then fails only the questions that name it.
 The worker merges with `git merge-tree` and checks out no tree.
 Every git it runs ignores the system and global configuration and its HOME, so no merge driver, hook or filter that a pull request's tree names can run.
-After every 32,768 fetches, comparisons and forward-merge answers it runs a maintenance pass beside the questions: it rolls a clone's small promisor packs into one, choosing them as git's geometric repack does, and keeps the 1,024 fetched refs of the latest fetches, ordered by fetch time, never by a commit's own dates.
+After every `maintainEvery` fetches, comparisons and forward-merge answers it runs a maintenance pass beside the questions: it rolls a clone's small promisor packs into one, choosing them as git's geometric repack does, and keeps the `keepFetchedRefs` fetched refs of the latest fetches, ordered by fetch time, never by a commit's own dates.
 The landings and merges it keeps for a base, and the loose objects they name, stay until the first comparison request (`POST /v1/conflicts`) at a base that the recorded one does not descend from (a newer base, the first base, or a base after a force-push), which clears them and moves those loose objects aside for the next pass to delete.
 A forward-merge request moves no base, since its answer reads only the base it names.
 The method needs git 2.43 or later.
@@ -142,12 +141,7 @@ The method needs git 2.43 or later.
 Each request carries the token the fetch uses, and git gets it only through its environment, lazy blob reads included: no argument, configuration file or answer holds it.
 The worker has no authentication of its own, so its deployment admits Dispatch's pods alone.
 
-| Setting | Default |
-| --- | --- |
-| `MERGE_WINDOW_LISTEN` | `:8780` |
-| `MERGE_WINDOW_GIT_DIR` | `/var/lib/merge-window` |
-| `MERGE_WINDOW_ORIGIN` | `https://github.com` |
-| `MERGE_WINDOW_PARALLEL`, the comparisons that run at once | the container's CPU limit (`GOMAXPROCS`) |
+`run` in `cmd/merge-window/main.go` reads the settings `MERGE_WINDOW_LISTEN`, `MERGE_WINDOW_GIT_DIR`, `MERGE_WINDOW_ORIGIN` and `MERGE_WINDOW_PARALLEL` (the comparisons that run at once), and gives each its default.
 
 The release publishes it as `ghcr.io/cybermonklabs/legion/envoy-merge-window`, built from
 `docker/merge-window.Dockerfile`, which pull requests build too (CI's `merge-window-image` job).

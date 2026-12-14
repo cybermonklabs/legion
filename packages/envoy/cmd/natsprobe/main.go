@@ -21,6 +21,8 @@
 // a connection that fails any other way, such as a hub that is not listening, included; a
 // session's credential tried on a hub with no auth service, which sends no nonce to sign, is such
 // a failure, and names the flags of the credentials that hub takes. It prints no token.
+//
+// It is an operator tool: no image or release ships it.
 package main
 
 import (
