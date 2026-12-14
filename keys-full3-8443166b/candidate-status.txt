@@ -1,0 +1,3 @@
+2026-12-14T08:56:06Z head=8443166bacb002abb3f6103cb5410c693c9e14f0 mode=candidate grep=<complete>
+2026-12-14T08:56:35Z llvm ready
+2026-12-14T09:47:47Z candidate run exit 0

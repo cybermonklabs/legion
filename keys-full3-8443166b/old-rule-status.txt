@@ -1,0 +1,3 @@
+2026-12-14T08:56:14Z head=8443166bacb002abb3f6103cb5410c693c9e14f0 mode=old-rule grep=<complete>
+2026-12-14T08:56:42Z llvm ready
+2026-12-14T09:48:25Z old-rule run exit 1

@@ -1,0 +1,23 @@
+candidate {"duration": 3019172.568, "expected": 726, "flaky": 0, "skipped": 0, "startTime": "2026-12-14T08:57:27.955Z", "unexpected": 0}
+  statuses {'expected': 726}
+old-rule {"duration": 3049429.983, "expected": 718, "flaky": 0, "skipped": 0, "startTime": "2026-12-14T08:57:35.297Z", "unexpected": 8}
+  statuses {'expected': 718, 'unexpected': 8}
+titles only in one run: []
+status differs in 8 tests
+    expected candidate | unexpected old-rule | after-code textarea agent live composer: K-tab-code: Tab
+    expected candidate | unexpected old-rule | after-code textarea ask answer: K-tab-code: Tab
+    expected candidate | unexpected old-rule | after-code textarea broadcast: K-tab-code: Tab
+    expected candidate | unexpected old-rule | after-code textarea comment: K-tab-code: Tab
+    expected candidate | unexpected old-rule | after-code textarea decline note: K-tab-code: Tab
+    expected candidate | unexpected old-rule | after-code textarea message: K-tab-code: Tab
+    expected candidate | unexpected old-rule | after-code textarea reason: K-tab-code: Tab
+    expected candidate | unexpected old-rule | after-code textarea reply: K-tab-code: Tab
+candidate failures by first error:
+candidate cells that recorded a known defect:
+    92 one Undo after Enter, the description's first edit, also undid the description's import (LINUX-3897 (dispatch://LINUX-3897), which carries the fix first opened as https://github.com/cybermonklabs/legion/pull/9478)
+    84 one Undo after Backspace, the description's first edit, also undid the description's import (LINUX-3897 (dispatch://LINUX-3897), which carries the fix first opened as https://github.com/cybermonklabs/legion/pull/9478)
+    44 the ask answer dropped the leading spaces of the body's first line, so its opening code reads as a paragraph (a defect that LINUX-3897 (dispatch://LINUX-3897), which carries the fix first opened as https://github.com/cybermonklabs/legion/pull/9478 fixes)
+    44 the decline note dropped the leading spaces of the body's first line, so its opening code reads as a paragraph (INFRA-1282's recorded rule: the note is trimmed before it is stored, and the server trims it too)
+    44 the message dropped the leading spaces of the body's first line, so its opening code reads as a paragraph (a defect that LINUX-3897 (dispatch://LINUX-3897), which carries the fix first opened as https://github.com/cybermonklabs/legion/pull/9478 fixes)
+    44 the agent live composer dropped the leading spaces of the body's first line, so its opening code reads as a paragraph (a defect that LINUX-3897 (dispatch://LINUX-3897), which carries the fix first opened as https://github.com/cybermonklabs/legion/pull/9478 fixes)
+    12 Enter in a checked task made the new item checked too (LINUX-2760's open https://github.com/cybermonklabs/legion/pull/8311 (proof-editor task-enter.ts))
