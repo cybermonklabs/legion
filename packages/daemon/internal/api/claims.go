@@ -408,7 +408,7 @@ func (s *server) turnOutcome(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var refused *supervise.RefusedError
 		if errors.As(err, &refused) && refused.State == supervise.StateRetired {
-			s.writeFailure(w, r, http.StatusConflict, claim.RetiredClaimCode, "the claim is retired; the report was not recorded")
+			s.refuseRetiredReport(w, r)
 		} else {
 			s.claimFailure(w, r, "turn outcome", token, err)
 		}
@@ -469,7 +469,7 @@ func (s *server) turnOutcomeByBootToken(w http.ResponseWriter, r *http.Request, 
 				return "", nil, false
 			}
 			if found && c.State == supervise.StateRetired && c.Generation == launch.Generation {
-				s.writeFailure(w, r, http.StatusConflict, claim.RetiredClaimCode, "the claim is retired; the report was not recorded")
+				s.refuseRetiredReport(w, r)
 				return "", nil, false
 			}
 		}
@@ -581,10 +581,16 @@ func (s *server) refuseReportClaim(w http.ResponseWriter, r *http.Request, token
 		retired = found && c.State == supervise.StateRetired
 	}
 	if retired {
-		s.writeFailure(w, r, http.StatusConflict, claim.RetiredClaimCode, "the claim is retired; the report was not recorded")
+		s.refuseRetiredReport(w, r)
 		return
 	}
 	s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
+}
+
+// refuseRetiredReport answers an activity or turn-outcome report of a retired claim 409
+// claim.RetiredClaimCode.
+func (s *server) refuseRetiredReport(w http.ResponseWriter, r *http.Request) {
+	s.writeFailure(w, r, http.StatusConflict, claim.RetiredClaimCode, "the claim is retired; the report was not recorded")
 }
 
 // ReleaseRecord is one release of an issue pod as a reader of the records sees it: the run it
