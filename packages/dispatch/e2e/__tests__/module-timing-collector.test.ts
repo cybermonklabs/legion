@@ -1,6 +1,9 @@
-/** Collector behaviour without browsers, servers or databases. Each describe starts only the runs
- *  its own rows read, one after another. Independent witnesses establish entry-to-settlement
- *  coverage; hook membership is never a second billable timer. */
+/** Job: Playwright reports no module-load timing, so these rows run the module-timing fixture
+ *  project under `e2e/tools/module-timing-preload.cjs` and hold the records it prints against
+ *  independent witnesses: collection, workers, config and hook spans, with no browser, server or
+ *  database. Each describe starts only the runs its own rows read, one after another. Independent
+ *  witnesses establish entry-to-settlement coverage; hook membership is never a second billable
+ *  timer. */
 import { beforeAll, describe, expect, test } from "bun:test";
 import {
   chmodSync,
@@ -26,7 +29,6 @@ import {
   fixtureCI,
   fixtureRuns,
   fixtures,
-  milliseconds,
   preload,
   type ReportSuite,
   reportedRows,
@@ -43,7 +45,7 @@ describe("a run with global hooks, a reporter and awaited module work", () => {
   let standard: FixtureRun;
   beforeAll(async () => {
     standard = await runs.run("standard", {
-      env: { MODULE_TIMING_SLEEPS: "1", MODULE_TIMING_LIFECYCLE: "1" },
+      env: { MODULE_TIMING_LIFECYCLE: "1" },
     });
   });
 
@@ -121,7 +123,6 @@ describe("a run with global hooks, a reporter and awaited module work", () => {
     const awaited = standard.events.filter((item) => item.name === "shared-await");
     expect(awaited).toHaveLength(2);
     for (const event of awaited) {
-      expect(milliseconds(event)).toBeGreaterThanOrEqual(200);
       expect(containing(testSpans(standard), event).testFile).toEndWith("first.fixture.ts");
     }
     const hits = standard.events.filter((item) => item.name === "cache-hit");
@@ -194,11 +195,10 @@ describe("a run with global hooks, a reporter and awaited module work", () => {
         ).toBe(true);
       expect(containing(rowSpans, row).billable).toBe(false);
     }
-    const work = standard.events.filter((item) => item.name === "top-level-300ms");
+    const work = standard.events.filter((item) => item.name === "top-level-await");
     expect(work).toHaveLength(2);
     for (const event of work) {
       containing(records, event);
-      expect(milliseconds(event)).toBeGreaterThanOrEqual(290);
       expect(
         rowSpans.some(
           (span) =>
@@ -210,9 +210,11 @@ describe("a run with global hooks, a reporter and awaited module work", () => {
     }
     const rowImport = standard.events.find((item) => item.name === "row-import");
     if (!rowImport) throw new Error("No row import witness");
-    expect(milliseconds(rowImport)).toBeGreaterThanOrEqual(200);
     const row = containing(rowSpans, rowImport);
     expect(row.billable).toBe(false);
+    const awaited = standard.events.find((item) => item.name === "row-dependency-await");
+    if (!awaited) throw new Error("No awaited row dependency witness");
+    expect(containing(rowSpans, awaited).spanId).toBe(row.spanId);
     const load = eventsOf(observed, "load-start").find((item) =>
       item.url.endsWith("/row-dependency.ts")
     );

@@ -1,7 +1,8 @@
-/** Fixture operations shared by the module-timing test groups.
- *  Importing this module registers no hook and starts no child: each caller starts only the runs
- *  its own rows need, one after another, and names each run so its retained evidence never
- *  collides with another group's. */
+/** Job: each module-timing test group runs the fixture Playwright project under the preload and
+ *  reads what the run left, so this module starts those runs as bounded children, names each run
+ *  so its retained evidence never collides with another group's, and reads their reports,
+ *  witnesses and records. Importing this module registers no hook and starts no child: each
+ *  caller starts only the runs its own rows need, one after another. */
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -162,7 +163,6 @@ export function fixtureRuns(options: { group: string; root: string; from: string
         MODULE_TIMING_FAIL: undefined,
         MODULE_TIMING_BROKEN: undefined,
         MODULE_TIMING_KILL: undefined,
-        MODULE_TIMING_SLEEPS: undefined,
         MODULE_TIMING_GROUPS: undefined,
         MODULE_TIMING_LIFECYCLE: undefined,
         MODULE_TIMING_AMBIGUOUS: undefined,
@@ -254,9 +254,6 @@ export function eventsOf<E extends ModuleTimingObservation["event"]>(
   return observed.observations.filter(
     (item): item is Extract<ModuleTimingObservation, { event: E }> => item.event === event
   );
-}
-export function milliseconds(span: { entryNs: string; exitNs: string }): number {
-  return Number(BigInt(span.exitNs) - BigInt(span.entryNs)) / 1e6;
 }
 /** The one record of `records` in the witness's process whose interval holds the witness's. */
 export function containing(records: ModuleTimingRecord[], event: Witness): ModuleTimingRecord {

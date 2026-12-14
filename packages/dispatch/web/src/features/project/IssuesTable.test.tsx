@@ -7856,10 +7856,11 @@ test("a row's mark clicked as another row's Start next is answered is not kept l
 test("a Finish whose writes sent again outlast the bound together, each sent within it, keeps its press live", async () => {
   const user = userEvent.setup();
   let refuse = true;
+  const held: (() => void)[] = [];
   const send = spyOn(api, "send").mockImplementation(async () => {
     if (refuse) throw new ApiError(403, { error: "refused", code: "FORBIDDEN" });
     const answered = Promise.withResolvers<void>();
-    setTimeout(answered.resolve, 25_000);
+    held.push(answered.resolve);
     await answered.promise;
     return savedIssue("CORE-1") as never;
   });
@@ -7900,7 +7901,13 @@ test("a Finish whose writes sent again outlast the bound together, each sent wit
   clockIssueWrites();
   try {
     await userOnFakeClock().keyboard("{Enter}");
-    await tick(70_000);
+    for (let run = 0; run < 2; run++) {
+      await tick(25_000);
+      await act(async () => {
+        for (const answer of held.splice(0)) answer();
+      });
+    }
+    await tick(20_000);
     expect({
       armed: pressArmed(),
       refused,

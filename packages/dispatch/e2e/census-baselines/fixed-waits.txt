@@ -1,9 +1,6 @@
 packages/dispatch/e2e/__tests__/fake-models.test.ts	Bun.sleep(20)	#3924
 packages/dispatch/e2e/__tests__/fake-models.test.ts	Bun.sleep(50)	#3924
 packages/dispatch/e2e/__tests__/fake-models.test.ts	Bun.sleep(50)	#3924
-packages/dispatch/e2e/__tests__/fixtures/module-timing/first.fixture.ts	setTimeout(300)
-packages/dispatch/e2e/__tests__/fixtures/module-timing/row-dependency.ts	setTimeout(250)
-packages/dispatch/e2e/__tests__/fixtures/module-timing/shared.ts	setTimeout(250)
 packages/dispatch/e2e/__tests__/priority-page-lab.test.ts	Bun.sleep(delayMs)
 packages/dispatch/e2e/acceptance/outside-agent-probe.ts	Bun.sleep(1000)
 packages/dispatch/e2e/agent-view.e2e.ts	page.waitForTimeout(500)
@@ -204,4 +201,3 @@ packages/dispatch/e2e/touch.ts	page.waitForTimeout(16)
 packages/dispatch/e2e/touch.ts	setTimeout(held.resolve, ms)
 packages/dispatch/e2e/two-builds.multiprocess.e2e.ts	setTimeout(resolve, 0)
 packages/dispatch/web/src/features/going/PlannedChanges.test.tsx	setTimeout(pause.resolve, 50)	#3924
-packages/dispatch/web/src/features/project/IssuesTable.test.tsx	setTimeout(answered.resolve, 25_000)

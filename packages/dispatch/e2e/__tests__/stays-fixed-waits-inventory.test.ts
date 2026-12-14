@@ -86,24 +86,6 @@ const subjects: Record<string, readonly [call: string, reason: string][]> = {
       "This deadline ends the race only if the awaited operation has not finished first.",
     ],
   ],
-  "e2e/__tests__/fixtures/module-timing/first.fixture.ts": [
-    [
-      "setTimeout(300)",
-      "The fixture's awaited top-level work is the module time the collector must charge outside its rows.",
-    ],
-  ],
-  "e2e/__tests__/fixtures/module-timing/row-dependency.ts": [
-    [
-      "setTimeout(250)",
-      "The fixture's awaited evaluation is the import time the collector must charge to the row that imports it.",
-    ],
-  ],
-  "e2e/__tests__/fixtures/module-timing/shared.ts": [
-    [
-      "setTimeout(250)",
-      "The fixture's awaited evaluation is the module time the collector must keep inside the test-file call.",
-    ],
-  ],
   "web/src/api/query-refresh.test.ts": [
     [
       "setTimeout(() => { inFlight -= 1; resolve(respond(fetch)); }, latencyMs)",
@@ -114,12 +96,6 @@ const subjects: Record<string, readonly [call: string, reason: string][]> = {
     [
       "setTimeout(() => resolve(answer), 100)",
       "The stub releases the held write on the fake clock.",
-    ],
-  ],
-  "web/src/features/project/IssuesTable.test.tsx": [
-    [
-      "setTimeout(answered.resolve, 25_000)",
-      "The stub sends a delayed answer for each write retried on the fake clock.",
     ],
   ],
   "web/src/features/writes/write-store.test.ts": [
