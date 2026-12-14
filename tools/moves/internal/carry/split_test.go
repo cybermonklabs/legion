@@ -984,7 +984,9 @@ func newWholePatchSplit(t *testing.T, w wholeMap, patched string) (split, manife
 }
 
 // The whole-file recovery must split the author's resolved content without applying a patch
-// again at an entry path the target's new boundary no longer puts that hunk in.
+// again at an entry path the target's new boundary no longer puts that hunk in. Where the map
+// also sets bazel_format, the Next line leaves the split uncommitted for the standard formatter
+// steps it names, and commits it only by a separate command.
 func TestCarrySplitWholePatchRecovery(t *testing.T) {
 	testrepo.Isolate(t)
 	bin := legionCarryCommand(t)
@@ -1068,56 +1070,122 @@ func TestCarrySplitWholePatchRecovery(t *testing.T) {
 	patched := edited(t, wholeGuide, "  value 1c\n", "  value 1c from patch\n")
 	target := edited(t, patched, "  value 1\n", "  value 1\nentry alpha-two\n", "  value 2b\n", "  value 2b on target\n")
 	head := edited(t, wholeGuide, "  value 1c\n", "  value 1c from branch\n")
-	fixture, m, _ := newWholePatchSplit(t, wholeMap{m: joinedGuideMap(), base: wholeGuide, main: target, branch: head}, patched)
-	for _, mode := range []string{"git", "--colocate", "--no-colocate"} {
-		t.Run(mode, func(t *testing.T) {
-			if mode != "git" {
-				testrepo.RequireJJ(t)
-			}
-			s := fixture
-			remoteBefore := testrepo.Git(t, s.dir, "show-ref")
-			dir, onto := t.TempDir(), "origin/main"
-			if mode == "git" {
-				testrepo.Git(t, dir, "clone", "-q", "--no-local", s.dir, ".")
-				testrepo.Git(t, dir, "checkout", "-q", s.head)
-			} else {
-				dir = filepath.Join(dir, "ws")
-				testrepo.JJ(t, filepath.Dir(dir), "git", "clone", mode, s.dir, dir)
-				testrepo.JJ(t, dir, "new", s.head)
-				onto = "main@origin"
-			}
-			o := runCarryCommand(t, bin, dir, "-C", dir, "--no-commit", onto)
-			if o.code != 2 {
-				t.Fatalf("whole patched file must conflict before recovery:\n%s", o)
-			}
-			if got := testrepo.Git(t, s.dir, "show-ref"); got != remoteBefore {
-				t.Fatalf("carry changed fixture refs:\nbefore %s\nafter %s", remoteBefore, got)
-			}
-			resolved := edited(t, target, "  value 1c from patch\n", "  value 1c resolved from branch and patch\n")
-			testrepo.Write(t, dir, map[string]string{splitShared: resolved})
-			if mode == "git" {
-				testrepo.Git(t, dir, "add", "--", splitShared)
-			}
-			runShell(t, dir, bin, finishCommand(t, o))
-			rev := "HEAD"
-			if mode != "git" {
-				rev = testrepo.JJ(t, dir, "log", "--no-graph", "-r", "@-", "-T", "commit_id")
-				if got := testrepo.JJ(t, dir, "log", "--no-graph", "-r", "@-", "-T", "conflict"); got != "false" {
-					t.Fatalf("recovered jj result still conflicts: %s", got)
+	resolved := edited(t, target, "  value 1c from patch\n", "  value 1c resolved from branch and patch\n")
+	recoverInEachCheckout := func(t *testing.T, bazelFormat bool) {
+		guide := joinedGuideMap()
+		guide.BazelFormat = bazelFormat
+		fixture, m, _ := newWholePatchSplit(t, wholeMap{m: guide, base: wholeGuide, main: target, branch: head}, patched)
+		for _, mode := range []string{"git", "--colocate", "--no-colocate"} {
+			t.Run(mode, func(t *testing.T) {
+				if mode != "git" {
+					testrepo.RequireJJ(t)
 				}
-				noLeftovers(t, dir)
-			} else if got := testrepo.Git(t, dir, "status", "--porcelain", "--untracked-files=all"); got != "" {
-				t.Fatalf("recovery left changes or conflicts: %s", got)
-			}
-			s.dir = dir
-			checkSplitOf(t, s, rev, m, resolved)
-			if got := testrepo.Read(t, dir, "README.md"); got != "readme\n" {
-				t.Fatalf("recovery changed unrelated README.md: %q", got)
-			}
-			if _, err := os.Lstat(filepath.Join(dir, ".legion-carry-patch-0")); !os.IsNotExist(err) {
-				t.Fatalf("recovery left a companion: %v", err)
-			}
-		})
+				s := fixture
+				remoteBefore := testrepo.Git(t, s.dir, "show-ref")
+				dir, onto := t.TempDir(), "origin/main"
+				if mode == "git" {
+					testrepo.Git(t, dir, "clone", "-q", "--no-local", s.dir, ".")
+					testrepo.Git(t, dir, "checkout", "-q", s.head)
+				} else {
+					dir = filepath.Join(dir, "ws")
+					testrepo.JJ(t, filepath.Dir(dir), "git", "clone", mode, s.dir, dir)
+					testrepo.JJ(t, dir, "new", s.head)
+					onto = "main@origin"
+				}
+				o := runCarryCommand(t, bin, dir, "-C", dir, "--no-commit", onto)
+				if o.code != 2 {
+					t.Fatalf("whole patched file must conflict before recovery:\n%s", o)
+				}
+				if got := testrepo.Git(t, s.dir, "show-ref"); got != remoteBefore {
+					t.Fatalf("carry changed fixture refs:\nbefore %s\nafter %s", remoteBefore, got)
+				}
+				s.dir = dir
+				testrepo.Write(t, dir, map[string]string{splitShared: resolved})
+				if mode == "git" {
+					testrepo.Git(t, dir, "add", "--", splitShared)
+				}
+				if bazelFormat {
+					recoverFormattingPending(t, s, o, m, mode == "git", bin, resolved)
+				} else {
+					runShell(t, dir, bin, finishCommand(t, o))
+				}
+				rev := "HEAD"
+				if mode != "git" {
+					rev = testrepo.JJ(t, dir, "log", "--no-graph", "-r", "@-", "-T", "commit_id")
+					if got := testrepo.JJ(t, dir, "log", "--no-graph", "-r", "@-", "-T", "conflict"); got != "false" {
+						t.Fatalf("recovered jj result still conflicts: %s", got)
+					}
+					noLeftovers(t, dir)
+				} else if got := testrepo.Git(t, dir, "status", "--porcelain", "--untracked-files=all"); got != "" {
+					t.Fatalf("recovery left changes or conflicts: %s", got)
+				}
+				checkSplitOf(t, s, rev, m, resolved)
+				if got := testrepo.Read(t, dir, "README.md"); got != "readme\n" {
+					t.Fatalf("recovery changed unrelated README.md: %q", got)
+				}
+				if _, err := os.Lstat(filepath.Join(dir, ".legion-carry-patch-0")); !os.IsNotExist(err) {
+					t.Fatalf("recovery left a companion: %v", err)
+				}
+			})
+		}
+	}
+	recoverInEachCheckout(t, false)
+	t.Run("formatting pending", func(t *testing.T) { recoverInEachCheckout(t, true) })
+}
+
+// recoverFormattingPending runs, in s.dir, the commands that the Next line of o gives one by one
+// for a whole-file conflict of the patched map m with bazel_format: the merge-finish, then the
+// kind-only split, which must leave its result uncommitted on that merge for the standard steps
+// the line names before the last command, the split's commit.
+func recoverFormattingPending(t *testing.T, s split, o outcome, m manifest.Manifest, git bool, bin, resolved string) {
+	t.Helper()
+	testrepo.Contains(t, "the carry's report", o.stdout, "legion-carry: FORMATTING PENDING: map "+m.ID+":")
+	finish := finishCommand(t, o)
+	next, _, _ := strings.Cut(o.stdout[strings.LastIndex(o.stdout, "\nNext: ")+1:], "\n")
+	_, after, _ := strings.Cut(next, "`"+finish+"`")
+	// What follows the merge-finish alternates prose and quoted commands.
+	steps := strings.SplitN(after, "`", 5)
+	if len(steps) != 5 || !strings.Contains(steps[1], " apply --kind-only "+m.ID) {
+		t.Fatalf("Next gives no kind-only split of map %s and separate commit after the merge-finish command %q: %s", m.ID, finish, next)
+	}
+	splitCommand, between, commit := steps[1], steps[2], steps[3]
+	testrepo.Contains(t, "the steps Next gives between the split and its commit", between,
+		"buildozer", "Gazelle", "buildifier", "dependency/build", "Formatting left pending by a patch conflict")
+	tip := func() string {
+		if git {
+			return testrepo.Git(t, s.dir, "rev-parse", "HEAD")
+		}
+		return testrepo.JJ(t, s.dir, "log", "--no-graph", "-r", "@-", "-T", "commit_id")
+	}
+	parents := func(rev string) string {
+		if git {
+			return testrepo.Git(t, s.dir, "log", "-1", "--format=%P", rev)
+		}
+		return testrepo.JJ(t, s.dir, "log", "--no-graph", "-r", rev, "-T", `parents.map(|c| c.commit_id()).join(" ")`)
+	}
+
+	runShell(t, s.dir, bin, finish)
+	merge := tip()
+	if got := parents(merge); got != s.head+" "+s.upstream {
+		t.Fatalf("the merge-finish command left a commit with parents %s, want only the merge of H %s and U %s", got, s.head, s.upstream)
+	}
+	runShell(t, s.dir, bin, splitCommand)
+	if got := tip(); got != merge {
+		t.Fatalf("the split command moved the branch from the merge %s to %s before the standard steps", merge, got)
+	}
+	var staged string
+	if git {
+		staged = testrepo.Git(t, s.dir, "write-tree")
+	} else {
+		if got := testrepo.JJ(t, s.dir, "log", "--no-graph", "-r", "@", "-T", "description"); got != "" {
+			t.Fatalf("the split command described @ before the standard steps: %q", got)
+		}
+		staged = testrepo.JJ(t, s.dir, "log", "--no-graph", "-r", "@", "-T", "commit_id")
+	}
+	checkSplitOf(t, s, staged, m, resolved)
+	runShell(t, s.dir, bin, commit)
+	if got := parents(tip()); got != merge {
+		t.Fatalf("the split's commit has parents %s, want the merge %s", got, merge)
 	}
 }
 
@@ -1280,14 +1348,17 @@ func TestApplyKindOnly(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()
 	bin := legionCarryCommand(t)
+	// The shared file is a .bzl file, so the split changes a Bazel file: where an apply leaves
+	// bazel_format on, it then runs its tools rather than returning with nothing to format.
+	const shared = "docs/guide.bzl"
 	patched := edited(t, wholeGuide, "  value 1c\n", "  value 1c from patch\n")
 	target := edited(t, patched, "  value 1\n", "  value 1\nentry alpha-two\n")
 	head := edited(t, wholeGuide, "  value 1c\n", "  value 1c from branch\n")
-	s, m, _ := newWholePatchSplit(t, wholeMap{m: joinedGuideMap(), base: wholeGuide, main: target, branch: head}, patched)
+	s, m, _ := newWholePatchSplit(t, wholeMap{m: splittest.JoinedMap(splitID, shared, splitDir, "^entry "), base: wholeGuide, main: target, branch: head}, patched)
 	testrepo.Git(t, s.dir, "checkout", "-q", "main")
 	var remove []string
 	for path := range mapFiles(t, openRepo(t, s.dir), "HEAD", m) {
-		if path != splitShared {
+		if path != shared {
 			remove = append(remove, path)
 		}
 	}
@@ -1297,7 +1368,7 @@ func TestApplyKindOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := testrepo.Commit(t, s.dir, map[string]string{
-		splitShared: target,
+		shared: target,
 		manifest.RegistryDir + "/" + m.ID + "/manifest.json": string(data),
 	}, remove, "resolved whole file with formatting pending")
 	r := openRepo(t, s.dir)
@@ -1306,7 +1377,31 @@ func TestApplyKindOnly(t *testing.T) {
 	if plain.code != 1 || testrepo.Git(t, s.dir, "status", "--porcelain") != "" {
 		t.Fatalf("normal apply must still refuse the conflicting patch before writing:\n%s", plain)
 	}
+	// Stand-ins for the Bazel tools log each run and change no file, so an apply that reaches
+	// bazel_format still writes the expected tree, and each form below fails on its own.
+	tools, runs := t.TempDir(), filepath.Join(t.TempDir(), "runs.log")
+	for _, tool := range []string{"bazel", "buildozer", "buildifier"} {
+		if err := os.WriteFile(filepath.Join(tools, tool), []byte("#!/bin/sh\necho \"$0 $*\" >> \"$STAND_IN_LOG\"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("STAND_IN_LOG", runs)
+	noBazelToolRan := func(form string) {
+		t.Helper()
+		ran, err := os.ReadFile(runs)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		if len(ran) > 0 {
+			t.Errorf("%s ran Bazel tools:\n%s", form, ran)
+		}
+		if err := os.Remove(runs); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+	}
 	kind := runCarryCommand(t, bin, s.dir, "-C", s.dir, "apply", "--kind-only", m.ID)
+	noBazelToolRan("apply --kind-only")
 	if kind.code != 0 {
 		t.Fatalf("kind-only apply must split without applying patches or running native formatting:\n%s", kind)
 	}
@@ -1328,6 +1423,7 @@ func TestApplyKindOnly(t *testing.T) {
 	}
 	want = splitTreeOf(t, r, onto, m, target)
 	refresh := runCarryCommand(t, bin, s.dir, "-C", s.dir, "apply", "--kind-only", m.ID, onto)
+	noBazelToolRan("apply --kind-only onto a new target")
 	if refresh.code != 0 {
 		t.Fatalf("kind-only onto must keep the existing apply proof without running patches or formatting:\n%s", refresh)
 	}

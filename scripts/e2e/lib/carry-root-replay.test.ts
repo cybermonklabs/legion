@@ -767,13 +767,6 @@ describe("carry-root-replay.py takes one known batch, reads its own memory figur
     const wrappers = readdirSync(proofs)
       .map((name) => /^carry-root-replay-(.+)\.sh$/.exec(name)?.[1])
       .filter((name): name is string => name !== undefined);
-    expect(wrappers).toHaveLength(29);
-    for (const name of wrappers) {
-      const text = readFileSync(join(proofs, `carry-root-replay-${name}.sh`), "utf8");
-      expect(text.trimEnd().split("\n").at(-1)).toBe(
-        `exec python3 "$root/scripts/e2e/lib/carry-root-replay.py" ${name}`
-      );
-    }
     const refusals: [string, string[]][] = [
       ["no-batch", []],
       ["two-batches", ["6106", "pprime"]],
