@@ -40,10 +40,9 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      leg job selects nothing here).
   4. The partition of each class across its job's legs, which decides only where a test runs,
      never whether: with .github/ci/test-times.json, longest-processing-time packing over each
-     test's pack_s; a test the table holds no row for (a test a change adds) runs, packed at the
-     nearest-rank 90th percentile of the pack_s of its job's tests with rows (of every row where
-     none has one), named in a notice, until the next table gives it a row; a row whose test is
-     gone is never read; without the table (the bootstrap), the sorted labels dealt to the legs in
+     test's pack_s; a test without a row runs, packed at the nearest-rank 90th percentile of the
+     job's selected measurements (or of all rows, or at 60 seconds if there are no measurements).
+     A notice names every estimated test. Without the table, sorted labels are dealt to the legs in
      turn.
   5. For each leg: its labels; bun_checkout, true where a test of it reaches @bun_checkout's
      install through its data; playwright, true where one reaches //packages/dispatch:e2e_data,
@@ -304,15 +303,18 @@ def pack(labels, legs, table, job):
     """Longest processing time first: each test, the longest first, onto the leg with the least
     time so far (the lower leg on a tie). Without the table, the sorted labels dealt in turn.
 
-    A test the table holds no row for (one a change adds) runs: it is packed at the nearest-rank
-    90th percentile of the pack_s of the job's tests this run that have rows, or of every row of
-    the table where none of them does, and the run says so in a notice. The next table, written
-    from executed times, gives it a row. A row whose test is gone is never read."""
+    A test the table holds no row for runs: it is packed at the nearest-rank 90th percentile
+    of the job's measured tests, or of all measured rows, or at 60 seconds if neither exists.
+    A notice names each estimated test. Returns parts and their estimated serial test work.
+    Before a table exists each test is estimated at 60 seconds. A row whose test is gone is never selected."""
     parts = [[] for _ in range(legs)]
     if table is None:
         for index, label in enumerate(sorted(labels)):
             parts[index % legs].append(label)
-        return parts
+        if labels:
+            print(f"::notice::{job}: no table at {TIMES}; the default estimate is 60 s for each selected test: "
+                  f"{', '.join(sorted(labels))}", file=sys.stderr)
+        return parts, [60 * len(part) for part in parts]
     rows = table["targets"]
 
     def measured(label):
@@ -327,20 +329,23 @@ def pack(labels, legs, table, job):
         if not known:
             known = [seconds for seconds in map(measured, rows) if seconds is not None]
             where = "the table's rows"
-        if not known:
-            raise Refusal(f"{TIMES} holds no row with a pack_s, so {', '.join(missing)} cannot be packed")
-        estimate = nearest_rank_p90(known)
+        if known:
+            estimate = nearest_rank_p90(known)
+            source = f"the 90th percentile of {where}"
+        else:
+            estimate = 60
+            source = "the default estimate (no measured rows)"
         for label in missing:
             times[label] = estimate
         print(f"::notice::{job}: {len(missing)} test{'' if len(missing) == 1 else 's'} {'has' if len(missing) == 1 else 'have'} "
-              f"no row in {TIMES} and {'is' if len(missing) == 1 else 'are'} packed at {estimate:g} s, the 90th "
-              f"percentile of {where}: {', '.join(missing)}", file=sys.stderr)
+              f"no row in {TIMES} and {'is' if len(missing) == 1 else 'are'} packed at {estimate:g} s, "
+              f"{source}: {', '.join(missing)}", file=sys.stderr)
     loads = [0.0] * legs
     for label in sorted(labels, key=lambda label: (-times[label], label)):
         leg = min(range(legs), key=lambda leg: (loads[leg], leg))
         parts[leg].append(label)
         loads[leg] += times[label]
-    return [sorted(part) for part in parts]
+    return [sorted(part) for part in parts], loads
 
 
 def data_reach(labels, rules):
@@ -444,11 +449,13 @@ def select(args):
     for job, (_, count) in JOBS.items():
         limit, setup = limit_minutes(table, job, pair)
         legs[job] = {}
-        for number, part in enumerate(pack(chosen[job], count, table, job), start=1):
+        parts, predicted = pack(chosen[job], count, table, job)
+        for number, part in enumerate(parts, start=1):
             (out / "parts" / f"{job}-{number}.txt").write_text("".join(f"{label}\n" for label in part))
             reached = set().union(*(reach[label] for label in part)) if part else set()
             legs[job][str(number)] = {
                 "labels": part,
+                "predicted_test_seconds": predicted[number - 1],
                 "bun_checkout": any(BUN_CHECKOUT_INSTALL in item for item in reached),
                 "playwright": PLAYWRIGHT_DATA in reached,
                 "machine_watch": any(label in USERNS_TESTS for label in part),

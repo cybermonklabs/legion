@@ -512,6 +512,10 @@ class Partition(unittest.TestCase):
                 part = (graph.out / f"parts/{job}-{n}.txt").read_text().splitlines()
                 self.assertEqual(part, graph.selection()["legs"][job][str(n)]["labels"])
         self.assertIn("dealt in turn", graph.stderr)
+        self.assertIn("//a:arm_test", graph.stderr)
+        self.assertIn("no table", graph.stderr)
+        for leg in legs.values():
+            self.assertEqual(leg["predicted_test_seconds"], 60 * len(leg["labels"]))
 
     # The reading a slow pre-cut row carries: its work's owners' pull-request p90 from before the
     # cut, with the runs and the number of samples it was read from.
@@ -566,6 +570,21 @@ class Partition(unittest.TestCase):
         placed = sorted(label for leg in graph.selection()["legs"]["test-x86_64"].values() for label in leg["labels"])
         self.assertEqual(placed, sorted(X86 + ["//x:x86_slow_test"]))
         self.assertIn("the 90th percentile of the table's rows", graph.stderr)
+
+    def test_an_empty_table_still_places_new_tests(self):
+        graph = Graph(table={"targets": {}, "limits": {}})
+        self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main").returncode, 0, graph.stderr)
+        placed = [label for leg in graph.selection()["legs"]["test-arm64"].values() for label in leg["labels"]]
+        self.assertIn("//a:arm_test", placed)
+        self.assertIn("default estimate", graph.stderr)
+
+    def test_each_leg_records_its_estimated_test_work(self):
+        table = self.table(**{"//a:api_test": {"pack_s": 500}})
+        graph = Graph(table=table)
+        self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main").returncode, 0, graph.stderr)
+        for leg in graph.selection()["legs"]["test-arm64"].values():
+            self.assertEqual(leg["predicted_test_seconds"],
+                             sum(table["targets"][label]["pack_s"] for label in leg["labels"]))
 
     def test_a_row_whose_test_is_gone_is_ignored(self):
         table = self.table(**{"//gone:deleted_test": {"pack_s": 900, "placement": "pre-cut", "owners": [], "slow": False}})

@@ -701,7 +701,7 @@ cmd_ordinary() {
   # The sleep holds none of the step's output open, so a caller that reads this step's output to
   # its end is not held until the sleep after the kill ends.
   (while sleep "${CI_LEG_MACHINE_SECONDS:-15}" < /dev/null > /dev/null 2>&1; do machine_line || true; done) &
-  local watch=$! status=0
+  local watch=$! status=0 started=$SECONDS
   # One command, never restarted: a restart after a lost input truncates the BEP file, so a test
   # that failed before it would leave no trace; build:ci --rewind_lost_inputs recovers the input.
   bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" --experimental_remote_cache_eviction_retries=0 \
@@ -710,6 +710,40 @@ cmd_ordinary() {
   kill "$watch" 2> /dev/null || true
   wait "$watch" 2> /dev/null || true
   printf '%s\n' "$status" > "$legdir/ordinary/status"
+  # The table packs by the sum of executed test attempts, not elapsed wall time. Report both
+  # so cached results and parallel execution do not look like prediction errors. Read the BEP
+  # line by line: it can be large, and a missing or partial file is not a zero measurement.
+  local predicted actual wall=$((SECONDS - started))
+  predicted=$(jq -r --arg job "$job" --arg leg "$leg" '.legs[$job][$leg].predicted_test_seconds // "unknown"' "$manifest")
+  actual=$(python3 - "$legdir/ordinary/bep.json" <<'PY'
+import json
+import sys
+
+total = 0.0
+finished = False
+try:
+    with open(sys.argv[1], encoding="utf-8") as stream:
+        for line in stream:
+            event = json.loads(line)
+            if "finished" in event.get("id", {}):
+                finished = True
+            result = event.get("testResult")
+            if not isinstance(result, dict) or not event.get("id", {}).get("testResult"):
+                continue
+            if result.get("status", "NO_STATUS") == "NO_STATUS" or result.get("cachedLocally") or (
+                    result.get("executionInfo") or {}).get("cachedRemotely"):
+                continue
+            duration = result.get("testAttemptDuration")
+            total += float(duration[:-1]) if isinstance(duration, str) and duration.endswith("s") else (
+                float(result.get("testAttemptDurationMillis", 0)) / 1000)
+except (OSError, ValueError, TypeError) as error:
+    print(f"ci-leg: cannot read test work from BEP: {error}", file=sys.stderr)
+    print("unknown")
+else:
+    print(f"{total:g}" if finished else f"{total:g} (partial BEP)")
+PY
+  ) || actual=unknown
+  echo "ci-leg: $job leg $leg: predicted test work $predicted s; actual executed test work $actual s; ordinary wall $wall s (test work is uncached execution summed across tests)"
   echo "ci-leg: $job leg $leg: the ordinary run exited $status; the verdict step judges its BEP"
 }
 
@@ -841,6 +875,9 @@ case "$command" in
   *)
     if [ "${#labels[@]}" -eq 0 ]; then
       echo "ci-leg: $job leg $leg: a validated empty part, so $command runs nothing"
+      if [ "$command" = ordinary ]; then
+        echo "ci-leg: $job leg $leg: predicted test work 0 s; actual executed test work 0 s; ordinary wall 0 s (empty part)"
+      fi
       exit 0
     fi
     "cmd_$command"

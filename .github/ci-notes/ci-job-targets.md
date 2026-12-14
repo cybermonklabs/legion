@@ -65,9 +65,12 @@ Bazel's test cache still decides whether a selected test executes.
 
 Tags choose machine classes: `browser` first, then `x86_64` without `browser`, otherwise arm64.
 Class selection precedes partitioning, which changes where a test runs, never whether it runs.
-With `.github/ci/test-times.json`, longest-processing-time packing uses each test's `pack_s` and refuses a missing row by label.
-Without the table, sorted labels are dealt to the fixed legs in turn.
-The table records the runs its measurements came from; `bazel run //tools/bazelci/cmd/test-times -- table` writes it from leg artifacts.
+With `.github/ci/test-times.json`, longest-processing-time packing uses each test's `pack_s`.
+A selected test with no row still runs: its estimate is the selected job's nearest-rank 90th percentile, or the whole table's where the job has no measured test, or 60 seconds where the table has no measurements.
+The `targets` job names every such test in a notice.
+Without the table, sorted labels are dealt to the fixed legs in turn, each estimated at 60 seconds and named in a notice.
+The table records the runs its measurements came from; `bazel run //tools/bazelci/cmd/test-times -- table` writes it from leg artifacts. It is committed deliberately; there is no scheduled writer.
+Each test leg logs its predicted serial test work, its actual uncached test-attempt work from the build-event file, and the ordinary Bazel command's wall time separately. Cached attempts contribute no executed work, and tests may run in parallel, so neither number is a prediction of wall time.
 
 The selector writes `parts/<job>-<leg>.txt`, `selection.json`, `browser-expected.json` and `base.txt` into `ci-targets`.
 The manifest records the run, attempt, head, route, completeness and each leg's exact labels.

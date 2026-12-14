@@ -655,6 +655,20 @@ check "verdict asks the reader about exactly the part" \
 check "keeps the judgment" "$(is "$(jq -r .outcome "$temp/leg/ordinary/verdict.json")" PASS)"
 check "a pull-request run owes no daily pair" "$(is "$(count "$calls" "/fresh/")" 0)"
 
+new_case "the ordinary run reports predicted and actual test work and wall time"
+select_leg test-arm64 1 '["//:pass_test"]' '[]' '.legs["test-arm64"]["1"].predicted_test_seconds = 12.5'
+leg service test-arm64 1
+printf '%s\n' \
+  '{"id":{"testResult":{"label":"//:pass_test"}},"testResult":{"status":"PASSED","testAttemptDuration":"2.5s"}}' \
+  '{"id":{"testResult":{"label":"//:pass_test"}},"testResult":{"status":"PASSED","testAttemptDurationMillis":"1000","cachedLocally":true}}' \
+  '{"id":{"finished":{}},"finished":{"exitCode":{"name":"SUCCESS"}}}' \
+  > "$temp/timing-bep.json"
+export STUB_ORDINARY_BEP="$temp/timing-bep.json"
+leg ordinary test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "compares predicted work with actual executed work and names wall time separately" \
+  "$(contains "$out" 'predicted test work 12\.5 s; actual executed test work 2\.5 s; ordinary wall [0-9][0-9]* s')"
+
 new_case "a failed ordinary run is recorded and the step succeeds"
 select_leg test-arm64 1 '["//:pass_test"]'
 leg service test-arm64 1
