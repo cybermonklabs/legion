@@ -305,3 +305,84 @@ func TestTheStatusRepairWritesTestingForVerifying(t *testing.T) {
 		t.Fatalf("the repair's done writes = %d, want none", got)
 	}
 }
+
+func TestUnrecordedChildRejectsSessionStatusWrites(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, actor, parent, status string
+		closedParent                bool
+	}{
+		{"unrelated architect todo", "session-foreign", waitRoot, "todo", false},
+		{"sub-architect sibling todo", "session-sub", "LEGION-211", "todo", false},
+		{"session todo under closed ancestor", "session-architect", "LEGION-211", "todo", true},
+		{"architect done", "session-architect", waitRoot, "done", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newWaitRig(t, "")
+			rig.engine.cfg.Repositories = testRepositories
+			rig.seedRoot(phase.Implementing, "in_progress")
+			seedArchitectClaim(t, rig.pool, waitRoot)
+			rig.seedChild("LEGION-210", phase.Implementing, "in_progress")
+			parentPhase, parentStatus := phase.Implementing, "in_progress"
+			if tc.closedParent {
+				parentPhase, parentStatus = phase.Done, "done"
+			}
+			rig.seedChild("LEGION-211", parentPhase, parentStatus)
+			for _, c := range []struct{ session, tree, issue string }{
+				{"session-foreign", "LEGION-999", "LEGION-999"},
+				{"session-sub", waitRoot, "LEGION-210"},
+			} {
+				token, err := claim.NewToken("legion", c.issue, claim.RoleArchitect)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := rig.pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak) values ($1, 'LEGION', $2, $3, 'architect', 1, $4, '', 'working', 0, 0, 0, 0)`, string(token), c.tree, c.issue, c.session); err != nil {
+					t.Fatal(err)
+				}
+			}
+			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+				return record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: waitChild, Project: "LEGION", Seq: 1, Status: record.Carry("backlog"), Parent: record.Carry(tc.parent)})
+			})
+			rig.fact(intake.DispatchIssue{Key: waitChild, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.updated", Status: tc.status, StatusChanged: true, Title: waitChild, Parent: tc.parent, Rank: "V", ActorSession: tc.actor})
+			if got := issueRecord(t, rig.pool, waitChild); got != nil {
+				t.Errorf("unrecorded child entered workflow: %+v", got)
+			}
+			if got := rig.statusWrites(waitChild, "backlog"); got != 1 {
+				t.Errorf("backlog set-backs = %d, want one restoring the previous status", got)
+			}
+			var starts int
+			if err := rig.pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'`, waitChild).Scan(&starts); err != nil {
+				t.Fatal(err)
+			}
+			if starts != 0 {
+				t.Errorf("child start rows = %d, want none", starts)
+			}
+		})
+	}
+}
+
+func TestUnrecordedChildAcceptsPersonAndControllerTodo(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, session, person string }{
+		{"person", "", "person-1"},
+		{"controller", "session-controller", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newWaitRig(t, "")
+			rig.engine.cfg.Repositories = testRepositories
+			rig.seedRoot(phase.Implementing, "in_progress")
+			if tc.session != "" {
+				if _, err := rig.pool.Exec(t.Context(), `insert into controllers (project, capability_hash, generation, session, secret_hash, registered_at) values ('LEGION', 'x', 1, $1, 'x', now())`, tc.session); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rig.fact(intake.DispatchIssue{Key: waitChild, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.updated", Status: "todo", StatusChanged: true, Title: waitChild, Parent: waitRoot, Rank: "V", ActorSession: tc.session, PersonActor: tc.person})
+			if got := issueRecord(t, rig.pool, waitChild); got == nil || got.Tree != waitRoot {
+				t.Fatalf("child = %+v, want it recorded in %s", got, waitRoot)
+			}
+			if got := rig.statusWrites(waitChild, "backlog"); got != 0 {
+				t.Fatalf("backlog set-backs = %d, want none", got)
+			}
+		})
+	}
+}
