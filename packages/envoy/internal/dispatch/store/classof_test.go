@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -68,6 +69,14 @@ var statementClassesCorpus = []classRow{
 	{"call a_procedure()", Write},
 	{"do $tag$ begin perform 1; end $tag$", Write},
 	{"create function f() returns void language sql as $body$ delete from things $body$", Write},
+	{"create function f() returns int language sql begin atomic select 1; end", Write},
+	{"create function pg_temp.session_content_visible(session_id text, viewer jsonb) returns boolean language sql stable cost 0.0001 begin atomic select coalesce(($2->>'open')::boolean, false); end", Write},
+	{"create or replace function f() returns int language sql begin atomic select case when true then case when false then 1 else 2 end else 3 end; end;", Write},
+	{"create procedure p() language sql begin atomic select 1; select 2; end", Write},
+	{"create or replace procedure p() language sql begin atomic end", Write},
+	{"CrEaTe /* header */ Or RePlAcE PrOcEdUrE p() BeGiN -- body\n AtOmIc select 'end; commit', $body$case; end; rollback$body$, \"case\", item.case as end from item; /* ; end */ select 2; EnD;", Write},
+	{"create function f() returns void language sql as $body$ begin atomic select 1; end $body$", Write},
+	{"create view v as select begin atomic from item", Write},
 	{"alter table things add column n int", Write},
 	{"select 'unterminated", Write},
 	{`select "unterminated`, Write},
@@ -93,6 +102,7 @@ var statementClassesCorpus = []classRow{
 
 var transactionCommands = []string{
 	"BEGIN", "START /* a comment */ TRANSACTION", "COMMIT", "END", "ROLLBACK", "ABORT", "SAVEPOINT s",
+	"eNd", "cOmMiT", "sTaRt /* mode */ TrAnSaCtIoN",
 	"RELEASE s", "ROLLBACK TO s", "PREPARE TRANSACTION 'x'", "COMMIT PREPARED 'x'", "ROLLBACK PREPARED 'x'",
 }
 
@@ -116,6 +126,27 @@ func TestClassOfReadsEachStatementsClass(t *testing.T) {
 	}
 	if _, err := checkedClass("prepare statement_name as select 1", nil, false); err != nil {
 		t.Errorf("SQL PREPARE without TRANSACTION is not transaction control: %v", err)
+	}
+}
+
+func TestRoutineBodiesKeepTransactionControlAtTheTopLevel(t *testing.T) {
+	t.Parallel()
+	for _, row := range statementClassesCorpus {
+		if !strings.HasPrefix(strings.ToLower(row.sql), "create") {
+			continue
+		}
+		if got, err := checkedClass(row.sql, nil, false); err != nil || got != Write {
+			t.Errorf("routine definition: class = %v, error = %v for %q, want Write and no refusal", got, err, row.sql)
+		}
+		for _, command := range transactionCommands {
+			sql := row.sql + "; /* after the routine */\n" + command + "; select 1"
+			var refusal *TransactionControlError
+			if _, err := checkedClass(sql, nil, false); !errors.As(err, &refusal) {
+				t.Errorf("after routine: refusal = %v for %q, want *TransactionControlError", err, sql)
+			} else if strings.Fields(refusal.Command)[0] != strings.Fields(command)[0] {
+				t.Errorf("after routine: refused %q, want %q", refusal.Command, command)
+			}
+		}
 	}
 }
 
