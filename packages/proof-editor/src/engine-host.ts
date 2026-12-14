@@ -631,10 +631,6 @@ type SerializerStateLike = {
 
 type Runner = (...args: unknown[]) => unknown;
 
-/** A writer's handler with the `peek` mdast-util-to-markdown reads off it, as a handler function's
- *  own property, where it has one: the first character it writes. */
-type PeekingHandle = Handle & { peek?: Handle };
-
 type TracedSpec = MarkdownParsedSpec & {
   readonly toMarkdown?: { readonly runner: (...args: never[]) => void };
 };
@@ -735,7 +731,10 @@ class Tracer {
     };
   }
 
-  /** A writer runner that tags the mdast node a block's runner wrote with the block's path. */
+  /** A writer runner that tags the mdast node a block's runner wrote with the block's path. It
+   *  calls the runner itself, between the trace's `enter` and `leave`, rather than handing the
+   *  trace a closure to call: the serializer's stack holds this frame and the runner's for each
+   *  level of a block's nesting, and a closure and its caller would add two more. */
   #writeRunner(runner: (...args: never[]) => void): Runner {
     const run = runner as Runner;
     const tracer = this;
@@ -743,7 +742,17 @@ class Tracer {
       const trace = tracer.write;
       const node = args[1];
       if (trace === undefined || !isBlockNode(node)) return run.apply(this, args);
-      return trace.enter(args[0] as SerializerStateLike, node, () => run.apply(this, args));
+      const state = args[0] as SerializerStateLike;
+      trace.enter(state, node);
+      let result: unknown;
+      try {
+        result = run.apply(this, args);
+      } catch (error) {
+        trace.abandon();
+        throw error;
+      }
+      trace.leave(state);
+      return result;
     };
   }
 }
@@ -985,13 +994,19 @@ class ReadTrace {
   }
 }
 
-/** A ProseMirror node a writer runner is writing, and the block of the document it stands for. */
+/** A ProseMirror node a writer runner is writing, the block of the document it stands for, and
+ *  the top of the serializer's stack its runner began on. */
 interface Frame {
   /** The document's node it stands for, undefined where a runner wrote one of its own. */
   readonly source: ProseMirrorNode | undefined;
   readonly path: number[] | undefined;
   /** The first child of `source` a child written next may stand for. */
   cursor: number;
+  /** The serializer stack's top element, its size and that element's children, as the runner
+   *  found them. */
+  readonly top: { readonly children?: MdastNode[] } | undefined;
+  readonly depth: number;
+  readonly count: number;
 }
 
 /**
@@ -1190,55 +1205,69 @@ class WriteTrace {
   ) {}
 
   /**
-   * Runs the runner of `node`, and tags the mdast node it wrote, the one it added to the top of
-   * the serializer's stack, with the block `node` stands for. A runner may write a node it made in
-   * place of a child (./empty-list-paragraph.ts writes a list item without its empty first
-   * paragraph), so a child stands for its parent's next child that is the same node, else for the
-   * next child of its type.
+   * Opens the frame of `node`, whose runner writes it next: the block `node` stands for. A runner
+   * may write a node it made in place of a child (./empty-list-paragraph.ts writes a list item
+   * without its empty first paragraph), so a child stands for its parent's next child that is the
+   * same node, else for the next child of its type.
    */
-  enter(state: SerializerStateLike, node: ProseMirrorNode, run: () => unknown): unknown {
+  enter(state: SerializerStateLike, node: ProseMirrorNode): void {
     const parent = this.#frames.at(-1);
-    let frame: Frame = { source: undefined, path: undefined, cursor: 0 };
+    let source: ProseMirrorNode | undefined;
+    let path: number[] | undefined;
     if (parent === undefined) {
-      if (node === this.doc) frame = { source: node, path: [], cursor: 0 };
+      if (node === this.doc) {
+        source = node;
+        path = [];
+      }
     } else if (parent.source !== undefined && parent.path !== undefined) {
       const index = standsFor(parent, node);
       if (index !== undefined) {
-        frame = { source: parent.source.child(index), path: [...parent.path, index], cursor: 0 };
+        source = parent.source.child(index);
+        path = [...parent.path, index];
       }
     }
     const top = state.top();
-    const depth = state.size();
-    const count = top?.children?.length ?? 0;
-    this.#frames.push(frame);
-    let result: unknown;
-    try {
-      result = run();
-    } finally {
-      this.#frames.pop();
-    }
+    this.#frames.push({
+      source,
+      path,
+      cursor: 0,
+      top,
+      depth: state.size(),
+      count: top?.children?.length ?? 0,
+    });
+  }
+
+  /** Closes the frame the last `enter` opened, once its runner wrote the node, and tags the mdast
+   *  node the runner added to the top of the serializer's stack with the frame's block. */
+  leave(state: SerializerStateLike): void {
+    const frame = this.#frames.pop();
+    if (frame === undefined) return;
+    const { path, top, depth, count } = frame;
     const children = top?.children;
     if (
-      frame.path !== undefined &&
-      frame.path.length > 0 &&
+      path !== undefined &&
+      path.length > 0 &&
       state.size() === depth &&
       state.top() === top &&
       children?.length === count + 1
     ) {
       const written: MdastNode = children[count];
       written[BLOCK] = this.#paths.length;
-      this.#paths.push(frame.path);
+      this.#paths.push(path);
     }
-    return result;
   }
 
-  /** Wraps each handler of the writer's `state`, which mdast-util-to-markdown makes for one write,
-   *  so the handler of a tagged node places it, and records what each table cell writes. A write
-   *  given a ceiling holds the writing to it (`WritingBound`). */
+  /** Closes the frame the last `enter` opened, whose runner threw. */
+  abandon(): void {
+    this.#frames.pop();
+  }
+
+  /** Makes the writer's `state`, which mdast-util-to-markdown makes for one write, place each
+   *  tagged node it hands to a handler, and record what each table cell writes. A write given a
+   *  ceiling holds the writing to it (`WritingBound`). */
   watch(state: State): void {
     setInlineCodeFenceWidth(state, this.inlineCodeFenceWidth);
-    const handlers: Record<string, Handle> = state.handlers;
-    for (const [type, handle] of Object.entries(handlers)) handlers[type] = this.#placing(handle);
+    state.handle = this.#placing(state.handle, state.handlers);
     const ceiling = writingCeiling(this.ceiling);
     const bound = ceiling === undefined ? undefined : new WritingBound(ceiling);
     bound?.install(state);
@@ -1253,62 +1282,88 @@ class WriteTrace {
     };
   }
 
-  #placing(handle: Handle): Handle {
-    const peek = (handle as PeekingHandle).peek;
-    const placing: PeekingHandle = (node: MdastNode, parent, state, info: Info) => {
-      const tag = node[BLOCK];
-      if (tag === undefined || this.#tables > 0) return handle(node, parent, state, info);
-      const opening = this.opening;
+  /** `handle`, the writer's dispatch of a node to its type's handler, which places each tagged
+   *  node: it calls the handler of a tagged node itself, so each level of a block's nesting stands
+   *  on the stack as this frame and the handler's, where a wrapper of each handler would stand
+   *  between `handle`'s and the handler's. What it places is read once the handler returned
+   *  (`#placeWritten`), so this frame holds no more than the call needs. Every other node, and one
+   *  no handler takes, goes to `handle`. The dispatch keeps `handlers` where zwitch, which made
+   *  `handle`, keeps them: mdast-util-to-markdown's `containerPhrasing` reads the next node's
+   *  handler off `state.handle.handlers` to peek at what it writes. */
+  #placing(handle: Handle, handlers: Record<string, Handle>): Handle {
+    const placing = (node: MdastNode, parent: Parameters<Handle>[1], state: State, info: Info) => {
+      const tag = node?.[BLOCK];
+      if (tag === undefined || this.#tables > 0 || !Object.hasOwn(handlers, node.type)) {
+        return handle(node, parent, state, info);
+      }
+      const handler = handlers[node.type] as Handle;
       if (
-        opening !== undefined &&
+        this.opening !== undefined &&
         node.type === "containerDirective" &&
         this.opener === undefined
       ) {
-        // A copy with the node's own tag, which a spread copies with its other own properties.
-        node = { ...node, name: opening.name, attributes: opening.attributes };
-        this.opener = "";
-        const value = handle(node, parent, state, info);
-        this.opener = firstLine(value);
-        return value;
+        return this.#writeOpening(this.opening, handler, node, parent, state, info);
       }
       const line = info.now.line;
       let value: string;
       if (node.type === "table") {
         this.#tables += 1;
         try {
-          value = handle(node, parent, state, info);
+          value = handler(node, parent, state, info);
         } finally {
           this.#tables -= 1;
         }
         this.#placeTable(node, line, value);
       } else {
-        value = handle(node, parent, state, info);
+        value = handler(node, parent, state, info);
       }
-      if (node.type === "containerDirective") this.#attributes[tag] = openerAttributes(node);
-      let start = line;
-      let head = firstLine(value);
-      if (node.type === "blockquote") {
-        // The listing starts a quote at its first line holding more than its marker, where stored
-        // index rows start it: the marker-only lines the writer puts ahead of the quote's first
-        // block keep that block apart from the paragraph above the quote. A quote of marker-only
-        // lines alone starts at its first.
-        const blank = /^(?:>[ \t]*(?:\r\n|\r|\n))+/.exec(value)?.[0] ?? "";
-        const rest = firstLine(value.slice(blank.length));
-        if (blank !== "" && !/^>[ \t]*$/.test(rest)) {
-          start += lineBreaks(blank);
-          head = rest;
-        }
-      }
-      this.#placed[tag] = {
-        line: start,
-        head,
-        lastLine: line + lineBreaks(value),
-        tail: 0,
-      };
+      this.#placeWritten(node, tag, line, value);
       return value;
     };
-    if (peek !== undefined) placing.peek = peek;
-    return placing;
+    return Object.assign(placing, { handlers });
+  }
+
+  /** Writes the first typed block of an attributes write with `opening`'s name and attributes, and
+   *  keeps the opening line it wrote. */
+  #writeOpening(
+    opening: { readonly name: string; readonly attributes: Record<string, string> },
+    handler: Handle,
+    node: MdastNode,
+    parent: Parameters<Handle>[1],
+    state: State,
+    info: Info
+  ): string {
+    // A copy with the node's own tag, which a spread copies with its other own properties.
+    const named = { ...node, name: opening.name, attributes: opening.attributes };
+    this.opener = "";
+    const value = handler(named, parent, state, info);
+    this.opener = firstLine(value);
+    return value;
+  }
+
+  /** Places `node`, tagged `tag`, whose handler wrote `value` from line `line` on. */
+  #placeWritten(node: MdastNode, tag: number, line: number, value: string): void {
+    if (node.type === "containerDirective") this.#attributes[tag] = openerAttributes(node);
+    let start = line;
+    let head = firstLine(value);
+    if (node.type === "blockquote") {
+      // The listing starts a quote at its first line holding more than its marker, where stored
+      // index rows start it: the marker-only lines the writer puts ahead of the quote's first
+      // block keep that block apart from the paragraph above the quote. A quote of marker-only
+      // lines alone starts at its first.
+      const blank = /^(?:>[ \t]*(?:\r\n|\r|\n))+/.exec(value)?.[0] ?? "";
+      const rest = firstLine(value.slice(blank.length));
+      if (blank !== "" && !/^>[ \t]*$/.test(rest)) {
+        start += lineBreaks(blank);
+        head = rest;
+      }
+    }
+    this.#placed[tag] = {
+      line: start,
+      head,
+      lastLine: line + lineBreaks(value),
+      tail: 0,
+    };
   }
 
   #place(node: MdastNode, placement: Placement): void {
