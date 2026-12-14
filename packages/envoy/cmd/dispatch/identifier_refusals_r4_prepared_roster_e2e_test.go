@@ -693,6 +693,8 @@ func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, w
 	}
 	a := r4PreparedStart(t, h, writer, r4PreparedStackOptions{Listener: true, Env: env, Label: "roster-" + name})
 	defer a.stop(t)
+	// Each Dispatch process of the case by the part it plays, which names its log streams.
+	processes := map[string]*r4PreparedStack{"process": a}
 	hook := &r4PreparedRosterHook{}
 	a.Hook.Set(hook.serve)
 	run := &r4PreparedRosterRun{t: t, obs: obs, hook: hook}
@@ -738,6 +740,7 @@ func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, w
 	case "other-process":
 		second := r4PreparedStart(t, h, role, r4PreparedStackOptions{Peer: a, Label: "roster-other"})
 		defer second.stop(t)
+		processes["other"] = second
 		run.reads("fetch", a)
 		run.reads("other", second)
 	case "known-title":
@@ -758,9 +761,12 @@ func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, w
 		hook.set(nil)
 		a.Process.Terminate(t)
 		<-done
+		release()
+		a.Process.WaitExit(t, "roster drain stop")
 	case "late-loser":
 		second := r4PreparedStart(t, h, role, r4PreparedStackOptions{Peer: a, Label: "roster-winner"})
 		defer second.stop(t)
+		processes["winner"] = second
 		held, release := hook.holdFirstAnswered(a.Probes.ListenerProxy.URL())
 		defer release()
 		done := run.async("late|v1", a, "/api/v1/agents", ctx)
@@ -803,6 +809,7 @@ func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, w
 		}
 		second := r4PreparedStart(t, h, role, r4PreparedStackOptions{Peer: a, Label: "roster-store-fail-other"})
 		defer second.stop(t)
+		processes["other"] = second
 		run.reads("refused", a)
 		run.read("refused-again|v1", a, "/api/v1/agents")
 		run.reads("refused-other", second)
@@ -812,6 +819,7 @@ func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, w
 		run.reads("stored-by-writer", a)
 		reader := r4PreparedStart(t, h, role, r4PreparedStackOptions{Peer: a, Label: "roster-reader"})
 		defer reader.stop(t)
+		processes["reader"] = reader
 		run.reads("stored", reader)
 		if _, err := a.Pool.Exec(ctx, `update route_roster set expires_at = sent_at`); err != nil {
 			t.Fatalf("expire stored roster: %v", err)
@@ -874,8 +882,23 @@ func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, w
 	default:
 		t.Fatalf("unknown roster case %s", name)
 	}
+	for part, s := range processes {
+		lines := map[string]string{}
+		for stream, msg := range r4PreparedRosterLines {
+			lines[part+"|"+stream] = msg
+		}
+		r4PreparedObserveLines(t, obs, s, 0, lines)
+	}
 	r4PreparedObserveSources(t, obs, a)
 	return obs
+}
+
+// r4PreparedRosterLines are the lines Dispatch logs as it reads and stores the route roster
+// (api/issue_route_status.go) and as a roster read fails its handler (api/handler_errors.go).
+var r4PreparedRosterLines = map[string]string{
+	"roster-store":   "dispatch: store the listener's answer; this process alone reads it",
+	"routes-unknown": "dispatch: routes read unknown",
+	"handler-fault":  "dispatch: API handler failed",
 }
 
 // r4PreparedRosterCheckModels runs the web app's own machine-page and Agents-filter functions over

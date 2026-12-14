@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -474,6 +475,7 @@ func r4PreparedClaimTitle(t *testing.T, h *identifierRefusalsHarness, kind, sour
 			}
 			assertR4APIHostSeededClaimsPreserved(t, role.Name+" after claim refusals", stack.Pool, []r4APIHostSeededClaim{expected})
 		}
+		r4PreparedObserveLines(t, obs, stack, 0, r4PreparedClaimLines())
 		r4PreparedObserveSources(t, obs, stack)
 		return obs
 	}
@@ -586,6 +588,14 @@ func r4PreparedClaimEffects(t *testing.T, label string, before, after identifier
 			}
 		}
 	}
+}
+
+// r4PreparedClaimLines are the lines Dispatch logs on a claim route's path: the keyed route's own
+// (r4PreparedRouteLines) and the claim's Legion-managed status walk's (api/issue_claim.go).
+func r4PreparedClaimLines() map[string]string {
+	lines := maps.Clone(r4PreparedRouteLines)
+	lines["claim-managed-status"] = "dispatch: claim legion_managed_status omitted"
+	return lines
 }
 
 // r4PreparedHistoricalClaim is one CLAIM_CONTENDED answer a producer stores: the holder id and
@@ -705,17 +715,22 @@ func r4PreparedClaimHistoricalReplay(t *testing.T, h *identifierRefusalsHarness)
 					t.Errorf("%s historical %s: replay changed the stored request key", obs.Role, entry.claim.name)
 				}
 			}
+			lines := r4PreparedClaimLines()
+			since := len(stack.Process.Output.String())
 			for _, entry := range all {
 				replay(pObs, stack, entry, entry.ownKey)
 			}
-			r4PreparedObserveSources(t, pObs, stack)
 			stack.Process.Terminate(t)
 			stack.Process.WaitExit(t, "stop producer "+producer.Name)
+			r4PreparedObserveLines(t, pObs, stack, since, lines)
+			r4PreparedObserveSources(t, pObs, stack)
 			head := r4PreparedStart(t, h, roles.Head, r4PreparedStackOptions{Peer: stack, Label: "claim-history-on-" + producer.Name})
 			defer head.stop(t)
+			since = len(head.Process.Output.String())
 			for _, entry := range all {
 				replay(hObs, head, entry, entry.hKey)
 			}
+			r4PreparedObserveLines(t, hObs, head, since, lines)
 			r4PreparedObserveSources(t, hObs, head)
 			bToH := r4ComparisonConfig{IDBinder: newIdentifierIDBinder(), TableIDPaths: map[string]string{}}
 			for _, entry := range all {
