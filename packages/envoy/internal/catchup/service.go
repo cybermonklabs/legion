@@ -154,12 +154,15 @@ type Service struct {
 	stopping bool
 	// answer and store are the answering and the storage clients; service is the NATS Services
 	// service on answer, consumption the pull of the queue's durable on store, and retirements the
-	// pull of catchup-retirements on store, which Start makes and Stop ends.
+	// pull of catchup-retirements on store, which Start makes and Stop ends. collecting closes once
+	// the replica's collection (runCollection), which Start begins and the stop channel ends, has
+	// returned.
 	answer      *bus.Client
 	store       *bus.Client
 	service     *bus.Service
 	consumption *bus.Consumption
 	retirements *bus.Consumption
+	collecting  chan struct{}
 	// pageBytes is the byte bound of one stored-read page: Settings.PageBytes, or where that is
 	// unset the page budget of one source at the deployed source limit, which Start reads.
 	pageBytes   int64
@@ -228,9 +231,10 @@ func (r *startRefusal) Error() string { return r.err.Error() }
 func (r *startRefusal) Unwrap() error { return r.err }
 
 // Start connects the service's two clients, waits for both to connect and for each store the
-// service reads, then serves its endpoints and starts taking requests from the queue's durable
-// (consume), and returns nil once it does. Until then Health is starting and names what it waits
-// for: a connection, or a store that does not exist yet or whose read failed, which it reads again
+// service reads, then serves its endpoints, starts taking requests from the queue's durable
+// (consume) and owner retirements from catchup-retirements, begins its collection, and returns nil
+// once it does. Until then Health is starting and names what it waits for: a connection, or a
+// store that does not exist yet or whose read failed, which it reads again
 // every second. No wait gives up, since the stores are their owners' to make. It refuses to start,
 // with an error naming what it refused, a queue durable whose AckWait is longer than 10 seconds, a
 // durable catchup-retirements that is not the one it takes retirement requests through, a
@@ -302,8 +306,34 @@ func (s *Service) start(ctx context.Context) error {
 	if err := s.consumeRetirements(ctx); err != nil {
 		return err
 	}
+	s.startCollection(ctx)
 	s.report(listenerwire.HealthHealthy, "")
 	return nil
+}
+
+// startCollection runs the replica's collection (runCollection) until the stop channel closes, on a
+// context that outlives Start's own: collection runs whether or not any partition owner does, its
+// first pass one collectionEvery after the start and then every hour. A replica runs no pass at its
+// start, so a rolling restart of every replica does not read the whole bucket from each of them at
+// once.
+func (s *Service) startCollection(ctx context.Context) {
+	collectCtx, stop := serviceboot.FromStop(context.WithoutCancel(ctx), s.stop)
+	collecting := make(chan struct{})
+	s.mu.Lock()
+	s.collecting = collecting
+	s.mu.Unlock()
+	go func() {
+		defer close(collecting)
+		defer stop()
+		first := time.NewTimer(collectionEvery)
+		defer first.Stop()
+		select {
+		case <-collectCtx.Done():
+			return
+		case <-first.C:
+		}
+		_ = s.runCollection(collectCtx)
+	}()
 }
 
 // connect is a bus client of Settings.NATSURLs as the identity whose user nkey seed the file at
@@ -622,13 +652,13 @@ func (s *Service) Handler() http.Handler {
 }
 
 // Stop drains the service: it reports that it stops, closes the stop channel, so Start, every
-// request's waits and every run end at once (a stored read's wait answers its page with its bound
-// ended, and a run hands its request back to the durable, so another replica takes it at once),
-// and waits for Start to return; then it stops the endpoints, so no new request reaches a handler,
-// waits for each request's handler to answer, stops the queue's and the owner retirements'
-// consumptions, which pull no more and return once each handler has acknowledged its message or
-// handed it back to the durable, and drains both clients. ctx bounds it: at ctx's end it closes
-// both clients and returns ctx's error.
+// request's waits, every run and the collection end at once (a stored read's wait answers its page
+// with its bound ended, and a run hands its request back to the durable, so another replica takes
+// it at once), and waits for Start to return; then it stops the endpoints, so no new request reaches
+// a handler, waits for each request's handler to answer and for the collection to return, stops the
+// queue's and the owner retirements' consumptions, which pull no more and return once each handler
+// has acknowledged its message or handed it back to the durable, and drains both clients. ctx
+// bounds it: at ctx's end it closes both clients and returns ctx's error.
 // A second Stop waits for the requests the first left running.
 func (s *Service) Stop(ctx context.Context) error {
 	s.mu.Lock()
@@ -647,7 +677,7 @@ func (s *Service) Stop(ctx context.Context) error {
 		}
 	}
 	s.mu.Lock()
-	service, consumption, retirements, answer, store := s.service, s.consumption, s.retirements, s.answer, s.store
+	service, consumption, retirements, collecting, answer, store := s.service, s.consumption, s.retirements, s.collecting, s.answer, s.store
 	s.service = nil
 	s.mu.Unlock()
 	var errs []error
@@ -666,6 +696,9 @@ func (s *Service) Stop(ctx context.Context) error {
 			}
 		}
 		s.handlers.Wait()
+		if collecting != nil {
+			<-collecting
+		}
 		close(answered)
 	}()
 	select {

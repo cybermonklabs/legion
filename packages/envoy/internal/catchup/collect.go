@@ -24,8 +24,9 @@ import (
 // delete conditional on the revision step 1 read, the head key last. A delete is a marker with
 // Nats-TTL, so the marker itself leaves within the deletion age.
 //
-// The head key also identifies the hashed keys beside it. Its final deletion must not strand a
-// text or part written by a change that has not committed.
+// The head key is the only key that names the context of the keys beside it, so its deletion takes
+// the collector's side of the fence of fence.go: an append conditional on the bucket stream's last
+// sequence, read before a read at the leader finds no key of the context holding a value.
 
 const (
 	collectionEvery      = time.Hour
@@ -164,13 +165,16 @@ func (c collector) headKeys(ctx context.Context) (map[string]head, error) {
 }
 
 // context collects the context of h in its four steps. A collection record that another write
-// came before ends the attempt with no delete.
+// came before ends the attempt with no delete, and so does a head key that a refresh found deleted.
 func (c collector) context(ctx context.Context, h head, force bool) error {
 	a, err := c.read(ctx, h)
 	if err != nil {
 		return err
 	}
 	if err := a.prepare(ctx, force); err != nil {
+		if isCollectionConflict(err) {
+			return nil
+		}
 		return err
 	}
 	if err := a.commit(ctx); err != nil {
@@ -271,7 +275,8 @@ func (c collector) read(ctx context.Context, h head) (*collection, error) {
 
 // prepare is step 2: it reads the head key at the leader, waits for its landing, confirms an
 // unconfirmed registration, decides from that head which keys step 1 read are needed, stores
-// again each needed one, and chooses each unneeded one older than deleteAge.
+// again each needed one still older than refreshAge by the fenced store (storeFenced), and chooses
+// each unneeded one older than deleteAge. A head key that a refresh finds deleted is errHeadMoved.
 func (a *collection) prepare(ctx context.Context, force bool) error {
 	s := a.c.s
 	for {
@@ -304,14 +309,10 @@ func (a *collection) prepare(ctx context.Context, force bool) error {
 	for _, k := range a.keys {
 		switch {
 		case needed(k):
-			msg, held, err := s.keyValue(ctx, contextRecordsStream, k.subject)
-			if err != nil {
-				return err
-			}
-			if !held || msg.Sequence != k.revision {
-				continue
-			}
-			if _, err := s.store.UpdateKey(ctx, native.ContextRecordsBucket, k.key, msg.Data, k.revision); err != nil && !errors.Is(err, bus.ErrWrongLastSequence) {
+			if err := s.storeFenced(ctx, a.sid, a.cid, k.key, nil, a.c.refreshAge); err != nil {
+				if errors.Is(err, errNoLiveHead) {
+					return errHeadMoved
+				}
 				return fmt.Errorf("refresh needed context key %s: %w", k.key, err)
 			}
 		case k.at.Before(a.deleteBefore):
@@ -457,23 +458,22 @@ func (a *collection) commit(ctx context.Context) error {
 }
 
 // remove is step 4: each chosen key goes by a deletion marker conditional on the revision step 1
-// read, and the head key last, once its collection record has landed, conditional on that record's
-// revision. A refused delete is a key a later write has kept. Without a collection record of its
-// own it deletes nothing.
+// read, and once every one of those deletes is resolved, the head key last, once its collection
+// record has landed (removeHead). A refused delete is a key a later write has kept. Without a
+// collection record of its own it deletes nothing.
 func (a *collection) remove(ctx context.Context) error {
 	if a.recorded == nil {
 		return nil
 	}
 	deleted := 0
 	for _, k := range a.chosen {
-		_, err := a.c.s.store.PublishIfLastSubjectSequence(ctx, contextRecordsStream, bus.SubjectWrite{Subject: k.subject, Header: a.c.markerHeader()}, "", k.revision)
-		if errors.Is(err, bus.ErrWrongLastSequence) {
-			continue
-		}
+		gone, err := a.deleteKey(ctx, k)
 		if err != nil {
-			return fmt.Errorf("delete the key %s at %d: %w", k.key, k.revision, err)
+			return err
 		}
-		deleted++
+		if gone {
+			deleted++
+		}
 	}
 	headDeleted, err := a.removeHead(ctx)
 	if err != nil {
@@ -483,8 +483,43 @@ func (a *collection) remove(ctx context.Context) error {
 	return nil
 }
 
+// deleteKey deletes k by a deletion marker conditional on the revision step 1 read, and reports
+// whether the key's value is gone. A delete whose acknowledgement does not come within
+// recordAttemptWait is resolved by reading the key at the leader: still at that revision, it is
+// sent again; at a later one, a marker or a later write landed.
+func (a *collection) deleteKey(ctx context.Context, k collectedKey) (bool, error) {
+	for {
+		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+		_, err := a.c.s.store.PublishIfLastSubjectSequence(attempt, contextRecordsStream, bus.SubjectWrite{Subject: k.subject, Header: a.c.markerHeader()}, "", k.revision)
+		cancel()
+		switch {
+		case err == nil:
+			return true, nil
+		case errors.Is(err, bus.ErrWrongLastSequence):
+			return false, nil
+		case !errors.Is(err, bus.ErrUnacknowledged):
+			return false, fmt.Errorf("delete the key %s at %d: %w", k.key, k.revision, err)
+		}
+		msg, err := a.c.s.store.LastBySubject(ctx, contextRecordsStream, k.subject)
+		switch {
+		case errors.Is(err, bus.ErrNoMessage):
+			return true, nil
+		case err != nil:
+			return false, fmt.Errorf("read back the delete of %s at %d: %w", k.key, k.revision, err)
+		case msg.Sequence != k.revision:
+			return markerMessage(msg), nil
+		}
+	}
+}
+
 // removeHead deletes the head key after its collection record has landed, as a settling write
-// charged at the marker's record in ENVOY_NOTIFICATIONS.
+// charged at the marker's record in ENVOY_NOTIFICATIONS, by the collector's side of the fence
+// (fence.go). It reads the bucket stream's last sequence G with the context's keys, and each key's
+// last message (emptyPrefix), then the head key, all at the leader, and appends the marker
+// conditional on both G and the collection record's revision R only when no key holds a value and
+// the head key still holds that record at R. A key that holds a value, a failed read or a moved
+// head keeps the head key for a later pass. A refused append starts again from a new G and new
+// reads, never from the earlier ones; an unacknowledged one is resolved by reading the head key.
 func (a *collection) removeHead(ctx context.Context) (bool, error) {
 	if !a.dropHead {
 		return false, nil
@@ -501,19 +536,68 @@ func (a *collection) removeHead(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	write, err := a.c.s.admit(ctx, softlimit.Settling, charge)
+	for {
+		g, empty, err := a.emptyPrefix(ctx)
+		if err != nil || !empty {
+			return false, err
+		}
+		h, err := a.c.s.readHead(ctx, a.sid, a.cid)
+		if err != nil || h.revision != a.recorded.revision {
+			return false, err
+		}
+		write, err := a.c.s.admit(ctx, softlimit.Settling, charge)
+		if err != nil {
+			return false, err
+		}
+		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+		_, err = a.c.s.store.PublishIfLastSubjectAndStreamSequence(attempt, contextRecordsStream, bus.SubjectWrite{Subject: key, Header: a.c.markerHeader()}, a.recorded.revision, g)
+		cancel()
+		settle(write, err)
+		switch {
+		case err == nil:
+			return true, nil
+		case errors.Is(err, bus.ErrWrongLastSequence):
+			continue
+		case !errors.Is(err, bus.ErrUnacknowledged):
+			return false, fmt.Errorf("delete the head key %s at %d and the stream's last sequence %d: %w", key, a.recorded.revision, g, err)
+		}
+		h, err = a.c.s.readHead(ctx, a.sid, a.cid)
+		if err != nil {
+			return false, err
+		}
+		if h.revision != a.recorded.revision {
+			return h.marker, nil
+		}
+	}
+}
+
+// emptyPrefix reads at the leader of the bucket's stream its last sequence G and every key under
+// the context's <ckey>, in one answer (StreamStatus), then each key's last message, and reports G
+// and whether no key holds a value: a delete or purge marker holds none, nor does a key whose
+// marker has expired. One answer gives the last sequence and the keys the stream held at it, so
+// the read covers every message through G, and a key stored after G moves G.
+func (a *collection) emptyPrefix(ctx context.Context) (uint64, bool, error) {
+	ckey, err := native.ContextCkey(a.sid, a.cid)
 	if err != nil {
-		return false, err
+		return 0, false, err
 	}
-	_, err = a.c.s.store.PublishIfLastSubjectSequence(ctx, contextRecordsStream, bus.SubjectWrite{Subject: key, Header: a.c.markerHeader()}, "", a.recorded.revision)
-	settle(write, err)
-	if errors.Is(err, bus.ErrWrongLastSequence) {
-		return false, nil
-	}
+	status, err := a.c.s.store.StreamStatus(ctx, contextRecordsStream, keyPrefix()+ckey+".>")
 	if err != nil {
-		return false, fmt.Errorf("delete the head key %s at %d: %w", key, a.recorded.revision, err)
+		return 0, false, fmt.Errorf("read the keys of %s.%s: %w", a.sid, a.cid, err)
 	}
-	return true, nil
+	for subject := range status.Subjects {
+		msg, err := a.c.s.store.LastBySubject(ctx, contextRecordsStream, subject)
+		if errors.Is(err, bus.ErrNoMessage) {
+			continue
+		}
+		if err != nil {
+			return 0, false, fmt.Errorf("read the key %s: %w", subject, err)
+		}
+		if !markerMessage(msg) {
+			return status.LastSequence, false, nil
+		}
+	}
+	return status.LastSequence, true, nil
 }
 
 // writeCreation writes creation, a creation record with collect, to h's key conditional on h's
