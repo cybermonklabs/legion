@@ -2,6 +2,7 @@ package daemon_test
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -18,11 +19,11 @@ func TestWorkflowStopNoticeCarriedOnShown(t *testing.T) {
 	line := []workflow.LineStep{{Phase: workflow.StepPhase, Role: "auditor", Claim: wfClaim("auditor")},
 		{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: wfClaim(workflow.Implementer), Implements: true}}
 	issue := wfAt(1, line)
-	s := daemon.WorkflowDeliveryState{
-		Workflow: wfOpened(l, issue),
-		Delivery: delivery.State{Sessions: []delivery.Session{{Agent: wfOwner, Known: true, Up: true, Launch: 1,
-			Facts: delivery.Facts{Launch: 1, Ready: true, Recipient: true}}}},
-	}
+	s := daemon.WorkflowDeliveryState{Workflow: wfOpened(l, issue)}
+	s, _ = daemon.StepWorkflowDelivery(l, dl, s, daemon.WorkflowDeliveryDeliveryEvent(
+		delivery.NewFacts(4900, wfOwner, delivery.Facts{Launch: 1, Ready: true, Recipient: true})))
+	s, _ = daemon.StepWorkflowDelivery(l, dl, s, daemon.WorkflowDeliveryDeliveryEvent(
+		delivery.NewUp(4950, delivery.Up{Agent: wfOwner, Launch: 1})))
 	s, effects := daemon.StepWorkflowDelivery(l, dl, s, daemon.WorkflowDeliveryWorkflowEvent(
 		daemon.WorkflowCoreEvent(wfIssue, workflow.NewReport(5000, wfReport("auditor", workflow.VerdictFail, "")))))
 	var stop workflow.Effect
@@ -63,6 +64,36 @@ func TestWorkflowStopNoticeCarriedOnShown(t *testing.T) {
 	}
 
 	s, _ = daemon.StepWorkflowDelivery(l, dl, s, daemon.WorkflowDeliveryDeliveryEvent(
+		delivery.NewBegin(5055, core.EffectID(publishID))))
+
+	// A receipt cannot discard a binding when it did not end that binding's obligation.
+	orphan := s
+	orphan.Workflow.Table.Entries = slices.DeleteFunc(slices.Clone(s.Workflow.Table.Entries), func(e daemon.Entry) bool {
+		return e.ID == ref
+	})
+	orphan, _ = daemon.StepWorkflowDelivery(l, dl, orphan, daemon.WorkflowDeliveryDeliveryEvent(
+		delivery.NewNoticeShown(5056, delivery.NoticeShown{Notice: publish.Notice, Agent: wfOwner, Launch: 1, Attempt: 1})))
+	if len(orphan.Notices) != 1 || orphan.Notices[0].Ref != ref {
+		t.Fatalf("a carry that ended no entry discarded its binding: %+v", orphan.Notices)
+	}
+
+	// A turn may show the in-flight attempt before the publish result arrives. The later
+	// result must still settle its pending effect without ending the obligation twice.
+	early, _ := daemon.StepWorkflowDelivery(l, dl, s, daemon.WorkflowDeliveryDeliveryEvent(
+		delivery.NewNoticeShown(5060, delivery.NoticeShown{Notice: publish.Notice, Agent: wfOwner, Launch: 1, Attempt: 1})))
+	if _, held := wfFind(early.Workflow.Table, ref); held {
+		t.Fatal("the matching shown event before the publish result did not carry the obligation")
+	}
+	if len(early.Notices) != 0 || len(early.Publishes) != 1 {
+		t.Fatalf("after early carry, notices=%+v publishes=%+v; want only the in-flight publish", early.Notices, early.Publishes)
+	}
+	early, denied := daemon.StepWorkflowDelivery(l, dl, early, daemon.WorkflowDeliveryDeliveryEvent(
+		delivery.NewPublished(5070, core.EffectID(publishID), delivery.PublishAccepted)))
+	if len(early.Publishes) != 0 || len(early.Delivery.Pending) != 0 {
+		t.Fatalf("the late publish result left publishes=%+v pending=%+v; effects=%+v", early.Publishes, early.Delivery.Pending, denied)
+	}
+
+	s, _ = daemon.StepWorkflowDelivery(l, dl, s, daemon.WorkflowDeliveryDeliveryEvent(
 		delivery.NewPublished(5100, core.EffectID(publishID), delivery.PublishAccepted)))
 	if _, ok := wfFind(s.Workflow.Table, ref); !ok {
 		t.Fatal("publish acceptance closed the obligation before a recipient turn")
@@ -84,5 +115,33 @@ func TestWorkflowStopNoticeCarriedOnShown(t *testing.T) {
 		if effect.Part == daemon.PartWorkflow && effect.Workflow.Part == daemon.PartTable && effect.Workflow.Table.Kind == daemon.RefuseEnd {
 			t.Fatalf("the carry named an unopened obligation: %+v", effect.Workflow.Table)
 		}
+	}
+}
+
+func TestWorkflowDeliveryRejectsUnrelatedEvents(t *testing.T) {
+	t.Parallel()
+	kinds := []delivery.EventKind{
+		delivery.EventTaskReady, delivery.EventTaskWithdrawn, delivery.EventNoticeReady,
+		delivery.EventNoticeWithdrawn, delivery.EventCompactAsked, delivery.EventConnected,
+		delivery.EventTurnStarted, delivery.EventTurnEnded, delivery.EventStepSeen,
+		delivery.EventActivityReported, delivery.EventPromptResult, delivery.EventLateRefusal,
+		delivery.EventTurnOutcome, delivery.EventRendered, delivery.EventPrepared,
+		delivery.EventPromptAnswer, delivery.EventAgentState, delivery.EventCompactEnded,
+		delivery.EventWorkPoint, delivery.EventBegin, delivery.EventPublished,
+		delivery.EventNoticeShown, delivery.EventKind("unknown"),
+	}
+	for _, kind := range kinds {
+		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+			s := daemon.WorkflowDeliveryState{}
+			next, effects := daemon.StepWorkflowDelivery(daemon.DefaultLimits(), delivery.Defaults(), s,
+				daemon.WorkflowDeliveryDeliveryEvent(delivery.Event{Kind: kind, At: 123}))
+			want := []daemon.WorkflowDeliveryEffect{{Part: daemon.PartRoute, Route: daemon.WorkflowDeliveryRefusal{
+				Kind: daemon.RefuseDeliveryEvent, Event: kind,
+			}}}
+			if !reflect.DeepEqual(next, s) || !reflect.DeepEqual(effects, want) {
+				t.Fatalf("event %q returned state %+v and effects %+v, want unchanged state and %+v", kind, next, effects, want)
+			}
+		})
 	}
 }
