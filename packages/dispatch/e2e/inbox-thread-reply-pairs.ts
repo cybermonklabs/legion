@@ -28,6 +28,7 @@ import {
   replyToMessageDelivery,
 } from "./api";
 import { apiPinCookie, pagePinCookie } from "./harness-processes";
+import { observePairPage, readEventReceipt } from "./inbox-thread-pair-observations";
 import { type ParitySeed, type ParityThread, seedThreadParity } from "./inbox-thread-parity-seed";
 import {
   type ControlledPaintPair,
@@ -94,110 +95,6 @@ interface ReplyWitnessWindow extends Window {
     stop: () => void;
   };
   __threadParity?: { read: () => Surface };
-}
-
-interface ReplyDeliveryTrace {
-  sockets: { at: number; id: string; type: string }[];
-  timers: {
-    id: number;
-    at: number;
-    delay: number;
-    event: string | null;
-    firedAt: number | null;
-  }[];
-  fetches: {
-    at: number;
-    path: string;
-    event: string | null;
-    timer: number | null;
-    headersAt: number | null;
-  }[];
-}
-
-async function traceReplyDelivery(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    const trace: ReplyDeliveryTrace = { sockets: [], timers: [], fetches: [] };
-    Object.defineProperty(window, "__replyDeliveryTrace", { value: trace });
-    let activeEvent: string | null = null;
-    let activeTimer: number | null = null;
-    const Socket = window.WebSocket;
-    window.WebSocket = new Proxy(Socket, {
-      construct(target, args, newTarget) {
-        const socket = Reflect.construct(target, args, newTarget) as WebSocket;
-        if (new URL(socket.url, location.href).pathname === "/ws/live")
-          socket.addEventListener("message", (message) => {
-            const frame = JSON.parse(String(message.data)) as {
-              type: string;
-              id?: string;
-              event?: { type: string };
-            };
-            if (frame.type !== "event") return;
-            activeEvent = `${frame.event?.type ?? ""}:${frame.id ?? ""}`;
-            trace.sockets.push({
-              at: Date.now(),
-              id: frame.id ?? "",
-              type: frame.event?.type ?? "",
-            });
-            queueMicrotask(() => {
-              activeEvent = null;
-            });
-          });
-        return socket;
-      },
-    });
-    const schedule = window.setTimeout.bind(window);
-    window.setTimeout = ((handler: TimerHandler, delay?: number, ...args: unknown[]) => {
-      if (typeof handler !== "function" || (delay ?? 0) > 1_000)
-        return schedule(handler, delay, ...args);
-      const record: ReplyDeliveryTrace["timers"][number] = {
-        id: 0,
-        at: Date.now(),
-        delay: delay ?? 0,
-        event: activeEvent,
-        firedAt: null,
-      };
-      record.id = schedule(
-        (...values: unknown[]) => {
-          record.firedAt = Date.now();
-          activeTimer = record.id;
-          try {
-            return handler.apply(window, values);
-          } finally {
-            activeTimer = null;
-          }
-        },
-        delay,
-        ...args
-      );
-      trace.timers.push(record);
-      return record.id;
-    }) as typeof window.setTimeout;
-    window.fetch = new Proxy(window.fetch, {
-      apply(target, receiver, args: Parameters<typeof window.fetch>) {
-        const [input, init] = args;
-        const method = init?.method ?? (input instanceof Request ? input.method : "GET");
-        const url = new URL(input instanceof Request ? input.url : String(input), location.href);
-        if (method.toUpperCase() !== "GET" || !url.pathname.startsWith("/api/"))
-          return Reflect.apply(target, receiver, args);
-        const record: ReplyDeliveryTrace["fetches"][number] = {
-          at: Date.now(),
-          path: url.pathname,
-          event: activeEvent,
-          timer: activeTimer,
-          headersAt: null,
-        };
-        trace.fetches.push(record);
-        const answer = Reflect.apply(target, receiver, args) as Promise<Response>;
-        void answer.then(
-          () => {
-            record.headersAt = Date.now();
-          },
-          () => undefined
-        );
-        return answer;
-      },
-    });
-  });
 }
 
 /** The GET reads that refresh `thread` in either build: the base's owner-wide comment or message
@@ -506,7 +403,7 @@ async function measureReplyUpdate(
     const delivered = events.map(named);
     const arrivals = events.map((hold) => matching(hold).map((event) => event.arrivedAt));
     const held = events.map((hold) => hold.events());
-    const deliveredAt: number[] = [];
+    const receiptIds = events.map((hold) => matching(hold).map((event) => event.id));
     const focus = await Promise.all(
       pair.pages.map((page, side) =>
         pair.stages.run(`${stage}/${side}/witness-install`, () =>
@@ -525,18 +422,20 @@ async function measureReplyUpdate(
           pair,
           () => {
             released = true;
-            for (const [side, hold] of events.entries()) {
-              hold.release();
-              deliveredAt[side] = Date.now();
-            }
+            for (const hold of events) hold.release();
           },
           info,
           key,
-          readStart
+          readStart,
+          async (releasedAt) => {
+            const receipts = await Promise.all(
+              pair.pages.map((page, side) => readEventReceipt(page, receiptIds[side], releasedAt))
+            );
+            return [receipts[0], receipts[1]];
+          }
         ),
       30_000
     );
-    for (const side of [0, 1] as const) measured.applications[side].deliveredAt = deliveredAt[side];
     await writeFile(
       info.outputPath(`${key}-native.json`),
       JSON.stringify(normalizedJson(measured, aliases), null, 2)
@@ -549,17 +448,7 @@ async function measureReplyUpdate(
     aliases[id] = `${opened.kind}/paired-${opened.fixture}`;
     const delivery = {
       reads: normalizedJson(pair.readActivity(), aliases),
-      trace:
-        process.env.DISPATCH_E2E_THREAD_REPLY_TRACE === "1"
-          ? normalizedJson(
-              await Promise.all(
-                pair.pages.map((page) =>
-                  page.evaluate(() => Reflect.get(window, "__replyDeliveryTrace") as unknown)
-                )
-              ),
-              aliases
-            )
-          : null,
+      observations: normalizedJson(measured.observations, aliases),
     };
     await writeFile(info.outputPath(`${key}-delivery.json`), JSON.stringify(delivery, null, 2));
     const named_ = (turns: Turn[]) =>
@@ -579,6 +468,7 @@ async function measureReplyUpdate(
         mutatedAt,
         answeredAt,
         releasedAt: measured.releasedAt,
+        observations: measured.observations,
         selected: measured.applications[0],
         control: measured.applications[1],
         selectedEvents: delivered[0],
@@ -681,8 +571,7 @@ async function withReplyFixture<T>(
     ] as const;
     for (const [side, page] of pages.entries())
       await stages.run(`${name}/${side}/read-marks`, () => leaveReadMarksUnanswered(page));
-    if (process.env.DISPATCH_E2E_THREAD_REPLY_TRACE === "1")
-      await Promise.all(pages.map((page) => traceReplyDelivery(page)));
+    await Promise.all(pages.map((page) => observePairPage(page)));
     await Promise.all(
       pages.map((page, side) =>
         stages.run(

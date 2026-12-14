@@ -1,6 +1,7 @@
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { deflateSync, inflateSync } from "node:zlib";
+import { createInflate, deflateSync, inflateSync } from "node:zlib";
+import { eventReceipt, type PairBrowserObservation } from "../inbox-thread-pair-observations";
 import {
   assertBaseStages,
   compareStages,
@@ -82,7 +83,7 @@ export interface SelectedAgentCorrection {
 export interface BrowserRequestTiming {
   startedAt: number | null;
   sentAt: number | null;
-  responseAt: number | null;
+  responseStartAt: number | null;
   finishedAt: number | null;
 }
 
@@ -99,7 +100,7 @@ export function browserRequestTiming(timing: {
   return {
     startedAt,
     sentAt: at(timing.requestStart),
-    responseAt: at(timing.responseStart),
+    responseStartAt: at(timing.responseStart),
     finishedAt: at(timing.responseEnd),
   };
 }
@@ -174,11 +175,16 @@ export interface StaleConversationResponse {
   actualParent: string;
   observations: ConversationObservation[];
 }
+export interface PairReceipt {
+  at: number;
+  kind: "websocket-message" | "fetch-promise";
+  ids: string[];
+}
 export interface PaintedApplication {
   releasedAt: number;
   releaseFrame: number;
-  deliveredAt: number;
-  deliveryFrame: number;
+  receipt: PairReceipt | null;
+  receiptFrame: number | null;
   contentAt: number | null;
   paintedAt: number | null;
   paintedFrame: number | null;
@@ -191,7 +197,7 @@ export interface RegistryDeliveryRead {
   arrivedAt: number;
   hasTitle: boolean;
   held: boolean;
-  deliveredAt: number;
+  forwardedAt: number;
 }
 export interface RegistrySideDelivery {
   pollIntervalBeforeMs: number | null;
@@ -206,6 +212,10 @@ export interface PaintedPair {
   control: PaintedApplication;
   selectedEvents: string[];
   controlEvents: string[];
+  observations: {
+    selected: PairBrowserObservation;
+    control: PairBrowserObservation;
+  };
   nativePaint?: {
     selected: NativePaintEvidence;
     control: NativePaintEvidence;
@@ -281,6 +291,7 @@ export interface NativePaintFrame {
 }
 export interface NativePaintEvidence {
   baselineWitness: boolean;
+  verifiedFrames: number;
   frames: NativePaintFrame[];
   crop: { before: string; after: string; changedPixels: boolean } | null;
 }
@@ -596,7 +607,7 @@ export function createRegistryDeliveryGate(
           arrivedAt,
           hasTitle: true,
           held: true,
-          deliveredAt: 0,
+          forwardedAt: 0,
         };
         list.push(record);
         queue.push({ record, deliver: read.deliver });
@@ -609,7 +620,7 @@ export function createRegistryDeliveryGate(
         arrivedAt,
         hasTitle: read.hasTitle,
         held: false,
-        deliveredAt: now(),
+        forwardedAt: now(),
       };
       list.push(record);
       return record;
@@ -624,7 +635,7 @@ export function createRegistryDeliveryGate(
       await Promise.all(
         pending.map(async ({ record, deliver }) => {
           await deliver();
-          record.deliveredAt = now();
+          record.forwardedAt = now();
         })
       );
       return releasedAt;
@@ -657,8 +668,8 @@ function registrySideDifferences(
   if (!first.held) out.push(`${path}: first title-bearing registry response was not held`);
   if (first.arrivedAt > releasedAt)
     out.push(`${path}: held registry response arrived after common release`);
-  if (first.deliveredAt < releasedAt || first.deliveredAt < app.releasedAt)
-    out.push(`${path}: held registry response delivered before common release`);
+  if (first.forwardedAt < releasedAt || first.forwardedAt < app.releasedAt)
+    out.push(`${path}: held registry response forwarded before common release`);
   for (const read of titled.slice(1)) {
     if (!read.held && read.arrivedAt < releasedAt)
       out.push(`${path}: unheld title-bearing registry response arrived before common release`);
@@ -679,12 +690,43 @@ function pairDeliveryDifferences(pair: PaintedPair, at: string, out: string[]): 
   ] as const) {
     if (!Number.isFinite(app.framePeriodMs) || app.framePeriodMs <= 0)
       out.push(`${at}.${label}: missing frame period`);
-    if (!Number.isInteger(app.releaseFrame) || !Number.isInteger(app.deliveryFrame))
-      out.push(`${at}.${label}: missing delivery frame`);
-    else if (app.deliveryFrame < app.releaseFrame)
-      out.push(`${at}.${label}: delivered before common release frame`);
-    if (app.deliveredAt < app.releasedAt)
-      out.push(`${at}.${label}: delivered before common release instant`);
+    if (!Number.isInteger(app.releaseFrame) || !Number.isInteger(app.receiptFrame))
+      out.push(`${at}.${label}: missing browser receipt frame`);
+    else if (app.receiptFrame !== null && app.receiptFrame < app.releaseFrame)
+      out.push(`${at}.${label}: browser receipt precedes common release frame`);
+    if (
+      app.receipt === null ||
+      app.receipt === undefined ||
+      !Number.isFinite(app.receipt.at) ||
+      app.receipt.ids.length === 0
+    )
+      out.push(`${at}.${label}: missing browser receipt`);
+    else if (app.receipt.at < app.releasedAt)
+      out.push(`${at}.${label}: browser receipt precedes common release instant`);
+    const observed = pair.observations?.[label];
+    if (
+      observed === undefined ||
+      !observed.inputs.some(
+        (input) => input.row !== null && Number.isFinite(input.at) && input.at <= pair.releasedAt
+      ) ||
+      !observed.fetches.some(
+        (fetch) => Number.isFinite(fetch.calledAt) && fetch.calledAt <= pair.releasedAt
+      )
+    )
+      out.push(`${at}.${label}: missing original input or query-start observations`);
+    if (observed !== undefined && app.receipt != null) {
+      const receipt = app.receipt;
+      const backed =
+        receipt.kind === "websocket-message"
+          ? eventReceipt(observed, receipt.ids, pair.releasedAt)?.at === receipt.at
+          : receipt.kind === "fetch-promise" &&
+            observed.fetches.some(
+              (fetch) =>
+                receipt.ids.includes(`${fetch.path}:${fetch.calledAt}`) &&
+                fetch.fetchFulfilledAt === receipt.at
+            );
+      if (!backed) out.push(`${at}.${label}: receipt is not backed by browser observations`);
+    }
   }
   if (
     Number.isFinite(pair.selected.framePeriodMs) &&
@@ -741,8 +783,10 @@ export function relativeUpdatePaintDifferences(update: PaintedPair, at: string):
       !Number.isFinite(app.paintedAt)
     )
       out.push(`${at}.${label}: missing visible paint frame`);
-    else if (app.paintedFrame < app.deliveryFrame)
-      out.push(`${at}.${label}: painted frame precedes delivery frame`);
+    else if (app.receiptFrame !== null && app.paintedFrame < app.receiptFrame)
+      out.push(`${at}.${label}: painted frame precedes browser receipt frame`);
+    if (app.receipt != null && app.paintedAt !== null && app.paintedAt < app.receipt.at)
+      out.push(`${at}.${label}: paint precedes actual browser receipt`);
     if (!app.focusVisible) out.push(`${at}.${label}: changed update was not visible in the pane`);
     const evidence = update.nativePaint?.[label];
     if (evidence === undefined) {
@@ -750,7 +794,9 @@ export function relativeUpdatePaintDifferences(update: PaintedPair, at: string):
       continue;
     }
     if (evidence.baselineWitness) out.push(`${at}.${label}: update painted before common delivery`);
-    const first = firstWitnessFrame(evidence.frames, app.deliveryFrame);
+    if (evidence.verifiedFrames !== evidence.frames.length + 1)
+      out.push(`${at}.${label}: missing full PNG verification for every sampled frame`);
+    const first = firstWitnessFrame(evidence.frames, app.receiptFrame ?? Number.POSITIVE_INFINITY);
     if (first === undefined) out.push(`${at}.${label}: no PNG witness proves visible paint`);
     else {
       differences(first.index, app.paintedFrame, `${at}.${label}.painted-frame`, out);
@@ -1599,7 +1645,12 @@ export interface PaintImage {
   pixels: Buffer;
 }
 
-export function decodePaintPNG(png: Uint8Array): PaintImage {
+function paintPNGData(png: Uint8Array): {
+  width: number;
+  height: number;
+  channels: number;
+  compressed: Buffer;
+} {
   const bytes = Buffer.from(png.buffer, png.byteOffset, png.byteLength);
   if (bytes.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a")
     throw new Error("native paint evidence is not PNG");
@@ -1623,9 +1674,19 @@ export function decodePaintPNG(png: Uint8Array): PaintImage {
   }
   if (width < 1 || height < 1 || channels === 0 || width * height > 16_000_000)
     throw new Error("native paint PNG has invalid dimensions");
-  const raw = inflateSync(Buffer.concat(compressed));
-  const stride = width * channels;
-  if (raw.length !== (stride + 1) * height) throw new Error("invalid native paint PNG scanlines");
+  return { width, height, channels, compressed: Buffer.concat(compressed) };
+}
+
+function reconstructPaintRows(
+  raw: Uint8Array,
+  width: number,
+  channels: number,
+  height: number,
+  columns = width
+): PaintImage {
+  const rawStride = width * channels;
+  const stride = columns * channels;
+  if (raw.length < (rawStride + 1) * height) throw new Error("invalid native paint PNG scanlines");
   const pixels = Buffer.allocUnsafe(stride * height);
   const paeth = (left: number, up: number, corner: number) => {
     const prediction = left + up - corner;
@@ -1635,7 +1696,7 @@ export function decodePaintPNG(png: Uint8Array): PaintImage {
     return a <= b && a <= c ? left : b <= c ? up : corner;
   };
   for (let y = 0; y < height; y += 1) {
-    const offset = y * (stride + 1);
+    const offset = y * (rawStride + 1);
     const filter = raw[offset];
     if (filter > 4) throw new Error(`unknown native paint PNG filter ${filter}`);
     for (let x = 0; x < stride; x += 1) {
@@ -1656,7 +1717,74 @@ export function decodePaintPNG(png: Uint8Array): PaintImage {
       pixels[target] = (raw[offset + 1 + x] + add) & 255;
     }
   }
-  return { width, height, channels, pixels };
+  return { width: columns, height, channels, pixels };
+}
+
+export function decodePaintPNG(png: Uint8Array): PaintImage {
+  const { width, height, channels, compressed } = paintPNGData(png);
+  const raw = inflateSync(compressed);
+  if (raw.length !== (width * channels + 1) * height)
+    throw new Error("invalid native paint PNG scanlines");
+  return reconstructPaintRows(raw, width, channels, height);
+}
+
+function inflatePaintPrefix(compressed: Buffer, length: number): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const stream = createInflate();
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let done = false;
+    stream.on("data", (chunk: Buffer) => {
+      if (done) return;
+      const taken = chunk.subarray(0, length - size);
+      chunks.push(taken);
+      size += taken.length;
+      if (size === length) {
+        done = true;
+        stream.destroy();
+        resolve(Buffer.concat(chunks, size));
+      }
+    });
+    stream.on("error", (error) => {
+      if (!done) {
+        done = true;
+        reject(error);
+      }
+    });
+    stream.on("end", () => {
+      if (!done) {
+        done = true;
+        reject(new Error("invalid native paint PNG scanlines"));
+      }
+    });
+    stream.end(compressed);
+  });
+}
+
+export async function paintWitnessGreenPrefix(png: Uint8Array): Promise<boolean> {
+  try {
+    const { width, height, channels, compressed } = paintPNGData(png);
+    if (width < 3 || height < 3) throw new Error("native paint image has no witness pixel");
+    const prefix = await inflatePaintPrefix(compressed, (width * channels + 1) * 3);
+    return paintWitnessGreen(reconstructPaintRows(prefix, width, channels, 3, 3));
+  } catch (error) {
+    throw new Error(`comparative proof unavailable: native PNG prefix: ${String(error)}`, {
+      cause: error,
+    });
+  }
+}
+
+export function verifyPaintWitnessPNG(png: Uint8Array, fast: boolean): PaintImage {
+  try {
+    const image = decodePaintPNG(png);
+    const full = paintWitnessGreen(image);
+    if (fast !== full) throw new Error(`fast witness ${fast} disagrees with full witness ${full}`);
+    return image;
+  } catch (error) {
+    throw new Error(`comparative proof unavailable: native PNG verification: ${String(error)}`, {
+      cause: error,
+    });
+  }
 }
 
 export function paintWitnessGreen(image: PaintImage): boolean {
@@ -1747,4 +1875,14 @@ export function refetchIntervalWaitMs(
   for (const startedAt of lastStartedAt)
     if (startedAt !== null) wait = Math.max(wait, startedAt + intervalMs - now);
   return wait;
+}
+
+export function browserReceiptFrame(
+  receipt: PairReceipt | null,
+  frames: readonly NativePaintFrame[]
+): number | null {
+  if (receipt === null) return null;
+  let frame = 0;
+  for (const candidate of frames) if (candidate.commandedAt <= receipt.at) frame = candidate.index;
+  return frame;
 }

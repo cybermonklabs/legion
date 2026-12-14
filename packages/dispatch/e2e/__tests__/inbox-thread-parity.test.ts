@@ -26,6 +26,7 @@ import {
   type PaintImage,
   type ParitySnapshot,
   paintWitnessGreen,
+  paintWitnessGreenPrefix,
   type ReplyPairKey,
   type ReplyUpdatePair,
   type ReversePinStage,
@@ -40,10 +41,28 @@ import {
   threadRegistryHasTitle,
   withPaintDeadline,
 } from "../acceptance/inbox-thread-parity-compare";
+import type { PairBrowserObservation } from "../inbox-thread-pair-observations";
+
+const browserObservation = (registry = false): PairBrowserObservation => ({
+  inputs: [{ at: 10, kind: "pointerdown", row: "reply:root" }],
+  events: [{ at: 105, id: "event-1", type: "message.created" }],
+  timers: [],
+  fetches: [
+    {
+      calledAt: 20,
+      path: registry ? "/api/v1/agents/states" : "/api/v1/comments/root",
+      event: null,
+      timer: null,
+      fetchFulfilledAt: registry ? 105 : 30,
+      registryTitles: [],
+    },
+  ],
+});
 
 const turn = (id: string, text: string) => ({ id, text, unread: false });
 const nativePaintFixture = (paintedFrame = 2) => ({
   baselineWitness: false,
+  verifiedFrames: 6,
   frames: Array.from({ length: 5 }, (_, offset) => ({
     index: offset + 1,
     frameTimeTicks: 1_000 + (offset + 1) * 16.6667,
@@ -735,8 +754,13 @@ function frozenProofs(): SelectedConversationProof[] {
     selected: {
       releasedAt: 100,
       releaseFrame: 0,
-      deliveredAt: 100,
-      deliveryFrame: 0,
+      receipt: {
+        at: 105,
+        kind:
+          kind === "registry-rename" ? ("fetch-promise" as const) : ("websocket-message" as const),
+        ids: [kind === "registry-rename" ? "/api/v1/agents/states:20" : "event-1"],
+      },
+      receiptFrame: 0,
       contentAt: 112,
       paintedAt: 133,
       paintedFrame: 2,
@@ -746,8 +770,13 @@ function frozenProofs(): SelectedConversationProof[] {
     control: {
       releasedAt: 100,
       releaseFrame: 0,
-      deliveredAt: 100,
-      deliveryFrame: 0,
+      receipt: {
+        at: 105,
+        kind:
+          kind === "registry-rename" ? ("fetch-promise" as const) : ("websocket-message" as const),
+        ids: [kind === "registry-rename" ? "/api/v1/agents/states:20" : "event-1"],
+      },
+      receiptFrame: 0,
       contentAt: 115,
       paintedAt: 133,
       paintedFrame: 2,
@@ -755,6 +784,10 @@ function frozenProofs(): SelectedConversationProof[] {
       focusVisible: true,
     },
     nativePaint: { selected: nativePaintFixture(), control: nativePaintFixture() },
+    observations: {
+      selected: browserObservation(kind === "registry-rename"),
+      control: browserObservation(kind === "registry-rename"),
+    },
     selectedContent: structuredClone(stage.authoritative),
     controlContent: structuredClone(stage.authoritative),
     selectedEvents: kind === "registry-rename" ? [] : ["event-1"],
@@ -775,7 +808,7 @@ function frozenProofs(): SelectedConversationProof[] {
                   arrivedAt: 70,
                   hasTitle: true,
                   held: true,
-                  deliveredAt: 100,
+                  forwardedAt: 100,
                 },
               ],
             },
@@ -789,7 +822,7 @@ function frozenProofs(): SelectedConversationProof[] {
                   arrivedAt: 75,
                   hasTitle: true,
                   held: true,
-                  deliveredAt: 100,
+                  forwardedAt: 100,
                 },
               ],
             },
@@ -847,8 +880,8 @@ function replyPair(key: ReplyPairKey): ReplyUpdatePair {
   const application = {
     releasedAt: 100,
     releaseFrame: 0,
-    deliveredAt: 100,
-    deliveryFrame: 0,
+    receipt: { at: 105, kind: "websocket-message" as const, ids: ["event-1"] },
+    receiptFrame: 0,
     contentAt: 112,
     paintedAt: 133,
     paintedFrame: 2,
@@ -872,6 +905,7 @@ function replyPair(key: ReplyPairKey): ReplyUpdatePair {
     selectedEvents: [event],
     controlEvents: [event],
     arrivals: { selected: [60], control: [70] },
+    observations: { selected: browserObservation(), control: browserObservation() },
     before: { selected: structuredClone(before), control: structuredClone(before) },
     after: { selected: structuredClone(after), control: structuredClone(after) },
     nativePaint: { selected: nativePaintFixture(), control: nativePaintFixture() },
@@ -1100,6 +1134,48 @@ describe("equal-delivery reply pairs", () => {
     expect(
       replyPairDifferences(pair, "issue-comment/add").some((failure) =>
         failure.includes("held before release")
+      )
+    ).toBe(true);
+  });
+
+  test("a Node release stamp cannot stand for an actual browser receipt", () => {
+    const pair = replyPair("issue-comment/add");
+    pair.selected.receipt = null;
+    expect(
+      replyPairDifferences(pair, "issue-comment/add").some((failure) =>
+        failure.includes("missing browser receipt")
+      )
+    ).toBe(true);
+  });
+
+  test("rejects a receipt stamp not backed by the page's own matching event observation", () => {
+    const pair = replyPair("issue-comment/add");
+    pair.selected.receipt = { at: 100, kind: "websocket-message", ids: ["event-1"] };
+    expect(
+      replyPairDifferences(pair, "issue-comment/add").some((failure) =>
+        failure.includes("not backed by browser observations")
+      )
+    ).toBe(true);
+  });
+
+  test("rejects paint before actual receipt even if the receipt follows the final frame command", () => {
+    const pair = replyPair("issue-comment/add");
+    pair.selected.receipt = { at: 500, kind: "websocket-message", ids: ["event-1"] };
+    pair.observations.selected.events[0].at = 500;
+    expect(
+      replyPairDifferences(pair, "issue-comment/add").some((failure) =>
+        failure.includes("paint precedes actual browser receipt")
+      )
+    ).toBe(true);
+  });
+
+  test("requires full-decoder verification of every sampled frame, including negative frames", () => {
+    const pair = replyPair("issue-comment/add");
+    if (pair.nativePaint === undefined) throw new Error("missing native evidence");
+    pair.nativePaint.selected.verifiedFrames = 1;
+    expect(
+      replyPairDifferences(pair, "issue-comment/add").some((failure) =>
+        failure.includes("full PNG verification")
       )
     ).toBe(true);
   });
@@ -1346,7 +1422,7 @@ describe("browser request timing evidence", () => {
     ).toEqual({
       startedAt: 1_000,
       sentAt: 1_002.5,
-      responseAt: 1_010.25,
+      responseStartAt: 1_010.25,
       finishedAt: 1_012.75,
     });
   });
@@ -1362,7 +1438,7 @@ describe("browser request timing evidence", () => {
     ).toEqual({
       startedAt: 1_000,
       sentAt: 1_002,
-      responseAt: null,
+      responseStartAt: null,
       finishedAt: null,
     });
     expect(
@@ -1372,7 +1448,7 @@ describe("browser request timing evidence", () => {
         responseStart: -1,
         responseEnd: -1,
       })
-    ).toEqual({ startedAt: null, sentAt: null, responseAt: null, finishedAt: null });
+    ).toEqual({ startedAt: null, sentAt: null, responseStartAt: null, finishedAt: null });
   });
 });
 
@@ -1428,7 +1504,7 @@ describe("controlled-frame visible-paint comparator and registry delivery contro
     ).toBe(true);
   });
 
-  test("reads the witness from decoded native PNG pixels and preserves the changed crop", () => {
+  test("reads the witness from decoded native PNG pixels and preserves the changed crop", async () => {
     const image: PaintImage = {
       width: 6,
       height: 6,
@@ -1438,10 +1514,12 @@ describe("controlled-frame visible-paint comparator and registry delivery contro
     const rect = { x: 0, y: 0, width: 6, height: 6 };
     const before = cropPaintPNG(image, rect);
     expect(paintWitnessGreen(decodePaintPNG(before))).toBe(false);
+    expect(await paintWitnessGreenPrefix(before)).toBe(false);
     image.pixels[(2 * 6 + 2) * 3 + 1] = 255;
     const after = cropPaintPNG(image, rect);
     expect(after.equals(before)).toBe(false);
     expect(paintWitnessGreen(decodePaintPNG(after))).toBe(true);
+    expect(await paintWitnessGreenPrefix(after)).toBe(true);
     expect(() => decodePaintPNG(Buffer.from("not a PNG"))).toThrow();
   });
 
@@ -1499,11 +1577,11 @@ describe("controlled-frame visible-paint comparator and registry delivery contro
     const rename = delayed[0].updates?.find((entry) => entry.kind === "registry-rename");
     if (rename === undefined || rename.registryDelivery === undefined)
       throw new Error("missing rename update");
-    rename.selected.deliveryFrame = 3;
-    rename.selected.deliveredAt = 150;
+    rename.selected.receiptFrame = 3;
+    rename.selected.receipt = { at: 150, kind: "fetch-promise", ids: ["registry:1"] };
     rename.selected.paintedFrame = 5;
     rename.selected.paintedAt = 183;
-    rename.registryDelivery.selected.reads[0].deliveredAt = 150;
+    rename.registryDelivery.selected.reads[0].forwardedAt = 150;
     rename.nativePaint = { selected: nativePaintFixture(5), control: nativePaintFixture() };
     const failures = selectedProofDifferences(delayed);
     expect(failures.some((failure) => failure.includes("slower"))).toBe(true);
@@ -1512,7 +1590,7 @@ describe("controlled-frame visible-paint comparator and registry delivery contro
     const unheldRename = unheld[0].updates?.find((entry) => entry.kind === "registry-rename");
     if (unheldRename?.registryDelivery === undefined) throw new Error("missing rename delivery");
     unheldRename.registryDelivery.selected.reads[0].held = false;
-    unheldRename.registryDelivery.selected.reads[0].deliveredAt = 70;
+    unheldRename.registryDelivery.selected.reads[0].forwardedAt = 70;
     expect(selectedProofDifferences(unheld).some((failure) => failure.includes("registry"))).toBe(
       true
     );

@@ -164,23 +164,36 @@ An update wait names its stage and reports the last content differences.
 On failure it writes `selected-update-<stage>.json` in the test's output directory, with the frozen expected result, last observation and observation history.
 Registry renames read the selected session's `AgentName` link inside its `data-agent-name` wrapper on both builds.
 Navigation links to the same live view do not name the session; a stale or missing name still fails the rename check.
-The conversation read records include browser-clock `timing.startedAt`, `sentAt`, `responseAt` and `finishedAt`, plus the answering process.
+The conversation read records include browser-clock `timing.startedAt`, `sentAt`, `responseStartAt` and `finishedAt`, plus the answering process.
 Unavailable network phases are null.
 `scope.registryRequests` and `evidence.controlReads.registryRequests` record each page's registry requests and the selected session's title in each answer.
-Compare those requests with `releasedAt` (common delivery), `contentAt` (matching DOM state), and `paintedAt` / `paintedFrame` (the first native frame whose PNG contains the matching-state witness).
+Compare those requests with `releasedAt` (the common harness release), each application's `receipt.at` (actual in-page receipt), `contentAt` (matching DOM state), and `paintedAt` / `paintedFrame` (the first native frame whose PNG contains the matching-state witness).
 A DOM commit or requestAnimationFrame callback alone is not paint.
 
 The retention row launches two independent Chromium headless-shell browsers with `--run-all-compositor-stages-before-draw`, one controlled target and GPU process per side.
 A shared GPU controller rejects overlapping external frame requests from separate targets.
 Each target is created with `Target.createTarget(enableBeginFrameControl: true)`.
-Both sides receive common delivery and identical commanded `HeadlessExperimental.beginFrame` indices and ticks.
+Both sides share a harness release and identical commanded `HeadlessExperimental.beginFrame` indices and ticks; their actual in-page receipts are recorded separately.
 The interval reported to each compositor is 1,000/60 ms.
-Each pair starts counting at its common delivery, not at independently phased page clocks.
+Each pair's paint frame count starts at that common release; recording a receipt never moves this origin.
 Frame commands wait for both native completions; records retain each command time, completion time, renderer `Performance.Timestamp` sample taken after completion, PNG hash and witness pixel.
 Slow capture/completion is therefore visible in the evidence; the tick count is not a wall-clock deadline.
 The same MutationObserver code on both pages changes a red witness to green in the microtask that first sees the complete expected state and a visible changed element.
 Every measured update attaches before/paint PNG crops of that element and requires changed pixels in the witness frame.
 Unsupported control or missing PNGs fails with `comparative proof unavailable`; there is no DOM/rAF fallback.
+The live loop reconstructs only the PNG prefix needed for the exact green pixel at (2,2), including its preceding-row and filter dependencies.
+After the live measurement stops, the full decoder checks every sampled PNG, including the baseline and every negative frame, against that prefix result.
+Any mismatch or unsupported image makes the instrument unavailable; no later winning frame is selected instead.
+Raw baseline and frame PNGs, their hashes and `<update>-native-samples.json` are retained; its status stays `unverified` if full verification fails.
+Full reconstruction and crop work occur after the live measurement window.
+The offline check is:
+
+```bash
+bun e2e/acceptance/inbox-thread-native-paint-check.ts \
+  --out "$TMPDIR/native-png-equivalence.json" <retained-PNG-or-directory>...
+```
+
+The report records every input path, SHA-256, dimensions, witness result and error, including non-green and unsupported inputs.
 `native-paint-stages.json` records each setup stage, the first frame, any failed frame and cleanup.
 A failure names the stages still waiting and the last protocol answer.
 CDP calls have a 5-second diagnostic bound; page setup, witness reads, event delivery and cleanup also have named bounds.
@@ -188,14 +201,20 @@ These limits stop an unavailable instrument; they are not product update deadlin
 A crashed comparison is unavailable evidence, not a product latency result.
 The retention row has a 120-second observation budget and calibration has a separate 450-second budget, with bounded cleanup outside those budgets.
 
-In the identical-build calibration and the one-pair probe, both pages must finish their conversation reads and leave the app's minimum refetch interval before common delivery.
+In the identical-build calibration and identical-build probes, both pages must finish their conversation reads and leave the app's minimum refetch interval before the common release.
 Their pages open one after the other, and the wait keeps that harness order from leaving the two refreshes in different refetch states.
 A calibration run before this wait painted the later-opened page's refresh up to two frames later;
 the cause given for that, a held refetch on that page, is an inference, since the run did not record the pages' first reads.
 That setup tracks conversation requests from before navigation, waits until each side's last observed request start is at least that interval old, and makes the pair unavailable when a read restarts during baseline capture.
 It changes no page clock, poll cadence or refresh policy.
 The candidate/base rows release on their own schedule with no such wait, so a refetch interval that the candidate's own query cadence leaves running stays in the comparison.
-Every measured update records `readSetup`: its `readStart` (`quiescent` or `scheduled`) and both sides' request paths, timing phases, answering process and in-flight count at delivery.
+Every measured update records `readSetup`: its `readStart` (`quiescent` or `scheduled`) and both sides' request paths, timing phases, answering process and in-flight count at release.
+`observations.selected` and `observations.control` retain the actual row pointer/keyboard/click timestamps, API fetch-call history, event receipts and timer registration/firing times.
+A websocket application's `receipt` names the observed event IDs and their last in-page receipt; a registry application's receipt names the in-page fetch-promise callback for the matching title-bearing answer.
+Missing receipts are null and fail the check; release or Node forwarding timestamps cannot fill them.
+`fetchFulfilledAt` is the JavaScript fetch-promise callback, not the browser's `responseStartAt`.
+Request-to-responseStart intervals include transport and response-path work, not isolated server execution time.
+Registry `forwardedAt` records the Node route's forwarding completion, not browser receipt.
 
 The protocol contract is in Playwright's `playwright-core/types/protocol.d.ts`, `HeadlessExperimental.beginFrame` and `Target.createTarget`: beginFrame returns after completion and captures the resulting frame; target control requires headless shell.
 See also <https://chromedevtools.github.io/devtools-protocol/tot/HeadlessExperimental/#method-beginFrame>.
@@ -203,8 +222,11 @@ The installed `playwright-core/browsers.json` names the pinned Chromium version;
 
 A candidate painting in any later commanded frame than its base control fails.
 Equal frames pass; there is no one-frame allowance, averaging or majority rule.
-The separate opt-in calibration below applies this same comparator to five independent paired fixtures on frozen B/B, same reader Alice, separate conversations kept in B's list window.
-Each fixture exercises refresh, withdrawal and rename once (15 pair-kind records).
+The separate opt-in calibration below applies this same comparator to five independent fixtures on frozen B/B as reader Alice.
+The selected-conversation calibration keeps separate conversations in B's list window and exercises refresh, withdrawal and rename (15 pairs).
+The reply calibrations open the same stored thread on both pages: add/edit/delete for nine thread kinds, and add only for Agent conversations (140 pairs).
+The real reply matrix has 28 pairs; together with the selected-conversation updates it gives 31 native-paint comparisons.
+`proof-slower-add`, `proof-slower-edit`, `proof-slower-delete` and `proof-missing-reply-pair` are executable negative controls for the reply proof.
 `paint-calibration.json` preserves every pair, including incomplete observations, signed frame deltas, rejection counts and min/median/max per kind.
 Any later or incomplete pair sets `summary.comparativeProofAvailable=false`: this is an instrument diagnostic, not a product pass or failure.
 It has no retries and does not change the final comparator.

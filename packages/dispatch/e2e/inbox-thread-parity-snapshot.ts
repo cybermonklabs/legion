@@ -27,8 +27,10 @@ import type {
   ConversationStage,
   ConversationTurn,
   Json,
+  NativePaintEvidence,
   NativePaintFrame,
   PaintedApplication,
+  PaintImage,
   ParityRecord,
   ParitySnapshot,
   RegistrySideDelivery,
@@ -37,6 +39,7 @@ import type {
 } from "./acceptance/inbox-thread-parity-compare";
 import {
   aliasConversationDrawn,
+  browserReceiptFrame,
   browserRequestTiming,
   CONVERSATION_TEXT_BLOCKS,
   conversationNameSelector,
@@ -44,13 +47,13 @@ import {
   conversationTreeText,
   createRegistryDeliveryGate,
   cropPaintPNG,
-  decodePaintPNG,
   FROZEN_THREAD_BASE,
   isThreadRegistryRead,
-  paintWitnessGreen,
+  paintWitnessGreenPrefix,
   refetchIntervalWaitMs,
   reversePinDifferences,
   threadRegistryHasTitle,
+  verifyPaintWitnessPNG,
   withPaintDeadline,
 } from "./acceptance/inbox-thread-parity-compare";
 import type {
@@ -60,6 +63,7 @@ import type {
 } from "./acceptance/inbox-thread-parity-stages";
 import { processPinHeader, responseAttributionHeader } from "./harness-processes";
 import { inboxList, inboxPane, selectedRow, selectRow } from "./inbox-pane";
+import type { PairReceiptReading } from "./inbox-thread-pair-observations";
 import type { ParitySeed, ParityThread } from "./inbox-thread-parity-seed";
 import { THREAD_SESSION } from "./inbox-threads";
 import { settledState } from "./settled";
@@ -1523,7 +1527,7 @@ interface WitnessWindow extends Window {
 
 export interface NativePaintResult {
   frame: NativePaintFrame;
-  image: ReturnType<typeof decodePaintPNG>;
+  png: Buffer;
   state: ReturnType<NonNullable<WitnessWindow["__paintWitness"]>["read"]>;
 }
 function watchReadActivity(
@@ -1775,7 +1779,7 @@ export async function controlledPaintPair(
         if (encoded === null)
           throw new Error("comparative proof unavailable: a completed native frame has no PNG");
         const png = Buffer.from(encoded, "base64");
-        const image = decodePaintPNG(png);
+        const witness = await paintWitnessGreenPrefix(png);
         const state = await stages.run(
           `${side}/witness-${index}`,
           () =>
@@ -1796,10 +1800,10 @@ export async function controlledPaintPair(
             completedAt,
             chromiumPostCompletionTimestamp: await timestamp(cdp, side),
             hasDamage: field(answer, "hasDamage") === true,
-            witness: paintWitnessGreen(image),
+            witness,
             pngSHA256: createHash("sha256").update(png).digest("hex"),
           },
-          image,
+          png,
           state,
         };
       })
@@ -2021,8 +2025,8 @@ export async function registryResponsePair(
 async function savePaintCrop(
   info: TestInfo,
   key: string,
-  before: NativePaintResult,
-  after: NativePaintResult
+  before: { image: PaintImage },
+  after: { image: PaintImage; state: NativePaintResult["state"] }
 ): Promise<{ before: string; after: string; changedPixels: boolean }> {
   const rect = after.state.rect;
   if (rect === null) throw new Error("native paint witness has no changed-element crop");
@@ -2038,7 +2042,7 @@ async function savePaintCrop(
 }
 
 async function settleConversationReads(pair: ControlledPaintPair, key: string): Promise<void> {
-  // Sequential opens must not leave only one side inside the app's refetch interval.
+  // Calibration setup must not decide which page is eligible to refetch.
   await pair.stages.run(`${key}/refetch-interval-ready`, async () => {
     for (;;) {
       const activity = pair.readActivity();
@@ -2067,23 +2071,17 @@ export async function measureNativePaint(
   release: (releasedAt: number) => unknown,
   info: TestInfo,
   key: string,
-  readStart: ReadStart
+  readStart: ReadStart,
+  readReceipts: (releasedAt: number) => Promise<readonly [PairReceiptReading, PairReceiptReading]>
 ): Promise<{
   releasedAt: number;
   readSetup: ConversationReadSetup;
+  observations: {
+    selected: PairReceiptReading["observation"];
+    control: PairReceiptReading["observation"];
+  };
   applications: [PaintedApplication, PaintedApplication];
-  evidence: [
-    {
-      baselineWitness: boolean;
-      frames: NativePaintFrame[];
-      crop: Awaited<ReturnType<typeof savePaintCrop>> | null;
-    },
-    {
-      baselineWitness: boolean;
-      frames: NativePaintFrame[];
-      crop: Awaited<ReturnType<typeof savePaintCrop>> | null;
-    },
-  ];
+  evidence: [NativePaintEvidence, NativePaintEvidence];
   states: [NativePaintResult["state"], NativePaintResult["state"]];
 }> {
   if (readStart === "quiescent") await settleConversationReads(pair, key);
@@ -2115,6 +2113,7 @@ export async function measureNativePaint(
       );
     const released = Promise.resolve(release(releasedAt));
     const frames: [NativePaintFrame[], NativePaintFrame[]] = [[], []];
+    const samples: [NativePaintResult[], NativePaintResult[]] = [[baseline[0]], [baseline[1]]];
     const first: [NativePaintResult | null, NativePaintResult | null] = [null, null];
     let latest = baseline;
     const deadline = releasedAt + 15_000;
@@ -2127,16 +2126,66 @@ export async function measureNativePaint(
         const result = latest[side];
         result.frame.index -= releaseFrame;
         frames[side].push(result.frame);
+        samples[side].push(result);
         if (result.frame.witness && first[side] === null) first[side] = result;
       }
     }
     await pair.stages.run(`${key}/delivery-completed`, () => released, 5_000);
+    const receipts = await readReceipts(releasedAt);
+    const verified = new Map<NativePaintResult, PaintImage>();
+    await pair.stages.run(
+      `${key}/verify-all-native-PNGs`,
+      async () => {
+        for (const side of [0, 1] as const)
+          for (const [index, sample] of samples[side].entries())
+            await writeFile(
+              info.outputPath(
+                `${key}-${side}-${index === 0 ? "baseline" : `frame-${sample.frame.index}`}.png`
+              ),
+              sample.png
+            );
+        await writeFile(
+          info.outputPath(`${key}-native-samples.json`),
+          JSON.stringify(
+            {
+              status: "unverified",
+              sides: samples.map((side) => side.map((sample) => sample.frame)),
+            },
+            null,
+            2
+          )
+        );
+        for (const side of [0, 1] as const)
+          for (const sample of samples[side]) {
+            const image = verifyPaintWitnessPNG(sample.png, sample.frame.witness);
+            if (sample === baseline[side] || sample === first[side]) verified.set(sample, image);
+          }
+        await writeFile(
+          info.outputPath(`${key}-native-samples.json`),
+          JSON.stringify(
+            {
+              status: "verified",
+              sides: samples.map((side) => side.map((sample) => sample.frame)),
+            },
+            null,
+            2
+          )
+        );
+      },
+      30_000
+    );
+    const imageOf = (sample: NativePaintResult) => {
+      const image = verified.get(sample);
+      if (image === undefined)
+        throw new Error("comparative proof unavailable: missing verified native image");
+      return image;
+    };
     const applications = [0, 1].map(
       (side): PaintedApplication => ({
         releasedAt,
         releaseFrame: 0,
-        deliveredAt: releasedAt,
-        deliveryFrame: 0,
+        receipt: receipts[side].receipt,
+        receiptFrame: browserReceiptFrame(receipts[side].receipt, frames[side]),
         contentAt: latest[side].state.contentAt,
         paintedAt: first[side]?.frame.completedAt ?? null,
         paintedFrame: first[side]?.frame.index ?? null,
@@ -2147,16 +2196,26 @@ export async function measureNativePaint(
     const evidence = await Promise.all(
       ([0, 1] as const).map(async (side) => ({
         baselineWitness: baseline[side].frame.witness,
+        verifiedFrames: samples[side].length,
         frames: frames[side],
         crop:
           first[side] === null
             ? null
-            : await savePaintCrop(info, `${key}-${side}`, baseline[side], first[side]),
+            : await savePaintCrop(
+                info,
+                `${key}-${side}`,
+                { image: imageOf(baseline[side]) },
+                { image: imageOf(first[side]), state: first[side].state }
+              ),
       }))
     );
     return {
       releasedAt,
       readSetup,
+      observations: {
+        selected: receipts[0].observation,
+        control: receipts[1].observation,
+      },
       applications,
       evidence: evidence as [(typeof evidence)[number], (typeof evidence)[number]],
       states: [latest[0].state, latest[1].state],
