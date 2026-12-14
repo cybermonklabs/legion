@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { api } from "../../api/client";
+import { artifactBlocksQuery } from "../../api/queries";
 import type { IssueDetails } from "../../api/types";
 import { issueDetails } from "./decisions-filter/decisions-fixtures";
 import { TWO_THREADS, waitInAct } from "./outline-fixtures";
@@ -13,6 +14,7 @@ import { BodySlot } from "./slots/body";
 import { ProvidersSlot } from "./slots/providers";
 import { AppProviders } from "./slots/stage-fixtures";
 import { nodesInOrder } from "./tree-keys";
+import { issueMessagesQuery } from "./useIssueTree";
 
 /**
  * The outline's reads (`useOutlineReads`) called from two places of one page: the body, and a
@@ -114,8 +116,7 @@ test("the body and a second caller of the outline's reads send each read once an
     view.rerender(draw(false));
     setSystemTime(Date.now() + 31_000);
     view.rerender(draw(true));
-    // Long enough for a read the mount started to have been sent.
-    await waitInAct(50);
+    await waitInAct();
     expect(
       sent(),
       "the second caller mounted again past 30 s read the outline's reads again"
@@ -178,7 +179,12 @@ test("the outline's reads are settled once each read and each document's blocks 
       // The read that is not the last answers.
       if (last === "messages") blocks.resolve([] as never);
       else messages.resolve([]);
-      await waitInAct(20);
+      const answeredKey =
+        last === "messages"
+          ? artifactBlocksQuery("artifact-spec").queryKey
+          : issueMessagesQuery(issue.key).queryKey;
+      await waitFor(() => expect(client.getQueryState(answeredKey)?.status).toBe("success"));
+      await waitInAct();
       expect(held.second?.readsSettled, `settled with the ${last} read still out`).toBe(false);
       // The last fails.
       if (last === "messages") messages.reject(new Error("the messages' read failed"));

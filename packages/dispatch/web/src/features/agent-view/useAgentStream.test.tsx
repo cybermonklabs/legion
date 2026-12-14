@@ -1,14 +1,16 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 
+import { jump, onFakeClock } from "../../__tests__/fake-clock";
 import {
   errorFrame,
   type FakeLiveSocket,
   type FakeLiveSockets,
   installFakeLiveSockets,
+  RESTART_RECONNECT_MS,
   snapshotFrame,
 } from "../../__tests__/live-socket-harness";
 import { liveSocketFor } from "../../api/live-socket";
@@ -160,9 +162,12 @@ test("a session nobody answers reads not-answering until it speaks, under a lost
   expect(result.current).toMatchObject({ responding: true, status: "live" });
 
   responder(first, PLANNER, false);
-  act(() => first.restart());
-  expect(result.current.status).toBe("reconnecting");
-  await waitFor(() => expect(sockets.latest()).not.toBe(first));
+  await onFakeClock(async () => {
+    act(() => first.restart());
+    expect(result.current.status).toBe("reconnecting");
+    await jump(RESTART_RECONNECT_MS);
+    expect(sockets.latest()).not.toBe(first);
+  });
   const second = sockets.latest();
   act(() => second.open());
   expect(result.current.status).toBe("not-answering");

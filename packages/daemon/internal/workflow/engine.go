@@ -3803,8 +3803,8 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // role's own token (record.SuperviseClaimNamed); a row of a role's own claim, and a row of a role
 // whose worker claim is no stored claim, name the role alone, and a reader of a row's claim reads
 // such a row as the role's own claim (record.SuperviseRequest.ClaimOf). So with no plan that names
-// a key no row carries a claim. The executor at this head reads the role alone and stops that
-// role's own token (the daemon's outbox), not the claim a row names.
+// a key no row carries a claim. The executor acts on the claim each row stands for (the daemon's
+// outbox, by ClaimOf), so a row that names a stored claim reaches that claim.
 func (e *Engine) everyClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, op record.SuperviseOp, reason string, except ...claim.Token) error {
 	targets, err := e.claimTargets(ctx, tx, issue, except...)
 	if err != nil {

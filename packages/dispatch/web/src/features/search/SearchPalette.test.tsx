@@ -379,7 +379,7 @@ test("a post's hit whose refetch fails after its edit and delete carries the edi
     return searchAnswer([hit, standing]);
   });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const feed = correctionFeed(queryClient, { fakeClock: true });
+  const feed = correctionFeed(queryClient);
   const view = renderPalette({ control: <EventFeed />, queryClient });
   const option = (result: SearchResult) => document.getElementById(optionId(result));
 
@@ -942,8 +942,7 @@ test("a pause searches by meaning too, and its order re-ranks the list under the
     // and Enter still opens the row the reader is looking at. The clock crosses the 500 ms
     // pause here deliberately: this row is about what firing it does. The wait's 3 s is of the
     // held clock, which it moves as it polls, so it is the verdict that the pause has searched
-    // by 3 s of held time past the tick (setup.ts's 10 s would pass a pause regressed to
-    // 4-10 s); no load moves it.
+    // by 3 s of held time past the tick. Setup.ts's 5 s wait budget could pass a longer pause.
     await tick(500);
     await waitFor(() => expect(search.mock.calls).toHaveLength(2), { timeout: 3000 });
     expect(search.mock.calls[1]?.[0]).toBe("astrolabe");

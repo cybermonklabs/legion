@@ -18,8 +18,12 @@
  * correction, which watches the same column, reads it as the page holding the reader still
  * rather than as the reader taking the column over.
  */
+import { definePeriod } from "../../lib/periods";
 import { mermaidDrawsWaiting } from "../refs/mermaid-diagrams";
 import { COLUMN_LIMIT_MS, COLUMN_QUIET_MS } from "./column-limit";
+
+const columnLimit = definePeriod("columnLimit", COLUMN_LIMIT_MS);
+const columnQuiet = definePeriod("columnQuiet", COLUMN_QUIET_MS);
 
 /** What a reader does to move on from where the column put them. */
 const READER_ACTIONS = ["pointerdown", "wheel", "touchstart", "keydown"] as const;
@@ -40,15 +44,12 @@ export interface SectionHold {
  * Holds `column` at its section until its drawing settles, the limit passes, the reader presses,
  * scrolls, touches or types in it, or the hold is released.
  *
- * `bounds` is there for a row that proves the limit without waiting the column's bound out, as
- * `resetMermaidDiagrams(limitMs)` is for the worker's own.
+ * `limitMs` and `quietMs` default to the `columnLimit` and `columnQuiet` periods.
  */
 export function holdSection(
   column: HTMLElement,
-  bounds?: { limitMs?: number; quietMs?: number }
+  { limitMs = columnLimit(), quietMs = columnQuiet() }: { limitMs?: number; quietMs?: number } = {}
 ): SectionHold {
-  const limitMs = bounds?.limitMs ?? COLUMN_LIMIT_MS;
-  const quietMs = bounds?.quietMs ?? COLUMN_QUIET_MS;
   let writes = true;
   let quiet: number | undefined;
   let limit: number | undefined;

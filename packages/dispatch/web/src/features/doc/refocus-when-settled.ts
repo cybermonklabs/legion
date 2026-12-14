@@ -1,3 +1,4 @@
+import { definePeriod } from "../../lib/periods";
 import { mermaidDrawsSettled, mermaidDrawsWaiting } from "../refs/mermaid-diagrams";
 import {
   scrollportTop,
@@ -16,7 +17,7 @@ import { followThePress, movesTheReader, THE_READERS_EVENTS } from "./readers-sc
  *  diagram lands on its block once the diagram draws" failed 14 runs of 50 on two processors
  *  beside a full shard, every logged failure stopped at the limit before the diagrams had
  *  settled. A reader who moves on in the meantime stops the watch themselves. */
-const LIMIT_MS = 30_000;
+const refocusLimit = definePeriod("refocusLimit", 30_000);
 
 /** How long the movement a correction started is still that correction's own. A scroll this
  *  watch makes is instant (`FOCUS_SCROLL`, `@legion/proof-editor`, and no `scroll-behavior:
@@ -33,7 +34,7 @@ const LIMIT_MS = 30_000;
  *  the row this rule was written for scrolls 1.8 s after the landing's correction
  *  (`e2e/deep-links.e2e.ts`, "a composer opened from the document is in the margin's view
  *  after a comment link"). */
-const CORRECTION_SCROLL_MS = 250;
+const correctionScroll = definePeriod("correctionScroll", 250);
 
 /** How far the document may have moved on the reader's screen and still be standing where this
  *  watch last read it: under one CSS pixel, which is no movement a reader can make and none
@@ -251,7 +252,7 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
   /** A scroll this watch owns has just been made - its own correction, or the page's own
    *  place-keeping - and `at` is where that left the box, where it is already read. Where it
    *  leaves the box is where the box is meant to stand, and every position it reports on the
-   *  way there is the same scroll's (`CORRECTION_SCROLL_MS`). Nothing to record with no box. */
+   *  way there is the same scroll's (`correctionScroll()`). Nothing to record with no box. */
   const corrected = (at?: number) => {
     if (drawn === undefined) return;
     remember(at ?? whereTheReaderIs(carryingBox()));
@@ -259,7 +260,7 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
     correcting = window.setTimeout(() => {
       correcting = undefined;
       remember(whereTheReaderIs(carryingBox()));
-    }, CORRECTION_SCROLL_MS);
+    }, correctionScroll());
   };
   const scrolled = (event: Event) => {
     const box = carryingBox();
@@ -380,7 +381,7 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
   // `scrollBlockToTop`), so that scroll is this watch's own as much as a correction is: its
   // event arrives after the listener above is armed.
   corrected();
-  limit = window.setTimeout(stop, LIMIT_MS);
+  limit = window.setTimeout(stop, refocusLimit());
   if (drawn !== undefined) {
     let height = drawn.getBoundingClientRect().height;
     sizes = new ResizeObserver(() => {

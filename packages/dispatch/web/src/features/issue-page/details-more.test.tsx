@@ -15,7 +15,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { onFakeClock, tick } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, tick } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
@@ -52,6 +52,7 @@ import type {
   Subscriber,
   UserState,
 } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import { answeredWithErrorGuidance, queuedWait } from "../conversation/delivery";
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
@@ -95,8 +96,25 @@ const KEY = "CORE-1";
 // after midnight would put its history's entries on yesterday. `setSystemTime` holds `Date`
 // alone; the timers the cases wait on (React Query's, `waitFor`'s) run on the real clock.
 const NOON = new Date(2026, 10, 19, 12, 0, 0, 0);
-beforeEach(() => setSystemTime(NOON));
-afterEach(() => setSystemTime());
+beforeEach(() => {
+  setSystemTime(NOON);
+  // These rows read the results of a refresh, not the query scheduler's spacing.
+  setPeriodForTests("minRefetchInterval", 0);
+  // Opening and closing a reply box does not need a background draft write.
+  setPeriodForTests("keepDraft", 60_000);
+  // happy-dom does not implement the hit-testing API the foot inset reads.
+  Object.defineProperty(document, "elementsFromPoint", {
+    configurable: true,
+    value: (x: number, y: number) => {
+      const hit = document.elementFromPoint(x, y);
+      return hit === null ? [] : [hit];
+    },
+  });
+});
+afterEach(() => {
+  setSystemTime();
+  Reflect.deleteProperty(document, "elementsFromPoint");
+});
 
 // Details' history reads the issue's step records, each run an entry, each time Details opens,
 // whatever the cache holds, through the Steps tab's catch-up (`IssueHistory.tsx`), and the list
@@ -2141,6 +2159,9 @@ describe("the runs are read as their table says", () => {
   // Details stops the catch-up, and nothing reads after; Details opened again reads on its own
   // new catch-up alone.
   test("D1: Details opening reads the runs at once and at each catch-up time", async () => {
+    const firstMs = 1_751;
+    const nextMs = 4_413;
+    setPeriodForTests("catchUpReads", [firstMs, nextMs]);
     await onFakeClock(async () => {
       setSystemTime(NOON);
       const sockets = installFakeLiveSockets();
@@ -2173,17 +2194,19 @@ describe("the runs are read as their table says", () => {
         expect(readsAt, "the runs were read with Details shut").toEqual([]);
         openedAt = Date.now();
         act(() => hold.open?.(true));
-        await tick(1_900, 100);
+        await jump(firstMs - 2);
         expect(readsAt, "opening Details sent more than one request for the runs").toEqual([0]);
 
         answer = stepsOf({ id: "late", started_at: new Date(Date.now()).toISOString() });
-        await tick(100, 100);
-        expect(readsAt).toEqual([0, 2_000]);
+        await jump(0);
+        expect(readsAt).toEqual([0, firstMs]);
         expect(historyRuns(), "the run the catch-up's next read brought is not drawn").toEqual([
           "late",
         ]);
-        await tick(3_000, 100);
-        expect(readsAt).toEqual([0, 2_000, 5_000]);
+        await jump(nextMs - firstMs - 2);
+        expect(readsAt).toEqual([0, firstMs]);
+        await jump(0);
+        expect(readsAt).toEqual([0, firstMs, nextMs]);
 
         act(() => hold.open?.(false));
         await tick(600_000, 1_000);
@@ -2191,8 +2214,8 @@ describe("the runs are read as their table says", () => {
 
         const againAt = Date.now() - openedAt;
         act(() => hold.open?.(true));
-        await tick(2_000, 100);
-        expect(readsAt.slice(3)).toEqual([againAt, againAt + 2_000]);
+        await jump(firstMs - 1);
+        expect(readsAt.slice(3)).toEqual([againAt, againAt + firstMs]);
       } finally {
         view.unmount();
         liveSocketFor(client).close();
@@ -3192,6 +3215,8 @@ async function nextFrames(count: number): Promise<void> {
  * where the box moved since the last one, then the observers of what changed height.
  */
 function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
+  // The scroll cases do not need Steps' background catch-up.
+  setPeriodForTests("catchUpReads", [60_000]);
   const log = drawn.log ?? Promise.resolve([]);
   const heights = new Map([
     ["row-above", 200],
@@ -3995,10 +4020,8 @@ function fullPageOfFewEntries(entries: number): DispatchEvent[] {
   return [...left, ...claimsNewestFirst(entries), claimMade(0, (entries + 1) * 9)];
 }
 
-/** How long the case lets pass for a scroll not to be taken for the reader's own: past the
- *  window after a wheel turn, a key or a press in which `ViewportAnchor` still takes one for
- *  theirs (`READER_SCROLL_MS`, 500 ms). */
-const READER_ACT_PASSED_MS = 1000;
+/** The interval in which `ViewportAnchor` still takes a scroll for the reader's. */
+const READER_SCROLL_TEST_MS = 73;
 
 /** Where the reader had scrolled Details to, in a history of 30 claims, before a landing: the
  *  history fills the view, and the People rows are above it. */
@@ -4028,6 +4051,7 @@ type EarlierPlace = "older" | "pin" | "pointer" | "scroll";
  * the page the reader looked at: that entry's middle.
  */
 async function readerLeftAPlace(place: EarlierPlace) {
+  setPeriodForTests("readerScroll", READER_SCROLL_TEST_MS);
   const { client, getIssueCoverage, names } = agentsThreadClient();
   const log = place === "older" ? fullPageOfFewEntries(PAGE_SIZE - 1) : claimsNewestFirst(30);
   const older = Promise.withResolvers<DispatchEvent[]>();
@@ -4170,7 +4194,7 @@ for (const [landing, landingName] of SWEEP_LANDINGS) {
             } else {
               // The address is followed a while after the reader's last act: its landing's scroll
               // is no scroll of theirs.
-              page.later(READER_ACT_PASSED_MS);
+              page.later(READER_SCROLL_TEST_MS + 1);
               const id = AGENTS_THREAD.message.id;
               act(() => page.hold.navigate?.(buildIssuePath({ id, key: KEY, kind: "message" })));
               const turn = await waitFor(() => {
@@ -4301,6 +4325,10 @@ for (const [reader, readerName] of READER_ON_ENTRY) {
           // The arrow key scrolls Details down by a line of the browser's, the focus left on the
           // history.
           await userEvent.keyboard("{ArrowDown}");
+          // A scroll at the window's end still belongs to the reader, unlike the
+          // landings in the sweep above, which let one millisecond more pass.
+          setPeriodForTests("readerScroll", READER_SCROLL_TEST_MS);
+          page.later(READER_SCROLL_TEST_MS);
           readerScrolls(page.box, 2 * HISTORY_LINE);
         }
         page.frame();

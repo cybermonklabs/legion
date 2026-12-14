@@ -38,8 +38,8 @@ import { useFocusBranch, useTakeOutlineRequest } from "./outline-request";
 import { threadMarks } from "./outline-thread-read";
 import {
   conversationItem,
-  LANDING_WAIT_MS,
   type LandingSight,
+  landingWait,
   newOwnNode,
   readerWrote,
   useOutlineWriter,
@@ -1263,7 +1263,7 @@ export function IssueTree({
           undefined
         );
       now.reachWritten((newest ?? parent).id);
-    }, LANDING_WAIT_MS);
+    }, landingWait());
     return () => {
       window.clearTimeout(late);
       acted.abort();

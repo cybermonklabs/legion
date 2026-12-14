@@ -1,5 +1,6 @@
 import { flushSync } from "react-dom";
 
+import { definePeriod } from "../../lib/periods";
 import { moveTheScroll } from "../doc/readers-place";
 
 /** The prototype's `CUT_LINES`: how many lines of an agent's words or an answered question a row
@@ -19,7 +20,7 @@ export const NEAR_BAND = "100% 0px";
 /** How long one frame's slice of a batch reads for at most. One batch that read every near row
  *  of a large issue at once held the main thread for 414 ms; a batch of more rows goes on in the
  *  frames after it, each slice reading before it writes. */
-const SLICE_MS = 50;
+const clampMeasureSlice = definePeriod("clampMeasureSlice", 50);
 
 /** A row of the outline, of any kind: the rows a slice holds in place stand one under another,
  *  siblings in document order, as the outline (`TreeRows.tsx`) draws them. */
@@ -70,7 +71,7 @@ interface Watched {
 
 /**
  * The one measurer of every cut the new issue page draws. Each row that may be cut hands it its
- * words (`useClamp`), and it measures them in batches, one slice of at most `SLICE_MS` a frame,
+ * words (`useClamp`), and it measures them in batches, one `clampMeasureSlice()` a frame,
  * every read of a slice before any write. Each row once measured its own words from its own
  * layout effect, after the writes the rows before it had made in the same commit, so the browser
  * laid the whole outline out again for each row: on a production-size issue that took 7 to 28 s
@@ -298,14 +299,14 @@ class ClampMeasurer {
     this.#frame ??= window.requestAnimationFrame(this.#measure);
   };
 
-  /** One slice of the batch: reads for at most `SLICE_MS`, then every write of what it read,
+  /** One slice of the batch: reads for at most `clampMeasureSlice()`, then every write of what it read,
    *  so the page is laid out once for all of them; the rest of the batch goes on next frame.
    *  A row in view is held, unmeasured, for a later slice. Where the writes change a row above
    *  the view, a row of the outline near the view's top is read before them and held where it
    *  stood after them (`#anchorOf`). */
   readonly #measure = (): void => {
     this.#frame = undefined;
-    const until = performance.now() + SLICE_MS;
+    const until = performance.now() + clampMeasureSlice();
     const screen = window.innerHeight;
     const read: Measured[] = [];
     let taken = 0;

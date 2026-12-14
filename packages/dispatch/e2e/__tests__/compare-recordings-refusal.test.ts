@@ -21,7 +21,7 @@
 import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 const committed = fileURLToPath(new URL("../__recordings__", import.meta.url));
@@ -31,7 +31,7 @@ const committed = fileURLToPath(new URL("../__recordings__", import.meta.url));
 async function comparing(fresh: string): Promise<{ code: number; output: string }> {
   const { code, stderr, stdout } = await runBounded({
     argv: ["bun", "e2e/tools/compare-recordings.ts", fresh],
-    bound: "short",
+    bound: "harnessChild",
     cwd: dispatchPackage,
     env: { HOME: process.env.HOME ?? "", PATH: process.env.PATH ?? "" },
     from: import.meta.url,
@@ -39,28 +39,20 @@ async function comparing(fresh: string): Promise<{ code: number; output: string 
   return { code, output: `${stdout}${stderr}` };
 }
 
-test(
-  "the committed set named by the path a person types is refused, not compared with itself",
-  async () => {
-    const { code, output } = await comparing("e2e/__recordings__");
-    expect(
-      { code, refused: output.includes("is the committed set itself") },
-      "A relative path to the committed set reaches the comparison, where every recording " +
-        "matches itself and the run exits 0 having proved nothing. Compare the resolved path " +
-        "with the committed root, so the guard holds whichever way a person spells it."
-    ).toEqual({ code: 2, refused: true });
-  },
-  rowLimit("short")
-);
+test("the committed set named by the path a person types is refused, not compared with itself", async () => {
+  const { code, output } = await comparing("e2e/__recordings__");
+  expect(
+    { code, refused: output.includes("is the committed set itself") },
+    "A relative path to the committed set reaches the comparison, where every recording " +
+      "matches itself and the run exits 0 having proved nothing. Compare the resolved path " +
+      "with the committed root, so the guard holds whichever way a person spells it."
+  ).toEqual({ code: 2, refused: true });
+});
 
-test(
-  "the committed set named by its absolute path is refused",
-  async () => {
-    // The spelling the guard held before it resolved both paths, so the row above cannot be
-    // met by dropping it.
-    const { code, output } = await comparing(committed);
-    expect(code).toBe(2);
-    expect(output).toContain("is the committed set itself");
-  },
-  rowLimit("short")
-);
+test("the committed set named by its absolute path is refused", async () => {
+  // The spelling the guard held before it resolved both paths, so the row above cannot be
+  // met by dropping it.
+  const { code, output } = await comparing(committed);
+  expect(code).toBe(2);
+  expect(output).toContain("is the committed set itself");
+});

@@ -4,6 +4,7 @@ import type { SearchOpenedHit, SearchOpenedHitInput } from "@legion/contracts";
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { answerRoute } from "../../__tests__/send-answers";
 import { ApiError, NetworkError, type WriteBounds } from "../../api/client";
+import { setPeriodForTests } from "../../lib/periods";
 import { keyMintedAt } from "../../lib/send-key";
 import { OPENED_HIT_RETRY_MS, type OpenedHit, reportOpenedHit } from "./opened-hits";
 
@@ -153,11 +154,14 @@ test("a hit waiting to be sent again is not sent before 1,000 ms have passed", a
   expect(sentFor(opened)).toEqual(["search-1"]);
 });
 
-test("a hit waiting to be sent again is sent once 1,000 ms have passed, under another new key", async () => {
+test("a hit is sent again at the injected retry delay, under another new key", async () => {
+  const retryMs = 237;
+  setPeriodForTests("openedHitRetry", retryMs);
   const opened = answerOpenedHits().mockImplementation(() => Promise.reject(unknownSearch()));
 
   reportOpenedHit(openedHit());
-  await answerAndWait(OPENED_HIT_RETRY_MS - 1);
+  await answerAndWait(retryMs - 1);
+  expect(sentFor(opened)).toEqual(["search-1"]);
   jest.advanceTimersByTime(1);
 
   expect(opened.mock.calls).toEqual([

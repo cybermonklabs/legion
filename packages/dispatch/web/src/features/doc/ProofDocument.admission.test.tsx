@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 
 import manifest from "../../../../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { realClock } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, onRealTurns, realClock } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import {
@@ -19,6 +19,7 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { ArtifactText } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { deletePendingEdits, openPendingEdits } from "./pending-edits";
@@ -260,9 +261,11 @@ test("ProofDocument closes a refused socket and shows the repair a fresh read na
     spyOn(api, "getArtifactText").mockRejectedValue(
       new ApiError(409, { code: "DOC_SCHEMA", error: SCHEMA_REFUSAL })
     );
-    act(() => refuse());
-
-    expect(await screen.findByText(SCHEMA_REFUSAL)).not.toBeNull();
+    await onFakeClock(async () => {
+      act(() => refuse());
+      await jump(0);
+      expect(await screen.findByText(SCHEMA_REFUSAL)).not.toBeNull();
+    });
     expect(connections).toHaveLength(1);
     expect(connections[0]?.destroyed).toBe(true);
     expect(editors[0]?.destroyed).toBe(true);
@@ -276,9 +279,11 @@ test("ProofDocument reconnects after a refused socket when the fresh read succee
   try {
     await sync();
     await waitFor(() => expect(editors).toHaveLength(1));
-    act(() => refuse());
-
-    await waitFor(() => expect(connections).toHaveLength(2));
+    await onFakeClock(async () => {
+      act(() => refuse());
+      await jump(0);
+      await waitFor(() => expect(connections).toHaveLength(2));
+    });
     expect(connections[0]?.destroyed).toBe(true);
     expect(editors[0]?.destroyed).toBe(true);
     expect(connections[1]?.destroyed).toBe(false);
@@ -323,6 +328,7 @@ test("ProofDocument backs off from a socket the server keeps refusing and stops 
   const { connections, refuse, sync, toolbar, view } = renderProofDocument();
   try {
     await sync();
+    jest.useFakeTimers();
     for (const [index, delay] of [0, 1_000, 2_000, 4_000, 8_000].entries()) {
       const refusal = refuseHoldingTimers(refuse);
       expect(refusal.delays).toEqual([delay]);
@@ -351,6 +357,7 @@ test("ProofDocument starts the refusal backoff again once a socket syncs", async
   const { connections, refuse, sync, view } = renderProofDocument({ fake });
   try {
     await sync();
+    jest.useFakeTimers();
     for (const [index, delay] of [0, 1_000].entries()) {
       const refusal = refuseHoldingTimers(refuse);
       expect(refusal.delays).toEqual([delay]);
@@ -482,6 +489,9 @@ test("ProofDocument shows content this build cannot show yet without a replace d
         "this Dispatch process's build cannot read an element of this document. Try again in one minute.",
     })
   );
+  const retryMs = 37;
+  setPeriodForTests("schemaRefusalDelays", [0, retryMs, retryMs]);
+  jest.useFakeTimers();
   const { connections, view } = renderProofDocument();
   try {
     expect(
@@ -489,6 +499,7 @@ test("ProofDocument shows content this build cannot show yet without a replace d
         "This document holds content this version of Dispatch cannot show yet. It reloads in a minute."
       )
     ).not.toBeNull();
+    await jump(0);
     expect(connections).toHaveLength(0);
     expect(screen.queryByLabelText("Upload artifact")).toBeNull();
     expect(screen.queryByText("Upload markdown to replace and repair this document.")).toBeNull();
@@ -502,6 +513,7 @@ test("ProofDocument shows content this build cannot show yet without a replace d
       version: 1,
       unsettled: false,
     });
+    await jump(retryMs);
     await waitFor(() => expect(connections).toHaveLength(1));
     expect(
       within(view.container).queryByText(
@@ -511,7 +523,43 @@ test("ProofDocument shows content this build cannot show yet without a replace d
   } finally {
     view.unmount();
     getArtifactText.mockRestore();
+    realClock();
   }
+});
+
+test("newer content is read again at the reload deadline after the refusal schedule ends", async () => {
+  const reloadMs = 337;
+  setPeriodForTests("schemaRefusalDelays", []);
+  setPeriodForTests("newerContentReload", reloadMs);
+  await onFakeClock(async () => {
+    const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValueOnce(
+      new ApiError(409, { code: "DOC_NEWER_CONTENT", error: "a newer build wrote this document" })
+    );
+    getArtifactText.mockResolvedValue({
+      markdown: "The live document",
+      token: "sha256:live-document",
+      unsettled: false,
+      version: 1,
+    });
+    const { connections, view } = renderProofDocument();
+    try {
+      await onRealTurns(
+        () => screen.queryByText(/This document holds content this version/) !== null,
+        "the newer-content refusal to be shown"
+      );
+      await jump(reloadMs - 2);
+      expect(getArtifactText).toHaveBeenCalledTimes(1);
+      expect(connections).toHaveLength(0);
+
+      await jump(0);
+      await onRealTurns(() => connections.length === 1, "the reloaded document to connect");
+      expect(getArtifactText).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText(/This document holds content this version/)).toBeNull();
+    } finally {
+      view.unmount();
+      getArtifactText.mockRestore();
+    }
+  });
 });
 
 // A reading column (the Inbox's) is not the document's page: it offers no repair and no rebuild,

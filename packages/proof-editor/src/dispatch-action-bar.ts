@@ -50,6 +50,7 @@ const TOUCH_SELECTION_SETTLE_DELAY = 400;
 export interface ActionBarOptions {
   by: string;
   onMarkAction?: (action: MarkAction) => void | Promise<void>;
+  touchSelectionSettleMs?: number;
 }
 
 /** What a reader may do with a document: edit it, comment on it alone, or only read it. */
@@ -313,7 +314,7 @@ class ActionBarController {
       this.bar.style.left = '';
       this.bar.style.top = '';
       this.bar.style.display = 'flex';
-    }, Math.max(0, TOUCH_SELECTION_SETTLE_DELAY - elapsed));
+    }, Math.max(0, (this.options.touchSelectionSettleMs ?? TOUCH_SELECTION_SETTLE_DELAY) - elapsed));
   }
 
   private clearSelectionSettleTimer(): void {

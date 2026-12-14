@@ -3,10 +3,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor, within } from "@testing-library/react";
 
 import { appQueryClient, inABrowser } from "../../__tests__/app-query-client";
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { ApiError, api } from "../../api/client";
 import type { ExternalLink } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import { GitHubLink } from "./GitHubLink";
 
 function renderLink(link: ExternalLink) {
@@ -95,9 +96,11 @@ test("a remount inside thirty seconds reuses both GitHub answers", async () => {
 });
 
 // GitHub changes without a Dispatch event, so a mounted link reads its pull and checks again on
-// its own 30 s interval; a hidden page reads nothing, and catches up when it is shown again.
-test("a mounted GitHub pull refreshes every thirty seconds while visible, never while hidden", () =>
+// its own interval; a hidden page reads nothing, and catches up when it is shown again.
+test("a mounted GitHub pull refreshes on its interval while visible, never while hidden", () =>
   inABrowser(async () => {
+    const refetchMs = 237;
+    setPeriodForTests("githubRefetch", refetchMs);
     jest.useFakeTimers();
     let title = "Before checks finished";
     let conclusion: string | null = null;
@@ -128,19 +131,21 @@ test("a mounted GitHub pull refreshes every thirty seconds while visible, never 
       </QueryClientProvider>
     );
     try {
-      await within(view.container).findByText("checks: pending");
+      const link = within(view.container);
+      await onRealTurns(() => link.queryByText("checks: pending") !== null, "the initial checks");
       title = "Checks finished";
       conclusion = "success";
-      await tick(29_000);
+      await tick(refetchMs - 2);
       expect(within(view.container).queryByText("Checks finished")).toBeNull();
       expect(reads).toBe(3);
-      await tick(1_000);
-      await within(view.container).findByText("Checks finished");
-      await within(view.container).findByText("checks: success");
+      await tick(0);
+      await onRealTurns(() => link.queryByText("checks: success") !== null, "the refreshed checks");
+      expect(link.getByText("Checks finished")).toBeInTheDocument();
+      expect(link.getByText("checks: success")).toBeInTheDocument();
       expect(reads).toBe(6);
       setPageHidden(true);
       title = "Changed while hidden";
-      await tick(60_000);
+      await tick(refetchMs * 2);
       expect(within(view.container).queryByText("Changed while hidden")).toBeNull();
       expect(reads).toBe(6);
       setPageHidden(false);

@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -14,6 +14,7 @@ import { answerThreadReads } from "../../__tests__/send-answers";
 import { heldDraftWords, stopReplySend } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
 import type { Comment } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import { heldSends } from "../conversation/held-sends";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -28,6 +29,11 @@ import type { Thread } from "./useMarginItems";
 // random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
+});
+
+beforeEach(() => {
+  setPeriodForTests("keepDraft", 60_000);
+  setPeriodForTests("draftPillsDebounce", 60_000);
 });
 
 function comment(
@@ -312,7 +318,13 @@ test("the author can edit a comment and an edited comment carries its marker", a
     item: graphNode({ id: root.id, issue_key: "CORE-1", kind: "comment" }),
   });
   const onEdit = spyOn({ call: async () => undefined }, "call");
-  const view = renderCard(undefined, { onEdit: onEdit });
+  const client = new QueryClient({
+    defaultOptions: { queries: { staleTime: Number.POSITIVE_INFINITY } },
+  });
+  // This is an edit by the signed-in author. Reuse these reads when the parent draws the edit;
+  // a fresh client would take the unsigned fixture's 401 and retry it after this row ends.
+  seedUnread(client, { issue: "CORE-1" }, []);
+  const view = renderCard(undefined, { onEdit }, client);
 
   try {
     const rootEdit = within(screen.getByTestId(`margin-comment-${root.id}`)).getAllByRole(
@@ -334,33 +346,36 @@ test("the author can edit a comment and an edited comment carries its marker", a
     );
 
     view.rerender(
-      <QueryClientProvider client={new QueryClient()}>
-        <EditableCard
-          actionFailure={undefined}
-          artifactSlug="spec"
-          expanded
-          hovered={false}
-          isClosed={false}
-          onAction={() => {}}
-          onEdit={async () => undefined}
-          onRetryAction={() => {}}
-          onToggle={() => {}}
-          owner={{ key: "CORE-1", kind: "issue" }}
-          pendingAction={false}
-          thread={thread({
-            root: {
-              comment: { ...root, body: "Updated root", edited_at: "2026-09-10T00:02:00Z" },
-              kind: "comment",
-            },
-          })}
-          viewerLogin="alice"
-        />
-      </QueryClientProvider>
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <EditableCard
+            actionFailure={undefined}
+            artifactSlug="spec"
+            expanded
+            hovered={false}
+            isClosed={false}
+            onAction={() => {}}
+            onEdit={async () => undefined}
+            onRetryAction={() => {}}
+            onToggle={() => {}}
+            owner={{ key: "CORE-1", kind: "issue" }}
+            pendingAction={false}
+            thread={thread({
+              root: {
+                comment: { ...root, body: "Updated root", edited_at: "2026-09-10T00:02:00Z" },
+                kind: "comment",
+              },
+            })}
+            viewerLogin="alice"
+          />
+        </QueryClientProvider>
+      </MemoryRouter>
     );
     expect(await screen.findByText("Updated root")).not.toBeNull();
     expect(screen.getByTestId(`margin-comment-${root.id}`)).toHaveTextContent("edited");
   } finally {
     view.unmount();
+    client.clear();
     onEdit.mockRestore();
     commentBlocks.mockRestore();
   }

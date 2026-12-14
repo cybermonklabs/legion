@@ -1,4 +1,4 @@
-import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the reader's wheel and the margin's own scroll events, which user-event has no form for
@@ -11,6 +11,7 @@ import { MemoryRouter } from "react-router-dom";
 import { nextFrame as oneFrame } from "../../__tests__/frames";
 import { api } from "../../api/client";
 import type { Ask, Comment } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import { useDrawerPage } from "../issue-page/drawer-page";
 import {
   type MarginDrawer,
@@ -48,6 +49,11 @@ import { RELAYOUT_SETTLES_FRAMES } from "./useCardHold";
 // time. So each row starts with the engine loaded, whatever ran before it.
 beforeAll(async () => {
   await warmMarkdownRenderer();
+});
+
+beforeEach(() => {
+  setPeriodForTests("keepDraft", 60_000);
+  setPeriodForTests("draftPillsDebounce", 60_000);
 });
 
 const secondComment: Comment = {

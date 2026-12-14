@@ -53,7 +53,7 @@ const PICTURES_TIMEOUT_MS = 20_000
 
 /**
  * How long a command runs before the person is told it is still running. Deliberately below the
- * 30 seconds the Agents page waits for a pick's answer (`SWITCH_ANSWER_DEADLINE_MS` in
+ * 30 seconds the Agents page waits for a pick's answer (`switchAnswerDeadline` in
  * `packages/dispatch/web/src/features/agent-view/use-session-switch.ts`), so a person learns why
  * the answer is late before the page stops waiting for it.
  */

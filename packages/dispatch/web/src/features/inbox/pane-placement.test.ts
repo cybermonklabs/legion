@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 
+import { setPeriodForTests } from "../../lib/periods";
 import { holdSection } from "./pane-placement";
 
 // The hold's two clocks are timers of the test's own process, so every row runs them on Bun's
@@ -59,13 +60,15 @@ test("a hold nothing has drawn in writes on, however long it waits", () => {
 });
 
 test("a hold is let go once the drawing has been quiet", () => {
+  const quietMs = 137;
+  setPeriodForTests("columnQuiet", quietMs);
   const { box } = column();
-  const hold = holdSection(box, BOUNDS);
+  const hold = holdSection(box, { limitMs: BOUNDS.limitMs });
   try {
     hold.drawing();
     hold.drawing();
     expect(hold.writes()).toBe(true);
-    jest.advanceTimersByTime(QUIET_MS - 1);
+    jest.advanceTimersByTime(quietMs - 1);
     expect(hold.writes()).toBe(true);
     jest.advanceTimersByTime(1);
     expect(hold.writes()).toBe(false);
@@ -95,15 +98,17 @@ test("a drawing pass inside the quiet keeps the hold", () => {
 });
 
 test("a document that keeps drawing is let go at the limit", () => {
+  const limitMs = 127;
+  setPeriodForTests("columnLimit", limitMs);
   const { box } = column();
   // A quiet longer than this row takes: the limit is the only clock that can end this hold, and
   // it counts from the first pass, whatever passes come after it.
-  const hold = holdSection(box, { limitMs: 100, quietMs: 2_000 });
+  const hold = holdSection(box, { quietMs: 2_000 });
   try {
     hold.drawing();
     jest.advanceTimersByTime(50);
     hold.drawing();
-    jest.advanceTimersByTime(49);
+    jest.advanceTimersByTime(limitMs - 50 - 1);
     expect(hold.writes()).toBe(true);
     jest.advanceTimersByTime(1);
     expect(hold.writes()).toBe(false);

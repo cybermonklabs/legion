@@ -6,6 +6,7 @@ import {
   type QueryKey,
 } from "@tanstack/react-query";
 
+import { definePeriod } from "../lib/periods";
 import { ApiError } from "./client";
 import { heldAfterSearchTimeout } from "./query-client";
 
@@ -56,6 +57,7 @@ export function answeredNotFound(query: Pick<Query, "state">): boolean {
 
 /** The shortest gap between the starts of two fetches of one query that this scheduler starts. */
 export const MIN_REFETCH_INTERVAL_MS = 1_000;
+const minRefetchInterval = definePeriod("minRefetchInterval", MIN_REFETCH_INTERVAL_MS);
 
 /**
  * Which queries a refresh reaches: every query `queryKey` matches (by prefix unless `exact`), and,
@@ -285,10 +287,7 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
   const wait =
     started === undefined
       ? 0
-      : Math.min(
-          MIN_REFETCH_INTERVAL_MS,
-          Math.max(0, started + MIN_REFETCH_INTERVAL_MS - Date.now())
-        );
+      : Math.min(minRefetchInterval(), Math.max(0, started + minRefetchInterval() - Date.now()));
   if (wait > 0) {
     driveAfter(state, queryClient, hash, wait);
     return;

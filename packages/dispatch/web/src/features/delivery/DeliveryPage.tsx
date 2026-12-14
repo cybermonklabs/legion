@@ -21,6 +21,7 @@ import {
   useAddressUpdate,
   useRepeatableAddressParams,
 } from "../../lib/page-address";
+import { definePeriod } from "../../lib/periods";
 import {
   dragHandleBg,
   switchOffBg,
@@ -88,7 +89,7 @@ import { WINDOW_TRIGGER_SELECTOR, WindowControl } from "./WindowControl";
 type PanelFacet = Exclude<FacetKey, ColumnFacet>;
 
 /** How long the search waits after the last keystroke before the server is asked again. */
-const SEARCH_DEBOUNCE_MS = 250;
+const deliverySearchDebounce = definePeriod("deliverySearchDebounce", 250);
 
 const COLOR_FACETS = COLOR_FACET_OPTIONS.map((option) => option.value);
 
@@ -637,7 +638,7 @@ export function DeliveryPage(): ReactNode {
   useDocumentTitle("Delivery · Dispatch");
   const [state, setState] = useDeliveryUrlState();
   const [selection, setSelection] = useState<TimelineSelection | null>(null);
-  const search = useSettled(state.filters.search.trim(), SEARCH_DEBOUNCE_MS);
+  const search = useSettled(state.filters.search.trim(), deliverySearchDebounce());
 
   // Every active facet and the search, as the query string the GET route would take without its
   // window: Dispatch applies them, so `query.data.prs` is already the filtered list.

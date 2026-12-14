@@ -8,7 +8,7 @@ import {
 import { useCallback, useSyncExternalStore } from "react";
 
 import { holdHandOff, type WritePress } from "../components/focus-place";
-import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS, requestTimeoutMessage } from "./client";
+import { NETWORK_ERROR_MESSAGE, requestDeadline, requestTimeoutMessage } from "./client";
 
 /**
  * Why a read has not settled once a bound of `deadlineMs` ended the wait for it, in the words of
@@ -34,10 +34,8 @@ export function unsettledReason(deadlineMs: number): string {
  */
 export function readWithinBound(read: Promise<unknown>): Promise<string | undefined> {
   const { promise, resolve } = Promise.withResolvers<string | undefined>();
-  const bound = setTimeout(
-    () => resolve(unsettledReason(REQUEST_DEADLINE_MS)),
-    REQUEST_DEADLINE_MS
-  );
+  const limit = requestDeadline();
+  const bound = setTimeout(() => resolve(unsettledReason(limit)), limit);
   const settled = () => {
     clearTimeout(bound);
     resolve(undefined);

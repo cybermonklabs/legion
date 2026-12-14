@@ -19,8 +19,10 @@ import { DispatchQueryClient } from "../api/query-client";
 import type { AuthenticatedUser, DispatchEvent, LiveServerFrame } from "../api/types";
 import { credentialPendingQuery } from "../features/credentials/pending";
 import { DeploymentResilience } from "../features/shell/DeploymentResilience";
+import { setPeriodForTests } from "../lib/periods";
 import { quietConsoleError } from "./act-warnings";
-import { realClock, tick } from "./fake-clock";
+import { inABrowser } from "./app-query-client";
+import { jump, onFakeClock, onRealTurns, realClock, tick } from "./fake-clock";
 import {
   type FakeLiveSocket,
   type FakeLiveSockets,
@@ -156,6 +158,32 @@ function signIn(queryClient: QueryClient, eventHead = "0"): void {
   const user: AuthenticatedUser = { event_head: eventHead, kind: "user", login: "alice" };
   queryClient.setQueryData(["whoami"], user);
 }
+
+test("a batch of events refreshes once its injected window passes, not before", async () => {
+  const batchMs = 73;
+  setPeriodForTests("eventBatchWindow", batchMs);
+  await onFakeClock(async () => {
+    const client = newClient();
+    const queryKey = ["issue", "CORE-1"];
+    const queryFn = jest.fn(async () => ({ key: "CORE-1" }));
+    const stop = new QueryObserver(client, { queryFn, queryKey }).subscribe(() => {});
+    const hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(client) });
+    try {
+      // Leave the query's own refresh spacing behind before sending another event.
+      await jump(1_100);
+      const { socket, sub } = openFeed("0", true);
+      receive(socket, eventFrame(sub, issueUpdated(1)), eventFrame(sub, issueUpdated(2)));
+      await jump(batchMs - 2);
+      expect(queryFn).toHaveBeenCalledTimes(1);
+      await jump(0);
+      expect(queryFn).toHaveBeenCalledTimes(2);
+    } finally {
+      hook.unmount();
+      stop();
+      liveSocketFor(client).close();
+    }
+  });
+});
 
 test("a drop resumes from the cursor and a missed gap refreshes Dispatch, not GitHub", async () => {
   jest.useFakeTimers();
@@ -451,6 +479,66 @@ test("repeated gaps cost one refresh plus a trailing one", async () => {
   }
 });
 
+test("a second incomplete replay refreshes the cache after the refresh window and batch", async () => {
+  const refreshMs = 337;
+  const batchMs = 37;
+  setPeriodForTests("wholeCacheRefresh", refreshMs);
+  setPeriodForTests("eventBatchWindow", batchMs);
+  await onFakeClock(async () => {
+    const start = Date.now();
+    const monotonic = spyOn(performance, "now").mockImplementation(() => Date.now() - start);
+    const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
+    const wholeCache = countWholeCacheRefreshes(queryClient);
+    const hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(queryClient) });
+    const reopen = () => {
+      act(() => {
+        sockets.latest().restart();
+        window.dispatchEvent(new Event("online"));
+      });
+      openFeed();
+    };
+    try {
+      openFeed();
+      reopen();
+      await jump(0);
+      await jump(batchMs - 1);
+      expect(wholeCache.count()).toBe(1);
+
+      reopen();
+      await jump(refreshMs - 2);
+      expect(wholeCache.count()).toBe(1);
+      await jump(0);
+      expect(wholeCache.count()).toBe(2);
+    } finally {
+      hook.unmount();
+      wholeCache.restore();
+      monotonic.mockRestore();
+    }
+  });
+});
+
+test("a credential list from a configured broker is polled at the injected interval", async () => {
+  const pollMs = 337;
+  setPeriodForTests("credentialPoll", pollMs);
+  await inABrowser(() =>
+    onFakeClock(async () => {
+      const read = spyOn(api, "getCredentialPending").mockResolvedValue({ pending: [] });
+      const observer = new QueryObserver(newClient(), credentialPendingQuery());
+      const unsubscribe = observer.subscribe(() => {});
+      try {
+        await onRealTurns(() => observer.getCurrentResult().isSuccess, "the credential list");
+        await jump(pollMs - 2);
+        expect(read).toHaveBeenCalledTimes(1);
+        await jump(0);
+        expect(read).toHaveBeenCalledTimes(2);
+      } finally {
+        unsubscribe();
+        read.mockRestore();
+      }
+    })
+  );
+});
+
 test("the credential list held null is asked again after a gap", async () => {
   jest.useFakeTimers();
   const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue(null);
@@ -492,7 +580,8 @@ test("ended frames with no events_start back off and cost one refresh once the f
   const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
   const wholeCache = countWholeCacheRefreshes(queryClient);
   // A window shorter than every backoff, so a refresh at each send would show as one each.
-  const hook = renderHook(() => useEventFeed({ wholeCacheRefreshMs: 100 }), {
+  setPeriodForTests("wholeCacheRefresh", 100);
+  const hook = renderHook(() => useEventFeed(), {
     wrapper: wrapperFor(queryClient),
   });
   const ended = (sub: string) => ({ type: "ended", sub, reason: "behind" }) as const;
@@ -523,30 +612,34 @@ test("ended frames with no events_start back off and cost one refresh once the f
 
 // The page's queries are read when it loads, and a first handshake that failed leaves the feed
 // covering none of what followed; `online` resets the backoff and reopens at once.
-const firstOpenAfterFailure = [
-  ["the backoff timer", () => {}],
-  ["an online event", () => window.dispatchEvent(new Event("online"))],
-] as const;
+const firstOpenAfterFailure = ["the backoff timer", "an online event"] as const;
 
-test.each(firstOpenAfterFailure)(
+test.each([...firstOpenAfterFailure])(
   "the open after a first handshake that failed refreshes everything (%s)",
-  async (_reopen, reopen) => {
-    const random = spyOn(Math, "random").mockReturnValue(0);
-    const queryClient = newClient();
-    const wholeCache = countWholeCacheRefreshes(queryClient);
-    const hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(queryClient) });
-    try {
-      // What a network change does to a handshake: it fails before the socket opens.
-      act(() => sockets.latest().fail());
-      act(() => reopen());
-      await waitFor(() => expect(sockets.sockets).toHaveLength(2));
-      openFeed();
-      await waitFor(() => expect(wholeCache.count()).toBe(1));
-    } finally {
-      hook.unmount();
-      random.mockRestore();
-      wholeCache.restore();
-    }
+  async (reopen) => {
+    await onFakeClock(async () => {
+      const random = spyOn(Math, "random").mockReturnValue(0);
+      const queryClient = newClient();
+      const wholeCache = countWholeCacheRefreshes(queryClient);
+      const hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(queryClient) });
+      try {
+        // What a network change does to a handshake: it fails before the socket opens.
+        act(() => sockets.latest().fail());
+        if (reopen === "an online event") {
+          act(() => window.dispatchEvent(new Event("online")));
+        } else {
+          await jump(0);
+        }
+        expect(sockets.sockets).toHaveLength(2);
+        openFeed();
+        await jump(WHOLE_CACHE_REFRESH_MS);
+        expect(wholeCache.count()).toBe(1);
+      } finally {
+        hook.unmount();
+        random.mockRestore();
+        wholeCache.restore();
+      }
+    });
   }
 );
 
@@ -857,7 +950,8 @@ test("a resume whose replay Dispatch says is complete refreshes nothing, and one
   jest.useFakeTimers();
   const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
   const wholeCache = countWholeCacheRefreshes(queryClient);
-  const hook = renderHook(() => useEventFeed({ wholeCacheRefreshMs: 100 }), {
+  setPeriodForTests("wholeCacheRefresh", 100);
+  const hook = renderHook(() => useEventFeed(), {
     wrapper: wrapperFor(queryClient),
   });
   try {
@@ -899,7 +993,8 @@ test("a backwards system-clock step does not park the whole-cache throttle", asy
   jest.useFakeTimers();
   const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
   const wholeCache = countWholeCacheRefreshes(queryClient);
-  const hook = renderHook(() => useEventFeed({ wholeCacheRefreshMs: 1_000 }), {
+  setPeriodForTests("wholeCacheRefresh", 1_000);
+  const hook = renderHook(() => useEventFeed(), {
     wrapper: wrapperFor(queryClient),
   });
 

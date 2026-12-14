@@ -16,6 +16,7 @@ import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useIsHuman } from "../../hooks/useIsHuman";
+import { definePeriod } from "../../lib/periods";
 import { textMutedOnSurface } from "../../theme/shell-classes";
 import { RouteReachUnknownMarker, UnreachableRouteMarker } from "../issue/RouteReach";
 import { UnsubscribeDialog } from "../issue/UnsubscribeDialog";
@@ -27,6 +28,7 @@ const removeAskFollower = (askId: string, sessionId: string, bounds: WriteBounds
   api.removeAskFollower(askId, sessionId, bounds);
 
 const EMPTY_SUBSCRIBERS: readonly Subscriber[] = [];
+const askRecipientsStale = definePeriod("askRecipientsStale", 30_000);
 
 /** What the card says where the read of its recipients after an Unfollow or an Unsubscribe has
  *  not settled once its hold ran out, before the reason (`useReadBound`). */
@@ -274,7 +276,7 @@ export function AskRecipients({
       }
       return subscription.list();
     },
-    staleTime: 30_000,
+    staleTime: askRecipientsStale(),
   });
   const subscriberRows = subscribersQuery.data ?? EMPTY_SUBSCRIBERS;
   const text = useAgentText();

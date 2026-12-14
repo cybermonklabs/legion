@@ -11,10 +11,12 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MOUSE_CSS, SIZE_CSS, sizeUnder } from "../__tests__/control-size";
 import { DEPLOY_NAMES, DEPLOY_NOUN } from "../__tests__/deploy-table";
+import { onFakeClock } from "../__tests__/fake-clock";
 import { openList, optionNames, rows as optionsOf, pickNamed } from "../__tests__/list-picks";
-import { endWindowScroll, watchScrolls } from "../__tests__/scroll-box";
+import { endWindowScroll, WINDOW_SCROLL_END_MS, watchScrolls } from "../__tests__/scroll-box";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { useKeymapScope } from "../features/shell/keymap";
+import { setPeriodForTests } from "../lib/periods";
 import { selectedCardBg } from "../theme/classes";
 import type { ControlSize } from "./control-names";
 import {
@@ -1170,6 +1172,18 @@ function scrollBoxTo(box: HTMLElement, top: number): void {
   });
 }
 
+test("a real-clock scroll gives the virtualizer an inert reset delay", () => {
+  linesTall();
+  draw(<Deploys pageSize={100} pager={null} rows={manyDeploys(60)} />);
+  const arm = spyOn(window, "setTimeout");
+  try {
+    scrollBoxTo(screen.getByTestId("deploys-scroll"), 64);
+    expect(arm).toHaveBeenCalledWith(expect.any(Function), 100_000_000);
+  } finally {
+    arm.mockRestore();
+  }
+});
+
 /** The place each drawn line of `table` says it holds among the table's rows. */
 const places = (table: HTMLElement) =>
   [...table.querySelectorAll("tbody tr[data-index]")].map((line) =>
@@ -1184,6 +1198,7 @@ const places = (table: HTMLElement) =>
 // rows, and a paged one the lines of the page it shows, with the heading a group carried over
 // from the page before.
 test("the table counts every row of its page for a screen reader, drawn or not, and each drawn line says its place", async () => {
+  setPeriodForTests("scrollEndReset", WINDOW_SCROLL_END_MS);
   const user = userEvent.setup();
   linesTall();
   draw(
@@ -1207,9 +1222,10 @@ test("the table counts every row of its page for a screen reader, drawn or not, 
   expect(listed(flat).length).toBeLessThan(60);
   expect(places(flat)).toEqual(owned());
   expect(places(flat)[0]).toBe("2");
-  scrollBoxTo(screen.getByTestId("flat-scroll"), 10_000);
-  // The scroll ends on the table's own timer: inside `act`, before the row reads on.
-  await endWindowScroll();
+  await onFakeClock(async () => {
+    scrollBoxTo(screen.getByTestId("flat-scroll"), 10_000);
+    await endWindowScroll();
+  });
   expect(listed(flat)).toContain("d60");
   expect(places(flat)).toEqual(owned());
   expect(places(flat).at(-1)).toBe("61");
@@ -1244,6 +1260,7 @@ test("a table whose rows are all one height counts the rows it has not drawn at 
 });
 
 test("a nearest-edge hand-off waits for an undrawn row and places its measured control whole", async () => {
+  setPeriodForTests("scrollEndReset", WINDOW_SCROLL_END_MS);
   linesTall(600);
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
@@ -1292,13 +1309,15 @@ test("a nearest-edge hand-off waits for an undrawn row and places its measured c
   // measured row as if there were no header, leaving the control below the box.
   expect(drawRow).toHaveBeenCalledWith(expect.objectContaining({ top: 1560 }));
   expect(screen.queryByRole("button", { name: "Roll back d54" })).not.toBeInTheDocument();
-  scrollBoxTo(box, 1560);
-  const target = screen.getByRole("button", { name: "Roll back d54" });
-  expect(target).toHaveFocus();
-  expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
-  // The reader's scroll to 1,560, then the correction that brings the control whole: 43 px.
-  expect(moves).toEqual([1560, 1603]);
-  expect(target.getBoundingClientRect().bottom).toBe(600);
-  await endWindowScroll();
+  await onFakeClock(async () => {
+    scrollBoxTo(box, 1560);
+    const target = screen.getByRole("button", { name: "Roll back d54" });
+    expect(target).toHaveFocus();
+    expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
+    // The reader's scroll to 1,560, then the correction that brings the control whole: 43 px.
+    expect(moves).toEqual([1560, 1603]);
+    expect(target.getBoundingClientRect().bottom).toBe(600);
+    await endWindowScroll();
+  });
   expect(box.scrollTop).toBe(1603);
 });

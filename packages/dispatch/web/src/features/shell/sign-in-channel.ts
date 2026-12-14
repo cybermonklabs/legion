@@ -1,12 +1,15 @@
+import { definePeriod } from "../../lib/periods";
 import { newSendKey } from "../../lib/send-key";
 
 /** How long a sign-out waits for the other tabs to say what of the person's it would discard
  *  there before it asks the person (`SignInChannel.unsentElsewhere`). */
 export const OTHER_TABS_ANSWER_MS = 300;
+const otherTabsAnswer = definePeriod("otherTabsAnswer", OTHER_TABS_ANSWER_MS);
 
 /** How often a tab whose sign-out is out says so again (`SignInChannel.signingOut`), so every
  *  other tab holding the person's writes for it knows it is still out. */
 export const SIGN_OUT_RENEW_MS = 2_000;
+const signOutRenew = definePeriod("signOutRenew", SIGN_OUT_RENEW_MS);
 
 /** How long a tab holds a person's writes for another tab's sign-out it has not heard say so
  *  again, where the browser has no `navigator.locks` (the lock below is how the hold ends
@@ -14,6 +17,7 @@ export const SIGN_OUT_RENEW_MS = 2_000;
  *  frozen or discarded - and the writes go on. Three renewals, so one late timer in a busy tab
  *  lifts nothing. */
 export const SIGN_OUT_LEASE_MS = 6_000;
+const signOutLease = definePeriod("signOutLease", SIGN_OUT_LEASE_MS);
 
 /** How long a tab holding a person's writes keeps holding them after the tab whose sign-out it
  *  held them for went without a word, before it reads who is signed in a second time. The gone
@@ -22,6 +26,7 @@ export const SIGN_OUT_LEASE_MS = 6_000;
  *  person answers nothing on its own - and nothing of theirs may go out while the question is
  *  open. */
 export const SIGN_OUT_SETTLE_MS = 2_000;
+export const signOutSettle = definePeriod("signOutSettle", SIGN_OUT_SETTLE_MS);
 
 /** The lock a tab takes for as long as its sign-out is out, named for the person it signs out
  *  and for the tab signing them out - the `tab` its `{signingOut}` carries - so each sign-out
@@ -186,7 +191,7 @@ export class SignInChannel {
     this.#takeLock(login);
     const say = () => this.#post({ signingOut: login, tab: this.#tab });
     say();
-    this.#renewal = setInterval(say, SIGN_OUT_RENEW_MS);
+    this.#renewal = setInterval(say, signOutRenew());
   }
 
   /** Says Dispatch signed `login` out here. The word goes out before the lock, so a tab holding
@@ -227,7 +232,7 @@ export class SignInChannel {
    *  tab this one knows of has answered, or `waitMs` has passed: every change they named, and
    *  whether one of them did not answer in time. A tab that did not is taken for gone - a tab
    *  closed without a word stays on no list - until it next speaks. */
-  unsentElsewhere(login: string, waitMs = OTHER_TABS_ANSWER_MS): Promise<UnsentElsewhere> {
+  unsentElsewhere(login: string, waitMs = otherTabsAnswer()): Promise<UnsentElsewhere> {
     const waiting = new Set(this.#others);
     if (waiting.size === 0) return Promise.resolve({ unanswered: false, unsent: [] });
     const ask = newSendKey();
@@ -281,7 +286,7 @@ export class SignInChannel {
     const lease =
       locks !== undefined
         ? undefined
-        : setTimeout(() => this.#lift(tab, "vanished"), SIGN_OUT_LEASE_MS);
+        : setTimeout(() => this.#lift(tab, "vanished"), signOutLease());
     if (before?.login === login) {
       if (before.lapse === undefined) return;
       clearTimeout(before.lapse);

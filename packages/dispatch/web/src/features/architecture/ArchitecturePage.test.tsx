@@ -12,6 +12,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
+import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssuePatches } from "../../__tests__/send-answers";
@@ -22,6 +23,7 @@ import type {
   ArchitectureTreeIssue,
   ArchitectureTreeSource,
 } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -198,6 +200,40 @@ function renderPane(
 }
 
 const rowFor = (title: string) => screen.getByRole("article", { name: new RegExp(`^${title},`) });
+
+test("the page reads the architecture again once its injected staleness passes, not before", async () => {
+  const staleMs = 73;
+  setPeriodForTests("architectureStale", staleMs);
+  await onFakeClock(async () => {
+    const client = new QueryClient();
+    const getArchitecture = spyOn(api, "getArchitecture").mockResolvedValue(fixture());
+    const tree = (key: number) => (
+      <MemoryRouter initialEntries={["/projects/CORE/architecture"]}>
+        <QueryClientProvider client={client}>
+          <KeymapProvider>
+            <ArchitecturePage key={key} project="CORE" />
+          </KeymapProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const view = render(tree(0));
+    try {
+      await act(settle);
+      expect(screen.getByTestId("architecture-scope")).toBeInTheDocument();
+      await jump(staleMs - 2);
+      view.rerender(tree(1));
+      expect(getArchitecture).toHaveBeenCalledTimes(1);
+      await jump(0);
+      view.rerender(tree(2));
+      expect(getArchitecture).toHaveBeenCalledTimes(2);
+      await act(settle);
+    } finally {
+      view.unmount();
+      client.clear();
+      getArchitecture.mockRestore();
+    }
+  });
+});
 
 test("the header reads the source and scope, and root rows carry bars, counts, and the external badge", async () => {
   const pane = renderPane(fixture());

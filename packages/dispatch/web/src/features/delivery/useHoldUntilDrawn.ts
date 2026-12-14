@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { unsettledReason } from "../../api/read-bound";
 import { holdHandOff, type WritePress } from "../../components/focus-place";
-import { SEND_DEADLINE_MS } from "../writes/keyed-write";
+import { sendDeadline } from "../writes/keyed-write";
 
 /**
  * A hold on the controls of a component whose write has landed while the update that carries
@@ -60,10 +60,11 @@ export function useHoldUntilDrawn(
   if (heldOn !== null && heldOn.version !== version) setHeldOn(null);
   useEffect(() => {
     if (heldOn === null) return;
+    const limit = sendDeadline();
     const bound = window.setTimeout(() => {
       setHeldOn(null);
-      setLate({ reason: unsettledReason(SEND_DEADLINE_MS), version: heldOn.version });
-    }, SEND_DEADLINE_MS);
+      setLate({ reason: unsettledReason(limit), version: heldOn.version });
+    }, limit);
     return () => window.clearTimeout(bound);
   }, [heldOn]);
   // The hold's part in the press's action ends in the commit that lets the hold go, at a new

@@ -48,9 +48,11 @@ func seedPauseClaims(t *testing.T, st *Store) {
 	}
 }
 
-// pauseStopRow is the pause service's stop row, encoded and keyed as the daemon does (pause.StopRow
-// and pause.StopKey, which this package's tests cannot import): by the claim's issue, or by the
-// pause's project, naming the claim's issue, for a claim of another project's issue.
+// pauseStopRow is the pause service's stop row, keyed as the daemon's pause.StopRow and
+// pause.StopKey do (which this package's tests cannot import): by the claim's issue, or by the
+// pause's project naming the claim's issue for a claim of another project's issue. It names no
+// claim, where the daemon's StopRow names one for a claim that is not its role's own
+// (record.SuperviseClaimNamed).
 func pauseStopRow(pause Pause, stop PauseStopClaim) (PauseRow, error) {
 	request := record.SuperviseRequest{Op: "pause_stop", Tree: stop.Tree, Role: stop.Role,
 		Generation: stop.Generation, Pause: pause.ID}

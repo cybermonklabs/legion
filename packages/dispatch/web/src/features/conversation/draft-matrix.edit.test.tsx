@@ -87,7 +87,7 @@
  * make - are `REASONS` in `draft-matrix.edit.coverage.ts`, which holds each census item this file
  * answers for to a test above or to one of them.
  */
-import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
+import { beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import type { MutationKey, QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -97,6 +97,7 @@ import {
   endAsAReload,
   HELD,
   type Held,
+  holdDraftPeriods,
   listTurn,
   marginCard,
   marginClient,
@@ -128,6 +129,8 @@ import { saveCommentEdit } from "./send-request";
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
+
+beforeEach(holdDraftPeriods);
 
 /** The send name of a comment's editor (`ThreadCard`'s `COMMENT_EDIT_SEND_KEY`). */
 const editKey = (id: string): MutationKey => ["comment-edit", id];

@@ -6,11 +6,12 @@
 // result nothing awaits never lowers the act scope depth it raised, so every later act would run
 // as one nested in it.
 import { test } from "bun:test";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import { act } from "react";
 
 // React checks two microtasks after `act` returns whether anything called `then` on its result
 // (`queueSeveralMicrotasks`); the row waits a macrotask past that, so the message prints in it.
 test("an async act nothing awaits fails its row", async () => {
   void act(async () => {});
-  await Bun.sleep(0);
+  await turn();
 });

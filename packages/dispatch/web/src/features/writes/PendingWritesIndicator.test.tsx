@@ -1234,6 +1234,7 @@ test("a stopped write that goes under its key says its Retry asks again under th
 // kept from its press as one that sends no key (`KeptWrite.keyed`) says its Retry sends the same
 // change again, not that it asks again under the same key.
 test("a write a reload interrupted says what its Retry does by whether it sends a key", async () => {
+  jest.useFakeTimers();
   const key = "kept-pin";
   window.sessionStorage.setItem(
     `dispatch.write:${key}`,
@@ -1265,5 +1266,6 @@ test("a write a reload interrupted says what its Retry does by whether it sends 
   } finally {
     unmount();
     window.sessionStorage.removeItem(`dispatch.write:${key}`);
+    realClock();
   }
 });

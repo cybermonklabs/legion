@@ -12,10 +12,8 @@ import { act } from "react";
 // at 0; so React prints the message twice. `Promise.all` calls `then` on both results at once, so
 // React sees both awaited and prints no "without await" here.
 test("two async acts that end out of order fail their row", async () => {
-  await Promise.all([
-    act(async () => {}),
-    act(async () => {
-      await Bun.sleep(10);
-    }),
-  ]);
+  const firstReturned = Promise.withResolvers<void>();
+  const first = act(async () => {});
+  const second = act(() => firstReturned.promise);
+  await Promise.all([Promise.resolve(first).then(firstReturned.resolve), second]);
 });

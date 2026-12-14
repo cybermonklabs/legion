@@ -452,42 +452,108 @@ type IssuePodReader interface {
 	IssuePod(issue string) (pod string, read bool)
 }
 
-// ErrAwaitsPodUpdate is a launch of a role into its issue's live pod that was built before the
-// deployment defined that role: the pod has no launcher, Secret or volume of the role, and a
-// launch that replaced it would end every role in it and delete the issue's disk with everything
-// a role did not push. The launch writes nothing and answers this; the pod's update round, which
-// asks each role in it to push first and replaces the pod only once its read of the workspace finds
-// nothing that origin does not hold, or its release replaces it, and the role starts in the new
-// pod (IssuePodRoles). A runtime refuses such a launch with AwaitsPodUpdate, which is also an
-// AwaitingPodRound naming the pod.
-var ErrAwaitsPodUpdate = errors.New("the issue's pod was built before this role, and only its update round or its release replaces it")
+// ErrAwaitsPodUpdate is a launch of a claim into its issue's live pod that was built without the
+// slot the claim runs in or the role of its step: the pod has no launcher, Secret or volume of
+// that slot, or none of that role's own resources, and a launch that replaced it would end every
+// role in it and delete the issue's disk with everything a role did not push. The launch writes
+// nothing and answers this; the pod's update round, which asks each role in it to push first and
+// replaces the pod only once its read of the workspace finds nothing that origin does not hold, or
+// its release replaces it, and the claim starts in the new pod (IssuePodRoles). A runtime refuses
+// such a launch with AwaitsPodUpdate, which is also an AwaitingPodRound naming the pod.
+var ErrAwaitsPodUpdate = errors.New("the issue's pod was built without a slot or role this launch needs, and only its update round or its release replaces it")
 
-// AwaitsPodUpdate is a runtime's refusal of a launch of role into the issue's live pod, which was
-// built before the deployment defined role: an error that is ErrAwaitsPodUpdate, and also an
-// AwaitingPodRound whose Pod is pod, the locator a process of the launch's claim in that pod would
-// have had. The AwaitingPodRound's Reason names the pod, the issue and the role alone, since
-// ErrAwaitsPodUpdate's sentence before it says why the launch waits. A launch with no start row
-// to wait on reaches the runtime this way — a resume, a retry, the boot's launch of an unfinished
-// claim — and the supervisor then charges nothing, tries again every minute and keeps the pod on
-// the claim (supervise's startWaitsForPodRound), so the daemon reads the pod's drift through that
-// claim for its own role, a reason of DriftRoles, and opens the pod's update round as it does for
-// a start that waits on its row. Charged as a launch failure, the claim would spend its launch
-// budget on a pod a round can repair, record no pod, and open no round.
-func AwaitsPodUpdate(pod Locator, issue string, role claim.Role) error {
+// AwaitsPodUpdate is a runtime's refusal of a launch into the issue's live pod, which was built
+// without lacks, what runtime.PodLacks found it was made without (the slot of the claim's agent,
+// the role of its step, or both): an error that is ErrAwaitsPodUpdate, and also an AwaitingPodRound
+// whose Pod is pod, the locator a process of the launch's claim in that pod would have had. The
+// AwaitingPodRound's Reason names the pod, the issue and lacks, since ErrAwaitsPodUpdate's sentence
+// before it says why the launch waits. A launch with no start row to wait on reaches the runtime
+// this way — a resume, a retry, the boot's launch of an unfinished claim — and the supervisor then
+// charges nothing, tries again every minute and keeps the pod on the claim (supervise's
+// startWaitsForPodRound), so the daemon reads the pod's drift through that claim, a reason of
+// DriftRoles, and opens the pod's update round as it does for a start that waits on its row.
+// Charged as a launch failure, the claim would spend its launch budget on a pod a round can repair,
+// record no pod, and open no round.
+func AwaitsPodUpdate(pod Locator, issue, lacks string) error {
 	uid := ""
 	if pod.Sandbox != nil {
 		uid = pod.Sandbox.PodUID
 	}
 	return fmt.Errorf("%w: %w", ErrAwaitsPodUpdate, &AwaitingPodRound{
 		Pod:    pod,
-		Reason: fmt.Sprintf("the pod %s of %s, for the role %s", uid, issue, role),
+		Reason: fmt.Sprintf("the pod %s of %s, built without %s", uid, issue, lacks),
 	})
 }
 
-// IssuePodRoles answers whether the issue's Sandbox holds a live pod whose launcher was built
-// without role, and that pod's uid. A runtime with no pods (tmux) does not implement it.
+// PodLack is what an issue pod was built without of a launch whose claim runs in a slot on a step
+// of a role (PodLacks): Slot is whether the pod lacks the slot of the claim's agent, a name no role
+// need have (`implementer-2`), and Role whether it lacks the role of the step. For a claim named
+// for its role, whose slot and role are one name, only Role is ever set.
+type PodLack struct {
+	Slot bool
+	Role bool
+}
+
+// Any reports whether the pod lacks either name, so the launch waits for the pod's update round.
+func (l PodLack) Any() bool { return l.Slot || l.Role }
+
+// Names what the pod was built without, for a wait's text, given the slot and role it was asked of:
+// the role's name alone where slot is that role; "<slot>, the slot of the claim's agent" and/or
+// "<role>, the role of its step" where the two differ; and "" where it lacks neither.
+func (l PodLack) Names(slot claim.Agent, role claim.Role) string {
+	if claim.Role(slot) == role {
+		if l.Role {
+			return string(role)
+		}
+		return ""
+	}
+	switch {
+	case l.Slot && l.Role:
+		return string(slot) + ", the slot of the claim's agent, and " + string(role) + ", the role of its step"
+	case l.Role:
+		return string(role) + ", the role of its step"
+	case l.Slot:
+		return string(slot) + ", the slot of the claim's agent"
+	}
+	return ""
+}
+
+// PodLacks is PodLack for a pod whose lacks answers, for a name, whether it was built without it
+// (the sandbox runtime's lackedRoles over builtRoles of the live pod's spec): the slot of the
+// claim's agent (claim.Token.Slot) and the role of its step. An empty slot, a token that names no
+// agent, asks the role alone. It is the one decision of what a pod lacks: the outbox's start waits
+// on it before it creates a claim, and the Sandbox runtime refuses a launch into a kept pod on it,
+// each naming what it answers.
+func PodLacks(lacks func(name claim.Role) bool, slot claim.Agent, role claim.Role) PodLack {
+	l := PodLack{Role: lacks(role)}
+	if claim.Role(slot) != role {
+		l.Slot = slot != "" && lacks(claim.Role(slot))
+	}
+	return l
+}
+
+// IssuePodRoles answers what the issue's live pod lacks of a launch, from one observation of the
+// pod: PodLacks is what the pod was built without of a launch whose claim runs in slot on a step
+// of role (PodLacks, the package rule), and that pod's uid, so a replacement between two reads
+// cannot pair an old pod's missing names with another pod's uid. A runtime with no pods (tmux)
+// does not implement it.
 type IssuePodRoles interface {
-	PodLacksRole(issue string, role claim.Role) (pod string, lacks bool)
+	PodLacks(issue string, slot claim.Agent, role claim.Role) (pod string, lack PodLack)
+}
+
+// PlanSlotsDrift answers the one reason an issue's pod drifts by that the issue's plan in force
+// decides rather than the configuration: a plan that names an agent whose name no role has, such
+// as `implementer-2`, whose slot the issue's live pod was built without (PodSlotsDrift), a reason
+// of the kind DriftRoles, which drains and opens a round at once (DriftKind.StartWaits): the agent
+// cannot start in that pod, and the round's read keeps a pod that holds work. It is asked by the
+// issue and the uid of the pod the round reads (podUID), as IssuePodDrift is, and binds its answer
+// to that pod: it answers nothing where the live pod's uid is not podUID, so a replacement between
+// the round's read and this one does not carry a gone pod's slots onto the new one. It reads the
+// plan from the store, so the daemon's sweep and its boot readings ask it once for each issue's
+// pod; a read that fails is returned, and the caller reads the pod as unread, as it does any failed
+// drift read. A runtime with no pods (tmux) does not implement it.
+type PlanSlotsDrift interface {
+	PodSlotsDrift(ctx context.Context, issue, podUID string) (DriftReasons, error)
 }
 
 // IssuePodDriftReader reads the drift of the pod issue's Sandbox holds, asked by the issue alone,

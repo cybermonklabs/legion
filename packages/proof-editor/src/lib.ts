@@ -205,6 +205,8 @@ export interface CreateProofEditorOptions {
    *  local mutation is applied for these — the host's server is expected to
    *  mutate and the change arrives back through the shared Y.Doc). */
   onMarkAction?: (action: MarkAction) => void | Promise<void>;
+  /** How long a touch selection must stay unchanged before the action bar appears. Defaults to 400 ms. */
+  touchSelectionSettleMs?: number;
   /** Margin mode: report clicks and hover on mark spans and register neither
    *  the mark popover nor the arrow-comment plugin; the host renders threads
    *  itself. */
@@ -682,7 +684,13 @@ async function theConstruction(
   // This library's own Comment/Suggest/Ask bar replaces upstream's
   // markSelectionBarPlugin, which has no extension point for Ask or a hook
   // for Comment/Suggest.
-  if (proofMarks) builder.use(dispatchActionBarPlugin({ by: opts.user.name, onMarkAction: opts.onMarkAction }));
+  if (proofMarks) {
+    builder.use(dispatchActionBarPlugin({
+      by: opts.user.name,
+      onMarkAction: opts.onMarkAction,
+      touchSelectionSettleMs: opts.touchSelectionSettleMs,
+    }));
+  }
 
   const editor = await builder
     .use(findHighlightsPlugin)

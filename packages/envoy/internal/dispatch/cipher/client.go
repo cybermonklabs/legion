@@ -109,7 +109,11 @@ type Error struct {
 	Code   string
 	Body   json.RawMessage
 	// RetryAfter is the answer's Retry-After header as the broker wrote it, "" where it wrote
-	// none: its 429 RATE_LIMITED carries one.
+	// none: its 429 RATE_LIMITED carries one, and so does its 503 ISSUER_UNAVAILABLE, the answer
+	// when it could not check Dispatch's own account token because the key set of that token's
+	// issuer could not be read. It is kept as it came: a route relays a 503's to the page it serves
+	// (relayBrokerResponse, relayBrokerRefusalV2), which must be asked to wait no shorter than the
+	// broker asked, and the page's own client bounds the relayed wait by its own rule.
 	RetryAfter string
 }
 

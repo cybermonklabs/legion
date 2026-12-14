@@ -4,6 +4,7 @@ import { createDecoder, readVarString, readVarUint, readVarUint8Array } from "li
 import * as Y from "yjs";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
+import { realClock } from "../../__tests__/fake-clock";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
   type ConnectionState,
@@ -152,9 +153,9 @@ interface ProviderHarness {
 /**
  * Connects `artifact` through the real transport and Hocuspocus provider, over `socketClass`
  * sockets the test answers as the server, runs `body` with what the host is told, and then
- * destroys the connection and puts the browser's WebSocket and `Math.random` back. Each socket
- * draws `share` of the reconnect spread when it opens, 0 unless the test says otherwise, so the
- * reconnect after a dropped socket opens at once.
+ * destroys the connection and restores the clock, WebSocket and `Math.random`. Each socket
+ * draws `share` of the reconnect spread when it opens, 0 unless the test says otherwise.
+ * Hold the fake clock so waiting for the next socket moves it past the reconnect delay.
  */
 async function withProvider(
   artifact: string,
@@ -169,6 +170,7 @@ async function withProvider(
   let connection: DocumentConnection | undefined;
   try {
     const connect = await loadDocumentTransport();
+    jest.useFakeTimers();
     let synced = false;
     const admissions: boolean[] = [];
     const pending: PendingState[] = [];
@@ -196,6 +198,7 @@ async function withProvider(
     });
   } finally {
     connection?.destroy();
+    if (jest.isFakeTimers()) realClock();
     random.mockRestore();
     globalThis.WebSocket = realSocket;
   }
@@ -807,46 +810,41 @@ async function settle(): Promise<void> {
 
 test("a document's first connect opens at once, and each reconnect after a server close waits a fresh draw of the 2 s spread", async () => {
   const artifact = artifactId();
-  try {
-    await withProvider(
-      artifact,
-      async ({ draw }) => {
-        // The page's first connect waits nothing, whatever the draw would be.
-        expect(OpenSocket.opened).toHaveLength(1);
+  await withProvider(
+    artifact,
+    async ({ draw }) => {
+      // The page's first connect waits nothing, whatever the draw would be.
+      expect(OpenSocket.opened).toHaveLength(1);
 
-        // The socket opens with the draw at 0.5: the reconnect after it waits 0.5 of 2 s.
-        jest.useFakeTimers();
-        draw(0.5);
-        await settle();
-        const first = OpenSocket.opened[0] as OpenSocket;
-        first.receive(authenticatedFrame("read-write", artifact));
-        // Dispatch restarts: the server closes the socket.
-        first.drop();
-        await settle();
-        expect(OpenSocket.opened).toHaveLength(1);
-        jest.advanceTimersByTime(999);
-        await settle();
-        expect(OpenSocket.opened).toHaveLength(1);
-        // The next socket opens with a fresh draw: 0.25 of 2 s.
-        draw(0.25);
-        jest.advanceTimersByTime(1);
-        await settle();
-        expect(OpenSocket.opened).toHaveLength(2);
+      // The socket opens with the draw at 0.5: the reconnect after it waits 0.5 of 2 s.
+      draw(0.5);
+      await settle();
+      const first = OpenSocket.opened[0] as OpenSocket;
+      first.receive(authenticatedFrame("read-write", artifact));
+      // Dispatch restarts: the server closes the socket.
+      first.drop();
+      await settle();
+      expect(OpenSocket.opened).toHaveLength(1);
+      jest.advanceTimersByTime(999);
+      await settle();
+      expect(OpenSocket.opened).toHaveLength(1);
+      // The next socket opens with a fresh draw: 0.25 of 2 s.
+      draw(0.25);
+      jest.advanceTimersByTime(1);
+      await settle();
+      expect(OpenSocket.opened).toHaveLength(2);
 
-        const second = OpenSocket.opened[1] as OpenSocket;
-        second.receive(authenticatedFrame("read-write", artifact));
-        second.drop();
-        await settle();
-        jest.advanceTimersByTime(499);
-        await settle();
-        expect(OpenSocket.opened).toHaveLength(2);
-        jest.advanceTimersByTime(1);
-        await settle();
-        expect(OpenSocket.opened).toHaveLength(3);
-      },
-      0.999
-    );
-  } finally {
-    jest.useRealTimers();
-  }
+      const second = OpenSocket.opened[1] as OpenSocket;
+      second.receive(authenticatedFrame("read-write", artifact));
+      second.drop();
+      await settle();
+      jest.advanceTimersByTime(499);
+      await settle();
+      expect(OpenSocket.opened).toHaveLength(2);
+      jest.advanceTimersByTime(1);
+      await settle();
+      expect(OpenSocket.opened).toHaveLength(3);
+    },
+    0.999
+  );
 });

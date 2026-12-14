@@ -109,10 +109,46 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	if c.PodRegistrationAudience != "" && c.Issuer == "" {
 		return Config{}, fmt.Errorf("BROKER_POD_REGISTRATION_AUDIENCE needs BROKER_K8S_OIDC_ISSUER, the cluster whose pods' tokens carry it")
 	}
+	if err := c.issuerAudience(); err != nil {
+		return Config{}, err
+	}
 	if err := c.audienceClash(); err != nil {
 		return Config{}, err
 	}
 	return c, nil
+}
+
+// issuerAudience refuses an audience of this cluster's tokens that is the issuer itself. It
+// compares each audience BROKER_K8S_OIDC_AUDIENCE lists, BROKER_EXCHANGE_K8S_AUDIENCE,
+// BROKER_NATS_K8S_AUDIENCE and BROKER_POD_REGISTRATION_AUDIENCE, each where it is set, with
+// BROKER_K8S_OIDC_ISSUER, any trailing / removed from both, since a trailing / names the same
+// issuer URL, and refuses the first equal one, naming the setting and BROKER_K8S_OIDC_ISSUER and
+// never a token. The Kubernetes API server takes a ServiceAccount token whose audience is its
+// issuer (its --api-audiences defaults to its --service-account-issuer), so each token of that
+// audience a pod sends the broker or the hub would be a Kubernetes API token of its account too.
+// LoadConfig asks it before audienceClash, so a configuration that also names one audience in two
+// settings is refused for the issuer, the mistake that reaches beyond the broker.
+func (c Config) issuerAudience() error {
+	issuer := strings.TrimRight(c.Issuer, "/")
+	isIssuer := func(audience string) bool { return audience != "" && strings.TrimRight(audience, "/") == issuer }
+	refusal := func(setting string) error {
+		return fmt.Errorf("%s the issuer BROKER_K8S_OIDC_ISSUER names, a trailing / aside: the Kubernetes API server takes a ServiceAccount token whose audience is its issuer, so a token of it would be a Kubernetes API token of its account too; give the setting an audience of its own", setting)
+	}
+	for _, listed := range c.Audiences {
+		if isIssuer(listed) {
+			return refusal("BROKER_K8S_OIDC_AUDIENCE lists")
+		}
+	}
+	for _, single := range []struct{ setting, audience string }{
+		{"BROKER_EXCHANGE_K8S_AUDIENCE", c.ExchangeAudience},
+		{"BROKER_NATS_K8S_AUDIENCE", c.NATSAudience},
+		{"BROKER_POD_REGISTRATION_AUDIENCE", c.PodRegistrationAudience},
+	} {
+		if isIssuer(single.audience) {
+			return refusal(single.setting + " is")
+		}
+	}
+	return nil
 }
 
 // audienceClash refuses an audience of this cluster's tokens that two settings name, naming both:

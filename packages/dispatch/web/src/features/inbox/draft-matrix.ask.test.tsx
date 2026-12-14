@@ -38,7 +38,7 @@
  * are `REASONS` in `draft-matrix.ask.coverage.ts`, which holds each census item this file answers
  * for to a test above or to one of them.
  */
-import { beforeAll, expect, test } from "bun:test";
+import { beforeAll, beforeEach, expect, test } from "bun:test";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -47,6 +47,7 @@ import { MemoryRouter } from "react-router-dom";
 import {
   BODY,
   endAsAReload,
+  holdDraftPeriods,
   newQueryClient,
   signedInAsReader,
 } from "../../__tests__/draft-matrix-fixture";
@@ -60,6 +61,8 @@ import { answeredAsk, installAskCardApiMocks, thread } from "./ask-card-fixture"
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
+
+beforeEach(holdDraftPeriods);
 
 installAskCardApiMocks();
 

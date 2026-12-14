@@ -1,10 +1,12 @@
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 import {
   DELIVERY_DUPLICATE_WINDOW_MS,
   RECEIPT_TIMEOUT_CAUSE,
   STORE_UNCONFIRMED_CAUSE,
 } from "@legion/contracts/dispatch-api-constants";
 
+import { jump, onFakeClock } from "../../__tests__/fake-clock";
+import { setPeriodForTests } from "../../lib/periods";
 import {
   broadcastDelivery,
   type DeliveryOutcome,
@@ -42,15 +44,17 @@ test("a failed attempt older than the duplicate window cannot", () => {
   expect(isSafeRetry(stale, now)).toBe(false);
 });
 
-test("the boundary itself is outside the promise", () => {
-  const exactly = attempt({
-    createdAt: new Date(now - DELIVERY_DUPLICATE_WINDOW_MS).toISOString(),
+test("the injected duplicate window expires at its boundary, not before", async () => {
+  const duplicateMs = 71;
+  setPeriodForTests("deliveryDuplicateWindow", duplicateMs);
+  await onFakeClock(async () => {
+    jest.setSystemTime(now);
+    const failed = attempt({ createdAt: new Date(now).toISOString() });
+    await jump(duplicateMs - 2);
+    expect(isSafeRetry(failed, Date.now())).toBe(true);
+    await jump(0);
+    expect(isSafeRetry(failed, Date.now())).toBe(false);
   });
-  expect(isSafeRetry(exactly, now)).toBe(false);
-  const justInside = attempt({
-    createdAt: new Date(now - DELIVERY_DUPLICATE_WINDOW_MS + 1000).toISOString(),
-  });
-  expect(isSafeRetry(justInside, now)).toBe(true);
 });
 
 test("a delivered attempt has no failure to retry", () => {

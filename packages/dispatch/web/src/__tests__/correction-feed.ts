@@ -1,4 +1,4 @@
-import { expect, setSystemTime } from "bun:test";
+import { expect, jest, setSystemTime } from "bun:test";
 import { QueryClient, QueryClientProvider, type QueryKey, useQuery } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
@@ -8,7 +8,7 @@ import { liveSocketFor } from "../api/live-socket";
 import { whoAmIQuery } from "../api/queries";
 import { MIN_REFETCH_INTERVAL_MS } from "../api/query-refresh";
 import type { DispatchEvent } from "../api/types";
-import { tick } from "./fake-clock";
+import { onFakeClock, tick } from "./fake-clock";
 import { type FakeLiveSocket, installFakeLiveSockets } from "./live-socket-harness";
 
 /** When the corrections below were made, and who deleted a post: alice, as a delete's event
@@ -58,13 +58,12 @@ export interface CorrectionFeed {
    *  replay; called once the page has rendered and read what it shows. */
   start(): void;
   /**
-   * Delivers `event` on the subscription as Dispatch sends it, a second after anything read so
-   * far (`MIN_REFETCH_INTERVAL_MS`), so the scheduler holds back none of the reads it sends, and
-   * waits until every read the page draws under each of `failing` (a key prefix) has failed once
-   * more than it had, with nothing left fetching: the row's own stub refuses those refetches.
+   * Delivers `event` on the subscription as Dispatch sends it and advances past batching and
+   * refetch throttling on a fake clock. It waits until every read the page draws under each
+   * of `failing` (a key prefix) has failed once more than it had, with nothing left fetching.
    */
   deliver(event: DispatchEvent, failing: readonly QueryKey[]): Promise<void>;
-  /** Puts back the feed's socket, the real `WebSocket` and the clock. */
+  /** Closes the feed's socket and puts back the real `WebSocket`. */
   restore(): void;
 }
 
@@ -72,15 +71,13 @@ export interface CorrectionFeed {
  * The page's event feed (`useEventFeed`) on a fake live socket, for a row that delivers a post's
  * correction through the feed and reads what a read of the post keeps once the refetch the event
  * sends fails (dispatch://INFRA-1523, R2 and R3). Made before the page renders, since the feed
- * opens its socket on mount. `fakeClock` is for a row on Bun's fake clock, which the delivery
- * moves on by `tick`; every other row moves the system time.
+ * opens its socket on mount. A row can keep its own fake clock; otherwise delivery installs one
+ * just for the event and its refetch.
  */
-export function correctionFeed(
-  client: QueryClient,
-  { fakeClock = false }: { fakeClock?: boolean } = {}
-): CorrectionFeed {
+export function correctionFeed(client: QueryClient): CorrectionFeed {
   const sockets = installFakeLiveSockets();
   let subscription: { socket: FakeLiveSocket; sub: string } | undefined;
+  let lastDeliveryAt = 0;
   // The refetches the event sends are of the reads the page draws (`refreshQueries`).
   const failures = (prefixes: readonly QueryKey[]) =>
     prefixes.flatMap((queryKey) =>
@@ -103,18 +100,27 @@ export function correctionFeed(
       const { socket, sub } = subscription;
       const before = failures(failing);
       expect(before.length, "the reads the delivery should fail are held").toBeGreaterThan(0);
-      if (!fakeClock) setSystemTime(Date.now() + MIN_REFETCH_INTERVAL_MS);
-      act(() => socket.receive({ type: "event", sub, id: String(event.id), event }));
-      // Past the batch's window and the scheduler's interval behind it, which the fake clock
-      // runs only as it is moved.
-      if (fakeClock) await tick(2 * MIN_REFETCH_INTERVAL_MS);
-      await waitFor(() => expect(failures(failing)).toEqual(before.map((count) => count + 1)));
-      await waitFor(() => expect(client.isFetching()).toBe(0));
+      const deliver = async () => {
+        act(() => socket.receive({ type: "event", sub, id: String(event.id), event }));
+        // Cross the batch window and the scheduler's one-refetch-per-second interval.
+        await tick(2 * MIN_REFETCH_INTERVAL_MS);
+        await waitFor(() => expect(failures(failing)).toEqual(before.map((count) => count + 1)));
+        await waitFor(() => expect(client.isFetching()).toBe(0));
+      };
+      if (jest.isFakeTimers()) {
+        await deliver();
+      } else {
+        await onFakeClock(async () => {
+          // A second delivery must be later than the refetch made on the first fake clock.
+          setSystemTime(Math.max(Date.now(), lastDeliveryAt) + MIN_REFETCH_INTERVAL_MS);
+          await deliver();
+          lastDeliveryAt = Date.now();
+        });
+      }
     },
     restore() {
       liveSocketFor(client).close();
       sockets.restore();
-      if (!fakeClock) setSystemTime();
     },
   };
 }

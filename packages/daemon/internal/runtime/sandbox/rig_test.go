@@ -378,6 +378,7 @@ type fakeStore struct {
 	claims    []supervise.Claim
 	agents    map[string]map[claim.Agent]claim.Role
 	planErr   error
+	planReads int
 }
 
 // runningClaim is a claim of an issue that runs a process (token:state), in tree.
@@ -393,10 +394,18 @@ func newFakeStore() *fakeStore {
 func (s *fakeStore) PlanAgents(_ context.Context, _, issue string) (map[claim.Agent]claim.Role, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.planReads++
 	if s.planErr != nil {
 		return nil, s.planErr
 	}
 	return maps.Clone(s.agents[issue]), nil
+}
+
+// planReadCount is how many reads of a plan's agents the store has answered or failed.
+func (s *fakeStore) planReadCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.planReads
 }
 
 // failPlan makes every later read of a plan's agents fail with err; nil clears it.

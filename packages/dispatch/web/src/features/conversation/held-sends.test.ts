@@ -16,6 +16,7 @@ import { ApiError, api, NetworkError } from "../../api/client";
 import { agentMessagesQuery } from "../../api/queries";
 import type { Comment, Message } from "../../api/types";
 import { useSending } from "../../hooks/useSending";
+import { setPeriodForTests } from "../../lib/periods";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
   FIRST_BACKOFF_MS,
@@ -87,6 +88,7 @@ const editPatch = {
 /** Puts the write `key` back far enough that the page it comes back to does not make it again on
  *  its own: it shows refused, with Retry and Discard. */
 function pressedLongAgo(tab: KeptTab, key: string): void {
+  setPeriodForTests("keptSendResume", KEPT_SEND_RESUME_MS);
   const kept = tab.kept(key) as object;
   tab.storage.setItem(
     `dispatch.write:${key}`,

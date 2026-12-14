@@ -10,6 +10,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { definePeriod } from "../../lib/periods";
 import {
   bgTransparent,
   borderStrongHover,
@@ -42,6 +43,7 @@ import {
  *  page lets a write finish then (`api/client.ts`'s `pageGoing`). The description's editor keeps
  *  the same rule (`PriorityDescription`). */
 export const SAVE_AFTER_MS = 500;
+export const saveAfter = definePeriod("saveAfter", SAVE_AFTER_MS);
 
 /**
  * What a field of a priority shows beside itself while it holds another person's text and the
@@ -407,7 +409,7 @@ export function InPlaceField({
       // all the same, and a line break pasted into it goes, as a one-line field drops it.
       setDraft(event.target.value.replace(/[\r\n]/g, ""));
       stopTimer(timer);
-      timer.current = window.setTimeout(save, SAVE_AFTER_MS);
+      timer.current = window.setTimeout(save, saveAfter());
     },
     onKeyDown: (event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
       if (event.key !== "Enter" || inputMethodKey(event)) return;

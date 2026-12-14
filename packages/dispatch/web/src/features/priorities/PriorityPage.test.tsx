@@ -7,7 +7,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { BeforeEffectsOfRead, stepBeforeEffects } from "../../__tests__/before-effects";
 import { displayTree } from "../../__tests__/display-trees";
-import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, onRealTurns, settle } from "../../__tests__/fake-clock";
 import { keptWrites } from "../../__tests__/kept-sends-harness";
 import { recordedEditors, selectText, writeAtEnd } from "../../__tests__/recorded-editors";
 import {
@@ -26,6 +26,7 @@ import type {
   Priority,
   PriorityRow,
 } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import { DocumentRuntime } from "../doc/runtime";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -338,8 +339,15 @@ test("the description is the documents' editor, with no action on a selection, a
   for (const name of ["Comment", "Suggest", "Ask"]) {
     expect(screen.queryByRole("button", { name })).toBeNull();
   }
-  writeAtEnd(handle, " More.", "More");
-  await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+  const saveMs = 41;
+  setPeriodForTests("saveAfter", saveMs);
+  await onFakeClock(async () => {
+    writeAtEnd(handle, " More.", "More");
+    await jump(saveMs - 2);
+    expect(patch).not.toHaveBeenCalled();
+    await jump(0);
+    expect(patch).toHaveBeenCalledTimes(1);
+  });
   expect(patch.mock.calls[0]?.[0]).toBe("rocq-lean");
   expect(patch.mock.calls[0]?.[1]).toEqual({
     description: "# Rocq and Lean speed work restarted\n\nSpeedruns run again. **More**.\n",
@@ -820,6 +828,11 @@ test.each(titleFlows)(
     expect(within(line).queryByRole("button", { name: "Retry" })).toBeNull();
 
     await user.click(screen.getByRole("link", { name: "Back to the priority" }));
+    // The title notice can return before PriorityDescription finishes creating its editor.
+    await onRealTurns(
+      () => screen.queryByRole("textbox", { name: "Description" }) !== null,
+      "showing the description editor after returning to the priority"
+    );
     const notice = await screen.findByRole("alert", { name: "Title, changed by another person" });
     expect(within(notice).getByText(mine)).toBeDefined();
     expect(screen.queryByTestId("pending-writes")).toBeNull();

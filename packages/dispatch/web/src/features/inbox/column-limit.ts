@@ -3,7 +3,7 @@
 // imported would load too, outside the Vite build the app's modules are written for.
 
 /** How long the Inbox's reading column may go on putting the document it opened back at its
- *  section. The bound is the column's own, and not the page's correction bound (`LIMIT_MS`,
+ *  section. The bound is the column's own, and not the page's correction bound (`refocusLimit`,
  *  `features/doc/refocus-when-settled.ts`), because a bound says how long a surface may re-place
  *  itself and the two surfaces draw different things: the page's correction must outlive the
  *  slowest drawing of the diagrams above a link's target, tens of seconds of it on a busy

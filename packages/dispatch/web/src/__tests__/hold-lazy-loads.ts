@@ -16,7 +16,7 @@
  * begin first waits `DISPATCH_COLD_HOLD_MS` milliseconds (1000 when unset), so that row fails
  * whenever it runs first, and so does every row that runs while the module is held. One second
  * keeps a chain of holds, one lazy module loading the next (the Markdown engine's module loads
- * `yjs`, which is held too), well inside the 10 s a `findBy*` waits.
+ * `yjs`, which is held too), inside the 5 s a `findBy*` waits.
  *
  * The rows begin at this file's `beforeAll`, which registers the plugin. A plugin sees only the
  * loads after it is registered, so it holds every load it sees. That `beforeAll` is registered

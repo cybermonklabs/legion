@@ -1,3 +1,6 @@
+import { expect, jest } from 'bun:test';
+import { TextSelection } from '@milkdown/kit/prose/state';
+import { withMarksEditor } from '../../tests/marks-editor';
 import { test } from './harness.js';
 import { dispatchActionBarPlugin, positionBar, setAccess } from '../dispatch-action-bar.js';
 import type { MarkRange } from 'proof-sdk-upstream/src/editor/plugins/marks.js';
@@ -131,7 +134,7 @@ function createActionBarView(document: FakeDocument) {
   };
 }
 
-function installActionBarDom(coarse: boolean) {
+function installActionBarDom(coarse: boolean, captureTimers = true) {
   const previousWindow = (globalThis as { window?: unknown }).window;
   const previousDocument = (globalThis as { document?: unknown }).document;
   const previousSetTimeout = globalThis.setTimeout;
@@ -150,16 +153,18 @@ function installActionBarDom(coarse: boolean) {
   };
   (globalThis as { window: unknown }).window = windowLike;
   (globalThis as { document: unknown }).document = document;
-  globalThis.setTimeout = ((callback: TimerHandler) => {
-    if (typeof callback !== 'function') throw new Error('Expected a function timer callback');
-    lastTimer = callback as () => void;
-    const timer = nextTimer++;
-    timers.set(timer, callback as () => void);
-    return timer;
-  }) as unknown as typeof setTimeout;
-  globalThis.clearTimeout = ((timer: number) => {
-    timers.delete(timer);
-  }) as unknown as typeof clearTimeout;
+  if (captureTimers) {
+    globalThis.setTimeout = ((callback: TimerHandler) => {
+      if (typeof callback !== 'function') throw new Error('Expected a function timer callback');
+      lastTimer = callback as () => void;
+      const timer = nextTimer++;
+      timers.set(timer, callback as () => void);
+      return timer;
+    }) as unknown as typeof setTimeout;
+    globalThis.clearTimeout = ((timer: number) => {
+      timers.delete(timer);
+    }) as unknown as typeof clearTimeout;
+  }
 
   const primary = createActionBarView(document);
   document.activeElement = primary.dom;
@@ -190,8 +195,8 @@ function installActionBarDom(coarse: boolean) {
   };
 }
 
-async function createActionBarController(view: EditorView) {
-  const actionBarPlugin = dispatchActionBarPlugin({ by: 'Ada' });
+async function createActionBarController(view: EditorView, touchSelectionSettleMs?: number) {
+  const actionBarPlugin = dispatchActionBarPlugin({ by: 'Ada', touchSelectionSettleMs });
   await actionBarPlugin({
     wait: async () => undefined,
     update: () => undefined,
@@ -323,6 +328,47 @@ await test('coarse-pointer selections dock after the selection settles', async (
   } finally {
     fixture.restore();
   }
+});
+
+await test('a touch selection settles after the injected touchSelectionSettleMs, not 400 ms', async () => {
+  jest.useFakeTimers();
+  const fixture = installActionBarDom(true, false);
+  try {
+    const controller = await createActionBarController(fixture.view, 50);
+    try {
+      controller.update(fixture.view);
+      const bar = fixture.actionBar()!;
+      jest.advanceTimersByTime(49);
+      expect(bar.style.display).toBe('none');
+      jest.advanceTimersByTime(1);
+      expect(bar.style.display).toBe('flex');
+    } finally {
+      controller.destroy();
+    }
+  } finally {
+    fixture.restore();
+    jest.useRealTimers();
+  }
+});
+
+await test('createProofEditor hands touchSelectionSettleMs to the action bar plugin', async () => {
+  await withMarksEditor('The quick brown fox', ({ view }) => {
+    const document = view.dom.ownerDocument;
+    const Event = document.defaultView!.Event;
+    const bar = document.querySelector<HTMLElement>('.dispatch-action-bar')!;
+    jest.useFakeTimers();
+    try {
+      view.dom.dispatchEvent(new Event('touchstart'));
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 5, 16)));
+      document.dispatchEvent(new Event('touchend'));
+      jest.advanceTimersByTime(49);
+      expect(bar.style.display).toBe('none');
+      jest.advanceTimersByTime(1);
+      expect(bar.style.display).toBe('flex');
+    } finally {
+      jest.useRealTimers();
+    }
+  }, { touchSelectionSettleMs: 50 });
 });
 
 await test('fine-pointer selections still appear immediately above their selection', async () => {

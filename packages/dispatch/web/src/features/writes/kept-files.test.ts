@@ -2,6 +2,7 @@ import { afterAll, afterEach, expect, test } from "bun:test";
 import { File as PlatformFile } from "node:buffer";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 
+import { onFakeClock } from "../../__tests__/fake-clock";
 import { indexedDbFiles } from "./kept-files";
 
 // The database the page writes, named here as `kept-files.ts` names it (`DATABASE`, `STORE`, the
@@ -168,7 +169,7 @@ test("keepOnly keeps the login's own rows from within the day, in either shape",
   await keepRow({ at: now, file: upload(), key: "mine-before", login: "alice" });
   await keepRow({ at: now, file: upload(), key: "theirs", login: "bob" });
 
-  await files.keepOnly("alice", now);
+  await onFakeClock(() => files.keepOnly("alice", now));
 
   expect(await files.get("mine")).toBeInstanceOf(File);
   expect(await files.get("mine-before")).toBeInstanceOf(File);

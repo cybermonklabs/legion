@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 
 import { keptTab, keyMinted } from "../../__tests__/kept-sends-harness";
@@ -220,6 +220,7 @@ test("a kept refusal is rebuilt as the error it was", () => {
 // the kind kept is still `stopped` or `interrupted`, so an older release reads every entry this
 // one writes - it is read from the key.
 test("a write kept without a verdict comes back expired once its key has run out", () => {
+  jest.useFakeTimers();
   for (const kept of [
     keptRefusal(new SendStoppedError()),
     keptRefusal(new SendInterruptedError()),
@@ -240,6 +241,7 @@ test("a write kept without a verdict comes back expired once its key has run out
 // does one whose key carried nothing at all - a write pressed and never sent, or one re-pressed
 // under a key of its own - since nothing of it ever reached Dispatch under that key.
 test("a kept refusal of a write that sends no key never comes back expired", () => {
+  jest.useFakeTimers();
   const spent = PRESSED_AT + IDEMPOTENCY_KEY_TTL_MS;
   const unkeyed: (WriteMethod | null)[] = ["PUT", "DELETE", null];
   for (const carried of unkeyed) {
@@ -255,6 +257,7 @@ test("a kept refusal of a write that sends no key never comes back expired", () 
 // W7. A write kept for longer than five minutes is not made again on its own: the reader who made
 // it may no longer mean it, and the page asks them instead.
 test("a write resumes on its own only within five minutes of its press", () => {
+  jest.useFakeTimers();
   const now = Date.parse("2026-10-25T12:00:00Z");
   expect(resumesOnItsOwn(now, now)).toBe(true);
   expect(resumesOnItsOwn(now - KEPT_SEND_RESUME_MS, now)).toBe(true);

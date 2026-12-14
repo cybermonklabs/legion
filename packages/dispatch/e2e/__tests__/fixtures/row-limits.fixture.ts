@@ -115,18 +115,18 @@ test("a row that awaits a listing started at module load and states no limit", a
 test("a row that awaits a module-load listing under a reason", () => startedListing, 90_000);
 
 // A `rowLimit` is held to the bound of what its row waits for: a `listing` call is the `listing`
-// bound, which `boundedBy("short")` falls short of.
+// bound, which `boundedBy("harnessChild")` falls short of.
 test(
-  "a row that calls a listing under the short bound",
+  "a row that calls a listing under the harnessChild bound",
   () => listing(import.meta.url, "e2e/playwright.config.ts", {}),
-  boundedBy("short")
+  boundedBy("harnessChild")
 );
 
 // A `runBounded` whose options name its bound as a literal is held to that bound the same way.
 test(
   "a row whose runBounded names a bound its rowLimit falls short of",
   () => runBounded({ argv: ["true"], bound: "listing", from: import.meta.url }),
-  boundedBy("short")
+  boundedBy("harnessChild")
 );
 
 test(
@@ -161,11 +161,11 @@ test(
 );
 
 test(
-  "a row that awaits an assigned listing under the short bound",
+  "a row that awaits an assigned listing under the harnessChild bound",
   async () => {
     await assigned;
   },
-  boundedBy("short")
+  boundedBy("harnessChild")
 );
 
 test("a row that polls with eventually and states no limit", async () => {

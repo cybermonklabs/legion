@@ -103,7 +103,7 @@
  * margin, in the shell - are `REASONS` in `draft-matrix.margin.coverage.ts`, which holds each
  * census item this file answers for to a test above or to one of them.
  */
-import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
+import { beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import type { MutationKey, QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -117,6 +117,7 @@ import {
   HELD,
   type Held,
   heldIn,
+  holdDraftPeriods,
   keptInSight,
   marginCard,
   marginClient,
@@ -155,6 +156,8 @@ import {
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
+
+beforeEach(holdDraftPeriods);
 
 const HOST = "margin thread";
 
@@ -548,8 +551,8 @@ for (const held of HELD) {
       await waitFor(() => expect(screen.queryByTestId(`margin-comment-${threadA.id}`)).toBe(null));
       await page.user.click(screen.getByRole("button", { name: "Back to the first issue" }));
       await screen.findByTestId(`margin-comment-${threadA.id}`);
-      // The compose the margin shows on arrival, waited for until the row's deadline (setup.ts's
-      // budget); none on screen by then reads as absent.
+      // Waits for the compose the margin shows on arrival. None within setup.ts's 5 s wait
+      // budget reads as absent.
       const field = await screen
         .findByRole<HTMLTextAreaElement>("textbox", { name: "Comment" })
         .catch(() => null);
@@ -611,8 +614,8 @@ const IN_A_KEPT_LINE = { found: "in a line saying it is kept for its words" } as
  * else nowhere. Read once the margin has arrived on the document, which its card list says by no
  * longer being `aria-busy`: by then the arrival (`useMarginSheet`), the only code that brings a
  * compose back with nothing the reader pressed, has shown the compose it brings back, so a kept
- * line drawn before that compose cannot be read in its place. Then waits, until the row's
- * deadline (setup.ts's budget), for either place to hold the text: past the arrival each is where
+ * line drawn before that compose cannot be read in its place. Then waits, within setup.ts's 5 s
+ * wait budget, for either place to hold the text: past the arrival each is where
  * the draft stays, since a kept line is drawn only while no compose is, and the draft of a
  * compose that ends with no arrival after it (its issue's closing) reaches its line a commit
  * after the compose goes. Neither by then reads as nowhere.
@@ -655,9 +658,8 @@ for (const held of HELD) {
       await screen.findByText(SECOND_DOCUMENT_ANCHOR.quote);
       await page.user.click(screen.getByRole("button", { name: "Back to the first issue" }));
       await screen.findByTestId(`margin-comment-${threadA.id}`);
-      // The compose the margin shows on arrival, waited for until the row's deadline (setup.ts's
-      // budget); none on screen by then reads as absent, and fails here, on its own diff, before
-      // the next selection is pressed.
+      // Waits for the compose the margin shows on arrival. None within setup.ts's 5 s wait
+      // budget reads as absent and fails here, on its own diff, before the next selection.
       await screen.findByRole("textbox", { name: "Comment" }).catch(() => null);
       expect(composeShown(), "the compose back at its words on CORE-1's spec").toEqual(
         backAtItsWords(held)
@@ -846,9 +848,8 @@ for (const { button, field, name } of [
  *  compose's words, text and note. On a phone the margin is a panel over the document
  *  (`MarginSheet`'s compact sheet), and while it is closed the stylesheet hides what is in it.
  *  That stylesheet is not loaded here, so a compose in a closed panel is still in the document,
- *  and only the panel's being open puts the compose in front of the reader. Waits until the
- *  row's deadline (setup.ts's budget) for the panel the margin opens on arrival; none open by
- *  then reads as closed. */
+ *  and only the panel's being open puts the compose in front of the reader. Waits for the panel
+ *  the margin opens on arrival; none open within setup.ts's 5 s wait budget reads as closed. */
 async function composeOnPhone(): Promise<{
   note: Held | "none";
   panel: string;

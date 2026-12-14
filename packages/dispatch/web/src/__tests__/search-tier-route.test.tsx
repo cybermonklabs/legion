@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { renderHook, waitFor } from "@testing-library/react";
+import { renderHook } from "@testing-library/react";
 import { http } from "msw";
 import type { ReactNode } from "react";
 
@@ -11,7 +11,8 @@ import {
   MEANING_PAUSE_MS,
   useTieredSearch,
 } from "../features/search/useTieredSearch";
-import { onFakeClock, tick } from "./fake-clock";
+import { setPeriodForTests } from "../lib/periods";
+import { onFakeClock, onRealTurns, tick } from "./fake-clock";
 import { answerRequests } from "./network";
 
 // The keystroke's tier asks for the keyword leg alone (`useTieredSearch`, `keywords_only: true`),
@@ -33,22 +34,29 @@ test("the keystroke tier asks for the results path, and an unnarrowed pause tier
   const wrapper = ({ children }: { children: ReactNode }): ReactNode => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
-  const hook = renderHook(
-    () => useTieredSearch({ enabled: true, request: {}, words: "astrolabe" }),
-    { wrapper }
-  );
-
-  try {
-    // Both tiers' waits, and the answers behind them, end inside the wait's budget, which
-    // `setup.ts` sets from the row's deadline.
-    await waitFor(() => expect(asked).toEqual(["/api/v1/search/results", "/api/v1/search"]));
-  } finally {
-    hook.unmount();
-    client.clear();
-  }
+  await onFakeClock(async () => {
+    const hook = renderHook(
+      () => useTieredSearch({ enabled: true, request: {}, words: "astrolabe" }),
+      { wrapper }
+    );
+    try {
+      await tick(KEYSTROKE_DEBOUNCE_MS);
+      await onRealTurns(() => asked.length >= 1, "the keystroke request to reach the server");
+      await tick(MEANING_PAUSE_MS - KEYSTROKE_DEBOUNCE_MS);
+      await onRealTurns(() => asked.length >= 2, "the pause request to reach the server");
+      expect(asked).toEqual(["/api/v1/search/results", "/api/v1/search"]);
+    } finally {
+      hook.unmount();
+      client.clear();
+    }
+  });
 });
 
 test("enabling search starts both waits even when the words have not changed", async () => {
+  const keystrokeMs = 117;
+  const pauseMs = 313;
+  setPeriodForTests("keystrokeDebounce", keystrokeMs);
+  setPeriodForTests("meaningPause", pauseMs);
   await onFakeClock(async () => {
     const search = spyOn(api, "search").mockResolvedValue(searchAnswer([]));
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -60,14 +68,16 @@ test("enabling search starts both waits even when the words have not changed", a
       { initialProps: { enabled: false }, wrapper }
     );
     try {
-      await tick(MEANING_PAUSE_MS);
+      await tick(pauseMs);
       expect(search).not.toHaveBeenCalled();
       hook.rerender({ enabled: true });
-      await tick(0);
+      await tick(keystrokeMs - 2);
       expect(search).not.toHaveBeenCalled();
-      await tick(KEYSTROKE_DEBOUNCE_MS);
+      await tick(0);
       expect(search.mock.calls.map((args) => args[1]?.keywords_only)).toEqual([true]);
-      await tick(MEANING_PAUSE_MS - KEYSTROKE_DEBOUNCE_MS);
+      await tick(pauseMs - keystrokeMs - 2);
+      expect(search.mock.calls.map((args) => args[1]?.keywords_only)).toEqual([true]);
+      await tick(0);
       expect(search.mock.calls.map((args) => args[1]?.keywords_only)).toEqual([true, undefined]);
     } finally {
       hook.unmount();

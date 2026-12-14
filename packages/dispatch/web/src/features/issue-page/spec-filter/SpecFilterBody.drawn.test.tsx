@@ -1,4 +1,5 @@
-import { beforeAll, expect, type Mock, mock, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, type Mock, mock, spyOn, test } from "bun:test";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import { Schema } from "@milkdown/kit/prose/model";
 import { EditorState } from "@milkdown/kit/prose/state";
 import { EditorView } from "@milkdown/kit/prose/view";
@@ -16,6 +17,7 @@ import { MemoryRouter, type NavigateFunction, useLocation } from "react-router-d
 
 import { type HeldNotifications, holdNotifications } from "../../../__tests__/commits";
 import { displayTree } from "../../../__tests__/display-trees";
+import { realClock } from "../../../__tests__/fake-clock";
 import { nextFrame } from "../../../__tests__/frames";
 import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
 import { installResizeObserver } from "../../../__tests__/scroll-box";
@@ -2366,9 +2368,7 @@ test("a drag that selects a statement's words keeps the selection and opens no e
     expect(window.getSelection()?.toString(), "the drag selected no words").toBe("The page");
     // The task an editor the press opened would open in.
     await act(async () => {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      setTimeout(resolve, 0);
-      await promise;
+      await turn();
     });
     expect(onEditing, "the drag opened the editor").not.toHaveBeenCalledWith(
       "artifact-spec",
@@ -2854,6 +2854,7 @@ test("a refused read's line stays, its Retry busy, while the read runs again, an
 // of the read, and only then: a run of it that pauses while the browser is offline, refused
 // nothing more, leaves the alert as it was.
 test("a refused read's alert is said again for a new refusal, and not when its run pauses offline with no new refusal", async () => {
+  jest.useFakeTimers();
   const made = [decision({ block_id: "d1", kind: "agent", links: [shaped(statementRef("r1"))] })];
   const { client, read, redraw, view } = drawBody(
     issueTree([statement("r1"), decisionNode("d1")]),
@@ -2890,6 +2891,7 @@ test("a refused read's alert is said again for a new refusal, and not when its r
     act(() => onlineManager.setOnline(true));
     await waitFor(() => expect(within(line).getByRole("alert")).not.toBe(first));
   } finally {
+    realClock();
     onlineManager.setOnline(true);
     view.unmount();
     read.mockRestore();
@@ -3488,9 +3490,7 @@ test("the body drawn again after its reads' answers have aged past 30 s sends no
     redraw(true);
     // A task's turn, in which a read asked for on the new body's mount would be sent.
     await act(async () => {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      setTimeout(resolve, 0);
-      await promise;
+      await turn();
     });
     expect(askedOf(read)).toEqual(before);
     expect(rowOf(view, "spec#b-r1").getAttribute("data-spec-mark")).toBe("met");
@@ -3725,9 +3725,7 @@ test("the body drawn again over a refused read asks for it no more times", async
     redraw(true);
     // A task's turn, in which a read asked for on the new body's mount would be sent.
     await act(async () => {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      setTimeout(resolve, 0);
-      await promise;
+      await turn();
     });
     expect(read.coverage.mock.calls.length).toBe(before);
   } finally {

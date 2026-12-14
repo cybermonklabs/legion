@@ -1,6 +1,7 @@
 import { expect, jest, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
 import {
+  type FetchQueryOptions,
   focusManager,
   onlineManager,
   QueryClient,
@@ -8,7 +9,10 @@ import {
   skipToken,
 } from "@tanstack/react-query";
 
+import { appQueryClient } from "../__tests__/app-query-client";
+import { jump, onFakeClock } from "../__tests__/fake-clock";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
+import { setPeriodForTests } from "../lib/periods";
 import { ApiError, createApiClient, isRetryableQueryError } from "./client";
 import {
   askSignInAgain,
@@ -23,6 +27,30 @@ import {
 } from "./query-client";
 import type { DispatchEvent } from "./types";
 import { snoozeWritten } from "./write-events";
+
+test("a query of the page's client is stale once its injected period passes, not before", async () => {
+  const staleMs = 71;
+  setPeriodForTests("queryStale", staleMs);
+  await onFakeClock(async () => {
+    const client = appQueryClient();
+    const queryFn = jest.fn(async () => "second answer").mockResolvedValueOnce("first answer");
+    const query: FetchQueryOptions<string> = {
+      queryFn: () => queryFn(),
+      queryKey: ["freshness-probe"],
+    };
+    try {
+      expect(await client.fetchQuery(query)).toBe("first answer");
+      await jump(staleMs - 2);
+      expect(await client.fetchQuery(query)).toBe("first answer");
+      expect(queryFn).toHaveBeenCalledTimes(1);
+      await jump(0);
+      expect(await client.fetchQuery(query)).toBe("second answer");
+      expect(queryFn).toHaveBeenCalledTimes(2);
+    } finally {
+      client.clear();
+    }
+  });
+});
 
 /**
  * A server for one read whose every request is answered by the test: `answer()` lands the oldest
@@ -1260,7 +1288,7 @@ test("a search held after 503 SEARCH_TIMEOUT that a value is put into with no re
 /**
  * When each request of one read went out, in ms after the first, through main.tsx's retry options
  * and the real API client, with every response a 503 refusal carrying `headers`. The clock is
- * fake and moves in 10 ms steps until `ms` have passed.
+ * fake and moves one millisecond at a time so rounding cannot hide the upper jitter boundary.
  */
 async function refusedReadStarts(
   headers: Record<string, string>,
@@ -1288,9 +1316,9 @@ async function refusedReadStarts(
         queryKey: ["search", "navigation"],
       })
       .catch(() => undefined);
-    for (let elapsed = 0; elapsed < ms; elapsed += 10) {
+    for (let elapsed = 0; elapsed < ms; elapsed += 1) {
       await settle();
-      jest.advanceTimersByTime(10);
+      jest.advanceTimersByTime(1);
     }
     await settle();
   } finally {
@@ -1324,13 +1352,44 @@ test("a busy search honors Retry-After and stops after two retries", async () =>
   }
 });
 
-test("a read refused without Retry-After is retried at 500 ms", async () => {
-  const starts = await refusedReadStarts({}, 700);
-  expect(starts[1]).toBeGreaterThanOrEqual(500);
-  expect(starts[1]).toBeLessThan(510);
+test("a read without Retry-After retries at the injected delay, not before", async () => {
+  const retryMs = 137;
+  setPeriodForTests("queryRetryDelay", retryMs);
+  expect(await refusedReadStarts({}, retryMs - 1)).toEqual([0]);
+  expect(await refusedReadStarts({}, retryMs)).toEqual([0, retryMs]);
+});
+
+test("an excessive Retry-After waits for the injected ceiling, not the server's delay", async () => {
+  const ceilingMs = 237;
+  setPeriodForTests("retryAfterCeiling", ceilingMs);
+  const random = spyOn(Math, "random").mockReturnValue(0);
+  try {
+    const headers = { "Retry-After": "86400" };
+    expect(await refusedReadStarts(headers, ceilingMs - 1)).toEqual([0]);
+    expect(await refusedReadStarts(headers, ceilingMs)).toEqual([0, ceilingMs]);
+  } finally {
+    random.mockRestore();
+  }
+});
+
+test("an unavailable event head doubles its retry delay only up to the injected ceiling", async () => {
+  const baseMs = 67;
+  const ceilingMs = 113;
+  setPeriodForTests("queryRetryDelay", baseMs);
+  setPeriodForTests("eventHeadRetryCeiling", ceilingMs);
+  expect(await refusedReadStarts({}, baseMs + ceilingMs - 1, "EVENT_HEAD_UNAVAILABLE")).toEqual([
+    0,
+    baseMs,
+  ]);
+  expect(await refusedReadStarts({}, baseMs + ceilingMs, "EVENT_HEAD_UNAVAILABLE")).toEqual([
+    0,
+    baseMs,
+    baseMs + ceilingMs,
+  ]);
 });
 
 test("a read refused with a Retry-After longer than a minute still retries within a minute", () => {
+  jest.useFakeTimers();
   // A proxy in front of Dispatch may answer a day, or more than setTimeout can hold, with a 503 that
   // carries no Dispatch code; a page read that waits that long shows its spinner with no error and
   // no Retry for days.
@@ -1345,6 +1404,7 @@ test("a read refused with a Retry-After longer than a minute still retries withi
 });
 
 test("the sign-in check's EVENT_HEAD_UNAVAILABLE is asked again without limit, every other 503 twice", () => {
+  jest.useFakeTimers();
   // EVENT_HEAD_UNAVAILABLE ends on its own once the event write holding it does; a failed read of
   // Dispatch's database (EVENT_HEAD_READ_FAILED) may not, so it ends at the page's error and Retry.
   const unproven = new ApiError(503, { code: "EVENT_HEAD_UNAVAILABLE", error: "ask again" });

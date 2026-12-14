@@ -5,9 +5,10 @@ import {
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { runningBuild } from "../../api/build";
-import { REQUEST_DEADLINE_MS } from "../../api/client";
+import { requestDeadline } from "../../api/client";
 import { subscribeReload } from "../../api/event-compatibility";
 import { useFootInset } from "../../hooks/useFootInset";
+import { definePeriod } from "../../lib/periods";
 import {
   borderStrong,
   card,
@@ -22,7 +23,7 @@ import { writeStorage } from "../writes/write-storage";
 
 // The tab's recovery reloads, as a JSON array of the epoch-millisecond times they started: a chunk
 // that failed to download reloads the page while fewer than CHUNK_RELOAD_BUDGET of them fall in the
-// last CHUNK_RELOAD_WINDOW_MS. `web/index.html`'s inline script keeps the same rule on the same key
+// last `chunkReloadWindow()`. `web/index.html`'s inline script keeps the same rule on the same key
 // for a script or stylesheet that failed before any of this bundle ran, so the two share one
 // budget whichever failed first. The budget renews, so a tab open across many deployments recovers
 // from each, and a page whose assets fail on every load still stops after three reloads rather than
@@ -30,8 +31,12 @@ import { writeStorage } from "../writes/write-storage";
 // written: a page of an older build in the same tab keeps spending it on its own.
 const CHUNK_RELOADS_STORAGE_KEY = "dispatch.chunk-reloads";
 const CHUNK_RELOAD_BUDGET = 3;
-const CHUNK_RELOAD_WINDOW_MS = 5 * 60_000;
-const VERSION_CHECK_INTERVAL_MS = 60_000;
+const chunkReloadWindow = definePeriod("chunkReloadWindow", 5 * 60_000, {
+  inertOnRealClock: false,
+});
+const versionCheckInterval = definePeriod("versionCheckInterval", 60_000, {
+  inertOnRealClock: false,
+});
 // GET /api/v1/dashboard/builds answers `{serving, live}`: the entry chunk of the build the
 // answering process serves, and the entry chunks of the builds every live server process serves.
 const DASHBOARD_BUILDS_PATH = "/api/v1/dashboard/builds";
@@ -72,7 +77,7 @@ async function deploymentChanged(): Promise<boolean> {
   const response = await fetch(DASHBOARD_BUILDS_PATH, {
     cache: "no-store",
     ...(running === "" ? {} : { headers: { [DISPATCH_WEB_BUILD_HEADER]: running } }),
-    signal: AbortSignal.timeout(REQUEST_DEADLINE_MS),
+    signal: AbortSignal.timeout(requestDeadline()),
   });
   if (response.status !== 200) {
     return false;
@@ -156,7 +161,7 @@ function recentChunkReloads(now: number): number[] {
     return [];
   }
   return stored.filter(
-    (time): time is number => typeof time === "number" && now - time < CHUNK_RELOAD_WINDOW_MS
+    (time): time is number => typeof time === "number" && !chunkReloadWindow.reached(now - time)
   );
 }
 
@@ -368,7 +373,7 @@ export function DeploymentResilience(): ReactNode {
   useEffect(() => {
     const checkForUpdate = () => {
       const now = Date.now();
-      if (now - lastVersionCheckAt.current < VERSION_CHECK_INTERVAL_MS) {
+      if (!versionCheckInterval.reached(now - lastVersionCheckAt.current)) {
         return;
       }
       lastVersionCheckAt.current = now;

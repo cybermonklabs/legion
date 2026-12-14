@@ -15,6 +15,7 @@ import {
 } from "react";
 
 import { disarm } from "../../__tests__/armed-press";
+import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { ControlRow } from "../../components/ControlRow";
@@ -1013,12 +1014,12 @@ test("a control focused after a press that gave it no focus keeps its place when
     expect(controlTop("r3")).toBe(180);
 
     // A press on the control that gives it no focus, and the task queued as the press ended.
-    fireEvent.pointerDown(control);
-    fireEvent.pointerUp(control);
-    expect(document.activeElement).not.toBe(control);
-    const taskRan = Promise.withResolvers<void>();
-    window.setTimeout(taskRan.resolve, 0);
-    await taskRan.promise;
+    await onFakeClock(async () => {
+      fireEvent.pointerDown(control);
+      fireEvent.pointerUp(control);
+      expect(document.activeElement).not.toBe(control);
+      await tick(0);
+    });
 
     // Code hands the control the focus.
     control.focus();

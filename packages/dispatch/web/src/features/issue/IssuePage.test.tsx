@@ -44,6 +44,7 @@ import type {
   UserIssueState,
   Version,
 } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import type { ConnectionCallbacks } from "../doc/connection";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { DocumentRuntime } from "../doc/runtime";
@@ -58,6 +59,11 @@ import { IssuePage } from "./IssuePage";
 // random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
+});
+
+beforeEach(() => {
+  setPeriodForTests("keepDraft", 60_000);
+  setPeriodForTests("draftPillsDebounce", 60_000);
 });
 
 const issue = {

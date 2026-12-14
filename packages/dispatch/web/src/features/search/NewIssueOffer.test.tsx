@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
-import { realClock } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, realClock } from "../../__tests__/fake-clock";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
@@ -17,6 +17,7 @@ import { stoppedWriteNote } from "../writes/keyed-write";
 import { firstCriterion } from "./new-issue";
 import { SearchPalette } from "./SearchPalette";
 import { searchAnswer } from "./search-fixture";
+import { KEYSTROKE_DEBOUNCE_MS } from "./useTieredSearch";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -124,7 +125,10 @@ function openBar(settings: { label: string; session: string }): Stubs {
 /** Puts the words in the bar's box and waits for the offer the bar makes of them. */
 async function offerFor(user: UserEvent): Promise<HTMLElement> {
   await user.click(screen.getByRole("combobox", { name: "Search" }));
-  await user.paste(words);
+  await onFakeClock(async () => {
+    await userOnFakeClock().paste(words);
+    await jump(KEYSTROKE_DEBOUNCE_MS);
+  });
   return await waitFor(() => screen.getByText(`Make a new issue from “${words}”`));
 }
 

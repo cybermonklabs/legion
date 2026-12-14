@@ -509,9 +509,11 @@ test("a keyed DELETE answered 204 with an empty body stream lands", async () => 
   });
   globalThis.Response = FetchResponse as typeof Response;
   try {
-    expect(
-      await answered.revokeAgentToken("token-1", { deadlineMs: 15_000, key: "k", login: "alice" })
-    ).toBeUndefined();
+    await onFakeClock(async () => {
+      expect(
+        await answered.revokeAgentToken("token-1", { deadlineMs: 15_000, key: "k", login: "alice" })
+      ).toBeUndefined();
+    });
   } finally {
     globalThis.Response = BunResponse;
   }
@@ -940,6 +942,7 @@ test("isUnauthorized distinguishes a 401 from a transient 5xx failure", async ()
 // (INFRA-592). A refusal without one, and a failed connection, keep the 500 ms. A write is
 // stricter: it waits out only Dispatch's own busy codes (`busyRetryAfterMs`, write-store tests).
 test("a read refused with a Retry-After waits it out, and a failure without one does not", async () => {
+  jest.useFakeTimers();
   const answered = async (status: number, code: string | undefined, retryAfter?: string) => {
     const client = createApiClient(
       stubFetch(

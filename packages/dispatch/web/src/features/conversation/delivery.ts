@@ -8,6 +8,7 @@ import {
   POSSIBLY_DELIVERED_CAUSES,
 } from "@legion/contracts/dispatch-api-constants";
 
+import { definePeriod } from "../../lib/periods";
 import type { AgentPart } from "../refs/AgentName";
 import type { PostDeletion } from "../refs/post-marks";
 
@@ -197,6 +198,12 @@ export function rowAnsweredWithError(row: {
  */
 const unlessRestarted = "unless the session restarted since it was sent";
 
+const deliveryDuplicateWindow = definePeriod(
+  "deliveryDuplicateWindow",
+  DELIVERY_DUPLICATE_WINDOW_MS,
+  { inertOnRealClock: false }
+);
+
 /**
  * Whether a send made at `createdAt` can still be recognised as a repeat, so re-sending it in its
  * own mode cannot deliver it twice.
@@ -209,8 +216,9 @@ const unlessRestarted = "unless the session restarted since it was sent";
  * delivery. `Number.isFinite` still rejects an unparseable stamp.
  */
 function insideDuplicateWindow(createdAt: string, now: number): boolean {
-  const age = now - Date.parse(createdAt);
-  return Number.isFinite(age) && age < DELIVERY_DUPLICATE_WINDOW_MS;
+  const created = Date.parse(createdAt);
+  const age = now - created;
+  return Number.isFinite(age) && !deliveryDuplicateWindow.reached(age);
 }
 
 /**

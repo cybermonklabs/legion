@@ -17,7 +17,6 @@ import ts from "typescript";
 import { runBounded } from "../__tests__/bounded-subprocess";
 import { listing } from "../__tests__/playwright-listing";
 import { jobTags } from "../configurations";
-import { unwrapped } from "../row-limits";
 import { downloadReport, type MainArtifact, mainArtifacts } from "./shard-weights";
 
 const tags = ["no tag", ...jobTags] as const;
@@ -28,6 +27,23 @@ const recordFile = `${listsDirectory}/slowest.json`;
 const slowMs = 2_000;
 const timeoutPolicyMs = 60_000;
 const timeoutProbeMs = 1;
+
+/** `node` with every wrapper that changes no value taken off: parentheses, `await`, `!`, `as`,
+ *  `satisfies` and a type assertion. */
+function unwrapped(node: ts.Expression): ts.Expression {
+  let inner = node;
+  while (
+    ts.isParenthesizedExpression(inner) ||
+    ts.isAwaitExpression(inner) ||
+    ts.isNonNullExpression(inner) ||
+    ts.isAsExpression(inner) ||
+    ts.isSatisfiesExpression(inner) ||
+    ts.isTypeAssertionExpression(inner)
+  ) {
+    inner = inner.expression;
+  }
+  return inner;
+}
 
 interface Project {
   id?: string;
@@ -358,7 +374,10 @@ async function listSource(
       const cache = mkdtempSync(join(tmpdir(), "report-gate-listing-"));
       try {
         const environment = { HOME, PATH, TMPDIR, PWTEST_CACHE_DIR: cache, ...env };
-        return (await listing(import.meta.url, config, environment, extra, [], cwd)) as Report;
+        return (await listing(import.meta.url, config, environment, extra, [], "listing", {
+          cache: false,
+          cwd,
+        })) as Report;
       } finally {
         rmSync(cache, { recursive: true, force: true });
       }

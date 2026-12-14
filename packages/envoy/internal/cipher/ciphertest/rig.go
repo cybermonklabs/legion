@@ -69,6 +69,20 @@ const ExchangeAudience = "legion-broker-exchange"
 // both, and nothing here reaches the real one.
 const githubAudience = "legion-broker-github"
 
+// GoogleMachineAudience and GooglePersonAudience are what a machine's own Google identity token
+// and a person's must carry at the token exchange of a provider WithGoogleIssuer builds
+// (BROKER_GOOGLE_OIDC_AUDIENCE and BROKER_SIGNIN_DEVICE_AUDIENCE): two audiences of the one
+// issuer, so neither token is spendable where the other is. Tests read them to mint the two
+// tokens of a person's sign-in trade. GoogleMachineAccount is the one machine account such a
+// provider lists (BROKER_VM_SERVICES), as the fleet googleFleet, which a person's sign-in needs as
+// its actor; a test mints the machine's token for it.
+const (
+	GoogleMachineAudience = "https://broker.example/machines"
+	GooglePersonAudience  = "https://broker.example/signin"
+	GoogleMachineAccount  = "example-fleet@example-project.iam.gserviceaccount.com"
+	googleFleet           = "example-fleet"
+)
+
 // APIAccount is the ServiceAccount every Rig's BROKER_API_ACCOUNTS names, as the caller
 // "dispatch": the identity its UI helper presents on the routes Dispatch's server calls.
 const APIAccount = "system:serviceaccount:example-ns:example-dispatch"
@@ -277,6 +291,23 @@ type providerConfig struct {
 	// unless WithoutDispatchSignIn (dispatch_signin.go), and every other caller of
 	// NewOAuthProvider leaves it off, as a broker started with the setting unset does.
 	dispatchSignIn bool
+	// google is WithGoogleIssuer's issuer; nil configures no Google issuer, as a broker with
+	// BROKER_GOOGLE_OIDC_AUDIENCE unset has none.
+	google *oidctest.Issuer
+}
+
+// WithGoogleIssuer gives the provider's token exchange google as its Google issuer, as a broker
+// with BROKER_GOOGLE_OIDC_AUDIENCE and BROKER_SIGNIN_DEVICE_AUDIENCE set has one: the identity
+// registry NewOAuthProvider builds holds the google provider too (newIdentities), with a key set
+// of its own over google, a machine's identity token taken for GoogleMachineAudience and a
+// person's for GooglePersonAudience, and beside them the two writers oauth.ExchangeConfig requires
+// of such a broker, the machine's launcher credential (enroll.Service.MachineCredentials) and the
+// person's sign-in (enroll.PersonSignIns), each writing in the exchange's own transaction, as the
+// oauth package's person fixture wires them. It lists one fleet, GoogleMachineAccount's, and no
+// sign-in domain, so no person's trade is admitted past its tokens' checks. NewOAuthProvider fails
+// t when it is given beside a registry NewRig built, which holds no Google issuer.
+func WithGoogleIssuer(google *oidctest.Issuer) ProviderOption {
+	return func(c *providerConfig) { c.google = google }
 }
 
 // WithLease sets the enrollment lease the broker grants, an hour by default, for a test whose
@@ -482,7 +513,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	// The rig's identity registry is built once here: it reads every launcher credential's subject
 	// and spells every pod principal enrollment and requests act on, and the OAuth provider's
 	// exchange trades through the same one, as cmd/cipherd gives all three the one registry.
-	identities := newIdentities(t, issuer)
+	identities := newIdentities(t, issuer, nil)
 	enr := &enroll.Service{
 		Store: st, Lease: config.lease, Pod: identities.Pods().PodVerifier([]string{podAudience}),
 		ServiceLogins: serviceLogins, ServicesByAccount: servicesByAccount, PodOperators: podOperators,
@@ -606,11 +637,14 @@ const MachineLoginURL = "https://dispatch.example/credentials/machine"
 // newIdentities is the identity registry a rig's broker trades on, built as cmd/cipherd builds it
 // from its identity settings: its one stand-in issuer is both the cluster, whose tokens a pod
 // enrolls and a listed caller authenticates with at podAudience, and GitHub; it lists the four
-// accounts and the one workflow the Rig's constants name, and it lists no machine, so there is no
-// box a person could have signed in on and no domain to hold one to.
-func newIdentities(t *testing.T, issuer *oidctest.Issuer) *identity.Registry {
+// accounts and the one workflow the Rig's constants name. With google nil it lists no machine, so
+// there is no box a person could have signed in on and no domain to hold one to. A google issuer
+// adds the google provider WithGoogleIssuer describes: google as BROKER_GOOGLE_OIDC_ISSUER, its
+// machine and person audiences, and the one fleet BROKER_SIGNIN_DEVICE_AUDIENCE needs, with still
+// no sign-in domain.
+func newIdentities(t *testing.T, issuer, google *oidctest.Issuer) *identity.Registry {
 	t.Helper()
-	identities, err := identityboot.Open(context.Background(), identitySettings(t, map[string]string{
+	env := map[string]string{
 		"BROKER_K8S_OIDC_ISSUER": issuer.URL(), "BROKER_K8S_OIDC_AUDIENCE": podAudience,
 		"BROKER_EXCHANGE_K8S_AUDIENCE":    ExchangeAudience,
 		"BROKER_EXCHANGE_GITHUB_ISSUER":   issuer.URL(),
@@ -620,7 +654,15 @@ func newIdentities(t *testing.T, issuer *oidctest.Issuer) *identity.Registry {
 			" " + DaemonExchangeAccount + "=" + ExchangeProject + "=" + ExchangePerson + "=" + DaemonExchangeSession +
 			" " + OtherProjectAccount + "=" + OtherProject + "=" + ExchangePerson + "=" + OtherProjectSession,
 		"BROKER_EXCHANGE_WORKFLOWS": ExchangeRepository + "=" + ExchangeWorkflow + "=" + ExchangeRef + "=" + ExchangeProject + "=" + ExchangePerson,
-	}), func(ctx context.Context, url string) (*oidc.Keys, error) { return oidc.NewKeys(ctx, url) })
+	}
+	if google != nil {
+		env["BROKER_GOOGLE_OIDC_ISSUER"] = google.URL()
+		env["BROKER_GOOGLE_OIDC_AUDIENCE"] = GoogleMachineAudience
+		env["BROKER_SIGNIN_DEVICE_AUDIENCE"] = GooglePersonAudience
+		env["BROKER_VM_SERVICES"] = googleFleet + "=" + GoogleMachineAccount
+	}
+	identities, err := identityboot.Open(context.Background(), identitySettings(t, env),
+		func(ctx context.Context, url string) (*oidc.Keys, error) { return oidc.NewKeys(ctx, url) })
 	if err != nil {
 		t.Fatalf("identityboot.Open: %v", err)
 	}
@@ -703,7 +745,8 @@ const DeviceLifetime = 15 * time.Minute
 // MachineLoginURL. Its token exchange reads issuer for both kinds of subject token — a pod's, for
 // ExchangeAudience, and a workflow run's, for githubAudience — and lists the four accounts and the
 // one workflow the Rig's constants name, so an exchange test has an identity to be, a registered
-// one, a daemon's fixed session, a second project's, and an unlisted one to be refused as.
+// one, a daemon's fixed session, a second project's, and an unlisted one to be refused as. Given
+// WithGoogleIssuer, it takes a machine's and a person's Google identity tokens too.
 func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, opts ...ProviderOption) *oauth.Provider {
 	t.Helper()
 	var config providerConfig
@@ -720,14 +763,21 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	if err != nil {
 		t.Fatalf("OAuth secret: %v", err)
 	}
+	if config.identities != nil && config.google != nil {
+		t.Fatal("ciphertest.WithGoogleIssuer beside a registry NewRig built: that registry holds no Google issuer")
+	}
 	identities := config.identities
 	if identities == nil {
-		identities = newIdentities(t, issuer)
+		identities = newIdentities(t, issuer, config.google)
 	}
 	exchangeConfig := oauth.ExchangeConfig{
 		Registry: identities,
 		Projects: config.projectAccess,
 		Hold:     config.hold,
+	}
+	if config.google != nil {
+		exchangeConfig.MachineCredentials = (&enroll.Service{Store: st, Subjects: identities, Policy: identities.Policy()}).MachineCredentials()
+		exchangeConfig.PersonSignIns = enroll.PersonSignIns(true)
 	}
 	provider, err := oauth.New(oauth.Config{
 		Secret: secret, DeviceLifetime: DeviceLifetime, AccessLifetime: accessLifetime,
@@ -1054,6 +1104,17 @@ func (r *Rig) MintWorkflowToken(t *testing.T, repository, workflow, ref, runID s
 // line and redeploying the broker does.
 func (r *Rig) DropServiceLogin(account string) {
 	delete(r.serviceLogins, account)
+}
+
+// FailPodKeys makes the key set of this Rig's pod issuer, the issuer every token it mints is
+// signed under, answer status in place of the set, as oidctest.Issuer.FailKeys does; a status of 0
+// serves the set again. While it fails, every token the broker checks against that set (a
+// service's token login, a pod's enrolment and its renewal, a listed caller's token, a token
+// exchange's subject) reaches no verdict, and the broker answers 503 ISSUER_UNAVAILABLE with
+// Retry-After. The broker reads a failed set again only once the FailureSpacing of its last failed
+// read has passed (oidc.DefaultKeysFailureSpacing, 5 s), so a set served again answers from then.
+func (r *Rig) FailPodKeys(status int) {
+	r.podIssuer.FailKeys(status)
 }
 
 // SetPodOperator changes account's entry in this Rig's BROKER_POD_OPERATORS, as an operator

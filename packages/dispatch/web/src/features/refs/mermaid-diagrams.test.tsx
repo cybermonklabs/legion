@@ -13,6 +13,7 @@ import { quietConsoleError } from "../../__tests__/act-warnings";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { userOnFakeClock } from "../../__tests__/user";
+import { setPeriodForTests } from "../../lib/periods";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import {
@@ -641,7 +642,8 @@ describe("Mermaid diagrams", () => {
   test("a source the worker has not drawn within the time limit is refused, and a fresh worker draws the next", async () => {
     await warmMarkdownRenderer();
     jest.useFakeTimers();
-    resetMermaidDiagrams(50);
+    const limitMs = 50;
+    setPeriodForTests("mermaidRenderLimit", limitMs);
     const draw = spyOn(mermaidRenderer, "renderMermaidMarkup");
     FakeWorker.answer = (request) =>
       request.source.includes("Stuck") ? undefined : answerMermaidRequest(request);
@@ -654,7 +656,7 @@ describe("Mermaid diagrams", () => {
         "the stuck source to be posted to the worker",
         { each: () => act(() => jest.advanceTimersByTime(1)) }
       );
-      await tick(48, 1);
+      await tick(limitMs - 2, 1);
       expect(FakeWorker.created.map((worker) => worker.terminated)).toEqual([false]);
       expect(figuresIn(view.container)).toEqual([]);
       await tick(0);

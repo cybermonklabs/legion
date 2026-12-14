@@ -59,7 +59,7 @@
  * `draft-matrix.phone-thread.coverage.ts`, which holds each census item this file answers for to
  * a test above or to one of them.
  */
-import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
+import { beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import type { MutationKey } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -74,6 +74,7 @@ import {
   goneLead,
   HELD,
   type Held,
+  holdDraftPeriods,
   inTheTab,
   keptLineNaming,
   listTurn,
@@ -98,6 +99,8 @@ import type { ReplyTarget } from "./composer-model";
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
+
+beforeEach(holdDraftPeriods);
 
 const HOST = "phone thread";
 

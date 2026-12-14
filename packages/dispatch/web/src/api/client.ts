@@ -29,6 +29,7 @@ import {
   DISPATCH_WEB_BUILD_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
 
+import { definePeriod } from "../lib/periods";
 import { runningBuild } from "./build";
 import { setDispatchOrigins } from "./origins";
 import {
@@ -237,6 +238,7 @@ export type ReferenceSourceKind = NonNullable<
  *  policy, as a dropped connection is. A body that keeps moving, either way, goes on however long
  *  it takes: the deadline is on the silence, not the transfer. */
 export const REQUEST_DEADLINE_MS = 30_000;
+export const requestDeadline = definePeriod("requestDeadline", REQUEST_DEADLINE_MS);
 
 /** What a read of the text routes sends beside the page's own headers: `Dispatch-Asks: 1`
  *  (`DISPATCH_ASKS_HEADER`), which says the page reads each ask's state and answer from the
@@ -980,7 +982,7 @@ export class DispatchApiClient {
       deadlineMs !== undefined
         ? deadlineMs
         : (init.method ?? "GET").toUpperCase() === "GET"
-          ? REQUEST_DEADLINE_MS
+          ? requestDeadline()
           : null;
     if (limit === null) return read(await this.answered(path, init, undefined, uploaded));
     const deadline = new AbortController();

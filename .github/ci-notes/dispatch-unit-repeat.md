@@ -21,7 +21,8 @@ measurement beside the budgets:
 - `step_minutes`: the deadline, the 60 s `timeout --kill-after` leaves Bun and its wrapper to report, and
   60 s of slack for the step's own start around `timeout`, up to the next whole minute. The slack
   rests on no reading: it sits behind the deadline and the kill-after, so it decides nothing;
-- `job_minutes`: `step_minutes`, and twice `other_steps_seconds` up to the next whole minute.
+- `job_minutes`: `step_minutes`, separately timed steps at their full budgets, and twice
+  `other_steps_seconds` up to the next whole minute.
 
 The job's rule is this file's own. `.github/ci-notes/dispatch-browser.md`'s rule for
 `dispatch-browser.yaml` adds the measured maximum of the steps without a budget once; this one
@@ -29,8 +30,11 @@ adds it twice, the same margin of 2 as the deadline, because the other steps var
 runner as the test step does. Over the first 31 runs below, a leg's other steps took 15 to 37 s in
 the web lane, 13 to 44 s in the web-cold lane and 28 to 229 s in the harness lane: 2.5, 3.4 and 8.2
 times the fastest. Over the 37 runs of 2026-12-03 and 2026-12-04, they took at most 66 s, 106 s
-and 85 s. Taken once, the maxima of all 68 runs would give 137, 17 and 173 minutes in place of
-138, 19 and 177. The job budget stays a backstop behind the step's, and decides no verdict.
+and 85 s. Taken once, the maxima of all 68 runs would give 157, 17 and 173 minutes in place of
+158, 19 and 177. The web budget includes the full exploration step's 20 minutes, although only web
+round 1 runs it: even if that step takes all 20 minutes, the job leaves the repeat step its full
+135 minutes, so it can write its deadline report. The job budget stays a backstop behind the
+step's, and decides no verdict.
 
 No test checks these budgets against their rules.
 When a budget or a measurement changes, work out the budget again by hand from the readings below.
@@ -205,7 +209,7 @@ budget failed the step. No row was running long; the lane was.
 A run that passes takes what its rows take: the first 31 runs read cost 115 to 242 billed minutes
 each (each leg's job rounded up to a whole minute; run 44963607247 cost 242), and $0, since
 standard runners are free for a public repository. The budgets bound only a leg that hangs: at
-most 138 minutes for a web leg, 19 for a web-cold leg and 177 for a harness leg.
+most 158 minutes for a web leg, 19 for a web-cold leg and 177 for a harness leg.
 
 ### When to measure again
 

@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
@@ -19,6 +19,7 @@ import type {
   MessageDelivery,
   UserAgentStates,
 } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { BroadcastPage } from "./BroadcastPage";
 import { messageDeliveryFields } from "./delivery-fixture";
@@ -260,6 +261,42 @@ test("a recipient whose send is still outstanding offers no retry at all", async
     page.view.unmount();
     page.restore();
   }
+});
+
+test("a claim is released once its injected lease passes, not before", async () => {
+  const leaseMs = 71;
+  setPeriodForTests("claimLease", leaseMs);
+  await onFakeClock(async () => {
+    const started = Date.now();
+    const read = broadcast([attempt({ created_at: new Date(started).toISOString() })]);
+    const page = renderBroadcast(read);
+    try {
+      await act(settle);
+      const recipient = within(screen.getByRole("article", { name: "Planner" }));
+      await jump(leaseMs - 1);
+      expect(Date.now() - started).toBe(leaseMs);
+      // A fresh read of the same pending attempt makes the recipient read the clock again.
+      await act(async () => {
+        page.queryClient.setQueryData(["broadcast", "broadcast-1"], {
+          ...read,
+          body: "Still sending.",
+        });
+      });
+      expect(recipient.queryByRole("button", { name: "Retry" })).toBeNull();
+      await jump(0);
+      await act(async () => {
+        page.queryClient.setQueryData(["broadcast", "broadcast-1"], {
+          ...read,
+          body: "Past the lease.",
+        });
+      });
+      expect(recipient.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    } finally {
+      page.view.unmount();
+      page.queryClient.clear();
+      page.restore();
+    }
+  });
 });
 
 // The other half: a process that died mid-delivery leaves a pending attempt nobody holds. Moving
