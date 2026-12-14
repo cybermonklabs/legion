@@ -678,10 +678,22 @@ function sourceReading(text: string): Reading {
   );
   let read: readonly Block[] = tree;
   let allHeld: readonly Block[] | undefined;
+  // A pass can probe exactly the candidates a trial's last read probed, and a reading of the text
+  // with the same probes is the same reading, so each set of probes is read once.
+  const probedReads = new Map<string, readonly Block[]>();
+  const probed = (probes: readonly Probe[]): readonly Block[] => {
+    const key = JSON.stringify(probes.map(({ at, text: line }) => [at, line]));
+    let blocks = probedReads.get(key);
+    if (blocks === undefined) {
+      blocks = probedBlocks(text, probes);
+      probedReads.set(key, blocks);
+    }
+    return blocks;
+  };
   for (let settled = 0; ; ) {
     const inRead = held.slice();
     const probes = chainLines.filter((_, index) => inRead[index]).map(({ probe }) => probe);
-    read = allHeld ?? (probes.length === 0 ? tree : probedBlocks(text, probes));
+    read = allHeld ?? (probes.length === 0 ? tree : probed(probes));
     allHeld = undefined;
     let changed = -1;
     for (let index = settled; index < chainLines.length; index++) {
@@ -704,17 +716,11 @@ function sourceReading(text: string): Reading {
         (index < settled ? held[index] : inRead[index] || !apart(read, index, false)) ? [index] : []
       )
     );
-    let all = probedBlocks(
-      text,
-      [...trial].map((index) => chainLines[index].probe)
-    );
+    let all = probed([...trial].map((index) => chainLines[index].probe));
     const drop = [...trial].filter((index) => index >= settled && apart(all, index, true));
     if (drop.length > 0) {
       trial = new Set([...trial].filter((index) => !drop.includes(index)));
-      all = probedBlocks(
-        text,
-        [...trial].map((index) => chainLines[index].probe)
-      );
+      all = probed([...trial].map((index) => chainLines[index].probe));
     }
     // A later candidate that the trial reading does not hold still joins the batch, as not held,
     // where the item of a candidate the batch holds contains it, through any quote between them
@@ -759,7 +765,7 @@ function sourceReading(text: string): Reading {
     if (accepted.length > 0) {
       let probes = accepted.map(({ probe }) => probe);
       chains = new Set(probes.map(({ at }) => at));
-      blocks = accepted.length === candidates.length ? read : probedBlocks(text, probes);
+      blocks = accepted.length === candidates.length ? read : probed(probes);
       // An item that Dispatch's readers start right after a line the box reads as indented code
       // starts there in the box too: a heading the box then drops, put before its line, ends that
       // code, as no blank line does for micromark.
