@@ -163,8 +163,9 @@ type Config struct {
 	// head, named by its repository and its number (PullRequestKey): a fact that leaves a review
 	// round waiting on GitHub's answer, which is what moves an approved issue on to its task's next
 	// step; a technical review recorded on a confirmed conflicting head; a CI settlement of the head
-	// that settlementRedecidesConflict owes a read for; or a head move of an issue still in the
-	// workflow. Nil asks for none, which is the API-only daemon and a test that drives the reads
+	// that readDecidesConflict owes a read for; a head move of an issue still in the workflow; or
+	// the restart of a stopped task whose place the read decides a conflict at (readConflictAgain).
+	// Nil asks for none, which is the API-only daemon and a test that drives the reads
 	// itself.
 	ReadMergeState func(pr PullRequestKey)
 	// ReadBaseMergeStates is asked, on the commit of a push to base of repo (basePush), to read

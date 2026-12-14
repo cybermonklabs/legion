@@ -548,9 +548,10 @@ func TestAStoppedTasksRoundTellsNobody(t *testing.T) {
 //     head while the task ran (told once), and then a push to a third head: no second
 //     pull-request-missing notice (heldImplementationReady).
 //
-// A later version that starts the task again tells the conflict at its place and asks GitHub's
-// merge state anew, which decides the conflict there with the base's rules (restartTask,
-// readConflictAgain; TestARestartReadsAgainAConflictNoOneDecidedWhileTheTaskWasStopped).
+// A later version that starts the task again tells the conflict at its place, and asks GitHub's
+// merge state anew where a read decides a conflict there, which a read at the implementer's step
+// does (restartTask, readConflictAgain;
+// TestARestartReadsAgainAConflictNoOneDecidedWhileTheTaskWasStopped).
 //
 // The twins are TestDeferredTechnicalReviewWithNoMergeTellsTheArchitect,
 // TestDeferredTechnicalReviewWaitExpiresWithoutGitHub and
