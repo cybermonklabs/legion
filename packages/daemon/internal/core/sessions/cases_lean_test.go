@@ -1,6 +1,7 @@
 package sessions_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -125,6 +126,22 @@ func podLoss(s sessions.State, at core.Time) sessions.Event {
 		}
 	}
 	return sessions.NewPodEnded(at, sessions.PodEnded{Pod: "pod-1", Ended: ended})
+}
+
+// keptVolume is an admitted issue moved to backlog whose freeze finds no pod but the issue's volume,
+// a tick, then the architect's release_kept.
+func keptVolume(t *testing.T) []sessions.Event {
+	t.Helper()
+	evs := admittedIssue(map[string][]sessions.Want{impl: {{Reason: sessions.ReasonStep, Ref: "T1"}}})
+	s := play(sessions.State{}, evs)
+	evs = append(evs, bootAll(t, s, 4)...)
+	evs = append(evs, sessions.NewWork(5, impl, sessions.Work{Quiet: true}),
+		sessions.NewIssueFacts(6, sessions.IssueFacts{Issue: issue1, Status: sessions.Backlog, Rank: 1, Owners: []string{arch},
+			Pod: "pod-1"}))
+	s = play(sessions.State{}, evs)
+	evs = append(evs, sessions.NewFrozen(7, sessions.Frozen{Effect: s.Issues[0].Op.Effect, Moved: true,
+		Live: sessions.Target{Volume: "vol-1"}}))
+	return append(evs, sessions.NewTick(8), sessions.NewReleaseKept(9, issue1, arch))
 }
 
 func fixedCases() []fixedCase {
@@ -279,6 +296,33 @@ func fixedCases() []fixedCase {
 				}
 			},
 		},
+		{
+			// B9: a freeze that finds the pod gone and the volume kept releases nothing before a good
+			// save and tells the owner save: once; the architect's release_kept releases the volume and
+			// tells unsaved:, and the park's allocation is not given back.
+			name:   "b9-kept-volume-waits-for-release-kept",
+			events: keptVolume,
+			check: func(t *testing.T, s sessions.State, effects []sessions.Effect) {
+				var notices []string
+				var releases []sessions.Target
+				for _, e := range effects {
+					switch e.Kind {
+					case sessions.EffectTell:
+						notices = append(notices, e.Tell.Notice)
+					case sessions.EffectReleasePod:
+						releases = append(releases, e.PodWork.Target)
+					case sessions.EffectReturnSlot:
+						t.Errorf("the park's allocation was given back while its volume was kept: %+v", e)
+					}
+				}
+				if want := []sessions.Target{{Volume: "vol-1"}}; !slices.Equal(releases, want) {
+					t.Errorf("releases %v, want only the kept volume's, on release_kept: %v", releases, want)
+				}
+				if want := []string{"save:" + issue1 + ":1", "unsaved:" + issue1 + ":1"}; !slices.Equal(notices, want) {
+					t.Errorf("notices %v, want %v", notices, want)
+				}
+			},
+		},
 	}
 }
 
@@ -308,15 +352,18 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 	linked(t)
 	waitCase := admittedIssue(map[string][]sessions.Want{impl: {{Reason: sessions.ReasonStep, Ref: "T1"}}})
 	waitCase = append(waitCase, sessions.NewWaitDeclared(5, sessions.WaitDeclared{Wait: "w1", Agent: impl, Run: "r", For: 60_000}))
+	kept := keptVolume(t)
 	faults := []struct {
-		name  string
-		step  leancopy.Stepper
-		event int
-		field string
+		name   string
+		events []sessions.Event
+		step   leancopy.Stepper
+		event  int
+		field  string
 	}{
 		{
 			// The wait's obligation owed by the waiting agent rather than its issue's architect.
-			name: "wait-owner-is-the-agent",
+			name:   "wait-owner-is-the-agent",
+			events: waitCase,
 			step: func(l sessions.Limits, s sessions.State, e sessions.Event) (sessions.State, []sessions.Effect) {
 				next, fx := sessions.Step(l, s, e)
 				for i := range fx {
@@ -331,7 +378,8 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 		},
 		{
 			// A step that forgets the event's time.
-			name: "now-not-advanced",
+			name:   "now-not-advanced",
+			events: waitCase,
 			step: func(l sessions.Limits, s sessions.State, e sessions.Event) (sessions.State, []sessions.Effect) {
 				next, fx := sessions.Step(l, s, e)
 				next.Now = s.Now
@@ -340,13 +388,33 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 			event: 0,
 			field: ".State.Now",
 		},
+		{
+			// Today's rule before B9: a freeze that finds only the volume releases it.
+			name:   "kept-volume-released",
+			events: kept,
+			step: func(l sessions.Limits, s sessions.State, e sessions.Event) (sessions.State, []sessions.Effect) {
+				next, fx := sessions.Step(l, s, e)
+				if e.Kind == sessions.EventFrozen && e.Frozen.Moved && e.Frozen.Live.Pod == "" && e.Frozen.Live.Volume != "" {
+					for i := range next.Issues {
+						if next.Issues[i].Op.Kind != sessions.OpNone {
+							next.Issues[i].Op.Phase = sessions.PhaseReleasing
+						}
+					}
+				}
+				return next, fx
+			},
+			event: len(kept) - 3,
+			field: ".State.Issues[0].Op.Phase",
+		},
 	}
-	if d, err := leancopy.Compare(leancopy.Copy, sessions.Step, sessions.Defaults(), sessions.State{}, waitCase); err != nil || d != nil {
-		t.Fatalf("the unchanged step differs from the copy: %v %v", d, err)
+	for _, evs := range [][]sessions.Event{waitCase, kept} {
+		if d, err := leancopy.Compare(leancopy.Copy, sessions.Step, sessions.Defaults(), sessions.State{}, evs); err != nil || d != nil {
+			t.Fatalf("the unchanged step differs from the copy: %v %v", d, err)
+		}
 	}
 	for _, f := range faults {
 		t.Run(f.name, func(t *testing.T) {
-			d, err := leancopy.Compare(leancopy.Copy, f.step, sessions.Defaults(), sessions.State{}, waitCase)
+			d, err := leancopy.Compare(leancopy.Copy, f.step, sessions.Defaults(), sessions.State{}, f.events)
 			if err != nil {
 				t.Fatal(err)
 			}

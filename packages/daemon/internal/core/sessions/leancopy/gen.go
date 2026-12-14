@@ -23,10 +23,13 @@ var (
 	genAgents = []struct{ key, issue string }{
 		{"ctl", ""}, {"a1", "I1"}, {"a2", "I1"}, {"a3", "I2"}, {"a4", "I3"},
 	}
-	genIssues  = []string{"I1", "I2", "I3"}
-	genPods    = []string{"", "p1", "p2"}
-	genUIDs    = []string{"", "u1", "u2"}
-	genWaits   = []string{"w1", "w2"}
+	genIssues = []string{"I1", "I2", "I3"}
+	genPods   = []string{"", "p1", "p2"}
+	genUIDs   = []string{"", "u1", "u2"}
+	// The step refuses a wait id that holds "/".
+	genWaits = []string{"w1", "w2", "x/w"}
+	// What a fenced result may find in place of its target: nothing, a volume no pod holds, another pod.
+	genLive    = []sessions.Target{{}, {Volume: "v1"}, {Pod: "p2", PodUID: "u2", Volume: "v1"}}
 	genRefs    = []string{"n1", "n2", "ext:x"}
 	genWords   = []string{"", "a", "b", "claude", "codex"}
 	genReasons = []string{sessions.ReasonStep, sessions.ReasonMerger, sessions.ReasonArchitect, sessions.ReasonRetro,
@@ -49,6 +52,8 @@ func (g *Gen) agent(s sessions.State) (string, string) {
 }
 
 func (g *Gen) issue() string { return genIssues[g.pick(len(genIssues))] }
+
+func (g *Gen) live() sessions.Target { return genLive[g.pick(len(genLive))] }
 
 // launch is the agent's current launch most of the time, else another.
 func (g *Gen) launch(s sessions.State, key string) int64 {
@@ -149,21 +154,24 @@ func (g *Gen) followUp(s sessions.State) (sessions.Event, bool) {
 		if op.Effect == 0 {
 			continue
 		}
-		ok := g.pick(4) > 0
+		ok, moved := g.pick(4) > 0, g.pick(5) == 0
 		switch op.Phase {
 		case sessions.PhaseFreezing:
-			options = append(options, sessions.NewFrozen(at, sessions.Frozen{Effect: op.Effect, OK: ok, Cause: g.word()}))
+			options = append(options, sessions.NewFrozen(at, sessions.Frozen{Effect: op.Effect, OK: ok, Cause: g.word(), Moved: moved,
+				Live: g.live()}))
 		case sessions.PhaseThawing:
-			options = append(options, sessions.NewThawed(at, sessions.Thawed{Effect: op.Effect}))
+			options = append(options, sessions.NewThawed(at, sessions.Thawed{Effect: op.Effect, Moved: moved, Live: g.live()}))
 		case sessions.PhaseSaving:
 			options = append(options, sessions.NewSaved(at, sessions.Saved{Effect: op.Effect, OK: ok, Cause: g.word(),
-				Manifest: g.manifest()}))
+				Manifest: g.manifest(), Moved: moved, Live: g.live()}))
 		case sessions.PhaseReleasing:
 			outcome := sessions.ReleaseReleased
-			if !ok {
+			if moved {
+				outcome = sessions.ReleaseMoved
+			} else if !ok {
 				outcome = []string{sessions.ReleaseUnsaved, sessions.ReleaseFailed}[g.pick(2)]
 			}
-			options = append(options, sessions.NewReleased(at, sessions.Released{Effect: op.Effect, Outcome: outcome}))
+			options = append(options, sessions.NewReleased(at, sessions.Released{Effect: op.Effect, Outcome: outcome, Live: g.live()}))
 		case sessions.PhaseRestoring:
 			options = append(options, sessions.NewRestored(at, sessions.Restored{Effect: op.Effect, OK: ok, Pod: "p2", PodUID: "u2"}))
 		case sessions.PhaseDropping:
@@ -188,7 +196,7 @@ func (g *Gen) Next(s sessions.State) sessions.Event {
 		at = s.Now - 1
 	}
 	key, iss := g.agent(s)
-	switch g.pick(42) {
+	switch g.pick(43) {
 	case 0, 1, 2:
 		if g.pick(6) == 0 {
 			iss = g.issue()
@@ -283,18 +291,18 @@ func (g *Gen) Next(s sessions.State) sessions.Event {
 			[]string{sessions.StopStopped, sessions.StopAbsent, sessions.StopRefused}[g.pick(3)])
 	case 31:
 		return sessions.NewFrozen(at, sessions.Frozen{Effect: g.effect(s, sessions.EffectFreezePod), OK: g.pick(3) > 0, Cause: g.word(),
-			Moved: g.pick(6) == 0, Live: sessions.Target{Pod: genPods[g.pick(len(genPods))]}})
+			Moved: g.pick(6) == 0, Live: g.live()})
 	case 32:
 		return sessions.NewThawed(at, sessions.Thawed{Effect: g.effect(s, sessions.EffectThawPod), Moved: g.pick(6) == 0,
-			Live: sessions.Target{Pod: genPods[g.pick(len(genPods))], PodUID: genUIDs[g.pick(len(genUIDs))]}})
+			Live: g.live()})
 	case 33:
 		return sessions.NewSaved(at, sessions.Saved{Effect: g.effect(s, sessions.EffectSaveWork), OK: g.pick(3) > 0,
-			Cause: g.word(), Manifest: g.manifest(), Moved: g.pick(6) == 0, Live: sessions.Target{Pod: genPods[g.pick(len(genPods))]}})
+			Cause: g.word(), Manifest: g.manifest(), Moved: g.pick(6) == 0, Live: g.live()})
 	case 34:
 		return sessions.NewReleased(at, sessions.Released{Effect: g.effect(s, sessions.EffectReleasePod),
 			Outcome: []string{sessions.ReleaseReleased, sessions.ReleaseReleased, sessions.ReleaseUnsaved, sessions.ReleaseFailed,
 				sessions.ReleaseMoved}[g.pick(5)],
-			Cause: g.word(), Live: sessions.Target{Pod: genPods[g.pick(len(genPods))]}})
+			Cause: g.word(), Live: g.live()})
 	case 35:
 		return sessions.NewRestored(at, sessions.Restored{Effect: g.effect(s, sessions.EffectRestoreWork), OK: g.pick(3) > 0,
 			Cause: g.word(), Pod: genPods[g.pick(len(genPods))], PodUID: genUIDs[g.pick(len(genUIDs))], Volume: g.word()})
@@ -315,14 +323,27 @@ func (g *Gen) Next(s sessions.State) sessions.Event {
 	case 39:
 		if len(s.Waits) > 0 && g.pick(5) > 0 {
 			w := s.Waits[g.pick(len(s.Waits))]
-			return sessions.NewWorkPoint(at, sessions.KindWait, w.ID, w.Episode)
+			return sessions.NewWorkPoint(at, sessions.KindWait, w.Agent+"/"+w.ID, w.Episode)
 		}
-		return sessions.NewWorkPoint(at, []string{sessions.KindWait, "deliver"}[g.pick(2)], genWaits[g.pick(len(genWaits))],
+		return sessions.NewWorkPoint(at, []string{sessions.KindWait, "deliver"}[g.pick(2)], []string{"a1/w1", "a3/w2", "w1"}[g.pick(3)],
 			int64(g.pick(4)))
+	case 40:
+		return sessions.NewReleaseKept(at, g.keptIssue(s), g.word())
 	default:
 		if g.pick(8) == 0 {
 			return sessions.NewRestart(at)
 		}
 		return sessions.NewTick(at)
 	}
+}
+
+// keptIssue is, most of the time, an issue whose operation keeps a volume no pod holds, where one
+// does, so release_kept meets the rule it is for.
+func (g *Gen) keptIssue(s sessions.State) string {
+	for _, i := range s.Issues {
+		if i.Op.Kind != sessions.OpNone && i.PodUID == "" && i.Volume != "" && g.pick(5) > 0 {
+			return i.Key
+		}
+	}
+	return g.issue()
 }
