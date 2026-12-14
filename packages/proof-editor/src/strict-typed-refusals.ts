@@ -182,9 +182,13 @@ export function typedNestingBoundRefusal(
   tree: MdastNode,
   file: { toString(): string }
 ): string | undefined {
+  const source = markdownSource(file);
+  // The bound is a reason of unsupportedDirectiveReason, which refuses only a line that opens with
+  // `:`, so markdown with no `:` holds no opening past it.
+  if (!source.includes(":")) return undefined;
   return firstRefusedParagraphLine(
     tree,
-    markdownSource(file),
+    source,
     unsupportedDirectiveReason,
     (reason) => reason === TYPED_NESTING_BOUND
   );
