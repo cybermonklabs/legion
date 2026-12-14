@@ -762,7 +762,8 @@
         "--config=twobuild",
         "--test_timeout=1800",
         "--test_env=DISPATCH_PREVIOUS_BUILD",
-        "--test_env=DISPATCH_FIRST_ROLLOUT_BUILD"
+        "--test_env=DISPATCH_FIRST_ROLLOUT_BUILD",
+        "--test_env=DISPATCH_RETRY_ROLLBACK_BUILD"
       ],
       "tag": "twobuild",
       "executor": {
@@ -1263,6 +1264,8 @@
             "//packages/envoy/scripts/approve:bun_test",
             "//packages/envoy/scripts:all",
             "-//packages/envoy/scripts:callout_check_stack_test",
+            "-//packages/envoy/scripts:count_filters",
+            "-//packages/envoy/scripts:count_filters_typecheck",
             "-//packages/envoy/scripts:database_skips_test",
             "-//packages/envoy/scripts:dispatch_first_rollout_build",
             "-//packages/envoy/scripts:dispatch_previous_build",
@@ -1556,9 +1559,12 @@
             "//packages/envoy-client:bun_test_dispatch_keyed_resend",
             "//packages/envoy-client:bun_test_moved_approval_advice",
             "//packages/envoy-client:bun_test_followers",
+            "//packages/envoy-client:bun_test_issue_blocker",
             "//packages/envoy-client:bun_test_typed_block_insert",
             "//packages/envoy-client:bun_test_retired_document_read",
             "//packages/envoy-client:bun_test_result_role",
+            "//packages/envoy/scripts:count_filters_typecheck",
+            "//packages/envoy/scripts:count_filters",
             "//.github/ci/jobs:envoy-session-stall_steps"
           ]
         }
@@ -1795,6 +1801,52 @@
           "patterns": [
             "//packages/envoy:merge_window_image",
             "//.github/ci/jobs:merge-window-image_steps"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "intake-images-amd64",
+      "architecture": "x86-64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": ["--test_env=INTAKE_RECEIVER_IMAGE"],
+      "executor": {
+        "workflow": ".github/workflows/ci-job-merge-window-image.yaml",
+        "job": "intake-images-amd64",
+        "matrix": [{}],
+        "deadline_minutes": 15,
+        "runner": "ubuntu-24.04"
+      },
+      "pattern_sets": [
+        {
+          "from": "intake-images/amd64",
+          "patterns": [
+            "//packages/envoy:intake_receiver_image",
+            "//.github/ci/jobs:intake-images_steps"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "intake-images-arm64",
+      "architecture": "arm64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": ["--test_env=INTAKE_RECEIVER_IMAGE"],
+      "executor": {
+        "workflow": ".github/workflows/ci-job-merge-window-image.yaml",
+        "job": "intake-images-arm64",
+        "matrix": [{}],
+        "deadline_minutes": 15,
+        "runner": "ubuntu-24.04-arm"
+      },
+      "pattern_sets": [
+        {
+          "from": "intake-images/arm64",
+          "patterns": [
+            "//packages/envoy:intake_receiver_image",
+            "//.github/ci/jobs:intake-images_steps"
           ]
         }
       ]

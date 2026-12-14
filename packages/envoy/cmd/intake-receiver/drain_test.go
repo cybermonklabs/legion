@@ -42,17 +42,23 @@ func TestBuiltReceiverDrainsAnAcknowledgementInFlight(t *testing.T) {
 	resume := sync.OnceFunc(server.FreezeReplies(t))
 	defer resume()
 	request := intaketest.GitHubRequest(t, public+"/webhook/github", "push", "held-over-signal", []byte(`{}`), nil)
-	wrote := make(chan struct{})
-	request = request.WithContext(httptrace.WithClientTrace(request.Context(), &httptrace.ClientTrace{WroteRequest: func(httptrace.WroteRequestInfo) { close(wrote) }}))
+	wrote, responded := make(chan struct{}), make(chan struct{})
+	trace := &httptrace.ClientTrace{
+		WroteRequest:         func(httptrace.WroteRequestInfo) { close(wrote) },
+		GotFirstResponseByte: sync.OnceFunc(func() { close(responded) }),
+	}
+	request = request.WithContext(httptrace.WithClientTrace(request.Context(), trace))
 	answered := make(chan int, 1)
 	go func() { answered <- intaketest.Send(t, request) }()
 	testwait.Receive(t, "signed request to be sent in full", wrote)
 	at := process.Terminate(t)
 	awaitCLIHealth(t, process, observations, "/readyz", 503)
 	time.Sleep(3 * time.Second)
+	// responded closes at the first byte of the answer; Send returns only once the whole body
+	// is read, so an answer begun early would hide behind a body finished after the release.
 	select {
-	case code := <-answered:
-		t.Fatalf("request answered %d before its held acknowledgement was released", code)
+	case <-responded:
+		t.Fatal("request began its answer before its held acknowledgement was released")
 	default:
 	}
 	resume()
