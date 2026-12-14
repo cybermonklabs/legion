@@ -276,40 +276,70 @@ func receipts(ctx context.Context, tx pgx.Tx, issue record.Issue, r workflow.Rep
 }
 
 // rows is each phases row of issue that stands at a place of a task's line, as the core reads it,
-// in the order of task, place and role. A row of no step of the plan, the architect's among them,
-// is no row of the core's, and neither is a row holding nothing the core reads, such as the one the
-// engine's start of a step's first run writes: the core reads a missing row as that empty one.
+// in the order of task, place and role. A role's row of no step stands for the row of each place
+// of a planned task that role works whose own row does not stand, as record.StepRowOf reads it. The
+// architect's row is no row of the core's, and neither is a row holding nothing the core reads,
+// such as the one the engine's start of a step's first run writes: the core reads a missing row as
+// that empty one.
 func (c Core) rows(ctx context.Context, tx pgx.Tx, issue string, lines []line) ([]workflow.Row, error) {
 	phases, err := c.store.Phases(ctx, tx, issue)
 	if err != nil {
 		return nil, err
 	}
 	var rows []workflow.Row
+	var noStep []record.PhaseRow
+	type key struct {
+		task  string
+		place int64
+		role  claim.Role
+	}
+	own := map[key]bool{}
 	for _, row := range phases {
 		if row.Role == claim.RoleArchitect {
 			continue
 		}
 		l, ok := lineOf(lines, row.StepTask)
 		if !ok {
+			if row.StepTask == "" && row.StepPlace == 0 {
+				noStep = append(noStep, row)
+			}
 			continue
 		}
 		place := l.rowPlace(row)
-		if place == 0 {
-			continue
+		own[key{l.task.Task, place, row.Role}] = true
+		if read, ok := rowAt(l, place, row); ok {
+			rows = append(rows, read)
 		}
-		read := workflow.Row{Task: l.task.Task, Place: place, Role: string(row.Role), Claim: string(row.Claim),
-			Commit: row.HandoffCommit, Verdict: row.Verdict, Summary: row.Summary, Record: row.HandoffRecord,
-			Version: int64(row.HandoffVersion), Report: row.HandoffReport, Session: row.HandoffSession, Completed: timeOf(row.CompletedAt),
-			Decision: decisionOf(row.Decision), ReviewedHead: row.ReviewedHead, Reviews: reviewsOf(row.Reviews)}
-		if reflect.DeepEqual(read, workflow.Row{Task: read.Task, Place: read.Place, Role: read.Role}) {
-			continue
+	}
+	for _, row := range noStep {
+		for _, l := range lines {
+			for p := int64(1); l.planned && p <= int64(len(l.phases)); p++ {
+				if l.role(p) != row.Role || own[key{l.task.Task, p, row.Role}] {
+					continue
+				}
+				if read, ok := rowAt(l, p, row); ok {
+					rows = append(rows, read)
+				}
+			}
 		}
-		rows = append(rows, read)
 	}
 	slices.SortFunc(rows, func(x, y workflow.Row) int {
 		return cmp.Or(cmp.Compare(x.Task, y.Task), cmp.Compare(x.Place, y.Place), cmp.Compare(x.Role, y.Role))
 	})
 	return rows, nil
+}
+
+// rowAt is row as the core reads it at place of l, false where place is no place of l or the row
+// holds nothing the core reads.
+func rowAt(l line, place int64, row record.PhaseRow) (workflow.Row, bool) {
+	if place == 0 {
+		return workflow.Row{}, false
+	}
+	read := workflow.Row{Task: l.task.Task, Place: place, Role: string(row.Role), Claim: string(row.Claim),
+		Commit: row.HandoffCommit, Verdict: row.Verdict, Summary: row.Summary, Record: row.HandoffRecord,
+		Version: int64(row.HandoffVersion), Report: row.HandoffReport, Session: row.HandoffSession, Completed: timeOf(row.CompletedAt),
+		Decision: decisionOf(row.Decision), ReviewedHead: row.ReviewedHead, Reviews: reviewsOf(row.Reviews)}
+	return read, !reflect.DeepEqual(read, workflow.Row{Task: read.Task, Place: read.Place, Role: read.Role})
 }
 
 // runs is each run of issue's generation whose start raised the latest entry of its role at its

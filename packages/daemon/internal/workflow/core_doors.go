@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
 
@@ -32,6 +33,78 @@ func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 	}
 	return e.startWith(ctx, tx, s, role, record.WaitedStart{StartReport: startReport(issue, handoff), StartReason: reason, StepWaitFrom: from,
 		StartMovedBack: movedBack}, startMarks{owedEffect: owed}, taskPull{})
+}
+
+// EnterStep moves task id of issue into place, the place the workflow core chose, whose phase is
+// to, through the engine's own move (arrive, then startMove), which every mover shares: the task's
+// move, the Dispatch status, the issue's write and its marks; the waits the move ends, the clear of
+// the starting role's handoff, the start of the step with the sign-off mark and owed, the core's
+// owe_task effect it carries out; the retro beside the merge, the news, the merge forward and the
+// take of a merge already made. It enters place and no other: the move's own place is the core's.
+// The end of the run the task left is the core's too (its end_step): arrive's naming of that end
+// is put back as the core left it. handoff is the report of the step that ended, movedBack whether
+// the move went back and reason its reason. The core tells the move's notices itself, so the move
+// tells none.
+func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, place record.TaskPlace, to phase.Phase,
+	handoff record.PhaseRow, movedBack bool, reason string, owed int64,
+) error {
+	s, err := e.scopeOf(ctx, tx, issue, id)
+	if err != nil {
+		return err
+	}
+	pr, err := e.scopePullRequestRow(ctx, tx, s)
+	if err != nil {
+		return err
+	}
+	pull := startPullFrom(s, pr)
+	runs, err := factRunsOf(ctx)
+	if err != nil {
+		return err
+	}
+	left, standing := standingStep(s)
+	at := runAt{issue: issue.Key, generation: issue.Generation, place: left.place}
+	named, wasNamed := runs.ends[at]
+	from, _, err := e.arrive(ctx, tx, &s, coreTrigger(handoff, movedBack), to, place, nil, handoff, pr, reason)
+	if err != nil {
+		return err
+	}
+	switch {
+	case standing && wasNamed:
+		runs.ends[at] = named
+	case standing:
+		delete(runs.ends, at)
+	}
+	if s.walk.Place != place {
+		return fmt.Errorf("enter task %s of %s at %v: the engine's move left it at %v", id, issue.Key, place, s.walk.Place)
+	}
+	return e.startMove(ctx, tx, s, pr, moveStart{into: to, role: s.walk.endingRole(to), pull: pull, owedEffect: owed,
+		start: record.WaitedStart{StartReport: startReport(issue, handoff), StartReason: reason, StepWaitFrom: from, StartMovedBack: movedBack}})
+}
+
+// coreTrigger is the trigger of the engine's table a completion of handoff's role would be, which a
+// move the core chose names in the engine's journal: the planner's, the implementer's, the tester's
+// and the reviewer's own, and a step's pass or fail for any other role.
+func coreTrigger(handoff record.PhaseRow, movedBack bool) TriggerKind {
+	switch handoff.Role {
+	case claim.RolePlanner:
+		return TriggerPlannerCompleted
+	case claim.RoleImplementer:
+		return TriggerImplementationReady
+	case claim.RoleTester:
+		if movedBack {
+			return TriggerTesterFailed
+		}
+		return TriggerTesterPassed
+	case claim.RoleReviewer:
+		if movedBack {
+			return TriggerReviewRejected
+		}
+		return TriggerReviewApproved
+	}
+	if movedBack {
+		return TriggerStepFailed
+	}
+	return TriggerStepPassed
 }
 
 // SendOwedEntryOfStep is SendOwedEntry on the scope of step of issue (ScopeOfStep).
