@@ -994,7 +994,7 @@ func (r *reconcileHold) release() { r.released.Store(true) }
 // know the claim admitted since boot.
 //
 // The runtime holds every boot attempt back until this test releases it, and one attempt after
-// that, so the attempt that succeeds is the first one whose claims are read after the suspension
+// that, so the attempt that succeeds is the first one whose claims are read after the stop
 // committed: a retry that answered from the boot's snapshot would still miss the claim.
 func TestRunRetriesTheBootReconciliationWithTheClaimsAsTheyAreNow(t *testing.T) {
 	t.Parallel()
@@ -1014,13 +1014,13 @@ func TestRunRetriesTheBootReconciliationWithTheClaimsAsTheyAreNow(t *testing.T) 
 
 	worker := architect()
 	worker.Issue, worker.Role = "LEGION-2", claim.RoleImplementer
-	suspended := d.spawn(worker)
-	readyClaim(t, d, rt.Runtime, suspended)
-	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(suspended)+"/suspend", nil, true); status != http.StatusOK {
-		t.Fatalf("suspend = %d; body %s", status, body)
+	stopped := d.spawn(worker)
+	readyClaim(t, d, rt.Runtime, stopped)
+	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(stopped)+"/stop", nil, true); status != http.StatusOK {
+		t.Fatalf("stop = %d; body %s", status, body)
 	}
-	if c := d.claim(suspended); c.State != string(supervise.StateSuspended) || c.Locator != nil {
-		t.Fatalf("the claim launched after boot is %s with locator %+v, want suspended with none", c.State, c.Locator)
+	if c := d.claim(stopped); c.State != string(supervise.StateRetired) || c.Locator != nil {
+		t.Fatalf("the claim launched after boot is %s with locator %+v, want retired with none", c.State, c.Locator)
 	}
 	rt.release()
 
@@ -1043,25 +1043,25 @@ func TestRunRetriesTheBootReconciliationWithTheClaimsAsTheyAreNow(t *testing.T) 
 		t.Fatal("no boot reconciliation ran before the unfinished launch was released")
 	}
 	for _, entry := range retry.Known {
-		if entry.Claim == suspended {
+		if entry.Claim == stopped {
 			return
 		}
 	}
-	t.Fatalf("the boot reconciliation that released the unfinished launch knows %v, without %s, the claim spawned after boot", retry.Known, suspended)
+	t.Fatalf("the boot reconciliation that released the unfinished launch knows %v, without %s, the claim spawned after boot", retry.Known, stopped)
 }
 
 // A pane's secret files live exactly as long as its process: boot removes every file no live
-// locator names, and a claim whose process ends — here, suspended — loses its own.
+// locator names, and a claim whose process ends — here, stopped — loses its own.
 func TestRunPrunesTheSecretFilesOfClaimsWithNoProcess(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	project, _ := claim.ProjectToken(cfg.Project)
-	live, _ := claim.NewToken(project, "LEGION-1", claim.RoleArchitect)
+	live, _ := claim.NewToken(project, "LEGION-3", claim.RoleImplementer)
 	suspended, _ := claim.NewToken(project, "LEGION-2", claim.RoleArchitect)
 	// The live claim's process speaks this daemon's contract: a boot would otherwise relaunch it
 	// onto the current plugin first (refreshStalePlugins), which is not what this test is about.
 	putClaim(t, cfg, supervise.Claim{
-		Token: live, Project: project, Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect, Generation: 1,
+		Token: live, Project: project, Tree: "LEGION-1", Issue: "LEGION-3", Role: claim.RoleImplementer, Generation: 1,
 		State: supervise.StateReady, Session: "ses_live", SessionFile: "/sessions/live.jsonl", PluginContract: api.DaemonAPIVersion(),
 		Locator: &runtime.Locator{
 			Runtime: runtime.RuntimeTmux, Claim: live, Incarnation: "4242:1", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"},
@@ -1082,11 +1082,11 @@ func TestRunPrunesTheSecretFilesOfClaimsWithNoProcess(t *testing.T) {
 	if got := secretFiles(t, secrets); !slices.Equal(got, []string{string(live), string(live) + "-envoy_token", string(live) + "-nats_nkey_seed"}) {
 		t.Fatalf("after boot the secrets are %v, want only the live claim's", got)
 	}
-	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(live)+"/suspend", nil, true); status != http.StatusOK {
-		t.Fatalf("suspend = %d; body %s", status, body)
+	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(live)+"/stop", nil, true); status != http.StatusOK {
+		t.Fatalf("stop = %d; body %s", status, body)
 	}
 	if got := secretFiles(t, secrets); len(got) != 0 {
-		t.Fatalf("after the suspension the secrets are %v, want none", got)
+		t.Fatalf("after the stop the secrets are %v, want none", got)
 	}
 }
 
