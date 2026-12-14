@@ -1,0 +1,56 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "mergestate",
+    srcs = [
+        "bound.go",
+        "bucket.go",
+        "github.go",
+        "listener.go",
+        "move.go",
+        "reader.go",
+        "record.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/mergestate",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/kvwatch",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "mergestate_test",
+    srcs = [
+        "claim_clock_replay_test.go",
+        "closed_identity_review_test.go",
+        "delivery_review_test.go",
+        "interest_review_test.go",
+        "mergestate_test.go",
+        "model_readme_test.go",
+        "move_review_test.go",
+        "namespace_review_test.go",
+        "number_review_test.go",
+        "replay_receipt_test.go",
+        "replay_test.go",
+        "retention_review_test.go",
+        "retirement_review_test.go",
+        "review_test.go",
+        "terminal_review_test.go",
+        "unsubscribed_trigger_review_test.go",
+    ],
+    data = [
+        "//tests/models:stall_notice_envoy",  # keep
+    ],
+    embed = [":mergestate"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/modelreplay",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
