@@ -551,7 +551,7 @@ export function PriorityDescription({
       void onSave(text, over, known ?? over);
       return;
     }
-    draw(current, text, undefined, true);
+    draw(current, text, undefined);
     write(current, send, current.handle.getMarkdown(), known ?? current.made);
   };
 
