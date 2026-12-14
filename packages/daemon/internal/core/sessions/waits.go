@@ -171,6 +171,16 @@ func (st *stepping) reopenWaits(in func(Agent) bool) {
 	}
 }
 
+// dropWithdrawn removes the waits of the agents in that a withdrawal left with no open obligation,
+// and emits nothing: their issue closed, so no run is left to owe them, and an open would tell its
+// architect of a wait of a closed issue.
+func (st *stepping) dropWithdrawn(in func(Agent) bool) {
+	st.s.Waits = listed(slices.DeleteFunc(st.s.Waits, func(w Wait) bool {
+		i, ok := st.agentAt(w.Agent)
+		return ok && w.Episode == 0 && in(st.s.Agents[i])
+	}))
+}
+
 func (st *stepping) pauseSet(paused bool) {
 	was := st.s.Paused
 	st.s.Paused = paused

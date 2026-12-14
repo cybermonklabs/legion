@@ -53,8 +53,10 @@ func (st *stepping) issueFacts(ev IssueFacts) {
 	switch {
 	case prev != Backlog && ev.Status == Backlog:
 		st.mootWaits(ofIssue, core.Backlog)
-	case prev == Backlog && ev.Status != Backlog:
+	case prev == Backlog && ev.Status == Workflow:
 		st.reopenWaits(ofIssue)
+	case prev == Backlog && ev.Status == Closed:
+		st.dropWithdrawn(ofIssue)
 	}
 }
 

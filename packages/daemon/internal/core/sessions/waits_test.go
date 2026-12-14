@@ -55,6 +55,11 @@ func waitSequences() []sequence {
 		s.Agents = append(s.Agents, Agent{Key: tester, Issue: issueKey, Role: "tester", Backend: "omp", Profile: "p1",
 			Wants: stepWant(), Proc: ProcReady, Launch: 1, Pod: podName, Effect: 2, Mode: ModeSpawn, Plugin: 50, Told: readyTester(false)})
 	})
+	// checkOnly is the ready, busy implementer wanted for a check alone, which needs no admission.
+	checkOnly := with(readyImpl(Work{Busy: true}), func(s *State) {
+		s.Agents[0].Wants = []Want{{Reason: ReasonCheck, Ref: "c"}}
+	})
+	notRecipient := implFacts(1, func(f *Facts) { f.Ready, f.Recipient = true, false })
 	return []sequence{
 		seq("a declared wait opens its obligation owed to the issue's first owner until its time, and wait_ended closes it with its cause",
 			"wait_ended removes the wait and closes nothing",
@@ -172,8 +177,8 @@ func waitSequences() []sequence {
 				agentIn(s, impl).Told = back
 			}, []Effect{openEff(15, subjectW1, 2, arch, 101000), factsEff(16, impl, back)}},
 		),
-		seq("a backlog withdraws a wait before its time, the close of the issue opens it again with the same Until, and its work point, the agent not wanted, marks it due",
-			"waits open again only on backlog → workflow, so a wait a backlog withdrew is owed to no one once the issue closes",
+		seq("a backlog withdraws a wait, and the close of the issue drops it: a closed issue has no run left to owe it",
+			"the close opens the withdrawn wait again, so its architect is told of a wait of a closed issue",
 			l, readyImpl(Work{Busy: true}),
 			declared(),
 			link{issueFacts(50000, Backlog), func(s *State) {
@@ -185,10 +190,64 @@ func waitSequences() []sequence {
 			}, []Effect{mootEff(12, subjectW1, 1, core.Backlog), factsEff(13, impl, parked), alarmEff(14, 1850000)}},
 			link{issueFacts(60000, Closed), func(s *State) {
 				s.Issues[0].Status = Closed
+				s.Waits = nil
+				agentIn(s, impl).Told = notRecipient
+			}, []Effect{factsEff(15, impl, notRecipient)}},
+		),
+		seq("a pause then a backlog withdraw a wait once, the return to the workflow while paused opens nothing, and the resume opens it again with the same Until",
+			"a wait opens again while the pause that withdrew it still holds",
+			l, checkOnly,
+			declared(),
+			link{NewPauseSet(42000, true), func(s *State) {
+				s.Paused = true
+				s.Waits[0].Episode = 0
+				agentIn(s, impl).Told = paused
+			}, []Effect{mootEff(12, subjectW1, 1, core.ProjectPause), factsEff(13, impl, paused)}},
+			link{issueFacts(43000, Backlog), func(s *State) {
+				i := &s.Issues[0]
+				i.Status, i.Admission, i.Epoch = Backlog, 0, 2
+				i.Op = Op{Kind: OpPark, Phase: PhaseDraining, Epoch: 2, Admission: 5, DrainBy: 1843000}
+				agentIn(s, impl).Told = parked
+			}, []Effect{factsEff(14, impl, parked), alarmEff(15, 1843000)}},
+			link{issueFacts(44000, Workflow), func(s *State) {
+				s.Issues[0].Status, s.Issues[0].Epoch = Workflow, 3
+				agentIn(s, impl).Told = paused
+			}, []Effect{factsEff(16, impl, paused)}},
+			link{NewPauseSet(45000, false), func(s *State) {
+				s.Paused = false
 				s.Waits[0].Episode, s.LastEpisode = 2, 2
 				agentIn(s, impl).Told = back
-			}, []Effect{openEff(15, subjectW1, 2, arch, 101000), factsEff(16, impl, back)}},
-			link{NewWorkPoint(101000, KindWait, subjectW1, 2), func(s *State) { s.Waits[0].Due = true }, nil},
+			}, []Effect{openEff(17, subjectW1, 2, arch, 101000), factsEff(18, impl, back)}},
+			link{NewWorkPoint(101000, KindWait, subjectW1, 2), func(s *State) {
+				s.Waits = nil
+				agentIn(s, impl).Told = notRecipient
+			}, []Effect{wakeEff(19, "wait:"+subjectW1+":2", impl, "r1", "w1"), closeEff(20, subjectW1, 2, "woken"), factsEff(21, impl, notRecipient)}},
+		),
+		seq("a pause then a backlog withdraw a wait once, the resume while in backlog opens nothing, and the return to the workflow opens it again with the same Until",
+			"a wait opens again while the backlog that withdrew it still holds",
+			l, checkOnly,
+			declared(),
+			link{NewPauseSet(42000, true), func(s *State) {
+				s.Paused = true
+				s.Waits[0].Episode = 0
+				agentIn(s, impl).Told = paused
+			}, []Effect{mootEff(12, subjectW1, 1, core.ProjectPause), factsEff(13, impl, paused)}},
+			link{issueFacts(43000, Backlog), func(s *State) {
+				i := &s.Issues[0]
+				i.Status, i.Admission, i.Epoch = Backlog, 0, 2
+				i.Op = Op{Kind: OpPark, Phase: PhaseDraining, Epoch: 2, Admission: 5, DrainBy: 1843000}
+				agentIn(s, impl).Told = parked
+			}, []Effect{factsEff(14, impl, parked), alarmEff(15, 1843000)}},
+			link{NewPauseSet(44000, false), func(s *State) { s.Paused = false }, nil},
+			link{issueFacts(45000, Workflow), func(s *State) {
+				s.Issues[0].Status, s.Issues[0].Epoch = Workflow, 3
+				s.Waits[0].Episode, s.LastEpisode = 2, 2
+				agentIn(s, impl).Told = back
+			}, []Effect{openEff(16, subjectW1, 2, arch, 101000), factsEff(17, impl, back)}},
+			link{NewWorkPoint(101000, KindWait, subjectW1, 2), func(s *State) {
+				s.Waits = nil
+				agentIn(s, impl).Told = notRecipient
+			}, []Effect{wakeEff(18, "wait:"+subjectW1+":2", impl, "r1", "w1"), closeEff(19, subjectW1, 2, "woken"), factsEff(20, impl, notRecipient)}},
 		),
 	}
 }
@@ -227,14 +286,14 @@ func workPointSequences() []sequence {
 	stoppedWaiting := implFacts(1, func(f *Facts) {
 		f.Ready, f.Sendable, f.Waiting, f.Recipient, f.Blocked = true, true, true, false, BlockedTaskStopped
 	})
-	// checking is the ready, busy implementer wanted for a check as well as its step, so a closed issue
-	// still wants it.
+	// checking is the ready, busy implementer wanted for a check as well as its step, so it is wanted
+	// in the workflow before its issue is admitted again.
 	checking := with(readyImpl(Work{Busy: true}), func(s *State) {
 		s.Agents[0].Wants = []Want{{Reason: ReasonCheck, Ref: "c"}, {Reason: ReasonStep, Ref: "a"}}
 	})
 	parked := implFacts(1, func(f *Facts) { f.Ready, f.Recipient, f.Blocked, f.Waiting = true, false, BlockedBacklog, true })
-	closedReady := implFacts(1, func(f *Facts) { f.Ready, f.Recipient = true, false })
-	closedWaiting := implFacts(1, func(f *Facts) { f.Ready, f.Recipient, f.Waiting = true, false, true })
+	unadmitted := implFacts(1, func(f *Facts) { f.Ready, f.Recipient = true, false })
+	unadmittedWaiting := implFacts(1, func(f *Facts) { f.Ready, f.Recipient, f.Waiting = true, false, true })
 	return []sequence{
 		seq("a wait's work point for a wanted agent wakes it and closes the wait as woken",
 			"the work point removes the wait and emits no wake",
@@ -312,8 +371,8 @@ func workPointSequences() []sequence {
 				agentIn(s, impl).Told = readyFacts(1)
 			}, []Effect{wakeEff(17, "wait:"+subjectW1+":2", impl, "r1", "w1"), closeEff(18, subjectW1, 2, "woken"), factsEff(19, impl, readyFacts(1))}},
 		),
-		seq("a backlog after a wait's time, then a close, twice: each close opens the wait again and wakes it, each wake naming the episode it closes",
-			"a close opens no wait a backlog withdrew, so the wait is woken with no obligation open",
+		seq("a backlog after a wait's time, then the return to the workflow, twice: each return opens the wait again and wakes it, each wake naming the episode it closes",
+			"the return to the workflow opens no wait a backlog withdrew, so the wait is never woken",
 			l, checking,
 			link{declare(41000, "w1", 45000), func(s *State) {
 				s.Waits = []Wait{{ID: "w1", Agent: impl, Run: "r1", Until: 45000, Episode: 1}}
@@ -327,31 +386,31 @@ func workPointSequences() []sequence {
 				s.Waits[0].Episode, s.Waits[0].Due = 0, true
 				agentIn(s, impl).Told = parked
 			}, []Effect{mootEff(12, subjectW1, 1, core.Backlog), factsEff(13, impl, parked), alarmEff(14, 1850000)}},
-			link{issueFacts(51000, Closed), func(s *State) {
-				s.Issues[0].Status = Closed
+			link{issueFacts(51000, Workflow), func(s *State) {
+				s.Issues[0].Status, s.Issues[0].Epoch = Workflow, 3
 				s.Waits, s.LastEpisode = nil, 2
-				agentIn(s, impl).Told = closedReady
+				agentIn(s, impl).Told = unadmitted
 			}, []Effect{
 				openEff(15, subjectW1, 2, arch, 45000), wakeEff(16, "wait:"+subjectW1+":2", impl, "r1", "w1"),
-				closeEff(17, subjectW1, 2, "woken"), factsEff(18, impl, closedReady),
+				closeEff(17, subjectW1, 2, "woken"), factsEff(18, impl, unadmitted),
 			}},
 			link{declare(52000, "w1", 56000), func(s *State) {
 				s.Waits = []Wait{{ID: "w1", Agent: impl, Run: "r1", Until: 56000, Episode: 3}}
 				s.LastEpisode = 3
-				agentIn(s, impl).Told = closedWaiting
-			}, []Effect{openEff(19, subjectW1, 3, arch, 56000), factsEff(20, impl, closedWaiting)}},
+				agentIn(s, impl).Told = unadmittedWaiting
+			}, []Effect{openEff(19, subjectW1, 3, arch, 56000), factsEff(20, impl, unadmittedWaiting)}},
 			link{issueFacts(60000, Backlog), func(s *State) {
-				s.Issues[0].Status, s.Issues[0].Epoch = Backlog, 3
+				s.Issues[0].Status, s.Issues[0].Epoch = Backlog, 4
 				s.Waits[0].Episode, s.Waits[0].Due = 0, true
 				agentIn(s, impl).Told = parked
 			}, []Effect{mootEff(21, subjectW1, 3, core.Backlog), factsEff(22, impl, parked)}},
-			link{issueFacts(61000, Closed), func(s *State) {
-				s.Issues[0].Status = Closed
+			link{issueFacts(61000, Workflow), func(s *State) {
+				s.Issues[0].Status, s.Issues[0].Epoch = Workflow, 5
 				s.Waits, s.LastEpisode = nil, 4
-				agentIn(s, impl).Told = closedReady
+				agentIn(s, impl).Told = unadmitted
 			}, []Effect{
 				openEff(23, subjectW1, 4, arch, 56000), wakeEff(24, "wait:"+subjectW1+":4", impl, "r1", "w1"),
-				closeEff(25, subjectW1, 4, "woken"), factsEff(26, impl, closedReady),
+				closeEff(25, subjectW1, 4, "woken"), factsEff(26, impl, unadmitted),
 			}},
 		),
 	}

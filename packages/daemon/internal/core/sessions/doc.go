@@ -84,9 +84,10 @@
 // replacement before that becomes the park; a park that a new admission set Back on goes on, giving
 // back the allocation that admission replaced. That move also withdraws the open waits of the
 // issue's agents (moot by Backlog), and a pause withdraws every agent's (moot by ProjectPause); each
-// is kept, due once its Until has passed. Every move of the issue out of backlog (to workflow or to
-// closed), and the resume, opens each kept wait again with its own Until, unless the other cause
-// still holds.
+// is kept, due once its Until has passed. The issue's return from backlog to the workflow, and the
+// resume, open each kept wait again as its next episode with its own Until, unless the other cause
+// still holds. A move from backlog to closed drops the kept waits of the issue's agents and emits
+// nothing: a closed issue has no run left to owe them.
 //
 // # Effects
 //
