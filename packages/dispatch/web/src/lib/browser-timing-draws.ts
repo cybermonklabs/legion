@@ -7,6 +7,19 @@ import {
   type RenderTiming,
 } from "./timing-contract";
 
+export interface InboxOpenDiagnostic {
+  readonly at: number;
+  readonly event: string;
+  readonly [field: string]: unknown;
+}
+
+declare global {
+  interface Window {
+    __INBOX_OPEN_DIAG?: InboxOpenDiagnostic[];
+    __INBOX_OPEN_DIAG_ARM_DELAY_MS?: number;
+  }
+}
+
 export interface ElementPaint extends PerformanceEntry {
   readonly element: Element | null;
   readonly identifier: string;

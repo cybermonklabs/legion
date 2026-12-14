@@ -637,6 +637,8 @@ function answeredFields(
 }
 
 /** A reused node's paint before this commit belongs to the previous selection or readiness stage. */
+let armingLate = false;
+
 export function drawInboxOpenResult(
   press: NamedInboxPress,
   selector: string,
@@ -644,6 +646,25 @@ export function drawInboxOpenResult(
   matchesResponse: boolean,
   selectionId: string
 ): (() => void) | undefined {
+  const diagnostics = window.__INBOX_OPEN_DIAG;
+  const delay =
+    diagnostics === undefined || armingLate ? undefined : window.__INBOX_OPEN_DIAG_ARM_DELAY_MS;
+  if (delay !== undefined) {
+    diagnostics?.push({ at: performance.now(), delay, event: "arm-delayed", selectionId });
+    let cancel: (() => void) | undefined;
+    const timer = setTimeout(() => {
+      armingLate = true;
+      try {
+        cancel = drawInboxOpenResult(press, selector, isCurrent, matchesResponse, selectionId);
+      } finally {
+        armingLate = false;
+      }
+    }, delay);
+    return () => {
+      clearTimeout(timer);
+      cancel?.();
+    };
+  }
   const root = document.getElementById("main-content");
   if (root === null || press.marked || !recent(press) || !isCurrent()) return;
   const request = matchesResponse ? press.request : undefined;
@@ -652,6 +673,14 @@ export function drawInboxOpenResult(
   const current = () =>
     !press.marked && stillHere(press.visit) && isCurrent() && (estimated || pressInTime(press));
   const committedAt = performance.now();
+  diagnostics?.push({
+    at: committedAt,
+    committedAt,
+    event: "watch-armed",
+    late: armingLate,
+    selectionId,
+    started: press.started,
+  });
   makeRoomForNamedDraw();
   const cancel = draws.waitForDraw(
     current,

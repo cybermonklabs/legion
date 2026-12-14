@@ -1,0 +1,597 @@
+/** @stack real its claim is which existing check of the built web app leaves a cached keyboard
+ *  reopen of an Inbox thread without its native Element Timing mark, as the page's own
+ *  `dispatch.inbox.open` mark and Chromium's own entries show it, which only a two-process stack
+ *  serves */
+/*
+ * A diagnostic, not a row of the browser lane: it runs only where `INBOX_OPEN_FORCED=on`, in
+ * two-process mode, against a built web app. Each row seeds alice's Inbox with two unanchored
+ * document comment threads (a root and one reply each) and one long issue comment thread, and,
+ * at 1024 x 768, `FORCED_ITERATIONS` times in a fresh context: opens thread A with a click, goes
+ * back to the list, opens thread B with a click, and returns to A with `j`, A's read cached. One
+ * forced sequence acts on that last open alone. The page's first script sets
+ * `window.__INBOX_OPEN_DIAG`, so the app records why it rejected each of A's entries, why its
+ * content was not complete, each renewal it dropped or could not target, and when its watch armed
+ * and ended. Each row writes `<sequence>.json` under its output directory and prints one summary
+ * line. Only the `none` control's outcome is asserted: native marks on every iteration.
+ */
+
+import { writeFileSync } from "node:fs";
+import type { DatadogRum } from "@datadog/browser-rum-slim";
+import type { Page } from "@playwright/test";
+
+import type { InboxOpenDiagnostic } from "../web/src/lib/browser-timing-draws";
+import { inboxOpenElementTiming, PRESS_LIMIT_MS } from "../web/src/lib/timing-contract";
+import { setLiveSessions } from "./agents";
+import {
+  createArtifactComment,
+  createComment,
+  createIssue,
+  createProject,
+  createProjectDocument,
+  listMyReplies,
+} from "./api";
+import { LAYOUTS } from "./inbox-open-press-record";
+import { readerMarks, restoreReaderMarks } from "./inbox-open-press-seed";
+import { asSession, replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
+import { tenAtATime } from "./scale-seed";
+import { expect, test } from "./test";
+import { signIn } from "./users";
+
+const enabled = process.env.INBOX_OPEN_FORCED === "on";
+const iterations = Number(process.env.FORCED_ITERATIONS || "10");
+if (!Number.isInteger(iterations) || iterations < 1) {
+  throw new Error(`FORCED_ITERATIONS ${iterations} is not a whole number of iterations`);
+}
+
+const SEQUENCES = [
+  "none",
+  "selection-over-result",
+  "focus-in-body",
+  "scroll-clipped-at-delivery",
+  "detached-at-renewal",
+  "watcher-armed-late",
+  "replace-after-paint",
+] as const;
+type Sequence = (typeof SEQUENCES)[number];
+
+const PROJECT = "FORCED";
+const ARM_DELAY_MS = 200;
+/** How long the page must have sent no read before a press. */
+const QUIET_MS = 1_500;
+/** How long past the press limit the driver waits for the page's own mark. */
+const MARK_GRACE_MS = 3_000;
+/** How long the driver keeps reading entries after a mark that was not an element's paint. */
+const AFTER_ESTIMATE_MS = 3_000;
+
+/** One Element Timing entry as a passive observer saw it, with the diagnostic count at arrival. */
+interface SeenEntry {
+  readonly arrival: number;
+  readonly connected: boolean | null;
+  readonly diagnostics: number;
+  readonly identifier: string;
+  readonly paintTime: number | null;
+  readonly presentationTime: number | null;
+  readonly renderTime: number;
+}
+
+interface SeenMark {
+  readonly at: number;
+  readonly context: Record<string, unknown>;
+  readonly diagnostics: number;
+  readonly item: string | null;
+}
+
+/** What the page's first script keeps (`instrument`). */
+interface ForcedState {
+  armed: boolean;
+  /** Whether the forced sequence acted on the reopen. */
+  fired: boolean;
+  seen: boolean;
+  /** The reopened thread's result, the prefix of its Element Timing identifiers, and words of
+   *  its root's body. */
+  target: string | null;
+  prefix: string;
+  marker: string;
+  /** The reopened thread's tagged targets already on the page when the reopen was armed. */
+  staleTags: WeakSet<Element>;
+  lastRequest: number;
+  readonly entries: SeenEntry[];
+  readonly inputs: { at: number; type: string; key: string | null }[];
+  readonly marks: SeenMark[];
+}
+
+declare global {
+  interface Window {
+    __inboxForced: ForcedState;
+    DD_RUM?: DatadogRum;
+  }
+}
+
+/** The page's first script: the diagnostic array, the marks, the inputs, the entries a passive
+ *  observer sees, and the one forced sequence of this row. */
+function instrument(sequence: Sequence): void {
+  const diagnostics: InboxOpenDiagnostic[] = [];
+  window.__INBOX_OPEN_DIAG = diagnostics;
+  const textBlocks = "p, li, pre, h1, h2, h3, h4, h5, h6, td, th";
+  const state: ForcedState = {
+    armed: false,
+    entries: [],
+    fired: false,
+    inputs: [],
+    lastRequest: performance.now(),
+    marks: [],
+    marker: "",
+    prefix: "",
+    seen: false,
+    staleTags: new WeakSet(),
+    target: null,
+  };
+  window.__inboxForced = state;
+  const note = (phase: string, values: Record<string, unknown> = {}) => {
+    diagnostics.push({ at: performance.now(), event: `force:${phase}`, ...values });
+  };
+  const delivered = (identifier: string | null) =>
+    state.entries.some((entry) => entry.identifier === identifier);
+
+  for (const type of ["pointerdown", "keydown"]) {
+    addEventListener(
+      type,
+      (event) => {
+        if (!event.isTrusted) return;
+        state.inputs.push({
+          at: event.timeStamp,
+          key: event instanceof KeyboardEvent ? event.key : null,
+          type,
+        });
+      },
+      { capture: true }
+    );
+  }
+  new PerformanceObserver((list) => {
+    if (list.getEntries().some((entry) => entry.name.includes("/api/"))) {
+      state.lastRequest = performance.now();
+    }
+  }).observe({ buffered: true, type: "resource" });
+  new PerformanceObserver((list) => {
+    const arrival = performance.now();
+    for (const entry of list.getEntries() as (PerformanceEntry & {
+      element: Element | null;
+      identifier: string;
+      paintTime?: number;
+      presentationTime?: number | null;
+      renderTime: number;
+    })[]) {
+      state.entries.push({
+        arrival,
+        connected: entry.element === null ? null : entry.element.isConnected,
+        diagnostics: diagnostics.length,
+        identifier: entry.identifier,
+        paintTime: entry.paintTime ?? null,
+        presentationTime: entry.presentationTime ?? null,
+        renderTime: entry.renderTime,
+      });
+    }
+  }).observe({ buffered: true, type: "element" });
+
+  // The RUM SDK sets `window.DD_RUM` once it loads; its `addAction` is the call every mark of the
+  // page makes (`rumMark`, `lib/rum.ts`), as the press driver reads it.
+  let api: Window["DD_RUM"];
+  Object.defineProperty(window, "DD_RUM", {
+    configurable: true,
+    get: () => api,
+    set: (value: NonNullable<Window["DD_RUM"]>) => {
+      const addAction = value.addAction.bind(value);
+      value.addAction = (name, context) => {
+        if (name === "dispatch.inbox.open") {
+          const copied: Record<string, unknown> = JSON.parse(JSON.stringify(context ?? {}));
+          state.marks.push({
+            at: performance.now(),
+            context: copied,
+            diagnostics: diagnostics.length,
+            item: new URL(location.href).searchParams.get("item"),
+          });
+          // An entry that Chromium holds until the page draws again arrives after this frame.
+          if (state.armed && copied.render_source !== "element") {
+            const frame = document.createElement("div");
+            frame.style.cssText =
+              "position:fixed;left:0;top:0;width:2px;height:2px;background:#000;z-index:2147483647";
+            document.body.append(frame);
+            note("frame-outside-result");
+          }
+        }
+        addAction(name, context);
+      };
+      api = value;
+    },
+  });
+
+  const beforeRenewal =
+    sequence === "selection-over-result" ||
+    sequence === "focus-in-body" ||
+    sequence === "detached-at-renewal";
+  const afterRenewal =
+    sequence === "scroll-clipped-at-delivery" || sequence === "replace-after-paint";
+  // A mutation callback runs in the microtask that the commit's first DOM change queued, before
+  // the renewal's microtask, which the commit's layout effects queue later.
+  new MutationObserver(() => {
+    if (!state.armed || state.fired || state.target === null || !(beforeRenewal || afterRenewal)) {
+      return;
+    }
+    // The root's own words, not a body element's identity, pick the reopened thread's body: the
+    // pane can reuse an element of the thread shown before, and keep one of the first open.
+    const body = [...document.querySelectorAll(state.target)]
+      .flatMap((result) => [...result.querySelectorAll<HTMLElement>("[data-inbox-open-body]")])
+      .find(
+        (candidate) =>
+          candidate.textContent?.includes(state.marker) === true &&
+          ![...candidate.querySelectorAll(`[elementtiming^="${state.prefix}"]`)].some((tag) =>
+            state.staleTags.has(tag)
+          )
+      );
+    if (body === undefined) return;
+    const complete =
+      body.closest("[data-markdown-pending]") === null &&
+      body.querySelector("[data-markdown-pending]") === null &&
+      body.querySelector(textBlocks) !== null;
+    const tagged = body.querySelector<HTMLElement>(`[elementtiming^="${state.prefix}"]`);
+    if (!state.seen) {
+      state.seen = true;
+      note("first-seen", { complete, renewed: tagged !== null });
+    }
+    if (beforeRenewal ? !complete || tagged !== null : tagged === null) return;
+    state.fired = true;
+    if (sequence === "selection-over-result") {
+      getSelection()?.selectAllChildren(document.body);
+      note("selected", { collapsed: getSelection()?.isCollapsed ?? null });
+    } else if (sequence === "focus-in-body") {
+      const block = body.querySelector<HTMLElement>(textBlocks);
+      if (block === null) return;
+      block.tabIndex = -1;
+      block.focus({ preventScroll: true });
+      note("focused", { focused: document.activeElement === block, tag: block.tagName });
+    } else if (sequence === "detached-at-renewal") {
+      const place = document.createComment("forced detach");
+      body.replaceWith(place);
+      note("detached", { connected: body.isConnected });
+      setTimeout(() => {
+        place.replaceWith(body);
+        note("reattached", { connected: body.isConnected });
+      }, 0);
+    } else {
+      // The frame after the renewal paints the target first; a task its callback posts runs
+      // after that paint and before Chromium reports it.
+      requestAnimationFrame(() => {
+        setTimeout(() => {
+          const target = body.querySelector<HTMLElement>(`[elementtiming^="${state.prefix}"]`);
+          if (target === null) {
+            note("no-target");
+            return;
+          }
+          const identifier = target.getAttribute("elementtiming");
+          if (sequence === "replace-after-paint") {
+            const fresh = target.cloneNode(false) as HTMLElement;
+            fresh.append(...target.childNodes);
+            target.replaceWith(fresh);
+            note("replaced", { delivered: delivered(identifier), identifier });
+            return;
+          }
+          const scroller = body.closest<HTMLElement>("[data-inbox-pane-scroller]");
+          if (scroller === null) {
+            note("no-scroller");
+            return;
+          }
+          const before = scroller.scrollTop;
+          scroller.style.paddingBottom = "200vh";
+          scroller.scrollTop = scroller.scrollHeight;
+          note("clipped", {
+            before,
+            delivered: delivered(identifier),
+            identifier,
+            scrollTop: scroller.scrollTop,
+          });
+          setTimeout(() => {
+            scroller.style.paddingBottom = "";
+            scroller.scrollTop = before;
+            note("unclipped", { delivered: delivered(identifier), scrollTop: scroller.scrollTop });
+          }, 300);
+        }, 0);
+      });
+    }
+  }).observe(document, {
+    attributeFilter: ["data-markdown-pending"],
+    attributes: true,
+    childList: true,
+    subtree: true,
+  });
+}
+
+interface ForcedSeed {
+  readonly document: string;
+  readonly long: string;
+  /** Each unanchored thread's root, with the first sentence of the root's body. */
+  readonly threads: readonly { readonly id: string; readonly opening: string }[];
+}
+
+/** Alice's Inbox: a long issue comment thread, then two unanchored comment threads on a project
+ *  document, each her root and the session's reply. */
+async function seedInbox(): Promise<ForcedSeed> {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: PROJECT, name: "Forced cached reopen" });
+  const issue = await createIssue({ project: PROJECT, title: "A long comment thread" });
+  const long = await seedCommentThread(issue.key, "The long thread's root.", "Long reply 1.");
+  await tenAtATime(83, (index) =>
+    createComment(
+      issue.key,
+      {
+        body: `Long reply ${index + 2}. ${"A paragraph the long thread holds below the fold. ".repeat(12)}`,
+        reply_to: long,
+      },
+      asSession()
+    )
+  );
+  const document = await createProjectDocument(PROJECT, {
+    content: [
+      "# Reopen runbook",
+      "",
+      "## Steps",
+      "",
+      "The threads on this document have no anchor.",
+    ].join("\n"),
+    name: "forced-reopen.md",
+  });
+  const threads: { id: string; opening: string }[] = [];
+  for (const number of [1, 2]) {
+    const opening = `Runbook note ${number} opens with one sentence.`;
+    const root = await createArtifactComment(document.artifact.id, {
+      body: [
+        opening,
+        "",
+        "A cached body keeps its completed Markdown, so a reopen draws it at once. ".repeat(8),
+        "",
+        "- The root keeps its words.",
+        "- The reply keeps its own.",
+        "",
+        "The note closes with one sentence.",
+      ].join("\n"),
+    });
+    await createArtifactComment(
+      document.artifact.id,
+      { body: `Runbook note reply ${number}.`, reply_to: root.id },
+      asSession()
+    );
+    threads.push({ id: root.id, opening });
+  }
+  await expect
+    .poll(
+      async () => {
+        const rows = (await listMyReplies({ kind: ["reply"], state: "inbox" })).rows ?? [];
+        return [...threads.map(({ id }) => id), long].every((id) =>
+          rows.some((row) => row.thread_id === id)
+        );
+      },
+      { message: "alice's Inbox lists the three threads", timeout: 60_000 }
+    )
+    .toBe(true);
+  return { document: document.artifact.id, long, threads };
+}
+
+/** Waits until the page has finished every read for `QUIET_MS`. */
+async function quiet(page: Page): Promise<void> {
+  await page.waitForFunction(
+    (quietMs: number) => performance.now() - window.__inboxForced.lastRequest > quietMs,
+    QUIET_MS,
+    { polling: 250, timeout: 60_000 }
+  );
+}
+
+/** The first mark from `from` on of an open of `item` that started at or after the last input,
+ *  or null once the press limit and its grace have passed without one. */
+async function markOf(page: Page, from: number, item: string): Promise<SeenMark | null> {
+  return page
+    .waitForFunction(
+      ({ from, item }) => {
+        const { inputs, marks } = window.__inboxForced;
+        const last = inputs.at(-1);
+        if (last === undefined) return null;
+        return (
+          marks.slice(from).find((mark) => {
+            const pressToMark = mark.context.press_to_mark_ms;
+            return (
+              mark.item === item &&
+              typeof pressToMark === "number" &&
+              mark.at - pressToMark >= last.at - 2
+            );
+          }) ?? null
+        );
+      },
+      { from, item },
+      { polling: 50, timeout: PRESS_LIMIT_MS + MARK_GRACE_MS }
+    )
+    .then((handle) => handle.jsonValue() as Promise<SeenMark>)
+    .catch((error: unknown) => {
+      if (error instanceof Error && error.name === "TimeoutError") return null;
+      throw error;
+    });
+}
+
+/** How a mark ended: Chromium's paint of an element, an estimate, past the bound, or no mark. */
+function outcomeOf(mark: SeenMark | null): "native" | "estimate" | "overBound" | "noMark" {
+  if (mark === null) return "noMark";
+  if (typeof mark.context.over_bound_ms === "number") return "overBound";
+  return mark.context.render_source === "element" ? "native" : "estimate";
+}
+
+/** The diagnostic reason a record names, or null for a record that names none. */
+function reasonOf(record: InboxOpenDiagnostic): string | null {
+  if (record.event === "renewal")
+    return record.answer === "element" ? null : `renewal:${record.answer}`;
+  return typeof record.reason === "string" ? `${record.event}:${record.reason}` : null;
+}
+
+for (const sequence of SEQUENCES) {
+  // SLOW(>=2s): each iteration loads a fresh context, opens three threads and, after an estimate, reads entries for three more seconds.
+  test(`a cached keyboard reopen of an unanchored document comment thread under ${sequence}`, async ({
+    browser,
+  }, testInfo) => {
+    test.skip(!enabled, "only a command that sets INBOX_OPEN_FORCED=on runs this");
+    test.setTimeout(120_000 + iterations * (3 * (PRESS_LIMIT_MS + MARK_GRACE_MS) + 40_000));
+    const seed = await seedInbox();
+    const marks = await readerMarks();
+    const records: Record<string, unknown>[] = [];
+    const problems: string[] = [];
+    const outcomes = { estimate: 0, native: 0, noMark: 0, overBound: 0 };
+    const reasons: Record<string, number> = {};
+    try {
+      for (let iteration = 1; iteration <= iterations; iteration += 1) {
+        await restoreReaderMarks(marks);
+        const context = await browser.newContext({ viewport: LAYOUTS.intermediate });
+        try {
+          await signIn(context, "alice");
+          await context.addInitScript(instrument, sequence);
+          const page = await context.newPage();
+          await page.goto("/?assignee=everyone");
+          await page.locator("[data-inbox-row]").first().waitFor({ timeout: 60_000 });
+          await page.waitForFunction(() => window.DD_RUM !== undefined, undefined, {
+            timeout: 30_000,
+          });
+          await quiet(page);
+          const order = await page
+            .locator("[data-inbox-row]")
+            .evaluateAll((listed) => listed.map((row) => row.getAttribute("data-inbox-row") ?? ""));
+          // `j` from B's reading view opens the row below B.
+          const [b, a] = seed.threads
+            .map((thread) => ({ ...thread, at: order.indexOf(replyRowId(thread.id)) }))
+            .sort((first, second) => first.at - second.at);
+          if (a === undefined || b === undefined || b.at === -1 || a.at !== b.at + 1) {
+            throw new Error(`j from B must reach A, and the list holds ${order.join(", ")}`);
+          }
+          const rowA = replyRowId(a.id);
+          const rowB = replyRowId(b.id);
+          const drawnA = `#inbox-pane [data-inbox-thread="${a.id}"]`;
+          const drawnB = `#inbox-pane [data-inbox-thread="${b.id}"]`;
+
+          await page.locator(`[data-inbox-row="${rowA}"]`).locator("time").first().click();
+          await page.locator(drawnA).waitFor({ timeout: 60_000 });
+          const firstOpen = await markOf(page, 0, rowA);
+          await page.keyboard.press("Escape");
+          await page.waitForFunction(
+            () => new URL(location.href).searchParams.get("item") === null
+          );
+          await quiet(page);
+          const beforeB = await page.evaluate(() => window.__inboxForced.marks.length);
+          await page.locator(`[data-inbox-row="${rowB}"]`).locator("time").first().click();
+          await page.locator(drawnB).waitFor({ timeout: 60_000 });
+          const openB = await markOf(page, beforeB, rowB);
+          await quiet(page);
+
+          const start = await page.evaluate(
+            ({ armDelayMs, marker, prefix, sequence, target }) => {
+              const state = window.__inboxForced;
+              state.target = target;
+              state.prefix = prefix;
+              state.marker = marker;
+              state.staleTags = new WeakSet(
+                document.querySelectorAll(`[elementtiming^="${prefix}"]`)
+              );
+              state.seen = false;
+              state.fired = sequence === "watcher-armed-late";
+              if (state.fired) window.__INBOX_OPEN_DIAG_ARM_DELAY_MS = armDelayMs;
+              state.armed = true;
+              return {
+                at: performance.now(),
+                diagnostics: window.__INBOX_OPEN_DIAG?.length ?? 0,
+                entries: state.entries.length,
+                inputs: state.inputs.length,
+                marks: state.marks.length,
+              };
+            },
+            {
+              armDelayMs: ARM_DELAY_MS,
+              marker: a.opening,
+              prefix: inboxOpenElementTiming(a.id, ""),
+              sequence,
+              target: drawnA,
+            }
+          );
+          await page.keyboard.press("j");
+          const mark = await markOf(page, start.marks, rowA);
+          const outcome = outcomeOf(mark);
+          if (outcome === "estimate" || outcome === "overBound") {
+            await page.waitForTimeout(AFTER_ESTIMATE_MS);
+          }
+          const seen = await page.evaluate((from) => {
+            const state = window.__inboxForced;
+            return {
+              diagnostics: window.__INBOX_OPEN_DIAG?.slice(from.diagnostics) ?? [],
+              entries: state.entries.slice(from.entries),
+              fired: state.fired,
+              inputs: state.inputs.slice(from.inputs),
+              item: new URL(location.href).searchParams.get("item"),
+              marks: state.marks.slice(from.marks),
+              now: performance.now(),
+            };
+          }, start);
+          records.push({
+            a: rowA,
+            b: rowB,
+            firstOpen,
+            iteration,
+            mark,
+            openB,
+            outcome,
+            start,
+            ...seen,
+          });
+          outcomes[outcome] += 1;
+          for (const record of seen.diagnostics) {
+            const reason = reasonOf(record);
+            if (reason !== null) reasons[reason] = (reasons[reason] ?? 0) + 1;
+          }
+          if (seen.item !== rowA) problems.push(`iteration ${iteration} landed on ${seen.item}`);
+          if (seen.inputs.at(-1)?.key !== "j") {
+            problems.push(`iteration ${iteration}'s last input was not j`);
+          }
+          if (sequence !== "none" && !seen.fired) {
+            problems.push(`iteration ${iteration} did not apply ${sequence}`);
+          }
+          if (
+            !seen.diagnostics.some(
+              ({ event }) => event === "watch-armed" || event === "arm-skipped"
+            )
+          ) {
+            problems.push(`iteration ${iteration} recorded no arming: the build lacks the hooks`);
+          }
+          if (sequence === "none" && outcome !== "native") {
+            problems.push(`control iteration ${iteration} ended ${outcome}`);
+          }
+        } finally {
+          await context.close();
+        }
+      }
+    } finally {
+      const summary = { ...outcomes, problems, reasons };
+      const path = testInfo.outputPath(`${sequence}.json`);
+      writeFileSync(
+        path,
+        JSON.stringify(
+          {
+            chromium: browser.version(),
+            iterations,
+            records,
+            seed,
+            sequence,
+            summary,
+            viewport: LAYOUTS.intermediate,
+          },
+          null,
+          1
+        )
+      );
+      await testInfo.attach(sequence, { contentType: "application/json", path });
+      console.log(
+        `inbox-open-forced ${sequence}: native ${outcomes.native}, estimate ${outcomes.estimate}, over bound ${outcomes.overBound}, no mark ${outcomes.noMark}, reasons ${JSON.stringify(reasons)}`
+      );
+    }
+    expect(problems, `${sequence}: harness sanity and the none control`).toEqual([]);
+  });
+}
