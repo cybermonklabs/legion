@@ -182,7 +182,9 @@ function dragHeader(dragged: string, onto: string): void {
   if (handle === null) throw new Error(`the ${dragged} header draws no sort button`);
   fireEvent.dragStart(handle);
   fireEvent.dragOver(header(onto));
+  // user-event has no form for the HTML drop used to compare a header drag with a Move press.
   fireEvent.drop(header(onto));
+  // user-event has no form for the HTML dragend that finishes the comparison header drag.
   fireEvent.dragEnd(handle);
 }
 
@@ -193,6 +195,7 @@ function dragEdge(id: string, by: number): void {
   if (edge === null) throw new Error(`the ${id} header draws no edge`);
   fireEvent.mouseDown(edge, { clientX: 500 });
   fireEvent.mouseMove(document, { clientX: 500 + by });
+  // user-event has no form for the mouse release that ends the comparison column-resize drag.
   fireEvent.mouseUp(document, { clientX: 500 + by });
 }
 

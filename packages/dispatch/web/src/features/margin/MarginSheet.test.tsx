@@ -1,6 +1,6 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: D5 rows (a) and (b) test fireEvent.click (which moves no focus, matching Safari's pointer click) on the margin sheet handle.
+// biome-ignore lint/style/noRestrictedImports: Safari-style handle clicks must move no focus to test the handle's own focus; Comment's opening action runs with its focus already set.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef, useState } from "react";
@@ -707,11 +707,13 @@ test("D5 (a): fireEvent.click on the handle opens and closes the sheet, leaving 
     expect(document.activeElement).toBe(outside);
 
     const openHandle = screen.getByRole("button", { name: "Open review panel (1 open ask)" });
+    // This Safari-style click moves no focus, so the handle must focus itself while opening the sheet.
     fireEvent.click(openHandle);
     expect(screen.getByTestId("margin-sheet")).toHaveAttribute("data-expanded", "true");
     const closeHandle = screen.getByRole("button", { name: "Close review panel (1 open ask)" });
     expect(document.activeElement).toBe(closeHandle);
 
+    // This Safari-style click moves no focus, so the handle must keep focus through the sheet's cleanup.
     fireEvent.click(closeHandle);
     expect(screen.getByTestId("margin-sheet")).toHaveAttribute("data-expanded", "false");
     expect(document.activeElement).toBe(
@@ -746,10 +748,12 @@ test("D5 (b): when Comment opens the sheet, fireEvent.click on the handle closes
   try {
     const comment = screen.getByRole("button", { name: "Comment" });
     comment.focus();
+    // Comment is already focused; dispatch only its opening action so the sheet records it as the focus return target.
     fireEvent.click(comment);
     expect(screen.getByTestId("margin-sheet")).toHaveAttribute("data-expanded", "true");
 
     const closeHandle = screen.getByRole("button", { name: "Close review panel (1 open ask)" });
+    // This Safari-style click moves no focus, so the handle must take focus from Comment itself on closing.
     fireEvent.click(closeHandle);
     expect(screen.getByTestId("margin-sheet")).toHaveAttribute("data-expanded", "false");
     expect(document.activeElement).toBe(

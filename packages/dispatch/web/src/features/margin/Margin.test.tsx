@@ -2673,6 +2673,7 @@ test("margin column Narrower and Wider step by 24 px, hold at 280 px and maxMarg
     expect(wider.getAttribute("aria-disabled")).toBeNull();
 
     document.body.focus();
+    // A Safari-style click must move no focus, so the margin's Narrower must focus itself via focusedPress.
     fireEvent.click(narrower);
     expect(screen.getByTestId("desktop-margin-shell").getAttribute("style")).toContain(
       `width: ${384 - MARGIN_WIDTH_STEP}px`
@@ -2680,6 +2681,7 @@ test("margin column Narrower and Wider step by 24 px, hold at 280 px and maxMarg
     expect(document.activeElement).toBe(narrower);
 
     document.body.focus();
+    // A Safari-style click must move no focus, so the margin's Wider must focus itself via focusedPress.
     fireEvent.click(wider);
     expect(screen.getByTestId("desktop-margin-shell").getAttribute("style")).toContain(
       "width: 384px"
@@ -2698,6 +2700,7 @@ test("margin column Narrower and Wider step by 24 px, hold at 280 px and maxMarg
     expect(wider.getAttribute("aria-disabled")).toBeNull();
 
     document.body.focus();
+    // A Safari-style click must move no focus, so the margin's held Narrower must focus itself via focusedPress.
     fireEvent.click(narrower);
     expect(changes).toEqual([]);
     expect(document.activeElement).toBe(narrower);
@@ -2714,6 +2717,7 @@ test("margin column Narrower and Wider step by 24 px, hold at 280 px and maxMarg
     expect(narrower.getAttribute("aria-disabled")).toBeNull();
 
     document.body.focus();
+    // A Safari-style click must move no focus, so the margin's held Wider must focus itself via focusedPress.
     fireEvent.click(wider);
     expect(changes).toEqual([]);
     expect(document.activeElement).toBe(wider);
@@ -2780,6 +2784,7 @@ test("Details drawer Narrower and Wider step by 24 px, hold at 280 px and maxMar
     expect(wider.getAttribute("aria-disabled")).toBeNull();
 
     document.body.focus();
+    // A Safari-style click must move no focus, so Details' Narrower must focus itself via focusedPress.
     fireEvent.click(narrower);
     expect(screen.getByTestId("desktop-margin-shell").getAttribute("style")).toContain(
       `width: ${384 - MARGIN_WIDTH_STEP}px`
@@ -2787,6 +2792,7 @@ test("Details drawer Narrower and Wider step by 24 px, hold at 280 px and maxMar
     expect(document.activeElement).toBe(narrower);
 
     document.body.focus();
+    // A Safari-style click must move no focus, so Details' Wider must focus itself via focusedPress.
     fireEvent.click(wider);
     expect(screen.getByTestId("desktop-margin-shell").getAttribute("style")).toContain(
       "width: 384px"
@@ -2805,6 +2811,7 @@ test("Details drawer Narrower and Wider step by 24 px, hold at 280 px and maxMar
     expect(wider.getAttribute("aria-disabled")).toBeNull();
 
     document.body.focus();
+    // A Safari-style click must move no focus, so Details' held Narrower must focus itself via focusedPress.
     fireEvent.click(narrower);
     expect(changes).toEqual([]);
     expect(document.activeElement).toBe(narrower);
@@ -2821,6 +2828,7 @@ test("Details drawer Narrower and Wider step by 24 px, hold at 280 px and maxMar
     expect(narrower.getAttribute("aria-disabled")).toBeNull();
 
     document.body.focus();
+    // A Safari-style click must move no focus, so Details' held Wider must focus itself via focusedPress.
     fireEvent.click(wider);
     expect(changes).toEqual([]);
     expect(document.activeElement).toBe(wider);

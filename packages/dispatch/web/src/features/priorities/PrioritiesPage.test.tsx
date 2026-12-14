@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   createEvent,
-  // biome-ignore lint/style/noRestrictedImports: the drag of a row onto another below is a drag and a drop, which user-event has no form for
+  // biome-ignore lint/style/noRestrictedImports: HTML drag events user-event has no form for, and Safari-style clicks that move no focus so focusedPress must focus the pressed button itself
   fireEvent,
   render,
   screen,
@@ -2084,7 +2084,9 @@ function dragOnto(from: HTMLElement, place: number, title: string, onto: HTMLEle
     name: `Move #${place} ${title}: drag it, or press the up and down arrows`,
   });
   fireEvent(grip, createEvent.dragStart(grip, { dataTransfer: { setData: () => {} } }));
+  // user-event has no form for the HTML dragover used to compare a row drag with a Move press.
   fireEvent(onto, createEvent.dragOver(onto, { dataTransfer: {} }));
+  // user-event has no form for the HTML drop used to compare a row drag with a Move press.
   fireEvent(onto, createEvent.drop(onto, { dataTransfer: {} }));
 }
 
@@ -2247,12 +2249,14 @@ test("a click that focuses nothing leaves the focus on the pressed Move up or Mo
       (FIFTEEN.priorities ?? []).filter((row) => row.id === id)
     ),
   });
+  // A Safari-style click must move no focus, so Move up's focusedPress must take focus from the body.
   fireEvent.click(stepOf(3, "OSS Verify", "up"));
   await screen.findByRole("row", { name: "#2 OSS Verify" });
   expect(document.activeElement).toBe(stepOf(2, "OSS Verify", "up"));
 
   onBody();
   priorities.mockResolvedValue(FIFTEEN);
+  // A Safari-style click must move no focus, so Move down's focusedPress must take focus from the body.
   fireEvent.click(stepOf(2, "OSS Verify", "down"));
   await screen.findByRole("row", { name: "#3 OSS Verify" });
   expect(document.activeElement).toBe(stepOf(3, "OSS Verify", "down"));
@@ -2260,6 +2264,7 @@ test("a click that focuses nothing leaves the focus on the pressed Move up or Mo
 
   onBody();
   const held = stepOf(1, "Legion works reliably first", "up");
+  // A Safari-style click must move no focus, so the held Move up's focusedPress must take focus from the body.
   fireEvent.click(held);
   expect(document.activeElement).toBe(held);
   expect(patch).toHaveBeenCalledTimes(2);

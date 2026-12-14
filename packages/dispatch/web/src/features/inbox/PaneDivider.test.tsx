@@ -112,6 +112,7 @@ test("Narrower and Wider step the share by two points, persist it, hold at 30% a
   expect(document.activeElement).toBe(narrower);
 
   document.body.focus();
+  // A Safari-style click must move no focus, so Wider's focusedPress must take focus from the body.
   fireEvent.click(wider);
   expect(standsAt()).toBe(60);
   expect(Number(window.localStorage.getItem(STORAGE_KEY))).toBeCloseTo(0.6, 5);
@@ -126,6 +127,7 @@ test("Narrower and Wider step the share by two points, persist it, hold at 30% a
   expect(minNarrower.getAttribute("aria-disabled")).toBe("true");
   expect(minWider.getAttribute("aria-disabled")).toBeNull();
   document.body.focus();
+  // A Safari-style click must move no focus, so held Narrower's focusedPress must take focus from the body.
   fireEvent.click(minNarrower);
   expect(standsAt()).toBe(30);
   expect(window.localStorage.getItem(STORAGE_KEY)).toBe("0.3");
@@ -140,6 +142,7 @@ test("Narrower and Wider step the share by two points, persist it, hold at 30% a
   expect(maxWider.getAttribute("aria-disabled")).toBe("true");
   expect(maxNarrower.getAttribute("aria-disabled")).toBeNull();
   document.body.focus();
+  // A Safari-style click must move no focus, so held Wider's focusedPress must take focus from the body.
   fireEvent.click(maxWider);
   expect(standsAt()).toBe(80);
   expect(window.localStorage.getItem(STORAGE_KEY)).toBe("0.8");

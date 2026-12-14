@@ -23,6 +23,7 @@ test("a live focusedPress button focuses itself without scrolling and calls its 
     document.body.focus();
     expect(document.activeElement).toBe(document.body);
 
+    // A Safari-style click must move no focus, so the live button's focusedPress must focus it itself.
     fireEvent.click(button);
 
     expect(press).toHaveBeenCalledTimes(1);
@@ -50,6 +51,7 @@ test("a held focusedPress button sets aria-disabled, calls no press, and focuses
     expect(document.activeElement).toBe(document.body);
     expect(button).toHaveAttribute("aria-disabled", "true");
 
+    // A Safari-style click must move no focus, so even the held button's focusedPress must focus it itself.
     fireEvent.click(button);
 
     expect(press).not.toHaveBeenCalled();
