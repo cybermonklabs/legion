@@ -79,8 +79,8 @@ func encodedAnswer(t *testing.T, body any) string {
 	return encoded.String()
 }
 
-// keptAnswer is the answer key's row keeps (request_keys.response), which no replay rewrites.
-func keptAnswer(t *testing.T, w *actorSightWorld, key string) string {
+// A replay must not replace the answer originally stored for its request key.
+func requestKeyAnswer(t *testing.T, w *actorSightWorld, key string) string {
 	t.Helper()
 	var kept []byte
 	if err := w.database.Pool.QueryRow(context.Background(), `select response from request_keys where idempotency_key = $1`, key).Scan(&kept); err != nil {
@@ -177,7 +177,7 @@ func TestAKeyedClaimRefusalNamesAHiddenHolderAsItsSessionIDAlone(t *testing.T) {
 		}
 	}
 	for sent, key := range keptWhileSeen {
-		if kept := keptAnswer(t, w, key); kept != whole {
+		if kept := requestKeyAnswer(t, w, key); kept != whole {
 			t.Errorf("the key of %s while every project was public keeps %s, want the refusal it answered: %s", sent, kept, whole)
 		}
 	}
@@ -294,7 +294,7 @@ func TestAReleaseRefusalNamesAHiddenHolderAsItsSessionIDAlone(t *testing.T) {
 		}
 	}
 	for _, key := range keptKeys {
-		if kept := keptAnswer(t, w, key); kept != whole {
+		if kept := requestKeyAnswer(t, w, key); kept != whole {
 			t.Errorf("key %s keeps %s, want the refusal main answered: %s", key, kept, whole)
 		}
 	}
@@ -472,7 +472,7 @@ func TestAContendedClaimRefusalNamesAHiddenHolderByItsIDAlone(t *testing.T) {
 		}
 	}
 	for key, want := range kept {
-		if got := keptAnswer(t, c.actorSightWorld, key); got != want {
+		if got := requestKeyAnswer(t, c.actorSightWorld, key); got != want {
 			t.Errorf("key %s keeps %s, want the refusal it answered: %s", key, got, want)
 		}
 	}
