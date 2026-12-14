@@ -167,7 +167,7 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 			case (task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying) && task.At != before.At && task.Wait == "" &&
 				deferMove(ctx, issue.Key, l, before.At, task.At, task.State):
 			case task.State == workflow.TaskStopped:
-				err = c.store.StopTask(ctx, tx, l.task.ID, task.StoppedReason)
+				err = c.flow.StopStep(ctx, tx, issue, task.ID, task.StoppedReason)
 			case task.State == workflow.TaskHeldForChildren:
 				if err = c.store.MoveTask(ctx, tx, l.task.ID, l.taskPlace(task.At), record.TaskRunning); err == nil {
 					err = c.store.HoldTask(ctx, tx, l.task.ID, record.HoldForChildren)
@@ -181,7 +181,7 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 			switch {
 			case task.State == workflow.TaskAwaitingChildren:
 				awaiting = true
-			case standing == "" && !deferredMove(ctx, task.ID):
+			case standing == "" && !deferredMove(ctx, task.ID) && task.State != workflow.TaskStopped:
 				standing = task.ID
 			}
 		}
