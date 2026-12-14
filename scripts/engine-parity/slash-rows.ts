@@ -3,10 +3,12 @@
 // (their stage-2 dumps) and each browser caller's from the page at the base and at the head
 // (callers/web/browser-callers.ts), whether the two are the same canonical tree, refusal or
 // value, and the class positions the head's native HTML ranges give the text. The inputs are the
-// fixture's public rows, so ids, texts and answers are printed.
+// fixture's public rows, so ids, texts and answers are printed. --own-inputs takes inputs other
+// than the slash inputs (slash-callers.sh --inputs), so it does not require a row of each.
 //
 //   bun slash-rows.ts --root <head tree> --inputs <inputs.jsonl> --server-base <dump>
 //       --server-head <dump> --browser-base <dump> --browser-head <dump> --out <rows.jsonl>
+//       [--own-inputs]
 import { parseArgs } from "node:util";
 import { canonicalTree, stableJSON } from "./canonical.ts";
 import { createParityEngine, type JSONNode } from "./engine.ts";
@@ -23,6 +25,7 @@ const { values } = parseArgs({
     "browser-base": { type: "string" },
     "browser-head": { type: "string" },
     out: { type: "string" },
+    "own-inputs": { type: "boolean", default: false },
   },
 });
 for (const name of [
@@ -66,9 +69,12 @@ const serverBase = index(values["server-base"] as string);
 const serverHead = index(values["server-head"] as string);
 const browserBase = index(values["browser-base"] as string);
 const browserHead = index(values["browser-head"] as string);
-// Every input of the shared slash file at the head and of the reader rows is a row here.
+// Every input of the shared slash file at the head and of the reader rows is a row here, unless
+// the inputs are the caller's own.
 const inputIds = new Set([...records<Input>(values.inputs as string)].map((input) => input.id));
-const missing = slashInputs(values.root as string).filter((input) => !inputIds.has(input.id));
+const missing = values["own-inputs"]
+  ? []
+  : slashInputs(values.root as string).filter((input) => !inputIds.has(input.id));
 if (missing.length > 0) {
   console.error(
     `slash-rows: ${missing.length} slash inputs have no row, the first ${missing[0]?.id}`

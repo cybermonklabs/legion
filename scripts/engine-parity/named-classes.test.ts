@@ -2,15 +2,16 @@
 // cases that must not get it: a built tree the base refuses as past the document bound and the
 // candidate writes within it; a display the base read a block at a time where the candidate draws
 // the whole text literal; a delimiter run beside U+FEFF the candidate reads as a mark and the base
-// as text; and a fence whose info string holds a character reference, code at the candidate and
-// text at the base.
+// as text; a fence whose info string holds a character reference, code at the candidate and text
+// at the base; and a CR line ending the base keeps where the candidate reads its LF form, in each
+// position, with the census of those positions.
 //
 //   bun test --timeout 47000 --preload @legion/test-fixtures/row-deadline scripts/engine-parity/named-classes.test.ts
 import { describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import type { JSONNode } from "./engine.ts";
+import type { JSONMark, JSONNode } from "./engine.ts";
 import { STORE_LIMIT } from "./rendering-limit.ts";
 
 const root = resolve(import.meta.dir, "../..");
@@ -31,18 +32,28 @@ interface Row {
   input: Record<string, unknown>;
   reference: Record<string, unknown>;
   candidate: Record<string, unknown>;
+  /** The base engine's answers (compare.ts --browser), where the rows give them. */
+  browser?: Record<string, unknown>;
 }
 
 /** compare.ts at `stage` over `rows`: each difference's kind and class by `<id> <field>`, and the
  *  lines of the counts-only report of the same dumps. */
 function compare(stage: 1 | 2, name: string, rows: Row[]) {
   const path = (file: string) => join(scratch, `${name}-${file}.jsonl`);
-  for (const side of ["input", "reference", "candidate"] as const) {
+  const withBrowser = rows.every((row) => row.browser);
+  const sides: ("input" | "reference" | "candidate" | "browser")[] = [
+    "input",
+    "reference",
+    "candidate",
+  ];
+  if (withBrowser) sides.push("browser");
+  for (const side of sides) {
     writeFileSync(
       path(side),
       rows.map((row) => `${JSON.stringify({ id: row.id, source, ...row[side] })}\n`).join("")
     );
   }
+  const browser = withBrowser ? ["--browser", path("browser")] : [];
   const run = (options: string[]) => {
     const answer = Bun.spawnSync(
       [
@@ -58,6 +69,7 @@ function compare(stage: 1 | 2, name: string, rows: Row[]) {
         path("reference"),
         "--candidate",
         path("candidate"),
+        ...browser,
         ...options,
       ],
       { stdout: "pipe", stderr: "pipe" }
@@ -382,5 +394,224 @@ describe("a fence whose info string holds a character reference", () => {
     }
     expect(counts).toContain(`${source}\tread:display_latest\tc\t${LABEL}\t2`);
     expect(counts).toContain(`${source}\tfact:fence_info_snippet_hits\tc\t${LABEL}\t2`);
+  });
+});
+
+describe("a CR line ending the base keeps and the candidate reads as its LF form", () => {
+  const doc = (...content: JSONNode[]): JSONNode => ({ type: "doc", content });
+  const paragraph = (...content: JSONNode[]): JSONNode => ({ type: "paragraph", content });
+  const text = (value: string, ...marks: JSONMark[]): JSONNode =>
+    marks.length > 0 ? { type: "text", text: value, marks } : { type: "text", text: value };
+  const code = (value: string): JSONNode => ({
+    type: "code_block",
+    attrs: { language: null },
+    content: [{ type: "text", text: value }],
+  });
+  const html = (value: string): JSONNode => ({ type: "html", attrs: { value } });
+  const image = (alt: string, title: string | null): JSONNode => ({
+    type: "image",
+    attrs: { alt, src: "u", title },
+  });
+  const link = (title: string): JSONMark => ({ type: "link", attrs: { href: "u", title } });
+  const inlineCode: JSONMark = { type: "inlineCode" };
+  const reads = (tree: JSONNode) => ({ reads: { parse: { tree } } });
+  const row = (id: string, md: string, base: JSONNode, head: JSONNode): Row => ({
+    id: `row-${id}`,
+    input: { md },
+    reference: reads(base),
+    candidate: reads(head),
+  });
+  const span = (value: string) => doc(paragraph(text("ses "), text(value, inlineCode), text(" x")));
+  const tag = (value: string) =>
+    doc(paragraph(text("a "), html(value), text("d"), html("</b>"), text(" e")));
+  const fenced = "```\r\nquokka\r\nwombat\r\n```\r\n";
+  const rows: Row[] = [
+    row("code-span", "ses `quokka\r\nwombat` x", span("quokka\r\nwombat"), span("quokka\nwombat")),
+    // CommonMark reads a code span's line ending as a space, which is no LF form of the span.
+    row(
+      "code-span-space",
+      "ses `quokka\r\nwombat` x",
+      span("quokka\r\nwombat"),
+      span("quokka wombat")
+    ),
+    // main's stray CR after the block's last line goes too.
+    row("fenced-code", fenced, doc(code("quokka\r\nwombat\r")), doc(code("quokka\nwombat"))),
+    row(
+      "lone-cr-code",
+      "    quokka\r    wombat\r",
+      doc(code("quokka\rwombat")),
+      doc(code("quokka\nwombat"))
+    ),
+    // The head before the fix drops the stray CR and keeps the other.
+    row("code-kept", fenced, doc(code("quokka\r\nwombat\r")), doc(code("quokka\r\nwombat"))),
+    // The code block's CR beside a strong mark the candidate loses, a difference of its own: no
+    // field of the class, but a text of the census.
+    row(
+      "code-and-strong",
+      "```\r\nquokka\r\n```\r\n\r\n**zebra**\r\n",
+      doc(code("quokka\r"), paragraph(text("zebra", { type: "strong" }))),
+      doc(code("quokka"), paragraph(text("zebra")))
+    ),
+    row("inline-html", "a <b\r\nquokka>d</b> e", tag("<b\r\nquokka>"), tag("<b\nquokka>")),
+    row("inline-html-space", "a <b\r\nquokka>d</b> e", tag("<b\r\nquokka>"), tag("<b quokka>")),
+    row(
+      "link-title",
+      '[a](u "zebra\r\ntitle")',
+      doc(paragraph(text("a", link("zebra\r\ntitle")))),
+      doc(paragraph(text("a", link("zebra\ntitle"))))
+    ),
+    row(
+      "link-title-space",
+      '[a](u "zebra\r\ntitle")',
+      doc(paragraph(text("a", link("zebra\r\ntitle")))),
+      doc(paragraph(text("a", link("zebra title"))))
+    ),
+    row(
+      "picture-title",
+      '![a](u "zebra\r\ntitle")',
+      doc(paragraph(image("a", "zebra\r\ntitle"))),
+      doc(paragraph(image("a", "zebra\ntitle")))
+    ),
+    row(
+      "alt",
+      "![a `quokka\r\nwombat` d](u)",
+      doc(paragraph(image("a quokka\r\nwombat d", null))),
+      doc(paragraph(image("a quokka\nwombat d", null)))
+    ),
+    row(
+      "alt-space",
+      "![a `quokka\r\nwombat` d](u)",
+      doc(paragraph(image("a quokka\r\nwombat d", null))),
+      doc(paragraph(image("a quokka wombat d", null)))
+    ),
+    // main's browser engine kept a CR LF's CR before the space its line feed became.
+    row(
+      "paragraph",
+      "quokka\r\nwombat",
+      doc(paragraph(text("quokka\r wombat"))),
+      doc(paragraph(text("quokka wombat")))
+    ),
+    row(
+      "lone-cr-paragraph",
+      "quokka\rwombat",
+      doc(paragraph(text("quokka\rwombat"))),
+      doc(paragraph(text("quokka wombat")))
+    ),
+    // Two spaces where the LF form reads one.
+    row(
+      "paragraph-two-spaces",
+      "quokka\r\nwombat",
+      doc(paragraph(text("quokka\r wombat"))),
+      doc(paragraph(text("quokka  wombat")))
+    ),
+  ];
+  const named = (held: string) =>
+    `line ending: the base keeps a CR the candidate reads as its LF form, in ${held}`;
+  const printed = (held: string) =>
+    `line ending in ${held}, its LF form at the candidate, a CR kept at the base`;
+  const classes: [string, string, string[], [string, string][]][] = [
+    ["inline code", "inline code", ["code-span"], [["code-span-space", "text"]]],
+    [
+      "code block",
+      "a code block",
+      ["fenced-code", "lone-cr-code"],
+      [
+        ["code-kept", "text"],
+        ["code-and-strong", "text"],
+      ],
+    ],
+    ["inline HTML", "inline HTML", ["inline-html"], [["inline-html-space", "attrs html.value"]]],
+    [
+      "title",
+      "a link's or picture's title",
+      ["link-title", "picture-title"],
+      [["link-title-space", "mark attrs link"]],
+    ],
+    ["alt", "a picture's alt text", ["alt"], [["alt-space", "attrs image.alt"]]],
+    [
+      "paragraph",
+      "a paragraph's words",
+      ["paragraph", "lone-cr-paragraph"],
+      [["paragraph-two-spaces", "text"]],
+    ],
+  ];
+
+  test("is the class of its position where the trees differ only so, and not where the candidate's reading is no LF form, keeps the CR or differs otherwise too", () => {
+    for (const stage of [1, 2] as const) {
+      const { differences, counts } = compare(stage, `crlf-${stage}`, rows);
+      for (const [, held, members, controls] of classes) {
+        for (const id of members) {
+          expect(differences.get(`row-${id} read:parse`)).toEqual(["c", named(held)]);
+        }
+        for (const [id, shape] of controls) {
+          expect(differences.get(`row-${id} read:parse`)).toEqual(["c", shape]);
+        }
+        expect(counts).toContain(`${source}\tread:parse\tc\t${printed(held)}\t${members.length}`);
+      }
+    }
+  });
+
+  test("counts each text in every position where a read keeps such a CR, whatever else differs, and prints no word, title or id", () => {
+    const { counts } = compare(2, "crlf-census", rows);
+    const heading =
+      "carriage-return-line-ending: a CR line ending the base keeps and the candidate reads as its LF form, texts by position";
+    expect(counts).toContain(heading);
+    const texts: Record<string, number> = {
+      paragraph: 2,
+      "inline code": 1,
+      "code block": 3,
+      "inline HTML": 1,
+      alt: 1,
+      title: 2,
+    };
+    for (const [position, count] of Object.entries(texts)) {
+      expect(counts).toContain(`${source}\t${position}\t${count}\t${count}\t0\t0`);
+      expect(counts).toContain(`${source}\t${position}\tread:parse\tc\t${count}`);
+    }
+    const output = counts.join("\n");
+    for (const word of ["quokka", "wombat", "zebra", "row-"]) expect(output).not.toContain(word);
+  });
+
+  test("counts the base engine's tree apart from pmdoc's, a paragraph's CR in the engine's alone", () => {
+    const engineRow = (
+      id: string,
+      md: string,
+      pmdoc: JSONNode,
+      engine: JSONNode,
+      head: JSONNode
+    ) => ({
+      ...row(id, md, pmdoc, head),
+      browser: reads(engine),
+    });
+    const { differences, counts } = compare(2, "crlf-engine", [
+      // goldmark reads the paragraph's CR LF as a soft break; main's browser engine kept its CR.
+      engineRow(
+        "paragraph",
+        "quokka\r\nwombat",
+        doc(paragraph(text("quokka wombat"))),
+        doc(paragraph(text("quokka\r wombat"))),
+        doc(paragraph(text("quokka wombat")))
+      ),
+      engineRow(
+        "code-span",
+        "ses `quokka\r\nwombat` x",
+        span("quokka\r\nwombat"),
+        span("quokka\r\nwombat"),
+        span("quokka\nwombat")
+      ),
+      // The candidate keeps the engine's CR.
+      engineRow(
+        "kept",
+        "quokka\r\nwombat",
+        doc(paragraph(text("quokka wombat"))),
+        doc(paragraph(text("quokka\r wombat"))),
+        doc(paragraph(text("quokka\r wombat")))
+      ),
+    ]);
+    expect(differences.get("row-paragraph read:parse")).toBeUndefined();
+    expect(differences.get("row-code-span read:parse")).toEqual(["c", named("inline code")]);
+    expect(counts).toContain(`${source}\tparagraph\t1\t0\t1\t0`);
+    expect(counts).toContain(`${source}\tinline code\t1\t0\t0\t1`);
+    expect(counts).toContain(`${source}\tcode block\t0\t0\t0\t0`);
   });
 });

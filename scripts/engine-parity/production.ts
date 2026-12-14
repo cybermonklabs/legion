@@ -484,6 +484,7 @@ function identity(): Record<string, string> {
         "html-slash.ts",
         "snippet-fence.ts",
         "rendering-limit.ts",
+        "crlf-positions.ts",
       ])
     ),
     limits: `${CHUNK_BYTES}/${PAGE_BYTES}/${TEXT_ROWS}`,
