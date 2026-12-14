@@ -1,0 +1,59 @@
+legion-remote-test: 07:09:41Z +0s ref 8443166bacb002abb3f6103cb5410c693c9e14f0, run 20261214T070749Z-8443166bacb0-b057, class build, image us-west1-docker.pkg.dev/theorem-agent-infra/legion/remote-test@sha256:dda7f7ea6f4520ae206f9e44714369a132efb2cdfbc98e4fb8562819e4a54b7f, 7 CPUs visible, kernel 4.19.0-gvisor, AppArmor none
+legion-remote-test: 07:09:41Z +0s image holds 18 of the 19 apt packages, not postgresql-client-18: apt-get installs them all
+legion-remote-test: 07:09:51Z +10s image holds node 22.23.5 (sha256 cdeb8670a0c8…) at this runner's pin: download skipped
+go version go1.27.3 linux/amd64
+legion-remote-test: 07:09:51Z +10s image holds jj 0.46.0-sami.20261125-112159 (sha256 30d788fe0794…), not this runner's pin (.github/ci-tools.yaml, sha256 c014ba367efa…): downloading
+legion-remote-test: 07:09:53Z +12s toolchain: go1.27.3, bun 1.4.4, node v22.23.5, npm 10.9.9, git version 2.47.3, tmux 3.5a, jj 0.46.0-sami.20261209-063922-c3e850bd1a43e06b73f9117ab4041de5d3b81b46
+legion-remote-test: 07:09:53Z +12s image holds gh 2.98.0 (sha256 3b8ac6b30336…), and this run installs no gh (no --pr-base): removed it, so the pod has no gh
+legion-remote-test: 07:10:20Z +39s checked out 8443166bacb002abb3f6103cb5410c693c9e14f0 fix(dispatch): seed the reading census with base readers and claim its harness
+legion-remote-test: 07:10:49Z +68s checked out second bd820770ac4475b2a67483b2efa509722a8e97ec test(dispatch): the rollback row skips without its build, as main does, under the two-build harness (LINUX-3461)
+legion-remote-test: 07:10:50Z +69s input zz_witness_deletion_test.go object linux/LINUX-3830/witness-deletion-capture-20261214T070735Z/zz_witness_deletion_test.go generation 1797232057882909 size 7251 sha256 1836c4f0a7bb4ef91724e2cb90b42ecca12aa6bf1dad9f8dc311a78965044dd7
+legion-remote-test: 07:10:51Z +70s input deletion-inputs.jsonl object linux/LINUX-3830/witness-deletion-capture-20261214T070735Z/deletion-inputs.jsonl generation 1797232061852654 size 61845 sha256 e579141c930777e78a3a7e33390b73441ecde80ab72a1fc734fcbd091901af13
+legion-remote-test: 07:10:51Z +70s input capture-job.sh object linux/LINUX-3830/witness-deletion-capture-20261214T070735Z/capture-job.sh generation 1797232066043410 size 2745 sha256 7b84bbfd908786dadc6d63130c45b05432771b9e5d1c40a664415e07b43b672b
+legion-remote-test: 07:10:51Z +70s services: PostgreSQL 18.6 (Debian 18.6-1.pgdg12+2), max_connections 1000, shared_preload_libraries [pg_textsearch], nats-server 2.15.3 with JetStream
+legion-remote-test: 07:10:58Z +77s go cache: restored gs://theorem-build-io/out/legion/gocache/go1.27.3/sh.tar.gz, generation 1797231996950600: 153435800 compressed bytes, 5523 entries, in 6 s; expired test results and refreshed trim.txt
+legion-remote-test: 07:10:59Z +78s --store-key: /work/bin/rt-store (RT_STORE) stores under gs://theorem-build-io/out/legion/scored/20261214T070749Z-8443166bacb0-b057/, which holds 0 names; uid 1000 listed it
+legion-remote-test: 07:10:59Z +78s setup done: since the pod started its network received 475933583 bytes and sent 714283 bytes, every interface but lo
+legion-remote-test: 07:10:59Z +78s running in . as uid 1000: bash "$RT_INPUTS/capture-job.sh"
+legion-remote-test: the test command runs on CPUs 0-6
+2026-12-14T07:10:59Z head=8443166bacb002abb3f6103cb5410c693c9e14f0 earlier=bd820770ac4475b2a67483b2efa509722a8e97ec
+2026-12-14T07:11:29Z llvm exit 0
+2026-12-14T07:11:36Z earlier engine bundle sha256 be0c300c11bef34a
+2026-12-14T07:11:36Z earlier prepare exit 0
+
+==== attempt 2: pod legion-rt-lqplh-wbgvb ====
+legion-remote-test: 07:13:24Z +0s ref 8443166bacb002abb3f6103cb5410c693c9e14f0, run 20261214T070749Z-8443166bacb0-b057, class build, image us-west1-docker.pkg.dev/theorem-agent-infra/legion/remote-test@sha256:dda7f7ea6f4520ae206f9e44714369a132efb2cdfbc98e4fb8562819e4a54b7f, 7 CPUs visible, kernel 4.19.0-gvisor, AppArmor none
+legion-remote-test: 07:13:24Z +0s image holds 18 of the 19 apt packages, not postgresql-client-18: apt-get installs them all
+legion-remote-test: 07:13:38Z +14s image holds node 22.23.5 (sha256 cdeb8670a0c8…) at this runner's pin: download skipped
+go version go1.27.3 linux/amd64
+legion-remote-test: 07:13:38Z +14s image holds jj 0.46.0-sami.20261125-112159 (sha256 30d788fe0794…), not this runner's pin (.github/ci-tools.yaml, sha256 c014ba367efa…): downloading
+legion-remote-test: 07:13:39Z +15s toolchain: go1.27.3, bun 1.4.4, node v22.23.5, npm 10.9.9, git version 2.47.3, tmux 3.5a, jj 0.46.0-sami.20261209-063922-c3e850bd1a43e06b73f9117ab4041de5d3b81b46
+legion-remote-test: 07:13:39Z +15s image holds gh 2.98.0 (sha256 3b8ac6b30336…), and this run installs no gh (no --pr-base): removed it, so the pod has no gh
+legion-remote-test: 07:14:08Z +44s checked out 8443166bacb002abb3f6103cb5410c693c9e14f0 fix(dispatch): seed the reading census with base readers and claim its harness
+legion-remote-test: 07:14:36Z +72s checked out second bd820770ac4475b2a67483b2efa509722a8e97ec test(dispatch): the rollback row skips without its build, as main does, under the two-build harness (LINUX-3461)
+legion-remote-test: 07:14:37Z +73s input zz_witness_deletion_test.go object linux/LINUX-3830/witness-deletion-capture-20261214T070735Z/zz_witness_deletion_test.go generation 1797232057882909 size 7251 sha256 1836c4f0a7bb4ef91724e2cb90b42ecca12aa6bf1dad9f8dc311a78965044dd7
+legion-remote-test: 07:14:37Z +73s input deletion-inputs.jsonl object linux/LINUX-3830/witness-deletion-capture-20261214T070735Z/deletion-inputs.jsonl generation 1797232061852654 size 61845 sha256 e579141c930777e78a3a7e33390b73441ecde80ab72a1fc734fcbd091901af13
+legion-remote-test: 07:14:37Z +73s input capture-job.sh object linux/LINUX-3830/witness-deletion-capture-20261214T070735Z/capture-job.sh generation 1797232066043410 size 2745 sha256 7b84bbfd908786dadc6d63130c45b05432771b9e5d1c40a664415e07b43b672b
+legion-remote-test: 07:14:38Z +74s services: PostgreSQL 18.6 (Debian 18.6-1.pgdg12+2), max_connections 1000, shared_preload_libraries [pg_textsearch], nats-server 2.15.3 with JetStream
+legion-remote-test: 07:14:42Z +78s go cache: restored gs://theorem-build-io/out/legion/gocache/go1.27.3/sh.tar.gz, generation 1797232256792825: 54261958 compressed bytes, 3645 entries, in 4 s; expired test results and refreshed trim.txt
+legion-remote-test: 07:14:43Z +79s --store-key: /work/bin/rt-store (RT_STORE) stores under gs://theorem-build-io/out/legion/scored/20261214T070749Z-8443166bacb0-b057/, which holds 0 names; uid 1000 listed it
+legion-remote-test: 07:14:43Z +79s setup done: since the pod started its network received 375664366 bytes and sent 605057 bytes, every interface but lo
+legion-remote-test: 07:14:43Z +79s running in . as uid 1000: bash "$RT_INPUTS/capture-job.sh"
+legion-remote-test: the test command runs on CPUs 0-6
+2026-12-14T07:14:43Z head=8443166bacb002abb3f6103cb5410c693c9e14f0 earlier=bd820770ac4475b2a67483b2efa509722a8e97ec
+2026-12-14T07:15:13Z llvm exit 0
+2026-12-14T07:15:21Z earlier engine bundle sha256 be0c300c11bef34a
+2026-12-14T07:15:21Z earlier prepare exit 0
+2026-12-14T07:15:58Z earlier capture exit 0
+2026-12-14T07:16:02Z head engine bundle sha256 b800bca123b59fa4
+2026-12-14T07:16:02Z head prepare exit 0
+2026-12-14T07:16:18Z head capture exit 0
+2026-12-14T07:16:18Z done exit 0
+legion-remote-test: 07:16:18Z +174s the test command exited 0
+legion-remote-test: 07:16:18Z +174s --artifacts: /work/tmp/capture-out packed, 65193 bytes, sha256 0698752fc6925bf247d59eaca8375aa53c1bd6e7deeb61d5a113399a22c27156
+legion-remote-test: 07:16:18Z +174s --artifacts: stored as gs://theorem-build-io/out/legion/20261214T070749Z-8443166bacb0-b057/artifacts.tar.gz
+legion-remote-test: usage: 95 s, mean 2.47 cores, busiest minute 3.33 cores, memory peak 0.85 GiB (the gVisor sandbox cgroup), PostgreSQL data peak 0.04 GiB
+legion-remote-test: 07:16:20Z +176s disk: /work/src 2.2G, /work/gopath 286M, /work/gocache 316M, /work/tmp 518M, /work/home 1.2M, /work/cache 14M, 
+legion-remote-test: 07:16:25Z +181s go cache: not stored: gs://theorem-build-io/out/legion/gocache/go1.27.3/sh.tar.gz no longer matches generation 1797232256792825; a prior upload attempt may already have succeeded
+LEGION_REMOTE_TEST_EXIT=0
+legion-remote-test: 07:16:25Z +182s log copied to gs://theorem-build-io/out/legion/20261214T070749Z-8443166bacb0-b057/pod.log

@@ -1,0 +1,9 @@
+2026-12-14T07:14:43Z head=8443166bacb002abb3f6103cb5410c693c9e14f0 earlier=bd820770ac4475b2a67483b2efa509722a8e97ec
+2026-12-14T07:15:13Z llvm exit 0
+2026-12-14T07:15:21Z earlier engine bundle sha256 be0c300c11bef34a
+2026-12-14T07:15:21Z earlier prepare exit 0
+2026-12-14T07:15:58Z earlier capture exit 0
+2026-12-14T07:16:02Z head engine bundle sha256 b800bca123b59fa4
+2026-12-14T07:16:02Z head prepare exit 0
+2026-12-14T07:16:18Z head capture exit 0
+2026-12-14T07:16:18Z done exit 0

@@ -1,0 +1,5 @@
+=== RUN   TestZZWitnessDeletions
+    zz_witness_deletion_test.go:216: wrote 57 captures to /work/tmp/capture-out/capture-head.jsonl
+--- PASS: TestZZWitnessDeletions (0.71s)
+PASS
+ok  	github.com/sjawhar/envoy/internal/dispatch/pmdoc	0.744s
