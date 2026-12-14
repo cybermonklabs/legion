@@ -64,7 +64,8 @@
 //     any control's tree is made (scored-job.sh owner_cases_prepare): the sets a run takes are
 //     derived from it alone, so a control's own record never disables them.
 //     SKILL_SCENARIOS_LABEL_CHECKOUT is required where joinedSteps is present. After all sessions,
-//     its own plan-check decides each selected stored joined plan while replay is still live.
+//     its own plan-check decides each selected stored joined plan, each at the version the write
+//     that stored it left (plan-version.ts storedPlanVersion), while replay is still live.
 //   bun owner-cases-run.ts gateway-429 <run dir>
 //     Prints the model error a transcript of the run ended a turn on, the owner's or a
 //     sub-owner's, when that error is a 429, and nothing otherwise (gateway429).
@@ -93,7 +94,7 @@ import {
   SubOwnerStart,
 } from "./owner-cases-contracts";
 import { hasJoinedSteps } from "./plan-refusal";
-import { planVersion } from "./plan-version";
+import { planVersion, storedPlanVersion } from "./plan-version";
 import type { Environment } from "./rebuild";
 import type { StagedCase } from "./rebuild-case";
 import { issueKey, taskId } from "./record-values";
@@ -144,6 +145,7 @@ type PartAct = "register-plan" | "plan-write";
  * and model packages declare, ParserDeclarations), the run's label's feature record and the
  * original source head's (label-features-contracts.ts RunFeatures), the one fact the rebuilt
  * case changed, as the world the run ran in names it, null for a case that changed none, the roles
+ * of its deployment, for a case of B3, each issue the fact turned into a task and each end of the
  * turn's own links that the turn filed, for a case of split (split-world.ts), and, where the
  * original source head holds sub-owners, the sub-owners the run started (subOwnerSessions) with
  * the one way they start otherwise than Legion's, and the owner's question turn after them
@@ -568,7 +570,7 @@ async function runCase(
     { checkoutFrom, gitEnvironment },
     { openDispatchBlocks },
     { parseInstant },
-    { ARMS, ownerCasesSet, runPlans },
+    { ARMS, ownerCasesSet, runPlans, statesAfter },
     { splitWorld },
     { checkLabelPlan, labelTree },
     { LegionPlanRegisterRequest },
@@ -668,9 +670,10 @@ async function runCase(
       if (planChecks !== undefined) {
         if (checkout === undefined || labelTree(checkout) !== label.labelTree)
           throw new Refusal("the stored-plan check's checkout does not match the run label's tree");
+        const writes = jsonLines(runDir, "case/dispatch-writes.jsonl", AnsweredWriteLine);
         const plans = runPlans({
           case: kase,
-          writes: jsonLines(runDir, "case/dispatch-writes.jsonl", AnsweredWriteLine),
+          writes,
           subOwners: started,
           partWrites: partEndOf(runDir)?.writes,
           questionFrom: question?.writesFrom,
@@ -684,7 +687,11 @@ async function runCase(
             : LaunchRoles.parse(JSON.parse(await readFile(launched, "utf8")));
         for (const { issue, plan } of joined) {
           const request = {
-            ...(await planVersion(replay.DISPATCH_URL ?? "", plan.artifact, undefined)),
+            ...(await storedPlanVersion(
+              replay.DISPATCH_URL ?? "",
+              plan.artifact,
+              statesAfter(writes, plan)
+            )),
             ...(deployment === undefined ? {} : { roles: deployment }),
           };
           planChecks.push(

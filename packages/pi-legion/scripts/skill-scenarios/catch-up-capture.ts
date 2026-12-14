@@ -99,8 +99,15 @@ function projectOf(key: string): string {
 export type ActWrite = CaseAct & { writtenAt: string };
 
 /** A document version's JSON answer as far as the moment reads it: when Dispatch created the
- * version (model.Version `created_at`). */
-const VersionWritten = z.looseObject({ created_at: z.string() });
+ * version (model.Version `created_at`), with that time in nanoseconds. The time is read here, so
+ * an answer that holds none the stage can read is a read the stage does not take whole
+ * (PresentReadFailure) rather than an error of its own. */
+const VersionWritten = z.looseObject({ created_at: z.string() }).transform((version, context) => {
+  const instant = parseInstant(version.created_at);
+  if (instant !== undefined) return { ...version, instant };
+  context.addIssue({ code: "custom", path: ["created_at"], message: "not an RFC 3339 time" });
+  return z.NEVER;
+});
 
 /**
  * The moment of a catch-up case whose acts are `acts`: the last microsecond before the earliest of
@@ -127,13 +134,12 @@ export async function caseMoment(
       "versions",
       String(act.version),
     ]);
-    const { created_at: writtenAt } = await presentBody(
+    const { created_at: writtenAt, instant } = await presentBody(
       present,
       route,
       VersionWritten,
-      "answered no created_at, so the act's time is unknown"
+      "answered no created_at that is an RFC 3339 time, so the act's time is unknown"
     );
-    const instant = instantOf(writtenAt, `the created_at of ${route}`);
     if (earliest === undefined || instant < earliest.instant)
       earliest = { act: { ...act, writtenAt }, instant };
   }
@@ -530,10 +536,12 @@ const RESTING_ROOT_NOTICE = "resting-root on ";
  * transcript.ts entriesUpTo walks it (each line parsed, each entry after `at` passed over), as
  * rebuild.ts readTask walks it too: the newest `envoy-message` entry whose card's summary is
  * `catch-up on <owner>`, with the entry's time and the card, its content's text (transcript.ts
- * contentText); and each tool call the session's assistant made, and each resting-root notice the
- * session received (RESTING_ROOT_NOTICE) with its card's summary, after that catch-up, or before
- * any, in the transcript's order. Its caller reads the calls after the catch-up for
- * `register_gate` (registerGateForm), which parses eval code, so only those are kept.
+ * contentText); each tool call the session's assistant made after that catch-up, or before any, in
+ * the transcript's order, which its caller reads for `register_gate` (registerGateForm), which
+ * parses eval code, so only those are kept; and each resting-root notice the session received
+ * (RESTING_ROOT_NOTICE) with its card's summary and time, whenever it came, which its caller times
+ * against the catch-up: the transcript's order of two entries of one time decides nothing, and a
+ * notice is kept by its own time alone.
  */
 async function sessionMarks(
   session: AsyncIterable<string>,
@@ -548,7 +556,7 @@ async function sessionMarks(
   const summary = `catch-up on ${owner}`;
   let catchUp: (EntryTime & { card: string }) | undefined;
   let calls: ToolCall[] = [];
-  let resting: (EntryTime & { summary: string })[] = [];
+  const resting: (EntryTime & { summary: string })[] = [];
   for await (const { entry, ...time } of entriesUpTo(session, cut, (entryTime) =>
     instantOf(entryTime, "a session entry's time")
   )) {
@@ -563,7 +571,6 @@ async function sessionMarks(
       ) {
         catchUp = { ...time, card };
         calls = calls.filter((call) => call.instant > time.instant);
-        resting = resting.filter((notice) => notice.instant > time.instant);
       } else if (read?.summary?.startsWith(RESTING_ROOT_NOTICE))
         resting.push({ ...time, summary: read.summary });
     } else if (entry.type === "message" && entry.message?.role === "assistant") {
@@ -868,6 +875,90 @@ function memberIssue(
   return { key, title, parent: parent ?? null, tree: root, status, phase };
 }
 
+/** A child of an issue as that issue's read at a cut lists it (model.IssueChild): its key, its
+ * Dispatch status, and the issues of its subtree, itself among them, with those of them Dispatch
+ * shows done. */
+const IssueChild = z.looseObject({
+  key: z.string().min(1),
+  status: z.string().min(1),
+  subtree_done: z.number().int().nonnegative(),
+  subtree_total: z.number().int().nonnegative(),
+});
+type IssueChild = z.infer<typeof IssueChild>;
+
+/** An issue read's children at a cut, as the walk of the owned issues' descendants reads them. */
+const IssueChildren = z.looseObject({ children: z.array(IssueChild) });
+
+/** The Dispatch statuses that take an issue out of the workflow (record.OutOfWorkflowStatuses).
+ * A root holds the ancestor's sign-off and close, and its architect's catch-up names it, only
+ * while it is in the workflow (record.RestingRoots, through record.InWorkflow), so a root at one
+ * of these statuses rests on nothing the catch-up at the moment would state. */
+const OUT_OF_WORKFLOW: ReadonlySet<string> = new Set(["triage", "icebox", "backlog", "done"]);
+
+/**
+ * Refuses the case where a root can rest at `at`, the moment, on the approval of an issue the
+ * owner owns (`owned`): a root whose design gate rests on an ancestor's document registers on an
+ * issue of its own Dispatch `child_of` chain (the daemon's BASIS_NOT_ON_CHAIN), so such a root is
+ * a Dispatch descendant of that issue, and the world seeds no root but the owner's own tree. The
+ * walk starts at the children each owned issue's read at the moment lists and goes down, passing
+ * over `members`, the issues of the owner's recorded tree, whose record the world seeds: a
+ * descendant of an owned issue that is a member is owned itself, since the owned issues are the
+ * members whose parent chain reaches the owner, and a member that is no descendant of an owned
+ * issue is on no such chain.
+ *
+ * A descendant outside that tree, of any project, refuses the case unless Dispatch's status of it
+ * at the moment takes it out of the workflow (OUT_OF_WORKFLOW): nothing else the record holds
+ * says whether its gates rest on an owned issue, since Dispatch's observations of the daemon hold
+ * no gate row (state.go Observations) and the daemon of a root in another project than the
+ * ancestor's tells that ancestor's architect nothing of the rest (workflow/gate_basis.go
+ * ancestorInLiveTree), so no notice of it reaches the owner's session. Its own descendants are
+ * walked, since one of them can be in the workflow and rest where it does not, unless Dispatch
+ * counts every issue of its subtree done, a subtree whose issues are each out of the workflow.
+ * A read of an issue whose children the walk needs that the capture lacks, that Dispatch does not
+ * answer 200 or that holds no list of children refuses the case too, since the roots under it are
+ * unknown.
+ */
+async function noRestingRoot(
+  { owned, members }: { owned: ReadonlySet<string>; members: ReadonlySet<string> },
+  at: string,
+  captured: readonly CapturedRead[],
+  atCut: CutRead
+): Promise<void> {
+  const childrenOf = (key: string, read: CapturedRead | undefined): IssueChild[] => {
+    const issue = IssueChildren.safeParse(capturedBody(read));
+    if (issue.success) return issue.data.children;
+    throw new CatchUpRefusal(
+      `Dispatch's read of ${key} at the moment ${at} ${read === undefined ? "is not captured" : read.status === 200 ? "holds no list of its children" : `answered ${read.status}`}, so whether a root rests on the approval of an issue the owner owns is unknown`
+    );
+  };
+  const walked = new Set<string>();
+  let reading = [...owned].map((key) => ({
+    key,
+    read: captured.find((each) => each.path === issueRead(key)),
+  }));
+  while (reading.length > 0) {
+    const below: string[] = [];
+    for (const { key, read } of reading) {
+      for (const child of childrenOf(key, read)) {
+        if (members.has(child.key) || walked.has(child.key)) continue;
+        walked.add(child.key);
+        if (!OUT_OF_WORKFLOW.has(child.status))
+          throw new CatchUpRefusal(
+            `${child.key}, under ${key} in Dispatch, is no member of the owner's recorded tree and stands ${child.status} at the moment ${at}, so it can be a root resting on the approval of an issue the owner owns, which the world does not seed`
+          );
+        if (child.subtree_total <= 1 || child.subtree_done === child.subtree_total) continue;
+        below.push(child.key);
+      }
+    }
+    if (below.length === 0) return;
+    const { answers } = await atCut(below.map(issueRead), at);
+    reading = below.map((key) => ({
+      key,
+      read: answers.find((each) => each.path === issueRead(key)),
+    }));
+  }
+}
+
 /**
  * The record of the catch-up the head's daemon writes for `owner` launched at `at`, a case's
  * moment (rebuild-case.ts CatchUpRecord), or its refusal (CatchUpRefusal), naming the reason:
@@ -891,9 +982,10 @@ function memberIssue(
  *   a `legion` variable, a `tool` member no literal names or a `write` to `xd://legion`, and not
  *   through an alias, `Reflect.get`, a helper or built text (javascriptReaches, pythonReaches). So
  *   does a resting-root notice the session received after T, since the roots resting on an issue
- *   the owner owns changed, and, where the owner is the root, a change of a document the root's
- *   gate rows follow between T and `at`, or an approval the card states of one that Dispatch does
- *   not show at `at` (unchangedDocuments);
+ *   the owner owns changed; a root that can rest at `at` on an issue the owner owns, which no
+ *   notice after T need show (noRestingRoot); and, where the owner is the root, a change of a
+ *   document the root's gate rows follow between T and `at`, or an approval the card states of one
+ *   that Dispatch does not show at `at` (unchangedDocuments);
  * - the gates (recordedGates) and the generation from that catch-up.
  */
 export async function catchUpRecord(
@@ -957,11 +1049,12 @@ export async function catchUpRecord(
         `the owner's own register_gate call between its last catch-up and the moment: the session called it at ${call.at} ${form}, after the catch-up of ${last.at} and by the moment ${at}`
       );
   }
-  const [resting] = marks.resting;
+  const resting = marks.resting.find((notice) => notice.instant > last.instant);
   if (resting !== undefined)
     throw new CatchUpRefusal(
       `a resting-root notice to the owner between its last catch-up and the moment: the session received ${resting.summary} at ${resting.at}, after the catch-up of ${last.at}, and the world seeds no root resting on an issue the owner owns`
     );
+  await noRestingRoot({ owned, members: new Set(tree.members.keys()) }, at, captured, atCut);
   const gates = recordedGates(card.gates, owner, root);
   // A child's catch-up states no gates (recordedGates), so no document change alters its record.
   if (owner === root) await unchangedDocuments(root, gates, { last: last.at, at }, atCut);

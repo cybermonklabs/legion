@@ -86,9 +86,11 @@ test.each([
   expect(await mainAtFrom(githubActivity(NOV_16))(at)).toBe(tip);
 });
 
-// A planted history: B, committed at 10:00:00Z, reached main only by the push at 11:00:00Z.
+// Three planted pushes, each a push of main alone, as GitHub's activity holds them: the fixture
+// names no commit of them, so the moment falls between two pushes and nothing but their times
+// and hashes can answer it.
 // Control: mainAtFrom answers the after of the oldest push later than the moment.
-test("a commit whose committer time comes before its push is not main until that push", async () => {
+test("main at a moment between two pushes is the tip the earlier of them left", async () => {
   const [z, a, b, c] = ["0", "a", "b", "c"].map((digit) => digit.repeat(40));
   const pushed = (before = "", after = "", timestamp = "") => ({
     before,
@@ -179,6 +181,18 @@ test("a page that lists a push of another ref stops the read", async () => {
   expect(failed).toBeInstanceOf(Error);
   expect(failed).not.toBeInstanceOf(MainAtRefusal);
   expect(String(failed)).toContain(`GET ${MAIN_ACTIVITY} answered no page of main's pushes`);
+});
+
+// A page the read cannot take is a failed read too, so it is no MainAtRefusal: rebuild records it
+// as unavailable.
+// Control: MainPush takes a timestamp that is no RFC 3339 time as the epoch.
+test("a page that lists a push whose timestamp is no RFC 3339 time stops the read", async () => {
+  const unreadable = { ...NOV_16[0], timestamp: "yesterday" };
+  const failed = await answerOf([unreadable, ...NOV_16.slice(1)], "2026-11-16T23:29:31Z");
+  expect(failed).toBeInstanceOf(Error);
+  expect(failed).not.toBeInstanceOf(MainAtRefusal);
+  expect(String(failed)).toContain(`GET ${MAIN_ACTIVITY} answered no page of main's pushes`);
+  expect(String(failed)).toContain("not an RFC 3339 time");
 });
 
 // GitHub answers few reads with no token, so the read stops at the page that holds the push at or

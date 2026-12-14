@@ -93,8 +93,8 @@ export function registeredPlans(
 /** Where an owner-cases owner's planning part ended (rpc.sh rpc_part, acts-made.ts): how many
  * lines of `case/dispatch-writes.jsonl` are the part's (`writes`), and, where the part ends at the
  * owner's register_plan of each planned issue, how many lines of its `daemon.log` are
- * (`registrations`). The lines after them are the owner's after its part ended, which are no part
- * of the case. */
+ * (`registrations`). Of the lines after them, the owner's own are no part of the case, and each
+ * sub-owner's is (owner-cases.ts planned). */
 export const PartEnd = z.strictObject({
   writes: z.number().int().nonnegative(),
   registrations: z.number().int().nonnegative().optional(),

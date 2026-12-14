@@ -216,7 +216,8 @@ const SubOwners = z
   });
 
 /** The label's decision on a selected stored joined plan. Its line and exact markdown bind the
- * request and answer to that final stored state, including a sub-owner's plan. */
+ * request and answer to that final stored state, including a sub-owner's plan, and the request's
+ * version is the version that state's own write stored (plan-version.ts storedPlanVersion). */
 export const JoinedPlanCheck = z.strictObject({
   issue: issueKey,
   line: positive,

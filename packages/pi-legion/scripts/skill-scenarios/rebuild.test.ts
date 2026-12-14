@@ -2482,6 +2482,10 @@ const CATCH_UP_PARENTS: Readonly<Record<string, string | null>> = {
   "DEMO-23": "DEMO-20",
 };
 
+/** The status of each issue of the catch-up world that Dispatch shows other than in_progress:
+ * DEMO-22, a planned issue the daemon recorded no tree of, is a backlog child of DEMO-20. */
+const CATCH_UP_STATUSES: Readonly<Record<string, string>> = { "DEMO-22": "backlog" };
+
 /** A session's entry of the Envoy card `card`, delivered to it at `timestamp`. */
 function envoyCard(id: string, timestamp: string, card: string): string {
   return JSON.stringify({
@@ -2621,8 +2625,9 @@ const CATCH_UP_DOCUMENTS: Readonly<Record<string, CatchUpDocument>> = {
  * beside it, where it throws the read failing; the case's session; by the cut, each document's
  * approval by its id where it is not the one CATCH_UP_DOCUMENTS gives it, null for none, the
  * documents absent from their lists, and the routes Dispatch answers 404 (`notFound`); each issue's
- * parent where it is not the one CATCH_UP_PARENTS gives it; and main at the case's time, or the
- * error its read throws. */
+ * parent where it is not the one CATCH_UP_PARENTS gives it, and its status where it is not the one
+ * CATCH_UP_STATUSES gives it; each issue read as `issueOver` gives it from the one the stand-in
+ * gives; and main at the case's time, or the error its read throws. */
 type CatchUpStaging = {
   history?: readonly Observed[];
   presentOver?: (url: URL, answer: PresentAnswer) => PresentAnswer;
@@ -2633,17 +2638,21 @@ type CatchUpStaging = {
   absent?: Readonly<Record<string, readonly string[]>>;
   notFound?: Readonly<Record<string, readonly string[]>>;
   parents?: Readonly<Record<string, string | null>>;
+  statuses?: Readonly<Record<string, string>>;
+  issueOver?: (key: string, issue: Readonly<Record<string, unknown>>) => unknown;
   main?: string | Error;
 };
 
 /**
  * `input`, a catch-up case, staged over the catch-up world: Dispatch's present over `history`
- * (presentDispatch); Dispatch at a cut, which answers each issue's read in progress, with its
- * title, under its parent (`parents`, else CATCH_UP_PARENTS), each issue's documents list with
- * its documents of CATCH_UP_DOCUMENTS but those `absent` names for the cut, each at the approval
- * `approvals` gives it for the cut and else at its own, and every other read with an empty list;
- * and the case's session, its lines `session`. It answers what the stage threw and staged, its
- * record, each read of the present, each capture with its cut, and the commits it fetched.
+ * (presentDispatch); Dispatch at a cut, which answers each issue's read with its title and status
+ * (`statuses`, else CATCH_UP_STATUSES, else in_progress), under its parent (`parents`, else
+ * CATCH_UP_PARENTS), and with its children as model.IssueChild gives them, each with the count of
+ * its subtree's issues and of those done; each issue's documents list with its documents of
+ * CATCH_UP_DOCUMENTS but those `absent` names for the cut, each at the approval `approvals` gives
+ * it for the cut and else at its own; and every other read with an empty list; and the case's
+ * session, its lines `session`. It answers what the stage threw and staged, its record, each read
+ * of the present, each capture with its cut, and the commits it fetched.
  */
 async function stageCatchUp(
   input: RebuildCase,
@@ -2655,6 +2664,8 @@ async function stageCatchUp(
     absent = {},
     notFound = {},
     parents = {},
+    statuses = {},
+    issueOver = (_key, issue) => issue,
     main = planningKase.commit,
   }: CatchUpStaging = {}
 ) {
@@ -2662,6 +2673,25 @@ async function stageCatchUp(
   const presentReads: string[] = [];
   const captures: { cut: string; paths: readonly string[] }[] = [];
   let staged: StagedCase | undefined;
+  const parentOf: Readonly<Record<string, string | null>> = { ...CATCH_UP_PARENTS, ...parents };
+  const statusOf = (key: string) => ({ ...CATCH_UP_STATUSES, ...statuses })[key] ?? "in_progress";
+  const childrenOf = (key: string) =>
+    Object.keys(parentOf)
+      .filter((each) => parentOf[each] === key)
+      .sort();
+  const subtree = (key: string): string[] => [key, ...childrenOf(key).flatMap(subtree)];
+  const childOf = (key: string) => {
+    const beneath = subtree(key);
+    return {
+      key,
+      title: `Title of ${key}`,
+      status: statusOf(key),
+      subtree_done: beneath.filter((each) => statusOf(each) === "done").length,
+      subtree_total: beneath.length,
+      active_at: planningStart,
+      external_links: [],
+    };
+  };
   const result = await rebuild(
     input,
     dir,
@@ -2697,9 +2727,10 @@ async function stageCatchUp(
           const fields = {
             created_at: planningStart,
             title: `Title of ${key}`,
-            status: "in_progress",
+            status: statusOf(key),
+            children: childrenOf(key).map(childOf),
           };
-          return dispatchIssue(key, { ...CATCH_UP_PARENTS, ...parents }[key] ?? null, fields);
+          return issueOver(key, dispatchIssue(key, parentOf[key] ?? null, fields));
         };
         return {
           answers: paths.map((route) =>
@@ -3065,11 +3096,40 @@ const PRESENT_FAILURES: [string, CatchUpStaging["presentOver"], string, string][
     observationsRoute("tree", 2),
     "answered no rows at offset 2, short of its total of 10",
   ],
+  [
+    "an act's version whose created_at is no RFC 3339 time",
+    (url, answer) =>
+      url.pathname === "/api/v1/issues/DEMO-22/artifacts/plan-md/versions/2"
+        ? {
+            status: 200,
+            body: JSON.stringify({
+              number: 2,
+              created_at: "the first of December",
+              markdown: "# Plan\n",
+            }),
+          }
+        : answer,
+    "/api/v1/issues/DEMO-22/artifacts/plan-md/versions/2",
+    "answered no created_at that is an RFC 3339 time, so the act's time is unknown",
+  ],
+  // Control: presentBody throws an Error that is no PresentReadFailure for a body its schema does
+  // not read.
+  [
+    "a page of the observations whose body is no page",
+    (url, answer) =>
+      url.searchParams.get("field") === "tree"
+        ? { status: 200, body: JSON.stringify({ rows: [] }) }
+        : answer,
+    observationsRoute("tree", 0),
+    "answered no page of observations",
+  ],
 ];
 
 // Catches: a catch-up case whose read of Dispatch's present failed stopped with no row of its
-// record, or with one that names no read; or the pages of the daemon's observations read up to an
-// empty page before their total, a short answer taken as the whole record.
+// record, or with one that names no read; the pages of the daemon's observations read up to an
+// empty page before their total, a short answer taken as the whole record; or an answer of 200
+// whose body the read does not take, an act's time that is no RFC 3339 time among them, stopped
+// with no row.
 test.each(PRESENT_FAILURES)(
   "a catch-up case with %s is not staged, and its present row names the read",
   async (_failure, presentOver, route, reason) => {
@@ -4120,6 +4180,48 @@ await tool.legion({"op": "register_plan", **gate})`
     },
     "a resting-root notice to the owner between its last catch-up and the moment: the session received resting-root on DEMO-21 at 2026-11-30T23:30:00.000Z, after the catch-up of 2026-11-30T23:00:00.000Z, and the world seeds no root resting on an issue the owner owns",
   ],
+  // Control: the walk of the owned issues' descendants passes over a child of another project
+  // than its parent's.
+  [
+    "a child of an owned issue in another project, in the workflow",
+    "DEMO-20",
+    { parents: { "OTHER-5": "DEMO-21" } },
+    "OTHER-5, under DEMO-21 in Dispatch, is no member of the owner's recorded tree and stands in_progress at the moment 2026-12-01T00:00:00Z, so it can be a root resting on the approval of an issue the owner owns, which the world does not seed",
+  ],
+  // Control: OUT_OF_WORKFLOW holds todo.
+  [
+    "a child of an owned issue outside the owner's tree in its project, in the workflow",
+    "DEMO-20",
+    { parents: { "DEMO-50": "DEMO-23" }, statuses: { "DEMO-50": "todo" } },
+    "DEMO-50, under DEMO-23 in Dispatch, is no member of the owner's recorded tree and stands todo at the moment 2026-12-01T00:00:00Z, so it can be a root resting on the approval of an issue the owner owns, which the world does not seed",
+  ],
+  // Control: the walk reads no subtree of a child out of the workflow.
+  [
+    "an issue in the workflow under an owned issue's backlog child outside the owner's tree",
+    "DEMO-20",
+    { parents: { "DEMO-52": "DEMO-22" } },
+    "DEMO-52, under DEMO-22 in Dispatch, is no member of the owner's recorded tree and stands in_progress at the moment 2026-12-01T00:00:00Z, so it can be a root resting on the approval of an issue the owner owns, which the world does not seed",
+  ],
+  // Control: the walk takes a read that holds no list of children as one that lists none.
+  [
+    "an owned issue whose read at the moment holds no list of its children",
+    "DEMO-20",
+    {
+      issueOver: (key, issue) => (key === "DEMO-23" ? { ...issue, children: undefined } : issue),
+    },
+    "Dispatch's read of DEMO-23 at the moment 2026-12-01T00:00:00Z holds no list of its children, so whether a root rests on the approval of an issue the owner owns is unknown",
+  ],
+  // Control: the walk takes a read whose children it does not read as one that lists none.
+  [
+    "a backlog child outside the owner's tree whose subtree holds an issue not done and whose read at the moment answers 404",
+    "DEMO-20",
+    {
+      parents: { "DEMO-52": "DEMO-22" },
+      statuses: { "DEMO-52": "backlog" },
+      notFound: { [CATCH_UP_AT]: ["/api/v1/issues/DEMO-22"] },
+    },
+    "Dispatch's read of DEMO-22 at the moment 2026-12-01T00:00:00Z answered 404, so whether a root rests on the approval of an issue the owner owns is unknown",
+  ],
 ];
 
 // Catches: a catch-up case staged though its catch-up cannot be written from the record as of its
@@ -4211,8 +4313,8 @@ test("rebuild stages a catch-up case whose owner's ready Dispatch recorded after
 });
 
 // Catches: a resting-root notice delivered before the owner's last catch-up, whose reason names
-// any root still resting then, refused as a change after it. Control: sessionMarks keeps the
-// resting-root notices before the newest catch-up.
+// any root still resting then, refused as a change after it. Control: catchUpRecord refuses on a
+// resting-root notice of any time.
 test("rebuild stages a catch-up case whose resting-root notice came before the owner's last catch-up", async () => {
   const { result, staged } = await stageCatchUp(catchUpKase(), {
     session: [
@@ -4222,6 +4324,40 @@ test("rebuild stages a catch-up case whose resting-root notice came before the o
   });
   expect(result).toBeUndefined();
   expect(staged?.catchUp?.generation).toBe(3);
+});
+
+const RESTING_AT_LAST_CATCH_UP = envoyCard("card-r", LAST_CATCH_UP, restingRootCard("DEMO-21"));
+
+// Catches: a resting-root notice at the time of the owner's last catch-up refused or staged by its
+// place in the transcript, which no record orders against an entry of the same time. Control:
+// catchUpRecord refuses on a notice at the catch-up's own time.
+test.each([
+  ["before", [RESTING_AT_LAST_CATCH_UP, ...OWNER_SESSION]],
+  ["after", [...OWNER_SESSION, RESTING_AT_LAST_CATCH_UP]],
+])(
+  "rebuild stages a catch-up case whose resting-root notice came at the time of the owner's last catch-up, %s it in the transcript",
+  async (_order, session) => {
+    const { result, staged } = await stageCatchUp(catchUpKase(), { session });
+    expect(result).toBeUndefined();
+    expect(staged?.catchUp?.generation).toBe(3);
+  }
+);
+
+// Catches: a catch-up case refused for a child of an owned issue outside the owner's tree that
+// Dispatch shows out of the workflow with no issue in the workflow under it, where no root can
+// rest; or the stage reading the subtree of a child whose issues Dispatch counts all done.
+// Controls, each alone: OUT_OF_WORKFLOW lacks backlog; the walk reads the subtree of every child
+// out of the workflow that has one.
+test("rebuild stages a catch-up case whose owned issues' children outside the owner's tree are out of the workflow, and reads no subtree Dispatch counts done", async () => {
+  const { result, staged, captures } = await stageCatchUp(catchUpKase(), {
+    parents: { "DEMO-52": "DEMO-22", "OTHER-6": "DEMO-21", "OTHER-7": "OTHER-6" },
+    statuses: { "DEMO-52": "backlog", "OTHER-6": "done", "OTHER-7": "done" },
+  });
+  expect(result).toBeUndefined();
+  expect(staged?.catchUp?.generation).toBe(3);
+  const read = captures.flatMap(({ paths }) => paths);
+  expect(read).toContain("/api/v1/issues/DEMO-22");
+  expect(read).not.toContain("/api/v1/issues/OTHER-6");
 });
 
 // Catches: the stage of a catch-up case reading the session's task entry, which such a case names

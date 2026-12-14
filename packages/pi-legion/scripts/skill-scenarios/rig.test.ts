@@ -3638,10 +3638,7 @@ scored_attempt forward-only head retro-defect 1`,
       mkdirSync(path.join(dir, session, "texts"), { recursive: true });
       writeFileSync(path.join(dir, session, "pane.env"), `NATS_URLS=${natsUrl}\n`);
       for (const text of ["launch-request.json", "launch-answer.json"])
-        writeFileSync(
-          path.join(dir, session, "texts", text),
-          `{"natsUrls":["${natsUrl}"]}\n`
-        );
+        writeFileSync(path.join(dir, session, "texts", text), `{"natsUrls":["${natsUrl}"]}\n`);
       writeFileSync(path.join(dir, session, "texts", "world-request.json"), "{}\n");
       writeFileSync(path.join(dir, session, "out.txt"), "exit=0\n");
     }

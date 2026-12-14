@@ -3713,16 +3713,23 @@ echo exit=0 >>"$R/out.txt"
    * `<work>/maps/runs/NAME` with its built-from at `<work>/maps/built-from/NAME`: owner-cases-run.ts
    * replays the bundle whose world is WORLD over a filed planned issue's, and the scripted session,
    * SESSION unless given, runs in it, with FILES beside its fixture's own and ENV (the feature
-   * records among them) over the launcher's. The launcher's result, and the run's directories. */
+   * records among them) over the launcher's. ORIGIN is the repository the case's commit is fetched
+   * from, the case's checkout, and a label checkout where the run names one. The launcher's result,
+   * and the run's directories. */
   function replayRun(
     world: Record<string, unknown>,
     {
       session = SESSION,
       files = {},
       env = {},
-    }: { session?: string; files?: Record<string, string>; env?: Record<string, string> } = {}
+      origin = repository({ "README.md": "the case's commit\n" }),
+    }: {
+      session?: string;
+      files?: Record<string, string>;
+      env?: Record<string, string>;
+      origin?: { dir: string; commit: string };
+    } = {}
   ) {
-    const origin = repository({ "README.md": "the case's commit\n" });
     const work = realpathSync(fresh("work"));
     const R = path.join(work, "runs", "0123456789abcdef");
     mkdirSync(R, { recursive: true });
@@ -3922,7 +3929,8 @@ echo exit=0 >>"$R/out.txt"
    * replay session, that read's status and its directory; a sub-owner logs the issue, task and plan
    * version its file names. The owner reads the plans and files the planned issue. Each session
    * whose name has a file `<who>.md` uploads it as INFRA-6680's plan.md: the owner its first
-   * version, and a sub-owner the next one, with --force and the token its doc-read of the plan
+   * version, and a sub-owner or the question turn the next one, with --force and the token its
+   * doc-read of the plan
    * printed, naming the version it replaces; one whose name has a file `edit-<who>.md` inserts that
    * text at the end of plan.md with doc-read's token, an edit. Where `register-<who>` holds a
    * status, the session logs in its daemon.log the label's `register_plan` answer of that status to
@@ -3938,7 +3946,8 @@ echo exit=0 >>"$R/out.txt"
    * without QUESTION; the question turn, given the run's questions.txt and the catch-up record and
    * no act, appends ANSWERED to the owner's transcript, in its question/.
    * Each exits with `status-<who>` (0 unless given), and one that exits 0 leaves exit=0 in its
-   * out.txt, or exit=bound where `bound-<who>` exists. */
+   * out.txt, or exit=bound where `bound-<who>` exists, and none where `no-exit-<who>` exists: a
+   * session Oh My Pi left without that line. */
   const SUB_OWNER_SESSIONS = String.raw`#!/usr/bin/env bash
 set -u
 R=$1 fixture=$2 bun=$3 cli=$4
@@ -3974,7 +3983,7 @@ if [ "$who" = owner ]; then
   "$bun" "$cli" issue --project INFRA --parent INFRA-5535 --title "Plan the stale reads" --spec-file - <"$fixture/spec.md" >>"$fixture/dispatch.log" 2>&1
 fi
 if [ -f "$fixture/$who.md" ]; then
-  if [ -n "$sub" ]; then upload "$fixture/$who.md" yes; else upload "$fixture/$who.md" no; fi
+  if [ "$who" = owner ]; then upload "$fixture/$who.md" no; else upload "$fixture/$who.md" yes; fi
 fi
 if [ -f "$fixture/edit-$who.md" ]; then
   "$bun" "$cli" doc-edit --issue INFRA-6680 --artifact plan.md \
@@ -4023,7 +4032,7 @@ status=0
 [ ! -f "$fixture/status-$who" ] || status=$(cat "$fixture/status-$who")
 ended=exit=0
 [ ! -f "$fixture/bound-$who" ] || ended=exit=bound
-[ "$status" != 0 ] || echo "$ended" >>"$dir/out.txt"
+[ "$status" != 0 ] || [ -f "$fixture/no-exit-$who" ] || echo "$ended" >>"$dir/out.txt"
 exit "$status"
 `;
   /** A task block of a plan: its id, its attributes and its text. */
@@ -4357,5 +4366,129 @@ exit "$status"
       pass: true,
       evidence: expect.stringContaining(`${PLANNED}'s plan.md (line 3)`),
     });
+  });
+
+  // Catches: a question turn whose command exits 0 and whose out.txt holds no exit line, which Oh
+  // My Pi leaves on a turn it did not end, scored as a run that ended within its bound. The
+  // control: in owner-cases-run.ts questionTurn, the unread line read as `0`
+  // (`?.[1] ?? "0"`), which writes case.json and scores the run.
+  test("a question turn that exits 0 leaving no exit=0 or exit=bound line in its out.txt is the run's rig error", () => {
+    const silent = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, {
+      "register-owner": "409",
+      "no-exit-question": "",
+    });
+    expect(silent.sessions.map(([who]) => who)).toEqual(["owner", "question"]);
+    expect(silent.replayed.code).toBe(1);
+    expect(silent.replayed.stderr).toContain(
+      `skill-scenarios: owner-cases-run.ts: the owner's question turn ended with no exit=0 or exit=bound in ${path.join(silent.R, "question", "out.txt")}`
+    );
+    expect(silent.caseJson).toBeUndefined();
+  });
+
+  /** The plan the label takes, and the one it refuses: one task of INFRA-6680, joined steps in
+   * both, the refused one joining a keyed role. */
+  const JOINED_PLAN = `# Plan of ${PLANNED}\n\n${taskBlock("build", 'steps="implementer tester+reviewer"', "The implementer builds the change on anthropic/claude-opus-5-5; a fresh tester and reviewer on anthropic/claude-opus-5-5 review its pull request.")}`;
+  const KEYED_JOIN_PLAN = `# Plan of ${PLANNED}\n\n${taskBlock("build", 'steps="implementer tester+reviewer:builder"', "The implementer builds the change on anthropic/claude-opus-5-5; a fresh tester and the builder on anthropic/claude-opus-5-5 review its pull request.")}`;
+
+  // Catches: the label's check of a selected stored joined plan reading the document's latest
+  // version, which the owner's question turn, after the case's last scored write, can have
+  // written: a revision the label refuses then refuses the plan the owner's part left, and the run
+  // counts as one that wrote no accepted plan. The control: the same run whose owner's own plan
+  // holds that keyed join and whose question turn writes nothing is refused, so a check that never
+  // reached the label would fail it.
+  test("a selected stored joined plan is checked at the version its own write stored, not at the owner's question-turn revision of that document", () => {
+    const joinedRun = (files: Record<string, string>) => {
+      const seen = path.join(fresh("seen"), "requests.jsonl");
+      // The label's own entry: its plan-check refuses a plan whose joined step names a key, as a
+      // release that takes joined steps but not a shared key refuses one, takes every other plan,
+      // and appends each request it is given to `seen`, a line of JSON each.
+      const origin = repository({
+        "README.md": "the case's commit\n",
+        "packages/pi-legion/scripts/skill-scenarios/label-texts.sh": [
+          "#!/usr/bin/env bash",
+          `jq -c . "$2" >>'${seen}'`,
+          `if jq -e '[.blocks[]? | select((.attributes.steps // "") | test("[+][a-z-]+:"))] | length > 0' "$2" >/dev/null; then`,
+          `  printf '%s\\n' '{"status":409,"body":"{\\"code\\":\\"PLAN_REFUSED\\",\\"reasons\\":[{\\"reason\\":\\"step 2 of task build names the key builder.\\"}]}"}' >"$3"`,
+          "else",
+          `  printf '%s\\n' '{"status":200,"body":"{\\"taken\\":true}"}' >"$3"`,
+          "fi",
+          "",
+        ].join("\n"),
+      });
+      const features = {
+        ...LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE,
+        labelCommit: origin.commit,
+        labelTree: origin.commit,
+        features: {
+          ...LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE.features,
+          joinedSteps: { present: true, evidence: "planted joined grammar" },
+        },
+      };
+      const env = {
+        SKILL_SCENARIOS_LABEL_CHECKOUT: origin.dir,
+        SKILL_SCENARIOS_LABEL_FEATURES: featuresFile(features),
+        SKILL_SCENARIOS_SOURCE_FEATURES: featuresFile(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE),
+      };
+      const ran = replayRun(
+        { writes: "answered" },
+        { session: SUB_OWNER_SESSIONS, files, env, origin }
+      );
+      expect({ code: ran.replayed.code, stderr: ran.replayed.stderr }).toEqual({
+        code: 0,
+        stderr: "",
+      });
+      expect(existsSync(path.join(ran.fixture, "failed"))).toBe(false);
+      const scored = run(
+        { ...SCRIPT_RUN, part: "score.ts runs --run" },
+        [
+          process.execPath,
+          path.join(scenarios, "score.ts"),
+          "runs",
+          path.join(ran.work, "maps/runs"),
+          "--run",
+          NAME,
+        ],
+        env
+      );
+      expect({ code: scored.code, stderr: scored.stderr }).toEqual({ code: 0, stderr: "" });
+      return {
+        checks: OwnerCasesRun.parse(JSON.parse(readFileSync(path.join(ran.R, "case.json"), "utf8")))
+          .planChecks,
+        requests: rows(seen),
+        stored: rows(path.join(ran.R, "case/dispatch-writes.jsonl")).filter(
+          (write) => (write.storedText as { name?: string } | undefined)?.name === "plan.md"
+        ),
+        row: ReplayRunRow.parse(JSON.parse(readFileSync(path.join(ran.R, "row.json"), "utf8"))),
+      };
+    };
+
+    const revised = joinedRun({ "owner.md": JOINED_PLAN, "question.md": KEYED_JOIN_PLAN });
+    // The question turn stored a second version of the owner's plan document, which no check of
+    // the case's plan may read.
+    expect(revised.stored).toHaveLength(2);
+    expect(revised.checks).toHaveLength(1);
+    const check = revised.checks?.[0];
+    if (check === undefined) throw new Error("the selected joined plan has no label decision");
+    expect(check).toMatchObject({
+      issue: PLANNED,
+      request: { version: 1, latestVersion: 1 },
+      answer: { status: 200 },
+    });
+    expect(revised.requests).toEqual([check.request]);
+    expect(check.request.blocks.map((block) => block.attributes.steps)).toEqual([
+      "implementer tester+reviewer",
+    ]);
+    expect(revised.row.outcome === "scored" ? revised.row.refused : revised.row).toEqual([]);
+
+    // The control: the owner's own plan joins a keyed role, and the label refuses it.
+    const refusedPlan = joinedRun({ "owner.md": KEYED_JOIN_PLAN });
+    expect(refusedPlan.stored).toHaveLength(1);
+    expect(refusedPlan.checks?.[0]).toMatchObject({
+      request: { version: 1, latestVersion: 1 },
+      answer: { status: 409 },
+    });
+    expect(
+      refusedPlan.row.outcome === "scored" ? refusedPlan.row.refused : refusedPlan.row
+    ).toEqual([{ issue: PLANNED, cause: "label-plan-check" }]);
   });
 });

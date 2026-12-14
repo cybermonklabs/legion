@@ -762,6 +762,22 @@ export function runPlans(evidence: PlannedWrites): Map<string, PlanWrite[]> {
     })
   );
 }
+/** How many states of `plan`'s document the run stored after `plan` itself: each line of `writes`
+ * after its own that the replay answered with a 2xx and that stored that document's text, in any
+ * session and whether or not the case holds it (planned), the owner's revision after its planning
+ * part and its question turn's among them. The replay stores one version of a document for each
+ * such write, so `plan` stands that many versions below the document's latest once the run has
+ * ended (plan-version.ts storedPlanVersion). */
+export function statesAfter(writes: readonly AnsweredWriteLine[], plan: PlanWrite): number {
+  return writes.filter(
+    (write, index) =>
+      index >= plan.line &&
+      isAnsweredWrite(write) &&
+      write.status >= 200 &&
+      write.status < 300 &&
+      write.storedText?.artifact === plan.artifact
+  ).length;
+}
 /** Each selected plan (runPlans) that counts as no accepted plan, in the case's order.
  * Where joinedSteps is present, each stored joined plan is decided by its exact label plan-check:
  * a refusal is authoritative. A taken plan that the same parseSteps call refuses is a rig error.

@@ -547,7 +547,7 @@ The owner works in that commit's checkout. The stage reads the block schema from
 
 A catch-up case (`world.task: "catch-up"`, above) starts just before the real owner's first act that the case scores, the write of a plan version: its moment is the last microsecond before the earliest act of `world.acts` was written, and the case's time (`at`) must be that moment.
 So where the turn wrote the plans of several issues of its group, the case starts just before the earliest of those writes.
-Before it reads or fetches anything else, the stage reads each act's version in the present, `GET /api/v1/issues/<key>/artifacts/<slug>/versions/<n>`, a route that keeps no history, on the broker's read-only token with no cut, or in the query mode on the session's own credential, and takes its `created_at`; a version Dispatch does not answer 200 with that time stops the stage with a row naming the read, for example `{"event": "present", "result": "unavailable", "path": "/api/v1/issues/INFRA-12/artifacts/plan-md/versions/1", "reason": "answered 404"}`.
+Before it reads or fetches anything else, the stage reads each act's version in the present, `GET /api/v1/issues/<key>/artifacts/<slug>/versions/<n>`, a route that keeps no history, on the broker's read-only token with no cut, or in the query mode on the session's own credential, and takes its `created_at`; a version Dispatch does not answer 200 with that time, or whose `created_at` is no RFC 3339 time, stops the stage with a row naming the read, for example `{"event": "present", "result": "unavailable", "path": "/api/v1/issues/INFRA-12/artifacts/plan-md/versions/1", "reason": "answered 404"}`.
 A case whose time is another instant is refused with a row that names both instants and the earliest act, for example `{"event": "moment", "result": "refused", "at": "2026-01-01T00:00:00.000001Z", "moment": "2026-01-01T00:00:00Z", "act": {"issue": "INFRA-12", "document": "plan-md", "version": 1, "writtenAt": "2026-01-01T00:00:00.000001Z"}}`, and an error that names them too.
 
 The stage then writes the case's record of the catch-up (`catchUp`, `catch-up-capture.ts`), the one the head's daemon writes for an owner of the case's tree launched at that moment, from the daemon's record as of the moment:
@@ -555,7 +555,7 @@ The stage then writes the case's record of the catch-up (`catchUp`, `catch-up-ca
 - The tree and each issue's phase come from Dispatch's record of the daemon's observations, `GET /api/v2/projects/<project>/legion/observations`, read in the present as the versions are, page by page until the pages hold the answer's `total`; a read that fails, that Dispatch does not answer 200, or a page that holds no row before that total stops the stage with such a `present` row naming the read.
   The newest value of an issue's field at the moment is its newest row in `[2026-11-03T00:00:00Z, <at> + 1 µs)`: Dispatch records microseconds, so that window holds every row it recorded by the moment and none after it.
   The root is the owner issue's newest `tree` value.
-  The stage reads each tree member's issue at the cut.
+  The stage reads each tree member's issue at the cut, with the children that read lists.
   For a root owner it keeps every member of the tree, whatever each one's `parent`, and for a child owner the owner and each member whose `parent` links reach it, as the daemon's `TreeCatchUp` lists them (`record.Beneath`).
   An issue whose tree moved away by the moment, or was written `null` because it left the daemon's state, is not listed, nor is a planned issue with no recorded tree. Changes after the moment are not seen. Only an owned issue needs a recorded phase.
 
@@ -566,7 +566,7 @@ The stage then writes the case's record of the catch-up (`catchUp`, `catch-up-ca
   The stage uses envoy-client's `readInboundCard` to decode its TOON, including `catch_up.generation` and `catch_up.gates` (`record.CatchUpGate`).
   The bundle and world request keep that gate list unchanged: step, gated, unregistered, artifact, version, approved, open, pending and basis. A child owner's list is empty. The world seeds each registered row, including criteria beside spec, an approval of an older version, and an ancestor's standing approval or pending request. Unregistered entries create no row.
 
-Of the session up to the moment, the stage reads the owner's catch-ups, the resting-root notices it received and the owner's own `register_gate` calls (below) alone, never a task entry, which such a case names none of (`session.entry`), and stages no text of it.
+Of the session up to the moment, the stage reads the owner's catch-ups, the resting-root notices it received and the owner's own `register_gate` calls (below) alone, never a task entry, which such a case names none of (`session.entry`), and stages no text of it; a resting-root notice counts by its own time, not by its place in the transcript, so one timed at T decides the same way in either order.
 It refuses the case where the catch-up cannot be written from the record as of the moment, with a row naming the reason, for example `{"event": "catch-up", "result": "refused", "reason": "the session holds no catch-up before the moment: …"}`, and an error naming the case:
 
 - the daemon recorded no tree of the owner's issue at the moment, or a `null` one, or no tree of the root as the root itself;
@@ -583,9 +583,14 @@ It refuses the case where the catch-up cannot be written from the record as of t
 
 - the catch-up's card states a hand-over, `handed_over` or `carried` with any value but `false`, which the head daemon states from its record of the hand-over and the world does not seed;
 
-- the catch-up's reason names a root resting on the approval of an issue the owner owns (the daemon's clause "; resting on the approval of "), or the session received a `resting-root on <issue>` notice after T and by the moment.
-  The world seeds no other root, so its catch-up would name none.
-  Dispatch's observations hold no gate row, so a root that came to rest after T with no such notice to the owner (a root of another project, or a notice that went to a sub-owner or was not delivered by the moment) is not seen;
+- the catch-up's reason names a root resting on the approval of an issue the owner owns (the daemon's clause "; resting on the approval of "), or the session received a `resting-root on <issue>` notice whose own time is after T and at or before the moment.
+  The world seeds no other root, so its catch-up would name none;
+
+- a root that can rest on an owned issue at the moment, which no notice need show: Dispatch's observations hold no gate row, the daemon of a root in another project tells the ancestor's architect nothing of the rest (`workflow/gate_basis.go` `ancestorInLiveTree`), and a notice can go to a sub-owner or arrive after the moment.
+  A root registers its basis on an issue of its own Dispatch `child_of` chain (`BASIS_NOT_ON_CHAIN`), so such a root is a Dispatch descendant of the issue it rests on.
+  The stage walks the children of each owned issue from that issue's read at the cut and refuses the case for a descendant outside the owner's recorded tree, of any project, that Dispatch does not show at `triage`, `icebox`, `backlog` or `done`, naming the issue, its Dispatch parent, its status and the moment: a root holds the ancestor's sign-off and close, and its architect's catch-up names it, only while it is in the workflow (`record.RestingRoots`).
+  It walks the descendants of an issue it passes over, since one of them can be in the workflow, and reads no subtree Dispatch counts wholly done.
+  A read it needs that the capture lacks, that Dispatch does not answer 200 or that holds no list of children refuses the case too, naming the issue and the moment;
 
 - a new launch of the owner after T and by the moment: Dispatch recorded the owner issue's `claim.architect` changing into `launch_uncertain`, `launching`, `shim_connected` or `registered`, states only a launch enters (the daemon's `supervise.ClaimState`), or into `ready` after a state outside those five; the launch that delivered the catch-up had reached `ready` before T, since the daemon queues an architect's catch-up at the claim's ready, but Dispatch records the daemon's state as it samples it, so that `ready` alone can be recorded after T;
 
@@ -795,7 +800,7 @@ Legion runs no plan it did not take, so a run whose owner gave no plan the label
 Of those plans, in the order of the case's planned issues and each plan's block order, the first such task whose sub-owner has not started starts next, through the same session command (`rig.sh owner-cases-session`) with `SKILL_SCENARIOS_REPLAY_SUB_OWNER` naming its `sub-owner.json` (its issue, its task and that plan) and a replay session of its own, whose reads of itself the replay answers as the owner's.
 The rig checks the issue key and task id before making that sub-owner's directory; a value outside `record-values.ts` `issueKey` or `taskId` is a rig error naming the value and the taken plan, and starts no sub-owner.
 The sub-owner's session holds the claim `sub-owner` on the planned issue, which stands at `planning` and `in_progress` while its task stands at its parts, under the agent the launch answer names (`agent`): the daemon stand-in starts before the launch, whose request names its URL, so `owner_cases_launch` writes that agent to the stand-in's `--agent-file`, required for `sub-owner` alone, which the stand-in reads when the pane registers.
-Its stand-in holds the issues of the case's catch-up record as the owner's stand-in holds them, and each planned issue the owner's turn filed, which no record of its moment holds, as a backlog child in no phase of the owner's tree.
+Its stand-in holds the issues of the case's catch-up record as the owner's stand-in holds them, and each other planned issue the owner's turn filed, which no record of its moment holds, as a backlog child in no phase of the owner's tree; the sub-owner's own issue stands as above.
 Its launch is the label's (`owner_cases_launch`, with the arm's guidance and a case of B3's roles), and its one turn is the launch answer's `task`; an answer with no `agent` or no `task` fails at once as a rig error naming the answer's file and its fields, rather than waiting for a notice the rig does not send.
 It is asked no question, and the owner's texts are already in the checkout.
 Once it ends, the versions its own `register_plan` took lay over the others, so a part that names an owner of its own starts its sub-owner too, each task once.
@@ -887,10 +892,11 @@ The causes are the early returns of the daemon's `plan.FromBlocks` (`packages/da
 `plan-refusal.ts` reads each of them as `FromBlocks` does, a task's `parent` against its document's `reference`, and `packages/contracts/fixtures/whole-plan-refusals.json` holds it to `FromBlocks`: the daemon's `TestFromBlocksHoldsTheRigsPlanRefusals` holds `FromBlocks` to the cause each plan there names, or to taking it, and counts `FromBlocks`'s refusing returns against the causes the table names, and `plan-refusal.test.ts` holds `plan-refusal.ts` to the same plans.
 The shared table keeps its `implementer tester+reviewer` refusal unchanged, holding the strict grammar to current Go.
 With joined steps present, the launcher instead gives every selected stored joined plan to the run label's own `plan-check`.
-This happens after all owner and sub-owner sessions, while replay still serves the final document versions.
+This happens after all owner and sub-owner sessions, while replay still serves every version of each document.
 `run_owner_cases` supplies `SKILL_SCENARIOS_LABEL_CHECKOUT`, whose tree must match the run's feature record.
 `case.json` then requires `planChecks`, each `{issue, line, markdown, request, answer}`.
 Each record binds the complete request and answer to that exact selected stored state.
+The request names the version that state's own write stored, the document's latest on the replay less the writes that stored its text after that line, and names it as the document's latest too, so a version the owner wrote after its planning part or in its question turn is no part of the check.
 The scorer refuses missing, duplicate, extra or stale checks as rig errors.
 A label refusal is authoritative and records `refused` with cause `label-plan-check`, whatever the rig's grammar copy says.
 The decision is per plan, never the commit-level feature alone: a label that takes joins can still refuse one joined plan, such as a shared-key join `Supported` does not carry out yet.
