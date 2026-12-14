@@ -1076,9 +1076,9 @@ func wantTakeBackRefused(h *harness, doubt string, generation uint64) {
 //     row "suspendAtTimeout".
 //   - interrupted from replaceNow (repoint.go), the first step of replaceProcess: for a stale
 //     address (repoint), row "replaceNow: a stale address"; for a stale plugin (relaunchMarked,
-//     from relaunchStale), from refreshPlugin, row "replaceNow: the controller's stale plugin",
-//     the controller's since refreshPlugin holds a worker's relaunch for its turn's end
-//     (holdStaleRelaunch), and from staleRegistration, row "replaceNow: a stale re-registration",
+//     from relaunchStale), from refreshPlugin no row, since refreshPlugin holds the relaunch of
+//     every claim in a turn, the controller's included, for its turn's end (holdStaleRelaunch),
+//     and from staleRegistration, row "replaceNow: a stale re-registration",
 //     the recorded session registering again in the turn on an older contract (reregister), whose
 //     task, once the turn is over, raises the claim's relaunch and goes to the relaunched process
 //     (sendPending, StaleTask), while register's call answers a process still coming up, in no
@@ -1203,21 +1203,14 @@ func TestEveryTakeBackWhoseWriteIsRefusedLeavesTheTaskToGoOutAgain(t *testing.T)
 			})
 			return h, doubt
 		}},
-		{name: "replaceNow: the controller's stale plugin", drive: func(t *testing.T) (*harness, string) {
-			h, s := refusingHarness(t, controllerClaim())
-			doubt := h.workingOnATask(controllerStart)
-			h.m.deps.PluginContract = 25 // the daemon speaks a later contract than the process does
-			refuseTheTakeBack(h, s, doubt, func() error { return h.handle(StalePlugin{Claim: h.token}) })
-			return h, doubt
-		}},
 		{name: "replaceNow: a stale re-registration", drive: func(t *testing.T) (*harness, string) {
 			h, s := refusingHarness(t, queuedClaim(), func(h *harness) { h.deps.PluginRelaunchable = true })
 			doubt := h.workingOnATask(deliver.Task)
-			// The recorded session registers again in the turn on an older contract than the
-			// daemon's, whose relaunch replaces the process at once (reregister, staleRegistration).
+			// The recorded session registers again in the turn on a contract below the daemon's
+			// floor, whose relaunch replaces the process at once (reregister, staleRegistration).
 			refuseTheTakeBack(h, s, doubt, func() error {
 				return h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-					CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract - 1})
+					CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginFloor - 1})
 			})
 			return h, doubt
 		}, after: func(h *harness) {

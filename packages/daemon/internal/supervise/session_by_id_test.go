@@ -293,8 +293,8 @@ func (r *byIDRig) readyAs(session string) {
 }
 
 // olderContract is the plugin contract of a process an earlier release started: one below the
-// daemon's (Deps.PluginContract).
-func (r *byIDRig) olderContract() int { return r.deps.PluginContract - 1 }
+// daemon's floor (Deps.PluginFloor).
+func (r *byIDRig) olderContract() int { return r.deps.PluginFloor - 1 }
 
 // The launch paths of a claim that records a session and no file, as the plan of
 // dispatch://INFRA-4108 lists them ("Lists named before the code"): every caller of launch,

@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The daemon API schemas say what the daemon API entry 20261214075104 (`plugin-serving-floor`)
+  changes. A claim is stale only below the daemon's plugin floor or above its own contract, and
+  `claimsToRefresh` counts those claims. `wakesWaiting` and a claim view's `wake` name no
+  `catch-up` kind any more, and a paced wake's `dueAt` counts each turn ahead at the pacing's
+  interval. No field is added, removed or retyped.
+time: 2026-12-14T09:54:06Z
+custom:
+  Issue: INFRA-3570

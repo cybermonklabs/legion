@@ -72,9 +72,7 @@ func (c *paceClock) move(d time.Duration, late bool) {
 		if next == nil {
 			c.now = until
 			// The timers that have fired are dropped here, so the scan above stays the length of
-			// what still waits. A test that runs tens of thousands of turns over one clock — the
-			// estimate measure of TestEstimateCountsTheLimiterMeanSpacing — otherwise scans every
-			// timer it has ever armed at every step.
+			// what still waits.
 			c.timers = slices.DeleteFunc(c.timers, func(t *paceTimer) bool { return t.fired })
 			c.mu.Unlock()
 			return
@@ -101,11 +99,11 @@ func (c *paceClock) waitingTimers() int {
 	return n
 }
 
-// newPacer builds a pacer of perMinute turns a minute in bursts of burst, with no jitter, so that
-// every turn falls on an exact interval, over a clock standing at origin.
+// newPacer builds a pacer of perMinute turns a minute in bursts of burst, every turn on an exact
+// interval, over a clock standing at origin.
 func newPacer(perMinute, burst int) (*Pacer, *paceClock) {
 	clock := newPaceClock()
-	return NewPacer(New(perMinute, burst, nil), clock.Now, clock.At), clock
+	return NewPacer(New(perMinute, burst), clock.Now, clock.At), clock
 }
 
 // turnAt is the moment k intervals after origin: the k-th turn of a pacer busy from origin on.
@@ -689,7 +687,7 @@ func TestALateTurnReleasesEachPlaceOnATimerOfItsOwn(t *testing.T) {
 		}
 		go f()
 	}
-	p := NewPacer(New(rate, 1, nil), func() time.Time { mu.Lock(); defer mu.Unlock(); return now }, at)
+	p := NewPacer(New(rate, 1), func() time.Time { mu.Lock(); defer mu.Unlock(); return now }, at)
 	p.Join(Second, Rank{})
 	a, b := p.Join(Second, Rank{}), p.Join(Second, Rank{})
 	bReleased, aReleased := make(chan struct{}), make(chan struct{})
@@ -861,7 +859,7 @@ func TestJoinedIsHowAPlaceStoodAtItsJoin(t *testing.T) {
 	}
 
 	now = origin
-	p := NewPacer(New(rate, 1, nil), clock, at)
+	p := NewPacer(New(rate, 1), clock, at)
 	if burst := p.Join(Second, Rank{}).Joined(); burst != (Joined{}) {
 		t.Fatalf("the place the burst let out at once joined as %+v, want it not waiting", burst)
 	}
@@ -870,7 +868,7 @@ func TestJoinedIsHowAPlaceStoodAtItsJoin(t *testing.T) {
 	wantJoined("the place behind it", behind.Joined(), 1, origin.Add(2*interval))
 
 	now, inline = origin, true
-	p = NewPacer(New(rate, 1, nil), clock, at)
+	p = NewPacer(New(rate, 1), clock, at)
 	p.Join(Second, Rank{})
 	early := p.Join(Second, Rank{})
 	let, out := early.Let()

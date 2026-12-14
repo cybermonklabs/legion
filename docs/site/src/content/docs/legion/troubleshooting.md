@@ -1216,7 +1216,7 @@ With no key, or a value of 0, a restart's wakes leave when they are due.
 Where a rate is set, it bounds the wakes the daemon causes a minute, with `worker_wake_burst` (1 by default) bounding how many may leave at once.
 A tree whose process has not come back yet may then be waiting its turn.
 A deployment sets its rate from a measurement of its own waves of wakes.
-A wave sustains about two thirds of the rate, because each wake waits its turn and then a random part of up to one interval more.
+Each paced wake leaves exactly one interval after the one before it, so a long wave keeps the rate.
 A wake for a role that has an Envoy message waiting, the relaunch of a role whose own process died, and the merger's start after an architect signs off an issue wait in a first queue that the pacing lets out ahead of the rest, which keep one turn in four ([legion.yaml](/legion/legion/running-legion/#legionyaml)).
 The line `supervise: wake ran` of a wake that queue let out names its current `reason` (`message`,
 `death` or `sign-off`) when one stands; a restored first-queue position whose old reason cleared
@@ -1246,7 +1246,7 @@ The log's `joinedAt` and `turnsWaited` count from the original join.
 A daemon restart forgets each waiting wake's place.
 The launches it finds unfinished, a claim launching with no process, and the relaunches of processes the previous daemon found dead go back into the pacing's two queues, each queue in the rank of their issues and, within one rank, in the order their tasks were queued, the oldest first, so among those a claim that waited before the restart goes ahead of work of its rank owed after it.
 The relaunch of an end from outside the pod that the previous daemon decided is asked first whether its claim still owes work, and a claim that owes nothing keeps its session and is not relaunched.
-At a new plugin contract the daemon relaunches its managed controller at once, a session in a turn when that turn ends, and an idle session with its next task.
+When a session's plugin is below the daemon's serving floor, the daemon relaunches its managed controller at once out of a turn and at the end of a turn it is in, a session in a turn when that turn ends, and an idle session with its next task.
 The controller is exempt from the pacing; the other relaunches are paced only where a rate is set.
 The stale-plugin pass posts only the managed controller and stale claims in a turn that began before this daemon process started or carries a confirmed task.
 Its relaunches take their places as they reach the gate, and while the project is paused the unfinished launches wait for the resume instead.
@@ -1260,11 +1260,9 @@ legion state --config legion.yaml --json | jq '.wakesWaiting'
 
 `legion state` prints the same as a `wakes waiting:` line, and prints no such line when nothing
 waits.
-Each entry names the `claim`, its `issue` and `role`, the `kind` of wake (`launch`, a role process about to start, including an idle stale session's relaunch with its next task; `plugin-refresh`, the stale-plugin lane's relaunch at a turn's end; `catch-up`, the notice a start writes to an architect that is already running) and `dueAt`, the pacing's estimate, at the read, of the moment it lets that wake out, as the queues stand.
-The pacing's estimate counts each turn ahead at the pace the daemon really keeps, the
-interval plus the mean of the jitter, so a wake that nothing passes runs close to its `dueAt`; the
-jitter spreads a
-single wake around it, by about 4 intervals at 200 turns ahead. A change to the queues can move
+Each entry names the `claim`, its `issue` and `role`, the `kind` of wake (`launch`, a role process about to start, including an idle stale session's relaunch with its next task; `plugin-refresh`, the stale-plugin lane's relaunch at a turn's end) and `dueAt`, the pacing's estimate, at the read, of the moment it lets that wake out, as the queues stand.
+The pacing's estimate counts each turn ahead at the pacing's interval, the exact spacing of its
+paced releases, so a wake that nothing passes runs at its `dueAt`. A change to the queues can move
 that moment earlier or later, so two reads can name two moments: for example, a wake ahead of it
 in its own queue that leaves moves it earlier, and a wake that joins the first queue while it
 waits in the second moves it later.
@@ -1279,11 +1277,6 @@ A kept place's return can release immediately yet report `waited=true` and `wait
 `joinedAt` and `turnsWaited` still describe the original join.
 
 A `turnLate` there is a turn, or the daemon's decision after it, that came more than one interval late.
-A `catch-up` that waited names the same fields, its work starting when the outbox publishes it.
-It names `letOutAt` but no `joinedAt`, since its notice records no join.
-Every `catch-up` line names `row`, the outbox row the pacing held, which for a copy that a re-hold queued is the row it copies.
-A restart writes `wake: restored a held catch-up into the pacing` for each held catch-up its boot restores, before `legion daemon started`, naming that `row`, its `issue` and `heldFrom`, the moment the row's hold began.
-The catch-up's `supervise: wake ran` line names the same `row`, so the restart's log tells the wakes it inherited from the ones it caused.
 To see why one claim waits, read its lines in the daemon's log: `supervise: this launch waits for
 its turn in the wake pacing` when it joined, with the turns and both queues ahead of it, and
 `supervise: the launch waiting for its turn in the wake pacing was dropped` with the `cause`, where
@@ -1343,7 +1336,7 @@ at once.
 A project pause's stop of such a claim records the relaunch as owed for the pause's end, even when
 it reaches the claim before the boot raises the relaunch.
 
-After a boot onto a new plugin contract, `wakesWaiting` lists only relaunches already waiting in the pacing.
+After a boot that raises the plugin floor, `wakesWaiting` lists only relaunches already waiting in the pacing.
 It does not list a relaunch held for a turn's end.
 The stale-plugin lane's remaining relaunches without a task are counted in `.claimsToRefresh` of the same body.
 

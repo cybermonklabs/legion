@@ -2900,8 +2900,10 @@ func (r *lookIDLive) upgrade() {
 // entry report-gives-its-look-id (api/contract_20261127185859_report-gives-its-look-id.go), read
 // from the build's own numbering (api.NumberedEntries), since the entry's constant is a symbol the
 // base commit lacks. At the base commit, which has no such entry, it is the number below the base's
-// own contract. Either way it is not the running daemon's contract, so the next task the daemon
-// hands a live idle claim registered on it relaunches that claim (supervise's StaleTask).
+// own contract. Either way the running daemon does not serve it — below this build's plugin floor
+// (api.PluginFloor), and, at the base commit, other than that daemon's own contract, the only one it
+// served — so the next task the daemon hands a live idle claim registered on it relaunches that
+// claim (supervise's StaleTask).
 func lookIDOldContract() int {
 	for _, entry := range api.NumberedEntries() {
 		if entry.Slug == "report-gives-its-look-id" {

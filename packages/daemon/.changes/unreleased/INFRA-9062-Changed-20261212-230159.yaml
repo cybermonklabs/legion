@@ -5,28 +5,19 @@ body: |-
   resume releases held work at once. A deployment can set a rate before it resumes a large
   project. Contract entry 20261212154642 (`pause-without-pacing`) records that change.
 
-  At a new plugin contract the daemon relaunches only its managed controller at once. A session
-  in a turn is relaunched when that turn ends, and an idle session moves to the current plugin
-  with the next task the daemon hands it. That task reaches the new process in the same prompt
-  as the record of the relaunch. The pass posts only the controller and stale claims in a turn
-  that began before this daemon process started or carries a confirmed task. The separate
-  stale-plugin refresh gate and its credits are removed. The relaunches are paced only where
-  a rate is set, and the controller is exempt.
+  A stale plugin no longer relaunches every session at once. A session in a turn is relaunched
+  when that turn ends, and an idle session moves to the current plugin with the next task the
+  daemon hands it. That task reaches the new process in the same prompt as the record of the
+  relaunch. The pass posts only the managed controller and stale claims in a turn that began
+  before this daemon process started or carries a confirmed task. The separate stale-plugin
+  refresh gate and its credits are removed. The relaunches are paced only where a rate is set,
+  and the controller is exempt.
   A task held over a daemon restart also raises that relaunch when the runtime cannot read the
   stale process, rather than waiting indefinitely for its shim to reconnect or a live reading.
 
   The daemon serves an idle stale session's calls until its next task. Its registration still
-  raises a relaunch and answers 409, with the new sentence: "pi-legion speaks daemon API
-  contract <got>; this daemon requires <want>: the daemon relaunches this process onto the
-  current plugin now; a session on another plugin contract that does not register again is
-  served until the daemon's next task to it, which relaunches it". Contract entry
-  20261212205340 (`lazy-plugin-relaunch`) records the relaunch rule and that answer.
-
-  At its start the daemon logs each held catch-up row it restores, with `row`, `issue` and
-  `heldFrom`, before `legion daemon started`. A catch-up's `supervise: wake ran` line names its
-  `row` too, so the log distinguishes inherited catch-ups from wakes the restart caused.
-  With the pacing off, an inherited catch-up released at startup is logged as unpaced, without
-  queue or wait fields.
+  raises a relaunch and answers 409. Contract entry 20261212205340 (`lazy-plugin-relaunch`)
+  records the relaunch rule and that answer.
 time: 2026-12-12T23:01:59Z
 custom:
   Issue: INFRA-9062

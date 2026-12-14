@@ -1083,9 +1083,11 @@ func newBareHarness(t *testing.T) *harness {
 		Limits:   testLimits(),
 		Timeouts: testTimeouts(),
 		// PluginContract matches the real daemon's (api.DaemonAPIVersion), which the register()
-		// helper below records for every claim it brings up: a test exercising plugin staleness
-		// overrides it (or posts a RequestRegister naming a different one) itself.
+		// helper below records for every claim it brings up, and PluginFloor matches it as the real
+		// daemon's floor matches its own entry (api.PluginFloor): a test exercising plugin
+		// staleness overrides them (or posts a RequestRegister naming a different one) itself.
 		PluginContract: 24,
+		PluginFloor:    24,
 	}
 	return h
 }

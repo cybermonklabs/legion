@@ -212,7 +212,7 @@ func countedPacer(clock Clock, limiter *wakepace.Limiter, read func()) (*wakepac
 // pacedDeps sets (countedPacer), before any machine is built over it, and answers how many places
 // the machines have joined in it.
 func countedJoins(h *harness) func() int {
-	limiter := wakepace.New(h.deps.WakePace.Rate, 1, func(time.Duration) time.Duration { return wakePart })
+	limiter := wakepace.New(h.deps.WakePace.Rate, 1)
 	pacer, joined := countedPacer(h.deps.Clock, limiter, nil)
 	h.deps.WakePace.Pacer = pacer
 	return joined
@@ -609,7 +609,7 @@ func TestALaunchPastThePauseCheckWhenThePauseBeginsStartsNothing(t *testing.T) {
 		var armed atomic.Bool
 		h, flag, stops = pauseHarness(t, queuedClaim())
 		var pacer *wakepace.Pacer
-		pacer, taken = countedPacer(h.deps.Clock, wakepace.New(0, 1, nil), func() {
+		pacer, taken = countedPacer(h.deps.Clock, wakepace.New(0, 1), func() {
 			if armed.CompareAndSwap(true, false) {
 				flag.set(7)
 			}
@@ -1481,7 +1481,7 @@ func TestALaunchThePauseGateHeldIsLetOutIntoThePacingOnceItsPauseEnds(t *testing
 	parked := func(t *testing.T) (*harness, *pauseFlag, *stopTransaction, func() int) {
 		t.Helper()
 		h, flag, stops := pauseHarness(t, queuedClaim())
-		limiter := wakepace.New(1, 1, nil)
+		limiter := wakepace.New(1, 1)
 		limiter.Reserve(h.clock.Now())
 		pacer, taken := countedPacer(h.deps.Clock, limiter, nil)
 		h.deps.WakePace = WakePace{Pacer: pacer, Rate: 1, Burst: 1, Interval: limiter.Interval()}
@@ -1648,7 +1648,7 @@ func TestAWaitThatEndsWithNoLetOutIsToldAtItsEnd(t *testing.T) {
 	h.wantStarts(secondToken, 0)
 	want(t, 1)
 
-	h.clock.Advance(wakePart)
+	h.clock.Advance(wakeInterval / 2)
 	h.mustPostTo(second, RequestResume{Claim: secondToken, By: SuspendedByOperator})
 	h.wantStarts(secondToken, 1)
 	want(t, 1, h.clock.Now())
