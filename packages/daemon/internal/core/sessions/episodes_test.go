@@ -22,7 +22,7 @@ func unopenedEnds(run stepFunc) (int, []string) {
 			opened := map[episode]bool{}
 			for _, w := range c.start.Waits {
 				if w.Episode != 0 {
-					opened[episode{KindWait, w.ID, w.Episode}] = true
+					opened[episode{KindWait, w.Agent + "/" + w.ID, w.Episode}] = true
 				}
 			}
 			s := c.start

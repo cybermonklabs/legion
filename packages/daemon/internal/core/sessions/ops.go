@@ -25,16 +25,23 @@ func (st *stepping) issueFacts(ev IssueFacts) {
 	is := &st.s.Issues[i]
 	is.Rank, is.Owners, is.Pod = ev.Rank, listed(ev.Owners), ev.Pod
 	switch {
-	case is.Status == Workflow && ev.Status == Backlog:
+	case is.Status != Backlog && ev.Status == Backlog:
 		is.Epoch++
 		op := &is.Op
 		switch {
-		case op.Kind == OpNone:
+		case op.Kind == OpNone && st.parkable(*is):
 			is.Op = Op{Kind: OpPark, Phase: PhaseDraining, Epoch: is.Epoch, Admission: is.Admission, DrainBy: st.s.Now + st.l.DrainBound}
-		case op.Kind == OpReplace && (beforeStopping(op.Phase) || op.Phase == PhaseStopping || op.Phase == PhaseReleasing):
-			op.Kind, op.Admission = OpPark, is.Admission
-		case op.Kind == OpReplace:
+		case op.Phase == PhaseRestoring || op.Phase == PhaseDropping:
 			op.Then, op.Admission = OpPark, is.Admission
+		case op.Kind == OpReplace:
+			op.Kind, op.Admission = OpPark, is.Admission
+		case op.Back:
+			// The park goes on with the allocation of the admission that set Back, to give back at its
+			// release; an allocation that admission replaced is given back now.
+			if op.Admission != 0 && op.Admission != is.Admission {
+				st.emit(Effect{Kind: EffectReturnSlot, ReturnSlot: Admitted{Issue: is.Key, Admission: op.Admission}})
+			}
+			op.Admission, op.Back = is.Admission, false
 		}
 		is.Admission = 0
 	case is.Status == Backlog && ev.Status == Workflow:
@@ -51,9 +58,20 @@ func (st *stepping) issueFacts(ev IssueFacts) {
 	}
 }
 
+// parkable says a park of issue would have something to do: an allocation to give back, a pod to
+// save and release, or an agent whose work to save. An issue first seen in backlog, as each one is
+// at a daemon's first boot, has none, and its park would only send saves and releases of nothing.
+func (st *stepping) parkable(issue Issue) bool {
+	return issue.Admission != 0 || issue.Pod != "" ||
+		st.agentsOf(issue.Key, func(a Agent) bool { return live(a.Proc) || a.Proc == ProcStopping })
+}
+
+// admitted records the admission of issue's run. An admission of an issue outside the workflow came
+// after the issue left it, or for an issue the core has no facts of: it is given back.
 func (st *stepping) admitted(ev Admitted) {
 	i, ok := st.issueAt(ev.Issue)
-	if !ok {
+	if !ok || st.s.Issues[i].Status != Workflow {
+		st.emit(Effect{Kind: EffectReturnSlot, ReturnSlot: ev})
 		return
 	}
 	is := &st.s.Issues[i]
@@ -191,10 +209,10 @@ func (st *stepping) replaceGate() bool {
 	return true
 }
 
-// quiet says no agent of issue can write to its pod now: each has no process or its work is quiet.
+// quiet says no agent of issue can write to its pod now: each that is live or stopping has quiet work.
 func (st *stepping) quiet(issue string) bool {
 	return !st.agentsOf(issue, func(a Agent) bool {
-		return a.Proc != ProcDown && a.Proc != ProcWaiting && a.Proc != ProcFailed && !a.Work.Quiet
+		return (live(a.Proc) || a.Proc == ProcStopping) && !a.Work.Quiet
 	})
 }
 
@@ -301,6 +319,27 @@ func (st *stepping) failedTry(i int) {
 	op.RetryAt = st.s.Now + st.opBackoff(op.Attempts)
 }
 
+// movedTo records live as issue i's pod: a fenced effect of its op found that pod in place of its
+// target, so the writers a freeze held went with the target and no effect of the op is in flight.
+func (st *stepping) movedTo(i int, live Target) {
+	st.setPod(i, live.Pod, live.PodUID, live.Volume)
+	op := &st.s.Issues[i].Op
+	op.Frozen, op.Effect = false, 0
+}
+
+// recapture moves issue i's op, its target moved to live, back to draining, which fixes the live pod
+// as the target; with no pod live, it releases the absent one.
+func (st *stepping) recapture(i int, live Target) {
+	st.movedTo(i, live)
+	op := &st.s.Issues[i].Op
+	if live.Pod != "" {
+		op.Phase = PhaseDraining
+		return
+	}
+	op.Target, op.Phase = live, PhaseReleasing
+	st.emitPhase(i)
+}
+
 func (st *stepping) frozen(ev Frozen) {
 	i, ok := st.opOf(ev.Effect, PhaseFreezing)
 	if !ok {
@@ -310,8 +349,14 @@ func (st *stepping) frozen(ev Frozen) {
 	op.Effect = 0
 	switch {
 	case op.Back:
-		op.Frozen = op.Frozen || ev.OK
+		if ev.Moved {
+			st.movedTo(i, ev.Live)
+		} else {
+			op.Frozen = op.Frozen || ev.OK
+		}
 		st.endParkEarly(i)
+	case ev.Moved:
+		st.recapture(i, ev.Live)
 	case ev.OK:
 		op.Frozen, op.Phase = true, PhaseSaving
 		st.emitPhase(i)
@@ -329,10 +374,16 @@ func (st *stepping) thawed(ev Thawed) {
 	is := &st.s.Issues[i]
 	is.Op.Frozen, is.Op.Effect = false, 0
 	if is.Op.Back || (is.Op.Kind == OpPark && is.Status == Workflow && is.Admission != 0) {
+		if ev.Moved {
+			st.movedTo(i, ev.Live)
+		}
 		st.endParkEarly(i)
 		return
 	}
 	is.Op.Phase = PhaseDraining
+	if ev.Moved {
+		st.recapture(i, ev.Live)
+	}
 }
 
 func (st *stepping) saved(ev Saved) {
@@ -345,7 +396,12 @@ func (st *stepping) saved(ev Saved) {
 	op.Effect = 0
 	switch {
 	case op.Back:
+		if ev.Moved {
+			st.movedTo(i, ev.Live)
+		}
 		st.endParkEarly(i)
+	case ev.Moved:
+		st.recapture(i, ev.Live)
 	case ev.OK:
 		op.Manifest = listed(ev.Manifest)
 		slices.SortStableFunc(op.Manifest, func(x, y SavedCopy) int { return cmp.Compare(x.Copy, y.Copy) })
@@ -362,10 +418,10 @@ func (st *stepping) saved(ev Saved) {
 		if op.Attempts == 1 {
 			st.emit(Effect{Kind: EffectTell, Tell: Tell{Notice: "save:" + is.Key + ":" + epoch, To: st.ownerOfIssue(is.Key),
 				Issue: is.Key, Cause: "save failed: " + ev.Cause}})
-		}
-		if op.Final {
-			st.emit(Effect{Kind: EffectTell, Tell: Tell{Notice: "unsaved:" + is.Key + ":" + epoch, To: st.ownerOfIssue(is.Key),
-				Issue: is.Key, Cause: "work written after the freeze is unsaved"}})
+			if op.Final {
+				st.emit(Effect{Kind: EffectTell, Tell: Tell{Notice: "unsaved:" + is.Key + ":" + epoch, To: st.ownerOfIssue(is.Key),
+					Issue: is.Key, Cause: "work written after the freeze is unsaved"}})
+			}
 		}
 		if op.Frozen {
 			op.Phase = PhaseThawing
@@ -385,7 +441,7 @@ func (st *stepping) released(ev Released) {
 	switch {
 	case ev.Outcome == ReleaseReleased:
 		op.Frozen = false
-		is.Pod, is.PodUID, is.Volume = "", "", ""
+		is.Pod, is.PodUID, is.Volume, is.Drift = "", "", "", nil
 		if op.Kind == OpReplace {
 			op.Phase = PhaseRestoring
 			st.emitPhase(i)
@@ -401,9 +457,15 @@ func (st *stepping) released(ev Released) {
 			st.emitPhase(i)
 		}
 	case op.Back:
+		if ev.Outcome == ReleaseMoved {
+			st.movedTo(i, ev.Live)
+		}
 		st.endParkEarly(i)
+	case ev.Outcome == ReleaseMoved:
+		st.recapture(i, ev.Live)
 	case ev.Outcome == ReleaseUnsaved:
-		op.Phase, op.Final = PhaseSaving, true
+		// The Final save counts its own tries, so its first failure is told whatever the release cost.
+		op.Phase, op.Final, op.Attempts = PhaseSaving, true, 0
 		st.emitPhase(i)
 	default:
 		st.failedTry(i)
@@ -421,6 +483,8 @@ func (st *stepping) restored(ev Restored) {
 		return
 	}
 	st.setPod(i, ev.Pod, ev.PodUID, ev.Volume)
+	// Drift reported before the restore, even for this UID, describes the pod the operation replaced.
+	st.s.Issues[i].Drift = nil
 	st.s.Issues[i].Op.Phase = PhaseDropping
 	st.emitPhase(i)
 }
@@ -431,9 +495,12 @@ func (st *stepping) dropped(effect core.EffectID) {
 		return
 	}
 	is := &st.s.Issues[i]
-	then, admission := is.Op.Then, is.Op.Admission
+	then, adm := is.Op.Then, is.Op.Admission
 	is.Op = Op{}
-	if then == OpPark && is.Status == Backlog {
-		is.Op = Op{Kind: OpPark, Phase: PhaseDraining, Epoch: is.Epoch, Admission: admission, DrainBy: st.s.Now + st.l.DrainBound}
+	switch {
+	case then == OpPark && is.Status == Backlog:
+		is.Op = Op{Kind: OpPark, Phase: PhaseDraining, Epoch: is.Epoch, Admission: adm, DrainBy: st.s.Now + st.l.DrainBound}
+	case then == OpPark && adm != 0 && adm != is.Admission:
+		st.emit(Effect{Kind: EffectReturnSlot, ReturnSlot: Admitted{Issue: is.Key, Admission: adm}})
 	}
 }

@@ -151,6 +151,52 @@ func lineSequences() []sequence {
 				factsEff(4, impl, implFacts(1, nil)), alarmEff(5, 962000),
 			}},
 		),
+		seq("an exempt agent held only by another agent's pod hold sets no alarm at the start bucket's next token",
+			"the alarm takes the bucket's next token for any waiting agent, so an exempt one wakes the step at a token it does not wait for",
+			rated, func() State {
+				a := implAgent()
+				a.Proc, a.Launch, a.Effect, a.Deadline, a.Mode, a.OwedSince, a.Told = ProcLaunching, 1, 1, 970000, ModeSpawn, 600000, implFacts(1, nil)
+				return State{Now: 610000, Alarm: 970000, LastEffect: 3, LastSeq: 2, RateTAT: 670000, Issues: []Issue{workflowIssue()},
+					Agents:  []Agent{a, waitingTester(2000)},
+					Holds:   []PodHold{{Pod: podName, Agent: impl, Launch: 1, Phase: HoldStarting}},
+					Pending: []Pending{{ID: 1, Kind: EffectStartSession}}}
+			}(),
+			link{NewSpawned(611000, Spawned{Effect: 1, Pod: podName, PodUID: "uid-1"}), func(s *State) {
+				a := agentIn(s, impl)
+				a.Proc, a.Pod = ProcBooting, podName
+				s.Holds[0].Phase, s.Holds[0].Until = HoldLoading, 731000
+				s.Pending = nil
+			}, []Effect{alarmEff(4, 731000)}},
+			link{NewTick(731000), func(s *State) {
+				a := agentIn(s, tester)
+				a.Proc, a.Launch, a.Line, a.Effect, a.Deadline, a.Mode, a.Told = ProcLaunching, 1, 0, 5, 1091000, ModeSpawn, testerFacts(1)
+				s.Holds = []PodHold{{Pod: podName, Agent: tester, Launch: 1, Phase: HoldStarting}}
+				s.Pending = []Pending{{ID: 5, Kind: EffectStartSession}}
+			}, []Effect{
+				startEff(5, StartSession{Agent: tester, Launch: 1, Issue: issueKey, Role: "tester", Pod: podName, Mode: ModeSpawn}),
+				factsEff(6, tester, testerFacts(1)), alarmEff(7, 970000),
+			}},
+		),
+		seq("a desired agent whose issue has no record reads the zero issue: it is not started, blocked by nothing and no recipient",
+			"issueOf reads the record its issue's key sorts beside, so an agent whose issue has no record takes a neighbour's facts and starts",
+			l, State{Issues: []Issue{{Key: "LEG-9", Status: Workflow, Admission: 3, Rank: 2, Owners: []string{"LEG-9/architect"},
+				Pod: "pod-9", PodUID: "uid-9", Volume: "vol-9", Epoch: 1}}},
+			link{desire(1000, impl, "implementer", stepWant()), func(s *State) {
+				a := implAgent()
+				a.Told = Facts{Owner: ownerOperator, Role: "implementer"}
+				s.Agents = []Agent{a}
+			}, []Effect{factsEff(1, impl, Facts{Owner: ownerOperator, Role: "implementer"})}},
+		),
+		seq("a controller want of an agent that has an issue makes it not wanted: a worker of a backlog issue is not started and reads blocked by the backlog",
+			"a controller want is eligible for every agent, so a worker of an issue in backlog starts",
+			l, State{Now: 1000, Issues: []Issue{{Key: issueKey, Status: Backlog, Rank: 1, Owners: []string{arch}, Epoch: 1}}},
+			link{desire(2000, impl, "implementer", []Want{{Reason: ReasonController, Ref: "c"}}), func(s *State) {
+				a := implAgent()
+				a.Wants = []Want{{Reason: ReasonController, Ref: "c"}}
+				a.Told = implFacts(0, func(f *Facts) { f.Recipient, f.Blocked = false, BlockedBacklog })
+				s.Agents = []Agent{a}
+			}, []Effect{factsEff(1, impl, implFacts(0, func(f *Facts) { f.Recipient, f.Blocked = false, BlockedBacklog }))}},
+		),
 	}
 }
 

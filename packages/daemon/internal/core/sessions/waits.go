@@ -3,6 +3,7 @@ package sessions
 import (
 	"cmp"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
@@ -21,8 +22,12 @@ func (st *stepping) waitOf(agent string) (int, bool) {
 	return slices.BinarySearchFunc(st.s.Waits, agent, func(w Wait, a string) int { return cmp.Compare(w.Agent, a) })
 }
 
+// waitSubject is the Subject of w's obligation and the key of its wake task: two agents may declare
+// one wait id. A wait id holds no "/", so the last "/" splits the subject into agent key and id.
+func waitSubject(w Wait) string { return w.Agent + "/" + w.ID }
+
 func (st *stepping) waitDeclared(ev WaitDeclared) {
-	if ev.For <= 0 {
+	if ev.For <= 0 || strings.Contains(ev.Wait, "/") {
 		return
 	}
 	if _, ok := st.agentAt(ev.Agent); !ok {
@@ -44,7 +49,7 @@ func (st *stepping) openWait(w Wait) int64 {
 		owner = st.ownerOfIssue(st.s.Agents[i].Issue)
 	}
 	st.s.LastEpisode++
-	st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: KindWait, Subject: w.ID, Episode: st.s.LastEpisode, Owner: owner, Until: w.Until}})
+	st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: KindWait, Subject: waitSubject(w), Episode: st.s.LastEpisode, Owner: owner, Until: w.Until}})
 	return st.s.LastEpisode
 }
 
@@ -74,13 +79,13 @@ func (st *stepping) endWait(j int, outcome string) {
 	w := st.s.Waits[j]
 	st.s.Waits = removed(st.s.Waits, j)
 	if w.Episode != 0 {
-		st.emit(Effect{Kind: EffectClose, Close: core.Close{Kind: KindWait, Subject: w.ID, Episode: w.Episode, Outcome: outcome}})
+		st.emit(Effect{Kind: EffectClose, Close: core.Close{Kind: KindWait, Subject: waitSubject(w), Episode: w.Episode, Outcome: outcome}})
 	}
 }
 
 func (st *stepping) moot(w Wait, by string) {
 	if w.Episode != 0 {
-		st.emit(Effect{Kind: EffectMoot, Moot: core.Moot{Kind: KindWait, Subject: w.ID, Episode: w.Episode, By: by}})
+		st.emit(Effect{Kind: EffectMoot, Moot: core.Moot{Kind: KindWait, Subject: waitSubject(w), Episode: w.Episode, By: by}})
 	}
 }
 
@@ -90,7 +95,7 @@ func (st *stepping) workPoint(ev WorkPoint) {
 	if ev.Kind != KindWait || ev.Episode == 0 {
 		return
 	}
-	j := slices.IndexFunc(st.s.Waits, func(w Wait) bool { return w.ID == ev.Subject && w.Episode == ev.Episode })
+	j := slices.IndexFunc(st.s.Waits, func(w Wait) bool { return waitSubject(w) == ev.Subject && w.Episode == ev.Episode })
 	if j < 0 {
 		return
 	}
@@ -116,7 +121,7 @@ func (st *stepping) wake(j int) bool {
 	if !ok || !st.wanted(st.s.Agents[i]) {
 		return false
 	}
-	st.emit(Effect{Kind: EffectWake, Wake: Wake{Task: "wait:" + w.ID, Agent: w.Agent, Run: w.Run, Wait: w.ID}})
+	st.emit(Effect{Kind: EffectWake, Wake: Wake{Task: "wait:" + waitSubject(w), Agent: w.Agent, Run: w.Run, Wait: w.ID}})
 	st.endWait(j, waitWoken)
 	return true
 }

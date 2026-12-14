@@ -275,14 +275,14 @@ func (st *stepping) updateAlarm() {
 			next = t
 		}
 	}
-	waiting := false
+	rated := false
 	for _, a := range st.s.Agents {
 		consider(a.Deadline)
 		if a.Proc == ProcDown || a.Proc == ProcFailed {
 			consider(a.RetryAt)
 		}
 		if a.Proc == ProcWaiting {
-			waiting = true
+			rated = rated || !st.exempt(a)
 			if st.l.RatePerMinute > 0 && a.OwedSince != 0 {
 				consider(a.OwedSince + st.l.RateExemptAfter)
 			}
@@ -299,7 +299,7 @@ func (st *stepping) updateAlarm() {
 			consider(i.Op.RetryAt)
 		}
 	}
-	if st.l.RatePerMinute > 0 && waiting {
+	if st.l.RatePerMinute > 0 && rated {
 		iv := core.Time(60000 / st.l.RatePerMinute)
 		consider(st.s.RateTAT - core.Time(st.l.RateBurst-1)*iv)
 	}

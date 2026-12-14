@@ -256,6 +256,9 @@ func conv1() Conversation {
 
 func target1() Target { return Target{Pod: podName, PodUID: "uid-1", Volume: "vol-1"} }
 
+// target2 is the pod LEG-7's pod was made again as.
+func target2() Target { return Target{Pod: podName, PodUID: "uid-2", Volume: "vol-2"} }
+
 func manifest1() []SavedCopy { return []SavedCopy{{Ref: "refs/legion/LEG-7/2", Commit: "c1"}} }
 
 func implAgent() Agent {
@@ -344,6 +347,10 @@ func stopEff(id core.EffectID, agent string, launch int64, why string) Effect {
 
 func podEff(id core.EffectID, kind EffectKind, epoch int64, final bool) Effect {
 	return Effect{ID: id, Kind: kind, PodWork: PodWork{Issue: issueKey, Epoch: epoch, Target: target1(), Final: final}}
+}
+
+func targetEff(id core.EffectID, kind EffectKind, epoch int64, target Target) Effect {
+	return Effect{ID: id, Kind: kind, PodWork: PodWork{Issue: issueKey, Epoch: epoch, Target: target}}
 }
 
 func savedEff(id core.EffectID, kind EffectKind, epoch int64) Effect {

@@ -378,7 +378,8 @@ func (st *stepping) holdDue(pod string) {
 	}
 }
 
-// stop sends the stop of a's launch and tells the delivery core its session is cut.
+// stop sends the stop of a's launch and tells the delivery core its session is cut; a busy agent's
+// down carries why, so the delivery core can tell the next session what cut its work.
 func (st *stepping) stop(i int, why string) {
 	a := st.s.Agents[i]
 	id := st.emit(Effect{Kind: EffectStopSession, StopSession: StopSession{Agent: a.Key, Launch: a.Launch, Why: why,
@@ -386,7 +387,11 @@ func (st *stepping) stop(i int, why string) {
 	p := &st.s.Agents[i]
 	p.Proc, p.Effect, p.Deadline, p.StopWhy, p.Replace = ProcStopping, id, st.s.Now+st.l.StopBound, why, Replace{}
 	st.removeHold(a.Key, a.Launch)
-	st.emit(Effect{Kind: EffectDown, Down: Down{Agent: a.Key, Launch: a.Launch, Cut: true}})
+	cause := ""
+	if a.Work.Busy {
+		cause = why
+	}
+	st.emit(Effect{Kind: EffectDown, Down: Down{Agent: a.Key, Launch: a.Launch, Cause: cause, Cut: true}})
 }
 
 func (st *stepping) settleDown(i int) {

@@ -334,6 +334,27 @@ func lifecycleSequences() []sequence {
 				factsEff(11, ctlKey, ctlFacts(3, func(f *Facts) { f.Recipient = false })), alarmEff(12, 70000),
 			}},
 		),
+		seq("a busy agent stopped for a stalled turn tells the delivery core why its turn was cut, and starts again",
+			"stop's down carries no cause, so the delivery core cannot tell the next session its turn was cut",
+			l, readyImpl(Work{Busy: true, Owes: true}),
+			link{NewReplace(41000, ReplaceAsked{Agent: impl, Launch: 1, When: ReplaceNow, Reason: "its turn showed no step"}), func(s *State) {
+				a := agentIn(s, impl)
+				a.Proc, a.Effect, a.Deadline, a.StopWhy, a.Recover, a.OwedSince = ProcStopping, 10, 51000, "its turn showed no step", true, 41000
+				a.Told = implFacts(1, nil)
+				s.Pending = []Pending{{ID: 10, Kind: EffectStopSession}}
+			}, []Effect{
+				stopEff(10, impl, 1, "its turn showed no step"), downEff(11, impl, 1, "its turn showed no step", false),
+				factsEff(12, impl, implFacts(1, nil)), alarmEff(13, 51000),
+			}},
+			link{NewStopped(42000, 10, StopStopped), func(s *State) {
+				a := agentIn(s, impl)
+				a.Proc, a.Launch, a.Effect, a.Deadline, a.StopWhy, a.Told = ProcLaunching, 2, 14, 402000, "", implFacts(2, nil)
+				a.Mode = ModeFile
+				s.Holds = []PodHold{{Pod: podName, Agent: impl, Launch: 2, Phase: HoldStarting}}
+				s.Pending = []Pending{{ID: 14, Kind: EffectStartSession}}
+				s.LastSeq = 2
+			}, []Effect{implStart(14, 2, ModeFile, conv1(), ""), factsEff(15, impl, implFacts(2, nil)), alarmEff(16, 402000)}},
+		),
 	}
 }
 

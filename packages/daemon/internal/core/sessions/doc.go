@@ -23,8 +23,10 @@
 //     (a save after a release found unsaved work), Frozen (the pod's writers are held), Back (a new
 //     admission came while a begun effect was in flight), Then (a park to open once a replacement
 //     ends), Cause and the Manifest of the last good save.
-//   - Agents, by Key: an agent whose Issue is "" is the project's controller. What the plan wants
-//     (Wants by (Reason, Ref), TaskStopped, Role, Backend, Profile, NoPlugin); the process (Proc,
+//   - Agents, by Key: an agent whose Issue is "" is the project's controller, and a want of reason
+//     controller is eligible for it alone; an agent whose issue has no record reads the zero Issue
+//     (Status "", no admission, operation or pod) in every predicate. What the plan wants (Wants by
+//     (Reason, Ref), TaskStopped, Role, Backend, Profile, NoPlugin); the process (Proc,
 //     Launch, Pod, the start or stop Effect in flight, its Deadline, StopWhy); the line (Line,
 //     Recover, RetryAt, OwedSince); the failure budget (Failures in the window, Deaths, Failure,
 //     FailureText, the controller's Retries); a requested Replace; the Conversation to resume and
@@ -33,7 +35,9 @@
 //     the controller's session Ends; Work, the delivery core's last word; Told, the facts last sent.
 //   - Holds, by Pod: the one agent launch loading a pod, starting (no bound), loading or settling
 //     (each to Until).
-//   - Waits, by Agent: each agent's declared wait, its WakeAt and the Episode of its open obligation.
+//   - Waits, by Agent: each agent's declared wait (ID, Run), its Until (the time its obligation
+//     opens with, again at a re-open after a backlog or a pause), Due (that time came while the
+//     agent was not wanted) and the Episode of its open obligation (0 while none is open).
 //   - RateTAT, ReplaceTAT: the start bucket and the replacement-opening bucket.
 //   - Pending, by ID: each effect whose result is awaited, Begun once an executor claimed it, Cancel
 //     once withdrawn after that.
@@ -49,21 +53,39 @@
 // dropped; begin claims one. From the delivery core: need, no_need, replace, fail, progress, work,
 // wait_ended (cause task). From the composed step: work_point. From the runner: tick, restart.
 //
+// A producer applies an issue's issue_facts with the workflow status before the admitted of that
+// run: an admitted of an issue outside the workflow, or of one with no record, is given back at
+// once (return_slot) and changes nothing else. A wait_declared whose wait id holds "/", or whose
+// For is not above 0, is refused: it changes nothing, and the agent's open wait stays.
+//
+// A result of freeze_pod, save_work, release_pod or thaw_pod may say the executor found another pod
+// than the Target (Moved, or the outcome moved, with Live): the operation takes Live as the issue's
+// pod and drains again, to fix it as the Target, or, with no pod live, releases the absent pod.
+//
+// An issue_facts that moves an issue from any other status ("" of an issue first known through
+// pod_seen or desired included) to backlog opens a park when the issue has an allocation, a pod, or
+// an agent live or stopping; an operation restoring or dropping schedules that park (Then); a
+// replacement before that becomes the park; a park that a new admission set Back on goes on, giving
+// back the allocation that admission replaced.
+//
 // # Effects
 //
 // To executors: start_session, stop_session, freeze_pod, thaw_pod, save_work, release_pod,
 // restore_work, drop_saved (each answered by its result); return_slot and tell_ready (facts for the
 // admission and workflow cores); alarm. To the composed step: open, close and moot of a wait's
-// obligation (Kind "wait", Subject the wait id, WorkLimit "", Until its WakeAt). To the delivery
-// core: up (ready), down (a stop or a live launch's end), facts (an agent's computed Facts when they
-// differ from Told), tell (a notice to an owner: failed:<agent>:<launch>, save:<issue>:<epoch>,
-// unsaved:<issue>:<epoch>), wake (task wait:<id> at a wanted agent's wait's work point).
+// obligation (Kind "wait", Subject "<agent key>/<wait id>", WorkLimit "", Until the wait's Until).
+// To the delivery core: up (ready), down (a stop or a live launch's end; a stop of a busy agent
+// carries its reason as Cause), facts (an agent's computed Facts when they differ from Told), tell
+// (a notice to an owner: failed:<agent>:<launch>, and save:<issue>:<epoch> and
+// unsaved:<issue>:<epoch> with the operation's Epoch), wake (task wait:<agent key>/<wait id>, once
+// a wait's work point finds its agent wanted, or its agent is wanted again after that point).
 //
 // # Order of a step
 //
 // Copy the state; Now = max(Now, At); expire due deadlines by (time, order, key): 3 a launch not
 // registered or ready by its Deadline, 4 a refused stop to send again, 5 a hold's Until; apply the
 // event; run Reconcile (each issue's operation in key order, replacement openings in (Rank, Key)
-// order, each agent's first rule R0 to R5 in key order, then the line) until a round changes nothing,
-// at most 3·agents + 2·issues + 2 rounds; emit facts per agent in key order; then the alarm.
+// order, each agent's first rule R0 to R5 in key order, the line, then the due waits of wanted
+// agents in agent order) until a round changes nothing, at most 3·agents + 2·issues + 2 rounds; emit
+// facts per agent in key order; then the alarm.
 package sessions

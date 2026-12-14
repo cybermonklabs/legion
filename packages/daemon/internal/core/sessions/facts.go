@@ -72,7 +72,7 @@ func (st *stepping) eligible(w Want, a Agent) bool {
 	i := st.issueOf(a)
 	switch w.Reason {
 	case ReasonController:
-		return true
+		return a.Issue == ""
 	case ReasonStep, ReasonMerger, ReasonArchitect:
 		return i.Status == Workflow && i.Admission != 0 && !st.s.Paused
 	case ReasonRetro, ReasonCheck:
