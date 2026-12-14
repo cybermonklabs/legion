@@ -11,6 +11,7 @@
 - **The architecture records.**
   When a task changes a component's responsibilities or dependencies, the same task updates its package's `ARCHITECTURE.md`.
   When it changes the component's code layout or dependencies, the same task updates the front matter (`paths`, `parent`, `depends_on`) of its `.dispatch/architecture/<id>.md` note.
+  The root `ARCHITECTURE.md`, "Component notes", says how to write `depends_on`.
 
 - **A change to the daemon API** has a task that adds a contract entry: `bash scripts/daemon-contract-entry.sh <slug>`, then `go test ./internal/api -update` in `packages/daemon`.
   It edits no contract number.

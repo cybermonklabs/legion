@@ -1376,10 +1376,10 @@ type ArchitectureTreeComponent struct {
 }
 
 // ArchitectureTreeDependency is one depends_on edge of a component: the id of
-// the component it depends on, and the edge's kind, build where the
-// component's code imports the target's and runtime where it reaches the
-// target only as it runs (notes.DependencyKind). Kind is null for an edge a
-// build from before the kinds stored, until its source is imported again.
+// the component it depends on, and the edge's kind, build or runtime, each as
+// notes.DependencyKind defines it.
+// Kind is null for an edge a build from before the kinds stored, until its
+// source is imported again.
 type ArchitectureTreeDependency struct {
 	ID   string  `json:"id"`
 	Kind *string `json:"kind" enum:"build,runtime"`

@@ -48,5 +48,6 @@
 - **The architecture records.**
   When a component's responsibilities or dependencies change, update its package's `ARCHITECTURE.md` in the same pull request.
   When its code layout or dependencies change, update the front matter (`paths`, `parent`, `depends_on`) of its `.dispatch/architecture/<id>.md` note there too.
+  The root `ARCHITECTURE.md`, "Component notes", says how to write `depends_on`.
 
 - **A base merge across a structural move** uses `legion-carry` (`tools/moves/`).
