@@ -793,9 +793,6 @@ func (w *writeReader) readFired(o object) error {
 	if err != nil {
 		return err
 	}
-	if !w.ended && !slices.ContainsFunc(w.written, func(t object) bool { return t.oid == o.oid }) {
-		w.written = append(w.written, o)
-	}
 	for _, r := range reads.triggers {
 		if r.builtin || r.owner == w.owner {
 			continue

@@ -183,6 +183,8 @@ func (grammarCatalog) triggerFunctions(string) ([]routine, error) { return nil, 
 
 func (grammarCatalog) deferrableTriggers(object) ([]routine, error) { return nil, nil }
 
+func (grammarCatalog) writtenTables() ([]object, error) { return nil, nil }
+
 func (grammarCatalog) stored(object, bool) (storedRelation, error) { return storedRelation{}, nil }
 
 // holdsBody answers that each body stays, so the end of a file reads each call its bodies make.

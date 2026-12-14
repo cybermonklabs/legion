@@ -329,11 +329,29 @@ func TestADeferredTriggerIsReadInTheFilesSessionAtItsCommit(t *testing.T) {
 		"create function platform_sync() returns trigger language plpgsql as $$ begin delete from platform_queue where id = new.id; return null; end $$;",
 		"create constraint trigger platform_sync after insert on issues deferrable initially deferred for each row execute function platform_sync();",
 	}
+	const shadowAfter = `
+		create temp view platform_queue with (security_invoker = true) as select * from public.events;
+		grant select, insert, update, delete on platform_queue to public;`
+	const forward = `create table public.issues_box (id int);
+		create function public.issues_fwd() returns trigger language plpgsql as $$ begin insert into public.issues values (new.id); return new; end $$;
+		`
 	judgeAsOwnersRole(t, base, records, []roleRow{
 		{name: "a temporary view made after the insert that fires the deferred trigger", sentinels: "events", transactional: true,
 			sql: `insert into public.issues values (41);
 				create temp view platform_queue with (security_invoker = true) as select * from public.events;
 				grant select, insert, update, delete on platform_queue to public;`,
+			refusal: `"platform_queue"`},
+		{name: "a function the file calls writes the table", sentinels: "events", transactional: true,
+			sql: `create function public.issues_ins() returns void language sql as $$ insert into public.issues values (41) $$;
+				select public.issues_ins();` + shadowAfter,
+			refusal: `"platform_queue"`},
+		{name: "a trigger of the file's own table writes the table", sentinels: "events", transactional: true,
+			sql: forward + `create trigger issues_fwd after insert on public.issues_box for each row execute function public.issues_fwd();
+				insert into public.issues_box values (41);` + shadowAfter,
+			refusal: `"platform_queue"`},
+		{name: "a deferred trigger of the file's own table writes the table at the commit", sentinels: "events", transactional: true,
+			sql: forward + `create constraint trigger issues_fwd after insert on public.issues_box deferrable initially deferred for each row execute function public.issues_fwd();
+				insert into public.issues_box values (41);` + shadowAfter,
 			refusal: `"platform_queue"`},
 		{name: "the insert alone", sentinels: "events", transactional: true,
 			sql: `insert into public.issues values (41);`},

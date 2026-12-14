@@ -445,6 +445,10 @@ func (s *session) triggerFunctions(owner string) ([]routine, error) {
 	return functions, err
 }
 
+func (s *session) writtenTables() ([]object, error) {
+	return s.relations(`c.oid in (select relid from pg_catalog.pg_stat_xact_user_tables where n_tup_ins + n_tup_upd + n_tup_del > 0)`)
+}
+
 func (s *session) deferrableTriggers(table object) ([]routine, error) {
 	return s.routines(`p.oid in (select tgfoid from pg_catalog.pg_trigger
 		where tgrelid = $1 and not tgisinternal and tgenabled <> 'D' and tgdeferrable)`, table.oid)

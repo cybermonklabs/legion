@@ -156,7 +156,7 @@ The check judges each body that a migration stores when it stores it, and again 
 Such a body may call no function of `pg_temp`, which no later session holds.
 A function of `pg_temp` and a `DO` block run only in the migration's session, so their names keep the session's resolution.
 A body that a statement of the migration runs, a call's or a trigger's, is judged with its names resolved in the migration's session too, the temporary objects included, since it runs there as well.
-A deferrable trigger on a table the migration wrote can run at its commit, still in its session, so the end of the file reads each such trigger's function there again.
+A deferrable trigger on a table the migration wrote, by any path, can run at its commit, still in its session, so the end of the file reads again, there too, the function of each such trigger of another owner on each table whose rows the transaction wrote (`pg_stat_xact_user_tables`), and each trigger function of the migration's owner.
 
 It refuses a call from a stored body to a function of which a later added migration of the pull request creates, replaces, renames to or moves into `public` an overload, since a database may run that migration before the body's first call.
 A stored body that no function holds once the file has run, because the file dropped or replaced its function, runs nothing later, so the check reads none of its calls; a body that some function still holds, under any name, is read.

@@ -108,6 +108,9 @@ type catalog interface {
 	// deferrableTriggers reads the functions of table's enabled deferrable triggers that PostgreSQL
 	// did not make for a constraint, which can run at the commit.
 	deferrableTriggers(table object) ([]routine, error)
+	// writtenTables reads the tables the file's transaction has written rows of so far, by any path
+	// (pg_stat_xact_user_tables).
+	writtenTables() ([]object, error)
 	// stored reads what PostgreSQL may run for a statement that reads the relation o or, where
 	// written is set, writes it (storedRelation), as PostgreSQL deparses it under the session's
 	// search_path. A relation of pg_catalog, of information_schema or of an extension has none.
@@ -174,11 +177,8 @@ type writeReader struct {
 	fetched statementReads
 	// wrote is set once the file has a statement that writes rows: its triggers run at the end of
 	// the file too, for a constraint trigger that fires at commit (end).
-	wrote bool
-	// written are the tables the file's statements wrote, whose deferrable triggers of other owners
-	// the end of the file reads again (readFired, end).
-	written []object
-	report  func(protoreflect.ProtoMessage, error) error
+	wrote  bool
+	report func(protoreflect.ProtoMessage, error) error
 }
 
 func ruleError(_ protoreflect.ProtoMessage, err error) error {
@@ -511,8 +511,9 @@ func (w *writeReader) statement(stmt *pg.RawStmt, sql string) (map[string]bool, 
 // constraint trigger that is deferrable and initially deferred runs at the file's commit, after
 // every statement was judged, so the end of a file that wrote rows reads the triggers again, as the
 // file left them. The stored bodies run after the file, so they are read outside its session alone
-// (ended); a deferred trigger runs at the commit, in the file's session, so the triggers are read
-// there too.
+// (ended); a deferred trigger runs at the commit, in the file's session, so the owner's trigger
+// functions and other owners' deferrable triggers of each table the transaction wrote, by any path,
+// are read there too, afresh (forget).
 func (w *writeReader) end() error {
 	w.forget()
 	w.ended = true
@@ -523,12 +524,17 @@ func (w *writeReader) end() error {
 		return fmt.Errorf("cannot read SQL body: %w", err)
 	}
 	w.ended = false
+	w.forget()
 	if w.wrote {
 		if err := w.readTriggers(); err != nil {
 			return fmt.Errorf("cannot read SQL body: %w", err)
 		}
 	}
-	for _, o := range w.written {
+	written, err := w.catalog.writtenTables()
+	if err != nil {
+		return err
+	}
+	for _, o := range written {
 		functions, err := w.catalog.deferrableTriggers(o)
 		if err != nil {
 			return err
