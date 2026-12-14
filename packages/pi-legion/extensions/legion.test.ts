@@ -829,7 +829,7 @@ function hostTitleReader(
 }
 
 /** Lays out a `{ parentFile, childFile }` transcript pair matching OMP's own subagent
- * convention (oh-my-pi packages/coding-agent/src/session/session-manager.ts:557-577 at the
+ * convention (oh-my-pi packages/coding-agent/src/session/session-manager.ts:656-678 at the
  * pinned tag): the child's transcript sits inside a directory named after the parent's
  * transcript file, minus its `.jsonl` extension, so
  * `fs.existsSync(path.dirname(childFile) + ".jsonl")` finds `parentFile`. */
@@ -2885,7 +2885,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
     // The host starts a run before that run's messages (`agent_start`,
     // `packages/agent/src/agent-loop.ts:720-722, 787-798`). The start clears the end it saved for
-    // the run it continues (`AgentSession`, `agent-session.ts:7111-7117`), so the hidden
+    // the run it continues (`AgentSession`, `agent-session.ts:6985-6991`), so the hidden
     // run's end is its own and its pass reports it. Red when the hidden run's terminal end is taken
     // for a dropped continuation, or for a turn closed with no pass: that end then sends a third
     // report.

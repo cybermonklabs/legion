@@ -679,7 +679,20 @@ func testHookRoutes(s *server, hook routeDecl) []apiRoute {
 	return []apiRoute{atV1, atV2}
 }
 
-// servedAt is the routes version serves, in the table's order.
+// servedAt is the routes version serves, in the table's order. It allocates for those routes
+// alone, since register asks it of each version for every server built.
 func servedAt(version apiVersion, routes []apiRoute) []apiRoute {
-	return slices.DeleteFunc(slices.Clone(routes), func(route apiRoute) bool { return route.Version != version })
+	count := 0
+	for index := range routes {
+		if routes[index].Version == version {
+			count++
+		}
+	}
+	served := slices.Grow(routes[:0:0], count)
+	for index := range routes {
+		if routes[index].Version == version {
+			served = append(served, routes[index])
+		}
+	}
+	return served
 }
