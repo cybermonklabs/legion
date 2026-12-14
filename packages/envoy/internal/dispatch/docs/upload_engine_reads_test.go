@@ -77,7 +77,7 @@ func TestAnEditVersionsItsAlreadyReadRenderingWithoutAnotherEngineRead(t *testin
 		if err != nil {
 			return err
 		}
-		if !outcome.Changed || outcome.Applied != 1 || outcome.Written != "Revision token r1 beside dispatch://DOC-1.\n" {
+		if !outcome.Changed || outcome.Applied != 1 || outcome.Written != "Revision token r1 beside dispatch://DOC-1." {
 			t.Errorf("edit outcome = %+v", outcome)
 		}
 		if read := ledgerFrom(ctx).ReadBackOf(artifactID, wanted); read == nil {
