@@ -892,9 +892,10 @@ func (r *childAdoptionLive) childOfAnAncestryHeldRootWaitsWithIt() {
 // released and never recorded. R6, a labelled todo issue under P6, is held out of the line under T,
 // the live root its chain reaches past Q6, whose own tree is not live, while three slots stand free.
 // T's architect's set_child_todo of R6 alone is refused 409 PARENT_NOT_RECORDED, naming R6 and P6.
-// T's architect then sets Q6 todo, which adopts it into T from its own tree, then P6, each recorded
-// in T and waiting for its open child, and then R6: R6 joins T under P6 and plans on a slot of its
-// own. A person moves R6 to backlog, then P6 and Q6 in turn once each plans with no child open.
+// Dispatch then delivers P6's own event. T's architect sets Q6 todo, which adopts it into T from
+// its own tree, then P6, each recorded in T and waiting for its open child, and then R6: R6 joins
+// T under P6 and plans on a slot of its own. A person moves R6 to backlog, then P6 and Q6 in turn
+// once each plans with no child open.
 func (r *childAdoptionLive) ancestryHeldPastAParkedRootOnItsChain() {
 	q, p, h := r.key(21), r.key(22), r.key(23)
 	ctx := context.Background()
@@ -918,6 +919,11 @@ func (r *childAdoptionLive) ancestryHeldPastAParkedRootOnItsChain() {
 	r.recordedAsAncestryHeld(h)
 
 	r.refusedAlone(h, h, "PARENT_NOT_RECORDED", p)
+	// A parent waits only on a child its copy of Dispatch holds (record.ChildOpen reads the
+	// daemon's mirror), and the hold above read P6 from Dispatch's chain alone; Dispatch delivers
+	// every event of its project, so P6's own event reaches the daemon before Q6 is set todo.
+	r.waitProcessedEvent(r.publishIssue(p, "backlog", q, false, false))
+	r.note("drove %s's own event, which the daemon took: an issue.updated envelope, status backlog, parent %s", p, q)
 	r.releaseParent(q, r.tree)
 	r.releaseParent(p, q)
 	status, failure := r.release(h)
@@ -1164,11 +1170,11 @@ func (r *childAdoptionLive) refusedAlone(key, tree, code, named string) {
 }
 
 // releaseParent is T's architect's set_child_todo of key, in backlog on Dispatch under parent and
-// not recorded in T, which a PARENT_NOT_RECORDED refusal named. The call writes todo, which the
-// stand-in takes, and that write's own event, which the driver delivers as Dispatch would, records
-// key in T under parent: over liveSettle it stands admitted, out of the line, with no slot and no
-// architect, as every parent waits for its open children before its first phase (admit's children
-// first).
+// not recorded in T, as a PARENT_NOT_RECORDED refusal asks of a parent it names. The call writes
+// todo, which the stand-in takes, and that write's own event, which the driver delivers as
+// Dispatch would, records key in T under parent: over liveSettle it stands admitted, out of the
+// line, with no slot and no architect, as every parent waits for an open child in the daemon's
+// copy of Dispatch before its first phase (admit's children first).
 func (r *childAdoptionLive) releaseParent(key, parent string) {
 	t := r.t
 	t.Helper()
@@ -1208,20 +1214,21 @@ func (r *childAdoptionLive) releaseParent(key, parent string) {
 
 // publishIssue publishes Dispatch's issue.updated event of key at status under parent ("" for
 // none), labelled for Legion when handed, as a person's move from the Dispatch dashboard makes one
-// — or, when daemon, as the echo of the daemon's own write — on the next sequence (publishIssueBy).
-func (r *childAdoptionLive) publishIssue(key, status, parent string, handed, daemon bool) {
+// — or, when daemon, as the echo of the daemon's own write — on the next sequence, and answers its
+// event id (publishIssueBy).
+func (r *childAdoptionLive) publishIssue(key, status, parent string, handed, daemon bool) string {
 	r.t.Helper()
 	actor := map[string]string{"kind": "user", "id": "operator"}
 	if daemon {
 		actor = map[string]string{"kind": "session", "id": dispatch.DaemonSession(key)}
 	}
-	r.publishIssueBy(actor, key, status, parent, handed)
+	return r.publishIssueBy(actor, key, status, parent, handed)
 }
 
 // publishIssueBy is publishIssue with the event's actor given: a session's own write carries
 // {"kind": "session", "id": <its session>}. The event stands for a write already on Dispatch's
 // board, so the board shows it first, and stores the event (publishDispatch).
-func (r *childAdoptionLive) publishIssueBy(actor map[string]string, key, status, parent string, handed bool) {
+func (r *childAdoptionLive) publishIssueBy(actor map[string]string, key, status, parent string, handed bool) string {
 	r.t.Helper()
 	r.board.place(key, status, parent, handed)
 	r.seq++
@@ -1229,12 +1236,27 @@ func (r *childAdoptionLive) publishIssueBy(actor map[string]string, key, status,
 	if parent != "" {
 		parentKey = parent
 	}
-	r.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", map[string]any{
+	return r.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", map[string]any{
 		"issue_key": key, "project": r.cfg.Project, "seq": r.seq, "type": "issue.updated",
 		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
 		"payload": map[string]any{
 			"key": key, "status": status, "title": key, "parent": parentKey, "rank": "M",
 			"labels": liveDispatchLabels(handed), "last_seq": r.seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
 		},
+	})
+}
+
+// waitProcessedEvent waits for the daemon's processed_events row of the Dispatch envelope
+// eventID, which the intake writes in the transaction that applies the event, so a step's next
+// call follows that event's fact. No route shows the row.
+func (r *childAdoptionLive) waitProcessedEvent(eventID string) {
+	r.t.Helper()
+	testwait.Eventually(r.t, "the daemon's processed_events row for "+eventID, func() bool {
+		var taken bool
+		if err := r.st.Pool().QueryRow(context.Background(),
+			"select exists(select 1 from processed_events where event_id = $1)", eventID).Scan(&taken); err != nil {
+			r.t.Fatalf("read the processed event %s: %v", eventID, err)
+		}
+		return taken
 	})
 }
