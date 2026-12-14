@@ -1,0 +1,13 @@
+kind: Fixed
+body: >-
+  The `@bopstack/pi-codegraph` plugin the worker image installs now writes back the write-ahead log
+  of a CodeGraph `init`, `index` or `sync` that it stops at its deadline or on cancellation. The
+  CodeGraph CLI has no handler for the signal, so such a write ended with its `codegraph.db-wal`
+  unflushed, and every later process that opened the index read the whole log before its first
+  query. Once the stopped CLI has exited and no other CodeGraph write holds the database, the plugin
+  runs `PRAGMA wal_checkpoint(TRUNCATE)` on it, on CodeGraph's own runtime at idle IO priority, and
+  records each outcome in `$XDG_STATE_HOME/pi-codegraph/wal-flush.jsonl`. The image's patch of the
+  plugin keeps every change it made before.
+time: 2026-12-14T20:11:23Z
+custom:
+    Issue: pr9522
