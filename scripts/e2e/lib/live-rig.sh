@@ -95,6 +95,10 @@
 # teardown and the EXIT trap read and end the run's processes with.
 # shellcheck source-path=SCRIPTDIR source=process-tree.sh
 . "$root/scripts/e2e/lib/process-tree.sh"
+# retry_fetch, for the pinned trees' dependencies and Go modules. live-daemon-proof.sh loads it only
+# when it installs nats-server, which a caller that names LEGION_E2E_NATS_BIN skips.
+# shellcheck source=.github/scripts/ci-retry.sh
+. "$root/.github/scripts/ci-retry.sh"
 
 # The machine the rig's listener says it serves, which the listener's grant is scoped to.
 rig_machine=legion-rig
@@ -334,7 +338,9 @@ live_rig_proof() {
     # The image's order (packages/envoy/docker/Dockerfile at PinnedRevision): the root's and the
     # contracts' packages, then the Go contracts written again from their schemas. A caller's GOWORK
     # names another tree's workspace, so each go command of a pinned tree finds that tree's own.
-    (cd "$work/listener-src" && bun install --frozen-lockfile --ignore-scripts --filter './' --filter './packages/contracts') \
+    (cd "$work/listener-src" &&
+      retry_fetch "the dependencies of the listener's tree at $revision" 180 -- \
+        bun install --frozen-lockfile --ignore-scripts --filter './' --filter './packages/contracts') \
       >>"$evidence/listener-build.log" 2>&1 || fail "bun install at $revision failed; see $evidence/listener-build.log"
     (cd "$work/listener-src/packages/contracts" && env -u GOWORK bun run gen:go) >>"$evidence/listener-build.log" 2>&1 ||
       fail "regenerating the Go contracts at $revision failed; see $evidence/listener-build.log"
@@ -342,6 +348,10 @@ live_rig_proof() {
       fail "could not read the status of the tree of $revision"
     [ -z "$changed" ] ||
       fail "regenerating the Go contracts at $revision changed its tracked files, so a listener built there is not that commit's: ${changed//$'\n'/; }"
+    (cd "$work/listener-src/packages/envoy" &&
+      retry_fetch "the Go modules of the listener's tree at $revision" 180 -- env -u GOWORK go mod download) \
+      >>"$evidence/listener-build.log" 2>&1 ||
+      fail "the Go modules of the listener's tree at $revision did not download; see $evidence/listener-build.log"
     (cd "$work/listener-src/packages/envoy" &&
       env -u GOWORK CGO_ENABLED=0 go build -ldflags "$ldflags" -o "$work/envoy-listener" ./cmd/listener) \
       >>"$evidence/listener-build.log" 2>&1 ||
@@ -381,6 +391,10 @@ EOF
   else
     cp "$root/scripts/e2e/lib/live-rig-grants.go" "$work/grants-src/packages/envoy/infra/live-rig-grants.go" ||
       fail "could not lay live-rig-grants.go into the tree of $grants_revision"
+    (cd "$work/grants-src/packages/envoy/infra" &&
+      retry_fetch "the Go modules of the grants' tree at $grants_revision" 180 -- env -u GOWORK go mod download) \
+      >>"$evidence/listener-build.log" 2>&1 ||
+      fail "the Go modules of the grants' tree at $grants_revision did not download; see $evidence/listener-build.log"
     (cd "$work/grants-src/packages/envoy/infra" && env -u GOWORK go run ./live-rig-grants.go "$rig_machine") \
       >"$work/grants.raw.json" 2>>"$evidence/listener-build.log" ||
       fail "the grants of $grants_revision could not be read; see $evidence/listener-build.log"

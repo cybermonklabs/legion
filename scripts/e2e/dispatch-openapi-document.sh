@@ -20,6 +20,10 @@ work=''
 . "$root/scripts/e2e/lib/merge-base.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
+# retry_fetch, for the base tree's Go modules, which the job's module download of this checkout
+# does not cover.
+# shellcheck source=.github/scripts/ci-retry.sh
+. "$root/.github/scripts/ci-retry.sh"
 
 # fail names the step and its refusal before the trap writes the final verdict.
 fail() { printf 'FAIL %s: %s\n' "$stage" "$*" >&2; exit 1; }
@@ -118,6 +122,8 @@ if [ -z "$base_bin" ]; then
   mkdir -p "$work/base"
   (set -o pipefail; git -C "$root" archive "$base_sha" | tar -x -C "$work/base") || fail "could not take the tree of $base_sha"
   base_bin=$work/bin/envoy-dispatch-base
+  retry_fetch "the base tree's Go modules" 180 -- go -C "$work/base/packages/envoy" mod download ||
+    fail "the Go modules of $base_sha did not download"
   go -C "$work/base/packages/envoy" build -o "$base_bin" ./cmd/dispatch || fail "the base commit's ./cmd/dispatch did not build"
 else
   base_bin=$(absolute_bin "$base_bin")

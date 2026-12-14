@@ -24,7 +24,8 @@
 # against that file and context alone, so the caller's kubeconfig and its current context are
 # never read.
 # kind_sandbox_install_agent_sandbox WORK applies Agent Sandbox's release manifest at the version
-# internal/runtime/sandbox speaks, pinned by sha256, and waits for its controller.
+# internal/runtime/sandbox speaks, pinned by sha256, after pulling its controller image into the
+# node, and waits for its controller.
 # kind_sandbox_install_gvisor WORK installs gVisor's dated release, pinned by sha512, into the
 # node's containerd as the runsc handler with a gvisor RuntimeClass, and holds a runtimeClassName:
 # gvisor pod of kind_busybox, busybox 1.37 as .github/ci-images.yaml copies it by digest, to
@@ -50,11 +51,12 @@
 # fails says neither, so the delete still runs.
 #
 # The three install functions each download a file from a host outside this repository: kind and
-# Agent Sandbox's manifest from github.com, gVisor's tarball from storage.googleapis.com. e2e.yaml
-# runs shared-clone-kind.sh, which calls all three, on a GitHub-hosted runner. So each download
-# runs under retry_fetch of .github/scripts/ci-retry.sh, as every download of this repository's CI
-# does. retry_fetch makes five attempts, with 10, 20, 40 and
-# 80 s between them. Each attempt is bounded at 60 s, the bound the Retries note of
+# Agent Sandbox's manifest from github.com, gVisor's tarball from storage.googleapis.com; Agent
+# Sandbox's also pulls its controller image from registry.k8s.io (kind_agent_sandbox_controller
+# says how). e2e.yaml runs shared-clone-kind.sh, which calls all three, on a GitHub-hosted runner.
+# So each download runs under retry_fetch of .github/scripts/ci-retry.sh, as every download of this
+# repository's CI does. retry_fetch makes five attempts, with 10, 20, 40 and
+# 80 s between them. Each file's attempt is bounded at 60 s, the bound the Retries note of
 # .github/ci-budgets.md gives a release asset or release archive. From an issue pod on 2026-11-25
 # the three took 0.46 s, 0.26 s and 0.66 s, for 10.5 MB, 206 kB and 76.4 MB. The checksum check
 # runs after the retried download, so a corrupt file still fails the run by name. This file
@@ -80,6 +82,12 @@ kind_release_sha256=aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d
 
 kind_agent_sandbox_url=https://github.com/kubernetes-sigs/agent-sandbox/releases/download/v1.0.3/sandbox.yaml
 kind_agent_sandbox_sha256=725fafdabe6aac202a89dc57f1cfe0e2e92f3164c8c2bd343fffca52f7039d96
+# The manifest's one container image. It names a fixed tag and no imagePullPolicy, so the kubelet
+# takes (IfNotPresent) the copy kind_sandbox_install_agent_sandbox pulls into the node's containerd
+# under retry_fetch, rather than pulling it with only the kubelet's own backoff. Each attempt is
+# bounded by a timeout inside the node, so the signal reaches crictl rather than the docker exec
+# client, at 300 s, the bound .github/scripts/mirror-ci-images.sh gives a whole image's copy.
+kind_agent_sandbox_controller=registry.k8s.io/agent-sandbox/agent-sandbox-controller:v1.0.3
 kind_gvisor_url=https://storage.googleapis.com/gvisor/releases/release/20261012.0/x86_64/gvisor.tar.zstd
 kind_gvisor_sha512=ce2e1aeb853c104e854dea6644333a1dba0fbc9dd1646af97e1d013fdf810da6d4176dd96f2139d7b055e5382117c0d7c4567ebd64ed9bef47fdd15f80fd67ab
 
@@ -116,6 +124,10 @@ kind_sandbox_install_agent_sandbox() {
   retry_fetch "Agent Sandbox v1.0.3's sandbox.yaml" 60 -- \
     curl -fsSLo "$1/sandbox.yaml" "$kind_agent_sandbox_url"
   echo "$kind_agent_sandbox_sha256  $1/sandbox.yaml" | sha256sum -c -
+  grep -qxF "        image: $kind_agent_sandbox_controller" "$1/sandbox.yaml" ||
+    fail "Agent Sandbox's manifest names no image $kind_agent_sandbox_controller"
+  retry_fetch "Agent Sandbox v1.0.3's controller image" 305 -- \
+    docker exec "$kind_node" timeout 300 crictl pull "$kind_agent_sandbox_controller" >&2
   kind_k apply -f "$1/sandbox.yaml"
   kind_k -n agent-sandbox-system rollout status deployment/agent-sandbox-controller --timeout=300s
 }

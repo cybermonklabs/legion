@@ -129,7 +129,10 @@ CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/claude-p
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener || fail "build the static Envoy listener"
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets || fail "build the static fixturebuckets"
 goroot=$(go env GOROOT)
-CGO_ENABLED=0 GOBIN="$work/bin" GOROOT=$goroot "$goroot/bin/go" install "github.com/nats-io/nats-server/v2@$nats_version" || fail "install nats-server $nats_version"
+# `go install module@version` reads no go.work, so it is a download site of its own and retries
+# like one (lib/live-daemon-proof.sh's require_nats_server); kind-sandbox.sh sourced ci-retry.sh.
+CGO_ENABLED=0 GOBIN="$work/bin" GOROOT=$goroot retry_fetch "nats-server $nats_version" 180 -- \
+  "$goroot/bin/go" install "github.com/nats-io/nats-server/v2@$nats_version" || fail "install nats-server $nats_version"
 # The driver container has no kubectl; it runs the host's for the pod-file reads the plan names.
 cp -- "$(command -v kubectl)" "$work/bin/kubectl"
 docker run --rm -v "$work:$work" --user "$(id -u):$(id -g)" "$kind_busybox" "$work/bin/kubectl" version --client=true >/dev/null ||

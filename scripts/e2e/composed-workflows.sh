@@ -66,6 +66,10 @@ if [[ -n "$writer" ]]; then command -v pg_dump >/dev/null || refuse_input 'pg_du
 unset OMP_SESSION_SQL_DSN_FILE OMP_SESSION_SQL_DSN OMP_SESSION_STORAGE
 # shellcheck source-path=SCRIPTDIR source=lib/loopback-dsn.sh
 . "$root/scripts/e2e/lib/loopback-dsn.sh"
+# retry_fetch, for the producer tree's dependencies and Go modules, which the job's downloads of
+# this checkout do not cover.
+# shellcheck source=.github/scripts/ci-retry.sh
+. "$root/.github/scripts/ci-retry.sh"
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 db_host=''
 require_loopback_env db_host LEGION_TEST_PG_DSN 'this run creates and drops its own databases' ||
@@ -127,7 +131,8 @@ mkdir "$scratch/previous"
 git -C "$source_repo" archive "$pinned" >"$scratch/producer.tar"
 sha256sum "$scratch/producer.tar" | awk '{print $1}' >"$evidence/producer-archive.sha256"
 tar -xf "$scratch/producer.tar" -C "$scratch/previous"
-(cd "$scratch/previous" && bun install --frozen-lockfile --ignore-scripts)
+(cd "$scratch/previous" &&
+  retry_fetch "the producer tree's dependencies" 180 -- bun install --frozen-lockfile --ignore-scripts)
 # The reader case starts the previous release's Dispatch, before and after the current one, and
 # runs that release's daemon client (PlanDocument) against the current server. The client's test
 # binary is compiled from the same archive with one _test.go file added after the Dispatch build;
@@ -137,6 +142,8 @@ tar -xf "$scratch/producer.tar" -C "$scratch/previous"
 reader_overlay=packages/daemon/internal/dispatch/composed_previous_reader_test.go
 reader_overlay_sha=
 if [[ -z "$writer" ]]; then
+  retry_fetch "the producer tree's Go modules of packages/envoy" 180 -- go -C "$scratch/previous/packages/envoy" mod download
+  retry_fetch "the producer tree's Go modules of packages/daemon" 180 -- go -C "$scratch/previous/packages/daemon" mod download
   go -C "$scratch/previous/packages/envoy" build -o "$scratch/previous-dispatch" ./cmd/dispatch
   cp "$root/$reader_overlay" "$scratch/previous/$reader_overlay"
   reader_overlay_sha=$(sha256sum "$scratch/previous/$reader_overlay" | awk '{print $1}')
