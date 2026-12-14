@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -259,7 +260,8 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	}
 	runsByIssue := byIssue(runs)
 	// The entry runs of every issue at once, the runs whose starts raised the entry each role
-	// stands on (record.Store.EntryRuns), which pick each role's row now (record.RoleRowNow).
+	// stands on (record.Store.EntryRuns), which pick each role's row now (record.RoleRowNowRun,
+	// record.TaskRowNow).
 	entryRuns, err := in.Store.EntryRuns(ctx, in.Tx, keys)
 	if err != nil {
 		return api.State{}, err
@@ -459,20 +461,19 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		rows := phases[issue.Key]
 		// The entry the role of this issue's current phase stands on and the entry that role was
 		// given: what a reader tells a role holding the work its run names from one the daemon has
-		// still to send that work to (api.Issue.PhaseEntry and GivenEntry). The role is the one of
-		// the open run of the issue's running step at its phase (record.Issue.RunWorkerAt), the
-		// first in task id order, else of the running step the plan names there, and of the phase
-		// itself where no step runs at it (the architect at admitted, record.TodaysRole after): so
-		// a root carries them as a child does, the architect at admitted and accepting, a phase
-		// role for each phase of Legion's after, and at step the role of the step's open run; a
-		// phase no role works carries neither, where no run would be read and a difference written
-		// for one would never close. No run of a role the issue has moved past is read either,
-		// since that role keeps its entry and is sent nothing.
-		// The phase entry is the one the start of that role's open run raised (record.Run.Entry,
-		// record.RunOfRole, the run whose claim's given entry is read beside it), and 0 where the
-		// role works no open run. The architect runs no step and its entry stays on its own phases
-		// row: it is read there, at admitted and at its acceptance alike, whose run's
-		// start raises no entry.
+		// still to send that work to (api.Issue.PhaseEntry and GivenEntry), served with that role
+		// (api.Issue.PhaseEntryRole). The role is the one of the open run of the issue's running step
+		// at its phase (record.Issue.RunWorkerAt), the first in task id order, else of the running
+		// step the plan names there, and the architect at admitted, where no step runs: so a root
+		// carries them as a child does, the architect at admitted and accepting, and each phase's
+		// worker after; a phase no step runs at carries neither, where no run would be read and a
+		// difference written for one would never close. No run of a role the issue has moved past is
+		// read either, since that role keeps its entry and is sent nothing.
+		// The phase entry is the one the start of that step's open run raised (record.Run.Entry,
+		// record.Issue.RunAt, the run whose claim's given entry is read beside it), and 0 where the
+		// step's run is not open. The architect runs no step and its entry stays on its own phases
+		// row: it is read there, at admitted and at its acceptance alike, whose run's start raises no
+		// entry.
 		issueRuns := runsByIssue[issue.Key]
 		for _, run := range issueRuns {
 			if run.Wait == nil || run.Wait.EndedAt != nil {
@@ -487,9 +488,10 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			}
 		}
 		role := issue.RunWorkerAt(issueRuns, "", issue.Phase)
+		stepRun, stepOpen := issue.RunAt(issueRuns, "", issue.Phase)
 		workerEntry := func(role claim.Role) claimEntry {
-			if run, works := record.RunOfRole(issueRuns, issue.Key, role); works {
-				if token, ours := run.ClaimOf(projectToken); ours {
+			if stepOpen && stepRun.Role == role {
+				if token, ours := stepRun.ClaimOf(projectToken); ours {
 					return entryOf(claimsByToken[token], role)
 				}
 			}
@@ -505,10 +507,12 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		}
 		if role == claim.RoleArchitect {
 			view.PhaseEntry, view.GivenEntry = record.ArchitectRow(rows).Entry, workerEntry(role).given
+		} else if role != "" && stepOpen {
+			view.PhaseEntry, view.GivenEntry = stepRun.Entry.Entry, workerEntry(role).given
 		} else if role != "" {
-			run, _ := record.RunOfRole(issueRuns, issue.Key, role)
-			view.PhaseEntry, view.GivenEntry = run.Entry.Entry, workerEntry(role).given
+			view.GivenEntry = workerEntry(role).given
 		}
+		view.PhaseEntryRole = role
 		// Beside them the two times of a handshake: when a task of an entry was first queued to a
 		// claim and when a turn of its worker first confirmed one (api.Issue.EntryQueuedAt and
 		// EntryConfirmedAt), read from the claim's own record of it (supervise.Claim.Handshake),
@@ -542,11 +546,14 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		if own == nil {
 			own = pr
 		}
-		// The reviewer's row is, for an issue with plan rows, the row of the latest reviewer entry of
-		// the task whose pull request the issue serves as its own (reviewerOfTask), and for one with
-		// none the reviewer's row now (record.RoleRowNow).
-		reviewer := record.RoleRowNow(rows, entriesByIssue[issue.Key], issue.Key, claim.RoleReviewer)
-		if len(tasks) > 0 && own != nil {
+		// The reviewer's row is the row of the latest reviewer entry of the task whose pull request
+		// the issue serves as its own (reviewerOfTask), and for an issue with no plan rows, whose
+		// one task walks the task default, the reviewer's row now on that task (record.TaskRowNow).
+		var reviewer record.PhaseRow
+		switch {
+		case len(tasks) == 0:
+			reviewer = record.TaskRowNow(rows, entriesByIssue[issue.Key], issue.Key, plan.DefaultTask, claim.RoleReviewer)
+		case own != nil:
 			reviewer = reviewerOfTask(rows, entriesByIssue[issue.Key], issue.Key, own.Task)
 		}
 		view.PullRequest = pullRequestView(own, reviewerOn(reviewer, own, merge))
@@ -567,7 +574,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			view.Tasks = make([]api.TaskView, len(tasks))
 			for i := range tasks {
 				task := &tasks[i]
-				view.Tasks[i] = taskView(&issue, task, acts[issue.Key][task.Task], prs.Tasks[task.Task], rows, entriesByIssue[issue.Key])
+				view.Tasks[i] = taskView(&issue, task, acts[issue.Key][task.Task], prs.Tasks[task.Task], rows, entriesByIssue[issue.Key], issueRuns, projectToken)
 				if view.Tasks[i].MergeWait != nil {
 					if !mergingRead {
 						merging, merges = (&record.StoredPlan{Tasks: tasks}).MergingTask()
@@ -942,7 +949,7 @@ func byIssue(runs []record.Run) map[string][]record.Run {
 //   - each role's phases row now, whose worker is a claim of claims, shows that claim: the
 //     architect's own row (record.ArchitectRow), by its own claim token, as the issue's
 //     `architect`, which is no worker of its `workers`, and every other role's row now
-//     (record.RoleRowNow, the row of the step of its run of the highest entry) as that role's entry
+//     (record.RoleRowNowRun, the row of the step of its run of the highest entry) as that role's entry
 //     of `workers`, whose worker is the claim of that run (record.RoleEntryRun) where it is a claim
 //     of the project (record.Run.ClaimOf), else the role's own token (claim.NewToken), so a step
 //     the role's own claim works shows that claim. Rows that hold several of one role show the
@@ -984,7 +991,7 @@ func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, entr
 			}
 			row := &rows[at]
 			// The claim the row shows is the one that works the role's step, read off the run row:
-			// the claim of the run whose start raised the role's entry now, the run RoleRowNow
+			// the claim of the run whose start raised the role's entry now, the run RoleRowNowRun
 			// picked the row by, where it is a claim of the project, else the role's own token, so
 			// a worker whose step the role's own claim works shows that claim, and the counts its
 			// row carries, rather than no row at all. The architect runs no step, so its own row
@@ -1421,7 +1428,31 @@ func reviewerOfTask(rows []record.PhaseRow, runs []record.Run, issue, task strin
 	return row
 }
 
-func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep, pr *record.PullRequest, rows []record.PhaseRow, runs []record.Run) api.TaskView {
+// stepClaim is the token of the claim that works act, the current step of a task of the issue key
+// (api.TaskView.Claim): the claim of the step's open run among open, the issue's open runs
+// (record.RunOfStep), where it is a claim of project (record.Run.ClaimOf); else the claim a start
+// of the step takes, its agent's claim name (record.RunningStep.RunsAsAgent) or, where that names
+// none, its role's own (record.StepRunClaim). "" where neither spells a token of project.
+func stepClaim(project, key string, act record.RunningStep, open []record.Run) claim.Token {
+	if run, found := record.RunOfStep(open, key, act); found {
+		if token, ours := run.ClaimOf(project); ours {
+			return token
+		}
+	}
+	var token claim.Token
+	var err error
+	if act.RunsAsAgent != "" {
+		token, err = claim.AgentToken(project, key, act.RunsAsAgent)
+	} else {
+		token, err = claim.NewToken(project, key, act.Role)
+	}
+	if err != nil {
+		return ""
+	}
+	return token
+}
+
+func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep, pr *record.PullRequest, rows []record.PhaseRow, runs, open []record.Run, project string) api.TaskView {
 	view := api.TaskView{
 		ID: task.Task, State: string(task.State), Needs: task.Needs,
 		Kind: task.Place.Kind, Position: task.Place.Position, StoppedReason: task.StoppedReason,
@@ -1441,7 +1472,7 @@ func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep
 	}
 	switch task.State {
 	case record.TaskRunning, record.TaskHeld, record.TaskStopped:
-		view.Role, view.Agent = string(act.Role), string(act.Agent)
+		view.Role, view.Agent, view.Claim = string(act.Role), string(act.Agent), stepClaim(project, issue.Key, act, open)
 	}
 	if task.State == record.TaskHeld {
 		view.HoldReason = string(task.HoldReason)

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // heldWork is one issue a path that resumes work is read against: a task its owner stopped, held
@@ -40,8 +41,8 @@ const heldBeneath = "LEGION-210"
 func (h heldWork) held() bool { return h.reason != "" }
 
 // role is the role whose work the hold keeps from the issue, the role of its phase on today's line
-// for a twin (record.TodaysRole).
-func (h heldWork) role() claim.Role { return record.TodaysRole(h.from) }
+// for a twin (recordtest.LineRole).
+func (h heldWork) role() claim.Role { return recordtest.LineRole(h.from) }
 
 // stand writes issue as h stands: a twin in h.from on today's plan (seedAt); a held issue with the
 // plan `implementer tester` of task a, its task stopped at step 2 by its owner or held for its
@@ -68,7 +69,7 @@ func (h heldWork) stand(t *testing.T, pool *pgxpool.Pool, issue record.Issue) re
 
 // A stopped task and a parent held for its children stand in held, and each path that
 // brings an issue back to work picks the role it gives work to by the role of the issue's phase,
-// which held has none of (record.TodaysRole, OpenStepsOf). So none of these paths gives either one
+// which held has none of (record.Issue.RunWorkerAt, OpenStepsOf). So none of these paths gives either one
 // work: the ready of a claim (readyWorkerTask), the boot's resume by rule (booted, through
 // suspendedPhaseOwners), the silence repair (workerSilent, through phaseWorkerRecord), and the CI
 // settlement's wake of a released pod (wakeOnSettlement). The fifth path, a re-admission's

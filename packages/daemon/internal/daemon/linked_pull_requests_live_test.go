@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -277,7 +278,7 @@ func TestTheSetIsFoundAgainAtBoot(t *testing.T) {
 			r.github.closedUnmerged(r.number)
 			approved := 1
 			if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-				if err := r.records.PutIssue(ctx, tx, record.Issue{
+				if err := recordtest.WriteIssue(ctx, tx, r.records, record.Issue{
 					Key: r.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.key, Project: r.cfg.Project,
 					Title: r.title, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 					Rank: created.Rank, LastDispatchSeq: created.LastSeq, HandedOver: true,

@@ -2,8 +2,10 @@ package api
 
 // 20261204155717 tasks: `GET /legion/v1/state` and `GET /legion/v1/issues/{key}/record`
 // serve the current plan's tasks under `tasks`, in task ID order. Each task names its state,
-// needs, place, phase, branch, role, agent, hold or stop reason, step wait and the agent's
-// delivered step it waits for, counts, and its own pull request and merge wait. An issue with
+// needs, place, phase, branch, role, agent, the claim that works its current step (the claim of
+// the step's open run, else the claim its start takes, which is not the agent's where the step is
+// of another role than its agent's own), hold or stop reason, step wait and the agent's delivered
+// step it waits for, counts, and its own pull request and merge wait. An issue with
 // one task serves one entry; an issue with no plan rows or a caller below this entry gets no
 // `tasks` key. The issue's pull request remains its merge. For an issue with plan rows, the
 // issue's `mergeWait` is the wait of its merging task, the one task no task needs, chosen by that

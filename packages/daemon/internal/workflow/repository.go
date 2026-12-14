@@ -235,7 +235,7 @@ func (e *Engine) RefuseRecording(ctx context.Context, tx pgx.Tx, key, resolved s
 // since a preparation against such a record stamps it empty (PreparedAgainst). The preparations
 // read GitHub for no such record (the daemon's correctionMoves). A change this leaves unwritten
 // is not lost: an event applied to such a record cannot commit, since the observation it writes
-// refuses a record with no repository (record.Store.PutIssue), and it is prepared again; and a
+// refuses a record with no repository (record.Store.PutStanding), and it is prepared again; and a
 // fact prepared against such a record and applied once the backfill has filled it is a fact no
 // preparation stamped, which this follows as the paragraph on such facts says (the daemon's
 // backfillLater).

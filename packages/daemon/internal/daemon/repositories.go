@@ -276,7 +276,7 @@ func (r *repositories) servesLocked(repo ghrepo.Repository) bool {
 // under the name resolved carries and then the other name of the configured pair that names it
 // (ghrepo.Under), so an issue resolved to the repository as it was is recorded on the one GitHub
 // holds now, under one name: Resolution.Repo and Resolution.GitHubRepo agree, as a record demands
-// (record.Store.PutIssue). A name no preparation has recorded a read for answers false: the
+// (record.Store.PutStanding). A name no preparation has recorded a read for answers false: the
 // preparation of an issue admission would record on it reads GitHub (prepareRead), or, in the
 // boot's listing, leaves it for the recovery to read (leaveForRecovery), and the issue is
 // recorded or refused on what GitHub says then.

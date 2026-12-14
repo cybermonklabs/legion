@@ -138,7 +138,7 @@ CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/automati
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener ||
   fail "the Envoy listener did not build"
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
-  fail "the fixture bucket provisioner did not build"
+  fail "fixturebuckets did not build"
 goroot=$(go env GOROOT) || fail "go env GOROOT failed"
 CGO_ENABLED=0 GOBIN="$work/bin" GOROOT=$goroot "$goroot/bin/go" install "github.com/nats-io/nats-server/v2@$nats_version" ||
   fail "could not install nats-server $nats_version"

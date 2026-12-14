@@ -12,10 +12,13 @@ import (
 
 // dueReviewRows is the from and where of the reads of due technical reviews, with the project as
 // $1, the reviewer's role as $2 and the latest completion as $3.
-// Each task selects its own latest reviewer row using its stored runs' entries.
+// Each task selects its own latest reviewer row using its stored runs' entries. It reads no phase
+// of the issue, which names the least finished task of a plan of several: the workflow reads each
+// row's task where that task stands (workflow's expireDeferredReviews), and clears the wait of a
+// task outside reviewing or of an issue outside the workflow.
 var dueReviewRows = builtSQL(` from (select distinct on (issue, step_task) * from phases
 	where issue in (select member.key from issues member
-		where member.project = $1 and member.phase = 'reviewing'
+		where member.project = $1
 		and not exists (select 1 from issues root where root.key = member.tree and root.linger_until is not null))
 	and role = $2 order by issue, step_task, ` + rowNowOrder("phases") + `) phases
 	where completed_at <= $3 and decision ? 'deferredStuck'`)

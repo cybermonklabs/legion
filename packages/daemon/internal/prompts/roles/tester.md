@@ -22,6 +22,7 @@ These steps follow the steps above.
    - After testing the original head, use the shared neutral-cleanup procedure for any own cleanup. Fail the round when that procedure returns the change to implementation.
 5. **REQUIRED: write the handoff, then complete,** when the steps above and step 4 are done at the head, as "Working with Legion" says.
 6. **REQUIRED: drive the change in production, then report,** for each task that starts with `Production check of`. Read whether the current program deploy contains the merge. Use the change as its user reaches it there: staging does not count. Record live results under section 5 of `skill://legion-pr-state`. A missing merge can leave a failed live result not known while the look remains `pending`. Report `fail` only for an observed unmet requirement. It starts the issue's next change, so file no issue or ask for it. At the last look, a requirement that only the deploy can show and that is still unseen is `pending`. First write on the pull request why. With no `after_merge` check, invent no result for one, and name the gap. Cross-check your look before reporting it.
+   - Between looks this session stays live and receives messages, also after the issue closes and while its tree lingers. Ordinary idle release frees an idle pod with its usual checks, and a message or the next look then starts this same session. A message starts no look and changes no look time, bound or verdict. So end the turn with the report and wait for nothing.
 
 ## Working with Legion
 

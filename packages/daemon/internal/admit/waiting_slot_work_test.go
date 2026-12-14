@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -38,7 +39,7 @@ func statusWrites(t *testing.T, pool *pgxpool.Pool, issue string) int {
 func seedWorkerWithLostTask(t *testing.T, pool *pgxpool.Pool, key string, stands phase.Phase) claim.Token {
 	t.Helper()
 	seedStarted(t, pool, key, stands, nil)
-	role := record.TodaysRole(stands)
+	role := recordtest.LineRole(stands)
 	token := putWorkerClaim(t, pool, key, key, role, 1, supervise.StateSuspended, supervise.SuspendedByDaemon)
 	seedStandingEntry(t, pool, record.PhaseRow{Issue: key, Role: role, Claim: token}, seededEntry, seededEntryTask(key), fixedNow)
 	putWorkerTask(t, pool, token, 1, stands, true)
@@ -127,7 +128,7 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 					t.Fatalf("%s holds no row once its wait ended, want the one it gave back", waiter)
 				}
 				got := startsOf(t, pool, waiter)
-				role := record.TodaysRole(stands)
+				role := recordtest.LineRole(stands)
 				if len(got) != 1 || got[0].role != role || !got[0].needsSlot {
 					t.Fatalf("the starts of %s once it holds a row again = %+v, want the %s's one row, held for the issue's own slot: the row is back, so the repair reads the issue again",
 						waiter, got, role)

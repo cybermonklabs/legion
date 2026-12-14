@@ -314,7 +314,7 @@ func TestTheIdleViewKeepsAnOlderStepsOwnRowBesideANewerSibling(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				row := record.RoleRowNow(rows, entries, key, claim.RoleImplementer)
+				row := recordtest.RowNow(rows, entries, key, claim.RoleImplementer)
 				entry, found := record.RoleEntryRun(entries, key, claim.RoleImplementer)
 				if !found || entry.Ref != newer.Ref || entry.Claim != sibling || row.StepTask != task || row.StepPlace != 1 {
 					t.Fatalf("the role's current report = %+v, run %+v; want the newer sibling while the older open claim keeps entry 7", row, entry)
