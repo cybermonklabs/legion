@@ -437,6 +437,26 @@ func TestTheReopenOpensNoAskOfADeletedDocument(t *testing.T) {
 	requireAskReads(t, handler, designAsk, "design.md's ask after the restore", "open", "")
 }
 
+// These fixtures run no settlement resumption, and one holds the debounce at an hour to keep
+// another document malformed, so their setup must settle the intended issue explicitly.
+func settleRepairDocuments(t *testing.T, database *store.Store, documents *docs.Service, issue string, ids ...string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(testwait.Context(t), time.Minute)
+	defer cancel()
+	if err := documents.SettleIssueDocuments(ctx, issue); err != nil {
+		t.Fatalf("settle %s before the next repair step: %v", issue, err)
+	}
+	testwait.Eventually(t, fmt.Sprintf("documents %v to owe no settlement", ids), func() bool {
+		var pending int
+		if err := database.Pool.QueryRow(ctx, `
+			select count(*) from doc_settlements_pending where artifact_id = any($1::uuid[])
+		`, ids).Scan(&pending); err != nil {
+			t.Fatalf("read pending settlements for %v: %v", ids, err)
+		}
+		return pending == 0
+	})
+}
+
 // The ask repair opens no ask of a deleted document: an issue reopened once, an ask of a deleted
 // document and one of a live document each left withdrawn as an earlier release's close leaves
 // one. The repair, run for the issue through its test hook, opens the live document's ask and
@@ -480,7 +500,7 @@ func TestTheAskRepairOpensNoAskOfADeletedDocument(t *testing.T) {
 	// Draining the first hook's work before rewinding the ask prevents a settlement from
 	// satisfying the second hook's transition; this fixture starts no boot or interval repair.
 	awaitBackgroundWrites(t, served)
-	awaitSettled(t, database, live.ID)
+	settleRepairDocuments(t, database, deps.Docs.(*docs.Service), issue, live.ID)
 	hidden := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue, nil, "bob")
 	if hidden.Code != http.StatusNotFound {
 		t.Fatalf("bob reads the hidden repair target: %d %s, want 404", hidden.Code, hidden.Body.String())
@@ -1045,7 +1065,7 @@ func TestDocumentMarkRepairsAForeignHiddenAskAtomically(t *testing.T) {
 	registerTwoBuilds(t, database)
 	document := uploadDocument(t, handler, "/api/v1/issues/"+visibleIssue, "linked.md", documentOf("Linked",
 		askBlockText("closed_hidden_q", "Which store keeps the closed records?"))).Artifact
-	awaitSettled(t, database, document.ID)
+	settleRepairDocuments(t, database, documents, visibleIssue, document.ID)
 	indexed := requireBlockAsk(t, handler, visibleIssue, document.ID, "closed_hidden_q")
 	if _, err := database.Pool.Exec(t.Context(), `delete from asks where id = $1`, indexed); err != nil {
 		t.Fatal(err)
