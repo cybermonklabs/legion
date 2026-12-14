@@ -260,6 +260,62 @@ for (const [before, at, after, caret, items] of [
   });
 }
 
+for (const [name, before, at, caret, items] of [
+  // The task reader assigns the later `[x]` paragraph to Zero too; its pre-key state is checked.
+  [
+    "reported task boundary",
+    "* [ ] Zero\n  * [ ] Alpha\n  *\n  [x]   ```\n    x\n    ```\n*\n* [x] ZedBravo\n",
+    55,
+    62,
+    [
+      ["Zero", null, 1, true],
+      ["Alpha", "Zero", 2, false],
+      ["", "Zero", 2, null],
+      ["ZedBravo", null, 1, true],
+    ],
+  ],
+  [
+    "backticks",
+    "- Zero\n  ```\n-\n- Bravo\n",
+    13,
+    20,
+    [
+      ["Zero", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "tildes",
+    "- Zero\n  ~~~~lang\n-\n- Bravo\n",
+    18,
+    26,
+    [
+      ["Zero", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+] as const) {
+  test(`the newline key closes an open fenced-code boundary before ending the list: ${name}`, () => {
+    const result = pressedNewline(before, at);
+    expect(result.caret).toBe(caret);
+    expect(result.text.slice(0, at)).toBe(before.slice(0, at));
+    expect(gfmItems(result.text)).toEqual(items);
+    const typed = typeZed(result.text, result.caret);
+    expect(gfmItems(typed)).toEqual(items);
+    for (const text of [result.text, typed]) {
+      const blocks = gfmTree(text).children ?? [];
+      const zero = firstItem(blocks[0] as MarkdownNode);
+      expect(zero?.children?.find((block) => block.type === "code")?.value).toBe("");
+      if (text === result.text) {
+        expect(blocks.map((block) => block.type)).toEqual(["list"]);
+      } else {
+        expect(blocks.map((block) => block.type)).toEqual(["list", "paragraph", "list"]);
+        expect(blocks[1]?.children?.[0]?.value).toBe("Zed");
+      }
+    }
+  });
+}
+
 // Where the empty item opens a quote right after a list, its quote's first line, the key ends the
 // quote's list as above, a task's box and all: the quoted blank line it puts before that line
 // opens the same quote, which keeps the line and stays after the list. So it is in quotes nested
@@ -1209,6 +1265,7 @@ for (const [before, carets] of [
   ["> - - P\n>     - Alpha\n>     -\n>\n>       - Bravo\n>\n>       Para", [22, 29]],
   ["-   P\n    - a\n    -\n  - Q", [14, 19]],
   ["> -   P\n>     - a\n>     -\n>   - Q", [18, 25]],
+  ["- ```\n- \n\n  - \n  ```\n- Charlie", [6, 7, 8]],
 ] as const) {
   for (const at of carets) {
     test(`the newline key on an empty item changes nothing where the text it would write reads another block otherwise: ${JSON.stringify(before)} at ${at}`, () => {
@@ -1724,6 +1781,19 @@ for (const [before, carets, after, items, typed] of [
       ["Zedwords", "", 3, false],
     ],
   ],
+  [
+    "   - [ ]\n\t- -\n      1)\n   b\n      code\n\t1)",
+    [0, 8],
+    "   - \n   - [ ] |- -\n      1\\)\n   b\n      code\n\t1\\)",
+    [
+      ["", null, 1, null],
+      ["- -\n1)\nb\ncode\n1)", null, 1, false],
+    ],
+    [
+      ["", null, 1, null],
+      ["Zed- -\n1)\nb\ncode\n1)", null, 1, false],
+    ],
+  ],
 ] as const) {
   for (const at of carets) {
     test(`the newline key on a marker line before the item's words on the next line splits the item at their start: ${JSON.stringify(before)} at ${at}`, () => {
@@ -1738,6 +1808,34 @@ for (const [before, carets, after, items, typed] of [
     });
   }
 }
+
+test("the newline key preserves lazy marker words in a moved task's child", () => {
+  const before = " # h\n  b\n   - [ ]\n\t-\n        1. -\n        -\t";
+  expect(gfmItems(before)).toEqual([
+    ["-", null, 1, false],
+    ["-", "-", 2, null],
+    ["", "-", 2, null],
+  ]);
+  const { caret, text } = pressedNewline(before, 9);
+  const items = [
+    ["", null, 1, null],
+    ["-", null, 1, false],
+    ["-", "-", 2, null],
+    ["", "-", 2, null],
+  ] as const;
+  expect(caret).toBe(25);
+  expect(gfmItems(text)).toEqual(items);
+  expect(itemRuns(text)).toEqual(plainRuns(items));
+  const typed = [
+    ["", null, 1, null],
+    ["Zed-", null, 1, false],
+    ["-", "Zed-", 2, null],
+    ["", "Zed-", 2, null],
+  ] as const;
+  const zed = typeZed(text, caret);
+  expect(gfmItems(zed)).toEqual(typed);
+  expect(itemRuns(zed)).toEqual(plainRuns(typed));
+});
 
 // `[X]` asks for no task in the editor: it holds `- [X] ` alone on its marker line as the words
 // `[X]`, and its Enter at the end of those words splits the item, the words staying on the first

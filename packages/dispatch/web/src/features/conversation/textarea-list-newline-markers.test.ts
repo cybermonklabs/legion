@@ -247,6 +247,54 @@ for (const [before, at, after, caret, items, typed] of [
       ["MoreBravo", "", 3, false],
     ],
   ],
+  [
+    "q\n-\t1. 2) b",
+    5,
+    "q\n\n-\t1. \n    2. 2\\) b",
+    16,
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["2) b", "", 2, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["More2) b", "", 2, null],
+    ],
+  ],
+  [
+    "q\n-\t1. 2) b",
+    2,
+    "q\n\n-\t\n-   1. 2\\) b",
+    10,
+    [
+      ["", null, 1, null],
+      ["", null, 1, null],
+      ["2) b", "", 2, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["More", null, 1, null],
+      ["2) b", "More", 2, null],
+    ],
+  ],
+  [
+    "  [r]: /u\n- + 2) [x] b\n| a |\n    b",
+    10,
+    "  [r]: /u\n\n- \n- + 2\\) [x] b\n| a |\n    b",
+    16,
+    [
+      ["", null, 1, null],
+      ["", null, 1, null],
+      ["2) [x] b\n| a |\nb", "", 2, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["More", null, 1, null],
+      ["2) [x] b\n| a |\nb", "More", 2, null],
+    ],
+  ],
 ] as const) {
   test(`the newline key keeps a line of markers it leaves after a paragraph apart from it: ${JSON.stringify(before)} at ${at}`, () => {
     expect(pressNewline(before, at)).toEqual({ caret, text: after });
@@ -347,6 +395,30 @@ for (const [before, at, after, caret, items, typed] of [
     [
       ["Zed", null, 1, null],
       ["B", "Zed", 2, null],
+    ],
+  ],
+  [
+    "- - - - * \n        * Bravo\n        * Charlie\n        * Delta",
+    9,
+    "- - \n    - \n      - \n        * Bravo\n        * Charlie\n        * Delta",
+    20,
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["", "", 3, null],
+      ["", "", 4, null],
+      ["Bravo", "", 5, null],
+      ["Charlie", "", 5, null],
+      ["Delta", "", 5, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["", "", 3, null],
+      ["Zed", "", 4, null],
+      ["Bravo", "Zed", 5, null],
+      ["Charlie", "Zed", 5, null],
+      ["Delta", "Zed", 5, null],
     ],
   ],
 ] as const) {

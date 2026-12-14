@@ -1077,6 +1077,40 @@ for (const [before, after, caret, items, typed] of [
       ["Charlie", null, 1, null],
     ],
   ],
+  [
+    "- Alpha\n\n  Zed\n\n  2. Kid\n- Charlie",
+    "- Alpha\n\n  Zed\n- 2. Kid\n- Charlie",
+    17,
+    [
+      ["Alpha", null, 1, null],
+      ["", null, 1, null],
+      ["Kid", "", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["More", null, 1, null],
+      ["Kid", "More", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "* Alpha\n  *\n\n    Zed\n\n    *\n* Charlie\n",
+    "* Alpha\n  *\n\n    Zed\n* * \n* Charlie\n",
+    23,
+    [
+      ["Alpha\n*", null, 1, null],
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+    [
+      ["Alpha\n*", null, 1, null],
+      ["More", null, 1, null],
+      ["", "More", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
 ] as const) {
   test(`the newline key puts the first marker of a sublist after blank lines on the new item's line, when that item cannot interrupt a paragraph: ${JSON.stringify(before)}`, () => {
     expect(pressNewline(before, before.indexOf("Zed") + 3)).toEqual({ caret, text: after });

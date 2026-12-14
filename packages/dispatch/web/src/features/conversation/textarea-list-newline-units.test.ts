@@ -6,7 +6,9 @@
 
 import { expect, test } from "bun:test";
 
-import { itemRuns, pressNewline, typeZed } from "./textarea-list-fixture";
+import { firstItem, gfmItems, gfmTree, itemWords } from "../../__tests__/markdown-list-items";
+import { itemRuns, pressedNewline, pressNewline, typeZed } from "./textarea-list-fixture";
+import { boxBlocks, type Inline, readerBlocks } from "./textarea-list-source";
 
 // The editor has no place inside a picture, an inline HTML tag, an escape or a character
 // reference, which it holds as the one character it stands for, and splits an autolink, a bare
@@ -509,4 +511,144 @@ test("the newline key splits an unknown name after `&` as words", () => {
     [null, [["x &fo", ""]]],
     [null, [["o; z", ""]]],
   ]);
+});
+
+function inlineLeaves(nodes: readonly Inline[], marks: readonly string[] = []): unknown[] {
+  return nodes.flatMap((node): unknown[] => {
+    if ("children" in node) {
+      const mark = node.type === "link" ? `link ${node.url}` : node.type;
+      return inlineLeaves(node.children, [...marks, mark]);
+    }
+    const { position: _position, ...leaf } = node;
+    return [node.type === "text" ? { ...leaf, marks } : leaf];
+  });
+}
+
+function firstParagraphLeaves(text: string, words?: string): unknown[] {
+  return [readerBlocks(text), boxBlocks(text)].map((blocks) => {
+    const first = firstItem(
+      { children: blocks, type: "root" },
+      words === undefined ? undefined : (item) => itemWords(item) === words
+    )?.children?.[0];
+    expect(first?.type).toBe("paragraph");
+    return inlineLeaves((first?.children ?? []) as readonly Inline[]);
+  });
+}
+
+for (const at of [22, 23]) {
+  test(`the newline key preserves a completed hard-break run and its moved blocks at ${at}`, () => {
+    const before = "- Alpha\n  - Zed\\\n    \\\n    More\n\n    - Bravo\n\n    Para\n- Charlie\n";
+    const result = pressedNewline(before, at);
+    expect(result.caret).toBe(36);
+    for (const text of [result.text, typeZed(result.text, result.caret)]) {
+      const more = text === result.text ? "More" : "ZedMore";
+      expect(gfmItems(text)).toEqual([
+        ["Alpha", null, 1, null],
+        ["Zed", "Alpha", 2, null],
+        [more, "Alpha", 2, null],
+        ["Bravo", more, 3, null],
+        ["Charlie", null, 1, null],
+      ]);
+      const leaves = [
+        { marks: [], type: "text", value: "Zed" },
+        { type: "break" },
+        { type: "break" },
+      ];
+      expect(firstParagraphLeaves(text, "Zed")).toEqual([leaves, leaves]);
+      const tree = gfmTree(text);
+      const kept = firstItem(tree, (item) => itemWords(item) === "Zed");
+      expect(kept?.children?.map((block) => block.type)).toEqual(["paragraph"]);
+      expect(inlineLeaves((kept?.children?.[0]?.children ?? []) as readonly Inline[])).toEqual([
+        { marks: [], type: "text", value: "Zed" },
+        { type: "break" },
+        { type: "break" },
+      ]);
+      const moved = firstItem(tree, (item) => itemWords(item) === more);
+      expect(moved?.children?.map((block) => block.type)).toEqual([
+        "paragraph",
+        "list",
+        "paragraph",
+      ]);
+      expect(moved?.children?.[2]?.children?.[0]?.value).toBe("Para");
+    }
+  });
+}
+
+for (const [name, before, marks, count] of [
+  ["reduced", "- Zed\\\n  \\\n  |More\n", [], 2],
+  ["three breaks", "- Zed\\\n  \\\n  \\\n  |More\n", [], 3],
+  ["space first break", "- Zed  \n  \\\n  |More\n", [], 2],
+  ["strong", "- **Zed\\\n  \\\n  |More**\n", ["strong"], 2],
+  ["linked strong", "- [**Zed\\\n  \\\n  |More**](/u)\n", ["link /u", "strong"], 2],
+] as const) {
+  test(`the newline key keeps native leaves around a completed hard-break run: ${name}`, () => {
+    const result = pressedNewline(before.replace("|", ""), before.indexOf("|"));
+    const left = [
+      { marks, type: "text", value: "Zed" },
+      ...Array.from({ length: count }, () => ({ type: "break" })),
+    ];
+    expect(firstParagraphLeaves(result.text)).toEqual([left, left]);
+    expect(itemRuns(result.text)).toEqual([
+      [null, [["Zed", [...marks].sort().join("+")]]],
+      [null, [["More", [...marks].sort().join("+")]]],
+    ]);
+    const typed = typeZed(result.text, result.caret);
+    expect(firstParagraphLeaves(typed)).toEqual([left, left]);
+    expect(itemRuns(typed)).toEqual([
+      [null, [["Zed", [...marks].sort().join("+")]]],
+      [null, [["ZedMore", [...marks].sort().join("+")]]],
+    ]);
+  });
+}
+
+for (const [name, before, checked] of [
+  ["quoted", "> - Zed\\\n>   \\\n>   |More\n>\n>   - Bravo\n> - Charlie\n", null],
+  ["numbered width", "9. Zed\\\n   \\\n   |More\n\n   - Bravo\n10. Charlie\n", null],
+  ["task", "- [x] Zed\\\n  \\\n  |More\n\n  - Bravo\n- Charlie\n", true],
+] as const) {
+  test(`the newline key preserves a completed run's content prefixes: ${name}`, () => {
+    const result = pressedNewline(before.replace("|", ""), before.indexOf("|"));
+    const left = [{ marks: [], type: "text", value: "Zed" }, { type: "break" }, { type: "break" }];
+    if (checked === null) expect(firstParagraphLeaves(result.text)).toEqual([left, left]);
+    for (const text of [result.text, typeZed(result.text, result.caret)]) {
+      const more = text === result.text ? "More" : "ZedMore";
+      expect(gfmItems(text)).toEqual([
+        ["Zed", null, 1, checked],
+        [more, null, 1, checked === null ? null : false],
+        ["Bravo", more, 2, null],
+        ["Charlie", null, 1, null],
+      ]);
+      const kept = firstItem(gfmTree(text));
+      expect(inlineLeaves((kept?.children?.[0]?.children ?? []) as readonly Inline[])).toEqual(
+        left
+      );
+    }
+  });
+}
+
+test("the newline key keeps the existing boundary inside an unfinished hard-break unit", () => {
+  const result = pressedNewline("- Zed\\\n  \\\n  More", 8);
+  expect(gfmItems(result.text)).toEqual([
+    ["Zed", null, 1, null],
+    ["More", null, 1, null],
+  ]);
+  expect(gfmItems(typeZed(result.text, result.caret))).toEqual([
+    ["Zed", null, 1, null],
+    ["ZedMore", null, 1, null],
+  ]);
+});
+
+test("the newline key keeps real atoms before a completed hard-break run", () => {
+  const before = "- Zed ![p](u)<b>\\\n  \\\n  |More";
+  const result = pressedNewline(before.replace("|", ""), before.indexOf("|"));
+  const leaves = [
+    { marks: [], type: "text", value: "Zed " },
+    { alt: "p", title: null, type: "image", url: "u" },
+    { type: "html", value: "<b>" },
+    { type: "break" },
+    { type: "break" },
+  ];
+  expect(firstParagraphLeaves(result.text)).toEqual([leaves, leaves]);
+  expect(firstParagraphLeaves(typeZed(result.text, result.caret))).toEqual([leaves, leaves]);
+  expect(itemRuns(typeZed(result.text, result.caret)).at(-1)).toEqual([null, [["ZedMore", ""]]]);
 });

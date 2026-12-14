@@ -13,6 +13,9 @@ body: |-
   its spelling except for a thematic-break repair. Later blocks move by the difference between
   the new and old content columns, including left when the new marker's padding is narrower.
   A later paragraph held directly by the item also splits; earlier paragraphs stay in the item.
+  A split after completed hard line breaks keeps those breaks in the old paragraph with an empty
+  inline link in the Markdown. The new item keeps the remaining words and their formatting,
+  and the cursor stays before those words, not in the empty link.
   Inside an item's words the new item takes the rest of the line. In bold, italic, struck-through or linked words each part keeps
   its formatting, a reference link written `[words][label]` as two links with that label, and
   the spaces right after the cursor start the new item's words, outside the formatting and after
@@ -47,7 +50,10 @@ body: |-
   marker and ends the list; either way a
   blank line separates that line from the list items before and after it, so the words typed
   there are a paragraph of their own; where the empty item's marker follows its parent's on the
-  line, only that marker goes, and the line is the parent's. On a blank marker line whose item
+  line, only that marker goes, and the line is the parent's. When an open code fence would take
+  in the separating blank lines, the key closes that fence on the removed marker's line first.
+  The earlier code keeps its content and owner, the later items stay outside it, and the cursor
+  stays between the required blank lines. On a blank marker line whose item
   still holds words or items below it, the key starts a new item there that takes them. The new
   item takes the item's later lines, including lines that continue its words without its indent
   and its content after a blank line, and keeps them when the next number is wider. Where that

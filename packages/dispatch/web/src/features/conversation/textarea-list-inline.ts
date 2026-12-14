@@ -4,9 +4,10 @@ import type { Block, Inline } from "./textarea-list-source";
 
 /**
  * Where the list keys put a caret or a selection's end inside an item's words, as the Proof editor
- * does: the marks the newline key closes and opens again (`splitMarks`), the constructs the keys
- * keep whole (`unitAround`, `unitEdge`), and the place past the opening delimiters of the marks
- * the words open with (`afterOpeners`). It reads the words of the tree `textarea-list-source.ts`
+ * does: the marks the newline key closes and opens again (`splitMarks`), the literal delimiter
+ * runs whose split parts need escaping (`literalDelimiterRun`), the constructs the keys keep
+ * whole (`unitAround`, `unitEdge`), and the place past the opening delimiters of the marks the
+ * words open with (`afterOpeners`). It reads the words of the tree `textarea-list-source.ts`
  * reads and plans no edit: the plans of `textarea-list-tab.ts` and `textarea-list-newline.ts` use
  * these places.
  */
@@ -112,6 +113,34 @@ export function splitMarks(text: string, nodes: readonly Inline[], offset: numbe
       level = node.children;
     }
   }
+}
+
+/** The run of literal emphasis or strikethrough delimiters that `offset` splits inside the words
+ *  `nodes`, or none. Text, not a mark, holds the run: cutting its length changes CommonMark's
+ *  delimiter pairing, so the two parts need escaping to stay the same literal characters.
+ *  An escaped first delimiter is no part of the run that follows it. */
+export function literalDelimiterRun(
+  text: string,
+  nodes: readonly Inline[],
+  offset: number
+): readonly [number, number] | undefined {
+  const node = nodeAt(nodes, (start, end) => start < offset && offset < end);
+  if (node === undefined) return undefined;
+  if (node.type !== "text") {
+    return "children" in node ? literalDelimiterRun(text, node.children, offset) : undefined;
+  }
+  const char = text[offset];
+  if (char !== text[offset - 1] || !/[*_~]/.test(char)) return undefined;
+  const from = node.position?.start.offset ?? offset;
+  const to = node.position?.end.offset ?? offset;
+  let start = offset;
+  let end = offset;
+  while (start > from && text[start - 1] === char) start--;
+  while (end < to && text[end] === char) end++;
+  let escapes = 0;
+  while (start - escapes > from && text[start - escapes - 1] === "\\") escapes++;
+  if (escapes % 2 === 1) start++;
+  return start < offset ? [start, end] : undefined;
 }
 
 /** Whether `words`, a part of the words of the code span `mark`, read as its code with the span's

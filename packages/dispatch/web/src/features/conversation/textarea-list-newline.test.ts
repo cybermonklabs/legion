@@ -576,6 +576,16 @@ for (const [before, caret, after] of [
   ["- - Bravo", 9, "- - Bravo\n  - "],
   ["1. - Bravo", 10, "1. - Bravo\n   - "],
   ["- 1. Bravo", 10, "- 1. Bravo\n  2. "],
+  [
+    "   - a\n    -\n      - - \n      b\n      - - \n      b\n      - - \n      b\n      - - \n      b\n- Last x",
+    6,
+    "   - a\n   - \n     \\-\n      - \\- \n      b\n      - - \n      b\n      - \\- \n      b\n      - - \n      b\n- Last x",
+  ],
+  [
+    "   - a\n    -\n      - - \n      b\n      - - \n      b\n      - - \n      b\n      - - \n      b\n- Last x",
+    7,
+    "   - a\n   - \\-\n      - \\- \n      b\n      - - \n      b\n      - \\- \n      b\n      - - \n      b\n- Last x",
+  ],
 ] as const) {
   test(`the newline key continues the list: ${JSON.stringify(before)} at ${caret}`, () => {
     expect(applyNewline(before, caret)).toBe(after);
@@ -2064,6 +2074,12 @@ for (const [before, after, blocks, typed] of [
     [["a |"], ["x | y", "table"]],
     [["a |"], ["Zedx | y", "table"]],
   ],
+  [
+    "- Alpha^ | Xeno | Yak\n  | -- | -- |\n  | --- | --- |\n  | 1 | 2 |\n",
+    "- Alpha\n- ^ | Xeno | Yak\n   | \\-- | -- |\n   | --- | --- |\n   | 1 | 2 |\n",
+    [["Alpha"], ["| Xeno | Yak", "table"]],
+    [["Alpha"], ["Zed | Xeno | Yak", "table"]],
+  ],
 ] as const) {
   test(`the newline key keeps a table's header row under the new item's words: ${JSON.stringify(before)}`, () => {
     const caret = after.indexOf("^");
@@ -3197,6 +3213,18 @@ for (const [before, after, items, typed] of [
       ["Alpha\n2. Bravo", null, 1, null],
       ["Zed", null, 1, null],
       ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "   - [ ]\n\t- -\n      1)\n   b\n      code|\n\t1)",
+    "   - [ ]\n\t- -\n      1)\n   b\n      code\n   - [ ] |\n     1\\)",
+    [
+      ["- -\n1)\nb\ncode", null, 1, false],
+      ["1)", null, 1, false],
+    ],
+    [
+      ["- -\n1)\nb\ncode", null, 1, false],
+      ["Zed\n1)", null, 1, false],
     ],
   ],
 ] as const) {

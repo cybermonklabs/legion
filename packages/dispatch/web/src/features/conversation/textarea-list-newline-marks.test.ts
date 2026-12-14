@@ -489,6 +489,38 @@ for (const [before, at, after, caret, items] of [
       [null, [["more", "strong"]]],
     ],
   ],
+  [
+    "- Alpha **Bold text*Zed*",
+    9,
+    "- Alpha \\*\n- \\*Bold text*Zed*",
+    13,
+    [
+      [null, [["Alpha *", ""]]],
+      [
+        null,
+        [
+          ["*Bold text", ""],
+          ["Zed", "emphasis"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- Alpha ~~del text~Zed~",
+    9,
+    "- Alpha \\~\n- \\~del text~Zed~",
+    13,
+    [
+      [null, [["Alpha ~", ""]]],
+      [
+        null,
+        [
+          ["~del text", ""],
+          ["Zed", "delete"],
+        ],
+      ],
+    ],
+  ],
 ] as const) {
   test(`the newline key at the edge of markup splits outside it: ${JSON.stringify(before)} at ${at}`, () => {
     expect(pressNewline(before, at)).toEqual({ caret, text: after });

@@ -17,12 +17,12 @@ function marked(text: string) {
 
 // Where a line of markers alone that the box reads as empty items right under an item's words
 // (difference (2) of R7) holds the split item's place, holds an item the key names, or stands
-// right before one, Dispatch's readers read that line as words or as a heading's underline. The
-// key then writes the form with a blank line before that line, where both readings read every
-// item the key names under the same holder, and no earlier paragraph becomes a heading. An
-// ordinary empty item that holds a sublist splits with the plain form, as the editor's Enter does,
-// and indented code in the chain item that holds the split item stays that item's code while the
-// new item reads as an item.
+// right before one, also across ordinary empty items between them, Dispatch's readers read that
+// line as words or as a heading's underline. The key then writes the form with a blank line before
+// that line, where both readings read every item the key names under the same holder, and no
+// earlier paragraph becomes a heading. An ordinary empty item that holds a sublist splits with the
+// plain form, as the editor's Enter does, and indented code in the chain item that holds the split
+// item stays that item's code while the new item reads as an item.
 for (const [row, before, after] of [
   [
     "a split item with a child, in a star chain item",
@@ -91,6 +91,21 @@ for (const [row, before, after] of [
     "- A\n  - -\n\n        code\n    - ‸C",
     "- A\n\n  - -\n\n        code\n    - \n    - ‸C",
   ],
+  [
+    "a supplied run before ordinary empty numbered siblings",
+    "- A\n  1. \n  2. \n  3. ‸C",
+    "- A\n\n  1. \n  2. \n  3. \n  4. ‸C",
+  ],
+  [
+    "a numbered marker read as the split item's words",
+    "- Alpha\n- Zed\n  - ‸2. Kid\n- Charlie",
+    "- Alpha\n- Zed\n\n  - \n  - ‸2\\. Kid\n- Charlie",
+  ],
+  [
+    "a marker read as words over a lazy line",
+    "   - a\n    -\n‸      - - \n      b\n      - - \n      b\n- Last x",
+    "   - a\n    -\n\n      - \n      - ‸\\- \n      b\n      - - \n      b\n- Last x",
+  ],
 ] as const) {
   test(`the newline key splits at the start of the words with the form both readings read: ${row}`, () => {
     const from = marked(before);
@@ -121,12 +136,38 @@ for (const [row, before, after] of [
   ["a numbered chain line in a quote", "> - b\n>   1. -‸", "> - b\n>\n>   1.\n>   - ‸"],
   ["a numbered chain line after a tab", "- A\n\t1. -‸", "- A\n\n\t1.\n    - ‸"],
   ["a numbered item under a star chain item", "1. A\n   * \n      2. ‸", "1. A\n\n   * \n   2. ‸"],
+  [
+    "the ordinary empty sibling after the supplied star item",
+    "* Alpha\n  * \n‸  * ",
+    "* Alpha\n\n  * \n* ‸",
+  ],
+  [
+    "the ordinary empty sibling after a supplied item inside a quote",
+    "> * Alpha\n>   * \n>   * ‸",
+    "> * Alpha\n>\n>   * \n> * ‸",
+  ],
 ] as const) {
   test(`the newline key lifts an empty item with the form both readings read: ${row}`, () => {
     const from = marked(before);
     expect(pressedNewline(from.text, from.caret)).toEqual(marked(after));
   });
 }
+
+test("the newline contract discovers the supplied run the lifted item left", () => {
+  const text = "* Alpha\n  * \n  * ";
+  const plan: NewlinePlan = {
+    caret: 15,
+    edits: [{ end: 15, start: 13, text: "" }],
+    intent: { item: 15, kind: "lift", moved: [{ at: 15, to: { item: 0, kind: "beside" } }] },
+  };
+  const edited = applyNewlineEdit(text, checkedNewline(text, plan, 13));
+  expect(edited).toEqual({ caret: 16, text: "* Alpha\n\n  * \n* " });
+  expect(gfmItems(edited.text)).toEqual([
+    ["Alpha", null, 1, null],
+    ["", "Alpha", 2, null],
+    ["", null, 1, null],
+  ]);
+});
 
 // Each paragraph an item holds right among its own blocks is the item's own: the key at the end
 // of a later paragraph starts a new item after the item, and at the start of one gives that
@@ -178,6 +219,46 @@ for (const [before, after, items] of [
     [
       ["a", null, 1, null],
       ["- kid\n- kid2", null, 1, null],
+    ],
+  ],
+  [
+    "- Alpha\n- Zed‸\n  - 2. Kid\n- Charlie",
+    "- Alpha\n- Zed\n- ‸\n  - 2\\. Kid\n- Charlie",
+    [
+      ["Alpha", null, 1, null],
+      ["Zed", null, 1, null],
+      ["", null, 1, null],
+      ["2. Kid", "", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "- Alpha‸ [r]: https://x.y\n- Charlie",
+    "- Alpha\n- ‸ \\[r]: https://x.y\n- Charlie",
+    [
+      ["Alpha", null, 1, null],
+      ["[r]: https://x.y", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "- Alpha\n  -    Zed‸\n       - Bravo\n      - Kid\n- Charlie",
+    "- Alpha\n  -    Zed\n  - ‸\n    - Bravo\n      \\- Kid\n- Charlie",
+    [
+      ["Alpha", null, 1, null],
+      ["Zed", "Alpha", 2, null],
+      ["", "Alpha", 2, null],
+      ["Bravo\n- Kid", "", 3, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "\n>* a\n‸\t- 1.\n>     + a\n>         +",
+    "\n>* a\n>* ‸\\- 1.\n>     + a\n>         \\+",
+    [
+      ["a", null, 1, null],
+      ["- 1.", null, 1, null],
+      ["a\n+", "- 1.", 2, null],
     ],
   ],
 ] as const) {
@@ -319,6 +400,20 @@ for (const [name, text, plan, outcome] of [
     { caret: 6, text: "- a\n- \n  - b" },
   ],
   [
+    "an intentionally transferred internal child's words changed",
+    "- a\n  - b",
+    endSplit(
+      0,
+      2,
+      [
+        { end: 3, start: 3, text: "\n- " },
+        { end: 9, start: 8, text: "c" },
+      ],
+      6
+    ),
+    "throws",
+  ],
+  [
     "a later sibling taken into the new item",
     "-  a\n  - b",
     endSplit(0, 3, [{ end: 4, start: 4, text: "\n- " }], 7),
@@ -378,6 +473,40 @@ for (const [name, text, plan, outcome] of [
   });
 }
 
+for (const [boundary, text, plan, caret] of [
+  [
+    "the later item was not read alike before the key",
+    "+ A\n  +\n  2. \n  3. C",
+    {
+      caret: 11,
+      edits: [
+        { end: 8, start: 8, text: "\n" },
+        { end: 13, start: 8, text: "  " },
+        { end: 14, start: 14, text: "\n" },
+      ],
+      intent: { item: 10, kind: "remove" },
+    },
+    8,
+  ],
+  [
+    "the agreed later item keeps its words and holder",
+    "- A\n  1.\n\n  2. \n  3. C",
+    {
+      caret: 12,
+      edits: [
+        { end: 15, start: 10, text: "  " },
+        { end: 16, start: 16, text: "\n" },
+      ],
+      intent: { item: 12, kind: "remove" },
+    },
+    15,
+  ],
+] as const) {
+  test(`the newline contract does not infer X1 from an unread predecessor: ${boundary}`, () => {
+    expect(() => checkedNewline(text, plan, caret)).toThrow();
+  });
+}
+
 // Padding can change without changing either reading, so preservation of outside lines needs a
 // byte check as well.
 test("the newline contract reports a plan that rewrites a line outside the affected items", () => {
@@ -408,6 +537,36 @@ function startSplit(
     edits,
     intent: { bare: false, box: false, item, kind: "split", lead, start: true, words },
   };
+}
+
+for (const [boundary, text, written] of [
+  [
+    "an untouched supplied subtree",
+    "- a\n  - - \n  b\n  - - ",
+    { caret: 14, text: "- a\n\n  - \n  - - \n  b\n  - - " },
+  ],
+  ["an agreed paragraph after that subtree", "- a\n  - - \n  b\n  - - \n  b", undefined],
+] as const) {
+  test(`the newline contract applies check 3's pre-key premise to ${boundary}`, () => {
+    const plan: NewlinePlan = {
+      caret: 13,
+      edits: [{ end: 8, start: 8, text: "\n  - " }],
+      intent: {
+        bare: false,
+        box: false,
+        item: 6,
+        kind: "split",
+        lead: 2,
+        start: true,
+        words: undefined,
+      },
+    };
+    if (written === undefined) {
+      expect(() => checkedNewline(text, plan, 4)).toThrow();
+    } else {
+      expect(applyNewlineEdit(text, checkedNewline(text, plan, 4))).toEqual(written);
+    }
+  });
 }
 
 // A split at the start of the innermost item of `- - - ` empties a line of three markers, so the
