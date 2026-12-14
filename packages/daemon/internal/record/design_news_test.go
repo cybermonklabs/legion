@@ -18,9 +18,17 @@ const (
 	newsCriteriaDoc = "doc-criteria"
 )
 
-// newsMember is a member of newsRoot's tree standing in at, in the workflow.
+// newsMember is a member of newsRoot's tree standing in at, in the workflow, running the step of
+// today's line that runs as at, where one does (RunningOf of a run with no plan rows): a role is
+// read from a step the issue runs (Issue.RunWorkerAt), never from its phase alone. The step names
+// no agent, as a step whose plan names none, so its news is the issue's own record (ToldRow).
 func newsMember(key string, at phase.Phase) Issue {
-	return Issue{Key: key, Tree: newsRoot, Phase: at, Status: "in_progress", Generation: 1}
+	member := Issue{Key: key, Tree: newsRoot, Phase: at, Status: "in_progress", Generation: 1}
+	for _, step := range RunningOf(PhaseCopy{Phase: at}, false, nil) {
+		step.Agent, step.RunsAsAgent = "", ""
+		member.Running = append(member.Running, step)
+	}
+	return member
 }
 
 // newsGate is a row of step at its document's latest version, approved at approved (0 for none).

@@ -464,6 +464,10 @@
           "position": 2,
           "role": "implementer",
           "agent": "implementer",
+          "claim": "legion-legion-legion-208-implementer",
+          "phaseEntry": 4,
+          "givenEntry": 4,
+          "phaseEntryRole": "implementer",
           "pullRequest": {
             "repo": "acme/widgets",
             "number": 1247,
@@ -496,6 +500,7 @@
       "memoryGroup": "memory",
       "memoryDrawMode": "random",
       "memoryDrawnAt": "2126-09-20T11:04:05Z",
+      "phaseEntryRole": "architect",
       "treeMovedAt": "2126-09-22T09:17:12Z",
       "quietHours": 0.01611111111111111,
       "assignments": [
@@ -602,6 +607,7 @@
           "position": 2,
           "role": "implementer",
           "agent": "implementer",
+          "claim": "legion-legion-legion-210-implementer",
           "holdReason": "escalated",
           "counts": {
             "pass": 1,
@@ -687,6 +693,10 @@
           "position": 2,
           "role": "implementer",
           "agent": "implementer",
+          "claim": "legion-legion-legion-211-implementer",
+          "phaseEntry": 2,
+          "givenEntry": 1,
+          "phaseEntryRole": "implementer",
           "counts": {
             "pass": 0,
             "rounds": 1
@@ -800,7 +810,8 @@
       "why": {
         "state": "unlisted",
         "reason": "It is the root of its own tree and its record says the legion label is off, so nothing hands it to the daemon."
-      }
+      },
+      "phaseEntryRole": "architect"
     },
     "LEGION-215": {
       "key": "LEGION-215",
@@ -830,6 +841,7 @@
         "state": "unlisted",
         "reason": "Its Dispatch chain reaches live work above it: LEGION-208. It stands as that tree's unreleased work."
       },
+      "phaseEntryRole": "architect",
       "treeMovedAt": "2126-09-22T07:45:00Z",
       "quietHours": 1.5527777777777778
     },
@@ -870,6 +882,7 @@
         "state": "waiting",
         "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, in Dispatch's delivery rank. It waits on LEGION-210, which is not done."
       },
+      "phaseEntryRole": "architect",
       "treeMovedAt": "2126-09-22T08:30:00Z",
       "quietHours": 0.8027777777777778
     },
@@ -998,6 +1011,10 @@
           "position": 4,
           "role": "reviewer",
           "agent": "reviewer",
+          "claim": "legion-legion-legion-218-reviewer",
+          "phaseEntry": 1,
+          "givenEntry": 1,
+          "phaseEntryRole": "reviewer",
           "pullRequest": {
             "repo": "acme/widgets",
             "number": 1251,
@@ -1157,6 +1174,10 @@
           "position": 4,
           "role": "reviewer",
           "agent": "reviewer",
+          "claim": "legion-legion-legion-219-reviewer",
+          "phaseEntry": 2,
+          "givenEntry": 2,
+          "phaseEntryRole": "reviewer",
           "pullRequest": {
             "repo": "zeta/tools",
             "number": 642,
@@ -1281,6 +1302,10 @@
           "position": 2,
           "role": "implementer",
           "agent": "implementer",
+          "claim": "legion-legion-legion-220-implementer",
+          "phaseEntry": 1,
+          "givenEntry": 1,
+          "phaseEntryRole": "implementer",
           "counts": {
             "pass": 0,
             "rounds": 0
@@ -1339,6 +1364,9 @@
           "branch": "legion/LEGION-240",
           "position": 2,
           "role": "checker",
+          "claim": "legion-legion-legion-240-checker",
+          "phaseEntry": 1,
+          "phaseEntryRole": "checker",
           "counts": {
             "pass": 0,
             "rounds": 0
@@ -1417,6 +1445,7 @@
           "branch": "legion/LEGION-241",
           "position": 2,
           "role": "checker",
+          "claim": "legion-legion-legion-241-checker",
           "holdReason": "escalated",
           "counts": {
             "pass": 0,

@@ -497,6 +497,9 @@ func (s *server) readSelf(w http.ResponseWriter, r *http.Request, id string) {
 		writeInternal(w, "read enrollment", err)
 		return
 	}
+	if s.deps.beforeLiveGrants != nil {
+		s.deps.beforeLiveGrants(ctx, id)
+	}
 	grants, err := s.deps.Machine.LiveGrants(ctx, id)
 	if err != nil {
 		writeInternal(w, "read live grants", err)

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -950,14 +951,14 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 	t.Run("the migration stamps every issue written before it", func(t *testing.T) {
 		pool := migratedPool(t)
 		// The table as it stood before the change, so the rows below are written as the release
-		// before this one wrote them: PutIssue names the column nowhere, so it writes them
+		// before this one wrote them: PutStanding names the column nowhere, so it writes them
 		// unchanged against a table that has not got it.
 		if _, err := pool.Exec(ctx, "alter table issues drop column moved_at"); err != nil {
 			t.Fatalf("take the column off the migrated pool: %v", err)
 		}
 		for _, key := range []string{"LEGION-301", "LEGION-302"} {
 			inTx(t, pool, func(tx pgx.Tx) {
-				if err := record.NewStore().PutIssue(ctx, tx, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				if err := recordtest.WriteIssue(ctx, tx, record.NewStore(), record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 					Project: testProject, Title: key, Tree: key, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}); err != nil {
 					t.Fatalf("write %s before the movement column: %v", key, err)
 				}

@@ -52,6 +52,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -171,7 +172,7 @@ func (l *issueBranchAfterMergeLive) seedHistory(r *ownerStepsRig) {
 		}
 		issue.Generation, issue.NextChange, issue.NextChanges = 2, 2, 1
 		issue.NextChangeFollows, issue.NextChangeFollowsRepo = start.Number, start.Repo
-		if err := r.records.PutIssue(ctx, tx, *issue); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, r.records, *issue); err != nil {
 			return err
 		}
 		if err := r.records.PutNextChangeStart(ctx, tx, nextChange.key, start); err != nil {

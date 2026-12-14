@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // leaveStale writes a stale stored copy of key with sql, a statement over key ($1) and args, as no
@@ -147,7 +148,7 @@ func openRunEntry(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role)
 	var entry int64
 	if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
 		runs, err := record.NewStore().OpenRuns(t.Context(), tx, []string{key})
-		if run, works := record.RunOfRole(runs, key, role); works {
+		if run, works := recordtest.RunOfRole(runs, key, role); works {
 			entry = run.Entry.Entry
 		}
 		return err
@@ -331,4 +332,83 @@ func TestTheIssuesPhaseIsComputedFromItsStepRuns(t *testing.T) {
 
 		assertStandsFromRows(t, pool, engine, root.Key, phase.Admitted, nil)
 	})
+}
+
+// The read of an issue serves a step role exactly where the one function of where an issue stands
+// puts it at step, held from step or not (derivedStanding, whose answer standAsRows writes as the
+// copy of the phase): the read computes that gate from the plan rows (record's standsAtStepSQL,
+// the SQL statement of that function's step half), and each standing below of tasks a and b, each
+// on the steps `implementer checker` (a on `planner checker` where it plans), holds the two to one
+// answer. The fault it catches is a gate that ranks the tasks otherwise than issuePhaseOfTasks, or
+// that reads a held or stopped task while another task runs, or a hold for the children as a hold
+// from step (each its own case's control: the case reads checker where the function puts the issue
+// at another phase, or none where it puts the issue at step).
+func TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt(t *testing.T) {
+	t.Parallel()
+	checker, implementer := stepPlace(2), stepPlace(1)
+	type taskOf func(ctx context.Context, tx pgx.Tx, records record.Store, task record.TaskID) error
+	hold := func(reason record.HoldReason) taskOf {
+		return func(ctx context.Context, tx pgx.Tx, records record.Store, task record.TaskID) error {
+			return records.HoldTask(ctx, tx, task, reason)
+		}
+	}
+	stop := func(ctx context.Context, tx pgx.Tx, records record.Store, task record.TaskID) error {
+		return records.StopTask(ctx, tx, task, "the owner stopped it")
+	}
+	for _, tc := range []struct {
+		name   string
+		aSteps []string
+		a      record.TaskPlace
+		// b is b's place, where b runs; b waits at no act where it is none.
+		b record.TaskPlace
+		// then moves a once both stand where they are seeded, nil for none.
+		then taskOf
+		at   phase.Phase
+		want claim.Role
+	}{
+		{name: "a at its checker's step ahead of b implementing", a: checker, b: implementer, at: phase.Step, want: "checker"},
+		{name: "b at its checker's step behind a implementing", a: implementer, b: checker, at: phase.Implementing},
+		{name: "b at its checker's step behind a planning", aSteps: []string{"planner", "checker"}, a: implementer, b: checker, at: phase.Planning},
+		{name: "a held from its checker's step", a: checker, then: hold(""), at: phase.Held, want: "checker"},
+		{name: "a held for the children at its checker's step", a: checker, then: hold(record.HoldForChildren), at: phase.Held},
+		{name: "a stopped at its checker's step while b implements", a: checker, b: implementer, then: stop, at: phase.Implementing},
+		{name: "a stopped at its checker's step", a: checker, then: stop, at: phase.Held, want: "checker"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, engine := migratedPool(t), stepEngine(nil)
+			root := stepRoot(t, pool, phase.Admitted)
+			aSteps := tc.aSteps
+			if aSteps == nil {
+				aSteps = []string{"implementer", "checker"}
+			}
+			a := planTask{id: "a", steps: aSteps, agents: []claim.Agent{claim.Agent(aSteps[0] + "-a"), "checker-a"}, state: record.TaskRunning, place: tc.a}
+			b := planTask{id: "b", steps: []string{"implementer", "checker"}, agents: []claim.Agent{"implementer-b", "checker-b"}, state: record.TaskWaiting}
+			if tc.b.Kind != "" {
+				b.state, b.place = record.TaskRunning, tc.b
+			}
+			seedTasks(t, pool, root.Key, root.Generation, a, b)
+			for _, task := range []planTask{a, b} {
+				if task.state == record.TaskRunning {
+					seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: task.id, Kind: record.PlaceStep, Place: task.place.Position},
+						agentClaim(t, root.Key, task.agents[task.place.Position-1]), record.RunEntry{}, stepClock, true)
+				}
+			}
+			if tc.then != nil {
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					records := record.NewStore()
+					return tc.then(t.Context(), tx, records, storedTaskID(t, tx, records, root.Key, root.Generation, "a"))
+				})
+			}
+			standAsRows(t, pool, root.Key)
+
+			issue := issueOf(t, pool, engine, root.Key)
+			if issue.Phase != tc.at {
+				t.Fatalf("UNKNOWN: %s stands in %s, want %s: the case's premise", root.Key, issue.Phase, tc.at)
+			}
+			if issue.ObservedStepRole != tc.want || (issue.ObservedStepRole != "") != (record.StandsAt(issue) == phase.Step) {
+				t.Fatalf("%s standing in %s (hold %+v) reads the step role %q, want %q", root.Key, issue.Phase, issue.Hold, issue.ObservedStepRole, tc.want)
+			}
+		})
+	}
 }

@@ -581,6 +581,20 @@ const legionTaskView = z.object({
   position: z.number().int().positive().optional(),
   role: nonEmptyString.optional(),
   agent: nonEmptyString.optional(),
+  /** The token of the claim that works the task's current step, by which a worker finds the task
+   * of its own step: `agent` is the plan's name, which is not that claim's where the step is of
+   * another role than its agent's own. */
+  claim: nonEmptyString.optional(),
+  /** The task's own phase entry (entry 20261214073354): the entry the role of its running step
+   * stands on, the entry of that role the step's claim was last given, and that role, the open
+   * run's, else the step's. The daemon sends each step's entry to that step's own claim, so a
+   * reader tells each task's worker holding its work from one the daemon has still to reach. All
+   * three are absent for a task with no running step, a held task and every task of a held issue;
+   * where `phaseEntryRole` is present, either number is absent where it is 0. A daemon before
+   * that entry writes none of them. */
+  phaseEntry: z.number().int().nonnegative().optional(),
+  givenEntry: z.number().int().nonnegative().optional(),
+  phaseEntryRole: nonEmptyString.optional(),
   holdReason: nonEmptyString.optional(),
   stoppedReason: nonEmptyString.optional(),
   wait: nonEmptyString.optional(),
@@ -1174,18 +1188,19 @@ const legionIssue = z.object({
   generation: z.number().int().nonnegative().optional(),
   phase: z.enum(LEGION_PHASES),
   /** The phase a completion by the claim named in `GET /legion/v1/issues/{key}/record?claim=<token>`
-   * is of (entry 20261207105549 (completion-phase)): the phase of the stored run that claim runs,
-   * or last ran, at the issue's generation, else for an architect claim the phase its task stands
-   * in, which the daemon's completion route reads that claim's completion against. It describes
-   * the completion and grants no right to complete it. Present only on a record whose query names
-   * a stored claim of that issue in the daemon's project for which the daemon selects a phase:
-   * none is guessed for another claim with no stored run or a claim of no task of the plan, which
-   * still reads `completionRetroReport`. Absent from every issue of the state and from a record
-   * whose query names no such claim. A caller below
-   * that entry is served the record without the key. `handoff_complete` reads it to find the
-   * handoff record it reports (`packages/pi-shared/src/handoff-record.ts`). The fourteen words are
-   * the phases the daemon stores, frozen at that entry, which is why they are listed here rather
-   * than taken from `LEGION_PHASES`. */
+   * is of (entry 20261207105549 (completion-phase), read as entry 20261214065839
+   * (completion-run-phase) says): the phase of the stored run that claim runs, or last ran, at the
+   * issue's generation, else for an architect claim the phase its task stands in, which the
+   * daemon's completion route reads that claim's completion against. It describes the completion
+   * and grants no right to complete it. Present only on a record whose query names a stored claim
+   * of that issue in the daemon's project for which the daemon selects a phase: none is guessed for
+   * another claim with no stored run or a claim of no task of the plan, which still reads
+   * `completionRetroReport`. Absent from every issue of the state and from a record whose query
+   * names no such claim. A caller below the completion-phase entry is served the record without
+   * the key. `handoff_complete` reads it to find the handoff record it reports
+   * (`packages/pi-shared/src/handoff-record.ts`). The fourteen words are the phases the daemon
+   * stores, frozen at the completion-phase entry, which is why they are listed here rather than
+   * taken from `LEGION_PHASES`. */
   completionPhase: z
     .enum([
       "admitted",
@@ -1394,6 +1409,14 @@ const legionIssue = z.object({
    * which is why a reader takes both as optional. */
   phaseEntry: z.number().int().nonnegative().optional(),
   givenEntry: z.number().int().nonnegative().optional(),
+  /** The role `phaseEntry` and `givenEntry` are of (entry 20261214073354), where that pair is no
+   * task's: on an issue with no plan rows, the role of its one running step, and the architect at
+   * `admitted`, where no step runs. On an issue whose `tasks` are served, each running task carries
+   * its own pair and role (`tasks[].phaseEntryRole`), and wherever a step runs at the issue's
+   * phase this is absent: the issue's own pair is then its first running step's, kept for a
+   * reader of one worker per issue. Absent too for a phase no role works, and from a daemon or for
+   * a caller before that entry. Where present, either number is absent where it is 0. */
+  phaseEntryRole: z.string().optional(),
   /** The two times of a claim's handshake of the last entry it was queued a task of (contract
    * 146): when a task of that entry was first queued to the claim, and when a turn of that
    * claim's worker first confirmed one. The claim keeps both in a record of its own, so they
@@ -3854,7 +3877,7 @@ export const LegionDefectWithdrawResponse = z.object({
  * reads that phase to find the handoff record the completion reports, the issue's phase to tell a
  * phase the claim's run has left, and the pull request's state and head to let an implementer's
  * completion in implementing through at the merged head once GitHub deleted the branch; the record
- * route writes both completion keys for the claim the tool names. Each task's agent, state, wait,
+ * route writes both completion keys for the claim the tool names. Each task's claim, state, wait,
  * branch and phase find the claim's delivered task, whose pull request and working copy the
  * handoff reader uses in place of the issue's. A named production-check report reads no issue
  * record.
@@ -3877,7 +3900,7 @@ const ISSUE_RECORD_READS = [
   // The same wait view is read by id in the owed and declare_wait answers.
   "waits[].id",
   "tasks",
-  "tasks[].agent",
+  "tasks[].claim",
   "tasks[].state",
   "tasks[].wait",
   "tasks[].branch",

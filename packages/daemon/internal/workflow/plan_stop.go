@@ -251,10 +251,12 @@ func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, end
 // stop, which refuses both states itself and would fail the whole fact, and before the linger a
 // root's leave begins, since the task's own state is the truer answer. A stop in a lingering tree
 // changes nothing and says so, and so does a stop where its hold cannot stand: a root that waits on
-// a person before its first step (stopRefusal), and a parent waiting in awaiting_children, which no
+// a person before its first step (stopRefusal), and the task whose start the issue's wait on its
+// open children holds while no other task runs, so the parent waits in awaiting_children, which no
 // hold is from either (issues_held_from_check): its stop is refused WAITING_ON_CHILDREN, naming
-// its open children and the architect's levers over them, as its sign-off and its move back are
-// (waitingRefusal, dispatch://INFRA-3320 R11).
+// the open children and the architect's levers over them, as the sign-off and the move back are
+// (waitingRefusal, dispatch://INFRA-3320 R11). Every other task of the parent stops where it
+// stands, whatever the wait: its own standing, not the parent's, says whether it can stop.
 //
 // The stop of the task whose start the issue's wait on its open children holds (the wait's owner,
 // record.ChildrenWait.Owner), while another task of the issue runs and so the issue stands where
@@ -323,7 +325,8 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 		return intake.Result{}, nil
 	}
 	w := target.walk
-	if issue.Phase == phase.AwaitingChildren {
+	disposes := target.at() == phase.AwaitingChildren
+	if disposes && !othersRun(issue.Key, stored, w.Task) {
 		return e.waitingRefusal(ctx, tx, *issue, w, actStopTask, claim.RoleArchitect)
 	}
 	if refusal := intake.FinishedTask(issue.Key, w.Task, w.State, intake.StopOfTask); refusal != nil {
@@ -339,7 +342,6 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	// The owner of the issue's wait on its open children stands in that wait while another task
 	// runs: its stop ends the wait, owner and all, in this transaction, and the task stops at the
 	// place of the start the wait held, from that start's phase, with no worker to stop.
-	disposes := target.at() == phase.AwaitingChildren
 	if disposes {
 		target.issue.SetChildrenWait(nil)
 	}
@@ -367,6 +369,18 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 		notice.Reason += fmt.Sprintf(". Tasks %s need it and wait; each other task goes on.", strings.Join(waiting, ", "))
 	}
 	return intake.Result{}, e.notice(ctx, tx, issue.Key, notice)
+}
+
+// othersRun says whether a task of stored, the plan of the issue keyed key, other than task runs
+// (tasksPhaseBesides over the plan's walks with task left out), so that work, not the wait of
+// task, puts the issue where it stands (derivedStanding). A run with no plan rows has no other task.
+func othersRun(key string, stored *record.StoredPlan, task string) bool {
+	if stored == nil {
+		return false
+	}
+	at := slices.IndexFunc(stored.Tasks, func(row record.PlanTask) bool { return row.Task == task })
+	_, _, runs := tasksPhaseBesides(walksOf(key, stored), at)
+	return runs
 }
 
 // startAtFirstStep starts s's task again at its first step, in the caller's transaction, for

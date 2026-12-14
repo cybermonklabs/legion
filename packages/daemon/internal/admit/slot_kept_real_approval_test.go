@@ -245,7 +245,7 @@ func TestARealApprovalKeepsApprovedWorkMovingUnderTheCap(t *testing.T) {
 			signOffForKeptSlot(t, pool, admission, work)
 			standsIn(t, pool, work, tc.next, "the owner signed off without a reviewer approval")
 			assertSlots(t, pool, holders)
-			role := record.TodaysRole(tc.next)
+			role := recordtest.LineRole(tc.next)
 			id, marked := keptWorkerStart(t, pool, work, role)
 			if tc.next == phase.Reviewing {
 				if !marked || keptDue(t, pool, work, id) {

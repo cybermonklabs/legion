@@ -86,7 +86,7 @@ The held H pane retains its original processes and immutable H package paths and
 This is a coordinated tmux rollback: the hosts' launch bundle moves back to R with the daemon.
 A tmux launch installs no plugin and runs the bundle its host selects, while a Kubernetes launch installs the daemon's own plugin pair (`runtime.PluginInstall`).
 This proof does not support a daemon-only rollback on a tmux host whose launch bundle stays H.
-The earlier forced-H-launch-on-R runs remain historical fence evidence with their actual failures, not compatibility passes.
+A run that forces a fresh H launch onto R tests the stale-plugin fence, not compatibility, and its refusal is no pass.
 
 Both real hosts use normal tmux stale-plugin policy.
 The runtime is relaunchable, and neither host has the Kubernetes+Claude `noPluginInstall` exception.

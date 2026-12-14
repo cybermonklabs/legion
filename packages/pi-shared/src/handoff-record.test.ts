@@ -141,6 +141,7 @@ test("the step's working copy agrees with the daemon fixture", () => {
             tasks: [
               {
                 agent,
+                claim: `legion-widgets-widgets-42-${agent}`,
                 state: "running",
                 phase,
                 ...(row.branch === "" ? {} : { branch: row.branch }),
@@ -169,12 +170,19 @@ test("a resumed agent reads its delivered step and skips another task that waits
     tasks: [
       {
         agent: "k",
+        claim: "legion-legion-legion-208-k",
         state: "running",
         wait: "agent",
         phase: "implementing",
         branch: "legion/LEGION-208.c",
       },
-      { agent: "k", state: "running", phase: "reviewing", branch: "legion/LEGION-208.d" },
+      {
+        agent: "k",
+        claim: "legion-legion-legion-208-k",
+        state: "running",
+        phase: "reviewing",
+        branch: "legion/LEGION-208.d",
+      },
     ],
   };
   const pane = { LEGION_ISSUE: ISSUE, LEGION_WORKSPACE: workspace };
@@ -196,12 +204,52 @@ test("a resumed agent reads its delivered step and skips another task that waits
       {
         phase: "implementing",
         tasks: [
-          { agent: "k", state: "running", phase: "implementing", branch: "legion/LEGION-208" },
+          {
+            agent: "k",
+            claim: "legion-legion-legion-208-k",
+            state: "running",
+            phase: "implementing",
+            branch: "legion/LEGION-208",
+          },
         ],
       },
       resumedClaim
     )
   ).toEqual({ workspace, bookmark: "legion/LEGION-208", phase: "implementing" });
+});
+
+test("a step run on another role's claim reads the working copy of the task that claim runs", () => {
+  // Task c's tester step is worked by the agent the plan names implementer, on the tester's own
+  // claim; task r's reviewer step by the agent it names tester, on the reviewer's own claim. The
+  // plan's names point the tester's token at task r, and the claims the daemon serves at task c.
+  const workspace = "/state/workspaces/acme/widgets/legion-208";
+  const pane = { LEGION_ISSUE: ISSUE, LEGION_WORKSPACE: workspace };
+  const record = {
+    phase: "implementing" as const,
+    tasks: [
+      {
+        agent: "implementer",
+        role: "tester",
+        claim: "legion-legion-legion-208-tester",
+        state: "running",
+        phase: "testing",
+        branch: "legion/LEGION-208.c",
+      },
+      {
+        agent: "tester",
+        role: "reviewer",
+        claim: "legion-legion-legion-208-reviewer",
+        state: "running",
+        phase: "reviewing",
+        branch: "legion/LEGION-208.r",
+      },
+    ],
+  };
+  expect(stepCopy(pane, record, "legion-legion-legion-208-tester")).toEqual({
+    workspace: `${workspace}.c`,
+    bookmark: "legion/LEGION-208.c",
+    phase: "testing",
+  });
 });
 
 test("every file-backed role reports the head its phase's record names", async () => {
@@ -816,12 +864,20 @@ test("a task's deleted branch uses its own merged pull request, not the issue's 
       tasks: [
         {
           agent: "implementer",
+          claim: "legion-legion-legion-208-implementer",
           state: "running",
           phase: "implementing",
           branch: `legion/${ISSUE}`,
           pullRequest: { ...MERGED, head: HEAD },
         },
-        { agent: "implementer-2", state: "running", phase: "implementing", branch, pullRequest },
+        {
+          agent: "implementer-2",
+          claim,
+          state: "running",
+          phase: "implementing",
+          branch,
+          pullRequest,
+        },
       ],
     };
     const step = stepCopy(pane, record, claim);
@@ -877,6 +933,7 @@ test("a task beyond its deleted branch's merged head is told to preserve and mov
       tasks: [
         {
           agent: "implementer-2",
+          claim: "legion-legion-legion-208-implementer-2",
           state: "running",
           phase: "implementing",
           branch,
@@ -1446,8 +1503,20 @@ test.skipIf(withoutJj)(
       phase: "implementing",
       completionPhase: "implementing",
       tasks: [
-        { state: "running", phase: "implementing", branch: own, agent: "implementer" },
-        { state: "running", phase: "implementing", branch, agent: "implementer-2" },
+        {
+          state: "running",
+          phase: "implementing",
+          branch: own,
+          agent: "implementer",
+          claim: "legion-legion-legion-208-implementer",
+        },
+        {
+          state: "running",
+          phase: "implementing",
+          branch,
+          agent: "implementer-2",
+          claim: "legion-legion-legion-208-implementer-2",
+        },
       ],
     });
     const step = stepCopy(pane, record, "legion-legion-legion-208-implementer-2");

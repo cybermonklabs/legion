@@ -217,6 +217,10 @@
       "position": 2,
       "role": "implementer",
       "agent": "implementer",
+      "claim": "legion-legion-legion-208-implementer",
+      "phaseEntry": 4,
+      "givenEntry": 4,
+      "phaseEntryRole": "implementer",
       "pullRequest": {
         "repo": "acme/widgets",
         "number": 1247,

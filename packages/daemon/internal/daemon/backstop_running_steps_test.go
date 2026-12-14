@@ -27,7 +27,7 @@ import (
 //
 // The faults it catches are considering only one running step (control: armBackstops passes only
 // the first released claim to armBackstop) and allowing a role's non-worker claim to borrow a
-// task agent's run. For the latter control, getsBackstop selects RunOfRole from OpenRuns instead
+// task agent's run. For the latter control, getsBackstop selects the role's first open run from OpenRuns instead
 // of RunOfClaim, then passes run.Claim to StepStands and uses it as the idle facts' Token.
 // Each role has one open run here, so the role's own released claim borrows that run and gets
 // an unwanted backstop too.

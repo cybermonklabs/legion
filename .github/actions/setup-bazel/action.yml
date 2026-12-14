@@ -12,9 +12,7 @@ description: >-
   outside the runner's work directory, which a `container:` job's steps see as the same string as
   a bare job's, so a container job restores what a fill on a bare runner saved
   (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel says why).
-  ~/.bazelrc also names a downloader config, which fetches the rules_jvm_external 6.3 archive from
-  mirror.bazel.build first and from its GitHub release URL second.
-  The action restores the repository cache from the Actions cache unless `restore-cache` is 'false'.
+  It restores that cache from the Actions cache unless `restore-cache` is 'false'.
   .github/workflows/ci-caches.yaml saves it into main's shared scope, one entry per OS and
   architecture; no job of ci.yaml saves it. It sets no Bazel disk cache: the remote cache below
   holds the builds and test results a job reuses. Bazel still runs on every invocation and
@@ -159,11 +157,14 @@ runs:
           chmod +x "$bin/bazel-diff"
         fi
         echo "$bin" >> "$GITHUB_PATH"
-        # ~/.bazelrc: the repository cache and the downloader config every Bazel command of this
-        # job reads, bazel-diff's in the detached base worktree among them.
-        # why: .github/ci-notes/ci-caches.md#the-downloader-config
-        downloader_config=$(bash "$GITHUB_ACTION_PATH/home-rc.sh")
-        echo "setup-bazel: bazelisk $(ci_tools_field "$bazelisk_row" version) as bazel, Bazel $version from its row, repository cache under /tmp/legion-bazel, downloader config $downloader_config"
+        # The repository cache every Bazel command of this job reads: `common` applies the option to
+        # each command that takes it (Bazel 8), so a query uses it as a build does. Under /tmp, not
+        # $RUNNER_TEMP: the runner gives a container job's steps $RUNNER_TEMP as /__w/_temp, and the
+        # restore below hashes its path into the entry's version, so a path under it would miss in a
+        # container every entry a bare fill saved
+        # (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel).
+        echo "common --repository_cache=/tmp/legion-bazel/repository-cache" > "$HOME/.bazelrc"
+        echo "setup-bazel: bazelisk $(ci_tools_field "$bazelisk_row" version) as bazel, Bazel $version from its row, repository cache under /tmp/legion-bazel"
 
     # The shared repository cache for this OS and architecture (.github/workflows/ci-caches.yaml's
     # bazel-repository job saves it under this key). At the exact commit a fill saved (a branch
