@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+    Obligation notices carry their obligation identity, and an owner notice keeps the owner claim
+    named when the obligation opened rather than routing to a later owner.
+time: 2026-12-14T22:45:17Z
+custom:
+    Issue: INFRA-3570
