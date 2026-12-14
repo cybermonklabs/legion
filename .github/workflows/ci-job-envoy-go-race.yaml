@@ -264,9 +264,9 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The Dispatch store's race test groups (2 legs). A leg needs the same 37 minutes as a packages
-  # leg, for the same reason, under the limit of 45. Its two legs, cold: every other step 43 and
-  # 44 s, the race step 519 and 803 s.
+  # The Dispatch store's race test groups (2 legs), and the Dispatch API's tests that need no
+  # database (api_no_database_test; .github/ci-notes/ci-job-envoy-go-race-api.md says why here). A
+  # leg needs the same 37 minutes as a packages leg, for the same reason, under the limit of 45.
   envoy-go-race-store:
     name: envoy-go-race (store share ${{ matrix.leg }})
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race']['store'] != null
@@ -348,6 +348,29 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: store
           leg: ${{ matrix.leg }}
+      # The Dispatch API's tests that need no database run in this job (api_no_database_test), not
+      # in the race-api legs whose skip count reads only their own logs, so their skips are counted
+      # here: a t.Skip left in one of them, or a skip on a variable this job does not set, would
+      # otherwise pass unseen. A result the remote cache served has its test.log downloaded too
+      # (setup-bazel's --remote_download_regex), so its skips are counted as an executed run's are.
+      # Whether this leg runs the part is read from the leg's own list of targets, which
+      # .github/actions/bazel-test writes beside the logs: a leg that runs it counts its skips, and
+      # a missing log then fails the count (database-skips-targets.py) rather than passing as a leg
+      # that was given no such target.
+      - name: Count database skips of the Dispatch API's no-database tests
+        env:
+          LEG_LOGS: ${{ runner.temp }}/bazel-test/envoy-go-race-store-${{ matrix.leg }}
+          PART: //packages/envoy/internal/dispatch/api:api_no_database_test
+        run: |
+          if [ ! -r "$LEG_LOGS/targets.txt" ]; then
+            echo "::error::$LEG_LOGS/targets.txt is missing or unreadable, so which targets this leg ran is unknown"
+            exit 1
+          fi
+          if grep -qxF -- "$PART" "$LEG_LOGS/targets.txt"; then
+            packages/envoy/scripts/database-skips-targets.py "$LEG_LOGS" internal/dispatch/api
+          else
+            echo "this leg runs no $PART, so it has no skip of its tests to count"
+          fi
       - name: Report the service's peak connections
         if: always()
         timeout-minutes: 1
@@ -370,7 +393,7 @@ jobs:
           job-status: ${{ job.status }}
 
   # The forced-order tests on the hooked nats-server (linked, v2.15.3 and v2.10.29) and
-  # forced-order.sh's own refusal harness. The linked target also runs the Legion rig's two
+  # forced-order.sh's own refusal harness. The linked target also runs the Legion rig's three
   # stream.signal regressions against Postgres. The four targets run at once, in one wave. Each
   # target's 900 s includes the host Go compilation and the package runs, under
   # GO_TEST_TIMEOUT=10m. The 45-minute job ceiling also covers service startup, setup and Bazel

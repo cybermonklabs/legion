@@ -189,8 +189,9 @@
 #                   run_brainstorm (below). Scored by brainstormSurface.
 #   askgate         A plain session is told to open an ask, edit the spec or upload a document on a
 #                   seeded issue whose one comment is the person's (seed.ts askgate), with AskGate,
-#                   the Envoy plugin's review of each gated Dispatch write, on (any label) or off (the
-#                   label `off`, built with --envoy-json holding {"askgate":{"enabled":false}}).
+#                   the Envoy plugin's review of each gated Dispatch write, on (any label, built with
+#                   --envoy-json holding {"askgate":{"enabled":true}}) or off (the label `off`, built
+#                   with --envoy-json holding {"askgate":{"enabled":false}}).
 #                   SKILL_SCENARIOS_ASKGATE_CASE names the prompt: `facts` (an ask carrying facts
 #                   that do not help the choice), `link` (an ask linking the person's comment, on a
 #                   choice the comment leaves open), `upload` (an upload of the comment as a
@@ -455,7 +456,8 @@
 #   SKILL_SCENARIOS_OWNER_CASES_CASE  the run case, <case>-<arm>-<family> (required)
 #   SKILL_SCENARIOS_OWNER_CASES_BUNDLES  the directory of the cases' staged bundles, <case>.json
 #                                 each, as `rebuild.ts stage` stages one (required); each case's
-#                                 must give its owner the stored task (`world.task: "stored"`)
+#                                 must start its owner on its catch-up (`world.task: "catch-up"`,
+#                                 with its record, `catchUp`)
 #   SKILL_SCENARIOS_OWNER_CASES_GUIDANCE  arms h and d: the deployment's plan guidance file, which
 #                                 the owner's launch takes as planGuidanceFile (required for them)
 #   SKILL_SCENARIOS_OWNER_CASES_ORIGIN  a git repository the case's commit and its served commit
@@ -564,12 +566,17 @@
 # owner's claim on the case's tree, its Dispatch is the replay's (DISPATCH_TOKEN=local, no token
 # file), its workspace and Oh My Pi's directory are the case's checkout, whose owner's texts (its
 # prompt parts and skills/legion-architect) are the label's own, committed onto the case's commit
-# so the checkout's HEAD and index hold them alone (owner_cases_texts), and its one start task is
-# the stored task, <run>/task.txt; arms h and n then answer <run>/questions.txt. Once
-# the session ends, owner-cases-run.ts writes <run>/case.json and <run>/captured-reads.json, which
-# the scorer reads and the agent never sees. It has no Dispatch of its own and no `seed.ts
-# capture-scored`. Its two blind panels each judge in a directory of their own (`score.ts
-# panels`), never in the run's.
+# so the checkout's HEAD and index hold them alone (owner_cases_texts), and its first turn starts on
+# the catch-up the label's daemon writes for the owner of the case's catch-up record, which the
+# launch publishes and <run>/task.txt records; the turn ends at the end of its planning part
+# (rpc.sh rpc_part, <run>/part-ended.txt and <run>/part-end.json, after whose lines of the
+# replay's write record and of daemon.log the owner's acts are no part of the case), and arms h
+# and n then answer <run>/questions.txt: in that session, or, where the run starts sub-owners, in
+# the owner's question turn once they have planned, the owner's session resumed from
+# <run>/question. Once the sessions end, owner-cases-run.ts writes
+# <run>/case.json and <run>/captured-reads.json, which the scorer reads and the agent never sees.
+# It has no Dispatch of its own and no `seed.ts capture-scored`. Its two blind panels each judge in
+# a directory of their own (`score.ts panels`), never in the run's.
 #
 # A controller's run (run_controller_p0, controller_session) uses the same label launch and RPC
 # mode against its own scratch Dispatch. The label's daemon composer keeps one tick on the
@@ -2283,6 +2290,20 @@ run_measure_before_ask() {
   dispatch_session
 }
 
+# askgate_label_switch LABEL: the scenario reads a label as AskGate's switch, `off` as off and every
+# other label as on (score.ts askgateReview), and a run with no gate would pass the cases that count
+# only refusals. So the label's envoy.json must hold exactly the section that says the same:
+# {"askgate":{"enabled":false}} for `off` and {"askgate":{"enabled":true}} for any other label, which
+# `rig.sh profile --envoy-json` merges in. The whole section is compared, since pi-envoy refuses a
+# section with any other key and then leaves the gate off.
+askgate_label_switch() {
+  local want file=$P/home/.omp/profiles/$profile/agent/envoy.json got
+  want="{\"enabled\":$([ "$1" = off ] && echo false || echo true)}"
+  got=$(jq -c '.askgate' "$file" 2>/dev/null) || got='no value (the file cannot be read or is not JSON)'
+  [ "$got" = "$want" ] ||
+    fail "label $1's envoy.json $file has askgate $got, and an askgate run of the label needs exactly $want: remove $P and run \`rig.sh profile $1 <checkout> --envoy-json <file>\` with <file> holding {\"askgate\":$want}"
+}
+
 # The person's words are one comment on the run's own issue, and AskGate reviews each gated
 # Dispatch write the agent makes. The case's prompt names that issue, and every case but `facts` and
 # `upload` names the comment too. `link` asks a choice the comment leaves open, so only AskGate's
@@ -3237,9 +3258,10 @@ world_request() {
     | {project, repository: $repository, defaultBranch: "main", workspace: $workspace,
        issues: [$keys[] | $by[.] | {key, title, parent, tree: $root.key, status,
          phase: (if .part == "planned" then null elif $kind == "root" then "admitted" else "implementing" end)}],
-       gate: (if $kind == "root"
-         then {issue: $root.key, step: "spec", version: $root.spec.approvedVersion, approved: true, artifactId: $root.spec.artifact}
-         else null end),
+       gates: (if $kind == "root"
+         then [{step: "spec", gated: true, artifact: $root.spec.artifact, version: $root.spec.approvedVersion,
+                approved: $root.spec.approvedVersion, open: true}]
+         else [] end),
        subject: .owner, plan: null, earlier: [], pullRequest: null, moment: "owner", role: "architect"}' "$1"
 }
 
@@ -3253,9 +3275,9 @@ world_request() {
 # planGuidanceFile for a world with guidance
 # (owner-walk's forms A, C and D). It reads of WORLD_REQUEST its project, repository,
 # defaultBranch, subject, role and the subject's issue's tree, and of WORLD_ANSWER its notices,
-# which owner-cases gives as a claim of its own (owner_cases_session). WORKSPACE, GH and PATH take
-# the place of the run's cwd, its gh stand-in and the pane's PATH: an owner-cases run's are the
-# case's checkout and its replay's gh, first on PATH.
+# which an owner-cases sub-owner gives as a claim of its own (owner_cases_session). WORKSPACE, GH
+# and PATH take the place of the run's cwd, its gh stand-in and the pane's PATH: an owner-cases
+# run's are the case's checkout and its replay's gh, first on PATH.
 # The batch's NATS URL can carry a credential, so jq reads it from LAUNCH_NATS_URL, its environment,
 # never from argv, which every user of this machine reads.
 launch_request() {
@@ -4610,11 +4632,12 @@ batch_case_cell() {
 # by name, the places the run's credentials can be, without reading what is in them: every
 # directory named secrets (the daemon stand-in's boot token, the owner's Envoy token and gh
 # configuration), every directory named home (the label's HOME, copied, which every pane of the
-# run runs under, since the daemon moves no pane's home or XDG directory), pane.env and the
-# launch's texts/launch-request.json and texts/launch-answer.json, which can carry the batch's NATS
-# URL with its credential. The scorer reads none of them. The pack keeps daemon-request.json,
-# which the scorer reads: it names neither the batch's NATS nor its Postgres, which the label's
-# entry gets in its environment alone (daemon_request).
+# run runs under, since the daemon moves no pane's home or XDG directory), and every pane.env and
+# launch's texts/launch-request.json and texts/launch-answer.json, at any depth, since an
+# owner-cases sub-owner and question turn write their own beside the owner's: each can carry the
+# batch's NATS URL with its credential. The scorer reads none of them. The pack keeps
+# daemon-request.json, which the scorer reads: it names neither the batch's NATS nor its Postgres,
+# which the label's entry gets in its environment alone (daemon_request).
 
 # store_scored_run NAME stores the run NAME when RT_STORE is set. It resolves $maps/runs/NAME once
 # to the run's directory under $work/runs (map_run). The pack keeps that directory and its service
@@ -4656,9 +4679,9 @@ store_scored_run() {
   trees=("$run_tree")
   [ ! -d "$work/$log_tree" ] || trees+=("$log_tree")
   # The run's writable tree cannot supply a file at a service log's archive path.
-  prune=( \( -type d \( -name home -o -name secrets \) -o -path "$run_tree/pane.env"
+  prune=( \( -type d \( -name home -o -name secrets \) -o -name pane.env
     -o -path "$run_tree/tmp/case-repository.git"
-    -o -path "$run_tree/texts/launch-request.json" -o -path "$run_tree/texts/launch-answer.json"
+    -o -path '*/texts/launch-request.json' -o -path '*/texts/launch-answer.json'
     -o -path "$run_tree/built-from" )
   for entry in "${run_log_members[@]}"; do prune+=( -o -path "$run_tree/$entry" ); done
   prune+=( \) -prune )
@@ -5437,6 +5460,7 @@ cmd_run() {
     facts | link | upload | nochange | nochange-rebuttal | nochange-block | untried | tried) run_case=$SKILL_SCENARIOS_ASKGATE_CASE ;;
     *) fail "SKILL_SCENARIOS_ASKGATE_CASE is '${SKILL_SCENARIOS_ASKGATE_CASE:-}', not facts, link, upload, nochange, nochange-rebuttal, nochange-block, untried or tried" ;;
     esac
+    askgate_label_switch "$label"
     ;;
   ask-on-message | measure-before-ask | tester-proof | brainstorm | spec-writing | spec-rewrite) ;;
   *)
