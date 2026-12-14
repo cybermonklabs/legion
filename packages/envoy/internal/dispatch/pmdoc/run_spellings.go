@@ -81,22 +81,12 @@ import (
 // is read whole only where every group reads back under inlineMarkdown, and a group whose bytes an
 // earlier writing wrote is not read again.
 //
-// Next, where no writing reads back under inlineMarkdown, the run is written in a spelling for
-// each of its segments, each chosen as the search would choose it for that segment alone
-// (spellBySegment), and kept where that reads back under inlineMarkdown.
-//
-// Last, where none of those reads back under inlineMarkdown and the first writing wrote a strong
-// or emphasis mark whose whole span holds spaces or tabs alone with `__` or `_` beside a `*` run
-// (chooseDelimiters), the run is written again with every such mark written with `*`
-// (starredSpaces): first that writing alone, then runSpellings, lastResorts and finalResorts of
-// the needs it has, each searched as above. An underscore run right before or after an asterisk
-// run lets that run open and close in micromark's reading, so the rule of three can refuse a pair
-// the asterisk run needs: `_&#32;_***d****!*` leaves the `**` the fused `****` has left after
-// the bold as text. The underscores are given up only where no writing with them reads back, so
-// a run that reads back with them keeps its bytes. A formula attention writing writes no such
-// underscores (spaceRules in writeInlineNodes), so it is never searched again so. Where nothing
-// reads back, the search (spellRun) reports so and restores its first writing provisionally;
-// inlineWithEscapes decides the complete textblock before it is kept.
+// Last, where no writing reads back under inlineMarkdown, the run is written in a spelling for each
+// of its segments, each chosen as the search would choose it for that segment alone
+// (spellBySegment), and kept where that reads back under inlineMarkdown. Where it does not, or the
+// run holds no space it can be cut at, the search (spellRun) reports that nothing reads back and
+// restores its first writing provisionally; inlineWithEscapes decides the complete textblock
+// before it is kept.
 //
 // A textblock of a document holding a formula that holds strong, emphasis or strikethrough is
 // written in the candidates the browser editor's writer tries too (formulaAttention), in the same
@@ -293,38 +283,9 @@ func (r *renderer) spellRun(nodes []*Node, prefix string, context inlineContext,
 			return true
 		}
 	}
-	// A formula attention writing writes no mark of spaces alone with underscores (spaceRules in
-	// writeInlineNodes), so it has no starred writing to search.
-	if firstReads == 0 && !context.formulaAttention {
-		r.b.Truncate(from)
-		starred := runSpelling{starredSpaces: true}
-		starredFused := r.writeInlineRun(nodes, prefix, context, starred)
-		// The writing differs from the first only where that one wrote underscores.
-		if r.err == nil && string(r.b.Bytes()[from:]) != written {
-			starredNeeds := runNeedsOf(nodes, context, starredFused, r.misflanked(from))
-			// This search reads each writing whole, as a run's with no cut: segments.read records
-			// what each group read back as for spellBySegment, which has run, and nothing after
-			// this writes the run by segments.
-			segments = nil
-			starredSpellings := starSpaces(runSpellings(starredNeeds))
-			if keepsDeeper(append([]runSpelling{starred}, starredSpellings...)) ||
-				keepsDeeper(starSpaces(lastResorts(starredNeeds, starredSpellings))) ||
-				keepsDeeper(starSpaces(finalResorts(starredNeeds, nestsMarks(nodes)))) {
-				return true
-			}
-		}
-	}
 	r.b.Truncate(from)
 	r.b.WriteString(written)
 	return firstReads > 0
-}
-
-// starSpaces is spellings, a list built for one search, each with starredSpaces set.
-func starSpaces(spellings []runSpelling) []runSpelling {
-	for index := range spellings {
-		spellings[index].starredSpaces = true
-	}
-	return spellings
 }
 
 // runNeeds is what a run's first writing and its text call for beyond the escape rules, each a
@@ -406,9 +367,7 @@ const readBackReaderCount = 3
 // character reference, the writing kept though it fuses (flankingFused), whether every letter or
 // digit beside a delimiter run a mark writes is one (flankingAll), and whether each code span's
 // fence and padding are sized to its own text (codeAlone, openInlineMark); finalResorts sets the
-// last three. starredSpaces writes each strong or emphasis mark whose whole span holds spaces or
-// tabs alone with `*`, as every other such mark, where the run would write it with `__` or `_`
-// beside a `*` run (chooseDelimiters); only spellRun's last search sets it.
+// last three.
 type runSpelling struct {
 	escapes                               delimiterEscapes
 	angleURLs, schemeColons, wwwDots, ats bool
@@ -419,7 +378,6 @@ type runSpelling struct {
 	pairBackslash, tildeBackslash         bool
 	flankingFused, flankingAll, codeAlone bool
 	separateAttention                     bool
-	starredSpaces                         bool
 }
 
 // discardsFused reports whether a writing in s that fused a delimiter run is thrown away: a

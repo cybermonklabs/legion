@@ -194,14 +194,24 @@ func (scope searchProjectScope) of(column string) string {
 // rows by it, and the comment and ask arms, whose rows can belong to no project, by
 // ofOwnedReadable.
 func (scope searchProjectScope) ofReadable(column string) string {
-	return scope.of(column) + " and " + searchReadable(column)
+	return scope.ofReadableBy(column, searchViewer)
+}
+
+// ofReadableBy is ofReadable for the viewer expression viewer, as searchBM25OwnerFilter binds it.
+func (scope searchProjectScope) ofReadableBy(column, viewer string) string {
+	return scope.of(column) + " and " + searchPlanNeutral(access.ProjectClause(column, viewer))
 }
 
 // ofOwnedReadable is of beside searchOwnedReadable: the rows of the projects the scope names that
 // the caller may read now, and with every project named, the rows of no project whose owner rule
 // admits the caller. session is the session of the conversation file such a row sits on.
 func (scope searchProjectScope) ofOwnedReadable(column, session string) string {
-	return scope.of(column) + " and " + searchOwnedReadable(column, session)
+	return scope.ofOwnedReadableBy(column, session, searchViewer)
+}
+
+// ofOwnedReadableBy is ofOwnedReadable for the viewer expression viewer, as searchBM25OwnerFilter binds it.
+func (scope searchProjectScope) ofOwnedReadableBy(column, session, viewer string) string {
+	return scope.of(column) + " and " + searchPlanNeutral(access.OwnedRowClause(column, session, viewer))
 }
 
 // searchWindow is the date window a statement's legs keep: from its start alone (searchSince); or
@@ -699,10 +709,12 @@ const searchViewer = `(select q.viewer from q)`
 // searchReadable passes a row of the project the expression project names when the caller may
 // read that project now (access.ProjectClause over searchViewer), and no row of no project: it is
 // the test of an arm whose rows each belong to a project - an issue, a document of a project, a
-// message on an issue. Every arm of every search statement binds it, or searchOwnedReadable or
-// searchLabelReadable, inside its own select, beside its project scope and before its candidate
-// limit, so a row of a project the caller may not read takes no place in a limit, no count and no
-// rank. Each is written in the form searchPlanNeutral gives it.
+// message on an issue. Candidate arms bind it, searchOwnedReadable or searchLabelReadable before
+// their limit. A search of the present binds its own viewer's form of searchReadable and
+// searchOwnedReadable (ofReadableBy and ofOwnedReadableBy, in searchBM25OwnerFilter) in two
+// places: in every scan of its BM25 read, and in its page statement's count (searchBM25Filters in
+// searchBM25Totals). So unreadable rows take no place in a limit, count or rank. Each is written
+// in the form searchPlanNeutral gives it.
 func searchReadable(project string) string {
 	return searchPlanNeutral(access.ProjectClause(project, searchViewer))
 }
@@ -1464,7 +1476,9 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 // takes a small project's windows through embeddings_kind_project (800 of 800 rows, 13.7 ms)
 // and the unscoped form takes every project's through embeddings_cosine (INFRA-988, migration
 // 20261109120000's header holds the four measured plans). The shapes bind the same base
-// parameters; in the unscoped one $2 is read by the keyword legs alone.
+// parameters. In the unscoped one, at a cut, $2 is read by the keyword legs alone; at the
+// present it is read by the named-key issue arm and by the count (searchBM25Filters in
+// searchBM25Totals), which reads it even where no named-key issue arm runs.
 //
 // kinds unions searchKeywordLegs - the same five-arm keyword text searchQueryBody's own kinds CTE
 // uses verbatim, each arm already carrying 'keyword' as list - with the five meaning_* CTEs
@@ -3031,7 +3045,7 @@ type hedgedKeywordRead struct {
 //
 // A delete clears the post's body and marks it, so the keyword arm drops the post with it: a
 // search at a cut leaves out a post its present row marks deleted, and a search of the present
-// leaves out the search_items row of such a post (searchBM25PostStands), which the search items
+// leaves out the search_items row of such a post (searchBM25OwnerFilter), which the search items
 // worker and the fill rewrite from the cleared body only after the delete commits. The meaning arm
 // drops it too, since the delete drops the post's windows in its own transaction
 // (clearDeletedPostBody, refs.TombstoneItem). This stamp is the backstop for a hit of a deleted
@@ -3157,6 +3171,9 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
+		// The page's keyword arms trust the read's access and delete filters (searchBM25Legs), so
+		// keyword_top must come from readBM25 in this same REPEATABLE READ transaction: a convention,
+		// held only by TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead for the HTTP targets it lists.
 		arguments = searchBM25StatementArguments(arguments, read)
 	}
 	rows, err := tx.Query(ctx, statement, arguments...)
@@ -3236,6 +3253,9 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
+		// The page's keyword arms trust the read's access and delete filters (searchBM25Legs), so
+		// keyword_top must come from readBM25 in this same REPEATABLE READ transaction: a convention,
+		// held only by TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead for the HTTP targets it lists.
 		arguments = searchBM25StatementArguments(arguments, read)
 	}
 	rows, err := tx.Query(ctx, statement, arguments...)

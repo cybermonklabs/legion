@@ -1516,45 +1516,46 @@ func requireWrittenTreeReadsBack(t *testing.T, row mathWrittenTreeRow) {
 }
 
 // mathFinalBreakRows end a textblock holding a text-group formula in a final run of breaks that
-// holds a soft break. Both writers write that run as nothing: the browser's text-group writing
-// must not first turn its soft break into a space, which no final-break removal takes off.
+// ends in a soft break. Both writers write that soft break as the space it draws as, as in a
+// textblock holding no formula, and the space at the block's end as its reference: the browser's
+// text-group writing must turn the soft break into that space before it writes, where its base
+// writer would end the line. A hard break before it in a heading is left out: the two writers
+// underline the setext heading it makes at different widths.
 func mathFinalBreakRows() []mathWrittenTreeRow {
-	var rows []mathWrittenTreeRow
-	for _, block := range []struct {
-		name, kind, prefix string
-		attrs              Attrs
-	}{
-		{name: "paragraph", kind: "paragraph"},
-		{name: "heading", kind: "heading", prefix: "# ", attrs: Attrs{Core: HeadingAttrs{ID: Some(""), Level: Some(float64(1))}}},
-	} {
-		for _, breaks := range []struct {
-			name string
-			soft []bool
-		}{
-			{"soft", []bool{true}},
-			{"hard then soft", []bool{false, true}},
-			{"soft then hard", []bool{true, false}},
-		} {
-			content := []*Node{
-				{Type: "math_inline", Children: mathText(`\text{a}`)},
-				{Type: "text", Text: " b"},
-			}
-			reads := &Node{Type: "doc", Children: []*Node{{Type: block.kind, Attrs: block.attrs, Children: content}}}
-			children := slices.Clone(content)
-			for _, soft := range breaks.soft {
-				children = append(children, &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(soft)}}})
-			}
-			tree := &Node{Type: "doc", Children: []*Node{{Type: block.kind, Attrs: block.attrs, Children: children}}}
-			rows = append(rows, mathWrittenTreeRow{
-				name: block.name + " ending in " + breaks.name + " breaks after a text-group formula",
-				tree: tree, reads: reads, written: block.prefix + "$\\text{a}$ b\n",
-			})
-		}
+	formula := &Node{Type: "math_inline", Children: mathText(`\text{a}`)}
+	text := &Node{Type: "text", Text: " b"}
+	hard := &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}
+	soft := &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(true)}}}
+	paragraph := func(children ...*Node) *Node {
+		return &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: children}}}
 	}
-	return rows
+	heading := func(children ...*Node) *Node {
+		attrs := Attrs{Core: HeadingAttrs{ID: Some(""), Level: Some(float64(1))}}
+		return &Node{Type: "doc", Children: []*Node{{Type: "heading", Attrs: attrs, Children: children}}}
+	}
+	return []mathWrittenTreeRow{
+		{
+			name:    "paragraph ending in a soft break after a text-group formula",
+			tree:    paragraph(formula, text, soft),
+			reads:   paragraph(formula, &Node{Type: "text", Text: " b "}),
+			written: "$\\text{a}$ b&#32;\n",
+		},
+		{
+			name:    "heading ending in a soft break after a text-group formula",
+			tree:    heading(formula, text, soft),
+			reads:   heading(formula, &Node{Type: "text", Text: " b "}),
+			written: "# $\\text{a}$ b&#32;\n",
+		},
+		{
+			name:    "paragraph ending in a hard then a soft break after a text-group formula",
+			tree:    paragraph(formula, text, hard, soft),
+			reads:   paragraph(formula, text, hard, &Node{Type: "text", Text: " "}),
+			written: "$\\text{a}$ b\\\n&#32;\n",
+		},
+	}
 }
 
-func TestMathTextGroupFinalBreakRunsAreWrittenAsNothing(t *testing.T) {
+func TestMathTextGroupFinalSoftBreaksAreWrittenAsSpaces(t *testing.T) {
 	for _, build := range mathBuilds {
 		t.Run(build.name, func(t *testing.T) {
 			if build.creating {

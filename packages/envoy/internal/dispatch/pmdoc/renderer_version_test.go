@@ -106,7 +106,8 @@ func TestRendererVersionGoldenHoldsTheCorpus(t *testing.T) {
 	// parser runs, in pmdoc or in a package or module pmdoc builds with, and that in pmdoc edits
 	// only testdata/corpus and the testdata files written from it, takes the new hash with the
 	// version left where it stands. The hashes are written by hand from the numbers below.
-	const remedy = "if the change edits what pmdoc's writer or parser does, raise RendererVersion past %d and write the new hash, " +
+	const remedy = "if the change edits what pmdoc's writer or parser does, raise RendererVersion above %d to a number " +
+		"no build has stamped (the comment above RendererVersion names the stamped ones) and write the new hash, " +
 		"even where it also adds or removes corpus documents; if it changes no code that pmdoc's writer or parser runs, " +
 		"in pmdoc or in a package or module pmdoc builds with, and in pmdoc edits only testdata/corpus and the testdata " +
 		"files written from it, write the new hash and leave RendererVersion at %d"

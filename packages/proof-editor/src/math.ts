@@ -1394,10 +1394,8 @@ export function withoutEmptyInlineMath(doc: ProseMirrorNode): ProseMirrorNode {
 }
 
 /**
- * Writes each nonfinal soft break of a textblock holding a formula whose canonical source holds
- * `\text{` as the space it draws as, matching pmdoc's written tree without changing the live
- * document. A final run of breaks is omitted before any soft break becomes a space: otherwise
- * that space would survive the writer's final-break removal as text.
+ * Writes each soft break of a textblock holding a formula whose canonical source holds `\text{`
+ * as the space it draws as, matching pmdoc's written tree without changing the live document.
  * Both boundary scans start from those same spaces; either writer can spell one as a soft line
  * ending where the later unescapable brace needs a line slot (writeMathBoundaries).
  */
@@ -1405,15 +1403,10 @@ export function withTextGroupSoftBreaksAsSpaces(doc: ProseMirrorNode): ProseMirr
   if (doc.isLeaf) return doc;
   if (!doc.isTextblock) return mapChildren(doc, withTextGroupSoftBreaksAsSpaces);
   if (!holdsTextGroupFormula(doc)) return doc;
-  let end = doc.childCount;
-  while (end > 0 && doc.child(end - 1).type.name === "hardbreak") end--;
-  let index = 0;
   return mapChildren(doc, (child) =>
-    index++ >= end
-      ? null
-      : child.type.name === "hardbreak" && child.attrs.isInline === true
-        ? doc.type.schema.text(" ")
-        : child
+    child.type.name === "hardbreak" && child.attrs.isInline === true
+      ? doc.type.schema.text(" ")
+      : child
   );
 }
 
@@ -1433,13 +1426,9 @@ let edgeSpaceStandIns: ReadonlyMap<string, string> | undefined;
 /**
  * Serializes `doc` with `serialize`, keeping, in a document holding a formula, the whitespace at
  * each edge of text under a strong, emphasis, strike or link mark inside that mark. Milkdown's
- * serializer moves such an edge run out of a mark that holds words where the run holds an ASCII
- * space at the text's edge, as far as `trimStart` or `trimEnd` trims it: a strong over `a ` would
- * then end before its space, a tree other than the one pmdoc writes. A text of spaces or tabs
- * alone, which Milkdown keeps in its mark, is stood in whole too: the base writer's delimiter pass
- * (`markdownWriterOptions`) runs before `withMathBoundaries`, and where it reads a mark of spaces
- * or tabs alone it can mark a word mark beside it for encoding, whose astral edge characters the
- * base text handler then writes as hexadecimal references, which pmdoc does not write.
+ * serializer moves such an edge run out of its mark where the run holds an ASCII space at the
+ * text's edge, as far as `trimStart` or `trimEnd` trims it: a strong over `a ` would then end
+ * before its space, a tree other than the one pmdoc writes.
  * Each character of such a run goes through the serializer as a private-use stand-in the document
  * does not hold, and `withMathBoundaries` writes it back before any of its passes reads the tree.
  */
@@ -1492,8 +1481,7 @@ function withEdgeSpacesStoodIn(
       node.marks.some((mark) => mark.type.name === "inlineCode")
     )
       return node;
-    let lead =
-      text.startsWith(" ") || /^[ \t]+$/.test(text) ? text.length - text.trimStart().length : 0;
+    let lead = text.startsWith(" ") ? text.length - text.trimStart().length : 0;
     const trail = text.endsWith(" ") ? text.length - text.trimEnd().length : 0;
     if (lead === 0 && trail === 0) return node;
     if (lead + trail > text.length) lead = text.length - trail;

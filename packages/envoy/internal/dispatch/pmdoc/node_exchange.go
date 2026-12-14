@@ -58,14 +58,13 @@ import (
 // a null apart from an attribute left out, and code, front matter and display formulas byte for
 // byte, a lone carriage return among them, but a paragraph's or a heading's inline content only as
 // its canonical inline projection: what the canonical rendering writes of it (asWritten), which is
-// all ParseExchange reads back. Six distinctions inside such a block do not survive it: a hard
+// all ParseExchange reads back. Five distinctions inside such a block do not survive it: a hard
 // break marked isInline, written as a space; a line feed inside a text node, written as a hard
-// break, or as nothing where only white space follows it in its block; a paragraph's or a heading's
-// final run of hard breaks, written as nothing; a lone carriage return in a code span or raw HTML,
-// written as a line feed (literalLineFeeds); adjacent text runs under the same marks, written as one
-// run; and the anchor and record marks, which the rendering does not write (renderedMarkTypes). A
-// tree holding any of them reads back as its projection, which is then written again to the same
-// bytes.
+// break, or as nothing where only white space follows it in its block; a lone carriage return in a
+// code span or raw HTML, written as a line feed (literalLineFeeds); adjacent text runs under the
+// same marks, written as one run; and the anchor and record marks, which the rendering does not
+// write (renderedMarkTypes). A tree holding any of them reads back as its projection, which is
+// then written again to the same bytes.
 //
 // Canonical JSON writes object keys in byte order, leaves out a header's Math where it is false,
 // and escapes a string as encoding/json does with HTML escaping off. A reader takes a header only
@@ -175,10 +174,9 @@ func RenderExchange(doc *Node, header ExchangeHeader, revision func(blockID stri
 	// byte for byte: a lone carriage return in code is kept, and one in a code language is refused
 	// below (fenceLanguageReadsBack) rather than split into the code as the rendering splits it
 	// (codeBlockLineFeeds).
-	var ends runEnds
-	written := charactersWrittenTree(writtenTreeRecording(doc, true, true, false, &ends), false, &ends)
+	written := charactersWrittenTree(writtenTree(doc, true, true, false), false)
 	header.Math = holdsMath(written)
-	writer := exchangeWriter{labels: definedFootnoteLabels(written), math: writesMath(header.Math), holdsFormula: header.Math, revision: revision, runEnds: ends}
+	writer := exchangeWriter{labels: definedFootnoteLabels(written), math: writesMath(header.Math), holdsFormula: header.Math, revision: revision}
 	for _, block := range written.Children {
 		if err := writer.collect(block, 1); err != nil {
 			return "", err
@@ -219,10 +217,6 @@ type exchangeWriter struct {
 	longest      int
 	deepest      int
 	size         int
-
-	// runEnds is the written tree's, recorded as asWrittenWithRunEnds records the rendering's
-	// (RenderExchange), so that each inline body is written as the document's rendering writes it.
-	runEnds runEnds
 }
 
 type exchangeBlock struct {
@@ -284,15 +278,15 @@ func (w *exchangeWriter) body(block *Node) (string, error) {
 		}
 		// The paragraph is written as the document's own rendering writes it (renderBlocks):
 		// against the labels its document defines, so a call of one of them is written as a call
-		// and text shaped like one is escaped, with the whole document's math, so a text dollar
-		// that would pair is escaped in a block holding no formula too, and with the written
-		// tree's run ends (runEnds). block writes it without the line feed that ends a rendering.
-		// Every inline body, a heading's included, is written as a paragraph and read back as one
-		// (ParseExchange), so the HTML after a hard break is written as a paragraph's is
-		// (htmlOnBreakLines). The body holds the written tree's nodes (RenderExchange), where a
-		// line feed in text is a hard break, so the HTML after it is written so too.
+		// and text shaped like one is escaped, and with the whole document's math, so a text dollar
+		// that would pair is escaped in a block holding no formula too. block writes it without
+		// the line feed that ends a rendering. Every inline body, a heading's included, is written
+		// as a paragraph and read back as one (ParseExchange), so the HTML after a hard break is
+		// written as a paragraph's is (htmlOnBreakLines). The body holds the written tree's nodes
+		// (RenderExchange), where a line feed in text is a hard break, so the HTML after it is
+		// written so too.
 		paragraph := &Node{Type: "paragraph", Children: block.Children}
-		r := &renderer{footnoteLabels: w.labels, math: w.math, holdsFormula: w.holdsFormula, breakLineHTML: htmlOnBreakLines(paragraph, paragraph), runEnds: w.runEnds}
+		r := &renderer{footnoteLabels: w.labels, math: w.math, holdsFormula: w.holdsFormula, breakLineHTML: htmlOnBreakLines(paragraph, paragraph)}
 		r.block(paragraph, "")
 		if r.err != nil {
 			return "", r.err

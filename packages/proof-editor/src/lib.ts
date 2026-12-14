@@ -98,6 +98,7 @@ import type * as Y from "yjs";
 import { relaxAskContentCheck } from "./ask-content";
 import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
 import { authoredTrackerPlugin } from "./authored-tracker";
+import { autolinkHandlers } from "./autolink-address";
 import {
   assertCreatable,
   type BlockSchema,
@@ -124,7 +125,7 @@ import {
 import { configureDispatchLinks } from "./dispatch-links";
 import { dispatchMarkEventsPlugin } from "./dispatch-mark-events";
 import type { MarkAction, RecordMarkPlacement, SelectionBarActionKind } from "./dispatch-marks";
-import { dispatchMarkPlugins } from "./dispatch-marks";
+import { dispatchMarkHandler, dispatchMarkPlugins } from "./dispatch-marks";
 import { registerPopoverHookInstance } from "./dispatch-popover-hook";
 import type { BlockMark, ChangeDecorations } from "./display-decorations";
 import { type DocumentJSON, documentFromJSON } from "./document-json";
@@ -142,7 +143,7 @@ import {
   setActiveHighlights,
 } from "./editor-highlights";
 import { menuKeyDown } from "./editor-menu";
-import { sublistOnMarkerLineSchema } from "./empty-list-paragraph";
+import { nonInterruptingSublistJoin, sublistOnMarkerLineSchema } from "./empty-list-paragraph";
 import {
   type EditorInsertHost,
   fileIntakePlugin,
@@ -154,10 +155,10 @@ import {
   setEditorInsertHost,
 } from "./file-insertion";
 import { foldAnchor } from "./fold-anchor";
+import { hardBreakHandlers } from "./hard-break-before-html";
 import { insertMenuPlugin } from "./insert-menu";
 import { linkBoxPlugin } from "./link-box";
 import { configureListTab, listTabPlugin } from "./list-tab";
-import { markdownWriterOptions } from "./markdown-writer-options";
 import {
   mathCreatable,
   mathInputPlugin,
@@ -179,6 +180,7 @@ import {
   type ProsemirrorMapping,
   readThePage,
 } from "./progressive-build";
+import { proofMarkHandler } from "./proof-mark-writer";
 import { recordMarkHistoryPlugin } from "./record-mark-history";
 import type { RemarkOutcome, RetypeOutcome } from "./record-mark-retype";
 import {
@@ -966,8 +968,23 @@ async function theConstruction(
     .use(fileIntakePlugin)
     .use(sharedUndo ? sharedUndoBatchPlugin : [])
     .config((ctx) => {
-      // Both Markdown writers take their handlers and joins from ./markdown-writer-options.ts.
-      ctx.update(remarkStringifyOptionsCtx, markdownWriterOptions);
+      ctx.update(remarkStringifyOptionsCtx, (prev) => ({
+        ...prev,
+        handlers: {
+          ...(prev.handlers ?? {}),
+          // Text under a mark span takes the writer's own escapes (./proof-mark-writer.ts).
+          proofMark: proofMarkHandler,
+          dispatchMark: dispatchMarkHandler,
+          // A hard break keeps its line ending before inline HTML, and after a backslash is two
+          // spaces and a line ending, as the Go renderer writes it (./hard-break-before-html.ts).
+          ...hardBreakHandlers,
+          // An autolink's address is written without escapes (./autolink-address.ts).
+          ...autolinkHandlers,
+        },
+        // A blank line goes between an item's paragraph holding text and a sublist right after it
+        // that cannot interrupt it (./empty-list-paragraph.ts).
+        join: [...(prev.join ?? []), nonInterruptingSublistJoin],
+      }));
       ctx.set(heatmapCtx.key, { mode: heatMapMode });
     })
     .create();
