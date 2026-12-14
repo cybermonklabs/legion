@@ -1432,6 +1432,10 @@ type startMarks struct {
 	reasserts bool
 	// afterSignOff belongs only to the first merge start caused by that sign-off.
 	afterSignOff bool
+	// owedEffect is the workflow core's id of the owe_task effect the start carries out
+	// (record.SuperviseRequest.OwedEffect), which the outbox names when it tells the core the task
+	// reached its claim; 0 for every start the core did not owe.
+	owedEffect int64
 }
 
 // started enqueues the start each of its six callers makes, each of which has held role to one
@@ -1573,7 +1577,7 @@ func startRequest(s TaskScope, role claim.Role, worker claim.Token, task string,
 		Generation: issue.GenerationOf("start", role), Phase: s.workPhase(), Entry: entry, ResendEntry: marks.resend,
 		ResumeTask: marks.resumeTask, RoundNamed: marks.roundNamed && NamesTheRound(role), RuleResume: marks.ruleResume,
 		FreshSession: marks.freshSession, AfterSignOff: marks.afterSignOff && role == claim.RoleMerger, Agent: stepAgent(s),
-		Readmission: marks.readmission}
+		Readmission: marks.readmission, OwedEffect: marks.owedEffect}
 }
 
 // movement says whether a start of a phase worker is news of its issue, which startOrOwe marks

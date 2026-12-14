@@ -167,6 +167,9 @@ func treeSequences() []sequence {
 		s.Resting = []RestingRoot{{Key: "LEG-20", Steps: []string{"spec"}, Phase: Implementing}, {Key: "LEG-21", Steps: []string{"criteria", "spec"}, Phase: Planning}}
 		s.OpenChildren = []OpenChild{leg8}
 	})
+	restingNoSteps := with(atReviewing(DecisionApproved, "h2"), func(s *State) {
+		s.Resting = []RestingRoot{{Key: "LEG-20", Phase: Implementing}}
+	})
 	approvedOpen := with(atReviewing(DecisionApproved, "h2"), openChildren(leg8))
 	toldBefore := with(atReviewing(DecisionApproved, "h2"), func(s *State) { s.Tasks[0].RetroHeldTold = []string{signOffChildOpen} })
 
@@ -328,6 +331,17 @@ func treeSequences() []sequence {
 			steps: []step{
 				{NewReport(200, reviewerReport()), heldBefore(restingAndOpen, signOffRestingRoot, 3), []Effect{reviewFinished,
 					retroHeld(heldNoticeWords("these roots that rest on its approval are still in the workflow: LEG-20 (its spec step, in implementing), LEG-21 (its criteria and spec steps, in planning)",
+						"The design-gate step of each rests on an approval of LEG-7, so LEG-7 is accepted after them. Each is a tree of its own: its own architect, or a person, moves it.", false)),
+					reviewerEnd(3, ResultPassed, 0)}},
+			},
+		},
+		{
+			name:    "a resting root that names no step still holds the retro, and its notice names the root and its phase",
+			control: "the steps of a root that names none are sliced to a negative length",
+			start:   restingNoSteps,
+			steps: []step{
+				{NewReport(200, reviewerReport()), heldBefore(restingNoSteps, signOffRestingRoot, 3), []Effect{reviewFinished,
+					retroHeld(heldNoticeWords("these roots that rest on its approval are still in the workflow: LEG-20 (in implementing)",
 						"The design-gate step of each rests on an approval of LEG-7, so LEG-7 is accepted after them. Each is a tree of its own: its own architect, or a person, moves it.", false)),
 					reviewerEnd(3, ResultPassed, 0)}},
 			},

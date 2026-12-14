@@ -234,7 +234,8 @@ type WorkPoint struct {
 	Episode int64
 }
 
-// Write is the outcome of the runner's write of a report's handoff record.
+// Write is the outcome of the completion route's write of a report's handoff record, made before
+// the fact.
 type Write string
 
 const (
