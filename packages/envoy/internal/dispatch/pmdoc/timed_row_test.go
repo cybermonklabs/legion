@@ -294,7 +294,9 @@ func refusedAtItsBound(err error) bool {
 // the nesting the document makes ends the series past the recorded sizes, and fails it within
 // them. A series that ends before four times its smallest size judged nothing, and fails, a
 // control's as well as a leaf's. A control calls the operation on the whole input once for each
-// smallest size it holds.
+// smallest size it holds, and its series runs to four times its leaf's ends: a control is a
+// constructed workload, not the shape's input, and near the leaf's sizes each call's fixed cost
+// can hold its growth under engineCostGrowth.
 func engineCostSeries(t *testing.T, leaf countedShape, control bool) string {
 	t.Helper()
 	smallest := leaf.sizes[0]
@@ -327,11 +329,15 @@ func engineCostSeries(t *testing.T, leaf countedShape, control bool) string {
 	var sizes []int
 	var cpus []time.Duration
 	largest, largestAt := 0.0, 0
-	for k := 0; leaf.seriesEnd == 0 || sizeAt(k) <= leaf.seriesEnd; k++ {
+	end, documentBytes := leaf.seriesEnd, MaxDocumentBytes
+	if control {
+		end, documentBytes = 4*end, 4*MaxDocumentBytes
+	}
+	for k := 0; end == 0 || sizeAt(k) <= end; k++ {
 		size := sizeAt(k)
 		_, characters, _ := leaf.prepare(t, size)
-		if characters > MaxDocumentBytes {
-			t.Logf("engine CPU: %s: the series ends before %d units, %d bytes, past the %d a document may hold", leaf.name, size, characters, MaxDocumentBytes)
+		if characters > documentBytes {
+			t.Logf("engine CPU: %s: the series ends before %d units, %d bytes, past the %d its series may reach", leaf.name, size, characters, documentBytes)
 			break
 		}
 		step := size
