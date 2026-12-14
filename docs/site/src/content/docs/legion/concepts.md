@@ -153,7 +153,7 @@ Give the link with `--blocked-by <sibling>` on the `dispatch issue` that files t
 starts an architect on that child; no agent starts one. That architect owns the child to its close
 as the root's architect owns the root: it files the child's own children under the child, releases
 them, decides when a phase of the child gets stuck, and accepts the child. It registers no design
-gate and asks you nothing. The architect above it reviews the child's spec until it approves a version, then only a version that changes what the parent's spec asks for, and a
+gate and asks you nothing. The architect above it reviews the child's spec until it approves a version, then only a version that changes its requirements, verification or scope, and a
 question only you can answer goes up to the root's architect, which asks it on the root. Until the
 child's first phase starts, the architect above it keeps the child.
 
