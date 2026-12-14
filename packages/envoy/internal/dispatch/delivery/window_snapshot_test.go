@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -43,7 +42,7 @@ func TestWindowSnapshotConsumesSelectedLayer(t *testing.T) {
 	h.Settle(1, base)
 	h.Approve(2, localHead)
 	h.Settle(2, localHead)
-	snapshot, err := delivery.NewAttributor(refs.Renames{}).LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, databaseNow(t, h))
+	snapshot, err := delivery.NewAttributor().LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, databaseNow(t, h))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +61,7 @@ func TestWindowSnapshotConsumesSelectedLayer(t *testing.T) {
 		t.Fatalf("selected layer's raw approval = %+v, want stored review ID 2 and no derived proof", local.Approvals)
 	}
 	h.Approve(2, localHead)
-	fresh, err := delivery.NewAttributor(refs.Renames{}).LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Clock.Now())
+	fresh, err := delivery.NewAttributor().LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Clock.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +88,7 @@ func TestWindowSnapshotCarriesPriorityAndRanksByTheBoardAlone(t *testing.T) {
 		h.Approve(n, heads[n])
 		h.Settle(n, heads[n])
 	}
-	snapshot, err := delivery.NewAttributor(refs.Renames{}).LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, databaseNow(t, h))
+	snapshot, err := delivery.NewAttributor().LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, databaseNow(t, h))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +163,7 @@ func TestWindowSnapshotReadsEachEffectiveRankAcrossProjects(t *testing.T) {
 		h.Open(n, issue, head, issue, "main")
 		h.Approve(n, head)
 	}
-	snapshot, err := delivery.NewAttributor(refs.Renames{}).LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, databaseNow(t, h))
+	snapshot, err := delivery.NewAttributor().LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, databaseNow(t, h))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +202,7 @@ func TestWindowSnapshotCarriesTheQueueHead(t *testing.T) {
 		"draft": "false", "issue_key": "ACME-1", "title": "feat: pull request 1",
 		"head_repo": mergewindowtest.Repo,
 	})
-	snapshot, err := delivery.NewAttributor(refs.Renames{}).LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, databaseNow(t, h))
+	snapshot, err := delivery.NewAttributor().LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, databaseNow(t, h))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +248,7 @@ func TestTheSnapshotHoldsAPullRequestWithAPendingQueueMove(t *testing.T) {
 		"draft": "false", "issue_key": "ACME-2", "title": "feat: pull request 2",
 		"head_repo": mergewindowtest.Repo,
 	})
-	snapshot, err := delivery.NewAttributor(refs.Renames{}).LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, databaseNow(t, h))
+	snapshot, err := delivery.NewAttributor().LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, databaseNow(t, h))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,7 +324,7 @@ func TestAReapprovalNoWritersOnlyReadReturnedLeavesItsHeadNotJudged(t *testing.T
 	}
 	judge := func(when string) mergewindow.HeadVerdict {
 		t.Helper()
-		snapshot, err := delivery.NewAttributor(refs.Renames{}).LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Clock.Now())
+		snapshot, err := delivery.NewAttributor().LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Clock.Now())
 		if err != nil {
 			t.Fatal(err)
 		}

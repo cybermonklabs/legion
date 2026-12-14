@@ -79,7 +79,11 @@
         // packages/envoy/scripts/approve-check.sh.
         "packages/envoy/scripts/approve/scan.ts",
         // .github/workflows/ci-job-envoy-client.yaml.
-        "packages/envoy/scripts/approve/session.ts"
+        "packages/envoy/scripts/approve/session.ts",
+        // .github/workflows/ci-job-envoy-session-stall.yaml.
+        "packages/envoy/scripts/count-filters/run.ts",
+        // packages/envoy/scripts/count-filters/run.ts runs it in a child process.
+        "packages/envoy/scripts/count-filters/count-filters.ts"
       ]
     },
     "docs/site": {
@@ -126,6 +130,9 @@
         // acceptance/ci-check.sh.
         "acceptance/socket-scope.ts",
         "fake-github.ts",
+        // acceptance/writer-refusals.sh.
+        "acceptance/writer-refusals-broker.ts",
+        "acceptance/writer-refusals-dpop-pem.ts",
         // visual-run.sh.
         "harness-up.ts",
         "visual-seed.ts",

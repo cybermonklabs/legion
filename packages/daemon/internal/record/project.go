@@ -94,7 +94,8 @@ const EndChildRule = "End a child with your own status write in Dispatch. " +
 	"Write done with a reason when the child's work is done, folded into another issue or no longer needed: " +
 	"dispatch issue-update --issue <KEY> --status done --reason '<why>'. " +
 	"For a fold, name the carrier in the reason: the issue that carries the work. " +
-	"Before the done of a fold, make each issue that is blocked_by the child wait on the carrier instead. " +
+	"Before the done of a fold, move each issue that is blocked_by the child onto the carrier: " +
+	"dispatch issue blocker add --issue <dependent> --blocked-by <carrier> first, then dispatch issue blocker remove --issue <dependent> --blocked-by <child>. " +
 	"Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. " +
 	"Before done on a running child, have its worker push the work that the carrier needs. " +
 	"Done stops workers the close does not keep. " +
@@ -1464,9 +1465,9 @@ func later(a, b time.Time) time.Time {
 // row.
 //
 // Planning, implementing, testing, reviewing, step and retro each have a worker with work: step's
-// is the role of the deployment the plan names for the step the issue's task stands at.
-// Merging has one too, and keeps it: its merger's own merge is what ends the phase, so there is
-// no armed READY waiting on a person here any more. Admitted is work only for
+// is the role of the deployment or of the issue's plan that the plan names for the step the
+// issue's task stands at. Merging has one too, and keeps it: its merger's own merge is what ends
+// the phase, so there is no armed READY waiting on a person here any more. Admitted is work only for
 // a root whose design gate has never opened at every step the deployment gates, where its
 // architect is writing the design; after that opening the root's own turns start no phase
 // worker, and its children do the work. Every other phase is a wait: a child at admitted,

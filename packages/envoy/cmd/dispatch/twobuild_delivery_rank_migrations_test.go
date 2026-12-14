@@ -211,7 +211,7 @@ func deliveryRankForwardRisks(t *testing.T, q pgmigrate.Querier, forward []pgmig
 func proveDeliveryRankMigrationLocks(t *testing.T, earlier previousBuild) {
 	t.Helper()
 	database := storetest.OpenFrom(t, "delivery-rank locks after "+earlier.commit, func(url string) error {
-		migrateInOrder(t, url, earlier.path("envoy-dispatch"))
+		migrateInOrder(t, url, earlier.executable())
 		return migrateAllButDeliveryRank(t, url)
 	})
 	forward := deliveryRankForwardMigrations(t, loadStoreMigrations(t))

@@ -11,7 +11,7 @@ import {
   linkText,
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
-import { useAgents } from "../conversation/useAgents";
+import { useAgentRows } from "../refs/agent-registry";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { machineList } from "./machine-model";
 import { MachineList } from "./ui/MachineList";
@@ -19,12 +19,12 @@ import { MachineList } from "./ui/MachineList";
 /**
  * Every machine a live session names, with how many sessions are on it and how many of those are
  * in a tmux pane: the second count says which machines have a layout to draw. The list is the
- * agent registry grouped by `host` and nothing else, so it adds no read to the page's one shared
- * poll.
+ * full agent list (`useAgentRows`, a reader of every session while the page is open) grouped by
+ * `host` and nothing else.
  */
 export function MachinesPage(): ReactNode {
   useDocumentTitle("Machines · Dispatch");
-  const { agents, current, error, isError, isPending } = useAgents(true, true);
+  const { agents, current, error, isError, isPending } = useAgentRows();
   const machines = useMemo(() => machineList(agents), [agents]);
 
   if (isPending) return <LoadingSkeleton label="Loading machines" />;

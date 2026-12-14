@@ -8,12 +8,14 @@ package mergewindow
 import (
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 )
 
-// CheckRunName is the name of the check run the window posts, and its one home: delivery never
-// names it.
-const CheckRunName = "merge-window"
+// CheckRunName is the name of the check run the window posts: delivery never names it. It is the
+// shared contracts.MergeWindowCheck, which the listener's CI store reads to tell the window's own
+// run from the CI runs of a head.
+const CheckRunName = contracts.MergeWindowCheck
 
 // BotCheckRunName is excluded from required-check readiness in the window and bot.
 // Requiring this check would make readiness circular.

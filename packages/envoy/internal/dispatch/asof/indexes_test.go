@@ -23,18 +23,20 @@ import (
 // it last changed through events_issue_activity; the asks read each ask's newest state through
 // events_ask_state and its follows through events_ask_follower; the comments and the messages
 // read their own events through events_comment_state and events_message_state; the documents read
-// their renames through events_artifact_renamed, and the role of one retired after the cut and
-// its retirement at the cut from its owner's events, by the owner's key; the projects read their
-// settings through events_project_setting. An issue's children and the issues it blocks take
-// their candidates at the cut through events_issue_parent and events_issue_blocked_by
-// (asof.IssuesNamingParent, asof.IssuesNamingBlocker). The bound of an event log's page reads the
-// ids at the cut through events_created_at. A partial index applies only when the planner can
-// prove that the read's condition implies the index's predicate. If a shadow's type list or
-// expression drifts from its index, the shadow still answers right, but reads each event of each
-// issue or ask again. On the copy, the issue listing took 1,215 ms without events_issue_state and
-// 33 ms with it, and an issue's asks with their threads 19 s without events_comment_state. A bound
-// written as `order by id desc limit 1` reads each event after the cut. The plan of each read,
-// bound to a cut amid the seeded events, is what this test holds.
+// their renames through events_artifact_renamed and their deleted marks through
+// events_artifact_deleted, the one of these not measured on the copy. They read the role of one
+// retired after the cut and its retirement at the cut from its owner's events, by the owner's key;
+// the projects read their settings through events_project_setting. An issue's children and the
+// issues it blocks take their candidates at the cut through events_issue_parent and
+// events_issue_blocked_by (asof.IssuesNamingParent, asof.IssuesNamingBlocker). The bound of an
+// event log's page reads the ids at the cut through events_created_at. A partial index applies
+// only when the planner can prove that the read's condition implies the index's predicate. If a
+// shadow's type list or expression drifts from its index, the shadow still answers right, but
+// reads each event of each issue or ask again. On the copy, the issue listing took 1,215 ms
+// without events_issue_state and 33 ms with it, and an issue's asks with their threads 19 s
+// without events_comment_state. A bound written as `order by id desc limit 1` reads each event
+// after the cut. The plan of each read, bound to a cut amid the seeded events, is what this test
+// holds.
 func TestTheShadowsUseTheirIndexes(t *testing.T) {
 	w := newWorld(t)
 	seedIndexedReads(t, w)
@@ -103,6 +105,12 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			statement: `select a.id, a.name from artifacts a where a.issue_key = $1 order by a.slug`,
 			arguments: []any{"IDX-7"},
 			index:     "events_artifact_renamed",
+		},
+		{
+			name:      "the deleted marks of an issue's documents",
+			statement: `select a.id, d.deleted_at, d.deleted_by from artifacts a left join artifact_deletions d on d.artifact_id = a.id where a.issue_key = $1 order by a.slug`,
+			arguments: []any{"IDX-7"},
+			index:     "events_artifact_deleted",
 		},
 		{
 			name:      "the default assignee of each project",
@@ -641,6 +649,7 @@ func TestEachEventIndexNamesTheTypesItsShadowReads(t *testing.T) {
 		{"events_comment_state", asof.CommentStateTypes()},
 		{"events_message_state", asof.MessageStateTypes()},
 		{"events_ask_follower", asof.AskFollowerTypes()},
+		{"events_artifact_deleted", asof.ArtifactDeletedTypes()},
 	} {
 		if types := indexedTypes(t, index.name); !slices.Equal(types, index.types) {
 			t.Errorf("%s indexes the types %v, want its shadow's %v", index.name, types, index.types)
