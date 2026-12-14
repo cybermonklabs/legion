@@ -810,10 +810,12 @@ func storeTexts(ctx context.Context, table texttrees.Table, texts []texttrees.Mo
 // the older build again. While that build is not known, the bound keeps the two newest table
 // versions as well: no other build is recorded, as on the first release that records builds; or
 // the most recently started other build is one recordUnknownBuilds recorded with no version, a
-// release that does not record itself, as after a rollback to one. It keeps them too while a
-// process of a build with no recorded version is in the fleet ($3, as in recordUnknownBuildsQuery),
-// even one that started before the build that served last. A read that misses a deleted tree
-// parses and stores it again. The bound never rises above this build's version.
+// release that does not record itself, as after a rollback to one. It keeps them too while the
+// newest fleet-wide announcement names a build of unknown version: a rollback to that build
+// writes no new announcement when the latest already names it, even after another build boots.
+// The same fallback holds while a process of an unknown build is in the fleet ($3, as in
+// recordUnknownBuildsQuery), even one that started before the build that served last. A read that
+// misses a deleted tree parses and stores it again. The bound never rises above this build's version.
 const retainBoundQuery = `
 	with fallback as (
 	  select coalesce(
@@ -828,6 +830,11 @@ const retainBoundQuery = `
 	    select from server_processes p
 	     where p.heartbeat_at > now() - make_interval(secs => $3)
 	       and not exists (select from text_tree_builds b where b.build_commit = p.commit and b.version is not null))
+	  then fallback.version end,
+	  case when (
+	    select b.version is null from server_build_announcements a
+	    left join text_tree_builds b on b.build_commit = a.commit
+	    order by a.seq desc limit 1)
 	  then fallback.version end)
 	  from fallback`
 

@@ -413,3 +413,35 @@ func TestRecordingUnknownBuildsAgainRewritesOnlyTheRowANewerStartMoves(t *testin
 		t.Errorf("second's last_started is its latest announcement: %v, %v", latest, err)
 	}
 }
+
+// N1 never becomes fleet-wide, so a rollback to the still-latest announced old build emits no new
+// announcement. Once that build's processes have stopped, N2 must retain its version until a
+// recorded build is announced fleet-wide.
+func TestRetentionKeepsTheLastAnnouncedUnknownBuildUntilARecordedBuildIsAnnounced(t *testing.T) {
+	ctx := context.Background()
+	database := versionsEightAndNine(t)
+	announce(t, database, "rolled-back", 4*time.Hour)
+	bootBuild(t, database, "N1", 3*time.Hour)
+	// A stop-path rollback runs rolled-back again; its announcer writes no duplicate row.
+	bootBuild(t, database, "N2", time.Hour)
+
+	pass(ctx, database.Pool, unpaced(), "N2")
+	if got, want := versionCounts(t, database), (map[int]int{8: 2, 9: 2}); !reflect.DeepEqual(got, want) {
+		t.Errorf("with the last announcement unknown the retention left %v, want %v", got, want)
+	}
+	if got, want := cursorVersions(t, database), []int{8, 9}; !slices.Equal(got, want) {
+		t.Errorf("with the last announcement unknown the cursors left are %v, want %v", got, want)
+	}
+	if t.Failed() {
+		return
+	}
+
+	announce(t, database, "N2", 30*time.Minute)
+	pass(ctx, database.Pool, unpaced(), "N2")
+	if got, want := versionCounts(t, database), (map[int]int{9: 2}); !reflect.DeepEqual(got, want) {
+		t.Errorf("after recorded N2 is announced the retention left %v, want %v", got, want)
+	}
+	if got, want := cursorVersions(t, database), []int{9}; !slices.Equal(got, want) {
+		t.Errorf("after recorded N2 is announced the cursors left are %v, want %v", got, want)
+	}
+}
