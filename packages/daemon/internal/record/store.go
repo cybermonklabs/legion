@@ -94,7 +94,7 @@ func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 // Issue.Running), the daemon's claims, whose recorded role says whether each such step is of its
 // agent's own role and so which claim it runs on (pods.AgentRoleSQL, PlanStep.OfAnotherRole), the
 // step-run rows the record of an issue at step, or held from step, computes its step role from
-// (observedStepRoleColumn, pods.StepRoleSQL, Issue.ObservedStepRole), and the delivery rank state
+// (observedStepRoleColumn, stepRoleSQL, Issue.ObservedStepRole), and the delivery rank state
 // the line is ordered by (RankState).
 // TestAnAdmissionJudgementReadsOnlyTheJudgedTables holds a judgement's reads to this list.
 var judgedTables = []string{"issues", "issue_holds", "slots", "slot_waits", "tree_lifecycles", "design_gates", "outbox",
@@ -190,14 +190,14 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.is
 	pods.RunningColumn("issues.key", "issues.generation"))
 
 // observedStepRoleColumn is the step role of the issue of the outer row of issues, as its read
-// computes it from the issue's step-run rows (pods.StepRoleSQL, the one function of it), where the
+// computes it from the issue's step-run rows (stepRoleSQL, the one function of it), where the
 // issue stands at step, held from step or not (StandsAt), and the empty role at every other phase:
 // Issue.ObservedStepRole, which the state route serves. PutIssue writes issues.observed_step_role
 // from the same function, the copy a state event compares, so the route and the events answer
 // with one value.
 var observedStepRoleColumn = builtSQL(`case when issues.phase = '` + string(phase.Step) + `' or issues.phase = '` + string(phase.Held) +
 	`' and issues.held_from = '` + string(phase.Step) + `' and coalesce(issues.hold_reason, '') <> '` + string(HoldForChildren) +
-	`' then ` + pods.StepRoleSQL("issues.key", "issues.generation") + ` else '' end`)
+	`' then ` + stepRoleSQL("issues.key", "issues.generation") + ` else '' end`)
 
 var issueByKeySQL builtSQL = "select " + issueColumns + " from issues where key = $1"
 
@@ -448,7 +448,7 @@ func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string)
 // (Issue.OwnState), never taken from the phase. observed_step_role is no value of the issue handed
 // in either: where the standing stands at step ($54, StandsAtOf), it is the one function of the
 // step role over the issue's step-run rows as they stand when the issue is written
-// (pods.StepRoleSQL over the key, $1, and the generation, $7), which a start of the step wrote
+// (stepRoleSQL over the key, $1, and the generation, $7), which a start of the step wrote
 // first, and it is empty at every other phase. So each write of the copy records in the column the
 // role of the step the issue stands at as that write left it, the copy a state event compares; the
 // issue's read computes the same function (observedStepRoleColumn). The copy is written in the one
@@ -470,7 +470,7 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		coalesce($28::text[], '{}'), $29, nullif($30::text, ''), nullif($31::integer, 0), $32, nullif($33::text, ''), nullif($34::text, ''), nullif($35::text, ''),
 		$36, $37, $38, $39, nullif($40::text[], '{}'), $41, $42, $43, $44, $45, $46, $47, $48, nullif($49::bigint, 0), nullif($50::integer, 0), $51, $52, $53,
 		coalesce(nullif($55::bigint, 0), $7),
-		case when $54::boolean then ` + pods.StepRoleSQL("$1", "$7") + ` else '' end, $56, $57, $58, $59, nullif($61::text, ''),
+		case when $54::boolean then ` + stepRoleSQL("$1", "$7") + ` else '' end, $56, $57, $58, $59, nullif($61::text, ''),
 		nullif($62::integer, 0), case when $62::integer > 0 then nullif($63::text, '') end, case when $62::integer > 0 then nullif($64::text, '') end,
 		$65::text, $66::boolean, $67::text, $68::integer)
 		on conflict (key) do update set tree = excluded.tree, project = excluded.project, title = excluded.title,
@@ -817,13 +817,13 @@ var handedOffSQL = builtSQL(("select issue.*, " + planTaskColumns +
 		" join lateral (select r.kind, r.place, r.starts, r.role, r.pr_repo, r.pr_number, r.started_at from step_starts r" +
 		" where r.issue = plan_tasks.issue and r.generation = plan_tasks.generation and r.task = plan_tasks.task" +
 		" and r.kind = plan_tasks.running_kind and r.place = plan_tasks.position order by r.starts desc limit 1) run on true" +
-		" join phases f on f.issue = plan_tasks.issue and f.role = " + pods.RunRoleSQL("run") +
+		" join phases f on f.issue = plan_tasks.issue and f.role = " + runRoleSQL("run") +
 		" and f.step_task = plan_tasks.task and f.step_place = run.place") +
 	(" join lateral (select coalesce(array_agg(s.role order by s.position), '{}') roles," +
 		" coalesce(array_agg(s.agent_key order by s.position), '{}') keys from plan_steps s where s.issue = plan_tasks.issue" +
 		" and s.generation = plan_tasks.generation and s.task = plan_tasks.task) steps on true") +
 	(" where plan_tasks.state = '" + string(TaskRunning) + "' and plan_tasks.running_kind = '" + PlaceStep + "'" +
-		" and plan_tasks.step_wait = '" + string(StepWaitNone) + "' and " + pods.RunRoleSQL("run") + " = '" + string(claim.RoleImplementer) + "'" +
+		" and plan_tasks.step_wait = '" + string(StepWaitNone) + "' and " + runRoleSQL("run") + " = '" + string(claim.RoleImplementer) + "'" +
 		" and f.handoff_commit <> '' and (f.completed_at = $2 or run.started_at is null or f.completed_at >= run.started_at)" +
 		" order by issue.key, plan_tasks.task"))
 
@@ -1580,11 +1580,11 @@ var ErrIssueUnreadable = errors.New("the stored issue record is unreadable")
 const phaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, conflict_rounds, backward_moves, cap_told, verdict, summary, last_handoff, decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, reviewed_head, step_task, step_place, reviewed_heads`
 
 // rowRunEntry is the highest entry the runs of the step of the phases row alias names raised:
-// the runs its role works (pods.RunRoleSQL, Run.Role) at its task and place, the retro of the
+// the runs its role works (runRoleSQL, Run.Role) at its task and place, the retro of the
 // implementer's row of place 0 and the merge of the merger's, and 0 where none raised one or the
 // row is of no step, whose task no run is of.
 func rowRunEntry(alias string) string {
-	return `coalesce((select max(run.entry) from step_starts run where run.issue = ` + alias + `.issue and ` + pods.RunRoleSQL("run") + ` = ` + alias + `.role
+	return `coalesce((select max(run.entry) from step_starts run where run.issue = ` + alias + `.issue and ` + runRoleSQL("run") + ` = ` + alias + `.role
 		and run.task = ` + alias + `.step_task and run.place = ` + alias + `.step_place
 		and run.kind = case when ` + alias + `.step_place > 0 then '` + PlaceStep + `' when ` + alias + `.role = '` + string(claim.RoleMerger) + `' then '` + PlaceMerge + `' else '` + PlaceRetro + `' end), 0)`
 }
@@ -6549,7 +6549,7 @@ func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([
 
 var owedStartsSQL = builtSQL(`select issue, created_at, id, write_mark, coalesce(payload->>'role', ''),
 		coalesce(payload->>'phase', ''), coalesce((payload->>'generation')::bigint, 0), lease_token,
-		` + pods.QueuedStartClaimSQL("outbox") + `, ` + pods.QueuedStartStandsSQL("outbox") + `
+		` + queuedStartClaimSQL("outbox") + `, ` + queuedStartStandsSQL("outbox") + `
 	from outbox where kind = '` + string(OutboxKindSupervise) + `' and project = $1
 		and payload->>'op' = 'start' and payload->>'needsSlot' = 'true'
 		and (lease_until is null or lease_until <= now())
@@ -6590,17 +6590,17 @@ const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null 
 // (IssueRelease). And a start marked as waiting for the issue's admission slot
 // (SuperviseRequest.NeedsSlot) waits while the slots table names no slot of that issue: the
 // admission cap counts the issues the daemon has started, and this row is the delivery that puts one to work, so
-// it is where the cap is applied. The store repeats this last rule (its slotWaitingStart, which
-// TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot holds to this one), so the idle release
-// keeps no pod for such a start; whether it silences a backstop uses the same task/run fence as
-// admission (store.PodRecords.WaitsForItsSlot). Supervise rows need no other such rule: a stop names
-// the run it ends through the claim's own record of the newest start run against it
-// (claims.last_start_row), so ordering them here would buy nothing that survives a retry the
-// runtime delayed. And a state row ($7 is the state lane's kinds) waits while an unfinished state
-// row of its project has a lower sequence: every state row carries the bare project key as its
-// issue, and takes its sequence when its transaction commits (OutboxRow.StateSeq), so the
-// project's one state lane publishes its rows strictly in sequence order (OutboxLane's comment on
-// LaneState says what a failed row holds).
+// it is where the cap is applied (startWaitsForSlot). The store repeats this last rule (its
+// slotWaitingStart, which TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot holds to this
+// one), so the idle release keeps no pod for such a start; whether it silences a backstop is
+// WaitsForItsSlot's, which reads this rule with the same task/run fence as admission. Supervise
+// rows need no other such rule: a stop names the run it ends through the claim's own record of
+// the newest start run against it (claims.last_start_row), so ordering them here would buy nothing
+// that survives a retry the runtime delayed. And a state row ($7 is the state lane's kinds) waits
+// while an unfinished state row of its project has a lower sequence: every state row carries the
+// bare project key as its issue, and takes its sequence when its transaction commits
+// (OutboxRow.StateSeq), so the project's one state lane publishes its rows strictly in sequence
+// order (OutboxLane's comment on LaneState says what a failed row holds).
 //
 // The teardown rule has two halves. Before the release commits, a start waits only for an older
 // teardown row. That is what makes a wake taken after a release recorded its role's claim as
@@ -6657,10 +6657,15 @@ var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from ou
 			where teardown.project = outbox.project and teardown.kind = $6 and teardown.issue = outbox.issue and (teardown.id < outbox.id
 				or exists (select 1 from issue_releases mark
 					where mark.issue = teardown.issue and mark.last_row = teardown.id and mark.committed))))
-		and not (outbox.kind = $3 and outbox.payload->>'op' = 'start' and coalesce(outbox.payload->>'needsSlot', '') = 'true'
-			and not exists (select 1 from slots where slots.issue = outbox.issue))
+		and not (outbox.kind = $3 and ` + startWaitsForSlot + `)
 		and not (outbox.kind = any($7::text[]) and exists (select 1 from outbox earlier
 			where earlier.project = outbox.project and earlier.kind = any($7::text[]) and earlier.issue = outbox.issue and earlier.state_seq < outbox.state_seq))`)
+
+// startWaitsForSlot is outboxInOrder's rule for a supervise row the statement names outbox: a start
+// marked as waiting for its issue's admission slot (SuperviseRequest.NeedsSlot) while the slots
+// table names no slot of that issue. WaitsForItsSlot reads the same rule.
+const startWaitsForSlot = `outbox.payload->>'op' = 'start' and coalesce(outbox.payload->>'needsSlot', '') = 'true'
+			and not exists (select 1 from slots where slots.issue = outbox.issue)`
 
 // outboxLaneFree is the rule that a lifecycle row ($5 is the lifecycle lane's kinds) runs only while
 // no other lifecycle row of its issue is under a live lease. Each lifecycle row reads the issue and

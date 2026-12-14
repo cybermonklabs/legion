@@ -515,7 +515,7 @@ type Issue struct {
 	Running []RunningStep
 	// ObservedStepRole is the role of the step the issue stands at where it stands at step, held
 	// or not, as the one function of it computes it from the issue's step-run rows when the issue
-	// is read (pods.StepRoleSQL: the role of the open run of a step of the issue's run, else of the
+	// is read (stepRoleSQL: the role of the open run of a step of the issue's run, else of the
 	// run a stopped task's stop ended), empty at every other phase. It is read only: the state
 	// route serves it (ObservationOf), and PutIssue writes issues.observed_step_role from the same
 	// function and nothing of this field, the copy a state event compares before and after a write
@@ -4623,6 +4623,10 @@ type Store interface {
 	// at and whose task is neither held nor stopped (Postgres.StepStands): whether a delivery or a
 	// start queued for at on that run is still its claim's work.
 	StepStands(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, at phase.Phase) (bool, error)
+	// WaitsForItsSlot says whether issue owes a worker a current start that waits for its
+	// admission slot while no slot of the issue stands, by the task/run fence admission reads
+	// (Postgres.WaitsForItsSlot), so an obsolete start cannot silence a released worker's backstop.
+	WaitsForItsSlot(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
 	// MarkOwnerStepTold records whom the owner-step of the run step names reached, told: the
 	// daemon's outbox writes it as the listener takes the notice (Postgres.MarkOwnerStepTold). A
 	// new run has reached nobody, and no notice of it has ended.

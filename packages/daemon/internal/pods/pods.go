@@ -274,53 +274,9 @@ func StartWaitsForPodSQL(row string) string {
 	return `(` + row + `.kind = 'supervise' and ` + row + `.payload->>'op' = 'start' and ` + row + `.awaits_pod_since is not null)`
 }
 
-// StepRoleSQL is the role of the custom step an issue stands at, over key and generation, SQL
-// expressions of the issue's key and generation, read from its step-run rows (step_starts). Only
-// a run whose stored role runs as phase.Step participates: a built-in step of another task can
-// precede it in task id order without replacing the role the issue serves at step.
-// It reads the first open custom-step run in task id order, including a held task's open run,
-// else the latest run of the custom step a stopped task stands at. A step waiting for its agent
-// has no run until its start is delivered. The subquery finds at most one row, and a later plan
-// version that changes or removes the step leaves the stored run's role unchanged.
-//
-// It is the one function of that role, and both its readers embed this text: the issue's own read,
-// which computes the role the state route serves (record's observedStepRoleColumn,
-// record.Issue.ObservedStepRole), and each write of an issue, which records the same function's
-// answer in issues.observed_step_role (record.Postgres.PutIssue), the copy the state events
-// compare before and after a write, since a move writes the rows before the issue.
-func StepRoleSQL(key, generation string) string {
-	return `coalesce((select ` + RunRoleSQL("r") + ` from step_starts r
-		where r.issue = ` + key + ` and r.generation = ` + generation + ` and r.kind = 'step'
-		and (case ` + RunRoleSQL("r") + string(stepRolePhasesSQL) + `) = 'step'
-		and (r.run = 'open' or exists (select 1 from plan_tasks t where t.issue = r.issue and t.generation = r.generation
-			and t.task = r.task and t.state = 'stopped' and t.running_kind = 'step' and t.position = r.place))
-		order by r.run = 'open' desc, r.task, r.starts desc limit 1), '')`
-}
-
-// RunRoleSQL is the role a run's step runs as, over row, the SQL name of its step_starts row: the
-// role the run stores (step_starts.role), which the statement that inserts the run writes from the
-// plan rows in force at its start and no write changes after (record.Postgres.StartRun, by the
-// database function step_run_role of store migration 20261207052831, the one statement of the rule
-// record.PlaceRole states): the merger for a merge, the implementer for a retro, the issue's own
-// architect for a step of the key owner (the owner's acceptance, record.OwnerClaim), the role of the
-// plan step at the run's place otherwise, and on the task default of a generation with no plan rows
-// the role of its place on today's line. A later version of the plan that puts another role at the
-// run's place, or takes its step off the line, so leaves the run the role it ran as: the claim
-// cannot give it, since the agent of a key on a step of one role can run a step of another. It is
-// the empty string for a run no plan step named when that migration filled it.
-//
-// Every reader of that role embeds this text: the record's run reads (record.Run.Role), its
-// rowRunEntry entry read, the run phase and standing reads (RunPhase, stepStandsSQL), the step role
-// of an issue (StepRoleSQL), and the store's idle view of the claims that work an issue's open runs
-// (store's runWorkers, IdleView.Runs). It lives here because store and record cannot import each
-// other, and both import this package.
-func RunRoleSQL(row string) string {
-	return row + `.role`
-}
-
 // RunPhase is the phase of a run's stored kind and role, independent of later plan changes.
-// A run no plan step named has no phase. Both the record's Run.Phase and the shared SQL fence
-// below use this mapping.
+// A run no plan step named has no phase. Both the record's Run.Phase and its SQL fence of a run's
+// phase (record's stepRolePhasesSQL) use this mapping.
 func RunPhase(kind string, role claim.Role) (phase.Phase, bool) {
 	switch kind {
 	case "retro":
@@ -337,51 +293,6 @@ func RunPhase(kind string, role claim.Role) (phase.Phase, bool) {
 		return plan.RunsAs(string(role)), true
 	}
 	return "", false
-}
-
-// stepRolePhasesSQL projects RunPhase's step-role mapping into SQL once, from the same built-in
-// role definitions. An unknown, nonempty role runs as step.
-var stepRolePhasesSQL = builtSQL(func() string {
-	cases := " when '' then null when '" + string(claim.RoleArchitect) + "' then '" + string(phase.Accepting) + "'"
-	for _, role := range plan.BuiltinRolesInOrder() {
-		at, _ := RunPhase("step", claim.Role(role.Name))
-		cases += " when '" + role.Name + "' then '" + string(at) + "'"
-	}
-	return cases + " else '" + string(phase.Step) + "' end"
-}())
-
-// StepStandsSQL is the shared fence of a start or delivery: the actual claim token runs an open
-// run of issue at generation in current, and its task is neither held nor stopped. issue,
-// generation, token and current are SQL expressions; taskMatches is the condition on the run's
-// task that follows them, empty for a reader with no selected task (QueuedStartStandsSQL writes
-// the queued plan task's, where an empty name keeps legacy starts claim-scoped).
-func StepStandsSQL(issue, generation, token, current, taskMatches string) string {
-	runPhase := `case r.kind when 'retro' then 'retro' when 'merge' then 'merging'
-		when 'step' then case ` + RunRoleSQL("r") + string(stepRolePhasesSQL) + ` else null end`
-	return `exists (select 1 from step_starts r where r.issue = ` + issue + ` and r.generation = ` + generation + `
-		and r.claim = ` + token + ` and r.run = 'open' and (` + runPhase + `) = ` + current + taskMatches + `
-		and not exists (select 1 from plan_tasks t where t.issue = r.issue and t.generation = r.generation
-			and t.task = r.task and t.state in ('held', 'stopped')))`
-}
-
-// QueuedStartClaimSQL is the claim the queued supervise row starts: its explicit claim, else the
-// role's own token under the row's project, as record.SuperviseRequest.ClaimOf resolves it. row is
-// an outbox row, whose project column is generated from its issue key's project.
-func QueuedStartClaimSQL(row string) string {
-	return `coalesce(nullif(` + row + `.payload->>'claim', ''),
-		'legion-' || lower(` + row + `.project) || '-' || lower(` + row + `.issue) || '-' || coalesce(` + row + `.payload->>'role', ''))`
-}
-
-// QueuedStartStandsSQL is StepStandsSQL for the queued row's selected task and actual claim, with
-// its issue's current generation fence. Admission projects the answer beside each owed row;
-// the slot-wait/backstop reader asks the same predicate rather than comparing aggregate phases.
-func QueuedStartStandsSQL(row string) string {
-	generation := `coalesce((` + row + `.payload->>'generation')::bigint, 0)`
-	task := `coalesce(` + row + `.payload->>'planTask', '')`
-	return `exists (select 1 from issues current_issue where current_issue.key = ` + row + `.issue
-		and current_issue.generation = ` + generation + ` and ` +
-		StepStandsSQL(row+".issue", generation, QueuedStartClaimSQL(row), row+".payload->>'phase'",
-			` and (`+task+` = '' or r.task = `+task+`)`) + `)`
 }
 
 // RunningRow is one task of an issue's plan rows as the read of its steps gives it (RunningColumn,

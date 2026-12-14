@@ -120,9 +120,6 @@ type Pods interface {
 	// The cutover repair uses this read to pass over a merger its backstop can still wake
 	// (cutoverMergerRepair).
 	OpenPodBackstop(ctx context.Context, tx pgx.Tx, issue string, token claim.Token) (bool, error)
-	// WaitsForItsSlot uses the shared run/task start fence, so an obsolete start cannot silence a
-	// released worker's backstop.
-	WaitsForItsSlot(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
 	// CancelPodBackstops drops every open backstop of issue: a parent that moves into
 	// awaiting_children has no phase for one to wake a role of it into (awaitChildren).
 	CancelPodBackstops(ctx context.Context, tx pgx.Tx, issue string) error
@@ -902,15 +899,15 @@ func describeSettlement(fact intake.PullRequestChecks, name func(string) string)
 //
 // A backstop of an issue that waits for its admission slot fires and wakes no one. The issue gave
 // its slot back to wait on another, or had its work come back, and owes its worker a start that the
-// outbox holds until the slot comes (Pods.WaitsForItsSlot); the idle rule releases its pod
+// outbox holds until the slot comes (record.Store.WaitsForItsSlot); the idle rule releases its pod
 // meanwhile. A wake would tell that worker to take up its phase while the admission cap says the
 // issue may not run, and its pod would go idle, be released and be woken again, each idle period
 // and backstop, for the whole wait. The slot's start brings the worker back, with its task. An
 // issue the daemon records as waiting on another issue owes no such start while that mark stands,
 // so its backstop is read by the bound above first.
 //
-// Only a start of the issue's current run and task counts. WaitsForItsSlot uses the same
-// pods.QueuedStartStandsSQL fence as admission, so a start left behind by a move between custom
+// Only a start of the issue's current run and task counts. WaitsForItsSlot uses the same task/run
+// fence as admission (record.Store.OwedStarts), so a start left behind by a move between custom
 // steps cannot silence the worker's only backstop.
 //
 // The backstop of an architect is an owner's: the release of its pod armed it while its
@@ -936,7 +933,7 @@ func (e *Engine) podBackstopDue(ctx context.Context, tx pgx.Tx, fact intake.PodB
 	if err != nil || !found {
 		return intake.Result{}, err
 	}
-	waits, err = e.cfg.Pods.WaitsForItsSlot(ctx, tx, fact.Issue)
+	waits, err = e.store.WaitsForItsSlot(ctx, tx, fact.Issue)
 	if err != nil {
 		return intake.Result{}, err
 	}

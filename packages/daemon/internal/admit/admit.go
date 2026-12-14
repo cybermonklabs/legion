@@ -5446,8 +5446,8 @@ func (a *operation) convergeEntries(ctx context.Context, tx pgx.Tx) error {
 // The outbox applies those fences when it runs a row, but a row waiting for a slot may never run,
 // and one that could never act would keep its issue in the waiting line for ever and take a slot from work
 // that could use it. Finishing the row deletes it, exactly as the outbox's own fence would. The
-// daemon's store reads the same task/run fence where a waiting start silences a backstop
-// (store.PodRecords.WaitsForItsSlot), since a row this repair will finish brings no worker back.
+// record reads the same task/run fence where a waiting start silences a backstop
+// (record.Store.WaitsForItsSlot), since a row this repair will finish brings no worker back.
 //
 // A tree that lingers is read by the absence of its root rather than by its root's deadline: a
 // lingering root is in phase done at a status that is not todo, which is exactly what the
@@ -5461,7 +5461,7 @@ func (a *operation) convergeEntries(ctx context.Context, tx pgx.Tx) error {
 // A row the fences keep is weighed once more, against the actual claim its payload starts
 // (record.OwedStart.Claim): a stop that outlived the row's own start ends the row too, since its
 // retry would otherwise start the stopped worker again when a slot came (stopOutlivedStart).
-// OwedStarts projects the shared task/run fence (pods.QueuedStartStandsSQL) and that claim from
+// OwedStarts projects the shared task/run fence (record.OwedStart.Stands) and that claim from
 // the same payload; one batched RoleClaims call reads those kept claims after the queued rows.
 //
 // It runs before the waiting line is judged, and so before the cap loop hands out any slot

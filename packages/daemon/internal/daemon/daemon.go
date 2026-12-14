@@ -4306,15 +4306,16 @@ func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 }
 
 // reconcileOrphans ends, every sweep interval, whatever the runtime holds that belongs to none of
-// the claims the daemon has not retired, once it has idled past the grace, re-posts StalePlugin
-// for every live claim whose contract still differs — the retry a relaunch the boot pass
-// (refreshStalePlugins) could not complete needs — carries every update round a step
-// (reconcilePodUpdates), ends the turn of every claim whose agent has stopped stepping
-// (backstopStalledTurns), and tells the workflow of every phase worker that nothing will prompt
-// (tellSilentPhaseWorkers). All four ride the sweep because it is the one periodic pass that
-// already reads the claims, rather than running a timer of their own; its minute is far below
-// the smallest backstop bound a configuration can hold, and far below the floor under
-// `worker_silence_minutes`. Every one of them takes the one list sweepClaims reads.
+// the claims the daemon has not retired, once it has idled past the grace, releases each hold a
+// pod replacement put on a claim's process whose act the runtime reads as not made
+// (reconcilePodReplacementHolds), re-posts StalePlugin for every live claim whose contract still
+// differs — the retry a relaunch the boot pass (refreshStalePlugins) could not complete needs —
+// carries every update round a step (reconcilePodUpdates), ends the turn of every claim whose
+// agent has stopped stepping (backstopStalledTurns), and tells the workflow of every phase worker
+// that nothing will prompt (tellSilentPhaseWorkers). All five ride the sweep because it is the one
+// periodic pass that already reads the claims, rather than running a timer of their own; its
+// minute is far below the smallest backstop bound a configuration can hold, and far below the
+// floor under `worker_silence_minutes`. Every one of them takes the one list sweepClaims reads.
 func (s *supervision) reconcileOrphans(ctx context.Context) {
 	ticker := time.NewTicker(s.plan.orphanSweep)
 	defer ticker.Stop()
@@ -4351,11 +4352,13 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 // A token the read lacks was retired at the read, or made after it, so a claim made during the
 // read can appear a sweep early, as a retired entry. The orphan reconciliation knows every claim
 // that is not retired (knownClaims), the plugin refresh and the replacement recovery judge each
-// token by its machine as it stands when they run (refreshStalePlugins, finishReplacements), and
-// the stall backstop and the silence pass judge each claim by its listed state, so they pass a
-// machine-only entry over as they pass over a retired claim. A claim retired at the read and
-// retried during the reconciliation is refreshed in that same sweep: the list names its token,
-// and the refresh judges it by its machine.
+// token by its machine as it stands when they run (refreshStalePlugins, finishReplacements), the
+// hold recovery reads each entry's hold and, where it differs, the hold its token's machine
+// publishes when it runs (reconcilePodReplacementHolds), so a machine-only entry, which carries
+// none, is judged by its machine, and the stall backstop and the silence pass judge each claim by
+// its listed state, so they pass a machine-only entry over as they pass over a retired claim. A
+// claim retired at the read and retried during the reconciliation is refreshed in that same
+// sweep: the list names its token, and the refresh judges it by its machine.
 func (s *supervision) sweepClaims(ctx context.Context) ([]supervise.Claim, error) {
 	live, err := s.supervisor.LiveClaims(ctx)
 	if err != nil {

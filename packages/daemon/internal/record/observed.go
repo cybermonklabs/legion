@@ -73,7 +73,7 @@ type IssueObservation struct {
 // state route's projection builds each issue's view from it. The phase is the copy the workflow's
 // one writer keeps for Dispatch (Issue.Phase, putStanding). The step role is the computed one
 // (Issue.ObservedStepRole): the one function of it over the issue's step-run rows
-// (pods.StepRoleSQL), which the issue's read computes as it reads the issue, empty where the issue
+// (stepRoleSQL), which the issue's read computes as it reads the issue, empty where the issue
 // stands at no step (observedStepRoleColumn), and which PutStanding writes into
 // issues.observed_step_role in the same write as the copy of the phase (putIssueSQL). A state
 // event's values are not read from it: PutIssue compares the observation it scans from the issues

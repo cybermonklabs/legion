@@ -306,7 +306,7 @@ func TestPhaseWorkersOfReadsEachTasksStepsAgent(t *testing.T) {
 //
 // The fault it catches is judging task b's start against task a's claim. The control is
 // record.owedStartsSQL selecting Claim from the issue's highest-entry stored run of the payload's
-// role instead of pods.QueuedStartClaimSQL("outbox"), with no task or payload-claim filter.
+// role instead of record's queuedStartClaimSQL("outbox"), with no task or payload-claim filter.
 // finishFencedStarts then reads impl-a's stop instead of the queued impl-b's:
 // subtest 1 keeps the dead start and subtest 2 finishes the live one.
 func TestFinishFencedStartsReadsEachTasksStepsAgent(t *testing.T) {

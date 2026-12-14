@@ -108,7 +108,8 @@ var idleWaitingRow = builtSQL(`kind = any($2) and not (kind = 'supervise' and co
 // outboxInOrder rule for such a row, which holds it back until the slot comes, written out here as
 // the store writes every statement of its own; TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot
 // holds the two together. The idle rule leaves such a start out (idleWaitingRow); whether it
-// silences a backstop uses the same task/run fence as admission (PodRecords.WaitsForItsSlot).
+// silences a backstop is record's to read, by the same task/run fence as admission
+// (record.Postgres.WaitsForItsSlot).
 const slotWaitingStart = `kind = 'supervise' and payload->>'op' = 'start' and coalesce(payload->>'needsSlot', '') = 'true'
 	and not exists (select 1 from slots where slots.issue = outbox.issue)`
 

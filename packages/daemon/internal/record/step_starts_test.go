@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
 // runStart is the start of a run of place by agent at at, raising no entry, whose record names
@@ -684,7 +683,7 @@ func TestARunKeepsItsRoleWhenALaterVersionChangesItsPlace(t *testing.T) {
 						}
 					}
 					var role string
-					if err := tx.QueryRow(t.Context(), `select `+pods.StepRoleSQL("$1::text", "$2::bigint"), "LEGION-1", int64(1)).Scan(&role); err != nil ||
+					if err := tx.QueryRow(t.Context(), `select `+stepRoleSQL("$1::text", "$2::bigint"), "LEGION-1", int64(1)).Scan(&role); err != nil ||
 						role != string(tc.stepRole) {
 						t.Fatalf("the step role of LEGION-1 %s = %q, %v; want %q, of its open run of the %s", when, role, err, tc.stepRole, tc.role)
 					}

@@ -392,7 +392,7 @@ type OwedStart struct {
 
 	// Claim is the actual claim named by the queued payload, resolving an empty claim to the
 	// role's own token. Stands is the shared task/run fence read from that same payload and the
-	// stored open runs (pods.QueuedStartStandsSQL), not the issue's aggregate phase.
+	// stored open runs (queuedStartStandsSQL), not the issue's aggregate phase.
 	Claim  claim.Token
 	Stands bool
 }
@@ -1667,7 +1667,7 @@ type SuperviseRequest struct {
 	// stands, the daemon's store reads the same rule (its slotWaitingStart, held to this one by
 	// TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot): the idle release does not keep
 	// the issue's pod for the start (idleWaitingRow). Whether such a start silences a backstop uses
-	// the same task/run fence as admission (store.PodRecords.WaitsForItsSlot).
+	// the same task/run fence as admission (Postgres.WaitsForItsSlot).
 	NeedsSlot bool `json:"needsSlot,omitempty"`
 	// Relaunch is written by nothing. It marked the task-less half of the two rows a phase
 	// worker's start used to be, before a start became one row that carries its task

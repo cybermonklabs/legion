@@ -1066,7 +1066,7 @@ func (r rootRun) place() record.TaskPlace {
 // seedRootRuns gives rootIssue, at generation 1, a plan of a task for each of runs, each running
 // at the step of its run, which role works, as it works each step before it, and starts each run
 // as the daemon's start writes it, ending each that is not open: so a run names the claim of the
-// step role works (pods.RunRoleSQL). It is written before the root's seed (openRunningTreeOnRuns),
+// step role works (record's runRoleSQL). It is written before the root's seed (openRunningTreeOnRuns),
 // which places the root in this plan and opens no run of its own there, as an owner's plan is taken
 // only before the issue's work.
 func seedRootRuns(t *testing.T, st *Store, role claim.Role, runs ...rootRun) {
@@ -1590,11 +1590,11 @@ func TestAStartWaitingForItsSlotHoldsNoPodUntilTheSlotComes(t *testing.T) {
 }
 
 // The store's rule for a start that waits for its admission slot (slotWaitingStart, read by the
-// idle view and by WaitsForItsSlot) repeats record's outboxInOrder, which holds such a start back
-// until the slot comes. For a current start marked to wait: without a slot the outbox lists no
-// due start, the idle view reads nothing waiting, and the issue waits for its slot. With a slot
-// the start is due, the idle view reads it as waiting, and the issue no longer waits.
-// An ordinary start holds the pod and makes no slot wait, whether a slot stands or not.
+// idle view) repeats record's outboxInOrder, which holds such a start back until the slot comes,
+// and which record's WaitsForItsSlot reads. For a current start marked to wait: without a slot the
+// outbox lists no due start, the idle view reads nothing waiting, and the issue waits for its
+// slot. With a slot the start is due, the idle view reads it as waiting, and the issue no longer
+// waits. An ordinary start holds the pod and makes no slot wait, whether a slot stands or not.
 func TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1621,10 +1621,6 @@ func TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("queue the start: %v", err)
 			}
-			records, err := st.PodRecordsOf("LEGION")
-			if err != nil {
-				t.Fatal(err)
-			}
 			check := func(slot bool) {
 				t.Helper()
 				var due, waits bool
@@ -1634,7 +1630,7 @@ func TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot(t *testing.T) {
 						return err
 					}
 					due = slices.ContainsFunc(rows, func(r record.OutboxRow) bool { return r.ID == id })
-					waits, err = records.WaitsForItsSlot(ctx, tx, rootIssue)
+					waits, err = record.NewStore().WaitsForItsSlot(ctx, tx, rootIssue)
 					return err
 				}); err != nil {
 					t.Fatalf("read the outbox: %v", err)
@@ -1666,7 +1662,6 @@ func TestASlotWaitIgnoresTheCustomStepTheTaskHasLeft(t *testing.T) {
 	ctx := context.Background()
 	openRunningTreeOnRuns(t, st, linter, rootRun{task: "a", claim: token, open: true})
 	records := record.NewStore()
-	slotRecords := podRecords(t, st)
 	for _, role := range []claim.Role{checker, linter} {
 		inTx(t, st, func(tx pgx.Tx) error {
 			row, err := record.NewOutboxRow(rootIssue, record.SuperviseRequest{Op: "start", Tree: rootIssue, Role: role,
@@ -1677,7 +1672,7 @@ func TestASlotWaitIgnoresTheCustomStepTheTaskHasLeft(t *testing.T) {
 			if err := records.Enqueue(ctx, tx, row); err != nil {
 				return err
 			}
-			waits, err := slotRecords.WaitsForItsSlot(ctx, tx, rootIssue)
+			waits, err := records.WaitsForItsSlot(ctx, tx, rootIssue)
 			if err != nil {
 				return err
 			}
@@ -1939,16 +1934,12 @@ func TestASlotWaitFollowsTheQueuedTasksOwnRunAndClaim(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			podRecords, err := st.PodRecordsOf("LEGION")
-			if err != nil {
-				t.Fatal(err)
-			}
 			if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				issue, err := records.Issue(ctx, tx, rootIssue)
 				if err != nil || issue == nil || issue.Phase != phase.Implementing {
 					t.Fatalf("premise: the issue is %+v (%v), want its aggregate phase implementing", issue, err)
 				}
-				waits, err := podRecords.WaitsForItsSlot(ctx, tx, rootIssue)
+				waits, err := records.WaitsForItsSlot(ctx, tx, rootIssue)
 				if err != nil {
 					return err
 				}
