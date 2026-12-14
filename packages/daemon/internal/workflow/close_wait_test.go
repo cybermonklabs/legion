@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // The tree the tests of a merged issue's close drive: the root LEGION-208, its child LEGION-209,
@@ -158,7 +159,7 @@ func (r *waitRig) withdrew(key string, withdrawn record.WaitWithdrawal) {
 	if err := putStoredWait(&issue, stored); err != nil {
 		r.t.Fatal(err)
 	}
-	seedRecord(r.t, r.pool, func(tx pgx.Tx) error { return record.NewStore().PutIssue(r.t.Context(), tx, issue) })
+	seedRecord(r.t, r.pool, func(tx pgx.Tx) error { return recordtest.WriteIssue(r.t.Context(), tx, record.NewStore(), issue) })
 }
 
 // stands fails the test unless key stands at want with the record's status status.
@@ -455,7 +456,7 @@ func TestAWithdrawalMadeBeforeAMergeIsSaidInTheVersionAfterIt(t *testing.T) {
 				until := rig.now.Add(time.Hour)
 				issue := rig.issue(waitRoot)
 				issue.LingerUntil = &until
-				seedRecord(t, rig.pool, func(tx pgx.Tx) error { return record.NewStore().PutIssue(t.Context(), tx, issue) })
+				seedRecord(t, rig.pool, func(tx pgx.Tx) error { return recordtest.WriteIssue(t.Context(), tx, record.NewStore(), issue) })
 			}
 			withdrawn := record.WaitWithdrawal{ID: 7, Text: "the retry never stops", Reason: "the retro fixed it", At: rig.now}
 			rig.withdrew(waitRoot, withdrawn)

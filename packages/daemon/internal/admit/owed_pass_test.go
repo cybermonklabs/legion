@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -87,7 +88,7 @@ func owedCounts(a *Admission) (owed, paid uint64) {
 	return owed, paid
 }
 
-// rewriteIssue is a handler that rewrites one recorded issue as it stands (record.Store.PutIssue),
+// rewriteIssue is a handler that rewrites one recorded issue as it stands (recordtest.WriteIssue),
 // which keeps the mark of a written record (record.RecordsWritten) for whatever fact it runs
 // beside, so each kind is applied as a fact that wrote a record admission reads.
 type rewriteIssue struct{ key string }
@@ -101,7 +102,7 @@ func (r rewriteIssue) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (inta
 	if stored == nil {
 		return intake.Result{}, fmt.Errorf("no record of %s to rewrite", r.key)
 	}
-	return intake.Result{}, records.PutIssue(ctx, tx, *stored)
+	return intake.Result{}, recordtest.WriteIssue(ctx, tx, records, *stored)
 }
 
 // rewritten is the issue rewriteIssue rewrites in these tests: done, so no pass reads it
@@ -256,11 +257,11 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 			until, parent := fixedNow.Add(time.Hour), lingering
 			inTx(t, pool, func(tx pgx.Tx) {
 				records := record.NewStore()
-				if err := records.PutIssue(context.Background(), tx, record.Issue{Key: lingering, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				if err := recordtest.WriteIssue(context.Background(), tx, records, record.Issue{Key: lingering, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 					Tree: lingering, Project: testProject, Title: lingering, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}); err != nil {
 					t.Fatalf("seed the lingering root: %v", err)
 				}
-				if err := records.PutIssue(context.Background(), tx, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				if err := recordtest.WriteIssue(context.Background(), tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 					Tree: lingering, Project: testProject, Title: child, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "Z",
 					LastDispatchSeq: 1}); err != nil {
 					t.Fatalf("seed the handed child: %v", err)

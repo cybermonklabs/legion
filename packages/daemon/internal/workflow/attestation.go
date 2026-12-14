@@ -305,6 +305,9 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 	if len(failed) == 0 {
 		return fmt.Errorf("return inputs of task %s: the failure identifies no failed input", task.Task)
 	}
+	// A return counts a review round where transition counts one: a review's request for changes,
+	// and the fail of a step of the type review whose agent is not the owner (Walk.reviewFails).
+	countsRound := trigger == TriggerReviewRejected || trigger == TriggerStepFailed && s.walk.reviewFails(run)
 	if err := e.waitAttestation(ctx, tx, s, trigger, row); err != nil {
 		return err
 	}
@@ -345,7 +348,7 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		if err := e.recordPass(ctx, tx, back, s.at(), to, pr, len(open) > 0); err != nil {
 			return err
 		}
-		if trigger == TriggerReviewRejected {
+		if countsRound {
 			if err := e.recordRound(ctx, tx, back.issue, back.walk, pr, open); err != nil {
 				return err
 			}

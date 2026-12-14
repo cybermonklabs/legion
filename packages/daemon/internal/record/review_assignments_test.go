@@ -38,8 +38,8 @@ func TestAReviewAssignmentReplacesTheIssuesLastOne(t *testing.T) {
 	second.AssignedAt = first.AssignedAt.Add(time.Hour)
 	others := reviewAssignmentFixture(other.Key, 44, strings.Repeat("c", 40))
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
-		must(t, records.PutIssue(ctx, tx, other))
+		must(t, writeIssue(ctx, tx, records, issue))
+		must(t, writeIssue(ctx, tx, records, other))
 		if got := readReviewAssignment(t, records, tx, issue.Key); got != nil {
 			t.Fatalf("the assignment of %s before any = %+v, want none", issue.Key, got)
 		}
@@ -93,8 +93,8 @@ func TestEachClearOfAGenerationDeletesTheReviewAssignment(t *testing.T) {
 			assigned := reviewAssignmentFixture(issue.Key, 42, strings.Repeat("a", 40))
 			others := reviewAssignmentFixture(other.Key, 44, strings.Repeat("c", 40))
 			inTx(t, st, func(tx pgx.Tx) {
-				must(t, records.PutIssue(ctx, tx, issue))
-				must(t, records.PutIssue(ctx, tx, other))
+				must(t, writeIssue(ctx, tx, records, issue))
+				must(t, writeIssue(ctx, tx, records, other))
 				must(t, records.PutReviewAssignment(ctx, tx, assigned))
 				must(t, records.PutReviewAssignment(ctx, tx, others))
 			})
@@ -124,7 +124,7 @@ func TestAReviewAssignmentIsOfItsGeneration(t *testing.T) {
 	stale := reviewAssignmentFixture(issue.Key, 43, strings.Repeat("b", 40))
 	stale.Generation = issue.Generation - 1
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, writeIssue(ctx, tx, records, issue))
 		if err := records.PutReviewAssignment(ctx, tx, stale); !errors.Is(err, ErrReviewAssignmentStale) {
 			t.Fatalf("an assignment at generation %d of %s, which stands at %d = %v, want ErrReviewAssignmentStale", stale.Generation, issue.Key, issue.Generation, err)
 		}
@@ -157,7 +157,7 @@ func TestAReviewAssignmentIsOfItsTreesRun(t *testing.T) {
 	stale := reviewAssignmentFixture(issue.Key, 43, strings.Repeat("b", 40))
 	stale.TreeGeneration = assigned.TreeGeneration - 1
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, writeIssue(ctx, tx, records, issue))
 		if err := records.PutReviewAssignment(ctx, tx, stale); !errors.Is(err, ErrReviewAssignmentStale) {
 			t.Fatalf("an assignment of tree run %d of %s, whose tree runs %d = %v, want ErrReviewAssignmentStale", stale.TreeGeneration, issue.Key, assigned.TreeGeneration, err)
 		}
@@ -190,7 +190,7 @@ func TestARenameWritesTheNewNameOverAReviewAssignment(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, recorded := range []Issue{issue, other} {
 			recorded.Repo, recorded.GitHubRepo = from, from
-			must(t, records.PutIssue(ctx, tx, recorded))
+			must(t, writeIssue(ctx, tx, records, recorded))
 		}
 		must(t, records.PutReviewAssignment(ctx, tx, reviewAssignmentFixture(issue.Key, 42, strings.Repeat("a", 40))))
 		must(t, records.PutReviewAssignment(ctx, tx, reviewAssignmentFixture(other.Key, 44, strings.Repeat("c", 40))))
@@ -239,8 +239,8 @@ func TestAReviewAssignmentOfAPullRequestARecordNamesReadsNone(t *testing.T) {
 			issue, other := issueFixture("LEGION-301"), issueFixture("LEGION-302")
 			assigned := reviewAssignmentFixture(issue.Key, 42, strings.Repeat("a", 40))
 			inTx(t, st, func(tx pgx.Tx) {
-				must(t, records.PutIssue(ctx, tx, issue))
-				must(t, records.PutIssue(ctx, tx, other))
+				must(t, writeIssue(ctx, tx, records, issue))
+				must(t, writeIssue(ctx, tx, records, other))
 				must(t, records.PutReviewAssignment(ctx, tx, assigned))
 			})
 			inTx(t, st, func(tx pgx.Tx) {
@@ -273,7 +273,7 @@ func TestAnIncompleteReviewAssignmentIsRefused(t *testing.T) {
 	issue := issueFixture("LEGION-301")
 	standing := reviewAssignmentFixture(issue.Key, 42, strings.Repeat("a", 40))
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, writeIssue(ctx, tx, records, issue))
 		must(t, records.PutReviewAssignment(ctx, tx, standing))
 	})
 	for _, tc := range []struct {

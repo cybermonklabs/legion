@@ -1565,14 +1565,14 @@ func startAtOf(s TaskScope) *record.StartAt {
 // every writer of a start reads it. It names worker, the claim of the worker on role's step as a
 // supervise row names it (record.SuperviseClaimNamed: none for the role's own token), which each
 // caller reads, and the agent of the step the start is a run of (record.SuperviseRequest.Agent,
-// stepAgent of s's walk at the place s's issue stands in), so a start of a phase worker is never
+// stepAgent of s, at the place s's task stands in), so a start of a phase worker is never
 // built without either.
 func startRequest(s TaskScope, role claim.Role, worker claim.Token, task string, entry int64, marks startMarks) record.SuperviseRequest {
 	issue := s.issue
 	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Claim: worker, Task: task, PlanTask: s.pullRequestTask(),
 		Generation: issue.GenerationOf("start", role), Phase: s.workPhase(), Entry: entry, ResendEntry: marks.resend,
 		ResumeTask: marks.resumeTask, RoundNamed: marks.roundNamed && NamesTheRound(role), RuleResume: marks.ruleResume,
-		FreshSession: marks.freshSession, AfterSignOff: marks.afterSignOff && role == claim.RoleMerger, Agent: stepAgent(s.walk, issue),
+		FreshSession: marks.freshSession, AfterSignOff: marks.afterSignOff && role == claim.RoleMerger, Agent: stepAgent(s),
 		Readmission: marks.readmission}
 }
 
@@ -1887,7 +1887,7 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 // retro on the implementer's row and the merge on the merger's, so the row's handoff and decision
 // are the facts of that step's runs. The run of each step a role runs keeps a row of its own
 // (stepRunRow): a step that ran before keeps the row its earlier runs wrote, and a step's first run
-// writes a row of its own from the role's row now (record.RoleRowNow, the row of the step of its
+// writes a row of its own from the role's row now on its task (record.TaskRowNow, the row of the step of its
 // run of the highest entry), so the report of every other step of the role, the implementer's step
 // beside its retro among them, stands for the task text that names it (reportsBefore). The row
 // keeps no entry: the store writes a worker's row none (record.Store.PutPhase).
@@ -1940,7 +1940,7 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	if err != nil {
 		return 0, "", err
 	}
-	row, err := e.stepRunRow(ctx, tx, *s, rows, entries, record.RoleRowNow(rows, entries, issue.Key, role), role, token)
+	row, err := e.stepRunRow(ctx, tx, *s, rows, entries, record.TaskRowNow(rows, entries, issue.Key, s.walk.Task, role), role, token)
 	if err != nil {
 		return 0, "", err
 	}
@@ -1967,12 +1967,15 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	if place, placed := w.placeIn(works); placed {
 		agent = agentOf(w, place)
 	}
-	// The new run can change the role holder without changing a claim's own role.
-	before, err := issueRoleWorker(ctx, e.store, tx, issue, role)
-	if err != nil {
-		return 0, "", err
+	// The new run can change the worker of role on this task without changing a claim's own role.
+	// An issue whose key names no claim (recordsSteps) has no worker.
+	var before claim.Token
+	if recordsSteps(issue) {
+		if before, err = e.taskWorkerOf(ctx, tx, *s, role); err != nil {
+			return 0, "", err
+		}
 	}
-	if err := e.baselineTold(ctx, tx, issue, w, agent, stepAgent(w, issue), token); err != nil {
+	if err := e.baselineTold(ctx, tx, issue, w, agent, stepAgent(*s), token); err != nil {
 		return 0, "", err
 	}
 	// Every entry a phase worker is handed is the start of a run of its step: a transition's start
@@ -1990,9 +1993,9 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 }
 
 // stepRunRow is the row an entry of role raises on issue, among rows, w being the walk of issue's
-// run and now the role's row now (record.RoleRowNow): the row every read of role where w's task
-// stands reads (roleRowIn), as it was found: the row the role's step there wrote in its earlier
-// runs (record.RowOfTheStep) as it stands. The role's row of no step
+// run and now the role's row now on w's task (record.TaskRowNow): the row every read of role where
+// w's task stands reads (roleRowIn), as it was found: the row the role's step there wrote in its
+// earlier runs (record.RowOfTheStep) as it stands. The role's row of no step
 // (record.RowOfNoStep), which stands for the step's row until the step's own row stands, is moved
 // to the step (record.Store.MovePhaseToStep), so the role keeps one row. For a step's first run
 // (record.NoRowOfTheStep) it is now with no handoff (phaseHandoff), stamped with the step, so the

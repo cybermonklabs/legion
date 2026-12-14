@@ -31,9 +31,12 @@ import (
 // the send to a's reviewer while b tests names neither reviewed head nor round entry.
 func TestAnOwedEntrySentToAReviewerNamesTheRoundOfItsOwnTask(t *testing.T) {
 	t.Parallel()
-	owed := record.PhaseRow{Issue: roundKey, Role: claim.RoleReviewer, StepTask: "a", StepPlace: 3, Entry: 2, ReviewedHead: "head-a"}
-	rows := []record.PhaseRow{owed, {Issue: roundKey, Role: claim.RoleReviewer, StepTask: "b", StepPlace: 3, Entry: 3,
-		EntryTask: "Review b.", ReviewedHead: "head-b"}}
+	reviewer := func(task string, n int, entry int64, entryTask, head string) record.PhaseRow {
+		worker := agentClaim(t, roundKey, roundSteps(task, n)[2].Agent)
+		return record.PhaseRow{Issue: roundKey, Role: claim.RoleReviewer, Claim: worker, StepTask: task, StepPlace: 3, Entry: entry,
+			EntryTask: entryTask, ReviewedHead: head, Reviews: map[claim.Token]record.ReviewRead{worker: {Head: head, Entry: entry}}}
+	}
+	rows := []record.PhaseRow{reviewer("a", 1, 2, "", "head-a"), reviewer("b", 2, 3, "Review b.", "head-b")}
 	round := reviewround.RoundSentence("head-a")
 	send := func(t *testing.T, issue record.Issue, stored *record.StoredPlan) record.SuperviseRequest {
 		t.Helper()

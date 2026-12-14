@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -1926,7 +1927,7 @@ func (r *doneByChecksRig) seedProductionRepair() record.Defect {
 	failure := record.Defect{Issue: r.key, Generation: 1, Kind: record.DefectKindProduction,
 		Text: "The widget cache still serves stale pages in production.", Head: merge.SHA, ReportedAt: now, CarriedBy: 2}
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) (err error) {
-		if err = r.records.PutIssue(ctx, tx, issue); err != nil {
+		if err = recordtest.WriteIssue(ctx, tx, r.records, issue); err != nil {
 			return err
 		}
 		if _, err = r.records.PutMergeSnapshot(ctx, tx, r.key, merge); err != nil {

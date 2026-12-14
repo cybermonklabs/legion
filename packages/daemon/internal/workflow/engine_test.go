@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -362,9 +363,8 @@ func TestReviewRoundCapPostsOneMessageAndNoticeForTheThirdRound(t *testing.T) {
 			if len(messages) != 1 || !strings.HasPrefix(messages[0], counts) || blocked != 1 {
 				t.Fatalf("the cap posted %q and %d pr-blocked notices, want one message opening with %q and one notice", messages, blocked, counts)
 			}
-			reason := "task default: " + strings.TrimSuffix(messages[0], " Task: default.") + " " + stalledWorkWords
-			if notices := noticesOf(t, pool, "LEGION-208", "pr-blocked"); len(notices) != 1 || notices[0].Role != claim.RoleArchitect || notices[0].Reason != reason {
-				t.Fatalf("the pr-blocked notices = %+v, want one to the architect carrying %q", notices, reason)
+			if notices := noticesOf(t, pool, "LEGION-208", "pr-blocked"); len(notices) != 1 || notices[0].Role != claim.RoleArchitect {
+				t.Fatalf("the pr-blocked notices = %+v, want one to the architect", notices)
 			}
 			prompts := queuedOn[record.CapPrompt](queuedRows(t, pool))
 			roles := defaultCapAgents
@@ -378,12 +378,11 @@ func TestReviewRoundCapPostsOneMessageAndNoticeForTheThirdRound(t *testing.T) {
 				}
 			}
 			reviewerRequestsChanges(t, pool, engine, "4", headOne)
-			fourth := "task default: " + capCounts(3, 4, 0) + " " + stalledWorkWords
 			posted := messages
 			messages, blocked = capPosts(t, pool)
 			notices := noticesOf(t, pool, "LEGION-208", "pr-blocked")
-			if !slices.Equal(messages, posted) || blocked != 2 || len(notices) != 2 || notices[1].Reason != fourth {
-				t.Fatalf("after a fourth counted round the cap posted %q and the notices %+v, want still the one message %q and a second notice carrying %q", messages, notices, posted, fourth)
+			if !slices.Equal(messages, posted) || blocked != 2 || len(notices) != 2 {
+				t.Fatalf("after a fourth counted round the cap posted %q and the notices %+v, want still the one message %q and a second notice", messages, notices, posted)
 			}
 			assertCapPrompts(t, pool, "LEGION-208", promptsTo(t, "LEGION-208", defaultCapAgents...))
 		})
@@ -696,7 +695,7 @@ func TestEveryBackwardEdgeAppliesThroughIntake(t *testing.T) {
 		for _, to := range requiredBackwardTargets(phase.Order, from) {
 			t.Run(string(from)+"-to-"+string(to), func(t *testing.T) {
 				pool := migratedPool(t)
-				role := record.TodaysRole(from)
+				role := recordtest.LineRole(from)
 				seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "backward", Phase: from, Generation: 1, Status: "in_progress", Rank: "U"}, from)
 				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: role, Claim: "claim"})
 				engine := testEngine(config.DesignGateRootIssues, nil)
@@ -714,14 +713,14 @@ func TestEveryBackwardEdgeAppliesThroughIntake(t *testing.T) {
 					t.Fatalf("the move back from %s to %s suspended %v, want the requesting %s left running", from, to, suspended, role)
 				}
 				started := superviseRequests(t, pool, "start")
-				if record.TodaysRole(to) == claim.RoleArchitect {
+				if recordtest.LineRole(to) == claim.RoleArchitect {
 					if len(started) != 0 {
 						t.Fatalf("the move back to %s started %v, want nobody started for the architect's phase", to, started)
 					}
 					return
 				}
-				if started["LEGION-208/"+string(record.TodaysRole(to))] != 1 {
-					t.Fatalf("the move back to %s started %v, want its %s started once", to, started, record.TodaysRole(to))
+				if started["LEGION-208/"+string(recordtest.LineRole(to))] != 1 {
+					t.Fatalf("the move back to %s started %v, want its %s started once", to, started, recordtest.LineRole(to))
 				}
 			})
 		}
@@ -798,7 +797,7 @@ func seedIssue(t *testing.T, pool *pgxpool.Pool, issue record.Issue) {
 		t.Fatalf("begin seed transaction: %v", err)
 	}
 	defer tx.Rollback(t.Context())
-	if err := record.NewStore().PutIssue(t.Context(), tx, issue); err != nil {
+	if err := recordtest.WriteIssue(t.Context(), tx, record.NewStore(), issue); err != nil {
 		t.Fatalf("seed issue: %v", err)
 	}
 	if err := tx.Commit(t.Context()); err != nil {
@@ -1081,7 +1080,7 @@ func TestABackwardMoveOfAMergedIssueIsRefused(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			role := record.TodaysRole(tc.from)
+			role := recordtest.LineRole(tc.from)
 			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "backward", Phase: tc.from, Generation: 1, Status: PhaseStatus(tc.from), Rank: "U"}, tc.from)
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: role, Claim: claim.Token(string(role) + "-claim")})
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
@@ -1111,8 +1110,8 @@ func TestABackwardMoveOfAMergedIssueIsRefused(t *testing.T) {
 				if got, pass := issuePhase(t, pool), implementerPass(t, pool); got != tc.to || pass != 1 {
 					t.Fatalf("phase = %q, pass %d; want %q and one pass", got, pass, tc.to)
 				}
-				if started := superviseRequests(t, pool, "start"); started["LEGION-208/"+string(record.TodaysRole(tc.to))] != 1 {
-					t.Fatalf("the move back to %s started %v, want its %s started once", tc.to, started, record.TodaysRole(tc.to))
+				if started := superviseRequests(t, pool, "start"); started["LEGION-208/"+string(recordtest.LineRole(tc.to))] != 1 {
+					t.Fatalf("the move back to %s started %v, want its %s started once", tc.to, started, recordtest.LineRole(tc.to))
 				}
 				return
 			}

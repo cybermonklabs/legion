@@ -1402,7 +1402,7 @@ func servedRetroRun(c supervise.Claim, caller claim.Token, retro *record.RunRetr
 		return uint64(run)
 	}
 	if retro != nil && retro.Open() && retro.Entry > 0 && retro.Agent == caller &&
-		c.ServingRun() == retro.Generation && c.ServingEntry(record.TodaysRole(phase.Retro)) == retro.Entry {
+		c.ServingRun() == retro.Generation && c.ServingEntry(record.PlaceRole(record.PlaceRetro, record.PlanStep{})) == retro.Entry {
 		return retro.Generation
 	}
 	return 0

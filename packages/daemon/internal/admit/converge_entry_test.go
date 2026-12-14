@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -167,7 +168,7 @@ func seedConvergeRows(t *testing.T, pool *pgxpool.Pool, rows []convergeRow) ([]c
 		if !row.unslotted {
 			slots++
 		}
-		cases = append(cases, convergeCase{key: row.key, role: record.TodaysRole(row.stands), started: row.started, why: row.why})
+		cases = append(cases, convergeCase{key: row.key, role: recordtest.LineRole(row.stands), started: row.started, why: row.why})
 	}
 	for _, row := range rows {
 		if row.started != (row.flip == nil) {
@@ -201,7 +202,7 @@ func seedConvergeRow(t *testing.T, pool *pgxpool.Pool, row convergeRow) {
 	if !row.unslotted {
 		takeSlot(t, pool, row.key)
 	}
-	role := record.TodaysRole(row.stands)
+	role := recordtest.LineRole(row.stands)
 	if role == "" {
 		t.Fatalf("the phase %s of %s names no role, and every row of this table stands in a phase one works", row.stands, row.key)
 	}

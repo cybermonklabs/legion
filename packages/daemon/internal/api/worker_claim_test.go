@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -23,7 +24,7 @@ import (
 // its agent as a plan's write names it (record.NameAgents), the task running at the step place,
 // and starts the run of that step under token as the daemon's start writes it (workflow's
 // startStep), raising entry (0 for none): so the record names token the claim of the open run of
-// the role the plan names at place (record.Run.Role, which record.RunOfRole selects by).
+// the role the plan names at place (record.Run.Role).
 func runsStep(t *testing.T, h *harness, issue, task string, line []claim.Role, place int, token claim.Token, entry int64) {
 	t.Helper()
 	roles := plan.BuiltinRoles()
@@ -220,7 +221,7 @@ func movesTheTesterStep(t *testing.T, h *harness) claim.Token {
 		if err != nil {
 			return err
 		}
-		run, found := record.RunOfRole(runs, "LEGION-209", claim.RoleTester)
+		run, found := recordtest.RunOfRole(runs, "LEGION-209", claim.RoleTester)
 		if !found {
 			return errors.New("the tester has no open run to move")
 		}

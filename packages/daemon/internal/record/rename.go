@@ -14,7 +14,7 @@ import (
 // each configured rename's new name (`repository_renames`' `to`) over its old one (`from`) on every
 // stored column that holds a repository name, once GitHub shows the repository's transfer, at its
 // boot and at the end of an issue's pod (internal/daemon's renamePass).
-// PutIssue never moves a
+// PutStanding never moves a
 // recorded issue's repository, and the one writer that moves an issue onto another repository,
 // CorrectIssueRepository, records a correction: the repository the issue left and its moment,
 // which its next task names. A rename is no such move, since a pair's two names are one

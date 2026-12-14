@@ -728,7 +728,7 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	var entry record.StepEntry
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		entry, err = records.OpenStep(ctx, tx, "LEGION-208")
+		entry, err = openStepNow(ctx, tx, records, "LEGION-208")
 		return err
 	}); err != nil {
 		t.Fatalf("read the open step of LEGION-208: %v", err)

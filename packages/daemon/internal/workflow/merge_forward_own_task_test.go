@@ -262,7 +262,7 @@ func TestAConflictOfATaskThatDoesNotMergeIsAskedForItsOwnPullRequest(t *testing.
 // The fault it catches is the worker selected for the issue's role instead of the task's. The
 // first control is holdOf calling RoleWorker over the same runs instead of
 // mergeForwardAskedWorker(s, worker, runs): a's tester claim receives b's hold instead of test-c.
-// The second is claimWorksOn calling issueRoleWorker instead of e.taskWorkerOf:
+// The second is claimWorksOn reading the role's worker over the issue's open runs instead of e.taskWorkerOf:
 // test-c's failure is then not recognized as b's worker's, so b is not held.
 func TestTheHoldOfATaskThatDoesNotMergeReachesTheAgentOfItsOwnStep(t *testing.T) {
 	t.Parallel()

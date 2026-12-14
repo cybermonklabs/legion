@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -110,7 +111,7 @@ func newClosedInRetroClaim(t *testing.T, h *harness, served, kept int64) (liveCl
 	if got := seedRetroAfterClose(t, h, "LEGION-208", implementer.token, kept); got != run {
 		t.Fatalf("the retro after the close is of run %d, want run %d, the run of the retro phase's task", got, run)
 	}
-	role := record.TodaysRole(phase.Retro)
+	role := recordtest.LineRole(phase.Retro)
 	if c := machine.Claim(); c.ServingRetro() != 0 || c.ServingRun() != run || c.ServingEntry(role) != served {
 		t.Fatalf("the claim serves the retro after a close of run %d, run %d and entry %d of the %s; want none, run %d and entry %d",
 			c.ServingRetro(), c.ServingRun(), c.ServingEntry(role), role, run, served)

@@ -165,5 +165,5 @@ func taskWorks(w Walk, role claim.Role) bool {
 	if slices.ContainsFunc(w.Steps, func(step record.PlanStep) bool { return record.PlaceRole(record.PlaceStep, step) == role }) {
 		return true
 	}
-	return w.Merges && (role == record.TodaysRole(phase.Retro) || role == record.PlaceRole(record.PlaceMerge, record.PlanStep{}))
+	return w.Merges && (role == record.PlaceRole(record.PlaceRetro, record.PlanStep{}) || role == record.PlaceRole(record.PlaceMerge, record.PlanStep{}))
 }

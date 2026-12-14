@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // keptAdmittedAt is when every slot the fixtures below seed was granted: an hour before the clock
@@ -338,7 +339,7 @@ func TestASendBackFromRetroOrMergingKeepsItsSlot(t *testing.T) {
 			standsIn(t, pool, approved, from, "the approved task reached the phase it will be sent back from")
 			tick(t, pool, admission, "pass-before-send-back")
 			assertSlots(t, pool, kept)
-			onItsSlot(t, pool, approved, record.TodaysRole(from), "the start before the send-back uses the kept slot")
+			onItsSlot(t, pool, approved, recordtest.LineRole(from), "the start before the send-back uses the kept slot")
 			heldWithNoSlot(t, pool, competitor)
 			runStart(t, pool, approved)
 
@@ -367,7 +368,7 @@ func completeKeptRetro(t *testing.T, pool *pgxpool.Pool, admission *Admission, k
 // sendBackKeptWork applies the current worker's move to implementing with no admission pass.
 func sendBackKeptWork(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string, from phase.Phase) {
 	t.Helper()
-	role := record.TodaysRole(from)
+	role := recordtest.LineRole(from)
 	entry := roleEntry(t, pool, key, role)
 	accepted(t, pool, "sent-back-"+key, intake.BackwardMove{Issue: key, Requester: role,
 		To: phase.Implementing, Reason: "the change needs another implementation pass", PhaseEntry: entry}, admission.engine)

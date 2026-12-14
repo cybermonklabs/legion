@@ -94,8 +94,14 @@ func TestAReadyReviewersResumeNamesTheRoundOfItsOwnTask(t *testing.T) {
 	t.Parallel()
 	token := agentClaim(t, roundKey, "reviewer")
 	reviewer := func(task string, entry int64, head string) record.PhaseRow {
-		return record.PhaseRow{Issue: roundKey, Role: claim.RoleReviewer, StepTask: task, StepPlace: 3, Entry: entry,
-			EntryTask: "Review " + task + ".", ReviewedHead: head}
+		n := 1
+		if task == "b" {
+			n = 2
+		}
+		worker := agentClaim(t, roundKey, roundSteps(task, n)[2].Agent)
+		return record.PhaseRow{Issue: roundKey, Role: claim.RoleReviewer, Claim: worker, StepTask: task, StepPlace: 3, Entry: entry,
+			EntryTask: "Review " + task + ".", ReviewedHead: head,
+			Reviews: map[claim.Token]record.ReviewRead{worker: {Head: head, Entry: entry}}}
 	}
 	rows := []record.PhaseRow{reviewer("a", 1, "head-a"), reviewer("b", 2, "head-b")}
 	level := record.RoleRun{Claim: &record.RoleClaim{State: supervise.StateReady, GivenEntry: 1}}

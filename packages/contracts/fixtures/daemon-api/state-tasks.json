@@ -119,6 +119,7 @@
         "since": "2126-11-22T08:00:00Z"
       },
       "phaseEntry": 1,
+      "phaseEntryRole": "implementer",
       "treeMovedAt": "2126-11-22T09:00:00Z",
       "quietHours": 0,
       "tasks": [
@@ -137,6 +138,7 @@
           "position": 1,
           "role": "implementer",
           "agent": "implementer",
+          "claim": "legion-legion-legion-208-implementer",
           "stoppedReason": "its owner stopped it",
           "pullRequest": {
             "repo": "acme/widgets",
@@ -159,6 +161,7 @@
           "position": 2,
           "role": "reviewer",
           "agent": "reviewer",
+          "claim": "legion-legion-legion-208-reviewer",
           "pullRequest": {
             "repo": "acme/widgets",
             "number": 1251,
@@ -191,6 +194,7 @@
           "position": 1,
           "role": "implementer",
           "agent": "k",
+          "claim": "legion-legion-legion-208-k",
           "wait": "agent",
           "waitsFor": {
             "agent": "k",
@@ -212,6 +216,7 @@
           "position": 1,
           "role": "implementer",
           "agent": "k",
+          "claim": "legion-legion-legion-208-k",
           "counts": {
             "pass": 0,
             "rounds": 0
@@ -227,6 +232,7 @@
           "position": 1,
           "role": "implementer",
           "agent": "implementer-2",
+          "claim": "legion-legion-legion-208-implementer-2",
           "holdReason": "escalated",
           "counts": {
             "pass": 0,
@@ -269,6 +275,7 @@
         "state": "waiting",
         "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, in Dispatch's delivery rank."
       },
+      "phaseEntryRole": "architect",
       "treeMovedAt": "2126-11-22T09:00:00Z",
       "quietHours": 0,
       "tasks": [

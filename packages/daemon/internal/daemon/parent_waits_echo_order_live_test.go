@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -162,7 +163,7 @@ func TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive(t *te
 				t.Fatalf("invalid closed own-tree fixture before boot: %+v", child)
 			}
 			child.DispatchStatus, child.HandedOver = "todo", true
-			return r.records.PutIssue(context.Background(), tx, *child)
+			return recordtest.WriteIssue(context.Background(), tx, r.records, *child)
 		})
 		r.board.place(r.child, "todo", r.key, true)
 		r.board.listing()
