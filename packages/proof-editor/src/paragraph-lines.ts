@@ -16,7 +16,10 @@
  * at any indentation. Finally, the depth-zero `lineReason` check reads from the line's start,
  * without stripping container prefixes, past its leading whitespace (`trimStart`, including a
  * no-break space). A quote marker therefore keeps that line from matching an opener.
- * The first line has no continuation check: a valid opening there is the typed block itself.
+ * The first line has no continuation check: a valid opening there is the typed block itself. An
+ * opening the directive tokenizer tried there and could not open, its attributes or the text
+ * after them malformed, is refused as a malformed directive (`MALFORMED_OPENING`), as Go's block
+ * parser refused it; the caller names those openings by where the tokenizer tried them.
  *
  * The continuation and depth-zero checks omit trailing spaces and tabs on the paragraph's last
  * line (`paragraphLineEnd`). Earlier lines keep them. The first check reads to the LF instead.
@@ -264,6 +267,11 @@ const TYPED_OPENING_THEN_BLANKS = new RegExp(`^(${TYPED_OPENING.source.slice(1, 
  *  may be longer than three colons, as it is for a typed block that holds typed blocks. */
 export const TYPED_BLOCK_OPENING = /^:{3,}[A-Za-z0-9_-]+\{[^\n\r]*\}[ \t]*$/;
 
+/** The document service's refusal of a typed block's opening it cannot read: a malformed
+ *  directive (pmdoc's `unsupportedDirectiveReason`). */
+export const MALFORMED_OPENING =
+  "typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported";
+
 /** Go's paragraph reading of a later line: the refusal of a typed block's opening written from
  *  `from` to `end` in `text`, the line past its containers' prefixes and its indentation, up to
  *  its end in the paragraph, judged and quoted without the spaces and tabs that end it. Go keeps
@@ -301,8 +309,8 @@ function blockParserReason(
  *  four columns in, or it would be indented code, so that parser always reads it. Then the browser
  *  reading (`browserLineReason`, `lineReason` at no typed block, since the browser's parser reads a
  *  typed block's opening as text at any nesting) reads the line past the whitespace it opens with,
- *  to its end in the paragraph. The paragraph's typed opening is not read: on a first line, such an
- *  opening is the typed block itself. */
+ *  to its end in the paragraph. The paragraph's typed opening is not read: a first line of its
+ *  shape the tokenizer tried and could not open is the reader's (`paragraphLineReader`). */
 function firstLineReason(
   text: string,
   offset: number,
@@ -382,14 +390,17 @@ interface LineRefusal {
  *  whitespace it opens with, inside a count of typed blocks, or undefined where the line is text
  *  (block-schema's `unsupportedDirectiveReason`). The block parser's reading asks it at the
  *  paragraph's count of typed blocks, and the browser's at none, since the browser's parser reads
- *  a typed block's opening as text at any nesting. The reader builds the container a node opens
- *  the first time it judges a later line of a paragraph under that node, and keeps it for every
- *  later paragraph under it, so it serves the paragraphs of the one tree remark parsed from
- *  `source`. */
+ *  a typed block's opening as text at any nesting. A paragraph whose start is in `unopened`, where
+ *  the directive tokenizer tried a typed block's opening and its attributes, or the text after
+ *  them, kept it from opening, has its first line refused as a malformed directive, as Go's block
+ *  parser refused it. The reader builds the container a node opens the first time it judges a
+ *  later line of a paragraph under that node, and keeps it for every later paragraph under it, so
+ *  it serves the paragraphs of the one tree remark parsed from `source`. */
 function paragraphLineReader(
   source: LineFeedText,
   lineReason: (line: string, directives: number) => string | undefined,
-  counts: (reason: string) => boolean
+  counts: (reason: string) => boolean,
+  unopened: ReadonlySet<number>
 ): (paragraph: ParagraphLines) => LineRefusal | undefined {
   const { text } = source;
   const built = new Map<MarkdownNode, Container | null>();
@@ -423,7 +434,9 @@ function paragraphLineReader(
         );
         reason = laterLine(offset);
       } else if (!opensWithCheckbox) {
-        reason = firstLineReason(text, offset, paragraphEnd, lineReason, directives);
+        reason =
+          firstLineReason(text, offset, paragraphEnd, lineReason, directives) ??
+          (unopened.has(paragraph.start) ? MALFORMED_OPENING : undefined);
       }
       if (reason !== undefined && counts(reason)) return { offset, reason };
       const nextLine = paragraphText.indexOf("\n", lineOffset);
@@ -439,7 +452,8 @@ function paragraphLineReader(
  * each paragraph line of `tree` as text or refuses it for a reason `counts` does not take. Left
  * out, `counts` takes every reason, so the first refused line is named. `tree` is the tree remark
  * parsed from `markdown`, and `lineReason` is the refusal of a line's text that
- * `paragraphLineReader` takes.
+ * `paragraphLineReader` takes, as are `unopened`, the tree offsets of the typed openings the
+ * directive tokenizer tried and could not open (`unopenedOpenings` of ./directive-container.ts).
  *
  * It builds the LF view of `markdown` and the reader of its paragraphs once, and asks that reader
  * once of each paragraph of `tree`, with the paragraph's start and end offsets, the nodes around it
@@ -453,10 +467,11 @@ export function firstRefusedParagraphLine(
   tree: MarkdownNode,
   markdown: string,
   lineReason: (line: string, directives: number) => string | undefined,
-  counts: (reason: string) => boolean = () => true
+  counts: (reason: string) => boolean = () => true,
+  unopened: ReadonlySet<number> = new Set()
 ): string | undefined {
   const source = lineFeedText(markdown);
-  const refusalOf = paragraphLineReader(source, lineReason, counts);
+  const refusalOf = paragraphLineReader(source, lineReason, counts, unopened);
   const ancestors: MarkdownNode[] = [];
   const visit = (
     node: MarkdownNode,
