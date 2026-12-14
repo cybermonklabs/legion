@@ -128,7 +128,7 @@ func (f *eventsFixture) writeAccessProducers(t *testing.T, tour *routeTour) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer tx.Rollback(t.Context())
+			defer func() { _ = tx.Rollback(t.Context()) }()
 			if group {
 				_, _, err = access.PutGroup(t.Context(), tx, f.broker, "r3-event-writers", "alice", nil, eventsPerson)
 			} else {
