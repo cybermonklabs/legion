@@ -1,0 +1,29 @@
+kind: Changed
+body: |-
+  The block index compares changed blocks by how they read in place in the two versions.
+  Equal readings keep their changed version, including identical siblings when their candidate
+  count matches the stored rows and every candidate reads alike. Earlier candidates are grouped
+  once by parent and text sum, rather than scanned for every block.
+  Unknown or ambiguous readings use the byte rule. A block whose changed version another renderer
+  stored can still be checked by KeepRespelled when its in-place reading is unknown.
+  An owed pass indexes another build's stored bytes when they read as this build's rendering.
+  A write that leaves its version to the block-index reconciliation, because the version has more
+  blocks than a write indexes itself, because the index does not hold the version before it, or
+  because an upload changed nothing in the live document, records the version's block listing
+  (`document_version_listings`) with the ids the live document holds, and the reconciliation then
+  indexes each owed version in order, one per transaction. A version with no listing, which only an
+  earlier build writes, carries forward only the rows whose blocks read the same in their places
+  there, so every other block takes a new version even where a later version restores its bytes.
+  The `dispatch: block index` log line counts the same, different, unknown and ambiguous readings.
+  The Markdown parser finds each code span's closing backticks through one index of a block's
+  backtick runs, so a paragraph of many unmatched runs parses in linear time. The serializer's
+  respelling search reads back writings whose backtick runs are given short lengths that keep how
+  the parser pairs them, then writes the spelling it keeps once at its true lengths, so a run of
+  many code spans before a long backtick run no longer writes each fence that long in every
+  writing it tries, and it counts how far each mark reaches once per writing rather than at
+  every text. `POST /api/v2/markdown-writes` stops writing once the Markdown passes the 1 MiB
+  document bound rather than at an 11 MiB construction ceiling, and writes every tree whose
+  Markdown fits as `pmdoc.Render` does.
+time: 2026-12-13T04:00:00Z
+custom:
+  Issue: pr9376

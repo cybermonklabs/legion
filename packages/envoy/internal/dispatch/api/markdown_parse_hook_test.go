@@ -15,22 +15,25 @@ var markdownParseHookPaths = []string{"/api/v1/markdown/_test/parse", "/api/v2/_
 // The parse hook answers the tree the server's parse makes of a text before an upload takes
 // anything off it: an anchor span reads as the comment mark it is, which an upload strips. The text
 // is read with line feeds alone, as an upload reads it, so an ask block written with CRLF line
-// endings, which an upload takes, is an ask block here too, and the CRLF inside its question reads
-// as a space with no carriage return left in the text. A text the parse refuses is refused as an
-// upload of it is, in status and code.
+// endings, which an upload takes, is an ask block here too, whether its question is one line or
+// two, and the CRLF inside a question reads as a space with no carriage return left in the text. A
+// text the parse refuses is refused as an upload of it is, in status and code.
 func TestTheParseHookAnswersTheParseBeforeTheUploadStripsIt(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithTestHooks(t)
 	const anchored = "before <span data-proof=\"comment\" data-id=\"c1\" data-by=\"user:alice\">marked</span> after\n"
 	const crlfAsk = ":::ask{urgency=\"med\"}\r\nWhich\r\ntransport?\r\n\r\n- REST: own\r\n- gRPC: streaming\r\n:::\r\n"
+	const crlfOneLineAsk = ":::ask{urgency=\"med\"}\r\nWhich transport?\r\n\r\n- REST: own\r\n- gRPC: streaming\r\n:::\r\n"
 	const refused = "<div>\nblock HTML\n</div>\n"
 	upload := dispatchRequest(t, handler, http.MethodPost, "/api/v1/markdown/round-trip", map[string]any{"markdown": refused}, "alice")
 	uploadRefusal := decodeBody[apiErrorBody](t, upload)
 	if upload.Code != http.StatusBadRequest || uploadRefusal.Code != "INVALID_MARKDOWN" {
 		t.Fatalf("the upload's round trip of block HTML = %d %+v, want 400 INVALID_MARKDOWN", upload.Code, uploadRefusal)
 	}
-	if taken := dispatchRequest(t, handler, http.MethodPost, "/api/v1/markdown/round-trip", map[string]any{"markdown": crlfAsk}, "alice"); taken.Code != http.StatusOK {
-		t.Fatalf("the upload's round trip of a CRLF ask block = %d %s, want 200", taken.Code, taken.Body.String())
+	for _, markdown := range []string{crlfAsk, crlfOneLineAsk} {
+		if taken := dispatchRequest(t, handler, http.MethodPost, "/api/v1/markdown/round-trip", map[string]any{"markdown": markdown}, "alice"); taken.Code != http.StatusOK {
+			t.Fatalf("the upload's round trip of the CRLF ask block %q = %d %s, want 200", markdown, taken.Code, taken.Body.String())
+		}
 	}
 	parse := func(t *testing.T, path, markdown string) *pmdoc.Node {
 		t.Helper()
@@ -57,6 +60,9 @@ func TestTheParseHookAnswersTheParseBeforeTheUploadStripsIt(t *testing.T) {
 				t.Errorf("the hook read the CRLF ask block as %+v, want one ask block", ask.Children)
 			} else if blocks := ask.Children[0].Children; len(blocks) == 0 || len(blocks[0].Children) != 1 || blocks[0].Children[0].Text != "Which transport?" {
 				t.Errorf("the hook read the CRLF ask block's blocks as %+v, want a question of the text \"Which transport?\"", blocks)
+			}
+			if ask := parse(t, path, crlfOneLineAsk); len(ask.Children) != 1 || ask.Children[0].Type != "ask" {
+				t.Errorf("the hook read the CRLF ask block of a one-line question as %+v, want one ask block", ask.Children)
 			}
 
 			refusal := dispatchRequest(t, handler, http.MethodPost, path, map[string]any{"markdown": refused}, "alice")

@@ -79,6 +79,7 @@ go_library(
         "typed_block_contents.go",
         "update.go",
         "valid_document.go",
+        "version_read.go",
         "version_source.go",
         "walk.go",
         "work.go",
@@ -185,6 +186,7 @@ go_test(
         "mentions_syntax_test.go",
         "multiblock_test.go",
         "nesting_test.go",
+        "node_json_test.go",
         "node_test.go",
         "node_token_test.go",
         "nonfinite_json_test.go",
@@ -208,6 +210,7 @@ go_test(
         "readback_test.go",
         "reanchor_test.go",
         "refusals_test.go",
+        "render_built_tree_cost_test.go",
         "render_built_tree_test.go",
         "render_lone_cr_test.go",
         "render_nul_test.go",
@@ -243,6 +246,7 @@ go_test(
         "valid_methods_bench_test.go",
         "valid_methods_equivalence_test.go",
         "valid_methods_test.go",
+        "version_read_test.go",
         "version_source_test.go",
         "waiting_type_choices_test.go",
         "waiting_type_install_test.go",
@@ -397,6 +401,13 @@ exports_files(
     visibility = [
         "//packages/envoy-client:__pkg__",
     ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    ["testdata/engine-spelled-versions.json"],
+    visibility = ["//packages/envoy/internal/dispatch/refs/refstest:__pkg__"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

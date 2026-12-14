@@ -309,9 +309,12 @@ type VersionBlocks struct {
 	// PublicationSeq is set only by a late index: its own publication event, rather than the
 	// indexed version's cause, supplies the position of a previously unlisted mention.
 	PublicationSeq *int64
-	// Syntax is the syntax tree the caller already read of Markdown, where it has one; the plan
-	// reads what it needs itself where it is nil or of other bytes (SourceSyntax).
-	Syntax *SourceSyntax
+	// A write already read its rendering back; only these exact bytes share that read.
+	Read *pmdoc.VersionRead
+	// Carried is where the index's rows stand at version Number-1 where the index does not hold
+	// that version and the block-index reconciliation carried them through it (CarryRows): the
+	// version is compared with those places, and a row Carried does not name takes this version.
+	Carried *CarriedRows
 }
 
 // BlockIndexing is one version's block index, planned against what the index holds
@@ -346,8 +349,7 @@ type BlockIndexing struct {
 	texts                                        []*string
 	since, textVersions                          []int32
 	sinceAt                                      []time.Time
-	// readings counts how the plan answered the blocks it compared in place (ReadingCounts).
-	readings ReadingCounts
+	readings                                     ReadingCounts
 	// candidates are the blocks among ids whose changed version another renderer version stored
 	// or none stamped and that aloneCandidates keeps, which KeepRespelled reads and decides;
 	// respelledIDs, respelledSums and respelledExcerpts are those it keeps the changed version of,
@@ -535,7 +537,11 @@ func PlanBlocks(ctx context.Context, q store.Queryer, index BlockIndex, rule int
 	indexing.won, indexing.namesSurvivingRows = true, index.stand.owed || stale
 	writer := version.Record.Writer
 	nodes, fits := indexing.indexedNodes(version.Blocks)
-	texts, err := indexing.planBlockTexts(ctx, q, index, version.Markdown, version.Syntax, version.Origins, nodes, fits, now)
+	readings, err := indexing.planReadings(ctx, q, index, version.Markdown, version.Read, version.Carried, nodes, fits)
+	if err != nil {
+		return BlockIndexing{}, err
+	}
+	texts, err := indexing.planBlockTexts(index, version.Markdown, version.Origins, nodes, fits, now, readings)
 	if err != nil {
 		return BlockIndexing{}, err
 	}
@@ -563,7 +569,7 @@ func PlanBlocks(ctx context.Context, q store.Queryer, index BlockIndex, rule int
 		indexing.stated.Tuples = append(indexing.stated.Tuples, graphstore.UncausedTuple{Tuple: tuple})
 	}
 	indexing.stated.Tuples = append(indexing.stated.Tuples, beside.Tuples...)
-	indexing.held = BlockIndex{blocks: texts.held, respellable: texts.respellable, links: heldLinks, stand: index.stand.indexedAt(version.Number, rule), placed: placed, source: texts.source}
+	indexing.held = BlockIndex{blocks: texts.held, respellable: texts.respellable, links: heldLinks, stand: index.stand.indexedAt(version.Number, rule), placed: placed, source: readings.source}
 	return indexing, nil
 }
 
@@ -592,7 +598,10 @@ func (b *BlockIndexing) indexedNodes(blocks []model.ArtifactBlock) ([]model.Arti
 // version changed, with their types, sums, excerpts (BlockExcerpt, around the dashboard URLs of
 // origins) and texts, and the blocks it deleted, and answers what the later steps read of them
 // (blockTexts). now is the transaction's now(), the time a row the pass inserts is dated by.
-func (b *BlockIndexing) planBlockTexts(ctx context.Context, q store.Queryer, index BlockIndex, markdown string, current *SourceSyntax, origins text.Origins, nodes []model.ArtifactBlock, fits []bool, now time.Time) (blockTexts, error) {
+//
+// Equal readings keep the changed version even when their bytes differ. An unknown reading can
+// still be a KeepRespelled candidate when another renderer stored its changed version.
+func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origins text.Origins, nodes []model.ArtifactBlock, fits []bool, now time.Time, planned plannedReadings) (blockTexts, error) {
 	stored, refKey := maps.Clone(index.blocks), b.refKey
 	b.firstIndexing = len(stored) == 0
 	// The blocks whose text this version changed (new, changed or restored), and those it
@@ -600,43 +609,12 @@ func (b *BlockIndexing) planBlockTexts(ctx context.Context, q store.Queryer, ind
 	// document in this transaction plans against (Held): a row the pass writes names its node
 	// wherever its address fits, since the parents' projection names it on every placed row.
 	// A block the index holds whose changed version another renderer version stored, or none
-	// stamped, may hold its tree in that renderer's spelling, and is a candidate for
-	// KeepRespelled; every other block whose text moved takes this version, which this build
-	// renders, so the index holds it as respellable no longer.
+	// stamped, may hold its tree in that renderer's spelling, and where its reading cannot be had
+	// is a candidate for KeepRespelled; every other block whose text moved takes this version, or
+	// keeps its own where it reads the same, so the index holds it as respellable no longer.
 	held := make(map[string]storedBlock, len(nodes))
 	respellable := maps.Clone(index.respellable)
-	parents := blockParents(nodes)
-	sums := make([]blockSumHex, len(nodes))
-	changedContexts := make([]bool, len(nodes))
-	var moved []movedBlock
-	for at, block := range nodes {
-		body := markdown[block.From:block.To]
-		blockTextSum(&sums[at], body)
-		previous, held := stored[block.ID]
-		parent := ""
-		if above := parents[at]; above >= 0 {
-			parent = nodes[above].ID
-			ancestor, known := stored[parent]
-			changedContexts[at] = changedContexts[above] || !known || ancestor.sum != string(sums[above][:])
-		}
-		changedContexts[at] = changedContexts[at] || !held || previous.parent != parent
-		if held && fits[at] && previous.node != "" &&
-			(previous.sum != string(sums[at][:]) || changedContexts[at] && strings.Contains(body, "\n")) {
-			moved = append(moved, movedBlock{position: at, previous: previous})
-		}
-	}
-	source := newIndexedSource(b.version, markdown, current)
-	var readings []blockReading
-	if len(moved) > 0 {
-		answers, err := b.movedReadings(ctx, q, index, source, nodes, parents, moved)
-		if err != nil {
-			return blockTexts{}, err
-		}
-		readings = make([]blockReading, len(nodes))
-		for at, block := range moved {
-			readings[block.position] = answers[at]
-		}
-	}
+	sums, containers, readings := planned.sums, planned.containers, planned.readings
 	// The blocks of this version whose row names no node, each with the time that row was
 	// written: a pre-store row, which the node step (planBlockNodes) gives its node and its
 	// membership.
@@ -645,27 +623,17 @@ func (b *BlockIndexing) planBlockTexts(ctx context.Context, q store.Queryer, ind
 	// the pass inserts its row: such a block joins the document here and states its membership
 	// of it, dated as the insert dates the row, by its column's default, now.
 	var written []writtenBlock
-	// A block whose text no version moved needs no string of its sum: the comparison against
-	// the sum the index holds reads the hex out of one buffer this loop keeps, and only a
-	// block this version writes a row for takes a string of its own.
 	for position, block := range nodes {
 		body := markdown[block.From:block.To]
-		parent := ""
-		if above := parents[position]; above >= 0 {
-			parent = nodes[above].ID
-		}
 		sum := &sums[position]
 		previous, kept := stored[block.ID]
 		delete(stored, block.ID)
 		if kept && previous.node == "" {
 			nodeless = append(nodeless, nodelessBlock{id: block.ID, typ: block.Type, joined: previous.joined, fits: fits[position]})
 		}
-		reading := readingUnknown
-		if readings != nil {
-			reading = readings[position]
-		}
+		reading := readings[position]
 		if kept && previous.sum == string(sum[:]) && reading != readingDifferent {
-			held[block.ID] = storedBlock{sum: previous.sum, joined: previous.joined, node: namedNode(refKey, block.ID, fits[position]), parent: parent}
+			held[block.ID] = storedBlock{sum: previous.sum, joined: previous.joined, node: namedNode(refKey, block.ID, fits[position]), parent: containers[position]}
 			continue
 		}
 		hexSum := string(sum[:])
@@ -673,7 +641,7 @@ func (b *BlockIndexing) planBlockTexts(ctx context.Context, q store.Queryer, ind
 		if kept {
 			joined = previous.joined
 		}
-		held[block.ID] = storedBlock{sum: hexSum, joined: joined, node: namedNode(refKey, block.ID, fits[position]), parent: parent}
+		held[block.ID] = storedBlock{sum: hexSum, joined: joined, node: namedNode(refKey, block.ID, fits[position]), parent: containers[position]}
 		excerpt, err := BlockExcerpt(body, origins)
 		if err != nil {
 			return blockTexts{}, err
@@ -704,20 +672,17 @@ func (b *BlockIndexing) planBlockTexts(ctx context.Context, q store.Queryer, ind
 	for _, id := range b.ids {
 		changed[id] = struct{}{}
 	}
-	return blockTexts{held: held, respellable: respellable, nodeless: nodeless, written: written, changed: changed, source: source}, nil
+	return blockTexts{held: held, respellable: respellable, nodeless: nodeless, written: written, changed: changed}, nil
 }
 
 // KeepUnchangedVersion gives node, a block of a document whose block index is owed as
 // OwedBlockNode built it, whose Text the caller set to its whole text at the owed version, the
 // last change the block-index reconciliation records for it when it indexes that version, by
-// the rule planBlockTexts keeps a row's changed version by: where the index holds a row of the
-// block (document_blocks) whose text_sha256 is that text's sha256 (BlockTextSum), the block answers
-// the row's changed version, that change's time and that version's authors, and belongs to its
-// document at that version; a block the index holds no row of, or one whose text the owed version
-// moved, keeps the owed version OwedBlockNode gave it. The reconciliation also keeps the changed
-// version of a block whose text only another renderer version's spelling moved (KeepRespelled), by
-// reading both texts' trees (pmdoc.FragmentReadsAs) and the earlier version's whole markdown; this
-// read makes neither, so such a block answers the owed version while the index is owed.
+// the byte rule: a stored row with the same text sum supplies its changed version, time and
+// authors. Otherwise the node keeps the owed version OwedBlockNode gave it. Reconciliation can
+// also keep a changed version by comparing readings in place (planReadings), or by KeepRespelled
+// when an unknown block's changed version was stored by another renderer. This read makes neither
+// comparison, so those blocks answer the owed version while the index is owed.
 // Authors that do not decode (storedActors) fail.
 func KeepUnchangedVersion(ctx context.Context, q store.Queryer, node *model.GraphNode) error {
 	var sum string
@@ -781,7 +746,6 @@ type blockTexts struct {
 	nodeless    []nodelessBlock
 	written     []writtenBlock
 	changed     map[string]struct{}
-	source      *indexedSource
 }
 
 // writtenBlock is one block whose document_blocks row the pass writes: whether its address fits

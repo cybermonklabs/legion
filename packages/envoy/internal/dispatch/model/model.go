@@ -2229,10 +2229,11 @@ type ArtifactBlock struct {
 	Type string `json:"type"`
 	From int    `json:"from"`
 	To   int    `json:"to"`
-	// ContentFrom and ContentTo are a typed block's content in the same markdown, as the parser
-	// read it: from the line after its opening line to the end of the last line before its closing
-	// fence's line, or to the block's end where no fence closes it. Only a document version's
-	// typed blocks carry them (docs.VersionBlocks); every other answer leaves both out.
+	// ContentFrom and ContentTo are a typed block's content in the same markdown, as this build's
+	// parser read its fence lines (pmdoc.TypedBlockContents): from the start of the line after its
+	// opening line to the end of the last line before its closing fence's line, or to the block's
+	// end where no fence closes it. Only a document version's typed blocks carry them
+	// (docs.VersionBlocks); every other answer leaves both out.
 	ContentFrom   *int                  `json:"content_from,omitempty"`
 	ContentTo     *int                  `json:"content_to,omitempty"`
 	Token         string                `json:"token"`
@@ -2244,8 +2245,9 @@ type ArtifactBlock struct {
 }
 
 // VersionTypedBlock is one typed block of a version's display tree, in document order. A later
-// typed block repeating an earlier typed block's id is left out, as the block index leaves it.
-// Refs holds each canonical reference of the block's block[] attributes, attributes by name.
+// typed block that repeats an earlier typed block's non-empty id is left out, as the block index
+// leaves it; a typed block whose text names no id has the empty ID and is always listed. Refs holds
+// each canonical reference of the block's own block[] attributes, attributes by name.
 type VersionTypedBlock struct {
 	ID   string            `json:"id"`
 	Type string            `json:"type"`

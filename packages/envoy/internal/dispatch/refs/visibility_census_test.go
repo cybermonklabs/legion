@@ -190,6 +190,8 @@ var readsWithoutAViewer = map[string]string{
 		"store's type nodes declare, which only a migration writes, to bind them as a parameter of its own read of the store's tuples",
 	"BlockTargets": serverWork + " - the write of a document checks the block pointers it holds against the blocks they name",
 	"BlockTextAt":  nodeDetail,
+	"CarryRows": serverWork + " - the block-index reconciliation reads the text of the version before an owed version " +
+		"that holds no listing, to carry the index's rows through it for the next version's comparison",
 	"CommentsNamingNoNode": serverWork + " - the block-index tick's write of the comments the events after its cursor name " +
 		"reads, under those comments' owner locks, which of their rows name no node",
 	"CountedChanges":       serverWork + " - a write records what its own text cites, as the addresses that text already spells",
@@ -200,6 +202,8 @@ var readsWithoutAViewer = map[string]string{
 	"DocumentsOwedWindows": serverWork,
 	"ExcerptsMoved":        serverWork + " - a write's read phase works out which of its document's excerpts the update it queues moves",
 	"HeldTargets":          serverWork + " - a write's read phase reads the edges of the source its reconciliation replaces",
+	"IndexedThrough": serverWork + " - the block-index reconciliation reads whether the index already holds a version, " +
+		"to index the versions an earlier write left owed in order",
 	"IssueAncestors": "every caller is a rule of a write - a reparent's cycle refusal, an issue event's ancestors, the near-copy " +
 		"gate's exclusion, a block pointer's ancestor rule, the scope a result's check resolves in and a status change's " +
 		"include_parent plan, which moves each ancestor that is not in work into work so that the parent status rule (R24) " +

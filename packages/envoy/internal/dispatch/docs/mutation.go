@@ -942,6 +942,11 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	// its layout, which a warm operation hands the room's commit note with it
 	// (layoutRendering), so taking it costs the note no render either.
 	var written renderedTree
+	// stored is a rendering of the markdown this write stores whose blocks carry the ids the live
+	// document holds: the live tree, rendered once already for the comparison, where the upload
+	// changes nothing, and the replacement otherwise. A version left with no rendering of its own
+	// records its block listing from it (Ledger.textRenderingOf).
+	var stored renderedTree
 	// roomRead is the tree the write read, the room's browser edits no settlement has versioned
 	// among it, nil for a repair, whose tree has no readable blocks.
 	var roomRead *pmdoc.Node
@@ -950,8 +955,9 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		valid, err := startTree(start, doc)
 		current := valid.Node()
 		var currentMarkdown string
+		var currentOffsets []pmdoc.BlockOffset
 		if err == nil {
-			currentMarkdown, err = documentMarkdownValid(valid)
+			currentMarkdown, currentOffsets, err = documentMarkdownValidWithOffsets(valid)
 		}
 		// A tree outside the Proof schema - one treeOf refuses, or one it reads that does not
 		// render - has no readable text to compare or reanchor against: this replacement repairs it.
@@ -1024,8 +1030,10 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 			return &textRefusalError{err}
 		}
 		written = renderedTree{tree: target, markdown: canonical, offsets: offsets, layout: layout}
+		stored = written
 		if !repairing && currentMarkdown == canonical {
 			unchanged = true
+			stored = renderedTree{tree: current, markdown: currentMarkdown, offsets: currentOffsets}
 			return nil
 		}
 		type reanchor struct {
@@ -1152,8 +1160,11 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	}
 	// The parse read its markdown back already, to refuse a document that reads back otherwise;
 	// the rest of the request reads the rendering through that parse rather than making a second
-	// one of it (Ledger.ReadBackOf).
-	ledgerFrom(ctx).wroteReadBack(artifactID, read)
+	// one of it (Ledger.ReadBackOf), and lists the version's blocks from stored where the write
+	// left no rendering of the version (Ledger.textRenderingOf).
+	ledger := ledgerFrom(ctx)
+	ledger.wroteReadBack(artifactID, read)
+	ledger.wroteTextRendering(artifactID, stored)
 	return canonical, nil
 }
 
@@ -1824,7 +1835,9 @@ func VersionRenderingBlocks(stored string) (string, []model.ArtifactBlock, error
 // the version otherwise. Only typed blocks are listed, because only a typed block has the same id
 // in every read of the version and in every later version that keeps it: an untyped block's id
 // is named from the version's text and its place (VersionRenderingBlocks), so it is the same in
-// each read of one version and moves with any other change of the text.
+// each read of one version and moves with any other change of the text. Each typed block carries
+// its content range in the same rendering, as this build's parser reads its fence lines
+// (pmdoc.TypedBlockContents), matched by where the block's opening fence stands.
 func VersionBlocks(stored string) (string, []model.ArtifactBlock, error) {
 	markdown, blocks, err := VersionRenderingBlocks(stored)
 	if err != nil {
@@ -1833,9 +1846,9 @@ func VersionBlocks(stored string) (string, []model.ArtifactBlock, error) {
 	typed := slices.DeleteFunc(blocks, func(block model.ArtifactBlock) bool {
 		return !pmdoc.IsTypedBlock(block.Type)
 	})
-	// Each typed block's content range comes from the parser's reading of the same rendering
-	// (pmdoc.TypedBlockContents), matched by where the block's opening line starts, so a reader
-	// of a block's text cuts no opening line or fence itself.
+	if len(typed) == 0 {
+		return markdown, typed, nil
+	}
 	contents, err := pmdoc.TypedBlockContents(markdown)
 	if err != nil {
 		return "", nil, documentSchemaError(err)

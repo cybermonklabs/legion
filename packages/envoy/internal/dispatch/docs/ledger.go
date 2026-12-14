@@ -100,6 +100,13 @@ type Ledger struct {
 	// Join and the writers' own ledgers take, so the reads its steps share are kept only while it
 	// runs; Discard calls it once.
 	releaseShared func()
+	// textRenderings holds, per document this transaction replaced whole (ReplaceText), a
+	// rendering of the markdown it stores whose blocks carry the ids the live document holds: the
+	// live tree's own where the upload changed nothing, and the replacement's otherwise. A version
+	// whose write left no rendering of its markdown (writtenRendering) records its block listing
+	// from it (IndexDocumentReferences). It stamps nothing (RenderStampOf reads writtenRendering
+	// alone), and Discard drops it with the read-backs.
+	textRenderings map[string]renderedTree
 	// owedSettlements are the documents whose settlement this transaction marked owed, which
 	// Commit arms once it has committed: each document showing a copy of an ask this transaction
 	// answered or resolved (SettleCopiesOf, SettleCopiesOfWithdrawn), and a deleted document it
@@ -1615,6 +1622,7 @@ func (l *Ledger) Discard() {
 	// wrote whole stayed resident beside the document's room
 	// (TestAnUploadsReadBackTreeGoesWhenItsRequestEnds).
 	l.readBacks = nil
+	l.textRenderings = nil
 	// The versions this transaction queued (queuedVersion) and the indexes it planned
 	// (blockIndexes, referenced, askParts, etc.) are read only until its write phase seals the
 	// ledger, when the tables hold them; each holds per-block text or whole markdown that the
@@ -1935,11 +1943,42 @@ func (l *Ledger) ReadBackOf(artifactID, markdown string) *pmdoc.Node {
 	if l == nil {
 		return nil
 	}
-	read, held := l.readBacks[artifactID]
-	if !held || read.Markdown != markdown {
+	read := l.readBacks[artifactID]
+	if read.Read.ForMarkdown(markdown) == nil {
 		return nil
 	}
 	return read.Tree
+}
+
+func (l *Ledger) versionReadOf(artifactID string) *pmdoc.VersionRead {
+	if l == nil {
+		return nil
+	}
+	return l.readBacks[artifactID].Read
+}
+
+// wroteTextRendering records rendered as the rendering of the markdown this transaction's
+// replacement of artifactID stores (textRenderings).
+func (l *Ledger) wroteTextRendering(artifactID string, rendered renderedTree) {
+	if l == nil || rendered.tree == nil {
+		return
+	}
+	if l.textRenderings == nil {
+		l.textRenderings = make(map[string]renderedTree)
+	}
+	l.textRenderings[artifactID] = rendered
+}
+
+// textRenderingOf is the rendering this transaction's replacement of artifactID recorded of the
+// markdown it stores (wroteTextRendering), only where that is markdown; none otherwise.
+func (l *Ledger) textRenderingOf(artifactID, markdown string) renderedTree {
+	if l == nil {
+		return renderedTree{}
+	}
+	if rendered := l.textRenderings[artifactID]; rendered.markdown == markdown {
+		return rendered
+	}
+	return renderedTree{}
 }
 
 // publish applies the committed transaction's live writes to their rooms and broadcasts them.

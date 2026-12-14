@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"slices"
 	"sync/atomic"
 	"testing"
 
@@ -18,6 +19,16 @@ func TestDurableTreeReadsResidencyAndConnectionsTogether(t *testing.T) {
 	artifactID := createDocument(t, database, "before")
 	service, server := newHeldAppendsService(t, database)
 	seedServiceText(t, service, artifactID, "before")
+	// The seed can leave a room resident, which would answer resident however the read orders
+	// its two looks; with none, only the browser that joins makes one.
+	if slices.Contains(service.srv.Rooms(), artifactID) {
+		if err := service.srv.CloseRoom(artifactID, true); err != nil {
+			t.Fatalf("close the seed's room: %v", err)
+		}
+	}
+	if slices.Contains(service.srv.Rooms(), artifactID) {
+		t.Fatal("the seed's room is still resident")
+	}
 	var reading, joined atomic.Bool
 	service.afterStateLookup = func(room string) {
 		if room == artifactID && reading.Load() && joined.CompareAndSwap(false, true) {

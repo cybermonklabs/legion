@@ -1,8 +1,11 @@
 package api
 
 import (
+	"compress/gzip"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 
@@ -75,12 +78,12 @@ func innermostOfQuotes(doc *pmdoc.Node) (*pmdoc.Node, int) {
 }
 
 // The route holds a client's tree to what a reader reads back and to what one document may hold.
-// A tree nesting the parser's 100 blocks is written and reads back; one nesting 101 is 400
-// INVALID_MARKDOWN. A typed block with no blockId, which the decoder takes and the serializer
-// refuses, is 400 INVALID_MARKDOWN, not a server fault. Code inside 100 quotes, each of whose
-// lines the serializer writes behind every quote's marker, is written and reads back while its
-// Markdown fits the 1 MiB a document holds, and one line more is 413 REQUEST_TOO_LARGE, with
-// pmdoc.Render, which has no bound, the measure of the Markdown.
+// A tree nesting the parser's 100 blocks, or its 32 typed blocks, is written and reads back; one
+// nesting 101 blocks or 33 typed blocks is 400 INVALID_MARKDOWN. A typed block with no blockId,
+// which the decoder takes and the serializer refuses, is 400 INVALID_MARKDOWN, not a server fault.
+// Code inside 100 quotes, each of whose lines the serializer writes behind every quote's marker,
+// is written and reads back while its Markdown fits the 1 MiB a document holds, and one line more
+// is 413 REQUEST_TOO_LARGE, with pmdoc.Render, which has no bound, the measure of the Markdown.
 func TestTheMarkdownWriteHoldsATreeToTheReadersAndTheDocumentsBounds(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -112,6 +115,15 @@ func TestTheMarkdownWriteHoldsATreeToTheReadersAndTheDocumentsBounds(t *testing.
 	refused(t, "a typed block with no blockId", map[string]any{"type": "doc", "content": []any{
 		map[string]any{"type": "requirement", "content": []any{paragraph}},
 	}}, http.StatusBadRequest, "INVALID_MARKDOWN")
+	callouts := func(depth int) map[string]any {
+		block := paragraph
+		for i := range depth {
+			block = map[string]any{"type": "callout", "attrs": map[string]any{"blockId": fmt.Sprintf("callout-%d", i)}, "content": []any{block}}
+		}
+		return map[string]any{"type": "doc", "content": []any{block}}
+	}
+	write(t, "a tree nesting 32 typed blocks", callouts(32))
+	refused(t, "a tree nesting 33 typed blocks", callouts(33), http.StatusBadRequest, "INVALID_MARKDOWN")
 
 	codeText := func(lines int) string {
 		return strings.TrimSuffix(strings.Repeat(strings.Repeat("x", 800)+"\n", lines), "\n")
@@ -144,4 +156,112 @@ func TestTheMarkdownWriteHoldsATreeToTheReadersAndTheDocumentsBounds(t *testing.
 		t.Errorf("quoted code whose Markdown fits the bound reads back as %s inside %d quotes, want its code whole inside 100", inner.Type, depth)
 	}
 	refused(t, "quoted code one line past the bound", quotedCode(under+1), http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE")
+}
+
+// N code spans before a span of B backticks: the first writing sizes every fence by the B-backtick
+// span after it, so its trial spellings are N times longer than the request, while the writing the
+// serializer keeps, which sizes each fence by its own text, fits. The route answers that writing,
+// pmdoc.Render's bytes; without the leading span of spaces the kept writing is the first one, past
+// the document's 1 MiB, and the route answers 413 REQUEST_TOO_LARGE.
+func TestTheMarkdownWriteKeepsAFittingCodeSpelling(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	code := func(text string, strong bool) map[string]any {
+		marks := []any{map[string]any{"type": "inlineCode"}}
+		if strong {
+			marks = append(marks, map[string]any{"type": "strong"})
+		}
+		return map[string]any{"type": "text", "text": text, "marks": marks}
+	}
+	spans := []any{code("  ", false)}
+	for i := range 38 {
+		spans = append(spans, code("a", i%2 == 0))
+	}
+	spans = append(spans, code(strings.Repeat("`", 200_000), false))
+	tree := map[string]any{"type": "doc", "content": []any{map[string]any{"type": "paragraph", "content": spans}}}
+	encoded, err := json.Marshal(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := pmdoc.FromJSON(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := pmdoc.Render(doc)
+	if err != nil || len(want) != 600_197 {
+		t.Fatalf("Render wrote %d bytes, %v; want 600197", len(want), err)
+	}
+	response := dispatchRequest(t, handler, http.MethodPost, "/api/v2/markdown-writes", map[string]any{"doc": tree}, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("the fitting code spelling = %d %.300s, want 200", response.Code, response.Body.String())
+	}
+	if got := decodeBody[markdownRoundTripResponse](t, response).Markdown; got != want {
+		t.Fatalf("the fitting code spelling wrote %d bytes, want Render's %d bytes", len(got), len(want))
+	}
+
+	withoutSpaces := map[string]any{"type": "doc", "content": []any{map[string]any{"type": "paragraph", "content": spans[1:]}}}
+	response = dispatchRequest(t, handler, http.MethodPost, "/api/v2/markdown-writes", map[string]any{"doc": withoutSpaces}, "alice")
+	if body := decodeBody[apiErrorBody](t, response); response.Code != http.StatusRequestEntityTooLarge || body.Code != "REQUEST_TOO_LARGE" {
+		t.Errorf("the oversized kept first writing = %d %+v, want 413 REQUEST_TOO_LARGE", response.Code, body)
+	}
+	small := map[string]any{"type": "doc", "content": []any{map[string]any{"type": "paragraph", "content": []any{code("a", false)}}}}
+	if response = dispatchRequest(t, handler, http.MethodPost, "/api/v2/markdown-writes", map[string]any{"doc": small}, "alice"); response.Code != http.StatusOK {
+		t.Errorf("a small tree after the refusal = %d %.300s, want 200", response.Code, response.Body.String())
+	}
+}
+
+// The switch's daemon writes close-wait.md by sending record.CloseWaitDocument's tree to this
+// route. testdata/close-wait-trees-a5ff59b6.jsonl.gz holds that builder's trees at #8766's head
+// a5ff59b6a1cfb27b9401fd0f2d91444bc6087168, one stored wait varied one parameter at a time from 0
+// up, doubling, while the request fits 1 MiB: checks, issues beneath and open children, pull
+// requests, defects, a check id and reason of growing backtick runs in inline code, and a defect
+// text of growing backtick runs in a code block. The route answers each with pmdoc.Render's bytes.
+func TestTheMarkdownWriteWritesEveryCloseWaitTree(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	file, err := os.Open("testdata/close-wait-trees-a5ff59b6.jsonl.gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	unzipped, err := gzip.NewReader(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := json.NewDecoder(unzipped)
+	written := 0
+	for rows.More() {
+		var row struct {
+			Family string          `json:"family"`
+			N      int             `json:"n"`
+			Tree   json.RawMessage `json:"tree"`
+		}
+		if err := rows.Decode(&row); err != nil {
+			t.Fatal(err)
+		}
+		doc, err := pmdoc.FromJSON(row.Tree)
+		if err != nil {
+			t.Fatalf("%s at %d: decode: %v", row.Family, row.N, err)
+		}
+		want, err := pmdoc.Render(doc)
+		if err != nil {
+			t.Fatalf("%s at %d: Render: %v", row.Family, row.N, err)
+		}
+		response := dispatchRequest(t, handler, http.MethodPost, "/api/v2/markdown-writes", map[string]any{"doc": row.Tree}, "alice")
+		switch {
+		case len(want) > pmdoc.MaxDocumentBytes:
+			if response.Code != http.StatusRequestEntityTooLarge {
+				t.Errorf("%s at %d: Markdown of %d bytes answered %d, want 413", row.Family, row.N, len(want), response.Code)
+			}
+		case response.Code != http.StatusOK:
+			t.Errorf("%s at %d: answered %d %.300s, want 200", row.Family, row.N, response.Code, response.Body.String())
+		case decodeBody[markdownRoundTripResponse](t, response).Markdown != want:
+			t.Errorf("%s at %d: wrote other bytes than Render's %d", row.Family, row.N, len(want))
+		default:
+			written++
+		}
+	}
+	if written == 0 {
+		t.Error("the fixture holds no close-wait tree the route wrote")
+	}
 }

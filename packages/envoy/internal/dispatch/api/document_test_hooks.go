@@ -35,13 +35,14 @@ type documentTestHooks interface {
 const liveWriteParkedWait = 10 * time.Second
 
 // requireDocumentTestHooks authenticates the caller, as every test hook does, and answers the
-// document service's test hooks.
+// document service's test hooks, or 404 TEST_HOOKS_OFF before any hook reads a record where the
+// service carries none.
 func (s *server) requireDocumentTestHooks(w http.ResponseWriter, r *http.Request) (documentTestHooks, bool) {
 	if !s.requireAuthenticated(w, r) {
 		return nil, false
 	}
 	hooks, ok := s.deps.Docs.(documentTestHooks)
-	if !ok {
+	if !ok || !hooks.TestHooksEnabled() {
 		writeDocumentTestHookError(w, r, docs.ErrTestHooksOff)
 		return nil, false
 	}
@@ -145,11 +146,6 @@ type durableTreeAnswer struct {
 func (s *server) getDurableTree(w http.ResponseWriter, r *http.Request) {
 	hooks, ok := s.requireDocumentTestHooks(w, r)
 	if !ok {
-		return
-	}
-	// Gated before the document is looked up, so a server without test hooks reads nothing.
-	if !hooks.TestHooksEnabled() {
-		writeDocumentTestHookError(w, r, docs.ErrTestHooksOff)
 		return
 	}
 	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -206,9 +207,11 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 	if err != nil {
 		s.log().Error("dispatch: block index reconciliation", "error", err)
 	}
+	readings := s.readings.take()
 	if tick.Documents > 0 || tick.Items > 0 || tick.ItemBlocks > 0 || tick.Texts > 0 ||
 		tick.Windows > 0 || tick.Retired > 0 || tick.Events > 0 || tick.Marked > 0 || tick.Comments > 0 ||
 		tick.ObjectNodes > 0 || tick.OrphansGone > 0 || tick.StaleLensesGone > 0 ||
+		readings != (refs.ReadingCounts{}) ||
 		tick.AnotherBuild != logged.AnotherBuild || tick.LiveAhead != logged.LiveAhead ||
 		tick.OwedDocuments != logged.OwedDocuments || tick.OwedItems != logged.OwedItems ||
 		tick.OwedItemBlocks != logged.OwedItemBlocks || tick.OwedTexts != logged.OwedTexts ||
@@ -224,12 +227,16 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 		// their nodes, the orphaned document nodes it stated gone and the nodes of stale lenses it
 		// stated gone, and another_build= whether a live server process
 		// of another build served, which decides nothing of which events the tick reads and makes
-		// it owe the object pass (readEventsAfterCursor).
+		// it owe the object pass (readEventsAfterCursor). same=, different=, unknown= and
+		// ambiguous= are how every block indexing of this process, in a request or in a tick,
+		// answered the blocks it compared in place since the last line (readingTally).
 		s.log().Info("dispatch: block index", "documents", tick.Documents, "items", tick.Items,
 			"item_blocks", tick.ItemBlocks, "texts", tick.Texts, "windows", tick.Windows,
 			"retired", tick.Retired, "events", tick.Events, "marked", tick.Marked,
 			"comments", tick.Comments, "object_nodes", tick.ObjectNodes, "orphans_gone", tick.OrphansGone,
 			"stale_lenses_gone", tick.StaleLensesGone,
+			"same", readings.Same, "different", readings.Different,
+			"unknown", readings.Unknown, "ambiguous", readings.Ambiguous,
 			"another_build", tick.AnotherBuild, "owed_documents", tick.OwedDocuments,
 			"owed_items", tick.OwedItems, "owed_item_blocks", tick.OwedItemBlocks,
 			"owed_texts", tick.OwedTexts, "live_ahead", tick.LiveAhead,
@@ -241,6 +248,28 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 		return blockIndexStep, tick.Cursor
 	}
 	return BlockIndexReconcileInterval, tick.Cursor
+}
+
+// readingTally sums how the block indexings of one process answered the blocks they compared in
+// place (refs.ReadingCounts), across the request goroutines and the block-index tick that index.
+type readingTally struct {
+	mu     sync.Mutex
+	counts refs.ReadingCounts
+}
+
+func (t *readingTally) add(counts refs.ReadingCounts) {
+	t.mu.Lock()
+	t.counts = t.counts.Add(counts)
+	t.mu.Unlock()
+}
+
+// take answers the sum since the last take and starts a new one.
+func (t *readingTally) take() refs.ReadingCounts {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	counts := t.counts
+	t.counts = refs.ReadingCounts{}
+	return counts
 }
 
 // owedDocument is a document owed a block index as it was listed: its latest version and the
@@ -1278,6 +1307,12 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	if document.version == 0 {
 		return false, false, nil
 	}
+	// Every version below the latest that the index does not hold is taken first, in order and
+	// each in its own transaction (indexRecordedVersions), so this pass compares the latest with the
+	// version just before it.
+	if err := s.indexRecordedVersions(ctx, document.id); err != nil {
+		return false, false, err
+	}
 	markdown, blocks, hasState, err := s.textWithBlocksAndState(ctx, document.id)
 	var unreadable error
 	switch {
@@ -1332,7 +1367,15 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	if version != document.version || !owed {
 		return false, false, nil
 	}
+	listed, recorded, err := versionListing(queued, tx, document.id, version)
+	if err != nil {
+		return false, false, err
+	}
 	switch {
+	case recorded:
+		// The write that stored the version recorded the blocks it rendered, ids included, so the
+		// version is indexed in its own bytes even while the live document is ahead of it.
+		markdown, blocks = stored, listed
 	case unreadable != nil || !hasState:
 		if unreadable != nil {
 			s.log().Warn("dispatch: block index cannot read the document; its latest version is indexed with no blocks",
@@ -1346,6 +1389,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 			"artifact", document.id, "version", version)
 		return false, false, nil
 	}
+	markdown, blocks = refs.StoredVersionBlocks(stored, markdown, blocks)
 	if settle != nil {
 		owes, err := refs.StillOwed(queued, tx, *settle)
 		if err != nil || !owes {
@@ -1354,6 +1398,9 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	}
 	published, err := s.indexStoredVersion(queued, tx, owner, document.id, version, versionAt, markdown, blocks, nil)
 	if err != nil {
+		return false, false, err
+	}
+	if err := writeExec(queued, tx, fmt.Sprintf("delete the block listings of %s through version %d", document.id, version), deleteListingsThrough, document.id, version); err != nil {
 		return false, false, err
 	}
 	if s.afterBlockIndexWrite != nil {

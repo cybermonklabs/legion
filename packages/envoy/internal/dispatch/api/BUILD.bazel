@@ -1865,6 +1865,7 @@ go_test(
         "v2_step_experiment_test.go",
         "v2_upload_precondition_test.go",
         "version_tree_blocks_test.go",
+        "version_typed_blocks_test.go",
         "visual_shot_reads_test.go",
         "waits_test.go",
         "who_waits_test.go",

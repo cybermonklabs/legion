@@ -208,7 +208,24 @@ func delimiterAndOpenerShapes() []countedShape {
 		shapes = append(shapes, renderGrowthShape(repeat, "repeat",
 			func(n int) string { return strings.Repeat(repeat, n) }, ""))
 	}
+	// A code-span reader that reads the rest of a block from each backtick run that no run of its
+	// length closes is quadratic: a paragraph of unmatched runs of every length 1 to k is about
+	// k*k/2 bytes, and such a reader reads about k times that. Its series starts at the runs of
+	// every length 1 to 64, 2,208 bytes.
+	shapes = append(shapes, parseGrowthShape("unmatched backtick runs of every length", "Parse", "byte",
+		unmatchedBacktickRuns, false))
 	return withRecordedSizes(shapes, delimiterAndOpenerSizes)
+}
+
+// unmatchedBacktickRuns is the longest paragraph of backtick runs of every length from 1, each
+// before `a `, that holds at most size bytes.
+func unmatchedBacktickRuns(size int) string {
+	var paragraph strings.Builder
+	for length := 1; paragraph.Len()+length+2 <= size; length++ {
+		paragraph.WriteString(strings.Repeat("`", length))
+		paragraph.WriteString("a ")
+	}
+	return paragraph.String()
 }
 
 // The small builder size each delimiter and opener leaf was recorded at.
@@ -230,6 +247,7 @@ var delimiterAndOpenerSizes = map[string]int{
 	"a_b*/ParseRendering":                                        1024,
 	"a~b_/ParseRendering":                                        1024,
 	"quoted typed blocks ending on a bare line/ParseForWrite":    32,
+	"unmatched backtick runs of every length/Parse":              2208,
 	"~a [~~a …a~ …](u)/Parse":                                    292,
 	"~a [~~a …a~ …](u)/ParseRendering":                           292,
 	"~a …a~~ …/Parse":                                            292,
