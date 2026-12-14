@@ -63,6 +63,9 @@ type mergeTimeFills struct {
 	messages  *delivery.CommitMessageReads
 	// generation changes after each once-per-row refresh, which may also change attribution.
 	generation uint64
+	// visibility is the reader's memo of the repositories its caller may read
+	// (comparisonReader.visibility), which refreshMerge asks before it asks GitHub.
+	visibility repositoryVisibility
 }
 
 // mergeRow is one pull request row's key in mergeTimeFills.
@@ -115,17 +118,24 @@ func mergeRowOf(repo string, number int) mergeRow {
 // (delivery.MergedPullRequestOf) under the name the refresh writes it under, since the refresh
 // answers only whether it failed. A second ask in the same read answers from fills and asks GitHub
 // nothing. A refresh that failed leaves the row as it was, and a read that failed answers no row.
+// A repository the request's caller may not read (repositoryVisibility), and one whose visibility
+// read failed, is refreshed as one the App cannot read: GitHub is asked nothing, and the row is
+// read back as it was.
 func (s *server) refreshMerge(ctx context.Context, fills *mergeTimeFills, repo string, number int) refreshedMerge {
 	key := mergeRowOf(repo, number)
 	if learned, refreshed := fills.refreshed[key]; refreshed {
 		return learned
 	}
 	var refreshErr error
-	if fills.readOnly {
-		pulls, err := s.deps.Attributor.ReadPullRequestHead(ctx, s.deps.Store.Pool, s.deps.GitHub, fills.messages, repo, number, s.resultsNow(), *fills.answers)
+	switch visible, err := fills.visibility.of(ctx, s, repo); {
+	case err != nil || !visible:
+		// GitHub would answer about the repository on this caller's behalf, and a visible row
+		// does not open its repository to the caller.
+	case fills.readOnly:
+		var pulls delivery.CommitPulls
+		pulls, refreshErr = s.deps.Attributor.ReadPullRequestHead(ctx, s.deps.Store.Pool, s.deps.GitHub, fills.messages, repo, number, s.resultsNow(), *fills.answers)
 		fills.answers.Add(pulls)
-		refreshErr = err
-	} else {
+	default:
 		refreshErr = s.deps.Attributor.RefreshPullRequestHead(ctx, s.deps.Store.Pool, s.deps.GitHub, s.deps.Events, fills.messages, repo, number, s.resultsNow())
 	}
 	if refreshErr != nil {
@@ -309,7 +319,12 @@ func (c *comparisonReader) mergeCommitOf(ctx context.Context, pull delivery.Merg
 
 // holds is whether commit's history holds merge in repo, the repository of the commit, read once
 // per read of the results. A commit holds itself, and that costs no read; every other pair is
-// delivery's (delivery.Branches.CommitHolds), which keeps GitHub's answer for good.
+// delivery's (delivery.Branches.CommitHolds), which keeps GitHub's answer for good. A repository
+// the request's caller may not read (repositoryVisibility), and one whose visibility read failed,
+// answer HoldUnknown before delivery is asked: that is CommitHolds' answer for a repository the
+// App cannot read and for a read that failed where nothing stored answers, the caller's view of
+// commit_holds holds no row of a repository it may not read, and GitHub would answer about it on
+// the caller's behalf.
 func (c *comparisonReader) holds(ctx context.Context, repo, commit, merge string) delivery.HoldAnswer {
 	if commit == merge {
 		return delivery.Holds
@@ -318,7 +333,10 @@ func (c *comparisonReader) holds(ctx context.Context, repo, commit, merge string
 	if answer, memoized := c.holdAnswers[key]; memoized {
 		return answer
 	}
-	answer := c.server.branches.CommitHolds(ctx, c.server.deps.Store.Pool, c.server.deps.GitHub, repo, commit, merge, c.server.resultsNow(), c.readOnly)
+	answer := delivery.HoldUnknown
+	if visible, err := c.visibility.of(ctx, c.server, repo); err == nil && visible {
+		answer = c.server.branches.CommitHolds(ctx, c.server.deps.Store.Pool, c.server.deps.GitHub, repo, commit, merge, c.server.resultsNow(), c.readOnly)
+	}
 	c.holdAnswers[key] = answer
 	return answer
 }

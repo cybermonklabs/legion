@@ -167,6 +167,9 @@ type comparisonReader struct {
 	holdAnswers    map[[3]string]delivery.HoldAnswer
 	readThroughs   map[[3]string]struct{}
 	commits        map[[3]string]delivery.BranchAnswer
+	// visibility is whether the request's caller may read each repository this read asks about
+	// (repositoryVisibility). fills holds the same memo, so the merge refresh asks it too.
+	visibility repositoryVisibility
 	// branchFetches holds only unapplied pure fetches, never memoized branch answers. onBranch
 	// consumes one through delivery's full serial read before adding an answer to commits.
 	branchFetches map[[3]string]*delivery.BranchComparison
@@ -364,10 +367,12 @@ func newComparisonReader(ctx context.Context, s *server, at string) *comparisonR
 		fills:        &mergeTimeFills{},
 		askedPulls:   map[[2]string]bool{},
 		spellings:    map[string]string{},
+		visibility:   repositoryVisibility{},
 		// Taken before any bases are read, so a completion it counts is in every one of them.
 		completionMark: s.commitPulls.Completions(),
 	}
 	reader.fills.readOnly, reader.fills.answers, reader.fills.messages = reader.readOnly, &reader.answers, &reader.messages
+	reader.fills.visibility = reader.visibility
 	return reader
 }
 
@@ -1046,7 +1051,9 @@ func (c *comparisonReader) resultBasisAt(ctx context.Context, issueKey string, b
 // A carried commit with an unknown merge or a failed containment read is unknown. A later
 // branch can still place it. A failed branch read or a missing final branch leaves the answer
 // unknown if none places it; branches with known absent merges are not asked about at all.
-// Stored branch and containment answers remain usable when the App cannot read the repository.
+// Stored branch and containment answers remain usable when the App cannot read a repository the
+// caller may read. One the caller may not read is answered as one the App cannot read with nothing
+// stored (onBranch, holds).
 // Unknown names repository_unreadable where the App cannot see the repository, and read_failed
 // otherwise, a read of the repository that failed for another reason among them.
 //
@@ -1526,9 +1533,8 @@ func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) (st
 	if answer, memoized := c.defaults[repo]; memoized {
 		return answer.branch, answer.read
 	}
-	visible, err := c.server.repositoryVisible(ctx, repo)
+	visible, err := c.visibility.of(ctx, c.server, repo)
 	if err != nil {
-		slog.Warn("dispatch: read repository visibility for results comparison", "repo", repo, "error", err)
 		answer := defaultBranchAnswer{read: delivery.RepositoryReadFailed}
 		c.defaults[repo] = answer
 		return answer.branch, answer.read
@@ -1563,6 +1569,35 @@ func (s *server) repositoryVisible(ctx context.Context, repo string) (bool, erro
 	return visible, err
 }
 
+// repositoryVisibility is one results read's memo of server.repositoryVisible, by repository
+// lowercased, as dispatch_repo_visible compares it, kept with a read that failed. The reader and
+// its fills hold the same one, so the read asks once per repository whichever of defaultBranchIn,
+// the walk (onBranch), the holds check (holds), the merge refresh (refreshMerge) and the read of a
+// check CI proves at a head (readCIHeads) asks first, and each answers a failed read as its own
+// read that failed.
+type repositoryVisibility map[string]visibilityAnswer
+
+// visibilityAnswer is one answer of server.repositoryVisible.
+type visibilityAnswer struct {
+	visible bool
+	err     error
+}
+
+// of is server.repositoryVisible of repo, read through the memo. A read that failed is logged
+// here, once per read of the results.
+func (v repositoryVisibility) of(ctx context.Context, s *server, repo string) (bool, error) {
+	key := strings.ToLower(repo)
+	if answer, memoized := v[key]; memoized {
+		return answer.visible, answer.err
+	}
+	visible, err := s.repositoryVisible(ctx, repo)
+	if err != nil {
+		slog.Warn("dispatch: read repository visibility for results comparison", "repo", repo, "error", err)
+	}
+	v[key] = visibilityAnswer{visible: visible, err: err}
+	return visible, err
+}
+
 // onBranch is delivery's answer about one commit of one branch, read once per read of the
 // results. The branch is named, since branchBases resolved the repository's default branch
 // before it named the bases, and the name is in the memo's key as any other branch's is: one
@@ -1582,18 +1617,33 @@ func (s *server) repositoryVisible(ctx context.Context, repo string) (bool, erro
 // This memo is where it answers a compare read's answer for the rest of its request, where a
 // writer's later read in the same request reads the row its own read wrote; after the request it
 // keeps none of it, so a writer's read after it still asks and writes the row.
+//
+// A repository the request's caller may not read (repositoryVisibility) answers BranchUnseen, as a
+// compare read the App is refused answers, and one whose visibility read failed answers
+// BranchUnknown, as a compare read that failed answers, each before delivery is asked: its
+// process caches and GitHub hold what other callers' reads learned, and its stored rows of such a
+// repository are hidden from this caller. The walk then answers it as a repository the App cannot
+// read whose default branch no read named (onNamedBranch).
 func (c *comparisonReader) onBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {
 	memo := [3]string{repo, branch, sha}
 	if answer, memoized := c.commits[memo]; memoized {
 		return answer
 	}
-	var carry *delivery.BranchCarry
-	if c.readOnly {
-		carry = &c.carried
+	var answer delivery.BranchAnswer
+	switch visible, err := c.visibility.of(ctx, c.server, repo); {
+	case err != nil:
+		answer = delivery.BranchUnknown
+	case !visible:
+		answer = delivery.BranchUnseen
+	default:
+		var carry *delivery.BranchCarry
+		if c.readOnly {
+			carry = &c.carried
+		}
+		answer = c.server.branches.ApplyCommitOnBranch(
+			ctx, c.server.deps.Store.Pool, c.server.deps.GitHub, c.answers,
+			carry, repo, branch, sha, c.server.resultsNow(), c.branchFetches[memo])
 	}
-	answer := c.server.branches.ApplyCommitOnBranch(
-		ctx, c.server.deps.Store.Pool, c.server.deps.GitHub, c.answers,
-		carry, repo, branch, sha, c.server.resultsNow(), c.branchFetches[memo])
 	delete(c.branchFetches, memo)
 	c.commits[memo] = answer
 	return answer

@@ -3009,13 +3009,17 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		const (
 			sha       = "c98c98c98c98c98c98c98c98c98c98c98c98c98c"
 			recordSHA = "c99c99c99c99c99c99c99c99c99c99c99c99c99c"
+			// mergeSHA is the commit acme/veiled#99 merged into veiled-secret as.
+			mergeSHA = "c9ec9ec9ec9ec9ec9ec9ec9ec9ec9ec9ec9ec9ec"
 		)
 		veil := w.content[rlsVeil]
-		var pullReads, stateReads, commitReads atomic.Int32
+		var pullReads, stateReads, commitReads, compareReads atomic.Int32
+		checkRuns := newCIEachHeadGitHub()
+		checkRuns.set("acme/veiled", sha, completedRun(9901, "go-checks", "success"))
 		options := resultsGitHubOptions(t, map[string]bool{
 			"acme/gadgets": true, "acme/veiled": true, "acme/unreadable": true,
 		}, map[string]bool{}, "veiled-secret",
-			func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil,
+			func(string, string) (int, string) { return http.StatusOK, "diverged" }, checkRuns.serve,
 			gitHubRoute{
 				pattern: "GET /repos/{owner}/{repo}/commits/{sha}/pulls",
 				handler: func(rw http.ResponseWriter, r *http.Request) {
@@ -3046,6 +3050,15 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 					}
 					stateReads.Add(1)
 					fmt.Fprint(rw, `{"number":98,"state":"open","merged":false,"merged_at":null}`)
+				},
+			},
+			// Every commit asked about is on every branch of acme/veiled and holds every merge, so a
+			// walk that reaches GitHub there places a result.
+			gitHubRoute{
+				pattern: "GET /repos/acme/veiled/compare/{basehead}",
+				handler: func(rw http.ResponseWriter, _ *http.Request) {
+					compareReads.Add(1)
+					fmt.Fprint(rw, `{"status":"identical"}`)
 				},
 			})
 		srv := newRLSServer(t, w.database, rlsServerConfig{app: options.app, githubAPIBase: options.githubAPIBase})
@@ -3212,6 +3225,136 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		if states, commits, pulls := stateReads.Load(), commitReads.Load(), pullReads.Load()-beforePulls; states != 1 || commits != 1 || pulls != 1 {
 			t.Errorf("alice's record read acme/veiled PR states %d times, commits %d times and commit pulls %d times, want one of each", states, commits, pulls)
 		}
+
+		// A pull request row bob reads does not open its hidden repository to his results read.
+		// OPEN-1 links #99 of acme/veiled, credited to OPEN-1 and merged into veiled-secret as
+		// mergeSHA, so bob reads the row by its issue while he does not see the repository. k2's
+		// result at recordSHA, whose commit is of acme/veiled, is walked against that branch and
+		// that merge (onBranch, holds), and #c1, a check CI proves naming acme/veiled, is read at
+		// #99's head (readCIHeads). alice, who sees VEIL, has GitHub asked both, and the stand-in
+		// places her result on the branch and passes go-checks at the head. bob has GitHub asked
+		// neither: each answers him what it answers with #99 in acme/nowhere, a repository he sees
+		// and the App is not installed on. The block of #c1 is handed to the read as the results
+		// route hands it, since this build creates no ci_repo in a document.
+		k2 := srv.as(t, rlsOwner, http.MethodPost, "/api/v2/issues/"+open.issue+"/results", resultBody("k2", "pass", recordSHA, nil))
+		if k2.Code != http.StatusCreated {
+			t.Fatalf("alice's k2 result at a commit only linked acme/veiled holds: status=%d body=%s, want 201", k2.Code, k2.Body.String())
+		}
+		walked := decodeBody[recordedResult](t, k2).Result
+		if repo := storedCommitRepo(t, w.database, walked); repo == nil || *repo != "acme/veiled" {
+			t.Fatalf("alice's k2 result stored commit_repo %v, want acme/veiled", repo)
+		}
+		testcleanup.Add(t, func() {
+			seed(t, `delete from pull_request_link_reads where repo in ('acme/veiled', 'acme/nowhere') and number = 99`)
+			seed(t, `delete from pull_request_heads where repo = 'acme/nowhere' and number = 99`)
+			seed(t, `delete from branch_commits where lower(repo) = 'acme/veiled'`)
+			seed(t, `delete from commit_holds where lower(repo) = 'acme/veiled'`)
+		})
+		// k1's result moves to OPEN-1's own repository, so no read-through of a commit of
+		// acme/veiled (learn) can leave k2's walk there unread for alice, and #98 goes, so #99 is
+		// the one head of OPEN-1 in acme/veiled whichever issue a read through #98's link credited
+		// it to: each witness below turns on its own read alone.
+		seed(t, `update check_results set commit_repo = null where id = $1::uuid`, result.ID)
+		seed(t, `delete from pull_request_heads where repo = 'acme/veiled' and number = 98`)
+		w.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/issues/"+open.issue, map[string]any{"external_links": pullLink("acme/veiled", 99)}, http.StatusOK)
+		seed(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, merge_commit_sha, merged_at)
+			values ('acme/veiled', 99, $1, 'feature/99', 'veiled-secret', 'merged', $2, $3, now())`, sha, open.issue, mergeSHA)
+		if row, veiled, nowhere := countAs(t, bobSees, `select count(*) from pull_request_heads where repo = 'acme/veiled' and number = 99`),
+			countAs(t, bobSees, `select dispatch_repo_visible('acme/veiled')::int`),
+			countAs(t, bobSees, `select dispatch_repo_visible('acme/nowhere')::int`); row != 1 || veiled != 0 || nowhere != 1 {
+			t.Fatalf("bob reads acme/veiled#99, %s's merge, %d times (want 1), and sees acme/veiled %d times (want 0) and acme/nowhere %d (want 1), so the rows prove nothing",
+				open.issue, row, veiled, nowhere)
+		}
+		k2Of := func(login string) displaymodel.CheckBlock {
+			t.Helper()
+			read := srv.asOK(t, login, http.MethodGet, "/api/v1/issues/"+open.issue+"/results", nil, http.StatusOK)
+			return checkOf(t, decodeBody[issueResults](t, read), "k2")
+		}
+		standsOf := func(check displaymodel.CheckBlock) model.ResultCommitStands {
+			t.Helper()
+			for _, held := range check.Results {
+				if held.ID == walked.ID && held.CommitStands != nil {
+					return *held.CommitStands
+				}
+			}
+			t.Fatalf("k2 answers no commit_stands for its result %s: %+v", walked.ID, check.Results)
+			return model.ResultCommitStands{}
+		}
+		ciOf := func(viewer model.Viewer, repo string) *model.CheckCI {
+			t.Helper()
+			viewed := store.WithViewer(ctx, viewer)
+			checks := []displaymodel.CheckBlock{{BlockID: "c1", NegativeControl: "A build whose server does not build.", CICheck: "go-checks", CIRepo: repo}}
+			if _, err := srv.served.deriveCIResults(viewed, newComparisonReader(viewed, srv.served, noCommitNamed), open.issue, checks); err != nil {
+				t.Fatalf("read #c1 of %s naming %s under %s's viewer: %v", open.issue, repo, viewer.Person, err)
+			}
+			if checks[0].CI == nil {
+				t.Fatalf("#c1 of %s naming %s carries no ci under %s's viewer", open.issue, repo, viewer.Person)
+			}
+			return checks[0].CI
+		}
+		// veiledReads counts every request about acme/veiled the stand-in counts.
+		veiledReads := func() int {
+			return int(compareReads.Load()+commitReads.Load()+pullReads.Load()+stateReads.Load()) + checkRuns.requests("acme/veiled", sha)
+		}
+
+		compares := compareReads.Load()
+		if stands := standsOf(k2Of(rlsOwner)); stands.Answer != model.CommitAtBasis || stands.Basis == nil ||
+			stands.Basis.Branch != "veiled-secret" || stands.Basis.Repo != "acme/veiled" {
+			t.Errorf("alice's k2 result at acme/veiled@%s stands %+v, want at veiled-secret of acme/veiled, so bob's walk proves nothing", recordSHA, stands)
+		}
+		if asked := compareReads.Load() - compares; asked == 0 {
+			t.Errorf("alice's read of %s's results asked GitHub no compare of acme/veiled, so bob's walk proves nothing", open.issue)
+		}
+		runs := checkRuns.requests("acme/veiled", sha)
+		if seen := ciOf(aliceSees, "acme/veiled"); seen.State != model.CIStatePass || seen.Commit != sha || seen.Repo != "acme/veiled" {
+			t.Errorf("alice's read of #c1 naming acme/veiled is %+v, want the pass of go-checks at acme/veiled@%s, so bob's read proves nothing", *seen, sha)
+		}
+		if asked := checkRuns.requests("acme/veiled", sha) - runs; asked == 0 {
+			t.Errorf("alice's read of #c1 asked GitHub for no check run at acme/veiled@%s, so bob's read proves nothing", sha)
+		}
+
+		asked := veiledReads()
+		hiddenWalk := k2Of(rlsMember)
+		if again := veiledReads(); again != asked {
+			t.Errorf("bob's read of %s's results asked GitHub about acme/veiled %d times, want none", open.issue, again-asked)
+		}
+		asked = veiledReads()
+		hiddenCI := ciOf(bobSees, "acme/veiled")
+		if again := veiledReads(); again != asked {
+			t.Errorf("bob's read of #c1 naming acme/veiled asked GitHub about acme/veiled %d times, want none", again-asked)
+		}
+
+		w.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/issues/"+open.issue, map[string]any{"external_links": pullLink("acme/nowhere", 99)}, http.StatusOK)
+		seed(t, `delete from pull_request_heads where repo = 'acme/veiled' and number = 99`)
+		seed(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, merge_commit_sha, merged_at)
+			values ('acme/nowhere', 99, $1, 'feature/99', 'veiled-secret', 'merged', $2, $3, now())`, sha, open.issue, mergeSHA)
+		seed(t, `update check_results set commit_repo = 'acme/nowhere' where id = $1::uuid`, walked.ID)
+		unreadableWalk, unreadableCI := k2Of(rlsMember), ciOf(bobSees, "acme/nowhere")
+		if stands := standsOf(unreadableWalk); stands.Answer != model.CommitUnknown || stands.Reason != model.ReasonRepositoryUnreadable || stands.Repo != "acme/nowhere" {
+			t.Errorf("bob's k2 result at acme/nowhere@%s, a repository the App is not installed on, stands %+v, want unknown for %s naming acme/nowhere",
+				recordSHA, stands, model.ReasonRepositoryUnreadable)
+		}
+		if unreadableCI.State != model.CIStateUnread || unreadableCI.Case != ciCaseUnreadable || unreadableCI.Commit != sha || unreadableCI.Repo != "acme/nowhere" {
+			t.Errorf("bob's read of #c1 naming acme/nowhere, a repository the App is not installed on, is %+v, want %s for the case %s at acme/nowhere@%s",
+				*unreadableCI, model.CIStateUnread, ciCaseUnreadable, sha)
+		}
+		sameAnswer := func(what string, hidden, unreadable any) {
+			t.Helper()
+			hiddenJSON, err := json.Marshal(hidden)
+			if err != nil {
+				t.Fatal(err)
+			}
+			unreadableJSON, err := json.Marshal(unreadable)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := strings.ReplaceAll(string(unreadableJSON), "acme/nowhere", "acme/veiled"); string(hiddenJSON) != want {
+				t.Errorf("bob's %s with #99 in acme/veiled, which he does not see, is %s, and with #99 in acme/nowhere, which the App is not installed on, %s: want one answer apart from the repository",
+					what, hiddenJSON, unreadableJSON)
+			}
+		}
+		sameAnswer("k2", hiddenWalk, unreadableWalk)
+		sameAnswer("#c1", hiddenCI, unreadableCI)
 	})
 
 	t.Run("a_reference_to_a_component_or_a_block_is_judged_by_its_project_or_its_item", func(t *testing.T) {

@@ -7,9 +7,13 @@ body: |-
   Hidden and missing issues still answer `404 ISSUE_NOT_FOUND` before any listener call when
   the reader is restricted or any project is private. V2 and document removals are unchanged.
   A result record no longer asks GitHub about a linked or attributed repository its caller
-  cannot see, and answers as for a repository Dispatch cannot read; a results read no longer
-  takes another caller's cached default branch of such a repository; and pull request heads a
-  read learns from GitHub without storing them follow the pull request table's visibility rule.
+  cannot see, and answers as for a repository Dispatch cannot read. A results read answers such
+  a repository the same way, also where a pull request row the caller can see names it: it takes
+  no other caller's cached default branch of it, asks neither GitHub nor the server's shared
+  branch answers whether a commit is on one of its branches or holds a merge, refreshes none of
+  its merged pull requests from GitHub, and reads none of its check runs for a check CI proves.
+  Pull request heads a read learns from GitHub without storing them follow the pull request
+  table's visibility rule.
 time: 2026-12-14T04:22:09Z
 custom:
   Issue: INFRA-6168
