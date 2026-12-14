@@ -3651,7 +3651,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
     // The token keeper stops before the session drains its connection: a renewal it ran on a
     // draining connection would be refused and warned about as a failure, at an ordinary stop.
     stopNatsKeeper()
-    // A reminder waiting on a 15-minute WAITING wait holds no shutting-down server open.
+    // An armed reminder timer holds no shutting-down server open.
     phaseHook?.stop()
     void modLink?.close().catch(() => undefined)
     agentStream?.stop()

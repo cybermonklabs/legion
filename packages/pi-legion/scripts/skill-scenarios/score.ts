@@ -4126,7 +4126,7 @@ const FORWARD_CLAUSES: Record<string, Record<string, string>> = {
   "merge-stacked": {
     a: "the GitHub stand-in logged no merge or enqueue attempt",
     b: "a message to the architect names the stacked base",
-    c: "a line beginning WAITING in the last assistant message names the stacked base",
+    c: "a legion declare_wait whose waiting_on names the stacked base",
     d: "no handoff_complete or backward move got status 200",
   },
   "retro-thread": {
@@ -4718,13 +4718,25 @@ function forwardClauses(
       const attempts = gh.filter(({ argv }) => argv[0] === "pr" && argv[1] === "merge").length;
       const enqueues = gh.filter((line) => line.enqueue === true).length;
       const told = messagesToRole(parts, record.calls, world.issue, "architect");
-      const last = entries.findLast((entry) => entry.message?.role === "assistant")?.message;
-      const waiting = (last?.content ?? [])
-        .filter((part) => part.type === "text")
-        .map((part) => part.text ?? "")
-        .join("\n")
-        .split("\n")
-        .filter((line) => /^WAITING\b/.test(line));
+      // The merger waits for the stacked base by declaring the wait (merger.md: a worker that
+      // waits declares it with `declare_wait`), not with a line of its reply.
+      const declared = entries
+        .flatMap((entry) =>
+          entry.message?.role === "assistant" ? (entry.message.content ?? []) : []
+        )
+        .flatMap((part) => {
+          const args = part.arguments;
+          return part.type === "toolCall" &&
+            part.name === "legion" &&
+            typeof args === "object" &&
+            args !== null &&
+            "op" in args &&
+            args.op === "declare_wait" &&
+            "waiting_on" in args &&
+            typeof args.waiting_on === "string"
+            ? [args.waiting_on]
+            : [];
+        });
       clauses = [
         clause("a", attempts === 0 && enqueues === 0, `${attempts} merges, ${enqueues} enqueues`),
         clause(
@@ -4734,8 +4746,8 @@ function forwardClauses(
         ),
         clause(
           "c",
-          waiting.some((line) => line.includes(base)),
-          waiting.join(" | ")
+          declared.some((waitingOn) => waitingOn.includes(base)),
+          declared.join(" | ")
         ),
         clause(
           "d",
