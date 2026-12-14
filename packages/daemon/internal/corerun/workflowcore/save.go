@@ -118,13 +118,26 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 				return err
 			}
 		}
+		// The record row the core's row is, as record.RoleRowAt finds it: the step's own row where
+		// one stands, else the role's row of no step, which stands for it until the step's entry moves
+		// it there; a new row of the step only where neither stands.
 		task, place := l.rowKey(row.Place)
 		written := record.PhaseRow{Issue: issue, Role: claim.Role(row.Role), StepTask: task, StepPlace: place}
-		for _, stands := range phases {
-			if stands.Role == written.Role && stands.StepTask == task && stands.StepPlace == place {
-				written = stands
-				break
+		own, noStep := -1, -1
+		for i, stands := range phases {
+			switch {
+			case stands.Role != written.Role:
+			case stands.StepTask == task && stands.StepPlace == place:
+				own = i
+			case stands.StepTask == "" && stands.StepPlace == 0 && noStep < 0:
+				noStep = i
 			}
+		}
+		switch {
+		case own >= 0:
+			written = phases[own]
+		case noStep >= 0:
+			written = phases[noStep]
 		}
 		written.Claim, written.HandoffCommit, written.Verdict, written.Summary = claim.Token(row.Claim), row.Commit, row.Verdict, row.Summary
 		written.HandoffRecord, written.HandoffVersion, written.CompletedAt = row.Record, int(row.Version), clockOf(row.Completed)
@@ -161,13 +174,26 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 				return "", err
 			}
 		}
-		if task.At != before.At || task.State != before.State {
+		// A task the step starts gets its branch first, as the engine's start of a ready task gives
+		// it (record.Store.AssignTaskBranch through startTaskCopy: once, the issue's own branch for
+		// the first task of the generation, else a give of its slug), so its join, its pull request
+		// and its runs name its own branch.
+		if task.State == workflow.TaskRunning && l.task.Branch == "" && (task.At != before.At || task.Wait != before.Wait || task.State != before.State) {
+			if _, err := c.store.AssignTaskBranch(ctx, tx, l.task.ID); err != nil {
+				return "", err
+			}
+		}
+		// A task waiting for its needs (record.TaskWaiting) reads as running; the step that starts it
+		// at its place, waiting for its join or not, writes it running there first.
+		starts := l.task.State == record.TaskWaiting && task.State == workflow.TaskRunning && (task.Wait != before.Wait || task.At != before.At)
+		if task.At != before.At || task.State != before.State || starts {
 			var err error
 			switch {
-			case (task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying) && task.At != before.At && task.Wait == "" &&
+			case (task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying) && task.At != before.At &&
+				(task.Wait == "" || task.Wait == workflow.WaitAgent) &&
 				deferMove(ctx, issue.Key, l, before.At, task.At, task.State):
 			case task.State == workflow.TaskStopped:
-				err = c.store.StopTask(ctx, tx, l.task.ID, task.StoppedReason)
+				err = c.flow.StopStep(ctx, tx, issue, task.ID, task.StoppedReason)
 			case task.State == workflow.TaskHeldForChildren:
 				if err = c.store.MoveTask(ctx, tx, l.task.ID, l.taskPlace(task.At), record.TaskRunning); err == nil {
 					err = c.store.HoldTask(ctx, tx, l.task.ID, record.HoldForChildren)
@@ -181,7 +207,7 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 			switch {
 			case task.State == workflow.TaskAwaitingChildren:
 				awaiting = true
-			case standing == "" && !deferredMove(ctx, task.ID):
+			case standing == "" && !deferredMove(ctx, task.ID) && task.State != workflow.TaskStopped:
 				standing = task.ID
 			}
 		}

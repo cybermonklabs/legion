@@ -33,6 +33,7 @@ go_library(
 go_test(
     name = "workflowcore_test",
     srcs = [
+        "agent_test.go",
         "carriers_test.go",
         "completion_test.go",
         "enter_test.go",
@@ -44,9 +45,11 @@ go_test(
         "owner_step_test.go",
         "report_test.go",
         "rig_test.go",
+        "rows_test.go",
         "save_paths_test.go",
         "scope_test.go",
         "standing_test.go",
+        "stop_test.go",
         "workflowcore_test.go",
     ],
     # Its tests use the Postgres server LEGION_TEST_PG_DSN names, which the job runs: no input of
