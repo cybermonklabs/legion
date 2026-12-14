@@ -229,6 +229,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [lib/two-builds.sh](docs/lib/two-builds.md)
 
+## [lib/outbox-unreadable-two-builds.sh](docs/lib/outbox-unreadable-two-builds.md)
+
 ## [lib/nats-image.sh](docs/lib/nats-image.md)
 
 ## [lib/omp-home.sh](docs/lib/omp-home.md)
