@@ -44,14 +44,14 @@ def test_tags(tags, cacheable = False):
     """tags, with external added to a target that reads the network or runs outside the sandbox.
 
     A target tagged requires-network reads the network, an input of no key, so it is external
-    whatever cacheable says. cacheable lifts only the external that no-sandbox adds, for a target
-    that runs outside the sandbox and still declares every file it reads; it never removes an
-    explicitly supplied external tag. No current target opts out.
+    whatever cacheable says. cacheable lifts only the external that no-sandbox or local adds, for a
+    target that runs outside the sandbox and still declares every file it reads; it never removes
+    an explicitly supplied external tag. No current target opts out.
     """
     tags = list(tags or [])
     if "external" in tags:
         return tags
-    if "requires-network" in tags or ("no-sandbox" in tags and not cacheable):
+    if "requires-network" in tags or (("no-sandbox" in tags or "local" in tags) and not cacheable):
         return tags + ["external"]
     return tags
 
@@ -143,6 +143,7 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline 
         env = env | given,
         data = data,
         args = runner_args + args,
+        env_inherit = kwargs.get("env_inherit", []),
         tags = without(test_tags(tags, cacheable = cacheable), SANDBOX_EXITS + ["block-network"]) + ["block-network"],
         **{attr: kwargs[attr] for attr in _RUN_ATTRS if attr in kwargs}
     )
@@ -186,9 +187,12 @@ def job_steps_test(name, data, **kwargs):
         the steps run, and each file those read in turn.
       **kwargs: passed to sh_test.
     """
+    tags = test_tags(kwargs.pop("tags", None))
     sh_test(
         name = name,
         srcs = ["//bazel/sh:job-steps.sh"],
         data = data + ["//:bazel_pins"],
+        env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), tags),
+        tags = tags,
         **kwargs
     )

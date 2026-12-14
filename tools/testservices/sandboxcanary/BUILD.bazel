@@ -2,12 +2,15 @@ load("//bazel/go:defs.bzl", "go_test")
 
 # block-network: the test passes only where Bazel gives the action the network namespace of its
 # own that every target with services runs in. external: what it observes is the runner, which no
-# key holds, so each run that requests it runs it (.github/ci-notes/ci-caches.md#the-sandbox).
+# key holds, so each run that requests it runs it. manual: a machine whose Bazel runs no
+# linux-sandbox (macOS, a pod without user namespaces) fails it with nothing wrong, so no wildcard
+# runs it; text-checks names it (.github/ci-notes/ci-caches.md#the-sandbox).
 go_test(
     name = "sandboxcanary_test",
     srcs = ["canary_test.go"],
     tags = [
         "block-network",
         "external",
+        "manual",
     ],
 )
