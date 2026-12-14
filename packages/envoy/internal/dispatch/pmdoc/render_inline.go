@@ -494,11 +494,9 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 	var suffixes runSuffixes
 	// reaches is the reach of the run's marks under each spelling a text orders its marks by reach
 	// in: a writing by segments (runSegments) spells each segment's texts in its own spelling.
+	// orderMarks asks for it only in that order, so the other orders run none of this.
 	var reaches map[runSpelling]*markReach
 	reachIn := func(spelling runSpelling) *markReach {
-		if spelling.order != marksByReach {
-			return nil
-		}
 		if reaches[spelling] == nil {
 			if reaches == nil {
 				reaches = map[runSpelling]*markReach{}
@@ -529,7 +527,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			var common int
 			var flankFirst bool
 			for {
-				next, following = orderMarks(active, spelledMarks(n, escapePipes, bareHere, spelling), nodes, index, escapePipes, wwwBare, spelling, reachIn(spelling))
+				next, following = orderMarks(active, spelledMarks(n, escapePipes, bareHere, spelling), nodes, index, escapePipes, wwwBare, spelling, reachIn)
 				common = sharedMarks(active, next)
 				marksFrom := r.b.Len()
 				for i := len(active) - 1; i >= common; i-- {

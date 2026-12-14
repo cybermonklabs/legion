@@ -19,6 +19,8 @@
       "type": "plan_task",
       "from": 0,
       "to": 88,
+      "content_from": 67,
+      "content_to": 84,
       "token": "sha256:d7b67e38caebdf89e964945e452f8ee1d1adfc97be8f401464487b4d9c4237ee",
       "references": {
         "comments": 0,

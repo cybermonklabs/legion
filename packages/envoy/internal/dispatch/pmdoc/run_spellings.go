@@ -547,8 +547,9 @@ func finalResorts(needs runNeeds, nested bool) []runSpelling {
 // text shares with the one before and opens them again inside its new ones (reopening). following
 // is ordered with next as the marks written open before it, so next is ordered first, and each
 // order moves a code span's mark innermost itself (codeInnermost), since the ordering after it
-// reads its result that way.
-func orderMarks(active, next []Mark, nodes []*Node, index int, escapePipes, wwwBare bool, spelling runSpelling, reach *markReach) ([]Mark, []Mark) {
+// reads its result that way. reachIn gives the run's mark reach under a spelling, which only
+// marksByReach reads.
+func orderMarks(active, next []Mark, nodes []*Node, index int, escapePipes, wwwBare bool, spelling runSpelling, reachIn func(runSpelling) *markReach) ([]Mark, []Mark) {
 	var following []Mark
 	if index+1 < len(nodes) {
 		following = spelledMarks(nodes[index+1], escapePipes, wwwBare, spelling)
@@ -564,6 +565,7 @@ func orderMarks(active, next []Mark, nodes []*Node, index int, escapePipes, wwwB
 			following = keepingOpen(next, following, after)
 		}
 	case marksByReach:
+		reach := reachIn(spelling)
 		next = byReach(active, next, index, reach)
 		if index+1 < len(nodes) {
 			following = byReach(next, following, index+1, reach)
