@@ -36,6 +36,7 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 
 - `internal/lonecr`: the shared scalar policy for lone carriage returns in identifier diagnostics and display text.
   It imports only the standard library, replaces a lone-CR identifier with fixed diagnostic words, and converts lone CR to LF in text without changing CRLF pairs.
+  Native interest and chunk-manifest errors prepare decoded identifiers before formatting; a checksum and a listener delivery title remain text, so their diagnostic copies convert only lone CR to LF.
 
 - `internal/cistore`: each pull-request head's CI record, whose settlement publishes the pull request's `checks` event.
   Dispatch's `internal/dispatch/cireconcile` records commit statuses from GitHub; the listener drops GitHub's `status` event, which names no pull request.
