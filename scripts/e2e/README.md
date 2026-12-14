@@ -157,6 +157,10 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [live-rig-smoke.sh](docs/live-rig-smoke.md)
 
+## [next-change-reasons.sh](docs/next-change-reasons.md)
+
+### [Released-image mode](docs/next-change-reasons.md#released-image-mode)
+
 ## [message-refused-rig.sh](docs/message-refused-rig.md)
 
 ## [mode-switch.sh](docs/mode-switch.md)

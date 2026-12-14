@@ -706,7 +706,8 @@ func TestTaskMergeWaitUsesOnlyItsOwnJoinedReview(t *testing.T) {
 	st := testpg.CloneStore(t, "legion_projection_join")
 	records := record.NewStore()
 	now := time.Now().UTC()
-	issue := record.Issue{Key: key, Tree: key, Project: "LEGION", Generation: 1, Phase: phase.Testing, JoinedReviewTasks: []string{"a"}}
+	issue := record.Issue{Key: key, Tree: key, Project: "LEGION", Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main",
+		Generation: 1, Phase: phase.Testing, JoinedReviewTasks: []string{"a"}}
 	tasks := []record.PlanTask{
 		{Issue: key, Generation: 1, PlanVersion: 1, Task: "a", BlockText: "Work a", State: record.TaskRunning, Place: stepAt(1)},
 		{Issue: key, Generation: 1, PlanVersion: 1, Task: "b", BlockText: "Work b", State: record.TaskRunning, Place: stepAt(1)},

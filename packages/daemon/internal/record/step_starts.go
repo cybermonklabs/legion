@@ -446,7 +446,7 @@ var phaseOrderSQL = builtSQL(func() string {
 func stepStandsFence(issue, generation, token, current, taskMatches string) string {
 	runPhase := `case r.kind when 'retro' then 'retro' when 'merge' then 'merging'
 		when 'step' then case ` + runRoleSQL("r") + string(stepRolePhasesSQL) + ` else null end`
-	leadPhase := `case joined.lead_role` + string(stepRolePhasesSQL) + ` else null end`
+	leadPhase := `case joined.lead_role` + string(stepRolePhasesSQL)
 	return `exists (select 1 from step_starts r
 		left join lateral (select coalesce(nullif((select lr.role from step_starts lr
 				where lr.issue = t.issue and lr.generation = t.generation and lr.task = t.task

@@ -171,6 +171,31 @@ func joinStepStarts(t *testing.T, pool *pgxpool.Pool, key string) map[int]string
 	return starts
 }
 
+// seedJoinedReviewerHistory records the prior reviewer run and its decision together, so the
+// legacy head is attributable to the claim that starts the joined review.
+func seedJoinedReviewerHistory(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, task string, place int) {
+	t.Helper()
+	const entry = 1
+	const session = "ses-reviewer"
+	prior := seedRunAt(t, pool, key, generation, record.StepPlace{Task: task, Kind: record.PlaceStep, Place: place},
+		reviewClaim, record.RunEntry{Entry: entry, Task: "Review the earlier head."}, stepClock, true)
+	prior = seedLegacyReviewEnd(t, pool, prior, headEarlier, session)
+	row := record.PhaseRow{Issue: key, Role: claim.RoleReviewer, StepTask: task, StepPlace: place,
+		Claim: reviewClaim, ReviewedHead: headEarlier, Decision: &record.ReviewDecision{
+			State: "changes_requested", Head: headEarlier, Body: reviewBodyOfEntry("Review the earlier head.", session, headEarlier, entry),
+		}}
+	issue := record.Issue{Key: key, Generation: generation, Project: "LEGION"}
+	unproven, err := reviewHistoryRow(t.Context(), nil, nil, issue, task, row, nil)
+	if err != nil || unproven.ReviewedHead != "" || len(unproven.Reviews) != 0 {
+		t.Fatalf("the unproven legacy head was attributed: row=%+v err=%v", unproven, err)
+	}
+	proven, err := reviewHistoryRow(t.Context(), nil, nil, issue, task, row, []record.Run{prior})
+	if err != nil || proven.Reviews[reviewClaim].Head != headEarlier || proven.Reviews[reviewClaim].Entry != entry {
+		t.Fatalf("the prior reviewer run did not prove its head and entry: row=%+v err=%v", proven, err)
+	}
+	seedPhase(t, pool, row)
+}
+
 // When the implementer's step passes at a head on the stored joined steps, the tester and the
 // reviewer both start on that head, in the move of the implementer's pass, and the completion
 // names both as the steps it started: each start names the join's phase, testing, and each task
@@ -181,7 +206,7 @@ func joinStepStarts(t *testing.T, pool *pgxpool.Pool, key string) map[int]string
 func TestTesterAndReviewerStartOnTheSameHead(t *testing.T) {
 	t.Parallel()
 	pool, engine, root := joinRoot(t)
-	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, ReviewedHead: headEarlier})
+	seedJoinedReviewerHistory(t, pool, root.Key, root.Generation, plan.DefaultTask, 4)
 
 	got := applyFacts(t, pool, engine)("implement-1", implementerCompletion(t, root.Key, headOne, "implement-1"))
 	if got.Refusal != nil {
@@ -197,8 +222,8 @@ func TestTesterAndReviewerStartOnTheSameHead(t *testing.T) {
 	if got := runningRoles(t, pool, engine, root.Key, phase.Testing); !slices.Equal(got, []claim.Role{claim.RoleTester, claim.RoleReviewer}) {
 		t.Fatalf("the record reads the running steps of %s at testing = %v, want the tester and the reviewer together, as the stored join says", root.Key, got)
 	}
-	if got, want := joinStepStarts(t, pool, root.Key), (map[int]string{3: "1 open " + headOne, 4: "1 open " + headOne}); !maps.Equal(got, want) {
-		t.Fatalf("the starts of the join's steps = %v, want one open start of the tester's step 3 and of the reviewer's step 4, each at %s: the implementer's pass starts both", got, headOne)
+	if got, want := joinStepStarts(t, pool, root.Key), (map[int]string{3: "1 open " + headOne, 4: "2 open " + headOne}); !maps.Equal(got, want) {
+		t.Fatalf("the starts of the join's steps = %v, want the tester's first and reviewer's second open runs, each at %s", got, headOne)
 	}
 	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
 		starts := roleStartsOf(t, pool, root.Key, role)
@@ -901,7 +926,7 @@ func TestAJoinBeforeAPlanReviewRoleNamesEachRoundOnce(t *testing.T) {
 		steps := reviewJoinSteps(key, generation, "a", false, record.PlanStep{Role: "critic", Type: plan.TypeReview, Agent: "critic"})
 		seedPlanSteps(t, pool, key, generation, steps, record.PlanRole{Issue: key, Generation: generation,
 			Role: "critic", PlanVersion: 2, Type: plan.TypeReview, Prompt: "# Critic"})
-		seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, ReviewedHead: headEarlier})
+		seedJoinedReviewerHistory(t, pool, key, generation, "a", 4)
 	})
 	if _, defined := engine.cfg.Deployment.Roles["critic"]; defined {
 		t.Fatal("the engine's deployment defines critic, want it a role of the plan alone")
@@ -935,7 +960,7 @@ func TestAJoinBeforeAPlanReviewRoleNamesEachRoundOnce(t *testing.T) {
 	}
 
 	implementerPasses(t, pool, engine, root.Key, headOne, "implement-1")
-	reviewerNamesItsRound("round 1", 1)
+	reviewerNamesItsRound("round 1", 2)
 	testerReports(t, pool, engine, root.Key, "pass", headOne, "test-1", 0)
 	reviewerDecides(t, pool, engine, "approved", headOne, "Looks right.")
 	first := startAt("round 1", "critic", phase.Step, criticAgent, 1)
@@ -947,7 +972,7 @@ func TestAJoinBeforeAPlanReviewRoleNamesEachRoundOnce(t *testing.T) {
 	pr.HeadSHA = headTwo
 	seedPR(t, pool, pr)
 	implementerPasses(t, pool, engine, root.Key, headTwo, "implement-2")
-	reviewerNamesItsRound("round 2", 2)
+	reviewerNamesItsRound("round 2", 3)
 	testerReports(t, pool, engine, root.Key, "pass", headTwo, "test-2", 0)
 	reviewerDecides(t, pool, engine, "approved", headTwo, "Still right.")
 	second := startAt("round 2", "critic", phase.Step, criticAgent, 2)

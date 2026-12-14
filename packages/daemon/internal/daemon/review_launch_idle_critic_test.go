@@ -60,9 +60,15 @@ func TestAnIdleReviewRoleLaunchesWithoutAPullRequest(t *testing.T) {
 			records := record.NewStore()
 			cfg := config.Config{Roles: []config.Role{{Name: "critic", Type: planwords.TypeReview}}}
 			if tc.unplanned {
-				putOutboxIssue(t, pool, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key,
-					Project: "CAPTURE", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
+				// This case models a record from before plans were stored. seedIssueAt would
+				// create today's default plan for an implementing issue, so write the issue's
+				// standing directly and check that no plan exists.
 				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					issue := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key,
+						Project: "CAPTURE", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
+					if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Implementing}); err != nil {
+						return err
+					}
 					planned, err := records.HasPlan(ctx, tx, key, 1)
 					if err != nil {
 						return err
@@ -160,9 +166,6 @@ func standAtTheImplementer(t *testing.T, pool *store.Pool, records *record.Postg
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if moved {
-			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "default"), record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
-				return err
-			}
 			issue.Phase = phase.Implementing
 			if _, err := seedIssueAt(ctx, tx, records, issue, phase.Implementing); err != nil {
 				return err
