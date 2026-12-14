@@ -50,7 +50,7 @@ const (
 	forcedWindow = 8 * time.Second
 	// forcedLed bounds how long a read waits for its first pull to start, which waits for the
 	// consumer to be ready for a pull (awaitPullReady), before the read's window begins
-	// (delivered), and how long the control waits so before it fetches (controlConsumer).
+	// (delivered).
 	forcedLed = 60 * time.Second
 )
 
