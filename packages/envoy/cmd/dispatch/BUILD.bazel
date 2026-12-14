@@ -233,6 +233,7 @@ go_test(
         "identifier_refusals_actor_1_e2e_test.go",
         "identifier_refusals_actor_2_e2e_test.go",
         "identifier_refusals_actor_3_e2e_test.go",
+        "identifier_refusals_actor_accept_e2e_test.go",
         "identifier_refusals_actor_e2e_test.go",
         "identifier_refusals_actor_reply_e2e_test.go",
         "identifier_refusals_clients_e2e_test.go",
