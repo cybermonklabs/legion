@@ -872,7 +872,17 @@ INFRA-6532 R4, what the settle of the attestations moves. On a plan that does no
 it is nothing. Else it keeps the keys, `movedAt` and every task's id, only adds effects `m`, and leaves each task
 as it was, or made done with its wait cleared (Go's `finishAttested`, which reads no wait), or, only where the task
 waited for its attestation or implements nothing, waiting for its attestation, or ended (`end_step`) or asked to
-rejoin (`join`) by an effect of `m` that names it. The tasks' ids are distinct: `settle_moves_false_dup`.
+rejoin (`join`) by an effect of `m` that names it.
+
+`hN` is the input State's distinct-task-ids contract. The runner loads `State.tasks` from the
+`plan_tasks` rows of `State.generation` only (`TestLoadOnlyIncludesTasksOfTheCurrentGeneration`,
+`infra-3570/co-composed` at `c693bf2499b7`); the State type alone does not enforce that.
+`register_plan` reads plans through
+`plan.FromBlocks` (`packages/daemon/internal/api/plan.go:417`), which refuses a repeated id across
+task or role blocks (`packages/daemon/internal/plan/blocks.go:46-53,66-69`; tested in
+`packages/daemon/internal/plan/plan_test.go:294-302`). The store also keys `plan_tasks` by
+`(issue, generation, task)` (`packages/daemon/internal/store/migrations/20261117034837_issue_plans.up.sql:75-95`).
+The hypothesis is not implied by the Lean State type: `settle_moves_false_dup` shows why it is needed.
 -/
 theorem settle_moves (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     let out := settleAttestations st

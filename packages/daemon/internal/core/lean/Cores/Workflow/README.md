@@ -34,6 +34,18 @@ Every definition is structural, so `decide` evaluates a concrete step.
 
 The workflow core has no `Limits`: its step reads none, so no theorem takes one.
 
+## The input's contracts
+
+The step finds a task by `taskIndex`, which takes the first task with the id, as Go's does. With two tasks of one id, one task's pass of the settle moves the other, so what the settle moves holds only for a `State` whose task ids are distinct: [ProofsSettle.lean](ProofsSettle.lean)'s `settle_moves` takes `(st.s.tasks.map (·.id)).Nodup`, and `settle_moves_false_dup` proves the statement false without it.
+The input contract is supported by two guarantees on the plan and its stored tasks:
+
+- `plan.FromBlocks` (`packages/daemon/internal/plan/blocks.go:53`, documented at `:46-48`, tested at `plan_test.go:294-302`) refuses a plan that names one id on two task or role blocks, and `register_plan` stores only plans `FromBlocks` read.
+- `plan_tasks`' primary key is `(issue, generation, task)` (migration `20261117034837_issue_plans.up.sql:95`), so a generation holds one row per task id, and a later version replaces rows by that key.
+
+The runner's contract is that `State.tasks` comes from the `plan_tasks` rows of `State.generation` only; `Task` has no generation field. [`TestLoadOnlyIncludesTasksOfTheCurrentGeneration`](https://github.com/cybermonklabs/legion/blob/c693bf2499b7/packages/daemon/internal/corerun/workflowcore/generation_test.go), on `infra-3570/co-composed` at `c693bf2499b7`, guards that contract.
+
+No line step in phase `Merging` carries `Implements`. A merging step marked as implementing admits an `entry_superseded` moot with no work carrier on the unrestricted core state. The runner's [`lineSteps`](https://github.com/cybermonklabs/legion/blob/3b62fccee733/packages/daemon/internal/corerun/workflowcore/line.go#L156-L170) sets `Implements` only on a `PlaceStep`; its synthetic merge is a `PlaceMerge` ([`taskPlace`](https://github.com/cybermonklabs/legion/blob/3b62fccee733/packages/daemon/internal/corerun/workflowcore/line.go#L98-L108)), and [`plan.RunsAs`](https://github.com/cybermonklabs/legion/blob/3b62fccee733/packages/daemon/internal/plan/plan.go#L410-L415) does not map a planned role to `Merging`. LEGION is adding a projection test for the contract.
+
 ## The daemon's mechanics, and the element that holds each
 
 | Mechanic | Element of the copy | What the step does with it |
