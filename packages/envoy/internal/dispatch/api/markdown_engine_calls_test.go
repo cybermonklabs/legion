@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/base64"
 	"net/http"
 	"strconv"
 	"strings"
@@ -52,5 +53,45 @@ func TestTheEngineCallMetricRisesByTheCallsARequestMakes(t *testing.T) {
 	}
 	if scraped, taken := send(http.MethodGet, "/api/v1/whoami", nil); scraped != 0 || taken != 0 {
 		t.Errorf("whoami raised the metric by %d and the engine took %d calls, want none", scraped, taken)
+	}
+}
+
+func TestRoundTripsShareTheEngineWorkWithinEachRequest(t *testing.T) {
+	// Not parallel: the engine's call count belongs to the process.
+	handler := newTestHandler(t)
+	engine, err := mdengine.Shared()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, surface := range []string{"inline", "file"} {
+		for _, newDocument := range []bool{false, true} {
+			t.Run(surface+"/"+strconv.FormatBool(newDocument), func(t *testing.T) {
+				// Distinct text keeps another row's read from paying for this request.
+				markdown := "# Rendering " + surface + strconv.FormatBool(newDocument) + "\n\nRead **the guide** beside dispatch://CAP-1.\n"
+				target := "/api/v1/markdown/round-trip"
+				body := map[string]any{"markdown": markdown, "new_document": newDocument}
+				if surface == "file" {
+					target = "/api/v1/markdown/file-round-trip"
+					body = map[string]any{"file": base64.StdEncoding.EncodeToString([]byte(markdown)), "new_document": newDocument}
+				}
+				before := engine.Calls()
+				response := dispatchRequest(t, handler, http.MethodPost, target, body, "alice")
+				calls := engine.Calls() - before
+				if response.Code != http.StatusOK {
+					t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+				}
+				if got := decodeBody[markdownRoundTripResponse](t, response).Markdown; got != markdown {
+					t.Fatalf("round trip = %q, want %q", got, markdown)
+				}
+				want := uint64(3)
+				if newDocument {
+					want = 2
+				}
+				if calls != want {
+					t.Errorf("engine calls=%d, want %d", calls, want)
+				}
+				t.Logf("engine calls=%d", calls)
+			})
+		}
 	}
 }

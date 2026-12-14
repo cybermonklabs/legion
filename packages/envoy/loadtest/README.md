@@ -84,7 +84,7 @@ same step before and after its change, and compares the two rows.
 | `server_latency.go` | `loadgen server-latency`: the server's time per route from a step's `dispatch.log` request lines, its verdict per route, and with `--scheduled` each listed route's 200s against the generator's schedule (The polls run, below) |
 | `curvetrend.go` | `TREND.md`: the hour step's least-squares trend of Dispatch's cores, working set and heap |
 | `codepaths.go` | `loadgen codepaths`: `CODEPATHS.md` and `codepaths.json`, Dispatch's CPU and memory by code path beside the outage |
-| `enginelimits.go` | `loadgen engine-limits`: one request at a time, generated documents of the given sizes, document write, edit, snapshot, display-tree, text and settlement times, with Dispatch's CPU per request, and inputs past the Markdown engine's limits (The Markdown engine's costs and limits, below). |
+| `enginelimits.go` | `loadgen engine-limits`: one request at a time, generated documents of the given sizes, document write, edit, snapshot, display-tree, text and settlement times, with Dispatch's CPU per request, and inputs past the Markdown engine's limits (The Markdown engine's costs and limits, below). `enginelimits_browser.go` is its settlement probe's size-keeping browser edit, `enginelimits_trace.go` its traced round and the reader of engine calls under a room's gate, and `enginelimits_routes.go` and `enginelimits_writes.go` its CPU per request by route. |
 | `outage-2026-10-26-buckets.csv` | Production's 10-minute buckets of the outage (Dispatch's cores and memory, mean and max), the default of `codepaths -outage-buckets` |
 | `guard.go` | `stack.json`, the endpoint flags and the check that every endpoint is the stack's own |
 | `util.go` | Helpers that several files share: the sleep, the profile fetch, the JSON file write and the collector of a step's records |
@@ -984,10 +984,13 @@ Its generator writes headings and long prose paragraphs through `pmdoc`'s writer
 Prose reaches the 1 MiB byte limit within the 65,536-element document cap; a mebibyte of the ordinary seed's tables makes more elements and is refused `413 CAP_EXCEEDED`, as B and H both refuse it.
 The output records the exact size and SHA-256 of each generated input.
 It refuses an output directory that already holds either result file.
-
-For each size it creates an issue, uploads that document as its spec, then measures `-samples` uploads, agent edits, version snapshots, first and second display-tree reads of each new snapshot, text reads, room opens and browser-update settlements.
-The settlement probe speaks the editor's real Hocuspocus/Yjs protocol (`dialEditor`, `editorConn.send`), types a marker into a paragraph and reads the document's text until settlement has written that marker.
-Its time includes the service's 2 s settlement delay and the probe's 200 ms polling interval.
+For each occurrence of a size it creates an issue: repeated sizes have names of their own, such as `spec-1048537`, `spec-1048537-2` and `spec-1048537-3`, and separate summary rows.
+It uploads that document as its spec, then measures `-samples` uploads, agent edits, version snapshots, first and second display-tree reads of each new snapshot, text reads, room opens and browser-update settlements.
+Each sample uploads the generated document anew at exactly its requested size, with the revision token moved on, rather than uploading the preceding sample's read-back with its browser marker.
+The upload writes an even revision and the agent edit the following odd revision, which has the same number of digits, so the edit keeps the document's size too.
+The settlement probe speaks the editor's real Hocuspocus/Yjs protocol (`dialEditor`, `editorConn.sendUpdate`), types a marker over as many ASCII characters of prose in one Yjs transaction, and polls stored versions until one holds it.
+The browser update is a real change of text but keeps its Markdown's byte length, even at the document limit.
+Its time includes the service's settlement delay and the probe's 50 ms polling interval.
 The connection remains open through that measurement.
 The room-open time runs from its dial to its sync step 2.
 The two display reads send `Dispatch-Trees: 1`; the first is of a new snapshot and the second repeats it.
@@ -999,7 +1002,27 @@ The quiet reading is absent when that bound is missed, never zero.
 These are whole-server CPU measurements, not engine-only times.
 Keep the stack free of other drives; its background work is still included, so the reading is not an attribution of every CPU tick to the request.
 `ENGINE-LIMITS.md` gives nearest-rank p50, p90, p95, p99 and max elapsed time and mean/max CPU by operation and document.
+A refused upload, edit or settlement is a counted failure, not a successful timing: failed requests are counted in `failures` and left out of all elapsed and CPU figures.
+A stored version of another size than its document's is counted in `off_size`.
 `engine-limits.json` keeps each sample, each generated document, the full Dispatch build record and a failure that ended the run.
+Each upload's record includes `sent_bytes`, its Markdown content's byte count, and `stored_bytes`, the byte count of the exact version it wrote, read with `octet_length(markdown)` from the stack's database.
+An edit that answers a version and each settlement record carry that version's stored bytes too.
+After writing its reports the command exits nonzero if any document request failed or stored a version of another size than the requested size.
+
+With `-trace-seconds` (default 60), each document then gets one more round of its upload, agent edit and browser-update settlement while a browser is in the room, under an execution trace from Dispatch's profiling listener (`stack.json`'s `ports.pprof`, `/debug/pprof/trace`).
+This round's rows have the prefix `traced `, wait for no quiet and are separate from the untraced write-latency samples, since tracing has a cost of its own.
+`-trace-seconds 0` skips the traced round.
+The raw trace stays beside the reports as `<document>.trace`.
+The adapter emits one `mdengine.call:<op>` region per call, from request encoding through answer decoding, including its isolate wait, on the goroutine making it.
+The document service emits paired take and release logs, identified independently of nesting order, where it takes and releases the room's writer slot or close gate.
+The trace reader matches by holding identity and requires both ends on the engine call's goroutine, before its start and after its end.
+It retains each complete call's operation, start, end and elapsed time in `engine_traces`.
+`engine_calls` and the table "Engine calls while a room's gate is held" give count, p50, p95 and exact maximum per document, operation and gate.
+A holding whose take or release is absent, or whose ends are on different goroutines, is named in `diagnostics`, and calls on its goroutines that overlap it are `unattributed`, never counted as measured gate-held calls.
+A call overlapping a gate on another goroutine is marked `other_goroutine_held_a_gate`, not attributed to that holder.
+A build without the engine, such as the baseline, emits no engine regions; no calls is reported as no reading, not a measured zero.
+The command exits nonzero if a requested trace cannot be captured or read.
+If the traced writes outlast the trace, the diagnostic says so; raise `-trace-seconds` for a complete round.
 
 By default it then writes a small control document and reads it back, then sends each costly inline shape and several tree-heavy shapes at the document limit.
 Each is followed by a health read, the same control written as a new document and a read-back of that document.
@@ -1010,12 +1033,14 @@ A shape that the server refuses under another bound, or finishes within the adap
 The adapter's own named CPU- and heap-limit tests supply the corresponding evidence when no server route can reach the limit.
 
 `-route-samples N` adds the server's CPU per request by route.
-For each size of `-route-sizes` (default 25,600 and 1,048,576 bytes) it creates an issue whose spec is a generated document of that size.
+For each size of `-route-sizes` (default 25,600 and 1,048,576 bytes) it creates an issue with a small spec and uploads a generated document of exactly that size over it.
+Dispatch reads at most 1,048,576 bytes of a JSON body (`contracts.JSONRequestMaxBytes`), so a new issue carrying a document at the document limit is refused `413 REQUEST_TOO_LARGE`; an upload takes more.
 It writes 20 comments on that issue, each holding a code span, a link, a reference and a fenced block.
 A session then asks a question there, and a person answers it.
 The session uploads a verification document of one check to the issue and records a pass of it, and writes a handoff: one JSON object whose note is a generated document of the same size, cut to fit the handoff limit of 262,144 bytes.
-It uploads a project document of the generated text, and a person creates a priority whose description is that text.
-One agent edit and a version snapshot give the spec a second version.
+It uploads a project document of the generated text, and a person creates a priority whose description is the longest generated text whose JSON body fits that limit.
+The new issues the writes below create carry a spec cut the same way.
+One agent edit and a version snapshot give the spec a second version after the uploaded one; "first version" below is the uploaded one.
 It then drives every read of production's busiest hour that the engine-call census saw call the engine, then a Markdown round trip and a new comment, and then every other write of that hour.
 The reads are the question map of the spec and of a comment, with and without the tag of its last answer, the session's answer poll, the issue's comments, summary, events, read, coverage, results, decisions, asks, messages, one message and its latest handoff, the ask, the spec's references, one comment, `whoami`, the spec's text by id and by slug, its first version by id and its second by slug, its blocks and its changes from the first version to the second, the priority list, both searches for `engine`, the handoff, the person's replies and Inbox, one direct message and the session's messages, the project document's blocks and text, and the block schema.
 The answer poll, summary, references and `whoami` read no Markdown in the census, and stay in the drive as the reads production sends most.
@@ -1035,8 +1060,10 @@ So a route's CPU per request is the least batch's, beside the median and each ba
 The drive also reads `envoy_dispatch_markdown_engine_calls` from Dispatch's own `GET /metrics`, around the first request and after each request of every batch.
 It records the first request's engine calls, each later request's calls, each batch's mean, and the least batch's mean, which holds a route's own calls since they are in every batch.
 A build with no engine writes no sample, so its counts are absent rather than 0.
+A request a route is to have answered and was not (any answer but a 2xx, the live socket's 101 or a tagged poll's 304, save on the unmatched path and the unserved route, whose answer is what they measure) is a failure: the row counts it in `failures`, its time enters no percentile, its batch gives no CPU per request, and the command exits nonzero naming the route.
+The priority description, the new issues' spec and the handoff note are cut texts, not the route document, so their rows (`GET /api/v1/priorities`, `POST /api/v1/issues`, and both handoff reads) give the cut text's bytes, and `route_texts` records each with its bytes and its request body's.
 `-writes=false` skips the document requests above, for a run of the routes alone.
-`ENGINE-LIMITS.md` adds the table "CPU per request by route", and `engine-limits.json` adds `routes`.
+`ENGINE-LIMITS.md` adds the table "CPU per request by route", with the cut texts below it, and `engine-limits.json` adds `routes` and `route_texts`.
 
 ## The stack (`stack.sh`)
 

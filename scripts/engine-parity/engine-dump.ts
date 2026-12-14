@@ -49,6 +49,9 @@ const softBreaks = values["strict-soft-breaks"] as SoftBreaks;
  *  `display_latest` alone. */
 const only = values.reads ? new Set(values.reads.split(",")) : undefined;
 const engine = await createParityEngine(values.root, values.engine as "auto" | "host" | "headless");
+console.error(
+  `engine-dump: ${engine.kind} adapter; write caller ${engine.kind === "host" ? "server" : "browser"}`
+);
 
 const strict: ReadPolicy = { softBreaks, rawHtml: "refuse", typedBlocks: "strict", mintIds: true };
 const POLICIES: Record<string, ReadPolicy | "written" | "unsupported"> = {

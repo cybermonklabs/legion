@@ -29,6 +29,7 @@ go_library(
         "engine_v8.go",
         "threadclock_linux.go",
         "threadclock_other.go",
+        "trace.go",
     ],
     embedsrcs = [":engine_js"],  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/mdengine",

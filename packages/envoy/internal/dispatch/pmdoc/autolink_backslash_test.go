@@ -126,7 +126,7 @@ func TestRenderAutolinkBackslash(t *testing.T) {
 			name:     "an address whose scheme holds a digit",
 			template: autolinkParagraph,
 			link:     autolinkLink{text: "h2:abc", href: "h2:abc"},
-			writes:   [3]string{"see [h2\\:abc](h2\\:abc)\n", "see [h2\\:abc](h2\\:abc)\n", "see [h2\\:abc](h2\\:abc)\n"},
+			writes:   [3]string{"see [h2\\:abc](h2\\:abc)\n", "see [h2\\:abc](h2\\:abc)\n", "see [h2:abc](h2:abc)\n"},
 		},
 	}
 	for index := range rows {

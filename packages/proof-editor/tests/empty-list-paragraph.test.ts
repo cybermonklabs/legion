@@ -123,6 +123,13 @@ async function expectWritersKeep(
 for (const markdown of [
   "- a\n",
   "- a\n- b\n",
+  '- a\n\n:::callout{#c1 kind="note" title=""}\n- b\n:::\n',
+  "- a\n\n> - b\n",
+  "- a\n\n* b\n",
+  "- a\n\n* ---\n",
+  "- a\n  ***\n",
+  "- outer\n  - x\n  * ---\n  * y\n",
+  '- a\n\n:::callout{#c1 kind="note" title=""}\n- ***\n  ```\n  code\n  ```\n:::\n',
   "- Alpha\n- - - Bravo\n",
   "- [ ] first\n- [x] second\n",
   "- > Quoted\n",
@@ -131,7 +138,7 @@ for (const markdown of [
   "Text[^a].\n\n- [^a]:\n      a\n",
 ]) {
   test(`canonical list spelling survives both writers: ${JSON.stringify(markdown)}`, async () => {
-    const engine = await createHeadlessProof({ blockId: null });
+    const engine = await createHeadlessProof({ blockId: null, blockSchema: serverBlockSchema });
     const doc = engine.parseMarkdown(markdown);
     const saved = engine.serializeMarkdown(doc);
     expect(saved).toBe(markdown);
@@ -142,6 +149,35 @@ for (const markdown of [
         const saved = handle.getMarkdown();
         expect(saved).toBe(markdown);
         expect(exactTree(engine.parseMarkdown(saved).toJSON())).toEqual(exactTree(doc.toJSON()));
+      },
+      { proofMarks: false, blockSchema: serverBlockSchema }
+    );
+  });
+}
+
+for (const [seed, written] of [
+  ["- Body.\n\n  more\n- two\n", "- more\n- two\n"],
+  ["- [ ] Body.\n\n  more\n- two\n", "- more\n- two\n"],
+  ["- [x] Body.\n\n  more\n- two\n", "- more\n- two\n"],
+  ["1. Body.\n\n   more\n2. two\n", "1. more\n2. two\n"],
+  ["- Parent\n\n  - Body.\n\n    more\n", "- Parent\n  - more\n"],
+] as const) {
+  test(`an emptied opening paragraph before another paragraph writes canonical list text: ${JSON.stringify(seed)}`, async () => {
+    const engine = await createHeadlessProof();
+    const [doc] = emptyTask(tightRead(engine, seed), "Body.");
+    const checkWriting = (saved: string) => {
+      expect(saved).toBe(written);
+      expect(engine.serializeMarkdown(engine.parseMarkdown(saved))).toBe(saved);
+    };
+    checkWriting(engine.serializeMarkdown(doc));
+    await withMarksEditor(
+      "",
+      ({ handle, view }) => {
+        handle.setDocumentJSON(doc.toJSON());
+        const before = view.state.doc;
+        checkWriting(handle.getMarkdown());
+        expect(view.state.doc.eq(before)).toBe(true);
+        expect(shape(view.state.doc)).toEqual(shape(doc));
       },
       { proofMarks: false }
     );

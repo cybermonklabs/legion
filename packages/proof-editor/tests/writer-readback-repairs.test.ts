@@ -642,16 +642,19 @@ test("tight and spread task items keep their checkboxes around a callout", () =>
 });
 
 test("an empty sublist after a table in a tight item opens on its marker line", () => {
+  // Main's and P0's Go readers and the strict reader read either bullet here alike, so the row
+  // holds the marker line, written with the writer's own bullet.
+  const bullet = write(read("- x\n")).charAt(0);
   for (const [name, markdown, markerLine] of [
     [
       "bullet list container",
       "- ```\n  indented code\n  ```\n  | a | b |\n  | --- | --- |\n  - - \n\nNext.\n",
-      "  * *\n",
+      `  ${bullet} ${bullet}\n`,
     ],
     [
       "ordered list container",
       "1. ```\n   indented code\n   ```\n   | a | b |\n   | --- | :---: |\n   1. - \n\nNext.\n",
-      "   1. *\n",
+      `   1. ${bullet}\n`,
     ],
   ] as const) {
     const tree = roundTrip(markdown);

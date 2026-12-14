@@ -180,7 +180,9 @@ export function recordContentStarts(construct: Construct): void {
     );
   };
   const continuation = construct.continuation;
-  if (continuation === undefined) return;
+  // A quote goes on to a line only through its own start, whose `ok` above has recorded the very
+  // place the continuation's `ok` is reached at, with nothing read between the two.
+  if (continuation === undefined || construct === blockQuote) return;
   const onLine = continuation.tokenize;
   continuation.tokenize = function recordingContinuation(
     this: TokenizeContext,

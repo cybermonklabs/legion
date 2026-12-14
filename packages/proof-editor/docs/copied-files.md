@@ -230,7 +230,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `src/dispatch-action-bar.ts`'s `getAnchorBox` measures each end of the selection through `coordsOutsideFolds` from `./outliner-folds` in place of `view.coordsAtPos`, so an end a fold hides is measured at its fold and the read lays out none of what the fold hides, and `src/tests/dispatch-action-bar-position.test.ts`'s view doubles declare the `domAtPos` that function reads.
 
 68. `src/lib.ts` installs `sublistOnMarkerLineSchema` from `./empty-list-paragraph` right after the block-id plugins, and `src/lib-headless.ts` gets it right after the block-id schemas through `createProofSchema` (`./proof-schema.ts`).
-    `sublistOnMarkerLineSchema` keeps block ids and omits an empty first paragraph before any block other than another paragraph or a sublist, so that block's first line goes on the item's marker line.
+    `sublistOnMarkerLineSchema` keeps block ids and omits an empty first paragraph before any block other than a sublist, so that block's first line goes on the item's marker line.
     It does so for a sublist only where that line can interrupt a paragraph: the sublist is a bullet list or an ordered list starting at 1, and the first line of its first item holds more than list markers.
     It writes a task that holds another block after a first paragraph written as nothing as a plain item, whatever that block is, which the rules here then take as any other item: a task's box cannot stand before a line break, and no Markdown reads an empty task back as a task.
     It writes every other task as the preset writes it.
@@ -402,6 +402,19 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `./without-empty-texts` exports `textblocksOf` and `withReplaced` for it.
 
 97. `src/lib.ts` installs `wholeTextInputPlugin` from `./whole-text-input`.
+
+96. The shared constructor body lives in `src/headless-engine.ts`, moved from `src/lib-headless.ts`, with its read-policy and mark-counting helpers.
+    The core keeps the constructor's schema, processors, parser and serializer, and requires a two-valued caller argument on its write.
+    The link handler receives that write's caller, which varies only the directive-colon precaution in bracketed-link labels and destinations; the image-alt writer receives it too (98).
+    `src/lib-headless.ts` retains its public types, signatures and exports, delegates construction to the core, binds browser writes and registers that bound write's assembly identity.
+    Its `milkdownMarkOpens` delegates to the moved counter.
+    `src/engine-host.ts` uses the same core and supplies server on its two write calls.
+    Kinds above that name the constructor body, its helpers or its serializer in `src/lib-headless.ts` apply to their moved definitions in `src/headless-engine.ts`; public types and facade registration stay in `src/lib-headless.ts`.
+
+98. A server write keeps an image's alt label as the server wrote it before the one engine, through legion's own `./image-alt`.
+    `src/headless-engine.ts` builds `imageAltWriter` for the engine's own syntax reader and the write's caller, spreads its `handlers`, an `image` handler, into the serializer's handlers right after `autolinkHandlers`, and installs its `remarkImageAlts` right after `remarkWholeCharacterReferences` (85), before `remarkPlainAddresses` (96), each with a comment naming the module.
+    A browser write writes each image with upstream's image handler, and the wrapper compiles the tree once, as before.
+    In a server write, a label whose alt holds no line ending takes only the escapes of `[`, `]`, a table cell's `|` and `~` where its textblock, written alone with those labels and with them escaped, reads back the same; elsewhere the label stays escaped, and the document is compiled once with the chosen labels.
 
 ## The two micromark copies
 
