@@ -89,7 +89,9 @@ body: |-
   its granted claim's canonical answer (`SessionConfig.Roles` and
   `Session.HoldRole`) only for this session at its presence's client
   instance, keeps the handled position and expiry floor apart, and reads each
-  role mailbox through the ordered role read on the context's connection.
+  role mailbox through the ordered role read on the context's connection,
+  giving the host none of a read's items until its answer has placed the
+  read's gap evidence among them in stored order.
   `Session.Send` stores a session's own send under a publication id of 128
   random bits that every retry keeps (`Session.NewPublicationID`), so a lost
   acknowledgement's retry is answered duplicate and the stream keeps one copy;
