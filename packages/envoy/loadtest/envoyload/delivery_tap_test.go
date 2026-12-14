@@ -31,12 +31,15 @@ import (
 // answers (consumer-create*.wire, consumer-delete*.wire) are messages the tap took that are no
 // deliveries. A capture keeps no time each message came, so each delivery is given the time
 // commands.trace recorded for the start of the pull-ack.py command that pulled it, the last host
-// clock reading before it; with a margin wider than the two seconds between each consumer's
-// create and its first pull, those deliveries are refused, as each is with no time at all.
+// clock reading before it. With a margin wider than the two seconds between each consumer's
+// create and its first pull, each delivery is still its consumer's generation 1, the one generation
+// that lives in its window; one with no time at all is refused.
 //
 // Live, two listener generations with disjoint prefixes each pull from s-ses_a, then the consumer
 // is deleted, created again and pulled from again: the deliveries carry their listener and
-// consumer generations 1 and 2. A map whose prefixes nest is refused.
+// consumer generations 1 and 2, and with a margin that holds the delete and the create again, in
+// whose window both generations live, they are refused, not guessed. A map whose prefixes nest is
+// refused.
 func TestTheDeliveryTapGivesEachPulledDeliveryItsListenerAndGeneration(t *testing.T) {
 	t.Parallel()
 	type delivery struct {
@@ -105,10 +108,10 @@ func TestTheDeliveryTapGivesEachPulledDeliveryItsListenerAndGeneration(t *testin
 				t.Errorf("%s/%s: its answer was taken %v and delivered %v, want taken and no delivery", row.dir, answer.file, taken, delivered)
 			}
 		}
-		// Within the margin of its consumer's create, a delivery is refused, not guessed.
-		first := fmt.Sprintf("offset %d, a delivery of consumer capture_pull of %s", deliveries[0].Reply.Offset, bus.Stream)
-		if _, err := ObservePulledDeliveries(lifetimes, replies, advisories, 3*time.Second); !errors.Is(err, ErrDeliveryUnplaced) || !strings.Contains(err.Error(), first) || !strings.Contains(err.Error(), "within the margin 3s") {
-			t.Errorf("%s: with a margin of 3s the deliveries were placed with %v, want capture_pull's at %s refused", row.dir, err, first)
+		// Within the margin of its consumer's create, and no other generation's, a delivery is still
+		// certain of its generation.
+		if wide, err := ObservePulledDeliveries(lifetimes, replies, advisories, 3*time.Second); err != nil || !reflect.DeepEqual(wide, deliveries) {
+			t.Errorf("%s: with a margin of 3s the deliveries were placed as %+v (%v), want as with 1s", row.dir, wide, err)
 		}
 		untimed := slices.Clone(replies)
 		for i := range untimed {
@@ -276,6 +279,9 @@ func TestTheDeliveryTapGivesEachPulledDeliveryItsListenerAndGeneration(t *testin
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the live deliveries are\n%+v\nwant\n%+v", got, want)
+	}
+	if _, err := ObservePulledDeliveries(live, replies, obs.Advisories, time.Minute); !errors.Is(err, ErrDeliveryUnplaced) || !strings.Contains(err.Error(), "in which 2 generations of its consumer live") {
+		t.Errorf("with a margin of a minute the live deliveries were placed with %v, want each refused, two generations living in its window", err)
 	}
 }
 

@@ -12,10 +12,11 @@ package envoyload
 // n-th CREATED and ends at the next DELETED or CREATED. The delivery is placed by the host clock
 // when the reply tap took it (Taken) against the advisories' timestamps, never by its
 // acknowledgement subject's time token, which is when the stream stored the message. One taken
-// within the margin of a create or delete of its consumer, one taken when no generation lives
-// and one with no time are refused, never guessed.
+// within the margin of an end of one generation and the start of the next, one taken when no
+// generation lives within the margin, and one with no time are refused, never guessed.
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -24,8 +25,8 @@ import (
 )
 
 // ErrDeliveryUnplaced is wrapped by the error of a pulled delivery that cannot be placed in one
-// generation of its consumer: it has no time it was taken, no generation lives at that time, or
-// a create or delete of its consumer lies within the margin of it.
+// generation of its consumer: it has no time it was taken, or within the margin of that time no
+// generation of its consumer lives, or two do.
 var ErrDeliveryUnplaced = errors.New("a pulled delivery is placed in no one generation of its consumer")
 
 // PulledDelivery is one delivery a consumer sent to a pull: the message as the reply tap took
@@ -54,12 +55,12 @@ type consumerOf struct{ stream, consumer string }
 // taken, its listener, its consumer's generation and its acknowledgement subject's fields, in that
 // order, reading the generations' prefixes from lifetimes and each consumer's creates and deletes
 // from advisories, the acknowledgement tap's. margin is the clock margin between the host clock
-// Taken reads and the servers' clock the advisories carry: a delivery taken within it of a create
-// or delete of its consumer is refused, as one is with no Taken or no generation alive then, each
-// wrapping ErrDeliveryUnplaced. A delivery whose acknowledgement subject does not read, or that
-// no generation's prefix took, is an error too; so are a negative margin and nested inbox prefixes
-// in lifetimes, and a consumer generation whose consumer sequences the deliveries do not hold
-// whole, which wraps ErrTapIncomplete. Any failure returns no delivery.
+// Taken reads and the servers' clock the advisories carry: a delivery is given the one generation
+// that lives within it of Taken (consumerGeneration), and refused where none or two do, as one is
+// with no Taken, each wrapping ErrDeliveryUnplaced. A delivery whose acknowledgement subject does
+// not read, or that no generation's prefix took, is an error too; so are a negative margin and
+// nested inbox prefixes in lifetimes, and a consumer generation whose consumer sequences the
+// deliveries do not hold whole, which wraps ErrTapIncomplete. Any failure returns no delivery.
 func ObservePulledDeliveries(lifetimes *ProgramLifetimes, replies []ReplyObservation, advisories []AdvisoryObservation, margin time.Duration) ([]PulledDelivery, error) {
 	if margin < 0 {
 		return nil, fmt.Errorf("envoyload: the delivery tap: the clock margin %s is negative", margin)
@@ -166,27 +167,38 @@ func consumerSequenceGaps(deliveries []PulledDelivery) []error {
 }
 
 // consumerGeneration is the generation of a consumer, whose creates and deletes are actions in
-// time order, that lives at taken: the count of creates before it, where the last action before
-// it is a create. It refuses, wrapping ErrDeliveryUnplaced, a zero taken, a taken within margin of
-// any action and a taken when no generation lives.
+// time order, that took the delivery taken at taken on the host clock. Generation n lives from its
+// n-th create to the next action. The delivery happened on the servers' clock within margin of
+// taken, so it is given the one generation that lives at some time in that window: a delivery
+// within margin of its consumer's first create, or of a delete no create follows, is that
+// generation's. It refuses, wrapping ErrDeliveryUnplaced, a zero taken, a window two generations
+// live in (one ends and the next begins within margin of taken), and a window none lives in.
 func consumerGeneration(actions []consumerAction, taken time.Time, margin time.Duration) (int, error) {
 	if taken.IsZero() {
 		return 0, fmt.Errorf("it carries no time it was taken: %w", ErrDeliveryUnplaced)
 	}
-	generation, alive := 0, false
-	for _, a := range actions {
-		if d := taken.Sub(a.at); d.Abs() <= margin {
-			return 0, fmt.Errorf("taken at %s, %s from %s, within the margin %s: %w", taken.Format(time.RFC3339Nano), d, a.label, margin, ErrDeliveryUnplaced)
+	from, to := taken.Add(-margin), taken.Add(margin)
+	generation, placed, lives := 0, 0, 0
+	for i, a := range actions {
+		if !a.created {
+			continue
 		}
-		if a.at.Before(taken) {
-			if a.created {
-				generation++
-			}
-			alive = a.created
+		generation++
+		ends := maxTime
+		if i+1 < len(actions) {
+			ends = actions[i+1].at
+		}
+		if !a.at.After(to) && !ends.Before(from) {
+			placed, lives = generation, lives+1
 		}
 	}
-	if !alive {
-		return 0, fmt.Errorf("taken at %s, when no generation of its consumer lives (%d creates before it): %w", taken.Format(time.RFC3339Nano), generation, ErrDeliveryUnplaced)
+	switch lives {
+	case 1:
+		return placed, nil
+	case 0:
+		return 0, fmt.Errorf("taken at %s, when no generation of its consumer lives within the margin %s (%d creates in all): %w", taken.Format(time.RFC3339Nano), margin, generation, ErrDeliveryUnplaced)
 	}
-	return generation, nil
+	nearest := slices.MinFunc(actions, func(x, y consumerAction) int { return cmp.Compare(taken.Sub(x.at).Abs(), taken.Sub(y.at).Abs()) })
+	return 0, fmt.Errorf("taken at %s, %s from %s, within the margin %s, in which %d generations of its consumer live: %w",
+		taken.Format(time.RFC3339Nano), taken.Sub(nearest.at), nearest.label, margin, lives, ErrDeliveryUnplaced)
 }
