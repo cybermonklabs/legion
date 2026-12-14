@@ -15,53 +15,67 @@ import (
 
 // TestParseForWriteRefusesDeeplyNestedBareDirectivesQuickly checks two bodies: unclosed
 // directive openers followed by a long line, and directive openers followed by closers. The
-// parser must refuse the bare directive at both sizes, an eighth of the openers and all of them
-// (an eighth of the first body's 2,000), and on each full body. The read runs in the engine, so
-// its CPU time is measured on the thread that runs it (cputest.MeasureThread), the least of three
-// samples at each size: the larger size costs at most its size ratio times 1.25 of the smaller,
-// and neither passes the adapter's CPU limit.
+// parser must refuse the bare directive on each full body and at every size its engine cost leaf
+// reads (nestedDirectiveShapes). The refusal runs in the engine, so the leaves hold its growth to
+// the engine cost verdict (runEngineCostRow), and at each leaf's two recorded sizes its CPU time
+// on the thread that runs it (cputest.MeasureThread), the least of three samples, stays under the
+// adapter's CPU limit.
 func TestParseForWriteRefusesDeeplyNestedBareDirectivesQuickly(t *testing.T) {
-	t.Parallel()
 	for _, directive := range heavybodies.NestedDirectives() {
-		t.Run(directive.Name, func(t *testing.T) {
-			refused := func(body string) {
-				if _, err := ParseForWrite(body, nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), malformedDirectiveReason) {
-					t.Fatalf("%s at %d bytes: %v, want the refusal of a malformed directive", directive.Name, len(body), err)
-				}
-			}
-			refused(directive.Markdown)
-			whole := directive.Openers
-			if directive.ID == "directive-openers-then-long-line" {
-				whole /= 8
-			}
-			sizes := [2]int{whole / growthStep, whole}
-			var least [2]time.Duration
-			for side, openers := range sizes {
-				body := directive.Body(openers)
-				for sample := range 3 {
-					cpu := cputest.MeasureThread(func(runs int) func() {
-						return func() {
-							for range runs {
-								refused(body)
+		if _, err := ParseForWrite(directive.Markdown, nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), malformedDirectiveReason) {
+			t.Fatalf("%s at %d bytes: %v, want the refusal of a malformed directive", directive.Name, len(directive.Markdown), err)
+		}
+	}
+	for _, leaf := range nestedDirectiveShapes() {
+		for _, openers := range leaf.sizes {
+			_, characters, run := leaf.prepare(t, openers)
+			var least time.Duration
+			for sample := range 3 {
+				cpu := cputest.MeasureThread(func(runs int) func() {
+					return func() {
+						for range runs {
+							if capped := run().capped; capped != nil {
+								t.Fatalf("%s at %d openers: %v, want the refusal of a malformed directive", leaf.name, openers, capped)
 							}
 						}
-					})
-					t.Logf("%d openers (%d bytes), sample %d: CPU %v", openers, len(body), sample+1, cpu)
-					if sample == 0 || cpu < least[side] {
-						least[side] = cpu
 					}
-				}
-				if least[side] >= mdengine.DefaultCPULimit {
-					t.Errorf("%d openers took %v of CPU, past the adapter's limit of %v", openers, least[side], mdengine.DefaultCPULimit)
+				})
+				t.Logf("%s: %d openers (%d bytes), sample %d: CPU %v", leaf.name, openers, characters, sample+1, cpu)
+				if sample == 0 || cpu < least {
+					least = cpu
 				}
 			}
-			ratio := float64(sizes[1]) / float64(sizes[0])
-			if growth := float64(least[1]) / float64(least[0]); growth > ratio*1.25 {
-				t.Errorf("%d -> %d openers: CPU %v -> %v grows %.2fx, at most %.2fx (the size ratio times 1.25)",
-					sizes[0], sizes[1], least[0], least[1], growth, ratio*1.25)
+			if least >= mdengine.DefaultCPULimit {
+				t.Errorf("%s: %d openers took %v of CPU, past the adapter's limit of %v", leaf.name, openers, least, mdengine.DefaultCPULimit)
 			}
-		})
+		}
 	}
+	runEngineCostRow(t)
+}
+
+// nestedDirectiveShapes holds the write's parse of each nested bare-directive body. A leaf records
+// its body's openers and an eighth of them, and the first body's leaf takes an eighth of its 2,000
+// openers as its whole. Every run must be refused for its malformed directive.
+func nestedDirectiveShapes() []countedShape {
+	var leaves []countedShape
+	for _, directive := range heavybodies.NestedDirectives() {
+		whole := directive.Openers
+		if directive.ID == "directive-openers-then-long-line" {
+			whole /= 8
+		}
+		leaf := linearShape(directive.Name, "ParseForWrite", "opener")
+		leaf.sizes = [2]int{whole / growthStep, whole}
+		name := leaf.name
+		leaf.prepare = func(t *testing.T, openers int) (int, int, func() countedResult) {
+			body := directive.Body(openers)
+			return openers, len(body), func() countedResult {
+				_, err := ParseForWrite(body, nil)
+				return expectVerdict(t, name, malformedDirectiveReason, len(body), err)
+			}
+		}
+		leaves = append(leaves, leaf)
+	}
+	return leaves
 }
 
 // A document write reads 32 typed blocks nested inside one another. The blocks are closed with
