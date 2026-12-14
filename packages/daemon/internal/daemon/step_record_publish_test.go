@@ -788,7 +788,7 @@ func TestAStepRecordRetriesAnOutageAndACredential(t *testing.T) {
 		{name: "429", err: &dispatch.Error{Status: http.StatusTooManyRequests, Code: "RATE_LIMITED", Message: "later"}},
 		{name: "a codeless 400", err: &dispatch.Error{Status: http.StatusBadRequest, Message: "Bad Request"}},
 		{name: "an older Dispatch's refusal of a newer field", err: &dispatch.Error{Status: http.StatusBadRequest, Code: "INVALID_JSON",
-			Message: `invalid JSON body: json: unknown field "labels_add"`}},
+			Message: `invalid JSON body: json: unknown field "expected_sequence"`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			newStepRecordRig(t, answersInTurn(tc.err)).retriedThenLanded(1)

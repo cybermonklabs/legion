@@ -19,8 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The three fault states that keptLongRegressionSeeds keeps seeds 41, 427 and 713 for, and that
-// TestEachKeptFaultSeedReachesTheStateOfItsFault checks each seed reaches.
+// The three fault states keptFaultSeeds keeps a seed for, the told-again, drop and spent states,
+// and that TestEachKeptFaultSeedReachesTheStateOfItsFault checks each seed reaches.
 const (
 	keptFaultToldAgainAfterAFailedWrite   = "a decision told again after a catch-up whose telling write failed"
 	keptFaultDropBesideADeliveringTelling = "a drop of the root's catch-ups while a row of a kept telling is inside a publish that delivers and an unclaimed, untold copy of that telling stands"
@@ -37,8 +37,9 @@ type keptFaultMarkers struct {
 	spentRehold                  atomic.Int64
 }
 
-// markToldAgainAfterAFailedWrite marks seed 41's state in keptRun.tell after earlier and excused
-// are counted and before the switch decides, so it fires whether the oracle then accepts or fails.
+// markToldAgainAfterAFailedWrite marks the told-again state in keptRun.tell after earlier and
+// excused are counted and before the switch decides, so it fires whether the oracle then accepts or
+// fails.
 func (r *keptRun) markToldAgainAfterAFailedWrite(ref, tree string) {
 	if r.faults.toldAgainAfterAFailedWrite.Add(1) == 1 {
 		r.t.Logf("seed %d: fault marker %q reached at step %d (ref=%s tree=%s)",
@@ -62,7 +63,7 @@ func (r *keptRun) markDelivering(race *keptRace, row int64) {
 	}
 }
 
-// markDropBesideADeliveringTelling marks seed 427's state when DropCatchUps runs while r.delivering
+// markDropBesideADeliveringTelling marks the drop state when DropCatchUps runs while r.delivering
 // is inside a delivering publish and an unclaimed, untold copy of that telling stands in the outbox.
 func (r *keptRun) markDropBesideADeliveringTelling(issue string, delivering int64) {
 	if r.faults.dropBesideADeliveringTelling.Add(1) == 1 {
@@ -71,7 +72,7 @@ func (r *keptRun) markDropBesideADeliveringTelling(issue string, delivering int6
 	}
 }
 
-// markSpentRehold marks seed 713's state when the publish of a catch-up that carries kept
+// markSpentRehold marks the spent state when the publish of a catch-up that carries kept
 // decisions, held open in raceRow, drew a receipt timeout and reholdNotice took its spent branch.
 // The branch the daemon took is read from the line that branch alone logs (keptSpentReholdLine):
 // the run's outbox log hands the key each such line names to the run (keptOutboxLog), and the
@@ -211,7 +212,7 @@ func (s *keptForgetStore) DropCatchUps(ctx context.Context, tx pgx.Tx, issue str
 }
 
 // MarkProcessed is the record store's own, except that the told mark of one catch-up telling
-// fails while the seek of seed 41's state arms it (failsToldMark): the publish reached the
+// fails while the seek of the told-again state arms it (failsToldMark): the publish reached the
 // architect and the mark that records the telling did not commit (toldKept), so the notice
 // executor returns that error, the lane retries the row and its retry clears the row's claim. The
 // row then stands untold and unclaimed, so a drop of its tree's catch-ups deletes it and the
@@ -232,9 +233,9 @@ func (s *keptForgetStore) MarkProcessed(ctx context.Context, tx pgx.Tx, source, 
 // keptSeekPlan is what the seek of a fault state takes in one step: the steps the drive may choose
 // among (nil leaves the step to the generator's pick among every enabled step), the row runRow or
 // raceRow then takes, and how raceRow races a catch-up for the seek. drop is the catch-up R the
-// seek of seed 427's state has armed (armedDrop), nil for none, which raceRow races with a
+// seek of the drop state has armed (armedDrop), nil for none, which raceRow races with a
 // delivering answer and an operation that drops its tree's catch-ups (dropOpRank); spends is
-// whether the seek of seed 713's state is on, so raceRow races every sought catch-up with a
+// whether the seek of the spent state is on, so raceRow races every sought catch-up with a
 // receipt timeout and an operation that supersedes nothing the re-hold reads (spentReholdOpRank).
 // The drive computes the plan once as each step begins and keeps it on the run for that step
 // (keptRun.seekPlan), so every choice the step makes reads the one plan.
@@ -248,7 +249,7 @@ type keptSeekPlan struct {
 
 // faultSeekPlan is the plan of the seek this run's seed is set to (keptFaultSeeds), while the
 // marker of its state has not fired; once it has, the seek takes nothing and the run goes on as
-// the generator picks, save that the seek of seed 713's state then holds that state open
+// the generator picks, save that the seek of the spent state then holds that state open
 // (holdTheSpentState).
 func (r *keptRun) faultSeekPlan() keptSeekPlan {
 	switch {
@@ -278,13 +279,13 @@ func (r *keptRun) seekingSpentRehold() bool {
 	return r.seekSpentRehold && r.faults.spentRehold.Load() == 0
 }
 
-// spentHolding is whether the seek of seed 713's state holds that state open (spentHold), which
+// spentHolding is whether the seek of the spent state holds that state open (spentHold), which
 // it does only in a run whose seek is seekSpentRehold, once that state's marker has fired.
 func (r *keptRun) spentHolding() bool {
 	return r.spentHold != nil
 }
 
-// spentHoldOn is whether the seek of seed 713's state holds tree's architect at its launch, so the
+// spentHoldOn is whether the seek of the spent state holds tree's architect at its launch, so the
 // drive leaves out tree's steps that would end, relaunch or move that launch: the death of the
 // process in a task's turn (deathInTheTasksTurn), which relaunches the architect; for the root,
 // its park (park), whose re-admission starts it anew; and the adoption of the queued root into
@@ -293,7 +294,7 @@ func (r *keptRun) spentHoldOn(tree *keptTree) bool {
 	return tree != nil && r.spentHold == tree
 }
 
-// holdTheSpentState is what the seek of seed 713's state takes while it holds that state open:
+// holdTheSpentState is what the seek of the spent state takes while it holds that state open:
 // the listener switched to delivering where it stands at refusing the delivery or denying the
 // forward, so no catch-up of the held tree is finished undelivered by a refusal (noteRefusal),
 // which quiesce would answer with that architect's relaunch (relaunchAfterRefusal). The drive also
@@ -330,9 +331,9 @@ func keptRowIndex(rows []record.OutboxRow, id int64) int {
 }
 
 // soughtRaceOp is the index in ops of the operation raceRow runs inside the publish of row while
-// the step's seek plan races it, and -1 to leave the pick to the generator: for seed 427's state,
-// on the catch-up the plan has armed (drop), an operation that drops the catch-ups of its tree
-// (dropOpRank); for seed 713's (spends), on a sought catch-up, one that supersedes nothing the
+// the step's seek plan races it, and -1 to leave the pick to the generator: for the drop state, on
+// the catch-up the plan has armed (drop), an operation that drops the catch-ups of its tree
+// (dropOpRank); for the spent state (spends), on a sought catch-up, one that supersedes nothing the
 // re-hold reads, one of another tree before one of the row's own (spentReholdOpRank). Ops are
 // ranked, and the first of the best rank is taken, so one seed always takes the same one.
 func (r *keptRun) soughtRaceOp(row record.OutboxRow, ops []keptRaceOp) int {
@@ -363,10 +364,10 @@ func (r *keptRun) soughtRaceOp(row record.OutboxRow, ops []keptRaceOp) int {
 }
 
 // soughtRaceMode is the answer the step's seek plan gives the publish of row it races, and
-// whether it gives one: for seed 427's state a delivery on the catch-up the plan has armed (drop),
-// so the row is inside a publish that delivers while the race drops its tree's catch-ups; for seed
-// 713's (spends) a receipt timeout on a sought catch-up, so the re-hold queues the next copy until
-// the last one's re-holds are spent.
+// whether it gives one: for the drop state a delivery on the catch-up the plan has armed (drop), so
+// the row is inside a publish that delivers while the race drops its tree's catch-ups; for the
+// spent state (spends) a receipt timeout on a sought catch-up, so the re-hold queues the next copy
+// until the last one's re-holds are spent.
 func (r *keptRun) soughtRaceMode(row record.OutboxRow) (keptPublishMode, bool) {
 	switch {
 	case r.seekPlan.drop != nil && r.seekPlan.drop.row.ID == row.ID:
@@ -377,8 +378,8 @@ func (r *keptRun) soughtRaceMode(row record.OutboxRow) (keptPublishMode, bool) {
 	return keptDelivers, false
 }
 
-// crashesForTheDrop is whether runRow loses the finish of row to a crash because the seek of seed
-// 427's state needs it: row is a catch-up of a driven tree naming kept decisions whose run drew a
+// crashesForTheDrop is whether runRow loses the finish of row to a crash because the seek of the
+// drop state needs it: row is a catch-up of a driven tree naming kept decisions whose run drew a
 // receipt timeout, and the re-hold queued its copy and moved row's claims onto it, which stands
 // unclaimed and untold. The crash leaves row its claim's token, which keeps that copy through a
 // drop of its tree's catch-ups (record.Store.DropCatchUps) until row runs again.
@@ -624,7 +625,7 @@ func (r *keptRun) launchComing(tree *keptTree) bool {
 	return r.readyEnabled(tree) && !supervise.SaidReady(r.claimState(tree))
 }
 
-// seekToldAgain steers seed 41's run to its state: a decision told again after a catch-up whose
+// seekToldAgain steers a run to the told-again state: a decision told again after a catch-up whose
 // telling write failed. The telling write is the told mark, written after the publish and before
 // the forget (toldKept). A catch-up R of a driven tree that names kept decisions and would publish
 // is run (runRow) with the listener delivering and its told mark failing (failsToldMark), while its
@@ -746,7 +747,7 @@ func (r *keptRun) namesWhatAFailedTellingTold(c keptSoughtCatchUp) bool {
 	return false
 }
 
-// seekTheDrop steers seed 427's run to its state: a drop of a tree's catch-ups while a row of a
+// seekTheDrop steers a run to the drop state: a drop of a tree's catch-ups while a row of a
 // kept telling is inside a publish that delivers and an unclaimed, untold copy of that telling
 // stands. A catch-up R of a driven tree that names kept decisions, has no copy and would publish
 // is run (runRow) with the listener answering a receipt timeout, at a moment its tree has an
@@ -806,7 +807,7 @@ func (r *keptRun) seekTheDrop() keptSeekPlan {
 	return keptSeekPlan{}
 }
 
-// armedDrop is the catch-up R the seek of seed 427's state has armed: a catch-up of a driven tree
+// armedDrop is the catch-up R the seek of the drop state has armed: a catch-up of a driven tree
 // that names kept decisions, holds the token a crash left it (noteCrash) and has an unclaimed,
 // untold copy.
 func (r *keptRun) armedDrop() (keptSoughtCatchUp, bool) {
@@ -824,7 +825,7 @@ func (r *keptRun) dropRaceable(c keptSoughtCatchUp) bool {
 	return slices.ContainsFunc(r.raceOps(c.row.ID), func(op keptRaceOp) bool { return r.dropOpRank(c.tree, op) >= 0 })
 }
 
-// dropOpRank ranks an operation for the race of seed 427's state by whether, run inside a
+// dropOpRank ranks an operation for the race of the drop state by whether, run inside a
 // publish, it drops tree's queued catch-ups (record.Store.DropCatchUps, through
 // workflow.QueueCatchUp): the ready fact of tree's architect first (workflow's claimReady), then
 // the run of a start of tree that drops them in startDropRank's order, and -1 for one that drops
@@ -883,7 +884,7 @@ func keptArchitectStart(tree *keptTree, row record.OutboxRow) (record.SuperviseR
 	return request, true
 }
 
-// seekTheSpentRehold steers seed 713's run to its state: a catch-up's re-holds spent while its
+// seekTheSpentRehold steers a run to the spent state: a catch-up's re-holds spent while its
 // architect holds its launch. A catch-up of a driven tree whose architect holds the launch the
 // catch-up was written for (holdsItsLaunch), and whose tree nothing else stands to tell again
 // (nothingRetells), naming kept decisions, is raced (raceRow) with a receipt timeout, the one
@@ -977,7 +978,7 @@ func (r *keptRun) nothingRetells(tree *keptTree) bool {
 	return true
 }
 
-// spentReholdOpRank ranks an operation for the races of seed 713's state on a catch-up of tree:
+// spentReholdOpRank ranks an operation for the races of the spent state on a catch-up of tree:
 // the run of a start of another tree first, which a refused launch leaves to run again; then any
 // other operation of another tree — its ready, an orphan's move, the re-admission of the root
 // when tree is not the root's; then one of tree itself, whose ready or start may queue a catch-up

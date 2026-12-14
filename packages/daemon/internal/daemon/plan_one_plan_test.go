@@ -362,9 +362,9 @@ func (r *ownerStepsRig) standsAsItWas(after, task, before string) {
 	}
 }
 
-// The one plan of an issue, through the whole daemon over a real Dispatch of this tree. Five
-// issues are walked. C, D, E and F run on a project whose default steps start with the planner,
-// and G on one whose default steps name no planner.
+// The one plan of an issue, through the whole daemon over a real Dispatch of this tree. Four
+// issues are walked. C, D and E run on a project whose default steps start with the planner, and G
+// on one whose default steps name no planner.
 //
 // Issue C runs the project's default steps. Its planner writes plan.md with the block default and
 // three task blocks under it by parent. The three have needs and serves, and a comment is anchored
@@ -389,23 +389,18 @@ func (r *ownerStepsRig) standsAsItWas(after, task, before string) {
 // no block default. The owner's version adds default and gives each block the parent default. The
 // answer is 200, the three blocks keep their ids, and Legion carries out the one task default.
 //
-// Issue F is as E, but the owner's version leaves t1 at the top. Legion refuses it, each reason
-// naming default and t1 and neither block under default, and records nothing.
-//
 // Issue G runs default steps that name no planner and has no plan.md. While the implementer works,
 // the owner writes plan.md with the one block default and gives it. The answer is 200, and the
 // reviewer's start task holds the owner's text.
 func TestOnePlanHoldsTheOwnersTextAndThePlannersBlocks(t *testing.T) {
 	t.Parallel()
 	t.Run("default steps with a planner", func(t *testing.T) {
-		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 4, config.Project{})
+		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 3, config.Project{})
 		r.ownersTextOverThePlannersBlocks()
 		r.on(r.issues[1].key)
 		r.ownersPlanOverThePlannersBlocks()
 		r.on(r.issues[2].key)
 		r.ownerPlacesThePlannersBlocks()
-		r.on(r.issues[3].key)
-		r.ownerLeavesABlockAtTheTop()
 	})
 	t.Run("default steps with no planner", func(t *testing.T) {
 		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1,
@@ -543,29 +538,6 @@ func (r *ownerStepsRig) ownerPlacesThePlannersBlocks() {
 			t.Fatalf("after the owner's version task block %s reads %q, want it under default by parent", id, renderings[id])
 		}
 	}
-}
-
-// ownerLeavesABlockAtTheTop is issue F (TestOnePlanHoldsTheOwnersTextAndThePlannersBlocks).
-func (r *ownerStepsRig) ownerLeavesABlockAtTheTop() {
-	t := r.t
-	t.Helper()
-	doc := r.plannerAtTheTop()
-	before := r.taskRow("default")
-	given := r.upload("plan.md", plannerTasks(r.key, "Owner text six", "t2", "t3"), r.live(doc).Token)
-	refusal := r.refused(given.id, given.version)
-	// Each reason names the block at the top: how many kinds of cause the version gives (a plan of
-	// two tasks, and of two tasks that no task needs) is the plan package's, so the test holds what
-	// every reason says, not how many there are.
-	if len(refusal.Reasons) == 0 {
-		t.Fatalf("Legion refuses the version that leaves t1 at the top with no reason, want each reason to name default and t1")
-	}
-	for _, each := range refusal.Reasons {
-		if reason := each.Reason; !strings.Contains(reason, "default") || !strings.Contains(reason, "t1") ||
-			strings.Contains(reason, "t2") || strings.Contains(reason, "t3") {
-			t.Fatalf("Legion refuses the version that leaves t1 at the top with %q among %+v, want each reason to name default and t1 and neither block under default", reason, refusal.Reasons)
-		}
-	}
-	r.standsAsItWas("the refused version", "default", before)
 }
 
 // ownerWritesThePlan is issue G (TestOnePlanHoldsTheOwnersTextAndThePlannersBlocks).

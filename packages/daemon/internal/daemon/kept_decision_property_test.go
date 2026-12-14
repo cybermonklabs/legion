@@ -104,8 +104,8 @@ type keptTelling struct {
 	// telling write failed (keptForgetStore.tellingFailed): the publish reached the architect and
 	// its told mark did not commit (toldKept), its retry cleared its claim, and a drop of the
 	// root's catch-ups deleted the untold row before it ran again, so the decision stood kept and
-	// a fresh catch-up named it again (seed 41's state). A failed forget does not lead here: the
-	// told mark commits before it, and the drop keeps a told row. The architect ruled that second
+	// a fresh catch-up named it again (the told-again state). A failed forget does not lead here:
+	// the told mark commits before it, and the drop keeps a told row. The architect ruled that second
 	// telling acceptable (https://github.com/sjawhar/legion/pull/2163#issuecomment-6542200410): a
 	// failed write may tell a decision twice, never lose it. tell sets it, and held counts it as it
 	// counts a retold task.
@@ -384,7 +384,7 @@ type keptForgetStore struct {
 	// tell).
 	failedTellings sync.Map
 	// failsToldMark arms the failure of the next told mark of a catch-up telling (MarkProcessed),
-	// which only the seek of seed 41's state arms (seekToldAgainAfterAFailedWrite).
+	// which only the seek of the told-again state arms (seekToldAgainAfterAFailedWrite).
 	failsToldMark atomic.Bool
 }
 
@@ -801,7 +801,7 @@ type keptRun struct {
 	faults     keptFaultMarkers
 	delivering atomic.Int64
 	// seekToldAgainAfterAFailedWrite, seekDropBesideADeliveringTelling and seekSpentRehold each
-	// steer the drive to the fault state of one regression seed (41, 427 and 713), until that
+	// steer the drive to one fault state of keptFaultSeeds (told-again, drop and spent), until that
 	// state's marker has fired: whenever a step of the way there is enabled, the drive takes that
 	// step rather than the generator's pick (faultSeekSteps), runRow and raceRow take the row the
 	// seek needs (soughtRow, soughtRace), a race runs the operation and draws the answer it needs
@@ -812,7 +812,7 @@ type keptRun struct {
 	seekToldAgainAfterAFailedWrite   bool
 	seekDropBesideADeliveringTelling bool
 	seekSpentRehold                  bool
-	// spentHold is the tree whose architect the seek of seed 713's state holds at its launch once
+	// spentHold is the tree whose architect the seek of the spent state holds at its launch once
 	// that state's marker has fired (holdTheSpentState), nil until then and in every run whose
 	// seek is not seekSpentRehold: the drive leaves out each step that would end, refuse or
 	// relaunch that architect or give it a new launch (spentHolding, spentHoldOn).
@@ -824,7 +824,7 @@ type keptRun struct {
 	// step reads a plan computed at another moment. It is empty in every run without a seek.
 	seekPlan keptSeekPlan
 	// spentLines is the key of each line of reholdNotice's spent branch the outbox runner has
-	// logged (outboxLog), which the marker of seed 713's state reads (markSpentRehold).
+	// logged (outboxLog), which the marker of the spent state reads (markSpentRehold).
 	spentLines keptSpentLines
 }
 
@@ -1215,7 +1215,7 @@ func (r *keptRun) drive() {
 
 // enabled is every operation the model state allows now, in a fixed order so one seed always picks
 // the same one. While a fault seek has a step to take, it is the steps that seek allows
-// (faultSeekSteps); while the seek of seed 713's state holds that state open, the steps that would
+// (faultSeekSteps); while the seek of the spent state holds that state open, the steps that would
 // end it are left out (spentHolding, spentHoldOn).
 func (r *keptRun) enabled() []func() {
 	if sought := r.faultSeekSteps(); sought != nil {

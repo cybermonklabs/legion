@@ -7,12 +7,10 @@ import (
 )
 
 // keptLongRegressionSeeds are the seeds of the kept-decision property model whose 300-step runs
-// found a fault: 48 adopted a queued root into a tree whose architect already ran, and nothing
-// told that architect what the root had kept while it waited (workflow's Adopt now writes
-// it a catch-up); 69 told one decision twice to its architect in the same sweep; 427 dropped a
-// re-held copy of a catch-up while the row it copies was publishing, so the decisions the copy
-// claimed were named again (DropCatchUps now keeps every row of a telling one of whose rows holds
-// a claim); 262 named one decision in two catch-ups of one launch, so a composer named what another
+// found a fault, or reach the state of one: 48 adopted a queued root into a tree whose architect
+// already ran, and nothing told that architect what the root had kept while it waited (workflow's
+// Adopt now writes it a catch-up); 69 told one decision twice to its architect in the same sweep;
+// 262 named one decision in two catch-ups of one launch, so a composer named what another
 // telling owned (UnclaimedKept now locks the rows before it reads them, and ClaimKeptDecisions
 // claims everything a row names or fails), and later told one decision twice on a schedule the
 // model itself made: its runTogether leased a catch-up only once another row of the step had
@@ -25,34 +23,43 @@ import (
 // makes that schedule while its claim stands (record's
 // TestDroppingCatchUpsLeavesTheRowALaneIsLeasing guards the lock); the model now claims every row
 // of a step through ClaimRow before any of them runs (runTogether), so it no longer makes that
-// schedule either (dispatch://INFRA-2836); 701 spent a catch-up's re-holds while
-// its architect held its launch, and the row's deletion left the decision with nothing to name it
-// (reholdNotice now hands it to a fresh catch-up, spentKept), a state 713's run reaches and is
-// kept for; 41 published a catch-up (row 112)
-// whose own telling write then failed, so the decision stood kept and a later catch-up (row 115)
-// named it again — the second telling the architect ruled acceptable
-// (https://github.com/sjawhar/legion/pull/2163#issuecomment-6542200410), which the oracle now
-// accepts once and only after such a failed write (keptRun.tell, afterFailedWrite). They run at
-// 300 steps, the length that found each, and 262 reached its first only on some schedules of its
-// rows. The walk a seed takes follows the model's operations, so a change to those moves an
-// unsteered seed elsewhere. 41, 427 and 713 reached their faults on some schedules only, so each
-// runs under a seek that steers its run to the state of its fault (keptFaultSeeds), in this test
-// and in TestEachKeptFaultSeedReachesTheStateOfItsFault: 41 under seekToldAgainAfterAFailedWrite,
-// whose failed write is the told mark of a catch-up telling (toldKept), the one telling write whose
-// failure leaves the row untold and unclaimed for a ready's drop, so the fresh catch-up names the
-// decision again; 427 under seekDropBesideADeliveringTelling, which crashes a catch-up after its
-// receipt timeout and drops its tree's catch-ups while that row runs again and delivers beside its
-// re-held copy; and 713 under seekSpentRehold, which races a catch-up and its copies with receipt
-// timeouts, while their architect holds its launch, until the last copy's re-holds are spent, and
-// then holds that state open for the rest of the run: the drive leaves out the listener's switch
-// (togglePublisher) and switches a listener that refuses or denies to delivering, so quiesce does
-// not relaunch the held architect after a refusal (relaunchAfterRefusal), and for the held tree it
-// leaves out the death of the process in a task's turn (deathInTheTasksTurn), the root's park
-// where that tree is the root, and the adoption of the queued root into it (adoptQueued); so only
-// the spent branch's own hand-over (spentKept) can name what the spent copy claimed. The hold
+// schedule either (dispatch://INFRA-2836).
+//
+// The walk a seed takes follows the model's operations, so a change to those moves an unsteered
+// seed elsewhere. Three faults were reached on some schedules only, so each is kept by a seed
+// whose run a seek steers to the state of its fault (keptFaultSeeds), in this test and in
+// TestEachKeptFaultSeedReachesTheStateOfItsFault; the seed that found each walks elsewhere now:
+//
+//   - the told-again state, which seed 41 found: a catch-up published and its own telling write
+//     then failed, so the decision stood kept and a later catch-up named it again — the second
+//     telling the architect ruled acceptable
+//     (https://github.com/sjawhar/legion/pull/2163#issuecomment-6542200410), which the oracle now
+//     accepts once and only after such a failed write (keptRun.tell, afterFailedWrite). Seed 2
+//     runs under seekToldAgainAfterAFailedWrite, whose failed write is the told mark of a catch-up
+//     telling (toldKept), the one telling write whose failure leaves the row untold and unclaimed
+//     for a ready's drop, so the fresh catch-up names the decision again;
+//   - the drop state, which seed 427 found: a re-held copy of a catch-up was dropped while the row
+//     it copies was publishing, so the decisions the copy claimed were named again (DropCatchUps
+//     now keeps every row of a telling one of whose rows holds a claim). Seed 3 runs under
+//     seekDropBesideADeliveringTelling, which crashes a catch-up after its receipt timeout and
+//     drops its tree's catch-ups while that row runs again and delivers beside its re-held copy;
+//   - the spent state, which seed 701 found: a catch-up's re-holds were spent while its architect
+//     held its launch, and the row's deletion left the decision with nothing to name it
+//     (reholdNotice now hands it to a fresh catch-up, spentKept). Seed 32 runs under
+//     seekSpentRehold, which races a catch-up and its copies with receipt timeouts, while their
+//     architect holds its launch, until the last copy's re-holds are spent, and then holds that
+//     state open for the rest of the run: the drive leaves out the listener's switch
+//     (togglePublisher) and switches a listener that refuses or denies to delivering, so quiesce
+//     does not relaunch the held architect after a refusal (relaunchAfterRefusal), and for the
+//     held tree it leaves out the death of the process in a task's turn (deathInTheTasksTurn), the
+//     root's park where that tree is the root, and the adoption of the queued root into it
+//     (adoptQueued); so only the spent branch's own hand-over (spentKept) can name what the spent
+//     copy claimed.
+//
+// They run at 300 steps, and 262 reached its first only on some schedules of its rows. The hold
 // changes no other seed's drive. Each seek steers the catch-ups of every tree the run drives, the
 // root's and those of the trees its members leave it for.
-var keptLongRegressionSeeds = []int64{41, 48, 69, 262, 427, 713}
+var keptLongRegressionSeeds = []int64{2, 3, 32, 48, 69, 262}
 
 // keptShortRegressionSeeds are the seeds whose runs at the default length found faults earlier in
 // this work — a decision told twice, one told to an architect owed nothing, one left kept at
@@ -109,13 +116,13 @@ type keptFaultSeed struct {
 }
 
 var keptFaultSeeds = []keptFaultSeed{
-	{seed: 41, fault: keptFaultToldAgainAfterAFailedWrite,
+	{seed: 2, fault: keptFaultToldAgainAfterAFailedWrite,
 		seek:   func(r *keptRun) { r.seekToldAgainAfterAFailedWrite = true },
 		marker: func(r *keptRun) int64 { return r.faults.toldAgainAfterAFailedWrite.Load() }},
-	{seed: 427, fault: keptFaultDropBesideADeliveringTelling,
+	{seed: 3, fault: keptFaultDropBesideADeliveringTelling,
 		seek:   func(r *keptRun) { r.seekDropBesideADeliveringTelling = true },
 		marker: func(r *keptRun) int64 { return r.faults.dropBesideADeliveringTelling.Load() }},
-	{seed: 713, fault: keptFaultSpentRehold,
+	{seed: 32, fault: keptFaultSpentRehold,
 		seek:   func(r *keptRun) { r.seekSpentRehold = true },
 		marker: func(r *keptRun) int64 { return r.faults.spentRehold.Load() }},
 }
@@ -131,8 +138,8 @@ func keptFaultSeek(seed int64) func(*keptRun) {
 	return nil
 }
 
-// Each of seeds 41, 427 and 713 of keptLongRegressionSeeds is kept for a named fault of the
-// kept-decision machinery; a seed that passes without ever reaching that state no longer guards it.
+// Each seed of keptFaultSeeds is kept for a named fault of the kept-decision machinery; a seed that
+// passes without ever reaching that state no longer guards it.
 // This test runs each at 300 steps and fails any whose marker does not fire.
 func TestEachKeptFaultSeedReachesTheStateOfItsFault(t *testing.T) {
 	t.Parallel()
