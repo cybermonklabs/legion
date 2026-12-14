@@ -131,8 +131,9 @@ func (l line) rowKey(p int64) (string, int) {
 }
 
 // lineSteps is l's line as the core reads it: each place's phase, the role that works it, the
-// claim its start runs under (record.StepRunClaim) and whether its step is of the type
-// implementation.
+// claim its start runs under (record.StepRunClaim), whether its step is of the type
+// implementation, whether it attests its task's inputs (record.AttestingStep), its plan step's type
+// and whether the owner does it.
 func (l line) lineSteps(project, issue string) ([]workflow.LineStep, error) {
 	steps := make([]workflow.LineStep, len(l.phases))
 	for i := range l.phases {
@@ -144,16 +145,22 @@ func (l line) lineSteps(project, issue string) ([]workflow.LineStep, error) {
 		if err != nil {
 			return nil, err
 		}
-		steps[i] = workflow.LineStep{Phase: workflow.Phase(l.phases[i]), Role: string(role), Claim: string(token),
+		read := workflow.LineStep{Phase: workflow.Phase(l.phases[i]), Role: string(role), Claim: string(token),
 			Implements: tp.Kind == record.PlaceStep && step.Type == plan.TypeImplementation}
+		if tp.Kind == record.PlaceStep && found {
+			read.Attests, read.Type, read.Owner = record.AttestingStep(step), string(step.Type), step.PlanAgent().Owner()
+		}
+		steps[i] = read
 	}
 	return steps, nil
 }
 
-// state is where l's task stands as the core reads it, and why it stopped. The core has no held
-// task: a held one moves nothing until its hold ends, as a stopped one, so it reads as stopped. A
-// task left by its issue reads as done, and the done task that merges reads as verifying while its
-// issue's close waits (record.StandingOfTask).
+// state is where l's task stands as the core reads it, and why it stopped. A task held for its
+// children before its retro (record.HoldForChildren) is held for them; a running task whose start
+// the issue's wait on its children holds (record.Issue.WaitHolds) awaits them; any other held one
+// moves nothing until its hold ends, as a stopped one, so it reads as stopped. A task left by its
+// issue reads as done, and the done task that merges reads as verifying while its issue's close
+// waits (record.StandingOfTask).
 func (l line) state(issue record.Issue) (workflow.TaskState, string) {
 	if !l.planned {
 		switch issue.OwnState {
@@ -166,7 +173,10 @@ func (l line) state(issue record.Issue) (workflow.TaskState, string) {
 	}
 	switch l.task.State {
 	case record.TaskHeld:
-		if l.task.HoldReason == "" {
+		switch l.task.HoldReason {
+		case record.HoldForChildren:
+			return workflow.TaskHeldForChildren, ""
+		case "":
 			return workflow.TaskStopped, "its step is held"
 		}
 		return workflow.TaskStopped, "its step is held: " + string(l.task.HoldReason)
@@ -181,6 +191,9 @@ func (l line) state(issue record.Issue) (workflow.TaskState, string) {
 		return workflow.TaskDone, ""
 	case record.TaskLeft:
 		return workflow.TaskDone, ""
+	}
+	if at := l.place(l.task.Place); at != 0 && issue.WaitHolds(l.task, l.phases[at-1]) {
+		return workflow.TaskAwaitingChildren, ""
 	}
 	return workflow.TaskRunning, ""
 }
