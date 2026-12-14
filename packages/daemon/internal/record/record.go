@@ -390,7 +390,7 @@ type Issue struct {
 	ChildrenWait *ChildrenWait
 	// ChildrenWaitedAt is when the parent last moved into awaiting_children, nil for a parent that
 	// never did. It outlives the phase, which the late-completion guard needs: it refuses a
-	// completion of a phase whose entry was raised before this moment (workflow's leftItsPhase).
+	// completion of a phase whose entry was raised before this moment (the workflow core's leftItsPhase).
 	ChildrenWaitedAt *time.Time
 	// MembersOwed says that a re-admission started this root's generation and its tree has not yet
 	// run in it, so the members that re-admission left mid-phase, and the members reopened at done,
@@ -985,7 +985,7 @@ func TaskStanding(at phase.Phase, state TaskState, reason HoldReason, originUnkn
 //     close waits (OwnState verifying). Line adds the retro and the merge only to the line of the
 //     task that merges (plan.Line), so this case reads that task alone. Verifying is the wait of
 //     that task's merge for its close (workflow's enterVerifying and derivedStanding). Its readers
-//     read that task's standing: the merger's completion owed in verifying (workflow's
+//     read that task's standing: the merger's completion owed in verifying (the workflow core's
 //     leftItsPhase, api's handoffPosition) and a pull request opened from its branch after the
 //     merge (workflow's pullRequestOpened).
 //
@@ -1195,7 +1195,7 @@ type ChildrenWait struct {
 // leave (endTaskWithLeave) and a next change's start and end (StartNextChange, endChange) clear
 // it, owner and all. A wait written where i holds none is a move into it, so it begins there:
 // ChildrenWaitedAt takes the wait's moment (ChildrenWait.Since) and outlives the wait (the
-// workflow's leftItsPhase); beside this, only the store's read writes that mark, the one its row
+// workflow core's leftItsPhase); beside this, only the store's read writes that mark, the one its row
 // holds, after the wait. A wait written where i holds one, and a clear, leave ChildrenWaitedAt as
 // it stands. It reads no phase of i.
 func (i *Issue) SetChildrenWait(wait *ChildrenWait) {
@@ -1826,7 +1826,7 @@ type PhaseRow struct {
 	// every later one. Only the reviewer's row holds it, beside the row of a role of the deployment
 	// or of the plan whose step is of the type review: a deployment role's row holds the commit its
 	// step's newest run read, and a plan role's row holds its agent's newest review whose commit is
-	// spelled as a head (workflow's recordStepReview). A person's review does not move it, since
+	// spelled as a head (the workflow core's reviewedHead). A person's review does not move it, since
 	// the reviewer did not read that commit; neither does a review-App review the daemon did not
 	// submit for the reviewer's claim, or a review that decides nothing. On a plan run it is the
 	// entering agent's newest head on this task, not another agent's head or a head from another task
@@ -2350,7 +2350,7 @@ type PullRequest struct {
 	// conflict or a transition at the head it names sends nothing (an ask made at the task's
 	// implementation step (MergeForward.Own) covers that step only); the merge_forward row's
 	// executor in internal/daemon, which finishes undelivered once the record's ask no longer names
-	// the row's head; Engine.handoff, which refuses a completion at MergeForward.Head once the
+	// the row's head; the workflow core's report (mergedForwardRefusal), which refuses a completion at MergeForward.Head once the
 	// record's head has moved off it, or at the head of any merge forward of Earlier the record's
 	// head is not (HANDOFF_HEAD_MERGED_FORWARD); and the merger's start task, which names the landed
 	// head as the head to merge as MergedHeadApproval says.

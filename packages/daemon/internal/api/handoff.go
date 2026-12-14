@@ -377,9 +377,12 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// what the claim holds (notCurrent): the core refuses it HANDOFF_NO_RUN, or answers a merger's
 	// completion sent again once the claim's next send dropped its merging task (supervise's
 	// dropPhaseLeft) as already recorded, where the merger's receipt says the core took it in this
-	// generation. No run of it moves, so it reads nothing of GitHub and writes no handoff record.
+	// generation. Such a completion, and one from a claim other than the one that works its step
+	// (stepClaim), which the core refuses HANDOFF_NOT_THE_STEPS_WORKER, moves no run: it reads
+	// nothing of GitHub and writes no handoff record (works).
 	completing := position.roleEntry(role)
 	serving, entry, notCurrent := position.claimServes(c, role, completing.Entry.Entry)
+	works := serving != 0 && intake.StepWorkerFence(grant.Issue, role, grant.Claim, position.stepClaim) == nil
 	// A completion of a run that is over is refused here, before the fact is applied, so nothing is
 	// recorded under its key: the workflow core spends the key of its own refusal of a stale run,
 	// and the worker's retry at the same commit would be answered HANDOFF_ALREADY_RECORDED,
@@ -407,16 +410,16 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// that completion unsent; a plugin before the completion-phase entry can still send one, which
 	// this route reads as of the phase its task stands in.
 	//
-	// The daemon writes the handoff record of a completion of a run that carries a report of a
-	// phase whose record its role writes. Whether a completion must carry a report, or may, is the
-	// workflow core's to judge (HANDOFF_REPORT_REQUIRED, HANDOFF_REPORT_UNEXPECTED); a report the
-	// daemon writes is held here to the form Dispatch stores (reportInvalid), before anything is
-	// written.
+	// The daemon writes the handoff record of a completion of a run its claim works that carries a
+	// report of a phase whose record its role writes. Whether a completion must carry a report, or
+	// may, is the workflow core's to judge (HANDOFF_REPORT_REQUIRED, HANDOFF_REPORT_UNEXPECTED); a
+	// report the daemon writes is held here to the form Dispatch stores (reportInvalid), before
+	// anything is written.
 	if of == "" {
 		of = stands
 	}
 	word, writer, handoffPhase := phase.Handoff(of)
-	recordBacked := serving != 0 && handoffPhase && writer == role && req.Report != ""
+	recordBacked := works && handoffPhase && writer == role && req.Report != ""
 	if recordBacked {
 		if refusal := reportInvalid(req.Report); refusal != nil {
 			s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
@@ -515,14 +518,16 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	}
 	var proof *intake.AttestationRead
 	githubUnread := false
-	if serving != 0 {
+	if works {
 		var goesOn bool
 		if proof, goesOn = s.readAttestation(w, r, position, req.Commit, entry, role); !goesOn {
 			return
 		}
 		// A completion the route could not read GitHub for says so on its fact
-		// (intake.HandoffComplete.GitHubUnread), which the workflow core holds to the record.
-		if role == claim.RoleImplementer && stands == phase.Implementing && !position.lingers {
+		// (intake.HandoffComplete.GitHubUnread), which the workflow core holds to the record. The
+		// implementer's completion of implementing that carries no report is one the core refuses
+		// whatever GitHub shows (HANDOFF_REPORT_REQUIRED), so it reads nothing.
+		if role == claim.RoleImplementer && stands == phase.Implementing && !position.lingers && req.Report != "" {
 			if goesOn, githubUnread = s.implementationPullRequest(w, r, position, req.Commit, eventID); !goesOn {
 				return
 			}
@@ -709,9 +714,9 @@ func returnToRefusal(req HandoffCompleteRequest, failsAStep bool, what string) *
 // work the completion route reads otherwise for its run or entry.
 //
 // The merger's merge can move its task to verifying before the merger completes it. Such a
-// completion is the merge's: the workflow records it while the issue owes it
-// (record.Issue.MergerCompletionOwed, workflow's leftItsPhase), and clears that mark (workflow's
-// mergerCompleted). So a merger claim that has retired no run and holds its merging task
+// completion is the merge's: the workflow core records it while the issue owes it
+// (record.Issue.MergerCompletionOwed, the core's rule 17), keeps its receipt and clears that mark.
+// So a merger claim that has retired no run and holds its merging task
 // undelivered and unconfirmed (ServingAt's fallback, read at merging) takes the run and the entry
 // from that task in verifying, where the task is of the current generation and its entry and the
 // merger's run's do not differ (record.EntriesDiffer). The exception reads the held task and its
