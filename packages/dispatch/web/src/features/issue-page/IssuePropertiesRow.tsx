@@ -598,15 +598,21 @@ function within(ends: readonly number[], room: number): number {
 }
 
 /** `read`, wrapped whole in an `issue-header-labels` measure, so any layout it forces is inside
- *  the measure too. */
+ *  the measure too. The measure runs from a start mark to an end mark, both left in the page's
+ *  trace with the thread's own clock on them, so a row can read the thread's CPU time of each
+ *  reading and each check from the pair, where the measure's wall-clock duration also holds each
+ *  time the system took the thread off the CPU (`e2e/span-thread-time.ts`). */
 function measured<T>(detail: "reading" | "check", read: () => T): T {
   const start = `${LABELS_MEASURE}:start`;
+  const end = `${LABELS_MEASURE}:end`;
   performance.mark(start);
   try {
     return read();
   } finally {
-    performance.measure(LABELS_MEASURE, { start, detail });
+    performance.mark(end);
+    performance.measure(LABELS_MEASURE, { detail, end, start });
     performance.clearMarks(start);
+    performance.clearMarks(end);
   }
 }
 
