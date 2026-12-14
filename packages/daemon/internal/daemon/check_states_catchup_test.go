@@ -288,8 +288,7 @@ func (f failingState) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (inta
 }
 
 // A state event whose fact fails to apply is logged, and the rest of the log is still applied, but
-// the cursor stops just below it, so the next boot reads it again, as the live consumer retries it,
-// and holds its state then.
+// the cursor stops just below it, so the next boot reads it again and holds its state then.
 func TestTheCheckStatesCatchUpReadsAnEventThatFailedAgainAtTheNextBoot(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -325,6 +324,98 @@ func TestTheCheckStatesCatchUpReadsAnEventThatFailedAgainAtTheNextBoot(t *testin
 	}
 	if got, want := client.readsOf("ACME-1"), []string{"ACME-1>0", "ACME-1>10"}; !slices.Equal(got, want) {
 		t.Fatalf("the reads of ACME-1's log = %v, want %v", got, want)
+	}
+}
+
+// heldApplication is a handler of the boot's catch-up of check states that lets the first per
+// applications of each attempt through and holds the next one until that attempt's deadline
+// passes, as a page whose applications take longer than its deadline: readWithRetries gives each
+// attempt a deadline of its own, which tells the attempts apart. It holds in its read before the
+// fact's transaction (intake.Reader), which ApplyFact makes for an event it applied before too,
+// as it opens a transaction for it, so a retry that applied the page's events again from its start
+// would be held at the same event. At each hold it reads the states issue holds at head and its
+// durable cursor (seen).
+type heldApplication struct {
+	pool        *store.Pool
+	issue, head string
+	per         int
+
+	deadline time.Time
+	applied  int
+	seen     []stallSeen
+}
+
+func (h *heldApplication) ReadFact(ctx context.Context, _ store.TxPool, _ intake.Fact) context.Context {
+	if deadline, _ := ctx.Deadline(); !deadline.Equal(h.deadline) {
+		h.deadline, h.applied = deadline, 0
+	}
+	if h.applied++; h.applied <= h.per {
+		return ctx
+	}
+	var seen stallSeen
+	seen.states, seen.cursor, seen.err = statesOf(context.Background(), h.pool, h.issue, h.head)
+	h.seen = append(h.seen, seen)
+	<-ctx.Done()
+	return ctx
+}
+
+func (*heldApplication) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result, error) {
+	return intake.Result{}, nil
+}
+
+// A page whose applications take longer than its deadline is still read to its end. ACME-1's log
+// is one page of four state events, k1 to k4 at 10 to 13, and each attempt of its read applies two
+// of them and holds the third until the attempt's deadline passes (heldApplication). The boot runs
+// the catch-up again after an attempt that ran out of time, as its readiness retry does, and the
+// retry reads on after the last event the attempt applied: at the hold ACME-1 holds k1 and k2 with
+// its durable cursor at 11, since each state event's transaction raises the cursor; the second
+// attempt reads the log after 11, applies k3 and k4, and ends with the cursor at 13. Controls: with
+// progress moved only after a whole page, each retry reads the page from 0 again, lets k1 and k2
+// through again and is held at k3 again, and the test fails at its bound on attempts; with the
+// cursor raised only after a page, the hold finds it at 0.
+func TestTheCheckStatesCatchUpReadsOnFromTheLastEventAnAttemptApplied(t *testing.T) {
+	t.Parallel()
+	checks := []string{"k1", "k2", "k3", "k4"}
+	log := make([]json.RawMessage, 0, len(checks))
+	for i, check := range checks {
+		log = append(log, passedAt(t, "ACME-1", int64(10+i), statesHeadOne, check, checks...))
+	}
+	client := &stateLogs{logs: map[string][]json.RawMessage{"ACME-1": log}}
+	pool, w := checkStatesRig(t, client)
+	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		return records.PutIssue(ctx, tx, acmeIssue("ACME-1", phase.Implementing, "in_progress"))
+	})
+	held := &heldApplication{pool: pool, issue: "ACME-1", head: statesHeadOne, per: 2}
+	w.handlers = append([]intake.Handler{held}, w.handlers...)
+	// The deadline of each attempt is the hold's only wait: the two applications let through and
+	// the page's read end well inside it, also under a loaded suite.
+	w.catchUpRootTimeout = 3 * time.Second
+
+	for attempt := 1; ; attempt++ {
+		err := w.catchUpCheckStates(context.Background())
+		if err == nil {
+			break
+		}
+		var transient *dispatch.TransientError
+		if !errors.As(err, &transient) {
+			t.Fatalf("attempt %d of the catch-up = %v, want an error the boot's readiness runs the catch-up again after (dispatch.TransientError)", attempt, err)
+		}
+		if attempt == stallBound {
+			t.Fatalf("the catch-up ran out of time on %d attempts, its bound on attempts: it read ACME-1's log %v, each retry from the start of the page",
+				attempt, client.readsOf("ACME-1"))
+		}
+	}
+	if len(held.seen) != 1 {
+		t.Fatalf("the catch-up was held %d times, want once: %+v", len(held.seen), held.seen)
+	}
+	if seen := held.seen[0]; seen.err != nil || !slices.Equal(seen.states, []string{"k1=yes", "k2=yes"}) || seen.cursor != 11 {
+		t.Fatalf("at the hold ACME-1 holds %v at cursor %d (%v), want [k1=yes k2=yes] at 11: each applied event raises the cursor", seen.states, seen.cursor, seen.err)
+	}
+	if got, want := heldStates(t, pool, "ACME-1", statesHeadOne), []string{"k1=yes", "k2=yes", "k3=yes", "k4=yes"}; !slices.Equal(got, want) || statesCursor(t, pool, "ACME-1") != 13 {
+		t.Fatalf("after the catch-up ACME-1 holds %v at cursor %d, want %v at 13", got, statesCursor(t, pool, "ACME-1"), want)
+	}
+	if got, want := client.readsOf("ACME-1"), []string{"ACME-1>0", "ACME-1>11"}; !slices.Equal(got, want) {
+		t.Fatalf("the reads of ACME-1's log = %v, want %v: the retry reads on after the last event it applied", got, want)
 	}
 }
 

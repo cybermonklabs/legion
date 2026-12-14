@@ -252,8 +252,8 @@ func (w *workflowRuntime) catchUpAttempt(parent context.Context) func(context.Co
 }
 
 // checkStatesAttempt is the attempt of the boot's catch-up of check states (catchUpCheckStates),
-// its own bound classified by catchUpAttemptOf, so readiness reads on from the pages it applied
-// (checkStatesRead).
+// its own bound classified by catchUpAttemptOf, so readiness reads on after the last event it
+// handled (checkStatesRead).
 func (w *workflowRuntime) checkStatesAttempt(parent context.Context) func(context.Context) error {
 	return catchUpAttemptOf(parent, w.catchUpCheckStates)
 }

@@ -789,10 +789,10 @@ func TestCatchUpAttemptRetriesOnlyItsOwnBound(t *testing.T) {
 // and the stand-in holds that page read until the read's context ends. When the attempt's own
 // deadline passes there while the daemon runs, the attempt fails as transient, a
 // *dispatch.TransientError that dispatch.Unreachable reads as Dispatch not answering, so the boot's
-// readiness retry runs it again and it reads on from the pages it applied. A TLS refusal joined
-// with that deadline is returned unchanged, and refuses the boot; the daemon's own deadline is
-// returned as it is, not transient. Control: with the probe's attempt the bare catchUpCheckStates,
-// the attempt's own bound returns the bare deadline,
+// readiness retry runs it again and it reads on after the last event it applied. A TLS refusal
+// joined with that deadline is returned unchanged, and refuses the boot; the daemon's own deadline
+// is returned as it is, not transient. Control: with the probe's attempt the bare
+// catchUpCheckStates, the attempt's own bound returns the bare deadline,
 // for which dispatch.Unreachable is false, and readinessAttempt returns it as a refusal that stops
 // the boot.
 func TestCheckStatesAttemptRetriesOnlyItsOwnBound(t *testing.T) {
