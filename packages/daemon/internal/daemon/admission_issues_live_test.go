@@ -513,7 +513,7 @@ func (r *admissionIssuesLive) backwardMoveReturnsAWaitingIssue() {
 		r.accepting, got.Phase, state.Admission.Waiting)
 }
 
-// Step 4. The architect writes backlog on both children in Dispatch, which takes them out of the
+// Step 4. The architect writes icebox on both children in Dispatch, which takes them out of the
 // workflow and frees the two slots they held: the daemon takes the write of the architect that
 // owns a child as it takes a person's move. The line hands the slots to the returning issue first,
 // whose work came back, and to the parent, whose children have now left: the parent's first phase
@@ -522,7 +522,7 @@ func (r *admissionIssuesLive) backwardMoveReturnsAWaitingIssue() {
 func (r *admissionIssuesLive) freedSlotsGoToTheReturnAndTheParent() {
 	t := r.t
 	for _, child := range []string{r.childOne, r.childTwo} {
-		r.publishStatus(child, "backlog", r.root, r.architect.session)
+		r.publishStatus(child, "icebox", r.root, r.architect.session)
 	}
 
 	state := r.waitForState("the freed slots taken by the return and by the parent", func(state api.State) bool {

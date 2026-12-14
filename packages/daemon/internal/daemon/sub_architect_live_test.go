@@ -327,10 +327,10 @@ func (r *subArchitectLive) ownershipStep() {
 		r.note("read back: the stand-in took the daemon's PATCH of %s back to %s, and %s is still %s", key, before.Status, key, before.Phase)
 	}
 	g := r.grandchild
-	r.sessionWrite(r.childArchitect, g, "backlog")
-	r.note("drove %s's architect's own write of %s to backlog: an issue.updated envelope, actor %s", r.child, g, r.childArchitect.session)
-	got := r.waitFor(g+" out of the workflow in backlog", g, func(got api.Issue) bool {
-		return got.Phase == phase.Done && got.Status == "backlog" && got.Slot == nil
+	r.sessionWrite(r.childArchitect, g, "icebox")
+	r.note("drove %s's architect's own write of %s to icebox: an issue.updated envelope, actor %s", r.child, g, r.childArchitect.session)
+	got := r.waitFor(g+" out of the workflow in icebox", g, func(got api.Issue) bool {
+		return got.Phase == phase.Done && got.Status == "icebox" && got.Slot == nil
 	})
 	r.note("read back: after that write's event %s is %s, status %s, with no slot", g, got.Phase, got.Status)
 }
@@ -504,10 +504,10 @@ func (r *subArchitectLive) rerunStep() {
 	before := r.d.claim(architect)
 	started := r.issue(d)
 	mark := len(r.rt.Calls())
-	r.sessionWrite(r.root, d, "backlog")
-	r.note("drove %s's architect's own write of %s to backlog: an issue.updated envelope, actor %s", r.tree, d, r.root.session)
-	r.waitFor(d+" out of the workflow in backlog", d, func(got api.Issue) bool {
-		return got.Phase == phase.Done && got.Status == "backlog" && got.Slot == nil
+	r.sessionWrite(r.root, d, "icebox")
+	r.note("drove %s's architect's own write of %s to icebox: an issue.updated envelope, actor %s", r.tree, d, r.root.session)
+	r.waitFor(d+" out of the workflow in icebox", d, func(got api.Issue) bool {
+		return got.Phase == phase.Done && got.Status == "icebox" && got.Slot == nil
 	})
 	r.waitClaim(architect, "suspended by the daemon", func(held api.OperatorClaim) bool {
 		return held.State == string(supervise.StateSuspended) && held.SuspendedBy == string(supervise.SuspendedByDaemon)

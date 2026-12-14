@@ -84,7 +84,7 @@ func TestTheAdmissionBlockALingerDeadlineChangesIsPublishedAtTheDeadline(t *test
 	// (the workflow's beginLinger puts the root at done), and its member waits in it.
 	until := time.Now().Add(4 * time.Second).UTC().Truncate(time.Microsecond)
 	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		parked := r.root(root, "A", "backlog")
+		parked := r.root(root, "A", "icebox")
 		parked.LingerUntil = &until
 		if _, err := seedIssueAt(ctx, tx, records, parked, phase.Done); err != nil {
 			return err

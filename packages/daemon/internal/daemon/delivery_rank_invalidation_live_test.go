@@ -77,7 +77,7 @@ func (p *deliveryRankProof) linkDuringRead() {
 		p.note("legion state shows N2 first in P1 at %s; Dispatch read X at sequence %d", readAt, reread.ReadSet.Issues[x.Key])
 	}
 	// Even if the stale answer was accepted, free the slot to see which issue starts.
-	a.free(holder, "backlog")
+	a.free(holder, "icebox")
 	winner := a.wait("a candidate to take the freed slot", func(s api.State) bool {
 		active := holders(s)
 		return slices.Equal(active, []string{n1.Key}) || slices.Equal(active, []string{n2.Key})

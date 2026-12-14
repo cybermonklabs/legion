@@ -508,22 +508,22 @@ func (r *childAdoptionLive) waitsForASlot(key string) {
 	r.note("read back: %s is %s in admission.waiting %v, with no slot and no architect: every slot is held", key, got.Phase, r.state().Admission.Waiting)
 }
 
-// backlogAndFree is T's architect's own write of backlog on key, a child a step started that the
+// iceboxAndFree is T's architect's own write of icebox on key, a child a step started that the
 // route shows running in T (runsInTheArchitectsTree). The driver delivers the write's event as
 // Dispatch would, with the architect's registered session as its actor. The daemon takes the
 // write of the architect that owns key as it takes a person's move, so key leaves the workflow and
 // the slot its first phase took is freed: the child waiting next in T takes it, or T itself once no
 // child of it is open (R12), or it stands free for the next step.
-func (r *childAdoptionLive) backlogAndFree(key string) {
+func (r *childAdoptionLive) iceboxAndFree(key string) {
 	r.t.Helper()
 	r.runsInTheArchitectsTree(key)
 	r.board.mu.Lock()
 	issue := r.board.issues[key]
 	r.board.mu.Unlock()
-	r.publishIssueBy(map[string]string{"kind": "session", "id": r.architect.session}, key, "backlog", issue.parent, issue.handed)
-	r.note("drove %s's architect's own write of %s to backlog: an issue.updated envelope, actor %s", r.tree, key, r.architect.session)
+	r.publishIssueBy(map[string]string{"kind": "session", "id": r.architect.session}, key, "icebox", issue.parent, issue.handed)
+	r.note("drove %s's architect's own write of %s to icebox: an issue.updated envelope, actor %s", r.tree, key, r.architect.session)
 	r.waitFor(key+" out of the workflow with its slot freed", key, func(got api.Issue) bool { return got.Phase == phase.Done && got.Slot == nil })
-	r.note("read back: %s is at %s in backlog and holds no slot, admission.active %v", key, phase.Done, r.state().Admission.Active)
+	r.note("read back: %s is at %s in icebox and holds no slot, admission.active %v", key, phase.Done, r.state().Admission.Active)
 }
 
 // statusWrites is every status write the daemon made to the Dispatch stand-in after the first
@@ -694,7 +694,7 @@ func (r *childAdoptionLive) releaseAdoptsFromBacklog() {
 	r.note("drove that write's own event: an issue.updated envelope of %s, status todo, actor %s", f, dispatch.DaemonSession(f))
 	r.waitFor(f+" back in the line in the tree of "+r.tree, f, func(got api.Issue) bool { return got.Phase == phase.Admitted })
 	r.waitsForASlot(f)
-	r.backlogAndFree(r.key(4))
+	r.iceboxAndFree(r.key(4))
 	r.runsInTree(f)
 	r.inTree(f, r.tree)
 }
@@ -745,7 +745,7 @@ func (r *childAdoptionLive) releaseAdoptsInfra214State() {
 	recorded := r.inTree(e, r.tree)
 	r.note("read back as the release answered: the daemon records %s in the tree of %s at generation %d", e, recorded.Tree, recorded.Generation)
 	r.waitsForASlot(e)
-	r.backlogAndFree(r.key(5))
+	r.iceboxAndFree(r.key(5))
 	adopted := r.runsInTree(e)
 
 	time.Sleep(time.Until(deadline.Add(childAdoptionOutboxPoll)))
@@ -770,8 +770,8 @@ func (r *childAdoptionLive) releaseAdoptsInfra214State() {
 		t.Fatalf("the fake runtime was asked %v of %s, want nothing stopped", stops, e)
 	}
 	r.note("read back: the fake runtime was asked to suspend, release or clean up nothing of %s", e)
-	r.backlogAndFree(e)
-	r.backlogAndFree(r.key(3))
+	r.iceboxAndFree(e)
+	r.iceboxAndFree(r.key(3))
 	back := r.waitFor(r.tree+" back in planning on a slot, with no child of it open", r.tree, func(got api.Issue) bool {
 		return got.Phase == phase.Planning && got.Slot != nil
 	})
@@ -804,8 +804,8 @@ func (r *childAdoptionLive) heldUnderAnUnreleasedChild() {
 	held("recorded")
 	r.note("read back: the daemon records %s as a root of its own, and it is not in admission.waiting %v, with no slot and no architect", h, r.state().Admission.Waiting)
 
-	r.publishIssue(r.filler, "backlog", "", true, false)
-	r.note("drove %s, the second slotted tree, to backlog: an issue.updated envelope", r.filler)
+	r.publishIssue(r.filler, "icebox", "", true, false)
+	r.note("drove %s, the second slotted tree, to icebox: an issue.updated envelope", r.filler)
 	r.waitFor(r.filler+"'s slot freed", r.filler, func(got api.Issue) bool { return got.Slot == nil })
 	deadline := time.Now().Add(liveSettle)
 	for time.Now().Before(deadline) {
@@ -827,7 +827,7 @@ func (r *childAdoptionLive) heldUnderAnUnreleasedChild() {
 	recorded := r.inTree(h, r.tree)
 	r.note("read back as the release answered: the daemon records %s in the tree of %s at generation %d, parent %s", h, recorded.Tree, recorded.Generation, *recorded.Parent)
 	r.runsInTree(h)
-	r.backlogAndFree(h)
+	r.iceboxAndFree(h)
 }
 
 // Step 6 (a held root's tree is live). P3 is a child of T on Dispatch alone, in backlog, never
@@ -871,9 +871,9 @@ func (r *childAdoptionLive) childOfAnAncestryHeldRootWaitsWithIt() {
 			h, got.Phase, got.Slot, got.Architect, r.waiting(h), k)
 	}
 	r.note("read back: %s is %s, out of admission.waiting, with no slot and no architect, while its own child %s runs", h, phase.Admitted, k)
-	r.backlogAndFree(k)
+	r.iceboxAndFree(k)
 	r.runsInTree(h)
-	r.backlogAndFree(h)
+	r.iceboxAndFree(h)
 }
 
 // Step 7 (held past a parked root). Q6 is recorded as a root of its own, parked in backlog, and
@@ -912,7 +912,7 @@ func (r *childAdoptionLive) ancestryHeldPastAParkedRootOnItsChain() {
 	recorded := r.inTree(h, r.tree)
 	r.note("read back as the release answered: the daemon records %s in the tree of %s at generation %d, parent %s", h, recorded.Tree, recorded.Generation, *recorded.Parent)
 	r.runsInTree(h)
-	r.backlogAndFree(h)
+	r.iceboxAndFree(h)
 }
 
 // Step 8 (D2, the parent moved). P2 is a child of T on Dispatch alone, in backlog, never released
