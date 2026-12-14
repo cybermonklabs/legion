@@ -1275,3 +1275,97 @@ func TestTheCheckOfARunThatLeftIsNotReadAsItsStackedMerge(t *testing.T) {
 		})
 	}
 }
+
+func TestAnAncestorBranchMustCarryTheChildBeforeItCloses(t *testing.T) {
+	t.Parallel()
+	const root, child, repo = "ACME-0", "ACME-1", "acme/widgets"
+	for _, tc := range []struct {
+		name   string
+		state  record.PullRequestState
+		checks bool
+	}{
+		{"open_without_production", record.PullRequestOpen, false},
+		{"open_with_production", record.PullRequestOpen, true},
+		{"closed_without_production", record.PullRequestClosed, false},
+		{"closed_with_production", record.PullRequestClosed, true},
+		{"already_merged_without_production", record.PullRequestMerged, false},
+		{"already_merged_with_production", record.PullRequestMerged, true},
+		{"acceptance_only_without_production", "", false},
+		{"acceptance_only_with_production", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			now := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+			cfg := Config{Project: "ACME", Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return now }}
+			if tc.checks {
+				cfg.ProductionCheckRole, cfg.ProductionCheckBound = claim.RoleTester, checkBound
+			}
+			apply := applyFacts(t, pool, New(record.NewStore(), cfg, nil))
+			seedAt(t, pool, record.Issue{Key: root, Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
+				DefaultBranch: "main", Title: root, Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "A"}, phase.Implementing)
+			seedAt(t, pool, record.Issue{Key: child, Parent: new(root), Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
+				DefaultBranch: "main", Title: child, Phase: phase.Merging, Status: "retro", Generation: 1, Rank: "B"}, phase.Merging)
+			seedStackedArchitects(t, pool, root, child)
+			if tc.state == "" {
+				seedStepsPlan(t, pool, root, 1, "acceptance:owner")
+			} else {
+				carrier := record.PullRequest{Issue: root, Repo: repo, Number: 42, Branch: claim.IssueBranch(root),
+					Base: "main", HeadSHA: "old-root-head", State: tc.state}
+				if tc.state == record.PullRequestMerged {
+					carrier.MergeSHA, carrier.MergedAt = "old-root-merge", now.Add(-time.Minute)
+				}
+				seedPR(t, pool, carrier)
+			}
+			seedPR(t, pool, record.PullRequest{Issue: child, Repo: repo, Number: 43, Branch: claim.IssueBranch(child),
+				Base: claim.IssueBranch(root), HeadSHA: "child-head", State: record.PullRequestOpen})
+			read := func(id string) {
+				t.Helper()
+				now = now.Add(time.Minute)
+				mustSpend(t, id, apply(id, intake.CloseChecksRead{Issue: child, Generation: 1, ReadAt: now,
+					Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: child}}}))
+			}
+			mustSpend(t, "child merge", apply("child-merge", intake.PullRequestMerged{Repo: repo, Number: 43,
+				HeadSHA: "child-head", MergeSHA: "child-merge", Base: claim.IssueBranch(root), MergedAt: now}))
+			read("before-carrier")
+			if check := productionCheck(t, pool, child); check != nil && check.Open() {
+				now = now.Add(time.Minute)
+				mustSpend(t, "premature production report", apply("premature-report", intake.CheckReport{Issue: child,
+					Look: 1, OpenedAt: check.OpenedAt, Verdict: "pass", Summary: "seen in production"}))
+				read("after-premature-report")
+			}
+			if got := storedIssue(t, pool, child); got.Phase == phase.Done || got.Status == record.DoneStatus {
+				t.Fatalf("child closed before its change had a route to main: phase=%s status=%s", got.Phase, got.Status)
+			}
+			for _, write := range statusWrites(t, pool, child) {
+				if write.Status == record.DoneStatus {
+					t.Fatalf("child queued a done status before its change reached main: %+v", write)
+				}
+			}
+
+			number := 42
+			if tc.state != record.PullRequestOpen {
+				number = 44
+				seedPR(t, pool, record.PullRequest{Issue: root, Repo: repo, Number: number, Branch: claim.IssueBranch(root),
+					Base: "main", HeadSHA: "carrier-head", State: record.PullRequestOpen})
+			}
+			now = now.Add(time.Minute)
+			mustSpend(t, "carrier merge", apply("carrier-merge", intake.PullRequestMerged{Repo: repo, Number: number,
+				HeadSHA: "carrier-head", MergeSHA: "carrier-merge", Base: "main", MergedAt: now}))
+			read("after-carrier")
+			if tc.checks {
+				check := productionCheck(t, pool, child)
+				if check == nil || !check.Open() || check.Number != number || check.MergeSHA != "carrier-merge" {
+					t.Fatalf("production check after carrier merge = %+v, want an open check on #%d at carrier-merge", check, number)
+				}
+				now = now.Add(time.Minute)
+				mustSpend(t, "carrier production report", apply("carrier-report", intake.CheckReport{Issue: child,
+					Look: 1, OpenedAt: check.OpenedAt, Verdict: "pass", Summary: "seen in production"}))
+				read("after-carrier-report")
+			}
+			if got := storedIssue(t, pool, child); got.Phase != phase.Done {
+				t.Fatalf("child phase after the carrier and required checks = %s, want done", got.Phase)
+			}
+		})
+	}
+}
