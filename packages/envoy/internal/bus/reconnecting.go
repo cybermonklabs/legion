@@ -182,7 +182,13 @@ func watchedRequest[T any](j namedRequests, ctx context.Context, call func() (T,
 	if j.unwatched || alreadyWatched(ctx) || ctx.Err() != nil {
 		return call()
 	}
-	owner := clientOwning(j.conn)
+	return watchedBy(j, ctx, clientOwning(j.conn), call)
+}
+
+// watchedBy is watchedRequest once owner, the client that owns j's connection (clientOwning), has
+// been read: call as it is when no client owns it. watchedOn reads the owner itself, since it
+// compares it with the client its handle was built on.
+func watchedBy[T any](j namedRequests, ctx context.Context, owner *Client, call func() (T, error)) (T, error) {
 	if owner == nil {
 		return call()
 	}

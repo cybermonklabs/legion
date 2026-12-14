@@ -87,9 +87,10 @@ var connectionCloses = []error{
 // the gate holds it (withLifeEndGate), and the gate is released only once the read has its answer.
 // Reconnected matches the answer and the client recovers its connection (onClosed). The read's own
 // handle was opened on the closed connection, which the client has replaced, so a read made on it
-// again answers nats.ErrConnectionClosed, which no retry answers, and not
-// ErrRequestLostWithConnection, which its caller would retry for ever; a handle opened on the
-// client's connection reads the bucket.
+// again sends nothing and answers the loss, unsent (RequestUnsent, watchedOn), and not
+// nats.ErrConnectionClosed, which its caller would read as lasting: Reconnected matches it at once,
+// the client being connected, and the caller's retry goes on a handle of the client's connection,
+// which reads the bucket.
 //
 // The row ends its hold with Release, which leaves the client's new connection as it is, and not
 // with Drop, which closes every connection the hold relays, the new one too when the client has
@@ -125,8 +126,12 @@ func TestAReadAnsweredForItsConnectionsCloseBeforeTheLifeEndsIsLost(t *testing.T
 	if !Reconnected(ctx, err) {
 		t.Fatalf("the client did not recover its connection within the row's wait: %v", err)
 	}
-	if _, _, err := BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get("key") }); !errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, ErrRequestLostWithConnection) {
-		t.Fatalf("a read on the handle of the replaced connection answered %v, want nats.ErrConnectionClosed and not ErrRequestLostWithConnection", err)
+	_, readAnswered, again := BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get("key") })
+	if readAnswered || !errors.Is(again, ErrRequestLostWithConnection) || !RequestUnsent(again) || errors.Is(again, nats.ErrConnectionClosed) {
+		t.Fatalf("a read on the handle of the replaced connection answered %v (answered %t), want ErrRequestLostWithConnection, unsent and unanswered, and not nats.ErrConnectionClosed", again, readAnswered)
+	}
+	if !Reconnected(ctx, again) {
+		t.Fatalf("Reconnected did not match %v, the read on the handle of the replaced connection, with the client connected", again)
 	}
 	fresh := lostReplyBucket(t, client)
 	if _, _, err := BoundedOn(ctx, fresh, func() (nats.KeyValueEntry, error) { return fresh.Get("key") }); !errors.Is(err, nats.ErrKeyNotFound) {

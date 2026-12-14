@@ -70,7 +70,8 @@ import (
 // handle (wrapKeyValue) and a watcher's stop (KeyWatcher.Stop). nats.go's KV calls wait on its
 // shared response subscription until their own MaxWait and fail no request its connection drops,
 // so a call whose reply the drop lost answers ErrRequestLostWithConnection at the loss instead, and
-// a running client's close of its connection is that loss too; a stopped client's close stays
+// a running client's close of its connection is that loss too, as is a call on a handle of a
+// connection the running client has since replaced (watchedOn); a stopped client's close stays
 // nats.ErrConnectionClosed. A call made inside BoundedOn or BoundedOnConnection takes that watch
 // too, and they read its loss as their own.
 //
@@ -632,13 +633,14 @@ func (kv KeyValue) newestMarker(key string) (uint64, error) {
 // connection clear the requests, and nats.go fails the waiting call itself, with
 // nats.ErrDisconnected or nats.ErrConnectionClosed, before it reports the event: on a running
 // client that call is lost with its connection too, and BoundedOn answers it so, unanswered,
-// whichever of nats.go's answer and the watch's loss comes first (closedUnder). Two closes answer
-// nats.ErrConnectionClosed, which callers read as lasting: the close of a client that was stopped
-// (Close, Drain; lostOrClosed), and a call on a handle of a connection the client has replaced,
-// which no client watches (watchOwnedConnection), so nats.go's own answer comes back, answered. An
-// answer that is a loss already, of a call made inside call through one of these helpers or
-// through a call of kv's own, which takes the same watch itself (watched), comes back as it is,
-// unanswered: the inner loss is read as BoundedOn's own, and is not wrapped a second time.
+// whichever of nats.go's answer and the watch's loss comes first (closedUnder). The close of a
+// client that was stopped (Close, Drain; lostOrClosed) answers nats.ErrConnectionClosed, which
+// callers read as lasting. A call of kv's own on a handle of a connection a running client has
+// replaced, which no client watches (watchOwnedConnection), answers the loss itself (watchedOn); a
+// call that reaches nats.go's handle some other way answers nats.go's own nats.ErrConnectionClosed,
+// answered. An answer that is a loss already, of a call made inside call through one of these
+// helpers or through a call of kv's own, which takes the same watch itself (watched), comes back as
+// it is, unanswered: the inner loss is read as BoundedOn's own, and is not wrapped a second time.
 //
 // Everything else is Bounded's: call starts only once kv's connection can take it, waiting within
 // ctx while nats.go reconnects it (awaitConnected), and a ctx that ends in that wait, or has ended
@@ -971,7 +973,7 @@ func endedOnly(err, ended error) bool {
 // retries sends it again on the connection once it is back rather than at the request's deadline.
 // The same answer for a close or a ForceReconnect of the connection, once the connection was lost
 // (closedUnder), is that loss too; a stopped client's close answers nats.ErrConnectionClosed, and a
-// close answer of a handle on a connection the client has replaced stays nats.go's
+// close answer of a JetStream context on a connection the client has replaced stays nats.go's
 // (nats.ErrConnectionClosed).
 //
 // request runs on a goroutine of its own, handed a context that ends with ctx and at the loss.
@@ -1130,22 +1132,36 @@ func watchOwnedConnection(conn *nats.Conn) (connWatch, bool) {
 
 // watchedOn is call, a request a bucket's handle makes on conn (a KeyValue call, its open in
 // wrapKeyValue, a KeyWatcher's stop), waited for beside the watch of conn through owner, the
-// client that owns conn (watchedRequest), until ctx ends: an answer the loss of conn cut off is
-// ErrRequestLostWithConnection at the loss, on a running client, its close included
-// (closedUnder), and nats.ErrConnectionClosed on a stopped one. Nothing waits for the connection
-// before the send: a call made while nats.go reconnects conn is refused at once, which the call's
-// own naming reads as ErrReconnecting (kvAnswer, Reconnecting). A loss that call answers already, a
-// call of another place made inside it (an edge listener's stream message reads, namedRequests),
-// is returned as it is (boundedBeside). So the watch is taken wherever the call runs, inside
-// BoundedOn and BoundedOnConnection too, whose closures carry no context a marker could ride on:
-// those read the inner loss as their own, and their answered result does not change. A handle on a
-// connection no client owns (owner nil) makes call as it is, and so does one whose client serves
-// with another connection by the time the watch reads it (watchOwnedConnection).
+// client that owned conn when the handle was built (watchedRequest), until ctx ends: an answer the
+// loss of conn cut off is ErrRequestLostWithConnection at the loss, on a running client, its close
+// included (closedUnder), and nats.ErrConnectionClosed on a stopped one. Nothing waits for the
+// connection before the send: a call made while nats.go reconnects conn is refused at once, which
+// the call's own naming reads as ErrReconnecting (kvAnswer, Reconnecting). A loss that call answers
+// already, a call of another place made inside it (an edge listener's stream message reads,
+// namedRequests), is returned as it is (boundedBeside). So the watch is taken wherever the call
+// runs, inside BoundedOn and BoundedOnConnection too, whose closures carry no context a marker
+// could ride on: those read the inner loss as their own, and their answered result does not
+// change. A handle on a connection no client owns (owner nil) makes call as it is.
+//
+// A handle whose client has replaced conn makes call with no watch, as one whose client serves with
+// another connection by the time the watch reads it does (watchOwnedConnection): a client replaces
+// only a connection nats.go has closed (ensureConnWithContext). nats.go's answer for that close is
+// the loss on a running client and nats.ErrConnectionClosed on a stopped one (lostIfClosed), as at
+// a close under the call: unsent when the client had replaced conn before the call, since nats.go
+// sends nothing on a closed connection, and sent when the replacement came while the call ran.
+// The handle is still on the closed connection, so a caller retries the call once the handle is on
+// the client's connection: a store's reconnect hook moves it there (cistore's Rewatch). A caller
+// that keeps the handle meets the same loss at each retry until its own bound ends.
 func watchedOn[T any](ctx context.Context, owner *Client, conn *nats.Conn, call func() (T, error)) (T, error) {
-	if owner == nil {
+	if owner == nil || alreadyWatched(ctx) || ctx.Err() != nil {
 		return call()
 	}
-	return watchedRequest(namedRequests{conn: conn}, ctx, call)
+	current := clientOwning(conn)
+	value, err := watchedBy(namedRequests{conn: conn}, ctx, current, call)
+	if closeAnswer(err) && (current != owner || clientOwning(conn) != owner) {
+		err = owner.lostIfClosed(err, conn, current != owner)
+	}
+	return value, err
 }
 
 // watched is call, a request kv makes of its bucket or its stream, as a request waited for beside
@@ -1710,9 +1726,8 @@ func (kv KeyValue) Status() (nats.KeyValueStatus, error) {
 // ends, so a reconnect's handshake would otherwise hold the check past its budget. A call on a bucket
 // handle that must also end at its connection's loss is BoundedOn, which waits for the connection
 // as this does before it starts the call.
-// A stored JetStream publish (sendStored), a legacy JetStream read (namedRead) and the request
-// RequestOnConnection makes pass a nil conn too: nats.go takes its connection lock to remove the
-// request's reply entry when ctx ends.
+// A legacy JetStream read (namedRead) passes a nil conn too: nats.go takes its connection lock to
+// remove the request's reply entry when ctx ends.
 //
 // Once call has started, answered is false when ctx ended first, and err is then ctx's error; the
 // abandoned call runs on to its own end and its answer is dropped. So a write or a delete that was

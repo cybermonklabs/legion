@@ -59,7 +59,7 @@ const (
 // made while nats.go reconnects is refused at once (bus.ErrReconnecting), so a write that only
 // backed off spent its budget retrying into the outage. Its next attempt goes at once when the
 // store's handle is on the connection that came back; a handle on a connection the client
-// replaced waits the backoff as before, for the listener's Rewatch to move it.
+// replaced is waited for, on the store's clock, until the listener's Rewatch has moved it.
 //
 // The record's bounds: a write that would take the record past maxRecordBytes, or its settlement
 // past maxSettlementBytes, is refused with bus.ErrTooLarge, which a redelivery would meet again,
@@ -176,21 +176,19 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 }
 
 // reconnected waits for the connection a write's KV call lost (bus.ErrRequestLostWithConnection)
-// to be back (bus.Reconnected), within ctx and deadline, the write's budget, on the store's clock,
-// holding nothing: the write holds no lock of the store's across its attempts. It reports true
-// when the connection is back and the store's handle is on it, so the write's next attempt goes
-// at once. It reports false at once for any other error, so the write backs off as before, and
-// false when the wait ended first or the handle is on a connection the client has replaced, which
-// the next Rewatch moves it off: an attempt on that handle meanwhile answers its close, which
-// lasts (kvErrorLasts), so the write backs off and gives the Rewatch room.
+// to be back and the store's handle to be on it (bus.ReconnectedOn), within ctx and deadline, the
+// write's budget, on the store's clock, holding nothing: the write holds no lock of the store's
+// across its attempts. It reports true then, so the write's next attempt goes at once. It reports
+// false at once for any other error, so the write backs off as before, and false when the wait
+// ended first. A handle on a connection the client has replaced is one the listener's Rewatch
+// moves only once its reconnect hook runs, after bus.Reconnected has returned
+// (bus.Client.AddReconnectHook); the wait reads it again after each of its backoffs, on the store's
+// clock, so the write makes no attempt on a handle whose call would answer the loss again
+// (bus.RequestUnsent).
 func (s *Store) reconnected(ctx context.Context, deadline time.Time, lost error) bool {
 	waitCtx, cancel := s.clock.WithDeadline(ctx, deadline)
 	defer cancel()
-	if !bus.Reconnected(waitCtx, lost) {
-		return false
-	}
-	conn := s.kv().Conn()
-	return conn != nil && !conn.IsClosed()
+	return bus.ReconnectedOn(waitCtx, lost, func(conn *nats.Conn) bool { return s.kv().Conn() == conn }, s.clock)
 }
 
 // sealRecord makes st, a record its write changed, ready to write to key: where an existing
@@ -469,12 +467,12 @@ func (s *Store) nextRewatch() <-chan struct{} {
 // A closed connection lasts only for a client that was stopped. The store's KV calls go through
 // the bus's handle, which waits for each beside its client's watch of the connection
 // (bus.KeyValue): the close of a running client's connection under a call is that loss,
-// bus.ErrRequestLostWithConnection, which matches nothing here, so the write arms its backoff and
-// tries again within its budget, as it does after any request that drew no answer. Each attempt
-// takes the store's handle afresh (Store.kv), which the listener's Rewatch moves to the client's
-// new connection. A stopped client's close (Close, Drain) still answers nats.ErrConnectionClosed,
-// and so does a call on a handle of a connection the client has replaced, an attempt made before
-// that Rewatch among them: no retry within the budget changes either, and the write fails at once.
+// bus.ErrRequestLostWithConnection, and so is a call on a handle of a connection the running
+// client has replaced, which sends nothing (bus.RequestUnsent). The loss matches nothing here, so
+// the write waits, within its budget, until the connection is back and the store's handle is on it
+// (reconnected), then tries again: each attempt takes the store's handle afresh (Store.kv), the
+// one the listener's Rewatch installed last. A stopped client's close (Close, Drain) still answers
+// nats.ErrConnectionClosed, which no retry within the budget changes, and the write fails at once.
 //
 // No responders is transient because it cannot be told apart from a restart: a restarting server
 // answers it for as long as it is away, and a batch that should have been retried failed instead.

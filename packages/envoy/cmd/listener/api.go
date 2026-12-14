@@ -3891,7 +3891,7 @@ func (d *listenerDeps) registerSession(
 			plan, dropped, err = hold.holdPlan(ctx, plan)
 		}
 		if err != nil {
-			if registersAgain(ctx, body.SessionID, err, logger) {
+			if d.registersAgain(ctx, body.SessionID, err, logger) {
 				replanned = true
 				continue
 			}
@@ -3946,7 +3946,7 @@ func (d *listenerDeps) registerSession(
 			// made again once a lost connection is back (registersAgain). The line is logged here,
 			// under the registration's own limiter, so no such topic leaves the row without a word.
 			logFilterLeftOutLimited(logger, &registrationLeftOutLogs, body.SessionID, leftOut, leftOutByRegistration)
-			if registersAgain(ctx, body.SessionID, err, logger) {
+			if d.registersAgain(ctx, body.SessionID, err, logger) {
 				replanned = true
 				continue
 			}
@@ -3958,11 +3958,15 @@ func (d *listenerDeps) registerSession(
 }
 
 // registersAgain reports whether err, a registration pass's, is a store request whose connection
-// was lost and that connection is back within ctx (bus.Reconnected), so the registration makes the
-// pass again; it logs the pass it makes again. Nothing is held while it waits: the pass that
-// answered err has released the session's lock (registerPass).
-func registersAgain(ctx context.Context, sessionID string, err error, logger *logging.Logger) bool {
-	if !bus.Reconnected(ctx, err) {
+// was lost, and that connection is back within ctx with the interest and session registries'
+// handles on it (bus.ReconnectedOn), so the registration makes the pass again; it logs the pass it
+// makes again. The reconnect hook moves those handles only after the client has reconnected, and a
+// pass made while one is still on the connection the client replaced answers the loss again at
+// once, so the wait, on the listener's clock, makes no pass until both have moved. Nothing is held
+// while it waits: the pass that answered err has released the session's lock (registerPass).
+func (d *listenerDeps) registersAgain(ctx context.Context, sessionID string, err error, logger *logging.Logger) bool {
+	moved := func(conn *nats.Conn) bool { return d.registry.OnConnection(conn) && d.sessions.OnConnection(conn) }
+	if !bus.ReconnectedOn(ctx, err, moved, d.clk()) {
 		return false
 	}
 	logger.Warn("listener registers the session again: a store request lost its NATS connection, which is back",
