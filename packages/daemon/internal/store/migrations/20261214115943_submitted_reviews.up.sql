@@ -1,4 +1,4 @@
--- 20261214070125_submitted_reviews.up.sql — the reviews the daemon submits for a role as the
+-- 20261214115943_submitted_reviews.up.sql — the reviews the daemon submits for a role as the
 -- review App (record's SubmittedReview).
 --
 -- submitted_reviews holds one row for each submission of `POST /legion/v1/reviews/submit`, keyed
@@ -23,7 +23,7 @@
 --
 -- begin;
 -- drop table if exists submitted_reviews;
--- delete from schema_version where version = 20261214070125;
+-- delete from schema_version where version = 20261214115943;
 -- commit;
 create table submitted_reviews (
   request text primary key check (request ~ '^[0-9a-f]{64}$'),
