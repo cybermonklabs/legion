@@ -344,11 +344,14 @@ func (s *session) function(name relation, args []string) (object, error) {
 }
 
 // functions reads the functions outside pg_catalog and every extension that a call of name can
-// reach: each of that name in the schema the call names, or, for an unqualified call, in each schema
-// of the session's search_path.
+// reach: each of that name in the schema the call names, the session's temporary schema for
+// pg_temp, or, for an unqualified call, in each schema of the session's search_path but the
+// temporary one, which PostgreSQL never searches for a function (FuncnameGetCandidates).
 func (s *session) functions(name sqltree.FunctionName) ([]routine, error) {
-	routines, err := s.routines(`p.proname = $1 and n.nspname <> 'pg_catalog' and
-		case when $2 = '' then n.nspname = any (pg_catalog.current_schemas(true)) else n.nspname = $2 end`, name.Name, name.Schema)
+	routines, err := s.routines(`p.proname = $1 and n.nspname <> 'pg_catalog' and case
+		when $2 = '' then n.nspname = any (pg_catalog.current_schemas(true)) and n.oid <> pg_catalog.pg_my_temp_schema()
+		when $2 = 'pg_temp' then n.oid = pg_catalog.pg_my_temp_schema()
+		else n.nspname = $2 end`, name.Name, name.Schema)
 	var schemaRoutines []routine
 	for _, r := range routines {
 		if !r.builtin {
