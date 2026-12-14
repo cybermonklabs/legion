@@ -543,15 +543,16 @@ func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID s
 // qualifyPlacementRetries admits each operation/tree trial against the same transaction and
 // original tree as the final write, so placement cannot hide an earlier or later batch refusal.
 // It returns the original error to preserve its wrappers and operation index. before is the tree
-// the request started from. Where it is missing, or holds a block with no id the document keeps or
-// an id two blocks share (pmdoc.BlockIDRepairCount), the edit stamps fresh ids before its batch
-// runs (stampAskBlockIDs), so a trial and its retry would each run on a tree the request did not
-// read: a tried refusal then names no anchor and gives ErrUnkeptBlockIDs as each anchor's cause,
-// before any store read. Otherwise the stamp mints nothing, and before is the tree each trial ran
-// on. fork is the request's copy of the live document, which a passing trial's write is weighed
-// over for the decode cap (refuseRetryPastDecodeCap). Where previous finds the document outside
-// the schema, a write at any anchor is a repair, so each trial is judged as applyLiveOperation
-// judges one: against no previous text and no prior tree.
+// the request started from. Where it holds a block with no id the document keeps, or an id two
+// blocks share (pmdoc.BlockIDRepairCount), the retry's write stamps fresh ids before its batch runs
+// (stampAskBlockIDs), on a tree no trial ran on: a tried refusal then names no anchor and gives
+// ErrUnkeptBlockIDs as each anchor's cause, before any store read. A missing before is answered the
+// same way, as a guard: no batch runs on a tree the reader refuses. Otherwise the stamp mints
+// nothing, and before is the tree each trial ran on. fork is the request's copy of the live
+// document, which a passing trial's write is weighed over for the decode cap
+// (refuseRetryPastDecodeCap). Where previous finds the document outside the schema, a write at any
+// anchor is a repair, so each trial is judged as applyLiveOperation judges one: against no previous
+// text and no prior tree.
 func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifactID string, before *pmdoc.Node, write *batchWrite, actor model.Actor, previous func() (string, error), fork func() (*crdt.Doc, error), err error) error {
 	var refusal *ErrInsertDoesNotFit
 	if !errors.As(err, &refusal) {

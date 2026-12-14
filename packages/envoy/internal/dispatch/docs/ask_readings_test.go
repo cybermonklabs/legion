@@ -832,7 +832,7 @@ func TestPlacementAdviceOnADocumentOnlyTheRendererRefusesJudgesPointersAgainstNo
 			retry[0].After = "block:" + anchor.id
 		}
 		if _, err := joinedApplyOps(service, document, retry, actor, nil); !errors.Is(err, pmdoc.ErrBlockPointer) {
-			t.Fatalf("the identical batch at %s %s = %v, want the pointer refusal the advice states", anchor.field, anchor.id, err)
+			t.Fatalf("the identical batch at %s %s = %v, want the pointer refusal", anchor.field, anchor.id, err)
 		}
 		if !liveTree(t, service, document).Equal(prior) {
 			t.Fatalf("the refused batch at %s %s changed the document", anchor.field, anchor.id)
@@ -840,10 +840,11 @@ func TestPlacementAdviceOnADocumentOnlyTheRendererRefusesJudgesPointersAgainstNo
 	}
 }
 
-// A block a browser wrote that the closer has not stamped carries no id, and of two blocks sharing
-// an id the later one is the closer's to stamp too; an edit stamps both before its batch runs
-// (stampAskBlockIDs). A refusal names an anchor on a block's own id while every block keeps its own,
-// and names none, giving the unkept ids as the cause, while the document needs that repair.
+// A block a client that does not stamp block ids wrote carries no id until the closer stamps it,
+// and of two blocks sharing an id the later one is the closer's to stamp too; an edit stamps both
+// before its batch runs (stampAskBlockIDs). A refusal names an anchor on a block's own id while
+// every block keeps its own, and names none, giving the unkept ids as the cause, while the document
+// needs that repair.
 func TestPlacementAdviceNamesNoIdTheRefusedEditMinted(t *testing.T) {
 	t.Parallel()
 	for _, fixture := range []string{"held", "missing", "shared"} {
@@ -971,7 +972,8 @@ func TestPlacementAdviceJudgesATableBatchsGuardOnTheStampedTree(t *testing.T) {
 	list := func(tree *pmdoc.Node) *pmdoc.Node {
 		return tree.Children[slices.IndexFunc(tree.Children, func(block *pmdoc.Node) bool { return block.Type == "bullet_list" })]
 	}
-	// The nested list arrives from a browser with no ids, which the closer stamps at settlement.
+	// The nested list arrives from a client that does not stamp block ids, and the closer stamps
+	// them at settlement.
 	editLiveTree(t, service, document, func(tree *pmdoc.Node) *pmdoc.Node {
 		pmdoc.Walk(list(tree).Children[0].Children[1], func(node *pmdoc.Node) bool {
 			node.Attrs.BlockID = pmdoc.Attr[string]{}
@@ -1029,12 +1031,12 @@ func TestPlacementAdviceJudgesATableBatchsGuardOnTheStampedTree(t *testing.T) {
 	}
 }
 
-// Two blocks can carry one id until the closer stamps the later one, as a pasted block keeps the
-// id it was copied with. The live write checks a guard's tokens before its stamp, where the id's
-// token is its last holder's (checkEditPrecondition), so a guard naming the id at its first
-// holder's token is refused. A refusal names no anchor while the document holds an id two blocks
-// share, so it names none whose retry answers PRECONDITION_FAILED, and gives the unkept ids as the
-// cause.
+// Two blocks can carry one id until the closer stamps the later one, as a copy a client that does
+// not stamp block ids writes keeps the id of its source. The live write checks a guard's tokens
+// before its stamp, where the id's token is its last holder's (checkEditPrecondition), so a guard
+// naming the id at its first holder's token is refused. A refusal names no anchor while the
+// document holds an id two blocks share, so it names none whose retry answers PRECONDITION_FAILED,
+// and gives the unkept ids as the cause.
 func TestPlacementAdviceChecksATableBatchsGuardTokensBeforeTheStamp(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1096,10 +1098,11 @@ func TestPlacementAdviceChecksATableBatchsGuardTokensBeforeTheStamp(t *testing.T
 }
 
 // The live write stamps the ids its tree lacks before it runs the batch (stampAskBlockIDs), where
-// the second of two ask blocks carrying one id gets a fresh id, as a copy a browser pasted keeps the
-// id of its source until the closer stamps it. A delete of that id then removes the first block,
-// whose ask is open. A refusal names no anchor while the document holds an id two blocks share, so
-// it names none whose retry the dropped-ask check refuses, and gives the unkept ids as the cause.
+// the second of two ask blocks carrying one id gets a fresh id, as a copy a client that does not
+// stamp block ids writes keeps the id of its source until the closer stamps it. A delete of that id
+// then removes the first block, whose ask is open. A refusal names no anchor while the document
+// holds an id two blocks share, so it names none whose retry the dropped-ask check refuses, and
+// gives the unkept ids as the cause.
 func TestPlacementAdviceRunsATableBatchsTrialOnTheStampedTree(t *testing.T) {
 	t.Parallel()
 	service, document := newTestService(t)
@@ -1207,10 +1210,9 @@ func TestPlacementAdviceChecksAGuardsTokensOnTheTreeTheRequestRead(t *testing.T)
 
 // A refusal names no anchor while the tree the request read holds a block with no id the document
 // keeps, or an id two blocks share, even where the anchor names a block that keeps its own id: the
-// edit stamps those blocks before its batch runs (stampAskBlockIDs), so a trial and its retry would
-// each run on a tree the request did not read. Each case's holder keeps its id, and another block
-// has none, a NUL id or another's id, with no guard and on the table prevalidation path, or the
-// batch deletes a list item with no id.
+// retry's write stamps those blocks before its batch runs (stampAskBlockIDs), on a tree no trial ran
+// on. Each case's holder keeps its id, and another block has none, a NUL id or another's id, with
+// no guard and on the table prevalidation path, or the batch deletes a list item with no id.
 func TestPlacementAdviceNamesNoAnchorWhileTheDocumentNeedsAnIDRepair(t *testing.T) {
 	t.Parallel()
 	const table = "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\n"
