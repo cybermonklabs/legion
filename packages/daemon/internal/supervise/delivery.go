@@ -1281,10 +1281,12 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// (Deps.DeliveryWaits), told whether the claim's role is a review role on its issue: a review
 	// role the deployment or the issue's plan defines whose process runs in a pod whose role-init
 	// prepares no recorded review commits for it is handed its task in the pod that replaces it,
-	// once its process runs there and is ready. The task is the held thing, named by its delivery
-	// id, so the hold ends with it: where the machine retires it (retirePendingWithCompletion) and
-	// where this send gets past the wait.
-	if m.deps.DeliveryWaits != nil && m.deps.DeliveryWaits(m.claim, plan.ReviewWorker(m.claim.Role, commits), p.ID) != nil {
+	// once its process runs there and is ready. The task is the held thing, under the one hold
+	// source a machine has (PendingTaskHold), since a claim holds at most one pending task, so the
+	// hold lasts the task's whole life whatever id a take-back gives it (takeBackPending,
+	// takeBackInterrupted), and ends with it: where the machine retires it
+	// (retirePendingWithCompletion) and where this send gets past the wait.
+	if m.deps.DeliveryWaits != nil && m.deps.DeliveryWaits(m.claim, plan.ReviewWorker(m.claim.Role, commits), PendingTaskHold) != nil {
 		return nil
 	}
 	// Nor is a reviewer handed anything by a process launched for a head other than the one its
@@ -2411,7 +2413,7 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 	retired.CompletionWrite = PhaseCompletion{}
 	m.claim, m.unsaved = retired, false
 	if m.deps.DeliveryHoldEnds != nil {
-		m.deps.DeliveryHoldEnds(m.claim, p.ID)
+		m.deps.DeliveryHoldEnds(m.claim, PendingTaskHold)
 	}
 	if err == nil {
 		m.confirmWork(writtenWork)

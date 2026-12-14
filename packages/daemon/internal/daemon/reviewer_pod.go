@@ -31,9 +31,10 @@ import (
 // plan defines whose issue's live pod lacks the role-init that prepares its recorded review
 // commits. For each issue it records the pod its review roles await and, for each delivery held
 // there, the claim it is held for and when that hold began: a claim's machine names its pending
-// task by its delivery id (supervise.Deps.DeliveryWaits), and the outbox names each row by its own
-// id, so one held thing is one hold. It logs the pod once for each issue, and the pod-update walk
-// dates and names the wait of a review role whose process runs in the pod from its oldest hold
+// task by its one source (supervise.PendingTaskHold), and the outbox names each row by its own id
+// (outboxHoldSource), so one held thing is one hold. It logs the pod when a delivery of the issue
+// is first held on it, and again only after every hold there has ended; the pod-update walk dates
+// and names the wait of a review role whose process runs in the pod from its oldest hold
 // (held, waitBegan, waitingRoles), which records no wait of its own. A hold ends with the thing it
 // was taken for: the delivery gets through (waits), the machine retires its held task
 // (supervise.Deps.DeliveryHoldEnds), the held row ends undelivered (outbox.releaseReviewHold), or
@@ -127,9 +128,9 @@ func (p *reviewRolePods) hold(issue, pod string, key reviewHoldKey, reason runti
 }
 
 // release ends the hold of the delivery source names for token's claim on issue's pod: that
-// delivery was sent, was retired by the claim's machine (supervise.Deps.DeliveryHoldEnds), or
-// ended undelivered (outbox.releaseReviewHold). Every other hold of the claim stands. The issue's
-// record goes with its last hold.
+// delivery got past the wait (waits), was retired by the claim's machine
+// (supervise.Deps.DeliveryHoldEnds), or ended undelivered (outbox.releaseReviewHold). Every other
+// hold of the claim stands. The issue's record goes with its last hold.
 func (p *reviewRolePods) release(issue string, token claim.Token, source string) {
 	if p == nil {
 		return
@@ -199,5 +200,5 @@ func (r *outbox) releaseReviewHold(issue string, token claim.Token, id int64) {
 }
 
 // outboxHoldSource names an outbox row as the holder of a review hold (reviewHoldKey.source), apart
-// from the delivery ids a claim's machine names its pending task by.
+// from the source a claim's machine names its pending task by (supervise.PendingTaskHold).
 func outboxHoldSource(id int64) string { return "outbox row " + strconv.FormatInt(id, 10) }

@@ -1458,6 +1458,11 @@ type Timeouts struct {
 	ClaimWrite time.Duration
 }
 
+// PendingTaskHold is the hold source a claim's machine names its pending task by when it asks
+// Deps.DeliveryWaits whether that task waits, and when it ends that hold (Deps.DeliveryHoldEnds).
+// A machine holds at most one pending task, so one source serves it, whatever id the task carries.
+const PendingTaskHold = "the claim's pending task"
+
 // Deps is what a machine is built from.
 type Deps struct {
 	Runtime  runtime.Runtime
@@ -1545,14 +1550,16 @@ type Deps struct {
 	// and the capability). reviews is the caller's answer to whether c's role is a review role on
 	// its issue (plan.ReviewWorker over the claim's roleCommits), so the wait reads no role's
 	// definition. source names the held thing, so the daemon holds one record for each: a machine
-	// names its pending task by its delivery id (sendPending), and the outbox names each row by its
-	// own id (deliverHeld). The task stays pending and charged nothing, and the next decision asks
+	// names its pending task by PendingTaskHold, the one source it has, since it holds at most one
+	// pending task and a take-back gives that task a new id; the outbox names each row by its own
+	// id (deliverHeld). The task stays pending and charged nothing, and the next decision asks
 	// again (sendPending). nil holds no delivery back.
 	DeliveryWaits func(c Claim, reviews bool, source string) error
 	// DeliveryHoldEnds ends the hold DeliveryWaits recorded for source, where the machine retires
-	// the task it held it for (retirePendingWithCompletion): nothing of that source waits on the
-	// pod now, so the daemon's record of what waits, and the moment it began, is that source's
-	// alone (internal/daemon's reviewRolePods.release). nil records nothing to end.
+	// its pending task (retirePendingWithCompletion, with PendingTaskHold): nothing of that task
+	// waits on the pod now, so the daemon's record of what waits, and the moment it began, keeps
+	// the claim's other holds alone (internal/daemon's reviewRolePods.release). nil records nothing
+	// to end.
 	DeliveryHoldEnds func(c Claim, source string)
 	// ReviewHead is the head of the pull request a review claim reviews as the daemon's record holds
 	// it now, "" where it records none (internal/daemon's workflowRuntime.reviewHead): that of the

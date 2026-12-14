@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -246,6 +247,51 @@ func TestHeldLandedMessagesWaitForCustomReviewCommitsCapability(t *testing.T) {
 				t.Fatalf("delivered %+v, want the landed message once", delivered)
 			}
 		})
+	}
+}
+
+// A held row ends its own hold when it ends undelivered, here because its claim has retired
+// (deliverHeld, releaseReviewHold), and the claim's machine's hold of its pending task stands.
+//
+// The fault it guards: an end that dropped every hold of the claim, or none, left the walk dating
+// and naming the claim's wait from a delivery no longer held, or dropped the date of one still held.
+func TestAHeldRowEndsItsOwnHoldWhenItEndsUndelivered(t *testing.T) {
+	t.Parallel()
+	runner, sup, _ := runnerIn(t, phase.Step, "in_progress", &holderPublisher{}, quietLogger())
+	pods := newReviewRolePods(madePods(belowReviewCommits("old-pod")), time.Now, quietLogger())
+	sup.deps.DeliveryWaits, sup.reviewHolds = pods.waits, pods
+	token := mustClaimToken(t, "LEGION-208", "critic")
+	retired := liveClaim(1, token, sup.deps.PluginContract)
+	retired.Token, retired.Project, retired.Tree, retired.Issue, retired.Role = token, "legion", "LEGION-208", "LEGION-208", "critic"
+	retired.State = supervise.StateRetired
+	if _, _, err := sup.Create(t.Context(), retired, ""); err != nil {
+		t.Fatal(err)
+	}
+	landed := record.MergeForwardMessage{Role: "critic", Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
+		Base: "main", Phase: phase.Step, PullRequest: 86}
+	row := mustOutboxRow(t, retired.Issue, landed, time.Now())
+	// The row and the claim's task were each held while the claim still ran.
+	running := retired
+	running.State = supervise.StateIdle
+	for _, source := range []string{outboxHoldSource(row.ID), supervise.PendingTaskHold} {
+		if err := pods.waits(running, true, source); !errors.Is(err, wait.ErrWaiting) {
+			t.Fatalf("the hold of %s = %v, want a capability wait", source, err)
+		}
+	}
+	held := heldMessage{issue: record.Issue{Key: retired.Issue, Tree: retired.Tree, Repo: "acme/widgets", Phase: phase.Step},
+		token: token, role: "critic", what: "the held landed message", message: "go on at sha-2",
+		attributes: []any{"row", row.ID}, claimEnded: "ended", delivered: "delivered", reviews: true}
+	if err := runner.deliverHeld(t.Context(), row, held); err != nil {
+		t.Fatalf("the row of a retired claim = %v, want it ended undelivered", err)
+	}
+	pods.mu.Lock()
+	holds := maps.Clone(pods.waiting[retired.Issue].holds)
+	pods.mu.Unlock()
+	if _, ended := holds[reviewHoldKey{token: token, source: outboxHoldSource(row.ID)}]; ended {
+		t.Errorf("the ended row's hold stands: %+v", holds)
+	}
+	if _, kept := holds[reviewHoldKey{token: token, source: supervise.PendingTaskHold}]; !kept || len(holds) != 1 {
+		t.Errorf("the holds after the row ended = %+v, want the pending task's alone", holds)
 	}
 }
 
