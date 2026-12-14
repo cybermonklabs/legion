@@ -97,6 +97,10 @@ body: |-
   `authored_by` and the session's `alias_of` that owner. These attribution rows use the existing
   owner-write path. The new nodes, their content and their other relations stay under the
   caller's request role.
+  Typed-document updates take graph-node locks in one order across request-role content and
+  owner-role session attribution, preserving each node's permission boundary when concurrent
+  writers retain one another's session authors. Document deletion settles visible and hidden
+  dependent asks' copies together before either repair writes a pending row or appends an event.
   Reads at a past time find a document's retirement events through owner-run lookups keyed by
   the document and retirement rows the viewer can read. They keep the role before the first
   retirement, null roles after it, and each cut's retirement time and version mark across rollback

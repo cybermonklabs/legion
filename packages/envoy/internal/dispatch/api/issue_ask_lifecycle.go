@@ -536,15 +536,6 @@ func (s *server) withdrawDocumentAsks(ctx context.Context, tx pgx.Tx, ledger *do
 	if err := s.repairHiddenDocumentAsks(ctx, ledger, artifact, actor, false, closing); err != nil {
 		return nil, err
 	}
-	var copied []model.Ask
-	for _, read := range closing {
-		if read.ask.State == "open" && read.ask.BlockID != nil {
-			copied = append(copied, read.ask)
-		}
-	}
-	if err := s.deps.Docs.SettleCopiesOfWithdrawn(ctx, copied...); err != nil {
-		return nil, err
-	}
 	reason := deleteWithdrawnReason(artifact.Name)
 	appended := make([]*model.Event, 0, len(closing))
 	for _, read := range closing {
@@ -691,9 +682,17 @@ func (s *server) restoreDocumentAskRows(ctx context.Context, tx pgx.Tx, ledger *
 // beginDocumentMarkWrite holds every dependent owner before this fresh read. The real actor stays
 // on the resolution; hidden events use the established settlement actor so neither event append
 // nor FillSessionProjects attributes hidden-project work to the caller's session.
+// Visible and hidden block asks share one copy batch before either partition writes: a second
+// batch could take a project copy lock after a pending row or an event.
 func (s *server) repairHiddenDocumentAsks(ctx context.Context, ledger *docs.Ledger, artifact model.Artifact, actor model.Actor, restoring bool, requestRead []askWithScope) error {
+	var copied []model.Ask
+	for _, read := range requestRead {
+		if !restoring && read.ask.State == "open" && read.ask.BlockID != nil {
+			copied = append(copied, read.ask)
+		}
+	}
 	if viewer, ok := store.ViewerFrom(ctx); !ok || viewer.ReadsEveryRow() {
-		return nil
+		return s.deps.Docs.SettleCopiesOfWithdrawn(ctx, copied...)
 	}
 	seen := make([]string, len(requestRead))
 	for index, readable := range requestRead {
@@ -708,10 +707,9 @@ func (s *server) repairHiddenDocumentAsks(ctx context.Context, ledger *docs.Ledg
 			and a.id <> all($2::uuid[])
 			order by a.id
 		`, artifact.ID, seen)
-		if err != nil || len(hidden) == 0 {
+		if err != nil {
 			return err
 		}
-		var copied []model.Ask
 		for _, read := range hidden {
 			if !restoring && read.ask.State == "open" && read.ask.BlockID != nil {
 				copied = append(copied, read.ask)
