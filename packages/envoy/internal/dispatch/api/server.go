@@ -316,8 +316,10 @@ type Deps struct {
 	// behind an earlier event to (registerHeldGauges); nil adds none, as this package's tests run.
 	Metrics *metrics.Registry
 	// Shares is the process's ledger of each caller's database time (accesslog.Shares), which
-	// every access line this package writes charges: the table's routes (routeHandler), the
-	// document socket and the live socket. Nil charges nothing, as this package's tests run.
+	// each request's own access line this package writes charges: the table's routes
+	// (routeHandler), the document socket and the live socket. A member's line (accesslog.Member)
+	// charges nothing, since its request's line holds its store time. Nil charges nothing, as this
+	// package's tests run.
 	Shares *accesslog.Shares
 	// AnswersLatency times each answers read this process serves, GET
 	// /api/v1/agents/{session_id}/answers and GET /api/v2/agents/{session_id}/answers alike
