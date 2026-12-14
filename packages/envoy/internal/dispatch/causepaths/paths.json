@@ -169,7 +169,9 @@
       "role": "moved-wait",
       "wait": "owner-row",
       "kinds": [],
-      "statements": ["from\\s+issues\\s+where\\s+key\\s*=\\s*any\\([\\s\\S]*?for\\s+no\\s+key\\s+update"],
+      "statements": [
+        "from\\s+issues\\s+where\\s+key\\s*=\\s*any\\([\\s\\S]*?for\\s+no\\s+key\\s+update"
+      ],
       "frames": ["api.writeIssueAgainOnStale", "store.WaitForOwnerRows", "store.lockOwnerRows"]
     },
     {
@@ -319,7 +321,11 @@
       "wait": "session-groups",
       "kinds": [],
       "statements": ["hashtext\\s*\\(\\s*'delivery-session-groups'\\s*\\)"],
-      "frames": ["delivery.CreateSessionGroup", "delivery.UpdateSessionGroup", "delivery.DeleteSessionGroup"]
+      "frames": [
+        "delivery.CreateSessionGroup",
+        "delivery.UpdateSessionGroup",
+        "delivery.DeleteSessionGroup"
+      ]
     },
     {
       "id": "lens-kind-lock",
@@ -476,9 +482,7 @@
       "role": "moved-wait",
       "wait": "window-facts-row",
       "kinds": [],
-      "statements": [
-        "\\b(?:from|into|update)\\s+pull_request_window_facts\\b"
-      ],
+      "statements": ["\\b(?:from|into|update)\\s+pull_request_window_facts\\b"],
       "frames": [
         "delivery.writeWindowFacts",
         "delivery.WindowReconcile.readQueue",
@@ -497,10 +501,7 @@
       "wait": "window-checks-row",
       "kinds": [],
       "statements": ["\\b(?:from|into|update)\\s+pull_request_window_checks\\b"],
-      "frames": [
-        "delivery.recordWindowObservation",
-        "delivery.WindowReconcile.readChecks"
-      ]
+      "frames": ["delivery.recordWindowObservation", "delivery.WindowReconcile.readChecks"]
     },
     {
       "id": "window-group-row",
