@@ -1672,8 +1672,8 @@ const stepCommitStaysLog = "workflow: a review step's completion moves no review
 // stepCommitStays is why fact, a completion of a step of the type review whose role the issue's
 // plan defines, leaves the commit the step's phases row holds for its agent where it stands
 // (recordStepReview), and "" where fact moves it to the commit it names (recordReview). The
-// completion must name its commit as a head is spelled (reviewround.IsHead), as a review footer's
-// head of another spelling names no commit, and it must be of the entry that stands: the selected
+// completion must name its commit as a head is spelled (reviewround.IsHead), as the daemon records
+// the head of a review it submits (record.SubmittedReview), and it must be of the entry that stands: the selected
 // run holds the task of that entry (holdsTask, which a generation clear empties) and its entry is
 // the entry the completion carries (fact.Entry). A completion of entry 0 moves none.
 func stepCommitStays(fact intake.HandoffComplete, entry int64, holdsTask bool) string {
