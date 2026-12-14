@@ -95,7 +95,7 @@ func (h *harness) wantEnds(want int) {
 func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *testing.T) {
 	t.Run("a: a resumed session dies before ready twice", func(t *testing.T) {
 		h := controllerUp(t)
-		// An operator's suspension and resume is a launch the machine charges nothing for: the
+		// A daemon suspension and a resume are a launch the machine charges nothing for: the
 		// resumed session starts with no end counted.
 		h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon})
 		h.must(RequestResume{Claim: h.token, By: AskedByOperator})
@@ -158,7 +158,7 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		h.wantEnds(1)
 	})
 
-	t.Run("e: the stale-plugin relaunch and an operator's suspension are not counted", func(t *testing.T) {
+	t.Run("e: the stale-plugin relaunch and a daemon suspension are not counted", func(t *testing.T) {
 		h := controllerUp(t)
 		h.deps.PluginRelaunchable = true
 		h.restart()
@@ -176,7 +176,7 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		h.wantResumedSince(resumes, spawns, session)
 		h.wantEnds(1)
 
-		// An operator suspends the claim and resumes it.
+		// The daemon suspends the claim, and a fresh session's resume brings it back.
 		h.relaunched()
 		h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon})
 		h.wantState(StateSuspended)

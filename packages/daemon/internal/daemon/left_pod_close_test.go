@@ -226,8 +226,8 @@ func holdsOf(t *testing.T, rig *idleRig, reason workflow.IdleHold) []store.PodHo
 
 // queuedLeftPodCheck brings the rig's child to the close of a left pod with a live role, as
 // TestALeftPodWithALiveRoleIsReadBeforeItsClose does: the child parked and its stop run, its pod
-// built again and its planner brought back by an operator, and the idle passes queue the close's
-// workspace check alone. It answers that check as the outbox lists it.
+// built again and its planner brought back by the fresh session's resume, and the idle passes
+// queue the close's workspace check alone. It answers that check as the outbox lists it.
 func queuedLeftPodCheck(t *testing.T, rig *idleRig) (record.OutboxRow, record.IssueWorkspaceCheck) {
 	t.Helper()
 	parkChild(t, rig)
@@ -261,9 +261,9 @@ func queuedLeftPodCheck(t *testing.T, rig *idleRig) (record.OutboxRow, record.Is
 // it again. A role that runs there after that park runs in a pod built again for it — an
 // operator's task to the suspended claim, an operator's retry and the controller's fresh session
 // each start a claim without reading its issue's standing — and once its turn ends it stands
-// idle. A deployment's parked child stood so: phase done, status backlog,
-// its one claim, the planner, idle, and its pod running, every idle pass holding that pod as
-// tree_not_live, a close's to stop, with no close left to stop it.
+// idle. A deployment's parked child stood so: phase done, status backlog, its one claim, the
+// planner, idle, and its pod running, every idle pass holding that pod as tree_not_live, a close's
+// to stop, with no close left to stop it.
 //
 // The test parks a finished child whose planner is idle in its running pod, runs the park's stop,
 // and reads what it did: the planner suspended and the Sandbox deleted. The fresh session's
@@ -430,8 +430,8 @@ func TestAPodClosedBetweenThePassReadsIsNotClosedAgain(t *testing.T) {
 
 // The close of a left pod with a live role deletes a disk that role worked on, so it reads that
 // disk first, as the idle release does (workflow.LeftPodClose). The test stands the parked child
-// whose planner an operator's resume brought back, live and idle, in a pod built again, with one
-// commit origin does not hold in its workspace. The passes queue the close's workspace check
+// whose planner the fresh session's resume brought back, live and idle, in a pod built again, with
+// one commit origin does not hold in its workspace. The passes queue the close's workspace check
 // alone, which reads the workspace through the planner, finds the commit and declines: the
 // planner stays live in its pod, no stop and no Sandbox suspension is queued or run, the pod is
 // held as unpushed_work, and the planner is told once which commit keeps it. The passes after the
@@ -710,8 +710,8 @@ func rowTurnStart(t *testing.T, rig *idleRig, kind, op string) (time.Time, bool)
 	return at, true
 }
 
-// checkedLeftPodClose stands the parked child whose planner an operator's resume brought back, live
-// and idle in a pod built again, its last turn started before the pod went quiet
+// checkedLeftPodClose stands the parked child whose planner the fresh session's resume brought
+// back, live and idle in a pod built again, its last turn started before the pod went quiet
 // (turnedBeforeQuiet), and runs one idle pass and the workspace check of the close that pass
 // queues. The check carries that turn's moment, the pass's newest turn start, and reads a
 // workspace that holds nothing origin does not hold; reading, where not nil, runs as the read

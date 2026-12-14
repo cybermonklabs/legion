@@ -1295,9 +1295,9 @@ func wantTaskSentToTheNextProcess(h *harness, doubt, task string, before int) {
 // a suspension that keeps the task would resume with nothing to send. Each row is a task in doubt
 // after a daemon restart while its turn runs.
 //
-//   - operator suspension, then resume: the operator's suspension, held for the turn, lands at the
-//     turn's end; the suspended claim still holds the task, unconfirmed, and after the operator's
-//     resume one prompt of the task goes to the resumed process.
+//   - daemon suspension, then resume: the daemon's suspension, held for the turn, lands at the
+//     turn's end; the suspended claim still holds the task, unconfirmed, and after the resume one
+//     prompt of the task goes to the resumed process.
 //   - death: the process dies in the turn, and the death takes the task back first (died,
 //     interrupted), so the let-go's take-back changes nothing there: the relaunch's delivery
 //     carries the task.
@@ -1307,7 +1307,7 @@ func wantTaskSentToTheNextProcess(h *harness, doubt, task string, before int) {
 func TestALetGoTakesARestoredDoubtBack(t *testing.T) {
 	deliver := RequestDeliver{Claim: testToken, Task: "implement the plan"}
 
-	t.Run("operator suspension, then resume", func(t *testing.T) {
+	t.Run("daemon suspension, then resume", func(t *testing.T) {
 		h := newHarness(t)
 		doubt := workingInDoubt(h, deliver)
 		holdsTheSuspension(h)

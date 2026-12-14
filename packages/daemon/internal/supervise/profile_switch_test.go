@@ -101,7 +101,7 @@ var (
 		bring: func(r *profileRig) { r.reach(StateWorking) },
 		raise: func(r *profileRig) { r.dies() },
 	}
-	// deliveredAfterARestart is the role-profile proof's relaunch: the operator suspends the claim,
+	// deliveredAfterARestart is the role-profile proof's relaunch: the daemon suspends the claim,
 	// the daemon restarts on the new setting and reads the claim back, and the operator's delivery
 	// to the suspended claim revives it (deliverResuming).
 	deliveredAfterARestart = profileRelaunch{

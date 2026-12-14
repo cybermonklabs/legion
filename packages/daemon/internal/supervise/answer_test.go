@@ -73,7 +73,7 @@ func TestTheMachineKeepsTheLastAnswer(t *testing.T) {
 }
 
 // A resume continues the session it resumes, so an answer an earlier launch of that session gave
-// is the session's own, also when it reaches the machine after the operator's suspend and resume
+// is the session's own, also when it reaches the machine after a suspension and the resume
 // did: those are handled on their own requests, while the answer waits behind the stream's queue
 // and the claim's inbox. The session stays and the generation moves, and the queued answer is the
 // last one until the resumed process answers. The stream keeps the order a claim's frames arrive

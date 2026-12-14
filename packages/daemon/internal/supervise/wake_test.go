@@ -443,7 +443,7 @@ func TestASuspendOfAWaitingProcesslessClaimIsDecidedWhereItArrives(t *testing.T)
 	h.wantWakeLine(thirdToken, "waitedFor="+wakeInterval.String())
 }
 
-// The operator's resume never waits: it drops the wake the pacing holds, launches the claim at
+// A fresh session's resume never waits: it drops the wake the pacing holds, launches the claim at
 // once, and takes nothing from the rate — the dropped wake's place is given up, and the claim that
 // joins behind it takes the turn that place would have taken. Before the place-based pacing the
 // dropped wake's token stayed spent and the claim behind waited a turn later.
@@ -3005,7 +3005,7 @@ func TestAStalePluginRelaunchAHeldSuspensionEndsMarksNothing(t *testing.T) {
 	h.m.deps.PluginContract, h.m.deps.PluginFloor = 25, 25
 	h.m.deps.PluginRelaunchable = true
 
-	// The operator's suspend arrives in a turn and is held for that turn's end, and the stop the
+	// The daemon's suspend arrives in a turn and is held for that turn's end, and the stop the
 	// end runs is refused by the runtime, so the hold stands over a claim that still records its
 	// process (holdSuspension, suspendHeld).
 	if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon}); !suspensionHeld(err) {

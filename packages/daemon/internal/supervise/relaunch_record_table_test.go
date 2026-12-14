@@ -486,7 +486,7 @@ func (h *harness) wantNoTaskSentInterruptedWithoutItsRecord(cause string, letGo 
 //     backstop outside StateWorking (fillTable's onStallBackstop rows).
 //
 // Two let-gos record nothing, both over the idle claim whose task's result is still to come and
-// whose report says nothing runs: the operator's stop and the operator's suspension, each of which
+// whose report says nothing runs: the operator's stop and the daemon's suspension, each of which
 // takes nothing back (stop, suspendNow) and so cuts off no turn, no task's turn and no reported
 // work (recordEnd's early return), while settle retires the task. In every other state the stop
 // records under its own cause (endStopped) and settle retires any task a turn confirmed, and the

@@ -1821,10 +1821,10 @@ func TestAForeignTurnThatEndsBeforeItsSendFailsRetiresNothing(t *testing.T) {
 	}
 }
 
-// The same race, and the operator suspends the idle claim before the send's outcome comes. The
+// The same race, and the daemon suspends the idle claim before the send's outcome comes. The
 // suspension lets the process go and forgets the send, whose outcome is then fenced out, so the
-// let-go takes back the confirmation the foreign turn made (letGo): the operator's suspension
-// keeps the task, and it is still owed, unconfirmed, for the resume to send.
+// let-go takes back the confirmation the foreign turn made (letGo): the daemon's suspension keeps
+// the task, and it is still owed, unconfirmed, for the resume to send.
 func TestASuspensionWhileTheSendIsInFlightKeepsTheTaskOwed(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateReady)
@@ -1901,7 +1901,7 @@ func TestASuspensionsTakeBackOfAConfirmationIsOneWriteWithTheClaim(t *testing.T)
 
 // The send's acknowledgement is still on its way when the turn it started ends and the prompt's
 // successful result comes. The result says a turn ran the prompt and marks the send answered
-// (sending.resulted), so the task is retired then, and an operator's suspension before the
+// (sending.resulted), so the task is retired then, and a daemon suspension before the
 // acknowledgement takes back nothing and sends nothing again.
 func TestAPromptsResultEndsTheDoubtItsSendInFlightLeft(t *testing.T) {
 	h := newHarness(t)

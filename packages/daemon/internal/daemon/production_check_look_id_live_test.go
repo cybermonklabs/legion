@@ -36,9 +36,10 @@
 //     (part 9) and when the run leaves with no merge (part 10, a child and then a root), with no
 //     row of its own for the issue's claims and pod. A last part, which no check numbers, holds
 //     that the ready after a fresh session sends nothing of a look that ended.
-//   - upgrade (c-upgrade), the eight parts the check names, each on a daemon and a check of its own,
-//     part 6 in both of its orders: the store left as a daemon of the release before this change
-//     leaves it after the way back, written with the daemon stopped, and the daemon booted on it.
+//   - upgrade (c-upgrade), eight of the ten parts the check names (1, 2, 4 and 6 to 10), each on a
+//     daemon and a check of its own, part 6 in both of its orders: the store left as a daemon of the
+//     release before this change leaves it after the way back, written with the daemon stopped, and
+//     the daemon booted on it.
 //     What the way back does is the guide's section "Rolling back the release whose look report
 //     gives its look id" (docs/kubernetes.md), and which open looks the boot gives a new look id
 //     and a new task is workflow.Engine.RepairOpenChecks's, with its lookTaskGivesAnotherID. Each

@@ -159,7 +159,8 @@ func (c *sleepClock) waits() []time.Duration {
 }
 
 // releaseRig is the tester of an issue pod, under a daemon whose agent-secrets client reaches the
-// rig's broker through proxy, after the operator suspended it and had it forget releaseSession.
+// rig's broker through proxy, after the daemon suspended it and the operator had it forget
+// releaseSession.
 type releaseRig struct {
 	t           *testing.T
 	ctx         context.Context
@@ -177,10 +178,11 @@ type releaseRig struct {
 // block is set, with exchange_audience when exchange is true (newRegistrar), through its shim's
 // hello naming the role's own key and the pod's token, its agent's registration of releaseSession
 // and its ready. With exchange_audience the daemon registers the session for the pod at the broker,
-// and the pod's trade under it, proved with the role's key, is admitted. The operator then suspends
-// the claim, which stops the registration's renewal but leaves it live at the broker, and has the
-// claim forget releaseSession, so every name of that session is a name the operator's release
-// frees. The broker's carry check answers that nothing is carried (enrollsEveryPod).
+// and the pod's trade under it, proved with the role's key, is admitted. The daemon then suspends
+// the claim, which stops the registration's renewal but leaves it live at the broker, and the
+// operator has the claim forget releaseSession, so every name of that session is a name the
+// operator's release frees. The broker's carry check answers that nothing is carried
+// (enrollsEveryPod).
 func newReleaseRig(t *testing.T, exchange bool) *releaseRig {
 	t.Helper()
 	broker := newBrokerRig(t)

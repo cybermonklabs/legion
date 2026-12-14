@@ -157,7 +157,7 @@ func refuseLate(h *harness) error {
 // rows that act on one. A lifecycle that already refuses retires nothing: the claim keeps its process
 // and is charged nothing more. One that begins to refuse while the stop waits out its grace refuses
 // a relaunch whose process is gone: the claim is left suspended by the daemon, running nothing.
-// Either way the operator's suspend, the root's exit, and a stale plugin found once launches are
+// Either way the daemon's suspend, the root's exit, and a stale plugin found once launches are
 // allowed again are handled as on any claim in that state.
 func TestARetirementWhoseRelaunchTheTreeLifecycleRefusesLeavesNoLiveClaimWithoutAProcess(t *testing.T) {
 	retirements := []struct {
@@ -236,7 +236,7 @@ func TestARetirementWhoseRelaunchTheTreeLifecycleRefusesLeavesNoLiveClaimWithout
 		name  string
 		event func(h *harness, store *epochStore) Event
 	}{
-		{"the operator's suspend", func(h *harness, _ *epochStore) Event {
+		{"the daemon's suspend", func(h *harness, _ *epochStore) Event {
 			return RequestSuspend{Claim: h.token, Reason: "drain", By: SuspendedByDaemon}
 		}},
 		{"the root's exit", func(h *harness, _ *epochStore) Event {

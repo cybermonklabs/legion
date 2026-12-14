@@ -615,7 +615,7 @@ func TestAnEndFromOutsideThePodIsToldAsSuchAndOnlyTheDaemonsReplacementAsAReplac
 			}
 			h.reportActivity("subagent")
 			if tc.held {
-				held := RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "the operator is draining the daemon"}
+				held := RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "the tree lingers"}
 				if err := h.handle(held); !errors.Is(err, ErrSuspendHeld) {
 					t.Fatalf("the suspension answered %v, want it held for the turn's end", err)
 				}

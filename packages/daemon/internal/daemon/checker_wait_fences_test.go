@@ -157,7 +157,7 @@ func TestACheckerWakeQueuedBeforeAStopOrAFailureLeavesTheClaimAsItEnded(t *testi
 			endClaim := func() {
 				want := supervise.StateRetired
 				if name == "failed" || name == "failed-after-start-fence" {
-					// An operator's resume whose two launches the runtime refuses spends the
+					// A fresh session's resume whose two launches the runtime refuses spends the
 					// rig's launch budget of two and fails the actual machine.
 					want = supervise.StateFailed
 					refused := fake.SpawnResult{Err: errors.New("the pod did not start")}

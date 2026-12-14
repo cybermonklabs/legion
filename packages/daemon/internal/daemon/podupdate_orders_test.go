@@ -1143,9 +1143,9 @@ func (p *parkingPace) park() {
 	}
 }
 
-// suspendedTo is orderedTo for a member the daemon suspended before the round's
-// end (memberKind.suspended). The implementer and the tester are queued with no session at the
-// rig's boot, so each machine knows every pod an agent of it registers in from then on.
+// suspendedTo is orderedTo for a member the daemon suspended before the round's end
+// (memberKind.suspended). The implementer and the tester are queued with no session at the rig's
+// boot, so each machine knows every pod an agent of it registers in from then on.
 //
 // Where kind is neverRunSuspended, the tester registers in P, and the implementer's first launch,
 // with no session, is refused for P, so it waits on P and no agent of it registers anywhere; once

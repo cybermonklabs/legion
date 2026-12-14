@@ -101,7 +101,7 @@ func seedStepStartPlan(t *testing.T, pool *store.Pool, records record.Store, at 
 // Every role the deployment defines runs as the phase step, so a start that names the phase alone
 // does not say which step it is of. The linter's start of step 3 of `implementer checker linter`
 // was queued, under the transition's lock, while the task stood at step 3. It waited on its row's
-// backoff (an operator's suspension of the claim, or a pod built before the role); meanwhile a
+// backoff (a daemon suspension of the claim, or a pod built before the role); meanwhile a
 // move back sent the work to the checker's step 2, and the task now stands there, still at the phase
 // step, with the checker's run open and the linter's ended, each holding its own entry, so the
 // start's generation, phase and entry all pass. The outbox's fence reads the claim's open stored

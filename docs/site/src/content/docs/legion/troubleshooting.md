@@ -1197,8 +1197,8 @@ The daemon does not read or change the session database, so the old session row 
 that was parked should be re-admitted after this command, not retried by hand; its next workflow
 start spawns a fresh session. To replace a session of a claim that is still live, stop it first
 (`legion claims stop`), run this command, then retry it (`legion claims retry`);
-`legion claims retry --fresh-session` does all three in one call. The command refuses every live
-claim and any `--session` that does not equal the recorded session. The retried claim starts
+`legion claims retry --fresh-session` does all three in one call. `forget-session` refuses every
+live claim and any `--session` that does not equal the recorded session. The retried claim starts
 fresh with its pending task.
 
 To see why the launches failed, read the failed role's lines of the `roles` container's log in the

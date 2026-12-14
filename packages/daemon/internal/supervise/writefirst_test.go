@@ -298,7 +298,7 @@ func daemonDecisions() []daemonDecision {
 			to:     StateSuspended,
 		},
 		{
-			name: "the suspension of a live process: an operator's suspension of an idle claim", claim: queuedClaim,
+			name: "the suspension of a live process: a daemon suspension of an idle claim", claim: queuedClaim,
 			before: func(r *recordFirst) { r.reachEnrolled(StateIdle) },
 			record: writesState(StateSuspended),
 			decide: func(r *recordFirst) error {
@@ -684,7 +684,7 @@ func TestADecisionInTheWindowAfterARefusalActsOnlyOnceItsRecordIsWritten(t *test
 		reports     []ClaimState
 	}{
 		{
-			name:   "an operator's suspension of the live process",
+			name:   "a daemon suspension of the live process",
 			decide: func(r *recordFirst) error { return r.handle(RequestSuspend{Claim: r.token, By: SuspendedByDaemon}) },
 			to:     StateSuspended, first: acted{suspends: 1}, acts: acted{suspends: 1, revocations: 1, registrationStops: 1, cleanStops: 1},
 		},

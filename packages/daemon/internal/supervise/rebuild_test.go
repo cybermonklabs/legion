@@ -655,13 +655,13 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 			decide: func(h *harness) error { return h.handleQuiet(StreamTurnEnd{Claim: h.token}) },
 		},
 		{
-			name: "idle: an operator's suspension", claim: queuedClaim(),
+			name: "idle: a daemon suspension", claim: queuedClaim(),
 			before: func(h *harness) *orderedConn { h.reach(StateIdle); h.reportActivity(); return nil },
 			refuse: refuseMethod("PutClaim"),
 			decide: func(h *harness) error { return h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon}) },
 		},
 		{
-			name: "suspended: an operator's resume", claim: queuedClaim(),
+			name: "suspended: a fresh session's resume", claim: queuedClaim(),
 			before: func(h *harness) *orderedConn { h.reach(StateSuspended); return nil },
 			refuse: refuseMethod("AdmitClaim"),
 			decide: func(h *harness) error { return h.handle(RequestResume{Claim: h.token, By: AskedByOperator}) },

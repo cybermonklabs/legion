@@ -105,7 +105,7 @@ func populatedPodLocator(token claim.Token, issue string, generation uint64) *ru
 //     released and the daemon keeps no record of: its chain reaches LEGION-208's live tree.
 //   - LEGION-216, a root that has never run, queued behind LEGION-211 and blocked by LEGION-210.
 //   - LEGION-218 and LEGION-219, reviewing roots whose rounds wait on GitHub's merge state: the
-//     first for GitHub's first answer, its architect suspended by the operator; the second held
+//     first for GitHub's first answer, its architect suspended by the daemon; the second held
 //     `behind` its base and told of it, its architect retired by the close of the run before.
 //   - LEGION-240, a root whose task runs the step of checker, a role the deployment defines
 //     (populatedDeployment), at work in a slot, whose checker's start waits for its pod; and

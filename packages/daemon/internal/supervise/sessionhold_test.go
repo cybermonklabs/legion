@@ -1185,7 +1185,7 @@ func TestADeathsRelaunchIntoAHeldSessionIsChargedToTheLaunchBudget(t *testing.T)
 // the claim suspended (resumeByRule, resumeRefusal) where the resume names no agent or the agent
 // whose session the claim records: nothing resumed, nothing charged, and the line says why. A
 // resume for another step's agent leaves that session behind instead and spawns the new agent in
-// one of its own (revive). A claim an operator suspended never reaches this check (RuleMayResume).
+// one of its own (revive).
 //
 // The control (the pull request records the run): resumeByRule without its resumeRefusal answers the
 // hold's refusal from start; resumeRefusal without its start refuses the resume for another step's

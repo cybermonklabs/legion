@@ -662,9 +662,9 @@ func keptAfterTheParkedWake(t *testing.T, payload record.OutboxPayload, role cla
 }
 
 // keptAfterAnOperatorsResume drives one role-message row for role's released claim on LEGION-208
-// to the park the wake pacing makes of its resume (parkTheWake), and then resumes the claim as an
-// operator does through the API's resume route (supervise.RequestResume): the request drops the
-// waiting wake and launches at once (supervise's dropWakeFor), the pacing's timer never fired.
+// to the park the wake pacing makes of its resume (parkTheWake), and then resumes the claim as the
+// operator's fresh session does after its suspension (supervise.RequestResume): the request drops
+// the waiting wake and launches at once (supervise's dropWakeFor), the pacing's timer never fired.
 // The row's next attempt, at the bound after the attempt that found the park, publishes message
 // with keep and ends the row (keptOnce).
 func keptAfterAnOperatorsResume(t *testing.T, payload record.OutboxPayload, role claim.Role, message string) {

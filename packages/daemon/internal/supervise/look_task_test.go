@@ -352,14 +352,14 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 			},
 		},
 		{
-			name: "9 operator suspended claim retire_look then resume sends nothing of L1",
+			name: "9 daemon suspended claim retire_look then resume sends nothing of L1",
 			run: func(t *testing.T) {
 				h, fence := newLookHarness(t, queuedClaim())
 				fence.open(look1, look1ID)
 				h.reach(StateReady)
 				h.conns.Remove(testToken)
 				h.must(reqL1)
-				h.must(RequestSuspend{Claim: testToken, By: SuspendedByDaemon, Reason: "operator hold"})
+				h.must(RequestSuspend{Claim: testToken, By: SuspendedByDaemon, Reason: "the tree lingers"})
 				h.wantState(StateSuspended)
 
 				fence.end()
