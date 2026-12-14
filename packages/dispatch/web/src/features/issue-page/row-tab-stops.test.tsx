@@ -482,7 +482,7 @@ test("a kept code block read once codeHighlightsSettled answers is the one the p
     };
     const drawn = await waitFor(kept);
     // The colours come in a task of their own, as a worker's answer does.
-    setTimeout(highlighter.answerAll, 0);
+    setTimeout(() => highlighter.answerAll(), 0);
     await codeHighlightsSettled(view.container);
     // The testing library's wait ends a task after it is met, as the IssueTree row's did.
     const code = await waitFor(kept);
