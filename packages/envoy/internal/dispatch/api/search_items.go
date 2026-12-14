@@ -122,12 +122,8 @@ func runBM25CountsFillOn(ctx context.Context, c clock.Clock, database *store.Sto
 		}
 		slog.Info("dispatch: BM25 count fill paused for slow answers reads")
 		for latency.Slow(time.Now()) {
-			timer := time.NewTimer(time.Second)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return ctx.Err()
-			case <-timer.C:
+			if err := clock.Real().Sleep(ctx, time.Second); err != nil {
+				return err
 			}
 		}
 		slog.Info("dispatch: BM25 count fill continues")

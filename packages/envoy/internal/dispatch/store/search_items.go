@@ -11,6 +11,8 @@ import (
 	"unicode"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // search_items (migration 20261201082431) holds one row for every item the five keyword arms
@@ -818,12 +820,8 @@ func (s *Store) FillBM25CountsWhen(ctx context.Context, pause func(context.Conte
 			said = now
 			slog.Info(bm25CountsFillWritingLine, "rows", written, "batches", batches, "batch", size, "elapsed", now.Sub(started))
 		}
-		timer := time.NewTimer(time.Since(batchStarted))
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return written, ctx.Err()
-		case <-timer.C:
+		if err := clock.Real().Sleep(ctx, time.Since(batchStarted)); err != nil {
+			return written, err
 		}
 	}
 }
@@ -859,7 +857,7 @@ const bm25CountsFillScanQuery = `
 // the old text's counts under the current stamp, which no later fill repairs.
 const bm25CountsFillWriteQuery = `
 	insert into search_items_bm25_counts (kind, id, chunks, lens, stamp)
-	select s.kind, s.id, t.vecs, t.lens, search_items_bm25_fingerprint(search_items_bm25_config())
+	select s.kind, s.id, t.vecs, t.lens, (select search_items_bm25_fingerprint(search_items_bm25_config()))
 	  from search_items s
 	  join unnest($1::text[], $2::text[]) k(kind, id) on (s.kind, s.id) = (k.kind, k.id)
 	 cross join lateral search_items_bm25_chunks(s.text) t
@@ -917,7 +915,7 @@ func (s *Store) fillBM25CountsBatch(ctx context.Context, limit int) (searchItems
 		return searchItemsFillBatchResult{}, fmt.Errorf("read BM25 fill batch: %w", err)
 	}
 	var kinds, ids []string
-	lastKind, lastID, currentKind := kind, id, ""
+	lastKind, lastID := kind, id
 	seen, maxWrites := 0, max(1, limit)
 	stopped, newKind := false, false
 	for rows.Next() {
@@ -928,11 +926,10 @@ func (s *Store) fillBM25CountsBatch(ctx context.Context, limit int) (searchItems
 			return searchItemsFillBatchResult{}, fmt.Errorf("scan BM25 fill batch: %w", err)
 		}
 		if seen == 0 {
-			currentKind = k
 			if kind != "" && k != kind {
 				newKind, maxWrites = true, 1
 			}
-		} else if k != currentKind {
+		} else if k != lastKind {
 			newKind, stopped = true, true
 			break
 		}

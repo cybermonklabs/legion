@@ -123,10 +123,6 @@ type SearchIndex struct {
 // runs. The pass builds in pgmigrate.IndexBuildMaintenanceWorkMem with no parallel maintenance
 // worker, the settings the migration runner gives a concurrent build, since BuildSearchIndexes
 // builds through the runner's own ExecNonTransactional.
-// CREATE INDEX reloptions accept literals, not expressions. The builder replaces this
-// token with the schema-qualified literal read from search_items_bm25_config().
-const searchBM25ConfigMarker = "__dispatch_bm25_config__"
-
 var searchIndexes = []SearchIndex{
 	{"search_items_kind_written_at", `create index concurrently if not exists search_items_kind_written_at
     on search_items (kind, written_at desc, id);`},
@@ -175,6 +171,10 @@ var searchIndexes = []SearchIndex{
 func SearchIndexes() []SearchIndex {
 	return slices.Clone(searchIndexes)
 }
+
+// CREATE INDEX reloptions accept literals, not expressions. The builder replaces this
+// token with the schema-qualified literal read from search_items_bm25_config().
+const searchBM25ConfigMarker = "__dispatch_bm25_config__"
 
 const searchBM25ConfigLiteralSQL = `select quote_literal(format('%I.%I', n.nspname, c.cfgname))
 	from pg_ts_config c join pg_namespace n on n.oid = c.cfgnamespace
