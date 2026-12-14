@@ -57,34 +57,38 @@ type visibilities struct {
 	reads map[string]*passRead
 }
 
-// passRead is one project's line of a pass record that names its authority read as succeeded: when
-// the stream stored that record, and the visibility the line names, unknown where it names none.
+// passRead is a project's last successful authority read: when the stream stored the pass record
+// that names it.
 type passRead struct {
-	at         time.Time
-	visibility native.ProjectVisibility
+	at time.Time
 }
 
 // originVisibility is the visibility of originProject that a scope decision of the request v
 // belongs to passes to the predicate (contextScope.permits): the visibility that the newest pass
-// record naming the project as read names (lastRead), when that record was stored at most
-// visibilityFreshness, or a test's window, before the newest message ENVOY_NOTIFICATIONS holds,
+// record names for the project at its read, when that read succeeded and the record was stored at
+// most visibilityFreshness, or a test's window, before the newest message ENVOY_NOTIFICATIONS holds,
 // both read at the stream's leader. In every other case it is unknown: a copy of no project, no
-// pass record that names the project as read, one whose line names no visibility for it, as where
-// fan-out's read of the project's record failed, and one stored longer before the newest message.
-// A read that fails is the request's error.
+// pass record, one that names no read of the project or a read that failed, as where fan-out's read
+// of the project's record failed, one whose line names no visibility, and one stored longer before
+// the newest message. An older pass record never stands in for the newest. A read that fails is
+// the request's error.
 func (s *Service) originVisibility(ctx context.Context, v *visibilities, originProject string) (native.ProjectVisibility, error) {
 	if originProject == "" {
 		return native.ProjectVisibilityUnknown, nil
 	}
-	read, err := s.lastRead(ctx, v, originProject)
-	if err != nil || read == nil || read.visibility == native.ProjectVisibilityUnknown {
+	pass, record, err := s.newestPass(ctx, v)
+	if err != nil || pass == nil {
 		return native.ProjectVisibilityUnknown, err
+	}
+	line, ok := passLine(record, originProject)
+	if !ok || line.Outcome != listenerwire.CatchupPassSucceeded || line.Visibility == native.ProjectVisibilityUnknown {
+		return native.ProjectVisibilityUnknown, nil
 	}
 	newest, held, err := s.newestStored(ctx, v)
-	if err != nil || !held || read.at.Before(newest.Add(-s.visibilityFreshness)) {
+	if err != nil || !held || pass.Time.Before(newest.Add(-s.visibilityFreshness)) {
 		return native.ProjectVisibilityUnknown, err
 	}
-	return read.visibility, nil
+	return line.Visibility, nil
 }
 
 // newestPass is the newest pass record on native.AuthorityPassSubject, read at the leader of
@@ -114,9 +118,9 @@ func (s *Service) newestPass(ctx context.Context, v *visibilities) (*bus.Subject
 // lastRead is project's last successful authority read as the newest pass record names it, read
 // once for the request v, and nil when it names none: the newest pass record's own line when its
 // read there succeeded, or, when it failed, the earlier pass record its last_succeeded_seq names,
-// read at the stream's leader by its sequence, with that record's own line's visibility. A record
-// so named that the stream no longer holds names no read; one that does not decode, or whose line
-// for the project is no successful read, gives its stored time with no visibility.
+// read at the stream's leader by its sequence. A record so named that the stream no longer holds
+// names no read. The stored read's repository authority takes a project's last read from it; a
+// project's visibility never does (originVisibility).
 func (s *Service) lastRead(ctx context.Context, v *visibilities, project string) (*passRead, error) {
 	if read, ok := v.reads[project]; ok {
 		return read, nil
@@ -142,7 +146,7 @@ func (s *Service) readLastRead(ctx context.Context, v *visibilities, project str
 		return nil, nil
 	}
 	if line.Outcome == listenerwire.CatchupPassSucceeded {
-		return &passRead{at: pass.Time, visibility: line.Visibility}, nil
+		return &passRead{at: pass.Time}, nil
 	}
 	if line.LastSucceededSeq == nil {
 		return nil, nil
@@ -157,16 +161,7 @@ func (s *Service) readLastRead(ctx context.Context, v *visibilities, project str
 	if named.Sequence != *line.LastSucceededSeq {
 		return nil, nil
 	}
-	read := &passRead{at: named.Time}
-	earlier, err := listenerwire.DecodeCatchup[listenerwire.CatchupPassRecord](named.Data)
-	if err != nil {
-		s.logger.Warn("catch-up read a pass record that does not decode, and takes it as naming no visibility", "subject", native.AuthorityPassSubject, "seq", named.Sequence, "error", err)
-		return read, nil
-	}
-	if line, ok := passLine(earlier, project); ok && line.Outcome == listenerwire.CatchupPassSucceeded {
-		read.visibility = line.Visibility
-	}
-	return read, nil
+	return &passRead{at: named.Time}, nil
 }
 
 // passLine is record's line for project, and false when the record names none.

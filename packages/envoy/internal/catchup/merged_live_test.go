@@ -353,14 +353,15 @@ func TestCatchupScopeDecisionsAgreeWithTheSharedVectors(t *testing.T) {
 	}
 }
 
-// The projects of the visibility case: A, which N's public scope lists, and C, D, E and F, which it
-// does not.
+// The projects of the visibility cases: A, which N's public scope lists, and C, D, E, F and G, which
+// it does not.
 const (
 	visibilityListed  = "PROJA"
 	visibilityFresh   = "PROJC"
 	visibilityPrivate = "PROJD"
 	visibilityUnread  = "PROJE"
 	visibilityStale   = "PROJF"
+	visibilityFailed  = "PROJG"
 )
 
 // A public-scope context N listing project A sees, in a sibling mailbox of its session, the direct
@@ -453,6 +454,54 @@ func TestOriginVisibilityIsFreshAgainstTheNewestStoredMessage(t *testing.T) {
 	r.idle(n)
 	if got := c.catchUpMerged(identity, 0).handled; !slices.Equal(got, want) {
 		t.Errorf("with C's pass record the newest message and the read 61 seconds of the service's clock after it, N's merged view handled %v, want still %v", got, want)
+	}
+}
+
+// A failed visibility read leaves the project's visibility unknown, whatever an older pass record
+// names: the newest pass names G's read failed, with an earlier pass as G's last success, which names
+// G public and was stored well within the 60 seconds before the newest message. A public-scope
+// context N that does not list G sees no copy of G. In a second run a newer pass names G public, and
+// the same copy enters N's view.
+func TestAFailedVisibilityReadTakesNoOlderPassRecord(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	identity := r.writer.MailboxIdentity()
+	n, x := r.contextClient(1, rigSession, native.ProjectScopePublic, visibilityListed).ctx, newContext()
+	r.writer.ContextRecord(listenerwire.CatchupContextRecord{
+		SessionID:       rigSession,
+		ContextID:       n,
+		Kind:            listenerwire.CatchupContextRegistration,
+		Change:          newChangeID(),
+		Scope:           native.ProjectScopePublic,
+		Projects:        []string{visibilityListed},
+		Topics:          []string{},
+		MailboxStreamID: identity,
+		TailSeq:         r.writer.MailboxTail(),
+		TailAt:          time.Now(),
+	})
+	direct := func(project string) uint64 {
+		return r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: x, OriginSubject: contracts.AgentSubject(project, rigSession)})
+	}
+	listed := direct(visibilityListed)
+	failed := direct(visibilityFailed)
+	public := listenerwire.CatchupPassProject{Project: visibilityFailed, Outcome: listenerwire.CatchupPassSucceeded, Visibility: native.ProjectVisibilityPublic}
+	earlier := r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{public}})
+	r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{
+		{Project: visibilityFailed, Outcome: listenerwire.CatchupPassFailed, LastSucceededSeq: &earlier},
+	}})
+	r.writer.Notification("notifications.team.visibility", []byte(`{"newest":1}`))
+
+	r.start("a", 0, replicaConfig{})
+	c := r.client(1, n)
+	r.idle(n)
+	if got := c.catchUpMerged(identity, 0).handled; !slices.Equal(got, []uint64{listed}) {
+		t.Errorf("N's merged view handled %v, want the copy of A %d alone, not the copy of G %d, whose newest visibility read failed", got, listed, failed)
+	}
+
+	r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{public}})
+	r.writer.Notification("notifications.team.visibility", []byte(`{"newest":2}`))
+	r.idle(n)
+	if got := c.catchUpMerged(identity, 0).handled; !slices.Equal(got, []uint64{listed, failed}) {
+		t.Errorf("with a newer pass naming G public, N's merged view handled %v, want the copies of A and G %v", got, []uint64{listed, failed})
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,6 +38,7 @@ func pauseHeadSource(t *testing.T, r *rig, epoch uint64) {
 	if err != nil || !paused.Paused {
 		t.Fatalf("pause head source %d: %+v, %v", epoch, paused, err)
 	}
+	awaitHeadSourcePaused(t, r, epoch, true)
 }
 
 func resumeHeadSource(t *testing.T, r *rig, epoch uint64) {
@@ -45,6 +47,25 @@ func resumeHeadSource(t *testing.T, r *rig, epoch uint64) {
 	if err != nil || resumed.Paused {
 		t.Fatalf("resume head source %d: %+v, %v", epoch, resumed, err)
 	}
+	awaitHeadSourcePaused(t, r, epoch, false)
+}
+
+// awaitHeadSourcePaused waits until the consumer's own leader reports the paused state. The meta
+// leader answers a pause or a resume once it proposes the change, before the consumer's leader
+// applies it, and a source message written in between waits for the next heartbeat.
+func awaitHeadSourcePaused(t *testing.T, r *rig, epoch uint64, want bool) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("head source %d's leader to report paused %v", epoch, want), func() (bool, bool) {
+		consumer, err := r.js.PushConsumer(testnats.Context(t), catchuptest.ContextRecordsStream, catchuptest.HeadSourceConsumer(epoch))
+		if err != nil {
+			t.Fatal(err)
+		}
+		info, err := consumer.Info(testnats.Context(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.Paused, info.Paused == want
+	})
 }
 
 func landingSample(t *testing.T, s *catchup.Service, name string) float64 {
@@ -61,6 +82,193 @@ func landingSample(t *testing.T, s *catchup.Service, name string) float64 {
 		}
 	}
 	return 0
+}
+
+// An ordinary write of envoy_context_records counts as unreflected until a reading that started
+// after ENVOY_NOTIFICATIONS stored its record, not after the bucket's acknowledgement: a reading
+// that starts before that store and ends after it keeps a follow's head counted, and only the next
+// reading releases it. Its landing_wait is below the 200 ms before a landing wait syncs, so the
+// follow's head is the one ordinary write counted.
+func TestAnOrdinaryWriteStaysUnreflectedUntilAReadingAfterItsRecordLanded(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	var holding atomic.Bool
+	held, release := make(chan struct{}, 1), make(chan struct{})
+	hooks := catchup.Hooks{AdmissionReading: func(ctx context.Context) {
+		if holding.CompareAndSwap(true, false) {
+			held <- struct{}{}
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		}
+	}}
+	a := r.start("a", 0, replicaConfig{hooks: hooks, env: []string{catchup.LandingWaitSetting + "=180ms", catchup.ClockSkewSetting + "=0s"}})
+	c := r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic)
+	if unreflected := admissionRead(t, a.service); unreflected != 0 {
+		t.Fatalf("a reading after the registration landed leaves %d bytes counted", unreflected)
+	}
+	before := r.writer.Head(c.sid, c.ctx).Revision
+	pauseHeadSource(t, r, 1)
+	request := listenerwire.CatchupFollowRequest{RequestID: newRequestID(), Change: newChangeID(), Topics: []string{betaTopic}}
+	follow := askContextAsync[native.ContextCommitAnswer](c, listenerwire.CatchupVerbFollow, encode(t, request))
+	revision := testwait.Until(t, "the bucket to acknowledge the follow's head", func() (uint64, bool) {
+		revision := r.writer.Head(c.sid, c.ctx).Revision
+		return revision, revision > before
+	})
+	if got := testwait.Receive(t, "the follow's answer", follow); got.err != nil || got.answer.Refusal == nil || got.answer.Refusal.Refused != native.ContextRefusalUnavailable {
+		t.Fatalf("a follow whose head the paused source holds back answered %+v, %v; want unavailable", got.answer, got.err)
+	}
+	holding.Store(true)
+	first := make(chan asked[uint64], 1)
+	go func() {
+		unreflected, err := catchup.AdmissionReadForTest(testnats.Context(t), a.service)
+		first <- asked[uint64]{answer: unreflected, err: err}
+	}()
+	testwait.Receive(t, "the first reading to send its request", held)
+	resumeHeadSource(t, r, 1)
+	r.writer.Landed(c.sid, c.ctx, revision)
+	if _, stale, err := catchup.AwaitHeadLandingForTest(testnats.Context(t), a.service, c.sid, c.ctx); err != nil || stale {
+		t.Fatalf("the follow's head did not land once the source resumed: stale %v, %v", stale, err)
+	}
+	close(release)
+	got := testwait.Receive(t, "the first reading", first)
+	if got.err != nil || got.answer == 0 {
+		t.Fatalf("a reading that started before the follow's record landed released it: %d bytes counted, %v", got.answer, got.err)
+	}
+	if unreflected := admissionRead(t, a.service); unreflected != 0 {
+		t.Fatalf("a reading that started after the follow's record landed leaves %d bytes counted", unreflected)
+	}
+}
+
+func admissionRead(t *testing.T, s *catchup.Service) uint64 {
+	t.Helper()
+	unreflected, err := catchup.AdmissionReadForTest(testnats.Context(t), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return unreflected
+}
+
+// Ordinary writes leave the count by the replica's own readings, whether or not a caller still
+// waits for their landing. With the source held past landing_wait, three follows under fresh change
+// ids write their heads and answer unavailable, and a fourth is refused at B_w, which holds three
+// such heads and a half. Once the source stores the three heads, the first reading leaves no byte
+// counted, with no landing wait in between, and the fourth follow is admitted.
+func TestWritesWhoseLandingWaitEndedLeaveTheCountByTheReplicasReadings(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	env := []string{catchup.LandingWaitSetting + "=180ms", catchup.ClockSkewSetting + "=0s", catchup.ContextCapSetting + "=8"}
+	a := r.start("a", 0, replicaConfig{env: env})
+	contexts := make([]*contextClient, 5)
+	for i := range contexts {
+		contexts[i] = r.contextOf(1, rigSession, i)
+		contexts[i].registered(alphaTopic)
+	}
+	pauseHeadSource(t, r, 1)
+	followHeld(t, r, contexts[0])
+	charge := admissionRead(t, a.service)
+	resumeHeadSource(t, r, 1)
+	a.proxy.Cut()
+
+	b := r.start("b", 0, replicaConfig{env: append(env, catchup.WriterBytesSetting+"="+strconv.FormatUint(3*charge+charge/2, 10))})
+	pauseHeadSource(t, r, 1)
+	heads := make([]uint64, 3)
+	for i, c := range contexts[1:4] {
+		heads[i] = followHeld(t, r, c)
+	}
+	refused := contexts[4]
+	before := r.writer.Head(refused.sid, refused.ctx).Revision
+	result, refusal := refused.followAs(newChangeID(), betaTopic)
+	contextRefusedAs(t, "a follow past B_w", native.ContextRefusalUnavailable, result, refusal)
+	if r.writer.Head(refused.sid, refused.ctx).Revision != before {
+		t.Fatal("a follow refused at B_w wrote its head")
+	}
+	resumeHeadSource(t, r, 1)
+	for i, c := range contexts[1:4] {
+		r.writer.Landed(c.sid, c.ctx, heads[i])
+	}
+	if unreflected := admissionRead(t, b.service); unreflected != 0 {
+		t.Fatalf("the first reading after the source stored the three heads leaves %d bytes counted", unreflected)
+	}
+	refused.followed(betaTopic)
+}
+
+// followHeld follows betaTopic in c while the source is held, and answers the revision of the head
+// the follow wrote, whose landing wait the held source ended unanswered.
+func followHeld(t *testing.T, r *rig, c *contextClient) uint64 {
+	t.Helper()
+	before := r.writer.Head(c.sid, c.ctx).Revision
+	result, refusal := c.followAs(newChangeID(), betaTopic)
+	contextRefusedAs(t, "a follow while the source is held", native.ContextRefusalUnavailable, result, refusal)
+	revision := r.writer.Head(c.sid, c.ctx).Revision
+	if revision <= before {
+		t.Fatalf("the follow of %s wrote no head", c.ctx)
+	}
+	return revision
+}
+
+// followHeldBack sends a follow of betaTopic in c while proxy holds back every publish on c's head
+// key, and returns that hold once the first publish is held back and the follow has answered: each
+// of its head writes timed out unanswered.
+func followHeldBack(t *testing.T, proxy *testnats.Proxy, c *contextClient) *testnats.Withheld {
+	t.Helper()
+	held := proxy.Withhold(catchuptest.HeadKey(t, c.sid, c.ctx), "")
+	request := listenerwire.CatchupFollowRequest{RequestID: newRequestID(), Change: newChangeID(), Topics: []string{betaTopic}}
+	follow := askContextAsync[native.ContextCommitAnswer](c, listenerwire.CatchupVerbFollow, encode(t, request))
+	testwait.Receive(t, "the follow's head write to be held back", held.Held())
+	if got := testwait.Receive(t, "the follow's answer", follow); got.err != nil || got.answer.Result != nil {
+		t.Fatalf("a follow whose head writes were held back answered %+v, %v; want no commit", got.answer, got.err)
+	}
+	return held
+}
+
+// An ordinary write whose answer never came is decided by its read-back: a follow's head writes,
+// held back until the follow has answered, then reach the bucket. A reading finds the stored write
+// and keeps it counted while the source is held, and the first reading after the source stores it
+// leaves no byte counted.
+func TestAnUnansweredWriteTheBucketStoredLeavesTheCountOnceTheSourceStoresIt(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, replicaConfig{env: []string{catchup.LandingWaitSetting + "=180ms", catchup.ClockSkewSetting + "=0s"}})
+	c := r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic)
+	before := r.writer.Head(c.sid, c.ctx).Revision
+	pauseHeadSource(t, r, 1)
+	followHeldBack(t, a.proxy, c).Release()
+	revision := testwait.Until(t, "the held-back head write to be stored", func() (uint64, bool) {
+		revision := r.writer.Head(c.sid, c.ctx).Revision
+		return revision, revision > before
+	})
+	if unreflected := admissionRead(t, a.service); unreflected == 0 {
+		t.Fatal("a reading while the source holds back the stored write counts no byte of it")
+	}
+	resumeHeadSource(t, r, 1)
+	r.writer.Landed(c.sid, c.ctx, revision)
+	if unreflected := admissionRead(t, a.service); unreflected != 0 {
+		t.Fatalf("the first reading after the source stored the write leaves %d bytes counted", unreflected)
+	}
+}
+
+// An ordinary write whose answer never came and that no read-back finds stays counted for the grace
+// after its attempt ended, then leaves the count as not stored: a follow's head writes are held back
+// for good, so the bucket never stores them.
+func TestAnUnansweredWriteNoReadBackFindsLeavesTheCountAfterTheGrace(t *testing.T) {
+	const grace = 2 * time.Second
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{UnansweredGrace: grace}, env: []string{catchup.LandingWaitSetting + "=180ms", catchup.ClockSkewSetting + "=0s"}})
+	c := r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic)
+	before := r.writer.Head(c.sid, c.ctx).Revision
+	followHeldBack(t, a.proxy, c)
+	answered := time.Now()
+	if unreflected := admissionRead(t, a.service); unreflected == 0 {
+		t.Fatalf("a reading %s after the follow answered, within the grace, counts no byte of its unanswered writes", time.Since(answered))
+	}
+	testwait.Until(t, "the unanswered writes to leave the count", func() (struct{}, bool) {
+		return struct{}{}, admissionRead(t, a.service) == 0
+	})
+	if r.writer.Head(c.sid, c.ctx).Revision != before {
+		t.Fatal("a held-back head write reached the bucket")
+	}
 }
 
 func landingUnavailable(t *testing.T, what string, result asked[changeReply]) {

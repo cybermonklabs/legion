@@ -118,6 +118,10 @@ type Service struct {
 	// scope (originVisibility): visibilityFreshness, or a test's window
 	// (hooks.visibilityFreshness).
 	visibilityFreshness time.Duration
+	// unansweredGrace is how long after its attempt ended an unanswered ordinary write that no
+	// read-back finds may still be stored (resolveWrites): unansweredWriteGrace, or a test's
+	// window (hooks.unansweredGrace).
+	unansweredGrace time.Duration
 	// recordIndex makes each search for a change id read only the head records stored since the
 	// subject's previous search.
 	recordIndex *recordIndex
@@ -209,6 +213,7 @@ func New(cfg Config) (*Service, error) {
 		chain:               cfg.Chain,
 		retentionTTL:        retentionTTL,
 		visibilityFreshness: cmp.Or(cfg.hooks.visibilityFreshness, visibilityFreshness),
+		unansweredGrace:     cmp.Or(cfg.hooks.unansweredGrace, unansweredWriteGrace),
 		readers:             make(chan struct{}, maxReaders),
 		recordIndex:         newRecordIndex(),
 		health:              listenerwire.Health{Status: listenerwire.HealthStarting, Error: "the catch-up service has not started"},
