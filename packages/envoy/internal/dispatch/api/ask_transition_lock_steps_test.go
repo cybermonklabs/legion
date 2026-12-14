@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"testing"
 	"time"
 
@@ -53,7 +54,8 @@ import (
 //     ask.resolved, and the withdrawal's facts under it (before artifact.restored);
 //   - a person's Keep of an agent's decision (keepDecisionNode, through the Keep route): the
 //     issue's owner lock, then in one batch the person's node, the decision_keeps row that
-//     projects the Keep, the decision.kept, and the kept_by and kept_text_sum under it.
+//     projects the Keep, the input the Keep consumed (decision_keep_inputs), the decision.kept, and
+//     the kept_by and kept_text_sum under it.
 //
 // The ask's row is the row its node projects (asks.node_kind), and none of these paths writes
 // that node, so no node step orders the row; the answerer, whose node an answer writes, is the far
@@ -65,8 +67,9 @@ import (
 // is held as a row another transaction inserted and has not committed. A document's deleted mark
 // is held on its row of artifact_deletions, by an upsert of that row another transaction leaves
 // uncommitted (runArtifactRowStep), since its write runs in the same batch as an event append:
-// the delete's insert waits on the row's key, and the restore's update on the row. Every other
-// write of a step is the path's first of its table, held as that table.
+// the delete's insert waits on the row's key, and the restore's update on the row. The Keep's
+// input is held by a trigger on its insert (holdKeepInput). Every other write of a step is the
+// path's first of its table, held as that table.
 func TestEveryAskTransitionAndKeepTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -391,8 +394,11 @@ func (r *storeWriterRig) closedIssueDocumentRestoreRewriting() storeWriter {
 // route, on a document of the issue the agent uploaded. It takes the issue's owner lock
 // (LockOwners), reads the node's keepers under it, and then in one batch (store.RunWrite) writes
 // the person's node (graphstore.QueueNodes), then the decision_keeps row that projects the Keep,
-// appends decision.kept, and appends the kept_by and the kept_text_sum under it
-// (graphstore.QueueCaused). Each run keeps the decision as a person no write has recorded.
+// then the Keep's input, appends decision.kept, and appends the kept_by and the kept_text_sum under
+// it (graphstore.QueueCaused). Each run keeps the decision as a person no write has recorded. The
+// Keep's row also writes decision_keep_owed and deletes from decision_keep_inputs, through the
+// trigger that owes a Keep another transaction wrote (decision_keeps_owe_input), and the input's
+// insert deletes the owed row it settles.
 func (r *storeWriterRig) decisionKeep(t *testing.T, ctx context.Context) storeWriter {
 	const name = "lock-steps-choices.md"
 	requireAgentWrite(t, "upload the agent's decision", sessionRequest(t, r.handler, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts", map[string]any{
@@ -419,7 +425,12 @@ func (r *storeWriterRig) decisionKeep(t *testing.T, ctx context.Context) storeWr
 			{
 				name: "the Keep's row", order: projectionStep, names: "the keeper's node",
 				hold: holdTableWrites("decision_keeps"), at: "insert into decision_keeps (",
-				takes: []tableLock{{"decision_keeps", rowExclusiveMode}},
+				takes: []tableLock{{"decision_keeps", rowExclusiveMode}, {"decision_keep_owed", rowExclusiveMode}, {"decision_keep_inputs", rowExclusiveMode}},
+			},
+			{
+				name: "the Keep's input", order: projectionStep,
+				hold: r.holdKeepInput(choices.id), at: "insert into decision_keep_inputs (",
+				takes: []tableLock{{"decision_keep_inputs", rowExclusiveMode}, {"decision_keep_owed", rowExclusiveMode}},
 			},
 			eventAppendStep(),
 			tupleAppendStep(),
@@ -434,5 +445,35 @@ func (r *storeWriterRig) decisionKeep(t *testing.T, ctx context.Context) storeWr
 				},
 			}
 		},
+	}
+}
+
+// keepInputHoldKey is the advisory key holdKeepInput's trigger waits on.
+const keepInputHoldKey = 1150041
+
+// holdKeepInput holds the insert of the input of a Keep of a decision of document behind a
+// trigger that waits on keepInputHoldKey, which holder takes: the Keep's row deletes from
+// decision_keep_inputs too, through its trigger, so a hold of the table would stop the run there
+// and not at the input. Once holder ends, the trigger waits on nothing.
+func (r *storeWriterRig) holdKeepInput(document string) func(t *testing.T, ctx context.Context, holder pgx.Tx, run storeWriterRun) {
+	return func(t *testing.T, ctx context.Context, holder pgx.Tx, _ storeWriterRun) {
+		t.Helper()
+		for _, statement := range []string{
+			`create or replace function hold_keep_input() returns trigger language plpgsql as $$
+			begin
+				perform pg_advisory_xact_lock_shared(` + strconv.Itoa(keepInputHoldKey) + `);
+				return new;
+			end $$`,
+			`drop trigger if exists hold_keep_input on decision_keep_inputs`,
+			`create trigger hold_keep_input before insert on decision_keep_inputs for each row
+			 when (new.artifact_id = '` + document + `'::uuid) execute function hold_keep_input()`,
+		} {
+			if _, err := r.database.Pool.Exec(ctx, statement); err != nil {
+				t.Fatalf("make the hold of the Keep's input: %v", err)
+			}
+		}
+		if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock($1)`, keepInputHoldKey); err != nil {
+			t.Fatalf("hold the Keep's input: %v", err)
+		}
 	}
 }

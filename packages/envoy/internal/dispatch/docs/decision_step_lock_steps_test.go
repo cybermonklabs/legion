@@ -29,10 +29,10 @@ import (
 //     artifact.version and what the index stated under it), the spec's version holding the
 //     section as a decision (writeVersion again, under the spec's own fence row), then the
 //     section's move and the Keep carried onto the decision's node, with the keeper's node, under
-//     the spec's event, and the decision_keeps row that projects the Keep (writeFacts), and last
-//     the decisions document's retirement (RetireDocument, writeRetiredNode): its artifact node
-//     stated gone, its artifact_retirements row and artifacts role clear, the document.retired
-//     and the node's facts under it;
+//     the spec's event, the decision_keeps row that projects the Keep and the Keep's input after it
+//     (writeFacts), and last the decisions document's retirement (RetireDocument,
+//     writeRetiredNode): its artifact node stated gone, its artifact_retirements row and artifacts
+//     role clear, the document.retired and the node's facts under it;
 //   - the catch-up of a follow a process of the release before recorded (asks.CatchUpFollower,
 //     run by catchUpAsk): the issue's owner lock, the ask's row, the follower row marked, and the
 //     session's node and the ask node's followed_by under that build's ask.follower_added, an event
@@ -97,8 +97,11 @@ func decisionStepRig(t *testing.T) *docsWriterRig {
 // first version wrote, is held as a row; so is the spec's. The spec's decision is a new node, whose
 // address is the spec's ref_key and the section's heading id, which the decision keeps, and the
 // keeper is new to each run: each is held as a row another transaction inserted and has not
-// committed. The decision_keeps row is the pass's first write of that table. Every other step
-// comes after a write of its table and is held by its gate.
+// committed. The decision_keeps row is the pass's first write of that table; it also writes
+// decision_keep_owed and deletes from decision_keep_inputs, through the trigger that owes a Keep
+// another transaction wrote (decision_keeps_owe_input), so the Keep's input, whose insert deletes
+// that owed row, is held by a gate on its insert. Every other step comes after a write of its
+// table and is held by its gate.
 //
 // A version's insert takes the document's fence row and, through the insert's triggers, the
 // document's search row, its question-map revisions and its re-index mark (document_search,
@@ -243,7 +246,15 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 			{
 				name: "the Keep's row", order: docsProjectionStep, names: "the keeper's node, the move and the Keep",
 				hold: holdDocsTableWrites("decision_keeps"), at: "insert into decision_keeps (",
-				takes: []docsTableLock{{"decision_keeps", docsRowExclusiveMode}},
+				takes: []docsTableLock{{"decision_keeps", docsRowExclusiveMode}, {"decision_keep_owed", docsRowExclusiveMode}, {"decision_keep_inputs", docsRowExclusiveMode}},
+			},
+			{
+				name: "the Keep's input", order: docsProjectionStep,
+				hold: gatedDocsWrites(r, "insert", "decision_keep_inputs", func() string {
+					return "new.artifact_id = " + docsLiteral(spec) + "::uuid"
+				}),
+				at:    "insert into decision_keep_inputs (",
+				takes: []docsTableLock{{"decision_keep_inputs", docsRowExclusiveMode}, {"decision_keep_owed", docsRowExclusiveMode}},
 			},
 			{
 				name: "the retired document's node", order: docsNodeStep,

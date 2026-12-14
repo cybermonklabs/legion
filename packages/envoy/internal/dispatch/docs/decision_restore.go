@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The decisions step's third phase: for each issue, in one
@@ -301,7 +302,8 @@ type convertedSection struct {
 // decision.kept event recorded, which the kept_by and kept_text_sum the conversion carries it onto
 // are written by: a row derived from an earlier write carries that write's actor, and so its
 // Proven mark (model.Actor.Proven). A Keep no such event names that person for is the person alone,
-// with no mark, since nothing read says a credential proved them.
+// with no mark, since nothing read says a credential proved them. origin is that Keep as the
+// conversion's input records it: its row and the event that names its keeper, where one does.
 //
 // kept for one release: decisions-step
 type sectionKeep struct {
@@ -309,6 +311,7 @@ type sectionKeep struct {
 	keeper  model.Actor
 	keptAt  time.Time
 	matches bool
+	origin  store.KeepOrigin
 }
 
 // issueRestore is the third phase's work on one issue, in the transaction it holds.
@@ -913,7 +916,8 @@ func (r *issueRestore) stepCasesFor(document string) decisionStepCases {
 // that cites an answered ask a person removed, to that ask's own node; and for each decision whose
 // section a person kept, the Keep on its node - a kept_by tuple, and a kept_text_sum value where
 // the Keep's sum is the section's as it stands (F3) - with the decision_keeps row that projects
-// it, as Keep writes one. A section a restore alone took out writes its moved_to too. For each
+// it, as Keep writes one, and after that row the input the Keep holds now (convertedKeepInput). A
+// section a restore alone took out writes its moved_to too. For each
 // answered ask the restore declined (removalOf, nodeRemoval), it appends one removed_by from the
 // ask's node to the person who removed its block, with that person's node, under the event that
 // recorded the person's version and at its time, so the finder leaves a returning ask out from
@@ -965,6 +969,7 @@ func (r *issueRestore) writeFacts(ctx context.Context, cause int64) error {
 	type keepRow struct {
 		block, sum, keptBy string
 		keptAt             time.Time
+		input              store.KeepInput
 	}
 	var keepRows []keepRow
 	for _, converted := range r.sections {
@@ -995,7 +1000,14 @@ func (r *issueRestore) writeFacts(ctx context.Context, cause int64) error {
 					ToKind: graphstore.KindValue, ToID: sum, At: converted.keep.keptAt, Who: keeper, SourceEvent: cause, Asserted: true,
 				})
 			}
-			keepRows = append(keepRows, keepRow{block: converted.decisionID, sum: keptSum, keptBy: login, keptAt: converted.keep.keptAt})
+			input, err := r.convertedKeepInput(converted, words, store.KeepInput{
+				ArtifactID: r.spec.id, BlockID: converted.decisionID, ChangedVersion: r.result.SpecVersion, KeptBy: login,
+				KeptAt: converted.keep.keptAt, TextSHA256: keptSum,
+			})
+			if err != nil {
+				return err
+			}
+			keepRows = append(keepRows, keepRow{block: converted.decisionID, sum: keptSum, keptBy: login, keptAt: converted.keep.keptAt, input: input})
 		case fateReading, fateDropped:
 			moved(heading, refs.BlockAddress(converted.askDocument.refKey, converted.askBlock))
 		case fateRemovedAsk:
@@ -1024,8 +1036,54 @@ func (r *issueRestore) writeFacts(ctx context.Context, cause int64) error {
 		`, r.spec.id, keep.block, keep.sum, r.result.SpecVersion, keep.keptBy, keep.keptAt); err != nil {
 			return fmt.Errorf("project the Keep of a converted decision of %s: %w", r.issue, err)
 		}
+		if err := store.InsertKeepInput(ctx, r.tx, keep.input); err != nil {
+			return fmt.Errorf("record the input of the Keep of a converted decision of %s: %w", r.issue, err)
+		}
 	}
 	return nil
+}
+
+// convertedKeepReader names the selection a conversion Keep's input repeats: the decision block
+// the conversion wrote for the kept section, at the revision of that rule.
+//
+// kept for one release: decisions-step
+const convertedKeepReader = "docs.writeFacts converted decision r1"
+
+// convertedKeepSelector repeats a conversion Keep's selection: the decision block BlockID of
+// BlockType that the spec's version SpecVersion holds.
+//
+// kept for one release: decisions-step
+type convertedKeepSelector struct {
+	Path        string `json:"path"`
+	BlockID     string `json:"block_id"`
+	BlockType   string `json:"block_type"`
+	SpecVersion int    `json:"spec_version"`
+}
+
+// convertedKeepInput is the input of the Keep the conversion carries onto converted's decision,
+// bound to the row binding names: the decision block and words, its own words, which the row's
+// sum covers where the Keep matched, as the conversion wrote them. The original Keep stays apart
+// from that input (sectionKeep.origin), with the transfer's outcome: matched where the Keep was of
+// the section as it stands, else unconfirmed, which keeps the real input and its digest and leaves
+// the decision waiting for review.
+//
+// kept for one release: decisions-step
+func (r *issueRestore) convertedKeepInput(converted *convertedSection, words string, binding store.KeepInput) (store.KeepInput, error) {
+	input, err := decisionread.NativeKeepInput(words, convertedKeepReader, decisionread.WordsRenderer(), converted.decision, converted.decision,
+		convertedKeepSelector{
+			Path: "conversion", BlockID: converted.decisionID, BlockType: converted.decision.Type, SpecVersion: r.result.SpecVersion,
+		})
+	if err != nil {
+		return store.KeepInput{}, fmt.Errorf("prepare the input of the Keep of a converted decision of %s: %w", r.issue, err)
+	}
+	input.ArtifactID, input.BlockID, input.ChangedVersion = binding.ArtifactID, binding.BlockID, binding.ChangedVersion
+	input.KeptBy, input.KeptAt, input.TextSHA256 = binding.KeptBy, binding.KeptAt, binding.TextSHA256
+	origin := converted.keep.origin
+	input.Original, input.TransferOutcome = &origin, store.KeepTransferUnconfirmed
+	if converted.keep.matches {
+		input.TransferOutcome = store.KeepTransferMatched
+	}
+	return input, nil
 }
 
 // sumOr is the sum the Keep's projection row holds once its decision is a node: the decision's own

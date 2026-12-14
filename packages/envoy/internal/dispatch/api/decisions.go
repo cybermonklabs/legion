@@ -309,8 +309,9 @@ func (s *server) writeDecisionKeep(
 }
 
 // keepDecisionHeading is the Keep of decision, a section of the issue's decisions document opened
-// by its heading block, in tx: the decision_keeps row of that block, which no node projects, and
-// the decision.kept that records it. It takes the issue's owner lock first, as keepDecisionNode does
+// by its heading block, in tx: the decision_keeps row of that block, which no node projects, the
+// input the Keep consumed (headingKeepInput), and the decision.kept that records it. It takes the
+// issue's owner lock first, as keepDecisionNode does
 // and as the decisions step takes it for the whole of its write of the issue, and reads the
 // heading's section again under it, as keptDecision read it (docs' DecisionHeading): a Keep that
 // waited behind the step's conversion of the section, or of the whole document and its
@@ -319,6 +320,11 @@ func (s *server) writeDecisionKeep(
 // is 404 TARGET_NOT_FOUND, with nothing written, as a Keep of a heading of a retired document is
 // too; one whose section's text changed while it waited is 409
 // DECISION_CHANGED, as keepDecision answers one posted over text that changed before.
+//
+// The row's changed_version is the one keptDecision read before the lock, and names no input: the
+// input is the section read under the lock, which a room's unsettled text holds where no version
+// does yet. It is prepared before the row's write and written after it, bound to the row as the
+// write returns it.
 // kept for one release: heading-keep
 func (s *server) keepDecisionHeading(ctx context.Context, tx pgx.Tx, actor model.Actor, document model.Artifact, decision displaymodel.Decision) (model.DecisionKeep, model.Event, error) {
 	own := issueOwner(*document.IssueKey)
@@ -340,6 +346,10 @@ func (s *server) keepDecisionHeading(ctx context.Context, tx pgx.Tx, actor model
 		return model.DecisionKeep{}, model.Event{}, errorf(apicode.DecisionChanged,
 			"the decision changed since it was read; read it again and keep what it says now")
 	}
+	input, err := headingKeepInput(decision.BlockID, heading)
+	if err != nil {
+		return model.DecisionKeep{}, model.Event{}, err
+	}
 	keep := model.DecisionKeep{ArtifactID: document.ID}
 	if err := tx.QueryRow(ctx, `
 		insert into decision_keeps (artifact_id, block_id, text_sha256, changed_version, kept_by)
@@ -351,6 +361,9 @@ func (s *server) keepDecisionHeading(ctx context.Context, tx pgx.Tx, actor model
 	`, document.ID, decision.BlockID, decision.TextSHA256, decision.ChangedVersion,
 		model.CanonicalLogin(actor.ID)).
 		Scan(&keep.BlockID, &keep.TextSHA256, &keep.ChangedVersion, &keep.KeptBy, &keep.KeptAt); err != nil {
+		return model.DecisionKeep{}, model.Event{}, err
+	}
+	if err := store.InsertKeepInput(ctx, tx, boundKeepInput(input, keep)); err != nil {
 		return model.DecisionKeep{}, model.Event{}, err
 	}
 	event, err := s.appendEvent(ctx, tx, own.event("decision.kept", actor, map[string]any{
@@ -372,10 +385,12 @@ func (s *server) keepDecisionHeading(ctx context.Context, tx pgx.Tx, actor model
 // It writes as the store's writers do: the issue's owner lock first, under which it reads the
 // decision again and the node's current keepers, and then one write-phase batch (store.RunWrite),
 // so the transaction holds its id only for that batch: the person's node (one the store already
-// holds moves nothing), the projection row, the decision.kept event, and last the tuples, under
-// that event (graphstore.QueueNodes, graphstore.QueueCaused over graphstore.LatestEvent). The
-// event's changed_version is the one the row is written with, which no statement of the batch
-// reads back.
+// holds moves nothing), the projection row, the input the Keep consumed (nodeKeepInput), the
+// decision.kept event, and last the tuples, under that event (graphstore.QueueNodes,
+// graphstore.QueueCaused over graphstore.LatestEvent). The event's changed_version is the one the
+// row is written with, which no statement of the batch reads back. The input is the block and the
+// words the read under the lock selected (readDecisionNodeInput), prepared before the batch and
+// bound to the values the row is written with.
 //
 // keepDecision read decision on the pool, holding no lock, and an agent's write of the document
 // takes the same owner lock: one that committed while the Keep waited for it would leave the Keep
@@ -392,7 +407,7 @@ func (s *server) keepDecisionNode(ctx context.Context, tx pgx.Tx, actor model.Ac
 	if err != nil {
 		return model.DecisionKeep{}, model.Event{}, err
 	}
-	current, found, err := s.readDecisionNode(ctx, tx, actor, document, decision.BlockID)
+	current, consumed, found, err := s.readDecisionNodeInput(ctx, tx, actor, document, decision.BlockID)
 	if err != nil {
 		return model.DecisionKeep{}, model.Event{}, err
 	}
@@ -408,6 +423,14 @@ func (s *server) keepDecisionNode(ctx context.Context, tx pgx.Tx, actor model.Ac
 	address := refs.BlockAddress(document.RefKey, decision.BlockID)
 	// The tuple's time is the projection row's, to the microsecond a timestamptz holds.
 	at := time.Now().UTC().Truncate(time.Microsecond)
+	input, err := nodeKeepInput(decision.BlockID, consumed)
+	if err != nil {
+		return model.DecisionKeep{}, model.Event{}, err
+	}
+	input = boundKeepInput(input, model.DecisionKeep{
+		ArtifactID: document.ID, BlockID: decision.BlockID, ChangedVersion: decision.ChangedVersion, KeptBy: login, KeptAt: at,
+		TextSHA256: decision.TextSHA256,
+	})
 	earlier, err := graphstore.CurrentOut(ctx, tx, refs.BlockNodeKind, address, []string{refs.TupleKeptBy})
 	if err != nil {
 		return model.DecisionKeep{}, model.Event{}, err
@@ -446,6 +469,7 @@ func (s *server) keepDecisionNode(ctx context.Context, tx pgx.Tx, actor model.Ac
 		`, document.ID, decision.BlockID, decision.TextSHA256, decision.ChangedVersion, login, at).QueryRow(func(row pgx.Row) error {
 			return row.Scan(&keep.BlockID, &keep.TextSHA256, &keep.ChangedVersion, &keep.KeptBy, &keep.KeptAt)
 		})
+		store.QueueKeepInput(b, input)
 		if err := s.deps.Events.QueueAppend(b, own.event("decision.kept", actor, map[string]any{
 			"artifact_id":     document.ID,
 			"block_id":        decision.BlockID,
@@ -515,6 +539,21 @@ func (s *server) readDecisionNode(ctx context.Context, q queryer, who model.Acto
 		return displaymodel.Decision{}, false, err
 	}
 	return decisions[0], true, nil
+}
+
+// readDecisionNodeInput is readDecisionNode with the input a Keep of the decision consumes
+// (decisionread.DecisionInputs): the block the read selected as the decision stands and its own
+// words, which are the decision's Text.
+func (s *server) readDecisionNodeInput(ctx context.Context, q queryer, who model.Actor, document model.Artifact, blockID string) (displaymodel.Decision, decisionread.Input, bool, error) {
+	if document.IssueKey == nil || document.Kind != "doc" {
+		return displaymodel.Decision{}, decisionread.Input{}, false, nil
+	}
+	decisions, inputs, err := decisionread.DecisionInputs(ctx, q, who,
+		[]decisionread.Node{{Kind: refs.BlockNodeKind, ID: refs.BlockAddress(document.RefKey, blockID)}})
+	if err != nil || len(decisions) == 0 || decisions[0].Kind != "agent" {
+		return displaymodel.Decision{}, decisionread.Input{}, false, err
+	}
+	return decisions[0], inputs[0], true, nil
 }
 
 // issueDecisionOf is the decision a keep under /api/v2 acts on at blockID of issue key, the

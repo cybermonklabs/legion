@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -699,15 +701,17 @@ func (r *issueRestore) sectionAuthors(ctx context.Context, sections []decisionSe
 // section's as it stands matches too where the version it names holds that text in another
 // renderer version's spelling (keptAcrossRenderers). Each carries the actor of the newest
 // decision.kept the issue holds for its heading, the event Keep appended in the transaction that
-// wrote the row (sectionKeep.keeper).
+// wrote the row (sectionKeep.keeper), and the row as it stands, which the conversion's input
+// records as the Keep it carries (sectionKeep.origin): that event, as the events table holds it,
+// only where its actor is the keeper.
 //
 // kept for one release: decisions-step
 func (r *issueRestore) sectionKeeps(ctx context.Context, tree *pmdoc.Node, sections []decisionSection) (map[string]*sectionKeep, error) {
 	rows, err := r.tx.Query(ctx, `
-		select k.block_id, k.text_sha256, k.changed_version, k.kept_by, k.kept_at, kept.actor
+		select k.block_id, k.text_sha256, k.changed_version, k.kept_by, k.kept_at, kept.id, kept.actor
 		from decision_keeps k
 		left join lateral (
-			select e.actor from events e
+			select e.id, e.actor from events e
 			where e.issue_key = $2 and e.type = 'decision.kept'
 			  and e.payload->>'artifact_id' = k.artifact_id::text and e.payload->>'block_id' = k.block_id
 			order by e.id desc
@@ -723,19 +727,29 @@ func (r *issueRestore) sectionKeeps(ctx context.Context, tree *pmdoc.Node, secti
 		version     int
 		keeper      model.Actor
 		keptAt      time.Time
+		event       int64
+		actor       json.RawMessage
 	}
 	held := map[string]recorded{}
 	for rows.Next() {
 		var block string
 		var keep recorded
-		var actor *model.Actor
-		if err := rows.Scan(&block, &keep.sum, &keep.version, &keep.keptBy, &keep.keptAt, &actor); err != nil {
+		var event *int64
+		var stored []byte
+		if err := rows.Scan(&block, &keep.sum, &keep.version, &keep.keptBy, &keep.keptAt, &event, &stored); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("read a Keep of the decisions document of %s: %w", r.issue, err)
 		}
 		keep.keeper = model.Actor{Kind: "user", ID: model.CanonicalLogin(keep.keptBy)}
-		if actor != nil && actor.Kind == "user" && model.CanonicalLogin(actor.ID) == keep.keeper.ID {
-			keep.keeper = *actor
+		if stored != nil {
+			var actor model.Actor
+			if err := json.Unmarshal(stored, &actor); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("read the actor of a decision.kept of the decisions document of %s: %w", r.issue, err)
+			}
+			if actor.Kind == "user" && model.CanonicalLogin(actor.ID) == keep.keeper.ID {
+				keep.keeper, keep.event, keep.actor = actor, *event, stored
+			}
 		}
 		held[block] = keep
 	}
@@ -760,7 +774,13 @@ func (r *issueRestore) sectionKeeps(ctx context.Context, tree *pmdoc.Node, secti
 		}
 		text, found := sectionText(markdown, ranges, section.blockIDs())
 		matches := found && decisionread.TextSum(text) == keep.sum
-		converted := &sectionKeep{keptBy: keep.keptBy, keeper: keep.keeper, keptAt: keep.keptAt, matches: matches}
+		converted := &sectionKeep{
+			keptBy: keep.keptBy, keeper: keep.keeper, keptAt: keep.keptAt, matches: matches,
+			origin: store.KeepOrigin{
+				ArtifactID: r.decisions.id, BlockID: section.headingID(), ChangedVersion: keep.version, KeptBy: keep.keptBy,
+				KeptAt: keep.keptAt, TextSHA256: keep.sum, EventID: keep.event, Actor: keep.actor,
+			},
+		}
 		keeps[section.headingID()] = converted
 		if found && !matches {
 			waiting = append(waiting, keptElsewhere{

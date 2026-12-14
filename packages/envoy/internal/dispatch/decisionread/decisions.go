@@ -8,7 +8,8 @@
 //   - the Decisions read's `entries` (api's getIssueDecisions), which takes each member below from
 //     here and adds what only an entry carries;
 //   - the Keep (api's keepDecision), which compares the posted `text_sha256` with TextSum of the
-//     words this package reads, so a Keep holds the sum the read served;
+//     words this package reads, so a Keep holds the sum the read served, and records the block and
+//     the words it consumed (DecisionInputs, NativeKeepInput);
 //   - the Decisions read's old `decisions` member once it answers from the store;
 //   - the tree read a later change adds, which calls Decisions for each decision node it draws.
 //
@@ -108,9 +109,77 @@ func TextSum(text string) string {
 // words that do not read back - is left out and logged, and the read goes on with the others. A
 // failure of the store fails the read. TextTree is left for the caller's own reader.
 func Decisions(ctx context.Context, q store.Queryer, who model.Actor, nodes []Node) ([]displaymodel.Decision, error) {
+	decisions, _, err := readDecisions(ctx, q, who, nodes, false)
+	return decisions, err
+}
+
+// InputSource is where the walk read the words of a decision as it stands (walker.changed).
+type InputSource string
+
+const (
+	// ReadBlockText is the newest text the block index recorded of the block
+	// (document_block_texts).
+	ReadBlockText InputSource = "block_text"
+	// ReadVersionMarkdown is the markdown of the document's newest version, read where the
+	// document owes its block index.
+	ReadVersionMarkdown InputSource = "version_markdown"
+)
+
+// InputReader names the selection a Keep input of an agent's decision repeats: the block the walk
+// reads as the decision stands, at the revision of that rule.
+const InputReader = "decisionread.walker current block r1"
+
+// Input is what a Keep of a decision consumes, beside the decision Decisions answers: the block the
+// walk selected as the decision stands, its own words (ownWords), which are the decision's Text,
+// where the walk read them, and the version those words were first held in with its time. The walk
+// back through older versions moves only that attribution, never the block or its words. Renderer
+// names the serializer of the words. Block is nil where the walk found no block.
+type Input struct {
+	Block          *pmdoc.Node
+	Words          string
+	ReadFrom       InputSource
+	ReadVersion    int
+	ChangedVersion int
+	ChangedAt      *time.Time
+	Renderer       string
+}
+
+// DecisionInputs is Decisions with, for each decision, the Input a Keep of it consumes, at the
+// same index.
+func DecisionInputs(ctx context.Context, q store.Queryer, who model.Actor, nodes []Node) ([]displaymodel.Decision, []Input, error) {
+	return readDecisions(ctx, q, who, nodes, true)
+}
+
+// NativeKeepInput is the native input of a Keep (store.KeepInput) that consumed the bytes consumed,
+// read by reader and serialized by renderer: source, the unprojected tree the Keep selected them
+// from, in the source codec; selector, which repeats that selection in source; and the
+// DecisionContentDigest of digested, the input as pmdoc.DecisionContentDigest takes it, with its
+// revision. The caller binds it to the decision_keeps row it writes in the same transaction.
+func NativeKeepInput(consumed, reader, renderer string, source, digested *pmdoc.Node, selector any) (store.KeepInput, error) {
+	encoded, err := pmdoc.EncodeSource(source)
+	if err != nil {
+		return store.KeepInput{}, fmt.Errorf("encode the source of a Keep's input: %w", err)
+	}
+	digest, err := pmdoc.DecisionContentDigest(digested)
+	if err != nil {
+		return store.KeepInput{}, fmt.Errorf("digest a Keep's input: %w", err)
+	}
+	selection, err := json.Marshal(selector)
+	if err != nil {
+		return store.KeepInput{}, fmt.Errorf("encode the selector of a Keep's input: %w", err)
+	}
+	return store.KeepInput{
+		Basis: store.KeepInputNative, ConsumedBytes: []byte(consumed), ReaderIdentity: reader, RendererIdentity: renderer,
+		SourceCodecRevision: pmdoc.SourceCodecRevision, SourceBytes: encoded, Selector: selection,
+		ContentDigest: &digest, ContentRevisionP: pmdoc.FirstContentRevision.P, ContentRevisionS: pmdoc.FirstContentRevision.S,
+	}, nil
+}
+
+// readDecisions is Decisions, and with withInputs DecisionInputs.
+func readDecisions(ctx context.Context, q store.Queryer, who model.Actor, nodes []Node, withInputs bool) ([]displaymodel.Decision, []Input, error) {
 	decisions := []displaymodel.Decision{}
 	if len(nodes) == 0 {
-		return decisions, nil
+		return decisions, nil, nil
 	}
 	kinds, ids := make([]string, len(nodes)), make([]string, len(nodes))
 	for index, node := range nodes {
@@ -118,21 +187,26 @@ func Decisions(ctx context.Context, q store.Queryer, who model.Actor, nodes []No
 	}
 	held, err := readNodes(ctx, q, who, kinds, ids)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	facts, err := readFacts(ctx, q, kinds, ids)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	links, err := readLinks(ctx, q, who, kinds, ids)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	versions := &walker{q: q, versions: map[versionKey]versionRead{}}
 	// stood is, for each decision, the block its words are read off and those words as they
 	// stand, which its links' Stale compares with the words the block held at other versions
 	// (markStale).
 	var stood []staleBasis
+	var inputs []Input
+	var renderer string
+	if withInputs {
+		renderer = WordsRenderer()
+	}
 	for index := range nodes {
 		node, found := held[index]
 		// A node that is no decision is left out with no log: the Keep reads the node at whatever
@@ -140,9 +214,9 @@ func Decisions(ctx context.Context, q store.Queryer, who model.Actor, nodes []No
 		if !found || !node.isDecision() {
 			continue
 		}
-		decision, basis, err := node.decision(ctx, versions, facts[index], links[index])
+		decision, basis, changed, err := node.decision(ctx, versions, facts[index], links[index])
 		if versions.err != nil {
-			return nil, versions.err
+			return nil, nil, versions.err
 		}
 		if err != nil {
 			slog.Warn("dispatch: a decision whose stored value does not parse is left out of the read",
@@ -151,11 +225,24 @@ func Decisions(ctx context.Context, q store.Queryer, who model.Actor, nodes []No
 		}
 		decisions = append(decisions, decision)
 		stood = append(stood, basis)
+		if withInputs {
+			inputs = append(inputs, Input{
+				Block: changed.block, Words: changed.words, ReadFrom: changed.source, ReadVersion: changed.sourceVersion,
+				ChangedVersion: changed.version, ChangedAt: changed.at, Renderer: renderer,
+			})
+		}
 	}
 	if err := markStale(ctx, q, versions, decisions, stood); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return decisions, nil
+	return decisions, inputs, nil
+}
+
+// WordsRenderer names the serializer of a decision's own words (ownWords, refs.DecisionWords) as
+// this build renders them: its renderer version and the schema version of its manifest, which
+// says which attributes the markdown writes.
+func WordsRenderer() string {
+	return fmt.Sprintf("refs.DecisionWords pmdoc renderer %d schema %d", pmdoc.RendererVersion, pmdoc.SchemaVersion())
 }
 
 // staleBasis is what markStale needs of one decision beyond its links: the document that holds its
@@ -514,8 +601,9 @@ func (node heldNode) isDecision() bool {
 // decision is node, a decision (isDecision), in displaymodel.Decision's shape, with the values it holds
 // (facts) and its links, or the error that says which stored value of it does not parse. Its
 // words and the version they last changed in come from one walk (walker.changed), whose words
-// as they stand are the basis its links' Stale compares (markStale).
-func (node heldNode) decision(ctx context.Context, versions *walker, facts []fact, links []model.DecisionLink) (displaymodel.Decision, staleBasis, error) {
+// as they stand are the basis its links' Stale compares (markStale), and whose answer it returns
+// beside them, for the Keep's Input.
+func (node heldNode) decision(ctx context.Context, versions *walker, facts []fact, links []model.DecisionLink) (displaymodel.Decision, staleBasis, changedWords, error) {
 	decision := displaymodel.Decision{
 		NodeKind: node.kind, NodeID: node.id,
 		BlockID: node.blockID, Asks: []string{}, Links: links,
@@ -533,6 +621,7 @@ func (node heldNode) decision(ctx context.Context, versions *walker, facts []fac
 	if node.document {
 		documentRef = refs.ArtifactRef(node.issueKey, stringOf(node.project), node.session, node.slug, node.artifactKind, node.primary)
 	}
+	var changed changedWords
 	if node.kind == graphstore.KindAsk {
 		decision.Kind = "person"
 		decision.Text, decision.Heading = *node.question, *node.question
@@ -546,13 +635,14 @@ func (node heldNode) decision(ctx context.Context, versions *walker, facts []fac
 		// An ask whose block does not read back is still an ask, which settlement flags
 		// `invalid`: its block's row's own version is the one it answers.
 		basis.isType = pmdoc.TypeWaitsOnPerson
-		changed, err := versions.changed(ctx, node, pmdoc.TypeWaitsOnPerson)
+		walked, err := versions.changed(ctx, node, pmdoc.TypeWaitsOnPerson)
 		switch {
 		case err != nil && !errors.Is(err, errUnreadable):
-			return displaymodel.Decision{}, staleBasis{}, err
+			return displaymodel.Decision{}, staleBasis{}, changedWords{}, err
 		case err != nil && node.rowVersion != nil:
 			decision.ChangedVersion = *node.rowVersion
 		case err == nil:
+			changed = walked
 			decision.ChangedVersion, decision.ChangedAt = changed.version, changed.at
 			basis.words, basis.held = changed.words, changed.block != nil
 		}
@@ -560,10 +650,11 @@ func (node heldNode) decision(ctx context.Context, versions *walker, facts []fac
 		decision.Kind = "agent"
 		decision.Ref = refs.BlockRef(documentRef, node.blockID)
 		basis.isType = isDecisionType
-		changed, err := versions.changed(ctx, node, isDecisionType)
+		walked, err := versions.changed(ctx, node, isDecisionType)
 		if err != nil {
-			return displaymodel.Decision{}, staleBasis{}, err
+			return displaymodel.Decision{}, staleBasis{}, changedWords{}, err
 		}
+		changed = walked
 		if changed.block != nil {
 			decision.Text = changed.words
 			content, _ := pmdoc.TypedContent(changed.block)
@@ -602,7 +693,7 @@ func (node heldNode) decision(ctx context.Context, versions *walker, facts []fac
 				decision.Replaced = true
 			case "false":
 			default:
-				return displaymodel.Decision{}, staleBasis{}, fmt.Errorf("replaced holds %q, which is no bool", held.toID)
+				return displaymodel.Decision{}, staleBasis{}, changedWords{}, fmt.Errorf("replaced holds %q, which is no bool", held.toID)
 			}
 		case refs.ValueUncertainty:
 			switch held.toID {
@@ -610,7 +701,7 @@ func (node heldNode) decision(ctx context.Context, versions *walker, facts []fac
 			case "high":
 				decision.Unsure = true
 			default:
-				return displaymodel.Decision{}, staleBasis{}, fmt.Errorf("uncertainty holds %q, which is none of low, medium and high", held.toID)
+				return displaymodel.Decision{}, staleBasis{}, changedWords{}, fmt.Errorf("uncertainty holds %q, which is none of low, medium and high", held.toID)
 			}
 		}
 	}
@@ -629,7 +720,7 @@ func (node heldNode) decision(ctx context.Context, versions *walker, facts []fac
 	decidedByPerson := decider != nil && decider.toKind == graphstore.KindPerson
 	decision.WaitingReview = decision.Kind == "agent" && !decidedByPerson && !decision.Replaced &&
 		(decision.Kept == nil || decision.Kept.TextSHA256 != decision.TextSHA256)
-	return decision, basis, nil
+	return decision, basis, changed, nil
 }
 
 // isDecisionType reports whether blockType is the decision block's type.
@@ -708,13 +799,15 @@ func (w *walker) sameWords(ctx context.Context, basis staleBasis, number int) (s
 }
 
 // changedWords is what the walk answers of a block: its own words as it stands, the block they
-// were read off (nil where the document holds no such block now), and the version those words
-// were first held in with that version's time.
+// were read off (nil where the document holds no such block now) with where and at which version
+// the walk read it, and the version those words were first held in with that version's time.
 type changedWords struct {
-	words   string
-	block   *pmdoc.Node
-	version int
-	at      *time.Time
+	words         string
+	block         *pmdoc.Node
+	source        InputSource
+	sourceVersion int
+	version       int
+	at            *time.Time
 }
 
 // changed is the walk that answers node's block - a decision, or the ask block of an ask, as
@@ -801,7 +894,7 @@ func (w *walker) changed(ctx context.Context, node heldNode, isType func(blockTy
 		if w.err != nil || !held {
 			return answer, w.err
 		}
-		answer = changedWords{words: words, block: block, version: node.latest, at: at}
+		answer = changedWords{words: words, block: block, source: ReadVersionMarkdown, sourceVersion: node.latest, version: node.latest, at: at}
 		if !back(node.latest, lastRecorded) || lastRecorded == 0 {
 			return answer, w.err
 		}
@@ -824,7 +917,10 @@ func (w *walker) changed(ctx context.Context, node heldNode, isType func(blockTy
 		if !held {
 			return answer, nil
 		}
-		answer = changedWords{words: words, block: block, version: node.texts[row].Version, at: node.texts[row].At}
+		answer = changedWords{
+			words: words, block: block, source: ReadBlockText, sourceVersion: node.texts[row].Version,
+			version: node.texts[row].Version, at: node.texts[row].At,
+		}
 	}
 	for {
 		version := node.texts[row].Version
