@@ -22,6 +22,7 @@ import {
   timeNamedWrite,
   trackLiveDisplay,
 } from "./browser-timings";
+import { renewInboxOpenContent } from "./inbox-open-paint";
 import * as rum from "./rum";
 import { readRumConfig, scrubRumEvent } from "./rum";
 import { displayTiming, INBOX_OPEN_BODY_ATTRIBUTE } from "./timing-contract";
@@ -1262,7 +1263,7 @@ async function withNativeInboxOpen(
     pane: HTMLElement;
     to: (at: number) => void;
     frame: (at: number) => void;
-  }) => void,
+  }) => void | Promise<void>,
   support: { readonly entries: unknown } = { entries: ["element"] }
 ) {
   // Each case needs its own page-lifetime observer and visit.
@@ -1314,7 +1315,7 @@ async function withNativeInboxOpen(
       () => undefined
     );
     to(200);
-    body({
+    await body({
       content,
       frame: (at) => {
         to(at);
@@ -1713,3 +1714,196 @@ test.each(["pending", "untagged", "never eligible"] as const)(
     });
   }
 );
+
+const OPEN_RESULT = '#inbox-pane [data-inbox-thread="row-1"]';
+
+// An open whose result watch arms after its content's entry came, as when the result's commit
+// arms it again, still judges that entry: kept when it is of the current element, painted after
+// the press and shown when it came, by every check a live entry meets.
+test.each(["after the press", "before the press", "clipped when it arrived"] as const)(
+  "an Inbox open armed after its content's paint arrived judges that paint, painted %s",
+  async (paint) => {
+    await withNativeInboxOpen(({ timings, press, content, screen, frame, to }) => {
+      if (paint === "clipped when it arrived") {
+        content.getBoundingClientRect = () => new DOMRect(0, -500, 200, 40);
+      }
+      screen.emit([elementPaint(content, paint === "before the press" ? 90 : 150)]);
+      content.getBoundingClientRect = () => new DOMRect(0, 0, 200, 40);
+      to(250);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
+      frame(266);
+      frame(282);
+      if (paint === "after the press") {
+        expect(screen.mark.mock.calls).toEqual([
+          [
+            "dispatch.inbox.open",
+            {
+              duration_ms: 50,
+              element_timing: "supported",
+              press_to_mark_ms: 166,
+              render_source: "element",
+            },
+          ],
+        ]);
+        return;
+      }
+      to(1_282);
+      expect(screen.mark.mock.calls).toEqual([
+        [
+          "dispatch.inbox.open",
+          {
+            duration_ms: 182,
+            element_timing: "supported",
+            press_to_mark_ms: 1_182,
+            render_bound_ms: 16,
+            render_source: "frame_bound",
+          },
+        ],
+      ]);
+    });
+  }
+);
+
+/** A page laid out by each element's `data-top`, 40 px tall there; an element with none keeps its
+ *  own layout. A renewal's fresh element copies its target's attributes, so it keeps its place. */
+function layOutByTop(): () => void {
+  const own = Element.prototype.getBoundingClientRect;
+  const reads = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const top = this.getAttribute("data-top");
+    return top === null ? own.call(this) : new DOMRect(0, Number(top), 200, 40);
+  });
+  return () => reads.mockRestore();
+}
+
+/** The result's one Markdown body of `blocks`, each a text and its top, in place of the page's
+ *  content, its completed text renewed as the body renews it (`useRenderedMarkdown`): the element
+ *  the renewal hands it last carries its identifier, and the one before loses it. */
+function markdownBody(
+  result: HTMLElement,
+  content: HTMLElement,
+  blocks: readonly (readonly [string, number])[],
+  attached = true
+) {
+  content.remove();
+  const body = document.createElement("div");
+  body.setAttribute(INBOX_OPEN_BODY_ATTRIBUTE, "");
+  body.setAttribute("data-top", "0");
+  for (const [text, top] of blocks) {
+    const block = document.createElement("p");
+    block.textContent = text;
+    block.setAttribute("data-top", String(top));
+    body.append(block);
+  }
+  if (attached) result.append(body);
+  let target: HTMLElement | undefined;
+  renewInboxOpenContent({
+    current: () => true,
+    done: (fresh) => {
+      target?.removeAttribute("elementtiming");
+      target = fresh;
+    },
+    identifier: "inbox-open:row-1:body:paint:1:text:0",
+    portalHosts: [],
+    renewed: () => {},
+    root: body,
+  });
+  return { body, target: () => target };
+}
+
+/** The end of the task: the renewal batch queued in it has run. */
+async function batchesRun(): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  queueMicrotask(resolve);
+  await promise;
+  await Promise.resolve();
+}
+
+// A paint of the target while the pane clipped it is never taken: the target is renewed once the
+// body is shown with no visible target, or with a visible one whose paint came while it was
+// clipped, and the fresh element's paint is the open's.
+test.each(["at its paint", "when its paint arrived"] as const)(
+  "an Inbox open whose target the pane clipped %s renews it while visible and takes that paint",
+  async (clipped) => {
+    const restore = layOutByTop();
+    try {
+      await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
+        const { target } = markdownBody(result, content, [
+          ["Opening line", 0],
+          ["Long paragraph", 60],
+        ]);
+        timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
+        await batchesRun();
+        const first = target();
+        expect(first?.textContent).toBe("Opening line");
+        frame(216);
+        frame(232);
+        first?.setAttribute("data-top", "-100");
+        if (clipped === "when its paint arrived") {
+          to(250);
+          screen.emit([elementPaint(first as HTMLElement, 240)]);
+          first?.setAttribute("data-top", "0");
+        }
+        window.dispatchEvent(new Event("scroll"));
+        frame(266);
+        await batchesRun();
+        const fresh = target();
+        expect(fresh).toBeDefined();
+        expect(fresh).not.toBe(first);
+        expect(fresh?.textContent).toBe(
+          clipped === "at its paint" ? "Long paragraph" : "Opening line"
+        );
+        expect(screen.mark).not.toHaveBeenCalled();
+        to(310);
+        screen.emit([elementPaint(fresh as HTMLElement, 300)]);
+        expect(screen.mark.mock.calls).toEqual([
+          [
+            "dispatch.inbox.open",
+            {
+              duration_ms: 200,
+              element_timing: "supported",
+              estimate_ms: 132,
+              press_to_mark_ms: 210,
+              render_source: "element",
+            },
+          ],
+        ]);
+      });
+    } finally {
+      restore();
+    }
+  }
+);
+
+test("an Inbox open whose body was detached when its renewal ran renews the body once it is back", async () => {
+  const restore = layOutByTop();
+  try {
+    await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
+      const { body, target } = markdownBody(result, content, [["Words of a moved body", 0]], false);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
+      await batchesRun();
+      expect(target()).toBeUndefined();
+      result.append(body);
+      frame(216);
+      await batchesRun();
+      const fresh = target();
+      expect(fresh?.isConnected).toBe(true);
+      to(250);
+      screen.emit([elementPaint(fresh as HTMLElement, 240)]);
+      expect(screen.mark.mock.calls).toEqual([
+        [
+          "dispatch.inbox.open",
+          {
+            duration_ms: 140,
+            element_timing: "supported",
+            press_to_mark_ms: 150,
+            render_source: "element",
+          },
+        ],
+      ]);
+    });
+  } finally {
+    restore();
+  }
+});

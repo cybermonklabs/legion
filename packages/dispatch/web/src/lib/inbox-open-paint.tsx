@@ -9,7 +9,7 @@ import {
 } from "react";
 
 import { visible } from "./browser-timing-draws";
-import { inboxOpenElementTiming } from "./timing-contract";
+import { inboxOpenElementTiming, PRESS_LIMIT_MS } from "./timing-contract";
 
 export const InboxOpenInlinePaintContext = createContext<((bodyId: string) => void) | undefined>(
   undefined
@@ -94,7 +94,28 @@ export interface InboxOpenRenewal {
   readonly done: (fresh: HTMLElement | undefined) => void;
 }
 
-let batch: InboxOpenRenewal[] | undefined;
+/** A renewal waiting for the end of this task, and whether it renews a body a second time. */
+interface QueuedRenewal {
+  readonly renewal: InboxOpenRenewal;
+  readonly again: boolean;
+}
+
+let batch: QueuedRenewal[] | undefined;
+
+/** Each root's latest renewal, kept after its batch ran: a root that was off the page then, or
+ *  whose target the page has since clipped, is renewed when an open's watch finds its body shown
+ *  with no paint it can take (`renewInboxOpenBodies`). A root off the page past the press bound is
+ *  in no open, and is forgotten. */
+const latest = new Map<HTMLElement, { readonly renewal: InboxOpenRenewal; readonly at: number }>();
+
+function queueRenewal(queued: QueuedRenewal): void {
+  if (batch !== undefined) {
+    batch.push(queued);
+    return;
+  }
+  batch = [queued];
+  queueMicrotask(renewBatch);
+}
 
 /** Renew the body at the end of this task, with every other body that completed in it. A visibility
  *  read lays the page out, and each renewal moves nodes, so renewing one body at a time would lay
@@ -102,20 +123,43 @@ let batch: InboxOpenRenewal[] | undefined;
  *  batch reads every body's target first, against one layout, and only then moves any node. The
  *  microtask still runs before the frame that paints the bodies. */
 export function renewInboxOpenContent(renewal: InboxOpenRenewal): void {
-  if (batch !== undefined) {
-    batch.push(renewal);
-    return;
+  latest.set(renewal.root, { at: performance.now(), renewal });
+  queueRenewal({ again: false, renewal });
+}
+
+/** Renews each of `bodies`, at the end of this task, against the page as it stands then: a body
+ *  whose latest renewal is still current and whose root is on the page takes a fresh target, so
+ *  Chromium times a paint of it while it is shown. A body with nothing to time keeps its target. */
+export function renewInboxOpenBodies(bodies: readonly Element[]): void {
+  for (const [root, { renewal }] of latest) {
+    if (root.isConnected && renewal.current() && bodies.some((body) => body.contains(root))) {
+      queueRenewal({ again: true, renewal });
+    }
   }
-  batch = [renewal];
-  queueMicrotask(() => {
-    const renewals = (batch ?? []).filter(({ current, root }) => root.isConnected && current());
-    batch = undefined;
-    const targets = renewals.map((renewal) => paintTarget(renewal.root, renewal.portalHosts));
-    renewals.forEach((renewal, index) => {
-      const target = targets[index];
-      renewal.done(target === null ? undefined : renew(renewal, target));
-    });
-  });
+}
+
+function renewBatch(): void {
+  const queued = batch ?? [];
+  batch = undefined;
+  const now = performance.now();
+  for (const [root, { at, renewal }] of latest) {
+    if (!renewal.current() || (!root.isConnected && now - at > PRESS_LIMIT_MS)) latest.delete(root);
+  }
+  const renewals = new Map<InboxOpenRenewal, boolean>();
+  for (const { again, renewal } of queued) {
+    if (renewal.root.isConnected && renewal.current() && !renewals.has(renewal)) {
+      renewals.set(renewal, again);
+    }
+  }
+  const targets = [...renewals.keys()].map((renewal) =>
+    paintTarget(renewal.root, renewal.portalHosts)
+  );
+  let index = 0;
+  for (const [renewal, again] of renewals) {
+    const target = targets[index++];
+    if (target !== null) renewal.done(renew(renewal, target));
+    else if (!again) renewal.done(undefined);
+  }
 }
 
 const TEXT_BLOCKS = "p, li, pre, h1, h2, h3, h4, h5, h6, td, th";
@@ -136,7 +180,13 @@ function paintTarget(
     !portalHosts.some((host) => host === element || host.contains(element)) &&
     element.closest(".dispatch-mermaid") === null &&
     element.querySelector("[data-markdown-pending]") === null &&
-    !range?.intersectsNode(element) &&
+    // A block fully between the selection's ends can move without moving either end. A block
+    // that holds an end, or sits just before one, cannot: its replacement shifts that end.
+    (range === undefined ||
+      (!element.contains(range.startContainer) &&
+        !element.contains(range.endContainer) &&
+        range.startContainer.childNodes[range.startOffset - 1] !== element &&
+        range.endContainer.childNodes[range.endOffset - 1] !== element)) &&
     (active === null || !element.contains(active));
   // A body off the screen paints nothing a press waits for, so its first block serves, and its
   // blocks take no visibility read each: a thread's hundreds of replies are mostly off it.
