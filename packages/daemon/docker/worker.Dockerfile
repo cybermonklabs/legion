@@ -2469,6 +2469,17 @@ COPY --from=go /out/agent-secrets /opt/legion/bin/agent-secrets
 # legion-carry (tools/moves): carries a branch across structural moves with the transforms of
 # this image's own commit, so every worker can follow a repository's move maps from PATH.
 COPY --from=go /out/legion-carry /opt/legion/bin/legion-carry
+# A narrow kubectl fallback for timeout calls with no explicit config or connection flags. The
+# wrapper selects the read-only in-cluster config only for those calls; /usr/local/bin/kubectl
+# remains the original binary and explicit targets and credentials pass through unchanged.
+COPY --chmod=0755 packages/daemon/docker/kubectl/kubectl /opt/legion/bin/kubectl
+COPY --chmod=0644 packages/daemon/docker/kubectl/fallback.sh packages/daemon/docker/kubectl/in-cluster.kubeconfig /opt/legion/lib/kubectl-incluster/
+# Run the real client against local TLS endpoints with fake tokens; the check is not copied into
+# the image. It checks the fallback, explicit server and token, kuberc and config writes.
+RUN --mount=type=bind,source=packages/daemon/docker/kubectl/image-check/main.go,target=/tmp/kubectl-image-check.go \
+    set -eu; scratch="$(mktemp -d)"; \
+    GOCACHE="$scratch" GO111MODULE=off go run /tmp/kubectl-image-check.go; \
+    rm -rf "$scratch"
 # gh in a pod is `legion gh`, first on the image PATH, which runs the real gh at /usr/local/bin/gh
 # (LEGION_GH_PATH, which every agent container is told) with GH_CONFIG_DIR at the gh directory of
 # the repository the command names, or of its owner where the bundle holds the repository none:
@@ -2693,6 +2704,12 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     done; \
     plugins="$(find /opt/legion/pi-envoy /opt/legion/pi-legion /opt/legion/claude-envoy /opt/legion/gh-extensions \( ! -user 0 -o ! -group 0 -o -perm /022 \) -print)"; \
     echo "plugin and gh extension files not root's alone: ${plugins:-none}"; test -z "$plugins"; \
+    kubectl="$(command -v kubectl)"; test "$kubectl" = /opt/legion/bin/kubectl; \
+    for path in /opt/legion/lib /opt/legion/lib/kubectl-incluster /opt/legion/bin/kubectl \
+      /opt/legion/lib/kubectl-incluster/fallback.sh /opt/legion/lib/kubectl-incluster/in-cluster.kubeconfig; do \
+      test "$(stat -c '%u:%g' "$path")" = 0:0; test ! -w "$path"; \
+    done; \
+    kubectl version --client; /usr/local/bin/kubectl version --client; \
     stat -c '%a %n' /usr/lib/openssh/ssh-keysign /usr/bin/ssh-agent; \
     setid="$(find /usr/lib/openssh /usr/bin/ssh-agent -perm /6000)"; echo "set-id bits: ${setid:-none}"; test -z "$setid"; \
     git="$(command -v git)"; echo "git: $git"; test "$git" = /opt/legion/bin/git; /usr/bin/git --version; \

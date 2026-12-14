@@ -297,6 +297,14 @@ It carries:
   The Google Cloud SDK's pin is the SHA-256 of its versioned archive as it was downloaded on 2026-11-18, since Google publishes none for a versioned archive.
   azure-cli installs from wheels alone, each held to the hash its lock, `packages/daemon/docker/azure-cli/requirements.txt`, names, and uv checks the CPython it runs on against the SHA-256 uv carries for that release.
   The image carries the client and no credential for it: what a worker reaches with `kubectl` is whatever Kubernetes identity the operator's pod gives it.
+  On the worker's `PATH`, `/opt/legion/bin/kubectl` wraps that client.
+  For a supported built-in API command with `--request-timeout`, no caller kubeconfig or connection override, and the pod's service-account token and CA available with `KUBERNETES_SERVICE_PORT=443`, the wrapper selects a read-only config for `https://kubernetes.default.svc:443` and the projected service-account token.
+  Namespace, output, selection, filename and other recognized operation flags can pass through; unknown flags and commands bypass the fallback.
+  `create -f` and the known built-in `create` subcommands are supported; other `create` subcommands bypass it so plugins do not inherit the fallback.
+  The wrapper also bypasses it for `kubectl config`, an existing or inaccessible `$HOME/.kube/config` or `$HOME/.kube/kuberc`, a set `KUBECONFIG`, `KUBERNETES_MASTER`, or a `KUBERC` value other than empty or `off`.
+  Explicit server, token, context, certificate and other connection flags bypass it, so the wrapper does not send the projected token to a caller-selected server.
+  It does not write a kubeconfig or change the caller's environment.
+  Direct `/usr/local/bin/kubectl` bypasses the wrapper and retains upstream behavior, including the in-cluster timeout issue.
   A corepack shim runs the version a project's `packageManager` names, or else the default that corepack ships (the image sets `COREPACK_DEFAULT_TO_LATEST=0`, so never npm's newest release), fetched on first use into the user's corepack cache.
   Node, Go, the AWS CLI, the Google Cloud SDK and azure-cli keep their trees at `/opt/node`, `/opt/go`, `/opt/aws-cli`, `/opt/google-cloud-sdk` and `/opt/azure-cli`, outside `HOME`, so no volume a pod mounts under `HOME` shadows any of it;
 
