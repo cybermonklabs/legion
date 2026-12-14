@@ -9,7 +9,6 @@
  * be written from the record as of the moment, the step that finds it refuses the case with its
  * reason (`CatchUpRefusal`).
  */
-import { createRequire } from "node:module";
 import { isDeepStrictEqual } from "node:util";
 import { issueProject } from "@legion/contracts";
 import { LEGION_PHASES, type LegionClaimState } from "@legion/contracts/legion-api";
@@ -18,6 +17,7 @@ import type * as TypeScript from "typescript";
 import { z } from "zod";
 import type { DispatchCapture, PresentAnswer } from "./dispatch-capture";
 import { goTime } from "./dispatch-replay";
+import { javascriptCell, pythonCell } from "./eval-cell";
 import { parsedJson } from "./json-text";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { capturedBody, cliRoute } from "./planning-capture";
@@ -260,13 +260,11 @@ const DeviceWrite = z.looseObject({ path: z.string(), content: z.string() });
 
 /** An `eval` call's arguments, as far as the stage reads its cell: its code, and its language,
  * `py` for Python and JavaScript otherwise. */
-const EvalCode = z.looseObject({ code: z.string() });
+const EvalCode = z.looseObject({ code: z.string(), language: z.string().optional() });
 
 /** A place where an eval cell reaches the `legion` tool: its spelling in the cell, and the op its
  * call names as a literal there, or null where the cell names none there that the stage reads. */
 type LegionReach = { spelling: string; op: string | null };
-
-const require = createRequire(import.meta.url);
 
 /**
  * Each place where `code`, a JavaScript eval cell, reaches the `legion` tool, read on its syntax
@@ -280,16 +278,7 @@ const require = createRequire(import.meta.url);
  * a helper or a prototype `toJSON` set in an earlier cell, or a call through built text.
  */
 function javascriptReaches(code: string): LegionReach[] {
-  const ts: typeof TypeScript = require("typescript");
-  const source = ts.createSourceFile(
-    "legion-eval.js",
-    code,
-    ts.ScriptTarget.Latest,
-    false,
-    ts.ScriptKind.JS
-  );
-  const literal = (node: TypeScript.Node | undefined) =>
-    node !== undefined && ts.isStringLiteralLike(node) ? node.text : undefined;
+  const { ts, source, literal } = javascriptCell(code);
   const named = (node: TypeScript.Node) =>
     ts.isPropertyAccessExpression(node)
       ? node.name.text
@@ -326,7 +315,9 @@ function javascriptReaches(code: string): LegionReach[] {
   const opOf = (args: readonly TypeScript.Expression[]) =>
     (args.length === 1 ? literal(fields(args[0]).get("op")) : undefined) ?? null;
   const contentOp = (content: TypeScript.Expression | undefined) => {
-    const op = memberOf(parsedJson(literal(content) ?? ""), "op");
+    const text = literal(content);
+    if (text === undefined) return null;
+    const op = memberOf(parsedJson(text), "op");
     return typeof op === "string" ? op : null;
   };
   const reaches: LegionReach[] = [];
@@ -356,17 +347,8 @@ function javascriptReaches(code: string): LegionReach[] {
   return reaches;
 }
 
-// Python supplies its own syntax tree. The cell is read on stdin and only parsed; the isolated
-// interpreter never compiles it for execution or runs it.
+// The script of pythonReaches, which runs after eval-cell.ts's Python helpers.
 const PYTHON_LEGION_REACHES = `
-import ast, json, sys
-
-def literal(node):
-    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
-
-def getattr_call(node):
-    return isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'getattr' and len(node.args) >= 2
-
 def named(node):
     if isinstance(node, ast.Attribute):
         return node.attr
@@ -374,15 +356,16 @@ def named(node):
         return literal(node.slice)
     if isinstance(node, ast.Name):
         return node.id
-    if getattr_call(node):
-        return literal(node.args[1])
+    lookup = getattr_arguments(node)
+    if lookup:
+        return literal(lookup[1])
 
 def reaches_tool(node):
     if named(node) == 'legion':
         return True
     if isinstance(node, ast.Subscript):
         target, key = node.value, node.slice
-    elif getattr_call(node):
+    elif getattr_arguments(node):
         target, key = node.args[0], node.args[1]
     else:
         return False
@@ -400,26 +383,16 @@ def fields(pairs):
         result[key] = value
     return result
 
-def dictionary(node):
-    return fields((literal(key), value) for key, value in zip(node.keys, node.values)) if isinstance(node, ast.Dict) else {}
-
-def arguments(call):
-    if not call.args:
-        return fields((keyword.arg, keyword.value) for keyword in call.keywords)
-    if len(call.args) == 1 and not call.keywords:
-        return dictionary(call.args[0])
-    return {}
-
 def content_op(content):
     text = literal(content)
-    if text is not None:
-        try:
-            value = json.loads(text)
-        except ValueError:
-            return None
-        op = value.get('op') if isinstance(value, dict) else None
-        return op if isinstance(op, str) else None
-    return None
+    if text is None:
+        return None
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return None
+    op = value.get('op') if isinstance(value, dict) else None
+    return op if isinstance(op, str) else None
 
 code = sys.stdin.buffer.read().decode('utf-8')
 try:
@@ -458,16 +431,7 @@ const PythonReaches = z.array(z.strictObject({ spelling: z.string(), op: z.strin
  * names `legion` at all, since what it calls is unknown.
  */
 function pythonReaches(code: string): LegionReach[] {
-  const result = Bun.spawnSync(["python3", "-I", "-S", "-c", PYTHON_LEGION_REACHES], {
-    stdin: Buffer.from(code),
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  if (result.exitCode !== 0)
-    throw new Error(
-      `python3 could not read a Python eval cell for the legion tool's calls: ${result.stderr.toString()}`
-    );
-  return PythonReaches.parse(JSON.parse(result.stdout.toString()));
+  return PythonReaches.parse(pythonCell(PYTHON_LEGION_REACHES, code, "the legion tool's calls"));
 }
 
 /**
@@ -706,32 +670,30 @@ function approvedText(version: number | null | undefined): string {
 }
 
 /**
- * The refusal where a gate entry of the card states the approval of the document `id` otherwise
- * than `is`, Dispatch's approval of it at the moment `at`, or undefined where it states the same or
- * nothing of `id`. The rig seeds the gate rows from the card, which is the daemon's record at T and
- * can lag a change Dispatch dated just before T, which both cuts then show alike. A registered
- * entry with no basis states the version a person approved of its own document (`approved`, none
- * where absent); one with a basis states whether the ancestor's document stands approved at the
- * basis's version (`approved_at`), which a later version of that document leaves standing
+ * The refusal where a registered gate entry of the card states the approval of the document `id`
+ * otherwise than `is`, Dispatch's approval of it at the moment `at`, or undefined
+ * where it states the same. The rig seeds the gate rows from the card, which is the daemon's record
+ * at T and can lag a change Dispatch dated just before T, which both cuts then show alike. An entry
+ * with no basis states the version a person approved of `id`, its own document (`approved`, none
+ * where absent); one with a basis states whether `id`, the ancestor's document, stands approved at
+ * the basis's version (`approved_at`), which a later version of that document leaves standing
  * (approvedVersion), as the daemon keeps a step open on it (workflow/gate_basis.go
  * basisArtifact).
  */
 function cardDiffers(
-  { step, unregistered, artifact, approved, basis }: WorldGate,
+  { step, approved, basis }: WorldGate,
   id: string,
   is: DocumentApproval,
   at: string
 ): string | undefined {
-  if (unregistered) return undefined;
   const shown = approvedVersion(is);
   const moment = `Dispatch at the moment ${at} shows it with ${approvedText(shown)} (${approvalText(is)})`;
   if (basis === undefined) {
-    if (artifact !== id || shown === (approved ?? null)) return undefined;
+    if (shown === (approved ?? null)) return undefined;
     return `the catch-up's ${step} gate states ${id} with ${approvedText(approved ?? null)}; ${moment}`;
   }
   const stated = basis.approved_at !== undefined;
-  if (basis.artifact !== id || (shown !== undefined && stated === (shown === basis.version)))
-    return undefined;
+  if (shown !== undefined && stated === (shown === basis.version)) return undefined;
   return `the catch-up's ${step} gate states its basis document ${id} on ${basis.issue} ${stated ? "approved" : "not approved"} at version ${basis.version}; ${moment}`;
 }
 
@@ -754,20 +716,34 @@ async function unchangedDocuments(
   const bases = gates.flatMap(({ basis }) => (basis === undefined ? [] : [basis.issue]));
   const then = await documentsAt(root, bases, last, atCut);
   const now = await documentsAt(root, bases, at, atCut);
-  // Each document by its id, under the first name it is given, which its refusal says.
-  const gated = new Map<string, string>();
-  const name = (id: string, what: string) => {
-    if (!gated.has(id)) gated.set(id, what);
+  // Each document by its id: the first name it is given, which its refusal says, and each
+  // registered entry that states its approval (cardDiffers).
+  const gated = new Map<string, { what: string; stating: WorldGate[] }>();
+  const name = (id: string, what: string, stating: WorldGate | undefined) => {
+    const document = gated.get(id) ?? { what, stating: [] };
+    if (stating !== undefined) document.stating.push(stating);
+    gated.set(id, document);
   };
   for (const spec of [then.spec, now.spec])
-    if (spec !== undefined) name(spec, `the root's spec ${spec}`);
-  for (const { step, unregistered, artifact, basis } of gates) {
+    if (spec !== undefined) name(spec, `the root's spec ${spec}`, undefined);
+  // A registered entry states the approval of its basis's document where it has a basis, and of
+  // its own document otherwise.
+  for (const entry of gates) {
+    const { step, unregistered, artifact, basis } = entry;
     if (!unregistered && artifact !== undefined)
-      name(artifact, `the ${step} step's document ${artifact}`);
+      name(
+        artifact,
+        `the ${step} step's document ${artifact}`,
+        basis === undefined ? entry : undefined
+      );
     if (basis !== undefined)
-      name(basis.artifact, `the ${step} step's basis document ${basis.artifact} on ${basis.issue}`);
+      name(
+        basis.artifact,
+        `the ${step} step's basis document ${basis.artifact} on ${basis.issue}`,
+        unregistered ? undefined : entry
+      );
   }
-  for (const [id, what] of gated) {
+  for (const [id, { what, stating }] of gated) {
     const was = then.approvals.get(id);
     const is = now.approvals.get(id);
     if (was === undefined || is === undefined)
@@ -778,7 +754,7 @@ async function unchangedDocuments(
       throw new CatchUpRefusal(
         `a change of ${what} between the owner's last catch-up and the moment: ${approvalText(was)} at ${last}; ${approvalText(is)} at ${at}`
       );
-    for (const entry of gates) {
+    for (const entry of stating) {
       const differs = cardDiffers(entry, id, is, at);
       if (differs !== undefined) throw new CatchUpRefusal(differs);
     }

@@ -1,7 +1,9 @@
-import { createRequire } from "node:module";
 import type * as TypeScript from "typescript";
+import { z } from "zod";
 import type { ControllerP0Intake, EnvoyTool, UnreadableEnvoy } from "./controller-p0";
 import type { TranscriptCall, TranscriptCallWindow } from "./controller-p0-intake";
+import { javascriptCell, pythonCell } from "./eval-cell";
+import { parsedJson } from "./json-text";
 import { parseInstant } from "./production-dispatch";
 import type { EnvoySentLine } from "./scored-runs-contracts";
 
@@ -30,30 +32,14 @@ function field(value: unknown, key: string): unknown {
 }
 
 function jsonMessage(content: unknown): unknown {
-  if (typeof content !== "string") return undefined;
-  try {
-    return field(JSON.parse(content), "message");
-  } catch {
-    return undefined;
-  }
+  return typeof content === "string" ? field(parsedJson(content), "message") : undefined;
 }
 
-const require = createRequire(import.meta.url);
-
 function javascriptCalls(code: string): EvalCalls {
-  const ts: typeof TypeScript = require("typescript");
-  const source = ts.createSourceFile(
-    "envoy-eval.js",
-    code,
-    ts.ScriptTarget.Latest,
-    false,
-    ts.ScriptKind.JS
-  );
+  const { ts, source, literal } = javascriptCell(code);
   const calls: EvalCall[] = [];
   const devices: string[] = [];
   const references = new Set<EnvoyTool>();
-  const literal = (node: TypeScript.Node | undefined) =>
-    node !== undefined && ts.isStringLiteralLike(node) ? node.text : undefined;
   const propertyName = (node: TypeScript.Node | undefined) =>
     node === undefined
       ? undefined
@@ -172,14 +158,8 @@ function javascriptCalls(code: string): EvalCalls {
   return { calls, devices, references };
 }
 
-// Python supplies its own syntax tree and string escape rules. The cell is read on stdin and only
-// parsed; the isolated interpreter never imports from it, compiles it for execution, or runs it.
+// The script of pythonCalls, which runs after eval-cell.ts's Python helpers.
 const PYTHON_CALLS = `
-import ast, json, sys
-
-def literal(value):
-    return value.value if isinstance(value, ast.Constant) and isinstance(value.value, str) else None
-
 def fields(pairs):
     result = {}
     for key, value in pairs:
@@ -189,9 +169,6 @@ def fields(pairs):
             result[key] = value
     return result
 
-def dictionary(node):
-    return fields((literal(key), value) for key, value in zip(node.keys, node.values)) if isinstance(node, ast.Dict) else {}
-
 def access(node, receiver):
     if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == receiver:
         return node.attr
@@ -199,10 +176,6 @@ def access(node, receiver):
     if receiver == 'tool' and lookup and isinstance(lookup[0], ast.Name) and lookup[0].id == receiver:
         if len(lookup) in (2, 3) and not node.keywords:
             return literal(lookup[1])
-
-def getattr_arguments(node):
-    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'getattr' and len(node.args) >= 2:
-        return node.args
 
 def named_reference(node):
     if isinstance(node, ast.Attribute):
@@ -214,13 +187,6 @@ def named_reference(node):
     lookup = getattr_arguments(node)
     if lookup:
         return literal(lookup[1])
-
-def arguments(call):
-    if not call.args:
-        return fields((arg.arg, arg.value) for arg in call.keywords)
-    if len(call.args) == 1 and not call.keywords:
-        return dictionary(call.args[0])
-    return {}
 
 calls = []
 devices = []
@@ -260,15 +226,22 @@ for node in ast.walk(tree):
 print(json.dumps({'calls': calls, 'devices': devices, 'references': sorted(references)}))
 `;
 
+/** What PYTHON_CALLS prints. */
+const PythonCalls = z.strictObject({
+  calls: z.array(
+    z.strictObject({
+      name: z.enum(["envoy_send", "envoy_publish", "write"]),
+      path: z.string().nullish(),
+      content: z.string().nullish(),
+      message: z.string().nullish(),
+    })
+  ),
+  devices: z.array(z.string()),
+  references: z.array(z.enum(["envoy_send", "envoy_publish"])),
+});
+
 function pythonCalls(code: string): EvalCalls {
-  const result = Bun.spawnSync(["python3", "-I", "-S", "-c", PYTHON_CALLS], {
-    stdin: Buffer.from(code),
-    stdout: "pipe",
-    stderr: "ignore",
-  });
-  if (result.exitCode !== 0)
-    throw new Error("could not parse Python eval for Envoy message evidence");
-  return JSON.parse(result.stdout.toString());
+  return PythonCalls.parse(pythonCell(PYTHON_CALLS, code, "Envoy message evidence"));
 }
 
 /** Read only message arguments. Named references outside the supported call forms fail closed. */
