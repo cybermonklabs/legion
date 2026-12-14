@@ -417,11 +417,11 @@ func architectsWake(t *testing.T, st *Store, at time.Time) func() int64 {
 // The reviewer's read-ahead of dispatch://INFRA-3589 at 9e3e6d92, minor 2. The release's stop
 // suspends the implementer as `released`, and its record of that on the mark fails, so the mark
 // does not record the role (unrecordedStops). A wake of the implementer takes a resume and queues
-// its start. Then an operator suspends the claim. That start now waits for the operator's resume,
+// its start. Then the daemon suspends the claim. That start now waits for the claim's next resume,
 // so the role takes no first turn from it. A kept resume would be warned and recorded stuck, and it
 // would refuse the role's next wake. So the cancel deletes that resume, by the rule it keeps for a
 // role of the mark's set that another path took over (dropTakenOverWakes), whether the project
-// runs or is paused. The wake's start stays, for the operator's resume to run, and the role's next
+// runs or is paused. The wake's start stays, for that resume to run, and the role's next
 // wake is taken. The control is the same trace with the claim still `released`: the cancel keeps
 // the resume and pairs it with release 0 (pairUnrecordedWakesWithNoRelease), and that resume
 // refuses the next wake, since the start brings the role back. No pause holds that kept resume.

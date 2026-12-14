@@ -606,11 +606,11 @@ func (m *Machine) adoptPodLoad() {
 // refuses, or that the try's own context cuts short, leaves the try parked all the same, as every
 // caller of stopPrevious goes on: the refusal is recorded (stopUnconfirmed) and logged at Warn,
 // and launchTries returns no error at the park. The launch has not failed — it waits at the gate
-// to start as asked — and an error would fail the request that raised it: an operator's resume or
-// spawn answered as a failure (internal/api's operationFailure), and the decision logged at Error
-// as an event that failed (internal/daemon's supervisor). stopUnconfirmed is what carries the
-// refusal to whoever must hear that the process may be running still: the owner of a stalled
-// worker.
+// to start as asked — and an error would fail the request that raised it: a fresh session's resume
+// or an operator's spawn answered as a failure (internal/api's operationFailure), and the decision
+// logged at Error as an event that failed (internal/daemon's supervisor). stopUnconfirmed is what
+// carries the refusal to whoever must hear that the process may be running still: the owner of a
+// stalled worker.
 //
 // A parked try is a wake whose turn is the grant rather than a moment of the pacing's (wake.park):
 // it waits on the machine as a paced wake over no process does (waitOnMachine), holding the

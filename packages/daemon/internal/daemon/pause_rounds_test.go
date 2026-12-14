@@ -57,8 +57,8 @@ func TestPodUpdateOpensNoRoundOverAPodAPauseHolds(t *testing.T) {
 
 // Decision 12 of dispatch://INFRA-3759: a round over a pod a project's pause holds waits past its
 // bound and tells nobody, and its bound moves by the time the pod was held. A hold of ten minutes
-// from five minutes into the round keeps the pod at the
-// bound, a minute short of the moved bound the roles still have, and the moved bound replaces it.
+// from five minutes into the round keeps the pod at the bound, a minute short of the moved bound
+// the roles still have, and the moved bound replaces it.
 func TestPodUpdateRoundWaitsOverAPodAPauseHoldsAndItsBoundMovesByTheHeldTime(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))

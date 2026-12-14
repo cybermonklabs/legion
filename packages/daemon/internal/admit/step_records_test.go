@@ -292,7 +292,7 @@ func TestAReadmittedTreeEndsTheOpenMergeStepBeforeItStartsTheMemberAgain(t *test
 
 // putOwnArchitect records the claim of the accepting member's own architect in state, suspended by
 // by, as the claim store holds it: idle while it holds its role, suspended once the outbox has run
-// its tree's close or an operator suspended it.
+// its tree's close or the daemon suspended it.
 func putOwnArchitect(t *testing.T, pool *pgxpool.Pool, state supervise.ClaimState, by supervise.SuspendSource) {
 	t.Helper()
 	project, err := claim.ProjectToken(testProject)

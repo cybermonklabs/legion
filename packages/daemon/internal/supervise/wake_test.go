@@ -1681,11 +1681,11 @@ func TestTheBootsReplayOfADeathTheRuntimeSinceFoundRunningRelaunchesNothing(t *t
 }
 
 // A suspension held over a restored dead claim keeps the boot's replay of the death from
-// relaunching it: the claim reads working, its process unreported since the restart, so an
-// operator's suspension is held for a turn that will not end, and the death's own report ends that
+// relaunching it: the claim reads working, its process unreported since the restart, so the
+// daemon's suspension is held for a turn that will not end, and the death's own report ends that
 // hold as a suspension (died, endHeld). A replay that launched instead — at once, where the pacing
 // does not hold it — would let the process go with the hold (letGo), and the claim would run where
-// the operator suspended it, with no request left to suspend it again.
+// the daemon suspended it.
 //
 // The death's relaunch is refused before the restart, so the claim is stored working over its dead
 // process with the death charged, which is what the replay reads (relaunchRecordedDeath).
@@ -1705,7 +1705,7 @@ func TestTheBootsReplayLeavesARecordedDeathWithAHeldSuspensionToItsReport(t *tes
 		t.Fatal(err)
 	}
 	if !h.claim().SuspensionHeld {
-		t.Fatalf("the operator's suspension of the restored working claim is not held, state %s", h.state())
+		t.Fatalf("the daemon's suspension of the restored working claim is not held, state %s", h.state())
 	}
 
 	h.must(RecordedDeath{Claim: testToken, Generation: h.claim().Generation})

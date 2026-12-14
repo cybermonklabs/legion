@@ -126,12 +126,12 @@
 # part 3's report (409 CHECK_LOOK_NOT_SERVED, a claim that served its run takes no unconfirmed
 # look), testing turn behind the close at its first call (409 CHECK_LOOK_NOT_SERVED, the session
 # works no look), ended look at part 1's report (409 CHECK_LOOK_NOT_SERVED), and task ends with its
-# look at the next look of parts 2, 3 and 4 (the claim keeps the ended look's task and the start
+# look at the next look of parts 2 and 4 (the claim keeps the ended look's task and the start
 # row of the next look waits on `a delivery is already pending`), at part 8's report (409
 # CHECK_NOT_OPEN, the re-entry closed the check), at part 9's close line (the log has no close of
 # the check the next merge's check is written over) and at the move of each half of part 10 (the
 # child's check closed at its re-entry, before the move; the root's stays open after it), and
-# upgrade at the seeded text of parts 1, 2, 3, 5 and 8 and of each half of part 6 (the text the
+# upgrade at the seeded text of parts 1, 2 and 8 and of each half of part 6 (the text the
 # release before left reaches the tester's connection once its claim is ready, since the base's
 # boot gives no look an id and no new task); those two steps run no other part at the base, and
 # parts 4, 7, 9 and 10 of upgrade, which hold the boot to a look id the base's schema has no column

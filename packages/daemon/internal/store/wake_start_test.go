@@ -282,13 +282,13 @@ func TestAStartQueuedIsNoArchitectsStartOfNewsAlone(t *testing.T) {
 }
 
 // The class search of dispatch://INFRA-3589 at 45fc14a3, entry 41. A wake of a role of the mark's
-// set was taken under the mark, and then an operator suspended that role's claim, which cancels
+// set was taken under the mark, and then the daemon suspended that role's claim, which cancels
 // the release (releaseOvertaken). The cancel resumes only the claims still suspended as
 // `released`, so it neither drops nor holds that wake. The release took no pod, so the wake's
 // resume is no pod's return: the cancel deletes it (dropTakenOverWakes). Left behind, it pairs
 // with the release recorded before the wake, and the records count a pod return for that release.
-// The wake's own start stays, for the operator's resume to run.
-func TestACancelDeletesTheResumeOfAWakeWhoseClaimAnOperatorTookOver(t *testing.T) {
+// The wake's own start stays, for the claim's next resume to run.
+func TestACancelDeletesTheResumeOfAWakeWhoseClaimTheDaemonTookOver(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
@@ -308,21 +308,21 @@ func TestACancelDeletesTheResumeOfAWakeWhoseClaimAnOperatorTookOver(t *testing.T
 
 	cancelled, err := st.CancelIssueRelease(ctx, "legion", rootIssue, resumeRow, record.OutOfWorkflow, ReleaseCancelPause{At: time.Now()})
 	if err != nil || !slices.Equal(cancelled.Resumed, []claim.Role{claim.RoleArchitect}) {
-		t.Fatalf("CancelIssueRelease = %+v, %v; want the architect alone resumed: the operator holds the implementer", cancelled, err)
+		t.Fatalf("CancelIssueRelease = %+v, %v; want the architect alone resumed: the daemon's suspension holds the implementer", cancelled, err)
 	}
 	if n := pauseCount(t, st, `select count(*)::int from pod_resumes where issue = $1 and role = 'implementer'`, rootIssue); n != 0 {
 		t.Errorf("the implementer's resumes after the cancel = %d, want none: the release took no pod, so its wake brought none back", n)
 	}
 	want := []string{"implementer||the wake's task|" + pods.WakeChecks + "||", "architect|||||"}
 	if got := startsOfTheRoot(t, st); !slices.Equal(got, want) {
-		t.Errorf("queued starts after the cancel = %q, want %q: the wake's start stays for the operator's resume, and the architect gets the cancel's resume",
+		t.Errorf("queued starts after the cancel = %q, want %q: the wake's start stays for the implementer's next resume, and the architect gets the cancel's resume",
 			got, want)
 	}
 }
 
-// The kept start of TestACancelDeletesTheResumeOfAWakeWhoseClaimAnOperatorTookOver was written for
+// The kept start of TestACancelDeletesTheResumeOfAWakeWhoseClaimTheDaemonTookOver was written for
 // a session a release stopped, and its task says that the release took the pod. The release took
-// none, and the role reads that task when the operator resumes it (R4 of dispatch://INFRA-3589:
+// none, and the role reads that task when it is resumed (R4 of dispatch://INFRA-3589:
 // the woken role's wake text is true). So the cancel rewrites that task in the same transaction,
 // through the workflow's rule (ReleaseCancelPause.TakenOverWakeTask), told the wake kind the start
 // carries, whether the project runs or is paused. Only that task changes: the start keeps its wake

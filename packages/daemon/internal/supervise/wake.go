@@ -979,7 +979,7 @@ func (w WakeWait) turnLate(let wakepace.Let) time.Duration {
 
 // dropWakeFor is an operator's wake never waiting over a claim the gate parked with no process
 // of its own: that park wrote the claim launching (waitOnMachine), so the row the request reaches
-// would decide a claim that is only waiting its turn. An operator's resume is answered "the
+// would decide a claim that is only waiting its turn. A fresh session's resume is answered "the
 // claim is not suspended" and an operator's forget-session "the claim has a live process or
 // launch", neither of which is true of such a claim, and an operator's own task is queued behind
 // a turn that is tens of minutes away in a wave, where the claim the gate found would have

@@ -830,29 +830,17 @@ func TestAWakeDoesNothingOnceTheIssueHasLeftTheWorkflow(t *testing.T) {
 	}
 }
 
-// R8: an operator's suspend of a released claim re-stamps its suspension source, and a wake then
-// finds no released claim to act on.
-func TestAWakeDoesNothingOnceAnOperatorTookTheClaimOver(t *testing.T) {
-	t.Parallel()
-	rig := newWakeRig(t)
-	claimSuspendedBy(t, rig.pool, claim.RoleImplementer, "operator")
-	token := wakeToken(t, claim.RoleImplementer)
-	rig.apply("role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), At: wakeAt, Report: "report-1"})
-	rig.apply("settled", settlement("head1", "build"))
-	if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
-		t.Fatalf("supervise start rows after an operator suspend = %+v, want none", starts)
-	}
-}
-
-// R8: a daemon suspension — a linger, a park, a close or a hand-over — takes a released claim
-// over the same way, and a wake then does nothing either.
+// R8: a daemon suspension of a released claim — a linger, a park, a close or a hand-over —
+// re-stamps its suspension source, and a wake then finds no released claim to act on.
 func TestAWakeDoesNothingOnceTheDaemonTookTheClaimOver(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
 	claimSuspendedBy(t, rig.pool, claim.RoleImplementer, "daemon")
+	token := wakeToken(t, claim.RoleImplementer)
+	rig.apply("role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), At: wakeAt, Report: "report-1"})
 	rig.apply("settled", settlement("head1", "build"))
 	if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
-		t.Fatalf("supervise start rows after a daemon suspend = %+v, want none", starts)
+		t.Fatalf("supervise start rows after the daemon's suspension = %+v, want none", starts)
 	}
 }
 

@@ -29,9 +29,9 @@
 //     report of it (part 1), its bound (part 2), a claim that failed once its prompt failures ran
 //     out (part 4), or a later merge whose check replaces it (part 5) — and the next look's task
 //     takes its place, also behind an acknowledged prompt of the ended look whose turn starts late
-//     (part 6); the check
-//     of an issue that runs again stays open at its look and takes the report of that look from
-//     the session whose turn ran its task, once that turn has ended — a root reopened inside its
+//     (part 6); the check of an issue that runs again stays open at its look and takes the report
+//     of that look from the session whose turn ran its task, once that turn has ended — a root
+//     reopened inside its
 //     tree's linger (part 7) and a child that re-enters (part 8); and the check of an issue that
 //     ran again closes as not run when the run's next merge replaces it (part 9) and when the run
 //     leaves with no merge (part 10, a child and then a root), with no row of its own for the
@@ -2773,9 +2773,9 @@ func (f *lookIDFixture) loggedIndex(from int, want func(loggedRecord) bool) int 
 // or the boot's new start of the look resumes it where the look's end suspended it, and its agent
 // registers on this change's contract (cameUpOnThisContract). The part passes when the boot gives
 // the open look a look id of its own and keeps its number and the check open (lookGivenAnID, parts
-// 1, 2, 4, 6 to 8 and 9);
-// when no text that release left — the tester's pending task, and in part 6 the task of that
-// release's start row of the look — reaches a connection (notOlder, noOlderText); and when the
+// 1, 2, 4, 6 to 8 and 9); when no text that release left — the tester's pending task, and in
+// part 6 the task of that release's start row of the look — reaches a connection (notOlder,
+// noOlderText); and when the
 // task of the open look, giving check_opened_at and the look's id, reaches the connection
 // (upgradedLook) and a report with both is answered 200 (reportUpgraded). Part 6 runs in both
 // orders, the older start row after the boot's row, as the check names it, and before it.
@@ -2797,7 +2797,7 @@ func (f *lookIDFixture) loggedIndex(from int, want func(loggedRecord) bool) int 
 // boot to a stored look id, do not run, and the driver writes and reads no look-id column. Each
 // part that runs fails at seeded-text (each half of part 6 at its own): the text the release before
 // left reaches the connection once the claim is ready, since the base's boot gives no look an id
-// and no new task — in part 3 it leaves the look as it found it.
+// and no new task.
 func (r *lookIDLive) upgrade() {
 	if r.base {
 		r.note("parts 4, 7, 9 and 10 do not run at the base commit: each holds the boot to a stored look id, and the base's schema has no look-id column")
@@ -2911,9 +2911,8 @@ const lookIDMigration = 20261127171352
 // other checks the issue retains. With the columns null, the boot finds an open look of the check
 // with no look id of its own
 // (record.ProductionCheck.CurrentLookID is ""). Last, the tester's pending task holds seed's text,
-// a task of seed's look of the check, in a delivery that holds no look id
-// — a claim that holds none, whose look ended and took its task with it (part 5), is given one —
-// and the tester's claim is registered on that release's contract (lookIDOldContract). The base
+// a task of seed's look of the check, in a delivery that holds no look id, and the tester's claim
+// is registered on that release's contract (lookIDOldContract). The base
 // commit has none of the look-id columns and no such migration, so there only the task and the
 // contract are written.
 func (f *lookIDFixture) seedOlder(seed lookIDSeed) {
@@ -3012,8 +3011,7 @@ func (f *lookIDFixture) olderLookStarts(check record.ProductionCheck, n int, rea
 // next process is the one the task the boot gives it relaunches, which needs no hello, or, for a
 // claim the look's end suspended, the one the boot's new start of the look resumes
 // (cameUpOnThisContract). It answers the moment of the stop, after which a part reads what reached
-// a connection, and how many
-// launches of the tester the run had made by then.
+// a connection, and how many launches of the tester the run had made by then.
 func (r *lookIDLive) bootOver(f *lookIDFixture, tester *lookIDAgent, seed lookIDSeed, more func()) (time.Time, int) {
 	r.t.Helper()
 	f.awaitStartsRan("every start row of the checked issue to run before the daemon's stop")
@@ -3084,8 +3082,7 @@ func (r *lookIDLive) lookGivenAnID(f *lookIDFixture, n int, opened time.Time, st
 // boot gives it relaunches its session (supervise's raiseStaleTaskRelaunchUnheard), or, for a
 // claim the look's end suspended, the boot's new start of the look resumes it (what names which),
 // and its agent registers on the running daemon's contract (register) and reports ready (resume).
-// It answers
-// that agent.
+// It answers that agent.
 func (r *lookIDLive) cameUpOnThisContract(f *lookIDFixture, launched int, what string) *lookIDAgent {
 	r.t.Helper()
 	a := f.resume(claim.RoleTester, "ses_tester", launched, what)

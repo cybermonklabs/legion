@@ -390,9 +390,9 @@ func ReleasedWakeTask(kind, detail, task string) string {
 // and task is the task the start carries. That start brings the role back: it finishes without
 // acting under a close or a linger, it runs once an operator's task or retry has started the
 // claim, and it resumes a claim that is still `released` in the pod that stayed. WakeTask wrote
-// its task for a session an
-// idle release stopped (StoppedByRelease), and it says that the pod was released. The cancel made
-// that false: the release did not finish, and the pod never went away. So the answer is the same
+// its task for a session an idle release stopped (StoppedByRelease), and it says that the pod was
+// released. The cancel made that false: the release did not finish, and the pod never went away.
+// So the answer is the same
 // wake and detail in the words of a release that did not finish (stoppedByCancelledRelease). The
 // wake's own sentences stay, a message wake's among them, because the role reads this start's task
 // when it comes back. The review round's sentences that the queue appended stay too. A task that

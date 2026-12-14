@@ -181,11 +181,12 @@ func (m *Machine) replaceEndedSession(ctx context.Context) (applied bool) {
 // its bound, the keeper's spawn, retry or resume by rule, and the boot relaunch of an unfinished
 // launch among them. It is not asked where replaceEndedSession applied, forgotten or refused, so
 // one launch asks mayForget once. A launch an operator's own request raises keeps its session,
-// because the operator asked for that session: an operator's resume (RequestResume), and a task an
-// operator delivers to a suspended controller (deliverResuming). Those are the controller's two
-// exempt launches that keep a session (exemptWake; an operator's retry never reaches the
-// controller, askedRetry; the operator's spawn route names an issue; and the
-// keeper's start message, the daemon's own task of no row, resumes nothing:
+// because the operator asked for that session: a fresh session's resume (RequestResume, after the
+// fresh session's forget), and a task an operator delivers to a suspended controller
+// (deliverResuming). Those are the controller's two exempt launches that keep a session
+// (exemptWake; an operator's retry never reaches the controller, askedRetry; the operator's spawn
+// route names an issue; and the keeper's start message, the daemon's own task of no row, resumes
+// nothing:
 // RequestDeliver.ResumesNothing), and the wake gate lets every launch of the controller through by
 // identity, so for the controller exempt is read for this rule alone. The
 // fresh agent is told in its first prompt which session it replaces and why (abandonedTask), and

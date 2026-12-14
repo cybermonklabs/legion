@@ -26,11 +26,11 @@ import (
 // dispatch://INFRA-4508), which is how each keeper row here reaches the hold. While the Envoy
 // listener names the recorded session, which another claim's live process runs under, as the
 // claim's role holder, the retry waits until that process stops, which in the case the refusal
-// exists for is an operator's suspend of that claim: the controller keeper writes it once per
-// episode at Warn, naming the claim to suspend and the bound, and each later retry's Warn carries
+// exists for is an operator's stop of that claim: the controller keeper writes it once per
+// episode at Warn, naming the claim to stop and the bound, and each later retry's Warn carries
 // the reason; a start row answers it as a wait (wait.ErrWaiting, the one wait contract), which
 // settle raises to Warn from waitWarnAttempts. A lookup the listener refuses the same way every
-// time, a wrong bearer's 401 among them, is a fault no suspend fixes: the keeper writes it once per
+// time, a wrong bearer's 401 among them, is a fault no stop fixes: the keeper writes it once per
 // episode at Error with the listener's status, and a start row answers it as a failure. Neither
 // returns anything the keeper's loop logs at Error at each retry.
 //

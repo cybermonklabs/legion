@@ -381,9 +381,9 @@ func TestASuspensionThatEndsAProcessStopsItsSessionOnce(t *testing.T) {
 				}
 				// The release's own stop is the row before; this row is the suspension after it.
 				*stopped = nil
-				h.must(RequestSuspend{Claim: h.token, Reason: "the operator suspends it", By: SuspendedByDaemon})
+				h.must(RequestSuspend{Claim: h.token, Reason: "the daemon suspends it", By: SuspendedByDaemon})
 				if by := h.claim().SuspendedBy; by != SuspendedByDaemon {
-					t.Fatalf("the claim is suspended by %q, want the operator's suspension to have taken it over", by)
+					t.Fatalf("the claim is suspended by %q, want the daemon's suspension to have taken it over", by)
 				}
 			},
 		},

@@ -161,11 +161,11 @@ func parkChild(t *testing.T, rig *idleRig) {
 	rig.issue = parked
 }
 
-// resumeAsOperator is an operator's resume of the rig's stopped planner: the event the operator's
-// resume route posts (the api's resumeEvent) and the controller's fresh session posts after its
-// own suspension (the api's freshSession), then the launch's registration on the daemon's plugin
-// contract and its ready. Neither route reads the standing of the claim's issue, so the planner of
-// a child the workflow has taken out comes back, idle, in a pod built again for it.
+// resumeAsOperator is the resume of the rig's stopped planner that the operator's or the
+// controller's fresh session posts after its own suspension (the api's freshSession), then the
+// launch's registration on the daemon's plugin contract and its ready. The fresh session reads no
+// standing of the claim's issue, so the planner of a child the workflow has taken out comes back,
+// idle, in a pod built again for it.
 func resumeAsOperator(t *testing.T, rig *idleRig) {
 	t.Helper()
 	ctx := context.Background()
@@ -905,27 +905,27 @@ func TestALeftPodCloseStopHoldsOnATurnThatStartedAfterItsCheck(t *testing.T) {
 			t.Fatalf("rows after the drain = %v, want the close's stop and its Sandbox suspension finished without acting", rows)
 		}
 
-		// An operator suspends the planner later (the api's suspendEvent), so no claim of the issue
-		// may run any more. Nothing of the held close may delete the pod and its disk now: no read
-		// has been made since the turn, and the next pass decides the close again.
-		if err := rig.machine.Handle(ctx, supervise.RequestSuspend{Claim: rig.token, Reason: "the operator suspended it",
+		// The daemon suspends the planner later, so no claim of the issue runs any more. Nothing
+		// of the held close may delete the pod and its disk now: no read has been made since the
+		// turn, and the next pass decides the close again.
+		if err := rig.machine.Handle(ctx, supervise.RequestSuspend{Claim: rig.token, Reason: "the daemon suspended it",
 			By: supervise.SuspendedByDaemon}); err != nil {
-			t.Fatalf("the operator's suspension of %s: %v", rig.token, err)
+			t.Fatalf("the daemon's suspension of %s: %v", rig.token, err)
 		}
 		rig.machine.Wait()
 		if got := rig.machine.Claim(); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByDaemon {
-			t.Fatalf("the planner after the operator's suspension = %s by %s, want it suspended by the operator", got.State, got.SuspendedBy)
+			t.Fatalf("the planner after the daemon's suspension = %s by %s, want it suspended by the daemon", got.State, got.SuspendedBy)
 		}
 		rig.drain(t)
 		if asked := rig.rt.teardownsAsked(); !slices.Equal(asked, []string{"SuspendIssue", "SuspendIssue"}) {
-			t.Fatalf("teardowns asked after the operator's suspension = %v, want the park's and the close's one ask, and no other", asked)
+			t.Fatalf("teardowns asked after the daemon's suspension = %v, want the park's and the close's one ask, and no other", asked)
 		}
 		if _, suspended := rig.rt.reads(); suspended != 1 {
-			t.Fatalf("Sandbox teardowns the store authorized after the operator's suspension = %d, want the park's one: the held close deleted the pod with no read",
+			t.Fatalf("Sandbox teardowns the store authorized after the daemon's suspension = %d, want the park's one: the held close deleted the pod with no read",
 				suspended)
 		}
 		if refused := rig.rt.refusals(); refused != 1 {
-			t.Fatalf("Sandbox teardowns the store refused after the operator's suspension = %d, want the close's one and no other ask", refused)
+			t.Fatalf("Sandbox teardowns the store refused after the daemon's suspension = %d, want the close's one and no other ask", refused)
 		}
 	})
 

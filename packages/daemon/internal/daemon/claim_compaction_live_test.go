@@ -1332,8 +1332,7 @@ func (r *claimCompactionLive) refusedThroughBothDoors(what string, doors doorPai
 
 // refusedThroughEachDoor drives one operation at one claim through both of its doors where the
 // two refusals differ by design: the same status and code through each, each door's own phrases,
-// and none of the controller's naming notToController, which is a door the operator's suspension
-// refuses the controller (api's holdSentences).
+// and none of the controller's naming notToController, a command the controller cannot run.
 func (r *claimCompactionLive) refusedThroughEachDoor(what string, doors doorPair, token claim.Token,
 	issue string, role claim.Role, status int, code string, operatorPhrases, controllerPhrases []string, notToController string) {
 	r.t.Helper()
@@ -1342,7 +1341,7 @@ func (r *claimCompactionLive) refusedThroughEachDoor(what string, doors doorPair
 	controllerStatus, controllerBody := doors.controller(r, issue, role)
 	controller := r.heldRefusal(doors.operation+" at "+what+", through the controller's door", controllerStatus, controllerBody, status, code, controllerPhrases...)
 	if strings.Contains(controller, notToController) {
-		r.t.Fatalf("%s at %s: the controller's door names %q, a door the operator's suspension refuses it: %q",
+		r.t.Fatalf("%s at %s: the controller's door names %q, a command the controller cannot run: %q",
 			doors.operation, what, notToController, controller)
 	}
 	r.note("%s at %s is refused %d %s through each door: the operator's %q, the controller's %q", doors.operation, what, status, code, operator, controller)

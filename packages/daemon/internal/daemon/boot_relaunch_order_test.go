@@ -267,7 +267,7 @@ func TestABootPlacesNoRelaunchForARecordedDeathWithAHeldSuspension(t *testing.T)
 		t.Fatal(err)
 	}
 	if !m.View().Claim.SuspensionHeld {
-		t.Fatalf("the operator's suspension of the restored working claim is not held, state %s", m.View().Claim.State)
+		t.Fatalf("the daemon's suspension of the restored working claim is not held, state %s", m.View().Claim.State)
 	}
 
 	if refused := r.s.launchUnfinished(context.Background(), waitingLaunches(unfinishedOf(r.claims[:n])), dead); len(refused) != 0 {

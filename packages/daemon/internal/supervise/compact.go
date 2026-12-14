@@ -496,8 +496,8 @@ func compactStart(m *Machine, ctx context.Context, _ Event) error {
 
 // compactEnded gives the claim back once Oh My Pi has answered, or once the wait for it ran out.
 // It is turnEnded's shape, for the same reason: the claim was working, nothing of it is working
-// now, and what was held for that is owed now — the suspension an operator asked for while the
-// compaction ran, and the task the claim owes, which goes again whether the compaction ran or was
+// now, and what was held for that is owed now — a suspension asked for while the compaction ran,
+// and the task the claim owes, which goes again whether the compaction ran or was
 // refused (dispatch://INFRA-956 R3). A claim that owes none is sent nothing.
 //
 // A compaction that ran puts the claim's run of provider-error turns back to zero, so the notice
