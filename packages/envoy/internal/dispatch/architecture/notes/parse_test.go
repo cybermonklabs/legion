@@ -60,8 +60,8 @@ func TestParseFrontMatterDelimiters(t *testing.T) {
 func TestParseFrontMatterBehindAByteOrderMark(t *testing.T) {
 	t.Parallel()
 	model, err := Parse(map[string][]byte{
-		"api.md":    []byte("\ufeff---\ntitle: HTTP API\nparent: server\n---\nThe API surface.\n"),
-		"crlf.md":   []byte("\ufeff---\r\ntitle: Windows\r\n---\r\nbody\r\n"),
+		"api.md":    []byte("\ufeff---\ntitle: HTTP API\nparent: server\ndepends_on: {server: runtime, crlf: build}\n---\nThe API surface.\n"),
+		"crlf.md":   []byte("\ufeff---\r\ntitle: Windows\r\ndepends_on: {server: build}\r\n---\r\nbody\r\n"),
 		"server.md": []byte("\ufeffThe server.\n"),
 		"twice.md":  []byte("\ufeff\ufeff---\ntitle: Twice\n---\nbody\n"),
 	})
@@ -69,8 +69,8 @@ func TestParseFrontMatterBehindAByteOrderMark(t *testing.T) {
 		t.Fatalf("parse: %v", err)
 	}
 	want := []Component{
-		{ID: "api", Title: "HTTP API", Prose: "The API surface.\n", Parent: "server"},
-		{ID: "crlf", Title: "Windows", Prose: "body\r\n"},
+		{ID: "api", Title: "HTTP API", Prose: "The API surface.\n", Parent: "server", DependsOn: []Dependency{{ID: "crlf", Kind: Build}, {ID: "server", Kind: Runtime}}},
+		{ID: "crlf", Title: "Windows", Prose: "body\r\n", DependsOn: []Dependency{{ID: "server", Kind: Build}}},
 		{ID: "server", Title: "server", Prose: "\ufeffThe server.\n"},
 		{ID: "twice", Title: "twice", Prose: "\ufeff\ufeff---\ntitle: Twice\n---\nbody\n"},
 	}

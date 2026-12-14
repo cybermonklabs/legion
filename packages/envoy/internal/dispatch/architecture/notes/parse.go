@@ -25,9 +25,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// DependencyKind is the kind of a depends_on edge: Build where the component's code imports the
-// target's, else Runtime, where the component reaches the target only as it runs (an event
-// subject, an HTTP route, a wire contract, a deploy). An edge of both is Build.
+// DependencyKind is a depends_on edge's kind: Build where the component's code imports or may import
+// the target's, Runtime where it reaches the target only as it runs (an event subject, an HTTP route,
+// a wire contract, a deploy). An edge of both is Build.
 type DependencyKind string
 
 const (
@@ -305,15 +305,16 @@ func containmentCycles(ids []string, components map[string]Component, firstFile 
 // the first line after the opener that is exactly `---` (CR-trimmed) — a
 // `---foo` line or a horizontal rule inside the body is not one. Front-matter
 // keys are checked against the known set, so a typo (`depends-on`,
-// `parents`) is a named problem rather than a silently dropped edge. A byte order mark the file
-// starts with is passed over before the opener is looked for, as a reader of markdown drops it
-// before the first line, so a file that starts with one reads its front matter as the file without
-// it would; a file with no front matter is all body, its mark included, and a second mark is the
-// first line's text, so the line behind two opens no front matter. A depends_on flow mapping that
-// is not on one line with its key, one that starts or closes on a later line, is the one problem
-// dependsOnForm and no edge: the block up to the end of the key's line holds depends_on as a flow
-// mapping only when the whole mapping is on that line, since a flow mapping that does not close
-// there is not YAML.
+// `parents`) is a named problem rather than a silently dropped edge. A byte
+// order mark the file starts with is passed over before the opener is looked
+// for, as a reader of markdown drops it before the first line, so a file that
+// starts with one reads its front matter as the file without it would; a file
+// with no front matter is all body, its mark included, and a second mark is
+// the first line's text, so the line behind two opens no front matter.
+//
+// A depends_on flow mapping must start and close on the key's line. Otherwise
+// it produces dependsOnForm and no edges: the block through the key's line
+// holds depends_on as a flow mapping only when the whole mapping is there.
 func splitFrontMatter(content []byte) (frontMatter, string, error) {
 	markdown := string(content)
 	var matter frontMatter

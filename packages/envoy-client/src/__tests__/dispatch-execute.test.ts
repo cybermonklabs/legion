@@ -19068,8 +19068,8 @@ describe("executeDispatchTool", () => {
       expect(inboundWords(kinds)).toBe(words);
     });
 
-    // A depends_on edge between components carries its kind (`dependency_kind`): build where the
-    // component's code imports the target's, runtime where it reaches the target only as it runs.
+    // A depends_on edge between components carries its kind (`dependency_kind`), build or runtime,
+    // each as the architecture notes' parser defines it (`notes.DependencyKind`).
     // Each end prints it after the relation's name, and an edge with none (a row Dispatch stored
     // before the kinds) prints as it always did. The answers are Dispatch's references read of a
     // component in neutral values; each one's key set is main's answer to the same read, the shape

@@ -16,6 +16,7 @@
 - **The architecture records.**
   A change to a component's responsibilities or dependencies updates its package's `ARCHITECTURE.md` in the same pull request.
   A change to its code layout or dependencies also updates the front matter (`paths`, `parent`, `depends_on`) of its `.dispatch/architecture/<id>.md` note.
+  The root `ARCHITECTURE.md`, "Component notes", says how to write `depends_on`.
   A missing update is a finding.
 
 - **A change to the daemon API** adds one contract entry and edits no contract number.

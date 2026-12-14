@@ -183,9 +183,11 @@ empty_public_schema "$database_url" || fail "could not empty the database's publ
 pass
 
 begin nats
-# Read natsd's claimed loopback address and kernel-selected port from its listening line.
-start_process nats "$work/bin/natsd" -p -1 -store_dir "$work/nats-store"
-await_start nats "$nats_pid" 60 "natsd to be ready" grep -q 'Server is ready' "$work/logs/nats.log"
+# Dispatch creates no notification stream. Wait for natsd to provision it before Dispatch starts,
+# then read natsd's claimed loopback address and kernel-selected port from its listening line.
+start_process nats "$work/bin/natsd" -envoy-stream -p -1 -store_dir "$work/nats-store"
+await_start nats "$nats_pid" 60 "natsd to provision ENVOY_NOTIFICATIONS" \
+  grep -qF 'natsd: provisioned ENVOY_NOTIFICATIONS' "$work/logs/nats.log"
 nats_address=$(report_address "$work/logs/nats.log" 'Listening for client connections on ') ||
   fail "natsd logged no client address; see $work/logs/nats.log"
 nats_url=nats://$nats_address
