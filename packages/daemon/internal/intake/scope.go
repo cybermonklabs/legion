@@ -119,9 +119,14 @@ func typeScope(fact Fact) treelock.Scope {
 			// A push to another project's issue branch writes nothing (workflow's ownPullRequests),
 			// so it takes no tree of that project. A push to an issue's branch writes each pull
 			// request recorded on it (workflow's pushedTo), which can be another issue's, of another
-			// tree: it holds their trees too, read before the take (OptionalHeads).
+			// tree: it holds their trees too, read before the take (OptionalHeads). It is also the
+			// base push of its branch, since a task's pull request is based on the branch of the
+			// task it needs (workflow's push fact): the scope allows that read of the open pull
+			// requests on the branch, and a write it leads to on one of another tree trips the
+			// write fence, so the push runs again exclusive.
 			scope := treelock.ForOwnIssueIfRecorded(issue)
 			scope.OptionalHeads = []treelock.HeadRef{{Repo: f.Repo, Branch: f.Branch}}
+			scope.Base = &treelock.BaseRef{Repo: f.Repo, Branch: f.Branch}
 			return scope
 		}
 		return treelock.ForPullRequestHeadIfRecorded(f.Repo, f.Branch, f.BaseRepository())
@@ -209,6 +214,11 @@ func typeScope(fact Fact) treelock.Scope {
 		// An ask's events write only its root's mirror row, and nothing where the record holds no
 		// root (workflow's recordedRoot): no tree there.
 		return treelock.ForIssueIfRecorded(f.Key)
+	case WaitDeclared:
+		// A declaration is its claim's, on that claim's own stored run: it writes that run's wait, in
+		// the claim's tree, which is the tree of the run's issue. Its claim names the tree also where
+		// a run carries no issue the record holds.
+		return treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{f.Run.Issue()}, Claims: []string{string(f.Claim)}}
 	case DispatchIssue:
 		var scope treelock.Scope
 		if !f.HandedOver {

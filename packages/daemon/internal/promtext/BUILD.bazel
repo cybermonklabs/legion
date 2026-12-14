@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "promtext",
+    srcs = ["promtext.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/promtext",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "promtext_test",
+    srcs = ["promtext_test.go"],
+    embed = [":promtext"],
+)

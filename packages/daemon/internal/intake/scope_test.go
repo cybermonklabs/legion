@@ -57,6 +57,7 @@ func wantScopes() map[string][]scopeCase {
 	claims := treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{scopeIssue}, ClaimsOfIssues: []string{scopeIssue}, IssueKeys: []string{scopeIssue}}
 	issueBranchPush := treelock.ForOwnIssueIfRecorded(scopeIssue)
 	issueBranchPush.OptionalHeads = []treelock.HeadRef{{Repo: scopeRepo, Branch: "legion/" + scopeIssue}}
+	issueBranchPush.Base = &treelock.BaseRef{Repo: scopeRepo, Branch: "legion/" + scopeIssue}
 	one := func(fact Fact, want treelock.Scope) []scopeCase { return []scopeCase{{fact: fact, want: want}} }
 	return map[string][]scopeCase{
 		// The ten pull request events, each by its repository and number.
@@ -216,9 +217,9 @@ func wantScopes() map[string][]scopeCase {
 		"TaskJoined": one(TaskJoined{Issue: scopeIssue}, issue),
 		"WaitNews":   one(WaitNews{Issue: scopeIssue}, issue),
 		"WaitDue":    one(WaitDue{Issue: scopeIssue}, issue),
-		// A declaration names its issue by its run, which only a read of the store builds
-		// (record.StepRef): the zero run names issue "", whose tree is the one it takes.
-		"WaitDeclared": one(WaitDeclared{}, treelock.ForIssues("")),
+		// A declaration takes its run's issue's tree where the record holds it, and its claim's tree;
+		// the zero run names issue "", so the row names the claim.
+		"WaitDeclared": one(WaitDeclared{Claim: "claim-1"}, treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{""}, Claims: []string{"claim-1"}}),
 		// The facts that span trees, run an admission pass or are the daemon's own: exclusive.
 		"ChildAdoption":            one(ChildAdoption{}, exclusive),
 		"DispatchConsumerPosition": one(DispatchConsumerPosition{}, exclusive),
