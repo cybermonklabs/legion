@@ -168,7 +168,7 @@ func (w *workflowRuntime) catchUpStatesPage(ctx context.Context, key string, pro
 	if err != nil {
 		return false, fmt.Errorf("read the events of %s after %d: %w", key, progress.after, err)
 	}
-	start := progress.cursor()
+	written := progress.cursor()
 	for _, event := range page.Events {
 		var header struct {
 			Seq  int64  `json:"seq"`
@@ -178,14 +178,18 @@ func (w *workflowRuntime) catchUpStatesPage(ctx context.Context, key string, pro
 			return false, fmt.Errorf("read the events of %s: %w", key, err)
 		}
 		if header.Type == "check.state_changed" {
-			if err := w.catchUpStateEvent(ctx, key, header.Seq, event, progress); err != nil {
+			cursor, err := w.catchUpStateEvent(ctx, key, header.Seq, event, progress)
+			if err != nil {
 				return false, err
+			}
+			if cursor > written {
+				written = cursor
 			}
 		}
 		progress.after = header.Seq
 	}
 	end := checkStatesProgress{after: page.Last, failed: progress.failed}
-	if cursor := end.cursor(); cursor > start {
+	if cursor := end.cursor(); cursor > written {
 		if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
 			return w.records.SetCheckStatesSeq(ctx, tx, key, cursor)
 		}); err != nil {
@@ -198,12 +202,13 @@ func (w *workflowRuntime) catchUpStatesPage(ctx context.Context, key string, pro
 
 // catchUpStateEvent applies the check.state_changed event at seq of key's log as catchUpStatesPage
 // says, raising key's cursor in the event's own transaction no higher than progress lets it. It
-// returns only the attempt's own end (ctx); a failed application lowers progress.failed to seq.
-func (w *workflowRuntime) catchUpStateEvent(ctx context.Context, key string, seq int64, event json.RawMessage, progress *checkStatesProgress) error {
+// answers the cursor that transaction left, 0 where the event was passed over or its fact failed,
+// and returns only the attempt's own end (ctx); a failed application lowers progress.failed to seq.
+func (w *workflowRuntime) catchUpStateEvent(ctx context.Context, key string, seq int64, event json.RawMessage, progress *checkStatesProgress) (int64, error) {
 	fact, unread, err := intake.DecodeDispatchEvent(w.dispatchProject, key, event)
 	if err != nil {
 		w.log.Warn("boot catch-up passed over a state event it could not read", "issue", key, "seq", seq, "error", err)
-		return nil
+		return 0, nil
 	}
 	if len(unread) > 0 {
 		w.log.Warn("boot catch-up read a state event with fields it took as unknown", "issue", key, "seq", seq, "unread", unread)
@@ -211,14 +216,15 @@ func (w *workflowRuntime) catchUpStateEvent(ctx context.Context, key string, seq
 	raised := checkStatesProgress{after: seq, failed: progress.failed}
 	if err := w.applyCheckStateCatchUp(ctx, key, seq, raised.cursor(), fact); err != nil {
 		if ctx.Err() != nil {
-			return err
+			return 0, err
 		}
 		w.log.Error("boot catch-up failed to apply a state event, and reads it again at the next boot", "issue", key, "seq", seq, "error", err)
 		if progress.failed == 0 || seq < progress.failed {
 			progress.failed = seq
 		}
+		return 0, nil
 	}
-	return nil
+	return raised.cursor(), nil
 }
 
 // applyCheckStateCatchUp applies fact, the state event at seq of issue's log, under a processed id
