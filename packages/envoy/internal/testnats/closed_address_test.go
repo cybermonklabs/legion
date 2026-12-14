@@ -19,10 +19,10 @@ import (
 // (testwait.RunChild and the rows that run a child of their own). A child forked while the address
 // listens holds a copy of the listener until its exec closes it. So a close that leaves such a child
 // holding the copy leaves the address listening, and a dial made just after the close is answered:
-// it connects, or is reset when the child's exec drops the listener. TestAClosedGateKeepsItsPort and
-// TestTerminateEndsTheServerAndGivesUpItsPort fail that way when a sibling test starts a child
-// between their close and their dial. Each closer has a control row with no child started, where
-// every dial is refused.
+// it connects, or is reset when the child's exec drops the listener. A test that dials a closed
+// gate, and TestTerminateEndsTheServerAndGivesUpItsPort, fail that way when a sibling test starts a
+// child between their close and their dial. Each closer has a control row with no child started,
+// where every dial is refused.
 func TestAClosedAddressRefusesEveryDialWhileTheProcessStartsChildren(t *testing.T) {
 	t.Parallel()
 	for _, closer := range []struct {
