@@ -5686,10 +5686,11 @@ func MergedInMerging(pr *PullRequest, at phase.Phase) bool {
 // a merge forward of the pull request of the claim's task holds the role, the one the claim's run
 // names, an ended run's too (PullRequestOfRunIn), and for a claim that runs none, the pull request
 // of the issue's task that merges (MergeForwardHolds, whose worker at step is the role of the open
-// run of the pull request's task there); and whether the pull request of the task that merges is
-// merged while the issue stands in merging (MergedInMerging): the merge of an issue is the work of
-// the task that merges, and a merged pull request of another of its tasks finishes no merging,
-// nor does a pull request of that task's branch the merger's run does not name. Those are the
+// run of the pull request's task there); and whether the claim's pull request is merged while the
+// issue stands in merging (MergedInMerging): for a claim that runs a step, the pull request its
+// run names, so the merged pull request of another task, one that merges by itself among them,
+// finishes no merging of it, nor does a pull request of its task's branch its run does not name;
+// for a claim that runs none, the pull request of the issue's task that merges. Those are the
 // facts the idle release's reminder hold reads beside each claim (workflow's IdleRelease, through
 // PhaseOwed), and the ones a backstop's writer reads of the one claim it would arm a backstop for
 // (internal/daemon's getsBackstop). It reads them through tx, the caller's own transaction: the
@@ -5734,7 +5735,6 @@ func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, issue Issue, 
 	if err != nil {
 		return err
 	}
-	merged := MergedInMerging(merge, at)
 	var waitIssue *Issue
 	waitIssueRead := false
 	for i := range claims {
@@ -5790,7 +5790,7 @@ func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, issue Issue, 
 			pr = PullRequestOfRunIn(prs, run.PullRequest)
 		}
 		claims[i].MergeForwardHeld = MergeForwardHolds(pr, issue, entries, heldAt, claims[i].Role)
-		claims[i].MergedInMerging = merged
+		claims[i].MergedInMerging = MergedInMerging(pr, at)
 	}
 	return nil
 }
