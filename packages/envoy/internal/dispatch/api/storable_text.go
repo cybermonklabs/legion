@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -76,15 +77,32 @@ func unstorableForm(values map[string][]string) *apiError {
 // patternWildcard is a ServeMux pattern's {name} or {name...}.
 var patternWildcard = regexp.MustCompile(`\{([^}.$]+)(?:\.\.\.)?\}`)
 
+// wildcardsByPattern holds wildcardNames's answer for each pattern it has read. Every server of a
+// process mounts the same patterns, and patternWildcard's match allocates its backtracking state
+// on every call, so a match for each route of each server would be nearly half of what building a
+// server allocates.
+var wildcardsByPattern sync.Map
+
+// wildcardNames names the path parameters of a ServeMux pattern, in order: patternWildcard's
+// names. Every caller of one pattern shares the slice it answers, so no caller writes to it.
+func wildcardNames(pattern string) []string {
+	if wildcards, read := wildcardsByPattern.Load(pattern); read {
+		return wildcards.([]string)
+	}
+	var wildcards []string
+	for _, match := range patternWildcard.FindAllStringSubmatch(pattern, -1) {
+		wildcards = append(wildcards, match[1])
+	}
+	stored, _ := wildcardsByPattern.LoadOrStore(pattern, wildcards)
+	return stored.([]string)
+}
+
 // refuseUnstorableParameters serves handler only when none of the request's path or query
 // parameters holds text unstorableText refuses: a parameter reaches a query as text, where
 // PostgreSQL refuses it on a read as on a write. pattern is the route's ServeMux pattern, whose
 // wildcards name the path parameters.
 func (s *server) refuseUnstorableParameters(pattern string, handler http.HandlerFunc) http.HandlerFunc {
-	var wildcards []string
-	for _, match := range patternWildcard.FindAllStringSubmatch(pattern, -1) {
-		wildcards = append(wildcards, match[1])
-	}
+	wildcards := wildcardNames(pattern)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if refusal := unstorableParameter(r, wildcards); refusal != nil {
 			s.writeHandlerError(w, r, refusal)

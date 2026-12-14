@@ -138,7 +138,6 @@ import { SHELL_COMMAND_LATE_REPLY } from "../src/typed-shell";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
   ANY_CLIENT_INSTANCE,
-  ASKGATE_OFF,
   configDirectory,
   contextTimers,
   createPi,
@@ -3073,10 +3072,7 @@ describe("envoy OMP extension", () => {
           if (environment !== undefined) process.env.ENVOY_ASK_NUDGE = environment;
           writeFileSync(
             join(configDirectory, "envoy.json"),
-            JSON.stringify({
-              ...ASKGATE_OFF,
-              ...(enabled === undefined ? {} : { askNudge: { enabled } }),
-            })
+            JSON.stringify(enabled === undefined ? {} : { askNudge: { enabled } })
           );
           const query = `ask-nudge-switch-off-${name.replaceAll(" ", "-")}-${input.replaceAll(" ", "-")}`;
           if (input === "human Dispatch card") {
@@ -3121,7 +3117,7 @@ describe("envoy OMP extension", () => {
           if (enabled !== undefined) {
             writeFileSync(
               join(configDirectory, "envoy.json"),
-              JSON.stringify({ ...ASKGATE_OFF, askNudge: { enabled } })
+              JSON.stringify({ askNudge: { enabled } })
             );
           }
           const query = `ask-nudge-switch-on-${name.replaceAll(" ", "-")}-${input.replaceAll(" ", "-")}`;
@@ -3156,7 +3152,7 @@ describe("envoy OMP extension", () => {
           if (enabled === false) {
             writeFileSync(
               join(configDirectory, "envoy.json"),
-              JSON.stringify({ ...ASKGATE_OFF, askNudge: { enabled } })
+              JSON.stringify({ askNudge: { enabled } })
             );
           }
           const { default: envoyExtension }: EnvoyModule = await import(
@@ -3200,7 +3196,7 @@ describe("envoy OMP extension", () => {
         );
         const session = await bootAskNudge(envoyExtension, "ses_switch_startup", () => ({}));
         process.env.ENVOY_ASK_NUDGE = environment === "on" ? "off" : "on";
-        writeFileSync(file, JSON.stringify({ ...ASKGATE_OFF, askNudge: { enabled: false } }));
+        writeFileSync(file, JSON.stringify({ askNudge: { enabled: false } }));
         await session.userTurn();
         await session.stop();
         expect(session.queries).toHaveLength(environment === "on" ? 2 : 0);
@@ -3212,7 +3208,7 @@ describe("envoy OMP extension", () => {
       test(`ask-nudge switch reports an invalid session setting with environment ${environment ?? "unset"}`, async () => {
         if (environment !== undefined) process.env.ENVOY_ASK_NUDGE = environment;
         const file = join(configDirectory, "envoy.json");
-        writeFileSync(file, JSON.stringify({ ...ASKGATE_OFF, askNudge: { enabled: "no" } }));
+        writeFileSync(file, JSON.stringify({ askNudge: { enabled: "no" } }));
         const { default: envoyExtension }: EnvoyModule = await import(
           `./envoy.ts?ask-nudge-switch-invalid-${environment ?? "unset"}`
         );
@@ -3249,7 +3245,7 @@ describe("envoy OMP extension", () => {
     ] as const) {
       test(`an invalid ${name} warns once and leaves the check enabled`, async () => {
         const file = join(configDirectory, "envoy.json");
-        writeFileSync(file, JSON.stringify({ ...ASKGATE_OFF, askNudge: section }));
+        writeFileSync(file, JSON.stringify({ askNudge: section }));
         const { default: envoyExtension }: EnvoyModule = await import(
           `./envoy.ts?ask-nudge-invalid-${name}`
         );
@@ -3297,7 +3293,7 @@ describe("envoy OMP extension", () => {
           // A broken whole file also disables Dispatch. Repair its live configuration so the
           // check can read asks, without re-reading the switch captured at plugin startup.
           if (unreadable) rmSync(file, { recursive: true });
-          writeFileSync(file, JSON.stringify({ ...ASKGATE_OFF, askNudge: { enabled: false } }));
+          writeFileSync(file, JSON.stringify({ askNudge: { enabled: false } }));
           await session.userTurn();
           await session.stop();
           if (environment === "off") {
@@ -8332,7 +8328,6 @@ describe("envoy OMP extension", () => {
     writeFileSync(
       process.env.ENVOY_CONFIG_FILE ?? "",
       JSON.stringify({
-        ...ASKGATE_OFF,
         dispatch: {
           enabled: true,
           serverUrl: "https://dispatch.example",
@@ -8520,7 +8515,6 @@ describe("envoy OMP extension", () => {
       writeFileSync(
         process.env.ENVOY_CONFIG_FILE ?? "",
         JSON.stringify({
-          ...ASKGATE_OFF,
           dispatch: { enabled: false },
           envoy: {
             enabled: true,
@@ -8716,7 +8710,7 @@ describe("envoy OMP extension", () => {
   });
 
   // AskGate's switch is read here, at load (extensions/askgate/): Dispatch on and the session's
-  // envoy.json's `askgate.enabled` not false bind the gate. Oh My Pi's modules the gate loads are not
+  // envoy.json's `askgate.enabled` true bind the gate. Oh My Pi's modules the gate loads are not
   // installed in this workspace, so each test stands them in with a model that answers `revise`.
   describe("AskGate", () => {
     const REVISE =
@@ -8830,9 +8824,11 @@ console.log(JSON.stringify(args));
       }) as SessionContext;
     // Quoted: an unquoted `?` is a glob, which the gate does not take as a literal word.
     const ASK = "dispatch ask --issue DSP-1 --question 'Ready?'";
+    /** The session's envoy.json with AskGate's switch on, and no other section. */
+    const GATE_ON = `${JSON.stringify({ askgate: { enabled: true } })}\n`;
 
-    test("(a) with Dispatch on and no askgate section, a dispatch ask reaches the gate's model and a revise blocks it", async () => {
-      writeFileSync(process.env.ENVOY_CONFIG_FILE ?? "", "{}\n");
+    test("(a) with Dispatch on and askgate.enabled true, a dispatch ask reaches the gate's model and a revise blocks it", async () => {
+      writeFileSync(process.env.ENVOY_CONFIG_FILE ?? "", GATE_ON);
       process.env.DISPATCH_URL = "http://dispatch.test";
       process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
       standInHost();
@@ -8863,9 +8859,9 @@ console.log(JSON.stringify(args));
       ]);
       expect(notifications).toEqual([]);
     });
-    // A session whose envoy.json is not there still has Dispatch when its variables name one, and
-    // the gate binds there: the file is only the switch, and no file leaves it on.
-    test("with no envoy.json at ENVOY_CONFIG_FILE and only DISPATCH_URL and its token set, the gate binds and reviews a dispatch ask", async () => {
+    // With no envoy.json at all there is no switch to turn the gate on, so it stays off whatever the
+    // Dispatch variables say.
+    test("with no envoy.json at ENVOY_CONFIG_FILE and only DISPATCH_URL and its token set, the gate does not bind", async () => {
       const file = process.env.ENVOY_CONFIG_FILE ?? "";
       rmSync(file);
       process.env.DISPATCH_URL = "http://dispatch.test";
@@ -8881,26 +8877,21 @@ console.log(JSON.stringify(args));
       await fixture.handlers.get("session_start")?.({}, context);
       standInDispatch();
 
-      const result = (await fixture.handlers.get("tool_call")?.(
+      const result = await fixture.handlers.get("tool_call")?.(
         { toolName: "bash", toolCallId: "call-ask", input: { command: ASK } },
         context
-      )) as { block?: boolean; reason?: string } | undefined;
+      );
 
       expect(existsSync(file)).toBe(false);
-      // The charter call, and the rules call the `dispatch ask` opens beside it.
-      expect(completions).toEqual([MODEL, MODEL]);
-      expect(result?.block).toBe(true);
-      expect(fixture.entries.filter((entry) => entry.customType === "advisor-gate")).toMatchObject([
-        {
-          customType: "advisor-gate",
-          data: { tool: "dispatch_ask", outcome: "verdict", decision: "revise" },
-        },
-      ]);
+      expect(result).toBeUndefined();
+      expect(completions).toEqual([]);
+      expect(fixture.entries.filter((entry) => entry.customType === "advisor-gate")).toEqual([]);
+      expect(recordOf("ses_askgate")).toBeNull();
     });
     // The rules notice is about one session's calls: it goes to the plain log and to that session's
     // UI, never into the notices every later session start shows again.
     test("three rules-check failures in a row raise the rules notice, and a new session start does not show it again", async () => {
-      writeFileSync(process.env.ENVOY_CONFIG_FILE ?? "", "{}\n");
+      writeFileSync(process.env.ENVOY_CONFIG_FILE ?? "", GATE_ON);
       process.env.DISPATCH_URL = "http://dispatch.test";
       process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
       standInHost();
@@ -8955,7 +8946,7 @@ console.log(JSON.stringify(args));
         : files.map((file) => ({ file, ...JSON.parse(readFileSync(file, "utf8")) }));
     };
     const gateOn = () => {
-      writeFileSync(process.env.ENVOY_CONFIG_FILE ?? "", "{}\n");
+      writeFileSync(process.env.ENVOY_CONFIG_FILE ?? "", GATE_ON);
       process.env.DISPATCH_URL = "http://dispatch.test";
       process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
       standInHost();
@@ -9117,7 +9108,7 @@ console.log(JSON.stringify(args));
       }
     });
     test("no record is written with the switch off, with Dispatch off, or by a task subagent's instance", async () => {
-      // The switch off: this suite's default envoy.json turns AskGate off.
+      // The switch off: this suite's default envoy.json has no askgate section.
       process.env.DISPATCH_URL = "http://dispatch.test";
       process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
       standInHost();
@@ -9126,8 +9117,8 @@ console.log(JSON.stringify(args));
       await off.default(offFixture.pi);
       await offFixture.handlers.get("session_start")?.({}, gateContext([]));
       expect(recordOf("ses_askgate")).toBeNull();
-      // Dispatch off.
-      writeFileSync(process.env.ENVOY_CONFIG_FILE ?? "", "{}\n");
+      // Dispatch off, with the switch on.
+      writeFileSync(process.env.ENVOY_CONFIG_FILE ?? "", GATE_ON);
       delete process.env.DISPATCH_URL;
       delete process.env.DISPATCH_TOKEN;
       const noDispatch: EnvoyModule = await import("./envoy.ts?askgate-record-no-dispatch");
@@ -9738,7 +9729,7 @@ console.log(JSON.stringify(args));
     // so the warning that says so is shown at session start, not only written to the log. A
     // profile that sets nothing is the case this gate is for.
     test("a review deadline under 30 s is said at session start, not only logged", async () => {
-      writeFileSync(process.env.ENVOY_CONFIG_FILE ?? "", "{}\n");
+      writeFileSync(process.env.ENVOY_CONFIG_FILE ?? "", GATE_ON);
       process.env.DISPATCH_URL = "http://dispatch.test";
       process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
       standInHost();
@@ -9774,7 +9765,7 @@ console.log(JSON.stringify(args));
         );
         writeFileSync(
           process.env.ENVOY_CONFIG_FILE ?? "",
-          `${JSON.stringify({ dispatch: { serverUrl: "http://dispatch.test", token: FILE_DISPATCH_TOKEN } })}\n`
+          `${JSON.stringify({ dispatch: { serverUrl: "http://dispatch.test", token: FILE_DISPATCH_TOKEN }, askgate: { enabled: true } })}\n`
         );
         process.chdir(checkout);
         standInHost();
@@ -9804,7 +9795,8 @@ console.log(JSON.stringify(args));
       }
     });
 
-    test("(b) with askgate.enabled false the gate does not bind: the dispatch ask runs and no model is asked", async () => {
+    test("(b) with Dispatch on and no askgate section the gate does not bind: the dispatch ask runs and no model is asked", async () => {
+      writeFileSync(process.env.ENVOY_CONFIG_FILE ?? "", "{}\n");
       process.env.DISPATCH_URL = "http://dispatch.test";
       process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
       standInHost();
@@ -9824,12 +9816,13 @@ console.log(JSON.stringify(args));
       expect(result).toBeUndefined();
       expect(completions).toEqual([]);
       expect(fixture.entries.filter((entry) => entry.customType === "advisor-gate")).toEqual([]);
+      expect(recordOf("ses_askgate")).toBeNull();
     });
 
     // The gate binds only where Dispatch is on, not wherever its switch is on, so a session or
     // pod with no Dispatch gets none of its refusals.
     test("with Dispatch off and the switch on, the gate does not bind: no handler acts, nothing is refused or recorded", async () => {
-      writeFileSync(process.env.ENVOY_CONFIG_FILE ?? "", "{}\n");
+      writeFileSync(process.env.ENVOY_CONFIG_FILE ?? "", GATE_ON);
       delete process.env.DISPATCH_URL;
       delete process.env.DISPATCH_TOKEN;
       standInHost();
@@ -9860,9 +9853,9 @@ console.log(JSON.stringify(args));
       expect(notifications.filter((notice) => notice.includes("AskGate"))).toEqual([]);
     });
 
-    test("a switch that does not parse leaves the gate on and is said at session start", async () => {
+    test("a switch that does not parse leaves the gate off and is said at session start", async () => {
       const file = process.env.ENVOY_CONFIG_FILE ?? "";
-      writeFileSync(file, `${JSON.stringify({ askgate: { enabled: "no" } })}\n`);
+      writeFileSync(file, `${JSON.stringify({ askgate: { enabled: "yes" } })}\n`);
       process.env.DISPATCH_URL = "http://dispatch.test";
       process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
       standInHost();
@@ -9876,19 +9869,19 @@ console.log(JSON.stringify(args));
       await fixture.handlers.get("session_start")?.({}, context);
 
       expect(notifications).toEqual([
-        `envoy: ${file}: askgate.enabled must be true or false; AskGate stays on`,
+        `envoy: ${file}: askgate.enabled must be true or false; AskGate stays off`,
       ]);
-      const result = (await fixture.handlers.get("tool_call")?.(
+      const result = await fixture.handlers.get("tool_call")?.(
         { toolName: "dispatch_ask", toolCallId: "call-device", input: { issue: "DSP-1" } },
         context
-      )) as { block?: boolean } | undefined;
-      expect(result?.block).toBe(true);
-      expect(completions).toEqual([MODEL, MODEL]);
+      );
+      expect(result).toBeUndefined();
+      expect(completions).toEqual([]);
     });
 
     test("a gate that does not load is said at session start and refuses each write it would review, so a load failure is no off switch", async () => {
       const file = process.env.ENVOY_CONFIG_FILE ?? "";
-      writeFileSync(file, "{}\n");
+      writeFileSync(file, GATE_ON);
       process.env.DISPATCH_URL = "http://dispatch.test";
       process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
       process.env.OMP_ASKGATE_TIMEOUT_MS = "soon";
@@ -9937,7 +9930,7 @@ console.log(JSON.stringify(args));
 
     test("a session that chose OMP_ASKGATE=block keeps the CLI's checks at block when its gate does not load", async () => {
       const file = process.env.ENVOY_CONFIG_FILE ?? "";
-      writeFileSync(file, "{}\n");
+      writeFileSync(file, GATE_ON);
       process.env.DISPATCH_URL = "http://dispatch.test";
       process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
       process.env.OMP_ASKGATE = "block";

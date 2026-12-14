@@ -510,8 +510,11 @@ func (s *server) withinSessionScope(route apiRoute, handler http.HandlerFunc) ht
 	if !addressesOneSession(route) {
 		return handler
 	}
+	// The closure holds this copy rather than the parameter, which, held, would be moved to the
+	// heap on every call, for the routes returned unwrapped above too.
+	mounted := route
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.refusesAnotherSession(w, r, route, r.PathValue(route.SessionPath)) {
+		if s.refusesAnotherSession(w, r, mounted, r.PathValue(mounted.SessionPath)) {
 			return
 		}
 		handler(w, r)
