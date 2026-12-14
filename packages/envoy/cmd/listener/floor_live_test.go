@@ -136,19 +136,23 @@ func (r *floorLive) read(t *testing.T, what string, listener *censusListener) fl
 	return r.require(t, what, listener)
 }
 
-// floorListRead has listener's census read the consumer list past every read before it, and waits
-// until that read and the floor counting at it are done: the census passes census-before-fetch
-// after it. Each ask of the wait moves the listener's list clock a default list interval again, so
-// a read the census arms after one move is brought due by the next.
+// floorListRead has listener's census read the consumer list once, from a list taken after the
+// call, and waits until that read and the floor counting at it are done: the census passes
+// census-before-fetch after it. The census is held at census-before-fetch first, where no read of
+// the list is in flight, and the clock moves there. So the one read the release brings due is made
+// after the step before the call, and no later move of the clock owes a read that a step after the
+// call could count as its own.
 func floorListRead(t *testing.T, listener *censusListener) {
 	t.Helper()
+	fetch, _ := listener.Control.HeldAt(t, listenertest.BarrierCensusBeforeFetch)
+	listener.Control.Advance(t, 5*time.Minute)
 	reads, _ := listener.Sample(t, listenertest.CensusListReadsSeries)
-	testwait.Until(t, "the census of "+listener.machineID+" to read the consumer list once its clock moved", func() (float64, bool) {
-		listener.Control.Advance(t, 5*time.Minute)
+	after := listener.Control.Seq(t)
+	listener.Control.Release(t, fetch.ID)
+	testwait.Until(t, "the census of "+listener.machineID+" to read the consumer list once released", func() (float64, bool) {
 		got, _ := listener.Sample(t, listenertest.CensusListReadsSeries)
 		return got, got > reads
 	})
-	after := listener.Control.Seq(t)
 	listener.Control.Await(t, after, "the census of "+listener.machineID+" to pass census-before-fetch after its read of the consumer list", func(event listenertest.Event) bool {
 		return event.Kind == listenertest.EventPassed && event.Barrier == listenertest.BarrierCensusBeforeFetch
 	})
