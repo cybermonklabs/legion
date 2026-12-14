@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/shapetest"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -309,8 +310,12 @@ func TestEachRequestMakerSendsTheShapeItsCauseRefuses(t *testing.T) {
 			return ok && strings.Contains(b.SessionID, ".")
 		},
 		"too_large": func(r fakeRefusalRequest) bool {
+			// No wider than the largest registration production makes: the listener weighs each
+			// pair of a filter's subjects (bus.ReduceFilterSubjects), so tens of thousands of short
+			// topics outlast the maker's 10-second wait for the answer.
 			b, ok := subscribeBody(r.body)
-			return ok && len(strings.Join(b.Topics, " ")) > refusalFilterBytes && len(r.body) < refusalBodyLimit
+			return ok && len(strings.Join(b.Topics, " ")) > refusalFilterBytes && len(r.body) < refusalBodyLimit &&
+				len(b.Topics) <= len(shapetest.Planned("legion-controller", "ses_largest_holder"))
 		},
 		"unauthorized": func(r fakeRefusalRequest) bool {
 			return strings.HasPrefix(r.request.Header.Get("Authorization"), "Bearer ") && r.request.Header.Get("Authorization") != "Bearer the-bearer"

@@ -82,6 +82,9 @@ const (
 	// refusalFilterBytes is the harness cluster's max_payload (nats/values.yaml): a session
 	// consumer's filter past it is a create request the bus refuses as too large.
 	refusalFilterBytes = 1 << 20
+	// refusalTopicToken is the length of the long token in each topic of too_large, the length
+	// cmd/listener's own test of a filter past the max payload uses (recordTestLongToken).
+	refusalTopicToken = 3000
 	// refusalRateLimitAttempts bounds the presentations rate_limited sends before it gives up.
 	refusalRateLimitAttempts = 5000
 	// refusalAnswerLimit bounds the bytes of an answer's body a record keeps.
@@ -816,9 +819,13 @@ var refusalMakers = func() map[string]refusalMaker {
 	add(refusalMaker{cause: "no_grant", route: refusalByReload, status: http.StatusServiceUnavailable,
 		make: reloadRegistration(RefuseSessionConsumerCreate, false)})
 	request("too_large", http.StatusRequestEntityTooLarge, bearerRegistration(func(b *listenerwire.SubscribeRequest) {
-		// Topics whose filter passes the server's max_payload in a body within the listener's limit.
+		// Topics whose filter passes the server's max_payload in a body within the listener's limit,
+		// each long so that they are few: the listener weighs each pair of a filter's subjects
+		// (bus.ReduceFilterSubjects), and tens of thousands of short topics outlast the client's
+		// 10-second wait for the 413.
+		token := strings.Repeat("x", refusalTopicToken)
 		for n, size := 0, 0; size <= refusalFilterBytes+refusalFilterBytes/4; n++ {
-			topic := fmt.Sprintf("notifications.load.refusal.too-large.%08d", n)
+			topic := fmt.Sprintf("notifications.load.refusal.too-large.%04d-%s", n, token)
 			b.Topics, size = append(b.Topics, topic), size+len(topic)+1
 		}
 	}))
