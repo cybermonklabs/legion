@@ -78,7 +78,7 @@ func TestAnOpeningOwedAfterAHoldersTaskWasComposedIsToldByThatTaskOnce(t *testin
 	r.delivered(reviewer)
 	r.startTurn(reviewer)
 	endTurn(r.ctx, t, reviewer, token)
-	r.wantTold("after the reviewer's phase task", pathRoot, record.AudienceHolder, 3, false)
+	r.wantTold("after the reviewer's phase task", pathRoot, record.AudienceHolder, 3)
 
 	// In a turn of its own, the reviewer is queued the news task, which waits for that turn.
 	ownTurn(r.ctx, t, reviewer, token)
@@ -103,7 +103,7 @@ func TestAnOpeningOwedAfterAHoldersTaskWasComposedIsToldByThatTaskOnce(t *testin
 	// The person approves version 4 again while the reviewer's turn runs.
 	mark, before := r.lastRowID(), len(conn.Prompts())
 	r.dispatchEvent(intake.DispatchArtifactApproved, 4)
-	r.wantTold("at the opening", pathRoot, record.AudienceHolder, 3, true)
+	r.wantTold("at the opening", pathRoot, record.AudienceHolder, 3)
 	r.run(ofKind(record.OutboxKindDesignChanges))
 	r.run(ofKind(record.OutboxKindRoleMessage))
 
@@ -119,7 +119,7 @@ func TestAnOpeningOwedAfterAHoldersTaskWasComposedIsToldByThatTaskOnce(t *testin
 		t.Fatalf("the reviewer's news task = %q, want it to lead with the opening once, %q, and tell version 4", prompted[0].Message, opened)
 	}
 	r.startTurn(reviewer)
-	r.wantTold("after the news task's confirmation", pathRoot, record.AudienceHolder, 4, false)
+	r.wantTold("after the news task's confirmation", pathRoot, record.AudienceHolder, 4)
 	if addressed := r.seenSince(mark, addressedTo(pathRoot, claim.RoleReviewer, token)); len(addressed) != 0 {
 		t.Fatalf("outbox rows addressed to the reviewer since the approval = %+v, want none: the task it held is the opening's one delivery", addressed)
 	}
@@ -142,7 +142,7 @@ func TestAnOpeningOwedAfterAHoldersTaskWasComposedIsToldByThatTaskOnce(t *testin
 	if prompted := promptsAfter(conn, before); len(prompted) != 0 {
 		t.Fatalf("the reviewer's prompts after a carried ask-only version = %+v, want none", prompted)
 	}
-	r.wantTold("after the carried ask-only version", pathRoot, record.AudienceHolder, 5, false)
+	r.wantTold("after the carried ask-only version", pathRoot, record.AudienceHolder, 5)
 }
 
 // A holder item an architect's task carries is told only while that architect holds the member's
@@ -226,9 +226,9 @@ func TestAMemberThatLeftAcceptingBeforeItsArchitectsSendIsToldByItsMerger(t *tes
 	if got := architectConn.Prompts(); len(got) != 0 {
 		t.Fatalf("the architect's prompts = %+v, want none: its task named only a member it no longer holds", got)
 	}
-	r.wantTold("before the merger's turn took its task", pathChild, record.AudienceHolder, 4, false)
+	r.wantTold("before the merger's turn took its task", pathChild, record.AudienceHolder, 4)
 	r.startTurn(merger)
-	r.wantTold("after the merger's turn confirmed its task", pathChild, record.AudienceHolder, 5, false)
+	r.wantTold("after the merger's turn confirmed its task", pathChild, record.AudienceHolder, 5)
 }
 
 // A news-only start that reaches a claim whose turn is working its phase task does not take that

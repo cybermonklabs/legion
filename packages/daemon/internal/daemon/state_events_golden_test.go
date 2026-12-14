@@ -199,7 +199,7 @@ func (r *stateGoldenRig) pass(t *testing.T, write func(ctx context.Context, tx p
 		if err != nil {
 			return err
 		}
-		judged, err := blockers.JudgeAdmission(ctx, tx, r.scoped, r.cfg.Project, r.cfg.Gates.Steps(), slots, r.cfg.AdmissionCap, r.now)
+		judged, err := blockers.JudgeAdmission(ctx, tx, r.scoped, r.cfg.Project, slots, r.cfg.AdmissionCap, r.now)
 		if err != nil {
 			return err
 		}

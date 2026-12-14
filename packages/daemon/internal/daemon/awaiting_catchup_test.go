@@ -917,7 +917,7 @@ func captureArchitectTasks(t *testing.T, pool *store.Pool) []string {
 			if err := json.Unmarshal(payload, &start); err != nil {
 				return err
 			}
-			task, err := startTaskNow(ctx, tx, records, "CAPTURE-100", config.DesignGateRootIssues.Steps(), start)
+			task, err := startTaskNow(ctx, tx, records, "CAPTURE-100", start)
 			if err != nil {
 				return err
 			}

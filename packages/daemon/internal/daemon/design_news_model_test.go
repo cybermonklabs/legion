@@ -33,7 +33,7 @@ import (
 // own parts (the newsPathRig: the engine, admission, the outbox, the supervisor's machine over the
 // claim store, the one render), and a seed's random sequence of steps drives it: a person approves a
 // new version that changes the work or only its ask blocks, a person requests changes and
-// approves again (the gate closes and opens), the reconcile runs (and raises past a pair that
+// approves the same version again, the reconcile runs (and raises past a pair that
 // changed nothing of the work), the sweep queues it, the reviewer's starts run (a send, and its
 // acknowledgement), the agent starts the turn of the prompt it holds (a confirmation), the turn's
 // result comes (the credit made final) or ends in a provider error (a give-back), the provider
@@ -42,7 +42,7 @@ import (
 // write and its repair, and a generation is cleared under the reviewer's claim, which is kept with
 // whatever it holds: a person sets the child back to todo (a re-entry, its next run brought back to
 // reviewing), or closes the root and sets it back to todo inside the linger (a re-admission of the
-// tree, whose architect registers its approved spec again).
+// tree, whose architect's record of the approved spec outlives the clear).
 //
 // Two steps reach what one claim alone cannot. In a hand-over, the child's next run after a re-entry
 // stops in testing while a person approves a version that changes the work, its tester takes the

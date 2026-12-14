@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -87,7 +86,7 @@ func (m *newsModel) enabled() []string {
 		}
 	}
 	add("sweep", 1)
-	add("close-and-reopen", 1)
+	add("changes-and-approve", 1)
 	add("hello", 1)
 	_, stored := m.storedClaims()
 	lagging := m.lagging(rev, stored)
@@ -113,27 +112,11 @@ func (m *newsModel) enabled() []string {
 	tells := p != nil && p.run == m.child.run && p.tells()
 	// window is the first hand-over's: its tester's turn runs, and the reviewer has not yet taken to
 	// its result a prompt the hand-over left it. stale is the second hand-over's tester credit once a
-	// clear has ended its run: it carries the first opening of that run, which a person's next
-	// approval owes the next run under the same number.
+	// clear has ended its run.
 	window := tester.turn != "" && m.handovers == 1 && !m.reviewed
 	stale := false
 	if tp := m.child.prompts[tester.turn]; tester.turn != "" && m.handovers == newsModelHandovers && tp != nil {
 		stale = tp.run != m.child.run
-	}
-	// passed says a prompt whose turn runs carried an opening of its run that a later move of the
-	// gate has put behind the one the record it told owes now: its result folds an opening the record
-	// no longer holds (design_news_opening_told).
-	passed := func(row *newsModelRow, id string) bool {
-		q := row.prompts[id]
-		if id == "" || q == nil {
-			return false
-		}
-		rec := row.record(q.record)
-		return q.run == row.run && q.opening != newsModelNoOpening && q.opening != rec.openSeq && !rec.told[rec.openSeq]
-	}
-	architectOpening := false
-	if ap := m.root.prompts[m.architect.turn]; m.architect.turn != "" && ap != nil {
-		architectOpening = ap.opening != newsModelNoOpening
 	}
 	if m.latest < newsModelLatest {
 		switch {
@@ -143,7 +126,7 @@ func (m *newsModel) enabled() []string {
 		case stale:
 			add("approve-changed", 6)
 			add("approve-ask-only", 6)
-		case architectOpening, prompt != "" && tells && rev.reads().base != newsModelUnknown, prompt == "" && !reconciles && !starts:
+		case prompt != "" && tells && rev.reads().base != newsModelUnknown, prompt == "" && !reconciles && !starts:
 			add("approve-changed", 3)
 			add("approve-ask-only", 3)
 		default:
@@ -161,9 +144,6 @@ func (m *newsModel) enabled() []string {
 		switch {
 		case window:
 			add("result", 12)
-		case passed(m.child, rev.turn):
-			add("result", 9)
-			add("provider-error", 3)
 		case tells:
 			add("result", 3)
 			add("provider-error", 3)
@@ -211,14 +191,7 @@ func (m *newsModel) enabled() []string {
 		}
 	}
 	if m.architect.turn != "" {
-		switch {
-		case passed(m.root, m.architect.turn):
-			add("root-task-result", 8)
-		case architectOpening:
-			add("root-task-result", 1)
-		default:
-			add("root-task-result", 2)
-		}
+		add("root-task-result", 2)
 	}
 	return ops
 }
@@ -262,10 +235,9 @@ func (m *newsModel) do(name string) {
 	switch name {
 	case "approve-changed", "approve-ask-only":
 		m.approve(name == "approve-ask-only")
-	case "close-and-reopen":
+	case "changes-and-approve":
 		m.r.dispatchEvent(intake.DispatchArtifactChangesRequested, m.latest)
 		m.r.dispatchEvent(intake.DispatchArtifactApproved, m.latest)
-		m.opened()
 	case "reconcile":
 		m.reconcile()
 	case "sweep":
@@ -525,12 +497,11 @@ func (m *newsModel) reenterChild(until phase.Phase) {
 
 // reenter is a re-entry of the child (reenterChild) whose next run is brought back to reviewing,
 // and the outbox runs the reviewer's start of the phase where the claim can take it
-// (startReviewer). The run began under an open gate: no opening is owed to it.
+// (startReviewer).
 func (m *newsModel) reenter() {
 	m.t.Helper()
 	m.reenterChild(phase.Reviewing)
 	m.startReviewer()
-	m.markOpenings(m.child)
 }
 
 // startReviewer runs the row that creates the child's branch and every start of its reviewer the
@@ -548,16 +519,15 @@ func (m *newsModel) startReviewer() {
 // record. The tester starts the turn of that task, which confirms it, and completes its phase in that
 // turn, which moves the child into reviewing; its turn goes on, so its credit stands and is not
 // final. The reviewer is a fresh agent of the run: its entry writes its record from the tester's as
-// every reader reads it then, its stored versions and opening with that standing credit copied and
-// bound to the tester's confirmation (record.Store.BaselineAgentTold), so the tester's give-back of it
-// later lowers both records, and its fold makes it final on both. A person then approves another
+// every reader reads it then, its stored versions with that standing credit copied and bound to the
+// tester's confirmation (record.Store.BaselineAgentTold), so the tester's give-back of it later
+// lowers both records, and its fold makes it final on both. A person then approves another
 // version, the reconcile records what changed, and the reviewer's phase start tells the reviewer
 // that version from the one its record took from the tester's.
 func (m *newsModel) handover() {
 	m.t.Helper()
 	m.handovers++
 	m.reenterChild(phase.Testing)
-	m.markOpenings(m.child)
 	m.approve(false)
 	m.reconcile()
 	m.r.run(ofKind(record.OutboxKindIssueBranch))
@@ -593,22 +563,20 @@ func (m *newsModel) handover() {
 	m.drain()
 	_, stored := m.storedClaims()
 	took := m.child.record(claim.Agent(claim.RoleTester))
-	in := &newsModelInherited{told: !m.owesOpening(took, nil)}
+	in := &newsModelInherited{}
 	in.base, _ = newsModelClosure(took.base, took.final)
 	for _, a := range m.child.agents {
 		d := stored[a.token]
 		if a.machine == nil || d == nil || d.ConfirmedAt.IsZero() || d.Ran || len(d.Carried) == 0 {
 			continue
 		}
-		if links, opens := m.credits(m.child, took, d.Carried); len(links) > 0 || len(opens) > 0 {
-			in.credits = append(in.credits, newsModelInheritedCredit{token: a.token, confirmedAt: d.ConfirmedAt, links: links, opens: opens})
+		if links := m.credits(m.child, took, d.Carried); len(links) > 0 {
+			in.credits = append(in.credits, newsModelInheritedCredit{token: a.token, confirmedAt: d.ConfirmedAt, links: links})
 		}
 	}
 	fresh := m.entered(claim.Agent(claim.RoleReviewer), newsModelUnknown)
 	// The record takes the credits the tester's keeps waiting too.
 	fresh.final = slices.Clone(took.final)
-	fresh.openSeq = m.toldRows()[record.ToldKey{Issue: pathChild, Audience: record.AudienceHolder, Agent: fresh.agent}].Opening
-	in.seq = fresh.openSeq
 	fresh.inherited = in
 	fresh.start()
 	if len(in.credits) == 0 {
@@ -623,17 +591,14 @@ func (m *newsModel) handover() {
 // readmit is a person closing the root and setting it back to todo inside the linger, before any
 // suspension the linger queued has run: a new generation of the whole tree (admit's readmit), which
 // clears what every issue of it took and its gate, and raises the root's generation alone. The
-// child keeps its generation and its phase, and its claims whatever they hold. The tree's
-// architect then registers the spec again at the version a person approved. A tree whose gate rows
-// went with the clear stands released until a row closes it (workflow's standingGateTold), so that
-// registration opens nothing and owes the run no opening. The registration writes the architect's
-// row at the version it registers, which the architect took at that opening (workflow's
-// putGateTold). The re-admission's promotion, in the todo's own pass and so before that
-// registration, starts the child's running step again at a new entry (admit's
-// startMidPhaseMembers), whose entry writes that step's agent's own record by the fresh agent's
-// rule (record.Store.BaselineAgentTold): the clear left no record of it, of the agent before it or of
-// the issue, and no gate, so the record knows no version, and nothing says yet what the agent
-// stood on until the reconcile reads the review history. Its agent reads and credits that record.
+// child keeps its generation and its phase, and its claims whatever they hold. The clear leaves
+// the record of the root's design documents standing, so the architect's row starts the new run at
+// the version a person approved. The re-admission's promotion, in the todo's own pass, starts the
+// child's running step again at a new entry (admit's startMidPhaseMembers), whose entry writes that
+// step's agent's own record by the fresh agent's rule (record.Store.BaselineAgentTold): the clear
+// left no record of it, of the agent before it or of the issue, so the record knows no version, and
+// nothing says yet what the agent stood on until the reconcile reads the review history. Its agent
+// reads and credits that record.
 func (m *newsModel) readmit() {
 	m.t.Helper()
 	// A prompt the model has not read yet was sent before the clear.
@@ -653,12 +618,6 @@ func (m *newsModel) readmit() {
 	m.entered(child.Running[0].RunsAsAgent, newsModelUnknown)
 	m.clear(m.root)
 	m.root.record("").base = m.latest
-	m.r.marks++
-	applyFact(m.t, m.r.pool, "api", fmt.Sprintf("register-%s-%d", pathDoc, m.r.marks), intake.GateRegistered{Issue: pathRoot,
-		ArtifactID: pathDoc, Version: m.latest, ApprovedVersion: m.latest, ApprovedMark: record.EventMark{Seq: m.r.marks},
-		ReviewedBy: dispatch.Actor{Kind: "user", ID: "alice"}}, m.r.engine, m.r.admission)
-	m.opened()
-	m.markOpenings(m.rows()...)
 	m.startReviewer()
 }
 
@@ -740,36 +699,7 @@ func (m *newsModel) rootTask() {
 	a.turn, a.next = a.next, ""
 }
 
-// opened runs the role messages the gate's move queued and reads, for each record, the opening that
-// stands now: its opening number, and whether it is told. An opening settles the record of the
-// agent of each open step and the root's architect's (tellGateMoved): of the child, the record of
-// its running step's agent (stepRecord), told where an opened message to the topic of a claim that
-// reads it told it. Every other record of the child the opening never reached, so it owes none of
-// it: the close before it left it owing none (record.Store.CloseOpenings).
-func (m *newsModel) opened() {
-	m.t.Helper()
-	m.r.run(ofKind(record.OutboxKindRoleMessage))
-	told := m.toldRows()
-	reached := m.stepRecord()
-	for _, row := range m.rows() {
-		for _, rec := range row.records {
-			rec.openSeq = told[record.ToldKey{Issue: row.issue, Audience: row.audience, Agent: rec.agent}].Opening
-			if row == m.child && rec != reached {
-				rec.told[rec.openSeq] = true
-			}
-		}
-		for _, a := range row.agents {
-			messages := m.r.publishedTo(a.token)
-			for _, message := range messages[a.messages:] {
-				if strings.HasPrefix(message, "The design gate of "+pathRoot+" opened") {
-					rec := a.reads()
-					rec.told[rec.openSeq] = true
-				}
-			}
-			a.messages = len(messages)
-		}
-	}
-}
+// opened is deleted with the opening it read.
 
 // restart is the daemon stopped and booted again over the claims the store holds, each claim's shim
 // connecting to it and saying hello. The reviewer's agent holds no prompt and the root architect's

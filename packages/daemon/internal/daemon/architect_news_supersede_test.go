@@ -101,7 +101,7 @@ func TestANewerEntrysTaskTakesTheUntakenNewsOfARootArchitectAndTellsIt(t *testin
 					newsTask = r.delivered(machine)
 					if became.confirmed {
 						r.startTurn(machine)
-						r.wantTold("after the turn confirmed the held task", pathRoot, record.AudienceArchitect, 5, false)
+						r.wantTold("after the turn confirmed the held task", pathRoot, record.AudienceArchitect, 5)
 					}
 					if err := machine.Handle(r.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
 						Locator: *machine.Claim().Locator, Kind: runtime.Gone, At: time.Now()}}); err != nil {
@@ -114,7 +114,7 @@ func TestANewerEntrysTaskTakesTheUntakenNewsOfARootArchitectAndTellsIt(t *testin
 					t.Fatalf("the architect holds %+v, want an untaken task carrying the news (news alone %t): the case's own premise", p, held.newsOnly)
 				}
 				newsTask = *p
-				r.wantTold("before the newer entry's start", pathRoot, record.AudienceArchitect, 4, false)
+				r.wantTold("before the newer entry's start", pathRoot, record.AudienceArchitect, 4)
 
 				// The prompts the architect's connection carried before the newer entry's start: a
 				// process that went is replaced by one whose connection has carried none, and an
@@ -136,7 +136,7 @@ func TestANewerEntrysTaskTakesTheUntakenNewsOfARootArchitectAndTellsIt(t *testin
 					carried.Items[0].Audience != record.AudienceArchitect || carried.Items[0].To != 5 {
 					t.Fatalf("the entry's task carries %s (%v), want the architect's summary of version 5", entryTask.News, err)
 				}
-				r.wantTold("after the newer entry's task took the held task's place", pathRoot, record.AudienceArchitect, 4, false)
+				r.wantTold("after the newer entry's task took the held task's place", pathRoot, record.AudienceArchitect, 4)
 
 				if became.gone || !held.newsOnly {
 					machine, conn = r.connect(pathRoot, claim.RoleArchitect)
@@ -150,7 +150,7 @@ func TestANewerEntrysTaskTakesTheUntakenNewsOfARootArchitectAndTellsIt(t *testin
 					t.Fatalf("the architect's prompts once it could take one = %+v, want the entry's task alone, carrying the news of version 5", prompts)
 				}
 				r.startTurn(machine)
-				r.wantTold("after the entry's task was confirmed", pathRoot, record.AudienceArchitect, 5, false)
+				r.wantTold("after the entry's task was confirmed", pathRoot, record.AudienceArchitect, 5)
 			})
 		}
 	}

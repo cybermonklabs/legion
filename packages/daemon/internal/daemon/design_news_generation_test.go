@@ -114,7 +114,7 @@ func TestACreditConfirmedBeforeAChildsReentryNeitherCountsNorFoldsAfterIt(t *tes
 	r.queueNewsTask(pathChild)
 	r.delivered(reviewer)
 	r.startTurn(reviewer)
-	r.wantTold("after the reviewer's turn confirmed the news of version 5", pathChild, record.AudienceHolder, 5, false)
+	r.wantTold("after the reviewer's turn confirmed the news of version 5", pathChild, record.AudienceHolder, 5)
 
 	r.dispatchEvent(intake.DispatchArtifactVersion, 6)
 	r.reenter(pathChild)
@@ -130,7 +130,7 @@ func TestACreditConfirmedBeforeAChildsReentryNeitherCountsNorFoldsAfterIt(t *tes
 	if issue := readIssue(t, r.pool, pathChild); issue.Phase == phase.Admitted {
 		t.Fatalf("%s still stands at admitted after the gate opened, want its first phase started: the case's own premise", pathChild)
 	}
-	r.wantTold("after the next run's first phase started", pathChild, record.AudienceHolder, 6, false)
+	r.wantTold("after the next run's first phase started", pathChild, record.AudienceHolder, 6)
 }
 
 // A prompt sent before a child's re-entry tells the run the re-entry ends, whenever its turn
@@ -145,7 +145,7 @@ func TestAPromptSentBeforeAChildsReentryConfirmsNothingForItsNextRun(t *testing.
 	r.approve(5)
 	r.queueNewsTask(pathChild)
 	r.delivered(reviewer)
-	r.wantTold("after the news of version 5 was sent, before its turn", pathChild, record.AudienceHolder, 4, true)
+	r.wantTold("after the news of version 5 was sent, before its turn", pathChild, record.AudienceHolder, 4)
 
 	r.dispatchEvent(intake.DispatchArtifactVersion, 6)
 	r.reenter(pathChild)
@@ -162,7 +162,7 @@ func TestAPromptSentBeforeAChildsReentryConfirmsNothingForItsNextRun(t *testing.
 	if issue := readIssue(t, r.pool, pathChild); issue.Phase == phase.Admitted {
 		t.Fatalf("%s still stands at admitted after the gate opened, want its first phase started: the case's own premise", pathChild)
 	}
-	r.wantTold("after the next run's first phase started", pathChild, record.AudienceHolder, 6, false)
+	r.wantTold("after the next run's first phase started", pathChild, record.AudienceHolder, 6)
 }
 
 // storedOpening is whether the told table itself holds issue's holder as owed the opening, and
@@ -196,7 +196,7 @@ func TestAnOpeningTheLastRunCarriedClearsNoOpeningOfTheNextRunUnderTheSameNumber
 	r.told(pathChild, record.AudienceHolder, 3)
 	reviewer, _, token := r.reviewerBetweenTurns(pathChild)
 	r.closeAndReopen()
-	r.wantTold("at the reopening", pathChild, record.AudienceHolder, 3, true)
+	r.wantTold("at the reopening", pathChild, record.AudienceHolder, 3)
 	r.queueNewsTask(pathChild)
 	r.delivered(reviewer)
 	carried := pendingNewsOf(t, reviewer)
@@ -205,22 +205,22 @@ func TestAnOpeningTheLastRunCarriedClearsNoOpeningOfTheNextRunUnderTheSameNumber
 	}
 	number := carried.Openings[0].Seq
 	r.startTurn(reviewer)
-	r.wantTold("after the reviewer's turn confirmed the task", pathChild, record.AudienceHolder, 4, false)
+	r.wantTold("after the reviewer's turn confirmed the task", pathChild, record.AudienceHolder, 4)
 
 	r.reenter(pathChild)
 	if issue := readIssue(t, r.pool, pathChild); issue.Phase == phase.Admitted {
 		t.Fatalf("%s still stands at admitted after its re-entry under an open gate, want its first phase started: the case's own premise", pathChild)
 	}
-	r.wantTold("after the next run's first phase started", pathChild, record.AudienceHolder, 4, false)
+	r.wantTold("after the next run's first phase started", pathChild, record.AudienceHolder, 4)
 	r.approve(5)
 	if owed, held := r.storedOpening(pathChild); !owed || held != number {
 		t.Fatalf("the next run's row owes the opening %t under number %d, want it owed under %d, the number the old task carried: the case's own premise",
 			owed, held, number)
 	}
-	r.wantTold("after the gate opened for the next run, the old run's credit standing", pathChild, record.AudienceHolder, 4, true)
+	r.wantTold("after the gate opened for the next run, the old run's credit standing", pathChild, record.AudienceHolder, 4)
 
 	endTurn(r.ctx, t, reviewer, token)
-	r.wantTold("after the old run's turn ended", pathChild, record.AudienceHolder, 4, true)
+	r.wantTold("after the old run's turn ended", pathChild, record.AudienceHolder, 4)
 }
 
 // A root set back to todo starts a new generation of its whole tree: the clear empties what the
@@ -240,7 +240,7 @@ func TestAMembersCreditCountsNothingOnceItsTreesRootIsSetBackToTodo(t *testing.T
 	r.queueNewsTask(pathChild)
 	r.delivered(reviewer)
 	r.startTurn(reviewer)
-	r.wantTold("after the reviewer's turn confirmed the news of version 5", pathChild, record.AudienceHolder, 5, false)
+	r.wantTold("after the reviewer's turn confirmed the news of version 5", pathChild, record.AudienceHolder, 5)
 
 	r.statusEvent(pathRoot, record.DoneStatus)
 	if root := readIssue(t, r.pool, pathRoot); !root.Lingers() {
@@ -257,10 +257,10 @@ func TestAMembersCreditCountsNothingOnceItsTreesRootIsSetBackToTodo(t *testing.T
 	r.inTx(func(tx pgx.Tx) error {
 		return r.records.FillTold(r.ctx, tx, pathChild, record.AudienceHolder, r.holderAgent(pathChild), map[record.DesignStep]int{record.DesignStepSpec: 4}, time.Now())
 	})
-	r.wantTold("after the next run read the version its holder stood on, the old run's credit standing", pathChild, record.AudienceHolder, 4, false)
+	r.wantTold("after the next run read the version its holder stood on, the old run's credit standing", pathChild, record.AudienceHolder, 4)
 
 	endTurn(r.ctx, t, reviewer, token)
-	r.wantTold("after the old run's turn ended", pathChild, record.AudienceHolder, 4, false)
+	r.wantTold("after the old run's turn ended", pathChild, record.AudienceHolder, 4)
 }
 
 // An issue moved into another tree takes that tree's documents, and its next generation. Here a

@@ -315,9 +315,9 @@ func populatedRecord(s *seeding) {
 		})
 	})
 	// LEGION-211 is the root a hand-over created at its generation (admit's hand-over,
-	// record.Store.PutHandedOverRoot), carrying its old root's gate.
+	// record.Store.PutHandedOverRoot).
 	s.in("the hand-over of LEGION-211", func(ctx context.Context, tx pgx.Tx) error {
-		return s.records.PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: "LEGION-211", Generation: 2, GateCarried: true})
+		return s.records.PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: "LEGION-211", Generation: 2})
 	})
 
 	// The issues the daemon has started hold the cap's slots (admit's promotion, record.Store.PutSlot):
@@ -375,42 +375,26 @@ func populatedRecord(s *seeding) {
 		})
 	}
 
-	// The design gates (workflow/gate.go's registration and the approvals Dispatch carries,
-	// record.Store.PutGate). The deployment gates `root-issues`, the one step spec. LEGION-208's,
-	// LEGION-218's and LEGION-219's specs stand approved at the version Dispatch holds
-	// (LEGION-208's must: a shut gate of its tree would hold its child at design_gate, the word the
-	// held ladder reads before dispatch_blocker); LEGION-211's came with its hand-over; LEGION-210's
-	// architect registered a version after the one its person approved, so its gate waits;
-	// LEGION-212's reviewer asked for changes at the version Dispatch holds and the architect was
-	// told. Two steps rest on the ancestor LEGION-200's spec (dispatch://INFRA-3320, R1 to R3), as
-	// workflow's registration writes them through record.OpenOnBasis and record.PendOnBasis.
-	// LEGION-207's architect registered its spec on a person's approval of version 5 of LEGION-200's,
-	// so the step stands open on that basis at the version it registered, which no person approved.
-	// LEGION-214's architect registered its spec on version 6 while a person's approval of that
-	// version was still asked for, so its step waits, closed, on that open request. LEGION-215 and
-	// LEGION-216 never ran, so no architect registered theirs.
-	const ancestor, ancestorSpec = "LEGION-200", "f3b8d1a6-5c27-4e90-8a14-6e9c2d7b0f58"
-	openOnBasis := record.GateBasis{Issue: ancestor, ArtifactID: ancestorSpec, Version: 5,
-		Approval: record.EventMark{At: at(20, 15, 2, 41)}, Approver: "user:alice",
-		Reason: "the parent's spec decides this root's design", Session: "ses_architect_207", RegisteredAt: at(20, 15, 30, 0)}
-	pendingOnBasis := record.GateBasis{Issue: ancestor, ArtifactID: ancestorSpec, Version: 6,
-		Reason: "the parent's spec decides this root's design", Session: "ses_architect_214", RegisteredAt: at(22, 7, 1, 30)}
-	for _, gate := range []record.DesignGate{
-		record.OpenOnBasis(record.DesignGate{Issue: "LEGION-207", Step: record.DesignStepSpec, ArtifactID: "0c7e5a31-9d84-4b26-a0f3-5e81c2d47b90", LatestVersion: 4, EverOpened: true}, openOnBasis),
-		{Issue: "LEGION-208", ArtifactID: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093", LatestVersion: 7, ApprovedVersion: new(7), EverOpened: true},
-		{Issue: "LEGION-210", ArtifactID: "4e8b2a61-7d93-4c05-b1f6-8a3e5c9d2074", LatestVersion: 2, ApprovedVersion: new(1), EverOpened: true},
-		{Issue: "LEGION-211", ArtifactID: "e5a2c1d7-3b46-4f82-9e07-2d4a6c8b1f53", LatestVersion: 3, ApprovedVersion: new(3), EverOpened: true},
-		{Issue: "LEGION-212", ArtifactID: "b71f0a94-6c3e-4d28-85af-19c7d0e3b462", LatestVersion: 2,
-			ToldChangesVersion: new(2), ToldChangesReason: "name the rollback path for the schema change"},
-		record.PendOnBasis(record.DesignGate{Issue: "LEGION-214", Step: record.DesignStepSpec, ArtifactID: "a4c9e2f7-1b3d-4e68-9f05-7d2b8c6e1a39", LatestVersion: 2},
-			pendingOnBasis, "c81e5d3a-7f42-4b96-a0d8-3e6f9b1c2a75"),
-		{Issue: "LEGION-218", ArtifactID: "f3b8d205-7c41-4e69-9a02-5d7e1c6b4f38", LatestVersion: 5, ApprovedVersion: new(5), EverOpened: true},
-		{Issue: "LEGION-219", ArtifactID: "a9142c7e-0b63-4d85-8f17-3e6a0d9b2c54", LatestVersion: 2, ApprovedVersion: new(2), EverOpened: true},
-		{Issue: "LEGION-240", ArtifactID: "2c6e8a40-5f17-4b93-8d2e-7a1c9f3b5e60", LatestVersion: 1, ApprovedVersion: new(1), EverOpened: true},
-		{Issue: "LEGION-241", ArtifactID: "8d0f2b64-1a39-4c75-9e4b-3c7a5d9f1b82", LatestVersion: 1, ApprovedVersion: new(1), EverOpened: true},
+	// The record's cache of each root's design document (record.Store.PutApproval). The deployment
+	// requires the one step spec. LEGION-208's, LEGION-218's and LEGION-219's specs stand approved
+	// at the version a person approved; LEGION-211's came with its hand-over; LEGION-210's architect
+	// wrote a version after the one its person approved, which lowers no approval; LEGION-212's and
+	// LEGION-214's hold no approved version, since no person has approved either. LEGION-215 and
+	// LEGION-216 never ran, so the record caches no document of theirs.
+	for _, approval := range []record.DesignApproval{
+		{Issue: "LEGION-207", ArtifactID: "0c7e5a31-9d84-4b26-a0f3-5e81c2d47b90", ApprovedVersion: new(4), ApprovedMark: record.EventMark{At: at(20, 15, 2, 41)}},
+		{Issue: "LEGION-208", ArtifactID: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093", ApprovedVersion: new(7)},
+		{Issue: "LEGION-210", ArtifactID: "4e8b2a61-7d93-4c05-b1f6-8a3e5c9d2074", ApprovedVersion: new(1)},
+		{Issue: "LEGION-211", ArtifactID: "e5a2c1d7-3b46-4f82-9e07-2d4a6c8b1f53", ApprovedVersion: new(3)},
+		{Issue: "LEGION-212", ArtifactID: "b71f0a94-6c3e-4d28-85af-19c7d0e3b462"},
+		{Issue: "LEGION-214", ArtifactID: "a4c9e2f7-1b3d-4e68-9f05-7d2b8c6e1a39"},
+		{Issue: "LEGION-218", ArtifactID: "f3b8d205-7c41-4e69-9a02-5d7e1c6b4f38", ApprovedVersion: new(5)},
+		{Issue: "LEGION-219", ArtifactID: "a9142c7e-0b63-4d85-8f17-3e6a0d9b2c54", ApprovedVersion: new(2)},
+		{Issue: "LEGION-240", ArtifactID: "2c6e8a40-5f17-4b93-8d2e-7a1c9f3b5e60", ApprovedVersion: new(1)},
+		{Issue: "LEGION-241", ArtifactID: "8d0f2b64-1a39-4c75-9e4b-3c7a5d9f1b82", ApprovedVersion: new(1)},
 	} {
-		gate.Step = record.DesignStepSpec
-		s.in("the gate of "+gate.Issue, func(ctx context.Context, tx pgx.Tx) error { return s.records.PutGate(ctx, tx, gate) })
+		approval.Step = record.DesignStepSpec
+		s.in("the cached approval of "+approval.Issue, func(ctx context.Context, tx pgx.Tx) error { return s.records.PutApproval(ctx, tx, approval) })
 	}
 
 	// The pull requests as GitHub's last reads left them (workflow's pull request intake,
@@ -767,7 +751,7 @@ func populatedOutbox(s *seeding) populatedRows {
 	s.enqueue("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, Entry: 2}, at(22, 9, 15, 30))
 	s.enqueue("LEGION-208", record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, PacedAt: at(22, 9, 18, 3), PacedFrom: at(22, 9, 16, 58),
 		Reason:  "the tree of LEGION-208 at generation 3 as the daemon records it now; start or resume it as your role says",
-		CatchUp: &record.CatchUp{Generation: 3, Launch: 4, Gates: []record.CatchUpGate{}, Issues: []record.CatchUpIssue{}}}, at(22, 9, 18, 3))
+		CatchUp: &record.CatchUp{Generation: 3, Launch: 4, CatchUpTree: record.CatchUpTree{Issues: []record.CatchUpIssue{}}}}, at(22, 9, 18, 3))
 	checker240 := s.enqueue("LEGION-240", record.SuperviseRequest{Op: "start", Tree: "LEGION-240", Role: populatedChecker,
 		Generation: 1, Phase: phase.Step, Entry: 1, Task: "Check the widget. Issue: LEGION-240. Phase: step."}, at(22, 8, 36, 9))
 	// The store dates a row's queue (created_at) by its own clock, and the slots reading dates a
