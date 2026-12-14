@@ -214,7 +214,7 @@ func (d Delivery) Message() (*nats.Msg, error) {
 		inline = nil
 	}
 	if size := headerBlock(header); size > math.MaxUint16 {
-		return nil, fmt.Errorf("intake delivery: its headers take %d bytes, above the %d bytes of a header block nats-server stores", size, math.MaxUint16)
+		return nil, fmt.Errorf("intake delivery: its headers take %d bytes, above the %d bytes of a header block nats-server stores: %w", size, math.MaxUint16, ErrHeaderBlock)
 	}
 	length := strconv.Itoa(len(d.SenderID))
 	data := make([]byte, 0, len(length)+1+len(d.SenderID)+len(inline))
@@ -250,11 +250,11 @@ func (d Delivery) check() (Identity, error) {
 		return Identity{}, errors.New("the delivery has no received time")
 	case d.Size != int64(len(d.Body)):
 		return Identity{}, fmt.Errorf("the size %d is not the body's %d bytes", d.Size, len(d.Body))
-	case !headerKeeps(d.Hook):
+	case !HeaderKeeps(d.Hook):
 		return Identity{}, fmt.Errorf("the hook %q is no value a header keeps as it is", d.Hook)
-	case !headerKeeps(d.TargetType):
+	case !HeaderKeeps(d.TargetType):
 		return Identity{}, fmt.Errorf("the target type %q is no value a header keeps as it is", d.TargetType)
-	case !headerKeeps(d.Event):
+	case !HeaderKeeps(d.Event):
 		return Identity{}, fmt.Errorf("the event %q is no value a header keeps as it is", d.Event)
 	}
 	if d.Size <= InlineLimit {
@@ -310,11 +310,15 @@ func lowerHex(s string) bool {
 	return true
 }
 
-// headerKeeps reports whether a header carries v as it is: nats.go trims a header value's
+// HeaderKeeps reports whether a header carries v as it is: nats.go trims a header value's
 // white space and turns each line break into a space (nats.go v1.55.0 writeHeaderValue).
-func headerKeeps(v string) bool {
+func HeaderKeeps(v string) bool {
 	return v == textproto.TrimString(v) && !strings.ContainsAny(v, "\r\n")
 }
+
+// ErrHeaderBlock is Message's refusal of a delivery whose headers take more than the header block
+// nats-server stores.
+var ErrHeaderBlock = errors.New("the header block is too large")
 
 // Read is the delivery msg stores, with its body read back whole from bodies where it is an
 // object; an inline body shares msg's Data. A message that is no delivery a receiver stored, or
@@ -351,7 +355,7 @@ func parse(msg *nats.Msg) (Delivery, Identity, []byte, error) {
 		return Delivery{}, Identity{}, nil, errors.New("its headers exceed the stored header block cap")
 	}
 	for _, name := range []string{hookHeader, targetTypeHeader, eventHeader} {
-		if !headerKeeps(msg.Header.Get(name)) {
+		if !HeaderKeeps(msg.Header.Get(name)) {
 			return Delivery{}, Identity{}, nil, fmt.Errorf("its %s header would not read back whole", name)
 		}
 	}

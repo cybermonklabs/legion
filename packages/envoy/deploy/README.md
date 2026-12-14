@@ -170,7 +170,7 @@ The receiver logs JSON lines `intake refused`, `intake stored`, `intake receiver
 Its README gives each log field and the delivery, refusal, answer-time and store-difference metrics.
 On the first stop signal readiness becomes 503, public serving continues for five seconds, then HTTP and NATS drain within a total thirteen seconds.
 Give the process at least eighteen seconds of termination grace.
-The Slack app manifest is `packages/envoy/internal/intake/receiver/legion-app-manifest.yaml`.
+The Slack app manifest is `packages/envoy/internal/intake/receiver/legion-app-manifest.yaml`; its steps point Slack at the listener, because a delivery the receiver stores reaches no session until the intake processor runs.
 
 ## Auto-deployer
 

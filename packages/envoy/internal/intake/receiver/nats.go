@@ -46,9 +46,16 @@ func (s *natsStore) Publish(ctx context.Context, msg *nats.Msg) (bool, error) {
 	return ack.Duplicate, nil
 }
 
+// storeError marks the store's own answers (Store): a refusal for want of room as ErrStoreFull,
+// and any other JetStream API error as ErrRefused. Every other error, nats.ErrDisconnected when a
+// reconnect fails the request among them, is left unmarked, since the server may have stored it.
 func storeError(err error) error {
-	if stores.Full(err) {
+	var refusal *nats.APIError
+	switch {
+	case stores.Full(err):
 		return errors.Join(ErrStoreFull, err)
+	case errors.As(err, &refusal):
+		return errors.Join(ErrRefused, err)
 	}
 	return err
 }

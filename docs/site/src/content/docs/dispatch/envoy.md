@@ -136,9 +136,8 @@ event (its `app_mentions:read` scope). The listener checks every delivery's sign
 Slack's `url_verification` challenge included, and answers `401` to one that does not match. The repository's
 `packages/envoy/internal/intake/receiver/legion-app-manifest.yaml` creates such an app: the `app_mentions:read`,
 `chat:write`, `channels:history` and `groups:history` bot scopes and the `app_mention` bot event.
-For the standalone intake path, set its request URL to the receiver's public `/webhook/slack` route and set `ENVOY_SLACK_SIGNING_SECRET` on the receiver.
-The receiver checks the raw signature and stores the request before answering; it needs no `ENVOY_WEBHOOKS` setting.
-The listener path above remains available until ingress moves.
+The standalone intake receiver also serves `/webhook/slack`: it checks the raw signature against its own `ENVOY_SLACK_SIGNING_SECRET` and stores the request before it answers.
+Nothing delivers a mention it stores to a session until the intake processor runs, so keep the app's request URL on the listener until then.
 
 The two history scopes are what a thread read needs: Slack's `conversations.replies`, which the
 Legion controller calls to read the thread of a mention posted inside one, needs

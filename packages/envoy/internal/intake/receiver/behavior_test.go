@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
@@ -227,7 +228,7 @@ func TestTheReceiverDeletesItsObjectWhenTheStreamRefuses(t *testing.T) {
 		err             error
 		duplicate, keep bool
 	}{
-		{name: "full store", err: receiver.ErrStoreFull}, {name: "store error", err: errors.New("refused")}, {name: "duplicate", duplicate: true},
+		{name: "full store", err: receiver.ErrStoreFull}, {name: "store error", err: errors.Join(receiver.ErrRefused, errors.New("refused"))}, {name: "duplicate", duplicate: true},
 		{name: "late acknowledgement", err: context.DeadlineExceeded, keep: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -261,6 +262,59 @@ func TestTheReceiverDeletesItsObjectWhenTheStreamRefuses(t *testing.T) {
 				require.Empty(t, rig.Objects(t))
 			}
 		})
+	}
+}
+
+// A reconnect that fails the publish of a delivery the stream has stored, before its
+// acknowledgement arrives, leaves the delivery stored: nats.go fails the waiting request with
+// nats.ErrDisconnected, which is no answer of the stream's. So the receiver keeps the delivery's
+// object and answers store_timeout (R6), as it does after a timeout.
+func TestAPublishLostToAReconnectKeepsTheObjectOfTheStoredDelivery(t *testing.T) {
+	t.Parallel()
+	rig := intaketest.NewRig(t)
+	proxy := testnats.StartProxy(t, rig.URL)
+	conn := testnats.Connect(t, proxy.URL())
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	store, err := receiver.NATSStore(js)
+	require.NoError(t, err)
+	served := newRouteRig(t, func(c *receiver.Config) { c.Store = store })
+	held := proxy.WithholdPublishAck(bus.IntakeDeliveriesStream, 1)
+	defer held.Release()
+	request := signedRequest(t, delivery.GitHub, "/webhook/github", paddedBody(600<<10))
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- served.serve(request) }()
+	testwait.Receive(t, "the stream's acknowledgement to be held", held.Held())
+	require.NoError(t, conn.ForceReconnect())
+	answer := testwait.Receive(t, "the receiver's answer", answered)
+	require.Equal(t, http.StatusServiceUnavailable, answer.Code, answer.Body.String())
+	require.Contains(t, answer.Body.String(), string(receiver.StoreTimeout))
+	require.Equal(t, uint64(1), rig.Stored(t), "the stream did not store the delivery")
+	require.Len(t, rig.Objects(t), 1, "the receiver deleted the object of a stored delivery")
+}
+
+// A body past its route's cap is answered 413 whether or not it declares its length. An undeclared
+// Slack body is read to the cap within Slack's share, and the byte past the cap refuses it.
+func TestABodyPastItsRouteCapGets413WithOrWithoutItsLength(t *testing.T) {
+	// Not parallel: GitHub's rows hold a 25 MiB body.
+	for _, route := range receiver.Routes() {
+		for _, declared := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s declared %t", route.Route, declared), func(t *testing.T) {
+				served := newRouteRig(t, nil)
+				limit := 25 << 20
+				if route.Route == delivery.Slack {
+					limit = 1 << 20
+				}
+				request := signedRequest(t, route.Route, route.Path, bytes.Repeat([]byte(" "), limit+1))
+				if !declared {
+					request.ContentLength = -1
+				}
+				answer := served.serve(request)
+				require.Equal(t, http.StatusRequestEntityTooLarge, answer.Code, answer.Body.String())
+				require.Empty(t, served.store.Calls())
+			})
+		}
 	}
 }
 

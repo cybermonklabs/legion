@@ -79,8 +79,8 @@ The receipt's subject is at most 86 bytes, its object name at most 127, and the 
 Both encoder and decoder reject invalid parts by name.
 GitHub's hook ID and `X-GitHub-Hook-Installation-Target-Type` remain separate fields in the stored receipt.
 
-A definitive stream refusal or duplicate acknowledgement deletes only that attempt's object.
-A timeout retains it because the stream may have stored the delivery without returning its acknowledgement.
+A definitive stream refusal (a JetStream API error, a full store among them) or duplicate acknowledgement deletes only that attempt's object.
+A timeout or a lost connection retains it, because the stream may have stored the delivery without returning its acknowledgement, and is answered `store_timeout`.
 The processor owns later processing and orphan reclamation; the receiver never deletes an earlier attempt's object.
 
 ## Observations

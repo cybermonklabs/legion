@@ -120,9 +120,13 @@ two artifacts per leg. docker_push, merge_window_push or intake_receiver_push pu
 Each leg hands its digest over as a file of its own because a matrix job output would retain only
 one leg's value. The worker and receiver build, push and index jobs publish no Envoy image.
 A worker or receiver build failure publishes no index for that image.
-`release_publish` requires `merge_window_attest` to succeed, so any failure or skip in the worker
-lane stops that run's `latest` move and `legion-envoy-v*` release.
-The receiver lane is not a dependency of `release_publish`.
+`release_publish` requires `merge_window_attest` and `intake_receiver_attest` to succeed, so any
+failure or skip in the worker or receiver lane stops that run's `latest` move and
+`legion-envoy-v*` release. The release carries the receiver's image as it carries the worker's,
+and the receiver is deployed from the release, so a release whose receiver image has no
+attestation is not published. The receiver lane runs on main exactly where the worker lane does
+(intake_receiver_push has merge_window_push's `needs` and `if:`), so the gate stops no release
+for a lane that had no reason to run.
 
 ## Why the builder sets provenance-add-gha to false, and its image
 
@@ -220,8 +224,8 @@ the digest files are empty.
 
 The three index jobs use the same steps, each with its own image name and artifact prefix.
 Each joins its native manifests into a commit-tagged index and passes the index's digest to its
-attestation job. `release_publish` reads only the Envoy index's digest, and requires both `attest`
-and `merge_window_attest` to succeed.
+attestation job. `release_publish` reads only the Envoy index's digest, and requires `attest`,
+`merge_window_attest` and `intake_receiver_attest` to succeed.
 Each needs its image's push job, so it runs on main alone, once both legs are in the registry.
 The index jobs hold `packages: write` and run no dependency code, but their inputs come from jobs that ran dependency code.
 Each index job checks that the two build digests are SHA-256 digests with 64 lowercase hexadecimal digits before passing them to a command.
@@ -358,12 +362,14 @@ docker_push and image_index publish the immutable `envoy:<sha>` index in paralle
 jobs, outside release_publish's group; release_publish serializes only moving tags and releases.
 Only main pushes, moves `latest` or cuts a `legion-envoy-v*` tag and release: a workflow_dispatch
 from any other branch builds and smoke-tests its images and stops there, and image-candidate.yaml
-pushes its `envoy:<sha>` image once the run has ended green. release_publish requires attest and
-merge_window_attest to succeed. The release's own Envoy and merge-window indexes therefore have
-GitHub build-provenance attestations before its `legion-envoy-v*` tag and release are published.
-A failure or skip in either chain skips release_publish, so that run moves no `latest` tag and
-publishes no release. Any index already pushed stays in the registry. A rerun of failed jobs or a
-later run on main can release the commit. Once both attestations succeed, `latest` moves whatever
+pushes its `envoy:<sha>` image once the run has ended green. release_publish requires attest,
+merge_window_attest and intake_receiver_attest to succeed. The release's own Envoy, merge-window
+and receiver indexes therefore have GitHub build-provenance attestations before its
+`legion-envoy-v*` tag and release are published.
+A failure or skip in any of the three chains skips release_publish, so that run moves no `latest`
+tag and publishes no release. Any index already pushed stays in the registry. A rerun of failed
+jobs or a later run on main can release the commit. Once the three attestations succeed, `latest`
+moves whatever
 release_build did;
 the release steps run only on its success, release_names' and dispatch_grant's, and once
 "Confirm the version" finds no other run took the version. release_publish needs targets too: it
