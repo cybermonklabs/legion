@@ -101,12 +101,12 @@ _LIBC_BIN = "{ubuntu}/pool/main/g/glibc/libc-bin_2.39-0ubuntu8_{arch}.deb"
 
 _BUILD = """\
 # The tree a server runs from (//bazel/postgres): PostgreSQL finds its share/ and lib/ beside the
-# bin/ its programs run from. The manual is left out.
+# bin/ its programs run from. The locale filegroup below selects only the categories it needs.
 filegroup(
     name = "tree",
     srcs = glob(
         ["bin/**", "lib/**", "share/**"],
-        exclude = ["share/doc/**"],
+        exclude = ["share/doc/**", "share/locale/**"],
     ),
     visibility = ["//visibility:public"],
 )
