@@ -172,6 +172,8 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		return st.refuse(400, "PLAN_RATING_UNEXPECTED", ratingUnexpectedWords(completionOfWords(reported, s.Issue)))
 	}
 
+	before := reviewRound(s, t, row, at)
+	row.Reviews = reviewHistory(s, t, row, r.Role)
 	st.spend(r)
 	row.Claim, row.Commit, row.Verdict, row.Summary = r.Claim, r.Commit, r.Verdict, r.Summary
 	row.Record, row.Version, row.Report, row.Session = r.Record, r.Version, r.Body, r.Session
@@ -224,20 +226,10 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		case VerdictPass:
 			st.moveOn(ti, carried, ended, worked)
 		case VerdictFail:
-			st.returnWork(ti, r.ReturnTo, carried, ended, worked)
+			st.returnWork(ti, r.ReturnTo, carried, "", stands == StepPhase && reviewFails(t), ended, worked)
 		}
 	case Reviewing:
-		switch {
-		case row.Decision.State == DecisionChangesRequested:
-			st.returnWork(ti, 0, carried, ended, worked)
-		case row.Decision.State == DecisionApproved && row.Decision.Head == pr.Head:
-			st.moveOn(ti, carried, ended, worked)
-		case row.Decision.State == "" && pr.State == PullRequestOpen && row.Decision.Deferred == deferredStuck(pr, row):
-		case reviewedConflictingHead(row, pr) && owedMergeForward(s, t, pr, Reviewing):
-		default:
-			st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: s.Owner, Kind: NoticeReviewStuck, Task: t.ID, Place: t.At,
-				Why: reviewStuckWords(t.ID, s.Issue, row.Decision.State, row.Decision.Head, pr.Head)}})
-		}
+		st.settleRound(ti, row, before, at, carried, ended, worked)
 	}
 	if stands == Retro && r.Rating != 0 {
 		st.emit(Effect{Kind: EffectRateRetro, Step: StepRecord{Task: t.ID, Place: t.At, Role: worked.Role, Claim: row.Claim,
@@ -278,17 +270,18 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 	} else {
 		t.At++
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
-		st.enter(t, false, carried, ended)
+		st.enter(t, false, carried, "", ended)
 	}
 	worked.Result = ResultPassed
 	st.emit(Effect{Kind: EffectEndStep, Step: worked})
 }
 
 // returnWork sends the work of the task at index ti back to returnTo, or where it names none to the
-// first step before it that implements, telling the owner the step it left finished (ended), and
-// ends that step's run failed, returning to the place it sends the work to (worked); with neither
-// place the task stops and its owner is told that instead, the run ending failed, returning nowhere.
-func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, ended Notice, worked StepRecord) {
+// first step before it that implements, with reason for its task, counting a review round where
+// round says so, telling the owner the step it left finished (ended), and ends that step's run
+// failed, returning to the place it sends the work to (worked); with neither place the task stops
+// and its owner is told that instead, the run ending failed, returning nowhere.
+func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason string, round bool, ended Notice, worked StepRecord) {
 	t := st.s.Tasks[ti]
 	target := returnTo
 	if target == 0 {
@@ -307,18 +300,27 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, ended No
 		st.emit(Effect{Kind: EffectEndStep, Step: worked})
 		return
 	}
+	from := t.At
 	t.At, t.Pass = target, t.Pass+1
+	var tells []Effect
+	if round {
+		t, tells = countRound(st.s, t, st.s.PullRequest, from)
+	}
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
-	st.enter(t, true, carried, ended)
+	st.enter(t, true, carried, reason, ended)
+	for _, e := range tells {
+		st.emit(e)
+	}
 	st.emit(Effect{Kind: EffectEndStep, Step: worked})
 }
 
 // enter starts t's step at the place it stands at, where the move holds no start there (holdsStart):
 // a new entry of its role, given, its row's last completion cleared, an older entry's task still
-// owed there withdrawn, its task owed with the report it follows, and the owner told of the step
-// the move ended (ended). The owner's acceptance raises no entry and is owed no task: its run is
-// kept, and the phase-finished notice of the move hands the architect the acceptance.
-func (st *stepping) enter(t Task, movedBack bool, carried Handoff, ended Notice) {
+// owed there withdrawn, its task owed with the report it follows and the move's reason, and the
+// owner told of the step the move ended (ended). The owner's acceptance raises no entry and is owed
+// no task: its run is kept, and the phase-finished notice of the move hands the architect the
+// acceptance.
+func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string, ended Notice) {
 	if st.holdsStart(t, movedBack, carried, ended) {
 		return
 	}
@@ -329,15 +331,17 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff, ended Notice)
 		st.tellEnded(ended)
 		return
 	}
+	if row, stands := enteredRow(st.s, t, step); stands {
+		st.s.Rows = putRow(st.s.Rows, row)
+	}
 	entry := highestEntry(st.s.Runs, step.Role) + 1
 	st.s.Runs = putRun(st.s.Runs, Run{Task: t.ID, Place: t.At, Role: step.Role, Claim: claim, Entry: entry, MovedBack: movedBack, Given: true})
-	if row, ok := rowOf(st.s.Rows, t.ID, t.At, step.Role); ok {
-		st.s.Rows = putRow(st.s.Rows, Row{Task: row.Task, Place: row.Place, Role: row.Role, Claim: row.Claim,
-			ReviewedHead: row.ReviewedHead, Reviews: row.Reviews})
+	if step.Role == Reviewer {
+		st.s.Linked = withoutLinkedDecisions(st.s.Linked)
 	}
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, MootEntrySuperseded)
 	st.owe(EffectOweTask, Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase, Entry: entry,
-		MovedBack: movedBack, Report: carried})
+		MovedBack: movedBack, Report: carried, Reason: reason})
 	st.tellEnded(ended)
 }
 

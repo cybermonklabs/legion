@@ -291,7 +291,7 @@ func treeSequences() []sequence {
 					s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
 					s.Rows[3] = reviewedRow(DecisionChangesRequested, "h2")
 					s.MovedAt = 200
-					s.Tasks[0].At, s.Tasks[0].Pass, s.Tasks[0].State = 2, 1, TaskAwaitingChildren
+					s.Tasks[0].At, s.Tasks[0].Pass, s.Tasks[0].Rounds, s.Tasks[0].State = 2, 1, 1, TaskAwaitingChildren
 					waited(s, Implementing, "a review asked for changes, while these Dispatch children of LEG-7 were open: LEG-8 (todo)", 200, "LEG-8")
 					s.LastEffect = 3
 				}), []Effect{

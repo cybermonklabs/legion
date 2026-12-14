@@ -208,8 +208,7 @@ func techreadSequences() []sequence {
 			steps: []step{
 				{NewReport(200, reviewerReport()), trReviewed(outside, 3), []Effect{
 					closeStep(2, reviewerSubject, 1, OutcomeAdvanced),
-					{ID: 3, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeReviewStuck, Task: "a", Place: 4,
-						Why: "the reviewer of task a of LEG-7 completed its round with no decision recorded"}},
+					stuckNotice(3, "the reviewer completed its round on pull request acme/widgets#42 with no review that decides it: only an APPROVE of head h2"+undecidedSuffix, reviewerTopic),
 				}},
 			},
 		},

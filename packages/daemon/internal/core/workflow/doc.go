@@ -64,13 +64,46 @@
 //   - Rows, by (Task, Place, Role): each role's phases row at one place: the Claim that completed it,
 //     the Commit, Verdict and Summary it reported, the handoff Record and Version the daemon wrote,
 //     the Report body and the Session the record was written under, Completed (the time it was
-//     applied), FailedTasks, the reviewer's Decision ("approved" or "changes_requested") with the
-//     DecisionHead it was given at, and the retro's Rating with its Reason.
+//     applied), FailedTasks, the reviewer's Decision of the round (a ReviewDecision, below), the
+//     review history (below), and the retro's Rating with its Reason.
 //   - Applied, by Key: each report key applied, with the report body it was applied with. The
 //     runner may load only the entry of the event's key: Step reads no other.
 //   - Owed, by Effect: each task owed to a claim whose wait is open: the effect that owed it (also
 //     its obligation's episode), the Claim, and the Task, Place, Role and Entry of the run it is for.
 //   - LastEffect.
+//   - PlanRoles: the roles the plan in force defines (record.StoredPlan.Roles), sorted.
+//   - RoundCap: review_round_cap (the engine's Config.ReviewRoundCap); 0 is no cap.
+//   - Linked: each pull request the issue links, its link not refused, whose row is the issue's,
+//     other than the own pull request of the task the event names, in the order of the links
+//     (record.Store.PullRequestLinksOf: repositories compared without case, then numbers), each
+//     read as PullRequest is.
+//
+// What the review round reads beside these:
+//
+//   - PullRequest and each of Linked, from its pull_requests row (record.PullRequest): Repo and
+//     Number; Pushes, the pushes it holds (Before, SHA); MergeState, Mergeability and HeadChecks as
+//     GitHub spells them; ReviewRequests, with ReviewRequestsRead false where the count is unread;
+//     NullMergeableReads and NullMergeableSince; StateReadAt and EvidenceReadAt; ConflictRead, the
+//     head of a first conflicting read waiting for its second; ConflictingHead; Checks, the line
+//     naming each check run GitHub reported on the head (workflow's headChecks), "" for none; and,
+//     for a linked pull request, Decision, the round's decision it holds of its own. Times are the
+//     runner's milliseconds since the Unix epoch.
+//   - Each task's Rounds, ConflictRounds and CapTold (record.Store.ReturnCounts: its plan_tasks
+//     row, or the implementer's phases row for a run with no plan rows).
+//   - Each LineStep's Type, the plan step's type ("" for the retro and the merge), and Owner,
+//     whether the owner works the step.
+//   - Each run's Reviewed: the head its ended run is proven to have reviewed (the run ended at that
+//     end commit, and its kept step record, of its own task, step, generation, role and claim, is of
+//     the type review with a session, that end commit, an end and a passed or failed result), else
+//     "".
+//   - A ReviewDecision (phases review_decision; a pull request's review_decision; none is the zero
+//     value): State "approved", "changes_requested" or "" none, the Head it was given at, its Body,
+//     Person (a person's approval), Refused (why a review that would have decided it was set
+//     aside), Deferred (the stuck notice a technical handoff defers: pull request, head, and the
+//     handoff record and version that deferred it), and ToldHead, ToldState and Told, the head and
+//     findings a stuck merge state was told for.
+//   - Each row's ReviewedHead and Reviews, by Claim: the head each claim's review read at the place
+//     and the entry it read it on (phases reviewed_head and reviews).
 //
 // The tree's facts, read by the runner's adapter until the tree core holds them:
 //
@@ -138,17 +171,19 @@
 //     its new Entry and MovedBack, and the Report the task carries, from the row the report just
 //     completed: Word, the handoff word of the reported phase where r.Role writes its record and ""
 //     otherwise, and the row's Version, Role, Session, Commit as Head, Verdict, Summary and Report as
-//     Body.
+//     Body; and Reason, the move's reason the task names: a request for changes' Body.
 //   - owe_entry: the task of the entry the reporting claim is behind, the run's own given task, is
 //     owed to that claim again: Owe names the run (Role, Task, Place, Phase, Entry, MovedBack) and
 //     carries no Report.
 //   - stop: a task stopped, or a report met its stop: Notice tells To (the Owner) of Kind
 //     "task-stopped" or "late-report" why, naming the Task and Place.
-//   - notice: Notice tells To of Kind "pull-request-missing" or "review-stuck" why; or of Kind
-//     "phase-finished" that a move ended the step at Place of Task: the step's Role, the Phase the
-//     task left, and the step's Summary and Verdict (the engine's move notice). Where a move holds
-//     the start of the place it reaches, it tells To, with the Role and Phase each kind names:
-//     "retro-held", the hold before the retro (the implementer, retro, Why), after the move's
+//   - notice: Notice tells To of Kind "pull-request-missing", "review-stuck" or "pr-blocked" why. A
+//     review-stuck notice's Summary names the fact that wrote it (the reviewer's completion) and its
+//     Topic the reviewer's role topic, "" for a round stuck on a merge state. Of Kind
+//     "phase-finished", it tells that a move ended the step at Place of Task: the step's Role, the
+//     Phase the task left, and the step's Summary and Verdict (the engine's move notice). Where a
+//     move holds the start of the place it reaches, it tells To, with the Role and Phase each kind
+//     names: "retro-held", the hold before the retro (the implementer, retro, Why), after the move's
 //     phase-finished; or "awaiting-children", the wait on open children (the architect, the phase
 //     left, the report's Summary and Verdict, Why), in place of the move's phase-finished. None opens
 //     an obligation.
@@ -159,6 +194,10 @@
 //     and the fact's re-admission; the issue's status where its tasks then put it; the cancel of the
 //     pod's backstops where the issue stands in awaiting_children; and the drop of the merge forward
 //     on the task's pull requests, telling the role it was asked of where it was the open ask.
+//   - post: Message.Body is posted on the issue (record.MessagePost).
+//   - role_message: Message.Body is sent to the claim Message.To (record.RoleMessage).
+//   - tell: Tell.Why is told, kept, to the claim Tell.Claim of an agent of Tell.Role on Tell.Task
+//     (record.CapPrompt): the round cap's prompt and the reviewer's ask to name its failed inputs.
 //   - open: Open tells the composed step a wait began: Kind "step" for an owed task, Subject
 //     "<issue>/<task>/<place>/<role>/<entry>" of the run it is for, Episode the owe effect's id,
 //     Owner the issue's Owner, WorkLimit core.DeliverBound; or Kind "notice" for the notice of a stop
@@ -180,9 +219,11 @@
 // Within one step the effects come in this order: closes, then moots, then what the step owes or
 // tells with its opens (a held retro's phase-finished notice before its retro-held one, and
 // await_children before its notice), then read_merge_state, then the answer to the caller, where
-// there is one. A report already applied with the same body has no effect: the runner answers it
-// HANDOFF_ALREADY_RECORDED (Recorded), as it answers a merger's repeat its receipt says was taken
-// (rule 3).
+// there is one. A return that counts a review round owes its task with its open, tells the owner
+// the step finished, then posts the cap's message, tells the owner and prompts the agents; a round
+// stuck on a merge state messages the reviewer, then tells the owner. A report already applied with
+// the same body has no effect: the runner answers it HANDOFF_ALREADY_RECORDED (Recorded), as it
+// answers a merger's repeat its receipt says was taken (rule 3).
 //
 // # Rules of Step
 //
@@ -265,20 +306,24 @@
 //     HANDOFF_REPORT_REQUIRED; otherwise r.Body, refuse 400 HANDOFF_REPORT_UNEXPECTED. Unspent.
 //  16. r ends the retro (current at retro) with no Rating while MustRate: refuse 400
 //     PLAN_RATING_REQUIRED; any other with a Rating: refuse 400 PLAN_RATING_UNEXPECTED. Unspent.
-//  17. Taken: Applied gains (r.Key, r.Body); row takes r's Claim, Commit, Verdict, Summary, Record,
-//     Version, Body, Session and FailedTasks, Completed t, and the Rating and Reason where r ends the
-//     retro; MovedAt is t; and the wait of a task still owed for entry, the run r reports on, closes
-//     as advanced. Not current, the merger's report at verifying while MergerOwed clears MergerOwed,
-//     Receipts gains (r.Claim, r.Commit, s.Generation, entry's Entry), and judge_close follows;
-//     nothing moves. Current, by phase(T):
-//     planning and retro move on;
+//  17. Taken: before row is written, found is the review round of T as r found it, and row's
+//     history credits a head it holds from before the history (Reviews, below). Applied gains
+//     (r.Key, r.Body); row takes r's Claim, Commit, Verdict, Summary, Record, Version, Body, Session
+//     and FailedTasks, Completed t, and the Rating and Reason where r ends the retro; MovedAt is t;
+//     and the wait of a task still owed for entry, the run r reports on, closes as advanced. Not
+//     current, the merger's report at verifying while MergerOwed clears MergerOwed, Receipts gains
+//     (r.Claim, r.Commit, s.Generation, entry's Entry), and judge_close follows; a report of a run
+//     a move already ended writes that run's step record (report_step: Task, Place, Role, row's
+//     Claim, entry's Entry, row's Record) where row names a Record; nothing moves. Current, by
+//     phase(T):
+//     planning and retro move on, the retro's Rating written (rate_retro) where r rates the plan;
 //     implementing moves on where PullRequest lets an implementation move (open, or merged other
 //     than into another issue's branch), but where GitHubUnread and it is open at another head than
 //     r.Commit, T is held: notice (pull-request-missing) to Owner, and a pull request event moves it
 //     on;
-//     testing and step move on at pass and return at fail;
-//     reviewing returns at row's Decision changes_requested, moves on at approved with DecisionHead
-//     the PullRequest's Head, and otherwise notices (review-stuck) to Owner;
+//     testing and step move on at pass and return at fail, a fail of a step of the type review of a
+//     task of the plan, not the architect's, counting a review round;
+//     reviewing settles the round (below);
 //     any other phase moves nothing.
 //     Current at reviewing, a technical read is owed where OutOfWorkflow is false, the PullRequest
 //     is open at its ConflictingHead, row now names a Record and its Commit is the PullRequest's
@@ -297,24 +342,32 @@
 // Either way, notice (phase-finished) tells Owner that T's step it left finished: its role, the phase
 // T stood in, and row's Summary and Verdict.
 // To return: to place ReturnTo, else to the first step place before T's whose step Implements; T
-// stands there, Pass rises by one, the place is entered moved back, and notice (phase-finished)
-// tells Owner as a move on does. With no such place T is stopped and StoppedReason says why; every
-// task still owed for T is mooted as task stopped; stop (task-stopped, T's place) tells Owner; the
-// stop's notice is opened; and no phase-finished notice is sent.
+// stands there, Pass rises by one, the place is entered moved back with the move's reason, a return
+// that counts a review round counts it (below), and notice (phase-finished) tells Owner as a move on
+// does. With no such place T is stopped and StoppedReason says why; every task still owed for T is
+// mooted as task stopped; stop (task-stopped, T's place) tells Owner; the stop's notice is opened;
+// and no phase-finished notice is sent.
 // A move on, a return and a stop each end the run of the step T left: end_step names it (Task,
 // Place, Role, row's Claim, entry's Entry, row's Record) with Result passed for a move on and failed
 // otherwise, ReturnedTo the place a return goes to (0 for a stop), and Commit row's Commit, or the
 // head of row's review Decision where T left reviewing.
-// To enter a place, where the move holds no start there: its role's entry rises to one above the
-// highest that role holds on any run of the issue; a run of the place's role and claim at that
-// entry, given, is kept (its claim OwnArchitect at the retro of a task whose owner does it); that
-// role's row there loses its completion (Commit, Verdict, Summary, Record, Version, Report, Session,
-// Completed, FailedTasks, Decision, Rating, Reason); every task still owed for that place and role
-// is mooted as entry superseded; owe_task owes the step's task, carrying the report row now holds,
-// with its open, and Owed keeps it; the move's phase-finished notice follows; and at its retro, T's
-// RetroHeldTold empties, since a new run of the retro begins. An accepting place is the owner's
-// acceptance: its entry keeps a run of its role and claim with no entry, not given, and owes no
-// task; the phase-finished notice of the move hands the architect the acceptance.
+// To enter a place, where the move holds no start there: its role's row there loses its completion
+// (Commit, Verdict, Summary, Record, Version, Report, Session, Completed, FailedTasks, Decision,
+// Rating, Reason) and keeps its Claim, ReviewedHead and Reviews; where the issue's key is an issue
+// key and the role keeps a history of each agent's reviews (not keepsOneCommit: Legion's roles and
+// the plan's), a head from before the history is credited, and for a task of the plan the row names
+// the head of the newest review the place's claim read on the task, at any place of its role
+// (Reviews gains it at this place), "" where the row holds only other claims' history; a place with
+// no row gains one only where that names a head or a history. Its role's entry rises to one above
+// the highest that role holds on any run of the issue; a run of the place's role and claim at that
+// entry, given, is kept (its claim OwnArchitect at the retro of a task whose owner does it); a
+// reviewer's start drops every linked pull request's decision; every task still owed for that place
+// and role is mooted as entry superseded; owe_task owes the step's task, carrying the report row now
+// holds and the move's reason, with its open, and Owed keeps it; the move's phase-finished notice
+// follows; and at its retro, T's RetroHeldTold empties, since a new run of the retro begins. An
+// accepting place is the owner's acceptance: its entry keeps a run of its role and claim with no
+// entry, not given, and owes no task; the phase-finished notice of the move hands the architect the
+// acceptance.
 // A move holds the start of the place it reaches, entering nothing, in two cases, where from is the
 // phase T stood at:
 //   - The place is T's retro and one of the three holds on the issue's acceptance holds it, the
@@ -342,6 +395,74 @@
 // another head, where p.Tells and PullRequest is open, notice (pull-request-missing) to Owner.
 // Anything else changes nothing more.
 //
+// # The review round
+//
+// The round of T, at time t, is open unless T stands at reviewing. It is judged on the reviewer's
+// row (completed where it holds a Commit or a Record) for T's own pull request, with the row's
+// Decision, and, where T works the issue's links (its line holds the merge, or T is the one task
+// of a run with no plan rows), for each open pull request of Linked, with that one's Decision. A
+// request for changes on any rejects the round (its Body the reason); else a round stuck on any,
+// the own first, is stuck; else an open one keeps it open; else it is approved. One pull request's
+// round, with decision d:
+//
+//   - d changes_requested: rejected. No pull request: open.
+//   - d approved and the approval stands (d's Head is the pull request's head and no push it holds
+//     leaves that head or names none it replaced, a deletion aside): a person's approval is open
+//     until the row is completed, and on the own pull request stuck on other code where the row's
+//     Commit is not d's Head; closed is open; merged is approved; an open one is approved unless the
+//     approval waits on GitHub's merge state (read at StateReadAt, not ending the round and no
+//     confirmed conflict), and then, by the merge state at t, open where it waits quietly and stuck
+//     on the merge state, naming its hold, where it is told.
+//   - The row not completed: open. d none: stuck undecided. d's Head set aside (it does not stand
+//     and no push is on its way): stuck on other code. Else open.
+//
+// The merge state at time t: clean, unstable or has_hooks end the round; unread, a first
+// conflicting read of the head, or no Checks wait quietly; other than blocked or unknown is told.
+// Blocked or unknown read their evidence as unread unless EvidenceReadAt is StateReadAt: checks
+// running wait quietly; UNKNOWN with a run of null reads two or more of which span 90 seconds, or
+// whose first is 30 minutes old at t, is told (mergeable-null); unknown, not MERGEABLE, no rollup
+// or an unread count wait quietly; open review requests are told (review-requested); else the
+// round ends.
+//
+// Settled by the reviewer's completion: rejected returns the work (to the first step before that
+// implements) with the round's reason, counting a review round; approved moves on; stuck on a merge
+// state, unless the decision it is stuck on (the row's, or the linked pull request's) was told the
+// same finding at that head, role_message to the reviewer's claim where the issue's key is an
+// issue key, the decision marked told (ToldHead, ToldState, Told gains the finding), and notice
+// (review-stuck) to Owner; stuck otherwise, nothing where the round is undecided on a pull request
+// whose stuck notice the row's Deferred defers (that pull request, open at that head, and the row's
+// Record and Version), where the row completed with no decision at a conflicting head whose merge
+// forward is owed, or where found was stuck the same way at the same head; a Deferred of anything
+// else is dropped first, with the decision where it held no State and no Refused; else notice
+// (review-stuck) to Owner, with the reviewer's role topic where the issue's key is an issue key.
+// Open moves nothing.
+//
+// To count a review round of T, ended at place p: Rounds rises; with an open, unwithdrawn merge
+// forward of the own pull request's head ConflictRounds rises and nothing is told. Else, with
+// counted = Rounds - ConflictRounds, at or above RoundCap: where CapTold is not RoundCap, CapTold
+// becomes RoundCap and the cap's message is posted on the issue, naming the agents it prompts;
+// notice (pr-blocked, p) to Owner at every such round; and where CapTold changed, tell of the cap's
+// prompt to each agent of T's steps of the type planning, implementation, testing or review the
+// owner does not work, by the claim of the step's run of the highest entry, else its step's, one
+// agent per claim.
+//
+// What the round attests, where the step at T's place attests work (its inputs are T itself where T
+// implements, else each task that implements whose work T's needs reach): an approval moves on only
+// once it attests each input — the approval names a head, T waits for nothing, no evidence of this
+// entry and join attempt failed the input, and the input is passed at a head the approval read (the
+// head itself, the head T's join took for it, or a read of this entry and attempt recorded at that
+// pair) — and each input it reads is recorded passed, attested by the row's handoff record. A
+// request for changes returns the work only once it names what failed: evidence of this entry and
+// attempt, read at the decision's head and of the input's passed head; or, where the step attests
+// one input alone and the decision's head is that input's work, that input is recorded failed. Else
+// the reviewer is told, once for the task, entry, attempt and head (State.Told), to complete again
+// naming every failed input, and nothing returns. A task that implements its own work returns as
+// any other.
+//
+// The round emits no close and no moot of its own: the ones a settled round leads to are the moves'
+// (enter, the return's stop), each naming the episode of an owe effect the core emitted before and
+// still holds in Owed.
+//
 // # Words
 //
 // Each refusal's and notice's words are composed in words.go and words_tree.go from the values the
@@ -350,9 +471,9 @@
 //
 // # What this step leaves to others
 //
-// Attestation of a task's inputs, the fence of a merge forward, the review round's linked pull
-// requests, the end of a deferred technical read (the merge-state read that decides it, or the entry
-// sweep at its deadline), the return of a parent out of its wait on its children and the release of
-// a parent held before its retro (the admission pass's and the settle's), and the judge of a merged
-// issue's close, which judge_close asks for, are not decided here.
+// Attestation of a task's inputs, the fence of a merge forward, the end of a deferred technical read
+// (the merge-state read that decides it, or the entry sweep at its deadline), the return of a parent
+// out of its wait on its children and the release of a parent held before its retro (the admission
+// pass's and the settle's), and the judge of a merged issue's close, which judge_close asks for, are
+// not decided here.
 package workflow

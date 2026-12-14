@@ -69,6 +69,8 @@ type State struct {
 	MergerOwed  bool
 	Receipts    []MergerReceipt
 	Attests     bool
+	Evidence    []Attestation
+	Told        []Told
 	PullRequest PullRequest
 	Implementer string
 	MovedAt     core.Time
@@ -88,6 +90,8 @@ type State struct {
 	OpenChildren     []OpenChild
 	Beneath          []string
 	Resting          []RestingRoot
+	RoundCap         int64
+	Linked           []PullRequest
 }
 
 type PullRequest struct {
@@ -96,11 +100,26 @@ type PullRequest struct {
 
 	Repo                string
 	Number              int64
+	Task                string
 	Branch              string
 	MergedIntoIssueBase bool
 	WorkingCopy         string
-	ConflictingHead     string
 	MergeForward        MergeForward
+
+	Pushes             []Push
+	MergeState         string
+	Mergeability       string
+	HeadChecks         string
+	Checks             string
+	ReviewRequests     int64
+	ReviewRequestsRead bool
+	NullMergeableReads int64
+	NullMergeableSince core.Time
+	StateReadAt        core.Time
+	EvidenceReadAt     core.Time
+	ConflictRead       string
+	ConflictingHead    string
+	Decision           ReviewDecision
 }
 
 type Task struct {
@@ -112,6 +131,19 @@ type Task struct {
 	Pass          int64
 	OwnersRetro   bool
 	RetroHeldTold []string
+	Needs         []string
+	PassedHead    string
+	JoinedHead    string
+	JoinedInputs  []Input
+	JoinAttempt   int64
+	Wait          string
+	JoinBlocked   bool
+	PullState     string
+	PullHead      string
+
+	Rounds         int64
+	ConflictRounds int64
+	CapTold        int64
 }
 
 type LineStep struct {
@@ -119,6 +151,9 @@ type LineStep struct {
 	Role       string
 	Claim      string
 	Implements bool
+	Attests    bool
+	Type       string
+	Owner      bool
 }
 
 type Run struct {
@@ -129,6 +164,7 @@ type Run struct {
 	Entry     int64
 	MovedBack bool
 	Given     bool
+	Reviewed  string
 
 	ReviewType bool
 	BeforeWait bool
@@ -234,6 +270,7 @@ type Report struct {
 	// OwnClaim says Claim is the role's own claim of the issue (claim.NewToken), which the scope of a
 	// report that names no task reads.
 	OwnClaim bool
+	Read     AttestationRead
 }
 
 func NewReport(at core.Time, r Report) Event {
@@ -282,6 +319,10 @@ const (
 	EffectEndStep    EffectKind = "end_step"
 	EffectReportStep EffectKind = "report_step"
 	EffectRateRetro  EffectKind = "rate_retro"
+
+	EffectPost        EffectKind = "post"
+	EffectRoleMessage EffectKind = "role_message"
+	EffectCapPrompt   EffectKind = "cap_prompt"
 )
 
 // EffectJudgeClose has the close of the issue judged again; it carries no payload.
@@ -307,6 +348,8 @@ type Effect struct {
 	Moot   core.Moot
 	Step   StepRecord
 	Read   PullRequestKey
+
+	Message Message
 }
 
 // The results a move ends a run with.
@@ -344,6 +387,7 @@ type Owe struct {
 	Entry     int64
 	MovedBack bool
 	Report    Handoff
+	Reason    string
 }
 
 // Handoff is the report a next task carries: the record's word and version, its author's role and
@@ -366,6 +410,7 @@ const (
 	NoticeLateReport         = "late-report"
 	NoticePullRequestMissing = "pull-request-missing"
 	NoticeReviewStuck        = "review-stuck"
+	NoticePullRequestBlocked = "pr-blocked"
 )
 
 // Notice is what a notice tells To. A phase-finished notice names the Role whose step a move ended,
@@ -380,6 +425,7 @@ type Notice struct {
 	Phase   Phase
 	Summary string
 	Verdict string
+	Topic   string
 }
 
 type Refusal struct {

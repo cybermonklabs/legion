@@ -11,7 +11,7 @@ import "cmp"
 // reads them, and only a test engine does not.
 func technicalReadOwed(s State, t Task, row Row) bool {
 	return !s.OutOfWorkflow && standing(t) == Reviewing && reviewedConflictingHead(row, s.PullRequest) &&
-		!owedMergeForward(s, t, s.PullRequest, Reviewing)
+		!owedMergeForward(s, s.PullRequest, Reviewing)
 }
 
 // deferredStuck names the pull request, the head and the handoff record the deferred notice is of,
