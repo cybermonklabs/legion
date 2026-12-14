@@ -713,6 +713,7 @@ go_test(
         "owner_status_write_test.go",
         "owner_steps_client_live_test.go",
         "owner_steps_live_test.go",
+        "owner_steps_real_live_test.go",
         "owner_steps_rig_test.go",
         "p0_start_live_test.go",
         "pane_launcher_test.go",
