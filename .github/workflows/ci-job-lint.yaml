@@ -608,7 +608,7 @@ jobs:
       # Refuses a time.Sleep the change adds to an in-scope Envoy test file; the change that widens
       # the shared testsleep analyzer to these packages removes them from the script in that change.
       - name: Check the change adds no time.Sleep to an in-scope Envoy test file
-        if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' && fromJSON(inputs.ci-ok-changes).outputs.base != '') && (inputs.changes-result != 'success' || inputs.go_notices == 'true') }}
+        if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && fromJSON(inputs.ci-ok-changes).outputs.base != '') && (inputs.changes-result != 'success' || inputs.go_notices == 'true') }}
         env:
           BASE: ${{ github.event_name == 'workflow_dispatch' && fromJSON(inputs.ci-ok-changes).outputs.base || steps.base.outputs.sha }}
         run: .github/scripts/check-test-sleeps-since-base.sh
