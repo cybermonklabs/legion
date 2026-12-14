@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -158,6 +159,9 @@ type identifierPassRecord struct {
 	// settled is the witness settle read while pool was open, for a stack that closes its pool
 	// before the comparison runs.
 	settled *identifierReconcilePass
+	// logged makes the record's witness and requests logged once, however many comparisons hold
+	// the record.
+	logged sync.Once
 }
 
 // settle reads the record's witness now, once its process has exited, so a later pass() answers
@@ -245,10 +249,6 @@ func identifierPassStepKey(r *http.Request, body []byte) string {
 		}
 	}
 	return ""
-}
-
-func identifierRunsStepKey(workflowPath string) string {
-	return "runs " + sha256HexString(workflowPath)[:16]
 }
 
 // identifierReconcilePassStart reads, while no process serves s's database, each windowed step's
@@ -425,22 +425,50 @@ func (r *identifierPassRecord) pass() *identifierReconcilePass {
 		rows.After = &updated
 		limits[scope] = rows
 	}
-	stepKeys := map[string]bool{"search": true}
-	for _, step := range steps {
-		if step.WorkflowPath != "" {
-			stepKeys[identifierRunsStepKey(step.WorkflowPath)] = true
-		}
-	}
-	var requests []identifierStandInRequest
-	for _, request := range r.gh.passRequests(r.started) {
-		if stepKeys[request.Key] {
-			requests = append(requests, request)
-		}
-	}
-	one := identifierOnePassOf(r.started, requests, identifierOutputsOf(r.process))
-	pass := &one
-	pass.Steps, pass.Limits, pass.DispatchPID, pass.Alignment = steps, limits, r.process.Cmd.Process.Pid, r.alignment
+	pass := &identifierReconcilePass{Steps: steps, Limits: limits, DispatchPID: r.process.Cmd.Process.Pid, Alignment: r.alignment}
+	r.bound(pass, r.gh.passRequests(r.started))
 	return pass
+}
+
+// bound gives pass the bounds of its sample from requests, those the stand-in received from the
+// record's launch until the next launch, and from the process's output (identifierOnePassOf).
+func (r *identifierPassRecord) bound(pass *identifierReconcilePass, requests []identifierStandInRequest) {
+	one := identifierOnePassOf(r.started, identifierStepRequests(pass.Steps, requests), identifierOutputsOf(r.process))
+	pass.Lower, pass.Upper, pass.LowerSource, pass.UpperSource, pass.Gap = one.Lower, one.Upper, one.LowerSource, one.UpperSource, one.Gap
+}
+
+// witnessWith is the record's witness had the stand-in received requests from the record's launch
+// until the next launch in place of the requests it did: bound as pass() bounds it, over the rows
+// and the process its witness read. A witness with a gap stays as it is.
+func (r *identifierPassRecord) witnessWith(requests []identifierStandInRequest) *identifierReconcilePass {
+	witness := *r.pass()
+	if witness.Gap == "" {
+		r.bound(&witness, requests)
+	}
+	return &witness
+}
+
+// log writes the record's witness, with the product source of each window its steps walk, and
+// each request the stand-in received from the record's launch until the next launch, which
+// attributes the request to the record's pass (identifierPassRequestLines), once for each record.
+func (r *identifierPassRecord) log(t *testing.T) {
+	t.Helper()
+	r.logged.Do(func() {
+		pass := r.pass()
+		if pass.Gap != "" {
+			t.Logf("reconcile pass of %s: %s", r.role, pass.Gap)
+		} else {
+			t.Logf("reconcile pass of %s: %s; %s", r.role, pass.summary(nil), pass.sinceSource())
+		}
+		if r.gh == nil || r.process == nil {
+			return
+		}
+		requests := r.gh.passRequests(r.started)
+		t.Logf("reconcile pass requests of %s: %d from the launch at %s until the next launch", r.role, len(requests), r.started.Wall.Format(time.RFC3339Nano))
+		for _, line := range identifierPassRequestLines(fmt.Sprintf("pass pid=%d", r.process.Cmd.Process.Pid), r.steps, r.started, requests) {
+			t.Logf("reconcile pass request of %s: %s", r.role, line)
+		}
+	})
 }
 
 // identifierDerivedFacts is what one observation captured that the comparison derives bindings
@@ -469,8 +497,18 @@ func identifierDerivedOf(t *testing.T, obs *r4Observation) *identifierDerivedFac
 	return facts.(*identifierDerivedFacts)
 }
 
-// identifierObserveLiveFrame records that obs's table column at location holds frame.
+// identifierObserveLiveFrame records that obs's table column at location holds frame, and checks
+// each mapped clock value of frame against its witness now, as every other live capture does
+// (identifierLiveFrame.clocks): a run that compares nothing binds none of them, and a retained
+// snapshot whose original computation was not witnessed, or a recomputed one, must fail there too.
 func identifierObserveLiveFrame(t *testing.T, obs *r4Observation, location string, frame *identifierLiveFrame) {
+	t.Helper()
+	label := obs.Role + " " + location
+	clocks, err := frame.clocks()
+	if err != nil {
+		t.Errorf("%s: %v", label, err)
+	}
+	identifierRequireWitnessed(t, label, frame.Raw, clocks)
 	facts := identifierDerivedOf(t, obs)
 	facts.mu.Lock()
 	defer facts.mu.Unlock()
@@ -641,12 +679,16 @@ func identifierDerivedConfig(t *testing.T, cfg *r4ComparisonConfig, left, right 
 			cfg.LogRunScopedAttrs[stream+"."+attr] = identifierFragmentLogCheck(lf.passFor(stream, resolved), rf.passFor(stream, resolved))
 		}
 	}
-	for record, pass := range resolved {
-		if pass.Gap != "" {
-			t.Logf("reconcile pass of %s: %s", record.role, pass.Gap)
-			continue
+	records := map[*identifierPassRecord]bool{}
+	for _, facts := range []*identifierDerivedFacts{lf, rf} {
+		facts.mu.Lock()
+		for _, record := range facts.passes {
+			records[record] = true
 		}
-		t.Logf("reconcile pass of %s: %s", record.role, pass.summary(nil))
+		facts.mu.Unlock()
+	}
+	for _, record := range slices.SortedFunc(maps.Keys(records), func(a, b *identifierPassRecord) int { return cmp.Compare(a.started.Mono, b.started.Mono) }) {
+		record.log(t)
 	}
 }
 
@@ -677,4 +719,47 @@ func r4NativeAssertCompareTripleWitnessed(t *testing.T, caseID string, w *r4Obse
 		identifierDerivedConfig(t, &wToB, w, &b)
 	}
 	r4NativeAssertCompareTriple(t, caseID, w, b, h, wToB, bToH)
+}
+
+// identifierWrongPassControls checks a case's pass witnesses as r4NativeWorkflowViewControls checks
+// a view: left and right, a window text each side's pass wrote, must bind through the passes lp and
+// rp witnessed (identifierFragmentBound), and must be refused once the earliest request a step of
+// lp's pass sent is attributed to the wrong pass: reattributed to rp's, whose process launched
+// after lp's sent it, or moved before lp's launch, out of its own pass's [L, U].
+func identifierWrongPassControls(t *testing.T, caseID, left, right string, lp, rp *identifierPassRecord) {
+	t.Helper()
+	if _, source, err := identifierFragmentBound(left, right, lp.pass(), rp.pass()); err != nil || source == "" {
+		t.Errorf("%s: the wrong-pass control's texts do not bind through the passes the case witnessed, so it controls nothing: %v", caseID, err)
+		return
+	}
+	lrequests, rrequests := lp.gh.passRequests(lp.started), rp.gh.passRequests(rp.started)
+	steps := identifierStepRequests(lp.steps, lrequests)
+	if len(steps) < 2 {
+		t.Errorf("%s: %s's pass sent %d step requests; the wrong-pass control moves one of at least two", caseID, lp.role, len(steps))
+		return
+	}
+	earliest := slices.MinFunc(steps, func(a, b identifierStandInRequest) int { return cmp.Compare(a.Receipt.Mono, b.Receipt.Mono) })
+	if earliest.Receipt.Mono >= rp.started.Mono {
+		t.Errorf("%s: %s's process launched before %s's pass sent its earliest step request, so attributing that request to the later pass controls nothing",
+			caseID, rp.role, lp.role)
+		return
+	}
+	without := slices.DeleteFunc(slices.Clone(lrequests), func(request identifierStandInRequest) bool { return request == earliest })
+	moved := earliest
+	moved.Receipt.Wall, moved.Receipt.Mono = lp.started.Wall.Add(-time.Millisecond), lp.started.Mono-time.Millisecond
+	for _, control := range []struct {
+		name, side string
+		lp, rp     *identifierReconcilePass
+	}{
+		{"reattributed to the other process's pass", "right", lp.witnessWith(without), rp.witnessWith(append(slices.Clone(rrequests), earliest))},
+		{"moved before its pass's launch", "left", lp.witnessWith(append(slices.Clone(without), moved)), rp.pass()},
+	} {
+		_, _, err := identifierFragmentBound(left, right, control.lp, control.rp)
+		if err == nil || !strings.HasPrefix(err.Error(), control.side+" its pass has no witness") {
+			t.Errorf("%s: the earliest step request of %s's pass %s gave %v; want the %s pass witness refused", caseID, lp.role, control.name, err, control.side)
+			continue
+		}
+		t.Logf("wrong-pass control case=%s: the earliest step request of %s's pass (key=%q received %s) %s: refused: %v",
+			caseID, lp.role, earliest.Key, earliest.Receipt.Wall.Format(time.RFC3339Nano), control.name, err)
+	}
 }
