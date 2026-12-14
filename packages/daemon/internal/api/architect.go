@@ -436,6 +436,7 @@ func (s *server) factTaken(w http.ResponseWriter, r *http.Request, eventID strin
 	}
 	result, err := s.apply(r.Context(), "api", eventID, fact)
 	if err != nil {
+		s.logRequestFailure(r, err, "api: apply the fact of a fact route", "event", eventID)
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply fact")
 		return false
 	}
@@ -906,6 +907,7 @@ func (s *server) enterTodoChild(w http.ResponseWriter, r *http.Request, grant cr
 		observed = prepared
 	}
 	if _, err := s.apply(r.Context(), "api", requestFactID("waves/release"), observed); err != nil {
+		s.logRequestFailure(r, err, "api: record a released child", "issue", child.Key)
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", fmt.Sprintf("could not record %s", child.Key))
 		return "", false
 	}
@@ -1619,6 +1621,7 @@ func (s *server) adoptReleasedChildren(w http.ResponseWriter, r *http.Request, t
 	}
 	result, err := s.apply(r.Context(), "api", requestFactID("waves/adopt"), intake.ChildAdoption{Tree: tree, Children: outside})
 	if err != nil {
+		s.logRequestFailure(r, err, "api: adopt the released children", "tree", tree)
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not adopt the released children")
 		return false
 	}

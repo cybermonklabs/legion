@@ -30,7 +30,8 @@ import (
 // valid task stops at no act, held from admitted, and no worker starts even once an admission slot
 // frees under an open gate. Earlier runs reach verifying through their merges, or stand at their
 // merge where none came. Generation 3 also keeps an earlier implementer's ready claim and session.
-// The booted daemon's own apply callback exposes the underlying error api.factTaken withholds.
+// The booted daemon's own apply callback exposes the underlying error that api.factTaken logs but
+// keeps out of its answer.
 func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

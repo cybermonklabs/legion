@@ -522,6 +522,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 			HandoffRecord: req.HandoffID, HandoffVersion: req.HandoffVersion, PlanRating: rating, MustRate: c.PluginContract >= PlanRatingContract,
 			ReturnTo: returnTo, Entry: entry})
 		if err != nil {
+			s.logRequestFailure(r, err, "api: apply a completion", "issue", grant.Issue, "event", eventID)
 			s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply handoff fact")
 			return
 		}
@@ -1229,6 +1230,7 @@ func (s *server) checkReport(w http.ResponseWriter, r *http.Request, grant crede
 	result, err := s.apply(r.Context(), "api", eventID, intake.CheckReport{Issue: grant.Issue, Claim: grant.Claim, Look: check.Looks,
 		OpenedAt: check.OpenedAt, Verdict: req.Verdict, Summary: req.Summary, WakeAt: req.WakeAt, ResultFloor: floor})
 	if err != nil {
+		s.logRequestFailure(r, err, "api: apply a check report", "issue", grant.Issue, "event", eventID)
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply handoff fact")
 		return
 	}
@@ -1418,6 +1420,7 @@ func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant crede
 	result, err := s.apply(r.Context(), "api", fmt.Sprintf("retro-after-close:%s:%d", grant.Issue, run), intake.RetroReport{Issue: grant.Issue,
 		Claim: grant.Claim, Generation: run, PlanRating: *rating})
 	if err != nil {
+		s.logRequestFailure(r, err, "api: apply a retro report", "issue", grant.Issue)
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply handoff fact")
 		return
 	}

@@ -231,6 +231,7 @@ go_test(
         "defects_test.go",
         "dispatch_credential_test.go",
         "entry_fixtures_test.go",
+        "fact_apply_failure_log_test.go",
         "fact_apply_test.go",
         "failurerecord_test.go",
         "floor_entry_test.go",
