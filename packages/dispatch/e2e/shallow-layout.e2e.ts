@@ -950,8 +950,9 @@ test(REAL_BASE_TITLE, async ({ browser }, testInfo) => {
     for (const move of [false, true]) {
       shifted = move;
       const stage = move ? "shifted" : "baseline";
-      // The editor's CSS loads lazily. awaitEditor's visibility assertion waits for this
-      // handler, so each fresh base is gate-free before compareDocument settles its blocks.
+      // The editor's CSS loads lazily. Playwright runs this handler once, before the first locator
+      // call that finds the editor showing. awaitEditor's `editor.evaluate` comes after the editor
+      // shows, so each fresh base is gate-free before compareDocument settles its blocks.
       await base.page.addLocatorHandler(
         editorOf(base.page, "version"),
         async () => {
