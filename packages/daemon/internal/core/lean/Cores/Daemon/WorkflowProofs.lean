@@ -218,7 +218,8 @@ theorem run_made (l : Limits) (id : ID) : ∀ (evs : List TableEvent) (t : Table
 theorem refuse_open_from (l : Limits) (t : Table) (ev : TableEvent) (a : TableEffect)
     (ha : a ∈ (stepTable l t ev).2) (hk : a.kind = "refuse_open") :
     ev.kind = "open" ∧ ¬ OpenValid l ev.open_ := by
-  rcases step_cases l t ev with h | ⟨hko, h⟩ | ⟨id, _, _, _, h⟩ | ⟨id, _, _, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ <;>
+  rcases step_cases l t ev with h | ⟨hko, h⟩ | ⟨id, _, _, _, h⟩ | ⟨id, _, _, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ |
+      ⟨_, _, h⟩ <;>
     rw [h] at ha
   · simp at ha
   · rcases stepOpen_cases l t ev.at_ ev.open_ with ⟨_, h'⟩ | ⟨_, hinv, _⟩ | ⟨_, _, _, _, _, heff⟩
@@ -246,6 +247,8 @@ theorem refuse_open_from (l : Limits) (t : Table) (ev : TableEvent) (a : TableEf
     · simp at ha
     · simp only [emit, List.nil_append, List.mem_singleton] at ha
       rw [ha] at hk; simp at hk
+  · simp only [emit, List.nil_append, List.mem_singleton] at ha
+    rw [ha] at hk; simp at hk
 
 /-- A `work_point` effect answers only a point event of an entry's work point, at or after it, whose
 work point had not come: the entry is then due. -/
@@ -255,7 +258,8 @@ theorem work_point_from (l : Limits) (t : Table) (ev : TableEvent) (a : TableEff
       ∃ x, find? ev.ref t.entries = some x ∧ x.workPoint ≤ ev.at_ ∧ x.workDue = false ∧
         stepTable l t ev = emit { t with entries := put ev.ref { x with workDue := true } t.entries } []
           { kind := "work_point", ref := ev.ref } := by
-  rcases step_cases l t ev with h | ⟨_, h⟩ | ⟨id, _, _, _, h⟩ | ⟨id, _, _, h⟩ | ⟨hkp, h⟩ | ⟨_, h⟩ <;>
+  rcases step_cases l t ev with h | ⟨_, h⟩ | ⟨id, _, _, _, h⟩ | ⟨id, _, _, h⟩ | ⟨hkp, h⟩ | ⟨_, h⟩ |
+      ⟨_, _, h⟩ <;>
     rw [h] at ha
   · simp at ha
   · rcases stepOpen_cases l t ev.at_ ev.open_ with ⟨_, h'⟩ | ⟨_, _, h'⟩ | ⟨_, _, _, _, _, heff⟩
@@ -294,6 +298,8 @@ theorem work_point_from (l : Limits) (t : Table) (ev : TableEvent) (a : TableEff
     · simp at ha
     · simp only [emit, List.nil_append, List.mem_singleton] at ha
       rw [ha] at hk; simp at hk
+  · simp only [emit, List.nil_append, List.mem_singleton] at ha
+    rw [ha] at hk; simp at hk
 
 /-! ## The route as a run of the table -/
 
@@ -744,7 +750,50 @@ theorem workflow_owner_told_at_check : WorkflowOwnerTold stepWorkflow := by
 
 namespace WorkflowWitness
 
-open Workflow Workflow.Witness
+open Workflow
+
+def stepOf (p : Phase) (role claim : String) (implements : Bool) : LineStep :=
+  { (default : LineStep) with phase := p, role, claim, implements }
+
+def run (place : Int64) (role claim : String) : Run :=
+  { (default : Run) with task := "a", place, role, claim, entry := 1, given := true }
+
+/-- Issue L-7 with task `a` (planning, implementing, testing) standing at `place`, each step to it
+entered once. -/
+def issueAt (place : Int64) : State :=
+  { (default : State) with
+    issue := "L-7", tree := "L-1", generation := 3, owner := "L-1/architect",
+    pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "h2" },
+    tasks := [{ (default : Task) with
+                id := "a", «at» := place, state := TaskRunning,
+                line := [stepOf Planning Planner "p" false, stepOf Implementing Implementer "i" true,
+                         stepOf Testing Tester "t" false] }],
+    runs := [run 1 Planner "p", run 2 Implementer "i", run 3 Tester "t"].take place.toNatClampNeg }
+
+/-- The report of `role`'s claim on entry 1, its handoff record written where it has a body. -/
+def reportOf (role claim verdict body : String) : Report :=
+  { (default : Report) with
+    key := role ++ "-1", claim, role, task := "a", generation := 3, serving := 3, entry := 1,
+    commit := "h2", verdict, body, write := if body = "" then WriteNone else WriteWritten,
+    record := "rec", version := 1, session := "s" }
+
+/-- The implementer's task owed at place 2, entry 1, by effect 9. -/
+def owedImplementer : Owed :=
+  { effect := 9, claim := "i", task := "a", place := 2, role := Implementer, entry := 1 }
+
+/-- Issue L-7 with task `b` at an auditor's step that no implementing step comes before. -/
+def auditing : State :=
+  { issueAt 1 with
+    tasks := [{ (default : Task) with
+                id := "b", «at» := 1, state := TaskRunning,
+                line := [stepOf StepPhase "auditor" "x" false, stepOf Implementing Implementer "i" true] }],
+    runs := [{ (default : Run) with
+               task := "b", place := 1, role := "auditor", claim := "x", entry := 1, given := true }] }
+
+def auditorFail : Report :=
+  { (default : Report) with
+    key := "x-fail", claim := "x", role := "auditor", task := "b", generation := 3, serving := 3,
+    entry := 1, commit := "h2", verdict := VerdictFail }
 
 /-- The obligation of the implementer's task owed at place 2 of task `a` of issue L-7, entry 1, by
 effect 9. -/
@@ -759,20 +808,20 @@ def owedTable : Table :=
 theorem owedTable_inv : Inv owedTable := inv_step _ _ _ inv_empty
 
 /-- Issue L-7 at planning, which the planner's pass moves on. -/
-def opening : WorkflowState := ⟨Table.empty, [at_ 1]⟩
+def opening : WorkflowState := ⟨Table.empty, [issueAt 1]⟩
 
 /-- Issue L-7 at an auditor's step with no implementing step before it, which its fail stops. -/
 def stopping : WorkflowState := ⟨Table.empty, [auditing]⟩
 
 /-- Issue L-7 at testing, the implementer's task still owed, which the tester's fail supersedes. -/
-def superseding : WorkflowState := ⟨owedTable, [owing (at_ 3) (owedAt 2 Implementer "i")]⟩
+def superseding : WorkflowState := ⟨owedTable, [{ issueAt 3 with owed := [owedImplementer] }]⟩
 
 /-- Issue L-7 at implementing, its task owed, which a delivery closes. -/
-def delivering : WorkflowState := ⟨owedTable, [owing (at_ 2) (owedAt 2 Implementer "i")]⟩
+def delivering : WorkflowState := ⟨owedTable, [{ issueAt 2 with owed := [owedImplementer] }]⟩
 
-def passed : WorkflowEvent := workflowCoreEvent "L-7" (NewReport 200 planner)
-def stopped : WorkflowEvent := workflowCoreEvent "L-7" (NewReport 200 (auditor VerdictFail))
-def failed : WorkflowEvent := workflowCoreEvent "L-7" (NewReport 200 (tester VerdictFail))
+def passed : WorkflowEvent := workflowCoreEvent "L-7" (NewReport 200 (reportOf Planner "p" "" "{}"))
+def stopped : WorkflowEvent := workflowCoreEvent "L-7" (NewReport 200 auditorFail)
+def failed : WorkflowEvent := workflowCoreEvent "L-7" (NewReport 200 (reportOf Tester "t" VerdictFail "{}"))
 def delivered : WorkflowEvent := workflowCoreEvent "L-7" (NewDelivered 300 9)
 def workDue : WorkflowEvent := workflowTableEvent (pointEvent 120100 owedID pointWork)
 
@@ -794,7 +843,7 @@ way the obligation leaves the table. -/
 theorem workflow_obligation_kept_coverage :
     find? owedID owedTable.entries ≠ none ∧
     (coreAnswer superseding failed).any
-      (fun f => f.kind == EffectMoot && f.moot.by_ == MootEntrySuperseded && mootID f.moot == owedID) = true ∧
+      (fun f => f.kind == EffectMoot && f.moot.by_ == Core.EntrySuperseded && mootID f.moot == owedID) = true ∧
     find? owedID (stepWorkflow defaultLimits superseding failed).1.table.entries = none ∧
     (coreAnswer delivering delivered).any (fun f => f.kind == EffectClose && closeID f.close == owedID) = true ∧
     find? owedID (stepWorkflow defaultLimits delivering delivered).1.table.entries = none := by

@@ -93,14 +93,6 @@ def byCompletion : String := "the reviewer's completion"
 def stalledWorkWords : String :=
   "The work is not converging: load skill://legion-stalled-work and diagnose why before you act."
 
-def clarifyKey (issue : String) (generation : Int64) (task : String) (entry attempt : Int64) (head : String) : String :=
-  s!"{issue}:{generation}:{task}:{entry}:{attempt}:{head}"
-
-def clarifyWords (task head : String) (inputs : List String) : String :=
-  s!"Your review of task {task} at head {head} requested changes. It reads implementation tasks {fmtStrings inputs}. " ++
-    "Complete the review with failed_tasks listing every failed input. Reuse the handoff record if its report is unchanged. " ++
-    "No input returned because the failure identifies no tasks."
-
 def prName (repo : String) (number : Int64) : String :=
   s!"{repo}#{number}"
 
@@ -480,18 +472,6 @@ def approveAttestation (st : Stepping) (t : Task) (row : Row) : Bool × Stepping
     st := { st with s.evidence := putAttestation st.s.evidence a }
   return (true, st)
 
-def clarifyAttestationFailure (st : Stepping) (t : Task) (row : Row) (inputs : List String) (entry : Int64) :
-    Stepping :=
-  let told : Told := { kind := "attestation-failure-clarification",
-                       key := clarifyKey st.s.issue st.s.generation t.id entry t.joinAttempt row.decision.head }
-  if st.s.told.contains told then st
-  else
-    let st := { st with s.told := putTold st.s.told told }
-    (emit st { (default : Effect) with
-      kind := EffectTell
-      tell := { claim := reviewerClaim st.s t, role := Reviewer, task := t.id,
-                why := clarifyWords t.id row.decision.head inputs } }).2
-
 def rejectedAttestation (st : Stepping) (t : Task) (row : Row) : Bool × Stepping := Id.run do
   if implements t then
     return (true, st)
@@ -509,8 +489,6 @@ def rejectedAttestation (st : Stepping) (t : Task) (row : Row) : Bool × Steppin
         return (false, st)
     return (true, st)
   if inputs.length != 1 || !decided then
-    if decided then
-      return (false, clarifyAttestationFailure st t row inputs entry.entry)
     return (false, st)
   let (input, _) := taskOf st.s.tasks (inputs.headD "")
   let head := row.decision.head

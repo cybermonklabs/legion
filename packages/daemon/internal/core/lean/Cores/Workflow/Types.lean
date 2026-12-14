@@ -581,7 +581,5 @@ def ObligationStep : String := "step"
 def ObligationNotice : String := "notice"
 def OutcomeDelivered : String := "delivered"
 def OutcomeAdvanced : String := "advanced"
-def MootTaskStopped : String := "task stopped"
-def MootEntrySuperseded : String := "entry superseded"
 
 end Workflow
