@@ -2666,7 +2666,7 @@ func (m *Machine) branchStarted(ctx context.Context, c Claim, d Delivery) (bool,
 func (m *Machine) raiseBranchStart(ctx context.Context) {
 	p := m.claim.Pending
 	if m.deps.MarkBranchStarted == nil || p == nil || !p.StartAt.Carried || p.ConfirmedAt.IsZero() ||
-		m.sendUnanswered() || m.restoredDoubtStands() {
+		m.sendUnanswered() || m.confirmingByQuestion {
 		return
 	}
 	c, d := m.current(), *p
@@ -2873,7 +2873,9 @@ func (m *Machine) turnAnswers() (news []byte, basis turnBasis) {
 // wherever the confirmation stands in memory, its write landed or owed; a write the rule refuses
 // builds the machine again over the row, which holds no confirmation.
 func (m *Machine) confirmByQuestion(ctx context.Context, news []byte) error {
+	m.confirmingByQuestion = true
 	err := m.confirmCarrying(ctx, news)
+	m.confirmingByQuestion = false
 	if m.refusal == nil {
 		m.doubtConfirmation(m.claim.Pending.ID, doubtEventQuestion)
 	}

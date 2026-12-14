@@ -127,10 +127,8 @@ type branchMark struct {
 	readErr, writeErr error
 }
 
-// markedHarness is a ready machine over the queued claim c whose issue's mark is mark.
-func markedHarness(t *testing.T, c Claim, mark *branchMark) *harness {
-	t.Helper()
-	h := newHarnessOf(t, c)
+// hook gives h's daemon the issue's mark (Deps.BranchStarted, Deps.MarkBranchStarted).
+func (mark *branchMark) hook(h *harness) {
 	h.deps.BranchStarted = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
 		if mark.readErr != nil {
 			return false, mark.readErr
@@ -145,6 +143,13 @@ func markedHarness(t *testing.T, c Claim, mark *branchMark) *harness {
 		mark.generation = max(mark.generation, d.Generation)
 		return nil
 	}
+}
+
+// markedHarness is a ready machine over the queued claim c whose issue's mark is mark.
+func markedHarness(t *testing.T, c Claim, mark *branchMark) *harness {
+	t.Helper()
+	h := newHarnessOf(t, c)
+	mark.hook(h)
 	h.restart()
 	h.reach(StateReady)
 	return h
@@ -315,6 +320,73 @@ func TestARestartNeverConfirmsAPhaseTaskNoPromptCarriedByATurnOfTheAgentsOwn(t *
 			}
 		})
 	}
+}
+
+// A turn that the question a restart left takes for the task's may be another input's, so it
+// raises no mark, though an acknowledged prompt of the task carried the command: the doubt the
+// question records waits for the task's own result (confirmByQuestion).
+func TestATurnTheRestartsQuestionTookRaisesNoMark(t *testing.T) {
+	mark := &branchMark{}
+	restored := queuedClaim()
+	restored.State, restored.Generation = StateReady, 3
+	restored.Session, restored.SessionFile = session, sessionFile
+	restored.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: testToken, Incarnation: "4242:77",
+		Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
+	restored.Pending = &Delivery{ID: "outbox:47", Task: "implement the next change", Phase: phase.Implementing, Generation: 6,
+		QueuedAt: epoch, DeliveredAt: epoch, Prompted: true, StartAt: StartAt{StartAt: nextChangeAt, Carried: true}}
+	h := newBareHarness(t)
+	if err := h.store.PutClaim(h.ctx, restored); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.PutDelivery(h.ctx, testToken, *restored.Pending); err != nil {
+		t.Fatalf("seed the restored delivery: %v", err)
+	}
+	mark.hook(h)
+	h.conns.Register(testToken, h.conn)
+	h.conn.SetStreaming(true)
+	h.start(restored)
+
+	h.must(RequestReady{Claim: testToken, Generation: 3, Session: session})
+
+	if p := h.pending(); p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending after the restart's question = %+v, want it confirmed by the agent's turn", p)
+	}
+	if len(mark.writes) != 0 {
+		t.Fatalf("the mark was written %v, want no write: the turn the question took may be another input's", mark.writes)
+	}
+}
+
+// A turn that starts while a send of the carried task is in flight, after an earlier prompt of it
+// carried the command, may be another input's too, so it raises no mark until the prompt's result.
+func TestATurnDuringTheResendOfACarriedTaskRaisesNoMark(t *testing.T) {
+	mark := &branchMark{}
+	h := markedHarness(t, queuedClaim(), mark)
+	h.must(nextChangeTask())
+	first := h.wantPrompts(1)[0]
+	h.conn.SetStreaming(true)
+	h.must(StreamPromptResult{Claim: testToken, DeliveryID: first.DeliveryID, AgentInvoked: false,
+		Code: shimwire.CodeSessionBusy, Outcome: runtime.OutcomeAgentBusy})
+	if p := h.pending(); !p.StartAt.Carried || !p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending after the busy result = %+v, want the task carried and unconfirmed", p)
+	}
+	h.conn.SetStreaming(false)
+	gated := newGatedConn()
+	h.conns.Register(testToken, gated)
+	if err := h.m.Handle(h.ctx, StreamTurnEnd{Claim: testToken}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the resend of the carried task", gated.entered)
+	if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: testToken}); err != nil {
+		t.Fatal(err)
+	}
+	if p := h.claimOf(h.m).Pending; p == nil || p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending after the turn's start = %+v, want it confirmed by the send in flight", p)
+	}
+	if len(mark.writes) != 0 {
+		t.Fatalf("the mark was written %v, want no write: the turn may be another input's", mark.writes)
+	}
+	gated.release <- struct{}{}
+	h.settle(h.m)
 }
 
 // The task whose acknowledged prompt carried the start command carries it at every send of it: Oh

@@ -2349,6 +2349,11 @@ type Machine struct {
 	// moves it to the new id with the confirmation (takeBackPending). It is memory only, and each
 	// build from the store reads it again off the row.
 	restoredDoubt restoredDoubt
+	// confirmingByQuestion is set while confirmByQuestion confirms the pending task: that
+	// confirmation rests on the restart's question, whose doubt it records only once confirmCarrying
+	// has cleared every earlier doubt, so raiseBranchStart, which runs inside confirmCarrying, reads
+	// it here rather than off restoredDoubt.
+	confirmingByQuestion bool
 	// carryPending is whether the next claim write must carry the pending delivery in the same
 	// transaction (carriesPending): set by carryTakeBack and cleared once a write of both lands
 	// (wroteCarried).
