@@ -118,7 +118,10 @@ func TestCheckRepositoryApplicabilityRoundTrips(t *testing.T) {
 			t.Fatalf("an unscoped check lost a previously required open head: %+v", got)
 		}
 		recordStored(t, handler, issue.Key, "unscoped", applicabilityOther)
-		if got := checkOf(t, read(), "unscoped"); got.PassStands.Answer != model.PassStandsYes {
+		// The source pass recorded before any source head is a result of the primary repository at
+		// a commit no primary head names, so the reads owe the pull requests of that commit, and
+		// until a delivery pass reads them the failed discovery leaves every unscoped check unknown.
+		if got := checkOf(t, readResultsAfterDrain(t, handler, issue.Key), "unscoped"); got.PassStands.Answer != model.PassStandsYes {
 			t.Fatalf("all three native required-head passes should stand: %+v", got)
 		}
 		// A browser can leave invalid scope briefly. It names no applicable head,

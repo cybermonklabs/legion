@@ -99,7 +99,10 @@ var (
 // once for the repository and once for the comparison of its branch with the commit, whether GitHub
 // answers that comparison or answers it 404. A row whose answer needs a branch walk, and which does
 // not test the read of the repository's default branch, stores that default branch first
-// (discoveryRig.storesDefaultBranch), so one pass reads what its read owes. The rows whose checks a
+// (discoveryRig.storesDefaultBranch), so one pass reads what its read owes. A read owes the walk of
+// a result's commit on a branch only where no discovery in that repository failed for it, and a
+// discovery no pass has answered yet fails (onNamedBranch), so the rows with known merges in their
+// own and a linked repository read until no read is owed (readOnceOwedReadsLand). The rows whose checks a
 // document writes only under the next release's manifest, checks CI proves and checks a `ci_repo`
 // scopes, are TestAFailedDiscoveryLeavesAScopedCheckNotKnown's, which the test hooks build alone
 // holds.
@@ -369,7 +372,13 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 						rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryBadGateway)
 					}
 
-					read, _ := rig.read(t, caller, "the read of d1's results in both repositories")
+					// The read owes the walk of main for the own merge commit only once k1's discovery
+					// in the own repository has answered, so with no fault the pass that answers it
+					// leaves that walk to the next one.
+					var read issueResults
+					readOnceOwedReadsLand(t, rig.served, func() {
+						read = rig.readStored(t, caller, "the read of d1's results in both repositories")
+					})
 					wantComparedWith(t, read, "d1", "branch main", "branch main of "+parityLinkedRepo)
 					rig.wantStands(t, read, "d1", ownPass, row.own)
 					rig.wantStands(t, read, "d1", linkedPass, model.CommitAtBasis+" branch main of "+parityLinkedRepo)
