@@ -234,7 +234,6 @@ export interface Proof {
   gateUrl: string;
   frames: object[];
   activeLegion: boolean;
-  controller: boolean;
   relayAdmissions: number;
   requestStart: number;
   sequence: number;
@@ -693,7 +692,6 @@ export async function startProof(options: {
   extensionsBefore?: readonly string[];
   extensionsAfter?: readonly string[];
   legion?: boolean;
-  controller?: boolean;
   images?: boolean;
   config?: readonly string[];
   env?: Record<string, string>;
@@ -777,27 +775,6 @@ export async function startProof(options: {
   let dispatch = "";
   let root = "";
   const frames: object[] = [];
-  const controllerRegistration = options.controller
-    ? JSON.parse(
-        await readFile(
-          path.resolve(
-            import.meta.dir,
-            "../../contracts/fixtures/daemon-api/register-controller.json"
-          ),
-          "utf8"
-        )
-      )
-    : undefined;
-  // The daemon's golden health answer, read by the controller's boot check (`GET /healthz`) for
-  // the project it serves before it registers.
-  const controllerHealth = options.controller
-    ? JSON.parse(
-        await readFile(
-          path.resolve(import.meta.dir, "../../contracts/fixtures/daemon-api/health.json"),
-          "utf8"
-        )
-      )
-    : undefined;
   const env: Record<string, string> = {
     OMP_TEST_PROOF_NOW: String(START),
     OMP_TEST_PROOF_DRIVER_OUTPUT: driverOutput,
@@ -811,9 +788,6 @@ export async function startProof(options: {
     OMP_ASKGATE: "warn",
     LEGION_PROJECT: "resume",
     OMP_ASKGATE_RECORD_PROJECT: "PROOF",
-    // The daemon always names the project's Slack channels to the controller it launches, empty
-    // for none (`daemonControllerSlackChannels`).
-    ...(options.controller ? { LEGION_PROJECT: "legion", LEGION_SLACK_CHANNELS: "" } : {}),
     ...options.env,
   };
   const initialObservation = { frames, observer };
@@ -867,7 +841,6 @@ export async function startProof(options: {
       extensions: [...(options.extensionsBefore ?? []), DRIVER],
       extensionsAfter: [...(options.extensionsAfter ?? []), observer],
       env,
-      controller: options.controller,
       onFrame: (frame) => frames.push(frame),
       responseHeaders: () => ({ Date: new Date(services.now).toUTCString() }),
       providers: options.images
@@ -1040,10 +1013,6 @@ export async function startProof(options: {
             ? Response.json({ code: "FORBIDDEN", error: "fixture record refusal" }, { status: 403 })
             : Response.json({});
         }
-        if (options.controller && route === "/healthz") return Response.json(controllerHealth);
-        if (options.controller && route === "/legion/v1/claims/register") {
-          return Response.json(controllerRegistration);
-        }
         if (route.startsWith("/v1/roles/") && route !== "/v1/roles/set") {
           const role = decodeURIComponent(route.slice("/v1/roles/".length));
           const claim = services.wire.findLast(
@@ -1078,7 +1047,7 @@ export async function startProof(options: {
     options.cleanup
   );
   assertFixtureQuiet(initialObservation);
-  if (options.legion !== false && !options.controller) {
+  if (options.legion !== false) {
     // The pane is a Legion role only once the daemon took its claim: registered, then ready.
     expect(
       pane.requests.some((request) => request.path === "/legion/v1/claims/register"),
@@ -1117,7 +1086,6 @@ export async function startProof(options: {
     cleanup: options.cleanup,
     frames,
     activeLegion: options.legion !== false,
-    controller: options.controller === true,
     requestStart: 0,
     relayAdmissions: 0,
   };
