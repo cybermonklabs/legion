@@ -87,6 +87,7 @@ go_test(
         "death_cause_test.go",
         "delivery_round_test.go",
         "delivery_test.go",
+        "delivery_working_copy_test.go",
         "design_news_test.go",
         "displaced_test.go",
         "endedwork_test.go",
