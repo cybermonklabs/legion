@@ -4167,12 +4167,12 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 				{fake: &fakeInventoryT{name: "TestIdentifierRefusalsLive/fam/sign-in", failed: true}, phase: "sign-in", reason: "ended-by-sign-in-failure"},
 				{fake: &fakeInventoryT{name: "TestIdentifierRefusalsLive/fam/snapshot", failed: true}, phase: "snapshot", reason: "ended-by-harness-failure"},
 				{fake: &fakeInventoryT{name: "TestIdentifierRefusalsLive/fam/skipped", skipped: true}, phase: "request", reason: "skipped"},
-				{fake: &fakeInventoryT{name: "TestIdentifierRefusalsLive/refusal-build/x/lone-cr"}, phase: "request", noWToB: "refusal-build compares B to H", reason: idRefInventoryNoWToBReason},
+				{fake: &fakeInventoryT{name: "TestIdentifierRefusalsLive/warning-build/x/lone-cr"}, phase: "request", noWToB: "warning-build runs W alone", reason: idRefInventoryNoWToBReason},
 			}
 			for _, e := range ends {
 				inv.bind(e.fake, e.phase)
 				if e.noWToB != "" {
-					inv.markNoWToB(inv.bind(e.fake, ""), e.noWToB)
+					inv.markNotCompared(inv.bind(e.fake, ""), idRefInventoryNoWToBReason, e.noWToB)
 				}
 				e.fake.end()
 			}
@@ -4208,6 +4208,59 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 			}
 			if _, err := newIdentifierDifferenceInventory(dir); err == nil {
 				t.Fatal("a directory holding an earlier run's summary must be refused")
+			}
+		})
+
+		t.Run("refusal-build-w-to-b-records-unexplained-difference-and-binds-generated-ids", func(t *testing.T) {
+			const wID, bID = "0195d1a0-3242-7000-8000-0000000000b1", "0195d1a0-3242-7000-8000-0000000000b2"
+			caseName := "TestIdentifierRefusalsLive/refusal-build/issue-labels-create-v1/ordinary"
+			wCreated, bCreated := leftTime.UTC().Format(time.RFC3339Nano), rightTime.UTC().Format(time.RFC3339Nano)
+			wObs := answer(leftTime, mustBody(map[string]any{"id": wID, "created_at": wCreated, "state": "open"}), nil)
+			bObs := answer(rightTime, mustBody(map[string]any{"id": bID, "created_at": bCreated, "state": "open", "needs": []any{}}), nil)
+			idPaths := map[string]string{"$.id": "issues.id"}
+			// The case's B-to-H binding holds B's source value on the left.
+			tsPaths := map[string]identifierTimestampBinding{"$.created_at": {SourceColumn: "issues.created_at", LeftExpected: rightTime, RightExpected: rightTime.Add(time.Millisecond)}}
+			record := func(t *testing.T, rows map[string]bool) []map[string]any {
+				t.Helper()
+				dir := t.TempDir()
+				inv, err := newIdentifierDifferenceInventory(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				stored := func(side, source string, value any) bool {
+					if tv, ok := value.(time.Time); ok {
+						value = tv.UTC().Format(time.RFC3339Nano)
+					}
+					return rows[side+" "+source+" "+fmt.Sprint(value)]
+				}
+				fake := &fakeInventoryT{name: caseName}
+				inv.bind(fake, "request")
+				if res := compareIdentifierAnswers(wObs, bObs, identifierRefusalBuildWToBConfig(wObs, bObs, idPaths, tsPaths, nil, nil, stored)); res.Equal {
+					t.Fatal("the added member must leave W and B unequal")
+				}
+				fake.end()
+				if _, err := inv.writeSummary(nil); err != nil {
+					t.Fatal(err)
+				}
+				return readLines(t, filepath.Join(dir, idRefInventoryDifferencesFile))
+			}
+			hasLocation := func(recs []map[string]any, location string) bool {
+				return slices.ContainsFunc(recs, func(rec map[string]any) bool { return rec["location"] == location })
+			}
+
+			stored := map[string]bool{"W issues.id " + wID: true, "B issues.id " + bID: true, "W issues.created_at " + wCreated: true}
+			recs := record(t, stored)
+			if needs := recordAt(t, recs, "$.needs"); needs["case_id"] != caseName || side(needs, "right")["class"] != idRefInventoryClassLiteral {
+				t.Fatalf("an unexplained refusal-build W-to-B difference must be recorded under its case: %v", needs)
+			}
+			if hasLocation(recs, "$.id") || hasLocation(recs, "$.created_at") {
+				t.Fatalf("a generated ID and timestamp bound to their source columns must produce no record: %v", recs)
+			}
+
+			delete(stored, "W issues.id "+wID)
+			unbound := recordAt(t, record(t, stored), "$.id")
+			if unbound["kind"] != "generated-id" || side(unbound, "left")["class"] != idRefInventoryClassGenerated || side(unbound, "right")["class"] != idRefInventoryClassGenerated {
+				t.Fatalf("an ID W does not store must stay unbound and be recorded as a generated ID: %v", unbound)
 			}
 		})
 	})
@@ -6055,7 +6108,8 @@ type identifierInventoryCase struct {
 	id          string
 	t           identifierInventoryT
 	phase       string
-	noWToB      string
+	reason      string
+	detail      string
 	labels      []string
 	comparisons int
 	differences int
@@ -6298,9 +6352,22 @@ func identifierInventoryPhase(t identifierInventoryT, phase string) {
 
 // identifierInventoryNoWToB records that t's case makes no W-to-B comparison by design.
 func identifierInventoryNoWToB(t identifierInventoryT, why string) {
+	identifierInventoryNotComparedReason(t, idRefInventoryNoWToBReason, why)
+}
+
+// identifierInventoryNotComparedReason names why t's case is listed as not compared if it ends
+// without a W-to-B comparison.
+func identifierInventoryNotComparedReason(t identifierInventoryT, reason, detail string) {
 	if inv, _ := identifierInventoryGlobal(); inv != nil {
-		inv.markNoWToB(inv.bind(t, ""), why)
+		inv.markNotCompared(inv.bind(t, ""), reason, detail)
 	}
+}
+
+// identifierInventoryEnabled reports whether IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY is set, so
+// a comparison made only for the inventory costs nothing when it is not.
+func identifierInventoryEnabled() bool {
+	inv, _ := identifierInventoryGlobal()
+	return inv != nil
 }
 
 // identifierInventoryLabel adds a family's own case ID to t's case record.
@@ -6402,10 +6469,10 @@ func (inv *identifierDifferenceInventory) bind(t identifierInventoryT, phase str
 	return c
 }
 
-func (inv *identifierDifferenceInventory) markNoWToB(c *identifierInventoryCase, why string) {
+func (inv *identifierDifferenceInventory) markNotCompared(c *identifierInventoryCase, reason, detail string) {
 	inv.mu.Lock()
 	defer inv.mu.Unlock()
-	c.noWToB = why
+	c.reason, c.detail = reason, detail
 }
 
 func (inv *identifierDifferenceInventory) addLabel(c *identifierInventoryCase, label string) {
@@ -6539,8 +6606,8 @@ func (c *identifierInventoryCase) notComparedReason(failed, skipped bool) (strin
 	switch {
 	case skipped:
 		return "skipped", ""
-	case c.noWToB != "":
-		return idRefInventoryNoWToBReason, c.noWToB
+	case c.reason != "":
+		return c.reason, c.detail
 	case failed:
 		switch c.phase {
 		case "start", "migration", "sign-in":
@@ -6945,4 +7012,110 @@ func (inv *identifierDifferenceInventory) sideLocked(role string, s identifierFa
 	}
 	out.SHA256 = sha256HexString(string(raw))[:16]
 	return out
+}
+
+// identifierWToBSourceCheck reports whether value (a generated ID string, or a time.Time) is
+// stored in source ("table.column") on side "W" or "B".
+type identifierWToBSourceCheck func(side, source string, value any) bool
+
+// identifierRefusalBuildWToBConfig is the W-to-B comparison of a refusal-build case, recorded by
+// the difference inventory and never asserted. It reuses the case's declarations as its B-to-H
+// comparison left them (B on the left): a declared ID path binds W's value to B's only where each
+// side stores its value in the path's source column, and a declared timestamp keeps B's source
+// value and takes W's value as expected only where W stores it, so an unverified value stays a
+// recorded difference.
+func identifierRefusalBuildWToBConfig(wObs, bObs identifierObservedAnswer, idPaths map[string]string, tsPaths map[string]identifierTimestampBinding,
+	compat []identifierCompatibilityRule, deriveETag func(left, right identifierObservedAnswer) (string, string, string), stored identifierWToBSourceCheck) identifierComparisonConfig {
+	cfg := identifierComparisonConfig{
+		Mode:           compareWToB,
+		IDBinder:       newIdentifierIDBinder(),
+		IDPaths:        maps.Clone(idPaths),
+		TimestampPaths: make(map[string]identifierTimestampBinding, len(tsPaths)),
+		CompatRules:    compat,
+		DeriveETag:     deriveETag,
+	}
+	pairs := [][2]any{{identifierDecodedBody(wObs), identifierDecodedBody(bObs)}}
+	if wObs.PairedGET != nil && bObs.PairedGET != nil {
+		pairs = append(pairs, [2]any{identifierDecodedBody(*wObs.PairedGET), identifierDecodedBody(*bObs.PairedGET)})
+	}
+	for _, path := range slices.Sorted(maps.Keys(idPaths)) {
+		source := idPaths[path]
+		for _, p := range pairs {
+			wv, wok := identifierJSONAt(p[0], path)
+			bv, bok := identifierJSONAt(p[1], path)
+			ws, wsOK := jsonScalarString(wv)
+			bs, bsOK := jsonScalarString(bv)
+			if !wok || !bok || !wsOK || !bsOK || !stored("W", source, ws) || !stored("B", source, bs) {
+				continue
+			}
+			// A pair the binder refuses as non-bijective stays unbound, so it is recorded.
+			_ = cfg.IDBinder.BindPair(ws, bs, "w-to-b "+source)
+		}
+	}
+	for path, b := range tsPaths {
+		bound := identifierTimestampBinding{SourceColumn: b.SourceColumn, RightExpected: b.LeftExpected, ImmutableReplay: b.ImmutableReplay, Preexisting: b.Preexisting}
+		for _, p := range pairs {
+			wv, ok := identifierJSONAt(p[0], path)
+			ws, isString := wv.(string)
+			if !ok || !isString {
+				continue
+			}
+			if wt, err := time.Parse(time.RFC3339Nano, ws); err == nil && stored("W", b.SourceColumn, wt) {
+				bound.LeftExpected = wt
+				break
+			}
+		}
+		cfg.TimestampPaths[path] = bound
+	}
+	return cfg
+}
+
+func identifierDecodedBody(obs identifierObservedAnswer) any {
+	v, err := decodeStrictJSON(obs.Body)
+	if err != nil {
+		return nil
+	}
+	return v
+}
+
+// identifierJSONAt reads the value at a comparator path ("$", ".member", "[index]").
+func identifierJSONAt(root any, path string) (any, bool) {
+	rest, ok := strings.CutPrefix(path, "$")
+	if !ok {
+		return nil, false
+	}
+	cur := root
+	for rest != "" {
+		switch rest[0] {
+		case '.':
+			rest = rest[1:]
+			end := strings.IndexAny(rest, ".[")
+			if end < 0 {
+				end = len(rest)
+			}
+			obj, isObj := cur.(map[string]any)
+			if !isObj {
+				return nil, false
+			}
+			v, has := obj[rest[:end]]
+			if !has {
+				return nil, false
+			}
+			cur, rest = v, rest[end:]
+		case '[':
+			end := strings.IndexByte(rest, ']')
+			if end < 0 {
+				return nil, false
+			}
+			i, err := strconv.Atoi(rest[1:end])
+			arr, isArr := cur.([]any)
+			if err != nil || !isArr || i < 0 || i >= len(arr) {
+				return nil, false
+			}
+			cur, rest = arr[i], rest[end+1:]
+		default:
+			return nil, false
+		}
+	}
+	return cur, true
 }

@@ -2211,6 +2211,8 @@ type identifierRefusalsHarness struct {
 	baseOnDB         map[string]*identifierRoleStack
 	warningMu        sync.Mutex
 	warningAnswers   map[string]identifierObservedAnswer
+	warningSources   map[string]*identifierRoleStack
+	refusalForms     map[string]bool
 	caseCounter      atomic.Int64
 }
 
@@ -2240,6 +2242,87 @@ func (h *identifierRefusalsHarness) warningAnswer(id, form string) (identifierOb
 	defer h.warningMu.Unlock()
 	obs, ok := h.warningAnswers[id+"/"+form]
 	return obs, ok
+}
+
+// recordWarningSource keeps the W stack whose database holds id/form's W rows, which the
+// refusal-build W-to-B comparison reads its source columns from.
+func (h *identifierRefusalsHarness) recordWarningSource(id, form string, stack *identifierRoleStack) {
+	h.warningMu.Lock()
+	defer h.warningMu.Unlock()
+	if h.warningSources == nil {
+		h.warningSources = map[string]*identifierRoleStack{}
+	}
+	h.warningSources[id+"/"+form] = stack
+}
+
+func (h *identifierRefusalsHarness) markRefusalForm(id, form string) {
+	h.warningMu.Lock()
+	defer h.warningMu.Unlock()
+	if h.refusalForms == nil {
+		h.refusalForms = map[string]bool{}
+	}
+	h.refusalForms[id+"/"+form] = true
+}
+
+// warningOnlyForms lists the warning-build forms that no refusal-build case ran, so none has a
+// W-to-B comparison.
+func (h *identifierRefusalsHarness) warningOnlyForms() []string {
+	h.warningMu.Lock()
+	defer h.warningMu.Unlock()
+	var only []string
+	for key := range h.warningAnswers {
+		if !h.refusalForms[key] {
+			only = append(only, key)
+		}
+	}
+	slices.Sort(only)
+	return only
+}
+
+// recordRefusalBuildWToB compares the W answer warning-build stored for id/form with the B answer
+// this refusal-build case observed, for the difference inventory alone: the result is recorded,
+// never asserted, and a database read that fails leaves its value unbound (a recorded
+// difference) rather than failing the case. req holds the declarations the case's B-to-H
+// comparison bound, B on the left.
+func (h *identifierRefusalsHarness) recordRefusalBuildWToB(t *testing.T, id, form string, req identifierBuiltRequest, bObs identifierObservedAnswer, base *identifierRoleStack) {
+	t.Helper()
+	if !identifierInventoryEnabled() {
+		return
+	}
+	wObs, ok := h.warningAnswer(id, form)
+	if !ok {
+		identifierInventoryNotComparedReason(t, "w-answer-not-observed", "warning-build stored no W answer for this form")
+		return
+	}
+	h.warningMu.Lock()
+	wStack := h.warningSources[id+"/"+form]
+	h.warningMu.Unlock()
+	wPool, wErr := h.readPool(t, wStack)
+	stored := func(side, source string, value any) bool {
+		table, column, ok := strings.Cut(source, ".")
+		if !ok || !isSafeSQLIdent(table) || !isSafeSQLIdent(column) {
+			return false
+		}
+		pool := base.Pool
+		if side == "W" {
+			if wErr != nil {
+				return false
+			}
+			pool = wPool
+		}
+		if pool == nil {
+			return false
+		}
+		query, arg := fmt.Sprintf(`SELECT EXISTS (SELECT 1 FROM %s WHERE %s::text = $1)`, table, column), any(fmt.Sprint(value))
+		if tv, isTime := value.(time.Time); isTime {
+			query, arg = fmt.Sprintf(`SELECT EXISTS (SELECT 1 FROM %s WHERE %s = $1)`, table, column), tv
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		var found bool
+		return pool.QueryRow(ctx, query, arg).Scan(&found) == nil && found
+	}
+	_ = compareIdentifierAnswers(wObs, bObs, identifierRefusalBuildWToBConfig(wObs, bObs, req.IDPaths, req.TimestampPaths, req.WToHCompatRules, req.DeriveETag, stored))
 }
 
 func (h *identifierRefusalsHarness) seedWarningOnce(t *testing.T, w *identifierRoleStack) {
@@ -2400,25 +2483,47 @@ func (h *identifierRefusalsHarness) warningReadStack(t *testing.T, entryID strin
 	if w.Pool != nil {
 		return w
 	}
-	h.stackMu.Lock()
-	defer h.stackMu.Unlock()
-	if h.warningReadPools == nil {
-		h.warningReadPools = map[string]*pgxpool.Pool{}
-	}
-	pool := h.warningReadPools[w.DatabaseURL]
-	if pool == nil {
-		var err error
-		pool, err = pgxpool.New(context.Background(), w.DatabaseURL)
-		if err != nil {
-			t.Fatalf("open read pool on warning DB: %v", err)
-		}
-		h.ownerT(t).Cleanup(pool.Close)
-		h.warningReadPools[w.DatabaseURL] = pool
+	pool, err := h.readPool(t, w)
+	if err != nil {
+		t.Fatalf("open read pool on warning DB: %v", err)
 	}
 	return &identifierRoleStack{
 		Role: w.Role, Input: w.Input, Rig: w.Rig, DatabaseURL: w.DatabaseURL,
 		Pool: pool, Health: w.Health, Creds: w.Creds, stopped: true,
 	}
+}
+
+// readPool returns s's pool while s runs, and once s has stopped a pool on its database that the
+// top-level test owns. Every App-backed entry keeps a W database of its own, so each read pool
+// holds at most two connections and lets idle ones close.
+func (h *identifierRefusalsHarness) readPool(t *testing.T, s *identifierRoleStack) (*pgxpool.Pool, error) {
+	if s == nil {
+		return nil, fmt.Errorf("no stack recorded")
+	}
+	if s.Pool != nil {
+		return s.Pool, nil
+	}
+	h.stackMu.Lock()
+	defer h.stackMu.Unlock()
+	if h.warningReadPools == nil {
+		h.warningReadPools = map[string]*pgxpool.Pool{}
+	}
+	pool := h.warningReadPools[s.DatabaseURL]
+	if pool == nil {
+		cfg, err := pgxpool.ParseConfig(s.DatabaseURL)
+		if err != nil {
+			return nil, err
+		}
+		cfg.MaxConns = 2
+		cfg.MaxConnIdleTime = 10 * time.Second
+		pool, err = pgxpool.NewWithConfig(context.Background(), cfg)
+		if err != nil {
+			return nil, err
+		}
+		h.ownerT(t).Cleanup(pool.Close)
+		h.warningReadPools[s.DatabaseURL] = pool
+	}
+	return pool, nil
 }
 
 func TestIdentifierRefusalsLive(t *testing.T) {
@@ -2533,7 +2638,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 				for _, form := range reg.Forms {
 					spec := formSpecs[id][form]
 					t.Run(form, func(t *testing.T) {
-						identifierInventoryNoWToB(t, "warning-build runs W alone")
+						identifierInventoryNoWToB(t, "warning-build runs W alone; refusal-build compares its stored answer to B")
 						caseStart := time.Now()
 						target := entryStack
 						if entry.TestHook && !githubEntries[id] {
@@ -2559,6 +2664,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 							wObs.PairedGET = target.sendPairedGET(t, "W "+id+"/"+form, req, ans, win)
 						}
 						h.recordWarningAnswer(id, form, wObs)
+						h.recordWarningSource(id, form, target)
 
 						if !applicable {
 							h.Coverage.recordWarningNotApplicable(id, spec.CanonicalForm)
@@ -2702,7 +2808,11 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 					for _, form := range reg.Forms {
 						spec := formSpecs[id][form]
 						t.Run(form, func(t *testing.T) {
-							identifierInventoryNoWToB(t, "refusal-build compares B to H and W to H, never W to B")
+							if inputs.Mode == idRefModeComplete {
+								h.markRefusalForm(id, form)
+							} else {
+								identifierInventoryNotComparedReason(t, "no-w-or-b-in-mode", "production mode runs P alone")
+							}
 							caseStart := time.Now()
 							targetHead := entryHead
 							targetBase := entryBase
@@ -2767,8 +2877,9 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									baseReq := reg.Builder(t, baseEnv, entry, form)
 									baseReq.UserAgent = h.nextUserAgent("b-" + id + "-" + form)
 									ansBase, baseWindow, baseLogsRaw := targetBase.sendBuilt(t, baseReq)
+									var basePairedGET *identifierObservedAnswer
 									if strings.EqualFold(baseReq.Method, http.MethodHead) {
-										_ = targetBase.sendPairedGET(t, "B "+id+"/"+form, baseReq, ansBase, baseWindow)
+										basePairedGET = targetBase.sendPairedGET(t, "B "+id+"/"+form, baseReq, ansBase, baseWindow)
 									}
 									if ansBase.status != spec.WarningStatus {
 										t.Errorf("B %s %s (%s, class=%s): status=%d, want warning baseline %d", baseReq.Method, baseReq.Path, form, spec.Class, ansBase.status, spec.WarningStatus)
@@ -2796,6 +2907,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									} else {
 										assertWarningLogCount(t, "B", id, form, baseLogs, baseReq)
 									}
+									h.recordRefusalBuildWToB(t, id, form, req, identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: baseWindow, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps}, targetBase)
 								}
 
 							case formClassCompat:
@@ -2848,8 +2960,9 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 										}
 										req.AfterComparison(t, &req, targetBase, targetHead, cbLeft, cbRight, binder)
 									}
+									baseObs := identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps}
 									cmpRes := compareIdentifierAnswers(
-										identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps},
+										baseObs,
 										identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, Body: ansHead.body, Window: winHead, BuildCommit: targetHead.Health.Commit, PairedGET: headPairedGET, HeadVolatileTimestamps: req.HeadVolatileTimestamps},
 										identifierComparisonConfig{
 											Mode:           compareBToH,
@@ -2863,6 +2976,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									if !cmpRes.Equal {
 										t.Errorf("%s (%s, compat) B-to-H comparison failed:\n  %s", id, form, strings.Join(cmpRes.Differences, "\n  "))
 									}
+									h.recordRefusalBuildWToB(t, id, form, req, baseObs, targetBase)
 								}
 
 							case formClassOrdinary, formClassLineEndings:
@@ -2900,8 +3014,9 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 										}
 										req.AfterComparison(t, &req, targetBase, targetHead, cbLeft, cbRight, binder)
 									}
+									baseObs := identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps}
 									cmpRes := compareIdentifierAnswers(
-										identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps},
+										baseObs,
 										headObs,
 										identifierComparisonConfig{
 											Mode:           compareBToH,
@@ -2915,6 +3030,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									if !cmpRes.Equal {
 										t.Errorf("%s (%s) B-to-H comparison failed:\n  %s", id, form, strings.Join(cmpRes.Differences, "\n  "))
 									}
+									h.recordRefusalBuildWToB(t, id, form, req, baseObs, targetBase)
 								}
 								if inputs.Mode == idRefModeComplete && len(req.WToHCompatRules) > 0 {
 									if wObs, ok := h.warningAnswer(id, form); ok {
@@ -3059,6 +3175,15 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 				if !fam.Implemented {
 					unimplementedFamilies = append(unimplementedFamilies, fam.Name)
 					identifierInventoryNotCompared("family/"+fam.Name, "not-built-at-head", "family not implemented")
+				}
+			}
+
+			if inputs.Mode == idRefModeComplete && identifierInventoryEnabled() {
+				if only := h.warningOnlyForms(); len(only) > 0 {
+					for _, key := range only {
+						identifierInventoryNotCompared("warning-build/"+key, "ran-only-in-warning-build", "no refusal-build case observed B for this form")
+					}
+					t.Logf("%d warning-build forms have no refusal-build case, so no W-to-B comparison: %s", len(only), strings.Join(only, ", "))
 				}
 			}
 
