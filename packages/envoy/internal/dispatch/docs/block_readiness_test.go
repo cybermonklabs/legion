@@ -228,7 +228,12 @@ func TestBlockReadinessAgreesWithSocketAdmission(t *testing.T) {
 				fleetProcess(t, service, 0, 0, store.OwnerLockProtocol, 0)
 			}
 			answer := readBlockReadiness(t, service, artifactID, blocks[0].ID, test.query)
-			socket, authenticated := admission(t, server.URL, artifactID, test.query, test.query.Get("schema_version"))
+			// Every socket joins read-only (Service.authorize) and only its token's answer can
+			// make it writable, so the edit that shows its admission is sent after the token.
+			connection := mustDialPage(t, server.URL, artifactID, test.query)
+			authenticated := tokenWritable(t, connection, artifactID, test.query.Get("schema_version"))
+			socket := probeWritable(t, connection, artifactID)
+			_ = connection.Close()
 			if socket != test.writable || authenticated != test.writable {
 				t.Fatalf("socket=%t token=%t, want %t", socket, authenticated, test.writable)
 			}
