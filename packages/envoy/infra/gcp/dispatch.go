@@ -881,12 +881,12 @@ func (t *DispatchLegionStateTokenArgs) Annotate(a infer.Annotator) {
 }
 
 // dispatchLegionStateTokenKeys is the project key of each entry of legionStateTokens, in its order.
-// A key that is no Dispatch project key (^[A-Z][A-Z0-9]{1,9}$, the file's name Dispatch reads), a
+// A key that is no Dispatch project key (dispatchProjectKey, the file's name Dispatch reads), a
 // key named twice and an entry with no secret are refused, naming the input and the entry.
 func dispatchLegionStateTokenKeys(tokens []DispatchLegionStateTokenArgs) ([]string, error) {
 	keys := make([]string, 0, len(tokens))
 	for i, token := range tokens {
-		if !dispatchProjectKey(token.Project) {
+		if !dispatchProjectKey.MatchString(token.Project) {
 			return nil, core.InputErrorf("legionStateTokens", "legionStateTokens[%d].project %q is no Dispatch project key: an upper-case letter, then 1 to 9 upper-case letters or digits", i, token.Project)
 		}
 		if slices.Contains(keys, token.Project) {
@@ -900,19 +900,9 @@ func dispatchLegionStateTokenKeys(tokens []DispatchLegionStateTokenArgs) ([]stri
 	return keys, nil
 }
 
-// dispatchProjectKey reports whether key is a Dispatch project key: an upper-case letter, then 1
-// to 9 upper-case letters or digits.
-func dispatchProjectKey(key string) bool {
-	if len(key) < 2 || len(key) > 10 || key[0] < 'A' || key[0] > 'Z' {
-		return false
-	}
-	for _, c := range key[1:] {
-		if (c < 'A' || c > 'Z') && (c < '0' || c > '9') {
-			return false
-		}
-	}
-	return true
-}
+// dispatchProjectKey is a whole Dispatch project key (contracts.ProjectKeyPattern), the one pattern
+// the server creates keys by.
+var dispatchProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
 
 // dispatchSeededInput names the first plain string input that holds an nkey seed. No component
 // input takes an nkey seed here: each value reaches a cloud resource, a Kubernetes object, or the

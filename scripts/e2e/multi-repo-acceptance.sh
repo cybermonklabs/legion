@@ -210,6 +210,10 @@ fi
 
 dispatch_token=$(cat "$DISPATCH_TOKEN_FILE") || fail "could not read DISPATCH_TOKEN_FILE"
 [ -n "$dispatch_token" ] || fail "DISPATCH_TOKEN_FILE is empty"
+# Read before either curl config below exists: a refusal here exits before the EXIT trap that
+# removes them is installed.
+daemon_token=$(cat "$LEGION_E2E_DAEMON_TOKEN_FILE") || fail "could not read LEGION_E2E_DAEMON_TOKEN_FILE"
+[ -n "$daemon_token" ] || fail "LEGION_E2E_DAEMON_TOKEN_FILE is empty"
 
 # The Dispatch bearer never reaches argv (never a curl -H argument, which /proc/<curl>/cmdline and
 # any echoed command line would then carry): it is written once, owner-only, into a curl config
@@ -221,8 +225,6 @@ printf 'header = "Authorization: Bearer %s"\n' "$dispatch_token" >"$dispatch_cur
 # The daemon's bearer, which every state read presents (the daemon's state route admits the
 # operator's bearer and its read-only state_token_file bearer), kept off argv the same way in a
 # curl config file of its own.
-daemon_token=$(cat "$LEGION_E2E_DAEMON_TOKEN_FILE") || fail "could not read LEGION_E2E_DAEMON_TOKEN_FILE"
-[ -n "$daemon_token" ] || fail "LEGION_E2E_DAEMON_TOKEN_FILE is empty"
 daemon_curl_config=$(mktemp)
 chmod 600 "$daemon_curl_config"
 printf 'header = "Authorization: Bearer %s"\n' "$daemon_token" >"$daemon_curl_config"

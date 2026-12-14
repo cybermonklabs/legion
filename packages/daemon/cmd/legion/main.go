@@ -1837,13 +1837,10 @@ func stateAddress(configPath string, port int) (string, error) {
 // LEGION_DAEMON_URL names the daemon, or given --port alone — and a legion.yaml that names none
 // present no bearer, and the daemon refuses the read, saying what to present.
 func stateBearer(configPath string, port int) (string, error) {
-	if _, pane := os.LookupEnv("LEGION_DAEMON_URL"); pane && configPath == "" && port == 0 {
-		return "", nil
-	}
-	if configPath == "" && port != 0 {
-		return "", nil
-	}
 	if configPath == "" {
+		if _, pane := os.LookupEnv("LEGION_DAEMON_URL"); pane || port != 0 {
+			return "", nil
+		}
 		configPath = defaultConfigPath
 	}
 	cfg, err := config.LoadForLookup(configPath, nil)
