@@ -96,6 +96,14 @@ func (p *deliveryRankProof) buildBase() {
 		`git archive "$1" | tar -xf - -C "$2"`, "archive", rev, p.baseRoot)
 	p.baseLegion = filepath.Join(work, "legion")
 	p.baseDispatch = filepath.Join(work, "dispatch")
+	// The job's module download fetched this checkout's modules, not the base tree's, so each module
+	// the two builds below read downloads first under .github/scripts/ci-retry.sh's retry_fetch, as
+	// every download of this repository's CI does.
+	for _, module := range []string{"packages/daemon", "packages/envoy"} {
+		rankRun(t, filepath.Join(p.baseRoot, module), "bash", "-c",
+			`. "$1/.github/scripts/ci-retry.sh" && retry_fetch "the Go modules of $2 in the base tree" 180 -- go mod download`,
+			"bash", p.root, module)
+	}
 	rankRun(t, filepath.Join(p.baseRoot, "packages/daemon"), "go", "build", "-o", p.baseLegion, "./cmd/legion")
 	rankRun(t, filepath.Join(p.baseRoot, "packages/envoy"), "go", "build", "-o", p.baseDispatch, "./cmd/dispatch")
 	p.baseStandin = filepath.Join(work, "omp-standin")

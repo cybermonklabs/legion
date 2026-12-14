@@ -26,6 +26,9 @@ esac
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/print-log.sh
 . "$root/scripts/e2e/lib/print-log.sh"
+# retry_fetch, for the dependencies and the Go modules this run fetches into caches of its own.
+# shellcheck source=.github/scripts/ci-retry.sh
+. "$root/.github/scripts/ci-retry.sh"
 fail() { printf 'FAIL %s: %s\n' "$stage" "$*" >&2; exit 1; }
 finish() {
   local status=$1
@@ -73,7 +76,7 @@ export GOMAXPROCS=2
 export GOFLAGS="${GOFLAGS:-} -p=1"
 if [ ! -d "$root/node_modules" ]; then
   stage=dependencies
-  (cd "$root" && bun install --frozen-lockfile --ignore-scripts)
+  (cd "$root" && retry_fetch "the repository's dependencies" 180 -- bun install --frozen-lockfile --ignore-scripts)
 fi
 absolute_binary() {
   [ -f "$1" ] && [ -x "$1" ] || fail 'a binary override is not an executable file'
@@ -87,8 +90,12 @@ if [ -z "$base_bin" ]; then
   mkdir "$work/base"
   (set -o pipefail; git -C "$root" archive "$base_commit" | tar -x -C "$work/base") || fail 'cannot archive the pre-migration producer'
   base_bin=$work/bin/dispatch-base
+  retry_fetch "the producer tree's Go modules" 180 -- go -C "$work/base/packages/envoy" mod download
   go -C "$work/base/packages/envoy" build -buildvcs=false -o "$base_bin" ./cmd/dispatch
 else base_bin=$(absolute_binary "$base_bin"); fi
+# GOMODCACHE is this run's own (above), so the job's module download fills none of it. The control
+# tree below is a copy of this checkout, so its builds read the modules this download fetches.
+retry_fetch "the checkout's Go modules" 180 -- go -C "$root/packages/envoy" mod download
 if [ -z "$dispatch_bin" ]; then
   dispatch_bin=$work/bin/dispatch-head
   go -C "$root/packages/envoy" build -buildvcs=false -o "$dispatch_bin" ./cmd/dispatch

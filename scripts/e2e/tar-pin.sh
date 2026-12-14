@@ -60,6 +60,17 @@ transcript_to "$evidence/transcript.log"
 . "$root/scripts/e2e/lib/run-verdict.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/tar-pin-verdict.sh
 . "$root/scripts/e2e/lib/tar-pin-verdict.sh"
+# retry_fetch, for the containers' package downloads. Each apt attempt is bounded by a timeout
+# inside the container, so the signal reaches apt-get itself rather than the docker exec client,
+# whose end leaves the command running in the container; retry_fetch's own bound sits five
+# seconds above it. The bounds are .github/workflows/e2e.yaml's for the same two apt phases
+# (90 s for the index read, 120 s for a package download; its apt step says how they were
+# measured), and the download (-d) is the half that retries: the unpack after it takes no network.
+# An index read sends its own standard output to standard error inside the container, because a
+# 404's status line (`  404  Not Found [IP: ...]`) is on apt's standard output and retry_fetch
+# classifies the command's standard error; `exec` keeps the timeout's signal on apt-get.
+# shellcheck source=.github/scripts/ci-retry.sh
+. "$root/.github/scripts/ci-retry.sh"
 
 # The three ci copies of .github/ci-images.yaml: alpine 3.24.4, the base of the tar stage, which
 # compiles the wrapper; ubuntu 26.04; debian trixie-slim, the worker image's runtime-base.
@@ -74,6 +85,7 @@ wrapper=/work/openat2-enosys
 work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-tar-pin.$$.XXXXXXXX")
 # uid 1000 in the Ubuntu and Debian containers runs the wrapper from this directory.
 chmod 0755 "$work"
+alpine=legion-tar-pin-alpine-$$
 ubuntu=legion-tar-pin-ubuntu-$$
 debian=legion-tar-pin-debian-$$
 check=setup
@@ -90,12 +102,12 @@ fail() {
 # indent FILE prints FILE under the step's notes.
 indent() { sed 's/^/   | /' "$1"; }
 
-# cleanup removes the two long-lived containers and the work directory, and prints the run's last
+# cleanup removes the three long-lived containers and the work directory, and prints the run's last
 # line through lib/run-verdict.sh: PASS only for a run that reached run_end, the script's last
 # statement.
 cleanup() {
   local status=$?
-  docker rm -f -v "$ubuntu" "$debian" >/dev/null 2>&1 || true
+  docker rm -f -v "$alpine" "$ubuntu" "$debian" >/dev/null 2>&1 || true
   rm -rf "$work"
   run_verdict "$status" \
     "tar pin e2e: PASS in $((SECONDS - started))s (evidence: $evidence)" \
@@ -163,12 +175,22 @@ note "the pin of packages/daemon/docker/worker.Dockerfile: tar $pin_version, ori
 pass
 
 begin wrapper
-docker run --rm --cpus 1 --memory 1g -v "$root:/repo:ro" -v "$work:/work" "$alpine_image" \
-  sh -c 'apk add --no-cache gcc musl-dev linux-headers && gcc --version | sed -n 1p && gcc -static -O2 -Wall -Wextra -Werror -o /work/openat2-enosys /repo/packages/daemon/docker/tar/openat2-enosys.c && chown "$1:$2" /work/openat2-enosys' \
-  sh "$(id -u)" "$(id -g)" > "$evidence/wrapper.log" 2>&1 || {
+docker run -d --rm --cpus 1 --memory 1g --name "$alpine" -v "$root:/repo:ro" -v "$work:/work" "$alpine_image" sleep infinity >/dev/null ||
+  fail "docker run of alpine 3.24.4 failed"
+# Only the download retries: apk add's bound is worker.Dockerfile's for its own apk add (420 s),
+# with retry_fetch's five seconds above it. The compile after it takes no network.
+retry_fetch "alpine 3.24.4's gcc, musl-dev and linux-headers" 425 -- \
+  docker exec "$alpine" timeout 420 apk add --no-cache gcc musl-dev linux-headers > "$evidence/wrapper.log" 2>&1 || {
+  indent "$evidence/wrapper.log"
+  fail "apk add of gcc, musl-dev and linux-headers failed in alpine 3.24.4; its log is above"
+}
+# shellcheck disable=SC2016 # expanded by the container's shell
+docker exec "$alpine" sh -c 'gcc --version | sed -n 1p && gcc -static -O2 -Wall -Wextra -Werror -o /work/openat2-enosys /repo/packages/daemon/docker/tar/openat2-enosys.c && chown "$1:$2" /work/openat2-enosys' \
+  sh "$(id -u)" "$(id -g)" >> "$evidence/wrapper.log" 2>&1 || {
   indent "$evidence/wrapper.log"
   fail "alpine 3.24.4 did not compile packages/daemon/docker/tar/openat2-enosys.c; its log is above"
 }
+docker rm -f -v "$alpine" >/dev/null 2>&1 || true
 indent "$evidence/wrapper.log"
 pass
 
@@ -182,7 +204,9 @@ in_ubuntu sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ub
 in_ubuntu cat /etc/apt/sources.list.d/ubuntu.sources > "$evidence/ubuntu.sources" ||
   fail "ubuntu 26.04 holds no /etc/apt/sources.list.d/ubuntu.sources"
 indent "$evidence/ubuntu.sources"
-in_ubuntu apt-get update --error-on=any -o Acquire::Retries=3 > "$evidence/ubuntu-apt.log" 2>&1 || {
+retry_fetch "ubuntu 26.04's package lists" 95 -- \
+  docker exec -e DEBIAN_FRONTEND=noninteractive "$ubuntu" sh -c 'exec timeout 90 apt-get update --error-on=any >&2' \
+  > "$evidence/ubuntu-apt.log" 2>&1 || {
   indent "$evidence/ubuntu-apt.log"
   fail "apt-get update failed in ubuntu 26.04; its log is above"
 }
@@ -198,8 +222,14 @@ stanzas resolute-updates "$evidence/sources-tar-updates.txt" "$evidence/newest-u
 pass
 
 begin ubuntu-tar
+retry_fetch "ubuntu 26.04's binutils" 125 -- \
+  docker exec -e DEBIAN_FRONTEND=noninteractive "$ubuntu" timeout 120 apt-get install -y --no-install-recommends -d binutils \
+  >> "$evidence/ubuntu-apt.log" 2>&1 || fail "the download of binutils failed in ubuntu 26.04; read ubuntu-apt.log"
 in_ubuntu apt-get install -y --no-install-recommends binutils >> "$evidence/ubuntu-apt.log" 2>&1 ||
   fail "apt-get install binutils failed in ubuntu 26.04; read ubuntu-apt.log"
+retry_fetch "ubuntu 26.04's upgrade of tar" 125 -- \
+  docker exec -e DEBIAN_FRONTEND=noninteractive "$ubuntu" timeout 120 apt-get install -y --only-upgrade -d tar \
+  >> "$evidence/ubuntu-apt.log" 2>&1 || fail "the download of tar's upgrade failed in ubuntu 26.04; read ubuntu-apt.log"
 in_ubuntu apt-get install -y --only-upgrade tar >> "$evidence/ubuntu-apt.log" 2>&1 ||
   fail "apt-get install --only-upgrade tar failed in ubuntu 26.04; read ubuntu-apt.log"
 # shellcheck disable=SC2016 # dpkg-query's own format field, not the shell's
@@ -217,7 +247,13 @@ docker run -d --rm --cpus 2 --memory 2g --name "$debian" -v "$root:/repo:ro" -v 
   fail "docker run of debian trixie-slim failed"
 # shellcheck disable=SC2016 # expanded by the container's shell
 note "$(in_debian sh -c '. /etc/os-release && echo "$PRETTY_NAME"')"
-{ in_debian apt-get update --error-on=any -o Acquire::Retries=3 && in_debian apt-get install -y --only-upgrade tar; } > "$evidence/debian-apt.log" 2>&1 || {
+{
+  retry_fetch "debian trixie-slim's package lists" 95 -- \
+    docker exec -e DEBIAN_FRONTEND=noninteractive "$debian" sh -c 'exec timeout 90 apt-get update --error-on=any >&2' &&
+    retry_fetch "debian trixie-slim's upgrade of tar" 125 -- \
+      docker exec -e DEBIAN_FRONTEND=noninteractive "$debian" timeout 120 apt-get install -y --only-upgrade -d tar &&
+    in_debian apt-get install -y --only-upgrade tar
+} > "$evidence/debian-apt.log" 2>&1 || {
   indent "$evidence/debian-apt.log"
   fail "apt-get update or the upgrade of tar failed in debian trixie-slim; its log is above"
 }

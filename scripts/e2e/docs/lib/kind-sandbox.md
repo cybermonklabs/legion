@@ -32,7 +32,7 @@ Each item below names a function, then what it does.
 
 - `kind_sandbox_install_agent_sandbox WORK`
 
-  applies Agent Sandbox v1.0.3's release manifest, pinned by sha256, and waits for its controller's rollout
+  applies Agent Sandbox v1.0.3's release manifest, pinned by sha256, with its controller image replaced by `kind_agent_sandbox_controller`, this repository's copy of it by digest (`.github/ci-images.yaml`), and waits for its controller's rollout
 
 - `kind_sandbox_install_gvisor WORK`
 

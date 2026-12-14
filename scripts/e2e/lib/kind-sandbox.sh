@@ -24,7 +24,8 @@
 # against that file and context alone, so the caller's kubeconfig and its current context are
 # never read.
 # kind_sandbox_install_agent_sandbox WORK applies Agent Sandbox's release manifest at the version
-# internal/runtime/sandbox speaks, pinned by sha256, and waits for its controller.
+# internal/runtime/sandbox speaks, pinned by sha256, with its controller image replaced by
+# kind_agent_sandbox_controller, and waits for its controller.
 # kind_sandbox_install_gvisor WORK installs gVisor's dated release, pinned by sha512, into the
 # node's containerd as the runsc handler with a gvisor RuntimeClass, and holds a runtimeClassName:
 # gvisor pod of kind_busybox, busybox 1.37 as .github/ci-images.yaml copies it by digest, to
@@ -80,6 +81,10 @@ kind_release_sha256=aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d
 
 kind_agent_sandbox_url=https://github.com/kubernetes-sigs/agent-sandbox/releases/download/v1.0.3/sandbox.yaml
 kind_agent_sandbox_sha256=725fafdabe6aac202a89dc57f1cfe0e2e92f3164c8c2bd343fffca52f7039d96
+# The manifest's one container image names a registry.k8s.io tag. The kubelet pulls this copy of
+# it instead, which .github/ci-images.yaml makes by digest, so the controller comes from this
+# repository's own package, as the node image and busybox do, and its pull stays bare like theirs.
+kind_agent_sandbox_controller=ghcr.io/cybermonklabs/legion/ci@sha256:8c8f5814c16bd68631af0496a5fa4eb9bedce4d032de88b956130a041d9f438e
 kind_gvisor_url=https://storage.googleapis.com/gvisor/releases/release/20261012.0/x86_64/gvisor.tar.zstd
 kind_gvisor_sha512=ce2e1aeb853c104e854dea6644333a1dba0fbc9dd1646af97e1d013fdf810da6d4176dd96f2139d7b055e5382117c0d7c4567ebd64ed9bef47fdd15f80fd67ab
 
@@ -116,7 +121,12 @@ kind_sandbox_install_agent_sandbox() {
   retry_fetch "Agent Sandbox v1.0.3's sandbox.yaml" 60 -- \
     curl -fsSLo "$1/sandbox.yaml" "$kind_agent_sandbox_url"
   echo "$kind_agent_sandbox_sha256  $1/sandbox.yaml" | sha256sum -c -
-  kind_k apply -f "$1/sandbox.yaml"
+  # The manifest's one image line is the only one indented eight spaces (the CRDs' image fields
+  # sit deeper), so the substitution touches the controller's line alone.
+  sed "s|^        image: .*|        image: $kind_agent_sandbox_controller|" "$1/sandbox.yaml" >"$1/sandbox-ci.yaml"
+  [ "$(grep -c "^        image: $kind_agent_sandbox_controller\$" "$1/sandbox-ci.yaml")" = 1 ] ||
+    fail "Agent Sandbox's manifest does not name exactly one controller image to replace"
+  kind_k apply -f "$1/sandbox-ci.yaml"
   kind_k -n agent-sandbox-system rollout status deployment/agent-sandbox-controller --timeout=300s
 }
 

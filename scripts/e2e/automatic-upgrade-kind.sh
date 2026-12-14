@@ -140,7 +140,10 @@ CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" .
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
   fail "fixturebuckets did not build"
 goroot=$(go env GOROOT) || fail "go env GOROOT failed"
-CGO_ENABLED=0 GOBIN="$work/bin" GOROOT=$goroot "$goroot/bin/go" install "github.com/nats-io/nats-server/v2@$nats_version" ||
+# `go install module@version` reads no go.work, so it is a download site of its own and retries
+# like one (lib/live-daemon-proof.sh's require_nats_server); kind-sandbox.sh sourced ci-retry.sh.
+CGO_ENABLED=0 GOBIN="$work/bin" GOROOT=$goroot retry_fetch "nats-server $nats_version" 180 -- \
+  "$goroot/bin/go" install "github.com/nats-io/nats-server/v2@$nats_version" ||
   fail "could not install nats-server $nats_version"
 note "static driver, listener, fixturebuckets and nats-server $nats_version in $work"
 pass

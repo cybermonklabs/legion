@@ -135,11 +135,13 @@ worker_image() {
     fail "ghcr.io/cybermonklabs/legion-worker has no sha-${1:0:12}, the worker image of $1; run worker-image.yaml on a branch at that commit (gh workflow run worker-image.yaml --repo cybermonklabs/legion --ref <branch>)"
 }
 
-# github_tip prints GitHub's tip of the repository's default branch, as git ls-remote reads it. git's
-# own stderr, a refusal's reason among it, goes to the transcript.
+# github_tip prints GitHub's tip of the repository's default branch, as git ls-remote reads it,
+# under retry_fetch at 60 s an attempt: the repository is a dependency of the proof. git's own
+# stderr, a refusal's reason among it, goes to the transcript.
 github_tip() {
   local answer
-  answer=$(GIT_TERMINAL_PROMPT=0 git ls-remote "https://github.com/$repository" "refs/heads/$default_branch") ||
+  answer=$(retry_fetch "the tip of https://github.com/$repository" 60 -- \
+    env GIT_TERMINAL_PROMPT=0 git ls-remote "https://github.com/$repository" "refs/heads/$default_branch") ||
     fail "git ls-remote https://github.com/$repository refs/heads/$default_branch failed"
   answer=${answer%%[[:space:]]*}
   [[ $answer =~ ^[0-9a-f]{40}$ ]] || fail "git ls-remote names no $default_branch of https://github.com/$repository: $answer"
@@ -329,7 +331,8 @@ run_arm() {
     scratch=$arm_work/tips.git
     git init -q --bare "$scratch"
     git -C "$scratch" remote add origin "https://github.com/$repository"
-    GIT_TERMINAL_PROMPT=0 git -C "$scratch" fetch -q --no-tags --filter=tree:0 origin "$tip_t1" ||
+    retry_fetch "$tip_t1 from https://github.com/$repository" 60 -- \
+      env GIT_TERMINAL_PROMPT=0 git -C "$scratch" fetch -q --no-tags --filter=tree:0 origin "$tip_t1" ||
       fail "git fetch --filter=tree:0 of $tip_t1 from https://github.com/$repository"
     git -C "$scratch" merge-base --is-ancestor "$tip_t0" "$parent" ||
       fail "GitHub's tip before the second launch, $tip_t0 (T0), is no ancestor of @- $parent"

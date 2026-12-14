@@ -30,6 +30,9 @@ esac
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/print-log.sh
 . "$root/scripts/e2e/lib/print-log.sh"
+# retry_fetch, for the released CLI's registry download.
+# shellcheck source=.github/scripts/ci-retry.sh
+. "$root/.github/scripts/ci-retry.sh"
 fail() { printf 'FAIL %s: %s\n' "$stage" "$*" >&2; exit 1; }
 finish() {
   local status=$1
@@ -100,7 +103,9 @@ archive=$work/release/pi-envoy-$released_cli_version.tgz
 if [ -n "$released_cli_tgz" ]; then
   cp -- "$released_cli_tgz" "$archive" || fail 'copy supplied released CLI archive'
 else
-  curl -fsSL --max-time 120 -o "$archive" "https://registry.npmjs.org/@sjawhar/pi-envoy/-/pi-envoy-$released_cli_version.tgz" || fail 'download pinned released CLI'
+  retry_fetch "@sjawhar/pi-envoy $released_cli_version" 120 -- \
+    curl -fsSL --max-time 120 -o "$archive" "https://registry.npmjs.org/@sjawhar/pi-envoy/-/pi-envoy-$released_cli_version.tgz" ||
+    fail 'download pinned released CLI'
 fi
 integrity=$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)
 [ "$integrity" = 'iDbSXee8QG900/jx+Y40aPp9HnapRW9UbBJ4ueBUjZpjpg11muy//PwT1BmcLP8BjW2R7gMcjWP7cnhaxTa+ng==' ] || fail 'released CLI integrity mismatch; archive not extracted'
@@ -110,12 +115,12 @@ old_cli=$work/release/package/bin/dispatch
 bun -e 'const p=await Bun.file(process.argv[1]).json(); if(p.name!=="@sjawhar/pi-envoy"||p.version!==process.argv[2])process.exit(1)' "$work/release/package/package.json" "$released_cli_version" || fail 'wrong released package name/version'
 stage=dependencies
 if [ ! -d "$root/node_modules" ]; then
-  (cd "$root" && timed dependencies bun install --frozen-lockfile --ignore-scripts) || fail 'install repository dependencies'
+  (cd "$root" && timed dependencies retry_fetch "the repository's dependencies" 180 -- bun install --frozen-lockfile --ignore-scripts) || fail 'install repository dependencies'
 fi
 if [ -z "$chromium" ]; then
   chromium=$(cd "$root/packages/dispatch" && bun -e 'const { chromium } = await import("@playwright/test"); console.log(chromium.executablePath())') || chromium=''
   if [ -z "$chromium" ] || [ ! -x "$chromium" ]; then
-    (cd "$root/packages/dispatch" && timed chromium-install bunx playwright install chromium) || fail 'install pinned Playwright Chromium'
+    (cd "$root/packages/dispatch" && timed chromium-install retry_fetch "Playwright's Chromium" 300 -- bunx playwright install chromium) || fail 'install pinned Playwright Chromium'
     chromium=$(cd "$root/packages/dispatch" && bun -e 'const { chromium } = await import("@playwright/test"); console.log(chromium.executablePath())') || fail 'resolve Playwright Chromium'
   fi
 fi
@@ -127,8 +132,14 @@ if [ -z "$base_bin" ]; then
   mkdir "$work/base" || fail 'create producer tree'
   (set -o pipefail; git -C "$root" archive "$base_commit" | tar -x -C "$work/base") || fail 'archive producer'
   base_bin=$work/bin/dispatch-base
+  timed producer-modules retry_fetch "the producer tree's Go modules" 180 -- go -C "$work/base/packages/envoy" mod download ||
+    fail "download the producer tree's Go modules"
   timed build-producer go -C "$work/base/packages/envoy" build -buildvcs=false -o "$base_bin" ./cmd/dispatch || fail 'build producer'
 else base_bin=$(absolute_binary "$base_bin") || fail 'resolve producer'; fi
+# GOMODCACHE is this run's own (above), so the job's module download fills none of it. The control
+# tree below is a copy of this checkout, so its builds read the modules this download fetches.
+timed head-modules retry_fetch "the checkout's Go modules" 180 -- go -C "$root/packages/envoy" mod download ||
+  fail "download the checkout's Go modules"
 if [ -z "$dispatch_bin" ]; then
   dispatch_bin=$work/bin/dispatch-head
   timed build-dispatch go -C "$root/packages/envoy" build -buildvcs=false -o "$dispatch_bin" ./cmd/dispatch || fail 'build Dispatch'
@@ -195,7 +206,7 @@ stage=control-sources
 mkdir "$work/source" || fail 'create private control source tree'
 # Same private-copy convention as issue-create-receiver.sh. No mutation edits the checkout.
 (set -o pipefail; tar -C "$root" --exclude=.git --exclude=.jj --exclude=node_modules --exclude=.codegraph --exclude=e2e-evidence --exclude=dist -cf - . | tar -x -C "$work/source") || fail 'copy control build inputs'
-(cd "$work/source" && timed control-dependencies bun install --frozen-lockfile --ignore-scripts) || fail 'install private control dependencies'
+(cd "$work/source" && timed control-dependencies retry_fetch "the control tree's dependencies" 180 -- bun install --frozen-lockfile --ignore-scripts) || fail 'install private control dependencies'
 (cd "$work/source" && timed control-gen-api bun packages/contracts/scripts/gen-api.ts) || fail 'generate private control API types'
 for control in signin-scopes old-constraint edit-drops read-beside p0 mint-authority read-only settings-drops; do
   stage="control-$control"

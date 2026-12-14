@@ -85,6 +85,10 @@ check=arguments
 . "$root/scripts/e2e/lib/loopback-dsn.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/merge-base.sh
 . "$root/scripts/e2e/lib/merge-base.sh"
+# retry_fetch, for the base tree's Go modules, which the job's module download of this checkout
+# does not cover.
+# shellcheck source=.github/scripts/ci-retry.sh
+. "$root/.github/scripts/ci-retry.sh"
 
 refuse() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 2; }
 fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
@@ -563,6 +567,8 @@ if [ -z "$case_name" ]; then
   check='driver build'
   build_driver "$root" "$work/bin/candidate.test" || fail "the driver did not build against the head's daemon packages"
   if [ -n "$base_sha" ]; then
+    retry_fetch "the base tree's Go modules" 180 -- go -C "$work/base/packages/daemon" mod download ||
+      fail "the Go modules of the base's tree did not download"
     build_driver "$work/base" "$work/bin/base.test" || fail "the driver did not build against the base's daemon packages"
   fi
   check=runs

@@ -8,9 +8,9 @@
 # from, and it holds `tag:` and `digest:` besides:
 #
 #   upstream  where the image comes from: the image's own reference at its own registry. Every
-#             row that carries one but the playwright row, the sqruff row and the squawk row
-#             below names Docker Hub, which is why the rest of this file says Docker Hub where it
-#             means the upstream registry.
+#             row that carries one but the playwright row, the sqruff row, the squawk row and
+#             the agent-sandbox-controller row below names Docker Hub, which is why the rest of
+#             this file says Docker Hub where it means the upstream registry.
 #             .github/scripts/mirror-ci-images.sh copies the repository of this reference at the
 #             row's digest, and never the tag it names, so the bytes it lands are this row's
 #             bytes whatever upstream did since. That script copies only a row the package does
@@ -157,6 +157,13 @@ images:
     tag: node-v1.37.0-a1ed56cf
     digest: sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
 
+  # The controller of Agent Sandbox v1.0.3, the image its release manifest names: the kind proofs
+  # apply that manifest with this copy in its place (kind-sandbox.sh's
+  # kind_agent_sandbox_controller).
+  - upstream: registry.k8s.io/agent-sandbox/agent-sandbox-controller:v1.0.3
+    tag: agent-sandbox-controller-v1.0.3-8c8f5814
+    digest: sha256:8c8f5814c16bd68631af0496a5fa4eb9bedce4d032de88b956130a041d9f438e
+
   # The judge container of pi-legion's skill scenarios: rig.sh's judge_image.
   - upstream: docker.io/library/ubuntu@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
     tag: ubuntu-534baea6
@@ -279,9 +286,9 @@ images:
   # decide every pixel of it: the container is what makes one taken by a person and one taken by
   # CI the same image. Its upstream tag carries the Playwright release bun.lock resolves, and
   # .github/scripts/check-playwright-version.sh refuses a head where the two disagree. With the
-  # sqruff and squawk rows, it is one of the three rows whose upstream is not Docker Hub:
-  # Microsoft publishes this image on its own registry alone, and the copy below is what every
-  # build and every CI job reads.
+  # sqruff, squawk and agent-sandbox-controller rows, it is one of the four rows whose upstream is
+  # not Docker Hub: Microsoft publishes this image on its own registry alone, and the copy below is
+  # what every build and every CI job reads.
   - upstream: mcr.microsoft.com/playwright:v1.64.1-noble
     tag: playwright-v1.64.1-noble-2f05f8a7
     digest: sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f

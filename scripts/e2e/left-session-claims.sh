@@ -100,6 +100,10 @@ if [ "$base_given" = true ] && [ -z "$base_commit" ]; then
 fi
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
+# retry_fetch, for the base tree's dependencies and Go modules. live-daemon-proof.sh loads it only
+# when it installs nats-server, which a caller that names LEGION_E2E_NATS_BIN skips.
+# shellcheck source=.github/scripts/ci-retry.sh
+. "$root/.github/scripts/ci-retry.sh"
 
 test_name=TestLeftSessionClaimsLive
 driver_file=packages/daemon/internal/daemon/left_session_claims_live_test.go
@@ -158,8 +162,15 @@ negative_control() {
     fail "could not take the tree of $base_sha"
   cp "$root/$driver_file" "$base_work/$driver_file" ||
     fail "could not lay $driver_file over the tree of $base_sha"
-  (cd "$base_work" && bun install --frozen-lockfile --ignore-scripts) >"$base_evidence/bun-install.log" 2>&1 ||
+  (cd "$base_work" && retry_fetch "the dependencies of the tree of $base_sha" 180 -- bun install --frozen-lockfile --ignore-scripts) \
+    >"$base_evidence/bun-install.log" 2>&1 ||
     fail "bun install in the tree of $base_sha failed; see $base_evidence/bun-install.log"
+  # The base run builds the daemon's driver, Dispatch and the listener from this tree, whose
+  # modules the job's download of this checkout does not cover.
+  for module in packages/daemon packages/envoy; do
+    retry_fetch "the Go modules of $module in the tree of $base_sha" 180 -- go -C "$base_work/$module" mod download ||
+      fail "the Go modules of $module in the tree of $base_sha did not download"
+  done
   note "the tree of $base_sha in $base_work, with this checkout's $driver_file laid over it and node_modules of its own"
   pass
 
