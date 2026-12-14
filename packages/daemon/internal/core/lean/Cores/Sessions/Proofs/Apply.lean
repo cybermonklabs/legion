@@ -200,53 +200,144 @@ theorem AInv.issueOrNew {c : Ctx} {k : String} (ha : AInv l s e c) : AInv l s e 
       · exact ⟨fun hp => by simp at hp, fun hr => by simp at hr, fun hq => absurd rfl hq⟩
       · exact ha.pa i hi
 
+theorem RAe.op_eq {i i' : Issue} (h1 : i'.key = i.key) (h2 : i'.op = i.op) (h3 : i'.replaceAsked = i.replaceAsked) :
+    RAe s e i i' :=
+  ⟨h1, fun h => h2 ▸ h, fun hp => .inl (h2 ▸ hp), fun hr => h2 ▸ hr, fun hq => .inl (h3 ▸ hq)⟩
+
+theorem RAe.op_same {i i' : Issue} (h1 : i'.key = i.key) (hk : i'.op.kind = i.op.kind) (hp : i'.op.phase = i.op.phase)
+    (hf : i'.op.frozen = i.op.frozen) (h3 : i'.replaceAsked = i.replaceAsked) : RAe s e i i' :=
+  ⟨h1, OpOK.congr hk hp hf, fun h => .inl (hk ▸ h), fun h => hk ▸ h, fun hq => .inl (h3 ▸ hq)⟩
+
+theorem RAe.park {i i' : Issue} (h1 : i'.key = i.key) (hk : i'.op.kind = OpPark) (hc : parkCause s e i')
+    (h3 : i'.replaceAsked = i.replaceAsked) : RAe s e i i' :=
+  ⟨h1, fun _ => OpOK.of_kind (.inl hk), fun _ => .inr hc, fun h => by rw [hk] at h; simp at h,
+    fun hq => .inl (h3 ▸ hq)⟩
+
+theorem RAe.clear {i i' : Issue} (h1 : i'.key = i.key) (hop : i'.op = {}) (h3 : i'.replaceAsked = i.replaceAsked) :
+    RAe s e i i' :=
+  ⟨h1, fun _ => hop ▸ OpOK.empty, fun hp => by rw [hop] at hp; simp at hp, fun hr => by rw [hop] at hr; simp at hr,
+    fun hq => .inl (h3 ▸ hq)⟩
+
+theorem OpOK.unfreeze {o : Op} (h : OpOK o) : OpOK { o with frozen := false, effect := 0 } := by
+  rcases h with h | h | h
+  · exact .inl h
+  · exact .inr (.inl h)
+  · exact .inr (.inr ⟨h.1, rfl⟩)
+
+theorem AFin.tweak {c c' : Ctx} (ha : AFin l s e c) (hr : Rel2 Tweak c.s.issues c'.s.issues) (hl : c'.l = c.l)
+    (hout : c'.out.filter isRel = c.out.filter isRel) : AFin l s e c' where
+  lim := hl.trans ha.lim
+  inv := Inv.of_rel2 (fun _ _ h => h.1) (fun _ _ h => h.ra.2.1) hr ha.inv
+  j := J.of_rel2 (fun _ _ h hp => h.rel hp) hr hout ha.j
+  pa := PA.of_rel2 (hr.imp fun _ _ h => h.ra.rae) ha.pa
+
+theorem rel2_emit {R : Issue → Issue → Prop} {a : List Issue} {d : Ctx} {e : Effect} (h : Rel2 R a d.s.issues) :
+    Rel2 R a (d.emit_ e).s.issues := h
+
+/-- `tellSave` and `tellUnsaved` mark the operation told and emit a tell. -/
+theorem Ctx.tellSave_tweak (c : Ctx) (k w : String) : Rel2 Tweak c.s.issues (c.tellSave k w).s.issues ∧
+    (c.tellSave k w).l = c.l ∧ (c.tellSave k w).out.filter isRel = c.out.filter isRel := by
+  unfold Ctx.tellSave
+  split
+  · exact ⟨Rel2.refl Tweak.refl _, rfl, rfl⟩
+  · split
+    · exact ⟨Rel2.refl Tweak.refl _, rfl, rfl⟩
+    · dsimp only
+      refine ⟨rel2_emit (rel2_tweak_modOp c k _ ?_), rfl, ?_⟩
+      · intro o; exact ⟨rfl, rfl, rfl⟩
+      · simp [isRel, Ctx.modOp, Ctx.modIssue, Ctx.setS]
+
+theorem Ctx.tellUnsaved_tweak (c : Ctx) (k w : String) : Rel2 Tweak c.s.issues (c.tellUnsaved k w).s.issues ∧
+    (c.tellUnsaved k w).l = c.l ∧ (c.tellUnsaved k w).out.filter isRel = c.out.filter isRel := by
+  unfold Ctx.tellUnsaved
+  split
+  · exact ⟨Rel2.refl Tweak.refl _, rfl, rfl⟩
+  · split
+    · exact ⟨Rel2.refl Tweak.refl _, rfl, rfl⟩
+    · dsimp only
+      refine ⟨rel2_emit (rel2_tweak_modOp c k _ ?_), rfl, ?_⟩
+      · intro o; exact ⟨rfl, rfl, rfl⟩
+      · simp [isRel, Ctx.modOp, Ctx.modIssue, Ctx.setS]
+
+theorem AInv.tellSave {c : Ctx} {k w : String} (ha : AInv l s e c) : AInv l s e (c.tellSave k w) :=
+  ha.tweak (c.tellSave_tweak k w).1 (c.tellSave_tweak k w).2.1 (c.tellSave_tweak k w).2.2
+theorem AInv.tellUnsaved {c : Ctx} {k w : String} (ha : AInv l s e c) : AInv l s e (c.tellUnsaved k w) :=
+  ha.tweak (c.tellUnsaved_tweak k w).1 (c.tellUnsaved_tweak k w).2.1 (c.tellUnsaved_tweak k w).2.2
+theorem AFin.tellUnsaved {c : Ctx} {k w : String} (ha : AFin l s e c) : AFin l s e (c.tellUnsaved k w) :=
+  ha.tweak (c.tellUnsaved_tweak k w).1 (c.tellUnsaved_tweak k w).2.1 (c.tellUnsaved_tweak k w).2.2
+theorem KP.tellSave {c : Ctx} {k k' w : String} (hk : KP c k) : KP (c.tellSave k' w) k := hk.tweak (c.tellSave_tweak k' w).1
+theorem KP.tellUnsaved {c : Ctx} {k k' w : String} (hk : KP c k) : KP (c.tellUnsaved k' w) k :=
+  hk.tweak (c.tellUnsaved_tweak k' w).1
+
 theorem AInv.issueFactsSet {c : Ctx} {ev : IssueFacts} (he : e.kind = EventIssueFacts) (hev : e.issueFacts = ev)
     (ha : AInv l s e c) : AInv l s e (c.issueFactsSet ev) := by
+  have hpc : ev.status = Backlog → ∀ i : Issue, i.key = ev.issue → parkCause s e i := fun hb i hk =>
+    .inr (.inl ⟨he, by rw [hev]; exact hk.symm, by rw [hev]; exact hb⟩)
   unfold Ctx.issueFactsSet
   dsimp only
-  have ha' := ha.issueOrNew (k := ev.issue)
-  refine ha'.modIssue fun i hi hk => ?_
-  have hok := ha'.inv.2 i hi
-  unfold RAe OpOK at *
-  subst hev
-  repeat' split
-  all_goals simp_all [parkCause]
+  have h1 := (ha.issueOrNew (k := ev.issue)).modIssue (k := ev.issue)
+    (f := fun is => { is with rank := ev.rank, owners := ev.owners, pod := ev.pod }) fun i _ _ => RAe.op_eq rfl rfl rfl
+  split
+  · exact h1
+  · rename_i is hfind
+    refine AInv.modIssue ?_ fun i _ _ => RAe.op_eq rfl rfl rfl
+    split
+    · rename_i hcond
+      have hb : ev.status = Backlog := by
+        simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq] at hcond; exact hcond.2
+      refine AInv.modIssue ?_ fun i _ _ => RAe.op_eq rfl rfl rfl
+      split
+      · exact h1.modIssue fun i _ hk => RAe.park rfl rfl (hpc hb _ hk) rfl
+      · split
+        · exact h1.modIssue fun i _ _ => RAe.op_same rfl rfl rfl rfl rfl
+        · split
+          · exact h1.modIssue fun i _ hk => RAe.park rfl rfl (hpc hb _ hk) rfl
+          · split
+            · split
+              · exact (h1.of_rf (rf_emit_ _ _ (by simp))).modIssue fun i _ _ => RAe.op_same rfl rfl rfl rfl rfl
+              · exact h1.modIssue fun i _ _ => RAe.op_same rfl rfl rfl rfl rfl
+            · exact h1
+    · split
+      · exact h1.modIssue fun i _ _ => RAe.op_eq rfl rfl rfl
+      · exact h1
 
 theorem AInv.admitted {c : Ctx} (ev : Admitted) (ha : AInv l s e c) : AInv l s e (c.admitted ev) := by
   unfold Ctx.admitted
   split
-  · exact ha
+  · exact ha.of_rf (rf_emit_ _ _ (by simp))
   · rename_i is hfind
-    obtain ⟨hmem, hkey⟩ := State.issue?_mem hfind
-    dsimp only
-    have h1 := ha.modIssue (k := is.key) (f := fun is => { is with admission := ev.admission })
-      fun i _ _ => (Tweak.refl i).ra.rae
     split
-    · exact h1
-    · rename_i hpark
-      simp only [bne_iff_ne, ne_eq, Decidable.not_not] at hpark
-      have hkp : KP (c.modIssue is.key fun is => { is with admission := ev.admission }) is.key :=
-        KP.modIssue (fun i hi hk => by
-          rw [State.issue?_unique ha.inv.1 (State.issue?_of_mem ha.inv.1 hmem) hi hk]
-          exact .inl hpark) fun _ => ⟨rfl, rfl⟩
+    · exact ha.of_rf (rf_emit_ _ _ (by simp))
+    · obtain ⟨hmem, hkey⟩ := State.issue?_mem hfind
+      dsimp only
+      have h1 := ha.modIssue (k := is.key) (f := fun is => { is with admission := ev.admission })
+        fun i _ _ => (Tweak.refl i).ra.rae
       split
-      · exact AInv.emitPhase_modOp (AInv.modOpKP h1 hkp fun _ => by rfl) fun _ => by simp
-      · split
-        · exact h1.endParkEarly
+      · exact h1
+      · rename_i hpark
+        simp only [bne_iff_ne, ne_eq, Decidable.not_not] at hpark
+        have hkp : KP (c.modIssue is.key fun is => { is with admission := ev.admission }) is.key :=
+          KP.modIssue (fun i hi hk => by
+            rw [State.issue?_unique ha.inv.1 (State.issue?_of_mem ha.inv.1 hmem) hi hk]
+            exact .inl hpark) fun _ => ⟨rfl, rfl⟩
+        split
+        · exact AInv.emitPhase_modOp (AInv.modOpKP h1 hkp fun _ => by rfl) fun _ => by simp
         · split
-          · simp only [Ctx.cancel_eq]
-            split
-            · split
-              · exact AInv.endParkEarly (AInv.modOpKP h1 hkp fun _ => by rfl)
-              · exact AInv.modOpKP h1 hkp fun _ => by rfl
-            · have h2 := h1.of_rf (Ctx.rf_cancelC _ is.op.effect)
-              have hkp2 := hkp.of_rf (Ctx.rf_cancelC _ is.op.effect)
-              split
-              · exact AInv.endParkEarly (AInv.modOpKP h2 hkp2 fun _ => by rfl)
-              · exact AInv.modOpKP h2 hkp2 fun _ => by rfl
+          · exact h1.endParkEarly
           · split
-            · exact AInv.modOpKP h1 hkp fun _ => by rfl
-            · exact h1
+            · simp only [Ctx.cancel_eq]
+              split
+              · split
+                · exact AInv.endParkEarly (AInv.modOpKP h1 hkp fun _ => by rfl)
+                · exact AInv.modOpKP h1 hkp fun _ => by rfl
+              · have h2 := h1.of_rf (Ctx.rf_cancelC _ is.op.effect)
+                have hkp2 := hkp.of_rf (Ctx.rf_cancelC _ is.op.effect)
+                split
+                · exact AInv.endParkEarly (AInv.modOpKP h2 hkp2 fun _ => by rfl)
+                · exact AInv.modOpKP h2 hkp2 fun _ => by rfl
+            · split
+              · exact AInv.modOpKP h1 hkp fun _ => by rfl
+              · exact h1
 
 theorem AInv.replacePod {c : Ctx} {ev : ReplacePod} (he : e.kind = EventReplacePod) (hev : e.replacePod = ev)
     (ha : AInv l s e c) : AInv l s e (c.replacePod ev) :=
@@ -280,6 +371,14 @@ theorem KP.setPod {c : Ctx} {k k' pod uid vol : String} (hk : KP c k) : KP (c.se
 theorem AInv.podSeen {c : Ctx} (ev : PodSeen) (ha : AInv l s e c) : AInv l s e (c.podSeen ev) :=
   ha.issueOrNew.setPod
 
+theorem AInv.movedTo {c : Ctx} {k : String} {t : Target} (ha : AInv l s e c) : AInv l s e (c.movedTo k t) := by
+  unfold Ctx.movedTo
+  exact ha.setPod.modIssue fun i _ _ => ⟨rfl, OpOK.unfreeze, fun h => .inl h, id, .inl⟩
+
+theorem KP.movedTo {c : Ctx} {k k' : String} {t : Target} (hk : KP c k) : KP (c.movedTo k' t) k := by
+  unfold Ctx.movedTo
+  exact hk.setPod.modOp fun _ => rfl
+
 theorem State.opOf_spec {s : State} {eff : Core.EffectID} {ph : OpPhase} {is : Issue} (h : s.opOf eff ph = some is) :
     is ∈ s.issues ∧ is.op.phase = ph := by
   refine ⟨List.mem_of_find?_eq_some h, ?_⟩
@@ -287,35 +386,91 @@ theorem State.opOf_spec {s : State} {eff : Core.EffectID} {ph : OpPhase} {is : I
   simp only [Bool.and_eq_true, beq_iff_eq] at this
   exact this.2
 
-theorem AInv.frozen {c : Ctx} (ev : Frozen) (ha : AInv l s e c) : AInv l s e (c.frozen ev) := by
+theorem AFin.recapture {c : Ctx} {k : String} {t : Target} (ha : AInv l s e c) (hkp : KP c k) :
+    AFin l s e (c.recapture k t) := by
+  unfold Ctx.recapture
+  dsimp only
+  have h1 : AInv l s e (c.movedTo k t) := ha.movedTo
+  have hkp1 : KP (c.movedTo k t) k := hkp.movedTo
+  split
+  · exact (AInv.modOpKP h1 hkp1 fun _ => by rfl).fin
+  · split
+    · exact (AInv.modOpKP h1.failedTry.tellSave hkp1.failedTry.tellSave fun _ => by rfl).fin
+    · have h2 := (AInv.modOpKP h1 hkp1 (f := fun o => { o with target := t, phase := PhaseReleasing })
+        fun _ => by rfl).fin
+      split
+      · exact h2.emitPhase.tellUnsaved
+      · exact h2.emitPhase
+
+theorem AFin.releaseKept {c : Ctx} (ev : ReleaseKept) (ha : AInv l s e c) : AFin l s e (c.releaseKept ev) := by
+  unfold Ctx.releaseKept
+  split
+  · exact ha.fin
+  · rename_i is hfind
+    split
+    · exact ha.fin
+    · rename_i hkv
+      have hkv' : keepsVolume is = true := by
+        revert hkv; cases keepsVolume is <;> simp
+      have hbs : beforeStopping is.op.phase = true := by
+        simp only [keepsVolume, Bool.and_eq_true] at hkv'; exact hkv'.2
+      have hph : is.op.phase ≠ PhaseNone := by
+        intro h0; rw [h0] at hbs; simp [beforeStopping] at hbs
+      have hkp := KP.of_mem ha.inv (State.issue?_mem hfind).1 hph
+      dsimp only
+      have h2 := (AInv.modOpKP ha hkp
+        (f := fun o => { o with target := { volume := is.volume }, phase := PhaseReleasing }) fun _ => by rfl).fin
+      split
+      · exact h2.emitPhase.tellUnsaved
+      · exact h2.emitPhase
+
+theorem AFin.frozen {c : Ctx} (ev : Frozen) (ha : AInv l s e c) : AFin l s e (c.frozen ev) := by
   unfold Ctx.frozen
   split
-  · exact ha
+  · exact ha.fin
   · rename_i is hop
     obtain ⟨hmem, hph⟩ := State.opOf_spec hop
     have hkp := KP.of_mem ha.inv hmem (by rw [hph]; decide)
     dsimp only
-    have h1 := ha.modOpKP hkp (f := fun o => { o with effect := 0 }) fun _ => rfl
-    have hkp1 := hkp.modOp (k' := is.key) (f := fun o => { o with effect := 0 }) fun _ => rfl
+    have h1 := ha.modOpKP hkp (f := fun o => { o with effect := 0 }) fun _ => by rfl
+    have hkp1 := hkp.modOp (k' := is.key) (f := fun o => { o with effect := 0 }) fun _ => by rfl
     split
-    · exact AInv.endParkEarly (AInv.modOpKP h1 hkp1 fun _ => by rfl)
     · split
-      · exact AInv.emitPhase_modOp (AInv.modOpKP h1 hkp1 fun _ => by rfl) fun _ => by simp
-      · exact AInv.failedTry (AInv.modOpKP h1 hkp1 fun _ => by rfl)
+      · exact h1.movedTo.endParkEarly.fin
+      · exact (AInv.modOpKP h1 hkp1 fun _ => by rfl).endParkEarly.fin
+    · split
+      · exact AFin.recapture h1 hkp1
+      · split
+        · exact (AInv.emitPhase_modOp (AInv.modOpKP h1 hkp1 fun _ => by rfl) fun _ => by simp).fin
+        · exact (AInv.failedTry (AInv.modOpKP h1 hkp1 fun _ => by rfl)).fin
 
-theorem AInv.thawed {c : Ctx} (ev : Thawed) (ha : AInv l s e c) : AInv l s e (c.thawed ev) := by
+theorem AFin.thawed {c : Ctx} (ev : Thawed) (ha : AInv l s e c) : AFin l s e (c.thawed ev) := by
   unfold Ctx.thawed
   split
-  · exact ha
+  · exact ha.fin
   · rename_i is hop
     obtain ⟨hmem, hph⟩ := State.opOf_spec hop
     have hkp := KP.of_mem ha.inv hmem (by rw [hph]; decide)
     dsimp only
-    have h1 := ha.modOpKP hkp (f := fun o => { o with frozen := false, effect := 0 }) fun _ => rfl
-    have hkp1 := hkp.modOp (k' := is.key) (f := fun o => { o with frozen := false, effect := 0 }) fun _ => rfl
+    have h1 := ha.modOpKP hkp (f := fun o => { o with frozen := false, effect := 0 }) fun _ => by rfl
+    have hkp1 := hkp.modOp (k' := is.key) (f := fun o => { o with frozen := false, effect := 0 }) fun _ => by rfl
     split
-    · exact h1.endParkEarly
-    · exact AInv.modOpKP h1 hkp1 fun _ => by rfl
+    · split
+      · exact h1.movedTo.endParkEarly.fin
+      · exact h1.endParkEarly.fin
+    · split
+      · exact AFin.recapture h1 hkp1
+      · exact (AInv.modOpKP h1 hkp1 fun _ => by rfl).fin
+
+theorem AFin.thawTell {c : Ctx} {k w : String} (h : AInv l s e c) (hk : KP c k) (b1 b2 : Bool) :
+    AFin l s e (if b2 = true then
+        ((if b1 = true then c.tellUnsaved k w else c).modOp k fun o => { o with phase := PhaseThawing }).emitPhase k
+      else if b1 = true then c.tellUnsaved k w else c) := by
+  cases b1 <;> cases b2 <;> simp only [Bool.false_eq_true, ↓reduceIte]
+  · exact h.fin
+  · exact (AInv.emitPhase_modOp (AInv.modOpKP h hk fun _ => by rfl) fun _ => by simp).fin
+  · exact h.tellUnsaved.fin
+  · exact (AInv.emitPhase_modOp (AInv.modOpKP h.tellUnsaved hk.tellUnsaved fun _ => by rfl) fun _ => by simp).fin
 
 theorem AFin.saved {c : Ctx} (ev : Saved) (ha : AInv l s e c) : AFin l s e (c.saved ev) := by
   unfold Ctx.saved
@@ -325,55 +480,46 @@ theorem AFin.saved {c : Ctx} (ev : Saved) (ha : AInv l s e c) : AFin l s e (c.sa
     obtain ⟨hmem, hph⟩ := State.opOf_spec hop
     have hkp := KP.of_mem ha.inv hmem (by rw [hph]; decide)
     dsimp only
-    have h1 := ha.modOpKP hkp (f := fun o => { o with effect := 0 }) fun _ => rfl
-    have hkp1 := hkp.modOp (k' := is.key) (f := fun o => { o with effect := 0 }) fun _ => rfl
+    have h1 := ha.modOpKP hkp (f := fun o => { o with effect := 0 }) fun _ => by rfl
+    have hkp1 := hkp.modOp (k' := is.key) (f := fun o => { o with effect := 0 }) fun _ => by rfl
     split
-    · exact h1.endParkEarly.fin
     · split
-      · have h2 := h1.modOpKP hkp1 (f := fun o => { o with
-          manifest := sortBy copyLt ev.manifest, attempts := 0, cause := "",
-          phase := if o.final then PhaseReleasing else PhaseStopping }) fun _ => rfl
-        split
-        · exact h2.fin.emitPhase
-        · exact h2.fin
-      · have h2 := (h1.modOpKP hkp1 (f := fun o => { o with cause := ev.cause }) fun _ => rfl).failedTry
-          (k := is.key)
-        have hkp2 := (hkp1.modOp (k' := is.key) (f := fun o => { o with cause := ev.cause }) fun _ => rfl).failedTry
-          (k' := is.key)
-        have hfold : ∀ {C : Ctx}, rf C = rf (((c.modOp is.key fun o => { o with effect := 0 }).modOp is.key
-            fun o => { o with cause := ev.cause }).failedTry is.key) → ∀ {p : Prop} [Decidable p],
-            AFin l s e (if p then (C.modOp is.key fun o => { o with phase := PhaseThawing }).emitPhase is.key
-              else C) := by
-          intro C hC p _
-          have h3 := h2.of_rf hC
+      · exact h1.movedTo.endParkEarly.fin
+      · exact h1.endParkEarly.fin
+    · split
+      · exact AFin.recapture h1 hkp1
+      · split
+        · have h2 := h1.modOpKP hkp1 (f := fun o => { o with
+            manifest := sortBy copyLt ev.manifest, attempts := 0, cause := "",
+            phase := if o.final then PhaseReleasing else PhaseStopping }) fun _ => by rfl
           split
-          · exact AInv.fin (AInv.emitPhase_modOp (AInv.modOpKP h3 (hkp2.of_rf hC) fun _ => by rfl)
-              fun _ => by simp)
-          · exact h3.fin
-        apply hfold
-        simp only [rf_ite]
-        repeat' split
-        all_goals simp [rf_emit_]
+          · exact h2.fin.emitPhase
+          · exact h2.fin
+        · have h2 := ((h1.modOpKP hkp1 (f := fun o => { o with cause := ev.cause }) fun _ => by rfl).failedTry
+            (k := is.key)).tellSave (k := is.key) (w := ev.cause)
+          have hkp2 := ((hkp1.modOp (k' := is.key) (f := fun o => { o with cause := ev.cause }) fun _ => by rfl).failedTry
+            (k' := is.key)).tellSave (k' := is.key) (w := ev.cause)
+          exact AFin.thawTell h2 hkp2 _ _
 
-theorem AInv.released {c : Ctx} (ev : Released) (ha : AInv l s e c) : AInv l s e (c.released ev) := by
+theorem AFin.released {c : Ctx} (ev : Released) (ha : AInv l s e c) : AFin l s e (c.released ev) := by
   unfold Ctx.released
   split
-  · exact ha
+  · exact ha.fin
   · rename_i is hop
     obtain ⟨hmem, hph⟩ := State.opOf_spec hop
     have hkp := KP.of_mem ha.inv hmem (by rw [hph]; decide)
     dsimp only
-    have h1 := ha.modOpKP hkp (f := fun o => { o with effect := 0 }) fun _ => rfl
-    have hkp1 := hkp.modOp (k' := is.key) (f := fun o => { o with effect := 0 }) fun _ => rfl
+    have h1 := ha.modOpKP hkp (f := fun o => { o with effect := 0 }) fun _ => by rfl
+    have hkp1 := hkp.modOp (k' := is.key) (f := fun o => { o with effect := 0 }) fun _ => by rfl
     split
     · have h2 := h1.modIssueKP hkp1
-        (f := fun i => { i with pod := "", podUID := "", volume := "", op := { i.op with frozen := false } })
+        (f := fun i => { i with pod := "", podUID := "", volume := "", drift := [], op := { i.op with frozen := false } })
         fun _ => ⟨rfl, rfl, rfl⟩
       have hkp2 := hkp1.modIssue (k' := is.key)
-        (f := fun i => { i with pod := "", podUID := "", volume := "", op := { i.op with frozen := false } })
+        (f := fun i => { i with pod := "", podUID := "", volume := "", drift := [], op := { i.op with frozen := false } })
         fun _ => ⟨rfl, rfl⟩
       split
-      · exact AInv.emitPhase_modOp (AInv.modOpKP h2 hkp2 fun _ => by rfl) fun _ => by simp
+      · exact (AInv.emitPhase_modOp (AInv.modOpKP h2 hkp2 fun _ => by rfl) fun _ => by simp).fin
       · have hstep : ∀ {C : Ctx}, AInv l s e C → KP C is.key → ∀ (restore : Bool),
             AInv l s e (if restore = true then (C.modOp is.key fun o =>
                 { o with back := false, phase := if restore = true then PhaseRestoring else PhaseReleased }).emitPhase
@@ -386,7 +532,7 @@ theorem AInv.released {c : Ctx} (ev : Released) (ha : AInv l s e c) : AInv l s e
             exact AInv.modOpKP hC hkC fun _ => by rfl
           · simp only [↓reduceIte]
             exact AInv.emitPhase_modOp (AInv.modOpKP hC hkC fun _ => by rfl) fun _ => by simp
-        apply hstep
+        refine AInv.fin (hstep ?_ ?_ _)
         · split
           · exact h2.of_rf (rf_emit_ _ _ (by simp))
           · exact h2
@@ -394,10 +540,14 @@ theorem AInv.released {c : Ctx} (ev : Released) (ha : AInv l s e c) : AInv l s e
           · exact hkp2.of_rf (rf_emit_ _ _ (by simp))
           · exact hkp2
     · split
-      · exact h1.endParkEarly
       · split
-        · exact AInv.emitPhase_modOp (AInv.modOpKP h1 hkp1 fun _ => by rfl) fun _ => by simp
-        · exact h1.failedTry
+        · exact h1.movedTo.endParkEarly.fin
+        · exact h1.endParkEarly.fin
+      · split
+        · exact AFin.recapture h1 hkp1
+        · split
+          · exact (AInv.emitPhase_modOp (AInv.modOpKP h1 hkp1 fun _ => by rfl) fun _ => by simp).fin
+          · exact h1.failedTry.fin
 
 theorem AInv.restored {c : Ctx} (ev : Restored) (ha : AInv l s e c) : AInv l s e (c.restored ev) := by
   unfold Ctx.restored
@@ -407,11 +557,16 @@ theorem AInv.restored {c : Ctx} (ev : Restored) (ha : AInv l s e c) : AInv l s e
     obtain ⟨hmem, hph⟩ := State.opOf_spec hop
     have hkp := KP.of_mem ha.inv hmem (by rw [hph]; decide)
     dsimp only
-    have h1 := ha.modOpKP hkp (f := fun o => { o with effect := 0 }) fun _ => rfl
-    have hkp1 := hkp.modOp (k' := is.key) (f := fun o => { o with effect := 0 }) fun _ => rfl
+    have h1 := ha.modOpKP hkp (f := fun o => { o with effect := 0 }) fun _ => by rfl
+    have hkp1 := hkp.modOp (k' := is.key) (f := fun o => { o with effect := 0 }) fun _ => by rfl
     split
     · exact h1.failedTry
-    · exact AInv.emitPhase_modOp (AInv.modOpKP h1.setPod hkp1.setPod fun _ => by rfl) fun _ => by simp
+    · have h2 := (h1.setPod (k := is.key) (pod := ev.pod) (uid := ev.podUID) (vol := ev.volume)).modIssueKP
+        (hkp1.setPod (k' := is.key) (pod := ev.pod) (uid := ev.podUID) (vol := ev.volume)) (k := is.key)
+        (f := fun is => { is with drift := [] }) fun _ => ⟨rfl, rfl, rfl⟩
+      have hkp2 := (hkp1.setPod (k' := is.key) (pod := ev.pod) (uid := ev.podUID) (vol := ev.volume)).modIssue
+        (k' := is.key) (f := fun is => { is with drift := [] }) fun _ => ⟨rfl, rfl⟩
+      exact AInv.emitPhase_modOp (AInv.modOpKP h2 hkp2 fun _ => by rfl) fun _ => by simp
 
 theorem AInv.dropped {c : Ctx} (eff : Core.EffectID) (hs : c.s.issues = s.issues) (ha : AInv l s e c) :
     AInv l s e (c.dropped eff) := by
@@ -419,17 +574,23 @@ theorem AInv.dropped {c : Ctx} (eff : Core.EffectID) (hs : c.s.issues = s.issues
   split
   · exact ha
   · rename_i is hop
+    have hmem := (State.opOf_spec hop).1
     dsimp only
-    refine ha.modIssue fun i hi hk => ?_
     split
     · rename_i hthen
       simp only [Bool.and_eq_true, beq_iff_eq] at hthen
-      refine ⟨rfl, fun _ => OpOK.of_kind (.inl rfl), fun _ => .inr ?_, fun hr => by simp at hr, fun hq => .inl hq⟩
+      refine ha.modIssue fun i hi hk => ?_
+      have hie : i = is := State.issue?_unique ha.inv.1 (State.issue?_of_mem ha.inv.1 hmem) hi hk
+      subst hie
+      refine RAe.park rfl rfl ?_ rfl
       simp only [parkCause]
       right; right
       rw [← State.issue?_congr hs, State.issue?_of_mem ha.inv.1 hi]
       simp [hthen.1]
-    · exact ⟨rfl, fun _ => OpOK.empty, fun hp => by simp at hp, fun hr => by simp at hr, fun hq => .inl hq⟩
+    · have h2 := ha.modIssue (k := is.key) (f := fun is => { is with op := {} }) fun i _ _ => RAe.clear rfl rfl rfl
+      split
+      · exact h2.of_rf (rf_emit_ _ _ (by simp))
+      · exact h2
 
 theorem AFin.result {c : Ctx} (ev : Event) (hs : c.s.issues = s.issues) (ha : AInv l s e c) :
     AFin l s e (c.result ev) := by
@@ -443,10 +604,10 @@ theorem AFin.result {c : Ctx} (ev : Event) (hs : c.s.issues = s.issues) (ha : AI
   refine AFin.dite (fun _ => (h1.of_rf (Ctx.rf_spawned _ _)).fin) fun _ => ?_
   refine AFin.dite (fun _ => (h1.of_rf (Ctx.rf_startRefused _ _)).fin) fun _ => ?_
   refine AFin.dite (fun _ => (h1.of_rf (Ctx.rf_stopped _ _)).fin) fun _ => ?_
-  refine AFin.dite (fun _ => (h1.frozen _).fin) fun _ => ?_
-  refine AFin.dite (fun _ => (h1.thawed _).fin) fun _ => ?_
+  refine AFin.dite (fun _ => AFin.frozen _ h1) fun _ => ?_
+  refine AFin.dite (fun _ => AFin.thawed _ h1) fun _ => ?_
   refine AFin.dite (fun _ => AFin.saved _ h1) fun _ => ?_
-  refine AFin.dite (fun _ => (h1.released _).fin) fun _ => ?_
+  refine AFin.dite (fun _ => AFin.released _ h1) fun _ => ?_
   refine AFin.dite (fun _ => (h1.restored _).fin) fun _ => ?_
   refine AFin.dite (fun _ => (h1.dropped _ hs1).fin) fun _ => ?_
   exact h1.fin
@@ -493,6 +654,7 @@ theorem AFin.apply {c : Ctx} (hs : c.s.issues = s.issues) (ha : AInv l s e c) : 
   refine AFin.dite (fun _ => (ha.of_rf (Ctx.rf_fail _ _)).fin) fun _ => ?_
   refine AFin.dite (fun _ => (ha.of_rf (Ctx.rf_progress _ _)).fin) fun _ => ?_
   refine AFin.dite (fun _ => (ha.of_rf (Ctx.rf_work _ _ _)).fin) fun _ => ?_
+  refine AFin.dite (fun _ => AFin.releaseKept _ ha) fun _ => ?_
   exact ha.fin
 
 end Sessions

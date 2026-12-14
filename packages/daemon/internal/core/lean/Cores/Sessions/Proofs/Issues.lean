@@ -70,6 +70,15 @@ theorem mem_insertBy {α : Type} {lt : α → α → Bool} {x : α} :
     · rw [List.mem_cons, mem_insertBy, List.mem_cons, or_left_comm]
     · exact List.mem_cons
 
+theorem mem_putBy {α : Type} {key : α → String} {x y : α} {xs : List α} (h : y ∈ putBy key x xs) : y = x ∨ y ∈ xs := by
+  unfold putBy at h
+  split at h
+  · obtain ⟨z, hz, rfl⟩ := List.mem_map.1 h
+    split
+    · exact .inl rfl
+    · exact .inr hz
+  · exact mem_insertBy.1 h
+
 theorem nodup_insertBy {α : Type} {key : α → String} {lt : α → α → Bool} {x : α} :
     ∀ {l : List α}, key x ∉ l.map key → (l.map key).Nodup → ((insertBy lt x l).map key).Nodup
   | [], _, _ => by simp [insertBy]
