@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"sync"
 	"testing"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -73,7 +75,8 @@ func mnwStart() time.Time {
 // mnwRig is one daemon's workflow over a record of its own: the engine and admission on the rig's
 // clock, the outbox runner over the same handlers, and the controller's tick of the same runtime.
 // seen records every fact the handlers applied, after the deciders took it, so a test reads what
-// the merge read carried back. notices records every notice the outbox published.
+// the merge read carried back. notices records every notice the outbox published, until withEnvoy
+// gives the outbox Envoy's publish route, envoy, in its place.
 type mnwRig struct {
 	t         *testing.T
 	ctx       context.Context
@@ -84,6 +87,7 @@ type mnwRig struct {
 	seen      *outboxFactHandler
 	handlers  []intake.Handler
 	notices   *outboxPublisher
+	envoy     *noticeListener
 	runner    *outbox
 	w         *workflowRuntime
 	mu        sync.Mutex
@@ -117,6 +121,21 @@ func newMNWRigOn(t *testing.T, pool *store.Pool, client dispatch.Client, githubA
 	r.w = &workflowRuntime{pool: r.pool, records: r.records, handlers: r.handlers, dispatch: client, dispatchProject: mnwProject,
 		bootID: "mnw-boot", gatedSteps: config.DesignGateRootIssues.Steps(), log: quietLogger()}
 	return r
+}
+
+// withEnvoy gives the outbox the daemon's own Envoy publisher (notify.HTTPPublisher) on Envoy's
+// publish route (noticeListener), with the project's controller registered and its session the
+// controller role's live holder there, so a controller notice is published as the daemon publishes
+// it and a test reads it where the controller receives it (delivered). told then counts only the
+// rows that stand.
+func (r *mnwRig) withEnvoy() {
+	r.t.Helper()
+	r.envoy = newNoticeListener()
+	server := httptest.NewServer(r.envoy)
+	r.t.Cleanup(server.Close)
+	r.runner.notices = notify.New(server.URL, "mnw-envoy-token")
+	registerProjectController(r.t, r.pool, mnwProject)
+	r.envoy.holds(string(claim.ControllerToken(mnwToken)), "ses-controller")
 }
 
 // clock is the rig's clock: the engine's, admission's and the outbox's.
@@ -389,18 +408,41 @@ func (r *mnwRig) ranked() {
 // so the count is that issue's.
 func (r *mnwRig) told(kind string) int {
 	r.t.Helper()
-	var standing int
-	if err := r.pool.QueryRow(r.ctx, `select count(*) from outbox where kind = $1 and payload->>'kind' = $2`,
-		string(record.OutboxKindControllerNotice), kind).Scan(&standing); err != nil {
-		r.t.Fatalf("count the %s controller notices: %v", kind, err)
-	}
 	published := 0
 	for _, publish := range r.notices.publishes() {
 		if notice, ok := publish.payload.(record.Notice); ok && string(notice.Kind) == kind {
 			published++
 		}
 	}
-	return standing + published
+	return r.standing(kind) + published
+}
+
+// standing is how many controller notice rows of kind stand in the outbox.
+func (r *mnwRig) standing(kind string) int {
+	r.t.Helper()
+	var standing int
+	if err := r.pool.QueryRow(r.ctx, `select count(*) from outbox where kind = $1 and payload->>'kind' = $2`,
+		string(record.OutboxKindControllerNotice), kind).Scan(&standing); err != nil {
+		r.t.Fatalf("count the %s controller notices: %v", kind, err)
+	}
+	return standing
+}
+
+// delivered is each notice of kind that Envoy's publish route took on the controller's role topic
+// (withEnvoy), oldest first.
+func (r *mnwRig) delivered(kind string) []record.Notice {
+	r.t.Helper()
+	var notices []record.Notice
+	for _, published := range r.envoy.acceptedOn(notify.RoleTopicPrefix + string(claim.ControllerToken(mnwToken))) {
+		var notice record.Notice
+		if err := json.Unmarshal([]byte(published.Payload), &notice); err != nil {
+			r.t.Fatalf("decode the payload %q the controller's role topic took: %v", published.Payload, err)
+		}
+		if string(notice.Kind) == kind {
+			notices = append(notices, notice)
+		}
+	}
+	return notices
 }
 
 // noticed is how many notices of kind to an architect stand queued on key.

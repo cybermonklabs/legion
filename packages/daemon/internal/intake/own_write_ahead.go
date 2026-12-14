@@ -20,8 +20,9 @@ type OwnWrite struct {
 	// Asker is the write's row: its issue, reading, status, who asked and its operation.
 	Asker record.OwnWriteAsker
 	// RetakesSameWrite sends the write again under a row of the same write that already holds the
-	// reading (record.OwnWriteAsker.SameWrite: the same operation at the same reading), as an outbox
-	// row's next attempt does. Without it any row at the reading holds the write.
+	// reading (record.OwnWriteAsker.SameWrite: its status and who asked, and for a writer that names
+	// no asker, its operation), as a route's repeated call and an outbox row's next attempt do.
+	// Without it any row at the reading holds the write.
 	RetakesSameWrite bool
 	// Send makes the write under row, the row that holds the reading, which this call recorded
 	// where recorded is true. It answers whether the write never lands, which deletes the row, since

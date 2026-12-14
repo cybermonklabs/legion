@@ -3,8 +3,10 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -81,14 +84,49 @@ func TestAClearedMergedChildRecoversItsMergeFromDispatch(t *testing.T) {
 // controller's ticks run across two UTC days. The first tick of each day adds one merge-unread
 // notice, and no later tick of the day adds another. No tick sends a GET to Dispatch or GitHub,
 // queues no stage of the read and asks no refresh: the read stays unread as its search left it.
+// Each notice is counted where the controller receives it, on its role topic at Envoy's publish
+// route through the daemon's own publisher (withEnvoy), and none goes to the child's architect.
 func TestAClearedMergedChildWithNoTraceWaitsUnread(t *testing.T) {
 	t.Parallel()
 	board := &mergeReadBoard{outboxDispatch: &outboxDispatch{}, reads: map[string]int{}}
 	github := newMergeReadGitHub(t)
 	r := newMNWRig(t, board, github.url)
+	r.withEnvoy()
 	r.liveTree(mnwSeq, mnwSeq)
 	gates := r.gates(mnwChild)
 	gets := func() int { return board.counted("issue") + board.counted("results") + github.count("") }
+	architect, err := claim.NewToken(mnwToken, mnwChild, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Each check reports before the test stops, so a notice on the wrong topic fails both the count
+	// and the architect's topic in one run.
+	controllerTold := func(want int, when, why string) {
+		t.Helper()
+		delivered := r.delivered(mnwMergeUnread)
+		if len(delivered) != want {
+			t.Errorf("merge-unread notices the controller's role topic took %s = %d, want %d: %s", when, len(delivered), want, why)
+		}
+		for _, notice := range delivered {
+			for _, says := range []string{
+				"Legion cannot tell whether the work of " + mnwChild + " merged, so its request starts nothing.",
+				"The read waits on this: no pull request it reads names the issue with a merge.",
+			} {
+				if !strings.Contains(notice.Reason, says) {
+					t.Errorf("a merge-unread notice the controller took %s reads %q, want it to say %q", when, notice.Reason, says)
+				}
+			}
+		}
+		if standing := r.standing(mnwMergeUnread); standing != 0 {
+			t.Errorf("merge-unread controller notice rows standing %s = %d, want none: each is published", when, standing)
+		}
+		if onArchitect := r.envoy.acceptedOn(notify.RoleTopicPrefix + string(architect)); len(onArchitect) != 0 {
+			t.Errorf("%s's architect's role topic took %+v %s, want nothing: merge-unread is the controller's", mnwChild, onArchitect, when)
+		}
+		if t.Failed() {
+			t.FailNow()
+		}
+	}
 
 	r.apply("dispatch", mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+1, "controller"))
 	r.waits(mnwChild, 1, claim.RoleController)
@@ -102,9 +140,7 @@ func TestAClearedMergedChildWithNoTraceWaitsUnread(t *testing.T) {
 		t.Fatalf("the search read Dispatch's issue %d and results %d times and sent GitHub %d GETs, want one of each read and no GET",
 			board.counted("issue"), board.counted("results"), github.count(""))
 	}
-	if told := r.told(mnwMergeUnread); told != 1 {
-		t.Fatalf("merge-unread notices once the search ended = %d, want one, at once", told)
-	}
+	controllerTold(1, "once the search ended", "one, at once")
 
 	sent := gets()
 	start := r.clock()
@@ -115,10 +151,8 @@ func TestAClearedMergedChildWithNoTraceWaitsUnread(t *testing.T) {
 			r.tick()
 			r.turn()
 		}
-		if told := r.told(mnwMergeUnread); told != 1+day {
-			t.Fatalf("merge-unread notices after the ticks of day %d (%s) = %d, want %d: one at once and one for each day's first tick",
-				day, midnight.Format(time.DateOnly), told, 1+day)
-		}
+		controllerTold(1+day, fmt.Sprintf("after the ticks of day %d (%s)", day, midnight.Format(time.DateOnly)),
+			"one at once and one for each day's first tick")
 	}
 	if gets() != sent {
 		t.Fatalf("the ticks of two days sent %d GETs to Dispatch and GitHub, want none", gets()-sent)
