@@ -1005,12 +1005,15 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 			deny[i] = "$JS.API." + verb + ".KV_" + bus.KnownSessionBucket
 		}
 		uri := testnats.StartNkeyDenied(t, public, deny...)
+		// The server's admin, which a connection without credentials is, provisions it, since the
+		// listener's user may not read the known-session bucket it then cannot open.
+		listenertest.Provision(t, uri, nil)
 		read, write, err := os.Pipe()
 		if err != nil {
 			t.Fatal(err)
 		}
 		started := listenertest.Start(t, listenertest.Options{Binary: r.binary, NATSURL: uri, MachineID: "records-warned", Token: listenerTestToken, Stdin: read,
-			Env: []string{"NATS_NKEY_SEED=" + seed, "ENVOY_INSTANCE_ID=records-warned"}})
+			Env: []string{"NATS_NKEY_SEED=" + seed, "ENVOY_INSTANCE_ID=records-warned"}, Unprovisioned: true})
 		_ = read.Close()
 		t.Cleanup(func() { _ = write.Close() })
 		l := startRecordsListener(t, started, "records-warned", "records-warned", write)

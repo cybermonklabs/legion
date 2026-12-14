@@ -207,7 +207,7 @@ func TestDispatchNetworkOutputsCarryTheMadeNetworksEgress(t *testing.T) {
 func TestDispatchFirstTasksWaitForTheirWayOut(t *testing.T) {
 	children, err := runDefaultDispatch(t, minimalDispatchArgs())
 	require.NoError(t, err)
-	for _, once := range []string{"dispatch-asset-copy-first-run", "dispatch-database-bootstrap", "dispatch-census", "dispatch-backup-first-run"} {
+	for _, once := range []string{"dispatch-asset-copy-first-run", "dispatch-database-bootstrap", "dispatch-backup-first-run"} {
 		deps := strings.Join(children[once].RPC.GetDependencies(), " ")
 		require.Contains(t, deps, "dispatch-private-routes", "%s waits for the private routes", once)
 		require.Contains(t, deps, "dispatch-nat", "%s waits for the NAT gateway", once)
@@ -400,7 +400,6 @@ func TestDispatchStartServiceFalseHoldsBackTheService(t *testing.T) {
 		"dispatch-backup-schedule-boundary", "dispatch-backup-schedule-role", "dispatch-backup-schedule-run-task",
 		"dispatch-backup-target", "dispatch-backup-task", "dispatch-backup-task-role", "dispatch-backup-task-write-dumps",
 		"dispatch-broker-caller-token-stale", "dispatch-broker-caller-token-written-filter",
-		"dispatch-census", "dispatch-census-log-group", "dispatch-census-task",
 		"dispatch-execution-policy", "dispatch-execution-secrets-read", "dispatch-listener-rule",
 		"dispatch-log-group", "dispatch-nested-pool-acquire", "dispatch-nested-pool-acquire-filter",
 		"dispatch-no-healthy-targets", "dispatch-roll-on-new-login", "dispatch-service", "dispatch-start-if-stopped",

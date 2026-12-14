@@ -369,13 +369,25 @@ type listenerProcess struct {
 }
 
 // startListenerProcess starts binary as machine machineID against the NATS at uri, with env added
-// to its environment, and kills it when the test ends if it is still running. It serves on a
-// loopback port the kernel chose and the test holds from that moment, which the process inherits
-// as ENVOY_LISTEN_FD and serves on, so no other program can take the port before it serves. PORT
-// names the same port, which the listener checks against the socket (listenertest.Start).
+// to its environment, and kills it when the test ends if it is still running. It provisions the
+// server first (listenertest.Provision), since no listener creates a bucket it copies. It serves
+// on a loopback port the kernel chose and the test holds from that moment, which the process
+// inherits as ENVOY_LISTEN_FD and serves on, so no other program can take the port before it
+// serves. PORT names the same port, which the listener checks against the socket
+// (listenertest.Start).
 func startListenerProcess(t *testing.T, binary, uri, machineID string, env ...string) *listenerProcess {
 	t.Helper()
 	listener := listenertest.Start(t, listenertest.Options{Binary: binary, NATSURL: uri, MachineID: machineID, Token: listenerTestToken, Env: env})
+	return &listenerProcess{Process: listener.Process, port: listener.Port}
+}
+
+// startListenerProcessAsIs is startListenerProcess without the provisioning: the listener starts
+// on the server as the test left it, for a test that provisions the server itself
+// (listenertest.Provision) because the listener's own grant does not let the harness do it, or
+// that means the listener to start on a server holding no bucket.
+func startListenerProcessAsIs(t *testing.T, binary, uri, machineID string, env ...string) *listenerProcess {
+	t.Helper()
+	listener := listenertest.Start(t, listenertest.Options{Binary: binary, NATSURL: uri, MachineID: machineID, Token: listenerTestToken, Env: env, Unprovisioned: true})
 	return &listenerProcess{Process: listener.Process, port: listener.Port}
 }
 
@@ -386,10 +398,12 @@ func startListenerProcess(t *testing.T, binary, uri, machineID string, env ...st
 func TestListenerServesOnTheListenSocketItInheritsWithNoAddressSet(t *testing.T) {
 	t.Parallel()
 	held := cmdtest.HoldPort(t)
+	uri := testnats.URL(t)
+	listenertest.Provision(t, uri, nil)
 	cmd := exec.Command(cmdtest.Build(t, "envoy-listener"))
 	cmd.Env = []string{
 		"ENVOY_MACHINE_ID=listen-fd-unset-address",
-		"NATS_URLS=" + testnats.URL(t),
+		"NATS_URLS=" + uri,
 		"ENVOY_API_TOKEN=" + listenerTestToken,
 	}
 	held.Pass(cmd, "ENVOY_LISTEN_FD")
@@ -403,12 +417,14 @@ func TestListenerServesOnTheListenSocketItInheritsWithNoAddressSet(t *testing.T)
 // names the port it got, so a harness that starts the listener this way reads its port there.
 func TestListenerOnPortZeroLogsThePortTheKernelChose(t *testing.T) {
 	t.Parallel()
+	uri := testnats.URL(t)
+	listenertest.Provision(t, uri, nil)
 	cmd := exec.Command(cmdtest.Build(t, "envoy-listener"))
 	cmd.Env = []string{
 		"PORT=0",
 		"ENVOY_LISTEN_HOST=127.0.0.1",
 		"ENVOY_MACHINE_ID=listen-port-zero",
-		"NATS_URLS=" + testnats.URL(t),
+		"NATS_URLS=" + uri,
 		"ENVOY_API_TOKEN=" + listenerTestToken,
 	}
 	process := cmdtest.Start(t, "the listener", cmd)

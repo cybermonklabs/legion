@@ -2277,7 +2277,17 @@ type censusListener struct {
 // count.
 func startCensusListener(t *testing.T, uri, machineID string, env ...string) *censusListener {
 	t.Helper()
-	started := listenertest.Start(t, listenertest.Options{Binary: censusListenerBinary(t), NATSURL: uri, MachineID: machineID, Token: listenerTestToken, Observe: true, Env: env})
+	return startCensusListenerAs(t, listenertest.Options{NATSURL: uri, MachineID: machineID, Env: env})
+}
+
+// startCensusListenerAs is startCensusListener as options say, with the census build, the shared
+// /v1 bearer and the observation control server set over them: a row whose listener's grant
+// cannot provision the server provisions it as its admin and sets Unprovisioned.
+func startCensusListenerAs(t *testing.T, options listenertest.Options) *censusListener {
+	t.Helper()
+	options.Binary, options.Token, options.Observe = censusListenerBinary(t), listenerTestToken, true
+	started := listenertest.Start(t, options)
+	machineID := options.MachineID
 	listener := &censusListener{Listener: started, machineID: machineID}
 	t.Cleanup(func() {
 		if t.Failed() {

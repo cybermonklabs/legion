@@ -569,10 +569,11 @@ func (r *floorLive) requirePositions(t *testing.T, listener *censusListener) str
 
 // startGatedCensusListener starts a listener process of the census build as machineID against the
 // NATS at uri, which a closed gate holds shut: it waits for its control server alone, and the run
-// waits for it to be ready once it opens the gate.
+// waits for it to be ready once it opens the gate. It starts on the server as the run's earlier
+// listeners' starts provisioned it, since no provisioning connection passes the closed gate.
 func startGatedCensusListener(t *testing.T, uri, machineID string, env ...string) *censusListener {
 	t.Helper()
-	started := listenertest.Start(t, listenertest.Options{Binary: censusListenerBinary(t), NATSURL: uri, MachineID: machineID, Token: listenerTestToken, Observe: true, Env: env})
+	started := listenertest.Start(t, listenertest.Options{Binary: censusListenerBinary(t), NATSURL: uri, MachineID: machineID, Token: listenerTestToken, Observe: true, Env: env, Unprovisioned: true})
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("listener %s:\n%s", machineID, started.Output.String())
