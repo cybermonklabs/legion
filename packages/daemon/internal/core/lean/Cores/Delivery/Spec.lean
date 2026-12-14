@@ -1,0 +1,161 @@
+import Cores.Delivery.Step
+
+/-!
+# `Delivery.Spec`: what the delivery core's theorems state
+
+Each property is a predicate over a step function of `Delivery.step`'s shape, so the copy's proof
+(`Cores.Delivery.SendProofs`, `Cores.Delivery.C5Proofs`) and a planted fault's refutation
+(`Cores.Delivery.Faults`) state the same thing. Each quantifies over every `Limits`, every state the
+step reaches from the empty state by any events in any order, and every event.
+-/
+
+namespace Delivery
+
+abbrev StepFn := Limits → State → Event → State × List Effect
+
+/-- The states a step reaches from the empty state under `l`, by any events in any order. -/
+inductive Reach (f : StepFn) (l : Limits) : State → Prop
+  | init : Reach f l default
+  | step {s : State} (e : Event) : Reach f l s → Reach f l (f l s e).1
+
+/-- The state after each event of a sequence, in turn. -/
+def runOf (f : StepFn) (l : Limits) : State → List Event → State
+  | s, [] => s
+  | s, e :: es => runOf f l (f l s e).1 es
+
+theorem reach_runOf (f : StepFn) (l : Limits) :
+    ∀ (es : List Event) (s : State), Reach f l s → Reach f l (runOf f l s es)
+  | [], _, h => h
+  | e :: es, _, h => reach_runOf f l es _ (Reach.step e h)
+
+/-- The session the step reads for `a`: the first of `a`, or a down one that knows nothing. -/
+def State.sessOf (s : State) (a : String) : Session := (s.sessions.find? (·.agent == a)).getD default
+
+/-! ## `send_not_held_by_other_claim` (L14)
+
+Another claim's turn or report does not hold a send (v51 R39). Stated over the state every step
+leaves: an agent that is up on the launch its facts name, may be sent to, and is in no turn of its
+own, and that holds a task ready to send (queued, not withdrawn, due), has a send under way: one of
+its own tasks is past the queue. The step that makes a task ready, and the step that ends the
+agent's own turn, are such steps, so the task goes in that step. Nothing in the statement names
+another agent: no turn, background report or state of another agent's session excuses a held send. -/
+
+/-- `a`'s session is up on the launch its facts name, may be sent to, and is idle: in no turn of
+its own, not compacting, and not lost track of. -/
+def Free (s : State) (a : String) : Prop :=
+  (s.sessOf a).facts.sendable = true ∧ (s.sessOf a).up = true ∧
+    (s.sessOf a).launch = (s.sessOf a).facts.launch ∧ (s.sessOf a).activity = ActivityIdle
+
+/-- `a` holds a task ready to send: queued, not withdrawn, and due. -/
+def ReadyTask (s : State) (a : String) : Prop :=
+  ∃ u ∈ s.tasks, u.agent = a ∧ u.phase = TaskQueued ∧ u.withdrawn = "" ∧ (u.sendAt = 0 ∨ u.sendAt ≤ s.now)
+
+/-- A send of `a`'s is under way: one of its own tasks is past the queue. -/
+def InFlight (s : State) (a : String) : Prop :=
+  ∃ u ∈ s.tasks, u.agent = a ∧ u.phase ≠ TaskQueued
+
+def SendNotHeld (f : StepFn) : Prop :=
+  ∀ l s e a, Reach f l s → Free (f l s e).1 a → ReadyTask (f l s e).1 a → InFlight (f l s e).1 a
+
+/-! ## The delivery core's part of contract C5
+
+The core tells the composed step about its obligations only through `Open`, `Close` and `Moot`, and
+`notice_carried` for every notice a turn carried. -/
+
+/-- The Opens of an effect list, in order. -/
+def opens (fx : List Effect) : List Effect := fx.filter (·.kind == EffectOpen)
+
+/-- `eps` are the episodes `n + 1, n + 2, …`, one after another, ending at `m`; none when `m = n`. -/
+def Consecutive : Int64 → List Int64 → Int64 → Prop
+  | n, [], m => m = n
+  | n, e :: es, m => e = n + 1 ∧ Consecutive (n + 1) es m
+
+/-- An Open of the delivery core: a deliver obligation under the start or the deliver bound, or a
+notice obligation under the notice bound, never with an `until` of its own. -/
+def OpenShape (o : Core.Open) : Prop :=
+  o.«until» = 0 ∧
+    ((o.kind = KindDeliver ∧ (o.workLimit = Core.DeliverBound ∨ o.workLimit = Core.StartBound)) ∨
+      (o.kind = KindNotice ∧ o.workLimit = Core.NoticeBound))
+
+/-- `delivery_opens_once`. Every Open the step emits has the shape of `OpenShape`. Each names the
+next episode, one after another from the state's last, and the next state's last episode is the
+last one opened, so no episode is ever opened twice. The triggering events: a `task_ready` of a new
+task for an agent the sessions core told of, not blocked and not waiting, holding no task and no
+obligation of that subject, opens first the task's deliver obligation, owed by the agent's owner,
+under the deliver bound when the agent's session is up and the start bound when it is not; a
+`notice_ready` of a new notice that tells no obligation opens first the notice's obligation, owed by
+its recipient, under the notice bound; and a `notice_ready` of a notice the state holds, or of a
+telling notice, opens no notice obligation. -/
+def OpensOnce (f : StepFn) : Prop :=
+  ∀ l s e, Reach f l s →
+    let r := f l s e
+    (∀ x ∈ r.2, x.kind = EffectOpen → OpenShape x.«open») ∧
+    Consecutive s.lastEpisode ((opens r.2).map (·.«open».episode)) r.1.lastEpisode ∧
+    (e.kind = EventTaskReady → (∀ u ∈ s.tasks, u.id ≠ e.taskReady.task ∧ u.agent ≠ e.taskReady.agent) →
+      (∀ o ∈ s.owed, o.kind = KindDeliver → o.subject ≠ e.taskReady.task) →
+      (s.sessOf e.taskReady.agent).known = true → (s.sessOf e.taskReady.agent).facts.blocked = "" →
+      (s.sessOf e.taskReady.agent).facts.waiting = false → e.taskReady.entry ≤ 0 →
+      ((opens r.2).head?).map (·.«open») = some
+        ⟨KindDeliver, e.taskReady.task, s.lastEpisode + 1, (s.sessOf e.taskReady.agent).facts.owner,
+          if (s.sessOf e.taskReady.agent).up then Core.DeliverBound else Core.StartBound, 0⟩) ∧
+    (e.kind = EventNoticeReady → e.noticeReady.telling = false →
+      (∀ n ∈ s.notices, n.id ≠ e.noticeReady.notice) →
+      ((opens r.2).head?).map (·.«open») = some
+        ⟨KindNotice, e.noticeReady.notice, s.lastEpisode + 1, e.noticeReady.to, Core.NoticeBound, 0⟩) ∧
+    (e.kind = EventNoticeReady → (e.noticeReady.telling = true ∨ ∃ n ∈ s.notices, n.id = e.noticeReady.notice) →
+      ∀ x ∈ r.2, x.kind = EffectOpen → x.«open».kind ≠ KindNotice)
+
+/-- The work outcome of each kind: a deliver obligation is met when a turn of its task starts (a
+turn start, an accepted answer to a prompt whose turn was seen, or a prompt's result), and a notice
+obligation when a turn of its recipient showed it. -/
+def CloseAt (e : Event) (c : Core.Close) : Prop :=
+  (c.kind = KindDeliver ∧ c.outcome = "started" ∧
+    (e.kind = EventTurnStarted ∨ e.kind = EventPromptAnswer ∨ e.kind = EventPromptResult)) ∨
+  (c.kind = KindNotice ∧ c.outcome = "carried" ∧ e.kind = EventNoticeShown ∧ c.subject = e.noticeShown.notice)
+
+/-- `delivery_close_at_outcome`: the step emits a Close only at a work outcome, and each Close names
+an obligation the core held. -/
+def CloseAtOutcome (f : StepFn) : Prop :=
+  ∀ l s e, Reach f l s →
+    ∀ x ∈ (f l s e).2, x.kind = EffectClose → CloseAt e x.close ∧
+      ∃ o ∈ s.owed, o.kind = x.close.kind ∧ o.subject = x.close.subject ∧ o.episode = x.close.episode
+
+/-- The withdrawing events of the delivery core: its producer withdrew the task, or the notice; the
+sessions core blocked the agent (a backlog move, a pause, a stop), naming why; or the task's render
+found nothing left to say. -/
+def MootAt (e : Event) (m : Core.Moot) : Prop :=
+  (m.kind = KindDeliver ∧ e.kind = EventTaskWithdrawn ∧ m.by_ = e.withdrawn.why) ∨
+  (m.kind = KindNotice ∧ e.kind = EventNoticeWithdrawn ∧ m.subject = e.withdrawn.id ∧ m.by_ = e.withdrawn.why) ∨
+  (m.kind = KindDeliver ∧ e.kind = EventFacts ∧ e.facts.facts.blocked ≠ "" ∧ m.by_ = e.facts.facts.blocked) ∨
+  (m.kind = KindDeliver ∧ e.kind = EventRendered ∧ e.rendered.nothing = true ∧ m.by_ = "nothing left to say")
+
+/-- `delivery_moot_at_withdrawing`: the step emits a Moot only at a withdrawing event, naming it,
+and each Moot names an obligation the core held. -/
+def MootAtWithdrawing (f : StepFn) : Prop :=
+  ∀ l s e, Reach f l s →
+    ∀ x ∈ (f l s e).2, x.kind = EffectMoot → MootAt e x.moot ∧
+      ∃ o ∈ s.owed, o.kind = x.moot.kind ∧ o.subject = x.moot.subject ∧ o.episode = x.moot.episode
+
+/-- `delivery_notice_carried`: a `notice_shown` of the attempt a notice's recipient accepted, by that
+recipient's launch, emits `notice_carried` for it, and the notice leaves the state; and the step
+emits `notice_carried` only for such a report. -/
+def NoticeCarriedOnCarry (f : StepFn) : Prop :=
+  ∀ l s e, Reach f l s →
+    let r := f l s e
+    (∀ x ∈ r.2, x.kind = EffectNoticeCarried →
+      e.kind = EventNoticeShown ∧ x.noticeCarried.notice = e.noticeShown.notice ∧
+        x.noticeCarried.agent = e.noticeShown.agent ∧ x.noticeCarried.launch = e.noticeShown.launch) ∧
+    (e.kind = EventNoticeShown → ∀ n, s.notices.find? (·.id == e.noticeShown.notice) = some n →
+      n.phase = NoticeAccepted → n.attempt.n = e.noticeShown.attempt →
+      n.attempt.recipient = e.noticeShown.agent → n.attempt.launch = e.noticeShown.launch →
+      (∃ x ∈ r.2, x.kind = EffectNoticeCarried ∧
+        x.noticeCarried = ⟨n.id, e.noticeShown.agent, e.noticeShown.launch⟩) ∧
+      ∀ m ∈ r.1.notices, m.id ≠ n.id)
+
+/-- `delivery_work_point_keeps`: at a `work_point` the core may send again, but ends no obligation:
+the step emits no Close and no Moot, and every obligation the core held stays held. -/
+def WorkPointKeeps (f : StepFn) : Prop :=
+  ∀ l s e, Reach f l s → e.kind = EventWorkPoint →
+    (∀ x ∈ (f l s e).2, x.kind ≠ EffectClose ∧ x.kind ≠ EffectMoot) ∧ ∀ o ∈ s.owed, o ∈ (f l s e).1.owed
+
+end Delivery
