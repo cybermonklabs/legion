@@ -2243,19 +2243,19 @@ func TestAChangeWithItsReasonWithdrawnEndsOnlyOnAReadOfItsGeneration(t *testing.
 	for _, tc := range []struct {
 		name string
 		read *record.CheckRead
-		want bool
+		want string
 	}{
-		{name: "no read"},
-		{name: "a read of the generation before the change", read: readOf(waitGeneration)},
-		{name: "a read of an unknown generation", read: readOf(0)},
-		{name: "a read of the change's generation", read: readOf(changeGeneration), want: true},
+		{name: "no read", want: "unread"},
+		{name: "a read of the generation before the change", read: readOf(waitGeneration), want: "read_generation_differs"},
+		{name: "a read of an unknown generation", read: readOf(0), want: "read_generation_differs"},
+		{name: "a read of the change's generation", read: readOf(changeGeneration)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			facts := record.CloseFacts{Entered: entered, Read: tc.read, Generation: issue.Generation, OpenChange: true}
 			view := closeView{facts: facts, wait: record.CloseWaitOf(facts)}
-			if got := changeResolved(issue, view); got != tc.want {
-				t.Fatalf("changeResolved with its one reason withdrawn and %s = %t, want %t", tc.name, got, tc.want)
+			if got := changeUnresolved(issue, view); got != tc.want {
+				t.Fatalf("changeUnresolved with its one reason withdrawn and %s = %q, want %q", tc.name, got, tc.want)
 			}
 		})
 	}

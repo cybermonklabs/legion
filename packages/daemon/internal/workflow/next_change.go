@@ -521,21 +521,25 @@ func (e *Engine) changeOpenedNoPullRequest(ctx context.Context, tx pgx.Tx, issue
 		e.sameRepository(pr.Repo, issue.NextChangeFollowsRepo), nil
 }
 
-// changeResolved says whether each reason the issue's open change carries is resolved (D7, B08),
-// which only a counted read of the issue's own generation decides (record.CloseWait.Unread: a
-// counted read exists, answered, began after the newest entry into verifying and holds the newest
-// merge for each check). A read begun before the change started is of the generation the change
-// replaced, so even a change whose every reason was withdrawn still waits for a read of its own.
-// A check's reason is resolved by that check passing in that read (waitsInRead: a check with no
-// result or an unknown answer has not passed, so it resolves nothing), a reported defect or a
-// request by a withdrawal that ended it, and a production reason by a fresh production assessment
-// at the retained merge and every check its production look runs passing in that read, with at
-// least one such check (productionChecksPass). A results read is not a production assessment.
-// The other terms of the close are not asked: the open change, the superseded check and the check
-// not yet opened hold nothing here.
-func changeResolved(issue record.Issue, view closeView) bool {
-	if view.wait.Unread || view.facts.Read.Generation != issue.Generation {
-		return false
+// changeUnresolved is why a reason the issue's open change carries is not resolved (D7, B08), ""
+// where each is: only a counted read of the issue's own generation decides (record.CloseWait.Unread:
+// a counted read exists, answered, began after the newest entry into verifying and holds the newest
+// merge for each check), so with none it answers "unread". A read begun before the change started is
+// of the generation the change replaced ("read_generation_differs"), so even a change whose every
+// reason was withdrawn still waits for a read of its own. A check's reason is resolved by that check
+// passing in that read (waitsInRead: a check with no result or an unknown answer has not passed, so
+// it resolves nothing), a reported defect or a request by a withdrawal that ended it, and a
+// production reason by a fresh production assessment at the retained merge and every check its
+// production look runs passing in that read, with at least one such check (productionChecksPass).
+// A results read is not a production assessment. A reason a read leaves unresolved answers
+// "unresolved_reason". The other terms of the close are not asked: the open change, the superseded
+// check and the check not yet opened hold nothing here.
+func changeUnresolved(issue record.Issue, view closeView) string {
+	if view.wait.Unread {
+		return "unread"
+	}
+	if view.facts.Read.Generation != issue.Generation {
+		return "read_generation_differs"
 	}
 	production := false
 	for _, defect := range view.facts.Defects {
@@ -546,17 +550,20 @@ func changeResolved(issue record.Issue, view closeView) bool {
 		case record.DefectKindProduction:
 			production = true
 			if !productionRecovered(issue, defect, view.facts.Production, view.facts.Read.ReadAt) {
-				return false
+				return "unresolved_reason"
 			}
 		case record.DefectKindCheck:
 			if waitsInRead(view, defect.Check) {
-				return false
+				return "unresolved_reason"
 			}
 		default:
-			return false
+			return "unresolved_reason"
 		}
 	}
-	return !production || productionChecksPass(view)
+	if production && !productionChecksPass(view) {
+		return "unresolved_reason"
+	}
+	return ""
 }
 
 // productionRecovered reads only the newest assessment bound to this carried failure.
@@ -750,7 +757,7 @@ func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (b
 // comes later waits for the change after it. Where the change opened no pull request of its own and
 // each reason it carries is resolved, the change ends (endChange). Otherwise its wait is stored as
 // the close's is (storeWait), which reads the checks again on the backoff after a read that did not
-// decide: the change ends only at a fresh read (changeResolved), and no other event need come to
+// decide: the change ends only at a fresh read (changeUnresolved), and no other event need come to
 // read them. Once tx commits, a change that stays open logs why, by its cause: it opened a pull
 // request of its own (opened_pr), its newest read does not count (unread), that read is of another
 // generation (read_generation_differs), or a reason it carries is not resolved (unresolved_reason).
@@ -784,23 +791,18 @@ func (e *Engine) judgeOpenChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return err
 	}
-	resolved := changeResolved(issue, view)
-	if none && resolved {
+	cause := changeUnresolved(issue, view)
+	if none && cause == "" {
 		return e.endChange(ctx, tx, issue, withdrawn)
+	}
+	resolved := cause == ""
+	if !none {
+		cause = "opened_pr"
 	}
 	read := view.facts.Read
 	var readGeneration uint64
 	if read != nil {
 		readGeneration = read.Generation
-	}
-	cause := "unresolved_reason"
-	switch {
-	case !none:
-		cause = "opened_pr"
-	case view.wait.Unread || read == nil:
-		cause = "unread"
-	case readGeneration != issue.Generation:
-		cause = "read_generation_differs"
 	}
 	e.logOnCommit(ctx, "workflow: an open next change stays open", "issue", issue.Key, "cause", cause, "phase", issue.Phase,
 		"generation", issue.Generation, "change", issue.NextChange, "no_own_pull_request", none, "resolved", resolved,

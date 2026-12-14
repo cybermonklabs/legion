@@ -37,7 +37,7 @@ func (r *waitRig) readOfAnotherMerge() {
 // A next change of a closed issue whose work merged, which opened no pull request of its own, ends
 // once each reason it carries is resolved, also where the withdrawal of its last reported defect
 // comes while the change stands in a phase of its own: here implementing, with the implementer's
-// task queued. The change ends only at a fresh read of its checks (changeResolved), and the newest
+// task queued. The change ends only at a fresh read of its checks (changeUnresolved), and the newest
 // read is one the close cannot count, so the withdrawal alone ends nothing. It asks for a read of
 // the checks now (defectWithdrawal), whose landing judges the change again (closeChecksRead,
 // judgeOpenChange) and ends it: the issue stands in verifying at the change's generation, and the
@@ -376,7 +376,7 @@ func parkedChangeStands(t *testing.T, rig *waitRig, defect int64) {
 
 // A read of an open next change's checks that the close cannot count is read again on the backoff
 // the close in verifying reads it on (judgeOpenChange, readAgainSince, closeReadAgain), since the
-// change ends with no pull request only at a fresh read (changeResolved). Here the change stands in
+// change ends with no pull request only at a fresh read (changeUnresolved). Here the change stands in
 // implementing, and its one reported defect is withdrawn while the newest read could not be
 // counted. The read the withdrawal asks for comes back one the close cannot count again, so a read
 // stands due on the backoff, which counts from the first read the close could not count. That read
@@ -426,7 +426,7 @@ func TestAnOpenChangeReadsItsChecksAgainAfterAReadItCannotCount(t *testing.T) {
 // A new version or a person's approval of the Verification document the newest read names asks
 // for a read of the checks of an issue whose next change is open, as it does in verifying
 // (verificationChanged): a version can reword or drop a check whose fail is a reason the change
-// carries, and that reason resolves only at a fresh read (changeResolved). Here the change carries
+// carries, and that reason resolves only at a fresh read (changeUnresolved). Here the change carries
 // check c-after's fail and stands in implementing, and after each event a close_read row stands due
 // now. Without the read the change waits for another event that reads its checks.
 func TestAVerificationChangeReadsTheChecksOfAnOpenChange(t *testing.T) {

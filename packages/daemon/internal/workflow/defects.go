@@ -140,7 +140,7 @@ func (e *Engine) defectReport(ctx context.Context, tx pgx.Tx, fact intake.Defect
 // (judgeOpenChange), since a withdrawal is an event each is judged on again. That judgement reads
 // the newest read of the checks, which came before the withdrawal: the production check opens only
 // when a read lands with no reason waiting (openCheckAtRead, which closeChecksRead alone runs), and
-// the change ends with no pull request only at a fresh read (changeResolved). So where the checks
+// the change ends with no pull request only at a fresh read (changeUnresolved). So where the checks
 // are judged (checksJudged), the withdrawal also asks for a read of them now (askCloseRead), whose
 // landing judges the close or the change again (closeChecksRead), and the withdrawal of the last
 // reason waits for no other event. On an issue at done the withdrawal asks for no read and judges

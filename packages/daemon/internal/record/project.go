@@ -178,7 +178,7 @@ func OnNextChange(issue Issue) bool {
 // A carry of a check's reason or of a production check's (DefectKindCheck, DefectKindProduction)
 // always holds, whatever generation the issue stands at since. The change that carried such a
 // reason answered it: by its corrective merge, by its end with no pull request after a check's
-// pass or a fresh retained-merge production assessment (workflow's changeResolved), or, where a
+// pass or a fresh retained-merge production assessment (workflow's changeUnresolved), or, where a
 // re-admission ended it, by the re-run, whose merge the checks read again. Production recovery also
 // requires a fresh read passing every check in the nonempty set the production look runs; a pass
 // outside that set cannot replace the assessment bound to the carried failure. A check that fails
