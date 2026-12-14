@@ -1145,7 +1145,10 @@ func (r *outbox) saveIssueWorkspace(ctx context.Context, row record.OutboxRow, p
 
 // saveWorkspace pushes issue's unsaved work through the shim of each of its claims whose process
 // runs, but the reviewer's, until one saves. A runtime whose workspace outlives every stop saves
-// nothing, and so does a runtime that holds no pod for the issue: no disk is left to lose.
+// nothing, and so does a runtime that holds no pod for the issue: no disk is left to lose. Where no
+// role process runs in the pod, no shim can push, so the pod's launcher reads the workspace
+// (readIssueWorkspace): a workspace that holds nothing unsaved is saved as it stands, and one that
+// holds work fails the save with what it holds, which a person pushes or a todo's roles save.
 func (r *outbox) saveWorkspace(ctx context.Context, issue record.Issue) (runtime.SavedWork, error) {
 	saver, ok := r.supervisor.deps.Runtime.(runtime.WorkspaceSaver)
 	if !ok {
@@ -1163,7 +1166,15 @@ func (r *outbox) saveWorkspace(ctx context.Context, issue record.Issue) (runtime
 		}
 	}
 	if len(tokens) == 0 {
-		return runtime.SavedWork{}, fmt.Errorf("no role process runs in the pod of %s, so no shim can push its work; move it to todo so its roles run, then to backlog again", issue.Key)
+		work, err := r.readIssueWorkspace(ctx, issue.Key, record.IssueWorkspaceCheck{Launcher: true})
+		if err != nil {
+			return runtime.SavedWork{}, fmt.Errorf("no role process runs in the pod of %s, and its launcher could not read its workspace: %w", issue.Key, err)
+		}
+		if work.Changed || work.Count > 0 {
+			return runtime.SavedWork{}, fmt.Errorf("no role process runs in the pod of %s, so no shim can push the work its workspace holds (%s); push it, or move %s to todo so its roles run, then to backlog again",
+				issue.Key, declineReason(work), issue.Key)
+		}
+		return runtime.SavedWork{PodUID: work.PodUID}, nil
 	}
 	heads, err := r.trees.MergedHeads(ctx, r.project, issue.Key)
 	if err != nil {

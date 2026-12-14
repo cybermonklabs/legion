@@ -177,6 +177,38 @@ func TestAFailedBacklogSaveKeepsTheSlotAndShowsWhyUntilASaveSucceeds(t *testing.
 	}
 }
 
+// A pause whose pod no role process runs in has no shim to push with, so the pod's launcher reads
+// the workspace: a workspace that holds no unsaved work is saved, since there is nothing to lose,
+// and one that holds some fails the save with what it holds.
+func TestASaveWithNoRoleRunningReadsThePodThroughItsLauncher(t *testing.T) {
+	t.Parallel()
+	const idle = "LEGION-9"
+	for _, tc := range []struct {
+		name  string
+		work  runtime.WorkspaceWork
+		saved bool
+	}{
+		{name: "a clean workspace", saved: true},
+		{name: "a workspace with an unpushed commit", work: runtime.WorkspaceWork{Head: "h", Commits: []string{"c1"}, Count: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newChildArchitectRig(t)
+			rig.rt.ScriptIssuePod(idle, "pod-9")
+			rig.rt.ScriptWorkspaceWork(idle, tc.work)
+			_, err := rig.runner.saveWorkspace(rig.ctx, record.Issue{Key: idle, Tree: idle, Project: "LEGION", Generation: 1})
+			if tc.saved != (err == nil) {
+				t.Fatalf("the save of %s with no role running = %v, want saved %t", tc.name, err, tc.saved)
+			}
+			if !tc.saved && !strings.Contains(err.Error(), "c1") {
+				t.Fatalf("the failed save = %v, want it to name the commit the pod holds", err)
+			}
+			if calls(rig, "PodWorkspaceWork") != 1 {
+				t.Fatalf("the launcher read %d times, want once", calls(rig, "PodWorkspaceWork"))
+			}
+		})
+	}
+}
+
 // A start that comes while the save of a pause runs waits for the save: a todo before the save
 // succeeds ends the pause with nothing stopped, and no promotion queues the start again, so the
 // start runs once that todo comes.
