@@ -248,7 +248,7 @@ func TestCountedWorkOfOneWalkOfTheList(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open the parent's test database: %v", err)
 		}
-		t.Cleanup(db.Pool.Close)
+		testcleanup.Add(t, db.Pool.Close)
 		roots, err := parseSpecRoots(os.Getenv(countedWalkRootsEnv))
 		if err != nil || len(roots) == 0 {
 			t.Fatalf("the counted judgment needs the parent's roots: %v", err)

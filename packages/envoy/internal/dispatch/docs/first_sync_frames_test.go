@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -415,6 +417,11 @@ func TestAnsweringASyncStep1CostsNoMoreThanLinearlyInTheRoomsChainedClients(t *t
 			t.Fatalf("open a writer's socket on the room of %d chained clients: response=%v err=%v", rung.clients, response, err)
 		}
 		testcleanup.Add(t, func() { _ = injector.Close() })
+		// The socket joins read-only, and the room drops its updates until the answer to its token
+		// (Service.authorizeSchemaVersion).
+		if !tokenWritable(t, injector, rung.room, strconv.Itoa(pmdoc.SchemaVersion())) {
+			t.Fatalf("the writer's socket on the room of %d chained clients was authenticated read-only, want read-write", rung.clients)
+		}
 		writeHocuspocusFrame(t, injector, rung.room, hocuspocusSync, update)
 		// ygo's read loop handles a socket's frames in turn, so its Pong follows applySyncUpdate's
 		// relay of the update to the peers then in the room, and connection, dialed after, gets none.
