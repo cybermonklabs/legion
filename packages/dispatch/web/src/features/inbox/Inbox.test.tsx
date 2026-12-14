@@ -83,6 +83,7 @@ import type {
   MyReplyRow,
   Project,
 } from "../../api/types";
+import { FRAME_WAIT_MS } from "../../components/after-components";
 import { focusableIn, focusLost, pressMadeIn } from "../../components/focus-place";
 import { credentialPendingQuery } from "../credentials/pending";
 import { IssueHeader } from "../issue/IssueHeader";
@@ -3472,6 +3473,696 @@ test.each([...OWN_SEND_TIMINGS])(
       unmount();
       own.restore();
     }
+  }
+);
+
+/** A press of the reader's in the reading column or view of X that is still live as another tab
+ *  takes X out of the Inbox, and that records no act of theirs that takes X: an answer change, a
+ *  question back, an Unfollow or an Unsubscribe out, an Un-snooze out, an Assign to me, a Snooze
+ *  or a hand-on that Dispatch refuses, a Snooze whose refusal one commit draws with the live
+ *  read, a click on no control while a Reply is out, and a composer Reply waiting on the state of
+ *  the session its draft names or out. */
+type LivePressKind =
+  | "an answer change out on an answered ask"
+  | "a question back out"
+  | "an Unfollow out in the ask card"
+  | "an Unsubscribe out in the ask card"
+  | "an Un-snooze out in the head"
+  | "a refused Assign to me"
+  | "a refused Snooze"
+  | "a Snooze refused in one commit with the live read"
+  | "a refused hand-on"
+  | "a click on no control while a Reply is out"
+  | "a composer Reply waiting on an agent's state"
+  | "a composer Reply out";
+
+/** One `LivePressKind` on X, listed alone or above the other row Y. */
+interface LivePress {
+  /** What Dispatch lists at first: X among the asks or the threads, and Y among the asks. */
+  readonly asks: readonly InboxRow[];
+  readonly threads: readonly MyReplyRow[];
+  /** Where the Inbox opens: an Assign to me is drawn for a row nobody holds, which the reader's
+   *  own list does not hold. */
+  readonly route: string;
+  /** X's row id. */
+  readonly x: string;
+  /** What the reader does in the list before X's row is drawn: Later, which holds a snoozed X,
+   *  is shut. */
+  readonly reach?: (user: UserEvent) => Promise<void>;
+  /** The reader's press in X's column or view, until its write is out. */
+  readonly press: (user: UserEvent, pane: HTMLElement) => Promise<void>;
+  /** Dispatch's refusal of the press's write, in a commit of its own just before the live read: a
+   *  refused press is live only until a frame and a task after its refusal, and a Snooze, an
+   *  Assign to me or a hand-on out is the reader's own record of taking X. */
+  readonly refuse?: () => Promise<void>;
+  /** Dispatch's refusal of the press's write in the act of the live read, so that one commit
+   *  draws both. */
+  readonly refuseWithRead?: () => Promise<void>;
+  /** Dispatch's answer to the press's write once the live read is in: a write out keeps X where
+   *  the reader saw it until it answers. */
+  readonly answer?: () => Promise<void>;
+  /** What the reader does just before that answer, in the same act: a press that holds nothing
+   *  is live only for a frame and a task. */
+  readonly beforeAnswer?: (pane: HTMLElement) => void;
+  readonly restore: () => void;
+}
+
+/** The comment thread `comment-1` on CORE-1 and its root comment, bob's, with a composer Reply
+ *  in its column whose POST answers when `land` does (`heldThreadSend`). */
+function composerThread(ys: readonly InboxRow[], draft: string) {
+  const root: Comment = {
+    ...postedComment("CORE-1", "", "The retry budget is too small."),
+    ask_id: null,
+    author: { id: "bob", kind: "user" },
+    id: "comment-1",
+    turn: null,
+  };
+  const sent = Promise.withResolvers<Comment>();
+  const createComment = spyOn(api, "createComment").mockReturnValue(sent.promise);
+  const mocks = [
+    mockAskReads(ys),
+    spyOn(api, "listComments").mockResolvedValue([root]),
+    createComment,
+  ];
+  return {
+    asks: ys,
+    createComment,
+    land: async () => {
+      sent.resolve({
+        ...root,
+        author: { id: "alice", kind: "user" },
+        body: draft,
+        id: "comment-2",
+        reply_to: "comment-1",
+      });
+      await sent.promise;
+    },
+    press: async (user: UserEvent, pane: HTMLElement) => {
+      await user.click(await within(pane).findByRole("textbox", { name: "Reply" }));
+      await user.paste(draft);
+      await user.click(within(pane).getByRole("button", { name: "Send" }));
+    },
+    restore: () => {
+      for (const mock of mocks) mock.mockRestore();
+    },
+    route: "/",
+    threads: [
+      replyRow("comment-1", {
+        issue: { key: "CORE-1", title: "Fix the thing" },
+        subject: "The retry budget",
+      }),
+    ],
+    x: "reply:comment-1",
+  };
+}
+
+/** The thread of the ask `ask-done` on CORE-3, answered by `by` with Ship of Ship and Hold. */
+function answeredAskThread(by: string) {
+  const ask = issueAsk({
+    answer: { at: "2026-09-11T03:00:00Z", selected: ["Ship"], text: "", user: by },
+    id: "ask-done",
+    issue: { assignee: "bob", key: "CORE-3", title: "Bob's issue" },
+    issue_key: "CORE-3",
+    options: [{ label: "Ship" }, { label: "Hold" }],
+    question: "Which approach?",
+    state: "answered",
+  });
+  const thread = replyRow("ask-done", {
+    issue: { key: "CORE-3", title: "Bob's issue" },
+    kind: "ask",
+    ref: "/issues/CORE-3/asks/ask-done",
+    subject: "Which approach?",
+  });
+  return { ask, thread };
+}
+
+/** The ask X, `ask-a` on CORE-1, as `issueAsk` draws it with `overrides`. */
+function askX(overrides: Partial<InboxRow> = {}, projectDefault?: string | null): InboxRow {
+  return issueAsk({ id: "ask-a", question: "Which approach?", ...overrides }, projectDefault);
+}
+
+/** The session that follows X, as the Inbox's read of X (`thread`) and its thread read list it. */
+const X_FOLLOWER = { session_id: "0123456789abcdef", since: "2026-09-14T10:00:00Z" };
+
+/** An ask's thread read as `mockAskReads` answers it, with the ask X followed by `X_FOLLOWER`. */
+function followedAskReads(rows: readonly InboxRow[]) {
+  return spyOn(api, "getAsk").mockImplementation(async (id: string) => {
+    const ask = rows.find((row) => row.id === id);
+    if (ask === undefined) throw new Error(`no fixture for ${id}`);
+    return {
+      answers: [],
+      ask,
+      claimant: null,
+      edits: [],
+      followers: id === "ask-a" ? [X_FOLLOWER] : [],
+      replies: [],
+      route: null,
+      route_holder: null,
+      route_status: null,
+      route_status_reason: null,
+    };
+  });
+}
+
+/** Opens the recipients of X's card, behind its asker's chevron (`AskAsker`), and confirms the
+ *  removal `remove` names, of the session `list` lists. */
+async function removeRecipient(
+  user: UserEvent,
+  pane: HTMLElement,
+  list: string,
+  remove: "Unfollow" | "Unsubscribe"
+): Promise<void> {
+  const asker = pane.querySelector("[data-ask-asker-name]")?.closest("button");
+  if (asker == null) throw new Error("X's card draws no asker control");
+  await user.click(asker);
+  const recipients = await screen.findByRole("region", { name: "Recipients" });
+  const listed = await within(recipients).findByRole("list", { name: list });
+  await user.click(within(listed).getByRole("button", { name: remove }));
+  await user.click(
+    within(screen.getByRole("dialog", { name: remove })).getByRole("button", { name: "Confirm" })
+  );
+}
+
+/** Each `LivePressKind` on X, beside the rows `ys` (Y, or none). */
+const LIVE_PRESSES: Record<LivePressKind, (ys: readonly InboxRow[]) => LivePress> = {
+  "an answer change out on an answered ask": (ys) => {
+    const { ask, thread } = answeredAskThread("alice");
+    const change = Promise.withResolvers<InboxRow>();
+    const answerAsk = answerAskAnswers().mockReturnValue(change.promise);
+    const getAsk = mockAskReads([ask, ...ys]);
+    return {
+      answer: async () => {
+        change.resolve({
+          ...ask,
+          answer: { at: "2026-09-11T04:00:00Z", selected: ["Hold"], text: "", user: "alice" },
+        });
+        await change.promise;
+      },
+      asks: ys,
+      press: async (user, pane) => {
+        await user.click(await within(pane).findByRole("button", { name: "Change answer" }));
+        await user.click(await within(pane).findByRole("radio", { name: "Hold" }));
+        await user.click(within(pane).getByRole("button", { name: "Save answer" }));
+        await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+      },
+      restore: () => {
+        getAsk.mockRestore();
+        answerAsk.mockRestore();
+      },
+      route: "/",
+      threads: [thread],
+      x: "reply:ask-done",
+    };
+  },
+  "a question back out": (ys) => {
+    const x = askX();
+    const sent = Promise.withResolvers<Comment>();
+    const createComment = answerIssueComments().mockReturnValue(sent.promise);
+    const getAsk = mockAskReads([x, ...ys]);
+    return {
+      answer: async () => {
+        sent.resolve(postedComment("CORE-1", "ask-a", "Ship what, exactly?"));
+        await sent.promise;
+      },
+      asks: [x, ...ys],
+      press: async (user, pane) => {
+        await user.click(within(pane).getByLabelText("Your answer"));
+        await user.paste("Ship what, exactly?");
+        await user.click(within(pane).getByRole("button", { name: "Answer" }));
+        await user.click(await within(pane).findByRole("button", { name: "Ask back instead" }));
+        await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+      },
+      restore: () => {
+        getAsk.mockRestore();
+        createComment.mockRestore();
+      },
+      route: "/",
+      threads: [],
+      x: "ask-a",
+    };
+  },
+  "an Unfollow out in the ask card": (ys) => {
+    const x = askX({
+      thread: {
+        answers: [],
+        claimant: null,
+        edits: [],
+        followers: [X_FOLLOWER],
+        replies: [],
+        route: null,
+        route_holder: null,
+        route_status: null,
+        route_status_reason: null,
+      },
+    });
+    const removed = Promise.withResolvers<void>();
+    const removeAskFollower = spyOn(api, "removeAskFollower").mockReturnValue(removed.promise);
+    const getAsk = followedAskReads([x, ...ys]);
+    return {
+      answer: async () => {
+        removed.resolve();
+        await removed.promise;
+      },
+      asks: [x, ...ys],
+      press: async (user, pane) => {
+        await removeRecipient(user, pane, "Followers", "Unfollow");
+        await waitFor(() => expect(removeAskFollower).toHaveBeenCalledTimes(1));
+      },
+      restore: () => {
+        getAsk.mockRestore();
+        removeAskFollower.mockRestore();
+      },
+      route: "/",
+      threads: [],
+      x: "ask-a",
+    };
+  },
+  "an Unsubscribe out in the ask card": (ys) => {
+    const x = askX();
+    mocks.getIssueSubscribers.mockResolvedValue([
+      {
+        last_seen: Date.now(),
+        live: true,
+        removable: true,
+        session_id: "b0b0b0b0b0b0b0b0",
+        title: "Platform PO",
+        topics: ["notifications.dispatch.issue.CORE-1.>"],
+      },
+    ]);
+    const removed = Promise.withResolvers<void>();
+    const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockReturnValue(removed.promise);
+    const getAsk = mockAskReads([x, ...ys]);
+    return {
+      answer: async () => {
+        removed.resolve();
+        await removed.promise;
+      },
+      asks: [x, ...ys],
+      press: async (user, pane) => {
+        await removeRecipient(user, pane, "Via issue subscription", "Unsubscribe");
+        await waitFor(() => expect(unsubscribe).toHaveBeenCalledTimes(1));
+      },
+      restore: () => {
+        getAsk.mockRestore();
+        unsubscribe.mockRestore();
+      },
+      route: "/",
+      threads: [],
+      x: "ask-a",
+    };
+  },
+  "an Un-snooze out in the head": (ys) => {
+    const x = askX({ snoozed_until: soon() });
+    const unsnoozed = Promise.withResolvers<void>();
+    const unsnoozeAsk = answerAskUnsnoozes().mockReturnValue(unsnoozed.promise);
+    const getAsk = mockAskReads([x, ...ys]);
+    return {
+      answer: async () => {
+        unsnoozed.resolve();
+        await unsnoozed.promise;
+      },
+      asks: [x, ...ys],
+      press: async (user, pane) => {
+        await user.click(
+          within(pane).getByRole("button", { name: "Un-snooze CORE-1: Which approach?" })
+        );
+        await waitFor(() => expect(unsnoozeAsk).toHaveBeenCalledTimes(1));
+      },
+      reach: async (user) => {
+        await user.click(await screen.findByRole("button", { name: /^Later \(1\)/ }));
+      },
+      restore: () => {
+        getAsk.mockRestore();
+        unsnoozeAsk.mockRestore();
+      },
+      route: "/",
+      threads: [],
+      x: "ask-a",
+    };
+  },
+  "a refused Assign to me": (ys) => {
+    const x = askX({ issue: { assignee: null, key: "CORE-1", title: "Nobody's issue" } }, null);
+    const save = Promise.withResolvers<Issue>();
+    const patchIssue = answerIssuePatches().mockReturnValue(save.promise);
+    const getAsk = mockAskReads([x, ...ys]);
+    return {
+      asks: [x, ...ys],
+      press: async (user, pane) => {
+        await user.click(within(pane).getByRole("button", { name: "Assign CORE-1 to me" }));
+        await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+      },
+      refuse: async () => {
+        save.reject(
+          new ApiError(409, { code: "ISSUE_CLOSED", error: "CORE-1 is closed; reopen it first" })
+        );
+        await save.promise.catch(() => undefined);
+      },
+      restore: () => {
+        getAsk.mockRestore();
+        patchIssue.mockRestore();
+      },
+      route: "/?assignee=everyone",
+      threads: [],
+      x: "ask-a",
+    };
+  },
+  "a refused Snooze": (ys) => {
+    const x = askX();
+    const snoozed = Promise.withResolvers<AskSnooze>();
+    const snoozeAsk = answerAskSnoozes().mockReturnValue(snoozed.promise);
+    const getAsk = mockAskReads([x, ...ys]);
+    return {
+      asks: [x, ...ys],
+      press: async (user, pane) => {
+        await pickIn(
+          user,
+          () => within(pane).getByLabelText("Snooze CORE-1: Which approach?"),
+          "Tomorrow"
+        );
+        await waitFor(() => expect(snoozeAsk).toHaveBeenCalledTimes(1));
+      },
+      refuse: async () => {
+        snoozed.reject(new ApiError(400, { error: "Dispatch refused this snooze." }));
+        await snoozed.promise.catch(() => undefined);
+      },
+      restore: () => {
+        getAsk.mockRestore();
+        snoozeAsk.mockRestore();
+      },
+      route: "/",
+      threads: [],
+      x: "ask-a",
+    };
+  },
+  "a Snooze refused in one commit with the live read": (ys) => {
+    const { refuse, ...snooze } = LIVE_PRESSES["a refused Snooze"](ys);
+    return { ...snooze, refuseWithRead: refuse };
+  },
+  "a refused hand-on": (ys) => {
+    const x = askX({
+      asked_of: "alice",
+      issue: { assignee: "bob", key: "CORE-1", title: "Bob's issue" },
+    });
+    const handOn = Promise.withResolvers<InboxRow>();
+    const handAskTo = answerAskHandOns().mockReturnValue(handOn.promise);
+    const people = mockPeople();
+    const getAsk = mockAskReads([x, ...ys]);
+    return {
+      asks: [x, ...ys],
+      press: async (user, pane) => {
+        await handOnFromMenu(user, pane, "bob");
+        await waitFor(() => expect(handAskTo).toHaveBeenCalledTimes(1));
+      },
+      refuse: async () => {
+        handOn.reject(
+          new ApiError(409, {
+            code: "ASK_NOT_OPEN",
+            error: "only open asks may be handed to another person",
+          })
+        );
+        await handOn.promise.catch(() => undefined);
+      },
+      restore: () => {
+        getAsk.mockRestore();
+        people.mockRestore();
+        handAskTo.mockRestore();
+      },
+      route: "/",
+      threads: [],
+      x: "ask-a",
+    };
+  },
+  "a click on no control while a Reply is out": (ys) => {
+    const { ask, thread } = answeredAskThread("bob");
+    const reply = Promise.withResolvers<Comment>();
+    const createComment = answerIssueComments().mockReturnValue(reply.promise);
+    const getAsk = mockAskReads([ask, ...ys]);
+    return {
+      answer: async () => {
+        reply.resolve(postedComment("CORE-3", "ask-done", "Thanks, shipping it."));
+        await reply.promise;
+      },
+      asks: ys,
+      // A click on the question's words, which take no focus: the press focuses the column's own
+      // stop around them, as an engine does (`PRESS_FOCUSABLE`), and holds nothing.
+      beforeAnswer: (pane) => {
+        const words = within(pane).getAllByText("Which approach?").at(-1);
+        if (words === undefined) throw new Error("X's column draws no question");
+        words.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+        words.closest<HTMLElement>(PRESS_FOCUSABLE)?.focus();
+        words.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+        words.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      },
+      press: async (user, pane) => {
+        await user.click(await within(pane).findByRole("textbox", { name: "Reply" }));
+        await user.paste("Thanks, shipping it.");
+        await user.click(within(pane).getByRole("button", { name: "Reply" }));
+        await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+      },
+      restore: () => {
+        getAsk.mockRestore();
+        createComment.mockRestore();
+      },
+      route: "/",
+      threads: [thread],
+      x: "reply:ask-done",
+    };
+  },
+  "a composer Reply waiting on an agent's state": (ys) => {
+    // The draft names a session no read of the page has answered for, and the reads of the
+    // sessions never answer, so the Send waits on that session's state and posts nothing.
+    const states = spyOn(api, "listAgentStates").mockReturnValue(new Promise(() => {}));
+    const agents = spyOn(api, "listAgents").mockReturnValue(new Promise(() => {}));
+    const thread = composerThread(
+      ys,
+      "dispatch://agent/01a0e0c1-0000-7000-8000-00000000f00d Then I take it from six."
+    );
+    return {
+      ...thread,
+      press: async (user, pane) => {
+        await thread.press(user, pane);
+        await waitFor(() =>
+          expect(states.mock.calls.flatMap(([sessions]) => sessions)).toContain(
+            "01a0e0c1-0000-7000-8000-00000000f00d"
+          )
+        );
+        expect(thread.createComment).not.toHaveBeenCalled();
+      },
+      restore: () => {
+        thread.restore();
+        agents.mockRestore();
+        states.mockRestore();
+      },
+    };
+  },
+  "a composer Reply out": (ys) => {
+    const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+    const thread = composerThread(ys, "Agreed, raising it.");
+    return {
+      ...thread,
+      answer: thread.land,
+      press: async (user, pane) => {
+        await thread.press(user, pane);
+        await waitFor(() => expect(thread.createComment).toHaveBeenCalledTimes(1));
+      },
+      restore: () => {
+        thread.restore();
+        agents.mockRestore();
+      },
+    };
+  },
+};
+
+/** Holds every animation frame the page asks for, and every timer of `FRAME_WAIT_MS` that stands
+ *  in for one where none comes (`afterComponents`), until the returned call runs them inside
+ *  `act`, but those cancelled meanwhile. A press whose write Dispatch refuses stays live until a
+ *  frame and a task after the refusal (`armHandOff`), so what the case does before that call
+ *  comes before that frame, under any load. Every other timer stays real. */
+function holdFrames(): () => Promise<void> {
+  const realTimeout = window.setTimeout.bind(window);
+  const realClear = window.clearTimeout.bind(window);
+  const realCancel = window.cancelAnimationFrame.bind(window);
+  const held = new Map<number, () => void>();
+  let next = 0;
+  /** Keeps `run` under an id no real frame or timer has, so a cancel of it cancels nothing else. */
+  const hold = (run: () => void): number => {
+    next -= 1;
+    held.set(next, run);
+    return next;
+  };
+  const asked = [
+    spyOn(window, "requestAnimationFrame").mockImplementation((callback) =>
+      hold(() => callback(performance.now()))
+    ),
+    spyOn(window, "setTimeout").mockImplementation(((
+      handler: TimerHandler,
+      delay?: number,
+      ...rest: unknown[]
+    ) =>
+      delay === FRAME_WAIT_MS && typeof handler === "function"
+        ? hold(() => handler(...rest))
+        : realTimeout(handler, delay, ...rest)) as typeof window.setTimeout),
+  ];
+  const cancels = [
+    spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+      if (!held.delete(id)) realCancel(id);
+    }),
+    spyOn(window, "clearTimeout").mockImplementation((id) => {
+      if (id === undefined || !held.delete(id)) realClear(id);
+    }),
+  ];
+  return async () => {
+    for (const spy of asked) spy.mockRestore();
+    try {
+      await act(async () => {
+        for (const [id, run] of held) {
+          held.delete(id);
+          run();
+        }
+      });
+    } finally {
+      for (const spy of cancels) spy.mockRestore();
+    }
+  };
+}
+
+/** Runs `kind` (`LIVE_PRESSES`) in X's reading column or view (`layout`), X listed alone or
+ *  above Y (`size`), inside the page's `main`: the reader picks X and presses, and with that
+ *  press live in the column or view (`pressMadeIn`), its write out or refused - in a commit of
+ *  its own before the next frame (`holdFrames`), or in the read's own commit - another tab takes
+ *  X out of the Inbox, which the next live read of the Inbox says. That read moves the
+ *  focus nowhere: it stays where it was while that element is in the page, else falls to the
+ *  body. Where the press's write is still out, which keeps X where the reader saw it, Dispatch
+ *  then lands it, the press still live. The press records no act of the reader's that takes X,
+ *  so once X has left, the focus is on the body, and from the live read on nothing has scrolled
+ *  (`components/focus-place.ts`'s doc has the rule). */
+async function livePressThenTakenElsewhere(
+  kind: LivePressKind,
+  layout: "column" | "view",
+  size: OwnSendSize
+): Promise<void> {
+  const user = userEvent.setup();
+  const narrow = layout === "column" ? widenToReadingPane() : () => {};
+  const ys = size === "two rows" ? [inboxIssue("ask-b", "CORE-2", "Which format?")] : [];
+  const live = LIVE_PRESSES[kind](ys);
+  let asks = live.asks;
+  let threads = live.threads;
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => asks);
+  const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () =>
+    threadsAnswer(threads)
+  );
+  const getIssue = mockIssueReads();
+  const { queryClient, unmount } = renderInbox(live.route, { main: true });
+  const scrolls: WatchedScroll[] = [];
+  let stopWatching = () => {};
+  /** Whether the Inbox's own reads have settled: a read of the sessions may never answer. */
+  const readsSettled = () =>
+    expect(
+      queryClient.isFetching({ queryKey: ["inbox"] }) +
+        queryClient.isFetching({ queryKey: inboxThreadsQuery().queryKey })
+    ).toBe(0);
+  /** Whether the list still draws X, or the column or view still shows it: a write of the
+   *  reader's own that is out can keep it there. */
+  const xDrawn = () =>
+    rowIds().includes(live.x) ||
+    (screen.queryByTestId("inbox-pane") !== null &&
+      new URLSearchParams(address().split("?")[1]).get("item") === live.x);
+  try {
+    await live.reach?.(user);
+    await waitFor(() => {
+      expect(rowIds()).toContain(live.x);
+      if (size === "two rows") expect(rowIds()).toContain("ask-b");
+    });
+    await user.click(shortRow(live.x));
+    await waitFor(() => expect(selectedIds()).toEqual([live.x]));
+    const pane = await screen.findByTestId("inbox-pane");
+    await live.press(user, pane);
+    await afterFrameAndTasks();
+
+    stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
+    asks = ys;
+    threads = [];
+    const focused = document.activeElement;
+    const reads = getInbox.mock.calls.length + listMyReplies.mock.calls.length;
+    let letFramesGo: (() => Promise<void>) | undefined;
+    try {
+      if (live.refuse !== undefined) {
+        letFramesGo = holdFrames();
+        await act(live.refuse);
+      }
+      await act(async () => {
+        await live.refuseWithRead?.();
+        expect(pressMadeIn(pane)).toBe(true);
+        await queryClient.invalidateQueries({ queryKey: ["inbox"] });
+        await queryClient.invalidateQueries({ queryKey: inboxThreadsQuery().queryKey });
+      });
+    } finally {
+      await letFramesGo?.();
+    }
+    await waitFor(() =>
+      expect(getInbox.mock.calls.length + listMyReplies.mock.calls.length).toBeGreaterThan(reads)
+    );
+    await waitFor(readsSettled);
+    await afterFrameAndTasks();
+    if (document.activeElement !== focused) expect(document.activeElement).toBe(document.body);
+
+    const { answer, beforeAnswer } = live;
+    if (answer !== undefined) {
+      const held = xDrawn();
+      // A press that holds nothing is the reader's only while X is still where they saw it.
+      if (beforeAnswer !== undefined) expect(held).toBe(true);
+      await act(async () => {
+        if (held) {
+          beforeAnswer?.(pane);
+          expect(pressMadeIn(pane)).toBe(true);
+        }
+        await answer();
+      });
+      await waitFor(() => expect(xDrawn()).toBe(false));
+      await waitFor(readsSettled);
+      await afterFrameAndTasks();
+    }
+    expect({
+      drawn: xDrawn(),
+      onBody: document.activeElement === document.body,
+      rows: rowIds(),
+      scrolls,
+    }).toEqual({ drawn: false, onBody: true, rows: ys.map((row) => row.id), scrolls: [] });
+  } finally {
+    unmount();
+    stopWatching();
+    narrow();
+    live.restore();
+    getIssue.mockRestore();
+    listMyReplies.mockRestore();
+    getInbox.mockRestore();
+  }
+}
+
+// A press of the reader's in X's reading column, or below 1280 px its reading view, with X the
+// only row or above Y, that is still live as another tab takes X out of the Inbox, and that
+// records no act of the reader's that takes X (`LivePressKind`): a live press is no cause of that
+// loss, so the focus stays on the body and nothing scrolls, whether X leaves at the live read or,
+// held by its write, as Dispatch answers that write (`components/focus-place.ts`'s doc has the
+// rule).
+test.each(
+  (Object.keys(LIVE_PRESSES) as LivePressKind[]).flatMap((kind) =>
+    (["column", "view"] as const).flatMap((layout) =>
+      OWN_SEND_SIZES.map(
+        (size) =>
+          [
+            kind,
+            layout === "column" ? "reading column" : "reading view below 1280 px",
+            size,
+            layout,
+          ] as const
+      )
+    )
+  )
+)(
+  "%s in the %s with %s listed, its row taken by another tab's live read, leaves the focus on the body and scrolls nothing",
+  async (kind, _where, size, layout) => {
+    await livePressThenTakenElsewhere(kind, layout, size);
   }
 );
 

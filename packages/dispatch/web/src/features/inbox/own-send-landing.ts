@@ -17,9 +17,7 @@ import {
   focusLost,
   focusOwnStop,
   landFirstInSight,
-  pressOfWrite,
   type WritePress,
-  writePressArmed,
 } from "../../components/focus-place";
 import { useHeldSendOutcomes, useHeldSendsUnder } from "../conversation/held-sends";
 import { takesText } from "../shell/keymap";
@@ -199,10 +197,6 @@ export function useInboxOwnSend({
     new Map<string, { ask: AskSendMark; rows: readonly string[]; takesRow: boolean }>()
   );
   const sentHere = useRef(new Map<string, SendMark>());
-  /** The press the reader's latest own Send on each row went out under (`pressOfWrite`), kept
-   *  while it is live (`writePressArmed`): its write keeps it live through its answer
-   *  (`holdHandOff`), and past the Send's own record (`afterSelection`). */
-  const sendPresses = useRef(new Map<string, WritePress>());
   /** The rows of the reader's own Send still out that the list has held past a live read that
    *  left them out (`holdPastRead`). */
   const heldPastRead = useRef(new Set<string>());
@@ -310,9 +304,6 @@ export function useInboxOwnSend({
     if (rows.length === 0) return;
     // The earlier pending press this one replaces no longer reaches its rows when it answers.
     for (const row of pendingAsks.current.get(id)?.rows ?? []) heldPastRead.current.delete(row);
-    // Called in the mutate the reader's press makes (`onPress`), so the armed press is the Send's.
-    const sent = pressOfWrite();
-    for (const row of rows) sendPresses.current.set(row, sent);
     pendingAsks.current.set(id, { ask: markAsk(id, press), rows, takesRow });
     for (const row of rows) {
       sentHere.current.delete(row);
@@ -351,7 +342,6 @@ export function useInboxOwnSend({
       : (threads.find(matches) ?? presented.current.find(({ row }) => matches(row))?.row);
     if (row === undefined) return;
     markSent(rowId(row), readBack, false, undefined, outcome.send.focus ?? null);
-    sendPresses.current.set(rowId(row), outcome.send.focus ?? null);
     release();
   });
 
@@ -381,12 +371,6 @@ export function useInboxOwnSend({
     if (pending?.rows.includes(id) === true && noNewerPress(pending.ask)) return pending.takesRow;
     return activeComposer(id) === undefined && sentHere.current.get(id)?.takesRow === true;
   };
-  /** The press the reader's latest own Send on row `id` went out under, else null. Where that
-   *  Send did not take the row (`tookRow`) - a Reply or a composer Send, which keep their rows, or
-   *  a refused Send - the row's loss is another write's, so the hand-offs count that press, while
-   *  it is live, as no act of the reader's (`Inbox.tsx`). */
-  const sendPress = (id: string | undefined): WritePress =>
-    id === undefined ? null : (activeComposer(id)?.focus ?? sendPresses.current.get(id) ?? null);
   return {
     /** Decline and pane-head review move the selection at the write answer, not at a read. */
     markOtherAnswer: (id: string) => {
@@ -409,7 +393,6 @@ export function useInboxOwnSend({
      *  read, and only while the list has not held that row past a read (`heldPastRead`). */
     leaving,
     tookRow,
-    sendPress,
     /** The list holds row `id` though the read no longer lists it. While the row's own Send is
      *  out, that Send no longer lets the row follow a read until the write answers
      *  (`heldPastRead`). */
@@ -455,9 +438,6 @@ export function useInboxOwnSend({
           sentHere.current.delete(id);
         }
       }
-      for (const [id, press] of sendPresses.current) {
-        if (!writePressArmed(press)) sendPresses.current.delete(id);
-      }
     },
   };
 }
@@ -502,19 +482,16 @@ export function landWhereRowStood(
 
 /** The one rule for a focus that a leave took with what held it, once the commit that takes the
  *  row away draws neither a reading column nor a reading view stop and the list holds no row.
- *  Where the reader caused the loss (`readerLoss`) and the focus is lost (`focusLost`), it lands on
- *  the list's own stop, the last place `landWhereRowStood` lands on. The reader caused it where
- *  their press is armed at what lost the focus (`causedByReader` of the lost element), or where
- *  their own write took the row away: their Dismiss, Move to Inbox, snooze, Assign to me or
- *  hand-on (`leftByReader` in `Inbox.tsx`), or their own Answer, whose record stays armed from the
- *  press until the first read after its write is adopted (`useInboxOwnSend`'s `tookRow` and
- *  `landed`). A Reply keeps its row, and a refused Send takes none, so a row that another write
- *  takes away while either is out is no loss of the reader's, and the press that Send went out
- *  under, which its write keeps live through its answer, is no cause of it (`useInboxOwnSend`'s
- *  `sendPress`). A loss with nothing
- *  of the reader's armed, as a live read that takes the last row away once the own Send's read is
- *  in, leaves the focus on the body and scrolls nothing (`focus-place.ts`). Its hand-offs: a form
- *  an own Send took away with no row around it (`landAfterOwnSend`), the reading column's or
+ *  Where a recorded act of the reader's took the row (`readerLoss`) and the focus is lost
+ *  (`focusLost`), it lands on the list's own stop, the last place `landWhereRowStood` lands on.
+ *  The records are the reader's own Answer, whose record stays from the press until the first
+ *  read after its write is adopted (`useInboxOwnSend`'s `tookRow`), and their Dismiss, Move to
+ *  Inbox, snooze, Assign to me, hand-on or review while it is out or once it landed
+ *  (`takenByReader` in `Inbox.tsx`). A Reply keeps its row, and a refused write takes none, so a
+ *  row that another write takes away while either is out is no loss of the reader's, whatever
+ *  press of theirs is live: a press is no record. Such a loss, as a live read that takes the last
+ *  row away, leaves the focus on the body and scrolls nothing (`focus-place.ts`). Its hand-offs: a
+ *  form an own Send took away with no row around it (`landAfterOwnSend`), the reading column's or
  *  view's own hand-off, and the hand-off of a focused list row (both in `Inbox.tsx`). */
 export function focusEmptyList(list: HTMLElement | null, readerLoss: boolean): void {
   if (list !== null && focusLost() && readerLoss && list.querySelector(ROW_SELECTOR) === null) {
