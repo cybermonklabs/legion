@@ -88,8 +88,10 @@ const definitionOf = (label: string, ...content: DocumentJSON[]): DocumentJSON =
   attrs: { label },
   content,
 });
-// R5's footnote definitions, as writers_keep_tree_test.go names them: each writer keeps `tail`, or
-// the block after the definition, a block of the item. The controls keep main's bytes.
+const quoting = (...content: DocumentJSON[]): DocumentJSON => ({ type: "blockquote", content });
+// R5's footnote definitions, as writers_keep_tree_test.go names them, directly in the item or at
+// the end of a quote: each writer keeps `tail`, or the block after the definition, a block of the
+// item. The controls keep main's bytes.
 const families: [string, DocumentJSON[]][] = [
   ["a definition after the item's words", [paragraph("P"), definition, paragraph("tail")]],
   ["a definition after an empty first paragraph", [paragraph(), definition, paragraph("tail")]],
@@ -108,6 +110,34 @@ const families: [string, DocumentJSON[]][] = [
   [
     "a sublist ending in a definition, no words",
     [paragraph(), list([paragraph(), definition]), paragraph("tail")],
+  ],
+  [
+    "a quote ending in a definition after the item's words",
+    [paragraph("P"), quoting(definition), paragraph("tail")],
+  ],
+  [
+    "a quote ending in a definition after an empty first paragraph",
+    [paragraph(), quoting(definition), paragraph("tail")],
+  ],
+  [
+    "a sublist ending in a quote ending in a definition, words in both items",
+    [paragraph("P"), list([paragraph("Q"), quoting(definition)]), paragraph("tail")],
+  ],
+  [
+    "a sublist ending in a quote ending in a definition, words in the item alone",
+    [paragraph("P"), list([paragraph(), quoting(definition)]), paragraph("tail")],
+  ],
+  [
+    "a sublist ending in a quote ending in a definition, words in the sub-item alone",
+    [paragraph(), list([paragraph("Q"), quoting(definition)]), paragraph("tail")],
+  ],
+  [
+    "a sublist ending in a quote ending in a definition, no words",
+    [paragraph(), list([paragraph(), quoting(definition)]), paragraph("tail")],
+  ],
+  [
+    "control: a quote ending in a definition ending in fenced code",
+    [paragraph("P"), quoting(definitionOf("note", paragraph("a"), code)), paragraph("tail")],
   ],
   [
     "control: a definition ending in fenced code",
@@ -188,7 +218,18 @@ const writtenAtMain: Record<string, string> = {
   "control: fenced code after a definition, under 1., in a quote":
     "> 1. P\n>    [^note]: a\n>    ```\n>    x\n>    ```\n",
   "control: a definition after a definition, under 1., in a quote":
-    "> 1. P\n>    [^note]: a\n>    [^other]: b\n",
+    "> 1. P\n>    [^note]: a\n>    [^other]: b\n",  "control: a quote ending in a definition ending in fenced code, under -, top level":
+    "* P\n  > [^note]: a\n  >\n  >     ```\n  >     x\n  >     ```\n  tail\n",
+  "control: a quote ending in a definition ending in fenced code, under -, in a quote":
+    "> * P\n>   > [^note]: a\n>   >\n>   >     ```\n>   >     x\n>   >     ```\n>   tail\n",
+  "control: a quote ending in a definition ending in fenced code, under *, top level":
+    "* A\n\n- P\n  > [^note]: a\n  >\n  >     ```\n  >     x\n  >     ```\n  tail\n",
+  "control: a quote ending in a definition ending in fenced code, under *, in a quote":
+    "> * A\n>\n> - P\n>   > [^note]: a\n>   >\n>   >     ```\n>   >     x\n>   >     ```\n>   tail\n",
+  "control: a quote ending in a definition ending in fenced code, under 1., top level":
+    "1. P\n   > [^note]: a\n   >\n   >     ```\n   >     x\n   >     ```\n   tail\n",
+  "control: a quote ending in a definition ending in fenced code, under 1., in a quote":
+    "> 1. P\n>    > [^note]: a\n>    >\n>    >     ```\n>    >     x\n>    >     ```\n>    tail\n",
 };
 
 for (const marker of ["-", "*", "1."]) {
