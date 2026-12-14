@@ -224,6 +224,9 @@ var readsWithoutAViewer = map[string]string{
 	"ItemsOwedWindows":    serverWork,
 	"KeepUnchangedVersion": nodeDetail + " - the last change of a block of a document whose block index is owed, which its caller " +
 		"read through OwedBlockNode, read off the index's row of that block and that document's versions between the indexed and the owed one",
+	"LatestHolder": nodeDetail + " - the versions where the block-index reconciliation will record the deletion of a block of a " +
+		"document whose index is owed, which its caller read through Node and OwedBlockNode (the API's pinnedBlockNode), read off that " +
+		"document's listings: two version numbers of that one block",
 	"ListOwed":         serverWork,
 	"ListOwedAfter":    serverWork + " - the forms drain walks its queue by a keyset cursor, a batch a pass",
 	"NextExcerptRetry": serverWork,
