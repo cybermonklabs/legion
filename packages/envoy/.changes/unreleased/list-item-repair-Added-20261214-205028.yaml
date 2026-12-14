@@ -7,7 +7,8 @@ body: |-
   stored updates, the room's apply of the server's own committed write and a guarded landing, and
   checks only the list items the apply changed. Every page of the room, the sending page
   included, receives the update with its repair, and the repair is stored with it: in the page's
-  own row, or, for a catch-up and a committed write, as a row the room appends itself.
+  own row, or, for a catch-up and a committed write, as a row the room appends itself before it
+  relays the commit. A repair the room cannot store fails the room, and no page receives it.
 
   Each repair is recorded by the Yjs IDs of the item and of the paragraph it inserted, in
   `doc_list_item_repairs`, in the transaction that stores the paragraph. A room reads the record
