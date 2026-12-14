@@ -166,6 +166,7 @@ func r4PreparedSendArchSync(t *testing.T, obs *r4Observation, answer string, s *
 	ans := s.call(t, credPersonalPerson, http.MethodPost, path, "", header)
 	win.End = time.Now()
 	r4PreparedObserveAnswer(obs, answer, http.MethodPost, ans, win)
+	r4PreparedObserveSources(t, obs, s)
 	return ans
 }
 
@@ -183,6 +184,10 @@ func r4PreparedObserveArchFailure(t *testing.T, obs *r4Observation, s *r4Prepare
 		select row_to_json(r)::text from (
 			select id, type, actor, payload, notify, seq, project_key from events where id > $1 order by id
 		) r`, lastEvent)
+	r4PreparedObserveRows(t, obs, "project_sequence", []string{"key"}, s, `
+		select row_to_json(r)::text from (
+			select key, last_seq from projects where key=$1
+		) r`, r4PreparedArchFailProject)
 	for _, read := range []string{
 		"/api/v1/projects/" + r4PreparedArchFailProject + "/architecture-sources",
 		"/api/v2/projects/" + r4PreparedArchFailProject + "/architecture-sources",
@@ -206,10 +211,16 @@ func r4PreparedArchFailView(t *testing.T, base *r4Observation) *r4Observation {
 	view := *base
 	view.Tables = map[string][]r4TableRow{}
 	dropped := map[string]bool{}
+	var droppedSequences []int64
 	for _, row := range base.Tables["events"] {
 		if row.Columns["type"] == "architecture.sync_failed" {
 			if payload, _ := row.Columns["payload"].(map[string]any); payload["repo"] == r4PreparedArchFailRepoA {
 				dropped[fmt.Sprint(row.Columns["id"])] = true
+				seq, err := row.Columns["seq"].(json.Number).Int64()
+				if err != nil {
+					t.Fatal(err)
+				}
+				droppedSequences = append(droppedSequences, seq)
 			}
 		}
 	}
@@ -221,6 +232,42 @@ func r4PreparedArchFailView(t *testing.T, base *r4Observation) *r4Observation {
 			if table == "events" && dropped[fmt.Sprint(row.Columns["id"])] ||
 				table == "published" && dropped[strings.TrimPrefix(row.Key, "event_id=")] {
 				continue
+			}
+			if table == "project_sequence" {
+				columns := maps.Clone(row.Columns)
+				seq, err := columns["last_seq"].(json.Number).Int64()
+				if err != nil {
+					t.Fatal(err)
+				}
+				columns["last_seq"] = json.Number(strconv.FormatInt(seq-int64(len(dropped)), 10))
+				row.Columns = columns
+			}
+			adjust := func(columns map[string]any) map[string]any {
+				out := maps.Clone(columns)
+				if raw, ok := out["seq"].(json.Number); ok {
+					seq, err := raw.Int64()
+					if err != nil {
+						t.Fatal(err)
+					}
+					before := int64(0)
+					for _, droppedSeq := range droppedSequences {
+						if droppedSeq < seq {
+							before++
+						}
+					}
+					out["seq"] = json.Number(strconv.FormatInt(seq-before, 10))
+				}
+				return out
+			}
+			if table == "events" {
+				row.Columns = adjust(row.Columns)
+			}
+			if table == "published" {
+				columns := maps.Clone(row.Columns)
+				if event, ok := columns["event"].(map[string]any); ok {
+					columns["event"] = adjust(event)
+				}
+				row.Columns = columns
 			}
 			view.Tables[table] = append(view.Tables[table], row)
 		}
@@ -456,6 +503,7 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 		}
 		r4PreparedEvidence(t, []string{"D21", "D38"}, fmt.Sprintf("role=%s case=%s events=%d published=%d interest_reads=%d", role.Name, name,
 			len(obs.Tables["events"]), published, obs.Probes[r4PreparedInterestReads]), r4PreparedShape(lastError))
+		r4PreparedObserveSources(t, obs, s)
 		return obs, lastError, joined
 	}
 	run := func(role r4PreparedRole) (*r4Observation, string) {
@@ -524,18 +572,14 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 		if name == "plural-preferred" {
 			// WB-3 compares W's bare array with B's value member, so the times each program stamped
 			// pair at those locations, not at the two bodies' own paths.
-			wBody, wErr := decodeStrictJSON(wObs.Answers["sync"].Body)
+			_, wErr := decodeStrictJSON(wObs.Answers["sync"].Body)
 			bValue := r4PreparedDecodeMember(bObs.Answers["sync"].Body, "value")
 			if wErr != nil || bValue == nil {
 				t.Fatalf("architecture-failure/plural-preferred: W array or B value undecodable (err=%v)", wErr)
 			}
-			wToB.IDBinder = newIdentifierIDBinder()
-			answerCfg := wToB.AnswerConfigs["sync"]
-			answerCfg.IDPaths, answerCfg.TimestampPaths = map[string]string{}, map[string]identifierTimestampBinding{}
-			if err := r4PreparedBindGenerated(wToB.IDBinder, "$", wBody, bValue, answerCfg.IDPaths, answerCfg.TimestampPaths); err != nil {
-				t.Errorf("architecture-failure/plural-preferred: W-to-B generated values do not pair: %v", err)
+			if err := r4PreparedBindProjectedAnswer(&wToB, wObs, bObs, "sync", "$.value", bValue); err != nil {
+				t.Errorf("architecture-failure/plural-preferred: W-to-B source values do not pair: %v", err)
 			}
-			wToB.AnswerConfigs["sync"] = answerCfg
 		}
 	}
 	r4PreparedCompare(t, "architecture-failure/"+name, wObs, wBase, baseline, hObs, wToB, bToH)

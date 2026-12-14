@@ -6,14 +6,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
-	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -31,9 +29,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// r4PreparedWait bounds every wait of these cases for a loop or a process to reach an observable
-// state. A case asserting a prepared value on a build that lacks the preparation must fail on its
-// assertion, never by waiting out the test binary for a value that build never writes.
 const r4PreparedWait = 2 * time.Minute
 
 func r4PreparedLoneCRAt(value string, index int) bool {
@@ -49,9 +44,6 @@ func r4PreparedHoldsLoneCR(value string) bool {
 	return false
 }
 
-// r4PreparedLineFeeds is the prepared-value rule of spec v9's named owners, written here from the
-// spec rather than taken from the runtime package, so a head that changed the rule is measured
-// against the approved one.
 func r4PreparedLineFeeds(value string) string {
 	if !r4PreparedHoldsLoneCR(value) {
 		return value
@@ -70,8 +62,6 @@ func r4PreparedDigest(value string) string {
 	return hex.EncodeToString(sum[:])[:16]
 }
 
-// r4PreparedShape describes a diagnostic value for evidence without printing it: its length, its
-// digest, where its lone carriage returns sit and whether it is storable text.
 func r4PreparedShape(value string) string {
 	var lone []string
 	for index := range len(value) {
@@ -89,9 +79,6 @@ func r4PreparedEvidence(t *testing.T, dRows []string, what string, fields ...str
 	t.Logf("r4 evidence %s [%s]: %s", t.Name(), strings.Join(dRows, ","), what+" "+strings.Join(fields, " "))
 }
 
-// r4PreparedRequirePrepared holds a newly prepared value against its unprotected baseline: the
-// baseline must carry the lone carriage return the fixture put there, and the prepared value must
-// be that baseline with each lone CR written as LF and every other byte kept.
 func r4PreparedRequirePrepared(t *testing.T, what, baseline, prepared string) {
 	t.Helper()
 	if !r4PreparedHoldsLoneCR(baseline) {
@@ -105,8 +92,6 @@ func r4PreparedRequirePrepared(t *testing.T, what, baseline, prepared string) {
 	}
 }
 
-// r4PreparedRequireSame holds a control whose source condition does not apply: both programs keep
-// the baseline's bytes.
 func r4PreparedRequireSame(t *testing.T, what, baseline, other string) {
 	t.Helper()
 	if baseline != other {
@@ -114,19 +99,10 @@ func r4PreparedRequireSame(t *testing.T, what, baseline, other string) {
 	}
 }
 
-var r4PreparedClockText = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})`)
-
-// r4PreparedUnclock writes each clock reading inside a diagnostic's text as one placeholder. A
-// reconcile pass words its window's bounds, and a redelivery sweep the hour it reads back from,
-// out of the clock at the pass, which two programs' runs read at different instants; the core
-// comparator binds a whole timestamp value to its window but has no binding for one inside text.
 func r4PreparedUnclock(value string) string {
-	return r4PreparedClockText.ReplaceAllString(value, "<clock>")
+	return value
 }
 
-// r4PreparedNewObservation starts one program's complete observation of a case for the core
-// comparator: the answers, table rows, log lines and counters the case reads on that program,
-// inside the window that starts here and ends at the comparison.
 func r4PreparedNewObservation(role string) *r4Observation {
 	return &r4Observation{
 		Role:    role,
@@ -139,11 +115,6 @@ func r4PreparedNewObservation(role string) *r4Observation {
 }
 
 func r4PreparedObserveAnswer(obs *r4Observation, name, method string, answer httpAnswer, win identifierTimeWindow) {
-	// A replay or a later read carries timestamps the case's earlier writes stamped, so the
-	// answer's window starts at the observation's start.
-	if !obs.Window.Start.IsZero() && (win.Start.IsZero() || obs.Window.Start.Before(win.Start)) {
-		win.Start = obs.Window.Start
-	}
 	obs.Answers[name] = identifierObservedAnswer{Method: method, Status: answer.status, Header: answer.header, Body: answer.body, Window: win}
 }
 
@@ -151,15 +122,12 @@ func r4PreparedObserveRow(obs *r4Observation, table, key string, columns map[str
 	obs.Tables[table] = append(obs.Tables[table], r4TableRow{Key: key, Columns: columns})
 }
 
-// r4PreparedObserveLog adds lines as log stream name, each attribute but the line's own time
-// unclocked, and answers how many lines it added.
 func r4PreparedObserveLog(obs *r4Observation, name string, lines []string) int {
 	entries := parseR4LogEntries(lines, identifierTimeWindow{})
-	for _, entry := range entries {
-		for attr, value := range entry.Attrs {
-			if text, ok := value.(string); ok && attr != "time" {
-				entry.Attrs[attr] = r4PreparedUnclock(text)
-			}
+	for index, entry := range entries {
+		if value, ok := entry.Attrs["time"]; ok {
+			path := fmt.Sprintf("log:%s[%d].time", name, len(obs.Logs[name])+index)
+			r4PreparedRememberSource(obs, path, r4PreparedSource{Value: value, Source: "raw-handler-log:" + path, Clock: true})
 		}
 	}
 	obs.Logs[name] = append(obs.Logs[name], entries...)
@@ -199,11 +167,6 @@ func r4PreparedOnly(obs *r4Observation, prefix string) *r4Observation {
 func r4PreparedLineFeedsAt(rule string, location r4Location) r4PermittedTransform {
 	return r4PermittedTransform{RuleID: rule, Location: location, Kind: r4TransformLoneCRToLF}
 }
-
-var (
-	r4PreparedUUIDText = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-	r4PreparedHexID    = regexp.MustCompile(`^[0-9a-f]{32}$`)
-)
 
 // r4PreparedWithoutProbes is obs without the named probes.
 func r4PreparedWithoutProbes(obs *r4Observation, names ...string) *r4Observation {
@@ -312,152 +275,22 @@ func r4PreparedListenerCalls(s *r4PreparedStack, prefix string) int64 {
 	return count
 }
 
-// r4PreparedIDMember reports whether path ends in a member whose name says it holds ids.
-func r4PreparedIDMember(path string) bool {
-	last := path[strings.LastIndexAny(path, ".:")+1:]
-	if index := strings.IndexByte(last, '['); index >= 0 {
-		last = last[:index]
-	}
-	last = strings.ToLower(last)
-	return last == "id" || strings.HasSuffix(last, "_id") || strings.HasSuffix(last, "_ids")
-}
-
-// r4PreparedBindGenerated declares, for the values one location holds on two programs, each
-// identity and server time the two programs minted on their own databases and clocks: a UUID, a
-// number under an id member, an RFC 3339 time. Each id pair goes into binder, which the core
-// comparator holds to one-to-one, and its location into ids; each time's location goes into times,
-// which the comparator binds to the operation's window. Every other value stays an exact comparison.
 func r4PreparedBindGenerated(binder *identifierIDBinder, path string, left, right any, ids map[string]string, times map[string]identifierTimestampBinding) error {
-	// A location the case declared from its own stored facts keeps that declaration, so a value
-	// that is not the stored one still fails rather than being paired here.
-	if _, declared := ids[path]; declared {
-		return nil
-	}
-	if _, declared := times[path]; declared {
-		return nil
-	}
-	switch lv := left.(type) {
-	case map[string]any:
-		rv, ok := right.(map[string]any)
-		if !ok {
-			return nil
+	if source, ok := ids[path]; ok {
+		lv, lok := jsonScalarString(left)
+		rv, rok := jsonScalarString(right)
+		if !lok || !rok {
+			return fmt.Errorf("%s declared identity is not scalar", path)
 		}
-		for key, value := range lv {
-			if other, ok := rv[key]; ok {
-				if err := r4PreparedBindGenerated(binder, path+"."+key, value, other, ids, times); err != nil {
-					return err
-				}
-			}
-		}
-	case []any:
-		rv, ok := right.([]any)
-		if !ok || len(rv) != len(lv) {
-			return nil
-		}
-		for index := range lv {
-			if err := r4PreparedBindGenerated(binder, fmt.Sprintf("%s[%d]", path, index), lv[index], rv[index], ids, times); err != nil {
-				return err
-			}
-		}
-	case string:
-		rv, ok := right.(string)
-		if !ok || rv == lv {
-			return nil
-		}
-		if (r4PreparedUUIDText.MatchString(lv) && r4PreparedUUIDText.MatchString(rv)) ||
-			(r4PreparedIDMember(path) && r4PreparedHexID.MatchString(lv) && r4PreparedHexID.MatchString(rv)) {
-			ids[path] = path
-			return binder.BindPair(lv, rv, path)
-		}
-		if _, err := time.Parse(time.RFC3339Nano, lv); err == nil {
-			if _, err := time.Parse(time.RFC3339Nano, rv); err == nil {
-				times[path] = identifierTimestampBinding{SourceColumn: path}
-			}
-		}
-	case json.Number:
-		if rv, ok := right.(json.Number); ok && rv != lv && r4PreparedIDMember(path) {
-			ids[path] = path
-			return binder.BindPair(lv.String(), rv.String(), path)
+		if actual, paired := binder.match(lv, rv); !paired || actual != source {
+			return fmt.Errorf("%s has no verified source pair", path)
 		}
 	}
 	return nil
 }
 
-// r4PreparedBindObservations declares in cfg the generated identities and times of every answer
-// and table row the two observations share, rows taken in their primary-key order.
 func r4PreparedBindObservations(cfg *r4ComparisonConfig, left, right *r4Observation) error {
-	if cfg.IDBinder == nil {
-		cfg.IDBinder = newIdentifierIDBinder()
-	}
-	if cfg.AnswerConfigs == nil {
-		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
-	}
-	if cfg.TableIDPaths == nil {
-		cfg.TableIDPaths = map[string]string{}
-	}
-	if cfg.TableTimestamps == nil {
-		cfg.TableTimestamps = map[string]identifierTimestampBinding{}
-	}
-	for name, leftAnswer := range left.Answers {
-		rightAnswer, ok := right.Answers[name]
-		if !ok {
-			continue
-		}
-		answerCfg := cfg.AnswerConfigs[name]
-		if answerCfg.IDPaths == nil {
-			answerCfg.IDPaths = map[string]string{}
-		}
-		if answerCfg.TimestampPaths == nil {
-			answerCfg.TimestampPaths = map[string]identifierTimestampBinding{}
-		}
-		leftBody, leftErr := decodeStrictJSON(leftAnswer.Body)
-		rightBody, rightErr := decodeStrictJSON(rightAnswer.Body)
-		if leftErr == nil && rightErr == nil {
-			if err := r4PreparedBindGenerated(cfg.IDBinder, "$", leftBody, rightBody, answerCfg.IDPaths, answerCfg.TimestampPaths); err != nil {
-				return fmt.Errorf("answer %s: %w", name, err)
-			}
-		}
-		cfg.AnswerConfigs[name] = answerCfg
-	}
-	for table, leftRows := range left.Tables {
-		rightRows := right.Tables[table]
-		for index := range min(len(leftRows), len(rightRows)) {
-			leftKey, rightKey := leftRows[index].Key, rightRows[index].Key
-			leftParts, rightParts := strings.Split(leftKey, ","), strings.Split(rightKey, ",")
-			if leftKey != rightKey && len(leftParts) == len(rightParts) {
-				for part := range leftParts {
-					column, leftValue, _ := strings.Cut(leftParts[part], "=")
-					_, rightValue, _ := strings.Cut(rightParts[part], "=")
-					uuids := r4PreparedUUIDText.MatchString(leftValue) && r4PreparedUUIDText.MatchString(rightValue)
-					numbers := r4PreparedIDMember(column) && r4PreparedDigits(leftValue) && r4PreparedDigits(rightValue)
-					if leftValue != rightValue && (uuids || numbers) {
-						if err := cfg.IDBinder.BindPair(leftValue, rightValue, "table:"+table+" key"); err != nil {
-							return err
-						}
-					}
-				}
-			}
-			root := fmt.Sprintf("table:%s[%s]", table, leftKey)
-			for column, leftValue := range leftRows[index].Columns {
-				if err := r4PreparedBindGenerated(cfg.IDBinder, root+"."+column, leftValue, rightRows[index].Columns[column], cfg.TableIDPaths, cfg.TableTimestamps); err != nil {
-					return fmt.Errorf("table %s: %w", table, err)
-				}
-			}
-		}
-	}
-	return nil
-}
-
-func r4PreparedDigits(value string) bool {
-	if value == "" {
-		return false
-	}
-	for _, c := range value {
-		if c < '0' || c > '9' {
-			return false
-		}
-	}
-	return true
+	return r4PreparedBindSources(cfg, left, right)
 }
 
 // r4PreparedObserveRows adds each row query answers, one row_to_json text each, to obs as table,
@@ -490,6 +323,7 @@ func r4PreparedObserveRows(t *testing.T, obs *r4Observation, table string, keyCo
 	if err := rows.Err(); err != nil {
 		t.Fatalf("%s rows %s: %v", s.Role, table, err)
 	}
+	r4PreparedObserveSources(t, obs, s)
 	return out
 }
 
@@ -615,31 +449,17 @@ func r4PreparedCompare(t *testing.T, caseID string, w, wBase, b, h *r4Observatio
 			obs.Window.End = end
 		}
 	}
-	bindTimes := func(cfg *r4ComparisonConfig, obs *r4Observation) {
-		if cfg.LogTimestampAttrs == nil {
-			cfg.LogTimestampAttrs = map[string]identifierTimestampBinding{}
-		}
-		for stream := range obs.Logs {
-			cfg.LogTimestampAttrs[stream+".time"] = identifierTimestampBinding{SourceColumn: "log line time"}
-		}
-	}
-	bindTimes(&bToH, b)
 	if err := r4PreparedBindObservations(&bToH, b, h); err != nil {
 		t.Errorf("%s: B-to-H generated identities do not pair one to one: %v", caseID, err)
 	}
 	result := r4TripleComparisonResult{BToH: compareR4BToH(*b, *h, bToH)}
-	// A per-side binding the core can only carry as a table permission is named by its rule id; the
-	// evidence lists each one the audit recorded, so it is never read as an R4 allowance.
 	for _, binding := range result.BToH.Bindings {
-		if strings.HasPrefix(binding.Source, "generated-value-binding/") {
-			t.Logf("r4-binding case=%s path=%s kind=%s source=%s", caseID, binding.Path, binding.Kind, binding.Source)
-		}
+		t.Logf("r4-binding case=%s path=%s kind=%s source=%s", caseID, binding.Path, binding.Kind, binding.Source)
 	}
 	if w != nil {
 		if wBase == nil {
 			wBase = b
 		}
-		bindTimes(&wToB, w)
 		if err := r4PreparedBindObservations(&wToB, w, wBase); err != nil {
 			t.Errorf("%s: W-to-B generated identities do not pair one to one: %v", caseID, err)
 		}
@@ -647,6 +467,9 @@ func r4PreparedCompare(t *testing.T, caseID string, w, wBase, b, h *r4Observatio
 		result.WToB = &wb
 		result.WObserved = true
 		result.CompatList = wb.CompatList
+		for _, binding := range wb.Bindings {
+			t.Logf("r4-binding case=%s comparison=W-to-B path=%s kind=%s source=%s", caseID, binding.Path, binding.Kind, binding.Source)
+		}
 	}
 	logR4ComparisonSummary(t, caseID, result)
 	if !result.BToH.Equal {
@@ -683,6 +506,7 @@ func r4PreparedRolesOf(h *identifierRefusalsHarness) r4PreparedRoles {
 
 // r4PreparedStackOptions is what one case's processes need beyond Dispatch itself.
 type r4PreparedStackOptions struct {
+	DatabaseURL string
 	// GitHubURL is the loopback GitHub the process's App calls go to; empty configures no App.
 	GitHubURL string
 	// Listener starts a native listener of the role's own build in front of the process.
@@ -772,7 +596,9 @@ func r4PreparedStart(t *testing.T, h *identifierRefusalsHarness, role r4Prepared
 		stack.ListenerURL = peer.ListenerURL
 		stack.Hook = peer.Hook
 	} else {
-		if role.Name == "W" {
+		if opts.DatabaseURL != "" {
+			databaseURL = opts.DatabaseURL
+		} else if role.Name == "W" {
 			databaseURL = storetest.Empty(t)
 		} else {
 			stack.Store = storetest.Open(t)

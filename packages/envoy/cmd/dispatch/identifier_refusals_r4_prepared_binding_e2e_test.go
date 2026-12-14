@@ -1,0 +1,864 @@
+//go:build e2e
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"reflect"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
+	t.Parallel()
+	leftTime := time.Date(2025, 1, 2, 3, 4, 5, 123000000, time.UTC)
+	rightTime := leftTime.Add(time.Hour)
+	leftID := "11111111-1111-4111-8111-111111111111"
+	rightID := "22222222-2222-4222-8222-222222222222"
+	makePair := func() (*r4Observation, *r4Observation) {
+		left, right := r4PreparedNewObservation("B"), r4PreparedNewObservation("H")
+		for _, side := range []struct {
+			obs *r4Observation
+			id  string
+			at  time.Time
+		}{{left, leftID, leftTime}, {right, rightID, rightTime}} {
+			body, err := json.Marshal(map[string]any{"id": side.id, "created_at": side.at.Format(time.RFC3339Nano), "write_recipients": map[string]any{"items": []any{map[string]any{"session_id": "recipient-a"}}}, "error": "diagnostic literal 2025-01-01T01:02:03Z"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			side.obs.Answers["created"] = identifierObservedAnswer{Method: http.MethodPost, Status: http.StatusCreated, Header: http.Header{"Content-Type": {"application/json"}}, Body: body}
+			r4PreparedRememberSource(side.obs, "answer:created:$.id", r4PreparedSource{Value: side.id, Source: "artifacts[name=fixture].id"})
+			r4PreparedRememberSource(side.obs, "answer:created:$.created_at", r4PreparedSource{Value: side.at.Format(time.RFC3339Nano), Source: "artifacts[name=fixture].created_at", Clock: true})
+		}
+		return left, right
+	}
+	compare := func(left, right *r4Observation) identifierComparisonResult {
+		var cfg r4ComparisonConfig
+		if err := r4PreparedBindObservations(&cfg, left, right); err != nil {
+			return identifierComparisonResult{Differences: []string{err.Error()}}
+		}
+		return compareR4BToH(*left, *right, cfg)
+	}
+	mutate := func(obs *r4Observation, change func(map[string]any)) {
+		answer := obs.Answers["created"]
+		body, err := decodeStrictJSON(answer.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		change(body.(map[string]any))
+		answer.Body, err = json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		obs.Answers["created"] = answer
+	}
+	t.Run("source-verified-values", func(t *testing.T) {
+		left, right := makePair()
+		result := compare(left, right)
+		if !result.Equal || len(result.Bindings) < 2 {
+			t.Fatalf("source-verified values did not compare with a path audit: equal=%t bindings=%d differences=%v", result.Equal, len(result.Bindings), result.Differences)
+		}
+	})
+	for _, control := range []struct {
+		name   string
+		change func(map[string]any)
+	}{
+		{"unrelated-uuid", func(body map[string]any) { body["id"] = "33333333-3333-4333-8333-333333333333" }},
+		{"preexisting-timestamp", func(body map[string]any) { body["created_at"] = rightTime.Add(time.Second).Format(time.RFC3339Nano) }},
+		{"changed-recipient", func(body map[string]any) {
+			body["write_recipients"].(map[string]any)["items"].([]any)[0].(map[string]any)["session_id"] = "recipient-b"
+		}},
+		{"timestamp-looking-diagnostic-literal", func(body map[string]any) { body["error"] = "diagnostic literal 2025-01-01T01:02:04Z" }},
+		{"unknown-member", func(body map[string]any) { body["unknown"] = "value" }},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			left, right := makePair()
+			mutate(right, control.change)
+			if result := compare(left, right); result.Equal {
+				t.Fatal("corrupted observation compared equal")
+			}
+		})
+	}
+	t.Run("unbound-uuid", func(t *testing.T) {
+		left, right := r4PreparedNewObservation("B"), r4PreparedNewObservation("H")
+		r4PreparedObserveRow(left, "unrelated", "row", map[string]any{"value": leftID})
+		r4PreparedObserveRow(right, "unrelated", "row", map[string]any{"value": rightID})
+		if result := compare(left, right); result.Equal {
+			t.Fatal("unbound UUIDs compared equal")
+		}
+	})
+	t.Run("clock-literal-is-not-erased", func(t *testing.T) {
+		const literal = "diagnostic literal 2025-01-01T01:02:03Z"
+		if got := r4PreparedUnclock(literal); got != literal {
+			t.Fatal("diagnostic clock literal was erased")
+		}
+	})
+}
+
+type r4PreparedSource struct {
+	Value  any
+	Source string
+	Clock  bool
+	Parts  []r4PreparedClockPart
+}
+
+type r4PreparedClockPart struct {
+	Needle string
+	Source string
+}
+
+type r4PreparedSourceKey struct {
+	Role  string
+	Start time.Time
+}
+
+var r4PreparedSourceFacts sync.Map
+var r4PreparedRequestClockFacts sync.Map
+
+func r4PreparedSourcesOf(obs *r4Observation) *sync.Map {
+	key := r4PreparedSourceKey{obs.Role, obs.Window.Start}
+	facts, _ := r4PreparedSourceFacts.LoadOrStore(key, &sync.Map{})
+	return facts.(*sync.Map)
+}
+
+func r4PreparedRememberSource(obs *r4Observation, path string, source r4PreparedSource) {
+	r4PreparedSourcesOf(obs).LoadOrStore(path, source)
+}
+
+func r4PreparedSourceAt(obs *r4Observation, path string) (r4PreparedSource, bool) {
+	source, ok := r4PreparedSourcesOf(obs).Load(path)
+	if !ok {
+		return r4PreparedSource{}, false
+	}
+	return source.(r4PreparedSource), true
+}
+
+type r4PreparedSourceCatalog map[string][]map[string]any
+
+var r4PreparedSourceTables = []string{
+	"issues", "artifacts", "artifact_versions", "comments", "messages", "message_deliveries",
+	"comment_deliveries", "broadcasts", "architecture_sources", "architecture_snapshots",
+	"component_facts", "events", "request_keys", "delivery_settings", "github_read_attempts",
+	"spec_check_run_reads", "route_roster",
+}
+
+func (catalog r4PreparedSourceCatalog) find(table string, selectors map[string]any) map[string]any {
+	var found map[string]any
+	for _, row := range catalog[table] {
+		matches := len(selectors) != 0
+		for key, value := range selectors {
+			if !reflect.DeepEqual(row[key], value) {
+				matches = false
+				break
+			}
+		}
+		if matches {
+			if found != nil {
+				return nil
+			}
+			found = row
+		}
+	}
+	return found
+}
+
+func (catalog r4PreparedSourceCatalog) identity(table string, row map[string]any) string {
+	var keys []string
+	switch table {
+	case "issues":
+		keys = []string{"key"}
+	case "artifacts":
+		keys = []string{"issue_key", "project_key", "session_id", "name", "slug"}
+	case "artifact_versions":
+		parent := catalog.find("artifacts", map[string]any{"id": row["artifact_id"]})
+		if parent == nil {
+			return ""
+		}
+		return catalog.identity("artifacts", parent) + "/version=" + fmt.Sprint(row["number"])
+	case "comments", "messages":
+		keys = []string{"issue_key", "session_id", "body"}
+	case "message_deliveries":
+		parent := catalog.find("messages", map[string]any{"id": row["message_id"]})
+		if parent == nil {
+			return ""
+		}
+		return catalog.identity("messages", parent) + "/attempt=" + fmt.Sprint(row["attempt"])
+	case "comment_deliveries":
+		parent := catalog.find("comments", map[string]any{"id": row["comment_id"]})
+		if parent == nil {
+			return ""
+		}
+		return catalog.identity("comments", parent) + "/route=" + fmt.Sprint(row["route"])
+	case "broadcasts":
+		keys = []string{"body", "created_by"}
+	case "architecture_sources":
+		keys = []string{"project_key", "repo", "branch"}
+	case "architecture_snapshots":
+		keys = []string{"project_key", "commit"}
+	case "component_facts":
+		keys = []string{"project_key", "id"}
+	case "events":
+		keys = []string{"issue_key", "project_key", "type", "seq"}
+		if strings.HasPrefix(fmt.Sprint(row["type"]), "architecture.") {
+			payload, _ := row["payload"].(map[string]any)
+			identity := map[string]any{"type": row["type"], "project_key": row["project_key"],
+				"repo": payload["repo"], "branch": payload["branch"], "commit": payload["commit"]}
+			matches := 0
+			for _, candidate := range catalog[table] {
+				other, _ := candidate["payload"].(map[string]any)
+				if reflect.DeepEqual(candidate["type"], row["type"]) && reflect.DeepEqual(candidate["project_key"], row["project_key"]) &&
+					reflect.DeepEqual(other["repo"], payload["repo"]) && reflect.DeepEqual(other["branch"], payload["branch"]) &&
+					reflect.DeepEqual(other["commit"], payload["commit"]) {
+					matches++
+				}
+			}
+			if matches != 1 {
+				return ""
+			}
+			raw, _ := json.Marshal(identity)
+			return "events[architecture-source-sha256=" + sha256HexString(string(raw)) + "]"
+		}
+	case "request_keys":
+		keys = []string{"login", "idempotency_key"}
+	case "github_read_attempts":
+		keys = []string{"read"}
+	case "spec_check_run_reads":
+		keys = []string{"repository", "run_id", "attempt"}
+	case "delivery_settings", "route_roster":
+		return table + "[singleton]"
+	case "native_sessions":
+		keys = []string{"session_id"}
+	default:
+		return ""
+	}
+	selector := map[string]any{}
+	for _, key := range keys {
+		if row[key] != nil {
+			selector[key] = row[key]
+		}
+	}
+	if len(selector) == 0 || catalog.find(table, selector) == nil {
+		return ""
+	}
+	raw, _ := json.Marshal(selector)
+	return table + "[selector-sha256=" + sha256HexString(string(raw)) + "]"
+}
+
+type r4PreparedResource struct {
+	Table string
+	Row   map[string]any
+}
+
+func (catalog r4PreparedSourceCatalog) resource(object map[string]any, parent r4PreparedResource) r4PreparedResource {
+	table, selectors := "", map[string]any{}
+	if claim, ok := object["claim"].(map[string]any); ok {
+		at, _ := claim["at"].(string)
+		for _, row := range catalog["issues"] {
+			if reflect.DeepEqual(row["claimed_by"], claim["actor"]) && r4PreparedSameTime(row["claimed_at"], at) {
+				return r4PreparedResource{"issues", row}
+			}
+		}
+	}
+	switch {
+	case object["repo"] != nil && object["branch"] != nil:
+		table, selectors = "architecture_sources", map[string]any{"repo": object["repo"], "branch": object["branch"]}
+	case object["type"] != nil && object["payload"] != nil && object["id"] != nil:
+		table, selectors = "events", map[string]any{"id": object["id"]}
+	case object["session_id"] != nil && object["last_seen"] != nil:
+		table, selectors = "native_sessions", map[string]any{"session_id": object["session_id"]}
+	case object["repository"] != nil && object["run_id"] != nil && object["attempt"] != nil:
+		table, selectors = "spec_check_run_reads", map[string]any{"repository": object["repository"], "run_id": object["run_id"], "attempt": object["attempt"]}
+	default:
+		resource := fieldRowObjectResource(object, fieldRowBindingResource{})
+		table = resource.Table
+		if table != "" && resource.Key != "" {
+			selectors[resource.Key] = resource.Value
+		}
+	}
+	if row := catalog.find(table, selectors); row != nil {
+		return r4PreparedResource{table, row}
+	}
+	return parent
+}
+
+func r4PreparedSameTime(left, right any) bool {
+	ls, lok := left.(string)
+	rs, rok := right.(string)
+	if !lok || !rok {
+		return false
+	}
+	lt, le := time.Parse(time.RFC3339Nano, ls)
+	rt, re := time.Parse(time.RFC3339Nano, rs)
+	return le == nil && re == nil && lt.Equal(rt)
+}
+
+func (catalog r4PreparedSourceCatalog) scalar(key string, value any, resource r4PreparedResource) (r4PreparedSource, bool) {
+	table, column, row := resource.Table, key, resource.Row
+	switch key {
+	case "event_ids", "event_id":
+		table, column, row = "events", "id", catalog.find("events", map[string]any{"id": value})
+	case "primary_artifact_id", "artifact_id", "verification_artifact_id", "plan_artifact_id", "check_artifact_id":
+		table, column, row = "artifacts", "id", catalog.find("artifacts", map[string]any{"id": value})
+	case "comment_id":
+		table, column, row = "comments", "id", catalog.find("comments", map[string]any{"id": value})
+	case "message_id":
+		table, column, row = "messages", "id", catalog.find("messages", map[string]any{"id": value})
+	case "broadcast_id":
+		table, column, row = "broadcasts", "id", catalog.find("broadcasts", map[string]any{"id": value})
+	case "made_at_value":
+		if table == "component_facts" {
+			column = "made_at"
+		}
+	case "changed_at_value":
+		if table == "component_facts" {
+			column = "changed_at"
+		}
+	case "at":
+		if table == "issues" {
+			column = "claimed_at"
+		}
+	}
+	if row == nil {
+		return r4PreparedSource{}, false
+	}
+	source := catalog.identity(table, row)
+	if source == "" {
+		return r4PreparedSource{}, false
+	}
+	actual := row[column]
+	if key == "last_seen" && table == "native_sessions" && reflect.DeepEqual(actual, value) {
+		return r4PreparedSource{Value: actual, Source: source + ".last_seen"}, true
+	}
+	if r4PreparedSameTime(actual, value) {
+		return r4PreparedSource{Value: actual, Source: source + "." + column, Clock: true}, true
+	}
+	if column == "id" && reflect.DeepEqual(actual, value) {
+		return r4PreparedSource{Value: actual, Source: source + ".id"}, true
+	}
+	return r4PreparedSource{}, false
+}
+
+func (catalog r4PreparedSourceCatalog) observe(obs *r4Observation, path, key string, value any, resource r4PreparedResource) {
+	switch node := value.(type) {
+	case map[string]any:
+		resource = catalog.resource(node, resource)
+		for member, child := range node {
+			childResource := resource
+			switch member {
+			case "actor", "author", "created_by", "updated_by", "origin":
+				childResource = r4PreparedResource{}
+			}
+			catalog.observe(obs, path+"."+member, member, child, childResource)
+		}
+	case []any:
+		for index, child := range node {
+			catalog.observe(obs, fmt.Sprintf("%s[%d]", path, index), key, child, resource)
+		}
+	default:
+		if source, ok := catalog.scalar(key, value, resource); ok {
+			r4PreparedRememberSource(obs, path, source)
+		} else if source, ok := catalog.diagnostic(value, resource); ok {
+			r4PreparedRememberSource(obs, path, source)
+		}
+	}
+}
+
+func r4PreparedObserveSources(t *testing.T, obs *r4Observation, stack *r4PreparedStack) {
+	t.Helper()
+	catalog := r4PreparedSourceCatalog{}
+	for _, table := range r4PreparedSourceTables {
+		var exists bool
+		if err := stack.Pool.QueryRow(context.Background(), `select to_regclass($1) is not null`, table).Scan(&exists); err != nil {
+			t.Fatal(err)
+		}
+		if !exists {
+			continue
+		}
+		rows, err := stack.Pool.Query(context.Background(), `select row_to_json(r)::text from `+table+` r`)
+		if err != nil {
+			t.Fatalf("%s source catalog %s: %v", stack.Role, table, err)
+		}
+		for rows.Next() {
+			var raw string
+			if err := rows.Scan(&raw); err != nil {
+				t.Fatal(err)
+			}
+			value, err := decodeStrictJSON([]byte(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			catalog[table] = append(catalog[table], value.(map[string]any))
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if clocks, ok := r4PreparedRequestClockFacts.Load(stack.env["DISPATCH_GITHUB_API_BASE"]); ok {
+		clocks.(*sync.Map).Range(func(_, value any) bool {
+			part := value.(r4PreparedClockPart)
+			catalog["clock_sources"] = append(catalog["clock_sources"], map[string]any{"needle": part.Needle, "source": part.Source})
+			return true
+		})
+	}
+	if stack.Listener != nil {
+		answer := r4PreparedListenerRead(t, stack, "/v1/sessions")
+		if answer.status != http.StatusOK {
+			t.Fatalf("%s native session source status=%d", stack.Role, answer.status)
+		}
+		value, err := decodeStrictJSON(answer.body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var collect func(any)
+		collect = func(value any) {
+			switch node := value.(type) {
+			case map[string]any:
+				if node["session_id"] != nil && node["last_seen"] != nil {
+					catalog["native_sessions"] = append(catalog["native_sessions"], node)
+				} else {
+					for _, child := range node {
+						collect(child)
+					}
+				}
+			case []any:
+				for _, child := range node {
+					collect(child)
+				}
+			}
+		}
+		collect(value)
+	}
+	for name, answer := range obs.Answers {
+		if value, err := decodeStrictJSON(answer.Body); err == nil {
+			catalog.observe(obs, "answer:"+name+":$", "", value, r4PreparedResource{})
+		}
+	}
+	for table, rows := range obs.Tables {
+		actualTable := table[strings.LastIndex(table, "|")+1:]
+		for _, row := range rows {
+			selectors := map[string]any{}
+			for _, part := range strings.Split(row.Key, ",") {
+				column, raw, ok := strings.Cut(part, "=")
+				if !ok {
+					continue
+				}
+				if value, present := row.Columns[column]; present {
+					selectors[column] = value
+				} else {
+					selectors[column] = raw
+				}
+			}
+			if (actualTable == "delivery_settings" || actualTable == "route_roster") && len(catalog[actualTable]) == 1 {
+				selectors = map[string]any{"id": catalog[actualTable][0]["id"]}
+			}
+			resource := r4PreparedResource{actualTable, catalog.find(actualTable, selectors)}
+			catalog.observe(obs, fmt.Sprintf("table:%s[%s]", table, row.Key), "", row.Columns, resource)
+		}
+	}
+	for stream, entries := range obs.Logs {
+		for index, entry := range entries {
+			for attr, value := range entry.Attrs {
+				path := fmt.Sprintf("log:%s[%d].%s", stream, index, attr)
+				if source, ok := catalog.diagnostic(value, r4PreparedResource{}); ok {
+					r4PreparedRememberSource(obs, path, source)
+				}
+			}
+		}
+	}
+	key := r4PreparedSourceKey{obs.Role, obs.Window.Start}
+	t.Cleanup(func() { r4PreparedSourceFacts.Delete(key) })
+}
+
+func r4PreparedBindSources(cfg *r4ComparisonConfig, left, right *r4Observation) error {
+	if cfg.IDBinder == nil {
+		cfg.IDBinder = newIdentifierIDBinder()
+	}
+	if cfg.AnswerConfigs == nil {
+		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
+	}
+	if cfg.TableIDPaths == nil {
+		cfg.TableIDPaths = map[string]string{}
+	}
+	if cfg.TableTimestamps == nil {
+		cfg.TableTimestamps = map[string]identifierTimestampBinding{}
+	}
+	bind := func(path, rightPath string, lv, rv any, ids map[string]string, times map[string]identifierTimestampBinding) error {
+		for _, permission := range cfg.TablePermissions {
+			if permission.Location.canonicalPath() == path {
+				return nil
+			}
+		}
+		for name, answerCfg := range cfg.AnswerConfigs {
+			for _, permission := range answerCfg.R4Permissions {
+				if path == "answer:"+name+":"+permission.Path {
+					return nil
+				}
+			}
+		}
+		ls, lok := r4PreparedSourceAt(left, path)
+		rs, rok := r4PreparedSourceAt(right, rightPath)
+		if lok != rok {
+			return fmt.Errorf("%s lacks one side's source evidence", path)
+		}
+		if !lok || !rok {
+			return nil
+		}
+		if ls.Source != rs.Source || ls.Clock != rs.Clock {
+			return fmt.Errorf("%s does not refer to corresponding source resources", path)
+		}
+		if len(ls.Parts) != 0 || len(rs.Parts) != 0 {
+			if !reflect.DeepEqual(ls.Value, lv) || !reflect.DeepEqual(rs.Value, rv) {
+				return fmt.Errorf("%s diagnostic changed after its source capture", path)
+			}
+			want, ok := lv.(string)
+			if !ok || len(ls.Parts) != len(rs.Parts) {
+				return fmt.Errorf("%s has incompatible diagnostic source slots", path)
+			}
+			for index := range cfg.Permitted {
+				permission := cfg.Permitted[index]
+				if permission.Location.canonicalPath() != path {
+					continue
+				}
+				var err error
+				want, err = computeR4Expected(permission, want)
+				if err != nil {
+					return fmt.Errorf("%s source transform: %w", path, err)
+				}
+				cfg.Permitted = append(cfg.Permitted[:index:index], cfg.Permitted[index+1:]...)
+				break
+			}
+			for index, part := range ls.Parts {
+				other := rs.Parts[index]
+				if part.Source != other.Source || strings.Count(want, part.Needle) != 1 {
+					return fmt.Errorf("%s diagnostic source slot is ambiguous", path)
+				}
+				want = strings.Replace(want, part.Needle, other.Needle, 1)
+			}
+			if want != rv {
+				return fmt.Errorf("%s differs outside its exact source-clock and declared text transformation", path)
+			}
+			lid, _ := lv.(string)
+			rid, _ := rv.(string)
+			ids[path] = ls.Source
+			return cfg.IDBinder.BindPair(lid, rid, ls.Source)
+		}
+		if ls.Clock {
+			if !r4PreparedSameTime(ls.Value, lv) || !r4PreparedSameTime(rs.Value, rv) {
+				return fmt.Errorf("%s timestamp differs from its source column", path)
+			}
+			lt, _ := time.Parse(time.RFC3339Nano, ls.Value.(string))
+			rt, _ := time.Parse(time.RFC3339Nano, rs.Value.(string))
+			times[path] = identifierTimestampBinding{SourceColumn: ls.Source, LeftExpected: lt, RightExpected: rt,
+				Preexisting: lt.Before(left.Window.Start) || rt.Before(right.Window.Start)}
+			return nil
+		}
+		if !reflect.DeepEqual(ls.Value, lv) || !reflect.DeepEqual(rs.Value, rv) {
+			return fmt.Errorf("%s identity differs from its source column", path)
+		}
+		lid, lok := jsonScalarString(lv)
+		rid, rok := jsonScalarString(rv)
+		if !lok || !rok {
+			return fmt.Errorf("%s source identity is not scalar", path)
+		}
+		ids[path] = ls.Source
+		return cfg.IDBinder.BindPair(lid, rid, ls.Source)
+	}
+	var walk func(string, string, any, any, map[string]string, map[string]identifierTimestampBinding) error
+	walk = func(path, rightPath string, lv, rv any, ids map[string]string, times map[string]identifierTimestampBinding) error {
+		switch node := lv.(type) {
+		case map[string]any:
+			other, ok := rv.(map[string]any)
+			if !ok {
+				return nil
+			}
+			for key, value := range node {
+				if err := walk(path+"."+key, rightPath+"."+key, value, other[key], ids, times); err != nil {
+					return err
+				}
+			}
+		case []any:
+			other, ok := rv.([]any)
+			if !ok || len(node) != len(other) {
+				return nil
+			}
+			for index := range node {
+				suffix := "[" + strconv.Itoa(index) + "]"
+				if err := walk(path+suffix, rightPath+suffix, node[index], other[index], ids, times); err != nil {
+					return err
+				}
+			}
+		default:
+			return bind(path, rightPath, lv, rv, ids, times)
+		}
+		return nil
+	}
+	for name, answer := range left.Answers {
+		other, ok := right.Answers[name]
+		if !ok {
+			continue
+		}
+		lv, le := decodeStrictJSON(answer.Body)
+		rv, re := decodeStrictJSON(other.Body)
+		if le != nil || re != nil {
+			continue
+		}
+		answerCfg := cfg.AnswerConfigs[name]
+		if answerCfg.IDPaths == nil {
+			answerCfg.IDPaths = map[string]string{}
+		}
+		if answerCfg.TimestampPaths == nil {
+			answerCfg.TimestampPaths = map[string]identifierTimestampBinding{}
+		}
+		ids, times := map[string]string{}, map[string]identifierTimestampBinding{}
+		prefix := "answer:" + name + ":"
+		if err := walk(prefix+"$", prefix+"$", lv, rv, ids, times); err != nil {
+			return err
+		}
+		for path, source := range ids {
+			answerCfg.IDPaths[strings.TrimPrefix(path, prefix)] = source
+		}
+		for path, source := range times {
+			answerCfg.TimestampPaths[strings.TrimPrefix(path, prefix)] = source
+		}
+		cfg.AnswerConfigs[name] = answerCfg
+	}
+	for table, rows := range left.Tables {
+		others := right.Tables[table]
+		for _, row := range rows {
+			root := fmt.Sprintf("table:%s[%s]", table, row.Key)
+			var other *r4TableRow
+			for index := range others {
+				if others[index].Key == row.Key {
+					other = &others[index]
+					break
+				}
+			}
+			if other == nil {
+				for index := range others {
+					candidate := &others[index]
+					matches := false
+					for key, value := range row.Columns {
+						ls, lok := r4PreparedSourceAt(left, root+"."+key)
+						rs, rok := r4PreparedSourceAt(right, fmt.Sprintf("table:%s[%s].%s", table, candidate.Key, key))
+						if key == "id" && lok && rok && ls.Source == rs.Source && reflect.DeepEqual(ls.Value, value) {
+							matches = true
+						}
+						if key == "event" {
+							if event, ok := value.(map[string]any); ok {
+								ls, lok := r4PreparedSourceAt(left, root+".event.id")
+								rs, rok := r4PreparedSourceAt(right, fmt.Sprintf("table:%s[%s].event.id", table, candidate.Key))
+								if lok && rok && ls.Source == rs.Source && reflect.DeepEqual(ls.Value, event["id"]) {
+									matches = true
+								}
+							}
+						}
+					}
+					if matches {
+						if other != nil {
+							return fmt.Errorf("%s has ambiguous source rows", root)
+						}
+						other = candidate
+					}
+				}
+			}
+			if other == nil {
+				continue
+			}
+			rightRoot := fmt.Sprintf("table:%s[%s]", table, other.Key)
+			if err := walk(root, rightRoot, row.Columns, other.Columns, cfg.TableIDPaths, cfg.TableTimestamps); err != nil {
+				return err
+			}
+		}
+	}
+	if cfg.LogIDAttrs == nil {
+		cfg.LogIDAttrs = map[string]string{}
+	}
+	if cfg.LogRunScopedAttrs == nil {
+		cfg.LogRunScopedAttrs = map[string]func(string, string) error{}
+	}
+	for stream, entries := range left.Logs {
+		others := right.Logs[stream]
+		bound := map[string]int{}
+		var times [][2]string
+		for index := range min(len(entries), len(others)) {
+			path := fmt.Sprintf("log:%s[%d].time", stream, index)
+			ls, lok := r4PreparedSourceAt(left, path)
+			rs, rok := r4PreparedSourceAt(right, path)
+			if lok && rok {
+				lv, lsok := ls.Value.(string)
+				rv, rsok := rs.Value.(string)
+				if !lsok || !rsok || ls.Source != rs.Source {
+					return fmt.Errorf("%s has no corresponding raw log sources", path)
+				}
+				times = append(times, [2]string{lv, rv})
+			}
+			for attr, value := range entries[index].Attrs {
+				if attr == "time" {
+					continue
+				}
+				path := fmt.Sprintf("log:%s[%d].%s", stream, index, attr)
+				ids := map[string]string{}
+				if err := bind(path, path, value, others[index].Attrs[attr], ids, map[string]identifierTimestampBinding{}); err != nil {
+					return err
+				}
+				if source, ok := ids[path]; ok {
+					cfg.LogIDAttrs[stream+"."+attr] = source
+					bound[attr]++
+				}
+			}
+		}
+		for attr, count := range bound {
+			if count != min(len(entries), len(others)) {
+				return fmt.Errorf("log:%s.%s mixes source-bound and unbound lines", stream, attr)
+			}
+		}
+		if len(times) == min(len(entries), len(others)) && len(times) != 0 {
+			index := 0
+			cfg.LogRunScopedAttrs[stream+".time"] = func(lv, rv string) error {
+				if index >= len(times) || times[index] != [2]string{lv, rv} {
+					return fmt.Errorf("log time differs from its raw captured line")
+				}
+				index++
+				lt, le := time.Parse(time.RFC3339Nano, lv)
+				rt, re := time.Parse(time.RFC3339Nano, rv)
+				if le != nil || re != nil || !left.Window.contains(lt) || !right.Window.contains(rt) {
+					return fmt.Errorf("raw log time is outside its observed operation window")
+				}
+				return nil
+			}
+		}
+	}
+	return nil
+}
+
+func r4PreparedCaptureRequestClocks(request *http.Request) {
+	var from, through string
+	var scope string
+	if created := request.URL.Query().Get("created"); created != "" {
+		from, through, _ = strings.Cut(created, "..")
+		parts := strings.Split(request.URL.Path, "/")
+		if len(parts) >= 8 && parts[1] == "repos" && parts[4] == "actions" && parts[5] == "workflows" {
+			scope = strings.Join(parts[6:len(parts)-1], "/") + " workflow runs for " + parts[2] + "/" + parts[3]
+		}
+	}
+	if request.URL.Path == "/graphql" && request.Body != nil {
+		raw, err := io.ReadAll(request.Body)
+		request.Body = io.NopCloser(bytes.NewReader(raw))
+		if err != nil {
+			return
+		}
+		var body struct {
+			Variables map[string]any `json:"variables"`
+		}
+		if json.Unmarshal(raw, &body) == nil {
+			query, _ := body.Variables["q"].(string)
+			if _, rest, ok := strings.Cut(query, "merged:"); ok {
+				bounds, _, _ := strings.Cut(rest, " ")
+				from, through, _ = strings.Cut(bounds, "..")
+				var repos []string
+				for _, word := range strings.Fields(query) {
+					if repo, ok := strings.CutPrefix(word, "repo:"); ok {
+						repos = append(repos, repo)
+					}
+				}
+				if len(repos) == 1 {
+					scope = "search merged PRs for " + repos[0]
+				} else {
+					scope = fmt.Sprintf("search merged PRs for %d installation repositories", len(repos))
+				}
+			}
+		}
+	}
+	start, startErr := time.Parse(time.RFC3339, from)
+	end, endErr := time.Parse(time.RFC3339, through)
+	if startErr != nil || endErr != nil || end.Before(start) {
+		return
+	}
+	origin := "http://" + request.Host
+	facts, _ := r4PreparedRequestClockFacts.LoadOrStore(origin, &sync.Map{})
+	source := "github-request:" + request.Method + ":" + request.URL.Path
+	for label, needle := range map[string]string{
+		"window": scope + " in [" + from + ", " + through + "]: ",
+		"query":  "created=" + url.QueryEscape(from+".."+through),
+	} {
+		facts.(*sync.Map).Store(source+":"+label, r4PreparedClockPart{Needle: needle, Source: source + ":" + label})
+	}
+}
+
+func (catalog r4PreparedSourceCatalog) diagnostic(value any, resource r4PreparedResource) (r4PreparedSource, bool) {
+	text, ok := value.(string)
+	if !ok {
+		return r4PreparedSource{}, false
+	}
+	var parts []r4PreparedClockPart
+	for _, row := range catalog["clock_sources"] {
+		needle, _ := row["needle"].(string)
+		source, _ := row["source"].(string)
+		if needle != "" && strings.Contains(text, needle) {
+			before, _, _ := strings.Cut(text, ": status ")
+			if strings.Contains(before, needle) {
+				parts = append(parts, r4PreparedClockPart{needle, source})
+			}
+		}
+	}
+	if resource.Table == "issues" && resource.Row != nil {
+		if raw, ok := resource.Row["claimed_at"].(string); ok {
+			at, err := time.Parse(time.RFC3339Nano, raw)
+			if err == nil {
+				needle := " claimed this issue at " + at.UTC().Format(time.RFC3339)
+				if strings.Count(text, needle) == 1 {
+					parts = append(parts, r4PreparedClockPart{needle, catalog.identity("issues", resource.Row) + ".claimed_at/RFC3339"})
+				}
+			}
+		}
+	}
+	if len(parts) == 0 {
+		return r4PreparedSource{}, false
+	}
+	for index := 1; index < len(parts); index++ {
+		for at := index; at > 0 && parts[at].Source < parts[at-1].Source; at-- {
+			parts[at], parts[at-1] = parts[at-1], parts[at]
+		}
+	}
+	sources := make([]string, len(parts))
+	for index, part := range parts {
+		sources[index] = part.Source
+	}
+	return r4PreparedSource{Value: value, Source: "generated-value-binding/" + strings.Join(sources, "+"), Parts: parts}, true
+}
+
+func r4PreparedBindProjectedAnswer(cfg *r4ComparisonConfig, left, right *r4Observation, answerName, memberPath string, value any) error {
+	projection := *right
+	projection.Role = right.Role + "|projection:" + memberPath
+	defer r4PreparedSourceFacts.Delete(r4PreparedSourceKey{projection.Role, projection.Window.Start})
+	projection.Answers = map[string]identifierObservedAnswer{}
+	answer := right.Answers[answerName]
+	body, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	answer.Body = body
+	projection.Answers[answerName] = answer
+	prefix := "answer:" + answerName + ":" + memberPath
+	r4PreparedSourcesOf(right).Range(func(key, value any) bool {
+		path := key.(string)
+		if suffix, ok := strings.CutPrefix(path, prefix); ok {
+			r4PreparedRememberSource(&projection, "answer:"+answerName+":$"+suffix, value.(r4PreparedSource))
+		}
+		return true
+	})
+	leftProjection := *left
+	leftProjection.Answers = map[string]identifierObservedAnswer{answerName: left.Answers[answerName]}
+	return r4PreparedBindSources(cfg, &leftProjection, &projection)
+}

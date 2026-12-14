@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -26,6 +27,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -76,6 +78,7 @@ type recoveryStoredKey struct {
 	Status          *int
 	PublicHeaders   http.Header
 	CanonicalHeader string
+	Recipients      json.RawMessage
 	Response        []byte
 	HasRecovery     bool
 	RecoveryRaw     string
@@ -104,6 +107,8 @@ type recoverySeededKey struct {
 	SideTokens         []identifierSideTokenPair
 	FirstAnswer        httpAnswer
 	HReference         *httpAnswer
+	HReferenceTE       []string
+	HReferenceWindow   identifierTimeWindow
 	Stored             recoveryStoredKey
 	RowDigestBefore    string
 	IssueKey           string
@@ -111,7 +116,7 @@ type recoverySeededKey struct {
 	ArtifactID         string
 	ParentKey          string
 	ChildKey           string
-	ChildInitialStatus string
+	StatusStart        recoveryStatusStart
 }
 
 type recoveryRequestRecord struct {
@@ -139,22 +144,23 @@ type recoveryRequestRecord struct {
 }
 
 type recoveryRawCapture struct {
-	Label           string      `json:"label"`
-	Phase           string      `json:"phase"`
-	TargetRole      string      `json:"target_role"`
-	RehearsalNotice string      `json:"rehearsal_notice,omitempty"`
-	Method          string      `json:"method"`
-	Path            string      `json:"path"`
-	RequestHeaders  http.Header `json:"request_headers"`
-	RequestBodyB64  string      `json:"request_body_b64,omitempty"`
-	ResponseStatus  int         `json:"response_status"`
-	ResponseHeaders http.Header `json:"response_headers"`
-	ResponseBodyB64 string      `json:"response_body_b64,omitempty"`
-	ResponseBodySHA string      `json:"response_body_sha256"`
-	ResponseBodyLen int         `json:"response_body_len"`
-	ResponseTrailLF bool        `json:"response_trailing_lf"`
-	WindowStart     time.Time   `json:"window_start"`
-	WindowEnd       time.Time   `json:"window_end"`
+	Label            string      `json:"label"`
+	Phase            string      `json:"phase"`
+	TargetRole       string      `json:"target_role"`
+	RehearsalNotice  string      `json:"rehearsal_notice,omitempty"`
+	Method           string      `json:"method"`
+	Path             string      `json:"path"`
+	RequestHeaders   http.Header `json:"request_headers"`
+	RequestBodyB64   string      `json:"request_body_b64,omitempty"`
+	ResponseStatus   int         `json:"response_status"`
+	ResponseHeaders  http.Header `json:"response_headers"`
+	TransferEncoding []string    `json:"transfer_encoding"`
+	ResponseBodyB64  string      `json:"response_body_b64,omitempty"`
+	ResponseBodySHA  string      `json:"response_body_sha256"`
+	ResponseBodyLen  int         `json:"response_body_len"`
+	ResponseTrailLF  bool        `json:"response_trailing_lf"`
+	WindowStart      time.Time   `json:"window_start"`
+	WindowEnd        time.Time   `json:"window_end"`
 }
 
 type recoveryCompDigest struct {
@@ -179,8 +185,715 @@ type recoveryEvidenceReport struct {
 	SidecarStarts           int                     `json:"sidecar_starts"`
 	NegativeControlsPassed  bool                    `json:"negative_controls_passed"`
 	HistoricalIdentityExact bool                    `json:"historical_identity_exact"`
+	RawBindingsComplete     bool                    `json:"raw_bindings_complete"`
 	Records                 []recoveryRequestRecord `json:"records"`
 	StorageDigests          map[string]string       `json:"storage_digests"`
+}
+
+func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 14, 6, 0, 0, 0, time.UTC)
+	win := identifierTimeWindow{Start: at, End: at.Add(time.Second)}
+	body := []byte("{\"ok\":true}\n")
+	stored := recoveryStoredKey{Status: new(http.StatusOK), Method: http.MethodPost, Response: body,
+		PublicHeaders: http.Header{"Content-Type": {"application/json"}}}
+	first := httpAnswer{status: http.StatusOK, header: stored.PublicHeaders, body: body}
+	good := httpAnswer{status: http.StatusOK, body: body, header: http.Header{
+		"Content-Type": {"application/json"}, "Content-Length": {strconv.Itoa(len(body))},
+		"Date": {at.Format(http.TimeFormat)}, "Idempotency-Key": {"control-key"}, "Idempotency-Replayed": {"?1"},
+	}}
+	if res, err := recoveryCheckStoredReplay("control", stored, first, "control-key", idRefRecoveryPreferNone, good, nil, win); err != nil || !res.Equal {
+		t.Fatalf("valid reference failed: err=%v differences=%v", err, res.Differences)
+	}
+	for _, name := range []string{"missing-date", "wrong-date", "missing-length", "wrong-length", "wrong-transfer-encoding", "missing-content-type", "wrong-content-type", "missing-key", "wrong-key", "missing-replay-marker", "wrong-replay-marker", "private-recipient-header"} {
+		t.Run(name, func(t *testing.T) {
+			bad := good
+			bad.header = good.header.Clone()
+			var te []string
+			switch name {
+			case "missing-date":
+				bad.header.Del("Date")
+			case "wrong-date":
+				bad.header.Set("Date", at.Add(-time.Hour).Format(http.TimeFormat))
+			case "missing-length":
+				bad.header.Del("Content-Length")
+			case "wrong-length":
+				bad.header.Set("Content-Length", "1")
+			case "wrong-transfer-encoding":
+				te = []string{"chunked"}
+			case "missing-content-type":
+				bad.header.Del("Content-Type")
+			case "wrong-content-type":
+				bad.header.Set("Content-Type", "text/plain")
+			case "missing-key":
+				bad.header.Del(contracts.IdempotencyKeyHeader)
+			case "wrong-key":
+				bad.header.Set(contracts.IdempotencyKeyHeader, "wrong-key")
+			case "missing-replay-marker":
+				bad.header.Del(contracts.IdempotencyReplayedHeader)
+			case "wrong-replay-marker":
+				bad.header.Set(contracts.IdempotencyReplayedHeader, "?0")
+			case "private-recipient-header":
+				bad.header.Set(idRefRecoveryStoredHeaderPrefix+"write recipients", "{}")
+			}
+			if res, err := recoveryCheckStoredReplay(name, stored, first, "control-key", idRefRecoveryPreferNone, bad, te, win); err != nil || res.Equal {
+				t.Fatalf("corruption accepted: err=%v equal=%t", err, res.Equal)
+			}
+		})
+	}
+	wantRecipients := expectedWriteRecipients{Items: []expectedRecipientItem{{Kind: "session", ID: "control-session", State: "routed"}}, EventIDs: []int64{17}}
+	for _, body := range []string{
+		`{"write_recipients":{"known":false,"items":[{"kind":"session","id":"control-session","state":"routed"}],"event_ids":[17]}}`,
+		`{"value":null,"other":true}`,
+		`{"value":false,"write_recipients":{"known":false,"items":[{"kind":"session","id":"control-session","state":"routed"}],"event_ids":[17]}}`,
+		`{"value":null,"write_recipients":{"known":true,"items":[{"kind":"session","id":"control-session","state":"routed"}],"event_ids":[17]}}`,
+		`{"value":null,"write_recipients":{"known":false,"items":[{"kind":"session","id":"wrong-session","state":"routed"}],"event_ids":[17]}}`,
+		`{"value":null,"write_recipients":{"known":false,"items":[{"kind":"session","id":"control-session","state":"routed"}],"event_ids":[18]}}`,
+		`{"value":null,"extra":true,"write_recipients":{"known":false,"items":[{"kind":"session","id":"control-session","state":"routed"}],"event_ids":[17]}}`,
+	} {
+		if err := recoveryCheckEmptyEnvelope([]byte(body+"\n"), wantRecipients); err == nil {
+			t.Fatal("invalid initial envelope accepted")
+		}
+	}
+	valid := []byte("{\"value\":null,\"write_recipients\":{\"known\":false,\"items\":[{\"kind\":\"session\",\"id\":\"control-session\",\"state\":\"routed\"}],\"event_ids\":[17]}}\n")
+	if err := recoveryCheckEmptyEnvelope(valid, wantRecipients); err != nil {
+		t.Fatalf("valid initial envelope: %v", err)
+	}
+	for _, format := range []string{"legacy", "wire"} {
+		t.Run(format+"-stored-answer", func(t *testing.T) {
+			key := recoveryStoredKey{Status: new(http.StatusNoContent), PublicHeaders: http.Header{}, Method: http.MethodDelete}
+			if format == "wire" {
+				key.Recipients = json.RawMessage(`{"known":false,"items":[],"event_ids":[17]}`)
+			}
+			status, raw, _, err := recoveryDeriveExpectedReplayPure(key, "control-key", idRefRecoveryPreferRecip)
+			if err != nil || status != http.StatusOK {
+				t.Fatalf("negotiate 204: status=%d err=%v", status, err)
+			}
+			events := []int64{}
+			if format == "wire" {
+				events = []int64{17}
+			}
+			if err := recoveryCheckEmptyEnvelope(raw, expectedWriteRecipients{Items: []expectedRecipientItem{}, EventIDs: events}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	t.Run("large-body-framing", func(t *testing.T) {
+		key := stored
+		key.Response = []byte(`{"body":"` + strings.Repeat("x", 3000) + `"}` + "\n")
+		ans := good
+		ans.body = key.Response
+		ans.header = good.header.Clone()
+		ans.header.Del("Content-Length")
+		first := httpAnswer{status: http.StatusOK, header: key.PublicHeaders, body: key.Response}
+		if res, err := recoveryCheckStoredReplay("large", key, first, "control-key", idRefRecoveryPreferNone, ans, []string{"chunked"}, win); err != nil || !res.Equal {
+			t.Fatalf("large reference rejected: %v %v", err, res.Differences)
+		}
+		if res, err := recoveryCheckStoredReplay("missing-transfer-encoding", key, first, "control-key", idRefRecoveryPreferNone, ans, nil, win); err != nil || res.Equal {
+			t.Fatal("missing chunked framing accepted")
+		}
+		ans.header.Set("Content-Length", strconv.Itoa(len(ans.body)))
+		if res, err := recoveryCheckStoredReplay("unexpected-length", key, first, "control-key", idRefRecoveryPreferNone, ans, []string{"chunked"}, win); err != nil || res.Equal {
+			t.Fatal("unexpected length on chunked answer accepted")
+		}
+	})
+	t.Run("status-entry-and-audience-values", func(t *testing.T) {
+		issue := model.Issue{Key: "RCV-101", Status: "in_progress", Title: "original"}
+		entries := []any{map[string]any{"key": "RCV-101", "status": "in_progress", "parent": nil, "previous_last_seq": 3, "issue": issue}}
+		want := expectedWriteRecipients{Items: []expectedRecipientItem{}, EventIDs: []int64{17}}
+		raw, err := json.Marshal(map[string]any{"issue": issue, "changed": entries, "write_recipients": map[string]any{"known": false, "items": []any{}, "event_ids": []int{17}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw = append(raw, '\n')
+		if err := recoveryCheckStatusAnswer(raw, issue, entries, want); err != nil {
+			t.Fatal(err)
+		}
+		for _, field := range []string{"key", "status", "parent", "previous_last_seq", "issue", "missing-entry", "recipient-value", "recipient-known", "unknown-member"} {
+			t.Run(field, func(t *testing.T) {
+				v, err := decodeStrictJSON(raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				obj := v.(map[string]any)
+				entry := obj["changed"].([]any)[0].(map[string]any)
+				switch field {
+				case "key", "status", "parent":
+					entry[field] = "wrong"
+				case "previous_last_seq":
+					entry[field] = json.Number("4")
+				case "issue":
+					entry["issue"].(map[string]any)["title"] = "wrong"
+				case "missing-entry":
+					obj["changed"] = []any{}
+				case "recipient-value":
+					obj["write_recipients"].(map[string]any)["event_ids"] = []int{18}
+				case "recipient-known":
+					obj["write_recipients"].(map[string]any)["known"] = true
+				case "unknown-member":
+					obj["extra"] = true
+				}
+				bad, _ := json.Marshal(obj)
+				if err := recoveryCheckStatusAnswer(append(bad, '\n'), issue, entries, want); err == nil {
+					t.Fatal("corrupt status answer accepted")
+				}
+			})
+		}
+	})
+	t.Run("retained-evidence-bindings", func(t *testing.T) {
+		required := []string{"original-W", "reference-H", "historical-GET"}
+		captures := []recoveryRawCapture{}
+		for i, label := range required {
+			captures = append(captures, recoveryRawCapture{Label: label, TargetRole: []string{"W", "H", "R"}[i], Method: http.MethodGet, Path: "/control",
+				ResponseStatus: http.StatusOK, ResponseBodyB64: base64.StdEncoding.EncodeToString(body), ResponseBodySHA: recoverySHA256Bytes(body), ResponseBodyLen: len(body), ResponseTrailLF: true, WindowStart: at, WindowEnd: at.Add(time.Second)})
+		}
+		records := []recoveryRequestRecord{{Label: "historical-GET", Method: http.MethodGet, Path: "/control", Status: http.StatusOK, BodyLen: len(body), BodyTrailingLF: true, BodySHA256: recoverySHA256Bytes(body)}}
+		if err := recoveryCheckCaptureBindings(records, captures, required); err != nil {
+			t.Fatal(err)
+		}
+		for i := range captures {
+			missing := slices.Delete(slices.Clone(captures), i, i+1)
+			if err := recoveryCheckCaptureBindings(records, missing, required); err == nil {
+				t.Fatal("missing original/reference/historical capture accepted")
+			}
+		}
+		corrupt := slices.Clone(captures)
+		corrupt[0].ResponseBodyB64 = base64.StdEncoding.EncodeToString([]byte("wrong"))
+		if err := recoveryCheckCaptureBindings(records, corrupt, required); err == nil {
+			t.Fatal("unbound raw body accepted")
+		}
+		badRecord := slices.Clone(records)
+		badRecord[0].BodyLen++
+		if err := recoveryCheckCaptureBindings(badRecord, captures, required); err == nil {
+			t.Fatal("record with no matching raw evidence accepted")
+		}
+	})
+	t.Run("once-only-status-effects", func(t *testing.T) {
+		before := map[string]int64{"comments": 10, "events": 20, "request_key_steps": 3, "request_keys": 4}
+		for _, resumed := range []bool{false, true} {
+			after := map[string]int64{"comments": 12, "events": 25, "request_key_steps": 5, "request_keys": 5}
+			if resumed {
+				after["events"], after["request_key_steps"], after["request_keys"] = 24, 4, 4
+			}
+			if err := recoveryCheckStatusEffects(before, after, resumed); err != nil {
+				t.Fatal(err)
+			}
+			for _, table := range []string{"comments", "events", "request_key_steps", "request_keys"} {
+				for _, delta := range []int64{-1, 1} {
+					bad := maps.Clone(after)
+					bad[table] += delta
+					if err := recoveryCheckStatusEffects(before, bad, resumed); err == nil {
+						t.Fatalf("wrong once-only %s effect accepted", table)
+					}
+				}
+			}
+		}
+	})
+}
+
+type recoveryRecordingTransport struct {
+	base   *http.Transport
+	mu     sync.Mutex
+	role   string
+	phase  string
+	banner string
+	raw    []recoveryRawCapture
+}
+
+func (r *recoveryRecordingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	start := time.Now().UTC().Add(-100 * time.Millisecond)
+	var requestBody []byte
+	if req.GetBody != nil {
+		body, err := req.GetBody()
+		if err != nil {
+			return nil, err
+		}
+		requestBody, err = io.ReadAll(body)
+		_ = body.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	resp, err := r.base.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	label := req.UserAgent()
+	if label == "" {
+		label = fmt.Sprintf("probe-%d", len(r.raw))
+	}
+	r.raw = append(r.raw, recoveryRawCapture{
+		Label: label, Phase: r.phase, TargetRole: r.role, RehearsalNotice: r.banner,
+		Method: req.Method, Path: req.URL.RequestURI(), RequestHeaders: req.Header.Clone(),
+		RequestBodyB64: base64.StdEncoding.EncodeToString(requestBody), ResponseStatus: resp.StatusCode,
+		ResponseHeaders: resp.Header.Clone(), TransferEncoding: slices.Clone(resp.TransferEncoding),
+		ResponseBodyB64: base64.StdEncoding.EncodeToString(body), ResponseBodySHA: recoverySHA256Bytes(body),
+		ResponseBodyLen: len(body), ResponseTrailLF: bytes.HasSuffix(body, []byte{'\n'}),
+		WindowStart: start, WindowEnd: time.Now().UTC().Add(100 * time.Millisecond),
+	})
+	return resp, nil
+}
+
+func (r *recoveryRecordingTransport) target(role, phase string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.role, r.phase = role, phase
+}
+
+var recoveryEvidenceDirectories sync.Map
+
+func recoveryRetainSnapshot(t *testing.T, pool *pgxpool.Pool, label string, snap identifierEffectSnapshot) {
+	t.Helper()
+	dir, ok := recoveryEvidenceDirectories.Load(pool)
+	if !ok {
+		t.Fatal("missing recovery state evidence directory")
+	}
+	encoded, err := json.Marshal(struct {
+		Label    string                             `json:"label"`
+		Snapshot identifierEffectSnapshot           `json:"snapshot"`
+		Rows     map[string]identifierSnapshotTable `json:"rows"`
+	}{label, snap, snap.Rows})
+	if err != nil {
+		t.Fatalf("encode recovery state: %v", err)
+	}
+	path := filepath.Join(dir.(string), "state-"+recoverySHA256Bytes(encoded)+".json")
+	if err := os.WriteFile(path, append(encoded, '\n'), 0o600); err != nil {
+		t.Fatalf("retain recovery state: %v", err)
+	}
+	index, err := os.OpenFile(filepath.Join(dir.(string), "recovery-state-index.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, err := json.Marshal(map[string]any{"label": label, "file": filepath.Base(path), "sha256": recoverySHA256Bytes(append(slices.Clone(encoded), '\n')), "counts": snap.Counts, "table_digests": snap.Tables})
+	if err == nil {
+		_, err = index.Write(append(entry, '\n'))
+	}
+	closeErr := index.Close()
+	if err != nil || closeErr != nil {
+		t.Fatalf("retain state index: write=%v close=%v", err, closeErr)
+	}
+}
+
+func recoveryReferenceFraming(status int, body []byte, headers http.Header, window identifierTimeWindow) []string {
+	headers.Set("Date", window.Start.UTC().Format(http.TimeFormat))
+	headers.Del("Transfer-Encoding")
+	if status == http.StatusNoContent {
+		headers.Del("Content-Length")
+		return nil
+	}
+	if len(body) <= 2048 {
+		headers.Set("Content-Length", strconv.Itoa(len(body)))
+		return nil
+	}
+	headers.Del("Content-Length")
+	return []string{"chunked"}
+}
+
+func recoveryCheckEmptyEnvelope(body []byte, want expectedWriteRecipients) error {
+	decoded, err := decodeStrictJSON(body)
+	if err != nil {
+		return err
+	}
+	obj, ok := decoded.(map[string]any)
+	if !ok || len(obj) != 2 {
+		return errors.New("empty envelope must hold exactly value and write_recipients")
+	}
+	if value, present := obj["value"]; !present || value != nil {
+		return errors.New("empty envelope must hold a present null value")
+	}
+	if !bytes.HasSuffix(body, []byte{'\n'}) {
+		return errors.New("empty envelope must end with LF")
+	}
+	return validateWriteRecipients(obj["write_recipients"], want, nil)
+}
+
+func recoveryCheckStatusEffects(before, after map[string]int64, resumed bool) error {
+	want := map[string]int64{"comments": 2, "events": 5, "request_key_steps": 2, "request_keys": 1}
+	if resumed {
+		want["events"], want["request_key_steps"], want["request_keys"] = 4, 1, 0
+	}
+	for table, count := range want {
+		if after[table]-before[table] != count {
+			return fmt.Errorf("status change %s delta=%d, want=%d", table, after[table]-before[table], count)
+		}
+	}
+	return nil
+}
+
+type recoveryStatusStart struct {
+	EventID     int64
+	ParentSeq   int
+	ChildSeq    int
+	ChildStatus string
+}
+
+func recoveryRetainCurrentState(t *testing.T, pool *pgxpool.Pool, label string) {
+	t.Helper()
+	snapshot := captureEffectSnapshot(t, context.Background(), pool, nil, recoveryEffectTables)
+	recoveryRetainSnapshot(t, pool, t.Name()+"/"+label, snapshot)
+}
+
+func recoveryReadStatusStart(t *testing.T, pool *pgxpool.Pool, parent, child string) recoveryStatusStart {
+	t.Helper()
+	recoveryRetainCurrentState(t, pool, "before-status-plan")
+	var start recoveryStatusStart
+	if err := pool.QueryRow(context.Background(), `
+		SELECT (SELECT coalesce(max(id),0) FROM events), p.last_seq, c.last_seq, c.status
+		FROM issues p, issues c WHERE p.key=$1 AND c.key=$2
+	`, parent, child).Scan(&start.EventID, &start.ParentSeq, &start.ChildSeq, &start.ChildStatus); err != nil {
+		t.Fatalf("read status-change initial storage: %v", err)
+	}
+	return start
+}
+
+func recoveryCheckStatusAnswer(body []byte, issue model.Issue, entries []any, recipients expectedWriteRecipients) error {
+	decoded, err := decodeStrictJSON(body)
+	if err != nil {
+		return err
+	}
+	actual, ok := decoded.(map[string]any)
+	if !ok || len(actual) != 3 {
+		return errors.New("status answer must hold exactly issue, changed and write_recipients")
+	}
+	wantRaw, err := json.Marshal(map[string]any{"issue": issue, "changed": entries})
+	if err != nil {
+		return err
+	}
+	want, err := decodeStrictJSON(wantRaw)
+	if err != nil {
+		return err
+	}
+	for _, field := range []string{"issue", "changed"} {
+		left, _ := json.Marshal(want.(map[string]any)[field])
+		right, _ := json.Marshal(actual[field])
+		if !bytes.Equal(left, right) {
+			return fmt.Errorf("status answer %s differs from independently read step effects", field)
+		}
+	}
+	if !bytes.HasSuffix(body, []byte{'\n'}) {
+		return errors.New("status answer must end with LF")
+	}
+	return validateWriteRecipients(actual["write_recipients"], recipients, nil)
+}
+
+func recoveryAssertStatusOutcome(t *testing.T, pool *pgxpool.Pool, seed recoverySeededKey, answer httpAnswer, observedAfter int64) {
+	t.Helper()
+	ctx := context.Background()
+	rows, err := pool.Query(ctx, `
+		SELECT id, issue_key, type, seq, payload FROM events
+		WHERE id > $1 AND issue_key=any($2) ORDER BY id
+	`, seed.StatusStart.EventID, []string{seed.ParentKey, seed.ChildKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	type event struct {
+		id        int64
+		key, kind string
+		seq       int
+		payload   []byte
+	}
+	var events []event
+	for rows.Next() {
+		var e event
+		if err := rows.Scan(&e.id, &e.key, &e.kind, &e.seq, &e.payload); err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		events = append(events, e)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	wantEvents := []string{seed.ParentKey + "/issue.updated", seed.ChildKey + "/issue.updated", seed.ParentKey + "/child.status", seed.ChildKey + "/comment.created", seed.ParentKey + "/comment.created"}
+	gotEvents := make([]string, 0, len(events))
+	for _, e := range events {
+		gotEvents = append(gotEvents, e.key+"/"+e.kind)
+	}
+	if !slices.Equal(gotEvents, wantEvents) {
+		t.Fatalf("status change event effects=%v, want=%v", gotEvents, wantEvents)
+	}
+	var parent, child model.Issue
+	if err := json.Unmarshal(events[0].payload, &parent); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(events[1].payload, &child); err != nil {
+		t.Fatal(err)
+	}
+	model.NormalizeIssueDependencies(&parent.BlockedBy, &parent.Needs)
+	model.NormalizeIssueDependencies(&child.BlockedBy, &child.Needs)
+	child.LastSeq = seed.StatusStart.ChildSeq + 2
+	if parent.Key != seed.ParentKey || child.Key != seed.ChildKey || parent.Status != "in_progress" || child.Status != "in_progress" ||
+		parent.Parent != nil || child.Parent == nil || *child.Parent != seed.ParentKey ||
+		events[0].seq != seed.StatusStart.ParentSeq+1 || events[1].seq != seed.StatusStart.ChildSeq+1 ||
+		events[2].seq != seed.StatusStart.ParentSeq+2 || events[3].seq != seed.StatusStart.ChildSeq+2 || events[4].seq != seed.StatusStart.ParentSeq+3 {
+		t.Fatal("status change stored statuses, parents or event sequences differ from its two-step plan")
+	}
+	entries := []any{
+		map[string]any{"key": seed.ParentKey, "status": "in_progress", "parent": nil, "previous_last_seq": seed.StatusStart.ParentSeq, "issue": parent},
+		map[string]any{"key": seed.ChildKey, "status": "in_progress", "parent": seed.ParentKey, "previous_last_seq": seed.StatusStart.ChildSeq, "issue": child},
+	}
+	recipients := expectedWriteRecipients{Items: []expectedRecipientItem{}, EventIDs: []int64{}}
+	for _, e := range events {
+		if e.id > observedAfter {
+			recipients.EventIDs = append(recipients.EventIDs, e.id)
+		}
+	}
+	if err := recoveryCheckStatusAnswer(answer.body, parent, entries, recipients); err != nil {
+		t.Error(err)
+	}
+	for _, field := range []string{"previous_last_seq", "issue", "write_recipients"} {
+		v, err := decodeStrictJSON(answer.body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		obj := v.(map[string]any)
+		switch field {
+		case "previous_last_seq":
+			obj["changed"].([]any)[1].(map[string]any)[field] = json.Number("-1")
+		case "issue":
+			obj["changed"].([]any)[1].(map[string]any)["issue"].(map[string]any)["title"] = "wrong recovery snapshot"
+		case "write_recipients":
+			obj[field].(map[string]any)["event_ids"] = []int64{-1}
+		}
+		mutated, _ := json.Marshal(obj)
+		if err := recoveryCheckStatusAnswer(append(mutated, '\n'), parent, entries, recipients); err == nil {
+			t.Errorf("status oracle accepted %s corruption", field)
+		}
+	}
+	for i, entry := range entries {
+		var stored, moved []byte
+		if err := pool.QueryRow(ctx, `SELECT entry, coalesce(moved,'null'::jsonb) FROM request_key_steps WHERE login=$1 AND idempotency_key=$2 AND entry->>'key'=$3`, seed.Login, seed.Key, []string{seed.ParentKey, seed.ChildKey}[i]).Scan(&stored, &moved); err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			Key      string      `json:"key"`
+			Status   string      `json:"status"`
+			Parent   *string     `json:"parent"`
+			Previous int         `json:"previous_last_seq"`
+			Issue    model.Issue `json:"issue"`
+		}
+		if err := json.Unmarshal(stored, &got); err != nil {
+			t.Fatal(err)
+		}
+		model.NormalizeIssueDependencies(&got.Issue.BlockedBy, &got.Issue.Needs)
+		gotRaw, _ := json.Marshal(map[string]any{"key": got.Key, "status": got.Status, "parent": got.Parent, "previous_last_seq": got.Previous, "issue": got.Issue})
+		wantRaw, _ := json.Marshal(entry)
+		if !bytes.Equal(gotRaw, wantRaw) {
+			t.Error("persisted status entry differs from independent event and initial-state expectation")
+		}
+		var wantMoved any
+		if i == 1 {
+			wantMoved = map[string]any{"key": seed.ChildKey, "option": "include_children", "from": seed.StatusStart.ChildStatus, "to": "in_progress"}
+		}
+		gotMoved, err := decodeStrictJSON(moved)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotMoveRaw, _ := json.Marshal(gotMoved)
+		wantMoveRaw, _ := json.Marshal(wantMoved)
+		if !bytes.Equal(gotMoveRaw, wantMoveRaw) {
+			t.Error("persisted move differs from the two-step plan")
+		}
+	}
+	for index, named := range map[int]string{3: seed.ParentKey, 4: seed.ChildKey} {
+		key := events[index].key
+		var payload struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(events[index].payload, &payload); err != nil || payload.ID == "" {
+			t.Fatalf("status comment event has no comment id: %v", err)
+		}
+		var count, matching int
+		if err := pool.QueryRow(ctx, `
+			SELECT count(*), count(*) FILTER (WHERE id::text=$2 AND author='{"kind":"system","id":"parent-status-rule"}'::jsonb AND strpos(body,$3)>0)
+			FROM comments WHERE issue_key=$1
+		`, key, payload.ID, named).Scan(&count, &matching); err != nil {
+			t.Fatal(err)
+		}
+		if count != 1 || matching != 1 {
+			t.Errorf("status change on %s has %d comments and %d system comments naming its counterpart, want one each", key, count, matching)
+		}
+	}
+}
+
+func recoveryEventHead(t *testing.T, pool *pgxpool.Pool) int64 {
+	t.Helper()
+	recoveryRetainCurrentState(t, pool, "event-head")
+	var id int64
+	if err := pool.QueryRow(context.Background(), `SELECT coalesce(max(id),0) FROM events`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func recoveryExpectedRecipients(t *testing.T, pool *pgxpool.Pool, after int64, follower string) expectedWriteRecipients {
+	t.Helper()
+	recoveryRetainCurrentState(t, pool, "recipient-expectation")
+	want := expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: []int64{}}
+	rows, err := pool.Query(context.Background(), `SELECT id FROM events WHERE id>$1 ORDER BY id`, after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		want.EventIDs = append(want.EventIDs, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	// No listener serves this pod's default Envoy address, so owner-topic audiences are unknown.
+	want.Known = len(want.EventIDs) == 0
+	if follower != "" {
+		want.Items = append(want.Items, expectedRecipientItem{Kind: "session", ID: follower, State: "routed"})
+	}
+	return want
+}
+
+func recoveryAssertInitial204(t *testing.T, answer httpAnswer, key, prefer string, want expectedWriteRecipients) {
+	t.Helper()
+	if answer.header.Get(contracts.IdempotencyKeyHeader) != key || answer.header.Get(contracts.IdempotencyReplayedHeader) != "" {
+		t.Error("initial 204 has wrong key echo or unexpected replay marker")
+	}
+	if recoveryWantsEnvelope(prefer) {
+		if answer.status != http.StatusOK || answer.header.Get("Preference-Applied") != wbRecipientPreference || answer.header.Get("Content-Type") != "application/json" {
+			t.Error("initial preferred 204 has wrong status, content type or preference")
+		}
+		if err := recoveryCheckEmptyEnvelope(answer.body, want); err != nil {
+			t.Error(err)
+		}
+	} else if answer.status != http.StatusNoContent || len(answer.body) != 0 || answer.header.Get("Content-Type") != "" || answer.header.Get("Preference-Applied") != "" {
+		t.Error("initial bare 204 has wrong status, body, content type or preference")
+	}
+	var vary []string
+	for _, line := range answer.header.Values("Vary") {
+		vary = append(vary, strings.Split(line, ",")...)
+	}
+	if !slices.ContainsFunc(vary, func(v string) bool { return strings.TrimSpace(v) == "Prefer" }) {
+		t.Error("initial 204 does not vary on Prefer")
+	}
+}
+
+func recoveryMergeVary(headers http.Header, groups ...[]string) {
+	var members []string
+	for _, group := range groups {
+		for _, line := range group {
+			for _, member := range strings.Split(line, ",") {
+				member = strings.TrimSpace(member)
+				if member != "" && !slices.ContainsFunc(members, func(existing string) bool { return strings.EqualFold(existing, member) }) {
+					members = append(members, member)
+				}
+			}
+		}
+	}
+	if len(members) > 0 {
+		headers.Set("Vary", strings.Join(members, ", "))
+	}
+}
+
+func recoveryAssertInitialArray(t *testing.T, pool *pgxpool.Pool, answer httpAnswer, key, prefer string, want expectedWriteRecipients) {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `
+		SELECT project_key,repo,branch,enabled,created_by,created_at,last_sync_at,last_commit,last_error,
+		       (SELECT count(*) FROM components c WHERE c.project_key=s.project_key AND c.source_id=s.id)
+		FROM architecture_sources s WHERE project_key=$1 ORDER BY id`, idRefRecoveryProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sources := []model.ArchitectureSource{}
+	for rows.Next() {
+		var source model.ArchitectureSource
+		if err := rows.Scan(&source.Project, &source.Repo, &source.Branch, &source.Enabled, &source.CreatedBy, &source.CreatedAt, &source.LastSyncAt, &source.LastCommit, &source.LastError, &source.Components); err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		sources = append(sources, source)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(sources) != 1 || sources[0].Repo != "acme/recovery-arch" || sources[0].Branch != "main" || sources[0].Enabled || sources[0].LastError == nil || *sources[0].LastError != "the app has no private key configured" || sources[0].Components != 0 {
+		t.Fatal("architecture fixture differs from its independent no-key failure contract")
+	}
+	wantValue, err := json.Marshal(sources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer.status != http.StatusOK || answer.header.Get("Content-Type") != "application/json" ||
+		answer.header.Get(contracts.IdempotencyKeyHeader) != key || answer.header.Get(contracts.IdempotencyReplayedHeader) != "" {
+		t.Error("initial array has wrong status, content type or key headers")
+	}
+	if recoveryWantsEnvelope(prefer) {
+		decoded, err := decodeStrictJSON(answer.body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		obj, ok := decoded.(map[string]any)
+		if !ok || len(obj) != 2 {
+			t.Fatal("array envelope must hold exactly value and write_recipients")
+		}
+		wantDecoded, err := decodeStrictJSON(wantValue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantJSON, _ := json.Marshal(wantDecoded)
+		gotJSON, _ := json.Marshal(obj["value"])
+		if !bytes.Equal(wantJSON, gotJSON) {
+			t.Error("initial array value differs from source-row projection")
+		}
+		if err := validateWriteRecipients(obj["write_recipients"], want, nil); err != nil {
+			t.Error(err)
+		}
+		if answer.header.Get("Preference-Applied") != wbRecipientPreference || !bytes.HasSuffix(answer.body, []byte{'\n'}) {
+			t.Error("array envelope has wrong preference or newline")
+		}
+	} else if !bytes.Equal(answer.body, append(wantValue, '\n')) || answer.header.Get("Preference-Applied") != "" {
+		t.Error("initial bare array differs from source-row projection or newline contract")
+	}
+}
+
+func recoveryCheckCaptureBindings(records []recoveryRequestRecord, raw []recoveryRawCapture, required []string) error {
+	byLabel := map[string]recoveryRawCapture{}
+	for _, capture := range raw {
+		if _, duplicate := byLabel[capture.Label]; duplicate {
+			return errors.New("raw exchange labels must be unique")
+		}
+		byLabel[capture.Label] = capture
+		body, err := base64.StdEncoding.DecodeString(capture.ResponseBodyB64)
+		if err != nil || len(body) != capture.ResponseBodyLen || recoverySHA256Bytes(body) != capture.ResponseBodySHA || bytes.HasSuffix(body, []byte{'\n'}) != capture.ResponseTrailLF {
+			return errors.New("raw exchange body binding is incomplete")
+		}
+		if capture.TargetRole == "" || capture.WindowStart.IsZero() || capture.WindowEnd.Before(capture.WindowStart) {
+			return errors.New("raw exchange lacks its role or request window")
+		}
+	}
+	for _, label := range required {
+		if _, present := byLabel[label]; !present {
+			return errors.New("required original, reference or historical exchange is missing")
+		}
+	}
+	for _, record := range records {
+		capture, present := byLabel[record.Label]
+		if !present || capture.ResponseStatus != record.Status || capture.ResponseBodySHA != record.BodySHA256 || capture.ResponseBodyLen != record.BodyLen || capture.ResponseTrailLF != record.BodyTrailingLF ||
+			capture.Method != record.Method || capture.Path != record.Path || capture.RequestHeaders.Get(contracts.IdempotencyKeyHeader) != record.IdempotencyKey {
+			return errors.New("report record is not bound to its retained exchange")
+		}
+	}
+	return nil
 }
 
 func loadRecoveryInputs(t *testing.T) recoveryInputs {
@@ -306,38 +1019,27 @@ func recoverySend(t *testing.T, client *http.Client, baseURL, method, path, body
 	start := time.Now().UTC().Add(-100 * time.Millisecond)
 	ans, te := doHTTPRequestWithTE(t, client, method, baseURL+path, "", headers, body)
 	end := time.Now().UTC().Add(100 * time.Millisecond)
-	return ans, te, identifierTimeWindow{Start: start, End: end}
+	window := identifierTimeWindow{Start: start, End: end}
+	wantHeaders := ans.header.Clone()
+	wantTE := recoveryReferenceFraming(ans.status, ans.body, wantHeaders, window)
+	framing := compareIdentifierAnswers(
+		identifierObservedAnswer{Method: method, Status: ans.status, Header: wantHeaders, TransferEncoding: wantTE, Body: ans.body, Window: window},
+		identifierObservedAnswer{Method: method, Status: ans.status, Header: ans.header, TransferEncoding: te, Body: ans.body, Window: window},
+		identifierComparisonConfig{Mode: compareBToH},
+	)
+	if !framing.Equal {
+		t.Errorf("response framing differs from buffered HTTP/1.1 contract: %v", framing.Differences)
+	}
+	return ans, te, window
 }
 
 func recoveryCountTables(t *testing.T, pool *pgxpool.Pool) map[string]int64 {
 	t.Helper()
-	ctx := context.Background()
-	tables := []string{
-		"issues",
-		"artifacts",
-		"artifact_versions",
-		"comments",
-		"asks",
-		"ask_followers",
-		"architecture_sources",
-		"events",
-		"request_keys",
-		"request_key_steps",
-	}
-	out := make(map[string]int64, len(tables))
-	for _, tbl := range tables {
-		var exists bool
-		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = $1)`, tbl).Scan(&exists); err != nil {
-			t.Fatalf("check table %s: %v", tbl, err)
-		}
-		if !exists {
-			continue
-		}
-		var n int64
-		if err := pool.QueryRow(ctx, fmt.Sprintf(`SELECT count(*) FROM %s`, tbl)).Scan(&n); err != nil {
-			t.Fatalf("count %s: %v", tbl, err)
-		}
-		out[tbl] = n
+	snap := captureEffectSnapshot(t, context.Background(), pool, nil, recoveryEffectTables)
+	recoveryRetainSnapshot(t, pool, t.Name()+"/counts", snap)
+	out := make(map[string]int64, len(snap.Counts))
+	for table, count := range snap.Counts {
+		out[table] = int64(count)
 	}
 	return out
 }
@@ -366,10 +1068,13 @@ type recoveryEffects struct {
 func recoveryCaptureEffects(t *testing.T, stack *identifierRoleStack, label string) recoveryEffects {
 	t.Helper()
 	stack.quiesce(t, label)
-	return recoveryEffects{
-		Counts: recoveryCountTables(t, stack.Pool),
-		Snap:   captureEffectSnapshot(t, context.Background(), stack.Pool, nil, recoveryEffectTables),
+	snap := captureEffectSnapshot(t, context.Background(), stack.Pool, nil, recoveryEffectTables)
+	recoveryRetainSnapshot(t, stack.Pool, label, snap)
+	counts := make(map[string]int64, len(snap.Counts))
+	for table, count := range snap.Counts {
+		counts[table] = int64(count)
 	}
+	return recoveryEffects{Counts: counts, Snap: snap}
 }
 
 func recoveryAssertNoEffect(t *testing.T, label string, before, after recoveryEffects) {
@@ -380,6 +1085,7 @@ func recoveryAssertNoEffect(t *testing.T, label string, before, after recoveryEf
 
 func recoveryReadStoredKey(t *testing.T, pool *pgxpool.Pool, login, key string) recoveryStoredKey {
 	t.Helper()
+	recoveryRetainCurrentState(t, pool, "stored-key-read")
 	ctx := context.Background()
 	var (
 		out        recoveryStoredKey
@@ -405,6 +1111,17 @@ func recoveryReadStoredKey(t *testing.T, pool *pgxpool.Pool, login, key string) 
 			t.Fatalf("decode stored headers for %s: %v", key, err)
 		}
 		for k, vals := range rawMap {
+			if k == idRefRecoveryStoredHeaderPrefix+"write recipients" {
+				if len(vals) != 1 {
+					t.Fatal("stored recipient metadata must hold exactly one value")
+				}
+				value, err := decodeStrictJSON([]byte(vals[0]))
+				if err != nil || validateWriteRecipientsSchema(value) != nil {
+					t.Fatal("stored recipient metadata must hold a complete recipient object")
+				}
+				out.Recipients = json.RawMessage(vals[0])
+				continue
+			}
 			if strings.HasPrefix(k, idRefRecoveryStoredHeaderPrefix) {
 				continue
 			}
@@ -423,6 +1140,8 @@ func recoveryReadStoredKey(t *testing.T, pool *pgxpool.Pool, login, key string) 
 
 func recoverySnapshotAllKeys(t *testing.T, pool *pgxpool.Pool) map[string]string {
 	t.Helper()
+	snap := captureEffectSnapshot(t, context.Background(), pool, nil, recoveryEffectTables)
+	recoveryRetainSnapshot(t, pool, t.Name()+"/all-keys", snap)
 	ctx := context.Background()
 	rows, err := pool.Query(ctx, `SELECT login, idempotency_key FROM request_keys ORDER BY login, idempotency_key`)
 	if err != nil {
@@ -455,7 +1174,8 @@ func recoveryDumpRequestKeysEvidence(t *testing.T, pool *pgxpool.Pool, outPath s
 	rows, err := pool.Query(ctx, `
 		SELECT login, idempotency_key, method, path, attempt, status,
 		       coalesce(headers::text, ''), encode(coalesce(response, ''::bytea), 'base64'),
-		       coalesce(recovery::text, ''), committed_at, created_at
+		       coalesce(recovery::text, ''), committed_at, created_at, request_digest, leased_at,
+		       row_to_json(request_keys)
 		FROM request_keys
 		ORDER BY login, idempotency_key
 	`)
@@ -464,23 +1184,26 @@ func recoveryDumpRequestKeysEvidence(t *testing.T, pool *pgxpool.Pool, outPath s
 	}
 	defer rows.Close()
 	type dumpedRow struct {
-		Login       string     `json:"login"`
-		Key         string     `json:"idempotency_key"`
-		Method      string     `json:"method"`
-		Path        string     `json:"path"`
-		Attempt     int        `json:"attempt"`
-		Status      *int       `json:"status"`
-		HeadersJSON string     `json:"headers_json"`
-		ResponseB64 string     `json:"response_b64"`
-		Recovery    string     `json:"recovery_json"`
-		CommittedAt *time.Time `json:"committed_at,omitempty"`
-		CreatedAt   time.Time  `json:"created_at"`
+		Login         string          `json:"login"`
+		Key           string          `json:"idempotency_key"`
+		Method        string          `json:"method"`
+		Path          string          `json:"path"`
+		Attempt       int             `json:"attempt"`
+		Status        *int            `json:"status"`
+		HeadersJSON   string          `json:"headers_json"`
+		ResponseB64   string          `json:"response_b64"`
+		Recovery      string          `json:"recovery_json"`
+		CommittedAt   *time.Time      `json:"committed_at,omitempty"`
+		CreatedAt     time.Time       `json:"created_at"`
+		RequestDigest string          `json:"request_digest"`
+		LeasedAt      *time.Time      `json:"leased_at"`
+		FullRow       json.RawMessage `json:"full_row"`
 	}
 	var all []dumpedRow
 	for rows.Next() {
 		var r dumpedRow
 		if err := rows.Scan(&r.Login, &r.Key, &r.Method, &r.Path, &r.Attempt, &r.Status,
-			&r.HeadersJSON, &r.ResponseB64, &r.Recovery, &r.CommittedAt, &r.CreatedAt); err != nil {
+			&r.HeadersJSON, &r.ResponseB64, &r.Recovery, &r.CommittedAt, &r.CreatedAt, &r.RequestDigest, &r.LeasedAt, &r.FullRow); err != nil {
 			t.Fatalf("scan dumped request_keys row: %v", err)
 		}
 		all = append(all, r)
@@ -488,11 +1211,30 @@ func recoveryDumpRequestKeysEvidence(t *testing.T, pool *pgxpool.Pool, outPath s
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate dumped request_keys: %v", err)
 	}
+	rows.Close()
+	stepRows, err := pool.Query(ctx, `SELECT row_to_json(s) FROM request_key_steps s ORDER BY login, idempotency_key, entry->>'key'`)
+	if err != nil {
+		t.Fatalf("dump request_key_steps evidence: %v", err)
+	}
+	var steps []json.RawMessage
+	for stepRows.Next() {
+		var row json.RawMessage
+		if err := stepRows.Scan(&row); err != nil {
+			stepRows.Close()
+			t.Fatal(err)
+		}
+		steps = append(steps, row)
+	}
+	stepRows.Close()
+	if err := stepRows.Err(); err != nil {
+		t.Fatal(err)
+	}
 	envelope := map[string]any{
-		"role":             in.Role,
-		"target_label":     in.targetLabel(),
-		"rehearsal_notice": in.Banner,
-		"request_keys":     all,
+		"role":              in.Role,
+		"target_label":      in.targetLabel(),
+		"rehearsal_notice":  in.Banner,
+		"request_keys":      all,
+		"request_key_steps": steps,
 	}
 	encoded, err := json.MarshalIndent(envelope, "", "  ")
 	if err != nil {
@@ -516,25 +1258,34 @@ func recoveryDeriveExpectedReplayPure(stored recoveryStoredKey, idemKey, preferM
 	wantHeaders.Set(contracts.IdempotencyKeyHeader, idemKey)
 	wantHeaders.Set(contracts.IdempotencyReplayedHeader, "?1")
 	if stored.CanonicalHeader != "" {
-		wantHeaders.Add("Vary", "Prefer")
+		return 0, nil, nil, errors.New("wire-answer migration left a canonical-write marker in storage")
+	}
+	if wantStatus >= 200 && wantStatus < 300 &&
+		(wantStatus == http.StatusNoContent || stored.Recipients != nil || bytes.HasPrefix(bytes.TrimSpace(wantBody), []byte("["))) {
 		if recoveryWantsEnvelope(preferMode) {
+			recipients := stored.Recipients
+			if recipients == nil {
+				recipients = json.RawMessage(`{"known":false,"items":[],"event_ids":[]}`)
+			}
+			value := json.RawMessage(wantBody)
+			if wantStatus == http.StatusNoContent {
+				wantStatus, value = http.StatusOK, json.RawMessage("null")
+			}
+			encoded, encodeErr := json.Marshal(struct {
+				Value      json.RawMessage `json:"value"`
+				Recipients json.RawMessage `json:"write_recipients"`
+			}{value, recipients})
+			if encodeErr != nil {
+				return 0, nil, nil, encodeErr
+			}
+			wantBody = append(encoded, '\n')
+			wantHeaders.Set("Content-Type", "application/json")
+			wantHeaders.Del("Content-Length")
 			wantHeaders.Set("Preference-Applied", wbRecipientPreference)
 		} else {
 			wantHeaders.Del("Preference-Applied")
-			if stored.CanonicalHeader == http.StatusText(http.StatusNoContent) {
-				wantHeaders.Del("Content-Type")
-				wantStatus = http.StatusNoContent
-				wantBody = nil
-			} else {
-				var env struct {
-					Value json.RawMessage `json:"value"`
-				}
-				if err := json.Unmarshal(stored.Response, &env); err != nil {
-					return 0, nil, nil, fmt.Errorf("unwrap canonical array envelope: %w", err)
-				}
-				wantBody = slices.Clone(env.Value)
-			}
 		}
+		recoveryMergeVary(wantHeaders, wantHeaders.Values("Vary"), []string{"Prefer"})
 	}
 	return wantStatus, wantBody, wantHeaders, nil
 }
@@ -552,15 +1303,14 @@ func recoveryCheckStoredReplay(
 	if err != nil {
 		return identifierComparisonResult{}, err
 	}
-	// Preserve outer-middleware headers (e.g. Link, X-Content-Type-Options, Vary on non-canonical
-	// responses) from the writer's own first delivery without overwriting negotiated headers.
+	// W kept no outer-middleware headers, so its first delivery binds the ones absent from its row.
 	for k, vals := range firstAns.header {
 		canon := http.CanonicalHeaderKey(k)
 		switch canon {
 		case "Date", "Content-Length", "Idempotency-Key", "Idempotency-Replayed", "Preference-Applied", "Content-Type":
 			continue
 		case "Vary":
-			if stored.CanonicalHeader != "" {
+			if stored.CanonicalHeader != "" || stored.Recipients != nil || wantStatus == http.StatusNoContent || bytes.HasPrefix(bytes.TrimSpace(stored.Response), []byte("[")) {
 				continue
 			}
 		}
@@ -568,18 +1318,20 @@ func recoveryCheckStoredReplay(
 			wantHeaders[canon] = slices.Clone(vals)
 		}
 	}
-	if _, hasDate := got.header["Date"]; hasDate {
-		wantHeaders.Set("Date", got.header.Get("Date"))
+	if stored.CanonicalHeader == "" && (len(stored.PublicHeaders.Values("Vary")) > 0 || stored.Recipients != nil || *stored.Status == http.StatusNoContent || bytes.HasPrefix(bytes.TrimSpace(stored.Response), []byte("["))) {
+		if strings.Contains(stored.Path, "/status-change") {
+			wantHeaders["Vary"] = []string{"Accept-Encoding", "Dispatch-Trees"}
+		} else {
+			recoveryMergeVary(wantHeaders, firstAns.header.Values("Vary"), wantHeaders.Values("Vary"))
+		}
 	}
-	if _, hasCL := got.header["Content-Length"]; hasCL && wantStatus != http.StatusNoContent {
-		wantHeaders.Set("Content-Length", strconv.Itoa(len(wantBody)))
-	}
+	wantTE := recoveryReferenceFraming(wantStatus, wantBody, wantHeaders, gotWin)
 
 	left := identifierObservedAnswer{
 		Method:           stored.Method,
 		Status:           wantStatus,
 		Header:           wantHeaders,
-		TransferEncoding: gotTE,
+		TransferEncoding: wantTE,
 		Body:             wantBody,
 		Window:           gotWin,
 	}
@@ -622,6 +1374,26 @@ func recoveryCheckVersionsExit(rc int, output string) error {
 func recoveryVerifyNegativeControls(t *testing.T, sampleStored recoveryStoredKey, sampleFirst httpAnswer, sampleKey, samplePrefer string, sampleAns httpAnswer, sampleTE []string, sampleWin identifierTimeWindow) {
 	t.Helper()
 	t.Run("negative-controls/comparator-and-versions", func(t *testing.T) {
+		for _, field := range []string{"Date", "Content-Length"} {
+			if _, present := sampleAns.header[field]; !present {
+				t.Fatalf("negative-control sample lacks required %s", field)
+			}
+			bad := sampleAns
+			bad.header = sampleAns.header.Clone()
+			bad.header.Del(field)
+			if res, err := recoveryCheckStoredReplay("neg-missing-"+field, sampleStored, sampleFirst, sampleKey, samplePrefer, bad, sampleTE, sampleWin); err != nil || res.Equal {
+				t.Fatalf("missing %s accepted", field)
+			}
+		}
+		badDate := sampleAns
+		badDate.header = sampleAns.header.Clone()
+		badDate.header.Set("Date", sampleWin.Start.Add(-time.Hour).Format(http.TimeFormat))
+		if res, err := recoveryCheckStoredReplay("neg-wrong-date", sampleStored, sampleFirst, sampleKey, samplePrefer, badDate, sampleTE, sampleWin); err != nil || res.Equal {
+			t.Fatal("wrong Date accepted")
+		}
+		if res, err := recoveryCheckStoredReplay("neg-wrong-te", sampleStored, sampleFirst, sampleKey, samplePrefer, sampleAns, []string{"chunked"}, sampleWin); err != nil || res.Equal {
+			t.Fatal("wrong transfer encoding accepted")
+		}
 		corruptBody := slices.Clone(sampleAns.body)
 		if len(corruptBody) > 1 {
 			corruptBody = corruptBody[:len(corruptBody)-1]
@@ -823,10 +1595,8 @@ func recoverySeedAbandonedStatusChange(
 ) recoverySeededKey {
 	t.Helper()
 	ctx := context.Background()
-	var initChildStatus string
-	if err := pool.QueryRow(ctx, `SELECT status FROM issues WHERE key = $1`, childKey).Scan(&initChildStatus); err != nil {
-		t.Fatalf("%s read initial child status %s: %v", writerRole, childKey, err)
-	}
+	start := recoveryReadStatusStart(t, pool, parentKey, childKey)
+	initChildStatus := start.ChildStatus
 	path := "/api/v1/issues/" + parentKey + "/status-change"
 	body := recoveryJSON(t, map[string]any{
 		"status":           "in_progress",
@@ -924,7 +1694,7 @@ func recoverySeedAbandonedStatusChange(
 		RowDigestBefore:    famKeyedKeyRowDigest(t, pool, login, idemKey, true),
 		ParentKey:          parentKey,
 		ChildKey:           childKey,
-		ChildInitialStatus: initChildStatus,
+		StatusStart:        start,
 	}
 }
 
@@ -959,6 +1729,7 @@ func recoveryReadLogLines(t *testing.T, path string, offset int) ([]string, int)
 
 func recoveryReadIdentitySnapshot(t *testing.T, pool *pgxpool.Pool, loneCRIssueKey, loneCRArtifactID string) map[string]string {
 	t.Helper()
+	recoveryRetainCurrentState(t, pool, "historical-identity")
 	ctx := context.Background()
 	out := map[string]string{}
 	var labels []string
@@ -1078,17 +1849,23 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		t.Fatalf("open pgxpool on isolated recovery database: %v", err)
 	}
 	t.Cleanup(pool.Close)
+	if err := os.MkdirAll(in.EvidenceDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	recoveryEvidenceDirectories.Store(pool, in.EvidenceDir)
+	t.Cleanup(func() { recoveryEvidenceDirectories.Delete(pool) })
 	// W, H and the image each skip a duty pass whose lease another session holds, so holding the
 	// leases keeps their background passes out of every before/after effect snapshot.
 	dbStack := &identifierRoleStack{Role: in.targetLabel(), DatabaseURL: dbURL, Pool: pool, Rig: &identifierSharedRig{}, natsDisabled: true}
 	dbStack.holdIdleDuties(t)
 
+	recording := &recoveryRecordingTransport{base: &http.Transport{DisableCompression: true}, role: "W", phase: "seed", banner: in.Banner}
 	client := &http.Client{
-		Transport:     &http.Transport{DisableCompression: true},
+		Transport:     recording,
 		Timeout:       30 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	t.Cleanup(func() { client.Transport.(*http.Transport).CloseIdleConnections() })
+	t.Cleanup(recording.base.CloseIdleConnections)
 
 	report := recoveryEvidenceReport{
 		Role:                in.Role,
@@ -1101,37 +1878,34 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		HeadCommit:          in.HeadSHA,
 		StorageDigests:      map[string]string{},
 	}
-	var rawCaptures []recoveryRawCapture
 	recordExchange := func(rec recoveryRequestRecord, reqHeaders http.Header, reqBody string, ans httpAnswer, win identifierTimeWindow) {
 		rec.TargetRole = in.targetLabel()
 		rec.RehearsalNotice = in.Banner
 		report.Records = append(report.Records, rec)
-		rawCaptures = append(rawCaptures, recoveryRawCapture{
-			Label:           rec.Label,
-			Phase:           rec.Phase,
-			TargetRole:      in.targetLabel(),
-			RehearsalNotice: in.Banner,
-			Method:          rec.Method,
-			Path:            rec.Path,
-			RequestHeaders:  famKeyedCloneHeaders(reqHeaders),
-			RequestBodyB64:  base64.StdEncoding.EncodeToString([]byte(reqBody)),
-			ResponseStatus:  ans.status,
-			ResponseHeaders: famKeyedCloneHeaders(ans.header),
-			ResponseBodyB64: base64.StdEncoding.EncodeToString(ans.body),
-			ResponseBodySHA: recoverySHA256Bytes(ans.body),
-			ResponseBodyLen: len(ans.body),
-			ResponseTrailLF: bytes.HasSuffix(ans.body, []byte{'\n'}),
-			WindowStart:     win.Start,
-			WindowEnd:       win.End,
-		})
+		recording.mu.Lock()
+		defer recording.mu.Unlock()
+		for i := len(recording.raw) - 1; i >= 0; i-- {
+			if recording.raw[i].RequestHeaders.Get("User-Agent") == reqHeaders.Get("User-Agent") {
+				recording.raw[i].Label, recording.raw[i].Phase = rec.Label, rec.Phase
+				recording.raw[i].WindowStart, recording.raw[i].WindowEnd = win.Start, win.End
+				if recording.raw[i].RequestBodyB64 != base64.StdEncoding.EncodeToString([]byte(reqBody)) || recording.raw[i].ResponseBodySHA != recoverySHA256Bytes(ans.body) || recording.raw[i].ResponseStatus != ans.status {
+					t.Errorf("raw evidence differs from asserted exchange %s", rec.Label)
+				}
+				return
+			}
+		}
+		t.Errorf("raw exchange missing for %s", rec.Label)
 	}
 	t.Cleanup(func() {
-		_ = os.MkdirAll(in.EvidenceDir, 0o755)
-		if encoded, mErr := json.MarshalIndent(report, "", "  "); mErr == nil {
-			_ = os.WriteFile(filepath.Join(in.EvidenceDir, "recovery-exercise-report.json"), append(encoded, '\n'), 0o644)
-		}
-		if encoded, mErr := json.MarshalIndent(rawCaptures, "", "  "); mErr == nil {
-			_ = os.WriteFile(filepath.Join(in.EvidenceDir, "recovery-raw-exchanges.json"), append(encoded, '\n'), 0o644)
+		for name, value := range map[string]any{"recovery-exercise-report.json": report, "recovery-raw-exchanges.json": recording.raw} {
+			encoded, err := json.MarshalIndent(value, "", "  ")
+			if err != nil {
+				t.Errorf("encode %s: %v", name, err)
+				continue
+			}
+			if err := os.WriteFile(filepath.Join(in.EvidenceDir, name), append(encoded, '\n'), 0o600); err != nil {
+				t.Errorf("retain %s: %v", name, err)
+			}
 		}
 		recoveryDumpRequestKeysEvidence(t, pool, filepath.Join(in.EvidenceDir, "recovery-request-keys.json"), in)
 	})
@@ -1352,6 +2126,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 	}
 
 	if !t.Run("phase-2-migrate-and-seed-h", func(t *testing.T) {
+		recording.target("H", "seed-and-reference")
 		hProc := recoveryStartLocalDispatch(t, dbURL, in.HeadBin, in, false)
 		defer recoveryStopLocalDispatch(t, hProc, "H")
 		hHealth := verifyDispatchProcessHealth(t, "H", hProc, in.HeadSHA)
@@ -1403,6 +2178,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 			recoveryFollowAsk(t, client, hProc.url(""), in, hAskID, sess, "rec-h-follow-"+pref)
 			path := "/api/v2/asks/" + hAskID + "/followers/" + sess
 			key := "rec-h-204-" + pref
+			eventsBefore := recoveryEventHead(t, pool)
 			ans, _, _ := recoverySend(t, client, hProc.url(""), http.MethodDelete, path, "",
 				recoveryHeaders(in, false, key, pref, "rec-h-204-"+pref))
 			wantFirst := http.StatusNoContent
@@ -1414,8 +2190,17 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 			}
 			login := famKeyedKeyLogin(t, pool, key)
 			stored := recoveryReadStoredKey(t, pool, login, key)
-			if stored.CanonicalHeader != http.StatusText(http.StatusNoContent) {
-				t.Fatalf("H 204 (%s) stored canonical header=%q, want %q", pref, stored.CanonicalHeader, http.StatusText(http.StatusNoContent))
+			if stored.CanonicalHeader != "" || stored.Status == nil || *stored.Status != http.StatusNoContent || len(stored.Response) != 0 || stored.Recipients == nil {
+				t.Fatalf("H 204 (%s) is not a bare stored 204 with private recipient metadata", pref)
+			}
+			wantRecipients := recoveryExpectedRecipients(t, pool, eventsBefore, sess)
+			recoveryAssertInitial204(t, ans, key, pref, wantRecipients)
+			metadata, err := decodeStrictJSON(stored.Recipients)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := validateWriteRecipients(metadata, wantRecipients, nil); err != nil {
+				t.Error(err)
 			}
 			hSeeds = append(hSeeds, recoverySeededKey{
 				ID:              "h-204-" + pref,
@@ -1436,6 +2221,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		hArrPath := "/api/v1/projects/" + idRefRecoveryProject + "/architecture-sources/sync"
 		for _, pref := range []string{idRefRecoveryPreferNone, idRefRecoveryPreferRecip} {
 			key := "rec-h-array-" + pref
+			eventsBefore := recoveryEventHead(t, pool)
 			ans, _, _ := recoverySend(t, client, hProc.url(""), http.MethodPost, hArrPath, "",
 				recoveryHeaders(in, false, key, pref, "rec-h-array-"+pref))
 			if ans.status != http.StatusOK {
@@ -1443,8 +2229,17 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 			}
 			login := famKeyedKeyLogin(t, pool, key)
 			stored := recoveryReadStoredKey(t, pool, login, key)
-			if stored.CanonicalHeader != http.StatusText(http.StatusOK) {
-				t.Fatalf("H array (%s) stored canonical header=%q, want %q", pref, stored.CanonicalHeader, http.StatusText(http.StatusOK))
+			if stored.CanonicalHeader != "" || stored.Status == nil || *stored.Status != http.StatusOK || !bytes.HasPrefix(bytes.TrimSpace(stored.Response), []byte("[")) || !bytes.HasSuffix(stored.Response, []byte{'\n'}) || stored.Recipients == nil {
+				t.Fatalf("H array (%s) is not a bare stored array with private recipient metadata", pref)
+			}
+			wantRecipients := recoveryExpectedRecipients(t, pool, eventsBefore, "")
+			recoveryAssertInitialArray(t, pool, ans, key, pref, wantRecipients)
+			metadata, err := decodeStrictJSON(stored.Recipients)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := validateWriteRecipients(metadata, wantRecipients, nil); err != nil {
+				t.Error(err)
 			}
 			hSeeds = append(hSeeds, recoverySeededKey{
 				ID:              "h-array-" + pref,
@@ -1548,6 +2343,8 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		hFinPath := "/api/v1/issues/" + hFinParent + "/status-change"
 		hFinBody := recoveryJSON(t, map[string]any{"status": "in_progress", "include_children": true, "actor": map[string]string{"kind": "session", "id": idRefRecoverySession}})
 		hFinKey := "rec-h-status-change-finished"
+		hFinStart := recoveryReadStatusStart(t, pool, hFinParent, hFinChild)
+		beforeFinished := recoveryCaptureEffects(t, dbStack, "before H finished status change")
 		hFinAns, _, _ := recoverySend(t, client, hProc.url(""), http.MethodPost, hFinPath, hFinBody,
 			recoveryHeaders(in, true, hFinKey, idRefRecoveryPreferNone, "rec-h-fsc"))
 		if hFinAns.status != http.StatusOK {
@@ -1555,6 +2352,11 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		}
 		hFinLogin := famKeyedKeyLogin(t, pool, hFinKey)
 		famKeyedRequireRecoveryNotNull(t, pool, "h-status-change-finished", hFinLogin, hFinKey)
+		afterFinished := recoveryCaptureEffects(t, dbStack, "after H finished status change")
+		if err := recoveryCheckStatusEffects(beforeFinished.Counts, afterFinished.Counts, false); err != nil {
+			t.Error(err)
+		}
+		recoveryAssertStatusOutcome(t, pool, recoverySeededKey{ParentKey: hFinParent, ChildKey: hFinChild, Key: hFinKey, Login: hFinLogin, StatusStart: hFinStart}, hFinAns, hFinStart.EventID)
 		hSeeds = append(hSeeds, recoverySeededKey{
 			ID:              "h-status-change-finished",
 			WriterRole:      "H",
@@ -1572,6 +2374,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 			RowDigestBefore: famKeyedKeyRowDigest(t, pool, hFinLogin, hFinKey, true),
 			ParentKey:       hFinParent,
 			ChildKey:        hFinChild,
+			StatusStart:     hFinStart,
 		})
 
 		// Capture H's own replay of the clean recovery and re-read keys so R's replay is checked
@@ -1581,12 +2384,16 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 				if !list[i].UseHReference {
 					continue
 				}
-				refAns, _, _ := recoverySend(t, client, hProc.url(""), list[i].Method, list[i].Path, list[i].Body,
+				beforeRef := recoveryCaptureEffects(t, dbStack, "before H reference "+list[i].ID)
+				refAns, refTE, refWindow := recoverySend(t, client, hProc.url(""), list[i].Method, list[i].Path, list[i].Body,
 					recoveryHeaders(in, list[i].UseAgentToken, list[i].Key, idRefRecoveryPreferNone, "rec-h-ref-"+list[i].ID))
 				if list[i].Stored.Status == nil || refAns.status != *list[i].Stored.Status {
 					t.Fatalf("H reference replay %s: status=%d want %v body=%s", list[i].ID, refAns.status, list[i].Stored.Status, string(refAns.body))
 				}
 				list[i].HReference = &refAns
+				list[i].HReferenceTE, list[i].HReferenceWindow = refTE, refWindow
+				afterRef := recoveryCaptureEffects(t, dbStack, "after H reference "+list[i].ID)
+				recoveryAssertNoEffect(t, "H reference "+list[i].ID, beforeRef, afterRef)
 			}
 		}
 		captureHRef(wSeeds)
@@ -1603,6 +2410,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		return
 	}
 
+	recording.target(in.targetLabel(), "recovery")
 	versionsRC, versionsOut, health, starts := recoveryStartSidecarAndCheckVersions(t, dbURL, in, client)
 	report.VersionsExitCode = versionsRC
 	report.VersionsOutputSHA256 = recoverySHA256Bytes([]byte(versionsOut))
@@ -1675,26 +2483,15 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		for _, pref := range []string{idRefRecoveryPreferNone, idRefRecoveryPreferRecip} {
 			sess := "rec-r-unkeyed-204-" + pref
 			bCnt := recoveryCountTables(t, pool)
+			eventsBefore := recoveryEventHead(t, pool)
 			reqHdr := recoveryHeaders(in, false, "", pref, "rec-r-unkeyed-204-"+pref)
 			uAns, _, uWin := recoverySend(t, client, in.URL, http.MethodPut, "/api/v1/asks/"+rAskID+"/followers/"+sess, "", reqHdr)
 			aCnt := recoveryCountTables(t, pool)
-			if aCnt["ask_followers"] != bCnt["ask_followers"]+1 || aCnt["request_keys"] != bCnt["request_keys"] {
-				t.Errorf("unkeyed 204 (%s) counts unexpected: before=%v after=%v", pref, bCnt, aCnt)
+			if aCnt["ask_followers"] != bCnt["ask_followers"]+1 || aCnt["request_keys"] != bCnt["request_keys"] || aCnt["events"] != bCnt["events"]+1 {
+				t.Errorf("unkeyed 204 (%s) effects unexpected: before=%v after=%v", pref, bCnt, aCnt)
 			}
-			if recoveryWantsEnvelope(pref) {
-				if uAns.status != http.StatusOK || uAns.header.Get("Preference-Applied") != wbRecipientPreference || !bytes.HasSuffix(uAns.body, []byte{'\n'}) {
-					t.Errorf("unkeyed 204 (%s) envelope mismatch: status=%d pref=%q trailingLF=%t", pref, uAns.status, uAns.header.Get("Preference-Applied"), bytes.HasSuffix(uAns.body, []byte{'\n'}))
-				}
-				decoded, err := decodeStrictJSON(uAns.body)
-				env, ok := decoded.(map[string]any)
-				if err != nil || !ok || env["value"] != nil {
-					t.Errorf("unkeyed 204 (%s) expected {value:null,write_recipients:...}: err=%v", pref, err)
-				} else if err := validateWriteRecipientsSchema(env["write_recipients"]); err != nil {
-					t.Errorf("unkeyed 204 (%s) invalid write_recipients: %v", pref, err)
-				}
-			} else if uAns.status != http.StatusNoContent || len(uAns.body) != 0 || uAns.header.Get("Content-Type") != "" || uAns.header.Get("Preference-Applied") != "" {
-				t.Errorf("unkeyed 204 (%s) bare mismatch: status=%d len=%d ct=%q", pref, uAns.status, len(uAns.body), uAns.header.Get("Content-Type"))
-			}
+			wantRecipients := recoveryExpectedRecipients(t, pool, eventsBefore, sess)
+			recoveryAssertInitial204(t, uAns, "", pref, wantRecipients)
 			recordExchange(recoveryRequestRecord{
 				Label: "r-unkeyed-204/" + pref, Phase: "fresh-unkeyed", Method: http.MethodPut, Path: "/api/v1/asks/" + rAskID + "/followers/" + sess,
 				PreferMode: pref, Status: uAns.status, BodyLen: len(uAns.body),
@@ -1711,11 +2508,17 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 			path := "/api/v2/asks/" + rAskID + "/followers/" + sess
 			key := "rec-r-fresh-204-" + firstPref
 			bCnt := recoveryCountTables(t, pool)
+			eventsBefore := recoveryEventHead(t, pool)
 			fHdr := recoveryHeaders(in, false, key, firstPref, "rec-r-fresh-204-"+firstPref)
 			fAns, _, fWin := recoverySend(t, client, in.URL, http.MethodDelete, path, "", fHdr)
 			aCnt := recoveryCountTables(t, pool)
 			if aCnt["ask_followers"] != bCnt["ask_followers"]-1 || aCnt["request_keys"] != bCnt["request_keys"]+1 {
 				t.Fatalf("fresh 204 (%s) write counts unexpected: before=%v after=%v", firstPref, bCnt, aCnt)
+			}
+			wantRecipients := recoveryExpectedRecipients(t, pool, eventsBefore, sess)
+			recoveryAssertInitial204(t, fAns, key, firstPref, wantRecipients)
+			if aCnt["events"] != bCnt["events"]+1 {
+				t.Error("fresh 204 did not append exactly one follower event")
 			}
 			recordExchange(recoveryRequestRecord{
 				Label: "r-fresh-204/" + firstPref + "/write", Phase: "fresh-write", Method: http.MethodDelete, Path: path,
@@ -1727,6 +2530,13 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 
 			login := famKeyedKeyLogin(t, pool, key)
 			stored := recoveryReadStoredKey(t, pool, login, key)
+			metadata, err := decodeStrictJSON(stored.Recipients)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := validateWriteRecipients(metadata, wantRecipients, nil); err != nil {
+				t.Error(err)
+			}
 			for _, retryPref := range []string{idRefRecoveryPreferNone, idRefRecoveryPreferMin, idRefRecoveryPreferRecip} {
 				label := "r-fresh-204/" + firstPref + "/retry-" + retryPref
 				rb := recoveryCaptureEffects(t, dbStack, "before "+label)
@@ -1737,6 +2547,9 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 				comp, err := recoveryCheckStoredReplay("r-fresh-204/"+firstPref+"/retry-"+retryPref, stored, fAns, key, retryPref, rAns, rTE, rWin)
 				if err != nil || !comp.Equal {
 					t.Errorf("r-fresh-204/%s/retry-%s mismatch: err=%v diffs=%v", firstPref, retryPref, err, comp.Differences)
+				}
+				if firstPref == idRefRecoveryPreferNone && retryPref == idRefRecoveryPreferRecip {
+					negSample.ready, negSample.stored, negSample.first, negSample.key, negSample.prefer, negSample.ans, negSample.te, negSample.win = true, stored, fAns, key, retryPref, rAns, rTE, rWin
 				}
 				recordExchange(recoveryRequestRecord{
 					Label: "r-fresh-204/" + firstPref + "/retry-" + retryPref, Phase: "fresh-replay", Method: http.MethodDelete, Path: path,
@@ -1755,12 +2568,15 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		for _, firstPref := range []string{idRefRecoveryPreferNone, idRefRecoveryPreferRecip} {
 			key := "rec-r-fresh-array-" + firstPref
 			bCnt := recoveryCountTables(t, pool)
+			eventsBefore := recoveryEventHead(t, pool)
 			fHdr := recoveryHeaders(in, false, key, firstPref, "rec-r-fresh-arr-"+firstPref)
 			fAns, _, fWin := recoverySend(t, client, in.URL, http.MethodPost, arrPath, "", fHdr)
 			aCnt := recoveryCountTables(t, pool)
 			if fAns.status != http.StatusOK || aCnt["request_keys"] != bCnt["request_keys"]+1 {
 				t.Fatalf("fresh array (%s) unexpected: status=%d before=%v after=%v", firstPref, fAns.status, bCnt, aCnt)
 			}
+			wantRecipients := recoveryExpectedRecipients(t, pool, eventsBefore, "")
+			recoveryAssertInitialArray(t, pool, fAns, key, firstPref, wantRecipients)
 			recordExchange(recoveryRequestRecord{
 				Label: "r-fresh-array/" + firstPref + "/write", Phase: "fresh-write", Method: http.MethodPost, Path: arrPath,
 				IdempotencyKey: key, PreferMode: firstPref, Status: fAns.status, BodyLen: len(fAns.body),
@@ -1771,6 +2587,13 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 
 			login := famKeyedKeyLogin(t, pool, key)
 			stored := recoveryReadStoredKey(t, pool, login, key)
+			metadata, err := decodeStrictJSON(stored.Recipients)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := validateWriteRecipients(metadata, wantRecipients, nil); err != nil {
+				t.Error(err)
+			}
 			for _, retryPref := range []string{idRefRecoveryPreferNone, idRefRecoveryPreferMin, idRefRecoveryPreferRecip} {
 				label := "r-fresh-array/" + firstPref + "/retry-" + retryPref
 				rb := recoveryCaptureEffects(t, dbStack, "before "+label)
@@ -1853,10 +2676,24 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 			seed := seed
 			t.Run(seed.ID, func(t *testing.T) {
 				if seed.ExpectStatusChange {
-					bCnt := recoveryCaptureEffects(t, dbStack, "before "+seed.ID+"/resume").Counts
+					resumeBefore := recoveryCaptureEffects(t, dbStack, "before "+seed.ID+"/resume")
+					bCnt := resumeBefore.Counts
+					resumeAfter := recoveryEventHead(t, pool)
 					resHdr := recoveryHeaders(in, seed.UseAgentToken, seed.Key, idRefRecoveryPreferNone, "rec-r-resume-"+seed.ID)
 					resAns, _, resWin := recoverySend(t, client, in.URL, seed.Method, seed.Path, seed.Body, resHdr)
-					aCnt := recoveryCaptureEffects(t, dbStack, "after "+seed.ID+"/resume").Counts
+					resumeAfterState := recoveryCaptureEffects(t, dbStack, "after "+seed.ID+"/resume")
+					aCnt := resumeAfterState.Counts
+					for rowKey, old := range resumeBefore.Snap.Rows["request_key_steps"].Rows {
+						got, exists := resumeAfterState.Snap.Rows["request_key_steps"].Rows[rowKey]
+						wantJSON, _ := json.Marshal(old)
+						gotJSON, _ := json.Marshal(got)
+						if !exists || !bytes.Equal(wantJSON, gotJSON) {
+							t.Error("resume rewrote an existing step row")
+						}
+					}
+					if err := recoveryCheckStatusEffects(bCnt, aCnt, true); err != nil {
+						t.Error(err)
+					}
 					if resAns.status != http.StatusOK {
 						t.Fatalf("%s resume on %s: status=%d body=%s", seed.ID, in.targetLabel(), resAns.status, string(resAns.body))
 					}
@@ -1885,20 +2722,10 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 					if parentSt != "in_progress" || childSt != "in_progress" {
 						t.Errorf("%s statuses after resume: parent=%q child=%q, want both in_progress", seed.ID, parentSt, childSt)
 					}
-					var decoded struct {
-						Issue struct {
-							Key string `json:"key"`
-						} `json:"issue"`
-						Changed []struct {
-							Key    string `json:"key"`
-							Status string `json:"status"`
-						} `json:"changed"`
-					}
-					if err := json.Unmarshal(resAns.body, &decoded); err != nil {
-						t.Fatalf("%s decode resumed answer: %v", seed.ID, err)
-					}
-					if decoded.Issue.Key != seed.ParentKey || len(decoded.Changed) != 2 {
-						t.Errorf("%s resumed answer issue=%q changed=%d, want %s and 2 steps", seed.ID, decoded.Issue.Key, len(decoded.Changed), seed.ParentKey)
+					recoveryAssertStatusOutcome(t, pool, seed, resAns, resumeAfter)
+					afterStored := recoveryReadStoredKey(t, pool, seed.Login, seed.Key)
+					if afterStored.Attempt != seed.Stored.Attempt+1 || afterStored.Digest != seed.Stored.Digest || afterStored.Method != seed.Method || afterStored.Path != seed.Path {
+						t.Error("resume changed key identity or did not take exactly one new attempt")
 					}
 					recordExchange(recoveryRequestRecord{
 						Label: seed.ID + "/resume", Phase: "resumed-status-change", Method: seed.Method, Path: seed.Path,
@@ -1959,11 +2786,9 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 							t.Fatalf("%s (%s): missing H reference replay", seed.ID, pref)
 						}
 						refHeaders := famKeyedCloneHeaders(seed.HReference.header)
-						if _, hasDate := ans.header["Date"]; hasDate {
-							refHeaders.Set("Date", ans.header.Get("Date"))
-						}
+						refTE := seed.HReferenceTE
 						comp := compareIdentifierAnswers(
-							identifierObservedAnswer{Method: seed.Method, Status: seed.HReference.status, Header: refHeaders, TransferEncoding: te, Body: seed.HReference.body, Window: win},
+							identifierObservedAnswer{Method: seed.Method, Status: seed.HReference.status, Header: refHeaders, TransferEncoding: refTE, Body: seed.HReference.body, Window: seed.HReferenceWindow},
 							identifierObservedAnswer{Method: seed.Method, Status: ans.status, Header: ans.header, TransferEncoding: te, Body: ans.body, Window: win},
 							identifierComparisonConfig{Mode: compareBToH},
 						)
@@ -2059,4 +2884,30 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		}
 		report.HistoricalIdentityExact = exact
 	})
+	recording.mu.Lock()
+	defer recording.mu.Unlock()
+	required := []string{"rec-r-read-legacy-issue", "rec-r-read-legacy-artifact"}
+	for _, seed := range allSeeds {
+		if seed.ExpectStatusChange {
+			continue
+		}
+		found := false
+		for _, raw := range recording.raw {
+			if raw.TargetRole == seed.WriterRole && raw.RequestHeaders.Get(contracts.IdempotencyKeyHeader) == seed.Key &&
+				raw.ResponseStatus == seed.FirstAnswer.status && raw.ResponseBodySHA == recoverySHA256Bytes(seed.FirstAnswer.body) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("original %s answer is not retained", seed.ID)
+		}
+		if seed.UseHReference {
+			required = append(required, "rec-h-ref-"+seed.ID)
+		}
+	}
+	if err := recoveryCheckCaptureBindings(report.Records, recording.raw, required); err != nil {
+		t.Error(err)
+	}
+	report.RawBindingsComplete = !t.Failed()
 }

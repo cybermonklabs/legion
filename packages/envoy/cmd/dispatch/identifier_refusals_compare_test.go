@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/url"
@@ -134,14 +135,15 @@ type identifierObservedAnswer struct {
 }
 
 type identifierEffectSnapshot struct {
-	Tables          map[string]string                  `json:"tables"`
-	Counts          map[string]int                     `json:"counts"`
-	Probes          map[string]int64                   `json:"probes"`
-	Rows            map[string]identifierSnapshotTable `json:"-"`
-	StreamName      string                             `json:"-"`
-	StreamSubjectAt func(uint64) (string, error)       `json:"-"`
-	GitHubCalls     []identifierSnapshotGitHubCall     `json:"-"`
-	Calls           map[string][]map[string]any        `json:"-"`
+	Tables          map[string]string                    `json:"tables"`
+	Counts          map[string]int                       `json:"counts"`
+	Probes          map[string]int64                     `json:"probes"`
+	Rows            map[string]identifierSnapshotTable   `json:"-"`
+	StreamName      string                               `json:"-"`
+	StreamSubjectAt func(uint64) (string, error)         `json:"-"`
+	GitHubCalls     []identifierSnapshotGitHubCall       `json:"-"`
+	Calls           map[string][]map[string]any          `json:"-"`
+	StreamMessageAt func(uint64) (map[string]any, error) `json:"-"`
 }
 
 type identifierSnapshotTable struct {
@@ -364,6 +366,7 @@ type identifierComparisonResult struct {
 	facts           []identifierDifferenceFact
 	uncomparedAreas []string
 	unexaminedAreas []identifierEffectCaptureFailure
+	privateEffects  [2]*identifierRequestEffectDelta
 }
 
 func compareIdentifierAnswers(left, right identifierObservedAnswer, cfg identifierComparisonConfig) identifierComparisonResult {
@@ -421,7 +424,10 @@ func compareIdentifierAnswersUnrecorded(left, right identifierObservedAnswer, cf
 // observes an empty set, so it can be compared without claiming unobserved effects are absent.
 func identifierAnswerUncomparedAreas(left, right identifierObservedAnswer) []string {
 	if identifierRequestEffectsObserved(left.RequestEffects) && identifierRequestEffectsObserved(right.RequestEffects) {
-		return []string{"logs"}
+		areas := append([]string{"logs"}, identifierUnexaminedEffectDimensions(left.RequestEffects)...)
+		areas = append(areas, identifierUnexaminedEffectDimensions(right.RequestEffects)...)
+		slices.Sort(areas)
+		return slices.Compact(areas)
 	}
 	areas := []string{"logs", "probes", "tables"}
 	if left.Storage == nil || right.Storage == nil {
@@ -1331,6 +1337,24 @@ func compareJSONValues(path string, left, right any, lObs, rObs identifierObserv
 		return
 	}
 
+	if raw, isBytes := identifierEffectBytes(left); isBytes {
+		other, otherIsBytes := identifierEffectBytes(right)
+		equal := otherIsBytes && bytes.Equal(raw, other)
+		if _, jsonBytes := left.(identifierRawJSONBytes); !equal && jsonBytes && otherIsBytes {
+			equal = compareIdentifierRawJSON(path, raw, other, lObs, rObs, cfg, res)
+		}
+		if !equal {
+			rightFact := identifierFactOf(right)
+			if otherIsBytes {
+				rightFact = identifierFactOf(other)
+			}
+			res.differ(path+" raw bytes differ outside verified value substitutions", identifierDifferenceFact{
+				Kind: "raw-bytes", Location: path, Detail: "raw bytes differ outside verified value substitutions",
+				Left: identifierFactOf(raw), Right: rightFact,
+			})
+		}
+		return
+	}
 	switch lv := left.(type) {
 	case map[string]any:
 		rv, ok := right.(map[string]any)
@@ -4440,7 +4464,8 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 				}},
 				Probes: map[string]int64{"listener_requests": 8},
 				Calls: map[string][]map[string]any{"listener": {
-					{"method": "GET", "path": "/before"}, {"method": "POST", "path": "/" + protected, "status": 201},
+					{"method": "GET", "path": "/before"}, {"method": "POST", "path": "/" + protected, "status": 201,
+						"payload": identifierEffectPayload([]byte(fmt.Sprintf("{\"text\":%q}\n", protected)))},
 				}},
 			}
 			wDelta, err := identifierRequestEffectsDelta(before, after)
@@ -4463,12 +4488,15 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 			wObs := answer(leftTime, `{"code":"OK"}`+"\n", nil)
 			bObs := answer(rightTime, `{"code":"OK"}`+"\n", nil)
 			wObs.RequestEffects, bObs.RequestEffects = wDelta, wDelta
-			if res := compareIdentifierAnswersUnrecorded(wObs, bObs, identifierComparisonConfig{Mode: compareWToB}); !res.Equal || !slices.Equal(res.uncomparedAreas, []string{"logs"}) {
-				t.Fatal("identical observed effect deltas must compare without claiming logs were observed")
+			if res := compareIdentifierAnswersUnrecorded(wObs, bObs, identifierComparisonConfig{Mode: compareWToB}); !res.Equal ||
+				!slices.Contains(res.uncomparedAreas, "logs") || !slices.Contains(res.uncomparedAreas, "listener.query") ||
+				!slices.Contains(res.uncomparedAreas, "nats.data") {
+				t.Fatal("identical partial deltas must not claim uncollected logs, queries or notifications were observed")
 			}
 			after.Rows["issues"].Rows["one"]["title"] = json.RawMessage(strconv.Quote(swapped))
 			after.Probes["listener_requests"] = 9
-			after.Calls["listener"][1] = map[string]any{"method": "POST", "path": "/" + protected, "status": 500}
+			after.Calls["listener"][1] = map[string]any{"method": "POST", "path": "/" + protected, "status": 500,
+				"payload": identifierEffectPayload([]byte(fmt.Sprintf("{\"text\":%q}\n", swapped)))}
 			bDelta, err := identifierRequestEffectsDelta(before, after)
 			if err != nil {
 				t.Fatal(err)
@@ -4487,7 +4515,9 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 			}
 			bObs.RequestEffects = identifierFailedEffects("after-quiesce", fmt.Errorf("boundary %s", protected))
 			res := compareIdentifierAnswers(wObs, bObs, identifierComparisonConfig{Mode: compareWToB})
-			if !res.Equal || !slices.Contains(res.uncomparedAreas, "effects") || len(res.unexaminedAreas) != 1 || res.unexaminedAreas[0].Stage != "after-quiesce" {
+			if !res.Equal || !slices.Contains(res.uncomparedAreas, "effects") || !slices.ContainsFunc(res.unexaminedAreas, func(f identifierEffectCaptureFailure) bool {
+				return f.Side == "B" && f.Stage == "after-quiesce" && f.ErrorSHA256 == sha256HexString("boundary "+protected)
+			}) {
 				t.Fatal("capture failure must leave effect coverage explicitly unexamined, without inventing equality or a verdict failure")
 			}
 			fake.end()
@@ -4509,8 +4539,31 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 				t.Fatal("changed probe call must have a structured effect record")
 			}
 			cases := readLines(t, filepath.Join(dir, idRefInventoryCasesFile))
-			if len(cases) != 1 || len(cases[0]["unexamined_areas"].([]any)) != 1 {
+			if len(cases) != 1 || !slices.ContainsFunc(cases[0]["unexamined_areas"].([]any), func(v any) bool {
+				f := v.(map[string]any)
+				return f["side"] == "B" && f["stage"] == "after-quiesce"
+			}) {
 				t.Fatal("capture failure must survive in the case metadata")
+			}
+			privatePath := filepath.Join(dir, fmt.Sprintf("private-request-effects-%s-1.json", sha256HexString(fake.name)[:16]))
+			private, err := os.ReadFile(privatePath)
+			if err != nil || !bytes.Contains(private, []byte(tok.Left)) {
+				t.Fatal("complete compared effects must be retained in private evidence")
+			}
+			if info, err := os.Stat(privatePath); err != nil || info.Mode().Perm() != 0o600 {
+				t.Fatal("raw effect evidence must be private")
+			}
+			var retained struct {
+				W struct {
+					Calls map[string][]struct {
+						Payload struct{ Raw []byte }
+					}
+				}
+			}
+			if err := json.Unmarshal(private, &retained); err != nil ||
+				len(retained.W.Calls["listener"]) != 1 ||
+				string(retained.W.Calls["listener"][0].Payload.Raw) != fmt.Sprintf("{\"text\":%q}\n", protected) {
+				t.Fatal("private evidence must round-trip the exact outbound payload bytes")
 			}
 			for _, name := range []string{idRefInventoryDifferencesFile, idRefInventoryCasesFile, idRefInventorySummaryFile} {
 				data, err := os.ReadFile(filepath.Join(dir, name))
@@ -4532,7 +4585,11 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 					Tables: map[string][]r4TableRow{"issues": {{Key: "id=" + id, Columns: map[string]any{
 						"operation": "added", "after": map[string]any{"id": id, "created_at": created},
 					}}}},
-					Probes: map[string]int64{}, Calls: map[string][]map[string]any{},
+					Probes: map[string]int64{},
+					Calls: map[string][]map[string]any{"nats": {{
+						"subject": "notifications.dispatch.test", "headers": map[string]any{},
+						"data": identifierEffectPayload([]byte(fmt.Sprintf(`{"id":%q,"created_at":%q}`, id, created))),
+					}}},
 				}
 			}
 			wObs.RequestEffects, bObs.RequestEffects = delta(wID, wCreated), delta(bID, bCreated)
@@ -4551,6 +4608,178 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 			}
 			if res := compareIdentifierAnswersUnrecorded(wObs, bObs, config(false)); res.Equal {
 				t.Fatal("an effect comparison must not invent a generated-ID or timestamp binding")
+			}
+		})
+		t.Run("outbound-query-payload-and-notification-values-are-compared", func(t *testing.T) {
+			observe := func(calls map[string][]map[string]any) identifierObservedAnswer {
+				obs := answer(leftTime, `{"code":"OK"}`+"\n", nil)
+				obs.RequestEffects = &identifierRequestEffectDelta{
+					Tables: map[string][]r4TableRow{}, Probes: map[string]int64{}, Calls: calls,
+				}
+				return obs
+			}
+			calls := func() map[string][]map[string]any {
+				return map[string][]map[string]any{
+					"listener": {{
+						"method": "POST", "path": "/v1/messages", "status": 201,
+						"escaped_path": "/v1/messages", "raw_query": []byte("mode=aside"), "query": map[string]any{"mode": []any{"aside"}},
+						"headers": map[string]any{"Content-Type": []any{"application/json"}}, "host": "listener.example",
+						"payload": identifierEffectPayload([]byte(`{"text":"ordinary"}`)),
+					}},
+					"broker": {}, "broker-introspection": {}, "github": {}, "blob": {},
+					"nats": {{"subject": "notifications.dispatch.test", "headers": map[string]any{}, "data": identifierEffectPayload([]byte(`{"text":"ordinary"}`))}},
+				}
+			}
+			w := observe(calls())
+			if res := compareIdentifierAnswersUnrecorded(w, observe(calls()), identifierComparisonConfig{Mode: compareWToB}); !res.Equal {
+				t.Fatal("identical outbound values must compare equal")
+			}
+			for _, tc := range []struct {
+				name   string
+				change func(map[string][]map[string]any)
+			}{
+				{"query", func(c map[string][]map[string]any) {
+					c["listener"][0]["query"] = map[string]any{"mode": []any{"steer"}}
+				}},
+				{"query-spelling", func(c map[string][]map[string]any) {
+					c["listener"][0]["raw_query"] = []byte("mode=%61side")
+				}},
+				{"payload", func(c map[string][]map[string]any) {
+					c["listener"][0]["payload"] = identifierEffectPayload([]byte(`{"text":"changed"}`))
+				}},
+				{"payload-whitespace", func(c map[string][]map[string]any) {
+					c["listener"][0]["payload"] = identifierEffectPayload([]byte(`{ "text":"ordinary"}`))
+				}},
+				{"payload-escape", func(c map[string][]map[string]any) {
+					c["listener"][0]["payload"] = identifierEffectPayload([]byte(`{"text":"\u006frdinary"}`))
+				}},
+				{"notification-data", func(c map[string][]map[string]any) {
+					c["nats"][0]["data"] = identifierEffectPayload([]byte(`{"text":"changed"}`))
+				}},
+				{"notification-header", func(c map[string][]map[string]any) {
+					c["nats"][0]["headers"] = map[string]any{"Nats-Msg-Id": []any{"changed"}}
+				}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					b := calls()
+					tc.change(b)
+					if res := compareIdentifierAnswersUnrecorded(w, observe(b), identifierComparisonConfig{Mode: compareWToB}); res.Equal {
+						t.Fatal("unchanged counts, method, path and status cannot hide changed outbound values")
+					}
+				})
+			}
+			b := calls()
+			delete(b["listener"][0], "payload")
+			res := compareIdentifierAnswersUnrecorded(w, observe(b), identifierComparisonConfig{Mode: compareWToB})
+			if !slices.Contains(res.uncomparedAreas, "listener.payload") {
+				t.Fatal("a missing payload observation must remain explicitly unexamined")
+			}
+		})
+		t.Run("stored-answer-retains-and-compares-exact-json-spelling", func(t *testing.T) {
+			const wID, bID = "0195d1a0-3242-7000-8000-0000000000d1", "0195d1a0-3242-7000-8000-0000000000d2"
+			delta := func(body string) *identifierRequestEffectDelta {
+				snap := identifierEffectSnapshot{
+					Rows: map[string]identifierSnapshotTable{"request_keys": {
+						PrimaryKey: []string{"key"}, Rows: map[string]map[string]json.RawMessage{
+							"key": {"key": json.RawMessage(`"key"`), "response": json.RawMessage(strconv.Quote(`\x` + hex.EncodeToString([]byte(body))))},
+						},
+					}},
+					Probes: map[string]int64{}, Calls: map[string][]map[string]any{},
+				}
+				d, err := identifierRequestEffectsDelta(identifierEffectSnapshot{}, snap)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return d
+			}
+			wBody := `{"id":"` + wID + `","text":"ordinary"}` + "\n"
+			bBody := `{"id":"` + bID + `","text":"ordinary"}` + "\n"
+			w, b := answer(leftTime, wBody, nil), answer(rightTime, bBody, nil)
+			w.RequestEffects, b.RequestEffects = delta(wBody), delta(bBody)
+			response := w.RequestEffects.Tables["request_keys"][0].Columns["after"].(map[string]any)["response"].(map[string]any)
+			if raw, ok := response["raw"].(identifierRawJSONBytes); !ok || !bytes.Equal(raw, []byte(wBody)) || response["json"] == nil {
+				t.Fatal("stored bytea must retain its exact bytes beside the decoded answer")
+			}
+			binder := newIdentifierIDBinder()
+			if err := binder.BindPair(wID, bID, "request_keys.response -> issues.id"); err != nil {
+				t.Fatal(err)
+			}
+			cfg := identifierComparisonConfig{Mode: compareWToB, IDBinder: binder, IDPaths: map[string]string{"$.id": "issues.id"}}
+			if res := compareIdentifierAnswersUnrecorded(w, b, cfg); !res.Equal {
+				t.Fatal("an already verified ID pair may explain only its exact encoded value substitution")
+			}
+			for _, body := range []string{
+				`{ "id":"` + bID + `","text":"ordinary"}` + "\n",
+				`{"id":"` + bID + `","text":"\u006frdinary"}` + "\n",
+				`{"id":"\u0030` + bID[1:] + `","text":"ordinary"}` + "\n",
+				strings.TrimSuffix(bBody, "\n"),
+				bBody + " ",
+			} {
+				b.RequestEffects = delta(body)
+				res := compareIdentifierAnswersUnrecorded(w, b, cfg)
+				if res.Equal || !slices.ContainsFunc(res.facts, func(f identifierDifferenceFact) bool {
+					return f.Kind == "raw-bytes" && strings.HasSuffix(f.Location, ".response.raw")
+				}) {
+					t.Fatal("whitespace, escape spelling and trailing bytes need an unexplained raw-byte difference")
+				}
+			}
+			b.RequestEffects = delta(bBody)
+			if res := compareIdentifierAnswersUnrecorded(w, b, identifierComparisonConfig{Mode: compareWToB}); res.Equal {
+				t.Fatal("raw stored answers cannot invent a source binding")
+			}
+		})
+		t.Run("authenticated-outbound-capture-preserves-body-and-read-errors", func(t *testing.T) {
+			const body = `{"text":"ordinary"}`
+			req, err := http.NewRequest(http.MethodPost, "http://listener.example/v1/messages?mode=%61side&mode=steer", strings.NewReader(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer synthetic-token")
+			capture := captureIdentifierHTTPRequest(req)
+			value := identifierProbeCall(req.Method, req.URL.Path, 201, capture)
+			raw, err := io.ReadAll(req.Body)
+			if err != nil || string(raw) != body || string(capture.Body) != body ||
+				string(value["raw_query"].([]byte)) != "mode=%61side&mode=steer" ||
+				!jsonEqualExact(value["query"], map[string]any{"mode": []any{"aside", "steer"}}) ||
+				!jsonEqualExact(value["headers"], map[string]any{"Authorization": []any{"Bearer synthetic-token"}}) {
+				t.Fatal("capture must retain actual authenticated values without changing the forwarded body")
+			}
+			req.Body = io.NopCloser(io.MultiReader(strings.NewReader(body), identifierReadError{io.ErrUnexpectedEOF}))
+			failed := captureIdentifierHTTPRequest(req)
+			raw, err = io.ReadAll(req.Body)
+			if err != io.ErrUnexpectedEOF || string(raw) != body || failed.BodyError == "" {
+				t.Fatal("capture must preserve a body read failure for the real receiver")
+			}
+			d := &identifierRequestEffectDelta{Calls: map[string][]map[string]any{
+				"listener": {identifierProbeCall(req.Method, req.URL.Path, 0, failed)},
+			}}
+			if !slices.Contains(identifierUnexaminedEffectDimensions(d), "listener.payload") {
+				t.Fatal("a partial body is not a complete payload observation")
+			}
+		})
+		t.Run("notification-delta-retains-data-and-reader-failures", func(t *testing.T) {
+			before := identifierEffectSnapshot{Probes: map[string]int64{"nats_stream_head": 10}}
+			after := identifierEffectSnapshot{
+				Probes: map[string]int64{"nats_stream_head": 11},
+				StreamMessageAt: func(seq uint64) (map[string]any, error) {
+					if seq != 11 {
+						return nil, fmt.Errorf("read outside the request window")
+					}
+					return map[string]any{"subject": "notifications.dispatch.test", "headers": map[string]any{},
+						"data": identifierEffectPayload([]byte(`{"text":"ordinary"}`))}, nil
+				},
+			}
+			d, err := identifierRequestEffectsDelta(before, after)
+			if err != nil || len(d.Calls["nats"]) != 1 {
+				t.Fatal("the request delta must read only its newly stored notifications")
+			}
+			payload := d.Calls["nats"][0]["data"].(map[string]any)
+			if raw, ok := payload["raw"].(identifierRawJSONBytes); !ok || string(raw) != `{"text":"ordinary"}` {
+				t.Fatal("notification collection must retain full data bytes, not only its subject")
+			}
+			after.StreamMessageAt = func(uint64) (map[string]any, error) { return nil, io.ErrUnexpectedEOF }
+			if _, err := identifierRequestEffectsDelta(before, after); err == nil {
+				t.Fatal("a failed notification read cannot become an observed empty set")
 			}
 		})
 	})
@@ -6823,6 +7052,25 @@ func (inv *identifierDifferenceInventory) recordComparison(c *identifierInventor
 	defer inv.mu.Unlock()
 	c.comparisons++
 	inv.comparisons++
+	if res.privateEffects[0] != nil || res.privateEffects[1] != nil {
+		name := fmt.Sprintf("private-request-effects-%s-%d.json", sha256HexString(c.id)[:16], c.comparisons)
+		raw, err := json.Marshal(struct {
+			CaseID     string                        `json:"case_id"`
+			Comparison int                           `json:"comparison"`
+			Left       *identifierRequestEffectDelta `json:"W"`
+			Right      *identifierRequestEffectDelta `json:"B"`
+			Bindings   []identifierBindingRecord     `json:"bindings"`
+		}{c.id, c.comparisons, res.privateEffects[0], res.privateEffects[1], res.Bindings})
+		if err == nil {
+			err = os.WriteFile(filepath.Join(inv.dir, name), append(raw, '\n'), 0o600)
+		}
+		if err != nil {
+			res.uncomparedAreas = append(res.uncomparedAreas, "private-effects")
+			res.unexaminedAreas = append(res.unexaminedAreas, identifierEffectCaptureFailure{
+				Area: "private-effects", Stage: "write-private-evidence", ErrorSHA256: sha256HexString(err.Error()),
+			})
+		}
+	}
 	c.unexaminedAreas = append(c.unexaminedAreas, res.unexaminedAreas...)
 	for _, area := range res.uncomparedAreas {
 		inv.comparisonsByUncomparedArea[area]++
@@ -7519,16 +7767,13 @@ func identifierRequestEffectsDelta(before, after identifierEffectSnapshot) (*ide
 					if err != nil {
 						return nil, fmt.Errorf("decode effect column %s.%s: %w", table, col, err)
 					}
-					// request_keys.response is a bytea JSON answer; compare its members, not hex.
 					if table == "request_keys" && col == "response" {
 						if text, ok := value.(string); ok && strings.HasPrefix(text, `\x`) {
 							body, err := hex.DecodeString(text[2:])
 							if err != nil {
 								return nil, fmt.Errorf("decode request_keys.response bytea: %w", err)
 							}
-							if jsonBody, err := decodeStrictJSON(body); err == nil {
-								value = map[string]any{"json": jsonBody, "trailing_lf": bytes.HasSuffix(body, []byte{'\n'})}
-							}
+							value = identifierEffectPayload(body)
 						}
 					}
 					decoded[col] = value
@@ -7570,17 +7815,17 @@ func identifierRequestEffectsDelta(before, after identifierEffectSnapshot) (*ide
 		d.Calls[name] = slices.Clone(r[len(l):])
 	}
 	start, end := before.Probes["nats_stream_head"], after.Probes["nats_stream_head"]
-	if end > start {
-		if after.StreamSubjectAt == nil {
-			return nil, fmt.Errorf("NATS subject reader unavailable")
-		}
+	if after.StreamMessageAt != nil {
+		d.Calls["nats"] = []map[string]any{}
 		for seq := start + 1; seq <= end; seq++ {
-			subject, err := after.StreamSubjectAt(uint64(seq))
+			message, err := after.StreamMessageAt(uint64(seq))
 			if err != nil {
-				return nil, fmt.Errorf("read NATS effect subject: %w", err)
+				return nil, fmt.Errorf("read NATS effect message: %w", err)
 			}
-			d.Calls["nats"] = append(d.Calls["nats"], map[string]any{"subject": subject})
+			d.Calls["nats"] = append(d.Calls["nats"], message)
 		}
+	} else if end > start {
+		return nil, fmt.Errorf("NATS message reader unavailable")
 	}
 	return d, nil
 }
@@ -7628,6 +7873,7 @@ func identifierEffectBindings(path string, left, right any, cfg identifierCompar
 }
 
 func compareIdentifierRequestEffects(left, right *identifierRequestEffectDelta, lWin, rWin identifierTimeWindow, cfg identifierComparisonConfig, res *identifierComparisonResult) {
+	res.privateEffects = [2]*identifierRequestEffectDelta{left, right}
 	for _, side := range []struct {
 		name string
 		d    *identifierRequestEffectDelta
@@ -7636,6 +7882,27 @@ func compareIdentifierRequestEffects(left, right *identifierRequestEffectDelta, 
 			failure := *side.d.Failure
 			failure.Side = side.name
 			res.unexaminedAreas = append(res.unexaminedAreas, failure)
+		}
+		if identifierRequestEffectsObserved(side.d) {
+			for _, area := range identifierUnexaminedEffectDimensions(side.d) {
+				res.unexaminedAreas = append(res.unexaminedAreas, identifierEffectCaptureFailure{
+					Area: area, Side: side.name, Stage: "not-collected",
+				})
+			}
+			for name, calls := range side.d.Calls {
+				for _, call := range calls {
+					for _, field := range []struct{ member, dimension, stage string }{
+						{"body_error_sha256", "payload", "read-outbound-body"},
+						{"query_error_sha256", "query", "decode-outbound-query"},
+					} {
+						if digest, ok := call[field.member].(string); ok {
+							res.unexaminedAreas = append(res.unexaminedAreas, identifierEffectCaptureFailure{
+								Area: name + "." + field.dimension, Side: side.name, Stage: field.stage, ErrorSHA256: digest,
+							})
+						}
+					}
+				}
+			}
 		}
 	}
 	if !identifierRequestEffectsObserved(left) || !identifierRequestEffectsObserved(right) {
@@ -7678,4 +7945,214 @@ func compareIdentifierRequestEffects(left, right *identifierRequestEffectDelta, 
 			compareJSONValues(at, l[i], r[i], identifierObservedAnswer{Window: lWin}, identifierObservedAnswer{Window: rWin}, callCfg, nil, res)
 		}
 	}
+}
+
+type identifierRawJSONBytes []byte
+
+func identifierEffectBytes(v any) ([]byte, bool) {
+	switch raw := v.(type) {
+	case []byte:
+		return raw, true
+	case identifierRawJSONBytes:
+		return raw, true
+	default:
+		return nil, false
+	}
+}
+
+func identifierEffectPayload(raw []byte) map[string]any {
+	out := map[string]any{"raw": []byte(raw)}
+	if json.Valid(raw) {
+		if value, err := decodeStrictJSON(raw); err == nil {
+			out["raw"] = identifierRawJSONBytes(raw)
+			out["json"] = value
+		}
+	}
+	return out
+}
+
+func compareIdentifierRawJSON(path string, left, right []byte, lObs, rObs identifierObservedAnswer, cfg identifierComparisonConfig, res *identifierComparisonResult) bool {
+	if bytes.Equal(left, right) {
+		return true
+	}
+	if !json.Valid(left) || !json.Valid(right) {
+		return false
+	}
+	token := func(raw []byte, start int) int {
+		end := start + 1
+		if raw[start] == '"' {
+			for end < len(raw) {
+				if raw[end] == '\\' {
+					end += 2
+				} else if raw[end] == '"' {
+					return end + 1
+				} else {
+					end++
+				}
+			}
+			return end
+		}
+		if strings.ContainsRune("{}[],: \t\r\n", rune(raw[start])) {
+			return end
+		}
+		for end < len(raw) && !strings.ContainsRune("{}[],: \t\r\n", rune(raw[end])) {
+			end++
+		}
+		return end
+	}
+	isKey := func(raw []byte, end int) bool {
+		for end < len(raw) && strings.ContainsRune(" \t\r\n", rune(raw[end])) {
+			end++
+		}
+		return end < len(raw) && raw[end] == ':'
+	}
+	var bindings []identifierBindingRecord
+	for i, j, n := 0, 0, 0; ; n++ {
+		if i == len(left) || j == len(right) {
+			if i != len(left) || j != len(right) {
+				return false
+			}
+			res.Bindings = append(res.Bindings, bindings...)
+			return true
+		}
+		li, rj := token(left, i), token(right, j)
+		lraw, rraw := left[i:li], right[j:rj]
+		i, j = li, rj
+		if bytes.Equal(lraw, rraw) {
+			continue
+		}
+		if isKey(left, li) || isKey(right, rj) {
+			return false
+		}
+		lv, le := decodeStrictJSON(lraw)
+		rv, re := decodeStrictJSON(rraw)
+		lcanonical, _ := json.Marshal(lv)
+		rcanonical, _ := json.Marshal(rv)
+		sameType := false
+		switch lv.(type) {
+		case string:
+			_, sameType = rv.(string)
+		case json.Number:
+			_, sameType = rv.(json.Number)
+		}
+		if le != nil || re != nil || !sameType || !bytes.Equal(lraw, lcanonical) || !bytes.Equal(rraw, rcanonical) {
+			return false
+		}
+		at := fmt.Sprintf("%s.token[%d]", path, n)
+		ids, times := map[string]string{}, map[string]identifierTimestampBinding{}
+		identifierEffectBindings(at, lv, rv, cfg, ids, times)
+		if source, ok := ids[at]; ok {
+			bindings = append(bindings, identifierBindingRecord{Path: at, Kind: "raw-bound-id", Source: source})
+			continue
+		}
+		if binding, ok := times[at]; ok {
+			check := identifierComparisonResult{}
+			compareTimestampValue(at, lv, rv, lObs.Window, rObs.Window, binding, &check)
+			if len(check.Differences) == 0 {
+				bindings = append(bindings, check.Bindings...)
+				continue
+			}
+		}
+		return false
+	}
+}
+
+func identifierUnexaminedEffectDimensions(d *identifierRequestEffectDelta) []string {
+	missing := map[string]bool{}
+	for _, name := range []string{"listener", "broker", "broker-introspection", "github", "blob", "nats"} {
+		calls, observed := d.Calls[name]
+		fields := []string{"method", "path", "status", "escaped_path", "request_uri", "raw_query", "query", "headers", "host", "payload"}
+		if name == "nats" {
+			fields = []string{"subject", "headers", "data"}
+		}
+		for _, field := range fields {
+			if !observed || slices.ContainsFunc(calls, func(call map[string]any) bool {
+				_, has := call[field]
+				return !has || (field == "payload" && call["body_error_sha256"] != nil) ||
+					(field == "query" && call["query_error_sha256"] != nil)
+			}) {
+				missing[name+"."+field] = true
+			}
+		}
+	}
+	if _, has := d.Probes["agent_stream_stops"]; has {
+		missing["agent-stream.frames"] = true
+	}
+	return slices.Sorted(maps.Keys(missing))
+}
+
+type identifierCapturedRequest struct {
+	Host        string
+	EscapedPath string
+	RawQuery    string
+	RequestURI  string
+	QueryError  string
+	Query       map[string]any
+	Header      map[string]any
+	Body        []byte
+	BodySHA256  string
+	BodyError   string
+}
+
+func identifierEffectHeaders(header map[string][]string) map[string]any {
+	out := make(map[string]any, len(header))
+	for name, values := range header {
+		items := make([]any, len(values))
+		for i, value := range values {
+			items[i] = value
+		}
+		out[name] = items
+	}
+	return out
+}
+
+type identifierReadError struct{ err error }
+
+func (r identifierReadError) Read([]byte) (int, error) { return 0, r.err }
+
+func captureIdentifierHTTPRequest(r *http.Request) *identifierCapturedRequest {
+	query, queryErr := url.ParseQuery(r.URL.RawQuery)
+	c := &identifierCapturedRequest{
+		Host: r.Host, EscapedPath: r.URL.EscapedPath(), RawQuery: r.URL.RawQuery, RequestURI: r.URL.RequestURI(),
+		Query: identifierEffectHeaders(query), Header: identifierEffectHeaders(r.Header),
+	}
+	if r.RequestURI != "" {
+		c.RequestURI = r.RequestURI
+	}
+	if queryErr != nil {
+		c.QueryError = sha256HexString(queryErr.Error())
+	}
+	if r.Body != nil {
+		raw, err := io.ReadAll(r.Body)
+		c.Body = raw
+		var reader io.Reader = bytes.NewReader(raw)
+		if err != nil {
+			c.BodyError = sha256HexString(err.Error())
+			reader = io.MultiReader(reader, identifierReadError{err})
+		}
+		r.Body = struct {
+			io.Reader
+			io.Closer
+		}{reader, r.Body}
+	}
+	sum := sha256.Sum256(c.Body)
+	c.BodySHA256 = hex.EncodeToString(sum[:])
+	return c
+}
+
+func identifierProbeCall(method, path string, status int, request *identifierCapturedRequest) map[string]any {
+	out := map[string]any{"method": method, "path": path, "status": status}
+	if request != nil {
+		out["host"], out["escaped_path"] = request.Host, request.EscapedPath
+		out["request_uri"] = []byte(request.RequestURI)
+		out["raw_query"], out["query"] = []byte(request.RawQuery), request.Query
+		out["headers"], out["payload"] = request.Header, identifierEffectPayload(request.Body)
+		if request.QueryError != "" {
+			out["query_error_sha256"] = request.QueryError
+		}
+		if request.BodyError != "" {
+			out["body_error_sha256"] = request.BodyError
+		}
+	}
+	return out
 }

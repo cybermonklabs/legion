@@ -13,6 +13,10 @@
 #     [LISTENER_BIN=<path>] [BASE_LISTENER_BIN=<path>] [WARNING_LISTENER_BIN=<path>] \
 #     [APIHOST_BIN=<path>] [BASE_APIHOST_BIN=<path>] [WARNING_APIHOST_BIN=<path>] \
 #     [PRESTAGE_SEED_BIN=<path>] \
+#     [HISTORICAL_BASE_SEED_BIN=<path>] [HISTORICAL_BASE_SEED_COMMIT=<40-hex>] \
+#     [HISTORICAL_BASE_SEED_LISTENER_BIN=<path>] [HISTORICAL_BASE_SEED_CLI=<bin/dispatch.ts>] \
+#     [HISTORICAL_WARNING_SEED_BIN=<path>] [HISTORICAL_WARNING_SEED_COMMIT=<40-hex>] \
+#     [HISTORICAL_WARNING_SEED_LISTENER_BIN=<path>] [HISTORICAL_WARNING_SEED_CLI=<bin/dispatch.ts>] \
 #     [ISSUER_BIN=<dev-oidc-issuer>] \
 #     [WARNING_ONLY=1 | PRODUCTION_MODE=1] \
 #     [IDENTIFIER_REFUSALS_GO_TEST_RUN=<anchored non-proof dev selector>] \
@@ -24,7 +28,9 @@
 # Modes:
 #   - Complete before-merge (default): requires W, B and H Dispatch/listener/CLI inputs.
 #   - WARNING_ONLY=1: warning-prerequisite mode on W alone.
-#   - PRODUCTION_MODE=1: runs unmodified current P labelled P.
+#   - PRODUCTION_MODE=1: runs unmodified current P labelled P; requires explicit historical
+#     native seed commits (B b5d250267c3126086841c5cf2901874bfeb7a212,
+#     W 6cece6d2631cdcae657df24b08c873a9acc6e08d), used only as isolated fixture writers.
 #
 # IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY records every unexplained W-to-B difference and every
 # case's compared/not-compared status there (evidence only; verdicts and B-to-H are unchanged) and
@@ -79,6 +85,8 @@ apihost_bin=${APIHOST_BIN:-}
 base_apihost_bin=${BASE_APIHOST_BIN:-}
 warning_apihost_bin=${WARNING_APIHOST_BIN:-}
 prestage_seed_bin=${PRESTAGE_SEED_BIN:-}
+historical_base_seed_bin="" historical_base_seed_commit="" historical_base_seed_listener_bin="" historical_base_seed_cli=""
+historical_warning_seed_bin="" historical_warning_seed_commit="" historical_warning_seed_listener_bin="" historical_warning_seed_cli=""
 issuer_bin=${ISSUER_BIN:-}
 warning_only=${WARNING_ONLY:-0}
 production_mode=${PRODUCTION_MODE:-0}
@@ -164,6 +172,16 @@ if [ "$warning_only" = "1" ]; then
 elif [ "$production_mode" = "1" ]; then
   mode="production"
 fi
+if [ "$mode" = "production" ]; then
+  historical_base_seed_bin=${HISTORICAL_BASE_SEED_BIN:-}
+  historical_base_seed_commit=${HISTORICAL_BASE_SEED_COMMIT:-}
+  historical_base_seed_listener_bin=${HISTORICAL_BASE_SEED_LISTENER_BIN:-}
+  historical_base_seed_cli=${HISTORICAL_BASE_SEED_CLI:-}
+  historical_warning_seed_bin=${HISTORICAL_WARNING_SEED_BIN:-}
+  historical_warning_seed_commit=${HISTORICAL_WARNING_SEED_COMMIT:-}
+  historical_warning_seed_listener_bin=${HISTORICAL_WARNING_SEED_LISTENER_BIN:-}
+  historical_warning_seed_cli=${HISTORICAL_WARNING_SEED_CLI:-}
+fi
 
 if [ -z "$go_test_timeout" ]; then
   case "$mode" in
@@ -214,6 +232,10 @@ for pair in \
   "BASE_APIHOST_BIN:$base_apihost_bin" \
   "WARNING_APIHOST_BIN:$warning_apihost_bin" \
   "PRESTAGE_SEED_BIN:$prestage_seed_bin" \
+  "HISTORICAL_BASE_SEED_BIN:$historical_base_seed_bin" \
+  "HISTORICAL_BASE_SEED_LISTENER_BIN:$historical_base_seed_listener_bin" \
+  "HISTORICAL_WARNING_SEED_BIN:$historical_warning_seed_bin" \
+  "HISTORICAL_WARNING_SEED_LISTENER_BIN:$historical_warning_seed_listener_bin" \
   "ISSUER_BIN:$issuer_bin"; do
   val=${pair#*:}
   if [ -n "$val" ]; then
@@ -221,7 +243,12 @@ for pair in \
   fi
 done
 
-for pair in "DISPATCH_CLI:$dispatch_cli" "BASE_CLI:$base_cli" "WARNING_CLI:$warning_cli"; do
+for pair in \
+  "DISPATCH_CLI:$dispatch_cli" \
+  "BASE_CLI:$base_cli" \
+  "WARNING_CLI:$warning_cli" \
+  "HISTORICAL_BASE_SEED_CLI:$historical_base_seed_cli" \
+  "HISTORICAL_WARNING_SEED_CLI:$historical_warning_seed_cli"; do
   val=${pair#*:}
   if [ -n "$val" ]; then
     [ -r "$val" ] || fail "${pair%%:*}=$val is not a readable file"
@@ -266,6 +293,13 @@ if [ "$mode" = "complete" ]; then
     incorporated_main=$base_commit
   fi
   is_full_sha "$base_commit" || fail "BASE_COMMIT '$base_commit' is not a 40-char commit SHA"
+fi
+
+if [ "$mode" = "production" ]; then
+  is_full_sha "$historical_base_seed_commit" ||
+    fail "HISTORICAL_BASE_SEED_COMMIT is required as a full 40-char commit SHA in production mode (historical B: b5d250267c3126086841c5cf2901874bfeb7a212)"
+  is_full_sha "$historical_warning_seed_commit" ||
+    fail "HISTORICAL_WARNING_SEED_COMMIT is required as a full 40-char commit SHA in production mode (historical W: 6cece6d2631cdcae657df24b08c873a9acc6e08d)"
 fi
 
 note "mode=$mode database_host=$db_host checkout_head=$checkout_head compat_list=$compat_list_version go_test_timeout=$go_test_timeout difference_inventory=${difference_inventory:-off}"
@@ -456,6 +490,10 @@ w_apihost_src_sha="" b_apihost_src_sha="" h_apihost_src_sha=""
 w_apihost_rev="" b_apihost_rev="" h_apihost_rev=""
 prestage_tree="" prestage_archive_sha="" prestage_src_sha="" prestage_rev=""
 prod_w_seed_commit="" prod_w_seed_archive_sha="" prod_w_seed_apihost_bin="" prod_w_seed_src_sha="" prod_w_seed_rev=""
+historical_base_seed_tree="" historical_base_seed_archive_sha="" historical_base_seed_src_sha="" historical_base_seed_rev=""
+historical_base_seed_listener_src_sha="" historical_base_seed_listener_rev=""
+historical_warning_seed_tree="" historical_warning_seed_archive_sha="" historical_warning_seed_src_sha="" historical_warning_seed_rev=""
+historical_warning_seed_listener_src_sha="" historical_warning_seed_listener_rev=""
 
 if [ "$mode" = "complete" ] || [ "$mode" = "production" ]; then
   resolve_tree "head" "$dispatch_commit" "$work/trees/head"
@@ -598,6 +636,86 @@ if [ "$mode" = "production" ]; then
   prod_w_seed_rev=$prepared_apihost_rev
 fi
 
+if [ "$mode" = "production" ]; then
+  resolve_tree "historical-base-seed" "$historical_base_seed_commit" "$work/trees/historical-base-seed"
+  historical_base_seed_tree=$resolved_tree
+  historical_base_seed_archive_sha=$resolved_archive_sha
+  if [ -z "$historical_base_seed_bin" ]; then
+    historical_base_seed_bin="$work/bin/envoy-dispatch-historical-base-seed"
+    build_dispatch_bin "$historical_base_seed_tree" "$historical_base_seed_commit" "$historical_base_seed_bin"
+  else
+    historical_base_seed_bin=$(abs_path "$historical_base_seed_bin")
+  fi
+  if [ -z "$historical_base_seed_listener_bin" ]; then
+    historical_base_seed_listener_bin="$work/bin/envoy-listener-historical-base-seed"
+    build_listener_bin "$historical_base_seed_tree" "$historical_base_seed_commit" "$historical_base_seed_listener_bin"
+  else
+    historical_base_seed_listener_bin=$(abs_path "$historical_base_seed_listener_bin")
+  fi
+  if [ -z "$historical_base_seed_cli" ]; then
+    historical_base_seed_cli="$historical_base_seed_tree/packages/envoy-client/bin/dispatch.ts"
+  fi
+  [ -r "$historical_base_seed_cli" ] || fail "HISTORICAL_BASE_SEED_CLI=$historical_base_seed_cli is not readable"
+  historical_base_seed_cli=$(abs_path "$historical_base_seed_cli")
+
+  resolve_tree "historical-warning-seed" "$historical_warning_seed_commit" "$work/trees/historical-warning-seed"
+  historical_warning_seed_tree=$resolved_tree
+  historical_warning_seed_archive_sha=$resolved_archive_sha
+  if [ -z "$historical_warning_seed_bin" ]; then
+    historical_warning_seed_bin="$work/bin/envoy-dispatch-historical-warning-seed"
+    build_dispatch_bin "$historical_warning_seed_tree" "$historical_warning_seed_commit" "$historical_warning_seed_bin"
+  else
+    historical_warning_seed_bin=$(abs_path "$historical_warning_seed_bin")
+  fi
+  if [ -z "$historical_warning_seed_listener_bin" ]; then
+    historical_warning_seed_listener_bin="$work/bin/envoy-listener-historical-warning-seed"
+    build_listener_bin "$historical_warning_seed_tree" "$historical_warning_seed_commit" "$historical_warning_seed_listener_bin"
+  else
+    historical_warning_seed_listener_bin=$(abs_path "$historical_warning_seed_listener_bin")
+  fi
+  if [ -z "$historical_warning_seed_cli" ]; then
+    historical_warning_seed_cli="$historical_warning_seed_tree/packages/envoy-client/bin/dispatch.ts"
+  fi
+  [ -r "$historical_warning_seed_cli" ] || fail "HISTORICAL_WARNING_SEED_CLI=$historical_warning_seed_cli is not readable"
+  historical_warning_seed_cli=$(abs_path "$historical_warning_seed_cli")
+elif [ "$mode" = "complete" ]; then
+  historical_base_seed_commit=$base_commit
+  historical_base_seed_tree=$b_tree
+  historical_base_seed_archive_sha=$b_archive_sha
+  historical_base_seed_bin=$base_bin
+  historical_base_seed_listener_bin=$base_listener_bin
+  historical_base_seed_cli=$base_cli
+  historical_warning_seed_commit=$warning_commit
+  historical_warning_seed_tree=$w_tree
+  historical_warning_seed_archive_sha=$w_archive_sha
+  historical_warning_seed_bin=$warning_bin
+  historical_warning_seed_listener_bin=$warning_listener_bin
+  historical_warning_seed_cli=$warning_cli
+fi
+
+if [ "$mode" = "complete" ] || [ "$mode" = "production" ]; then
+  historical_base_seed_src_sha=$(go_package_source_sha256 "$historical_base_seed_tree" "./cmd/dispatch") ||
+    fail "hashing ./cmd/dispatch source at $historical_base_seed_commit failed"
+  historical_base_seed_listener_src_sha=$(go_package_source_sha256 "$historical_base_seed_tree" "./cmd/listener") ||
+    fail "hashing ./cmd/listener source at $historical_base_seed_commit failed"
+  historical_base_seed_rev=$(apihost_version_m_revision "$historical_base_seed_bin")
+  historical_base_seed_listener_rev=$(apihost_version_m_revision "$historical_base_seed_listener_bin")
+  historical_warning_seed_src_sha=$(go_package_source_sha256 "$historical_warning_seed_tree" "./cmd/dispatch") ||
+    fail "hashing ./cmd/dispatch source at $historical_warning_seed_commit failed"
+  historical_warning_seed_listener_src_sha=$(go_package_source_sha256 "$historical_warning_seed_tree" "./cmd/listener") ||
+    fail "hashing ./cmd/listener source at $historical_warning_seed_commit failed"
+  historical_warning_seed_rev=$(apihost_version_m_revision "$historical_warning_seed_bin")
+  historical_warning_seed_listener_rev=$(apihost_version_m_revision "$historical_warning_seed_listener_bin")
+  for pair in \
+    "HISTORICAL_BASE_SEED_BIN:$historical_base_seed_rev" \
+    "HISTORICAL_BASE_SEED_LISTENER_BIN:$historical_base_seed_listener_rev" \
+    "HISTORICAL_WARNING_SEED_BIN:$historical_warning_seed_rev" \
+    "HISTORICAL_WARNING_SEED_LISTENER_BIN:$historical_warning_seed_listener_rev"; do
+    [ "${pair#*:}" != "unavailable" ] ||
+      fail "${pair%%:*} has no go version -m revision or build flags"
+  done
+fi
+
 build_seconds=$((SECONDS - build_start))
 
 # Write immutable build & input manifest.
@@ -609,6 +727,10 @@ python3 - "$manifest" \
   "$dispatch_commit" "$dispatch_bin" "$listener_bin" "$dispatch_cli" "$h_archive_sha" "$apihost_bin" "$h_apihost_src_sha" "$h_apihost_rev" \
   "$prestage_seed_commit" "$prestage_archive_sha" "$prestage_seed_bin" "$prestage_src_sha" "$prestage_rev" \
   "$prod_w_seed_commit" "$prod_w_seed_archive_sha" "$prod_w_seed_apihost_bin" "$prod_w_seed_src_sha" "$prod_w_seed_rev" \
+  "$historical_base_seed_commit" "$historical_base_seed_archive_sha" "$historical_base_seed_bin" "$historical_base_seed_src_sha" "$historical_base_seed_rev" \
+  "$historical_base_seed_listener_bin" "$historical_base_seed_listener_src_sha" "$historical_base_seed_listener_rev" "$historical_base_seed_cli" \
+  "$historical_warning_seed_commit" "$historical_warning_seed_archive_sha" "$historical_warning_seed_bin" "$historical_warning_seed_src_sha" "$historical_warning_seed_rev" \
+  "$historical_warning_seed_listener_bin" "$historical_warning_seed_listener_src_sha" "$historical_warning_seed_listener_rev" "$historical_warning_seed_cli" \
   "$apihost_harness_src" "$issuer_bin" "$build_seconds" "$go_test_timeout" "$difference_inventory" <<'PY'
 import hashlib, json, os, sys
 
@@ -627,6 +749,8 @@ def sha(path):
  h_c, h_d, h_l, h_cli, h_arch, h_ah, h_ah_src, h_ah_rev,
  pre_c, pre_arch, pre_bin, pre_src, pre_rev,
  pw_c, pw_arch, pw_bin, pw_src, pw_rev,
+ hb_c, hb_arch, hb_bin, hb_src, hb_rev, hb_listener, hb_listener_src, hb_listener_rev, hb_cli,
+ hw_c, hw_arch, hw_bin, hw_src, hw_rev, hw_listener, hw_listener_src, hw_listener_rev, hw_cli,
  ah_harness_src, issuer, build_s, go_timeout, diff_inventory) = sys.argv[1:]
 
 harness_sha = sha(ah_harness_src)
@@ -681,6 +805,35 @@ def prod_warning_seeder_obj():
         "go_version_m_revision": pw_rev,
     }
 
+def native_seeder_obj(name, commit, arch, dbin, src, rev, listener, listener_src, listener_rev, cli):
+    if not dbin:
+        return None
+    return {
+        "label": f"historical {name} native seeding build (normal cmd/dispatch at {commit}; isolated fixture DB writer only, not a compared role, not serving proof)",
+        "commit": commit,
+        "archive_source": arch,
+        "package": "./cmd/dispatch",
+        "source_sha256": src,
+        "harness_bytes_sha256": None,
+        "executable_path": dbin,
+        "executable_sha256": sha(dbin),
+        "go_version_m_revision": rev,
+        "native_listener": {
+            "commit": commit,
+            "archive_source": arch,
+            "package": "./cmd/listener",
+            "source_sha256": listener_src,
+            "executable_path": listener,
+            "executable_sha256": sha(listener),
+            "go_version_m_revision": listener_rev,
+        },
+        "cli": {
+            "commit": commit,
+            "path": cli,
+            "sha256": sha(cli),
+        },
+    }
+
 doc = {
     "mode": mode,
     "non_proof_dev_selector": dev_sel,
@@ -701,6 +854,8 @@ doc = {
     "seeding_builds": {
         "pre_first_stage_dispatch": prestage_seeder_obj(),
         "warning_apihost_seeder": prod_warning_seeder_obj(),
+        "historical_base_dispatch": native_seeder_obj("base", hb_c, hb_arch, hb_bin, hb_src, hb_rev, hb_listener, hb_listener_src, hb_listener_rev, hb_cli),
+        "historical_warning_dispatch": native_seeder_obj("warning", hw_c, hw_arch, hw_bin, hw_src, hw_rev, hw_listener, hw_listener_src, hw_listener_rev, hw_cli),
     },
 }
 with open(out, "w", encoding="utf-8") as f:
@@ -745,6 +900,14 @@ fi
     IDENTIFIER_REFUSALS_E2E_H_APIHOST_BIN="$apihost_bin" \
     IDENTIFIER_REFUSALS_E2E_PRESTAGE_SEED_BIN="$prestage_seed_bin" \
     IDENTIFIER_REFUSALS_E2E_PRESTAGE_SEED_COMMIT="$prestage_seed_commit" \
+    IDENTIFIER_REFUSALS_E2E_HISTORICAL_BASE_SEED_BIN="$historical_base_seed_bin" \
+    IDENTIFIER_REFUSALS_E2E_HISTORICAL_BASE_SEED_COMMIT="$historical_base_seed_commit" \
+    IDENTIFIER_REFUSALS_E2E_HISTORICAL_BASE_SEED_LISTENER_BIN="$historical_base_seed_listener_bin" \
+    IDENTIFIER_REFUSALS_E2E_HISTORICAL_BASE_SEED_CLI="$historical_base_seed_cli" \
+    IDENTIFIER_REFUSALS_E2E_HISTORICAL_WARNING_SEED_BIN="$historical_warning_seed_bin" \
+    IDENTIFIER_REFUSALS_E2E_HISTORICAL_WARNING_SEED_COMMIT="$historical_warning_seed_commit" \
+    IDENTIFIER_REFUSALS_E2E_HISTORICAL_WARNING_SEED_LISTENER_BIN="$historical_warning_seed_listener_bin" \
+    IDENTIFIER_REFUSALS_E2E_HISTORICAL_WARNING_SEED_CLI="$historical_warning_seed_cli" \
     IDENTIFIER_REFUSALS_E2E_ISSUER_BIN="$issuer_bin" \
     IDENTIFIER_REFUSALS_E2E_EVIDENCE_DIR="${evidence_dir:-$work/evidence}" \
     IDENTIFIER_REFUSALS_E2E_MANIFEST="$manifest" \
