@@ -221,7 +221,7 @@ func (s *server) startLandingServices(ctx context.Context, login string, subscri
 			if !seen {
 				return nil, errorf(apicode.IssueNotFound, "no issue %s", read.key)
 			}
-			return s.loadSubscribers(ctx, issueSubscriberBase(read.key))
+			return s.loadSubscribers(ctx, issueSubscriberBases(project, read.key)...)
 		})
 	}
 	// The results read needs no guard: a deployment with no GitHub App answers it from the

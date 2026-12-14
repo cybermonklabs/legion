@@ -165,6 +165,8 @@ export const BLOCK_ATTRIBUTE_LABELS = freeze({
   docs: "documents",
   from_ask: "from question",
   invalid: "problem",
+  /** The workflow supplying the task, not the issue whose page the reader has open. */
+  issue: "source workflow",
   kept_by: "kept by",
   kept_text_sum: "sum of the kept words",
   kind: "kind",
