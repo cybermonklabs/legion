@@ -1823,11 +1823,12 @@ type SuperviseRequest struct {
 	// a moved phase took the role over while the row waited (decision 10).
 	// A start that is no wake, and every request of another op, carries none.
 	WakeKind string `json:"wakeKind,omitempty"`
-	// StartAt is where a phase worker's start of a next change starts the working copy before the
-	// task reaches its role: the machine asks the role's shim to start the working copy at the
-	// branch the merge moved (runtime's StartAtBranch). Every start of a phase worker on a next
-	// change whose start merge names a merge (Issue.NextChangeStart) carries it until the issue's
-	// mark says the start at the branch ran in that generation (Issue.BranchStartedGeneration,
+	// StartAt is where a phase worker's start of a next change starts the working copy before its
+	// role changes a file: the task's first line names `legion working-copy`, which the role runs
+	// to start the working copy at the branch the merge moved (supervise's workingCopyLine). Every
+	// start of a phase worker on a next change whose start merge names a merge
+	// (Issue.NextChangeStart) carries it until the issue's mark says a task of that generation was
+	// sent with that start (Issue.BranchStartedGeneration,
 	// workflow's started), and a start that replaces a start carrying it in the outbox carries it
 	// too (Store.EnqueueStart). Every other request carries none, a start of a next change whose
 	// run before merged nothing in the issue's own repository among them.
