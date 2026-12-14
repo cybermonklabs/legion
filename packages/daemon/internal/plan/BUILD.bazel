@@ -4,6 +4,7 @@ go_library(
     name = "plan",
     srcs = [
         "blocks.go",
+        "merge_step.go",
         "merging.go",
         "place.go",
         "plan.go",
@@ -26,6 +27,7 @@ go_test(
     srcs = [
         "compare_test.go",
         "issue_test.go",
+        "merge_step_test.go",
         "merging_refusal_test.go",
         "merging_test.go",
         "needs_read_linux_test.go",

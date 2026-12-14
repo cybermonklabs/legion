@@ -1273,6 +1273,7 @@ go_test(
         "issue_cross_project_dependencies_test.go",
         "issue_dependencies_test.go",
         "issue_design_gates_test.go",
+        "issue_detach_test.go",
         "issue_due_date_grammar_test.go",
         "issue_due_date_test.go",
         "issue_link_heads_test.go",

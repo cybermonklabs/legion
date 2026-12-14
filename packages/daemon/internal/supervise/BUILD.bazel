@@ -177,7 +177,6 @@ go_test(
         "restored_doubt_test.go",
         "resume_directory_test.go",
         "resume_task_news_test.go",
-        "retire_stopped_task_test.go",
         "retirementalreadymade_test.go",
         "review_head_test.go",
         "role_entries_test.go",
