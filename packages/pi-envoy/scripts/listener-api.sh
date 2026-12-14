@@ -2,7 +2,7 @@
 # listener-api.sh — the listener's HTTP surface as a smoke beside it drives it by hand: one raw
 # call either way (listener_get, listener_post), the three requests a client built before
 # INFRA-783 sends (old_register, old_claim, old_handback), and the readers each row states its
-# outcome in — the fields of GET /v1/roles/<role> (role_field and the four readers over it,
+# outcome in — the fields of GET /v1/roles/<role> (role_field and the five readers over it,
 # role_unrenewed) and of GET /v1/registry/<session> (registered, unregistered).
 #
 # smoke-role-takeover.sh sources it, as it sources local-stack.sh beside this file: what that
@@ -68,7 +68,7 @@ old_handback() {
 # role_field ROLE STATUSES FILTER: one field of GET /v1/roles/<role>, read by FILTER from the
 # answer the lookup gave, and empty where the lookup answered some status other than the
 # space-separated STATUSES — which is each reader's way of saying the answer it reads that field
-# off is the only one the field means anything on. The four readers below are this call and
+# off is the only one the field means anything on. The five readers below are this call and
 # nothing else, so a row that reads two of them makes two lookups and reads each answer whole.
 role_field() {
   local code
@@ -77,15 +77,28 @@ role_field() {
   jq -r "$3" "${work}/answer.json"
 }
 
-# role_holder ROLE: the session id the listener names as the role's holder, empty for none.
+# role_holder ROLE: the session the role's claim names as its holder, empty for a role no claim
+# stands for. It is read off the lookup's 200 and off its 404 alike: a claim stands whatever its
+# holder's state, and the 404 of a holder past the live window (holder_lapsed) names the holder
+# as the 200 does. Whether the holder is inside the window turns on how long ago its session last
+# registered, which in this smoke is the script's own pace (the Oh My Pi heartbeat is the
+# script's to tick), so a row that asks who holds a role reads the claim alone.
 role_holder() {
+  role_field "$1" "200 404" '.holder // ""'
+}
+
+# live_role_holder ROLE: role_holder where the lookup also reads that holder live, inside the live
+# window, and empty otherwise. A row reads it only right after registering the holder, which is
+# what bounds the time between that registration and this read.
+live_role_holder() {
   role_field "$1" 200 '.holder // ""'
 }
 
-# role_instance ROLE: the client instance the listener names as the holder's process, empty for a
-# role no live holder's claim names (GET /v1/roles/<role>'s client_instance_id).
+# role_instance ROLE: the client instance the role's claim names as its holder's process
+# (client_instance_id), empty for a claim that names none and for a role no claim stands for. It
+# is read off the 200 and the 404 alike, as role_holder is.
 role_instance() {
-  role_field "$1" 200 '.client_instance_id // ""'
+  role_field "$1" "200 404" '.client_instance_id // ""'
 }
 
 # role_handed_back ROLE: "true" where the lookup reports the hand-back mark the role's claim
@@ -114,10 +127,16 @@ role_unrenewed() {
   [[ "$(listener_get "/v1/roles/$1")" == 404 ]]
 }
 
+# registered SESSION: the registry holds an entry for SESSION, inside the live window or past it.
+# An entry stands until a deregistration removes it or the gone horizon (an hour here) passes, so
+# asking for the entries past the window too (include=unresponsive) leaves the answer free of the
+# script's pace, as role_holder is.
 registered() {
-  [[ "$(listener_get "/v1/registry/$1")" == 200 ]]
+  [[ "$(listener_get "/v1/registry/$1?include=unresponsive")" == 200 ]]
 }
 
+# unregistered SESSION: the registry holds no entry for SESSION: a deregistration removed it, or
+# none was made. An entry that is only past the live window reads registered.
 unregistered() {
-  [[ "$(listener_get "/v1/registry/$1")" == 404 ]]
+  [[ "$(listener_get "/v1/registry/$1?include=unresponsive")" == 404 ]]
 }

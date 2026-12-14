@@ -125,8 +125,8 @@ readonly omp_pass_deadline_ms=30000
 # ENVOY_SESSION_LIVE_WINDOW is how long a registration keeps a session live and, with it, how long
 # a claim stands renewed: the rows where a second process takes over wait it out, so it is seconds
 # rather than the five minutes a deployment runs. It is the whole budget between a holder's last
-# registration and a claimant's claim in the rows where the holder must still be answering, so it
-# is set well past what a Claude Code channel server costs to start.
+# registration and a claimant's claim in the rows where the holder must still be answering, so
+# each such row puts nothing between the two but that answer and the claim (below).
 #
 # ENVOY_ROLE_CLAIM_REAP_INTERVAL is the role claim reaper's period, short so that every row is
 # swept several times. The one claim the reaper frees in this run is the one a hand-back marked:
@@ -139,11 +139,22 @@ readonly omp_pass_deadline_ms=30000
 # The rows that wait a window out still prove what they claim, and the reaper is why they are
 # worth driving at all. A row where a claimant must be refused is decided inside the window: the
 # holder answers for its claim immediately before the claim is made, so no pass can have touched
-# it. A row where the role must move reads the listener's own word for the move — the lookup's
-# 404 (`role_unrenewed`), or a claim granted — and that word reads the same whether the standing
-# claim lapsed where it stood or a pass had already removed it. In both the role went to the
-# process that kept asking for it, and in neither did it go to a process while another was still
+# it. A process that resumes a holder's session is started first, and a Claude Code channel
+# server, which claims as it starts, has that claim held at its proxy until the holder has
+# answered (start_claude's HOLD_PATH, release_held), so no process start falls inside the window.
+# A row where the role must move reads the listener's own word for the move — the lookup's 404
+# (`role_unrenewed`), or a claim granted — and that word reads the same whether the standing claim
+# lapsed where it stood or a pass had already removed it. In both the role went to the process
+# that kept asking for it, and in neither did it go to a process while another was still
 # answering for the claim.
+#
+# What a row reads afterwards — the session the role's claim names, the process it names, whether
+# the registry holds a session — is read whatever the holder's state (role_holder, role_instance,
+# registered and unregistered in listener-api.sh): the claim and the registry entry stand past the
+# window, and how long ago a session last registered is the script's own pace, which on a loaded
+# machine can exceed the window between one registration and the reads that follow it. A read
+# that needs the holder live (a message forwarded to it, the live_role_holder of the row that
+# keeps a role across live windows) follows the holder's registration directly.
 readonly session_live_window=10s
 readonly live_window_seconds="${session_live_window%s}"
 readonly role_claim_reap_interval=2s
@@ -580,17 +591,19 @@ row1_claude() {
   send cc-restart-1 "$(jq -nc --arg r "$role" '{op:"tool",name:"envoy_role_set",args:{role:$r}}')"
   expect "the first channel server holds the role" "$(role_holder "$role")" "$session"
   first="$(instance_id cc-restart-1 "$session")"
-  # The claim is renewed at the last moment this server has: the window the restarted server
-  # must make its first claim inside starts here, and this row is about a claim made inside it.
+  # The restarted server starts before the first one goes, on the short heartbeat: the row turns
+  # on the claim being pressed again, which is what each heartbeat does. It claims the role back as
+  # it starts, and its proxy holds that claim, so how long a channel server takes to start is no
+  # part of the window the claim must land in. Its registrations renew nothing meanwhile: a
+  # registration renews only a claim its own process holds.
+  start_claude cc-restart-2 "$session" "$state" "$claude_heartbeat_ms" /v1/roles/set
+  # The claim is renewed at the last moment the first server has: the window the restarted server's
+  # first claim is weighed inside starts here, and this row is about a claim made inside it.
   renew_claude cc-restart-1
   send cc-restart-1 '{"op":"kill"}'
-  expect_true "the session is still registered after the server is gone" registered "$session"
-
-  # On the short heartbeat: the row turns on the claim being pressed again, which is what each
-  # heartbeat does. Nothing renews the gone server's claim meanwhile — a registration renews
-  # only a claim its own process holds — so the window runs out under the restarted server's own
-  # registrations.
-  start_claude cc-restart-2 "$session" "$state" "$claude_heartbeat_ms"
+  # SIGKILL, so the gone server deregistered nothing: its registration and its claim outlive it.
+  expect "the gone server sent no deregistration" "$(delete_answer cc-restart-1 "$session" deleted)" ""
+  release_held cc-restart-2
   # A listener that grants the claim and one that refuses it both answer it; a listener that
   # never sees one leaves the status below empty, which is the row's failure to report.
   wait_for "$listener_wait_timeout" made_claim cc-restart-2 "$session" "$session" || true
@@ -785,6 +798,11 @@ row6_predecessor() {
   instance_d="$(instance_id omp-d "$p")"
 
   start_omp omp-c
+  # C's resume of P reads P's registration, which names the role's topic, and soft-claims the role
+  # under P; that claim must be refused, as the second process in a live holder's session. D
+  # answers for its claim immediately before it, so it is weighed against a claim renewed inside
+  # the live window however long C's process took to start.
+  renew_omp omp-d "$p"
   send omp-c "$(jq -nc --arg s "$p" '{op:"start",session:$s,roles:[]}')"
   instance_c="$(instance_id omp-c "$p")"
   expect "process C is another client instance" \
@@ -811,6 +829,9 @@ row6_predecessor() {
   end_row
 
   begin_row "R8 row 5 — an Oh My Pi move in the refused process is refused too"
+  # As above: D answers immediately before the claim, so the predecessor it names is live and is
+  # D's however long the rows above took.
+  renew_omp omp-d "$p"
   send omp-c "$(jq -nc --arg s "$z2" --arg r "$role" '{op:"tree",session:$s,roles:[$r]}')"
   expect "process C's move claim naming P is refused" "$(claim_status omp-c "$z2" "$p")" "409"
   expect "the refusal names P as the holder" "$(claim_holder omp-c "$z2" "$p")" "$p"
@@ -848,18 +869,24 @@ row5_claude() {
   send cc-a "$(jq -nc --arg r "$role" '{op:"tool",name:"envoy_role_set",args:{role:$r}}')"
   expect "process A holds the role under X" "$(role_holder "$role")" "$x"
   instance_a="$(instance_id cc-a "$x")"
+  # B shares A's plugin data directory, as two `claude` processes of one user do, so it reads the
+  # role record A wrote for X and claims it back under that same id as it boots. Its proxy holds
+  # that claim until A has answered for its own, so how long B takes to start is no part of the
+  # window B's claim is weighed inside.
+  start_claude cc-b "$x" "$state" "$claude_heartbeat_ms" /v1/roles/set
   # A answers for its claim here rather than on a timer of its own: this row needs A's claim to
   # be inside the live window when B claims, and the row below needs B to have registered X
   # last, which two servers heartbeating against each other would settle by coin toss.
   renew_claude cc-a
-  # B shares A's plugin data directory, as two `claude` processes of one user do, so it reads the
-  # role record A wrote for X and claims it back under that same id as it boots.
-  start_claude cc-b "$x" "$state" "$claude_heartbeat_ms"
+  release_held cc-b
   wait_for "$listener_wait_timeout" made_claim cc-b "$x" "$x" || true
   # A answers for its claim again, now that B has made its first: B asks again on each heartbeat
   # from here, and this row is what happens while the holder is still answering — the role stays
-  # with A's process, and B's asking changes nothing.
+  # with A's process, and B's asking changes nothing. B's next claim is granted once A's answer is
+  # a live window old, so the role is read first, right behind that answer.
   renew_claude cc-a
+  expect "process A keeps the role" "$(role_holder "$role")" "$x"
+  expect "the listener names A's process as the one holding it" "$(role_instance "$role")" "$instance_a"
   instance_b="$(instance_id cc-b "$x")"
   expect "process B is another client instance" \
     "$([[ -n "$instance_b" && "$instance_b" != "$instance_a" ]] && echo different || echo same)" "different"
@@ -867,13 +894,15 @@ row5_claude() {
   # same way, and the row is about the first.
   expect "process B's claim under X is refused" "$(first_claim_status cc-b "$x" "$x")" "409"
   expect "the refusal names X as the holder" "$(first_claim_holder cc-b "$x" "$x")" "$x"
-  expect "process A keeps the role" "$(role_holder "$role")" "$x"
-  expect "the listener names A's process as the one holding it" "$(role_instance "$role")" "$instance_a"
   expect_true "the refused server kept the role record of X, which is the live holder's" test -f "$record"
   evidence "${x} kept ${role} with client instance ${instance_a}; ${instance_b}, which resumed ${x}, was refused 409 naming ${x} and left the record of ${x} where its writer can still use it"
   end_row
 
   begin_row "R8 row 5 (A5 scenario 2) — a Claude Code /clear handoff naming a predecessor live inside another client instance is refused"
+  # A answers again immediately before its handoff, so the role it hands off is still its own: B
+  # asks again on each heartbeat and is granted once A's answer is a live window old. B's next
+  # heartbeat registers X after that answer, which is what the wait below reads.
+  renew_claude cc-a
   registered_last() {
     [[ "$(registered_at cc-b "$x")" -gt "$(registered_at cc-a "$x")" ]]
   }
@@ -946,6 +975,10 @@ row7_handback_mark() {
   expect "that claim is granted" "$(claim_status omp-handback "$session" "")" "200"
   expect_true "the lookup no longer reports the mark" wait_for "$listener_wait_timeout" unmarked
   expect "the holder's own process holds the role" "$(role_instance "$role")" "$instance"
+  # The holder answers for its claim immediately before the message is sent: the listener forwards
+  # a role's message only to a holder inside the live window, and the reads above take the
+  # script's own time.
+  renew_omp omp-handback "$session"
   expect "a message on the role lane reaches that holder" \
     "$(listener_post /v1/messages/publish "$(jq -nc --arg t "$topic" \
       '{topic:$t,message:"a message for the role'"'"'s holder"}')")" "200"
@@ -1022,7 +1055,7 @@ row9_no_instance() {
   for ((index = 0; index < 3 * live_window_seconds; index++)); do
     old_register "$session" "" >/dev/null
     sleep 1
-    [[ "$(role_holder "$role")" == "$session" ]] || held=lost
+    [[ "$(live_role_holder "$role")" == "$session" ]] || held=lost
   done
   expect "the role was held at every second of three live windows" "$held" "held"
   expect "the role is still this session's" "$(role_holder "$role")" "$session"

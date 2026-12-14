@@ -1,12 +1,13 @@
 # shellcheck shell=bash disable=SC2154 # the variables named below are the caller's to set
 # clients.sh — the client processes smoke-role-takeover.sh drives its rows with, and what each
 # one sent: a recording proxy and a process per client (start_proxy, client_fifo, client_ready,
-# start_omp, start_claude), one command answered on a client's stdout (send), the readers of
-# that client's proxy log — the claims it made (claim_status, claim_holder, first_claim_status,
-# first_claim_holder, made_claim, claim_count), the registrations it sent (instance_id,
-# registered_at, first_registered_at), the requests of either kind (claim_writes), its
-# deregistration (delete_answer) and its hand-backs (release_status, release_instance, released)
-# — and the two ways a row makes a holder answer for its claim (renew_omp, renew_claude).
+# start_omp, start_claude), the requests a proxy holds until the row lets them on (release_held),
+# one command answered on a client's stdout (send), the readers of that client's proxy log — the
+# claims it made (claim_status, claim_holder, first_claim_status, first_claim_holder, made_claim,
+# claim_count), the registrations it sent (instance_id, registered_at, first_registered_at), the
+# requests of either kind (claim_writes), its deregistration (delete_answer) and its hand-backs
+# (release_status, release_instance, released) — and the two ways a row makes a holder answer for
+# its claim (renew_omp, renew_claude).
 #
 # smoke-role-takeover.sh sources it, as it sources local-stack.sh and listener-api.sh beside it:
 # what that smoke knows about the stack is in the first file, what it knows about the listener's
@@ -26,6 +27,7 @@
 #   omp_pass_deadline_ms   how long one of its passes may take
 #   client_reply_timeout   how long a client may take to answer one command
 #   listener_wait_timeout  how long a renewal may take to reach the listener
+#   curl_max_time          how long one call to a proxy may take
 #   run_id                 this run's id, which renew_claude's topic carries
 # and defines refuse and wait_for, and the scenario_pids and scenario_fds
 # its teardown kills and closes, which every process and descriptor started here is added to.
@@ -42,21 +44,31 @@ proxy_port() {
   printf '%s\n' "${line##* }"
 }
 
-# start_proxy LABEL: this client's own HTTP path to the listener, recording every request. The
-# proxy binds a port the kernel chooses and reports it, so no port of its is one this script picked
-# and another process could have taken first.
+# start_proxy LABEL [HOLD_PATH]: this client's own HTTP path to the listener, recording every
+# request. The proxy binds a port the kernel chooses and reports it, so no port of its is one this
+# script picked and another process could have taken first. With HOLD_PATH it holds the client's
+# requests for that path until release_held lets them on (listener-proxy.ts's --hold).
 start_proxy() {
-  local label="$1"
+  local label="$1" hold=()
+  [[ -z "${2:-}" ]] || hold=(--hold "$2")
   proxy_log["$label"]="${work}/proxies/${label}.jsonl"
   : >"${proxy_log[$label]}"
   : >"${work}/logs/proxy-${label}.log"
   (exec env -i PATH="$PATH" HOME="${work}/bun-home" TMPDIR="${TMPDIR:-/tmp}" \
     bun "${drivers}/listener-proxy.ts" --upstream "$envoy_url" \
-    --log "${proxy_log[$label]}" --label "$label") >>"${work}/logs/proxy-${label}.log" 2>&1 &
+    --log "${proxy_log[$label]}" --label "$label" "${hold[@]}") \
+    >>"${work}/logs/proxy-${label}.log" 2>&1 &
   scenario_pids+=($!)
   wait_for 30 proxy_port "$label" ||
     refuse "the ${label} proxy reported no port it serves on: $(tail -n 5 "${work}/logs/proxy-${label}.log")"
   proxy_url["$label"]="http://127.0.0.1:$(proxy_port "$label")"
+}
+
+# release_held LABEL: lets the requests LABEL's proxy holds on to the listener, in the order they
+# came, and every later one straight through.
+release_held() {
+  curl -fsS -X POST --max-time "$curl_max_time" "${proxy_url[$1]}/__smoke/release" >/dev/null ||
+    refuse "the ${1} proxy did not let its held requests on"
 }
 
 # client_fifo LABEL: the stdin this shell holds open for the client, so it never sees end of input.
@@ -99,12 +111,13 @@ start_omp() {
     refuse "the ${label} Oh My Pi client did not start: $(tail -n 10 "${work}/logs/${label}.err")"
 }
 
-# start_claude LABEL SESSION STATE_DIR HEARTBEAT_MS: one `claude` process and the real channel
-# server under it. Two labels given one STATE_DIR are two `claude` processes of one user, which
-# share one plugin data directory, as they do on a real machine.
+# start_claude LABEL SESSION STATE_DIR HEARTBEAT_MS [HOLD_PATH]: one `claude` process and the real
+# channel server under it. Two labels given one STATE_DIR are two `claude` processes of one user,
+# which share one plugin data directory, as they do on a real machine. HOLD_PATH is held at its
+# proxy (start_proxy) until release_held.
 start_claude() {
   local label="$1" session="$2" state="$3" heartbeat="$4" config="${work}/${1}-claude-config"
-  start_proxy "$label"
+  start_proxy "$label" "${5:-}"
   mkdir -p "$config" "$state"
   jq -n --arg url "${proxy_url[$label]}" --arg nats "$nats_url" \
     '{envoy: {enabled: true, url: $url, natsUrls: [$nats]}, dispatch: {enabled: false}}' \
