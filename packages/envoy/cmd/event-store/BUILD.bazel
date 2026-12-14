@@ -25,6 +25,7 @@ go_binary(
 go_test(
     name = "event-store_test",
     srcs = [
+        "acceptance_proxy_test.go",  # keep: selected only with the eventstorelive Go build tag
         "acceptance_test.go",  # keep: selected only with the eventstorelive Go build tag
         "capture_test.go",
         "checkpoint_test.go",

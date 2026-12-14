@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -120,64 +121,72 @@ func TestFailoverToALaggingReplicaKeepsTheResetGap(t *testing.T) {
 }
 
 // The first replica answers reads but refuses checkpoint inserts, as a replicated table does once
-// its replica loses Keeper and turns read-only. The coverage check reads the stream's last
-// sequence, 2, and its checkpoint write of last_seen 2 fails, so the writer fails over to the
+// its replica loses Keeper and turns read-only. The coverage check, or setup, reads the stream's
+// last sequence, 2, and its checkpoint write of last_seen 2 fails, so the writer fails over to the
 // second replica, at 1/1. unread-2 was never delivered. The stream is then recreated: the writer
 // saw sequence 2, and it must leave a gap row.
-func TestFailoverAtTheCoverageChecksWriteKeepsTheResetGap(t *testing.T) {
-	url := testnats.URL(t)
-	nc := testnats.Connect(t, url)
-	defer nc.Close()
-	js, err := nc.JetStream()
-	if err != nil {
-		t.Fatal(err)
-	}
-	notificationStream(t, js, "check")
-	written, second := newFakeTables(), newFakeTables()
-	first := &fakeReplica{t: t, tables: written}
-	var refuse atomic.Bool
-	firstServer := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		if refuse.Load() && r.URL.Query().Get("query") == "INSERT INTO events.writer_checkpoint FORMAT JSONEachRow" {
-			http.Error(rw, "table is in readonly mode", http.StatusServiceUnavailable)
-			return
-		}
-		first.ServeHTTP(rw, r)
-	}))
-	t.Cleanup(firstServer.Close)
-	_, secondServer := serveReplica(t, second)
-	w := writer{js: js, stored: storedReader(t, url), clickhouse: clickhouse{urls: []string{firstServer.URL, secondServer.URL}, client: firstServer.Client()}}
-	ctx := context.Background()
-	if err := w.setup(ctx); err != nil {
-		t.Fatal(err)
-	}
-	publishAll(t, js, "notifications.legion.p.state", "stored-1")
-	if err := w.insertAndAck(ctx, fetchOne(t, js)); err != nil {
-		t.Fatal(err)
-	}
-	if err := w.checkCoverage(ctx); err != nil {
-		t.Fatal(err)
-	}
-	second.restore(written)
-	refuse.Store(true)
-	publishAll(t, js, "notifications.legion.p.state", "unread-2")
-	if err := w.checkCoverage(ctx); err == nil {
-		t.Fatal("the coverage check wrote to the replica that refuses checkpoint inserts")
-	}
-	first.set(true, false)
-	if got, behind := written.checkpoint(), second.checkpoint(); got.LastSeen != 1 || behind.LastSeen != 1 || w.clickhouse.current != 1 {
-		t.Fatalf("checkpoints %+v and %+v, writer on replica %d; want last_seen 1 on both and replica 1: the case judges nothing", got, behind, w.clickhouse.current)
-	}
-	if err := js.DeleteStream(streamName); err != nil {
-		t.Fatal(err)
-	}
-	notificationStream(t, js, "check-replacement")
-	publishAll(t, js, "notifications.legion.p.state", "after-reset-1")
-	if err := w.setup(ctx); err != nil {
-		t.Fatal(err)
-	}
-	want := []fakeGap{{Stream: checkpointKey("check"), First: 2, Last: 2, Reason: reasonRecreated}}
-	if got := second.gapList(); !slices.Equal(got, want) {
-		t.Fatalf("gaps on the second replica = %v, want %v: unread-2, seen by the coverage check, lost with no gap; writer last_seen %d", got, want, w.lastSeen)
+func TestFailoverAtAWriteOfTheStreamsLastSequenceKeepsTheResetGap(t *testing.T) {
+	for _, step := range []string{"coverage check", "setup"} {
+		t.Run(step, func(t *testing.T) {
+			url := testnats.URL(t)
+			nc := testnats.Connect(t, url)
+			defer nc.Close()
+			js, err := nc.JetStream()
+			if err != nil {
+				t.Fatal(err)
+			}
+			notificationStream(t, js, "check")
+			written, second := newFakeTables(), newFakeTables()
+			first := &fakeReplica{t: t, tables: written}
+			var refuse atomic.Bool
+			firstServer := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+				if refuse.Load() && r.URL.Query().Get("query") == "INSERT INTO events.writer_checkpoint FORMAT JSONEachRow" {
+					http.Error(rw, "table is in readonly mode", http.StatusServiceUnavailable)
+					return
+				}
+				first.ServeHTTP(rw, r)
+			}))
+			t.Cleanup(firstServer.Close)
+			_, secondServer := serveReplica(t, second)
+			w := writer{js: js, stored: storedReader(t, url), clickhouse: clickhouse{urls: []string{firstServer.URL, secondServer.URL}, client: firstServer.Client()}}
+			ctx := context.Background()
+			if err := w.setup(ctx); err != nil {
+				t.Fatal(err)
+			}
+			publishAll(t, js, "notifications.legion.p.state", "stored-1")
+			if err := w.insertAndAck(ctx, fetchOne(t, js)); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.checkCoverage(ctx); err != nil {
+				t.Fatal(err)
+			}
+			second.restore(written)
+			refuse.Store(true)
+			publishAll(t, js, "notifications.legion.p.state", "unread-2")
+			write := w.checkCoverage
+			if step == "setup" {
+				write = w.setup
+			}
+			if err := write(ctx); err == nil {
+				t.Fatalf("the %s wrote to the replica that refuses checkpoint inserts", step)
+			}
+			first.set(true, false)
+			if got, behind := written.checkpoint(), second.checkpoint(); got.LastSeen != 1 || behind.LastSeen != 1 || w.clickhouse.current != 1 {
+				t.Fatalf("checkpoints %+v and %+v, writer on replica %d; want last_seen 1 on both and replica 1: the case judges nothing", got, behind, w.clickhouse.current)
+			}
+			if err := js.DeleteStream(streamName); err != nil {
+				t.Fatal(err)
+			}
+			notificationStream(t, js, "check-replacement")
+			publishAll(t, js, "notifications.legion.p.state", "after-reset-1")
+			if err := w.setup(ctx); err != nil {
+				t.Fatal(err)
+			}
+			want := []fakeGap{{Stream: checkpointKey("check"), First: 2, Last: 2, Reason: reasonRecreated}}
+			if got := second.gapList(); !slices.Equal(got, want) {
+				t.Fatalf("gaps on the second replica = %v, want %v: unread-2, seen by the %s, lost with no gap; writer last_seen %d", got, want, step, w.lastSeen)
+			}
+		})
 	}
 }
 
@@ -409,6 +418,159 @@ func TestReplicaLaggingAcrossAStreamRestoreLendsNoCoverage(t *testing.T) {
 	}
 }
 
+// The second replica stops replicating at 3/5: the writer covered old-3, then saw old-4 and old-5
+// before its next coverage check. The stream is restored, keeping its id, to a snapshot at 2, and
+// the writer stores new-3..new-5 at sequences 3..5 and covers 5/5 on the first replica. The writer
+// fails over to the second replica, or a new writer starts there with the first listed second. That
+// replica's row names last_seen 5 too, the highest, but with old-5's timestamp: its coverage 3
+// counts the stream before the restore, and must not keep new-3 from being read back.
+func TestReplicaLaggingAcrossAStreamRestoreAtATiedLastSeenLendsNoCoverage(t *testing.T) {
+	for _, restarted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restarted=%t", restarted), func(t *testing.T) {
+			url := testnats.URL(t)
+			nc := testnats.Connect(t, url)
+			defer nc.Close()
+			js, err := nc.JetStream()
+			if err != nil {
+				t.Fatal(err)
+			}
+			notificationStream(t, js, "tied")
+			written, lagging := newFakeTables(), newFakeTables()
+			first, firstServer := serveReplica(t, written)
+			_, secondServer := serveReplica(t, lagging)
+			w := writer{js: js, stored: storedReader(t, url), clickhouse: clickhouse{urls: []string{firstServer.URL, secondServer.URL}, client: firstServer.Client()}}
+			ctx := context.Background()
+			if err := w.setup(ctx); err != nil {
+				t.Fatal(err)
+			}
+			// deliver publishes payloads and stores every message the durable has pending. After the
+			// restore the durable is new and delivers old-1 and old-2 again first.
+			deliver := func(payloads ...string) {
+				t.Helper()
+				publishAll(t, js, "notifications.legion.p.state", payloads...)
+				for {
+					info, err := js.ConsumerInfo(streamName, "event-store")
+					if err != nil {
+						t.Fatal(err)
+					}
+					if info.NumPending == 0 {
+						return
+					}
+					if err := w.insertAndAck(ctx, fetchOne(t, js)); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			cover := func() {
+				t.Helper()
+				if err := w.checkCoverage(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			deliver("old-1", "old-2")
+			cover()
+			snapshot := snapshotStream(t, nc)
+			deliver("old-3")
+			cover()
+			deliver("old-4", "old-5")
+			lagging.restore(written)
+			restoreStream(t, nc, js, snapshot)
+			if err := w.setup(ctx); err != nil {
+				t.Fatal(err)
+			}
+			deliver("new-3", "new-4", "new-5")
+			cover()
+			if got, behind := written.checkpoint(), lagging.checkpoint(); got.Covered != 5 || got.LastSeen != 5 || behind.Covered != 3 || behind.LastSeen != 5 || got.LastSeenAt == behind.LastSeenAt {
+				t.Fatalf("checkpoints %+v and lagging %+v, want 5/5 and 3/5 with different timestamps at 5: the case judges nothing", got, behind)
+			}
+			if restarted {
+				w = writer{js: js, stored: storedReader(t, url), clickhouse: clickhouse{urls: []string{secondServer.URL, firstServer.URL}, client: secondServer.Client()}}
+			} else {
+				first.set(true, false)
+				if err := w.checkCoverage(ctx); err == nil {
+					t.Fatal("the coverage check reached the replica that is down")
+				}
+			}
+			if err := w.setup(ctx); err != nil {
+				t.Fatal(err)
+			}
+			raws := lagging.raws()
+			for _, payload := range []string{"new-3", "new-4", "new-5"} {
+				if raws[payload] != 1 {
+					t.Fatalf("the second replica holds %v: %s missing, covered by the pre-restore coverage of its own row; gaps %v, checkpoint %+v", raws, payload, lagging.gapList(), lagging.checkpoint())
+				}
+			}
+			want := []fakeGap{{Stream: checkpointKey("tied"), First: 4, Last: 5, Reason: reasonRestored}}
+			if got := lagging.gapList(); !slices.Equal(got, want) {
+				t.Fatalf("gaps on the second replica = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// The first replica goes down, so the write of last_seen 2 before unstored-2's insert fails, and the
+// writer keeps 2 and fails over to the second replica, at 1/1. Setup there succeeds. Then the
+// process restarts before the redelivered unstored-2 is stored, or keeps running (the control), and
+// the stream is recreated. The kept 2 must have reached the second replica: unstored-2 leaves a gap
+// row either way.
+func TestKeptLastSeenSurvivesARestart(t *testing.T) {
+	for _, restarted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restarted=%t", restarted), func(t *testing.T) {
+			url := testnats.URL(t)
+			nc := testnats.Connect(t, url)
+			defer nc.Close()
+			js, err := nc.JetStream()
+			if err != nil {
+				t.Fatal(err)
+			}
+			notificationStream(t, js, "kept")
+			written, second := newFakeTables(), newFakeTables()
+			first, firstServer := serveReplica(t, written)
+			_, secondServer := serveReplica(t, second)
+			w := writer{js: js, stored: storedReader(t, url), clickhouse: clickhouse{urls: []string{firstServer.URL, secondServer.URL}, client: firstServer.Client()}}
+			ctx := context.Background()
+			if err := w.setup(ctx); err != nil {
+				t.Fatal(err)
+			}
+			publishAll(t, js, "notifications.legion.p.state", "stored-1")
+			if err := w.insertAndAck(ctx, fetchOne(t, js)); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.checkCoverage(ctx); err != nil {
+				t.Fatal(err)
+			}
+			second.restore(written)
+			first.set(true, false)
+			publishAll(t, js, "notifications.legion.p.state", "unstored-2")
+			if err := w.insertAndAck(ctx, fetchOne(t, js)); err == nil {
+				t.Fatal("the insert reached the replica that is down")
+			}
+			if got := second.checkpoint(); w.clickhouse.current != 1 || w.lastSeen != 2 || got.Covered != 1 || got.LastSeen != 1 {
+				t.Fatalf("writer on replica %d with last_seen %d, second replica at %+v; want replica 1, 2 and 1/1: the case judges nothing", w.clickhouse.current, w.lastSeen, got)
+			}
+			if err := w.setup(ctx); err != nil {
+				t.Fatal(err)
+			}
+			afterFailover := second.checkpoint()
+			if restarted {
+				w = writer{js: js, stored: storedReader(t, url), clickhouse: clickhouse{urls: []string{secondServer.URL, firstServer.URL}, client: secondServer.Client()}}
+			}
+			if err := js.DeleteStream(streamName); err != nil {
+				t.Fatal(err)
+			}
+			notificationStream(t, js, "kept-replacement")
+			publishAll(t, js, "notifications.legion.p.state", "after-recreation-1")
+			if err := w.setup(ctx); err != nil {
+				t.Fatal(err)
+			}
+			want := []fakeGap{{Stream: checkpointKey("kept"), First: 2, Last: 2, Reason: reasonRecreated}}
+			if got := second.gapList(); !slices.Equal(got, want) {
+				t.Fatalf("gaps on the second replica = %v, want %v: unstored-2 lost with no gap; its checkpoint after the failover setup was %+v", got, want, afterFailover)
+			}
+		})
+	}
+}
+
 // Two replicas' rows name last_seen 2, with the stream timestamps of two different messages: the
 // newer row saw the message the stream holds now, the older one a message a restore has since
 // replaced. A starting writer takes the newer row's timestamp, so it reports no restore that it
@@ -440,6 +602,59 @@ func TestTiedLastSeenTakesTheNewerRow(t *testing.T) {
 	}
 	if w.covered != 2 || len(newer.gapList()) != 0 {
 		t.Fatalf("covered %d, gaps %v after setup, want 2 and none: the older row's timestamp reported a restore", w.covered, newer.gapList())
+	}
+}
+
+// The same two rows, with the writer starting on the replica that holds the older one: its
+// last_seen ties the other's at 2, but its timestamp is of a message a restore has since replaced,
+// so its coverage predates the restore, and this replica lacks two-2, which the durable has already
+// acknowledged. Setup must find the restore at that row's own last_seen and read two-2 back.
+func TestTiedLastSeenOnTheReplicaTheWriterWritesIsChecked(t *testing.T) {
+	url := testnats.URL(t)
+	nc := testnats.Connect(t, url)
+	defer nc.Close()
+	js, err := nc.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	notificationStream(t, js, "tie-swapped")
+	publishAll(t, js, "notifications.legion.p.state", "one-1", "two-2")
+	if _, err := js.AddConsumer(streamName, &nats.ConsumerConfig{Durable: "event-store", DeliverPolicy: nats.DeliverAllPolicy, AckPolicy: nats.AckExplicitPolicy, FilterSubjects: captureFilters, AckWait: 10 * time.Second}); err != nil {
+		t.Fatal(err)
+	}
+	sub, err := js.PullSubscribe("", "", nats.Bind(streamName, "event-store"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := sub.Fetch(2, nats.MaxWait(5*time.Second))
+	if err != nil || len(msgs) != 2 {
+		t.Fatalf("fetched %d: %v", len(msgs), err)
+	}
+	for _, m := range msgs {
+		if err := m.AckSync(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := sub.Unsubscribe(); err != nil {
+		t.Fatal(err)
+	}
+	stored := storedReader(t, url)
+	msg, err := stored(context.Background(), ">", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer, older := newFakeTables(), newFakeTables()
+	now := time.Now().UTC()
+	newer.checkpoints = []fakeCheckpoint{{Stream: checkpointKey("tie-swapped"), Covered: 2, LastSeen: 2, LastSeenAt: msg.Time.UTC().Format(publishedLayout), At: now.Format(millisLayout)}}
+	older.checkpoints = []fakeCheckpoint{{Stream: checkpointKey("tie-swapped"), Covered: 2, LastSeen: 2, LastSeenAt: msg.Time.Add(-time.Second).UTC().Format(publishedLayout), At: now.Add(-time.Minute).Format(millisLayout)}}
+	_, newerServer := serveReplica(t, newer)
+	_, olderServer := serveReplica(t, older)
+	w := writer{js: js, stored: stored, clickhouse: clickhouse{urls: []string{olderServer.URL, newerServer.URL}, client: olderServer.Client()}}
+	if err := w.setup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := older.raws(), map[string]int{"one-1": 1, "two-2": 1}; !maps.Equal(got, want) {
+		t.Fatalf("the replica the writer writes holds %v, want %v: two-2 not read back; gaps %v, checkpoint %+v", got, want, older.gapList(), older.checkpoint())
 	}
 }
 
