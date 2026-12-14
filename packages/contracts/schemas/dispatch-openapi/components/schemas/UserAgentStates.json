@@ -1,6 +1,0 @@
-{
-  "additionalProperties": {
-    "$ref": "#/components/schemas/UserAgentState"
-  },
-  "type": "object"
-}
