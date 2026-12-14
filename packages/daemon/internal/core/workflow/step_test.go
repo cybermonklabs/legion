@@ -122,7 +122,7 @@ func line() []LineStep {
 	}
 }
 
-func run(place int, role, claim string, entry int64) Run {
+func run(place int64, role, claim string, entry int64) Run {
 	return Run{Task: "a", Place: place, Role: role, Claim: claim, Entry: entry, Given: true}
 }
 
@@ -177,7 +177,7 @@ func afterTesterPass() State {
 		s.MovedAt = 200
 		s.Tasks[0].At = 4
 		s.Runs = append(s.Runs, run(4, Reviewer, cReviewer, 1))
-		s.Owed = []Owed{{Effect: 1, Claim: cReviewer, Task: "a", Place: 4, Entry: 1}}
+		s.Owed = []Owed{{Effect: 1, Claim: cReviewer, Task: "a", Place: 4, Role: Reviewer, Entry: 1}}
 		s.LastEffect = 1
 	})
 }
@@ -187,7 +187,7 @@ func oweReviewer() Effect {
 		Entry: 1, Report: testHandoff(VerdictPass, "tests pass", testBody)}}
 }
 
-func refuse(id EffectID, status int, code, words string) Effect {
+func refuse(id EffectID, status int64, code, words string) Effect {
 	return Effect{ID: id, Kind: EffectRefuse, Refuse: Refusal{Status: status, Code: code, Words: words}}
 }
 
@@ -282,7 +282,7 @@ func atRetro() State {
 	})
 }
 
-func retroReport(rating int, reason string) Report {
+func retroReport(rating int64, reason string) Report {
 	return Report{Key: "retro", Claim: cImplementer, Role: Implementer, Task: "a", Generation: 3, Serving: 3, Entry: 2,
 		Commit: "h2", Summary: "retro", Rating: rating, Reason: reason, MustRate: true}
 }
@@ -335,10 +335,10 @@ func sequences() []sequence {
 		back.MovedBack = true
 		s.Runs = []Run{run(1, Planner, cPlanner, 1), run(2, Implementer, cImplementer, 1), back, run(3, Tester, cTester, 1)}
 		s.Rows = []Row{plannedRow(), {Task: "a", Place: 2, Role: Implementer, Claim: cImplementer}, failedRow(at)}
-		s.Owed = []Owed{{Effect: 1, Claim: cImplementer, Task: "a", Place: 2, Entry: 2}}
+		s.Owed = []Owed{{Effect: 1, Claim: cImplementer, Task: "a", Place: 2, Role: Implementer, Entry: 2}}
 		s.LastEffect = 1
 	}
-	returnAt := func(n int) Report {
+	returnAt := func(n int64) Report {
 		return testerReport(func(r *Report) {
 			r.Key = "tester-fail-to"
 			r.Verdict, r.Summary, r.Body, r.ReturnTo = VerdictFail, "tests fail", failBody, n
@@ -418,16 +418,16 @@ func sequences() []sequence {
 			start: staleTester(),
 			steps: []step{
 				{NewReport(200, stale), with(staleTester(), func(s *State) {
-					s.Owed = []Owed{{Effect: 1, Claim: cTester, Task: "a", Place: 3, Entry: 2}}
+					s.Owed = []Owed{{Effect: 1, Claim: cTester, Task: "a", Place: 3, Role: Tester, Entry: 2}}
 					s.LastEffect = 2
 				}), []Effect{oweStale(1), refuse(2, 409, "HANDOFF_STALE_ENTRY", staleWords)}},
 				{NewReport(300, stale), with(staleTester(), func(s *State) {
-					s.Owed = []Owed{{Effect: 1, Claim: cTester, Task: "a", Place: 3, Entry: 2}}
+					s.Owed = []Owed{{Effect: 1, Claim: cTester, Task: "a", Place: 3, Role: Tester, Entry: 2}}
 					s.LastEffect = 3
 				}), []Effect{refuse(3, 409, "HANDOFF_STALE_ENTRY", staleWords)}},
 				{NewDelivered(350, 1), refused(staleTester(), 3), nil},
 				{NewReport(400, stale), with(staleTester(), func(s *State) {
-					s.Owed = []Owed{{Effect: 4, Claim: cTester, Task: "a", Place: 3, Entry: 2}}
+					s.Owed = []Owed{{Effect: 4, Claim: cTester, Task: "a", Place: 3, Role: Tester, Entry: 2}}
 					s.LastEffect = 5
 				}), []Effect{oweStale(4), refuse(5, 409, "HANDOFF_STALE_ENTRY", staleWords)}},
 			},
@@ -443,7 +443,7 @@ func sequences() []sequence {
 					s.MovedAt = 200
 					s.Tasks[0].At = 4
 					s.Runs = append(s.Runs, run(4, Reviewer, cReviewer, 1))
-					s.Owed = []Owed{{Effect: 1, Claim: cReviewer, Task: "a", Place: 4, Entry: 1}}
+					s.Owed = []Owed{{Effect: 1, Claim: cReviewer, Task: "a", Place: 4, Role: Reviewer, Entry: 1}}
 					s.LastEffect = 1
 				}), []Effect{oweReviewer()}},
 			},
@@ -540,7 +540,7 @@ func sequences() []sequence {
 					back.MovedBack = true
 					s.Runs = []Run{run(1, Planner, cPlanner, 1), back, run(2, Implementer, cImplementer, 1), run(3, Tester, cTester, 1)}
 					s.Rows = []Row{{Task: "a", Place: 1, Role: Planner, Claim: cPlanner}, implementedRow(), failedRow(300)}
-					s.Owed = []Owed{{Effect: 2, Claim: cPlanner, Task: "a", Place: 1, Entry: 2}}
+					s.Owed = []Owed{{Effect: 2, Claim: cPlanner, Task: "a", Place: 1, Role: Planner, Entry: 2}}
 					s.LastEffect = 2
 				}), []Effect{{ID: 2, Kind: EffectOweTask, Owe: Owe{Claim: cPlanner, Role: Planner, Task: "a", Place: 1, Phase: Planning,
 					Entry: 2, MovedBack: true, Report: testHandoff(VerdictFail, "tests fail", failBody)}}}},
@@ -591,7 +591,7 @@ func sequences() []sequence {
 					s.MovedAt = 200
 					s.Tasks[0].At = 5
 					s.Runs = append(s.Runs, run(5, Implementer, cImplementer, 2))
-					s.Owed = []Owed{{Effect: 1, Claim: cImplementer, Task: "a", Place: 5, Entry: 2}}
+					s.Owed = []Owed{{Effect: 1, Claim: cImplementer, Task: "a", Place: 5, Role: Implementer, Entry: 2}}
 					s.LastEffect = 1
 				}), []Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 5, Phase: Retro,
 					Entry: 2, Report: reviewHandoff()}}}},
@@ -639,7 +639,7 @@ func sequences() []sequence {
 					back.MovedBack = true
 					s.Runs = []Run{run(1, Planner, cPlanner, 1), run(2, Implementer, cImplementer, 1), back, run(3, Tester, cTester, 1), run(4, Reviewer, cReviewer, 1)}
 					s.Rows = []Row{plannedRow(), {Task: "a", Place: 2, Role: Implementer, Claim: cImplementer}, testedRow(150), reviewedRow(DecisionChangesRequested, "h2")}
-					s.Owed = []Owed{{Effect: 1, Claim: cImplementer, Task: "a", Place: 2, Entry: 2}}
+					s.Owed = []Owed{{Effect: 1, Claim: cImplementer, Task: "a", Place: 2, Role: Implementer, Entry: 2}}
 					s.LastEffect = 1
 				}), []Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 2, Phase: Implementing,
 					Entry: 2, MovedBack: true, Report: reviewHandoff()}}}},
@@ -656,7 +656,7 @@ func sequences() []sequence {
 					s.MovedAt = 200
 					s.Tasks[0].At = 3
 					s.Runs = append(s.Runs, run(3, Tester, cTester, 1))
-					s.Owed = []Owed{{Effect: 1, Claim: cTester, Task: "a", Place: 3, Entry: 1}}
+					s.Owed = []Owed{{Effect: 1, Claim: cTester, Task: "a", Place: 3, Role: Tester, Entry: 1}}
 					s.LastEffect = 1
 				}), []Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cTester, Role: Tester, Task: "a", Place: 3, Phase: Testing, Entry: 1,
 					Report: Handoff{Word: "implement", Version: 1, Role: Implementer, Session: "s-impl", Head: "h2", Summary: "implemented", Body: implBody}}}}},
@@ -740,7 +740,7 @@ func sequences() []sequence {
 					s.MovedAt = 300
 					s.Tasks[0].At = 6
 					s.Runs = append(s.Runs, run(6, Merger, cMerger, 1))
-					s.Owed = []Owed{{Effect: 2, Claim: cMerger, Task: "a", Place: 6, Entry: 1}}
+					s.Owed = []Owed{{Effect: 2, Claim: cMerger, Task: "a", Place: 6, Role: Merger, Entry: 1}}
 					s.LastEffect = 2
 				}), []Effect{{ID: 2, Kind: EffectOweTask, Owe: Owe{Claim: cMerger, Role: Merger, Task: "a", Place: 6, Phase: Merging, Entry: 1,
 					Report: Handoff{Role: Implementer, Head: "h2", Summary: "retro"}}}}},

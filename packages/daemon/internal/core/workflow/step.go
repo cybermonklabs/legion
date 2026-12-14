@@ -39,7 +39,7 @@ func (st *stepping) emit(e Effect) EffectID {
 	return e.ID
 }
 
-func (st *stepping) refuse(status int, code, words string) (State, []Effect) {
+func (st *stepping) refuse(status int64, code, words string) (State, []Effect) {
 	st.emit(Effect{Kind: EffectRefuse, Refuse: Refusal{Status: status, Code: code, Words: words}})
 	return st.s, st.effects
 }
@@ -217,7 +217,7 @@ func report(s State, at Time, r Report) (State, []Effect) {
 // last place.
 func (st *stepping) moveOn(ti int, carried Handoff) {
 	t := st.s.Tasks[ti]
-	if t.At+1 > len(t.Line) {
+	if t.At+1 > int64(len(t.Line)) {
 		t.State = TaskDone
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 		return
@@ -229,7 +229,7 @@ func (st *stepping) moveOn(ti int, carried Handoff) {
 
 // returnWork sends the work of the task at index ti back to returnTo, or where it names none to the
 // first step before it that implements; with neither, the task stops and its owner is told.
-func (st *stepping) returnWork(ti, returnTo int, carried Handoff) {
+func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff) {
 	t := st.s.Tasks[ti]
 	target := returnTo
 	if target == 0 {
@@ -263,7 +263,7 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff) {
 
 func (st *stepping) owe(kind EffectKind, o Owe) {
 	id := st.emit(Effect{Kind: kind, Owe: o})
-	st.s.Owed = append(slices.Clone(st.s.Owed), Owed{Effect: id, Claim: o.Claim, Task: o.Task, Place: o.Place, Entry: o.Entry})
+	st.s.Owed = append(slices.Clone(st.s.Owed), Owed{Effect: id, Claim: o.Claim, Task: o.Task, Place: o.Place, Role: o.Role, Entry: o.Entry})
 }
 
 // handoffOf is the word of the handoff record a phase ends with and the role that writes it, as
@@ -282,14 +282,14 @@ func handoffOf(p Phase) (word, writer string) {
 	return "", ""
 }
 
-func stepAt(t Task, place int) (LineStep, bool) {
-	if place < 1 || place > len(t.Line) {
+func stepAt(t Task, place int64) (LineStep, bool) {
+	if place < 1 || place > int64(len(t.Line)) {
 		return LineStep{}, false
 	}
 	return t.Line[place-1], true
 }
 
-func isStepPlace(t Task, place int) bool {
+func isStepPlace(t Task, place int64) bool {
 	step, ok := stepAt(t, place)
 	return ok && step.Phase != Retro && step.Phase != Merging
 }
@@ -340,56 +340,53 @@ func workingRoles(tasks []Task, t Task, p Phase) []string {
 	return roles
 }
 
-func rolePlace(t Task, role string) int {
+func rolePlace(t Task, role string) int64 {
 	if step, ok := stepAt(t, t.At); ok && step.Role == role {
 		return t.At
 	}
-	for i, step := range t.Line {
-		if step.Role == role {
-			return i + 1
+	for p := int64(1); p <= int64(len(t.Line)); p++ {
+		if t.Line[p-1].Role == role {
+			return p
 		}
 	}
 	return 0
 }
 
-func stepOfRole(t Task, role string) int {
-	for i, step := range t.Line {
-		if step.Role == role && isStepPlace(t, i+1) {
-			return i + 1
+func stepOfRole(t Task, role string) int64 {
+	for p := int64(1); p <= int64(len(t.Line)); p++ {
+		if t.Line[p-1].Role == role && isStepPlace(t, p) {
+			return p
 		}
 	}
 	return 0
 }
 
-func stepCount(t Task) int {
-	n := 0
-	for i := range t.Line {
-		if isStepPlace(t, i+1) {
+func stepCount(t Task) int64 {
+	var n int64
+	for p := int64(1); p <= int64(len(t.Line)); p++ {
+		if isStepPlace(t, p) {
 			n++
 		}
 	}
 	return n
 }
 
-func returnTarget(t Task) int {
-	for i, step := range t.Line {
-		if i+1 >= t.At {
-			break
-		}
-		if step.Implements && isStepPlace(t, i+1) {
-			return i + 1
+func returnTarget(t Task) int64 {
+	for p := int64(1); p < t.At && p <= int64(len(t.Line)); p++ {
+		if t.Line[p-1].Implements && isStepPlace(t, p) {
+			return p
 		}
 	}
 	return 0
 }
 
 // returnRefusal is why a fail that names step n to return to from site is refused, "" where it may.
-func returnRefusal(issue string, t Task, site int, reported Phase, n int) string {
+func returnRefusal(issue string, t Task, site int64, reported Phase, n int64) string {
 	if site == 0 {
 		var roles []string
-		for i, step := range t.Line {
-			if isStepPlace(t, i+1) {
-				roles = append(roles, step.Role)
+		for p := int64(1); p <= int64(len(t.Line)); p++ {
+			if isStepPlace(t, p) {
+				roles = append(roles, t.Line[p-1].Role)
 			}
 		}
 		return returnNoStepWords(n, t.ID, issue, reported, strings.Join(roles, " "))
@@ -461,7 +458,7 @@ func reportedPhase(s State, r Report, stands Phase) Phase {
 	return stands
 }
 
-func entryRun(runs []Run, task string, place int, role string) (Run, bool) {
+func entryRun(runs []Run, task string, place int64, role string) (Run, bool) {
 	var found Run
 	ran := false
 	for _, run := range runs {
@@ -509,7 +506,7 @@ func appliedOf(applied []Applied, key string) (Applied, bool) {
 	return Applied{}, false
 }
 
-func rowOf(rows []Row, task string, place int, role string) (Row, bool) {
+func rowOf(rows []Row, task string, place int64, role string) (Row, bool) {
 	for _, row := range rows {
 		if row.Task == task && row.Place == place && row.Role == role {
 			return row, true
@@ -518,7 +515,7 @@ func rowOf(rows []Row, task string, place int, role string) (Row, bool) {
 	return Row{}, false
 }
 
-func rowAt(rows []Row, task string, place int, role string) Row {
+func rowAt(rows []Row, task string, place int64, role string) Row {
 	if row, ok := rowOf(rows, task, place, role); ok {
 		return row
 	}

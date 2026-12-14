@@ -24,7 +24,7 @@ func writeFailedWords(issue string) string {
 	return fmt.Sprintf("Dispatch did not take the handoff record of this completion of %s; send the same completion again; nothing was recorded", issue)
 }
 
-func staleGenerationWords(issue string, generation, reported uint64) string {
+func staleGenerationWords(issue string, generation, reported int64) string {
 	return fmt.Sprintf("%s is on generation %d and this completion is generation %d's; the run it reports is over", issue, generation, reported)
 }
 
@@ -95,12 +95,12 @@ func stoppedSentence(issue, task, reason string) string {
 	return fmt.Sprintf("task %s of %s was stopped: %s", task, issue, reason)
 }
 
-func lateReportWords(issue, task, reason string, place int, role string) string {
+func lateReportWords(issue, task, reason string, place int64, role string) string {
 	return fmt.Sprintf("%s. Step %d (%s) has ended. This report moved nothing. dispatch steps --issue %s shows how that run ended.",
 		stoppedSentence(issue, task, reason), place, role, issue)
 }
 
-func lateReportNoticeWords(issue, task, reason string, place int, role, record string, version int) string {
+func lateReportNoticeWords(issue, task, reason string, place int64, role, record string, version int64) string {
 	words := fmt.Sprintf("the %s reported step %d of task %s of %s after the stop that ended its run: %s. Its report moved nothing.",
 		role, place, task, issue, stoppedSentence(issue, task, reason))
 	if record != "" {
@@ -109,17 +109,17 @@ func lateReportNoticeWords(issue, task, reason string, place int, role, record s
 	return words
 }
 
-func returnNoStepWords(n int, task, issue string, reported Phase, roles string) string {
+func returnNoStepWords(n int64, task, issue string, reported Phase, roles string) string {
 	return fmt.Sprintf("returnTo is %d, and task %s of %s has no step that runs as %s now (its steps are %s), so this fail names no step of the task to return to; send the fail again without returnTo; this report moved nothing",
 		n, task, issue, reported, roles)
 }
 
-func returnPastWords(n int, task, issue string, steps int, sent string) string {
+func returnPastWords(n int64, task, issue string, steps int64, sent string) string {
 	return fmt.Sprintf("returnTo is %d, and task %s of %s has steps 1 to %d, so it names no step of the task whose %s failed; send the fail again naming an earlier step of that task, or without returnTo; this report moved nothing",
 		n, task, issue, steps, sent)
 }
 
-func returnNotBeforeWords(n int, role, task, issue, sent string) string {
+func returnNotBeforeWords(n int64, role, task, issue, sent string) string {
 	return fmt.Sprintf("returnTo is %d, and step %d (%s) of task %s of %s is not before %s, the step that failed; send the fail again naming an earlier step, or without returnTo; this report moved nothing",
 		n, n, role, task, issue, sent)
 }
@@ -149,7 +149,7 @@ func ratingUnexpectedWords(what string) string {
 	return fmt.Sprintf("%s names planRating or planReason, and only the completion that ends the retro rates the plan; send it again without both, and nothing was recorded", what)
 }
 
-func unreturnedReason(place int, role string) string {
+func unreturnedReason(place int64, role string) string {
 	return fmt.Sprintf("step %d (%s) failed and no earlier step of the type implementation can take the work", place, role)
 }
 

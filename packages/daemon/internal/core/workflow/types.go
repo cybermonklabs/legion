@@ -4,7 +4,7 @@ package workflow
 type Time int64
 
 // EffectID names one effect; 0 names none.
-type EffectID uint64
+type EffectID int64
 
 // Phase is a phase word, spelled as internal/phase spells it.
 type Phase string
@@ -67,7 +67,7 @@ const (
 type State struct {
 	Issue       string
 	Tree        string
-	Generation  uint64
+	Generation  int64
 	Owner       string
 	Lingers     bool
 	MergerOwed  bool
@@ -90,10 +90,10 @@ type PullRequest struct {
 type Task struct {
 	ID            string
 	Line          []LineStep
-	At            int
+	At            int64
 	State         TaskState
 	StoppedReason string
-	Pass          int
+	Pass          int64
 }
 
 type LineStep struct {
@@ -105,7 +105,7 @@ type LineStep struct {
 
 type Run struct {
 	Task      string
-	Place     int
+	Place     int64
 	Role      string
 	Claim     string
 	Entry     int64
@@ -115,21 +115,21 @@ type Run struct {
 
 type Row struct {
 	Task         string
-	Place        int
+	Place        int64
 	Role         string
 	Claim        string
 	Commit       string
 	Verdict      string
 	Summary      string
 	Record       string
-	Version      int
+	Version      int64
 	Report       string
 	Session      string
 	Completed    Time
 	FailedTasks  []string
 	Decision     string
 	DecisionHead string
-	Rating       int
+	Rating       int64
 	Reason       string
 }
 
@@ -138,11 +138,14 @@ type Applied struct {
 	Report string
 }
 
+// Owed is a task owed to a claim and not yet delivered: the run it is for, and the effect that owed
+// it, whose id is also the episode of its obligation.
 type Owed struct {
 	Effect EffectID
 	Claim  string
 	Task   string
-	Place  int
+	Place  int64
+	Role   string
 	Entry  int64
 }
 
@@ -177,21 +180,21 @@ type Report struct {
 	Claim        string
 	Role         string
 	Task         string
-	Generation   uint64
-	Serving      uint64
+	Generation   int64
+	Serving      int64
 	Entry        int64
 	Commit       string
 	Verdict      string
 	Summary      string
-	ReturnTo     int
+	ReturnTo     int64
 	FailedTasks  []string
 	Body         string
 	Write        Write
 	Record       string
-	Version      int
+	Version      int64
 	Session      string
 	GitHubUnread bool
-	Rating       int
+	Rating       int64
 	Reason       string
 	MustRate     bool
 }
@@ -217,6 +220,9 @@ const (
 	EffectStop     EffectKind = "stop"
 	EffectNotice   EffectKind = "notice"
 	EffectRefuse   EffectKind = "refuse"
+	EffectOpen     EffectKind = "open"
+	EffectClose    EffectKind = "close"
+	EffectMoot     EffectKind = "moot"
 )
 
 type Effect struct {
@@ -225,13 +231,16 @@ type Effect struct {
 	Owe    Owe
 	Notice Notice
 	Refuse Refusal
+	Open   Open
+	Close  Close
+	Moot   Moot
 }
 
 type Owe struct {
 	Claim     string
 	Role      string
 	Task      string
-	Place     int
+	Place     int64
 	Phase     Phase
 	Entry     int64
 	MovedBack bool
@@ -242,7 +251,7 @@ type Owe struct {
 // session, the head, the verdict, the summary and the body.
 type Handoff struct {
 	Word    string
-	Version int
+	Version int64
 	Role    string
 	Session string
 	Head    string
@@ -263,12 +272,57 @@ type Notice struct {
 	To    string
 	Kind  string
 	Task  string
-	Place int
+	Place int64
 	Why   string
 }
 
 type Refusal struct {
-	Status int
+	Status int64
 	Code   string
 	Words  string
+}
+
+// Bound names the Limits bound the composed step computes a wait's deadline from, so a misspelt
+// bound cannot be written.
+type Bound string
+
+const (
+	DeliverBound Bound = "DeliverBound"
+	NoticeBound  Bound = "NoticeBound"
+)
+
+// The obligation words the composed step reads: the two kinds of wait this core opens, its two
+// outcomes and its two withdrawals.
+const (
+	ObligationStep      = "step"
+	ObligationNotice    = "notice"
+	OutcomeDelivered    = "delivered"
+	OutcomeAdvanced     = "advanced"
+	MootTaskStopped     = "task stopped"
+	MootEntrySuperseded = "entry superseded"
+)
+
+// Open tells the composed step a wait began; Owner is told at its work point.
+type Open struct {
+	Kind      string
+	Subject   string
+	Episode   int64
+	Owner     string
+	WorkLimit Bound
+}
+
+// Close tells the composed step a wait ended in its work.
+type Close struct {
+	Kind    string
+	Subject string
+	Episode int64
+	Outcome string
+}
+
+// Moot tells the composed step a wait was withdrawn.
+type Moot struct {
+	Kind    string
+	Subject string
+	Episode int64
+	By      string
 }
