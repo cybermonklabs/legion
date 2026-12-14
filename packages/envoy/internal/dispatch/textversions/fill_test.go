@@ -240,8 +240,8 @@ func TestTheFillStartsAgainAfterTheEventLogIsReset(t *testing.T) {
 		issues     int
 		pastCursor bool
 	}{
-		{name: "truncate restart identity", reset: []string{`truncate events restart identity cascade`}, issues: 2},
-		{name: "delete and restart the sequence", reset: []string{`delete from events`, `alter sequence events_id_seq restart`}, issues: 9, pastCursor: true},
+		{name: "truncate restart identity", reset: []string{`truncate events restart identity cascade;` + storetest.ClearEventHistory}, issues: 2},
+		{name: "delete and restart the sequence", reset: []string{`delete from events;` + storetest.ClearEventHistory, `alter sequence events_id_seq restart`}, issues: 9, pastCursor: true},
 	} {
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
@@ -728,7 +728,7 @@ func TestTheCursorKeepsTheLowestRulesVersionThatWroteUpToIt(t *testing.T) {
 			got.eventID, got.rules, later[len(later)-1].ID, RulesVersion)
 	}
 
-	if _, err := database.Pool.Exec(ctx, `truncate events restart identity cascade`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `truncate events restart identity cascade;`+storetest.ClearEventHistory); err != nil {
 		t.Fatalf("reset the event log: %v", err)
 	}
 	after := textversionstest.WriteIssue(t, database, broker, 3)

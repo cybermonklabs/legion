@@ -18,16 +18,19 @@ import (
 )
 
 // The reads at a cut each have an index of their own on events (decision 15 of the plan, each
-// measured on a copy of production's event log): the issue listing reads each
-// issue's newest state through events_issue_state, its claim through events_issue_claim and when
-// it last changed through events_issue_activity; the asks read each ask's newest state through
-// events_ask_state and its follows through events_ask_follower; the comments and the messages
-// read their own events through events_comment_state and events_message_state; the documents read
-// their renames through artifacts_history_renamed and their deleted marks through
-// events_artifact_deleted, the one of these not measured on the copy. They read the role of one
+// measured on a copy of production's event log) or on their typed history: the issue listing reads
+// each issue's newest state through issues_history_state, its claim through issues_history_claim
+// and when it last changed through issues_history_activity, and an issue's links, external links
+// and components read its newest state through their own history's state index; the asks read
+// each ask's newest state through asks_history_state and its follows through
+// ask_followers_history_ask; the comments and the messages with their delivery attempts read their
+// typed histories, each by its post's id; the documents read their renames through
+// artifacts_history_renamed and their deleted marks through events_artifact_deleted, the one of
+// these not measured on the copy. They read the role of one
 // retired after the cut from their typed history by owner key, and its retirement at the cut from
-// its owner's events; the projects and their delivery-rank settings read their settings through
-// events_project_setting. An issue's children and the issues it blocks take their candidates at
+// its owner's events; the projects read their settings from their typed history through
+// projects_history_setting, and their delivery-rank settings through events_project_setting.
+// An issue's children and the issues it blocks take their candidates at
 // the cut through events_issue_parent and events_issue_blocked_by (asof.IssuesNamingParent,
 // asof.IssuesNamingBlocker). The bound of an event log's page reads the ids at the cut through
 // events_created_at. A partial index applies only when the planner can prove that the read's
@@ -63,42 +66,72 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 				where ($1 = '' or i.project_key = $1) and (not $2::boolean or i.closed_at is null)
 				order by i.rank asc, i.created_at asc, i.key asc`,
 			arguments: []any{"IDX", false},
-			index:     "events_issue_state",
+			index:     "issues_history_state",
 		},
 		{
 			// Every open ask of every project, as the inbox and the open asks read them.
 			name:      "the open asks",
 			statement: `select a.id, a.issue_key, a.question from asks a where a.state = 'open' order by a.created_at, a.id`,
-			index:     "events_ask_state",
+			index:     "asks_history_state",
 		},
 		{
 			name:      "the claim of each issue",
 			statement: `select i.key, i.claimed_by from issues i where ($1 = '' or i.project_key = $1) order by i.key`,
 			arguments: []any{"IDX"},
-			index:     "events_issue_claim",
+			index:     "issues_history_claim",
 		},
 		{
 			name:      "when each issue last changed",
 			statement: `select i.key, i.updated_at from issues i where ($1 = '' or i.project_key = $1) order by i.key`,
 			arguments: []any{"IDX"},
-			index:     "events_issue_activity",
+			index:     "issues_history_activity",
+		},
+		{
+			name:      "the links of an issue",
+			statement: `select l.target_key, l.created_at from issue_links l where l.issue_key = $1`,
+			arguments: []any{"IDX-10"},
+			index:     "issue_links_history_state",
+		},
+		{
+			name:      "the external links of an issue",
+			statement: `select x.url, x.kind from issue_external_links x where x.issue_key = $1`,
+			arguments: []any{"IDX-10"},
+			index:     "issue_external_links_history_state",
+		},
+		{
+			name:      "the component attachment of an issue",
+			statement: `select c.mode, c.reason, c.updated_at from issue_components c where c.issue_key = $1`,
+			arguments: []any{"IDX-10"},
+			index:     "issue_components_history_state",
 		},
 		{
 			name:      "the comments of an issue",
 			statement: `select c.id, c.body, c.resolved from comments c where c.issue_key = $1 order by c.created_at`,
 			arguments: []any{"IDX-7"},
-			index:     "events_comment_state",
+			index:     "comments_history_comment",
 		},
 		{
 			name:      "the messages of an issue",
 			statement: `select m.id, m.body, m.edited_at from messages m where m.issue_key = $1 order by m.created_at`,
 			arguments: []any{"IDX-7"},
-			index:     "events_message_state",
+			index:     "messages_history_message",
+		},
+		{
+			name:      "the delivery attempts of a comment",
+			statement: `select d.target, d.attempt, d.state from comment_deliveries d where d.comment_id = $1`,
+			arguments: []any{"00000000-0000-4000-8000-000000000007"},
+			index:     "comment_deliveries_history_comment",
+		},
+		{
+			name:      "the delivery attempts of a message",
+			statement: `select d.attempt, d.state from message_deliveries d where d.message_id = $1`,
+			arguments: []any{"00000000-0000-4000-8000-000000000007"},
+			index:     "message_deliveries_history_message",
 		},
 		{
 			name:      "the followers of an ask",
 			statement: `select f.session_id, f.since from ask_followers f where f.ask_id = md5('ask-7')::uuid`,
-			index:     "events_ask_follower",
+			index:     "ask_followers_history_ask",
 		},
 		{
 			name:      "the names of an issue's documents",
@@ -115,7 +148,7 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 		{
 			name:      "the default assignee of each project",
 			statement: `select p.key, p.default_assignee, p.gated_steps from projects p order by p.key`,
-			index:     "events_project_setting",
+			index:     "projects_history_setting",
 			whole:     true,
 		},
 		{
@@ -313,8 +346,10 @@ func ownerEventsRead(t *testing.T, keys *explaintest.IndexKeys, eventIndexes map
 
 // Each read of one item's events by the item's id goes through the item's own index, keyed by
 // that id: a comment's through events_comment_state, a message's through events_message_state, an
-// ask's state, its edits, its answers, its opening event and its history through events_ask_state
-// and its follows through events_ask_follower. Every scan of events in a plan is such a read; a
+// ask's edits, its answers, its opening event and its history through events_ask_state, and an
+// ask's own state, its hand-back reply and its followers through the typed histories' indexes:
+// asks_history_state and asks_history_created, ask_followers_history_item and
+// ask_followers_history_ask. Every scan of events or of a history in a plan is such a read; a
 // statement that reads several items' events (an ask's followers, which reads its thread's
 // comments) names the index of each. Other indexes of events can serve such a read, and each
 // reads far more of the log than the item's events:
@@ -378,19 +413,19 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					name:      "the page's read of one comment hit",
 					statement: `select coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid) from comments c where c.id = $1`,
 					arguments: []any{post},
-					indexes:   []string{"events_comment_state"},
+					indexes:   []string{"comments_history_comment"},
 				},
 				{
 					name:      "a comment's body",
 					statement: `select c.body from comments c where c.id = $1`,
 					arguments: []any{post},
-					indexes:   []string{"events_comment_state"},
+					indexes:   []string{"comments_history_comment"},
 				},
 				{
 					name:      "a message's body",
 					statement: `select m.body from messages m where m.id = $1`,
 					arguments: []any{post},
-					indexes:   []string{"events_message_state"},
+					indexes:   []string{"messages_history_message"},
 				},
 				{
 					// Which comments' bodies no record holds at the cut (api's commentsAtTheCut).
@@ -413,24 +448,25 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					indexes:   []string{"events_comment_state"},
 				},
 				{
-					// The history rows of a post at the cut (api's postHistory).
+					// The history rows of a post at the cut (api's postHistory): the count reads the
+					// post's events, and the post's row at the cut its typed history.
 					name:      "a comment's history rows",
 					statement: `select ` + asof.CommentHistoryRowsAtCut(cut.Literal()) + ` from comments p where p.id = $1`,
 					arguments: []any{post},
-					indexes:   []string{"events_comment_state"},
+					indexes:   []string{"events_comment_state", "comments_history_comment"},
 				},
 				{
 					name:      "a message's history rows",
 					statement: `select ` + asof.MessageHistoryRowsAtCut(cut.Literal()) + ` from messages p where p.id = $1`,
 					arguments: []any{post},
-					indexes:   []string{"events_message_state"},
+					indexes:   []string{"events_message_state", "messages_history_message"},
 				},
 				{
 					// An ask as it stood at the cut, which reads no hand-back.
 					name:      "an ask",
 					statement: `select a.question, a.state from asks a where a.id = $1`,
 					arguments: []any{post},
-					indexes:   []string{"events_ask_state"},
+					indexes:   []string{"asks_history_state"},
 				},
 				{
 					// The reply that an approval ask's newest hand-back at the cut names: the
@@ -439,7 +475,7 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					name:      "an ask's hand-back reply",
 					statement: `select a.handed_back_reply_id from asks a where a.id = $1`,
 					arguments: []any{post},
-					indexes:   []string{"events_ask_state", "events_comment_state"},
+					indexes:   []string{"asks_history_state", "asks_history_created"},
 				},
 				{
 					// Which asks' wording no record gives at the cut (api's askFieldsAtTheCut).
@@ -455,13 +491,13 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					indexes:   []string{"events_ask_state"},
 				},
 				{
-					// An ask's followers at the cut: its opening through its own index, the
-					// creating event of each reply of its thread through the reply's, and its
-					// follows through events_ask_follower.
+					// An ask's followers at the cut: its opening and the creating event of each
+					// reply of its thread by the id their payload names, and its follows by the
+					// ask's id.
 					name:      "an ask's followers",
 					statement: `select f.session_id, f.since from ask_followers f where f.ask_id = $1`,
 					arguments: []any{post},
-					indexes:   []string{"events_ask_state", "events_comment_state", "events_ask_follower"},
+					indexes:   []string{"ask_followers_history_item", "ask_followers_history_ask"},
 				},
 				{
 					// An ask's edits (api's loadAskEditsByAsk for the one ask, for GET
@@ -546,13 +582,18 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 	}
 }
 
-// requireEventsReadThrough holds every scan of events in plan to one of indexes, keyed by its
-// first key column: each index scan of events reads one of them under a condition on that column,
-// and each bitmap heap scan of events builds its bitmap from such scans alone. Any other read of
-// events, through another index or none, fails t naming subject, the read under test, and so does
-// an index of indexes that no scan of the plan reads.
+// requireEventsReadThrough holds every scan of events, and of each picked entity's typed history
+// (registerHistory), in plan to one of indexes, keyed by its first key column: each index scan of
+// those relations reads one of them under a condition on that column, and each bitmap heap scan of
+// them builds its bitmap from such scans alone. Any other read of them, through another index or
+// none, fails t naming subject, the read under test, and so does an index of indexes that no scan
+// of the plan reads.
 func requireEventsReadThrough(t *testing.T, keys *explaintest.IndexKeys, plan json.RawMessage, subject string, indexes ...string) {
 	t.Helper()
+	held := []string{"events"}
+	for _, entity := range registeredHistory() {
+		held = append(held, entity.history())
+	}
 	read := map[string]bool{}
 	keyed := func(scan explaintest.Node) bool {
 		if !slices.Contains(indexes, scan.Index) || !explaintest.CondNamesFirstKey(scan.IndexCond, keys.FirstKey(t, scan.Index)) {
@@ -563,27 +604,29 @@ func requireEventsReadThrough(t *testing.T, keys *explaintest.IndexKeys, plan js
 	}
 	want := strings.Join(indexes, " or ")
 	for _, node := range explaintest.Nodes(t, plan) {
-		if node.Relation != "events" || node.Type == "Bitmap Heap Scan" {
+		if !slices.Contains(held, node.Relation) || node.Type == "Bitmap Heap Scan" {
 			continue
 		}
 		if !keyed(node) {
-			t.Errorf("%s reads events by %s on `%s`, not by %s keyed by its first key column:\n%s", subject, node, node.IndexCond, want, plan)
+			t.Errorf("%s reads %s by %s on `%s`, not by %s keyed by its first key column:\n%s", subject, node.Relation, node, node.IndexCond, want, plan)
 		}
 	}
-	for _, scan := range explaintest.BitmapHeapScans(t, plan, "events") {
-		if len(scan.BitmapIndexScans) == 0 {
-			t.Errorf("%s reads events by %s through no Bitmap Index Scan:\n%s", subject, scan.Scan, plan)
-		}
-		for _, bitmap := range scan.BitmapIndexScans {
-			if !keyed(bitmap) {
-				t.Errorf("%s reads events by a bitmap of %s on `%s`, not by %s keyed by its first key column:\n%s",
-					subject, bitmap, bitmap.IndexCond, want, plan)
+	for _, relation := range held {
+		for _, scan := range explaintest.BitmapHeapScans(t, plan, relation) {
+			if len(scan.BitmapIndexScans) == 0 {
+				t.Errorf("%s reads %s by %s through no Bitmap Index Scan:\n%s", subject, relation, scan.Scan, plan)
+			}
+			for _, bitmap := range scan.BitmapIndexScans {
+				if !keyed(bitmap) {
+					t.Errorf("%s reads %s by a bitmap of %s on `%s`, not by %s keyed by its first key column:\n%s",
+						subject, relation, bitmap, bitmap.IndexCond, want, plan)
+				}
 			}
 		}
 	}
 	for _, index := range indexes {
 		if !read[index] {
-			t.Errorf("%s reads no events through %s:\n%s", subject, index, plan)
+			t.Errorf("%s reads nothing through %s:\n%s", subject, index, plan)
 		}
 	}
 }
@@ -591,20 +634,19 @@ func requireEventsReadThrough(t *testing.T, keys *explaintest.IndexKeys, plan js
 // postEditStatistics states, over seedIndexedReads's events, the statistics ANALYZE leaves on a
 // log of production's size: 1,300,000 events, all of them in events_created_at, of which 3,250
 // change a post's text (events_post_text_changes), 54,730 are a comment's state events
-// (events_comment_state), 39,520 a message's (events_message_state), 18,200 an ask's
-// (events_ask_state) and 13,000 an ask's follows (events_ask_follower). The seed's own counts,
-// where a quarter of the events change a post's text, make a probe of the post's own index the
-// cheaper read of its first edit after the cut whatever the statement's shape, and left at the
-// seed's, events_created_at is priced on the seed's 13,200 events. The planner reads a relation's
-// rows as its reltuples over its relpages times the pages it holds on disk, so each relpages is
-// the pages the seed takes, as textversions' rereadLogStatistics states them. The most common
-// values of events.type are the seed's eleven types, among 120 types, at the frequencies that give
-// those counts.
+// (events_comment_state), 39,520 a message's (events_message_state) and 18,200 an ask's
+// (events_ask_state). The seed's own counts, where a quarter of the events change a post's text,
+// make a probe of the post's own index the cheaper read of its first edit after the cut whatever
+// the statement's shape, and left at the seed's, events_created_at is priced on the seed's 13,200
+// events. The planner reads a relation's rows as its reltuples over its relpages times the pages it
+// holds on disk, so each relpages is the pages the seed takes, as textversions'
+// rereadLogStatistics states them. The most common values of events.type are the seed's eleven
+// types, among 120 types, at the frequencies that give those counts.
 //
-// The counts of the two ask indexes are an estimate; no production count was read for them. Each
-// is chosen as the counts of the other partial indexes match: the log's 1,300,000 events times
-// the frequencies below of the seeded types that the index holds, ask.opened and ask.answered
-// (0.008 + 0.006) for events_ask_state and ask.follower_added (0.01) for events_ask_follower.
+// The count of the ask index is an estimate; no production count was read for it. It is chosen
+// as the counts of the other partial indexes match: the log's 1,300,000 events times the
+// frequencies below of the seeded types that the index holds, ask.opened and ask.answered
+// (0.008 + 0.006).
 var postEditStatistics = []string{`
 	select pg_restore_relation_stats('schemaname', 'public', 'relname', 'events',
 	       'relpages', greatest(pg_relation_size('public.events') / current_setting('block_size')::bigint, 1)::integer,
@@ -624,9 +666,6 @@ var postEditStatistics = []string{`
 	select pg_restore_relation_stats('schemaname', 'public', 'relname', 'events_ask_state',
 	       'relpages', greatest(pg_relation_size('public.events_ask_state') / current_setting('block_size')::bigint, 2)::integer,
 	       'reltuples', 18200::real, 'relallvisible', 0::integer)`, `
-	select pg_restore_relation_stats('schemaname', 'public', 'relname', 'events_ask_follower',
-	       'relpages', greatest(pg_relation_size('public.events_ask_follower') / current_setting('block_size')::bigint, 2)::integer,
-	       'reltuples', 13000::real, 'relallvisible', 0::integer)`, `
 	select pg_restore_attribute_stats('schemaname', 'public', 'relname', 'events', 'attname', 'type', 'inherited', false,
 	       'null_frac', 0::real, 'avg_width', 15::integer, 'n_distinct', 120::real,
 	       'most_common_vals', '{issue.updated,comment.created,message.created,issue.claimed,issue.created,ask.follower_added,ask.opened,ask.answered,comment.edited,message.edited,comment.deleted}'::text,
@@ -646,7 +685,6 @@ func TestEachEventIndexNamesTheTypesItsShadowReads(t *testing.T) {
 		name  string
 		types []string
 	}{
-		{"events_issue_claim", asof.IssueClaimTypes()},
 		{"events_issue_state", asof.IssueStateTypes()},
 		{"events_issue_parent", asof.IssueStateTypes()},
 		{"events_issue_blocked_by", asof.IssueStateTypes()},
@@ -655,7 +693,6 @@ func TestEachEventIndexNamesTheTypesItsShadowReads(t *testing.T) {
 		{"events_project_setting", asof.ProjectSettingTypes()},
 		{"events_comment_state", asof.CommentStateTypes()},
 		{"events_message_state", asof.MessageStateTypes()},
-		{"events_ask_follower", asof.AskFollowerTypes()},
 		{"events_artifact_deleted", asof.ArtifactDeletedTypes()},
 	} {
 		if types := indexedTypes(t, index.name); !slices.Equal(types, index.types) {
@@ -804,7 +841,10 @@ func seedIndexedReads(t *testing.T, w world) {
 	seedLongHistory(t, w)
 	w.exec(`update issues set last_seq = (select max(e.seq) from events e where e.issue_key = issues.key)`)
 	w.exec(`update artifacts set last_seq = (select max(e.seq) from events e where e.artifact_id = artifacts.id) where issue_key is null`)
-	w.exec(`vacuum analyze events, issues, asks, comments, messages, artifacts, artifact_retirements, artifacts_history`)
+	w.exec(`vacuum analyze events, issues, asks, comments, messages, artifacts, artifact_retirements, artifacts_history,
+		issues_history, issue_links_history, issue_external_links_history, issue_components_history, projects_history,
+		asks_history, ask_followers_history, comments_history, messages_history, comment_deliveries_history,
+		message_deliveries_history`)
 }
 
 // seedLongHistory writes two documents whose owner's first events are a creation and the

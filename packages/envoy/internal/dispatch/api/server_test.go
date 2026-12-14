@@ -761,7 +761,7 @@ func processPurposePools(t testing.TB, pool *store.Pool, atEnd func(func())) (li
 func testVersioned(t testing.TB, database *store.Store) *docs.PgVersioned {
 	t.Helper()
 	versioned := docs.NewPgVersioned(database)
-	t.Cleanup(versioned.Close)
+	testcleanup.Add(t, versioned.Close)
 	return versioned
 }
 

@@ -1487,7 +1487,7 @@ func TestTheFillNeverDeadlocksWithAWriter(t *testing.T) {
 
 		truncDone := make(chan error, 1)
 		wg.Go(func() {
-			_, err := truncTx.Exec(ctx, `truncate events restart identity cascade`)
+			_, err := truncTx.Exec(ctx, `truncate events restart identity cascade;`+storetest.ClearEventHistory)
 			truncDone <- err
 		})
 		// Deferred after the truncate's rollback, so it runs first: after a failure, the fill's
@@ -1604,7 +1604,7 @@ func TestTheFillNeverDeadlocksWithAWriter(t *testing.T) {
 		truncDone := make(chan error, 1)
 		var wg sync.WaitGroup
 		wg.Go(func() {
-			_, err := truncTx.Exec(ctx, `truncate events restart identity cascade`)
+			_, err := truncTx.Exec(ctx, `truncate events restart identity cascade;`+storetest.ClearEventHistory)
 			truncDone <- err
 		})
 		defer wg.Wait()

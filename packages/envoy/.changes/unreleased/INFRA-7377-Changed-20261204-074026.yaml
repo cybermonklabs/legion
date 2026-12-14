@@ -7,12 +7,17 @@ body: |-
   (`asof.RefusedAtCutError`). `asof.Bind` reads SQL through `pgmigrate`'s transcription of
   PostgreSQL's lexer, `scan.l`, so it refuses a text that PostgreSQL's lexer refuses, such as a
   literal or a comment that is not closed, naming the byte, rather than send it. That reader
-  asks only the lexer rules that can match at each byte, so the pre-deploy census reads SQL
-  faster and into the same tokens. Each purpose pool (the document rooms', their appends', the
-  compaction's, the event horizon's, the events outbox's, the display tree fill's, the health
-  probe's, the lease pool and the listener pool) is now declared, sized and closed by the package
-  that uses it; a server process still opens at most 124 connections to Postgres, now summed by
-  `testlimits.ConnectionsPerProcess`.
+  asks only the lexer rules that can match at each byte, and reads the same tokens as one that
+  asks every rule. The shadows of issues, their links, external links and components, projects,
+  asks and their followers, comments, messages, their delivery attempts and documents now read
+  a typed history of their entity (`issues_history` and eleven more tables), which a trigger on
+  the event log writes in each event's own transaction and a migration fills for the events
+  before it, in place of the events' payloads. A read at a past time answers what it answered
+  before. Each purpose pool (the document rooms', their appends', the compaction's, the event
+  horizon's, the events outbox's, the display tree fill's, the health probe's, the lease pool
+  and the listener pool) is now declared, sized and closed by the package that uses it; a
+  server process still opens at most 124 connections to Postgres, now summed in `cmd/dispatch`
+  (`connectionsPerProcess`), which a test holds equal to `testlimits.ConnectionsPerProcess`.
 time: 2026-12-04T07:40:26Z
 custom:
   Issue: INFRA-7377

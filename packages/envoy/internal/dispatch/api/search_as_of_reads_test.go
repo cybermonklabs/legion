@@ -738,12 +738,25 @@ func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts, ties bool) cutR
 			}
 		}
 		// A retained or seeded comment can acquire its first keyword version from an edit, with
-		// no creating event. Its row and positive windows still exist; main must refuse them.
-		tag, err := database.Pool.Exec(t.Context(), `update public.events set type = 'comment.edited'
-			where type in ('comment.created', 'comment.answered') and payload->>'id' = (
-				select split_part(split_part(id, '#', 1), '/', 2) from public.embeddings
-				where kind = 'comment_block' and project_key = $1
-				order by id limit 1)`, project)
+		// no creating event. Its row and positive windows still exist; main must refuse them. Each
+		// typed history holds the event as its trigger holds an edit: under the new kind where its
+		// type list holds comment.edited, and not at all where the list holds only the creating
+		// types.
+		tag, err := database.Pool.Exec(t.Context(), `
+			with created as (
+				select id from public.events
+				where type in ('comment.created', 'comment.answered') and payload->>'id' = (
+					select split_part(split_part(id, '#', 1), '/', 2) from public.embeddings
+					where kind = 'comment_block' and project_key = $1
+					order by id limit 1)),
+			comments as (update public.comments_history set kind = 'comment.edited' where event_id in (select id from created)),
+			issues as (update public.issues_history set kind = 'comment.edited' where event_id in (select id from created)),
+			projects as (update public.projects_history set kind = 'comment.edited' where event_id in (select id from created)),
+			artifacts as (update public.artifacts_history set kind = 'comment.edited' where event_id in (select id from created)),
+			asks as (delete from public.asks_history where event_id in (select id from created)),
+			followers as (delete from public.ask_followers_history where event_id in (select id from created)),
+			deliveries as (delete from public.comment_deliveries_history where event_id in (select id from created))
+			update public.events set type = 'comment.edited' where id in (select id from created)`, project)
 		if err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("make one retained comment without a creating event: rows=%d err=%v", tag.RowsAffected(), err)
 		}

@@ -463,8 +463,9 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 		awaitSettled(t, database, spec)
 	}
 	// legacy writes a comment and an ask anchored on quotes of their own, whose creates pin each
-	// quote's block, and takes the block id off each row and out of every event of the two: an
-	// anchor that a release before block ids wrote, which the backfill exists for.
+	// quote's block, and takes the block id off each row, out of every event of the two and out of
+	// each typed history row that copies such an event's anchor: an anchor that a release before
+	// block ids wrote, which the backfill exists for.
 	legacy := func(t *testing.T, commentQuote, askQuote string) (model.Comment, model.Ask) {
 		t.Helper()
 		comment := createThreadComment(t, handler, issue.Key, map[string]any{
@@ -486,8 +487,15 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 				t.Fatalf("take the block id off the %s row: %v", item.table, err)
 			}
 			if _, err := database.Pool.Exec(context.Background(), `
-				update events set payload = jsonb_set(payload, '{anchor}', (payload->'anchor') - 'block_id')
-				where payload->>'id' = $1 and jsonb_typeof(payload->'anchor') = 'object'
+				with unpinned as (
+					update events set payload = jsonb_set(payload, '{anchor}', (payload->'anchor') - 'block_id')
+					where payload->>'id' = $1 and jsonb_typeof(payload->'anchor') = 'object'
+					returning id),
+				comments as (
+					update comments_history h set anchor = h.anchor - 'block_id'
+					from unpinned e where h.event_id = e.id and jsonb_typeof(h.anchor) = 'object')
+				update asks_history h set anchor = h.anchor - 'block_id'
+				from unpinned e where h.event_id = e.id and jsonb_typeof(h.anchor) = 'object'
 			`, item.id); err != nil {
 				t.Fatalf("take the block id out of the events of the %s row: %v", item.table, err)
 			}

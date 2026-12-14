@@ -604,12 +604,7 @@ func TestADocumentAtACutAwaitsAnApprovalRequestWrittenBeforeItsDocuments(t *test
 	}](t, asOfSessionWrite(t, world.handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
 		map[string]any{"summary": "Approve the spec."})).Ask.ID
 	world.settle(t)
-	// As a build before approval requests held their documents wrote it.
-	if _, err := world.served.deps.Store.Pool.Exec(context.Background(), `
-		update events set payload = payload #- '{approval,documents}'
-		where payload->>'id' = $1 and type like 'ask.%'`, requested); err != nil {
-		t.Fatalf("write the request's events as an older build wrote them: %v", err)
-	}
+	world.writeApprovalAsBeforeItsDocuments(t, requested)
 	cut := takeCut()
 	for _, read := range []struct{ target, list, absent string }{
 		{target: "/api/v1/artifacts/" + issue.PrimaryArtifactID, absent: "/approval/documents"},

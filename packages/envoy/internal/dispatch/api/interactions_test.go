@@ -1246,8 +1246,8 @@ func TestSuggestionAcceptRefreshesLegacyAskAnchorWithoutOpenedEvent(t *testing.T
 	if edited.Code != http.StatusOK {
 		t.Fatalf("edit ask: status=%d body=%s", edited.Code, edited.Body.String())
 	}
-	if _, err := database.Pool.Exec(context.Background(), `
-		delete from events where type = 'ask.opened' and payload->>'id' = $1
+	if _, err := storetest.DeleteEvents(context.Background(), database.Pool, `
+		delete from events where type = 'ask.opened' and payload->>'id' = $1 returning id
 	`, ask.ID); err != nil {
 		t.Fatalf("delete ask.opened event: %v", err)
 	}

@@ -383,13 +383,13 @@ func TestAPassWritesMainsFactsAndFilings(t *testing.T) {
 		}},
 		{"(b) a status mark between two marks", func(t *testing.T, run *consumer) {
 			issue := treeIssue(run.fixture, plannedTree, openChild)
-			requireOneRow(t, run, "delete "+issue+"'s move to backlog",
-				`delete from events where issue_key = $1 and type = 'issue.updated' and payload->>'status' = 'backlog'`, issue)
+			requireOneEventDeleted(t, run, "delete "+issue+"'s move to backlog",
+				`delete from events where issue_key = $1 and type = 'issue.updated' and payload->>'status' = 'backlog' returning id`, issue)
 		}},
 		{"(c) an ask turn", func(t *testing.T, run *consumer) {
 			issue := treeIssue(run.fixture, thirdUnseenTree, reviewedChild)
-			requireOneRow(t, run, "delete the answer to "+issue+"'s ask",
-				`delete from events where issue_key = $1 and type = 'ask.answered'`, issue)
+			requireOneEventDeleted(t, run, "delete the answer to "+issue+"'s ask",
+				`delete from events where issue_key = $1 and type = 'ask.answered' returning id`, issue)
 		}},
 		{"(d) a pair of a Legion role of an issue with no phase work", func(t *testing.T, run *consumer) {
 			issue := treeIssue(run.fixture, firstTree, untouchedChild)
@@ -414,6 +414,19 @@ func TestAPassWritesMainsFactsAndFilings(t *testing.T) {
 func requireOneRow(t *testing.T, run *consumer, what, statement string, args ...any) {
 	t.Helper()
 	tag, err := run.database.Pool.Exec(t.Context(), statement, args...)
+	if err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+	if tag.RowsAffected() != 1 {
+		t.Fatalf("%s: changed %d rows, want 1", what, tag.RowsAffected())
+	}
+}
+
+// requireOneEventDeleted is requireOneRow for a control's deleted event, which takes its typed
+// history rows with it.
+func requireOneEventDeleted(t *testing.T, run *consumer, what, statement string, args ...any) {
+	t.Helper()
+	tag, err := storetest.DeleteEvents(t.Context(), run.database.Pool, statement, args...)
 	if err != nil {
 		t.Fatalf("%s: %v", what, err)
 	}

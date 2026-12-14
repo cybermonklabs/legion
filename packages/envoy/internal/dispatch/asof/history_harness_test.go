@@ -435,18 +435,23 @@ func (r *historyRun) compare(stage string, extra ...string) {
 	for _, cut := range r.cuts(extra...) {
 		frozen, read := r.rowsAt(cut, true), r.rowsAt(cut, false)
 		for _, key := range slices.Sorted(mapKeys(frozen, read)) {
-			old, inOld := frozen[key]
-			now, inNew := read[key]
+			olds, news := frozen[key], read[key]
 			switch {
-			case !inNew:
+			case len(news) == 0:
 				differences = append(differences, fmt.Sprintf("%s %s at the cut %s: the frozen shadow answers the row, the history reader none", r.entity.table, key, cut))
-			case !inOld:
+			case len(olds) == 0:
 				differences = append(differences, fmt.Sprintf("%s %s at the cut %s: the history reader answers the row, the frozen shadow none", r.entity.table, key, cut))
+			case len(olds) != len(news):
+				differences = append(differences, fmt.Sprintf("%s %s at the cut %s: the frozen shadow answers %d rows of the key, the history reader %d",
+					r.entity.table, key, cut, len(olds), len(news)))
 			default:
-				for _, column := range slices.Sorted(mapKeys(old, now)) {
-					if !reflect.DeepEqual(old[column], now[column]) {
-						differences = append(differences, fmt.Sprintf("%s %s, column %s, at the cut %s: the frozen shadow answers %s, the history reader %s",
-							r.entity.table, key, column, cut, shown(old[column]), shown(now[column])))
+				for index := range olds {
+					old, now := olds[index], news[index]
+					for _, column := range slices.Sorted(mapKeys(old, now)) {
+						if !reflect.DeepEqual(old[column], now[column]) {
+							differences = append(differences, fmt.Sprintf("%s %s, column %s, at the cut %s: the frozen shadow answers %s, the history reader %s",
+								r.entity.table, key, column, cut, shown(old[column]), shown(now[column])))
+						}
 					}
 				}
 			}
@@ -462,28 +467,25 @@ func (r *historyRun) compare(stage string, extra ...string) {
 }
 
 // rowsAt are the rows of the entity's table at cut by key, each a map of column to value as
-// to_jsonb gives it: from the frozen shadow, or from the shadow the tree holds.
-func (r *historyRun) rowsAt(cut asof.Cut, frozen bool) map[string]map[string]any {
+// to_jsonb gives it: from the frozen shadow, or from the shadow the tree holds. A key keeps every
+// row that holds it, in the order of their JSON text, so a reader that answers a row more or less
+// often than the frozen shadow differs from it even where the shadow itself repeats a row.
+func (r *historyRun) rowsAt(cut asof.Cut, frozen bool) map[string][]map[string]any {
 	r.t.Helper()
 	member := asof.Shadows(cut, r.entity.table)
 	if frozen {
 		member = r.entity.table + " as not materialized (" + r.entity.oldShadow(cut.Literal()) + ")"
 	}
-	rows := map[string]map[string]any{}
-	for _, text := range r.texts("with " + member + "\nselect to_jsonb(s)::text from " + r.entity.table + " s") {
+	texts := r.texts("with " + member + "\nselect to_jsonb(s)::text from " + r.entity.table + " s")
+	slices.Sort(texts)
+	rows := map[string][]map[string]any{}
+	for _, text := range texts {
 		var row map[string]any
 		if err := json.Unmarshal([]byte(text), &row); err != nil {
 			r.t.Fatalf("decode a row of %s: %v", r.entity.table, err)
 		}
 		key := r.entity.keyOf(row)
-		if _, taken := rows[key]; taken {
-			reader := "the history reader"
-			if frozen {
-				reader = "the frozen shadow"
-			}
-			r.t.Errorf("%s %s at the cut %s: %s answers two rows of the key", r.entity.table, key, cut, reader)
-		}
-		rows[key] = row
+		rows[key] = append(rows[key], row)
 	}
 	return rows
 }

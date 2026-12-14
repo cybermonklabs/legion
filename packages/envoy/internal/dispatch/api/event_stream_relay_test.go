@@ -869,7 +869,7 @@ func TestEventStreamRelayRecoversWhenTheEventLogIsReset(t *testing.T) {
 	committed := seedEvents(t, database, issue, 1, 0)
 	receiveRelayedThroughOn(t, fake, database, subscription, opened, committed)
 
-	if _, err := database.Pool.Exec(t.Context(), `truncate events restart identity cascade`); err != nil {
+	if _, err := database.Pool.Exec(t.Context(), `truncate events restart identity cascade;`+storetest.ClearEventHistory); err != nil {
 		t.Fatalf("reset the event log: %v", err)
 	}
 	// TRUNCATE notifies nobody: it is the refill's own insert that fires migration 0107's trigger
@@ -970,7 +970,7 @@ func TestARelayReadOvertakenByAResetPublishesNothingOfTheNewLog(t *testing.T) {
 		t.Fatalf("begin the reset: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(t.Context(), `truncate events restart identity cascade`); err != nil {
+	if _, err := tx.Exec(t.Context(), `truncate events restart identity cascade;`+storetest.ClearEventHistory); err != nil {
 		t.Fatalf("reset the event log: %v", err)
 	}
 	if _, err := tx.Exec(t.Context(), `
@@ -1026,7 +1026,7 @@ func TestEventLogResetClearsTheRelaysHorizon(t *testing.T) {
 	head := eventHead(t, database)
 	expectEventsInOrder(t, across, "events", head)
 
-	if _, err := database.Pool.Exec(t.Context(), `truncate events restart identity cascade`); err != nil {
+	if _, err := database.Pool.Exec(t.Context(), `truncate events restart identity cascade;`+storetest.ClearEventHistory); err != nil {
 		t.Fatalf("reset the event log: %v", err)
 	}
 	low, high, commitLow := appendOutOfOrder(t, database, events.NewBroker(), issue, other)

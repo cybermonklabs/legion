@@ -18,7 +18,10 @@
 -- the server's loops (block indexes, reference grammar, search term statistics, embeddings), and
 -- the file writes the columns that the others compute (search vectors, ref_key) itself, with the
 -- functions those triggers call, and the table one of them keeps (issue_sessions, which the insert
--- trigger of events writes, 20261204124951).
+-- trigger of events writes, 20261204124951). The typed histories, which the other insert triggers
+-- of events write (20261214100101 to 20261214100112), the test fills after the file, once the
+-- posts whose bodies they copy exist, by running each history's fill again
+-- (fillAsOfCorpusHistories in as_of_cost_test.go).
 begin;
 set local statement_timeout = 0;
 set local lock_timeout = 0;

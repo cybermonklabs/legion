@@ -389,7 +389,7 @@ func replacedLogConnection(t *testing.T, since *int64, climbPast bool) {
 	// The reset, and the new log's first event, whose notification wakes a read that reads.hold
 	// keeps back. A write open across the truncate would block it, so the write that holds the
 	// horizon opens in the new log.
-	if _, err := rig.database.Pool.Exec(t.Context(), `truncate events restart identity cascade`); err != nil {
+	if _, err := rig.database.Pool.Exec(t.Context(), `truncate events restart identity cascade;`+storetest.ClearEventHistory); err != nil {
 		t.Fatalf("reset the event log: %v", err)
 	}
 	renameIssue(t, rig.handler, issue, "Renamed after the reset")

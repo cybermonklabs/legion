@@ -745,7 +745,7 @@ func restoreInsertCostIssue(t *testing.T, pool *store.Pool, issue insertCostIssu
 			return
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
-		tag, err := tx.Exec(ctx, `delete from events where issue_key = $1 and actor->>'id' like $2`, issue.key, insertCostSessionPrefix+"%")
+		tag, err := storetest.DeleteEvents(ctx, tx, `delete from events where issue_key = $1 and actor->>'id' like $2 returning id`, issue.key, insertCostSessionPrefix+"%")
 		if err != nil {
 			t.Errorf("delete the events the test wrote on %s: %v", issue.key, err)
 			return

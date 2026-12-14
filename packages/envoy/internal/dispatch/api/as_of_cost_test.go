@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -37,10 +38,14 @@ import (
 const asOfCorpusURLEnv = "DISPATCH_ASOF_CORPUS_URL"
 
 // asOfCorpusDerived are the tables that testdata/asof_corpus_derive.test.sql writes from the
-// copy of the event log, in the order it writes them.
+// copy of the event log, in the order it writes them, then the typed histories that the fills
+// write after it (fillAsOfCorpusHistories), in the order of the fills.
 var asOfCorpusDerived = []string{
 	"projects", "issues", "artifacts", "artifact_versions", "document_search", "events", "issue_sessions",
 	"asks", "comments", "messages",
+	"issues_history", "issue_links_history", "issue_external_links_history", "issue_components_history",
+	"projects_history", "asks_history", "ask_followers_history", "comments_history", "messages_history",
+	"comment_deliveries_history", "message_deliveries_history", "artifacts_history",
 }
 
 // asOfCostCuts are the two fixed cuts that the plan names. The third cut is the copy's newest
@@ -492,8 +497,9 @@ func asOfCorpusDerivation(t *testing.T) string {
 	return string(statements)
 }
 
-// deriveAsOfCorpusWith runs statements, a derivation of the present tables from corpus.events, and
-// vacuums the tables it writes: deriveAsOfCorpus's first run, with the file's text.
+// deriveAsOfCorpusWith runs statements, a derivation of the present tables from corpus.events, fills
+// the typed histories (fillAsOfCorpusHistories), and vacuums the tables it writes:
+// deriveAsOfCorpus's first run, with the file's text.
 func deriveAsOfCorpusWith(t *testing.T, database *store.Store, statements string) {
 	t.Helper()
 	ctx := t.Context()
@@ -502,6 +508,7 @@ func deriveAsOfCorpusWith(t *testing.T, database *store.Store, statements string
 		t.Fatalf("derive the present tables from the copy: %v", err)
 	}
 	t.Logf("derived the present tables from corpus.events in %v", time.Since(started).Round(time.Millisecond))
+	fillAsOfCorpusHistories(t, database)
 	started = time.Now()
 	for _, table := range asOfCorpusDerived {
 		if _, err := database.Pool.Exec(ctx, "vacuum analyze public."+table); err != nil {
@@ -509,6 +516,30 @@ func deriveAsOfCorpusWith(t *testing.T, database *store.Store, statements string
 		}
 	}
 	t.Logf("vacuumed the derived tables in %v", time.Since(started).Round(time.Millisecond))
+}
+
+// fillAsOfCorpusHistories runs each typed history's fill (../store/migrations/*_history_fill.up.sql)
+// again, in version order, once the derivation has written the log and the posts. The derivation
+// copies the log with the triggers of events off, and Migrate ran the fills over an empty log, so
+// the histories that the shadows read would hold no row. Each fill selects and types each event as
+// its history's trigger does, and keeps each row it finds (on conflict (event_id) do nothing).
+func fillAsOfCorpusHistories(t *testing.T, database *store.Store) {
+	t.Helper()
+	fills, err := filepath.Glob("../store/migrations/*_history_fill.up.sql")
+	if err != nil || len(fills) == 0 {
+		t.Fatalf("the typed histories' fills: %v, %v; want one for each history", fills, err)
+	}
+	started := time.Now()
+	for _, fill := range fills {
+		statement, err := os.ReadFile(fill)
+		if err != nil {
+			t.Fatalf("read %s: %v", fill, err)
+		}
+		if _, err := database.Pool.Exec(t.Context(), string(statement)); err != nil {
+			t.Fatalf("fill a history of the copy by %s: %v", filepath.Base(fill), err)
+		}
+	}
+	t.Logf("filled %d typed histories from the copy's events in %v", len(fills), time.Since(started).Round(time.Millisecond))
 }
 
 // fillReusedAsOfCorpus fills issue_sessions on a copy an earlier run derived, which deriveAsOfCorpus

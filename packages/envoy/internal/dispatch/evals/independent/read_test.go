@@ -15,7 +15,7 @@ func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 // the Legion reading uses issues, events, handoffs, and legion_observations from Dispatch's schema.
 func TestTheReadingReadsEachOfMainsTablesItNames(t *testing.T) {
 	t.Parallel()
-	const deleteEvents = `delete from events e using issues i where e.issue_key = i.key and i.project_key = $1`
+	const deleteEvents = `delete from events e using issues i where e.issue_key = i.key and i.project_key = $1 returning e.id`
 	for _, test := range []struct {
 		name   string
 		first  string
@@ -97,12 +97,18 @@ func TestTheReadingReadsEachOfMainsTablesItNames(t *testing.T) {
 
 			before := whole
 			if test.first != "" {
-				if _, err := pool.Exec(ctx, test.first, fixture.Project); err != nil {
+				if _, err := storetest.DeleteEvents(ctx, pool, test.first, fixture.Project); err != nil {
 					t.Fatalf("run the first statement before deleting the project's rows from %s: %v", test.name, err)
 				}
 				before = read()
 			}
-			if _, err := pool.Exec(ctx, test.remove, fixture.Project); err != nil {
+			var err error
+			if test.remove == deleteEvents {
+				_, err = storetest.DeleteEvents(ctx, pool, test.remove, fixture.Project)
+			} else {
+				_, err = pool.Exec(ctx, test.remove, fixture.Project)
+			}
+			if err != nil {
 				t.Fatalf("delete the project's rows from %s: %v", test.name, err)
 			}
 			test.check(t, before, read())

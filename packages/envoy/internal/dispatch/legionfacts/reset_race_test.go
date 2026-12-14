@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -16,7 +17,7 @@ import (
 // Legion observations and every table of the facts, the cursors among them, and starts the ids of
 // both logs again at 1. It deletes rather than truncates, and in one transaction.
 var resetStatements = []string{
-	`delete from events`,
+	`delete from events;` + storetest.ClearEventHistory,
 	`delete from session_titles`,
 	`delete from issue_sessions`,
 	`delete from legion_observations`,
