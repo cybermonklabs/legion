@@ -272,9 +272,9 @@ func TestACreateOfABucketThereAtOtherCopiesNamesThem(t *testing.T) {
 // A stream that persists its writes asynchronously at one copy, which can lose a write it
 // acknowledged, is named too: persist_mode is a field nats.go's legacy configuration does not
 // hold, so the run reads the stream as the server answers it (bus.ServedStreamConfig). The bucket
-// is left as it is. The session bucket's maximum age is the one exception: the listeners set it
-// from ENVOY_SESSION_MAX_AGE on the running bucket, so another age there is its own and the bucket
-// is present. No proof runs.
+// is left as it is. The session bucket's maximum age is left out of the comparison: the listeners
+// set it from ENVOY_SESSION_MAX_AGE on the running bucket, so a session bucket at another age is
+// present. No proof runs.
 func TestACreateOfABucketThereWithAnotherConfigurationNamesIt(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	for _, c := range []struct {
@@ -293,7 +293,7 @@ func TestACreateOfABucketThereWithAnotherConfigurationNamesIt(t *testing.T) {
 			1, []string{"storage Memory, want File"}, nil},
 		{"an old discard policy and no direct get", bus.InterestBucket, nil, func(config *natsgo.StreamConfig) { config.Discard, config.AllowDirect = natsgo.DiscardOld, false },
 			1, []string{"discard policy DiscardOld, want DiscardNew", "direct get false, want true"}, nil},
-		{"the session bucket at the age ENVOY_SESSION_MAX_AGE set", bus.SessionBucket, func(config *natsgo.KeyValueConfig) { config.TTL = 2 * time.Hour }, nil,
+		{"the session bucket at another age, which ENVOY_SESSION_MAX_AGE sets", bus.SessionBucket, func(config *natsgo.KeyValueConfig) { config.TTL = 3 * time.Hour }, nil,
 			0, []string{bus.SessionBucket + " present at 1 copies"}, nil},
 		{"a subject beside its own", bus.RoleClaimBucket, nil, func(config *natsgo.StreamConfig) { config.Subjects = append(config.Subjects, "envoy_extra.>") },
 			1, []string{"subjects $KV." + bus.RoleClaimBucket + ".>,envoy_extra.>, want $KV." + bus.RoleClaimBucket + ".>"}, nil},

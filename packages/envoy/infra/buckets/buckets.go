@@ -724,7 +724,10 @@ func asServed(stream nats.StreamConfig) (jetstream.StreamConfig, error) {
 		return jetstream.StreamConfig{}, err
 	}
 	var served jetstream.StreamConfig
-	return served, json.Unmarshal(sent, &served)
+	if err := json.Unmarshal(sent, &served); err != nil {
+		return jetstream.StreamConfig{}, err
+	}
+	return served, nil
 }
 
 // appliedRetry is how often judgeMadeBucket reads a bucket again while the member answering
