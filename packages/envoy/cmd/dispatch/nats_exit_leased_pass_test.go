@@ -63,23 +63,36 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 		})
 	}()
 	pass := testwait.Receive(t, "the CI reconcile pass to start under its lease", passes)
-	// Read this pass's own stack: only its call of OpenWriter parked in the bind's refusal read
-	// shows that the bind is still in flight. OpenWriter's bind (bus.OpenKeyValue under
-	// context.Background, which bus.Bounded runs on the caller's goroutine) sends its request on a
-	// goroutine of its own (bus.refusedByRecord) and waits on this one, with no bound of its own,
-	// for the answer. RequireLockHeld below then shows that the stalled write holds the connection
-	// lock that send needs, so the pass waits behind that write and does not merely start slowly.
-	// Each reading dumps every goroutine, so it is asked every 100 ms rather than at the package's
-	// pace.
+	// Read where this pass waits: only its call of OpenWriter parked in the bind's wait, while the
+	// bind's own refusal read waits for its request, shows that the bind is still in flight.
+	// OpenWriter's bind (bus.OpenKeyValue under context.Background, which bus.Bounded runs on the
+	// caller's goroutine) is a request on a connection a client owns, so bus.boundedBeside waits on
+	// this goroutine, with no bound of its own, for the call it runs on a goroutine it starts
+	// (bus.startBounded). There the refusal read (bus.refusedByRecord) sends the request on a
+	// goroutine of its own and waits for the answer. That refusal read is this bind's only when its
+	// trace names this pass's goroutine as the one that started it, read from the same dump.
+	// RequireLockHeld below then shows that the stalled write holds the connection lock that send
+	// needs, so the pass waits behind that write and does not merely start slowly. Each reading
+	// dumps every goroutine, so it is asked every 100 ms rather than at the package's pace.
+	started := fmt.Sprintf("internal/bus.startBounded[...] in goroutine %d\n", pass)
 	trace := testwait.UntilPolling(t, 100*time.Millisecond, "the CI reconcile pass to wait in its bind behind the stalled publisher", func() (string, bool) {
 		select {
 		case <-passed:
 			t.Fatal("the CI reconcile pass returned with the publisher's write still stalled")
 		default:
 		}
-		trace := traceOf(pass)
-		return trace, strings.Contains(trace, "internal/cistore.OpenWriter") &&
-			strings.Contains(trace, "internal/bus.refusedByRecord")
+		traces := goroutinetest.Traces()
+		waiting := traceOf(traces, pass)
+		if !strings.Contains(waiting, "internal/cistore.OpenWriter") || !strings.Contains(waiting, "internal/bus.boundedBeside") {
+			return waiting, false
+		}
+		for _, call := range traces {
+			if strings.Contains(call, started) && strings.Contains(call, "internal/bus.refusalReads.KeyValue") &&
+				strings.Contains(call, "internal/bus.refusedByRecord") {
+				return waiting + "\n\n" + call, true
+			}
+		}
+		return waiting, false
 	})
 	testnats.RequireLockHeld(t, publisher.Connection())
 	if held, err := duty.LeaseHeld(t.Context(), database.Pool, cireconcile.Lease); err != nil || !held {
@@ -120,15 +133,15 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 		}
 	case <-testwait.Context(t).Done():
 		t.Fatalf("the shutdown had not returned after the signal with a CI reconcile pass waiting on the stalled publisher under its lease: "+
-			"the NATS closes then run past stopGrace (%s), when the runtime kills Dispatch. The shutdown waits in:\n%s", stopGrace, traceOf(shutdown))
+			"the NATS closes then run past stopGrace (%s), when the runtime kills Dispatch. The shutdown waits in:\n%s", stopGrace, traceOf(goroutinetest.Traces(), shutdown))
 	}
 }
 
-// traceOf is the trace of the goroutine whose id is id (goroutinetest.ID), from one dump of every
-// goroutine, or "" once it has returned.
-func traceOf(id uint64) string {
+// traceOf is the trace in traces, one dump of every goroutine (goroutinetest.Traces), of the
+// goroutine whose id is id (goroutinetest.ID), or "" once it has returned.
+func traceOf(traces []string, id uint64) string {
 	header := fmt.Sprintf("goroutine %d [", id)
-	for _, trace := range goroutinetest.Traces() {
+	for _, trace := range traces {
 		if strings.HasPrefix(trace, header) {
 			return trace
 		}
