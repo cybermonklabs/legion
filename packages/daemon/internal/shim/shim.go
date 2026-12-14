@@ -436,6 +436,7 @@ func (s *shim) connect() (acked bool, err error) {
 	}
 	// Spawned here, before the next line is read: the daemon's first RPC frame may share a read
 	// with the ack, and it must find a child to go to (cmdWorkerShimConnect's ack, worker-shim.ts).
+	s.restoreAtLaunch()
 	if !s.spawnOnce() {
 		// The shim is ending — told to stop before any child, or unable to start one — and
 		// finish settles its status; nothing is left to bridge.

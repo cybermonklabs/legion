@@ -88,3 +88,27 @@ func (s *shim) restoreSaved(opened openedWorkspace, dir string) error {
 	}
 	return nil
 }
+
+// restoreAtLaunchBudget bounds the launch's restore, a fetch of the saved branches and a jj
+// import, which the agent's start waits on: a fetch that hangs must not hold the agent for good.
+const restoreAtLaunchBudget = 10 * time.Minute
+
+// restoreAtLaunch puts the issue's own working copy back on its saved work before the agent
+// starts (restoreSaved): a role that resumes still holding its phase task is sent no adoption,
+// and must not work on a copy without its work. A task's copy is made by its adoption alone, which
+// restores it. A restore that fails here is logged, and the next adoption asks it again and
+// answers the daemon with the failure.
+func (s *shim) restoreAtLaunch() {
+	if shimwire.EnvValue(s.cfg.Env, shimwire.RestoreSavedWorkEnv) != "1" {
+		return
+	}
+	opened, done, err := s.openWorkspace("restore", s.cfg.Env, restoreAtLaunchBudget)
+	if err != nil {
+		s.log.Printf("[worker-shim] the restore of the saved work at launch did not run: %v", err)
+		return
+	}
+	defer done()
+	if err := s.restoreSaved(opened, opened.dir); err != nil {
+		s.log.Printf("[worker-shim] %v; the next adoption asks again", err)
+	}
+}
