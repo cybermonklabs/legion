@@ -141,6 +141,13 @@
       "witness": "Sessions.Faults.B9SlotTooSoon.refutes"
     },
     {
+      "id": "b9-other-volume",
+      "kind": "lean",
+      "module": "Cores.Sessions.Faults.B9OtherVolume",
+      "refutes": "Sessions.KeptVolumeKept",
+      "witness": "Sessions.Faults.B9OtherVolume.refutes"
+    },
+    {
       "id": "go-wait-owner-is-the-agent",
       "kind": "go",
       "test": "TestStepAgreesWithLean_PlantedFault/wait-owner-is-the-agent",
@@ -157,19 +164,12 @@
       "kind": "go",
       "test": "TestStepAgreesWithLean_PlantedFault/kept-volume-released",
       "refutes": "TestStepAgreesWithLean"
-    }
-  ],
-  "defects": [
-    {
-      "id": "b9-other-volume",
-      "module": "Cores.Sessions.Faults.B9OtherVolume",
-      "refutes": "Sessions.KeptVolumeKept",
-      "witness": "Sessions.Faults.B9OtherVolume.refutes",
-      "test": "TestGoodSaveOfOneVolumeReleasesNoOtherVolume"
     },
     {
-      "id": "b9-older-manifest",
-      "test": "TestReleaseKeptAfterOlderSaveTellsUnsaved"
+      "id": "go-other-volume-released",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_PlantedFault/other-volume-released",
+      "refutes": "TestStepAgreesWithLean"
     }
   ]
 }

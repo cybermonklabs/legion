@@ -50,11 +50,23 @@ def savedWith (recapture : Ctx → String → Target → Ctx) (c : Ctx) (ev : Sa
     else c.saved ev
   | none => c
 
-/-- `apply` with a `saved` result taken by `savedWith recapture`. -/
+/-- `released` with `recapture` in place of `Ctx.recapture`. -/
+def releasedWith (recapture : Ctx → String → Target → Ctx) (c : Ctx) (ev : Released) : Ctx :=
+  match c.s.opOf ev.effect PhaseReleasing with
+  | some is =>
+    if !is.op.back && ev.outcome == ReleaseMoved then
+      recapture (c.modOp is.key fun o => { o with effect := 0 }) is.key ev.live
+    else c.released ev
+  | none => c
+
+/-- `apply` with `saved` and `released` results taken by `savedWith` and `releasedWith`. -/
 def applyRecapture (recapture : Ctx → String → Target → Ctx) (c : Ctx) (e : Event) : Ctx :=
   if e.kind == EventSaved then
     let (c, ok) := c.takePending e.saved.effect
     if ok then savedWith recapture c e.saved else c
+  else if e.kind == EventReleased then
+    let (c, ok) := c.takePending e.released.effect
+    if ok then releasedWith recapture c e.released else c
   else c.apply e
 
 /-- Issue `I`, admitted with its pod `p` and volume `v`, moves to backlog; no agent works, so its
