@@ -349,7 +349,7 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 		st.mootOwed(func(o Owed) bool { return o.Task == t.ID }, core.TaskStopped)
 		stop := st.emit(Effect{Kind: EffectStop, Notice: Notice{To: st.s.Owner, Kind: NoticeTaskStopped, Task: t.ID, Place: t.At,
 			Why: stoppedSentence(st.s.Issue, t.ID, why)}})
-		st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: ObligationNotice, Subject: st.s.Issue + "/" + t.ID, Episode: int64(stop),
+		st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: ObligationNotice, Subject: core.WorkflowNoticeSubject(st.s.Issue, t.ID), Episode: int64(stop),
 			Owner: st.s.Owner, WorkLimit: core.NoticeBound}})
 		st.emit(Effect{Kind: EffectEndStep, Step: worked})
 		return
@@ -384,7 +384,7 @@ func (st *stepping) stopLost(ti int, lost int64, worked StepRecord) {
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID }, core.TaskStopped)
 	stop := st.emit(Effect{Kind: EffectStop, Notice: Notice{To: st.s.Owner, Kind: NoticeTaskStopped, Task: t.ID, Place: t.At,
 		Role: step.Role, Phase: t.Line[t.At-1].Phase, Why: lostStopWords(t.ID, st.s.Issue, step.Lost)}})
-	st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: ObligationNotice, Subject: st.s.Issue + "/" + t.ID, Episode: int64(stop),
+	st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: ObligationNotice, Subject: core.WorkflowNoticeSubject(st.s.Issue, t.ID), Episode: int64(stop),
 		Owner: st.s.Owner, WorkLimit: core.NoticeBound}})
 	st.emit(Effect{Kind: EffectEndStep, Step: worked})
 }
