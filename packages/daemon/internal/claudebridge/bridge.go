@@ -341,9 +341,10 @@ type bridge struct {
 // end's timers need nothing of the loop, Claude Code is reaped by Grace after its SIGTERM, the loop
 // takes that exit at once, drainTimeout bounds what is left of Claude Code's stdout,
 // inboxFlushTimeout the answers the inbox's clients are owed, and flushTimeout what is left of the
-// shim's frames. The bounds count on what no reader of the bridge's governs: Claude Code dying of
-// SIGKILL, exec's Wait copying nothing (Claude Code's stderr is a file, as a pane's is), and the log
-// taking the loop's writes.
+// shim's frames. Where Config.Held is set, its Close then adds at most heldReportTimeout, for the
+// session's held count of 0 to reach Dispatch (endHeld). The bounds count on what no reader of the
+// bridge's governs: Claude Code dying of SIGKILL, exec's Wait copying nothing (Claude Code's stderr
+// is a file, as a pane's is), and the log taking the loop's writes.
 func Run(ctx context.Context, cfg Config) (int, error) {
 	logOut := cfg.Log
 	if logOut == nil {
@@ -356,9 +357,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		offered: make(map[string]struct{}), claimed: make(map[string]struct{})}
 	b.frames = shimwire.NewWriter(&b.encoded)
 	b.reports = startTurnReports(cfg, b.log)
-	if cfg.Held != nil {
-		defer cfg.Held.Close()
-	}
+	defer b.endHeld()
 	// stop ends the outputs' writers and every reader's send, once Run returns. It does not
 	// interrupt a reader blocked on its pipe, and Run does not wait for those readers.
 	stop := make(chan struct{})

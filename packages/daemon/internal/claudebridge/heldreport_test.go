@@ -316,6 +316,66 @@ func TestHeldCloseEndsTheReportInFlightAndDropsTheQueue(t *testing.T) {
 	}
 }
 
+// Close sends the session's count the bridge asked for last, queued behind one in flight, before
+// it ends: the bridge reports the count 0 as it exits, and Close is its last call.
+func TestHeldCloseSendsTheSessionsLastCount(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	release := make(chan struct{})
+	server, requests := heldDispatch(t, func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			<-release
+		}
+	})
+	r := newTestHeldReporter(t, server, io.Discard, heldClock{bounds: make(chan chan time.Time, 8)})
+	r.Session(1, HeldRecordUnsaved)
+	testwait.Receive(t, "the count Dispatch holds", requests)
+	r.Session(0, HeldNone)
+	closed := make(chan struct{})
+	go func() {
+		r.Close()
+		close(closed)
+	}()
+	close(release)
+	testwait.Receive(t, "Close to return", closed)
+	select {
+	case wire := <-requests:
+		requireHeldBody(t, wire, `{"actor":{"id":"bridge-session","kind":"session"},"count":0}`)
+	default:
+		t.Fatal("Close returned before the session's last count reached Dispatch")
+	}
+}
+
+// A Dispatch that never answers the session's last count holds Close only until
+// heldReportTimeout passes on the reporter's clock, and nothing is logged of it.
+func TestHeldCloseWaitsForTheSessionsCountOnlyUntilItsBound(t *testing.T) {
+	t.Parallel()
+	server, requests := heldDispatch(t, func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	clock := heldClock{bounds: make(chan chan time.Time, 8)}
+	logged := &heldLog{}
+	r := newTestHeldReporter(t, server, logged, clock)
+	r.Session(0, HeldNone)
+	testwait.Receive(t, "the count Dispatch holds", requests)
+	testwait.Receive(t, "the count's own bound", clock.bounds)
+	closed := make(chan struct{})
+	go func() {
+		r.Close()
+		close(closed)
+	}()
+	bound := testwait.Receive(t, "Close's bound", clock.bounds)
+	select {
+	case <-closed:
+		t.Fatal("Close returned before its bound while Dispatch held the session's count")
+	default:
+	}
+	bound <- time.Unix(0, 0)
+	testwait.Receive(t, "Close to return at its bound", closed)
+	untilHeldIdle(t, r)
+	if logged.String() != "" {
+		t.Errorf("Close logged:\n%s", logged)
+	}
+}
+
 // heldAttemptOf mirrors packages/claude-envoy/src/inbox-uuid.ts. Each derived row's uuid and
 // legacy are what `bun -e` printed from inboxAttemptUUID and inboxUserUUID for its message and
 // attempt; the refused rows break one rule each.

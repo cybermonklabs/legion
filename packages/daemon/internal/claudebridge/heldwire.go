@@ -2,8 +2,9 @@ package claudebridge
 
 // The bridge's reports of the person's Sends it holds (heldreport.go): a Send whose take it
 // cannot record yet (take_unrecorded, HeldRecordUnsaved), and a Send waiting behind a frame
-// Claude Code has not decided (framesHold, HeldBehindUndecided). A hold ends only once the
-// Send's take is durable: no other answer clears it. Config.Held nil reports nothing.
+// Claude Code has not decided (framesHold, HeldBehindUndecided). A hold ends once the bridge holds
+// the Send no more: its take durable, or another answer that settles it (not taken, withdrawn, a
+// refusal that gives it up); an undecided answer keeps it. Config.Held nil reports nothing.
 
 // heldLine is a person's Send the bridge reports held: the line it reports for, the attempt
 // it names or its message alone (heldAttemptOf), and why.
@@ -96,6 +97,19 @@ func (b *bridge) reportSession() {
 	}
 	b.heldReported, b.heldCount, b.heldReason = true, count, reason
 	b.cfg.Held.Session(count, reason)
+}
+
+// endHeld reports, once Run is over, that the session holds nothing: every Send it held was
+// answered at Claude Code's exit or is left to a later bridge (reportRecovered). Then it closes
+// the reporter, which sends that count first (HeldReporter.Close).
+func (b *bridge) endHeld() {
+	if b.cfg.Held == nil {
+		return
+	}
+	b.heldSends = nil
+	b.heldReported = false
+	b.reportSession()
+	b.cfg.Held.Close()
 }
 
 // reportRecovered sends, once a restart has decided, the held state of each person's Send an

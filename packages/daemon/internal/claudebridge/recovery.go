@@ -315,6 +315,7 @@ func (b *bridge) answeredFromJournal(d *delivery) bool {
 		return false
 	case s.refused >= 3:
 		b.log.Printf("Envoy delivery %s is refused: its client gave it up at its third refusal", d.id)
+		b.unhold(*d)
 		d.respond(errors.New("Claude Code refused this delivery three times; it is given up"))
 	case s.outcome == recoveredTaken && s.decided:
 		d.respond(nil)

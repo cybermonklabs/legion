@@ -3,6 +3,8 @@ package claudebridge
 import (
 	"errors"
 	"fmt"
+	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -280,6 +282,147 @@ func TestARestartReportsEachUnsettledSendHeld(t *testing.T) {
 			}
 			r.reported(held, heldCall{method: "Message", message: "dispatch-send", reason: HeldNone})
 			r.reported(held, heldCall{method: "Session", count: 0, reason: HeldNone})
+		})
+	}
+}
+
+// heldBehindFirst starts a rig whose first frame Claude Code leaves queued at its step's end, so
+// the person's Send line that follows it is held behind_undecided; Claude Code runs the first
+// frame once the test releases "start" and "end". It answers the rig, the Send's client and its
+// attempt.
+func heldBehindFirst(t *testing.T, held *fakeHeld, script string) (*rig, *inboxClient, HeldAttempt) {
+	t.Helper()
+	r := heldRig(t, held, &journalFiles{}, nil, nil, nil)
+	first := r.dialInbox()
+	first.writeLine(marked("first", exactUUID, "script queued,init,assistant,result:none:1,gate:start,started,init,echo,gate:end,result:self:1,completed"))
+	r.stepEnds()
+	line, attempt := guardedSend(t, "send", "dispatch-send", 5, script)
+	send := r.dialInbox()
+	send.writeLine(line)
+	r.reported(held, heldCall{method: "Attempt", attempt: attempt, reason: HeldBehindUndecided})
+	r.reported(held, heldCall{method: "Session", count: 1, reason: HeldBehindUndecided})
+	return r, send, attempt
+}
+
+// A hold ends once the bridge no longer holds the Send, whatever settles it: answered not taken,
+// decided by late evidence after it was undecided, given up at its client's third refusal, refused
+// as the restart's owed frame, or answered at Claude Code's exit, where the bridge reports the
+// session's count 0 before it closes the reporter. Undecided alone keeps it held.
+func TestAHeldSendIsNoLongerHeldOnceItsAnswerIsFinal(t *testing.T) {
+	cleared := func(r *rig, held *fakeHeld, report heldCall) {
+		r.t.Helper()
+		report.reason = HeldNone
+		r.reported(held, report)
+		r.reported(held, heldCall{method: "Session", count: 0, reason: HeldNone})
+	}
+	t.Run("answered not taken", func(t *testing.T) {
+		held := &fakeHeld{}
+		r, send, attempt := heldBehindFirst(t, held, "script queued,started,init,result:self:0:pc,cancelled")
+		r.release("start")
+		r.release("end")
+		if got := send.answer(); got != notTaken("send") {
+			t.Fatalf("the Send was answered %+v, want not taken", got)
+		}
+		cleared(r, held, heldCall{method: "Attempt", attempt: attempt})
+	})
+	t.Run("decided by late evidence", func(t *testing.T) {
+		held := &fakeHeld{}
+		r, send, attempt := heldBehindFirst(t, held, "script queued,started,init,assistant,completed,result:other:1,gate:late,result:self:0:pc")
+		r.release("start")
+		r.release("end")
+		send.undecidedAnswer("send")
+		if calls := held.taken(); slices.Contains(calls, heldCall{method: "Attempt", attempt: attempt, reason: HeldNone}) {
+			t.Fatalf("an undecided Send's hold ended:\n%s", heldCallsString(calls))
+		}
+		r.release("late")
+		cleared(r, held, heldCall{method: "Attempt", attempt: attempt})
+	})
+	t.Run("answered at Claude Code's exit", func(t *testing.T) {
+		held := &fakeHeld{}
+		r, _, _ := heldBehindFirst(t, held, sendScript)
+		r.end()
+		calls := held.taken()
+		if n := len(calls); n < 2 || calls[n-2] != (heldCall{method: "Session", count: 0, reason: HeldNone}) || calls[n-1].method != "Close" {
+			t.Fatalf("want the count 0 reported, then the reporter closed, last:\n%s", heldCallsString(calls))
+		}
+	})
+	for _, row := range []struct {
+		name    string
+		after   []JournalRecord
+		prepare func(config string)
+		answer  func(inbox *inboxClient)
+	}{
+		{name: "given up at its third refusal",
+			after: []JournalRecord{
+				{Kind: JournalRefused, ID: "send", UUID: dispatchUUID, Count: 1},
+				{Kind: JournalRefused, ID: "send", UUID: dispatchUUID, Count: 2},
+				{Kind: JournalRefused, ID: "send", UUID: dispatchUUID, Count: 3},
+			},
+			answer: func(inbox *inboxClient) {
+				if got := inbox.answer(); got.OK || !strings.Contains(got.Error, "three times") {
+					inbox.t.Fatalf("the given-up Send was answered %+v, want refused", got)
+				}
+			}},
+		{name: "the restart's owed frame refused unread",
+			prepare: func(config string) {
+				if err := os.MkdirAll(filepath.Join(config, "projects", "unreadable", sessionID+".jsonl"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			},
+			answer: func(inbox *inboxClient) { inbox.refusedAs("send", codeTranscriptUnread) }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			seed, _ := earlierHandover(t, nil, row.after, nil)
+			held := &fakeHeld{}
+			r := heldRig(t, held, &journalFiles{}, nil, seed, row.prepare)
+			report := heldCall{method: "Message", message: "dispatch-send", reason: HeldBehindUndecided}
+			r.reported(held, report)
+			inbox := r.dialInbox()
+			inbox.writeLine(marked("send", dispatchUUID, sendScript))
+			row.answer(inbox)
+			cleared(r, held, report)
+		})
+	}
+}
+
+// A Stop settles a held Send it withdraws from the queue, and one the step it stopped ended
+// without taking: neither is held any more.
+func TestAHeldSendAStopSettlesIsNoLongerHeld(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		queued  bool
+		aborted bool
+		want    InboxAnswer
+	}{
+		{name: "withdrawn from the queue", queued: true, aborted: true, want: InboxAnswer{ID: "send", Error: "withdrawn by a stop of turn turn", Code: "withdrawn"}},
+		{name: "not taken by the stopped step", want: notTaken("send")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			held := &fakeHeld{}
+			b := &bridge{cfg: Config{Held: held}, log: log.New(io.Discard, "", 0)}
+			line, attempt := guardedSend(t, "send", "dispatch-send", 6, sendScript)
+			answer := make(chan InboxAnswer, 1)
+			d := delivery{id: "send", uuid: line["uuid"].(string), legacy: line["legacy_uuid"].(string), message: "dispatch-send", answer: answer}
+			b.hold(d, HeldBehindUndecided)
+			p := &turnStop{requests: []stopRequest{{id: "stop", turn: "turn", answer: make(chan InboxAnswer, 1)}}, before: 1, aborted: row.aborted}
+			if row.queued {
+				b.queue = []delivery{d}
+			} else {
+				p.taking = []delivery{d}
+			}
+			b.settleStop(p)
+			if got := <-answer; got != row.want {
+				t.Fatalf("the Send was answered %+v, want %+v", got, row.want)
+			}
+			want := []heldCall{
+				{method: "Attempt", attempt: attempt, reason: HeldBehindUndecided},
+				{method: "Session", count: 1, reason: HeldBehindUndecided},
+				{method: "Attempt", attempt: attempt, reason: HeldNone},
+				{method: "Session", count: 0, reason: HeldNone},
+			}
+			if calls := held.taken(); !slices.Equal(calls, want) {
+				t.Fatalf("the reporter took:\n%s\nwant:\n%s", heldCallsString(calls), heldCallsString(want))
+			}
 		})
 	}
 }

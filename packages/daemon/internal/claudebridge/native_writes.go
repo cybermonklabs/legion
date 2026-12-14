@@ -482,8 +482,10 @@ func (b *bridge) expireQueue() {
 // waited for a read that started after its step ended (expireUnechoed), and whether Claude Code
 // wrote it is unknown. Where it never wrote one, it waited for a read to load the snapshot
 // (expireQueue), and the answer says the bridge never wrote it. Each names why no read decided
-// it, and the newest read's failure where that failed (readFailure).
+// it, and the newest read's failure where that failed (readFailure). The refusal settles d, so
+// any hold of it ends.
 func (b *bridge) refuseUnread(d delivery) {
+	b.unhold(d)
 	_, wrote := b.offered[d.uuid]
 	var why error
 	if wrote {

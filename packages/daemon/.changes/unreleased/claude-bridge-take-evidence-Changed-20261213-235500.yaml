@@ -19,9 +19,11 @@ body: >-
   it, and decides nothing while the Claude Code that took it may still run. With
   Config.Held set, the bridge reports to Dispatch each person's Send it holds
   (record_unsaved while its take cannot be recorded, behind_undecided while an
-  undecided frame holds it back) and the session's held count, and clears a hold
-  only once the Send's take is durable; after a restart it reports each Send its
-  journal leaves unsettled held again, so the count includes it.
+  undecided frame holds it back) and the session's held count. A hold ends once
+  the bridge holds the Send no more (its take durable, or an answer that settles
+  it other than undecided); after a restart it reports each Send its journal
+  leaves unsettled held again, so the count includes it, and at its exit it
+  reports the count 0, which the reporter's Close sends within its bound.
 time: 2026-12-13T23:55:00Z
 custom:
     Issue: claude-bridge-take-evidence

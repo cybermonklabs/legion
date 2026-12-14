@@ -45,8 +45,9 @@ type HeldAttempt struct {
 // Reports of one attempt, and of the session's count, go out one at a time in the order they
 // were asked for, and a report asked for while an earlier one is in flight replaces any report
 // still waiting behind it, so the newest state is always the last one sent. The caller decides
-// when a hold ends (only after a positive take) and re-sends the current state of each attempt
-// in its journal after a restart; Dispatch takes a repeat as no change.
+// when a hold ends (once the bridge holds the Send no more: a durable take or another settling
+// answer, never an undecided one) and re-sends the current state of each attempt in its journal
+// after a restart; Dispatch takes a repeat as no change.
 type HeldReporter interface {
 	// Attempt reports a's hold, or clears it with HeldNone.
 	Attempt(a HeldAttempt, reason HeldReason)
@@ -60,8 +61,10 @@ type HeldReporter interface {
 	// restart, to the one attempt this session accepted that Dispatch shows held, and to none
 	// where the record shows none or several.
 	Message(message string, reason HeldReason)
-	// Close ends the report in flight, drops every queued one and sends nothing after; it
-	// returns once nothing of the reporter's runs.
+	// Close ends every attempt's and message's report in flight, drops those queued and sends
+	// nothing after; the session's count in flight or queued, the newest the bridge asked for,
+	// it gives until heldReportTimeout on the clock to be sent first. It returns once nothing of
+	// the reporter's runs.
 	Close()
 }
 
@@ -99,8 +102,10 @@ func NewHeldReporter(cfg HeldReporterConfig) HeldReporter {
 		clock = wallClock{}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	sessionCtx, cancelSession := context.WithCancel(context.Background())
 	r := &heldReports{
 		base: base, session: cfg.SessionID, client: cfg.HTTP, log: logger, clock: clock, ctx: ctx, cancel: cancel,
+		sessionCtx: sessionCtx, cancelSession: cancelSession,
 		chains: map[heldKey]*heldSend{}, messages: map[string]*heldMessage{}, logged: map[string]bool{},
 	}
 	r.idle = sync.NewCond(&r.mu)
@@ -112,9 +117,12 @@ type heldReports struct {
 	client        *http.Client
 	log           *log.Logger
 	clock         Clock
-	// ctx ends with Close, and with it every call in flight.
-	ctx    context.Context
-	cancel context.CancelFunc
+	// ctx ends with Close, and with it every attempt's and message's call in flight; sessionCtx,
+	// the session's, ends once Close has given its count its bound.
+	ctx           context.Context
+	cancel        context.CancelFunc
+	sessionCtx    context.Context
+	cancelSession context.CancelFunc
 
 	mu     sync.Mutex
 	idle   *sync.Cond
@@ -230,9 +238,36 @@ func (r *heldReports) Close() {
 	if !r.closed {
 		r.closed = true
 		r.cancel()
+		if _, sending := r.chains[heldKey{session: true}]; sending {
+			r.mu.Unlock()
+			r.awaitSession()
+			r.mu.Lock()
+		}
+		r.cancelSession()
 	}
 	for r.running > 0 {
 		r.idle.Wait()
+	}
+}
+
+// awaitSession waits until the session's chain has sent what it holds, or heldReportTimeout
+// passes on the clock.
+func (r *heldReports) awaitSession() {
+	sent := make(chan struct{})
+	go func() {
+		r.mu.Lock()
+		for {
+			if _, sending := r.chains[heldKey{session: true}]; !sending {
+				break
+			}
+			r.idle.Wait()
+		}
+		r.mu.Unlock()
+		close(sent)
+	}()
+	select {
+	case <-sent:
+	case <-r.clock.After(heldReportTimeout):
 	}
 }
 
@@ -258,11 +293,17 @@ func (r *heldReports) queueLocked(key heldKey, send heldSend) {
 	go r.drain(key)
 }
 
+// drain sends key's reports one at a time until none waits. Once the reporter is closed only the
+// session's chain goes on, under its own context (Close).
 func (r *heldReports) drain(key heldKey) {
+	ctx := r.ctx
+	if key.session {
+		ctx = r.sessionCtx
+	}
 	for {
 		r.mu.Lock()
 		next := r.chains[key]
-		if r.closed || next == nil {
+		if r.closed && !key.session || next == nil {
 			delete(r.chains, key)
 			r.doneLocked()
 			r.mu.Unlock()
@@ -270,15 +311,15 @@ func (r *heldReports) drain(key heldKey) {
 		}
 		r.chains[key] = nil
 		r.mu.Unlock()
-		r.post(*next)
+		r.post(ctx, *next)
 	}
 }
 
+// doneLocked ends one goroutine's run, and wakes every wait on the reporter's state: Close's for
+// none to run, and its wait for the session's chain.
 func (r *heldReports) doneLocked() {
 	r.running--
-	if r.running == 0 {
-		r.idle.Broadcast()
-	}
+	r.idle.Broadcast()
 }
 
 func (r *heldReports) done() {
@@ -331,10 +372,10 @@ func (r *heldReports) resolve(message string) {
 	}
 }
 
-func (r *heldReports) post(send heldSend) {
+func (r *heldReports) post(ctx context.Context, send heldSend) {
 	// The bodies are structs of strings, a bool and an int, which always encode.
 	body, _ := json.Marshal(send.body)
-	status, answer, err := r.call(http.MethodPost, r.base+send.route, body, 0)
+	status, answer, err := r.call(ctx, http.MethodPost, r.base+send.route, body, 0)
 	switch {
 	case err != nil:
 		r.logOnce(send.kind, failureKind(err), "could not report %s to Dispatch: %v", send.what, err)
@@ -391,7 +432,7 @@ func (d heldDelivery) heldHere(session string) bool {
 // whether the record could be read.
 func (r *heldReports) readDeliveries(message string) ([]heldDelivery, bool) {
 	target := r.base + "/api/v2/messages/" + url.PathEscape(message) + "?session=" + url.QueryEscape(r.session)
-	status, answer, err := r.call(http.MethodGet, target, nil, heldThreadBytes)
+	status, answer, err := r.call(r.ctx, http.MethodGet, target, nil, heldThreadBytes)
 	switch {
 	case err != nil:
 		r.logOnce("message", failureKind(err), "could not read which attempt of message %s this session holds: %v", message, err)
@@ -418,11 +459,11 @@ func (r *heldReports) readDeliveries(message string) ([]heldDelivery, bool) {
 // every message in it: the bound is for an answer that never ends, not for a long thread.
 const heldThreadBytes = 4 << 20
 
-// call makes one request to Dispatch under heldReportTimeout, on the bridge's clock, and answers
-// its status and its body: at most maxAnswerBytes of a refusal, which is a sentence, and at most
-// taken bytes of an answer Dispatch took the request with, none where taken is 0.
-func (r *heldReports) call(method, target string, body []byte, taken int64) (int, []byte, error) {
-	ctx, cancel := context.WithCancelCause(r.ctx)
+// call makes one request to Dispatch under parent and heldReportTimeout, on the bridge's clock,
+// and answers its status and its body: at most maxAnswerBytes of a refusal, which is a sentence,
+// and at most taken bytes of an answer Dispatch took the request with, none where taken is 0.
+func (r *heldReports) call(parent context.Context, method, target string, body []byte, taken int64) (int, []byte, error) {
+	ctx, cancel := context.WithCancelCause(parent)
 	defer cancel(nil)
 	go func() {
 		select {
