@@ -8,8 +8,9 @@
 //
 // gen.ts derives the current live-policy tree through the head's documentFromJSON(schema, json)
 // and withNullAlignmentsAsNone. The derivation may add only absent plan_task size/skills/docs
-// (block schema version 16, #8725, c45f34c8) and issue (version 17, #8196, d32f68c9) as null,
-// and change only table_cell/table_header alignment null to "none" (#8501, 48cd1b3b8).
+// (block schema version 16, #8725, c45f34c8) and issue (version 17, #8196, d32f68c9), and absent
+// check branches (version 18, #6335, aa8dc2d4), each as null, and change only
+// table_cell/table_header alignment null to "none" (#8501, 48cd1b3b8).
 // assertLiveDerivation refuses every other difference.
 // The derived capture ties to the head's pm_json with those same policies applied.
 //
@@ -39,27 +40,44 @@ export const LIVE_ALIGNMENT_POLICY = {
 
 /** The schema-default rule applied to live and paste expectations, never to the raw capture. */
 export const LIVE_SCHEMA_DEFAULT_POLICY = {
-  rule: "plan_task size/skills/docs/issue absent -> null; preserve every other attribute, text, mark and node",
+  rule: "plan_task size/skills/docs/issue and check branches absent -> null; preserve every other attribute, text, mark and node",
   implementation: "packages/proof-editor/src/document-json.ts#documentFromJSON",
   sources: [
     {
+      node: "plan_task",
       attributes: ["size", "skills", "docs"],
       block_schema_version: 16,
       pull_request: "https://github.com/cybermonklabs/legion/pull/8725",
       commit: "c45f34c8894d6a032bc1ceb82ce8cdf506eeb754",
     },
     {
+      node: "plan_task",
       attributes: ["issue"],
       block_schema_version: 17,
       pull_request: "https://github.com/cybermonklabs/legion/pull/8196",
       commit: "d32f68c975525d044be20acb3deb455818487cab",
     },
+    {
+      node: "check",
+      attributes: ["branches"],
+      block_schema_version: 18,
+      pull_request: "https://github.com/cybermonklabs/legion/pull/6335",
+      commit: "aa8dc2d493a6bf87db13eeed418ff02ef512e217",
+    },
   ],
   raw_capture: "task-form-live-main.json: pinned-main captures without live-policy derivation",
 } as const;
 
-const LIVE_PLAN_TASK_NULL_DEFAULTS: ReadonlySet<string> = new Set(
-  LIVE_SCHEMA_DEFAULT_POLICY.sources.flatMap(({ attributes }) => attributes)
+/** Each node type's attributes the derivation may add as null, from LIVE_SCHEMA_DEFAULT_POLICY. */
+const LIVE_NULL_DEFAULTS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
+  [...new Set(LIVE_SCHEMA_DEFAULT_POLICY.sources.map(({ node }) => node))].map((node) => [
+    node,
+    new Set(
+      LIVE_SCHEMA_DEFAULT_POLICY.sources
+        .filter((source) => source.node === node)
+        .flatMap(({ attributes }) => attributes)
+    ),
+  ])
 );
 
 /**
@@ -214,7 +232,7 @@ function tiesToPmJson(live: DocumentJSON, pm: DocumentJSON): boolean {
 function assertLiveDerivation(name: string, raw: DocumentJSON, derived: DocumentJSON): void {
   const refuse = (path: string, before: unknown, after: unknown): never => {
     throw new Error(
-      `${name}: live-policy derivation changes ${path}: ${JSON.stringify(before) ?? "absent"} -> ${JSON.stringify(after) ?? "absent"}; only absent plan_task ${[...LIVE_PLAN_TASK_NULL_DEFAULTS].join("/")} -> null and table_cell/table_header alignment null -> "none" are permitted`
+      `${name}: live-policy derivation changes ${path}: ${JSON.stringify(before) ?? "absent"} -> ${JSON.stringify(after) ?? "absent"}; only absent ${[...LIVE_NULL_DEFAULTS].map(([node, attributes]) => `${node} ${[...attributes].join("/")}`).join(" and ")} -> null and table_cell/table_header alignment null -> "none" are permitted`
     );
   };
   const compare = (before: unknown, after: unknown, path: string): void => {
@@ -262,8 +280,8 @@ function assertLiveDerivation(name: string, raw: DocumentJSON, derived: Document
         const was = beforeAttrs?.[attribute];
         const now = afterAttrs?.[attribute];
         if (
-          left.type === "plan_task" &&
-          LIVE_PLAN_TASK_NULL_DEFAULTS.has(attribute) &&
+          typeof left.type === "string" &&
+          LIVE_NULL_DEFAULTS.get(left.type)?.has(attribute) &&
           !wasPresent &&
           isPresent &&
           now === null
