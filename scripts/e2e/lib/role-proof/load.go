@@ -1,0 +1,520 @@
+//go:build ignore
+
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"go/ast"
+	"go/build/constraint"
+	"go/importer"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"io"
+	"maps"
+	"os"
+	"path"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// goBuild is the build one listing reads: the default build, or the platform and tags that bring
+// in test files the default build leaves out. An empty field is the default's.
+type goBuild struct {
+	goos, goarch, tags string
+}
+
+func (b goBuild) String() string {
+	var parts []string
+	if b.goos != "" {
+		parts = append(parts, "GOOS="+b.goos)
+	}
+	if b.goarch != "" {
+		parts = append(parts, "GOARCH="+b.goarch)
+	}
+	if b.tags != "" {
+		parts = append(parts, "tags="+b.tags)
+	}
+	return strings.Join(parts, " ")
+}
+
+// env is what the build sets beside the default's environment. A cross-platform build has no C
+// toolchain for its target.
+func (b goBuild) env() []string {
+	var env []string
+	if b.goos != "" {
+		env = append(env, "GOOS="+b.goos)
+	}
+	if b.goarch != "" {
+		env = append(env, "GOARCH="+b.goarch)
+	}
+	if len(env) > 0 {
+		env = append(env, "CGO_ENABLED=0")
+	}
+	return env
+}
+
+func (b goBuild) logPrefix() string {
+	if b == (goBuild{}) {
+		return "go-list-deps-"
+	}
+	return "go-list-deps-" + strings.NewReplacer("=", "-", ",", "-", " ", "-").Replace(strings.ToLower(b.String())) + "-"
+}
+
+// listFields are the fields of go list's JSON the inventory reads.
+const listFields = "ImportPath,Name,Dir,ForTest,Export,Standard,CompiledGoFiles,IgnoredGoFiles,Imports,ImportMap,Deps,Module,Error,DepsErrors"
+
+type listedPkg struct {
+	ImportPath, Name, Dir, ForTest, Export string
+	Standard                               bool
+	CompiledGoFiles, IgnoredGoFiles        []string
+	Imports, Deps                          []string
+	ImportMap                              map[string]string
+	Module                                 *struct{ GoVersion string }
+	Error                                  *struct{ Err string }
+	DepsErrors                             []struct{ Err string }
+}
+
+// listing is one go list -test -deps -export -compiled of a module's affected directories in one
+// build: every package the test binaries link, the repository's type-checked from source and the
+// rest read from the export data go list wrote, with one importer for the listing.
+type listing struct {
+	r      *runner
+	mod    module
+	build  goBuild
+	goarch string
+	pkgs   map[string]*listedPkg
+	typed  map[string]*typedPkg
+	gc     types.Importer
+}
+
+// typedPkg is one repository package of a listing, type-checked from its compiled Go files.
+type typedPkg struct {
+	id    string
+	files []*ast.File
+	types *types.Package
+	info  *types.Info
+	errs  []string
+}
+
+// parsedFile is one Go file of the head tree as the inventory parsed it, shared by every listing
+// that compiles it.
+type parsedFile struct {
+	file *ast.File
+	err  error
+}
+
+// list runs go list over the import paths in the module in the build, through runGo, and reads
+// its JSON stream.
+func (r *runner) list(mod module, build goBuild, importPaths []string) *listing {
+	args := []string{"list", "-e", "-test", "-deps", "-export", "-compiled"}
+	if build.tags != "" {
+		args = append(args, "-tags="+build.tags)
+	}
+	args = append(append(args, "-json="+listFields), importPaths...)
+	goarch := build.goarch
+	if goarch == "" {
+		goarch = defaultGOARCH()
+	}
+	l := &listing{r: r, mod: mod, build: build, goarch: goarch, pkgs: map[string]*listedPkg{}, typed: map[string]*typedPkg{}}
+	stdout := r.runGo(mod, build.logPrefix(), build.env(), args)
+	decoder := json.NewDecoder(bytes.NewReader(stdout))
+	for {
+		pkg := &listedPkg{}
+		if err := decoder.Decode(pkg); err != nil {
+			if !errors.Is(err, io.EOF) {
+				l.incomplete("go list wrote output that is no JSON stream (logs/%s): %v", goRunLog(build.logPrefix(), mod, "out"), err)
+			}
+			break
+		}
+		l.pkgs[pkg.ImportPath] = pkg
+	}
+	l.gc = importer.ForCompiler(r.fset, "gc", func(id string) (io.ReadCloser, error) {
+		pkg := l.pkgs[id]
+		switch {
+		case pkg == nil:
+			return nil, fmt.Errorf("go list did not list %s", id)
+		case pkg.Export == "":
+			return nil, fmt.Errorf("go list wrote no export data for %s", id)
+		}
+		return os.Open(pkg.Export)
+	})
+	return l
+}
+
+// incomplete adds the finding that this listing's inventory is incomplete to the boundary and
+// clock rows.
+func (l *listing) incomplete(format string, args ...any) {
+	where := l.mod.dir
+	if b := l.build.String(); b != "" {
+		where += " (" + b + ")"
+	}
+	problem := strings.ReplaceAll(fmt.Sprintf(format, args...), l.r.headTree, "<head>")
+	l.r.finding("boundary", "%s: the test inventory is incomplete: %s", where, problem)
+	l.r.finding("clock", "%s: the test inventory is incomplete: %s", where, problem)
+}
+
+// reportErrors adds a finding for each root go list gave no answer for, each package the listing
+// could not read, and each error a root's dependencies carry. A root whose every file the build's
+// constraints leave out is the extra builds' to read, not an error.
+func (l *listing) reportErrors(roots map[string]bool) {
+	for _, root := range slices.Sorted(maps.Keys(roots)) {
+		if l.pkgs[root] == nil {
+			l.incomplete("go list gave no answer for %s (logs/%s)", root, goRunLog(l.build.logPrefix(), l.mod, "err"))
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(l.pkgs)) {
+		pkg := l.pkgs[id]
+		if pkg.Error != nil && !(roots[id] && strings.HasPrefix(pkg.Error.Err, "build constraints exclude all Go files")) {
+			l.incomplete("go list: %s: %s", id, pkg.Error.Err)
+		}
+		if roots[id] {
+			for _, dep := range pkg.DepsErrors {
+				l.incomplete("go list: a dependency of %s: %s", id, dep.Err)
+			}
+		}
+	}
+}
+
+// repoDir is the head tree's directory of a listed package, when the head tree holds it.
+func (l *listing) repoDir(pkg *listedPkg) (string, bool) {
+	if pkg == nil || pkg.Standard || pkg.Dir == "" {
+		return "", false
+	}
+	rel, err := filepath.Rel(l.r.headTree, pkg.Dir)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+		return "", false
+	}
+	return filepath.ToSlash(rel), true
+}
+
+type importerFunc func(path string) (*types.Package, error)
+
+func (f importerFunc) Import(path string) (*types.Package, error) { return f(path) }
+
+// check type-checks one repository package of the listing, and through its imports each
+// repository package it imports, once.
+func (l *listing) check(id string) *typedPkg {
+	if t, ok := l.typed[id]; ok {
+		return t
+	}
+	lp := l.pkgs[id]
+	t := &typedPkg{id: id}
+	l.typed[id] = t
+	for _, name := range lp.CompiledGoFiles {
+		file := name
+		if !filepath.IsAbs(file) {
+			file = filepath.Join(lp.Dir, file)
+		}
+		parsed := l.r.parse(file)
+		if parsed.err != nil {
+			t.errs = append(t.errs, parsed.err.Error())
+			continue
+		}
+		t.files = append(t.files, parsed.file)
+	}
+	goVersion := ""
+	if lp.Module != nil && lp.Module.GoVersion != "" {
+		goVersion = "go" + lp.Module.GoVersion
+	}
+	conf := types.Config{
+		GoVersion: goVersion,
+		Sizes:     types.SizesFor("gc", l.goarch),
+		Importer: importerFunc(func(importPath string) (*types.Package, error) {
+			dep := importPath
+			if mapped, ok := lp.ImportMap[importPath]; ok {
+				dep = mapped
+			}
+			if _, inRepository := l.repoDir(l.pkgs[dep]); inRepository {
+				if checked := l.check(dep); checked.types != nil {
+					return checked.types, nil
+				}
+				return nil, fmt.Errorf("%s did not type-check", dep)
+			}
+			return l.gc.Import(dep)
+		}),
+		Error: func(err error) { t.errs = append(t.errs, err.Error()) },
+	}
+	t.info = &types.Info{
+		Types:      map[ast.Expr]types.TypeAndValue{},
+		Defs:       map[*ast.Ident]types.Object{},
+		Uses:       map[*ast.Ident]types.Object{},
+		Selections: map[*ast.SelectorExpr]*types.Selection{},
+		Instances:  map[*ast.Ident]types.Instance{},
+	}
+	pkgPath, _, _ := strings.Cut(lp.ImportPath, " ")
+	t.types, _ = conf.Check(pkgPath, l.r.fset, t.files, t.info)
+	return t
+}
+
+// reportTypeErrors adds a finding for each repository package of the listing that did not
+// type-check.
+func (l *listing) reportTypeErrors() {
+	for _, id := range slices.Sorted(maps.Keys(l.typed)) {
+		t := l.typed[id]
+		if len(t.errs) == 0 {
+			continue
+		}
+		shown := t.errs
+		more := ""
+		if len(shown) > 3 {
+			more = fmt.Sprintf(" (and %d more)", len(shown)-3)
+			shown = shown[:3]
+		}
+		l.incomplete("%s does not type-check: %s%s", id, strings.Join(shown, "; "), more)
+	}
+}
+
+// parse reads one Go file once, named by its path in the head tree where the head tree holds it.
+func (r *runner) parse(file string) parsedFile {
+	if parsed, ok := r.parsed[file]; ok {
+		return parsed
+	}
+	name := file
+	if rel, err := filepath.Rel(r.headTree, file); err == nil && rel != ".." && !strings.HasPrefix(rel, "../") {
+		name = filepath.ToSlash(rel)
+	}
+	var parsed parsedFile
+	src, err := os.ReadFile(file)
+	if err != nil {
+		parsed.err = fmt.Errorf("cannot read %s: %w", name, err)
+	} else {
+		parsed.file, parsed.err = parser.ParseFile(r.fset, name, src, parser.ParseComments|parser.SkipObjectResolution)
+	}
+	r.parsed[file] = parsed
+	return parsed
+}
+
+func defaultGOOS() string {
+	if goos := os.Getenv("GOOS"); goos != "" {
+		return goos
+	}
+	return runtime.GOOS
+}
+
+func defaultGOARCH() string {
+	if goarch := os.Getenv("GOARCH"); goarch != "" {
+		return goarch
+	}
+	return runtime.GOARCH
+}
+
+// The operating systems and architectures go/build reads from a file name and a build constraint
+// (go/build's syslist.go), and the order another one is tried in, the ports most builds support
+// first, so a constraint such as !linux lands on a pair go list can build.
+var (
+	knownOS   = strings.Fields("aix android darwin dragonfly freebsd hurd illumos ios js linux nacl netbsd openbsd plan9 solaris wasip1 windows zos")
+	unixOS    = strings.Fields("aix android darwin dragonfly freebsd hurd illumos ios linux netbsd openbsd solaris")
+	knownArch = strings.Fields("386 amd64 amd64p32 arm armbe arm64 arm64be loong64 mips mipsle mips64 mips64le mips64p32 mips64p32le ppc ppc64 ppc64le riscv riscv64 s390 s390x sparc sparc64 wasm")
+	otherOS   = strings.Fields("darwin windows linux freebsd openbsd netbsd dragonfly illumos solaris android ios aix plan9 js wasip1 hurd zos nacl")
+	otherArch = strings.Fields("amd64 arm64 386 arm riscv64 ppc64le ppc64 s390x loong64 mips64le mips64 mipsle mips wasm amd64p32 armbe arm64be mips64p32 mips64p32le ppc riscv s390 sparc sparc64")
+)
+
+// fileNameTags are the operating system and architecture a file's name restricts it to, as
+// go/build reads them: name_GOOS, name_GOARCH or name_GOOS_GOARCH, before _test.
+func fileNameTags(name string) []string {
+	name, _, _ = strings.Cut(name, ".")
+	i := strings.Index(name, "_")
+	if i < 0 {
+		return nil
+	}
+	l := strings.Split(name[i:], "_")
+	if n := len(l); n > 0 && l[n-1] == "test" {
+		l = l[:n-1]
+	}
+	n := len(l)
+	if n >= 2 && slices.Contains(knownOS, l[n-2]) && slices.Contains(knownArch, l[n-1]) {
+		return []string{l[n-2], l[n-1]}
+	}
+	if n >= 1 && (slices.Contains(knownOS, l[n-1]) || slices.Contains(knownArch, l[n-1])) {
+		return []string{l[n-1]}
+	}
+	return nil
+}
+
+// buildFor finds the build that brings in a test file the default build leaves out: the default
+// platform where any set of tags satisfies the file's constraint, the fewest tags first, and
+// another operating system, then another architecture, only where none does. It reports false
+// when no build satisfies it; the tag ignore is never set.
+func buildFor(expr constraint.Expr, nameTags []string) (goBuild, bool) {
+	var custom []string
+	var collect func(constraint.Expr)
+	collect = func(e constraint.Expr) {
+		switch e := e.(type) {
+		case *constraint.TagExpr:
+			if !platformTag(e.Tag) && e.Tag != "ignore" && !slices.Contains(custom, e.Tag) {
+				custom = append(custom, e.Tag)
+			}
+		case *constraint.NotExpr:
+			collect(e.X)
+		case *constraint.AndExpr:
+			collect(e.X)
+			collect(e.Y)
+		case *constraint.OrExpr:
+			collect(e.X)
+			collect(e.Y)
+		}
+	}
+	if expr != nil {
+		collect(expr)
+	}
+	slices.Sort(custom)
+	if len(custom) > 10 {
+		return goBuild{}, false
+	}
+	goos, goarch := defaultGOOS(), defaultGOARCH()
+	type platform struct{ goos, goarch string }
+	platforms := []platform{{goos, goarch}}
+	for _, system := range otherOS {
+		platforms = append(platforms, platform{system, goarch})
+	}
+	for _, arch := range otherArch {
+		platforms = append(platforms, platform{goos, arch})
+		for _, system := range otherOS {
+			platforms = append(platforms, platform{system, arch})
+		}
+	}
+	for _, p := range platforms {
+		for size := 0; size <= len(custom); size++ {
+			for _, tags := range subsets(custom, size) {
+				ok := func(tag string) bool {
+					switch {
+					case slices.Contains(tags, tag), tag == p.goos, tag == p.goarch, tag == "gc":
+						return true
+					case tag == "unix":
+						return slices.Contains(unixOS, p.goos)
+					case tag == "linux":
+						return p.goos == "android"
+					case tag == "darwin":
+						return p.goos == "ios"
+					case tag == "solaris":
+						return p.goos == "illumos"
+					}
+					return releaseTag(tag)
+				}
+				if !slices.ContainsFunc(nameTags, func(tag string) bool { return !ok(tag) }) && (expr == nil || expr.Eval(ok)) {
+					b := goBuild{tags: strings.Join(tags, ",")}
+					if p.goos != goos {
+						b.goos = p.goos
+					}
+					if p.goarch != goarch {
+						b.goarch = p.goarch
+					}
+					return b, true
+				}
+			}
+		}
+	}
+	return goBuild{}, false
+}
+
+// platformTag reports whether a tag is set by the platform, the compiler or the release rather
+// than by -tags.
+func platformTag(tag string) bool {
+	if slices.Contains(knownOS, tag) || slices.Contains(knownArch, tag) {
+		return true
+	}
+	switch tag {
+	case "unix", "cgo", "gc", "gccgo":
+		return true
+	}
+	return strings.HasPrefix(tag, "go1.")
+}
+
+// releaseTag reports whether a go1.N tag holds for the toolchain that built this program, which
+// architecture.sh takes from the head.
+func releaseTag(tag string) bool {
+	minor, ok := strings.CutPrefix(tag, "go1.")
+	if !ok {
+		return false
+	}
+	want, err := strconv.Atoi(minor)
+	if err != nil {
+		return false
+	}
+	version, ok := strings.CutPrefix(runtime.Version(), "go1.")
+	if !ok {
+		return true
+	}
+	have, err := strconv.Atoi(strings.FieldsFunc(version, func(c rune) bool { return c < '0' || c > '9' })[0])
+	return err != nil || want <= have
+}
+
+// subsets lists the subsets of size n of sorted items, in order.
+func subsets(items []string, n int) [][]string {
+	if n == 0 {
+		return [][]string{nil}
+	}
+	var out [][]string
+	for i := range items {
+		for _, rest := range subsets(items[i+1:], n-1) {
+			out = append(out, append([]string{items[i]}, rest...))
+		}
+	}
+	return out
+}
+
+// extraBuilds groups the test files of a root the default build leaves out by the build that
+// brings each in. A file whose constraint is ignore alone is skipped, as no build reads it; a
+// file no build brings in is a finding.
+func (l *listing) extraBuilds(dir, importPath string, builds map[goBuild]map[string][]string) {
+	pkg := l.pkgs[importPath]
+	if pkg == nil {
+		return
+	}
+	for _, name := range pkg.IgnoredGoFiles {
+		if !strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		rel := path.Join(dir, name)
+		src, err := os.ReadFile(filepath.Join(pkg.Dir, name))
+		var header *ast.File
+		if err == nil {
+			header, err = parser.ParseFile(token.NewFileSet(), rel, src, parser.PackageClauseOnly|parser.ParseComments)
+		}
+		if err != nil {
+			l.incomplete("%s: the default build leaves it out, and it cannot be read: %v", rel, err)
+			continue
+		}
+		line := buildConstraint(header)
+		if line == "ignore" {
+			continue
+		}
+		var expr constraint.Expr
+		if line != "" {
+			expr, _ = constraint.Parse("//go:build " + line)
+		}
+		build, ok := buildFor(expr, fileNameTags(name))
+		switch {
+		case !ok:
+			l.incomplete("%s: no build on this toolchain satisfies its build constraint (%s), so its tests cannot be type-checked", rel, describeConstraint(line, name))
+		case build == (goBuild{}):
+			l.incomplete("%s: the default build leaves it out, though its build constraint (%s) holds there", rel, describeConstraint(line, name))
+		default:
+			if builds[build] == nil {
+				builds[build] = map[string][]string{}
+			}
+			builds[build][dir] = append(builds[build][dir], rel)
+		}
+	}
+}
+
+func describeConstraint(line, name string) string {
+	parts := []string{}
+	if line != "" {
+		parts = append(parts, "//go:build "+line)
+	}
+	if tags := fileNameTags(name); len(tags) > 0 {
+		parts = append(parts, "file name _"+strings.Join(tags, "_"))
+	}
+	if len(parts) == 0 {
+		return "none"
+	}
+	return strings.Join(parts, ", ")
+}

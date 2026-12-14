@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"go/token"
 	"io/fs"
 	"maps"
 	"os"
@@ -80,17 +81,17 @@ type checkerEntry struct {
 }
 
 // runner holds the inputs of one run, the findings each row has gathered so far, the base path of
-// each changed file the base held, and what it has read of the head's Go: each directory, each
-// import's package name, each function another package's test reaches and each logic package.
+// each changed file the base held, and what it has read of the head's Go: each Go file it parsed,
+// on one file set, each import's package name and each logic package.
 type runner struct {
 	headTree, baseTree, out string
 	head, base              *noteSet
 	tree                    *treeIndex
 	findings                map[string][]string
 	basePaths               map[string]string
-	dirs                    map[string]*goDir
+	fset                    *token.FileSet
+	parsed                  map[string]parsedFile
 	packageNames            map[string]string
-	hops                    map[string]*facts
 	logic                   map[string]logicInfo
 }
 
@@ -125,7 +126,7 @@ func run() int {
 		fmt.Fprintln(os.Stderr, "role-proof-inventory: -checker-exit is required")
 		return 2
 	}
-	r := &runner{headTree: headTree, baseTree: baseTree, out: out, findings: map[string][]string{}, dirs: map[string]*goDir{}, packageNames: map[string]string{}, hops: map[string]*facts{}, logic: map[string]logicInfo{}}
+	r := &runner{headTree: headTree, baseTree: baseTree, out: out, findings: map[string][]string{}, fset: token.NewFileSet(), parsed: map[string]parsedFile{}, packageNames: map[string]string{}, logic: map[string]logicInfo{}}
 	rep, err := r.build(base, head, diffFile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "role-proof-inventory: %v\n", err)

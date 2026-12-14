@@ -160,7 +160,7 @@ type listedPackage struct {
 // goList runs go list -e -find over the import paths in the module's directory of the head tree.
 func (r *runner) goList(mod module, importPaths []string) map[string]listedPackage {
 	args := append([]string{"list", "-e", "-find", "-json=ImportPath,Dir,Standard,Module,Error"}, importPaths...)
-	stdout := r.runGo(mod, "go-list-", args)
+	stdout := r.runGo(mod, "go-list-", nil, args)
 	listed := map[string]listedPackage{}
 	decoder := json.NewDecoder(bytes.NewReader(stdout))
 	for {
@@ -177,16 +177,17 @@ func (r *runner) goList(mod module, importPaths []string) map[string]listedPacka
 }
 
 // runGo runs one go command in the module's directory of the head tree, through the head's
-// go.work where it uses that module, and keeps its arguments, output and exit status under
-// logs/ as <prefix><module>.args, .out, .err and .exit. It answers the standard output.
-func (r *runner) runGo(mod module, prefix string, args []string) []byte {
+// go.work where it uses that module, with env beside the environment, and keeps its arguments,
+// output and exit status under logs/ as <prefix><module>.args, .out, .err and .exit. It answers
+// the standard output.
+func (r *runner) runGo(mod module, prefix string, env, args []string) []byte {
 	cmd := exec.Command("go", args...)
 	cmd.Dir = filepath.Join(r.headTree, filepath.FromSlash(mod.dir))
 	work := "off"
 	if r.tree.workUses[mod.dir] || (mod.path == "" && r.tree.hasWork) {
 		work = filepath.Join(r.headTree, "go.work")
 	}
-	cmd.Env = append(os.Environ(), "GOWORK="+work)
+	cmd.Env = append(append(os.Environ(), "GOWORK="+work), env...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	exit := 0
@@ -199,7 +200,8 @@ func (r *runner) runGo(mod module, prefix string, args []string) []byte {
 			exit = exitErr.ExitCode()
 		}
 	}
-	r.writeLog(goRunLog(prefix, mod, "args"), []byte(fmt.Sprintf("cd %s && GOWORK=%s go %s\n", mod.dir, strings.ReplaceAll(work, r.headTree, "<head>"), strings.Join(args, " "))))
+	settings := strings.Join(append([]string{"GOWORK=" + strings.ReplaceAll(work, r.headTree, "<head>")}, env...), " ")
+	r.writeLog(goRunLog(prefix, mod, "args"), []byte(fmt.Sprintf("cd %s && %s go %s\n", mod.dir, settings, strings.Join(args, " "))))
 	r.writeLog(goRunLog(prefix, mod, "out"), stdout.Bytes())
 	r.writeLog(goRunLog(prefix, mod, "err"), stderr.Bytes())
 	r.writeLog(goRunLog(prefix, mod, "exit"), []byte(strconv.Itoa(exit)+"\n"))

@@ -5,641 +5,645 @@ package main
 import (
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/token"
-	"maps"
+	"go/types"
 	"path"
 	"slices"
-	"strconv"
 	"strings"
 )
 
-// reached is what a test reaches: the helpers of its own directory, the changed functions among
-// them, and the evidence of each boundary.
-type reached struct {
-	helpers, touched, nats, socket, synctest, clock, bubbleSocket map[string]bool
+// The kinds of evidence a walk records.
+const (
+	kindSocket = iota
+	kindNATS
+	kindSynctest
+	kindClock
+	kindUnresolved
+	kindHidden
+	kindClockUnresolved
+)
+
+// item is one piece of evidence: its kind, where it is, what it is, and the declaration whose
+// body holds it.
+type item struct {
+	kind int
+	pos  token.Pos
+	text string
+	in   *ast.FuncDecl
 }
 
-// facts is what one function's own body reaches: the functions and methods of its directory it
-// names, and the evidence of each boundary its own calls cross, a call into another package of
-// the repository included.
-type facts struct {
-	callees                       []*goFunc
-	nats, socket, synctest, clock map[string]bool
-	bubbleSocket                  map[string]bool
-	bubblesRead                   bool
+type walkKey struct {
+	node   *funcNode
+	env    *env
+	bubble bool
 }
 
-func newFacts() *facts {
-	return &facts{nats: map[string]bool{}, socket: map[string]bool{}, synctest: map[string]bool{}, clock: map[string]bool{}, bubbleSocket: map[string]bool{}}
+// walkNode is one body walked in one context: the evidence of its own code, and the walks of the
+// bodies it reaches. A walk met again while it runs links to the same node, so the walks form a
+// graph and each test's evidence is the union over what its walk reaches.
+type walkNode struct {
+	fn       *funcNode
+	bubble   bool
+	items    []item
+	seen     map[item]bool
+	children []*walkNode
 }
 
-// clientKinds are the composite literal types whose values open a socket through a method.
-var clientKinds = map[[2]string][]string{
-	{"net/http", "Client"}:    {"Do", "Get", "Post", "Head", "PostForm"},
-	{"net", "Dialer"}:         {"Dial", "DialContext"},
-	{"net", "ListenConfig"}:   {"Listen", "ListenPacket"},
-	{"net/http", "Server"}:    {"ListenAndServe", "ListenAndServeTLS"},
-	{"net/http", "Transport"}: {"RoundTrip"},
-}
-
-// reachOf walks a test and every function and method of its directory it names, transitively.
-// A function is followed by its name in its package, or through the import of the package under
-// test. A method is followed through the type of its receiver where the walk can tell it (a
-// receiver, a parameter, a variable built by a composite literal, new or a function or method of
-// the directory, a field of such a type, an embedded type's method), and by its name where one
-// method of the directory alone carries that name. A call into another package of the repository
-// counts by what that function's own body calls, one package deep.
-func (r *runner) reachOf(d *goDir, test *goFunc, changed map[string]string) reached {
-	found := reached{helpers: map[string]bool{}, touched: map[string]bool{}, nats: map[string]bool{}, socket: map[string]bool{}, synctest: map[string]bool{}, clock: map[string]bool{}, bubbleSocket: map[string]bool{}}
-	seen := map[*goFunc]bool{test: true}
-	queue := []*goFunc{test}
-	for len(queue) > 0 {
-		fn := queue[0]
-		queue = queue[1:]
-		own := r.factsOf(d, fn, fn == test)
-		if !own.bubblesRead {
-			maps.Copy(own.bubbleSocket, r.socketsInBubbles(d, fn, true))
-			own.bubblesRead = true
-		}
-		maps.Copy(found.bubbleSocket, own.bubbleSocket)
-		maps.Copy(found.nats, own.nats)
-		maps.Copy(found.socket, own.socket)
-		maps.Copy(found.synctest, own.synctest)
-		maps.Copy(found.clock, own.clock)
-		for _, callee := range own.callees {
-			if seen[callee] {
-				continue
-			}
-			seen[callee] = true
-			queue = append(queue, callee)
-			found.helpers[fmt.Sprintf("%s (%s:%d)", callee.key, callee.file.path, d.fset.Position(callee.decl.Pos()).Line)] = true
-			if _, ok := changed[callee.key]; ok {
-				found.touched[callee.key] = true
-			}
-		}
-	}
-	return found
-}
-
-// factsOf reads one function's own body once; a test's own body is read with no " in <helper>"
-// in its evidence.
-func (r *runner) factsOf(d *goDir, fn *goFunc, root bool) *facts {
-	if own, ok := d.facts[fn]; ok && !root {
-		return own
-	}
-	in := " in " + fn.key
-	if root {
-		in = ""
-	}
-	own := newFacts()
-	seen := map[*goFunc]bool{}
-	r.scanFunc(d, fn, in, own, func(callee *goFunc) {
-		if callee != nil && callee != fn && !seen[callee] {
-			seen[callee] = true
-			own.callees = append(own.callees, callee)
-		}
-	}, true)
-	if !root {
-		d.facts[fn] = own
-	}
-	return own
-}
-
-// typeName is the name of the type an expression of a type spells, a pointer, a generic
-// instance and a parenthesis taken off, or "" for a type of another package or no named type.
-func typeName(expr ast.Expr) string {
-	switch t := expr.(type) {
-	case *ast.Ident:
-		return t.Name
-	case *ast.StarExpr:
-		return typeName(t.X)
-	case *ast.ParenExpr:
-		return typeName(t.X)
-	case *ast.IndexExpr:
-		return typeName(t.X)
-	case *ast.IndexListExpr:
-		return typeName(t.X)
-	}
-	return ""
-}
-
-// methodOf finds the method name of type t in the directory, through embedded types too.
-func (d *goDir) methodOf(t, name string, depth int) *goFunc {
-	if t == "" || depth > 4 {
-		return nil
-	}
-	if m := d.methodsByType[t][name]; m != nil {
-		return m
-	}
-	for _, inner := range d.embedded[t] {
-		if m := d.methodOf(inner, name, depth+1); m != nil {
-			return m
-		}
-	}
-	return nil
-}
-
-// fieldType finds the type of field name of type t in the directory, through embedded types too.
-func (d *goDir) fieldType(t, name string, depth int) string {
-	if t == "" || depth > 4 {
-		return ""
-	}
-	if field, ok := d.fields[t][name]; ok {
-		return field
-	}
-	for _, inner := range d.embedded[t] {
-		if field := d.fieldType(inner, name, depth+1); field != "" {
-			return field
-		}
-	}
-	return ""
-}
-
-// firstResult is the type of a function's first result.
-func firstResult(fn *goFunc) string {
-	if fn == nil || fn.decl.Type.Results == nil || len(fn.decl.Type.Results.List) == 0 {
-		return ""
-	}
-	return typeName(fn.decl.Type.Results.List[0].Type)
-}
-
-// typing reads the types of a function's variables in the order its text gives them.
-type typing struct {
-	d    *goDir
-	f    *goFile
-	vars map[string]string
-}
-
-func (t *typing) bind(name, typ string) {
-	if name == "_" {
-		return
-	}
-	if old, ok := t.vars[name]; ok && old != typ {
-		typ = ""
-	}
-	t.vars[name] = typ
-}
-
-func (t *typing) bindFields(list *ast.FieldList) {
-	if list == nil {
-		return
-	}
-	for _, field := range list.List {
-		for _, name := range field.Names {
-			t.bind(name.Name, typeName(field.Type))
-		}
+func (wn *walkNode) add(it item) {
+	if !wn.seen[it] {
+		wn.seen[it] = true
+		wn.items = append(wn.items, it)
 	}
 }
 
-// exprType is the directory type an expression's value has, or "" where the walk cannot tell.
-func (t *typing) exprType(expr ast.Expr) string {
-	switch x := expr.(type) {
-	case *ast.Ident:
-		return t.vars[x.Name]
-	case *ast.ParenExpr:
-		return t.exprType(x.X)
-	case *ast.StarExpr:
-		return t.exprType(x.X)
-	case *ast.UnaryExpr:
-		if x.Op == token.AND {
-			return t.exprType(x.X)
-		}
-	case *ast.CompositeLit:
-		return typeName(x.Type)
-	case *ast.SelectorExpr:
-		if id, ok := x.X.(*ast.Ident); ok {
-			if _, isImport := t.f.imports[id.Name]; isImport {
-				if _, bound := t.vars[id.Name]; !bound {
-					return ""
-				}
-			}
-		}
-		return t.d.fieldType(t.exprType(x.X), x.Sel.Name, 0)
-	case *ast.CallExpr:
-		switch fun := x.Fun.(type) {
-		case *ast.Ident:
-			if fun.Name == "new" && len(x.Args) == 1 {
-				return typeName(x.Args[0])
-			}
-			if _, bound := t.vars[fun.Name]; !bound {
-				return firstResult(t.d.funcs[t.f.pkg][fun.Name])
-			}
-		case *ast.SelectorExpr:
-			if id, ok := fun.X.(*ast.Ident); ok {
-				if _, isImport := t.f.imports[id.Name]; isImport {
-					if _, bound := t.vars[id.Name]; !bound {
-						return firstResult(t.d.funcs[t.d.underTest][fun.Sel.Name])
-					}
-				}
-			}
-			return firstResult(t.d.methodOf(t.exprType(fun.X), fun.Sel.Name, 0))
-		}
+// walk walks a body once for each context: the bindings of its parameters, the context a
+// literal was made in, and whether it runs in a synctest bubble.
+func (w *walker) walk(n *funcNode, en *env, bubble bool) *walkNode {
+	key := walkKey{n, en, bubble}
+	if wn := w.walks[key]; wn != nil {
+		return wn
 	}
-	return ""
-}
-
-func (r *runner) funcTyping(d *goDir, fn *goFunc) (*typing, map[string][]string) {
-	f := fn.file
-	types := &typing{d: d, f: f, vars: map[string]string{}}
-	if fn.decl.Recv != nil {
-		types.bindFields(fn.decl.Recv)
+	wn := &walkNode{fn: n, bubble: bubble, seen: map[item]bool{}}
+	w.walks[key] = wn
+	if n.body == nil {
+		return wn
 	}
-	types.bindFields(fn.decl.Type.Params)
-	types.bindFields(fn.decl.Type.Results)
-	clients := map[string][]string{}
-	ast.Inspect(fn.decl.Body, func(n ast.Node) bool {
-		switch s := n.(type) {
+	w.onStack[n]++
+	defer func() { w.onStack[n]-- }()
+	info := n.pkg.info
+	called := map[ast.Node]bool{}
+	ast.Inspect(n.body, func(x ast.Node) bool {
+		switch x := x.(type) {
 		case *ast.FuncLit:
-			types.bindFields(s.Type.Params)
-			types.bindFields(s.Type.Results)
+			// A literal runs in the context of the body that holds it, with what its own
+			// parameters are bound to supplied by whoever calls it; a call that resolves to it
+			// walks it again with that call's bindings.
+			if lit := w.lits[litKey{n.pkg, x}]; lit != nil && !called[x] {
+				w.enter(wn, x.Pos(), "a function literal", lit, w.intern(lit, nil, en, true), bubble)
+			}
+			return false
+		case *ast.CallExpr:
+			markCalled(called, x.Fun)
+			w.call(wn, en, x)
+		case *ast.Ident:
+			w.reference(wn, x, called[x])
 		case *ast.AssignStmt:
-			for i, target := range s.Lhs {
-				id, ok := target.(*ast.Ident)
-				if !ok {
-					continue
-				}
-				switch {
-				case len(s.Rhs) == len(s.Lhs):
-					types.bind(id.Name, types.exprType(s.Rhs[i]))
-					if methods := r.clientMethods(f, s.Rhs[i]); methods != nil {
-						clients[id.Name] = methods
-					}
-				case i == 0 && len(s.Rhs) == 1:
-					types.bind(id.Name, types.exprType(s.Rhs[0]))
-				default:
-					types.bind(id.Name, "")
+			if len(x.Lhs) == len(x.Rhs) {
+				for i := range x.Lhs {
+					w.convert(wn, x.Rhs[i], info.TypeOf(x.Lhs[i]))
 				}
 			}
 		case *ast.ValueSpec:
-			for i, name := range s.Names {
-				switch {
-				case s.Type != nil:
-					types.bind(name.Name, typeName(s.Type))
-				case i < len(s.Values):
-					types.bind(name.Name, types.exprType(s.Values[i]))
-				default:
-					types.bind(name.Name, "")
-				}
-				if i < len(s.Values) {
-					if methods := r.clientMethods(f, s.Values[i]); methods != nil {
-						clients[name.Name] = methods
+			if x.Type != nil && len(x.Values) == len(x.Names) {
+				for i, name := range x.Names {
+					if obj := info.Defs[name]; obj != nil {
+						w.convert(wn, x.Values[i], obj.Type())
 					}
 				}
 			}
-		case *ast.RangeStmt:
-			for _, target := range []ast.Expr{s.Key, s.Value} {
-				if id, ok := target.(*ast.Ident); ok {
-					types.bind(id.Name, "")
+		case *ast.ReturnStmt:
+			if n.sig != nil && len(x.Results) == n.sig.Results().Len() {
+				for i, result := range x.Results {
+					w.convert(wn, result, n.sig.Results().At(i).Type())
 				}
+			}
+		case *ast.CompositeLit:
+			w.literalConversions(wn, x)
+		case *ast.SendStmt:
+			if ch, ok := derefType(info.TypeOf(x.Chan)).Underlying().(*types.Chan); ok {
+				w.convert(wn, x.Value, ch.Elem())
 			}
 		}
 		return true
 	})
-	return types, clients
+	return wn
 }
 
-// scanFunc records the boundary evidence of one function's body and gives add each function and
-// method of its directory it reaches. With hop set, a call into another package of the repository
-// is read one package deep.
-func (r *runner) scanFunc(d *goDir, fn *goFunc, in string, found *facts, add func(*goFunc), hop bool) {
-	if fn.decl.Body != nil {
-		r.scanNode(d, fn, fn.decl.Body, in, found, add, hop)
+// enter links a walk of a body into wn, unless the body is already on the walk's stack in so
+// many other contexts that its bindings grow without end.
+func (w *walker) enter(wn *walkNode, pos token.Pos, what string, n *funcNode, en *env, bubble bool) {
+	if _, walked := w.walks[walkKey{n, en, bubble}]; !walked && w.onStack[n] >= maxReentry {
+		w.unresolved(wn, nil, pos, what, fmt.Sprintf("it reaches %s again through new function values, deeper than the walk follows", describeNode(n)))
+		return
+	}
+	wn.children = append(wn.children, w.walk(n, en, bubble))
+}
+
+func describeNode(n *funcNode) string {
+	if n.decl != nil {
+		return funcKey(n.decl)
+	}
+	return "a function literal"
+}
+
+func markCalled(called map[ast.Node]bool, fun ast.Expr) {
+	switch f := ast.Unparen(fun).(type) {
+	case *ast.Ident:
+		called[f] = true
+	case *ast.SelectorExpr:
+		called[f.Sel] = true
+	case *ast.IndexExpr:
+		markCalled(called, f.X)
+	case *ast.IndexListExpr:
+		markCalled(called, f.X)
+	case *ast.FuncLit:
+		called[f] = true
 	}
 }
 
-// A callback keeps its enclosing function's variable types, but none of the socket work that
-// prepared those values before the callback ran belongs to its bubble.
-func (r *runner) scanNode(d *goDir, fn *goFunc, body ast.Node, in string, found *facts, add func(*goFunc), hop bool) {
-	f := fn.file
-	types, clients := r.funcTyping(d, fn)
-	at := func(node ast.Node) string {
-		return fmt.Sprintf("%s:%d", f.path, d.fset.Position(node.Pos()).Line)
+// reference records the boundary markers a name refers to, and walks a repository function or
+// method that is referred to and not called, since anything may call it.
+func (w *walker) reference(wn *walkNode, id *ast.Ident, isCalled bool) {
+	obj := wn.fn.pkg.info.Uses[id]
+	if obj == nil {
+		return
 	}
-	var visit func(ast.Node) bool
-	visit = func(n ast.Node) bool {
-		switch x := n.(type) {
-		case *ast.CallExpr:
-			if sel, ok := x.Fun.(*ast.SelectorExpr); ok {
-				switch recv := sel.X.(type) {
-				case *ast.Ident:
-					if importPath, ok := f.imports[recv.Name]; ok && importPath == "os/exec" && (sel.Sel.Name == "Command" || sel.Sel.Name == "CommandContext") {
-						for _, arg := range x.Args {
-							if lit, ok := arg.(*ast.BasicLit); ok && lit.Kind == token.STRING {
-								if value, err := strconv.Unquote(lit.Value); err == nil && (path.Base(value) == "natsd" || path.Base(value) == "nats-server") {
-									found.nats[fmt.Sprintf("%s: exec.%s(%q)%s", at(x), sel.Sel.Name, value, in)] = true
-								}
-							}
-						}
-					}
-					if methods, ok := clients[recv.Name]; ok && slices.Contains(methods, sel.Sel.Name) {
-						found.socket[fmt.Sprintf("%s: %s.%s%s", at(x), recv.Name, sel.Sel.Name, in)] = true
-					}
-				case *ast.SelectorExpr:
-					if pkg, ok := recv.X.(*ast.Ident); ok && f.imports[pkg.Name] == "net/http" && recv.Sel.Name == "DefaultClient" && slices.Contains(clientKinds[[2]string{"net/http", "Client"}], sel.Sel.Name) {
-						found.socket[fmt.Sprintf("%s: http.DefaultClient.%s%s", at(x), sel.Sel.Name, in)] = true
-					}
-				default:
-					if methods := r.clientMethods(f, sel.X); methods != nil && slices.Contains(methods, sel.Sel.Name) {
-						found.socket[fmt.Sprintf("%s: a client literal's %s%s", at(x), sel.Sel.Name, in)] = true
-					}
-				}
-			}
-		case *ast.SelectorExpr:
-			if pkg, ok := x.X.(*ast.Ident); ok {
-				_, bound := types.vars[pkg.Name]
-				if importPath, ok := f.imports[pkg.Name]; ok && !bound {
-					name := x.Sel.Name
-					label := fmt.Sprintf("%s: %s.%s%s", at(x), pkg.Name, name, in)
-					markers(importPath, name, label, found)
-					if dir, ok := r.dirOfImport(importPath); ok {
-						switch {
-						case dir == d.dir:
-							if add != nil {
-								add(d.funcs[d.underTest][name])
-							}
-						case hop:
-							callee := r.hopFacts(dir, name)
-							for _, pair := range []struct{ from, to map[string]bool }{{callee.nats, found.nats}, {callee.socket, found.socket}, {callee.synctest, found.synctest}, {callee.clock, found.clock}, {callee.bubbleSocket, found.bubbleSocket}} {
-								for evidence := range pair.from {
-									pair.to[label+" -> "+evidence] = true
-								}
-							}
-						}
-					}
-					return false
-				}
-			}
-			if add != nil {
-				receiver := types.exprType(x.X)
-				switch method := d.methodOf(receiver, x.Sel.Name, 0); {
-				case method != nil:
-					add(method)
-				case receiver == "" && len(d.methods[x.Sel.Name]) == 1:
-					add(d.methods[x.Sel.Name][0])
-				}
-			}
-			ast.Inspect(x.X, visit)
-			return false
-		case *ast.Ident:
-			if _, bound := types.vars[x.Name]; !bound && add != nil {
-				add(d.funcs[f.pkg][x.Name])
-			}
+	if kind := markerKind(obj); kind >= 0 {
+		wn.add(item{kind: kind, pos: id.Pos(), text: obj.Pkg().Name() + "." + obj.Name(), in: wn.fn.holder()})
+	}
+	fn, ok := obj.(*types.Func)
+	if !ok || isCalled {
+		return
+	}
+	recv := fn.Type().(*types.Signature).Recv()
+	for _, v := range w.methodValues(fn, recv != nil && types.IsInterface(recv.Type())).vals {
+		if node := w.decls[v.fn]; node != nil {
+			w.enter(wn, id.Pos(), id.Name, node, w.intern(node, nil, nil, true), wn.bubble)
 		}
-		return true
 	}
-	ast.Inspect(body, visit)
 }
 
-// markers records the boundary a reference to name of the package importPath crosses.
-func markers(importPath, name, label string, found *facts) {
+// markerKind is the boundary a reference to a package-level name crosses, or -1.
+func markerKind(obj types.Object) int {
+	pkg := obj.Pkg()
+	if pkg == nil || obj.Parent() != pkg.Scope() {
+		return -1
+	}
+	importPath, name := pkg.Path(), obj.Name()
 	switch {
 	case strings.HasSuffix(importPath, "/testnats") && (strings.HasPrefix(name, "Start") || name == "URL" || name == "Connect" || name == "JetStream"):
-		found.nats[label] = true
+		return kindNATS
 	case strings.HasSuffix(importPath, "/bustest") && name == "HeldClient":
-		found.nats[label] = true
-	case importPath == "github.com/nats-io/nats.go" && name == "Connect":
-		found.nats[label] = true
+		return kindNATS
+	case importPath == natsPath && name == "Connect":
+		return kindNATS
 	case importPath == "github.com/nats-io/nats-server/v2/server" && name == "NewServer":
-		found.nats[label] = true
+		return kindNATS
 	case importPath == "github.com/nats-io/nats-server/v2/test" && strings.HasPrefix(name, "Run"):
-		found.nats[label] = true
-	case importPath == "net" && (strings.HasPrefix(name, "Dial") || strings.HasPrefix(name, "Listen")):
-		found.socket[label] = true
-	case importPath == "net/http/httptest" && (name == "NewServer" || name == "NewTLSServer" || name == "NewUnstartedServer"):
-		found.socket[label] = true
-	case importPath == "net/http" && (name == "Get" || name == "Post" || name == "Head" || name == "PostForm" || name == "ListenAndServe" || name == "ListenAndServeTLS"):
-		found.socket[label] = true
+		return kindNATS
 	case importPath == "testing/synctest" && (name == "Test" || name == "Run"):
-		found.synctest[label] = true
+		return kindSynctest
 	case strings.HasSuffix(importPath, "/clock/clocktest") && (name == "New" || name == "Held" || name == "Fake"):
-		found.clock[label] = true
+		return kindClock
+	}
+	return -1
+}
+
+// call resolves a call and walks what it reaches: a repository function or literal with its
+// parameters bound to the call's arguments, and a function outside the repository by what it is.
+func (w *walker) call(wn *walkNode, en *env, call *ast.CallExpr) {
+	p := wn.fn.pkg
+	tv := p.info.Types[call.Fun]
+	if tv.IsType() {
+		if len(call.Args) == 1 {
+			w.convert(wn, call.Args[0], tv.Type)
+		}
+		return
+	}
+	if tv.IsBuiltin() {
+		return
+	}
+	if tv.Type == nil {
+		w.unresolved(wn, call, call.Pos(), "", "the type checker gave its callee no type")
+		return
+	}
+	if sig, ok := tv.Type.Underlying().(*types.Signature); ok {
+		params := sig.Params()
+		for i, arg := range call.Args {
+			var t types.Type
+			switch {
+			case sig.Variadic() && i >= params.Len()-1:
+				last := params.At(params.Len() - 1).Type()
+				if call.Ellipsis.IsValid() {
+					t = last
+				} else if slice, ok := last.Underlying().(*types.Slice); ok {
+					t = slice.Elem()
+				}
+			case i < params.Len():
+				t = params.At(i).Type()
+			}
+			w.convert(wn, arg, t)
+		}
+	}
+	res := w.resolve(call.Fun, en, p)
+	if res.why != "" {
+		w.unresolved(wn, call, call.Pos(), "", res.why)
+	}
+	for _, v := range res.vals {
+		switch {
+		case v.fn != nil && w.decls[v.fn] != nil:
+			node := w.decls[v.fn]
+			w.enter(wn, call.Pos(), types.ExprString(call), node, w.bindEnv(node, call, en, p, nil), wn.bubble)
+		case v.fn != nil:
+			w.outsideCall(wn, en, call, v.fn)
+		case v.lit != nil:
+			w.enter(wn, call.Pos(), types.ExprString(call), v.lit, w.bindEnv(v.lit, call, en, p, v.env), wn.bubble)
+		}
 	}
 }
 
-// hopFacts reads, once, what the own body of the function name of the repository's package in
-// dir reaches, without following its calls further.
-func (r *runner) hopFacts(dir, name string) *facts {
-	key := dir + "\x00" + name
-	if own, ok := r.hops[key]; ok {
-		return own
+// unresolved records a call that does not resolve. Outside a bubble it is also kept as a call
+// that may hide a bubble when it passes a function value.
+func (w *walker) unresolved(wn *walkNode, call *ast.CallExpr, pos token.Pos, what, why string) {
+	if call != nil {
+		what = types.ExprString(call)
 	}
-	own := newFacts()
-	r.hops[key] = own
-	target := r.loadDir(dir)
-	for _, f := range target.files {
-		if f.test {
+	in := wn.fn.holder()
+	wn.add(item{kind: kindUnresolved, pos: pos, text: what + ": " + why, in: in})
+	if wn.bubble || call == nil {
+		return
+	}
+	for _, arg := range call.Args {
+		if t := wn.fn.pkg.info.TypeOf(arg); t != nil {
+			if _, ok := t.Underlying().(*types.Signature); ok {
+				wn.add(item{kind: kindHidden, pos: pos, text: what + ": " + why, in: in})
+				return
+			}
+		}
+	}
+}
+
+// outsideCall classifies a call of a function outside the repository: a socket operation, a
+// socket passed out, a natsd process, the start of a synctest bubble, or synctest's own start
+// passed to code that may run it unseen.
+func (w *walker) outsideCall(wn *walkNode, en *env, call *ast.CallExpr, fn *types.Func) {
+	p := wn.fn.pkg
+	in := wn.fn.holder()
+	if label := w.socketCall(fn, call, en, p); label != "" {
+		wn.add(item{kind: kindSocket, pos: call.Pos(), text: label, in: in})
+	}
+	for _, arg := range call.Args {
+		t := p.info.TypeOf(arg)
+		name := socketType(t)
+		if name == "" || (isNATSConn(t) && w.inProcessValue(arg, en, p)) {
 			continue
 		}
-		if fn := target.funcs[f.pkg][name]; fn != nil && !fn.file.test {
-			maps.Copy(own.bubbleSocket, r.socketsInBubbles(target, fn, false))
-			own.bubblesRead = true
-			r.scanFunc(target, fn, "", own, nil, false)
-			break
+		wn.add(item{kind: kindSocket, pos: arg.Pos(), text: fmt.Sprintf("passes a %s to %s", name, funcLabel(fn)), in: in})
+	}
+	if fn.Pkg() != nil && fn.Pkg().Path() == "testing/synctest" && recvTypeName(fn) == "" {
+		switch {
+		case fn.Name() == "Test" && len(call.Args) > 1:
+			w.bubble(wn, en, call, call.Args[1])
+		case fn.Name() == "Run" && len(call.Args) > 0:
+			w.bubble(wn, en, call, call.Args[0])
 		}
+		return
 	}
-	return own
-}
-
-// clientMethods answers, for an expression that builds a value of one of clientKinds (a
-// composite literal or its address), the methods of that value that open a socket.
-func (r *runner) clientMethods(f *goFile, expr ast.Expr) []string {
-	if unary, ok := expr.(*ast.UnaryExpr); ok && unary.Op == token.AND {
-		expr = unary.X
-	}
-	if paren, ok := expr.(*ast.ParenExpr); ok {
-		return r.clientMethods(f, paren.X)
-	}
-	lit, ok := expr.(*ast.CompositeLit)
-	if !ok {
-		return nil
-	}
-	sel, ok := lit.Type.(*ast.SelectorExpr)
-	if !ok {
-		return nil
-	}
-	pkg, ok := sel.X.(*ast.Ident)
-	if !ok {
-		return nil
-	}
-	return clientKinds[[2]string{f.imports[pkg.Name], sel.Sel.Name}]
-}
-
-type bubbleKey struct {
-	fn  *goFunc
-	hop bool
-}
-
-func (r *runner) calledFunc(d *goDir, fn *goFunc, types *typing, expr ast.Expr, hop bool) (*goDir, *goFunc) {
-	switch x := expr.(type) {
-	case *ast.Ident:
-		if _, bound := types.vars[x.Name]; !bound {
-			return d, d.funcs[fn.file.pkg][x.Name]
-		}
-	case *ast.SelectorExpr:
-		if pkg, ok := x.X.(*ast.Ident); ok {
-			if importPath, imported := fn.file.imports[pkg.Name]; imported {
-				if _, bound := types.vars[pkg.Name]; !bound {
-					if dir, local := r.dirOfImport(importPath); local {
-						if dir == d.dir {
-							return d, d.funcs[d.underTest][x.Sel.Name]
-						}
-						if hop {
-							target := r.loadDir(dir)
-							return target, target.funcs[target.underTest][x.Sel.Name]
-						}
-					}
-					return nil, nil
-				}
-			}
-		}
-		receiver := types.exprType(x.X)
-		if method := d.methodOf(receiver, x.Sel.Name, 0); method != nil {
-			return d, method
-		}
-		if receiver == "" && len(d.methods[x.Sel.Name]) == 1 {
-			return d, d.methods[x.Sel.Name][0]
-		}
-	}
-	return nil, nil
-}
-
-func (r *runner) bubbleArguments(d *goDir, fn *goFunc, types *typing, call *ast.CallExpr, hop bool, visiting map[bubbleKey]bool) ([]int, bool) {
-	if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
-		if pkg, ok := sel.X.(*ast.Ident); ok && fn.file.imports[pkg.Name] == "testing/synctest" {
-			if _, bound := types.vars[pkg.Name]; !bound {
-				switch sel.Sel.Name {
-				case "Test":
-					return []int{1}, true
-				case "Run":
-					return []int{0}, true
+	if fn.Pkg() != nil && fn.Pkg().Path() == "os/exec" && recvTypeName(fn) == "" && (fn.Name() == "Command" || fn.Name() == "CommandContext") {
+		for _, arg := range call.Args {
+			if tv := p.info.Types[arg]; tv.Value != nil && tv.Value.Kind() == constant.String {
+				if value := constant.StringVal(tv.Value); path.Base(value) == "natsd" || path.Base(value) == "nats-server" {
+					wn.add(item{kind: kindNATS, pos: call.Pos(), text: fmt.Sprintf("exec.%s(%q)", fn.Name(), value), in: in})
 				}
 			}
 		}
 	}
-	target, callee := r.calledFunc(d, fn, types, call.Fun, hop)
-	if callee == nil {
-		return nil, true
-	}
-	return r.bubbleParameters(target, callee, hop && target == d, visiting)
-}
-
-// Only parameters forwarded into the bubble count. A wrapper can also take a setup callback
-// that it runs on the caller's clock before synctest.Test starts.
-func (r *runner) bubbleParameters(d *goDir, fn *goFunc, hop bool, visiting map[bubbleKey]bool) ([]int, bool) {
-	key := bubbleKey{fn, hop}
-	if args, ok := d.bubbleParams[key]; ok {
-		return args, true
-	}
-	if visiting[key] {
-		return nil, false
-	}
-	parameters := map[string]int{}
-	index := 0
-	if fn.decl.Type.Params != nil {
-		for _, field := range fn.decl.Type.Params.List {
-			_, callable := field.Type.(*ast.FuncType)
-			for _, name := range field.Names {
-				if callable {
-					parameters[name.Name] = index
-				}
-				index++
+	for _, arg := range call.Args {
+		if t := p.info.TypeOf(arg); t == nil || !tracked(t) {
+			continue
+		}
+		for _, v := range w.resolve(arg, en, p).vals {
+			if v.fn != nil && v.fn.Pkg() != nil && v.fn.Pkg().Path() == "testing/synctest" && (v.fn.Name() == "Test" || v.fn.Name() == "Run") {
+				wn.add(item{kind: kindClockUnresolved, pos: arg.Pos(), text: fmt.Sprintf("%s: passes testing/synctest.%s to %s, outside the repository, so the bubble it starts cannot be judged", types.ExprString(call), v.fn.Name(), funcLabel(fn)), in: in})
 			}
 		}
 	}
-	var args []int
-	complete := true
-	if len(parameters) > 0 {
-		visiting[key] = true
-		types, _ := r.funcTyping(d, fn)
-		found := map[int]bool{}
-		ast.Inspect(fn.decl.Body, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			positions, ready := r.bubbleArguments(d, fn, types, call, hop, visiting)
-			complete = complete && ready
-			for _, position := range positions {
-				if position >= len(call.Args) {
-					continue
-				}
-				callback := ast.Unparen(call.Args[position])
-				switch callback.(type) {
-				case *ast.FuncLit, *ast.Ident:
-				default:
-					continue
-				}
-				ast.Inspect(callback, func(n ast.Node) bool {
-					if id, ok := n.(*ast.Ident); ok {
-						if parameter, ok := parameters[id.Name]; ok {
-							found[parameter] = true
-						}
-					}
-					return true
-				})
-			}
-			return true
-		})
-		delete(visiting, key)
-		args = slices.Sorted(maps.Keys(found))
-	}
-	if complete {
-		if d.bubbleParams == nil {
-			d.bubbleParams = map[bubbleKey][]int{}
-		}
-		d.bubbleParams[key] = args
-	}
-	return args, complete
 }
 
-func (r *runner) socketsInBubbles(d *goDir, fn *goFunc, hop bool) map[string]bool {
-	found := map[string]bool{}
-	types, _ := r.funcTyping(d, fn)
-	ast.Inspect(fn.decl.Body, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok {
+// bubble walks a synctest bubble's callback in the bubble.
+func (w *walker) bubble(wn *walkNode, en *env, call *ast.CallExpr, callback ast.Expr) {
+	in := wn.fn.holder()
+	res := w.resolve(callback, en, wn.fn.pkg)
+	if res.why != "" {
+		wn.add(item{kind: kindClockUnresolved, pos: call.Pos(), text: fmt.Sprintf("%s: its callback does not resolve: %s", types.ExprString(call), res.why), in: in})
+	}
+	for _, v := range res.vals {
+		switch {
+		case v.fn != nil && w.decls[v.fn] != nil:
+			node := w.decls[v.fn]
+			w.enter(wn, callback.Pos(), types.ExprString(callback), node, w.intern(node, nil, nil, true), true)
+		case v.fn != nil:
+			if label := socketOp(v.fn); label != "" {
+				leaf := &walkNode{fn: wn.fn, bubble: true, seen: map[item]bool{}}
+				leaf.add(item{kind: kindSocket, pos: callback.Pos(), text: label, in: in})
+				wn.children = append(wn.children, leaf)
+			}
+		case v.lit != nil:
+			w.enter(wn, callback.Pos(), types.ExprString(callback), v.lit, w.intern(v.lit, nil, v.env, true), true)
+		}
+	}
+}
+
+// convert walks, for a value of a repository type that becomes a value of an interface declared
+// outside the repository, each method that interface names, since code outside may call any.
+func (w *walker) convert(wn *walkNode, expr ast.Expr, target types.Type) {
+	if target == nil {
+		return
+	}
+	iface, ok := target.Underlying().(*types.Interface)
+	if !ok || iface.NumMethods() == 0 || w.repoInterface(target, iface) {
+		return
+	}
+	src := wn.fn.pkg.info.TypeOf(expr)
+	if src == nil || types.IsInterface(src) {
+		return
+	}
+	named, ok := types.Unalias(derefType(src)).(*types.Named)
+	if !ok || !w.inRepo(named.Obj().Pkg()) {
+		return
+	}
+	for i := range iface.NumMethods() {
+		m := iface.Method(i)
+		obj, _, _ := types.LookupFieldOrMethod(src, true, m.Pkg(), m.Name())
+		if f, ok := obj.(*types.Func); ok {
+			if node := w.decls[f.Origin()]; node != nil {
+				w.enter(wn, expr.Pos(), types.ExprString(expr), node, w.intern(node, nil, nil, true), wn.bubble)
+			}
+		}
+	}
+}
+
+func (w *walker) repoInterface(target types.Type, iface *types.Interface) bool {
+	if named, ok := types.Unalias(target).(*types.Named); ok {
+		return w.inRepo(named.Obj().Pkg())
+	}
+	for i := range iface.NumMethods() {
+		if w.inRepo(iface.Method(i).Pkg()) {
 			return true
 		}
-		positions, _ := r.bubbleArguments(d, fn, types, call, hop, map[bubbleKey]bool{})
-		for _, position := range positions {
-			if position >= len(call.Args) {
+	}
+	return false
+}
+
+func (w *walker) literalConversions(wn *walkNode, lit *ast.CompositeLit) {
+	info := wn.fn.pkg.info
+	t := info.TypeOf(lit)
+	if t == nil {
+		return
+	}
+	switch u := derefType(t).Underlying().(type) {
+	case *types.Struct:
+		for i, elt := range lit.Elts {
+			if kv, ok := elt.(*ast.KeyValueExpr); ok {
+				if id, ok := kv.Key.(*ast.Ident); ok {
+					if field, ok := info.Uses[id].(*types.Var); ok {
+						w.convert(wn, kv.Value, field.Type())
+					}
+				}
 				continue
 			}
-			own := newFacts()
-			seen := map[*goFunc]bool{}
-			var queue []*goFunc
-			add := func(callee *goFunc) {
-				if callee != nil && !seen[callee] {
-					seen[callee] = true
-					queue = append(queue, callee)
+			if i < u.NumFields() {
+				w.convert(wn, elt, u.Field(i).Type())
+			}
+		}
+	case *types.Slice, *types.Array, *types.Map:
+		var key, elem types.Type
+		switch u := u.(type) {
+		case *types.Slice:
+			elem = u.Elem()
+		case *types.Array:
+			elem = u.Elem()
+		case *types.Map:
+			key, elem = u.Key(), u.Elem()
+		}
+		for _, elt := range lit.Elts {
+			if kv, ok := elt.(*ast.KeyValueExpr); ok {
+				if key != nil {
+					w.convert(wn, kv.Key, key)
 				}
+				elt = kv.Value
 			}
-			in := " in " + fn.key
-			if isTest(fn.decl) {
-				in = ""
+			w.convert(wn, elt, elem)
+		}
+	}
+}
+
+// netSocketTypes are the types of package net whose values are sockets.
+var netSocketTypes = []string{"Conn", "Listener", "PacketConn", "TCPConn", "UDPConn", "IPConn", "UnixConn", "TCPListener", "UnixListener"}
+
+// socketOp names a function or method of the standard library that operates a socket, or "".
+// The concrete conns of package net take their I/O methods from its unexported conn.
+func socketOp(fn *types.Func) string {
+	if fn.Pkg() == nil {
+		return ""
+	}
+	name, recv := fn.Name(), recvTypeName(fn)
+	operates := false
+	switch fn.Pkg().Path() {
+	case "net":
+		if recv == "" {
+			operates = strings.HasPrefix(name, "Dial") || strings.HasPrefix(name, "Listen") || strings.HasPrefix(name, "Lookup") || strings.HasPrefix(name, "File")
+		} else {
+			operates = slices.Contains(netSocketTypes, recv) || slices.Contains([]string{"conn", "Dialer", "ListenConfig", "Resolver"}, recv)
+		}
+	case "crypto/tls":
+		operates = recv == "Conn" || recv == "Dialer" || (recv == "" && slices.Contains([]string{"Dial", "DialWithDialer", "Listen"}, name))
+	case "net/http":
+		switch recv {
+		case "Client":
+			operates = slices.Contains([]string{"Do", "Get", "Head", "Post", "PostForm"}, name)
+		case "Transport":
+			operates = name == "RoundTrip"
+		case "Server":
+			operates = slices.Contains([]string{"ListenAndServe", "ListenAndServeTLS", "Serve", "ServeTLS", "Shutdown", "Close"}, name)
+		case "":
+			operates = slices.Contains([]string{"Get", "Head", "Post", "PostForm", "ListenAndServe", "ListenAndServeTLS", "Serve", "ServeTLS"}, name)
+		}
+	case "net/http/httptest":
+		operates = (recv == "" && slices.Contains([]string{"NewServer", "NewTLSServer", "NewUnstartedServer"}, name)) || (recv == "Server" && (name == "Start" || name == "StartTLS"))
+	}
+	if !operates {
+		return ""
+	}
+	return funcLabel(fn)
+}
+
+// socketCall names the socket operation a call of a function outside the repository is, or "".
+// A NATS connection is one unless nats.InProcessServer makes it.
+func (w *walker) socketCall(fn *types.Func, call *ast.CallExpr, en *env, p *typedPkg) string {
+	if label := socketOp(fn); label != "" {
+		return label
+	}
+	if fn.Pkg() == nil || fn.Pkg().Path() != natsPath {
+		return ""
+	}
+	switch recv := recvTypeName(fn); {
+	case recv == "" && fn.Name() == "Connect":
+		if w.inProcessConnect(call, en, p) {
+			return ""
+		}
+	case recv == "Options" && fn.Name() == "Connect":
+	case recv == "Conn":
+		if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
+			if s := p.info.Selections[sel]; s != nil && s.Kind() == types.MethodVal && s.Obj() == fn && w.inProcessValue(sel.X, en, p) {
+				return ""
 			}
-			callback := ast.Unparen(call.Args[position])
-			if literal, ok := callback.(*ast.FuncLit); ok {
-				r.scanNode(d, fn, literal.Body, in, own, add, hop)
-				maps.Copy(found, own.socket)
-			} else if target, callee := r.calledFunc(d, fn, types, callback, hop); callee != nil {
-				if target == d {
-					add(callee)
-				} else {
-					maps.Copy(found, r.hopFacts(target.dir, callee.key).socket)
-				}
-			}
-			for len(queue) > 0 {
-				callee := queue[0]
-				queue = queue[1:]
-				evidence := r.factsOf(d, callee, false)
-				maps.Copy(found, evidence.socket)
-				for _, next := range evidence.callees {
-					add(next)
+		}
+	default:
+		return ""
+	}
+	return funcLabel(fn)
+}
+
+// inProcessConnect reports whether a nats.Connect call has an option argument that resolves only
+// to calls of nats.InProcessServer.
+func (w *walker) inProcessConnect(call *ast.CallExpr, en *env, p *typedPkg) bool {
+	for i := 1; i < len(call.Args); i++ {
+		var res resolved
+		if call.Ellipsis.IsValid() && i == len(call.Args)-1 {
+			res = w.elements(call.Args[i], en, p, false)
+		} else {
+			res = w.resolve(call.Args[i], en, p)
+		}
+		if res.why == "" && len(res.vals) > 0 && !slices.ContainsFunc(res.vals, func(v value) bool { return !isNATSFunc(v.made, "InProcessServer") }) {
+			return true
+		}
+	}
+	return false
+}
+
+// inProcessValue reports whether a *nats.Conn expression resolves only to nats.Connect calls
+// made with nats.InProcessServer.
+func (w *walker) inProcessValue(x ast.Expr, en *env, p *typedPkg) bool {
+	res := w.resolve(x, en, p)
+	if res.why != "" || len(res.vals) == 0 {
+		return false
+	}
+	for _, v := range res.vals {
+		if !isNATSFunc(v.made, "Connect") || !w.inProcessConnect(v.call, v.env, v.pkg) {
+			return false
+		}
+	}
+	return true
+}
+
+func isNATSFunc(fn *types.Func, name string) bool {
+	return fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == natsPath && recvTypeName(fn) == "" && fn.Name() == name
+}
+
+// socketType names a socket type of a value passed to code outside the repository, or "".
+func socketType(t types.Type) string {
+	if t == nil {
+		return ""
+	}
+	named, ok := types.Unalias(derefType(t)).(*types.Named)
+	if !ok || named.Obj().Pkg() == nil {
+		return ""
+	}
+	importPath, name := named.Obj().Pkg().Path(), named.Obj().Name()
+	if !(importPath == "net" && slices.Contains(netSocketTypes, name)) && !(importPath == "crypto/tls" && name == "Conn") && !(importPath == natsPath && name == "Conn") {
+		return ""
+	}
+	return types.TypeString(t, func(p *types.Package) string { return p.Name() })
+}
+
+// recvTypeName is the name of a method's receiver type, or "" for a function.
+func recvTypeName(fn *types.Func) string {
+	recv := fn.Type().(*types.Signature).Recv()
+	if recv == nil {
+		return ""
+	}
+	if named, ok := types.Unalias(derefType(recv.Type())).(*types.Named); ok {
+		return named.Obj().Name()
+	}
+	return types.TypeString(recv.Type(), nil)
+}
+
+// funcLabel names a function as pkg.Name and a method as (pkg.Type).Name or (*pkg.Type).Name.
+func funcLabel(fn *types.Func) string {
+	qualifier := ""
+	if fn.Pkg() != nil {
+		qualifier = fn.Pkg().Name() + "."
+	}
+	recv := fn.Type().(*types.Signature).Recv()
+	if recv == nil {
+		return qualifier + fn.Name()
+	}
+	star := ""
+	if _, ok := types.Unalias(recv.Type()).(*types.Pointer); ok {
+		star = "*"
+	}
+	return fmt.Sprintf("(%s%s%s).%s", star, qualifier, recvTypeName(fn), fn.Name())
+}
+
+// reached is what one test's walk reaches: the helpers of its own directory, the changed functions
+// among them, and each kind of evidence, each as the inventory prints it.
+type reached struct {
+	helpers, touched, nats, socket, synctest, clock    map[string]bool
+	bubbleSocket, unresolved, bubbleUnresolved, hidden map[string]bool
+}
+
+// reachOf walks a test from its own body, which its caller, testing, gives no bindings, and
+// gathers the evidence of every walk it reaches. Evidence of a body other than the test's own
+// names the declaration that holds it.
+func (w *walker) reachOf(test *funcNode, changed map[string]string) reached {
+	found := reached{
+		helpers: map[string]bool{}, touched: map[string]bool{}, nats: map[string]bool{}, socket: map[string]bool{}, synctest: map[string]bool{}, clock: map[string]bool{},
+		bubbleSocket: map[string]bool{}, unresolved: map[string]bool{}, bubbleUnresolved: map[string]bool{}, hidden: map[string]bool{},
+	}
+	fset := w.l.r.fset
+	testDir := path.Dir(fset.Position(test.decl.Pos()).Filename)
+	seen := map[*walkNode]bool{}
+	queue := []*walkNode{w.walk(test, w.intern(test, nil, nil, true), false)}
+	for len(queue) > 0 {
+		wn := queue[0]
+		queue = queue[1:]
+		if seen[wn] {
+			continue
+		}
+		seen[wn] = true
+		queue = append(queue, wn.children...)
+		if decl := wn.fn.decl; decl != nil && decl != test.decl {
+			at := fset.Position(decl.Pos())
+			if path.Dir(at.Filename) == testDir {
+				key := funcKey(decl)
+				found.helpers[fmt.Sprintf("%s (%s:%d)", key, at.Filename, at.Line)] = true
+				if _, ok := changed[key]; ok {
+					found.touched[key] = true
 				}
 			}
 		}
-		return true
-	})
+		for _, it := range wn.items {
+			at := fset.Position(it.pos)
+			where := fmt.Sprintf("%s:%d: %s", at.Filename, at.Line, it.text)
+			in := ""
+			if it.in != nil && it.in != test.decl {
+				in = " in " + funcKey(it.in)
+			}
+			switch it.kind {
+			case kindSocket:
+				found.socket[where+in] = true
+				if wn.bubble {
+					found.bubbleSocket[where+in] = true
+				}
+			case kindNATS:
+				found.nats[where+in] = true
+			case kindSynctest:
+				found.synctest[where+in] = true
+			case kindClock:
+				found.clock[where+in] = true
+			case kindUnresolved:
+				found.unresolved[where] = true
+				if wn.bubble {
+					found.bubbleUnresolved[where] = true
+				}
+			case kindClockUnresolved:
+				found.bubbleUnresolved[where] = true
+			case kindHidden:
+				found.hidden[where+"; it passes a function value, and the test binary links testing/synctest, so a bubble may start where the walk cannot see"] = true
+			}
+		}
+	}
 	return found
 }

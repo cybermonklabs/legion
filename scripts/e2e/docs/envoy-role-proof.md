@@ -33,8 +33,8 @@ The run copies those files into a module of their own in its scratch directory a
 No inventory is truncated.
 Every list is sorted, every path is relative to the repository or to `<out>`, and no time enters the file, so the same inputs give the same bytes.
 
-`<out>/logs/` holds the standard output, standard error and exit status of each command, as `<step>.out`, `<step>.err` and `<step>.exit`: `git-diff`, `git-archive-head`, `tar-head`, `git-ls-tree-base`, `git-archive-base`, `tar-base`, `architecture-check`, `inventory-build` and `inventory`.
-Each `go list` the inventory runs leaves its arguments, output, standard error and exit status there too: `go-list-<module>.args`, `.out`, `.err` and `.exit` for the edges, and `go-list-deps-<module>.*` for the logic packages.
+`<out>/logs/` holds the standard output, standard error and exit status of each command, as `<step>.out`, `<step>.err` and `<step>.exit`: `git-diff`, `git-archive-head`, `tar-head`, `git-ls-tree-base`, `git-archive-base`, `tar-base`, `architecture-check`, `head-go-version`, `inventory-build` and `inventory`.
+Each `go list` the inventory runs leaves its arguments, output, standard error and exit status there too: `go-list-<module>.args`, `.out`, `.err` and `.exit` for the edges, `go-list-deps-<module>.*` for the default build's listing of the logic packages and the affected tests, and `go-list-deps-<build>-<module>.*` for each build that brings in test files the default build leaves out.
 `<out>/run-times.txt` holds how long each step took.
 
 The run exits 0 when every row passes.
@@ -90,21 +90,90 @@ The runner applies none of the checker's rules itself: it reads only `depends_on
 ### boundary
 
 A logic package is a directory of Go files with at least one non-test Go file, whose non-test build reaches no NATS package (`github.com/nats-io/...`): its non-test files import none, and none of the repository's packages they import reaches one, transitively.
-`go list -e -deps` in the directory's module, through the head's `go.work`, reads that build: the default build of the non-test files, with every package it imports.
+The default build's listing of the directory's module (see "The test and helper inventory"), through the head's `go.work`, reads that build: the default build of the non-test files, with every package it imports.
 A third-party package's own imports are not followed; the repository's are, so a package that reaches NATS through `internal/bus` is no logic package.
 `package_boundary_imports` lists each import that reaches NATS, with the NATS package it reaches.
 A directory whose build `go list` cannot read gives no answer, and a test there that reaches real NATS is a finding that says so.
+
 A test of a logic package that reaches real NATS is a finding.
-A test reaches real NATS when it, or a helper it reaches, refers to `testnats.Start*`, `testnats.URL`, `testnats.Connect`, `testnats.JetStream`, `bustest.HeldClient`, the NATS client's `Connect`, the NATS server's `NewServer` or `test.Run*`, or starts a `natsd` or `nats-server` process with `exec.Command`.
+A test reaches real NATS when its walk reaches a reference to `testnats.Start*`, `testnats.URL`, `testnats.Connect`, `testnats.JetStream` (of a package whose import path ends in `/testnats`), `bustest.HeldClient` (of one that ends in `/bustest`), the NATS client's `Connect`, the NATS server's `NewServer` or `test.Run*`, or an `exec.Command` or `exec.CommandContext` whose constant argument names `natsd` or `nats-server`.
+Each marker is the package-level object the type checker resolves the name to, so a local of the same name as a package or a helper, in any scope, hides nothing.
+
+A logic package whose test binary (the listing's `P.test`) links no `github.com/nats-io/` package cannot reach real NATS, and its tests need no more for this row.
+Otherwise every call in the reach of each affected test of the package must resolve by the rules of the clock section, and each that does not is a finding naming its `file:line`, the call and why: the test's `logic_unresolved`.
 
 ### clock
 
-A socket reached from a `testing/synctest` bubble's callback is a finding: a socket deadline test uses `clocktest.Fake`.
-The walk starts at the callback of `synctest.Test` or `synctest.Run` and follows its helpers, rather than combining a test's socket setup outside the bubble with its use of synctest.
-It also follows function parameters forwarded into a bubble by a helper, including `testwait.Bubble`; a wrapper's separate setup callback stays outside the bubble.
-It reaches a socket through `net.Dial*` and `net.Listen*`, `httptest.NewServer`, `NewTLSServer` and `NewUnstartedServer`, `http.Get`, `Post`, `Head`, `PostForm` and `ListenAndServe`, `http.DefaultClient`'s requests, and the requests and dials of an `http.Client`, `net.Dialer`, `net.ListenConfig`, `http.Server` or `http.Transport` that the same function builds.
-The inventory records each test's `clocktest.Fake` too: a reference to `clocktest.New`, `clocktest.Held` or `clocktest.Fake`.
-Each test keeps its whole-test `socket` and `synctest` evidence, and `synctest_socket` names the socket evidence reached from bubble callbacks that the clock row judges.
+A socket operation reached in a `testing/synctest` bubble is a finding: a socket deadline test uses `clocktest.Fake`.
+So is each call in a bubble that does not resolve, since what it reaches cannot be judged.
+
+A call that resolves to `testing/synctest`'s `Test` or `Run` starts a bubble, and its callback, argument 1 of `Test` and argument 0 of `Run`, resolves by the rules below and is walked in the bubble.
+A wrapper such as `testwait.Bubble` that passes its own parameter to `synctest.Test` is followed through that parameter's binding, so the callback its caller gives it is walked in the bubble, while a setup callback the wrapper calls before `synctest.Test` stays outside it.
+A callback that does not resolve is a finding.
+A bubble the walk cannot see cannot be judged, so two more calls are findings: one that passes `synctest.Test` or `synctest.Run` itself to code outside the repository, and, in a test whose test binary links `testing/synctest`, a call that does not resolve and passes a function value.
+
+A socket operation is a call of a function or method outside the repository, by its package, receiver type and name:
+
+- `net`: the functions `Dial*`, `Listen*`, `Lookup*` and `File*` (`FileConn`, `FileListener`, `FilePacketConn`); any method of the interfaces `Conn`, `Listener` and `PacketConn`, of the conn and listener types `TCPConn`, `UDPConn`, `IPConn`, `UnixConn`, `TCPListener` and `UnixListener` (their I/O methods come from `net`'s unexported `conn`, which counts too), and of `Dialer`, `ListenConfig` and `Resolver`.
+  Data functions such as `ParseIP`, `JoinHostPort` and `Pipe` are none.
+
+- `crypto/tls`: any method of `Conn` and `Dialer`, and the functions `Dial`, `DialWithDialer` and `Listen`.
+
+- `net/http`: `Do`, `Get`, `Head`, `Post` and `PostForm` of `Client`, `RoundTrip` of `Transport`, `ListenAndServe`, `ListenAndServeTLS`, `Serve`, `ServeTLS`, `Shutdown` and `Close` of `Server`, and the functions `Get`, `Head`, `Post`, `PostForm`, `ListenAndServe`, `ListenAndServeTLS`, `Serve` and `ServeTLS`.
+
+- `net/http/httptest`: `NewServer`, `NewTLSServer` and `NewUnstartedServer`, and `Start` and `StartTLS` of `Server`.
+
+- Passing a value whose static type is one of these socket types to a function or method outside the repository: `net`'s `Conn`, `Listener`, `PacketConn` and its conn and listener types, `*tls.Conn` and `*nats.Conn`, such as `bufio.NewReader(conn)`, `io.Copy(w, conn)` or `jetstream.New(nc)`.
+
+- The NATS client, `github.com/nats-io/nats.go`: a connection is a socket operation unless it is made with `nats.InProcessServer`, which connects through an in-memory pipe and opens no operating-system socket.
+  So `nats.Connect` is one unless one of its option arguments resolves only to calls of `nats.InProcessServer`, and `Options.Connect` always is.
+  A method of `*nats.Conn`, and passing a `*nats.Conn` to code outside the repository, is one unless the connection resolves, by the rules below, only to `nats.Connect` calls made with `nats.InProcessServer`.
+  A `nats.Connect` to a server's address in a bubble is a finding.
+
+Every call the walk reaches resolves through one of these rules, recursively, and through nothing else:
+
+- A function or method the type checker names, an instance by its generic declaration.
+  A callee of the repository is walked in the caller's context; one outside the repository is classified, as above, and not entered.
+
+- A function-typed parameter bound to the caller's argument: walking a callee binds each of its function-typed and `*nats.Conn` parameters, and such a receiver, to the caller's argument resolved in the caller's context, and a variadic one to each of its arguments.
+
+- A local whose every assignment is known: `:=`, `=`, `var`, one result of a call by its index, and a `range` over a bound variadic parameter, a composite literal, an `append` of these or a local that only ever holds one.
+  A local whose address is taken, or one assignment that does not resolve, does not resolve.
+
+- A function's result, through each `return` of the callee's own body, closures in it left out, resolved with the callee's parameters bound to this call's arguments.
+  A returned closure carries that context, so its captured locals resolve where it is called.
+
+- A struct field or a package-level variable, through every assignment to it in the loaded repository packages: keyed and positional composite literals, assignments and initializers.
+  Each is resolved in the walk's context where the walk holds the function the assignment is in, and with that function's parameters unbound otherwise.
+
+- A function value made outside the repository: the result of a call of a function outside it, a variable or field of a package outside it, or a parameter of a body that code outside the repository calls.
+  It resolves, and where it names a function or method outside the repository, such as a method value `conn.Close`, it is classified as that function.
+
+- A method of an interface the repository declares, through the method of each named type `T` or `*T` of the loaded repository packages that implements the interface, and of each generic type with a method of that name.
+  An interface method no loaded type implements does not resolve.
+
+Any other call does not resolve: an index into a slice or map of functions, a value received from a channel, a type assertion, a conversion these rules cannot follow, or a parameter bound to no argument in a value being resolved.
+In a bubble it is a finding: the test's `synctest_unresolved` names its `file:line`, the call and why.
+
+Where these rules are silent, the walk reads code as follows:
+
+- A call through an interface the repository does not declare, such as `context.Context`, `io.Writer`, `error` or `testing.TB`, is a call into code outside the repository: a socket operation where the list above names it, as `net.Conn`'s methods, and otherwise a call the walk does not enter.
+  So that no repository type hides behind such an interface, a value of a repository type that becomes a value of an interface declared outside the repository in reached code (a call's argument, an assignment or a `var` of that interface type, a `return`, a composite literal's element or a channel send) has each method that interface names walked in the current context.
+
+- A function literal is walked where it is written, in the context of the body that holds it, so a goroutine, a deferred call and a `t.Run` or `t.Cleanup` callback run in that context, and again wherever a call resolves to it, with that call's bindings.
+  Walked where it is written, a call through its own unbound function-typed parameters calls a value made outside the repository, since whoever calls the literal supplies them.
+
+- A function or method of the repository that is named and not called, a function or method value, is walked in the current context, since anything may call it.
+
+- A context is whether the walk is in a bubble and what the parameters are bound to.
+  Each body is walked once for each context, a walk met again while it runs links to the same walk, and each test's evidence is the union over every walk its own reaches.
+  A value is resolved once for each context, and a value that a cycle cut short is not kept.
+
+- A body already four times on the walk's stack, met again in a new context, and a value built through more than 200 nested steps, are not followed further: such a call does not resolve, with that reason.
+
+The inventory records each test's `clocktest.Fake` too: a reference to `clocktest.New`, `clocktest.Held` or `clocktest.Fake` of a package whose import path ends in `/clock/clocktest`.
+`socket` lists every socket operation the test's walk reaches, in a bubble or not, and `synctest` every reference to `synctest.Test` or `synctest.Run`.
+`synctest_socket` lists those reached in a bubble, and `synctest_unresolved` the calls in a bubble that do not resolve and the bubbles the walk cannot see; the clock row judges both.
 
 ### engine
 
@@ -119,16 +188,28 @@ A changed non-test file outside `packages/envoy/cmd/listener` that imports a NAT
 The affected tests are each top-level test (`TestXxx`, one parameter) of a changed `_test.go` file the head holds, and each test of a directory with a changed non-test Go file that reaches a function or method whose declaration that file added or whose text it changed against the base.
 Each test records why it was selected.
 
-From each test, the walk follows the functions and methods of its own directory, transitively, and lists them as its helpers:
+For each Go module of the head tree that holds an affected directory, the inventory runs `go list -e -test -deps -export -compiled -json=<fields> <the affected directories' import paths>` once, through the head's `go.work` where it uses that module, and keeps its arguments, output and exit status as `logs/go-list-deps-<module>.*`.
+A directory in no module is a finding on the boundary and clock rows.
+In that listing, `P [P.test]` holds the package with its own `_test.go` files, `P_test [P.test]` its external tests, and `P.test` the test binary, whose `Deps` say what the binary links.
+Each repository package of the listing, one whose `Dir` is in the head tree, is type-checked from source with `go/types`: its `CompiledGoFiles`, each import through its `ImportMap`, the module's Go version, and the `gc` sizes of the build's architecture.
+Every other package is read from the export data `go list` wrote, with one `go/importer` importer for the listing.
+Only the toolchain that wrote export data reads it, so `architecture.sh` takes `go env GOVERSION` in the head tree (`logs/head-go-version.*`), prints it, and builds and runs the inventory with `GOTOOLCHAIN` set to it.
+The inventory is incomplete, a finding on the boundary and clock rows naming the package and the error, where a package of the listing carries an `Error`, an affected package carries `DepsErrors`, a package does not type-check, or export data does not read.
 
-- a function by its name in its package, and a function of the package under test through that package's import;
+A `_test.go` file the default build leaves out, by a `//go:build` line or a `_GOOS` or `_GOARCH` file name, is read in a build that brings it in:
 
-- a method through the type of its receiver, where the walk can read it from a receiver, a parameter, a variable a composite literal, `new` or a function or method of the directory builds, a field of such a type, or an embedded type's method;
+- The build is the smallest that satisfies the file's constraint: the fewest `-tags`, the default `GOOS` and `GOARCH` wherever any set of tags satisfies it, and another operating system, then another architecture, only where none does, in the order `darwin`, `windows`, `linux` and the rest, so a `!linux` file is read as `GOOS=darwin`.
+  The tag `ignore` is never set, and a file whose constraint is `ignore` alone is skipped, since no build reads it.
 
-- a method whose receiver it cannot read only where one method of the directory alone carries its name.
+- Each distinct build runs one more listing of the module, over every affected directory that has a file needing it, with `CGO_ENABLED=0` where the platform differs, kept as `logs/go-list-deps-<build>-<module>.*`.
 
-A call into another package of the repository counts by what that function's own body calls, one package deep.
-The walk reads syntax, not types: a helper reached through an interface, a function value it cannot name, or a fixture path built from parts (`filepath.Join("..", "fixtures")`) is not seen.
+- That build inventories the tests declared in those files alone, so no test is inventoried twice, and each test's `build` names the build it was read in (`tags=e2e`, `GOOS=darwin`), empty for the default build; `build_constraint` keeps the file's `//go:build` line.
+
+- A file no build satisfies, and one whose build's listing does not compile it or does not type-check, is a finding on the boundary and clock rows.
+
+From each test, which the testing package calls with no bindings, the walk follows every call it reaches by the clock section's rules, across the repository's packages, and lists as its helpers the functions and methods of its own directory it walks, each as its name or `Receiver.Name`, with its `file:line`.
+Each piece of evidence is `file:line: <what>`, with ` in <function>` where the declaration that holds it is not the test; an unresolved call is `file:line: <call>: <why>`.
+Every list is sorted, so the same range gives the same bytes.
 
 ## The notice-meaning capture
 

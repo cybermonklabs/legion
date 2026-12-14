@@ -12,9 +12,10 @@
 # `git archive` into a `mktemp -d` directory under ${TMPDIR:-/tmp} that the run removes on exit.
 # The working tree is never read and nothing is checked out. It runs the head's own
 # architecture-check, builds the inventory program from this directory's Go files (the standard
-# library alone, as a module of its own), and runs it, which writes <out>/architecture.json and
-# prints each finding. Every command leaves <out>/logs/<step>.out, .err and .exit, and
-# <out>/run-times.txt holds how long each took.
+# library alone, as a module of its own) with the Go toolchain go picks in the head tree, and runs
+# it with that toolchain, which writes <out>/architecture.json and prints each finding. Every
+# command leaves <out>/logs/<step>.out, .err and .exit, and <out>/run-times.txt holds how long
+# each took.
 #
 # Exit 0: every row passed. Exit 1: a row failed, and each finding is printed. Exit 2: refused or
 # could not run, with one line that names the input or the step and its log.
@@ -171,12 +172,24 @@ role_proof_architecture() {
   done
   [ "${#sources[@]}" -gt 0 ] || role_proof_setup_failed "no Go file of the inventory is in $role_proof_root/scripts/e2e/lib/role-proof"
   printf 'module roleproofinventory\n\ngo 1.23\n' >"$role_proof_work/src/go.mod"
+  # The inventory type-checks the head's packages against the export data the head's go list
+  # writes, which only the toolchain that wrote it reads: the program builds, and its go list
+  # runs, with the toolchain go picks in the head tree.
+  role_proof_logged head-go-version env -u GOWORK go -C "$role_proof_work/head" env GOVERSION ||
+    role_proof_setup_failed "go env GOVERSION in the head tree failed (logs/head-go-version.err)"
+  local head_go
+  head_go=$(cat "$role_proof_out/logs/head-go-version.out")
+  case $head_go in
+    go1.*) ;;
+    *) role_proof_setup_failed "go env GOVERSION in the head tree gave '$head_go', no Go release (logs/head-go-version.out)" ;;
+  esac
+  printf 'roles-v-architecture: the head'\''s Go toolchain is %s\n' "$head_go"
   # Named files build whatever their go:build ignore line says, which keeps Gazelle off them.
-  role_proof_logged inventory-build env GOWORK=off GOFLAGS= go -C "$role_proof_work/src" build -o "$role_proof_work/bin/role-proof-inventory" "${sources[@]}" ||
+  role_proof_logged inventory-build env GOWORK=off GOFLAGS= GOTOOLCHAIN="$head_go" go -C "$role_proof_work/src" build -o "$role_proof_work/bin/role-proof-inventory" "${sources[@]}" ||
     role_proof_setup_failed "the inventory program did not build (logs/inventory-build.err)"
 
   local rc=0
-  role_proof_logged inventory "$role_proof_work/bin/role-proof-inventory" \
+  role_proof_logged inventory env GOTOOLCHAIN="$head_go" "$role_proof_work/bin/role-proof-inventory" \
     -base "$base" -head "$head" \
     -head-tree "$role_proof_work/head" -base-tree "$role_proof_work/base" \
     -diff "$role_proof_out/logs/git-diff.out" \
