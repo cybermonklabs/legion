@@ -13,15 +13,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A write pays about 46 µs a block to index a document's blocks, so above a block count - docs'
-// deferBlockIndexBlocks, 2,000 blocks, the 92 ms that count costs - it stores the version and its
-// references alone and leaves the blocks to the block-index reconciliation. A bullet list of n
+// Above a block count - docs' deferBlockIndexBlocks, 1,500 blocks - a write stores the version and
+// its references alone and leaves the blocks to the block-index reconciliation. A bullet list of n
 // items is n+1 blocks, the list and each item's paragraph, so these two lists straddle that
-// count: 1,998 items is 1,999 blocks, one under it, and 2,000 items is 2,001 blocks, one over.
+// count: 1,498 items is 1,499 blocks, one under it, and 1,500 items is 1,501 blocks, one over.
 const (
-	itemsUnderTheBlockBound = 1_998
+	itemsUnderTheBlockBound = 1_498
 	blocksUnderTheBound     = itemsUnderTheBlockBound + 1
-	itemsOverTheBlockBound  = 2_000
+	itemsOverTheBlockBound  = 1_500
 	blocksOverTheBound      = itemsOverTheBlockBound + 1
 )
 

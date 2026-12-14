@@ -22,31 +22,22 @@ import (
 
 // deferBlockIndexBlocks is the number of blocks above which a document write leaves the block
 // index to the block-index reconciliation instead of paying for it in the request, unless
-// Deps.DeferBlockIndexBlocks names another number. Not every document defers: one of this many
-// blocks or fewer is indexed by its own write, as every document was.
+// Deps.DeferBlockIndexBlocks names another number: an upload, a settlement's version and a named
+// version alike (indexDocument). One of this many blocks or fewer is indexed by its own write.
 //
-// The in-request index costs about 46 µs a block on a two-core pod: refs.BlockIndexing.Queue
-// writes two rows a block, one in document_blocks and one in document_block_texts. At the bound
-// itself a write of a list of 1,999 blocks took 234, 239 and 252 ms against 144, 145 and 157 ms
-// for the same list one block longer, which defers - 92 ms for 2,000 blocks - and the same
-// difference at 5,000 blocks is 239 ms, 48 µs a block. The heavy write measured for
-// sjawhar/legion#2519 agrees: its 8,000-item list body is 8,001 blocks and spends 347 ms in
-// IndexDocumentReferences, 43 µs a block, of a request total of 939-1,130 ms against the 1 s that
-// write is held to. A bullet list is one block for the list and one for each item's paragraph; the
-// list item itself is no block.
+// The budget this holds the in-request index to is 100 ms, a tenth of the 1 s a heavy write is
+// held to. The index pays two rows a block (refs.BlockIndexing.Queue writes one in document_blocks
+// and one in document_block_texts), about 46 µs a block on a two-core pod, and the in-place
+// comparison of the blocks a version changed reads that version and the one before it whole
+// (pmdoc.ReadVersion), which costs by the bytes. On one native build pod, a settlement of a
+// document near 1 MiB paid 110 ms more indexed at 2,000 blocks than deferred at 2,001, and 66 ms
+// at 1,500 against 1,501 (medians of 20), so the bound is 1,500 blocks. A bullet list is one block
+// for the list and one for each item's paragraph; the list item itself is no block.
 //
-// The budget this holds the in-request index to is a tenth of that 1 s, 100 ms, which is well
-// inside the ±150 ms by which this pod moves the same byte-identical write, so the block index of
-// a document that stays inline is never what carries its write past the bound. 100 ms ÷ 48 µs a
-// block is 2,083 blocks, and the bound is 2,000 of them, the 92 ms measured above. A document of
-// 1,999 blocks is indexed by its own write and pays that there; one of 2,001 pays nothing in the
-// request, and its blocks reach the index out of it, through the block-index reconciliation,
-// which indexes every document owed one and runs every BlockIndexReconcileInterval, 30 s
-// (RunBlockIndexReconciliation, block_index.go). The settlement the write queues indexes them
-// only where it writes a version of its own, which it does only where the document changed after
-// that write (contentChangedSinceVersion, mutation.go), so an upload nothing follows is the
-// reconciliation's. The 8,000-item list pays nothing instead of 347 ms.
-const deferBlockIndexBlocks = 2000
+// A document above the bound pays nothing for its blocks in the request, and they reach the index
+// out of it, through the block-index reconciliation, which indexes every document owed one and
+// runs every BlockIndexReconcileInterval, 30 s (RunBlockIndexReconciliation, block_index.go).
+const deferBlockIndexBlocks = 1500
 
 // IndexDocumentReferences indexes version's markdown, which the calling transaction has just
 // stored as the document's version (indexDocument): its references, each mention's excerpt and
@@ -87,20 +78,6 @@ func (s *Service) IndexDocumentReferences(ctx context.Context, artifactID string
 			"artifact", artifactID, "version", version)
 		rendered = renderedTree{}
 	}
-	// Above the service's bound (blockIndexBound, deferBlockIndexBlocks unless a test names
-	// another) the write indexes this version's references alone: migration 0122's trigger marked
-	// the document owed a block index (document_block_versions.version null) when the version's
-	// row was inserted, indexDeferredVersion adds this build's own mark (queueDocumentIndexOwed),
-	// and nothing here settles either, so the block-index reconciliation
-	// (RunBlockIndexReconciliation) indexes the blocks and the mentions they hold out of the
-	// request. The typed-node pass still runs here, so a decision is a node, with its ties and
-	// their rows, in the transaction that accepts it, whatever the size of its document
-	// (indexDeferredVersion).
-	if held := len(rendered.offsets); rendered.tree != nil && held > s.blockIndexBound {
-		s.log().Info("dispatch: a document version left its blocks to the block-index reconciliation: it holds more blocks than a write indexes in its own request",
-			"artifact", artifactID, "version", version, "blocks", held, "bound", s.blockIndexBound)
-		return s.indexDeferredVersion(ctx, tx, artifactID, version, versionAt, markdown, rendered)
-	}
 	if rendered.tree == nil {
 		if listed := ledger.textRenderingOf(artifactID, markdown); listed.tree != nil {
 			if err := recordVersionListing(ctx, tx, artifactID, version, listed.markdown, offsetBlocks(listed.offsets)); err != nil {
@@ -117,14 +94,15 @@ func (s *Service) IndexDocumentReferences(ctx context.Context, artifactID string
 // owner's lock: its references, as indexUnrenderedVersion indexes them, and its decisions, readings
 // and ask blocks through the typed-node pass on its own (refs.PlanDecisionNodes), which plans those
 // nodes, their values and their ties' rows from rendered, the tree the write left, against what the
-// block index holds (heldBlockIndex), and writes them through write. The targets those ties moved
-// are counted with the references'. What the pass states, the removals a person's own write of this
-// transaction made of answered asks' blocks among it (removalsOf), is answered for the caller's
-// event, as the block index's is. The version takes this build's own index mark first
-// (queueDocumentIndexOwed), as indexDocument's unrendered one does, so a version the release before
-// indexes first during a roll is drained by this build once the roll ends, and keeps its block
-// listing (recordVersionListing), so the reconciliation indexes it in order with its own ids.
-func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, rendered renderedTree) (model.ReferenceChanges, graphstore.Uncaused, error) {
+// block index holds (heldBlockIndex), and writes them through write. settled is as indexDocument
+// takes it. The targets those ties moved are counted with the references'. What the pass states,
+// the removals a person's own write of this transaction made of answered asks' blocks among it
+// (removalsOf), is answered for the caller's event, as the block index's is. The version takes this
+// build's own index mark first (queueDocumentIndexOwed), as indexDocument's unrendered one does, so
+// a version the release before indexes first during a roll is drained by this build once the roll
+// ends, and keeps its block listing (recordVersionListing), so the reconciliation indexes it in
+// order with its own ids.
+func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, rendered renderedTree, settled *askBlockSources) (model.ReferenceChanges, graphstore.Uncaused, error) {
 	if err := queueDocumentIndexOwed(ctx, tx, artifactID, s.markingRule); err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
@@ -137,7 +115,7 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
 	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, blocks, rendered.tree, blockPointers(blocks, rendered.tree),
-		typedSources(ctx, tx, artifactID, rendered.tree, nil))
+		typedSources(ctx, tx, artifactID, rendered.tree, settled))
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
@@ -184,6 +162,11 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 // Where the reconciliation, or the background pass writing this version (advanceToLatest),
 // carried the index's rows through the version before it, the write indexes its blocks against
 // those rows (planBlockIndex reads them) and drops the carried record, which it has used.
+//
+// Above the service's bound (blockIndexBound, deferBlockIndexBlocks unless a test names another)
+// every write indexes this version's references and typed nodes alone (indexDeferredVersion), an
+// upload, a settlement and a named version alike, and the block-index reconciliation
+// (RunBlockIndexReconciliation) indexes its blocks and the mentions they hold out of the request.
 func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, rendered renderedTree, settled *askBlockSources) (model.ReferenceChanges, graphstore.Uncaused, error) {
 	if rendered.tree == nil {
 		if err := queueDocumentIndexOwed(ctx, tx, artifactID, s.markingRule); err != nil {
@@ -195,6 +178,11 @@ func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID strin
 		}
 		removals, err := queueRemovals(ctx, tx, artifactID)
 		return changes, removals, err
+	}
+	if held := len(rendered.offsets); held > s.blockIndexBound {
+		s.log().Info("dispatch: a document version left its blocks to the block-index reconciliation: it holds more blocks than a write indexes in its own request",
+			"artifact", artifactID, "version", version, "blocks", held, "bound", s.blockIndexBound)
+		return s.indexDeferredVersion(ctx, tx, artifactID, version, versionAt, markdown, rendered, settled)
 	}
 	through, err := indexedThrough(ctx, tx, artifactID, version)
 	if err != nil {
@@ -210,7 +198,7 @@ func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID strin
 	if carried == nil {
 		s.log().Info("dispatch: a document version left its blocks to the block-index reconciliation: its block index does not hold the version before it",
 			"artifact", artifactID, "version", version)
-		return s.indexDeferredVersion(ctx, tx, artifactID, version, versionAt, markdown, rendered)
+		return s.indexDeferredVersion(ctx, tx, artifactID, version, versionAt, markdown, rendered, settled)
 	}
 	changes, stated, err := s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, offsetBlocks(rendered.offsets), rendered.tree, settled, nil)
 	if err != nil {

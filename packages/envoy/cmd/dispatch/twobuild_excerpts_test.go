@@ -62,10 +62,10 @@ const (
 	// multiprocess_test.go declares the same line behind the multiprocess build tag.
 	excerptLeaseRan = `msg="dispatch duty: leased pass ran"`
 
-	// excerptItemsOverBlockBound is 2,000 list items (2,001 blocks, one over
+	// excerptItemsOverBlockBound is 1,500 list items (1,501 blocks, one over
 	// deferBlockIndexBlocks in docs/reference_excerpts.go), matching
 	// api/block_index_deferral_test.go.
-	excerptItemsOverBlockBound = 2_000
+	excerptItemsOverBlockBound = 1_500
 
 	// excerptHiddenReader is a person other than dispatchTestLogin ("alice") who may not see a
 	// document reserved for its author (graphstore.VisibilityAuthor).
