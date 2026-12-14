@@ -927,10 +927,25 @@ func (e *Engine) basePullRequestRow(ctx context.Context, tx pgx.Tx, repo, key, b
 // however the branch is spelled, since any merge of the branch carried the change on, whatever
 // open or earlier rows stand beside it. Where no such merge is recorded, it is the issue's own pull
 // request on an issue branch that holds one, and otherwise the first row in every state, open ones
-// first, then the newest merge first; that row's state and time decide the wait.
+// first, then the newest merge first; that row's state and time decide the wait. The rows are of
+// any tree, and a merge of one of them reads the waits they decide (openStackedChecks), so the read
+// needs each row's tree and the tree of the issue the branch names, whose pull requests the branch
+// gains (treelock.ProjectReadOfIssues): a fact whose scope holds them all and a merge of one of them
+// exclude each other, and any other fact runs again exclusive.
 func (e *Engine) stackedBaseRow(ctx context.Context, tx pgx.Tx, repo, branch string, mergedAt time.Time) (*record.PullRequest, error) {
 	recorded, err := e.pullRequestRowsOnBranchInEveryState(ctx, tx, repo, branch)
 	if err != nil {
+		return nil, err
+	}
+	issues := make([]string, 0, len(recorded)+1)
+	for at := range recorded {
+		issues = append(issues, recorded[at].Issue)
+	}
+	key, named := claim.BranchIssue(branch)
+	if named {
+		issues = append(issues, key)
+	}
+	if err := treelock.ProjectReadOfIssues(ctx, tx, issues...); err != nil {
 		return nil, err
 	}
 	var carrier *record.PullRequest
@@ -946,7 +961,7 @@ func (e *Engine) stackedBaseRow(ctx context.Context, tx pgx.Tx, repo, branch str
 	if carrier != nil {
 		return carrier, nil
 	}
-	if key, named := claim.BranchIssue(branch); named {
+	if named {
 		own, err := e.basePullRequestRow(ctx, tx, repo, key, branch)
 		if err != nil || own != nil {
 			return own, err
