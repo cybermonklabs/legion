@@ -62,10 +62,11 @@ const (
 	// multiprocess_test.go declares the same line behind the multiprocess build tag.
 	excerptLeaseRan = `msg="dispatch duty: leased pass ran"`
 
-	// excerptItemsOverBlockBound is 1,500 list items (1,501 blocks, one over
-	// deferBlockIndexBlocks in docs/reference_excerpts.go), matching
-	// api/block_index_deferral_test.go.
-	excerptItemsOverBlockBound = 1_500
+	// excerptItemsOverBlockBound is 2,000 list items (2,001 blocks), over the block bound
+	// (deferBlockIndexBlocks in docs/reference_excerpts.go) of each build this suite pairs: 1,500
+	// in this tree and 2,000 in the deployed release it rolls from. So each build leaves such an
+	// upload's block index to its block-index reconciliation.
+	excerptItemsOverBlockBound = 2_000
 
 	// excerptHiddenReader is a person other than dispatchTestLogin ("alice") who may not see a
 	// document reserved for its author (graphstore.VisibilityAuthor).
@@ -946,7 +947,8 @@ func largeListTail(items int) string {
 //   - a recorded mention, a version changing no excerpt, and a version changing an excerpt;
 //   - an upload of a version over 2,000 blocks before and after its drains (held by taking the
 //     advisory leases of the reference-excerpts, block-index and forms drains);
-//   - an edit of a document over 2,000 blocks through POST /api/v1/artifacts/{id}/edits;
+//   - an edit of a document over 2,000 blocks through POST /api/v1/artifacts/{id}/edits, read once
+//     each side has settled;
 //   - an unrendered upload (identical markdown replacement) before and after its drains;
 //   - an owed mention inserted by rebuild-refs before and after its drains;
 //   - a deleted target block (before deletion, unpinned 404 after deletion, pinned @v1 removed);
@@ -1187,16 +1189,15 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	})
 
 	// State 6: an edit of a document over 2,000 blocks through POST /api/v1/artifacts/{id}/edits.
-	// Renders and records in its own request, owing nothing.
+	// A build whose bound covers every write leaves the version's blocks to its block-index
+	// reconciliation, as it does an upload over the bound (docs' indexDocument), and a release
+	// before that renders and records the edit in its own request; so each side is compared once
+	// it has settled.
 	largeEditOps := []map[string]any{{"op": "replace", "find": "Initial passage", "with": "Edited passage"}}
 	editExcerptDoc(t, prev.process, heavyPrev.ID, largeEditOps, "Edit one cited paragraph of a large document")
 	editExcerptDoc(t, curr.process, heavyCurr.ID, largeEditOps, "Edit one cited paragraph of a large document")
-	for _, side := range []*excerptSide{prev, curr} {
-		withOwed := hasTable(t, side.database, "reference_excerpt_owed")
-		if drifted, err := driftedExcerptsOn(t, side.database, withOwed, 50); err != nil || len(drifted) != 0 {
-			t.Fatalf("%s: DriftedExcerptsAt after large document edit = %+v (%v), want none", side.name, drifted, err)
-		}
-	}
+	waitForExcerptSettlement(t, prev.name, prev.database, []string{heavyPrev.ID}, prev.process)
+	waitForExcerptSettlement(t, curr.name, curr.database, []string{heavyCurr.ID}, curr.process)
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "large document edit (unchanged target)",
 		toRef:           largeKeepRef,
@@ -1866,13 +1867,14 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 		[]string{tKeep, tEdit, tSecond}, map[string]string{tKeep: keepText, tEdit: editV5, tSecond: secondV5})
 
 	// v6 and v7: edits of the large document (> 2,000 blocks) in turn by previous and current
-	// builds; each renders and records in its own request, owing nothing.
+	// builds. A build whose bound covers every write leaves each such version's blocks to the
+	// block-index reconciliation (docs' indexDocument), and a release before that renders and
+	// records it in its own request; so both databases are read once they have settled.
 	v6Ops := []map[string]any{{"op": "replace", "find": "version five.", "with": "version six."}}
 	editExcerptDoc(t, prev, rollDoc.ID, v6Ops, "Edit large document on previous")
 	editExcerptDoc(t, twin.process, twinDoc.ID, v6Ops, "Edit large document on previous")
-	if drifted, err := refs.DriftedExcerptsAt(ctx, builds.database.Pool, 50, nil); err != nil || len(drifted) != 0 {
-		t.Fatalf("shared database DriftedExcerptsAt after v6 large edit = %+v (%v), want none", drifted, err)
-	}
+	waitForExcerptSettlement(t, "shared database", builds.database, []string{rollDoc.ID}, prev, curr)
+	waitForExcerptSettlement(t, twin.name, twin.database, []string{twinDoc.ID}, twin.process)
 	compareBothBuildsOnShared(t, "v6 large edit by previous", builds.database, prev, curr,
 		builds.previousName(), builds.currentName(), rollDoc.RefKey, rollDoc.ID,
 		[]string{tKeep, tEdit, tSecond}, map[string]string{tKeep: keepText, tEdit: editV6, tSecond: secondV5})
@@ -1880,9 +1882,8 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	v7Ops := []map[string]any{{"op": "replace", "find": "version six.", "with": "version seven."}}
 	editExcerptDoc(t, curr, rollDoc.ID, v7Ops, "Edit large document on current")
 	editExcerptDoc(t, twin.process, twinDoc.ID, v7Ops, "Edit large document on current")
-	if drifted, err := refs.DriftedExcerptsAt(ctx, builds.database.Pool, 50, nil); err != nil || len(drifted) != 0 {
-		t.Fatalf("shared database DriftedExcerptsAt after v7 large edit = %+v (%v), want none", drifted, err)
-	}
+	waitForExcerptSettlement(t, "shared database", builds.database, []string{rollDoc.ID}, prev, curr)
+	waitForExcerptSettlement(t, twin.name, twin.database, []string{twinDoc.ID}, twin.process)
 	compareBothBuildsOnShared(t, "v7 large edit by current", builds.database, prev, curr,
 		builds.previousName(), builds.currentName(), rollDoc.RefKey, rollDoc.ID,
 		[]string{tKeep, tEdit, tSecond}, map[string]string{tKeep: keepText, tEdit: editV7, tSecond: secondV5})
@@ -1918,14 +1919,18 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 		builds.previousName(), builds.currentName(), rollDoc.RefKey, rollDoc.ID,
 		[]string{tKeep, tEdit, tSecond}, map[string]string{tKeep: keepText, tEdit: editV7, tSecond: secondV5})
 
-	// v9: this build writes one rendered version that changes no excerpt, so every mention row
-	// keeps its older stamp (8) while reference_excerpt_freshness advances to 9.
+	// v9: this build writes one version that changes no excerpt. It holds more blocks than this
+	// build indexes in a write's own request, so once the block-index reconciliation has indexed
+	// it, every mention row keeps its older stamp (8) while reference_excerpt_freshness advances
+	// to 9.
 	v9Ops := []map[string]any{{"op": "replace", "find": "Uncited large marker five.", "with": "Uncited large marker nine."}}
 	v9Num := editExcerptDoc(t, curr, rollDoc.ID, v9Ops, "Uncited edit leaving older stamps")
 	v9TwinNum := editExcerptDoc(t, twin.process, twinDoc.ID, v9Ops, "Uncited edit leaving older stamps")
 	if v9Num != 9 || v9TwinNum != 9 {
 		t.Fatalf("v9 version numbers shared=%d twin=%d, want 9", v9Num, v9TwinNum)
 	}
+	waitForExcerptSettlement(t, "shared database", builds.database, []string{rollDoc.ID}, prev, curr)
+	waitForExcerptSettlement(t, twin.name, twin.database, []string{twinDoc.ID}, twin.process)
 	for _, target := range []string{tKeep, tEdit, tSecond} {
 		row, ok := readStoredExcerptRow(t, "shared database", builds.database, rollDoc.ID, "issue", target)
 		if !ok || row.Version == nil || *row.Version >= v9Num {
