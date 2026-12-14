@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -3151,6 +3152,249 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 		}
 	})
 
+	t.Run("r4-table-custom-permissions-enforce-exact-transform-and-uniqueness", func(t *testing.T) {
+		const (
+			key      = "login=person,key=d25-contention"
+			holderID = "D25HOLDLEFT\rD25HOLDRIGHT"
+			title    = "Origin\rTitle"
+		)
+		loc := r4TableLocation("request_keys", key, "response.error")
+		bErr := fmt.Sprintf("claim held by %s while updating %q", holderID, title)
+		hErr := fmt.Sprintf("claim held by %s while updating %q", r4LoneCRWords, r4StringLoneCRToLF(title))
+		bResp := map[string]any{"code": "ISSUE_CLAIMED", "error": bErr}
+		hResp := map[string]any{"code": "ISSUE_CLAIMED", "error": hErr}
+		mkObs := func() (r4Observation, r4Observation) {
+			b := r4Observation{
+				Role: "B",
+				Tables: map[string][]r4TableRow{
+					"request_keys": {{
+						Key: key,
+						Columns: map[string]any{
+							"status":   json.Number("409"),
+							"response": maps.Clone(bResp),
+						},
+					}},
+				},
+				Window: window,
+			}
+			h := r4Observation{
+				Role: "H",
+				Tables: map[string][]r4TableRow{
+					"request_keys": {{
+						Key: key,
+						Columns: map[string]any{
+							"status":   json.Number("409"),
+							"response": maps.Clone(hResp),
+						},
+					}},
+				},
+				Window: window,
+			}
+			return b, h
+		}
+		customCheck := func(left, right any) error {
+			bVal, bOK := left.(string)
+			hVal, hOK := right.(string)
+			if !bOK || !hOK {
+				return fmt.Errorf("expected string values, got left=%T right=%T", left, right)
+			}
+			quotedTitle := strconv.Quote(title)
+			if !strings.Contains(bVal, holderID) {
+				return fmt.Errorf("B value missing holder slot (b_sha=%s)", sha256HexString(bVal)[:16])
+			}
+			if !strings.Contains(bVal, quotedTitle) {
+				return fmt.Errorf("B value missing title slot (b_sha=%s)", sha256HexString(bVal)[:16])
+			}
+			wantH := strings.ReplaceAll(bVal, holderID, r4LoneCRWords)
+			wantH = strings.ReplaceAll(wantH, quotedTitle, strconv.Quote(r4StringLoneCRToLF(title)))
+			if hVal == bVal {
+				return fmt.Errorf("H equals B at D25/stored-contention (sha256=%s)", sha256HexString(hVal)[:16])
+			}
+			if hVal != wantH {
+				return fmt.Errorf("H does not equal D25 composed transform(B) (h_sha=%s want_sha=%s)",
+					sha256HexString(hVal)[:16], sha256HexString(wantH)[:16])
+			}
+			return nil
+		}
+		customPerm := r4TablePermission{
+			RuleID:   "D25/stored-contention",
+			Location: loc,
+			Check:    customCheck,
+		}
+
+		for _, tc := range []struct {
+			name        string
+			mutate      func(b, h *r4Observation, cfg *r4ComparisonConfig)
+			wantPass    bool
+			wantDiffSub string
+		}{
+			{
+				name:     "composed-two-component-transform-passes",
+				wantPass: true,
+			},
+			{
+				name: "undeclared-table-transformation-fails",
+				mutate: func(_, _ *r4Observation, cfg *r4ComparisonConfig) {
+					cfg.TablePermissions = nil
+				},
+				wantDiffSub: "value mismatch",
+			},
+			{
+				name: "corrupted-unrelated-column-fails",
+				mutate: func(_, h *r4Observation, _ *r4ComparisonConfig) {
+					h.Tables["request_keys"][0].Columns["status"] = json.Number("500")
+				},
+				wantDiffSub: "request_keys[" + key + "].status",
+			},
+			{
+				name: "corrupted-unrelated-jsonb-member-fails",
+				mutate: func(_, h *r4Observation, _ *r4ComparisonConfig) {
+					h.Tables["request_keys"][0].Columns["response"].(map[string]any)["code"] = "OTHER_CODE"
+				},
+				wantDiffSub: "request_keys[" + key + "].response.code",
+			},
+			{
+				name: "b-value-missing-declared-slot-fails",
+				mutate: func(b, h *r4Observation, _ *r4ComparisonConfig) {
+					clean := fmt.Sprintf("claim held by clean-holder while updating %q", title)
+					b.Tables["request_keys"][0].Columns["response"].(map[string]any)["error"] = clean
+					h.Tables["request_keys"][0].Columns["response"].(map[string]any)["error"] = strings.ReplaceAll(clean, strconv.Quote(title), strconv.Quote(r4StringLoneCRToLF(title)))
+				},
+				wantDiffSub: "missing holder slot",
+			},
+			{
+				name: "h-equal-to-b-fails",
+				mutate: func(_, h *r4Observation, _ *r4ComparisonConfig) {
+					h.Tables["request_keys"][0].Columns["response"].(map[string]any)["error"] = bErr
+				},
+				wantDiffSub: "H equals B",
+			},
+			{
+				name: "h-missing-second-component-transform-fails",
+				mutate: func(_, h *r4Observation, _ *r4ComparisonConfig) {
+					partial := strings.ReplaceAll(bErr, holderID, r4LoneCRWords)
+					h.Tables["request_keys"][0].Columns["response"].(map[string]any)["error"] = partial
+				},
+				wantDiffSub: "does not equal D25 composed transform",
+			},
+			{
+				name: "duplicate-fixed-and-custom-at-same-location-refused",
+				mutate: func(_, _ *r4Observation, cfg *r4ComparisonConfig) {
+					cfg.Permitted = []r4PermittedTransform{{
+						RuleID: "D25/fixed-holder", Location: loc, Kind: r4TransformWholeIdentifier, Slot: holderID,
+					}}
+				},
+				wantDiffSub: "duplicate permitted R4 location",
+			},
+			{
+				name: "duplicate-custom-permissions-at-same-location-refused",
+				mutate: func(_, _ *r4Observation, cfg *r4ComparisonConfig) {
+					cfg.TablePermissions = append(cfg.TablePermissions, r4TablePermission{
+						RuleID: "D25/duplicate", Location: loc, Check: customCheck,
+					})
+				},
+				wantDiffSub: "duplicate permitted R4 location",
+			},
+			{
+				name: "absent-location-without-allow-absent-fails",
+				mutate: func(b, h *r4Observation, _ *r4ComparisonConfig) {
+					delete(b.Tables["request_keys"][0].Columns["response"].(map[string]any), "error")
+					delete(h.Tables["request_keys"][0].Columns["response"].(map[string]any), "error")
+				},
+				wantDiffSub: "was absent on both",
+			},
+			{
+				name: "null-location-without-allow-absent-fails",
+				mutate: func(b, h *r4Observation, _ *r4ComparisonConfig) {
+					b.Tables["request_keys"][0].Columns["response"].(map[string]any)["error"] = nil
+					h.Tables["request_keys"][0].Columns["response"].(map[string]any)["error"] = nil
+				},
+				wantDiffSub: "without AllowAbsent",
+			},
+			{
+				name: "non-table-location-refused",
+				mutate: func(_, _ *r4Observation, cfg *r4ComparisonConfig) {
+					cfg.TablePermissions = []r4TablePermission{{
+						RuleID: "D25/wrong-kind", Location: r4JSONLocation("claim", "$.error"), Check: customCheck,
+					}}
+				},
+				wantDiffSub: "requires table-column location",
+			},
+			{
+				name: "nil-check-refused",
+				mutate: func(_, _ *r4Observation, cfg *r4ComparisonConfig) {
+					cfg.TablePermissions = []r4TablePermission{{
+						RuleID: "D25/nil-check", Location: loc,
+					}}
+				},
+				wantDiffSub: "requires non-nil Check",
+			},
+			{
+				name: "w-to-b-forbids-custom-table-permissions",
+				mutate: func(_, _ *r4Observation, cfg *r4ComparisonConfig) {
+					cfg.Mode = compareWToB
+				},
+				wantDiffSub: "forbids R4 permitted transformations",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				b, h := mkObs()
+				cfg := r4ComparisonConfig{
+					Mode:             compareBToH,
+					TablePermissions: []r4TablePermission{customPerm},
+				}
+				if tc.mutate != nil {
+					tc.mutate(&b, &h, &cfg)
+				}
+				var res identifierComparisonResult
+				if cfg.Mode == compareWToB {
+					res = compareR4WToB(b, h, cfg)
+				} else {
+					res = compareR4BToH(b, h, cfg)
+				}
+				if res.Equal != tc.wantPass {
+					t.Fatalf("equal=%t, want %t: %v", res.Equal, tc.wantPass, res.Differences)
+				}
+				if tc.wantPass {
+					if !slices.ContainsFunc(res.Bindings, func(rec identifierBindingRecord) bool {
+						return rec.Path == loc.canonicalPath() && rec.Kind == "r4-permission" && rec.Source == "D25/stored-contention"
+					}) {
+						t.Fatalf("missing audited r4-permission binding at %s: %+v", loc.canonicalPath(), res.Bindings)
+					}
+				} else if tc.wantDiffSub != "" {
+					joined := strings.Join(res.Differences, "; ")
+					if !strings.Contains(joined, tc.wantDiffSub) {
+						t.Fatalf("differences %q missing expected diagnostic %q", joined, tc.wantDiffSub)
+					}
+				}
+			})
+		}
+		t.Run("allow-absent-accepts-both-absent-and-both-null", func(t *testing.T) {
+			allowPerm := customPerm
+			allowPerm.AllowAbsent = true
+
+			b, h := mkObs()
+			delete(b.Tables["request_keys"][0].Columns["response"].(map[string]any), "error")
+			delete(h.Tables["request_keys"][0].Columns["response"].(map[string]any), "error")
+			res := compareR4BToH(b, h, r4ComparisonConfig{TablePermissions: []r4TablePermission{allowPerm}})
+			if !res.Equal {
+				t.Fatalf("absent on both sides with AllowAbsent=true must pass: %v", res.Differences)
+			}
+			if !slices.ContainsFunc(res.Bindings, func(rec identifierBindingRecord) bool {
+				return rec.Path == loc.canonicalPath() && rec.Kind == "r4-permission-absent" && rec.Source == "D25/stored-contention"
+			}) {
+				t.Fatalf("missing r4-permission-absent binding: %+v", res.Bindings)
+			}
+
+			b, h = mkObs()
+			b.Tables["request_keys"][0].Columns["response"].(map[string]any)["error"] = nil
+			h.Tables["request_keys"][0].Columns["response"].(map[string]any)["error"] = nil
+			if res := compareR4BToH(b, h, r4ComparisonConfig{TablePermissions: []r4TablePermission{allowPerm}}); !res.Equal {
+				t.Fatalf("null on both sides with AllowAbsent=true must pass: %v", res.Differences)
+			}
+		})
+	})
+
 	t.Run("r4-table-jsonb-compatibility-is-location-scoped", func(t *testing.T) {
 		decode := func(raw string) map[string]any {
 			t.Helper()
@@ -3753,6 +3997,17 @@ type r4TableCompatibilityRule struct {
 	Rule     identifierCompatibilityRule
 }
 
+// r4TablePermission is identifierR4Permission at a table-column location (a nested JSONB member
+// such as response.error included), for a stored value that carries several approved component
+// transforms at once: Check receives B and H, both present, and errors unless H is the value the
+// rule computes from B. A location takes one permission, fixed (Permitted) or custom.
+type r4TablePermission struct {
+	RuleID      string
+	Location    r4Location
+	Check       func(left, right any) error
+	AllowAbsent bool
+}
+
 type r4ComparisonConfig struct {
 	Mode              identifierComparisonMode
 	IDBinder          *identifierIDBinder
@@ -3765,6 +4020,7 @@ type r4ComparisonConfig struct {
 	CompatRules       []identifierCompatibilityRule
 	TableCompatRules  []r4TableCompatibilityRule
 	Permitted         []r4PermittedTransform
+	TablePermissions  []r4TablePermission
 }
 
 type r4TripleComparisonResult struct {
@@ -3842,7 +4098,7 @@ func compareR4Observations(left, right r4Observation, cfg r4ComparisonConfig) id
 		res.Differences = append(res.Differences, "b-to-h R4 comparison forbids w-to-b compatibility rules")
 		return res
 	}
-	if cfg.Mode == compareWToB && len(cfg.Permitted) > 0 {
+	if cfg.Mode == compareWToB && (len(cfg.Permitted) > 0 || len(cfg.TablePermissions) > 0) {
 		res.Differences = append(res.Differences, "w-to-b R4 comparison forbids R4 permitted transformations")
 		return res
 	}
@@ -3922,6 +4178,47 @@ func compareR4Observations(left, right r4Observation, cfg r4ComparisonConfig) id
 			res.Differences = append(res.Differences, fmt.Sprintf("permitted R4 rule %s has unsupported location kind %q", perm.RuleID, perm.Location.Kind))
 		}
 	}
+	customUsed := make([]bool, len(cfg.TablePermissions))
+	customRegistered := make([]bool, len(cfg.TablePermissions))
+	for idx, perm := range cfg.TablePermissions {
+		if perm.Location.Kind != r4LocTableColumn {
+			res.Differences = append(res.Differences, fmt.Sprintf("custom R4 table permission %s requires table-column location, got %q", perm.RuleID, perm.Location.Kind))
+			continue
+		}
+		if perm.Check == nil {
+			res.Differences = append(res.Differences, fmt.Sprintf("custom R4 table permission %s requires non-nil Check", perm.RuleID))
+			continue
+		}
+		canon := perm.Location.canonicalPath()
+		if seenLoc[canon] {
+			res.Differences = append(res.Differences, fmt.Sprintf("duplicate permitted R4 location %s", canon))
+			continue
+		}
+		seenLoc[canon] = true
+		customRegistered[idx] = true
+		i, p := idx, perm
+		if tablePerms[p.Location.Table] == nil {
+			tablePerms[p.Location.Table] = map[string]identifierR4Permission{}
+		}
+		// Null and presence framing match verifyR4Transform, so Check sees only values present on both sides.
+		tablePerms[p.Location.Table][canon] = identifierR4Permission{
+			RuleID: p.RuleID,
+			Path:   canon,
+			Check: func(lv, rv any) error {
+				customUsed[i] = true
+				if lv == nil && rv == nil {
+					if p.AllowAbsent {
+						return nil
+					}
+					return fmt.Errorf("absent/null on both B and H without AllowAbsent")
+				}
+				if lv == nil || rv == nil {
+					return fmt.Errorf("presence mismatch: left_nil=%t right_nil=%t", lv == nil, rv == nil)
+				}
+				return p.Check(lv, rv)
+			},
+		}
+	}
 
 	compareR4Answers(left, right, cfg, answerPerms, &res)
 	compareR4Tables(left, right, cfg, tablePerms, tableCompat, &res)
@@ -3943,6 +4240,19 @@ func compareR4Observations(left, right r4Observation, cfg r4ComparisonConfig) id
 		if perm.AllowAbsent {
 			res.Bindings = append(res.Bindings, identifierBindingRecord{
 				Path: perm.Location.canonicalPath(), Kind: "r4-transform-absent", Source: perm.RuleID,
+			})
+			continue
+		}
+		res.Differences = append(res.Differences, fmt.Sprintf("permitted R4 location %s (%s) was absent on both %s and %s",
+			perm.Location.canonicalPath(), perm.RuleID, left.Role, right.Role))
+	}
+	for i, perm := range cfg.TablePermissions {
+		if customUsed[i] || !customRegistered[i] {
+			continue
+		}
+		if perm.AllowAbsent {
+			res.Bindings = append(res.Bindings, identifierBindingRecord{
+				Path: perm.Location.canonicalPath(), Kind: "r4-permission-absent", Source: perm.RuleID,
 			})
 			continue
 		}
