@@ -1,14 +1,16 @@
 {
   "id": "step-daemon",
-  "protocol": "the composed step's obligation table: StepTable, and the delivery core's place in the composed step: StepDelivery (internal/core/daemon)",
+  "protocol": "the composed step's obligation table: StepTable; the delivery core's place in the composed step: StepDelivery; and the sessions core's place with its requests to and from the delivery core: StepSessions (internal/core/daemon)",
   "owner": "INFRA-6532",
   "limit": "5m",
   "code": [
     "packages/daemon/internal/core/daemon/",
     "packages/daemon/internal/core/core.go",
     "packages/daemon/internal/core/delivery/",
+    "packages/daemon/internal/core/sessions/",
     "packages/daemon/internal/core/lean/Cores/Daemon/",
     "packages/daemon/internal/core/lean/Cores/Delivery/",
+    "packages/daemon/internal/core/lean/Cores/Sessions/",
     "packages/daemon/internal/core/lean/Cores/Core.lean",
     "packages/daemon/internal/core/lean/Cores/Codec.lean",
     "packages/daemon/internal/core/leancodec/",
@@ -43,6 +45,9 @@
       "Cores.Daemon.DeliveryWitnesses",
       "Cores.Daemon.DeliveryC5",
       "Cores.Daemon.Faults.DeliveryMootByWhy",
+      "Cores.Daemon.Sessions",
+      "Cores.Daemon.SessionsWire",
+      "Cores.Daemon.SessionsLink",
       "Cores.Daemon.Link"
     ],
     "archive": "Cores.Daemon.Link"
@@ -356,6 +361,24 @@
       "refutes": "Daemon.delivery_moots_withdraw",
       "witness": "Daemon.Faults.DeliveryMootByWhy.refutes",
       "test": "TestLean_moot_by_why_breaks_delivery_moots_withdraw"
+    },
+    {
+      "id": "go-routing-drops-a-wake",
+      "kind": "go",
+      "test": "TestSessionsStepAgreesWithLean/the_routing_drops_the_sessions_core's_wake",
+      "refutes": "TestSessionsStepAgreesWithLean"
+    },
+    {
+      "id": "go-routing-drops-a-work",
+      "kind": "go",
+      "test": "TestSessionsStepAgreesWithLean/the_routing_drops_the_delivery_core's_work",
+      "refutes": "TestSessionsStepAgreesWithLean"
+    },
+    {
+      "id": "go-wait-work-point-to-the-delivery-core",
+      "kind": "go",
+      "test": "TestSessionsStepAgreesWithLean/a_declared_wait's_work_point_goes_to_the_delivery_core",
+      "refutes": "TestSessionsStepAgreesWithLean"
     }
   ]
 }

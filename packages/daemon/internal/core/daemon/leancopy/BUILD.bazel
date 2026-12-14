@@ -8,6 +8,9 @@ go_library(
         "delivery_codec.go",
         "delivery_stub.go",
         "link.go",
+        "sessions.go",
+        "sessions_codec.go",
+        "sessions_stub.go",
         "stub.go",
     ],
     cgo = True,
@@ -20,6 +23,7 @@ go_library(
         "//packages/daemon/internal/core/delivery/leancopy",
         "//packages/daemon/internal/core/leancodec",
         "//packages/daemon/internal/core/leanlink",
+        "//packages/daemon/internal/core/sessions/leancopy",
     ],
 )
 

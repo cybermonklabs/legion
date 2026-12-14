@@ -4,6 +4,7 @@ go_library(
     name = "daemon",
     srcs = [
         "delivery.go",
+        "sessions.go",
         "table.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/core/daemon",
@@ -11,6 +12,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/core",
         "//packages/daemon/internal/core/delivery",
+        "//packages/daemon/internal/core/sessions",
     ],
 )
 
@@ -23,6 +25,9 @@ go_test(
         "delivery_test.go",
         "generate_test.go",
         "lean_test.go",
+        "sessions_faults_test.go",
+        "sessions_generate_test.go",
+        "sessions_lean_test.go",
         "table_test.go",
     ],
     embed = [":daemon"],
@@ -33,5 +38,7 @@ go_test(
         "//packages/daemon/internal/core/delivery/leancopy",
         "//packages/daemon/internal/core/leancodec",
         "//packages/daemon/internal/core/leanlink",
+        "//packages/daemon/internal/core/sessions",
+        "//packages/daemon/internal/core/sessions/leancopy",
     ],
 )
