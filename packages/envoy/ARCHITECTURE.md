@@ -38,6 +38,11 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
   Dispatch's `internal/dispatch/cireconcile` records commit statuses from GitHub; the listener drops GitHub's `status` event, which names no pull request.
   A commit status is a separate entry from a check run with the same name, so a check run cannot retire that status (`internal/cistore/cistore.go`).
 
+- `internal/mergestate`: persistent merge-state read obligations and per-session conflict identities, shared by the listener and Dispatch.
+  Head and base webhooks, new subscription discovery and listener readiness owe reads; live interest bounds retries.
+  Dispatch claims and batches the reads through the configured GitHub App client, and the listener publishes confirmed conflicts through each session's durable consumer.
+  The `envoy_merge_state` bucket has no expiry and stays separate from CI observations.
+
 - `cmd/natstail` prints the envelopes on a NATS subject;
   `cmd/mcp` is the MCP bridge; `cmd/spec-check` and `cmd/architecture-check` judge a checkout's `.dispatch/` as Dispatch's importer does;
   `cmd/cipher-refgen` writes the broker's reference pages from doc comments.
@@ -54,6 +59,10 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 
 - Dispatch produces the `merge-window` check through `internal/dispatch/mergewindow`, not through the Legion daemon.
   `cmd/dispatch` starts `delivery.WindowReconcile.Run` and `mergewindow.Run` for configured `DISPATCH_MERGE_WINDOW_REPOS` with the GitHub App's private key.
+
+- `cmd/dispatch` also starts `internal/mergestate.Reader` for subscribed pull requests when NATS and the GitHub App key are configured.
+  Canonical repository discovery reads the installation catalog fresh through the ordinary client's paging helper without replacing its cache.
+  The reader shares the process's GitHub counter and database-backed limits; each record's claim excludes concurrent readers.
 
 - `cmd/dispatch` is the server's composition root: it reads its boot configuration from the environment and assembles the server.
 

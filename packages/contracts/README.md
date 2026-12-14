@@ -76,6 +76,7 @@ granularity they need using wildcard patterns.
 |-----------|----------------|
 | PR opened/closed/merged | `notifications.github.{owner}.{repo}.pr.{number}` |
 | PR check settlement | `notifications.github.{owner}.{repo}.pr.{number}.checks` |
+| PR head conflicts with its base: a copy on each subscribed session's own consumer, not a broadcast | logical `notifications.github.{owner}.{repo}.pr.{number}.merge_state` |
 | PR comment | `notifications.github.{owner}.{repo}.pr.{number}.comment` |
 | PR review | `notifications.github.{owner}.{repo}.pr.{number}.review` |
 | Merge group checks requested or destroyed (a `destroyed` payload has an optional `reason`: `dequeued`, `invalidated` or `merged`) | `notifications.github.{owner}.{repo}.merge_group` |

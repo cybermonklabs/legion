@@ -48,6 +48,25 @@ type CIRecorder interface {
 	RecordSuite(context.Context, contracts.CIObservation) error
 }
 
+// MergeStateObserver is told of each delivery the GitHub route published, as GitHub sent it
+// (mergestate.Listener.Observe). Its error fails the delivery, so GitHub's redelivery records the
+// read that a push owed again.
+type MergeStateObserver interface {
+	Observe(ctx context.Context, event string, body map[string]any) error
+}
+
+// GitHubOption configures GitHubHandler.
+type GitHubOption func(*githubOptions)
+
+type githubOptions struct {
+	mergeState MergeStateObserver
+}
+
+// WithMergeState tells observer of each delivery the route published; a nil observer is none.
+func WithMergeState(observer MergeStateObserver) GitHubOption {
+	return func(o *githubOptions) { o.mergeState = observer }
+}
+
 // githubMaxBody is the largest webhook body the handler reads: GitHub's documented payload cap,
 // 25 MB ("Payloads are capped at 25 MB", docs.github.com/en/webhooks/webhook-events-and-payloads,
 // "Payload cap"), read as MiB so no delivery GitHub sends is refused. A push of a thousand commits
@@ -102,7 +121,11 @@ var (
 // does not cover them, and one signed suite can reach the listener through several Apps' webhooks
 // or a repository's, so the webhook that delivered it cannot say whose suite it is. Each handler
 // remembers the failed deliveries it has logged (failedDeliveries).
-func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *BodyBudget) http.HandlerFunc {
+func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *BodyBudget, options ...GitHubOption) http.HandlerFunc {
+	var opts githubOptions
+	for _, option := range options {
+		option(&opts)
+	}
 	failures := newFailedDeliveries(githubFailuresKept, githubFailureAge)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -233,6 +256,12 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// published twice too, for its default-branch copy, and mentions nobody.
 		if len(items) > 1 && githubEvent(event) {
 			log.Printf("github mention detected delivery=%q trigger=%s", delivery, strings.TrimSpace(trigger))
+		}
+		if opts.mergeState != nil {
+			if err := opts.mergeState.Observe(answer, event, payload); err != nil {
+				failures.deliveryFailed(w, delivery, "github merge state record", err)
+				return
+			}
 		}
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))

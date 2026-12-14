@@ -185,8 +185,8 @@ func TestTheCloseTokenAsksForPullRequestsWriteAlone(t *testing.T) {
 
 func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 	t.Parallel()
-	// Classify every exported method, not just names containing Token: CheckSource and
-	// ListInstallationRepositoriesByID mint indirectly, and a new method might do the same.
+	// Classify every exported method, not just names containing Token: CheckSource and both
+	// installation repository lists mint indirectly, and a new method might do the same.
 	nonMinters := map[string]bool{
 		"AppIdentity": true, "ArtifactZip": true, "Branch": true, "CheckRun": true, "ClosePullRequest": true,
 		"CommitCheckRuns": true, "CommitCheckSuites": true, "CommitOnBranch": true, "CommitStatuses": true,
@@ -233,6 +233,10 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		}},
 		{"ListInstallationRepositoriesByID", "", "", func(ctx context.Context, c *Client) error {
 			_, err := c.ListInstallationRepositoriesByID(ctx, closeTestInstallationID)
+			return err
+		}},
+		{"ReadInstallationRepositoriesByID", "", "", func(ctx context.Context, c *Client) error {
+			_, err := c.ReadInstallationRepositoriesByID(ctx, closeTestInstallationID)
 			return err
 		}},
 	}

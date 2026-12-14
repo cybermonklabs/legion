@@ -66,6 +66,16 @@ The pull-request (`kind: "pr"`) payload carries `draft` as `"true"` or `"false"`
 stack fields mean no stack. An older listener's payload without `stack_read`
 does not clear membership already recorded in Dispatch.
 
+A session whose interest matches `notifications.github.<owner>.<repo>.pr.<n>.merge_state` (for
+example `pr.<n>.>`) is told when the pull request's head conflicts with its base. The listener does
+not broadcast this event on the GitHub subject: it stores one copy for each subscribed session on
+that session's own consumer, once for each head, from GitHub sources (`source: "github"`). The
+payload (`kind: "merge_state"`) has `repo`, `number`, `url`, `head_sha`, `base_ref`,
+`mergeable` (`CONFLICTING`) and `confirmed_at`. Dispatch confirms a conflict with two reads of one
+head and base at least a minute apart. A push to the head or base, a new subscription and the
+listener's merge-state store becoming ready each owe a read. No periodic read covers a lost
+GitHub delivery.
+
 The `checks` settlement leaves out the check suites of the verdict App (`ENVOY_VERDICT_APP_ID`)
 and every `legion-verdict` run: the App's suite is the empty one GitHub makes on each push, and
 `legion-verdict` is the Legion daemon's own output, not a CI result. A `legion-verdict` run of
