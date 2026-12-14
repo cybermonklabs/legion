@@ -280,14 +280,17 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 		return intake.Result{}, nil
 	}
 	if fact.MergeState == record.MergeStateDraft && !pr.Draft && !fact.ReadAt.IsZero() && fact.ReadAt.Before(pr.DraftChangedAt) {
-		// GitHub answers `draft` only for a draft, and this read started before the daemon recorded
-		// the pull request ready (DraftChangedAt): GitHub answered for the draft it then was, and a
-		// round told stuck on it would be told on a state the record no longer holds (writeDraft
-		// clears that answer for the same reason). Both times are the daemon's own clock. A `draft`
-		// read that started later is kept, even where the record holds the pull request ready: a
-		// converted_to_draft the daemon never received leaves the record ready, and GitHub's answer
-		// is then the only sign of the draft. GitHub's updated_at (DraftAt) is no fence here: it
-		// moves on every push and other activity that leaves the flag as it is.
+		// GitHub answers `draft` only for a draft. This compares when the answer arrived (ReadAt,
+		// the daemon's clock at the end of its read) with when the daemon recorded the pull request
+		// ready (DraftChangedAt, the same clock): an answer that arrived before that record answered
+		// for the draft the pull request then was, and a round told stuck on it would be told on a
+		// state the record no longer holds (writeDraft clears that answer for the same reason). A
+		// `draft` answer that arrives after the ready record is kept, even though GitHub may have
+		// read it while the pull request was still a draft: it can tell a round stuck once, until
+		// a later read replaces it, the same arrival-time ordering every merge-state read has
+		// (StateReadAt). Kept, it is also the only sign of a converted_to_draft the daemon never
+		// received. GitHub's updated_at (DraftAt) is no fence here: it moves on every push and
+		// other activity that leaves the flag as it is.
 		e.logOnCommit(ctx, "workflow: GitHub's merge state answers draft from before the daemon recorded the pull request ready; the read is dropped",
 			"issue", pr.Issue, "pullRequest", pr.Number, "head", pr.HeadSHA, "readAt", fact.ReadAt, "draftChangedAt", pr.DraftChangedAt,
 			"mergeable", string(fact.Mergeable))
