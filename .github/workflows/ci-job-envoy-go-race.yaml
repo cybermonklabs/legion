@@ -351,8 +351,10 @@ jobs:
       # The Dispatch API's tests that need no database run in this job (api_no_database_test), not
       # in the race-api legs whose skip count reads only their own logs, so their skips are counted
       # here: a t.Skip left in one of them, or a skip on a variable this job does not set, would
-      # otherwise pass unseen. The leg that does not hold the part, and a result Bazel served from
-      # its cache, leave no test.log of the package, and then the step counts nothing.
+      # otherwise pass unseen. A result the remote cache served has its test.log downloaded too
+      # (setup-bazel's --remote_download_regex), so its skips are counted as an executed run's are.
+      # The leg that does not hold the part leaves no test.log of the package, and the step then
+      # counts nothing.
       - name: Count database skips of the Dispatch API's no-database tests
         env:
           LEG_LOGS: ${{ runner.temp }}/bazel-test/envoy-go-race-store-${{ matrix.leg }}
