@@ -258,8 +258,8 @@ func TestNeedsChangesKeepHiddenLinksAndReplayOnlyTheVisibleChange(t *testing.T) 
 			path := "/api/" + version + "/issues/PUBA-4"
 			for _, row := range []struct {
 				name, field, target string
-				visible, stored      []string
-				added, removed       []string
+				visible, stored     []string
+				added, removed      []string
 			}{
 				{"add", "needs_add", "PUBA-5", []string{"PUBA-1", "PUBA-5"}, []string{"PRIV-1", "PUBA-1", "PUBA-5"}, []string{"PUBA-5"}, nil},
 				{"remove", "needs_remove", "PUBA-1", []string{"PUBA-5"}, []string{"PRIV-1", "PUBA-5"}, nil, []string{"PUBA-1"}},
