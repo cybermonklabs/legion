@@ -135,7 +135,7 @@ func (s *server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 	}
 	key := r.PathValue("key")
 	publication := designGatePublication{
-		by: writer.actor, daemon: provesIssueDaemon(writer.credential, key, s.isIssueDaemon(r, writer.actor, key)), open: input.Open, carried: openPresent,
+		by: writer.actor, daemon: provesIssueDaemon(writer.credential, key), open: input.Open, carried: openPresent,
 	}
 
 	tx, err := s.begin(r.Context())

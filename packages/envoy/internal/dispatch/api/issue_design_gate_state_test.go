@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -95,6 +96,34 @@ func TestDesignGatePublicationStoresOpenOnlyFromTheDaemonsOwnToken(t *testing.T)
 				t.Fatalf("published_by %s %q, want %s %q", kind, id, tc.wantKind, tc.wantID)
 			}
 		})
+	}
+}
+
+// Only the daemon of the issue's own project sets its gate verdict. Another project's daemon may
+// write the issue's other records as itself (isIssueDaemon), but its publication of the issue's
+// design gates stores no open, whatever its body carries.
+func TestDesignGatePublicationStoresNoOpenFromAnotherProjectsDaemon(t *testing.T) {
+	t.Parallel()
+	rig := newLegionStatusRig(t)
+	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": legionOtherProject, "name": "Other"}); created.Code != http.StatusCreated {
+		t.Fatalf("create project %s: status=%d body=%s", legionOtherProject, created.Code, created.Body.String())
+	}
+	created := rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{"project": legionOtherProject, "title": rig.title(), "force": true})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("make an issue of %s: status=%d body=%s", legionOtherProject, created.Code, created.Body.String())
+	}
+	key := decodeBody[model.Issue](t, created).Key
+	for _, open := range []bool{true, false} {
+		response := rig.credential(t, legionDaemonToken).send(t, http.MethodPut, "/api/v1/issues/"+key+"/design-gates", map[string]any{"gates": []any{}, "open": open})
+		if response.Code != http.StatusOK {
+			t.Fatalf("another project's daemon publishes the gates of %s: status=%d body=%s", key, response.Code, response.Body.String())
+		}
+		if stored, present := storedVerdict(t, rig.database, key); stored != "null" || present {
+			t.Fatalf("another project's daemon publishing open=%t stored open=%s open_present=%t, want no open", open, stored, present)
+		}
+	}
+	if kind, id := storedPublisher(t, rig.database, key); kind != "session" || id != legionDaemonSessionPrefix+brokerTestProject {
+		t.Fatalf("published_by %s %q, want the publishing daemon's session", kind, id)
 	}
 }
 
