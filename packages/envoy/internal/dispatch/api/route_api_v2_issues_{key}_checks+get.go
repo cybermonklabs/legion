@@ -100,7 +100,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"and names none for the issue's own repository. " +
 			"A writer claims each repository and commit for a " + countWord(wholeDurationUnits(delivery.CommitPullReadStaleAfter, time.Minute)) +
 			"-minute interval before applying its answer. The claim is in flight until its holder completes it with GitHub's stored answer, " +
-			"settles it, fails it where its ask of GitHub failed, or releases it where nothing was stored for a reason that says nothing about GitHub, " +
+			"settles it, fails it where its ask of GitHub failed or where GitHub named an open or merged pull request headed at another commit " +
+			"whose attribution the read could not complete and that credits another issue or none, " +
+			"or releases it where nothing was stored for a reason that says nothing about GitHub, " +
 			"which lets the next read ask at once. A read refused by a claim in flight answers that commit for its own request alone, " +
 			"from its own speculative fetch or one ask of its own, and stores nothing. A read refused by a claim completed after it began reads " +
 			"the stored rows and its bases again, and a read refused by a failed claim asks GitHub nothing and reads the discovery as failed. " +
@@ -108,7 +110,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"A read-only request takes no claim: it reads what holds the pair as a refused writer's read does, and where nothing holds it, " +
 			"answers the commit for its own request alone. A known open or merged head skips lookup regardless of issue, unless that row's " +
 			"attribution was stored from a read missing a source (attribution_complete false) and names another issue or none. " +
-			"If returned pull requests have no matching head, that pair waits " +
+			"If returned pull requests have no matching head and none failed the claim, that pair waits " +
 			countInWords(wholeDurationUnits(delivery.CommitPullSettledFor, time.Hour), "hour") + " before retrying. " +
 			"\n\nA check is CI-proved only with ci_check, when=before_merge, no run, a negative_control and no recorded result. " +
 			"Otherwise ci_check leaves it an ordinary check. CI reads every open head, or the newest merged final head if none is open. " +
