@@ -492,8 +492,9 @@ func TestAMemberPanicNetHTTPLogsIsRaisedOverAHeldAbort(t *testing.T) {
 // A member whose single read answers a server fault shows in the access log as that single read
 // does when sent alone: a line of its own, with the read's route and its status, beside the
 // request's own line, which reads 200, so monitoring that reads the log's statuses still sees it.
-// A member answered below 500 writes no line. The single reads are stand-in routes on the mux the
-// members run through, one of which answers 503.
+// The member's line names the caller and user agent the request's own line names, since the member
+// ran for that caller. A member answered below 500 writes no line. The single reads are stand-in
+// routes on the mux the members run through, one of which answers 503.
 func TestAMemberWhoseSingleReadFailsWritesItsOwnAccessLine(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
 	logged := captureDebugLog(t)
@@ -513,6 +514,7 @@ func TestAMemberWhoseSingleReadFailsWritesItsOwnAccessLine(t *testing.T) {
 	row.Query, row.List = referenceReadsQuery{}, listBounds{Default: referenceTargetsMax, Max: referenceTargetsMax}
 	route := madeUpV2Route(row)
 	handler := accesslog.HandlerFunc("/api/v2/reference-reads", func(w http.ResponseWriter, r *http.Request) {
+		accesslog.Note(r.Context(), accesslog.KindSession, "session-of-the-reads")
 		decoded, err := decodeV2Request(r, route)
 		if err != nil {
 			t.Errorf("decode the read of several records: %v", err)
@@ -522,6 +524,7 @@ func TestAMemberWhoseSingleReadFailsWritesItsOwnAccessLine(t *testing.T) {
 	}, nil)
 	caller := context.WithValue(context.Background(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Credential: scopelessCredential}})
 	request := httptest.NewRequest(http.MethodGet, referenceReadsOf("v2", "/api/v1/comments/busy?view=full", "/api/v1/comments/fine"), nil).WithContext(caller)
+	request.Header.Set("User-Agent", "reference-reads-test/1")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 
@@ -538,7 +541,7 @@ func TestAMemberWhoseSingleReadFailsWritesItsOwnAccessLine(t *testing.T) {
 		}
 	}
 	if len(requests) != 1 || !strings.Contains(requests[0], " route=/api/v2/reference-reads ") || !strings.Contains(requests[0], " status=200 ") {
-		t.Errorf("request lines %q, want the read of several's one line with status=200", requests)
+		t.Fatalf("request lines %q, want the read of several's one line with status=200", requests)
 	}
 	if len(members) != 1 {
 		t.Fatalf("member lines %q, want one, for the member that answered 503", members)
@@ -553,6 +556,14 @@ func TestAMemberWhoseSingleReadFailsWritesItsOwnAccessLine(t *testing.T) {
 	} {
 		if !strings.Contains(members[0], want) {
 			t.Errorf("member line %q does not carry %q", members[0], want)
+		}
+	}
+	for _, want := range []string{" caller_kind=session ", " caller=session-of-the-reads ", " user_agent=reference-reads-test/1 "} {
+		if !strings.Contains(requests[0], want) {
+			t.Errorf("request line %q does not carry %q", requests[0], want)
+		}
+		if !strings.Contains(members[0], want) {
+			t.Errorf("member line %q does not carry %q, which the request's line carries", members[0], want)
 		}
 	}
 	if strings.Contains(members[0], "view=full") || strings.Contains(members[0], " db_ms=") {
