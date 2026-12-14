@@ -419,6 +419,10 @@ copy while another pull request's copy arrives.
 It fails when pinned Quint is unavailable. Envoy's ordinary Go legs skip the model's Go tests by
 name (`.github/ci-notes/ci-job-envoy-go.md`), and the formal-models job runs them through the
 models command with the tools installed.
+At `ci` the depth runs as two legs side by side, each under the five-minute limit: `quint` runs
+the typecheck, the Quint tests, the simulator and TLC with every planted fault, and `go-tests`
+runs these Go tests. The CI leg starts with no Go build cache, and compiling `cmd/dispatch`'s
+test binary beside the TLC runs took the single job past five minutes.
 
 `TestMergeStateCanonicalDiscoveryAgreesWithTheModel` replays operational namespace traces
 through the production resolver, `Reader.Pass`, listener, real stream and session consumer.

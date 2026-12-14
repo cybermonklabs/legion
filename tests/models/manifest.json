@@ -423,6 +423,10 @@
       "depths": {
         "ci": {
           "limit": "5m",
+          "legs": [
+            { "name": "quint", "stages": ["typecheck", "test", "simulate", "exhaustive"] },
+            { "name": "go-tests", "stages": ["go-tests"] }
+          ],
           "simulate": {
             "seed": "0x51a7",
             "samples": 128,
