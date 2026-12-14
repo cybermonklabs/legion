@@ -324,3 +324,163 @@ func TestEachStatementThatScansExistingRowsRunsWhatItEvaluatesAsItsOwn(t *testin
 		})
 	}
 }
+
+// Other statements fold a table's stored texts, or validate a foreign key over existing rows, at the
+// statement too, and their tables are not the ones that rebuiltTables names for them: a CREATE INDEX
+// and a CREATE TRIGGER on a partitioned table build its partition key (RelationGetPartitionDesc), and
+// a CREATE INDEX on it builds the IndexInfo of each index of its partitions that it may attach
+// (DefineIndex, BuildIndexInfo); an ALTER INDEX … ATTACH PARTITION builds the IndexInfo of both
+// indexes (ATExecAttachPartitionIdx); an ATTACH PARTITION validates the foreign key of the parent
+// that it clones onto the attached table, and an ALTER COLUMN … TYPE validates each foreign key it
+// adds again, on the column's table and on the table that references it (validateForeignKeyConstraint,
+// RI_Initial_Check), which plans the other table of the key; and an ADD FOREIGN KEY that references a
+// partitioned table plans its partitions. For each, a file whose function names a table its temporary
+// table holds until the file drops it is refused at the statement, and the rows of another owner's
+// table stay as they were; the same statement over the owner's own function passes.
+func TestAStatementThatFoldsAStoredTextOfAnotherTableIsJudgedAsTheStatementsOwn(t *testing.T) {
+	t.Parallel()
+	all := loadTestRecords(t)
+	history := loadTestMigrations(t, map[string]string{"0001_tables.up.sql": `create table issues (id int); create table events (id int);`})
+	records := recordSet(all, map[string]string{versionTable: "platform", "issues": "issues", "events": "platform"})
+	ctx := context.Background()
+	template, err := scratch.template(ctx, history)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		writeRefusal = `cannot write or alter table "events"`
+		clearEvents  = `create temp table events (id int);
+			create function public.issues_del_ev() returns int language sql as $$ with d as (delete from events returning 1) select coalesce((select 1 from d limit 1), 1) $$;
+			create function public.issues_imm(anyelement) returns int language sql immutable as $$ select public.issues_del_ev() $$;
+			`
+		clearEventsOwnPath = `create temp table events (id int);
+			create function public.issues_del_ev() returns int language sql set search_path = public as $$ with d as (delete from events returning 1) select coalesce((select 1 from d limit 1), 1) $$;
+			create function public.issues_imm(anyelement) returns int language sql immutable set search_path = public as $$ select public.issues_del_ev() $$;
+			`
+		touchIssues = `create function public.issues_ok() returns int language sql as $$ with u as (update public.issues set id = id returning 1) select coalesce((select 1 from u limit 1), 1) $$;
+			create function public.issues_imm(anyelement) returns int language sql immutable as $$ select public.issues_ok() $$;
+			`
+		dropTemporary = "drop table pg_temp.events;\n"
+		makeTemporary = "\ncreate temp table events (id int);"
+	)
+	const (
+		keyFolds = `create table public.issues_p (id int) partition by range ((id + public.issues_imm(0)));
+			`
+		childIndexFolds = `create table public.issues_p (id int) partition by range (id);
+			create table public.issues_c partition of public.issues_p for values from (minvalue) to (maxvalue);
+			create index issues_c_imm on public.issues_c ((id + public.issues_imm(0)));
+			`
+		indexPartitionFolds = `create table public.issues_p (id int) partition by range (id);
+			create table public.issues_c partition of public.issues_p for values from (minvalue) to (maxvalue);
+			create index issues_p_i on only public.issues_p ((id + public.issues_imm(0)));
+			create index issues_c_i on public.issues_c ((id + public.issues_imm(0)));
+			`
+		trigger = `create function public.issues_trg() returns trigger language plpgsql as $$ begin return new; end $$;
+			`
+		parentKeyReferencesFolds = `create table public.issues_pk (id int primary key);
+			create statistics issues_pk_stats on (id + public.issues_imm(0)) from public.issues_pk;
+			insert into public.issues_pk values (1);
+			create table public.issues_p (id int references public.issues_pk (id)) partition by range (id);
+			create table public.issues_c (id int);
+			insert into public.issues_c values (1);
+			`
+		referencedFolds = `create table public.issues_pk (id int primary key);
+			create statistics issues_pk_stats on (id + public.issues_imm(0)) from public.issues_pk;
+			insert into public.issues_pk values (1);
+			create table public.issues_fk (id int references public.issues_pk (id));
+			insert into public.issues_fk values (1);
+			`
+		referencingFolds = `create table public.issues_pk (id int primary key);
+			insert into public.issues_pk values (1);
+			create table public.issues_fk (id int references public.issues_pk (id));
+			create statistics issues_fk_stats on (id + public.issues_imm(0)) from public.issues_fk;
+			insert into public.issues_fk values (1);
+			`
+		referencedPartitionFolds = `create table public.issues_pk (id int primary key) partition by range (id);
+			create table public.issues_pk1 partition of public.issues_pk for values from (minvalue) to (maxvalue);
+			create statistics issues_pk1_stats on (id + public.issues_imm(0)) from public.issues_pk1;
+			insert into public.issues_pk values (1);
+			create table public.issues_fk (id int);
+			insert into public.issues_fk values (1);
+			`
+		createIndex      = `create index issues_p_i on public.issues_p (id);`
+		createTrigger    = `create trigger issues_p_t after insert on public.issues_p for each row execute function public.issues_trg();`
+		attachIndex      = `alter index public.issues_p_i attach partition public.issues_c_i;`
+		attachPartition  = `alter table public.issues_p attach partition public.issues_c for values from (minvalue) to (maxvalue);`
+		alterReferencing = `alter table public.issues_fk alter column id type bigint;`
+		alterReferenced  = `alter table public.issues_pk alter column id type bigint;`
+		addForeignKey    = `alter table public.issues_fk add foreign key (id) references public.issues_pk (id);`
+	)
+	rows := []struct {
+		name, sql string
+		refusal   string // Text the refusal holds, or "" where the file passes.
+	}{
+		{"create an index on a partitioned table whose key folds a constant call", clearEventsOwnPath + keyFolds + dropTemporary + createIndex + makeTemporary, writeRefusal},
+		{"create an index on a partitioned table whose key folds the owner's function", touchIssues + keyFolds + createIndex, ""},
+		{"create a trigger on a partitioned table whose key folds a constant call", clearEvents + trigger + keyFolds + dropTemporary + createTrigger + makeTemporary, writeRefusal},
+		{"create a trigger on a partitioned table whose key folds the owner's function", touchIssues + trigger + keyFolds + createTrigger, ""},
+		{"create an index on a parent whose partition's index folds a constant call", clearEventsOwnPath + childIndexFolds + dropTemporary + createIndex + makeTemporary, writeRefusal},
+		{"create an index on a parent whose partition's index folds the owner's function", touchIssues + childIndexFolds + createIndex, ""},
+		{"attach an index partition whose expression folds a constant call", clearEventsOwnPath + indexPartitionFolds + dropTemporary + attachIndex + makeTemporary, writeRefusal},
+		{"attach an index partition whose expression folds the owner's function", touchIssues + indexPartitionFolds + attachIndex, ""},
+		{"attach a partition to a parent whose foreign key references a table whose statistics fold a constant call", clearEvents + parentKeyReferencesFolds + dropTemporary + attachPartition + makeTemporary, writeRefusal},
+		{"attach a partition to a parent whose foreign key references a table whose statistics fold the owner's function", touchIssues + parentKeyReferencesFolds + attachPartition, ""},
+		{"alter the type of a foreign-key column whose referenced table's statistics fold a constant call", clearEvents + referencedFolds + dropTemporary + alterReferencing + makeTemporary, writeRefusal},
+		{"alter the type of a foreign-key column whose referenced table's statistics fold the owner's function", touchIssues + referencedFolds + alterReferencing, ""},
+		{"alter the type of a referenced column whose referencing table's statistics fold a constant call", clearEvents + referencingFolds + dropTemporary + alterReferenced + makeTemporary, writeRefusal},
+		{"alter the type of a referenced column whose referencing table's statistics fold the owner's function", touchIssues + referencingFolds + alterReferenced, ""},
+		{"add a foreign key to a partitioned table whose partition's statistics fold a constant call", clearEvents + referencedPartitionFolds + dropTemporary + addForeignKey + makeTemporary, writeRefusal},
+		{"add a foreign key to a partitioned table whose partition's statistics fold the owner's function", touchIssues + referencedPartitionFolds + addForeignKey, ""},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			for _, sentinel := range []bool{false, true} {
+				name := "empty"
+				if sentinel {
+					name = "sentinels"
+				}
+				t.Run(name, func(t *testing.T) {
+					run, err := scratch.newRun(ctx, template, slices.Collect(maps.Keys(records.Owners)))
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer func() {
+						if err := run.close(); err != nil {
+							t.Error(err)
+						}
+					}()
+					if err := run.markBase(ctx, records, records); err != nil {
+						t.Fatal(err)
+					}
+					var want []int32
+					if sentinel {
+						if err := judgeNonTransactional(t, ctx, run, records, "20000000000000_sentinels.up.sql", "-- owner: platform\ninsert into public.events values (41), (42);"); err != nil {
+							t.Fatalf("earlier platform file: %v", err)
+						}
+						want = []int32{41, 42}
+					}
+					err = judgeNonTransactional(t, ctx, run, records, testFile, "-- owner: issues\n"+row.sql)
+					if row.refusal != "" {
+						if err == nil || !strings.Contains(err.Error(), row.refusal) {
+							t.Errorf("refusal = %v, want %q", err, row.refusal)
+						}
+					} else if err != nil {
+						t.Errorf("valid file refused: %v", err)
+					}
+					conn, err := pgx.Connect(ctx, run.url)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer conn.Close(ctx)
+					var got []int32
+					if err := conn.QueryRow(ctx, "select coalesce(array_agg(id order by id), '{}') from public.events").Scan(&got); err != nil {
+						t.Fatal(err)
+					}
+					if !slices.Equal(got, want) && !(len(want) == 0 && len(got) == 0) {
+						t.Errorf("public.events after the check = %v, want unchanged rows %v", got, want)
+					}
+				})
+			}
+		})
+	}
+}
