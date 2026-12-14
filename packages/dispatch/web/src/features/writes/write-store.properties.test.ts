@@ -55,6 +55,8 @@ interface Press {
   readonly login: Login;
   readonly mode: Mode;
   readonly pageGen: number;
+  /** Made again by a Retry from Pending changes: no surface awaits it any more. */
+  storeOwned?: boolean;
   discarded?: string;
 }
 
@@ -523,9 +525,12 @@ async function execute(model: Model, run: Run, action: Action): Promise<void> {
       if (pending === undefined) break;
       const id = pending.attempt.pressId;
       const press = model.presses.get(id);
+      // Only a surface that still awaits its own press shows an inline refusal and ends the
+      // write there (R3); one a Retry from Pending changes made again stays with its refusal.
       if (
         (action.outcome === "refused" || action.outcome === "conflict") &&
-        (press?.mode === "quiet" || (press?.mode === "inline" && press.pageGen === tab.pageGen))
+        (press?.mode === "quiet" ||
+          (press?.mode === "inline" && press.pageGen === tab.pageGen && !press.storeOwned))
       ) {
         discard(model, id, "Dispatch refused an inline or quiet write");
       }
@@ -582,9 +587,12 @@ async function execute(model: Model, run: Run, action: Action): Promise<void> {
       const login = action.otherLogin ? otherLogin : model.login;
       if (rows.some((row) => row.storageRefused || stopped(row)))
         expect(page.unload.asks()).toBe(true);
+      // Past R2's warning a reload loses only the writes storage refused: any other press must
+      // still be in storage (R1).
       for (const press of model.presses.values()) {
         if (login !== undefined && press.login !== login) discard(model, press.id, "other login");
-        else if (!kept.has(press.id)) discard(model, press.id, "confirmed reload without storage");
+        else if (!kept.has(press.id) && tab.row(press.id)?.storageRefused === true)
+          discard(model, press.id, "confirmed reload past the storage-refused warning");
       }
       model.login = login;
       if (login !== undefined) model.lastLogin = login;
@@ -665,6 +673,8 @@ async function execute(model: Model, run: Run, action: Action): Promise<void> {
         action.pick
       );
       if (row === undefined) break;
+      const retried = model.presses.get(Number(row.detail));
+      if (retried !== undefined) retried.storeOwned = true;
       writes.retry(row.id);
       await settle();
       // Dispatch is reachable again. A repeat gets the saved decision; if Retry sent a new
