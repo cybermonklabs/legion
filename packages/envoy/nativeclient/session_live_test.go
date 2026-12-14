@@ -76,9 +76,6 @@ type liveRig struct {
 // added to its own, unless service is false. The session may send on its own direct subjects
 // (notifications.agent.*.<sid>, liveSendSubject among them), and on no other session's: the
 // cluster grants and imports them for every session (testnats.CatchupClusterConfig.SessionIDs).
-// The rig names no NativeSession.Sends: a second import of a subject the cluster already imports
-// carries each send into the store account twice, and the send can then be answered with the
-// stream's refusal of the second copy, whose first is still in process (JetStream 10158).
 func newLiveRig(t *testing.T, service bool, settings ...string) *liveRig {
 	t.Helper()
 	return newLiveRigForToken(t, liveToken, service, settings...)
