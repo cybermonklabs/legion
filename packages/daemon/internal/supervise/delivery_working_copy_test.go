@@ -2,10 +2,16 @@ package supervise
 
 import (
 	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testcheckout"
+
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -707,5 +713,150 @@ func TestATaskARelaunchKeptStillCarriesTheStartCommand(t *testing.T) {
 	}
 	if again := prompts[0]; !opensWith(again.Message, startCommand) || !strings.HasSuffix(again.Message, "implement the next change") {
 		t.Fatalf("the task went again to the new process as %q, want it to open with %s", again.Message, startCommand)
+	}
+}
+
+// The two supervisors share the issue's mark and real working copy: both deliveries can precede
+// the first turn's result, so each role may run the same command. The second must preserve work.
+func TestTwoRoleDeliveriesStartTheSameRealWorkingCopy(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "legion")
+	build := exec.Command("go", "build", "-o", binary, "./cmd/legion")
+	build.Dir = testcheckout.In(t, filepath.Join("..", ".."))
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build legion: %v\n%s", err, output)
+	}
+	for _, committed := range []bool{false, true} {
+		name := "uncommitted edit"
+		if committed {
+			name = "committed work"
+		}
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			home := filepath.Join(root, "home")
+			if err := os.Mkdir(home, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			run := fixturegit.Isolated(t, home)
+			origin, seed := filepath.Join(root, "origin.git"), filepath.Join(root, "seed")
+			ws := filepath.Join(root, "workspaces", "acme", "widgets", "legion-209")
+			if err := os.MkdirAll(filepath.Dir(ws), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			run.Run(root, fixturegit.InitBare(origin, "main")...)
+			run.Run(root, fixturegit.InitWorkTree(seed, "main")...)
+			run.Run(seed, "git", "commit", "--allow-empty", "-m", "base")
+			run.Run(seed, "git", "remote", "add", "origin", origin)
+			run.Run(seed, "git", "push", "origin", "main")
+			run.Run(seed, "git", "checkout", "-b", "legion/LEGION-209")
+			if err := os.WriteFile(filepath.Join(seed, "change"), []byte("merged\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			run.Run(seed, "git", "add", "change")
+			run.Run(seed, "git", "commit", "-m", "change")
+			head := run.Run(seed, "git", "rev-parse", "HEAD")
+			run.Run(seed, "git", "push", "origin", "legion/LEGION-209")
+			run.Run(root, "git", "clone", "--branch", "legion/LEGION-209", origin, ws)
+			run.Run(ws, fixturegit.JJInit("", true)...)
+			run.Run(ws, "jj", "bookmark", "track", "legion/LEGION-209@origin")
+			run.Run(seed, "git", "checkout", "main")
+			run.Run(seed, "git", "merge", "--squash", "legion/LEGION-209")
+			run.Run(seed, "git", "commit", "-m", "merged")
+			merged := run.Run(seed, "git", "rev-parse", "HEAD")
+			run.Run(seed, "git", "push", "origin", "main")
+			run.Run(root, "git", "--git-dir", origin, "update-ref", "refs/heads/legion/LEGION-209", merged)
+
+			operation := strings.TrimSpace(run.Out(ws, "jj", "op", "log", "--no-graph", "--limit", "1", "-T", "id", "--ignore-working-copy"))
+
+			mark := &branchMark{}
+			first := markedHarness(t, queuedClaim(), mark)
+			second := markedHarness(t, testerClaim(), mark)
+			at := runtime.StartAt{Bookmark: "legion/LEGION-209", Base: "main", MergedHead: head}
+			first.must(RequestDeliver{Claim: testToken, Task: "implement", Phase: phase.Implementing, Generation: 6, StartAt: at})
+			second.must(RequestDeliver{Claim: testerToken, Task: "test", Phase: phase.Testing, Generation: 6, StartAt: at})
+			prompts := []string{first.wantPrompts(1)[0].Message, second.wantPrompts(1)[0].Message}
+			if len(mark.writes) != 0 {
+				t.Fatalf("mark writes before either turn: %v", mark.writes)
+			}
+			if after := strings.TrimSpace(run.Out(ws, "jj", "op", "log", "--no-graph", "--limit", "1", "-T", "id", "--ignore-working-copy")); after != operation {
+				t.Fatalf("delivering tasks changed the working copy's jj operation from %s to %s", operation, after)
+			}
+			args := make([][]string, 2)
+			for i, prompt := range prompts {
+				_, command, found := strings.Cut(prompt, "`")
+				if !found {
+					t.Fatalf("role %d received no working-copy command: %q", i, prompt)
+				}
+				command, _, found = strings.Cut(command, "`")
+				args[i] = strings.Fields(command)
+				if !found || len(args[i]) < 3 || args[i][0] != "legion" || args[i][1] != "working-copy" {
+					t.Fatalf("role %d received invalid command %q", i, command)
+				}
+			}
+			role := run.With("LEGION_WORKSPACE=" + ws)
+			if output, err := role.Try(ws, append([]string{binary}, args[0][1:]...)...); err != nil {
+				t.Fatalf("first role's command: %v\n%s", err, output)
+			}
+			if parent := strings.TrimSpace(run.Out(ws, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id")); parent != merged {
+				t.Fatalf("first role started at %s, want %s", parent, merged)
+			}
+			work := filepath.Join(ws, "role-work")
+			if err := os.WriteFile(work, []byte("work to preserve\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if committed {
+				run.Run(ws, "jj", "commit", "-m", "role work")
+			}
+			parent := strings.TrimSpace(run.Out(ws, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id"))
+			output, err := role.Try(ws, append([]string{binary}, args[1][1:]...)...)
+			if committed {
+				if err == nil || !strings.Contains(output, "working copy did not move") {
+					t.Fatalf("second role over committed work: %v\n%s; want refusal", err, output)
+				}
+			} else if err != nil || !strings.Contains(output, "already on") {
+				t.Fatalf("second role over uncommitted work: %v\n%s; want already on branch", err, output)
+			}
+			if after := strings.TrimSpace(run.Out(ws, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id")); after != parent {
+				t.Fatalf("second role changed parent from %s to %s", parent, after)
+			}
+			if data, err := os.ReadFile(work); err != nil || string(data) != "work to preserve\n" {
+				t.Fatalf("second role changed work: %q, %v", data, err)
+			}
+		})
+	}
+}
+
+// A clean result can retire a task before the send's acknowledgement records its carried start.
+// With no task left to hold that mark, the next role must still receive the command.
+func TestNextRoleGetsStartWhenResultRetiresTaskBeforeAcknowledgement(t *testing.T) {
+	mark := &branchMark{}
+	first := markedHarness(t, queuedClaim(), mark)
+	gated := newGatedConn()
+	first.conns.Register(testToken, gated)
+	if err := first.m.Handle(first.ctx, nextChangeTask()); err != nil {
+		t.Fatal(err)
+	}
+	id := waitFor(t, "the first role's carrying send", gated.entered)
+	if err := first.m.Handle(first.ctx, StreamPromptResult{
+		Claim: testToken, DeliveryID: id, AgentInvoked: true, Status: "completed",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if pending := first.claimOf(first.m).Pending; pending != nil {
+		t.Fatalf("after result without a matched turn, pending = %+v; want retired", pending)
+	}
+	first.conns.Register(testToken, first.conn)
+	gated.release <- struct{}{}
+	first.settle(first.m)
+	if prompts := gated.Prompts(); len(prompts) != 1 || !opensWith(prompts[0].Message, startCommand) {
+		t.Fatalf("first role's prompt = %+v; want one carrying the command", prompts)
+	}
+	if len(mark.writes) != 0 {
+		t.Fatalf("mark writes = %v; no delivery remained at acknowledgement", mark.writes)
+	}
+	second := markedHarness(t, testerClaim(), mark)
+	second.must(RequestDeliver{Claim: testerToken, Task: "test the next change",
+		Phase: phase.Testing, Generation: 6, StartAt: nextChangeAt})
+	if prompt := second.wantPrompts(1)[0].Message; !opensWith(prompt, startCommand) {
+		t.Fatalf("second role's prompt = %q; want the start command", prompt)
 	}
 }
