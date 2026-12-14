@@ -61,8 +61,8 @@ body: |-
     A frame whose send waits for the pod's session-consumer connection is not sent if the term
     ended or the loss deadline passed before the connection came back: the pod keeps the frame
     unanswered for that settle, then gives its message back for the next holder to deliver.
-    Before this change, the old pod sent such a frame once its connection was back, and the next
-    holder delivered the message again.
+    Before this change, the old pod sent such a frame once its connection was back, if the pod had
+    not stopped that relay by then, and the next holder delivered the message again.
     The session reaper and the session consumer sweep follow the same rule when they delete a
     session's consumer. Each delete is sent on a context that ends at the end of the term or at the
     lease's loss deadline, and no delete starts after the term ended. Before this change, a delete

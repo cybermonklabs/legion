@@ -30,11 +30,12 @@ import (
 //
 // Each row holds the old pod's relay at its first frame's publish (sessionRelays.publish), cuts
 // the session-consumer link, and lets the publish go on into its wait for the connection, which
-// the goroutines' traces show (framePublishWaitsForItsConnection). It then ends the term with the
-// run's own context live, since the relay loop has not cancelled the run, and only then brings the
-// link back. A publish that waited on the run's context alone sent the frame from the old pod once
-// the link was back, after its term was over: the session took that frame from the old pod, and
-// the message again from the next holder.
+// the goroutines' traces show (framePublishWaitsForItsConnection). It then ends the term, or lets
+// its loss deadline pass, with the run's own context live, since the relay loop has not cancelled
+// the run, and only then brings the link back. A publish that waited on the run's context alone
+// sent the frame from the old pod once the link was back, past its term's end or its loss
+// deadline: the session took that frame from the old pod, and the message again from the next
+// holder.
 func TestARelayWhoseFramePublishWaitedPastTheLossDeadlineSendsNothingAndTheNextHolderDeliversIt(t *testing.T) {
 	// Not parallel: it reads every goroutine's trace to see the frame's publish wait for its
 	// connection, and a relay of a row beside it could be waiting there too.
@@ -87,7 +88,7 @@ type frameFenceCase struct {
 	gate *relayLoopGate
 	// term is the term the old pod's relays serve.
 	term *relayTerm
-	// end ends term, leaving the relay run's context live.
+	// end ends term or passes its loss deadline, leaving the relay run's context live.
 	end func(t *testing.T, old *relayRig)
 }
 
