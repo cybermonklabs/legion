@@ -481,8 +481,9 @@ export class DetailsHold {
   }
 
   /** Each section commits in a task of its own, including when both answers arrived before the
-   *  ack paint; the second waits for the first one's frame, then commits inside the callbacks of
-   *  the frame after it, and the parts wait until the second section has painted. */
+   *  ack paint; the second waits for the first one's frame - history, after the rows, then
+   *  commits inside the callbacks of the frame after it - and the parts wait until the second
+   *  section has painted. */
   #drawReady(batch: DetailsOpeningReads, inFrame = false): void {
     const from = this.#held.opening;
     if (this.#openingReads !== batch || !batch.ackPainted || batch.painting || !from) return;
@@ -493,9 +494,10 @@ export class DetailsHold {
           ? "history"
           : undefined;
     if (section === undefined && (!from.rows || !from.history)) return;
-    // The second section commits in a frame's own callbacks, so that frame paints it at once
-    // rather than after the tasks queued before it - TanStack's notifications among them.
-    if (section !== undefined && (from.rows || from.history) && !inFrame) {
+    // History after the rows commits in a frame's own callbacks, so that frame paints it at once
+    // rather than after the tasks queued before it - TanStack's notifications among them. Rows
+    // after history draw in their answer's task, as rows always do.
+    if (section === "history" && from.rows && !inFrame) {
       batch.painting = true;
       this.#stopStage = inNextFrame(() => {
         if (this.#openingReads !== batch) return;
