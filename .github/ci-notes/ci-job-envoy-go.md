@@ -162,7 +162,6 @@ The configuration's `.github/ci/configurations.json#run_under` sends each Bazel 
 
 Each part has an anchored `-test.run` and removes no test from its package's target.
 The complete native unit legs still run these tests through their package assignments in `.github/go-legs.yaml`.
-No obsolete graph-selected `envoy-go/legs` unit replaces those native legs.
 
 The outer `envoy-go` caller retains main's native admission policy, including its event, lane and draft rules.
 Inside it, the job runs when `bazel_units` lists `envoy-go/check-states`, as each modelled job of the file runs on its own units.
