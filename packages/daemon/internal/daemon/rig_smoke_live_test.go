@@ -461,11 +461,10 @@ func (r *rig) smokeFront(token claim.Token) {
 // the admission's tickWake) is stored once for that session (noticesFor), not for whoever holds
 // the role by then; and that session's transcript shows the tick once, where a claim that names
 // another session by then fails the step. A tick carries nothing that tells one tick from the
-// next, so the stored copy is matched by the listener's event id of the stored envelope, and the
-// delivery by the outbox key the tick's mark names (markedNotice): a controller's plugin reads a
-// marked notice back from the daemon and shows the notice under that key as its card's `id`, not
-// the listener's event id (pi-envoy's deliver). The delivery is given 10 minutes, since a message
-// that arrives during a turn is shown when that turn ends.
+// next, so both the stored copy and the delivery are matched by the listener's event id of the
+// stored envelope: a controller's plugin shows the tick as Envoy delivered it, so its card names
+// that event id (pi-envoy's deliver). The delivery is given 10 minutes, since a message that
+// arrives during a turn is shown when that turn ends.
 func (r *rig) smokeController(token claim.Token) {
 	var launch *localPane
 	if !testwait.Holds(paneReady, time.Second, func() bool {
