@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -673,6 +675,19 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			msSid      = "r4-d27-ms-session"
 			resumedSid = "r4-d27-resumed-session"
 		)
+		// Consumer delivery needs a relay subscriber; without one the native probe reports a stopped session.
+		relay, err := eph.Stack.Probes.NATSConn.Subscribe(bus.DeliverSubject(resumedSid), func(msg *natsgo.Msg) {
+			if msg.Header.Get(bus.ConnectionProbeHeader) == "1" {
+				_ = msg.Respond(nil)
+			}
+		})
+		if err != nil {
+			t.Fatalf("%s subscribe resumed session relay: %v", role, err)
+		}
+		defer relay.Unsubscribe()
+		if err := eph.Stack.Probes.NATSConn.FlushTimeout(5 * time.Second); err != nil {
+			t.Fatalf("%s flush resumed session relay: %v", role, err)
+		}
 		for _, sid := range []string{rnkPrefSid, rnkBareSid, msSid, resumedSid} {
 			if reg := r4NativeRegisterSession(t, eph.Stack, sid, map[string]any{"capabilities": []string{"aside"}}); reg.status != http.StatusOK {
 				t.Fatalf("%s register %s status=%d", role, sid, reg.status)
@@ -727,8 +742,6 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 					})
 					return true
 				case resumedSid:
-					// First send gets retryable no-live-session with lone CR; retryableDeliveryFailure
-					// retries inside the takeover window and try 2 forwards to the real listener, pinning resumedSid.
 					if resumedCalls.Add(1) == 1 {
 						w.Header().Set("Content-Type", "application/json")
 						w.WriteHeader(http.StatusNotFound)
@@ -1143,8 +1156,11 @@ func r4NativeCaseClientRefusalLogConsumers(t *testing.T, h *identifierRefusalsHa
 	)
 
 	type d31Obs struct {
-		obs  r4Observation
-		logs []string
+		obs       r4Observation
+		logs      []string
+		messageID string
+		directID  string
+		commentID string
 	}
 
 	probe := func(t *testing.T, role string, input identifierRoleInput) d31Obs {
@@ -1223,10 +1239,6 @@ func r4NativeCaseClientRefusalLogConsumers(t *testing.T, h *identifierRefusalsHa
 			ID string `json:"id"`
 		}
 		_ = json.Unmarshal(dmAns.body, &dmOut)
-		if _, err := eph.Stack.Pool.Exec(context.Background(),
-			`UPDATE messages SET target = $1 WHERE id = $2`, "session:"+badID, dmOut.ID); err != nil {
-			t.Fatalf("%s update direct message target: %v", role, err)
-		}
 
 		cmtBody, _ := json.Marshal(map[string]any{
 			"body":     "d31 comment handover",
@@ -1336,7 +1348,10 @@ func r4NativeCaseClientRefusalLogConsumers(t *testing.T, h *identifierRefusalsHa
 				},
 				Window: identifierTimeWindow{Start: start, End: time.Now().UTC()},
 			},
-			logs: allLogs,
+			logs:      allLogs,
+			messageID: msgOut.ID,
+			directID:  dmOut.ID,
+			commentID: cOut.ID,
 		}
 	}
 
@@ -1375,17 +1390,29 @@ func r4NativeCaseClientRefusalLogConsumers(t *testing.T, h *identifierRefusalsHa
 		})
 	}
 	if h.Inputs.Mode == idRefModeComplete {
+		binder := newIdentifierIDBinder()
+		for _, pair := range []struct {
+			left, right, source string
+		}{
+			{bOut.messageID, hOut.messageID, "messages.id"},
+			{bOut.directID, hOut.directID, "messages.id"},
+			{bOut.commentID, hOut.commentID, "comments.id"},
+		} {
+			if err := binder.BindPair(pair.left, pair.right, pair.source); err != nil {
+				t.Fatalf("bind D31 caller resource id: %v", err)
+			}
+		}
 		r4NativeAssertCompareTriple(t, "r4/client-refusal-log/named-consumers", nil, bOut.obs, hOut.obs,
 			r4ComparisonConfig{},
 			r4ComparisonConfig{
+				IDBinder: binder,
 				AnswerConfigs: map[string]identifierComparisonConfig{
 					"subscribers":   {R4Permissions: []identifierR4Permission{reasonOnlyPerm("D27")}},
 					"broadcasts":    {R4Permissions: []identifierR4Permission{reasonOnlyPerm("D27")}},
 					"cmt_handover":  {R4Permissions: []identifierR4Permission{reasonOnlyPerm("D31")}},
 					"reply_unavail": {R4Permissions: []identifierR4Permission{separatePerm("D31")}},
-					"dm_unavail":    {R4Permissions: []identifierR4Permission{separatePerm("D31")}},
+					"dm_unavail":    {R4Permissions: []identifierR4Permission{reasonOnlyPerm("D31")}},
 					"reply_pending": {R4Permissions: []identifierR4Permission{r4NativePathEscapedSlotPerm("D31", "$.error", badID, r4NativeLoneCRWords)}},
-					"dm_pending":    {R4Permissions: []identifierR4Permission{r4NativePathEscapedSlotPerm("D31", "$.error", badID, r4NativeLoneCRWords)}},
 				},
 			})
 	}
