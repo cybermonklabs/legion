@@ -268,16 +268,43 @@ func TestMergeBotGroupCheckUsesAnInFlightPassedStaging(t *testing.T) {
 	}
 }
 
-func TestMergeBotGroupCheckDoesNotUseADiscardedStaging(t *testing.T) {
-	h := newTreeHarness(t)
-	h.staging(treeMembers(), "tree", "not_ready")
-	h.group(treeQueue())
-	h.step()
-	h.assertVerdict("runs_ci", 1)
-	for _, post := range h.w.posts {
-		if post.HeadSHA == groupCommit && post.Conclusion == "success" {
-			t.Fatalf("discarded staging authorized a merge group: %+v", post)
-		}
+func TestMergeBotGroupCheckDoesNotUseARevokedStagingThatKeptItsPassingVerdict(t *testing.T) {
+	later := mergebot.Member{Number: 9000, Head: "later"}
+	for _, tc := range []struct {
+		name   string
+		staged []mergebot.Member
+		queue  []mergebot.QueueGroup
+	}{
+		{"exact", treeMembers(), treeQueue()},
+		{"prefix", append(treeMembers(), later), treeQueueWithSuffix(later)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTreeHarness(t)
+			id := h.staging(tc.staged, "tree", "passed")
+			h.exec(`update merge_bot_stagings set tested_at=ended_at,ended_at=null where repo=$1 and id=$2`, treeRepo, id)
+			h.queue(tc.queue)
+			var at time.Time
+			if err := h.pool.QueryRow(t.Context(), `select max(read_at) from merge_bot_queue_reads where repo=$1`, treeRepo).Scan(&at); err != nil {
+				t.Fatal(err)
+			}
+			exact, prefix, hasExact, hasPrefix, err := h.st.PassedStagingFor(t.Context(), treeRepo, treeMembers(), at)
+			found := (tc.name == "exact" && hasExact && exact.ID == id && !hasPrefix) || (tc.name == "prefix" && hasPrefix && prefix.ID == id && !hasExact)
+			if err != nil || !found {
+				t.Fatalf("control: exact=%s/%t prefix=%s/%t err=%v, want %s as the %s candidate", exact.ID, hasExact, prefix.ID, hasPrefix, err, id, tc.name)
+			}
+			if err := h.st.FailLanding(t.Context(), treeRepo, id, "unexpected position"); err != nil {
+				t.Fatal(err)
+			}
+			var verdict string
+			var inFlight, discarded bool
+			if err := h.pool.QueryRow(t.Context(), `select verdict,ended_at is null,discarded_at is not null from merge_bot_stagings where repo=$1 and id=$2`, treeRepo, id).Scan(&verdict, &inFlight, &discarded); err != nil || verdict != "passed" || !inFlight || !discarded {
+				t.Fatalf("revoked landing verdict=%s inFlight=%t discarded=%t err=%v, want a discarded in-flight staging that still reads passed", verdict, inFlight, discarded, err)
+			}
+			exact, prefix, hasExact, hasPrefix, err = h.st.PassedStagingFor(t.Context(), treeRepo, treeMembers(), at)
+			if err != nil || hasExact || hasPrefix {
+				t.Fatalf("revoked staging is still a candidate: exact=%s/%t prefix=%s/%t err=%v", exact.ID, hasExact, prefix.ID, hasPrefix, err)
+			}
+		})
 	}
 }
 func TestDiscardingLandingRevokesItsHeadCheck(t *testing.T) {
