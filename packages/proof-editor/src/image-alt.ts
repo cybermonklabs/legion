@@ -4,7 +4,7 @@
  * unescaped, wherever that label reads back, under this engine, as the escaped one does. A browser
  * write escapes every label as upstream's image handler does.
  *
- * Such a label keeps the escapes of `[`, `]`, a table cell's `|` and `~`, and an alt that holds a
+ * Such a label keeps the escapes of `[`, `]`, `:`, a table cell's `|` and `~`. An alt that holds a
  * line ending keeps every escape, so a label can start no block, close no bracket it did not open
  * and reach no reference definition: it can change the reading of its own textblock alone. An
  * incomplete HTML tag in an alt can still close after the image and consume its `](url)`, so each
@@ -149,11 +149,15 @@ export function imageAltWriter(readSyntax: ReadSyntax, caller: () => WriterCalle
     const unsafe = state.unsafe;
     let kept = narrowed.get(unsafe);
     if (kept === undefined) {
-      // The server's earlier writer escaped these in a label, and a tilde escape keeps alt
+      // Equal readings do not waive the image-label colon byte contract; tilde escapes preserve
       // spellings stored where readers disagree about unequal runs.
       kept = unsafe.filter(
         ({ character }) =>
-          character === "[" || character === "]" || character === "|" || character === "~"
+          character === "[" ||
+          character === "]" ||
+          character === ":" ||
+          character === "|" ||
+          character === "~"
       );
       narrowed.set(unsafe, kept);
     }
