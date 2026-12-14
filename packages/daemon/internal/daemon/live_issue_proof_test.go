@@ -492,7 +492,8 @@ func (c *liveClaimant) endTurn() {
 // liveGitHub is GitHub's REST API for acme/widgets as a live proof's daemon reads it: the one
 // pull request at the head the driver last pushed, with its base and the `mergeable` the driver
 // last set, true until it sets one (conflicts; readPullRequest), the `mergeable_state` a proof
-// sets (mergeState), and its reviews as none (readReviews). Its GraphQL endpoint answers a batch's
+// sets (mergeState, answers) with the head's check run beside it (answers), and its reviews as
+// none (readReviews). Its GraphQL endpoint answers a batch's
 // query of pull requests by number (the daemon's chunkQuery) with each it serves, as GraphQL
 // spells the same answer (liveBatchNode), null for any other, and every other query as knowing no
 // pull request. It also answers what a launch and a disarm read: any repository, with the proof's
@@ -526,6 +527,10 @@ type liveGitHub struct {
 	// moved past the head, which the daemon reads twice to confirm and then decides on in the phase
 	// the issue stands in (workflow's mergeability).
 	conflicting bool
+	// rollup, once a proof sets it (answers), is the state of the head's one check run as the
+	// batch counts it in the head commit's statusCheckRollup, IN_PROGRESS or SUCCESS; "" leaves the
+	// rollup to reportEmptyChecks.
+	rollup string
 }
 
 // serveGitHub starts g as GitHub for this proof's pull request, at the head g's sha names and with
@@ -550,6 +555,18 @@ func (g *liveGitHub) conflicts(yes bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.conflicting = yes
+}
+
+// answers makes GitHub answer the head's `mergeable_state` as state, and its one check run as
+// still running or concluded a success in the rollup the batch carries beside it: GitHub's answer
+// for a head whose required check runs (`blocked`, running) and once it passed (`clean`).
+func (g *liveGitHub) answers(state string, running bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.mergeState, g.rollup = state, "SUCCESS"
+	if running {
+		g.rollup = "IN_PROGRESS"
+	}
 }
 
 func (g *liveGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
@@ -580,7 +597,15 @@ func (g *liveGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 // /pulls/<number> in GET /pulls/{number}'s shape.
 func (g *liveGitHub) batchNodes() map[int]map[string]any {
 	nodes := map[int]map[string]any{g.number: liveBatchNode(g.number, g.sha, "legion/"+g.key, g.base, !g.conflicting, g.mergeState)}
-	if g.reportEmptyChecks {
+	switch {
+	case g.rollup != "":
+		nodes[g.number]["commits"] = map[string]any{"nodes": []any{
+			map[string]any{"commit": map[string]any{"oid": g.sha, "statusCheckRollup": map[string]any{"contexts": map[string]any{
+				"checkRunCountsByState":      []map[string]any{{"state": g.rollup, "count": 1}},
+				"statusContextCountsByState": []map[string]any{},
+			}}}},
+		}}
+	case g.reportEmptyChecks:
 		nodes[g.number]["commits"] = map[string]any{"nodes": []any{
 			map[string]any{"commit": map[string]any{"oid": g.sha, "statusCheckRollup": nil}},
 		}}

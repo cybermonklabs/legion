@@ -52,11 +52,13 @@ const liveRepo = "acme/widgets"
 // It also stores the Dispatch events a test gives it, by issue and id, and answers the daemon's
 // read-back of one (GET /api/v1/issues/{key}/events?ids=<id>, readEvent) as Dispatch's feed does.
 // Its global log (readLog) includes project events and ends at the test's safe horizon. It serves
-// the event log of an issue a test feeds (logAfter), answers its parked listing (parkedListing),
-// can hold document reads, status writes and delivery-rank reads (holdDocument, holdWrites,
-// holdRankReads), and can refuse an issue's next unmarked status write once 409 ISSUE_CHANGED,
-// moving and recording nothing of it (refuseNextStatusWrite, statusWriteRefused). Anything else
-// is a call a live proof does not expect, and fails the test as workflowConfig's stand-in does.
+// the event log of an issue a test feeds (logAfter), answers its parked listing (parkedListing)
+// and the forward-merge read of a pair a test shows (answerForwardMerge), can hold document reads,
+// status writes, delivery-rank reads and forward-merge reads (holdDocument, holdWrites,
+// holdRankReads, holdForwardMerges), and can refuse an issue's next unmarked status write once 409
+// ISSUE_CHANGED, moving and recording nothing of it (refuseNextStatusWrite, statusWriteRefused).
+// Anything else is a call a live proof does not expect, and fails the test as workflowConfig's
+// stand-in does.
 type liveDispatch struct {
 	t       *testing.T
 	project string
@@ -153,6 +155,13 @@ type liveDispatch struct {
 	results map[string]dispatch.IssueResults
 	// replyHolds pauses one actual status response after the board has retained its write.
 	replyHolds map[string]*liveStatusReplyHold
+	// forwardMerges is the answer of each forward-merge read a test shows (answerForwardMerge), by
+	// its base, from and to (forwardMergeKey); forwardMergeReads is each such read the board
+	// answered, oldest first; and heldForwardMerges, while it is set, holds every such read
+	// (holdForwardMerges). A read of a pair no test showed is a call a proof does not expect.
+	forwardMerges     map[string]dispatch.ForwardMergeAnswer
+	forwardMergeReads []string
+	heldForwardMerges chan struct{}
 }
 
 // refuseNextStatusWrite arms the board to refuse the next status write of key (PATCH
@@ -561,6 +570,10 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.putStep(key, strings.TrimPrefix(path, "/api/v1/issues/"+key+"/steps/"), req, w)
 	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/plans/"):
 		b.putPlan(key, strings.TrimPrefix(path, "/api/v1/issues/"+key+"/plans/"), req, w)
+	// Dispatch's read of whether every commit a head adds over the approved one merges the base
+	// forward (dispatch.Client's ForwardMerges), for a pair a test shows (answerForwardMerge).
+	case req.Method == http.MethodGet && path == "/api/v2/repositories/"+liveRepo+"/forward-merge" && b.showsForwardMerge(req):
+		b.serveForwardMerge(req, w)
 	default:
 		b.t.Errorf("Dispatch request = %s %s", req.Method, path)
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
@@ -1539,6 +1552,58 @@ func (b *liveDispatch) holdRankReads() (release func()) {
 	return b.holdSlot(&b.heldRank)
 }
 
+// holdForwardMerges holds every forward-merge read from now until the returned release runs, so a
+// test can read what the daemon does while the read is on its way.
+func (b *liveDispatch) holdForwardMerges() (release func()) {
+	return b.holdSlot(&b.heldForwardMerges)
+}
+
+// answerForwardMerge makes the board answer Dispatch's forward-merge read of base, from and to
+// with answer from then on.
+func (b *liveDispatch) answerForwardMerge(base, from, to string, answer dispatch.ForwardMergeAnswer) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.forwardMerges == nil {
+		b.forwardMerges = map[string]dispatch.ForwardMergeAnswer{}
+	}
+	b.forwardMerges[forwardMergeKey(base, from, to)] = answer
+}
+
+// forwardMergeKey is a forward-merge read as the board keys it and keeps each read it answered.
+func forwardMergeKey(base, from, to string) string {
+	return base + " " + from + ".." + to
+}
+
+// showsForwardMerge says whether req reads a pair a test showed an answer of (answerForwardMerge).
+func (b *liveDispatch) showsForwardMerge(req *http.Request) bool {
+	query := req.URL.Query()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	_, shown := b.forwardMerges[forwardMergeKey(query.Get("base"), query.Get("from"), query.Get("to"))]
+	return shown
+}
+
+// serveForwardMerge answers req with the answer a test showed for its pair, and keeps the read.
+func (b *liveDispatch) serveForwardMerge(req *http.Request, w http.ResponseWriter) {
+	query := req.URL.Query()
+	key := forwardMergeKey(query.Get("base"), query.Get("from"), query.Get("to"))
+	b.mu.Lock()
+	answer := b.forwardMerges[key]
+	b.forwardMergeReads = append(b.forwardMergeReads, key)
+	b.mu.Unlock()
+	if err := json.NewEncoder(w).Encode(answer); err != nil && !clientGone(req, err) {
+		b.t.Errorf("write the forward-merge answer of %s: %v", key, err)
+	}
+}
+
+// forwardMergesRead is every forward-merge read the board answered, oldest first, each as
+// forwardMergeKey names it.
+func (b *liveDispatch) forwardMergesRead() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.forwardMergeReads)
+}
+
 // holdSlot sets *slot to a new hold that waitHeld waits on, until the returned release runs, which
 // the test's end runs too.
 func (b *liveDispatch) holdSlot(slot *chan struct{}) (release func()) {
@@ -1559,8 +1624,9 @@ func (b *liveDispatch) holdSlot(slot *chan struct{}) (release func()) {
 	return release
 }
 
-// waitHeld counts GETs while counting is on and waits for held document reads, status writes and
-// delivery-rank reads. It returns false if the daemon hangs up first, answering that request 503.
+// waitHeld counts GETs while counting is on and waits for held document reads, status writes,
+// delivery-rank reads and forward-merge reads. It returns false if the daemon hangs up first,
+// answering that request 503.
 func (b *liveDispatch) waitHeld(w http.ResponseWriter, req *http.Request) bool {
 	var hold chan struct{}
 	b.mu.Lock()
@@ -1582,6 +1648,9 @@ func (b *liveDispatch) waitHeld(w http.ResponseWriter, req *http.Request) bool {
 	}
 	if req.Method == http.MethodPost && req.URL.Path == b.deliveryRankPath() {
 		hold = b.heldRank
+	}
+	if req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/forward-merge") {
+		hold = b.heldForwardMerges
 	}
 	b.mu.Unlock()
 	if hold == nil {
