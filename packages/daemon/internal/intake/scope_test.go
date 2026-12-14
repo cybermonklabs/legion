@@ -152,9 +152,11 @@ func wantScopes() map[string][]scopeCase {
 		// it is not.
 		"DispatchAskOpened":   one(DispatchAskOpened{Key: scopeIssue}, treelock.ForIssueIfRecorded(scopeIssue)),
 		"DispatchAskRestored": one(DispatchAskRestored{Key: scopeIssue}, treelock.ForIssueIfRecorded(scopeIssue)),
-		// A request's close writes onto the steps pending on it.
+		// A request's close writes onto the steps pending on it, and holds its issue's own key, under
+		// which the ancestor guard allows that read where the issue is not recorded.
 		"DispatchAskClosed": one(DispatchAskClosed{Key: scopeIssue, Ask: "ask-1"},
-			treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{scopeIssue}, Resting: &treelock.RestingRef{Asks: []string{"ask-1"}}}),
+			treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{scopeIssue}, IssueKeys: []string{scopeIssue},
+				Resting: &treelock.RestingRef{Asks: []string{"ask-1"}}}),
 		"DispatchAskReply":      one(DispatchAskReply{Key: scopeIssue}, treelock.ForIssueIfRecorded(scopeIssue)),
 		"DispatchApprovalMoved": one(DispatchApprovalMoved{Key: scopeIssue}, treelock.ForIssueIfRecorded(scopeIssue)),
 		"DispatchClaim":         one(DispatchClaim{Key: scopeIssue}, issue),

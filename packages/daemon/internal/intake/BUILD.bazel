@@ -59,6 +59,7 @@ go_test(
     srcs = [
         "ackprogress_test.go",
         "approval_readers_test.go",
+        "ask_closed_scope_test.go",
         "ask_events_decode_test.go",
         "auth_service_grant_test.go",
         "backlog_test.go",
