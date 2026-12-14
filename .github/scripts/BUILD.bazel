@@ -807,6 +807,16 @@ harness_test(
         "test-lib.sh",
     ],
 )
+# Selection of the Dispatch planted-import proof.
+harness_test(
+    name = "dispatch_modules_prove_test",
+    src = "dispatch-modules-prove.test.sh",
+    data = [
+        "dispatch-modules-prove.sh",
+        "test-lib.sh",
+    ],
+)
+
 
 # Job test: the fetch of main's history and the release tags that the two-build jobs and the
 # browser suite's multiprocess job run (a fixture git remote; pkill and pgrep stand-ins).
@@ -1318,6 +1328,7 @@ exports_files(
         "dispatch-browser-verdict.sh",
         "dispatch-browser-visual-suite.sh",
         "dispatch-modules-mode.sh",
+        "dispatch-modules-prove.sh",
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
         "fetch-main-history.sh",

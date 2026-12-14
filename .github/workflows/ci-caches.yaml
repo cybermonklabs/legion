@@ -125,10 +125,16 @@ jobs:
     outputs:
       # The key this job saved, named by its architecture as the other fills' outputs are.
       go-notices-arm64: ${{ steps.saved.outputs.go-notices-arm64 }}
+      dispatch-boundaries-arm64: ${{ steps.boundary-saved.outputs.dispatch-boundaries-arm64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - id: boundary-key
+        env:
+          INPUT_HASH: ${{ hashFiles('packages/envoy/.golangci-boundaries.yml', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'go.work', 'go.work.sum') }}
+        run: echo "hash=$INPUT_HASH" >> "$GITHUB_OUTPUT"
 
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -159,6 +165,41 @@ jobs:
       # warmed here too.
       - name: Write every Go release archive's third-party notices and cross-build the commands
         run: .github/scripts/go-release-notices.sh "$RUNNER_TEMP/notices"
+
+      # Fill the exact analysis cache the boundary step restores. Run inside the working set so
+      # the Go export data it needs remains in the go-notices cache as well.
+      - uses: ./.github/actions/install-golangci-lint
+        id: boundary-golangci
+        if: github.ref == 'refs/heads/main'
+      - id: boundary-cache
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/dispatch-boundaries
+          key: dispatch-boundaries-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-lint${{ steps.boundary-golangci.outputs.version }}-${{ steps.boundary-golangci.outputs.digest }}-${{ steps.boundary-key.outputs.hash }}
+          restore-keys: dispatch-boundaries-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-lint${{ steps.boundary-golangci.outputs.version }}-${{ steps.boundary-golangci.outputs.digest }}-${{ steps.boundary-key.outputs.hash }}-
+      - name: Fill Dispatch boundary analysis cache
+        if: github.ref == 'refs/heads/main'
+        working-directory: packages/envoy
+        env:
+          GOLANGCI_LINT_CACHE: ${{ runner.temp }}/dispatch-boundaries
+        run: |
+          patterns=$(go run ./cmd/dispatch-modules patterns)
+          [ -n "$patterns" ] || { echo "::error::dispatch-modules patterns printed no pattern"; exit 1; }
+          # shellcheck disable=SC2086 # patterns is the generator's whitespace-separated package list
+          golangci-lint run -c .golangci-boundaries.yml $patterns
+      - id: boundary-save
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/dispatch-boundaries
+          key: dispatch-boundaries-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-lint${{ steps.boundary-golangci.outputs.version }}-${{ steps.boundary-golangci.outputs.digest }}-${{ steps.boundary-key.outputs.hash }}-${{ github.sha }}
+      - name: Name the boundary cache saved by this run
+        id: boundary-saved
+        if: github.ref == 'refs/heads/main' && steps.boundary-save.outcome == 'success'
+        env:
+          KEY: ${{ steps.boundary-cache.outputs.cache-primary-key }}-${{ github.sha }}
+        run: echo "dispatch-boundaries-${RUNNER_ARCH,,}=$KEY" >> "$GITHUB_OUTPUT"
 
       - name: Delete the build cache's entries the builds did not use, and the module zips
         run: .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/go-notices-working-set"
@@ -672,6 +713,7 @@ jobs:
           - { job: daemon, family: go-daemon, arch: x64 }
           - { job: daemon, family: go-daemon, arch: arm64 }
           - { job: notices, family: go-notices, arch: arm64 }
+          - { job: notices, family: dispatch-boundaries, arch: arm64 }
           - { job: envoy, family: go-envoy, arch: x64 }
           - { job: envoy, family: go-envoy, arch: arm64 }
           - { job: envoy-test, family: go-envoy-test, arch: x64 }

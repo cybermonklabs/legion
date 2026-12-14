@@ -1,0 +1,33 @@
+name: Install golangci-lint
+description: Install the checksum-verified release of golangci-lint for this runner.
+outputs:
+  version:
+    description: Version of the installed release.
+    value: ${{ steps.install.outputs.version }}
+  digest:
+    description: SHA-256 of the installed release archive.
+    value: ${{ steps.install.outputs.digest }}
+runs:
+  using: composite
+  steps:
+    - name: Install golangci-lint
+      id: install
+      shell: bash
+      run: |
+        set -euo pipefail
+        # shellcheck source=.github/scripts/ci-tools.sh
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
+        case "$(uname -m)" in
+          x86_64) row=golangci-lint ; arch=amd64 ;;
+          aarch64 | arm64) row=golangci-lint-aarch64 ; arch=arm64 ;;
+          *) echo "::error::No golangci-lint release is pinned for $(uname -m)" >&2; exit 1 ;;
+        esac
+        version=$(ci_tools_field "$row" version)
+        tarball="$RUNNER_TEMP/golangci-lint.tar.gz"
+        ci_tools_fetch "$row" "$tarball"
+        mkdir -p "$RUNNER_TEMP/golangci-lint"
+        tar -xzf "$tarball" -C "$RUNNER_TEMP/golangci-lint" --strip-components=1 "golangci-lint-$version-linux-$arch/golangci-lint"
+        echo "$RUNNER_TEMP/golangci-lint" >> "$GITHUB_PATH"
+        "$RUNNER_TEMP/golangci-lint/golangci-lint" version
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+        echo "digest=$(ci_tools_field "$row" digest)" >> "$GITHUB_OUTPUT"

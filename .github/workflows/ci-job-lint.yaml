@@ -36,10 +36,8 @@ name: CI job lint
 # with the commands that run go, since the Go name lists run go; the image trigger check and the
 # test inventory run in lint-fast
 # (.github/ci-notes/ci-job-lint.md#which-steps-run-in-the-pool-and-in-which-group).
-# The boundary step ends before the report
-# is queued, since it replaces the directory the report runs golangci-lint from, and concurrent
-# runs contend for golangci-lint's execution lock; the report reads that worktree and writes
-# nothing in the checkout.
+# The boundary step ends before the report is queued: the two golangci-lint runs otherwise contend
+# for the linter's execution lock. Their binaries and analysis caches are separate.
 # The report-only quality report runs in a second pool of its own, in
 # $RUNNER_TEMP/harness-pool/quality, a directory the job's pool does not read, with a wait of its
 # own under continue-on-error: it runs beside the required checks, and nothing it does, a failure,
@@ -114,6 +112,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - id: boundary-key
+        env:
+          INPUT_HASH: ${{ hashFiles('packages/envoy/.golangci-boundaries.yml', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'go.work', 'go.work.sum') }}
+        run: echo "hash=$INPUT_HASH" >> "$GITHUB_OUTPUT"
 
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
@@ -382,47 +385,46 @@ jobs:
           export -f pooled_bazel_go
           .github/scripts/harness-pool.sh start .github/scripts/ci-bazel-jobs.test.sh bash -e -c pooled_bazel_go
 
-      # Dispatch's server reaches Envoy only through the module's public packages, and each Dispatch
-      # package imports only what its module note allows: golangci-lint, at the version
-      # `tools/quality/internal/tools/golangci.go#GolangciVersion` pins, with
-      # packages/envoy/.golangci-boundaries.yml, over the packages of
-      # packages/envoy/internal/dispatch/tables/lint-packages.txt, refuses a new import of a package
-      # under packages/envoy/internal, a new use of the bus client's raw NATS handles and a new import
-      # that the module order refuses, and this step blocks. Before that lint, dispatch-modules holds
-      # the committed rules, list and baseline to the module notes (`check`, or `check --exact` where
-      # .github/scripts/dispatch-modules-mode.sh chooses it) and proves each rule's refusals with the
-      # same golangci-lint (`prove`). The step records each of those commands' statuses and fails at
-      # its end when any failed; the version read, the install and the mode script fail it at once.
-      # It runs where the notices step runs, after the go-notices restore, since its go commands
-      # write the module cache that restore names. A plain step after every pooled command is
-      # queued, so it runs while the pool works, and before the quality report is queued, so the
-      # two never run at once: this step replaces the directory the report runs golangci-lint
-      # from, and golangci-lint's execution lock refuses a second concurrent run. It runs
-      # golangci-lint for `prove` and then for the lint, one after the other.
-      # why: .github/ci-notes/ci-job-lint.md#why-the-boundary-step-ends-before-the-quality-report-starts
+      # The boundary lint and proof use the checksum-verified release. Keep the analysis cache
+      # separate from the quality report, which can run alongside other checks.
+      - name: Install golangci-lint for Dispatch boundaries
+        id: boundary-golangci
+        if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
+        uses: ./.github/actions/install-golangci-lint
+
+      - name: Restore Dispatch boundary analysis cache
+        if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/dispatch-boundaries
+          key: dispatch-boundaries-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-lint${{ steps.boundary-golangci.outputs.version }}-${{ steps.boundary-golangci.outputs.digest }}-${{ steps.boundary-key.outputs.hash }}
+
+      # The check always holds the committed rules to the notes. The planted-import proof runs
+      # when its generator, rules or notes changed, and whenever the comparison base is unknown.
       - name: Dispatch reaches Envoy through public packages
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
         working-directory: packages/envoy
+        env:
+          PROOF_BASE: ${{ steps.base.outputs.sha }}
+          GOLANGCI_LINT_CACHE: ${{ runner.temp }}/dispatch-boundaries
         run: |
           version=$(sed -n 's/^const GolangciVersion = "\(v[0-9][0-9.]*\)"$/\1/p' ../../tools/quality/internal/tools/golangci.go) || true
-          [ -n "$version" ] || { echo "::error file=tools/quality/internal/tools/golangci.go::this step reads golangci-lint's version from the line const GolangciVersion = \"v<version>\" of this file, and found none"; exit 1; }
-          quality_cache="$RUNNER_TEMP/quality-cache"
-          mkdir -p "$quality_cache"
-          golangci_staging=$(mktemp -d "$quality_cache/golangci-lint-install-XXXXXX")
-          trap 'rm -rf "$golangci_staging"' EXIT
-          go_version=$(cd "$golangci_staging" && GOBIN="$golangci_staging" GOWORK=off GOFLAGS='' go env GOVERSION) || true
-          [ -n "$go_version" ] || { echo "::error::go env GOVERSION printed nothing"; exit 1; }
-          golangci_dir="$quality_cache/golangci-lint-$version-$go_version"
-          (cd "$golangci_staging" && GOBIN="$golangci_staging" GOWORK=off GOFLAGS='' go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$version")
-          rm -rf "$golangci_dir"
-          mv "$golangci_staging" "$golangci_dir"
-          golangci="$golangci_dir/golangci-lint"
+          [ -n "$version" ] || { echo "::error file=tools/quality/internal/tools/golangci.go::golangci-lint's version pin is missing"; exit 1; }
+          actual=$(golangci-lint version --short)
+          [ "${actual#v}" = "${version#v}" ] || { echo "::error::golangci-lint is $actual, but the generator pins $version"; exit 1; }
           mode=$(../../.github/scripts/dispatch-modules-mode.sh)
+          proof=$(../../.github/scripts/dispatch-modules-prove.sh "$PROOF_BASE")
           status=0
+          # shellcheck disable=SC2086 # mode is the controlled command and optional argument
           go run ./cmd/dispatch-modules $mode || status=1
-          go run ./cmd/dispatch-modules prove --golangci-lint "$golangci" || status=1
+          if [ "$proof" = prove ]; then
+            go run ./cmd/dispatch-modules prove --golangci-lint "$(command -v golangci-lint)" || status=1
+          else
+            echo "The proof's generator, rules and notes are unchanged from $PROOF_BASE."
+          fi
           patterns=$(go run ./cmd/dispatch-modules patterns) || status=1
-          if [ -n "$patterns" ]; then "$golangci" run -c .golangci-boundaries.yml $patterns || status=1; else echo "::error::go run ./cmd/dispatch-modules patterns printed no pattern, so the lint would load nothing"; status=1; fi
+          # shellcheck disable=SC2086 # patterns is the generator's whitespace-separated package list
+          if [ -n "$patterns" ]; then golangci-lint run -c .golangci-boundaries.yml $patterns || status=1; else echo "::error::dispatch-modules patterns printed no pattern"; status=1; fi
           exit "$status"
 
       # A plain step after the go-notices restore, which runs while the pool works: it writes only
