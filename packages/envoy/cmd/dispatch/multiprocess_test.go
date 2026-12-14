@@ -2524,7 +2524,10 @@ func (s *outboxScene) handOver(t *testing.T, publisher *dispatchProcess, what st
 // stopped process is continued: its hold's deadline passed while it was stopped, so it logs that it
 // lost the hold and sends nothing - no session receives anything after it resumes, it logs no batch
 // started after it was stopped, and it neither takes the hold again nor releases a hold that is no
-// longer its own.
+// longer its own. The publisher is stopped only where it holds no lock (stopHoldingNothing): the
+// scene's issues were written through it, so its settlements of their documents may be running
+// at the stop, and a stopped process ends no transaction, so the standby's writes on the issue
+// whose owner lock a stopped settlement holds would wait for it until the publisher resumes.
 func TestAFrozenPublisherSendsNothingWhenItResumes(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -2537,10 +2540,10 @@ func TestAFrozenPublisherSendsNothingWhenItResumes(t *testing.T) {
 			t.Fatalf("write a comment: %v", err)
 		}
 	}
-	// The publisher is idle when it is stopped: everything written so far has reached its sessions.
+	// Everything written so far has reached its sessions before the stop.
 	scene.waitDelivered(t)
 
-	stopped := publisher.signal(t, syscall.SIGSTOP)
+	stopped := stopHoldingNothing(t, publisher, pair.database)
 	stop := scene.writeAtRate(t, 4, standby)
 	defer stop()
 	scene.requireTakeOver(t, standby, stopped, "the publisher was stopped")
@@ -2574,6 +2577,129 @@ func TestAFrozenPublisherSendsNothingWhenItResumes(t *testing.T) {
 		}
 	}
 	scene.requireOnceAndInOrder(t)
+}
+
+// stopCheckAfter is how long stopHoldingNothing leaves a process stopped before it reads what the
+// process's database sessions hold: a statement in flight at the stop ends meanwhile, and a lock
+// wait in flight is granted once the holder lets go, so whatever the stop caught shows then as a
+// transaction begun before the stop or as an idle session holding an owner lock.
+const stopCheckAfter = time.Second
+
+// stopTries is how many stops stopHoldingNothing makes before it fails the test.
+const stopTries = 10
+
+// quietPeriod is how long quietMoment's reads must find no session in a transaction: longer than
+// the pause a fill leaves between two transactions it runs back to back.
+const quietPeriod = 250 * time.Millisecond
+
+// quietRead is how often quietMoment reads the sessions.
+const quietRead = 10 * time.Millisecond
+
+// quietWithin bounds quietMoment's wait. Each process starts the search coverage counts fill as it
+// boots, which repairs every part of the coverage ledger one transaction each, back to back
+// (embedqueue's repairParts); the bound is about twice that fill's length on CI's runners. Past it
+// the stop is made all the same and caughtSince decides.
+const quietWithin = 30 * time.Second
+
+// stopHoldingNothing stops p (SIGSTOP) at a moment none of its database sessions holds a lock
+// another process's write may wait on, and answers when it stopped it. A stopped process runs no
+// code, so what it holds at the stop it holds until it resumes, and a process that has just
+// started runs its fills' transactions back to back. So each stop comes once reads have found no
+// session of this test's database in a transaction for quietPeriod (quietMoment), and
+// stopCheckAfter after it the sessions are read again (caughtSince): one in a transaction begun
+// before the stop, or one idle holding an owner's or the server registry's lock taken before its
+// transaction began (store.HoldOwners, processes' registryKey), is what the stop caught, since the
+// process still running begins its transactions after the stop and ends them within moments. It
+// then logs what it caught, resumes p, waits for those to end and stops p again, at most stopTries
+// times, and fails the test naming what each stop caught when every one caught something.
+func stopHoldingNothing(t *testing.T, p *dispatchProcess, database *store.Store) time.Time {
+	t.Helper()
+	ctx := testwait.Context(t)
+	var tries []string
+	for try := 1; try <= stopTries; try++ {
+		waited, quiet := quietMoment(t, database)
+		wait := fmt.Sprintf("after a quiet wait of %v", waited.Round(time.Millisecond))
+		if !quiet {
+			wait += fmt.Sprintf(" that found no quiet %v within %v", quietPeriod, quietWithin)
+		}
+		stopped := p.signal(t, syscall.SIGSTOP)
+		var since time.Time
+		if err := database.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&since); err != nil {
+			t.Fatalf("read the database's clock at the stop: %v", err)
+		}
+		time.Sleep(stopCheckAfter)
+		caught := caughtSince(t, database, since)
+		if len(caught) == 0 {
+			t.Logf("stop %d of the process, %s, found it holding nothing", try, wait)
+			return stopped
+		}
+		tries = append(tries, fmt.Sprintf("stop %d caught %s, %s", try, strings.Join(caught, "; "), wait))
+		t.Logf("%s; it resumes until those end and is stopped again", tries[len(tries)-1])
+		p.signal(t, syscall.SIGCONT)
+		waitUntil(t, takeOverWithin, "the sessions the stop caught to end", func() bool { return len(caughtSince(t, database, since)) == 0 })
+	}
+	t.Fatalf("each of %d stops of the process caught it holding a transaction or an owner lock:\n%s", stopTries, strings.Join(tries, "\n"))
+	return time.Time{}
+}
+
+// quietMoment reads the sessions of this test's database in a transaction, its reader's own left
+// out, every quietRead until the reads have found none for quietPeriod, or until quietWithin has
+// passed, and answers how long it waited and whether it found that period.
+func quietMoment(t *testing.T, database *store.Store) (time.Duration, bool) {
+	t.Helper()
+	started := time.Now()
+	var quietSince time.Time
+	for {
+		var open int
+		if err := database.Pool.QueryRow(testwait.Context(t), `
+			select count(*) from pg_stat_activity
+			where datname = current_database() and backend_type = 'client backend' and pid <> pg_backend_pid()
+				and xact_start is not null`).Scan(&open); err != nil {
+			t.Fatalf("read the sessions in a transaction: %v", err)
+		}
+		now := time.Now()
+		switch {
+		case open > 0:
+			quietSince = time.Time{}
+		case quietSince.IsZero():
+			quietSince = now
+		case now.Sub(quietSince) >= quietPeriod:
+			return now.Sub(started), true
+		}
+		if now.Sub(started) >= quietWithin {
+			return now.Sub(started), false
+		}
+		time.Sleep(quietRead)
+	}
+}
+
+// caughtSince describes each session of this test's database, its reader's own left out, that is
+// in a transaction begun before since, or idle for at least half of stopCheckAfter holding an
+// owner's lock (store.OwnerLockNamespace) or the server registry's lock, whose hold statement names
+// itself registry_hold, outside any transaction. No other session-level lock counts: a lease
+// (duty.Exclusive) and a room's append lock stay held on an idle connection of a running process
+// for as long as it runs.
+func caughtSince(t *testing.T, database *store.Store, since time.Time) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(testwait.Context(t), `
+		select format('backend %s (%s, application %L, %s) running %L', a.pid, a.state, a.application_name,
+			case when a.xact_start is null then 'no transaction' else 'transaction of ' || round(extract(epoch from clock_timestamp() - a.xact_start) * 1000) || ' ms' end,
+			left(a.query, 160))
+		from pg_stat_activity a
+		where a.datname = current_database() and a.backend_type = 'client backend' and a.pid <> pg_backend_pid()
+			and (a.xact_start < $1
+				or a.state = 'idle' and a.state_change < clock_timestamp() - $2::float8 * interval '1 millisecond'
+					and exists (select from pg_locks l where l.pid = a.pid and l.locktype = 'advisory' and l.granted
+						and (l.classid::int8 = $3 and l.objsubid = 2 or a.query like '% as registry_hold')))
+		order by a.pid`, since, float64((stopCheckAfter / 2).Milliseconds()), store.OwnerLockNamespace)
+	if err != nil {
+		t.Fatalf("read the sessions a stopped process may hold: %v", err)
+	}
+	caught, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the sessions a stopped process may hold: %v", err)
+	}
+	return caught
 }
 
 // A role's events reach the role's holder once and in order, and a role that moves sends the
@@ -4914,15 +5040,16 @@ func stagePairLive(t *testing.T, pair *dispatchPair) {
 // the cookies the other mints, which signs people out of whichever one their next request reaches,
 // the very thing the boot refusal is there to prevent. Whichever of the two stops - exits, or stops
 // answering /healthz 200 so the Service takes it out - the pair must not stay serving side by side.
+// The first process is stopped only where it holds no lock (stopHoldingNothing): each heartbeat
+// holds the registry's lock, which the second process's registration waits for, and a stopped
+// process keeps what it holds until it resumes, which here comes only once the second serves.
 func TestAProcessThatResumesBesideAPeerWhoseKeySetItDoesNotShareDoesNotServeBesideIt(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
 	frozen := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{NATSURL: pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, OwnProcessGroup: true})
 	frozen.waitHealthy(t)
-	if err := frozen.Cmd.Process.Signal(syscall.SIGSTOP); err != nil {
-		t.Fatalf("freeze the first process: %v", err)
-	}
+	stopHoldingNothing(t, frozen, pair.database)
 	resumed := false
 	t.Cleanup(func() {
 		if !resumed {
