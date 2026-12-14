@@ -18,7 +18,8 @@ import (
 const p0GrantClause = "gives p0 to a personal token in Settings, Agent tokens, " +
 	"or ticks Set P0 for a Dispatch sign-in (dispatch login --device --scope person,p0)"
 
-const p0ControllerClause = " The project's controller can also make this write with its own broker credential."
+const p0ControllerClause = ". The project's registered controller can also make this write with its own broker credential; " +
+	"Dispatch registers a controller only when its project's daemon, running under dispatch_token_broker, publishes it."
 
 // p0ScopeRefusal is the message of the 403 OAUTH_SCOPE_REQUIRED a write that makes an issue's own
 // priority 0 (P0) is refused with, where its credential does not hold the p0 scope. It names the

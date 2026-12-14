@@ -46,10 +46,13 @@ import { outage } from "./http-status";
  *  takes from an issue above it (`resolved_priority`). It also files a new issue with no priority
  *  under a parent that reads P0. The parent's own architect can file that child without `p0`.
  *  The project's registered Legion controller can make all four writes in its own project
- *  without `p0` when its broker credential proves the registered session.
+ *  without `p0` when its broker credential proves the registered session; Dispatch registers a
+ *  controller only when its project's daemon, running under `dispatch_token_broker`, publishes it.
  *  A move that sets no parent, and a status change's `unlink_children`, need no `p0`.
- *  `settings` permits writing Dispatch settings. Readers accept it on a Dispatch sign-in's token
- *  before the sign-in can grant it.
+ *  `settings` permits writing Dispatch settings. The registered controller writes its own
+ *  project's five project settings without it (`default-assignee`, `proven-sessions`, its
+ *  architecture and spec sources, and `delivery-rank-order`), and no deployment setting. Readers
+ *  accept it on a Dispatch sign-in's token before the sign-in can grant it.
  *  `issue-create` permits issue creation when `DISPATCH_ISSUE_CREATE_SCOPE` is on; `person` also
  *  permits it, and every existing access, P0 and parent rule still applies.
  *  A browser sign-in holds them all. A personal token holds `p0`, `settings` or `issue-create`

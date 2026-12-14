@@ -15,7 +15,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"the session that credential proved or the session query parameter names, and its actor is ignored. " +
 			"default_assignee, default_repository and proven_sessions " +
 			"are settings, so a body naming any of them at all, null included, needs the settings scope (403 " +
-			"OAUTH_SCOPE_REQUIRED otherwise). The project's registered Legion controller writes default_assignee and " +
+			"OAUTH_SCOPE_REQUIRED otherwise). Where the project's daemon runs under dispatch_token_broker, which " +
+			"registers the controller, the project's registered Legion controller writes default_assignee and " +
 			"proven_sessions without the settings scope, on a broker credential that proves the controller's session, " +
 			"for its own project alone; a controller replaced or cleared before the write commits is refused 403 " +
 			"OAUTH_SCOPE_REQUIRED and nothing is written. default_assignee moves " + projectDefaultAssigneeText + " to another " +

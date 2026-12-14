@@ -86,10 +86,12 @@ type controllerAdmissionKey struct{}
 
 func controllerRuleRefusal(scope, needer string) string {
 	return fmt.Sprintf("this request's credential does not hold the %s scope, which %s requires, "+
-		"and it proves no session of the registered Legion controller of the project this route writes", scope, needer)
+		"and it proves no session of the registered Legion controller of the project this route writes, "+
+		"which Dispatch registers only when the project's daemon, running under dispatch_token_broker, publishes it", scope, needer)
 }
 
-const controllerRuleText = " The project's registered Legion controller writes it without the settings scope, on a " +
+const controllerRuleText = " Where the project's daemon runs under dispatch_token_broker, which registers the controller, " +
+	"the project's registered Legion controller writes it without the settings scope, on a " +
 	"broker credential that proves the controller's session, for its own project alone; a controller replaced " +
 	"or cleared before the write commits is refused 403 OAUTH_SCOPE_REQUIRED and nothing is written."
 
