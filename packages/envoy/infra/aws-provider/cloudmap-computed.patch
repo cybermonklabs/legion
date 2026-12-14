@@ -5,7 +5,7 @@ diff --git a/internal/service/servicediscovery/service.go b/internal/service/ser
  							"failure_threshold": {
  								Type:     schema.TypeInt,
  								Optional: true,
-+								Computed: true,
++								// The failureThreshold correction (Computed: true) is removed for a release control.
  								ForceNew: true,
  								Deprecated: "failure_threshold is deprecated. The argument is no longer supported by AWS and the " +
  									"value is always set to 1. The attribute will be removed in a future major version.",
