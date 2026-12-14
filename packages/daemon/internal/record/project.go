@@ -166,9 +166,8 @@ func RunsAgain(issue Issue) bool {
 // none where that run merged nothing there, and while such a merge stands each start of a phase
 // worker moves the working copy to that branch until a start there has run
 // (Issue.BranchStartedGeneration, workflow's started), its first step takes no
-// plan of an earlier generation (workflow's planFirstStep), and neither the hold under an accepted
-// ancestor nor another tree's release takes it (acceptedAncestorHolding, workflow's
-// closedTreesMember).
+// plan of an earlier generation (workflow's planFirstStep), and another tree's release does not
+// take it (workflow's closedTreesMember).
 func OnNextChange(issue Issue) bool {
 	return issue.NextChange != 0 && issue.NextChange == issue.Generation
 }
@@ -287,25 +286,11 @@ func AcceptedPhase(p phase.Phase) bool {
 // Accepted says whether the daemon has already accepted issue's head, the head the last step of
 // its task passed, and the issue has not closed: it stands in its retro or in its merge, or is
 // held from one of them (StandsAt, AcceptedPhase). The head is the reviewed one only where the
-// task has a reviewer step; a plan with no reviewer step has no reviewed head. Work entering the
-// workflow beneath an issue in one of those phases would let that issue merge first, which is the
-// one thing a parent must not do (dispatch://INFRA-980, "Children first"). The head of a root
-// whose worker died in retro or merging is accepted still, so the hold must not let work in beneath
-// it: the line held no issue under such a root, the two doors let one in, and the close of a
-// root held from retro handed over nobody.
+// task has a reviewer step; a plan with no reviewer step has no reviewed head.
 //
 // A parent held before its retro for the issues beneath it (HoldForChildren, a parent whose task's
-// last step is not the owner's acceptance) is not accepted: the hold stands in place of its retro until those
-// issues have run, so each of them must start beneath it and be counted by its wait. Read as
-// accepted, it would hold a child at admitted until the parent left retro and merging
-// (HeldUnderAccepted, AcceptedPhase), leave that child out of the wait (OpenBeneath), and start its
-// retro and merge without the child's work.
-//
-// Every rule of the acceptance order asks this predicate, through the nearest accepted ancestor
-// (AcceptedAncestor): the waiting line's hold (HeldUnderAccepted), the doors' refusal (api's
-// CHILD_UNDER_ACCEPTED_PARENT, AcceptedAncestorIn) and the wait a merged issue's close keeps
-// (OpenBeneath, which leaves out what that hold stopped) — so none of them can count a root as
-// accepted that another counts as still at work.
+// last step is not the owner's acceptance) is not accepted: the hold stands in place of its retro
+// until those issues have run.
 func Accepted(issue Issue) bool {
 	return AcceptedPhase(StandsAt(issue)) && !HeldForChildren(issue)
 }
@@ -535,19 +520,16 @@ func HeldForChildren(issue Issue) bool {
 // a root's own Dispatch parent belongs to another: a root has no ancestors here, so the walk is
 // never entered for one. A root's recorded parent is a Dispatch fact about where the work was
 // filed, not a place in a tree — a root that was handed over keeps the parent it was filed
-// under, in a tree that adopted nothing — and read as a chain it put the root's own first phase
-// under another tree's acceptance (HeldUnderAccepted) and named a link into that tree a cycle
-// (cycleAncestor). The one rule that does read a root's Dispatch chain reads the chain the
+// under, in a tree that adopted nothing — and read as a chain it named a link into that tree a
+// cycle (cycleAncestor). The one rule that does read a root's Dispatch chain reads the chain the
 // record carries rather than these records (Issue.Ancestry, the ancestry hold in Waiting).
 //
 // Which records the caller holds is therefore the one thing that can still make two readers
-// disagree, and the callers do not hold the same ones: the waiting line is read over the
-// project's live records (Store.LiveIssues, which leaves out an issue already done), while the
-// two doors that refuse work beneath an accepted ancestor are read over the whole tree
-// (Store.TreeIssues, AcceptedAncestorOf, OpenBeneath). So the line's pass reads the records of
-// the ancestors its live read leaves out and walks the chain over both (LineFacts.Parents,
-// Store.AncestorsOf): without them a parent already done hid every issue above it, and
-// admission offered a first-phase slot to a child the doors hold.
+// disagree: the waiting line is read over the project's live records (Store.LiveIssues, which
+// leaves out an issue already done), while the workflow reads the whole tree (Store.TreeIssues,
+// OpenBeneath). So the line's pass reads the records of the ancestors its live read leaves out
+// and walks the chain over both (LineFacts.Parents, Store.AncestorsOf): without them a parent
+// already done hid every issue above it.
 func Ancestors(issue Issue, byKey map[string]Issue) []Issue {
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return nil
@@ -607,9 +589,8 @@ func chainOf(byKey, above map[string]Issue) map[string]Issue {
 // one parent's children, OpenChildWaits): the pass's own records, issues, by key (own) and the
 // records it walks its parent chains over (chain, chainOf with above, LineFacts.Parents). Each is
 // built the first time a walk reads it and kept for every walk after. ReadLineFacts walks the
-// chain for the cycle of each child (childWaits), for the child left out of the started parents'
-// waits and of the retro-held parents' (withoutHeldUnderAccepted) and for the issues beneath each
-// parent held before its retro (retroHoldsOf), and hands it on in its facts (LineFacts.pass), so
+// chain for the cycle of each child (childWaits) and for the issues beneath each parent held
+// before its retro (retroHoldsOf), and hands it on in its facts (LineFacts.pass), so
 // the line (Waiting) and the held list's ladder (HeldList) judged from those facts read it too
 // wherever they are handed the very records it was built over (passOver). One pass so builds it
 // once, and builds it not at all before the line where it reads no Dispatch child and holds no
@@ -666,16 +647,8 @@ func passOver(issues []Issue, facts LineFacts) *passChain {
 
 // AcceptedAncestor is the nearest issue above issue (Ancestors) that the daemon has already
 // accepted (Accepted, which counts an ancestor held from one of those phases), and "" when no
-// ancestor has been.
-//
-// A parent already done does not end the walk: the spec's grandchild under a done parent is held
-// by whichever issue above that parent is still merging, which is what the walk goes on to find.
-// A done ancestor holds nothing itself — its merge has happened, so there is no order left to
-// keep. The hold and the acceptance rules answer alike, which is what keeps them from
-// deadlocking: OpenBeneath leaves out the issues this hold has stopped, so an issue the line
-// holds is an issue the ancestor's own close does not wait for, and the expiry of the linger of
-// the tree that held it hands it over as a root of its own, as it hands over every member that
-// never started (workflow's unfinishedHandOvers).
+// ancestor has been. A parent already done does not end the walk: the issue above it that is
+// still merging is what the walk goes on to find.
 func AcceptedAncestor(issue Issue, byKey map[string]Issue) string {
 	for _, above := range Ancestors(issue, byKey) {
 		if Accepted(above) {
@@ -683,40 +656,6 @@ func AcceptedAncestor(issue Issue, byKey map[string]Issue) string {
 		}
 	}
 	return ""
-}
-
-// HeldUnderAccepted says whether the daemon is itself holding issue where it stands because an
-// ancestor of it has already been accepted (AcceptedAncestor): it stands at phase.Admitted, so
-// nothing of it has started, and the line will offer it no slot while that ancestor stands in
-// retro or merging (Waiting). It is one rule with two readers that must agree exactly: OpenBeneath
-// leaves such an issue out too, so the ancestor's own acceptance and close do not wait on the issue
-// its hold stopped. The hold never outlives the ancestor's stand in retro or merging
-// (AcceptedPhase): once that ancestor leaves both, as its merge into verifying does (workflow's
-// closeMerged), the line reads this rule again and finds no hold, so the issue starts in its
-// running tree; and the expiry of a closed root's linger hands it to Legion as a root of its own
-// without reading this rule (workflow's unfinishedHandOvers), since the expiry hands over every
-// member that is in the workflow and never started, whatever held it.
-func HeldUnderAccepted(issue Issue, byKey map[string]Issue) bool {
-	return acceptedAncestorHolding(issue, byKey) != ""
-}
-
-// acceptedAncestorHolding is the ancestor whose acceptance holds issue where it stands, "" when
-// none does: the rule HeldUnderAccepted answers yes or no with, written once so that the
-// placement it decides and the word that reports it (HeldReasonOf's accepted_ancestor) name one
-// ancestor and cannot drift apart. The held ladder takes the key from here rather than asking
-// the rule and then walking the chain a second time for the ancestor's name. byKey is the
-// records the chain is walked over (Ancestors).
-func acceptedAncestorHolding(issue Issue, byKey map[string]Issue) string {
-	if issue.Phase != phase.Admitted {
-		return ""
-	}
-	// A child's next change follows a merge that is on the base already (D10), so the hold that
-	// keeps an ancestor from merging a head without its children's work does not hold it: it
-	// starts under that ancestor, and that ancestor's own close waits for it (OpenBeneath).
-	if OnNextChange(issue) {
-		return ""
-	}
-	return AcceptedAncestor(issue, byKey)
 }
 
 // LineKind is why an issue stands in the waiting line, which is also what its promotion does with
@@ -867,8 +806,8 @@ type LineFacts struct {
 	// (Ancestors) crosses a done parent rather than stopping at it. A pass whose records hold
 	// every parent they name reads nothing for it and has no entry here.
 	//
-	// Nothing may be added to it for classification (HeldReasonOf): Waiting walks it in
-	// chainOf, and that chain decides HeldUnderAccepted, which places issues. A record added
+	// Nothing may be added to it for classification (HeldReasonOf): the chain it walks in
+	// (chainOf) decides the children-first waits (childWaits), which place issues. A record added
 	// here to name a hold better would move the line itself.
 	Parents map[string]Issue
 	// Roots is the record of each tree root the pass's own issues do not hold, by tree key
@@ -927,15 +866,22 @@ type LineFacts struct {
 	// StartedParentWaits is the open Dispatch children of each issue whose phases have started,
 	// by parent key (readChildWaits over StartedParents): an issue in planning through
 	// accepting, held from one of them, owing a start, or waiting in awaiting_children, with no
-	// entry for one no open child holds. It is what the admission pass moves a started parent into
-	// awaiting_children by and returns one by, to the step ReturnStep gives its held start (admit's
-	// childrenWaits), and the children the held word awaiting_children names (HeldReasonOf). It is
+	// entry for one no open child holds. It is what the admission pass returns a parent in
+	// awaiting_children by, to the step ReturnStep gives its held start (admit's childrenWaits),
+	// and the children the held word awaiting_children names (HeldReasonOf). It is
 	// apart from ChildWaits, the wait of an issue whose first phase has not started: a started
-	// parent's children hold no first phase, so no children-first notice, no children_first word
-	// and no wait of a started issue on another issue (Waits) reads them. ReadLineFacts fills it,
-	// since the judgement reads the mirror against the daemon's records in the transaction the line
-	// is never given; it is never stored, and each read of the facts judges it again.
+	// parent's children hold no first phase, so no children-first notice and no children_first word
+	// reads them, and the wait of a started issue on another issue (Waits) reads only their part that
+	// holds a sign-off (AcceptanceWaits). ReadLineFacts fills it, since the judgement reads the mirror
+	// against the daemon's records in the transaction the line is never given; it is never stored,
+	// and each read of the facts judges it again.
 	StartedParentWaits map[string]ChildWait
+	// AcceptanceWaits is the entries of StartedParentWaits of each parent standing in accepting
+	// whose plan holds one task or none, by parent key (acceptanceWaitsOf): the open children its
+	// owner's sign-off waits for, since in a plan of several tasks an open child binds no task
+	// (workflow's signOffHeld). Such a parent has no work under way while they hold it, so it gives
+	// its slot back for the wait (blockers.waitsOf) and its child can take one.
+	AcceptanceWaits map[string]ChildWait
 	// RetroHolds is the three holds on the acceptance of each parent held before its retro
 	// (HoldForChildren, RetroHeldParents), by parent key (retroHoldsOf): the issues beneath it
 	// whose work has still to happen (WorkBeneath), the roots still in the workflow that rest on its
@@ -1215,6 +1161,9 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 	facts.pass = pass
 	var children map[string]ChildWait
 	if facts.childrenFirst, facts.StartedParentWaits, children, err = readChildWaits(ctx, tx, store, project, held, facts, pass); err != nil {
+		return LineFacts{}, err
+	}
+	if facts.AcceptanceWaits, err = acceptanceWaitsOf(ctx, tx, store, issues, facts.StartedParentWaits); err != nil {
 		return LineFacts{}, err
 	}
 	resting, err := RestingRootsOn(ctx, tx, store, held)
@@ -1763,12 +1712,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 	for _, slot := range slots {
 		slotted[slot.Issue] = struct{}{}
 	}
-	// The parent chain is walked over the records above these as well (chainOf): a parent
-	// already done is no part of the live read, and a walk that stopped at it would hide every
-	// issue above it, so the line would offer a slot to a child the acceptance rules hold
-	// (AcceptedAncestor). It is the pass's one chain (passChain), through passOver.
-	pass := passOver(issues, facts)
-	byKey, chain := pass.own(), pass.chain()
+	byKey := passOver(issues, facts).own()
 	queued := queuedRoots(issues, facts)
 	live := liveRoots(issues, facts, queued)
 	queuedKeys := make(map[string]struct{}, len(queued))
@@ -1793,7 +1737,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 	// Every drop site reports what it left behind through one ladder, built over the facts the
 	// line itself is judged on, so that the word an issue reads here and the word the assembly
 	// reads for an issue no site saw are read from one set of facts (HeldList).
-	heldFacts := HeldFacts{ByKey: byKey, Live: live, Chain: chain, Facts: facts}
+	heldFacts := HeldFacts{ByKey: byKey, Live: live, Facts: facts}
 	var heldRows []HeldIssue
 	hold := func(issue Issue) {
 		reason, heldBy := HeldReasonOf(issue, heldFacts)
@@ -2048,13 +1992,6 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 // person's todo on a child that ran or was held starts and stops nothing (workflow's
 // ReenterChild), so its own architect, if it held its role, still holds it and is told. The state
 // names it under admission.blocked meanwhile.
-//
-// An issue beneath an ancestor the daemon has already accepted waits while that ancestor stands
-// in retro or merging (HeldUnderAccepted): starting it would let the ancestor merge work its own
-// head does not carry. A person's move of such an issue to todo records it at admitted and leaves
-// it there; the architect is told why when it enters. The chain is walked over the records above
-// the pass's own as well (HeldFacts.Chain), so that a parent already done does not hide the
-// merging issue above it.
 func firstPhaseStartsNow(issue Issue, queued bool, unopened map[string]struct{}, line HeldFacts) bool {
 	if issue.Phase != phase.Admitted || issue.AwaitingPerson() || OutOfWorkflow(issue.Status) || queued {
 		return false
@@ -2072,10 +2009,8 @@ func firstPhaseStartsNow(issue Issue, queued bool, unopened map[string]struct{},
 	if _, blocked := line.Facts.Held[issue.Key]; blocked {
 		return false
 	}
-	if _, waits := line.Facts.ChildWaits[issue.Key]; waits {
-		return false
-	}
-	return !HeldUnderAccepted(issue, line.Chain)
+	_, waits := line.Facts.ChildWaits[issue.Key]
+	return !waits
 }
 
 // WaitingIssues is the issues of a waiting line, in its order, for a reader that wants the

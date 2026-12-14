@@ -318,8 +318,8 @@ func (w *workflowRuntime) stampPodResume(ctx context.Context, issue string, role
 }
 
 // wakeForDelivery brings a released pod back for a delivery the daemon already has for one of its
-// roles and cannot hand over any other way: a notice whose owning architect is released, a
-// phase-ended message whose role is (phaseEnded), a hook prompt whose role is (hookPrompt), the
+// roles and cannot hand over any other way: a notice whose owning architect is released, a hook
+// prompt whose role is (hookPrompt), the
 // review round cap's prompt whose agent's claim is (capPrompt), the message that tells a released
 // merger its pull request left the merge queue (mergeQueueRemoval), and a message of a merge
 // forward whose role is released (mergeForwardMessage). Every other delivery is an outbox `start`

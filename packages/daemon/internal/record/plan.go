@@ -1724,6 +1724,22 @@ func (s *Postgres) IssuesWithJoinWaiters(ctx context.Context, tx pgx.Tx, keys []
 	return waited, nil
 }
 
+// IssuesOfSeveralTasks is each of keys whose plan at its issue's generation holds two or more tasks,
+// in key order: the issues an open Dispatch child, which binds no task, holds no start or
+// acceptance of (workflow's unboundChildrenHold). An issue the record does not hold holds none.
+func (s *Postgres) IssuesOfSeveralTasks(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error) {
+	rows, err := tx.Query(ctx, `select i.key from issues i where i.key = any($1::text[]) and (select count(*) from plan_tasks t
+		where t.issue = i.key and t.generation = i.generation) > 1 order by i.key`, keys)
+	if err != nil {
+		return nil, fmt.Errorf("read which of %d issues hold a plan of several tasks: %w", len(keys), err)
+	}
+	several, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which of %d issues hold a plan of several tasks: %w", len(keys), err)
+	}
+	return several, nil
+}
+
 // agentWaitersQuery is the read AgentWaiters makes, over the issue's key and generation, and
 // issuesWithAgentWaitersQuery the read IssuesWithAgentWaiters makes of the same column, over an
 // array of keys, each at its issue's generation.

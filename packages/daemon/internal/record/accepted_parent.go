@@ -68,32 +68,10 @@ func byKey(members []Issue) map[string]Issue {
 // work has merged (D10). A parent is accepted once its checks pass on a base commit that carries
 // its children's merges, so a parent accepted first would merge with no check of it run on its
 // children's work.
-//
-// One kind of issue beneath is left out: one the daemon is itself holding at phase.Admitted,
-// because an ancestor of it has already been accepted (HeldUnderAccepted). The exclusion was made
-// while a root whose pull request merged waited in merging until this set emptied: a child held at
-// admitted under that root is InWorkflow — a recorded member at admitted with status todo is — so
-// it kept that root open through this set for ever, while the child itself stayed pinned at
-// admitted while the root was merging, and a child held under an ancestor above an issue in
-// accepting deadlocked that issue's sign-off the same way. A merged issue now waits in verifying
-// (workflow's closeMerged), which is no accepted phase (AcceptedPhase), so it holds nothing beneath
-// it at admitted (HeldUnderAccepted, D10). Excluding exactly the issues the daemon's own hold has
-// stopped costs nothing else: every other issue beneath still holds the close of a merged issue
-// above it open (CloseFacts.Beneath), each of them not in verifying still refuses the sign-off
-// (WorkBeneath), and the held issue still holds every ancestor that has not been accepted, because
-// the hold is what the exclusion is read from.
-//
-// The close this exclusion allows does not strand the issue it excluded: the expiry of the
-// closed tree's linger hands every member that is in the workflow and never started to Legion
-// as a root of its own (workflow's unfinishedHandOvers), whatever held it there, so the work a
-// person asked for is handed over once that linger ends. This is the one recorded departure from
-// the spec of dispatch://INFRA-980, decided by that tree's architect
-// (dispatch://INFRA-980/comment/d642164a-31d2-4d6c-ae5e-4da5dd0b9104).
 func OpenBeneath(issue Issue, members []Issue) []string {
-	records := byKey(members)
 	open := []string{}
 	for _, member := range Beneath(issue, members) {
-		if !InWorkflow(member) || HeldUnderAccepted(member, records) {
+		if !InWorkflow(member) {
 			continue
 		}
 		open = append(open, member.Key)
@@ -122,11 +100,9 @@ func WorkBeneath(issue Issue, members []Issue) []string {
 
 // AcceptedAncestorOf is the issue above key, in key's own tree, that the daemon has already
 // accepted (AcceptedAncestor), and "" when none has been or key is not recorded. It reads the
-// tree's records in one query, and it is what the workflow asks when a child of such an ancestor
-// enters the tree (engine's enterChild), which is the one caller that holds no read of the tree
-// already. The two doors into the workflow — release_children and rerun_child, which refuse
-// CHILD_UNDER_ACCEPTED_PARENT — read the tree once for the whole request and ask
-// AcceptedAncestorIn of it instead.
+// tree's records in one query. The two doors into the workflow — release_children and
+// rerun_child, which refuse CHILD_UNDER_ACCEPTED_PARENT — read the tree once for the whole
+// request and ask AcceptedAncestorIn of it instead.
 //
 // parent is the Dispatch parent the caller read for a child that has no record of its own yet,
 // which is every child release_children releases from backlog or triage: the chain starts there

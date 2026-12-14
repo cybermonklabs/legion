@@ -3,8 +3,6 @@ package workflow
 import (
 	"context"
 	"encoding/json"
-	"fmt"
-	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -29,7 +27,7 @@ import (
 // and a role would be told to push a merge onto a pull request that takes no push.
 //
 // Each case is LEGION-208, asked in implementing to merge the base forward onto the conflicting
-// head, then stopped by the admission pass for an open child (StopForChildren). The withdrawals
+// head, then moved into awaiting_children on an open child (stopsForChild). The withdrawals
 // come on the move into accepting (`implementer acceptance:owner`) and on the implementer's move
 // back into planning, the close in implementing. Each control is the same parent with the ask
 // still open: the withdrawal mark taken off the record's ask, or no close. The control names the
@@ -76,11 +74,10 @@ func TestAMergeForwardNobodyOwesIsDroppedByAWaitOnChildrenUnnamed(t *testing.T) 
 		return pool
 	}
 	for _, tc := range []struct {
-		name  string
-		pool  func(t *testing.T) *pgxpool.Pool
-		at    phase.Phase
-		ended claim.Role
-		// named is whether the stop names the dropped merge forward: only in a control, whose ask
+		name string
+		pool func(t *testing.T) *pgxpool.Pool
+		at   phase.Phase
+		// named is whether the wait names the dropped merge forward: only in a control, whose ask
 		// is still open.
 		named bool
 	}{
@@ -89,12 +86,12 @@ func TestAMergeForwardNobodyOwesIsDroppedByAWaitOnChildrenUnnamed(t *testing.T) 
 			t.Helper()
 			return unwithdrawn(t, intoAccepting(t))
 		}},
-		{name: "the ask withdrawn on the implementer's move back into planning", pool: backIntoPlanning, at: phase.Planning, ended: claim.RolePlanner},
-		{name: "control: the same with the withdrawal mark taken off", at: phase.Planning, ended: claim.RolePlanner, named: true, pool: func(t *testing.T) *pgxpool.Pool {
+		{name: "the ask withdrawn on the implementer's move back into planning", pool: backIntoPlanning, at: phase.Planning},
+		{name: "control: the same with the withdrawal mark taken off", at: phase.Planning, named: true, pool: func(t *testing.T) *pgxpool.Pool {
 			t.Helper()
 			return unwithdrawn(t, backIntoPlanning(t))
 		}},
-		{name: "the ask on a pull request that closed", at: phase.Implementing, ended: claim.RoleImplementer, pool: func(t *testing.T) *pgxpool.Pool {
+		{name: "the ask on a pull request that closed", at: phase.Implementing, pool: func(t *testing.T) *pgxpool.Pool {
 			t.Helper()
 			pool := askedInImplementing(t)
 			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), closedAt(conflictHead, firstConflictRead.Add(2*time.Minute)))
@@ -103,13 +100,12 @@ func TestAMergeForwardNobodyOwesIsDroppedByAWaitOnChildrenUnnamed(t *testing.T) 
 			}
 			return pool
 		}},
-		{name: "control: the same pull request open", pool: askedInImplementing, at: phase.Implementing, ended: claim.RoleImplementer, named: true},
+		{name: "control: the same pull request open", pool: askedInImplementing, at: phase.Implementing, named: true},
 	} {
 		t.Run(string(tc.at)+": "+tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := tc.pool(t)
 			messages := len(childrenRoleMessages(t, pool))
-			ends := len(cwPhaseEnded(t, pool, "LEGION-208"))
 
 			stopsForChild(t, pool)
 
@@ -120,25 +116,11 @@ func TestAMergeForwardNobodyOwesIsDroppedByAWaitOnChildrenUnnamed(t *testing.T) 
 				t.Errorf("the record's merge forward after the stop = %+v, want it cleared", mf)
 			}
 			var want []string
-			var named *record.DroppedMergeForward
 			if tc.named {
-				named = &dropped
-				if tc.ended != dropped.Role {
-					want = []string{dropped.RoleMessageBody("LEGION-208")}
-				}
+				want = []string{dropped.RoleMessageBody("LEGION-208")}
 			}
 			if told := childrenRoleMessages(t, pool)[messages:]; !slices.Equal(told, want) {
-				t.Errorf("the role messages the stop sent are %q, want %q", told, want)
-			}
-			ended := cwPhaseEnded(t, pool, "LEGION-208")[ends:]
-			if tc.ended == "" {
-				if len(ended) != 0 {
-					t.Errorf("the phase-ended messages the stop sent are %+v, want none: it ends no worker's phase in %s", ended, tc.at)
-				}
-				return
-			}
-			if len(ended) != 1 || ended[0].Role != tc.ended || !reflect.DeepEqual(ended[0].MergeForward, named) {
-				t.Errorf("the phase-ended messages the stop sent are %+v, want one to the %s naming the dropped merge forward %+v", ended, tc.ended, named)
+				t.Errorf("the role messages the wait sent are %q, want %q", told, want)
 			}
 		})
 	}
@@ -186,70 +168,6 @@ func unwithdrawn(t *testing.T, pool *pgxpool.Pool) *pgxpool.Pool {
 	return pool
 }
 
-// One agent whose phase a wait on children ends, and of whose claim the dropped merge forward was
-// asked in another role, is told to finish that merge and push it, and is not told to write
-// nothing while that role merges. In the plan `implementer:a tester:a`
-// key a's agent, `…-implementer`, ran the implementer's step and runs the tester's, so the ask of
-// the implementer made in testing, by a daemon before this one (legacyRoundAsk: no conflict asks a
-// merge in the tester's round now, classify.ConflictDefersForRound), is that agent's. The
-// admission pass's stop for an open child ends the tester's phase: its phase-ended message, whose
-// row names that agent's claim (record.PhaseEnded.Claim), names no dropped merge forward, so it
-// tells the agent to commit and push what it has, and the role message of the dropped merge
-// forward reaches the same claim, so the agent finishes the merge it began and pushes it. The
-// control is the plan `implementer tester`: the implementer's claim gets the role message, and the
-// tester's claim gets the phase-ended message that names the dropped merge forward, which tells
-// it to write and push nothing more while the implementer may be merging, in a row that names no
-// claim and reaches the tester's own (record.ClaimOrOwn).
-func TestAKeyedAgentWhosePhaseAWaitOnChildrenEndsIsToldToFinishTheMergeItOwes(t *testing.T) {
-	t.Parallel()
-	dropped := record.DroppedMergeForward{Head: conflictHead, Base: "main", Role: claim.RoleImplementer}
-	implementer := seededClaim(t, claim.RoleImplementer)
-	for _, tc := range []struct {
-		name   string
-		steps  []string
-		tester claim.Token
-		// row is the claim the tester's phase-ended row names: key a's, and none for the tester's own.
-		row claim.Token
-		// named is the dropped merge forward the tester's phase-ended message names.
-		named *record.DroppedMergeForward
-	}{
-		{name: "key a's agent on the implementer's and the tester's steps", steps: []string{"implementer:a", "tester:a"}, tester: implementer,
-			row: implementer},
-		{name: "control: the tester on a step of no key", steps: []string{"implementer", "tester"}, tester: seededClaim(t, claim.RoleTester), named: &dropped},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			pool := plannedConflictIssue(t, phase.Testing, settledGreen("lint"), tc.steps...)
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, StepTask: "a", StepPlace: 1, Entry: 1})
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: tc.tester, StepTask: "a", StepPlace: 2, Entry: 1})
-			seedRunAt(t, pool, "LEGION-208", 1, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2}, tc.tester,
-				record.RunEntry{Entry: 1}, firstConflictRead.Add(-time.Hour), true)
-			confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
-			legacyRoundAsk(t, pool, conflictConfirmWait, record.ConflictCheckNotGreen)
-			if mf := recordedPR(t, pool, "LEGION-208").MergeForward; mf == nil || mf.Head != conflictHead || mf.Asked() != claim.RoleImplementer {
-				t.Fatalf("the record's merge forward = %+v, want the implementer's open ask of %s", mf, conflictHead)
-			}
-			messages := len(childrenRoleMessageRecords(t, pool))
-			ends := len(cwPhaseEnded(t, pool, "LEGION-208"))
-
-			stopsForChild(t, pool)
-
-			told := childrenRoleMessageRecords(t, pool)[messages:]
-			if want := []record.RoleMessage{{Role: string(implementer), Body: dropped.RoleMessageBody("LEGION-208")}}; !reflect.DeepEqual(told, want) {
-				t.Errorf("the role messages the stop sent are %+v, want %+v: the claim the merge forward was asked of told of its drop", told, want)
-			}
-			ended := cwPhaseEnded(t, pool, "LEGION-208")[ends:]
-			if len(ended) != 1 || ended[0].Role != claim.RoleTester || ended[0].Claim != tc.row || !reflect.DeepEqual(ended[0].MergeForward, tc.named) {
-				t.Fatalf("the phase-ended messages the stop sent are %+v, want one to the tester in a row naming the claim %q and the dropped merge forward %+v",
-					ended, tc.row, tc.named)
-			}
-			if reached := claimReached(t, ended[0].Role, ended[0].Claim); reached != tc.tester {
-				t.Errorf("the phase-ended message reaches %q, want %s, the claim of the agent on the tester's step", reached, tc.tester)
-			}
-		})
-	}
-}
-
 // childrenRoleMessages is the body of every role message queued for LEGION-208, oldest first.
 func childrenRoleMessages(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
@@ -274,8 +192,8 @@ func childrenRoleMessageRecords(t *testing.T, pool *pgxpool.Pool) []record.RoleM
 	return messages
 }
 
-// stopsForChild is the admission pass's stop of LEGION-208 for its open Dispatch child LEGION-209
-// (StopForChildren), which moves it into awaiting_children.
+// stopsForChild moves LEGION-208 into awaiting_children on its open Dispatch child LEGION-209,
+// holding the start of the phase it stands in, as the release of a hold does (awaitChildren).
 func stopsForChild(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	engine := readsAfter(3 * time.Minute)
@@ -284,12 +202,13 @@ func stopsForChild(t *testing.T, pool *pgxpool.Pool) {
 		if err != nil {
 			return err
 		}
-		moved, err := engine.StopForChildren(ctx, tx, *issue, []record.OpenChild{{Key: "LEGION-209", Status: "todo"}}, nil)
-		if err == nil && !moved {
-			return fmt.Errorf("the stop left LEGION-208 in %s, want it moved to awaiting_children", issue.Phase)
+		s, err := firstScope(ctx, tx, engine, *issue)
+		if err != nil {
+			return err
 		}
-		return err
+		return engine.awaitChildren(ctx, tx, s, s.at(), childrenHold{Start: issue.Phase, Task: "Continue LEGION-208.",
+			Cause: "a child opened", Open: []record.OpenChild{{Key: "LEGION-209", Status: "todo"}}})
 	}); err != nil {
-		t.Fatalf("the stop for LEGION-209: %v", err)
+		t.Fatalf("the wait for LEGION-209: %v", err)
 	}
 }

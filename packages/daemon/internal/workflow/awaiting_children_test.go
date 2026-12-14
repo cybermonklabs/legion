@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -118,20 +117,6 @@ func cwTransition(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, 
 	}); err != nil {
 		t.Fatalf("the %s transition of %s: %v", trigger, key, err)
 	}
-}
-
-// cwPhaseEnded is every phase-ended message queued for key, oldest first.
-func cwPhaseEnded(t *testing.T, pool *pgxpool.Pool, key string) []record.PhaseEnded {
-	t.Helper()
-	var ended []record.PhaseEnded
-	for _, row := range issueOutboxOf(t, pool, key, string(record.OutboxKindPhaseEnded)) {
-		var message record.PhaseEnded
-		if err := json.Unmarshal(row.payload, &message); err != nil {
-			t.Fatalf("decode phase-ended row %d: %v", row.id, err)
-		}
-		ended = append(ended, message)
-	}
-	return ended
 }
 
 // cwVerdict is the verdict a tester's completion carries for trigger, and "" for every other.
@@ -353,11 +338,11 @@ func TestTheChildrenWaitNoticesSayAChildOfAnotherProjectIsNotTheirs(t *testing.T
 		"once it has the legion label, and its own architect or a person moves it."
 	open := []record.OpenChild{{Key: "OTHR-9", Status: "todo"}, {Key: cwChild, Status: "backlog"}}
 	held := acceptanceHold{code: signOffChildOpen, names: openChildNames(open)}
-	signOff, refused := held.refusal(actSignOff, cwParent, "")
+	signOff, refused := held.refusal(actSignOff, cwParent)
 	if !refused || signOff.Refusal == nil {
 		t.Fatalf("the sign-off over open children = %+v, want it refused", signOff)
 	}
-	closeRoot, closeRefused := held.refusal(actCloseRoot, cwParent, "")
+	closeRoot, closeRefused := held.refusal(actCloseRoot, cwParent)
 	if !closeRefused || closeRoot.Refusal == nil {
 		t.Fatalf("the close over open children = %+v, want it refused", closeRoot)
 	}
@@ -469,7 +454,7 @@ func TestASecondMoveOfAWaitingParentSendsNothingAgain(t *testing.T) {
 			return err
 		}
 		return engine.awaitChildren(ctx, tx, s, s.at(), childrenHold{Start: phase.Implementing, Task: "another task", Cause: "a later pass",
-			Open: []record.OpenChild{{Key: cwChild, Status: "todo"}}, Ended: claim.RoleTester})
+			Open: []record.OpenChild{{Key: cwChild, Status: "todo"}}})
 	}); err != nil {
 		t.Fatalf("the second move: %v", err)
 	}
@@ -639,9 +624,6 @@ func TestFactsDuringTheWaitStartNothing(t *testing.T) {
 	})
 	if starts := superviseRowsOf(t, pool, cwParent, "start"); len(starts) != 0 {
 		t.Fatalf("start rows = %+v, want none", starts)
-	}
-	if ended := cwPhaseEnded(t, pool, cwParent); len(ended) != 0 {
-		t.Fatalf("phase-ended messages = %+v, want none", ended)
 	}
 }
 

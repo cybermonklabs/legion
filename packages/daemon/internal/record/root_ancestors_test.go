@@ -17,9 +17,8 @@ import (
 // merge.
 //
 // Walked past the root into that tree, the chain reached an ancestor the daemon has already
-// accepted, so the root's own first phase was held where it stood (HeldUnderAccepted) until a tree
-// it is no part of closed: the line offered it nothing, `blocked` named neither it nor a reason,
-// and its architect heard nothing. The records above the pass are what made the walk reach that
+// accepted (AcceptedAncestor) and read a link into that tree as a cycle (cycleAncestor), though
+// the root is no part of that tree. The records above the pass are what made the walk reach that
 // far (LineFacts.Parents, Store.AncestorsOf), so the whole path is read here as the line reads it.
 func TestARootReadsNoAncestorInTheTreeItsDispatchParentBelongsTo(t *testing.T) {
 	ctx := context.Background()

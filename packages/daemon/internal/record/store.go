@@ -7272,7 +7272,7 @@ var (
 
 // pauseHeldClaim is the claim a held row is for, where the row names one, and "" where it names
 // none (PauseHeldRow). project is the project token, role the payload's `role` and named its
-// `claim`. A start, a phase-ended message, a hook's words, an update ask and a merge forward's
+// `claim`. A start, a hook's words, an update ask and a merge forward's
 // message are for the claim they name, which their writer names wherever it is not the role's own
 // token, and otherwise for the role's own claim on the row's own issue, as the executors read it
 // (ClaimOrOwn, SuperviseRequest.ClaimOf); the merge-queue message goes to the issue's merger, whose
@@ -7282,7 +7282,7 @@ var (
 // (record.CapPrompt.Claim, the daemon's capPrompt).
 func pauseHeldClaim(project string, row OutboxRow, role string, named claim.Token) claim.Token {
 	switch row.Kind {
-	case OutboxKindSupervise, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeForward:
+	case OutboxKindSupervise, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeForward:
 		if named != "" {
 			return named
 		}

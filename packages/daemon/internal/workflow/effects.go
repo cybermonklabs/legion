@@ -1097,14 +1097,11 @@ func childArchitectStart(issue record.Issue) record.SuperviseRequest {
 // generation's clear emptied it (record.RunEntry.Task): that text is what a claim behind the
 // entry is sent again (sendOwedEntry), and the reviewer's round reads it (namingTheReviewRound,
 // reviewedCommitStays). The given task keeps the retry's task on the record once the outbox row
-// and the claim's pending delivery that carried it are gone, so the admission pass's stop of a
-// parent whose start has not reached its worker, or whose worker is in the middle of its phase,
-// holds it, after the turn that took it has ended too (entryWork, StopForChildren). The start
-// sends it decorated: with the base-merge sentence where the issue is a parent in testing
-// (withBaseMergeRun) and, for the reviewer, the round's sentences the queue adds (queuedRow). So a
-// held start keeps neither, and the return decorates it once. The entry is the one the run of the
-// role's step where the task stands raised (entryRunIn); a role whose runs raised none there hands
-// no entry, and no run keeps the retry's task.
+// and the claim's pending delivery that carried it are gone. The start sends it decorated: with
+// the base-merge sentence where the issue is a parent in testing (withBaseMergeRun) and, for the
+// reviewer, the round's sentences the queue adds (queuedRow), so the record keeps neither. The
+// entry is the one the run of the role's step where the task stands raised (entryRunIn); a role
+// whose runs raised none there hands no entry, and no run keeps the retry's task.
 //
 // restart sends the held task's work again, using the pull request already read for its retry.
 func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, pull taskPull, told func(Standing) string, freshSession bool) error {
@@ -1229,35 +1226,6 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 		}
 	}
 	return e.started(ctx, tx, s, role, work, run.Entry.Entry, marks)
-}
-
-// entryWork is the task the worker of run's entry was given for it, as it was composed, before the
-// daemon decorated its send: the given task where it was given for that entry in the issue's
-// generation (record.Run.GivenFor; record.RunEntry.Given, which the raise of the entry and each
-// retry of it write, enter and restart), whatever the run's entry task holds, so a retry after a
-// generation's clear emptied that task is held too. It is what the admission pass holds for a
-// start that has not reached its worker and for a phase it stops in the middle (StopForChildren),
-// read from the run alone, so it holds the same task whether or not the turn that took it has
-// ended, and the return decorates it once.
-//
-// The reviewer and a deployment role's review step can carry the old round's suffix in their
-// stored entry text. Without a saved composed task, they need a fresh undecorated resume task so
-// the return adds the new suffix once, after the children that merged. Other steps keep their
-// entry's reason, which a generic resume task would lose.
-func (e *Engine) entryWork(ctx context.Context, tx pgx.Tx, s TaskScope, run record.Run) (string, record.PullRequestSnapshot, error) {
-	if given, ok := run.GivenFor(s.issue.Generation); ok {
-		return given, run.Entry.GivenPull, nil
-	}
-	if run.Entry.Task != "" && run.Role != claim.RoleReviewer &&
-		!(claim.IsDeploymentRole(run.Role) && plan.Type(run.Kept.Type) == plan.TypeReview) {
-		return run.Entry.Task, record.PullRequestSnapshot{}, nil
-	}
-	pull, err := e.startPull(ctx, tx, s, taskPull{})
-	if err != nil {
-		return "", record.PullRequestSnapshot{}, err
-	}
-	work, err := e.resumeTaskOn(ctx, tx, s, nil, pull)
-	return work, pull.snapshot(), err
 }
 
 // StartPromotedWorker starts the phase worker of a mid-phase member a re-admitted tree's first run
@@ -1416,9 +1384,9 @@ type startMarks struct {
 // writes it once the shim has started the working copy at the branch and before the task reaches
 // the agent (record.Store.MarkBranchStarted), so a start written before it — the change's first
 // start, a retry or an owed send of an entry whose start never ran, the return out of
-// awaiting_children of a parent whose start the pass ended or retired — names the branch, and a
-// start written after it — a later entry of any role, on a working copy that holds the change's
-// work — names none. A copy of the issue read before the mark names the branch once more, which
+// awaiting_children — names the branch, and a start written after it — a later entry of any role,
+// on a working copy that holds the change's work — names none. A copy of the issue read before
+// the mark names the branch once more, which
 // costs nothing: the supervisor reads the mark before it asks the shim and skips a start that
 // has run, and the shim changes nothing where the working copy already stands at the branch's
 // commit (workspace.StartAtBranch).
@@ -1753,12 +1721,10 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 // It writes two texts of the task. The first, for a phase worker, is work, the task as it was
 // composed, which the run it starts keeps as the task the role was given for this entry
 // (record.RunEntry.Given), in place of the task given for the entry before, a retry's among them
-// (restart): the admission pass holds it for a parent it stops on this entry (entryWork), and the
-// return decorates what it holds once. The architect's row is written none: that hold never reads
-// it, since the stop holds accepting, the architect's phase, with a task of its own
-// (StopForChildren). The second is the text the worker is sent, word for word, so the
-// record holds exactly what the worker is told and a claim left behind the entry can be sent that
-// work again from the record alone (SendOwedEntry): work with the daemon's decorations of a send.
+// (restart). The architect's row is written none. The second is the text the worker is sent,
+// word for word, so the record holds exactly what the worker is told and a claim left behind the
+// entry can be sent that work again from the record alone (SendOwedEntry): work with the daemon's
+// decorations of a send.
 // A phase worker's task ends with the base-merge sentence where issue is a parent in testing
 // (withBaseMergeRun), and the reviewer's, entering a review round, then with the sentences of its
 // round, the commit its row holds and then the entry just raised, as the queue writes them into
@@ -1782,9 +1748,9 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 //
 // from is written with them too: the phase the move that raises this entry left, "" where no
 // move raises it (StartPromotedWorker, EnterArchitect), which is no move back, and held for the
-// release of a hold that raises one (startAtFirstStep, StartHeldRetro). The admission pass reads it
-// to leave a parent whose entry a role's move back raised out of retro or merging where it stands
-// (record.RunEntry.From, StopForChildren).
+// release of a hold that raises one (startAtFirstStep, StartHeldRetro). The child-wait guard reads
+// it to leave a start whose entry a role's move back raised out of retro or merging alone
+// (record.RunEntry.From, record.Run.AcceptedEntry).
 //
 // awaiting is the wait a person answered, where the resume of that answer raises a root
 // architect's entry, and nil for every other raise (record.PhaseRow.EntryAwaiting): it is what
@@ -2272,8 +2238,7 @@ func resumeText(issue record.Issue, at Standing) string {
 // worker works (TaskScope.workPhase) and not the role that works it: the architect's phases,
 // admitted and accepting, are not testing, so their resume task takes no sentence. A re-admitted
 // tree's promotion (StartPromotedWorker) composes the resume task alone (resumeTaskOn) and its
-// start decorates it (enter), and the admission pass's hold of a phase whose row holds no task it
-// can keep (entryWork) composes it alone too (resumeTaskOn), which the return decorates once.
+// start decorates it (enter).
 //
 // It is exported for the tests of other packages that hold a start's task to the resume task
 // (internal/admit's re-admission cases, internal/daemon's resume, silence and upgrade cases), as

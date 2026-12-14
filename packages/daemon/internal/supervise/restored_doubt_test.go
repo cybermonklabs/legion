@@ -1592,9 +1592,8 @@ func toldInDoubt(h *harness, deliver RequestDeliver) (string, EndedWork) {
 // idle after a restart and before the shim's hello, I the claim idle or ready with the turn over
 // and a shim connected, and any a stored delivery that holds Ran. Each asserts the outcome from
 // outside the machine: the prompts the connection took, the stored row, the claim's state, the
-// doubt's two lines where the row implies them, and, at the newer task's arrival and at
-// RetireStoppedTask, the record of the earlier let-go (EndedWork) gone back to untold with the
-// next prompt carrying its sentence.
+// doubt's two lines where the row implies them, and, at the newer task's arrival, the record of
+// the earlier let-go (EndedWork) gone back to untold with the next prompt carrying its sentence.
 func TestARestoredDoubtInEveryState(t *testing.T) {
 	deliver := RequestDeliver{Claim: testToken, Task: "implement the plan"}
 
@@ -2094,41 +2093,6 @@ func TestARestoredDoubtInEveryState(t *testing.T) {
 		wantNoLine(h, ResentInDoubtLine)
 	})
 
-	t.Run("I/RetireStoppedTask before the bound", func(t *testing.T) {
-		const run, stoppedEntry = 5, 3
-		stopped := RequestDeliver{Claim: testToken, Task: "implement the plan", ID: "outbox:3",
-			Phase: phase.Implementing, Generation: run, Entry: stoppedEntry}
-		h := newHarness(t)
-		doubt, ended := toldInDoubt(h, stopped)
-		h.mustQuiet(StreamTurnEnd{Claim: h.token})
-		wantStillInDoubt(h, doubt, "the turn's end")
-		before := len(h.prompts())
-
-		retired, err := h.m.RetireStoppedTask(h.ctx, phase.Implementing, run, stoppedEntry)
-		h.settle(h.m)
-		if err != nil || !retired {
-			t.Fatalf("RetireStoppedTask answered %t, %v; want the stopped phase's task retired", retired, err)
-		}
-
-		if !deliveryRetired(h, doubt) {
-			t.Fatalf("after RetireStoppedTask the store has not retired %s (delivery writes %v)", doubt, h.store.deliveryLog())
-		}
-		h.wantEndedTold(false, "", "after RetireStoppedTask retired the doubtful confirmation")
-		sent := h.wantPrompts(before + 1)[before]
-		if !relaunchTask(sent.DeliveryID) || sent.Message != RelaunchSentence(ended) {
-			t.Fatalf("after RetireStoppedTask the claim was sent %+v, want the daemon's own delivery of the untold record, %q", sent, RelaunchSentence(ended))
-		}
-		if p := h.pending(); p.ID != sent.DeliveryID || p.Phase != "" {
-			t.Fatalf("after RetireStoppedTask the claim holds %+v, want the record's delivery %s, which names no phase", p, sent.DeliveryID)
-		}
-		h.must(StreamTurnStart{Claim: h.token, DeliveryID: sent.DeliveryID})
-		h.advance(pastARestartsBound)
-
-		h.wantPrompts(before + 1)
-		wantDoubtLines(h, AwaitsResultLine, doubt, doubtByRestart)
-		wantNoLine(h, ResentInDoubtLine)
-	})
-
 	t.Run("any/the stored delivery holds Ran", func(t *testing.T) {
 		tasks := []struct {
 			name    string
@@ -2193,37 +2157,13 @@ func toldWhileTheSendWaits(h *harness, deliver RequestDeliver) (string, EndedWor
 	return doubt, ended
 }
 
-// wantTheRecordToldAgain is the next prompt of a claim whose retirement of its task in doubt took
-// back what that task's confirmation told, read from the end of the turn the retirement ran in: the
-// first prompt after the first before carries the sentence of ended, the record as it stood untold.
-// It is the daemon's own delivery of that record, which the retirement queues for a claim it leaves
-// holding nothing (relaunchAfterDrop), or, where none went out at the turn's end, the task of
-// returned, delivered then, behind the sentence (Delivery.message).
-func wantTheRecordToldAgain(h *harness, ended EndedWork, before int, returned RequestDeliver) {
-	h.t.Helper()
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
-	if len(h.prompts()) == before {
-		h.must(returned)
-	}
-	sent := h.prompts()
-	if len(sent) <= before {
-		h.t.Fatalf("after the retirement and the turn's end the claim was sent nothing, want the record's sentence")
-	}
-	next, behind := sent[before], relaunchSentence(ended.inFrontOf(Delivery{}), true)+"\n\n"+returned.Task
-	if !(relaunchTask(next.DeliveryID) && next.Message == RelaunchSentence(ended)) && !(next.DeliveryID == returned.ID && next.Message == behind) {
-		h.t.Fatalf("after the retirement the claim was sent %+v first, want the daemon's own delivery of the untold record, %q, or %s behind it, %q",
-			next, RelaunchSentence(ended), returned.ID, behind)
-	}
-}
-
 // A retirement of a pending task whose confirmation is in doubt takes back what that confirmation
 // told: each record of what became of the agent's earlier work that it marked told
 // (confirmCarrying) — the record of the last let-go (EndedWork) and the abandoned session
 // (Abandoned) — goes back to untold, as at a let-go (untellInFlight, moveTelling), so the next
 // prompt of the claim carries its sentence again. A confirmation a successful result of its prompt
-// backs keeps the record told, and so does a record another delivery's confirmation told. The two
-// retirements are queue's of a task a turn has taken, when a newer task arrives, and
-// RetireStoppedTask's of a stopped phase's task.
+// backs keeps the record told, and so does a record another delivery's confirmation told. The
+// retirement is queue's of a task a turn has taken, when a newer task arrives.
 //
 // Every row but the restart's makes the confirmation as toldWhileTheSendWaits does: a turn starts
 // while the task's send waits for its answer and confirms the task, and then the send's
@@ -2236,19 +2176,12 @@ func wantTheRecordToldAgain(h *harness, ended EndedWork, before int, returned Re
 //     Abandoned for the abandoned session's, and "a record another delivery told" the control: an
 //     earlier delivery's confirmation told the record, so the retirement leaves it told and the
 //     newer prompt carries nothing.
-//   - stopped phase: RetireStoppedTask retires the task (no send is in flight, so it answers no
-//     ErrTaskSending); the stored claim holds the record untold, and the next prompt of the claim
-//     carries its sentence, the daemon's own delivery of the record or the return's task.
-//   - queue after the result, stopped phase after the result: the control of the two rows above.
-//     The task's clean result comes while the claim still works, so the named retirement retires
-//     it, not settle; the record stays told, and no prompt carries its sentence again.
+//   - queue after the result: the control of the queue row above. The task's clean result comes
+//     while the claim still works, so queue retires it, not settle; the record stays told, and no
+//     prompt carries its sentence again.
 //   - queue after a restart: the confirmation told the record and the daemon restarts in its turn
 //     (toldInDoubt), so the doubt is the one the build restores; a newer task arrives while that
 //     turn runs: the record is untold, and the newer prompt carries the sentence.
-//   - refused retirement: the store refuses RetireStoppedTask's write (RetireDelivery), so the
-//     machine is built again over the row, which still holds the task and the record told by it;
-//     the outbox row runs the retirement again once the window after the read has ended, and the
-//     rebuilt machine untells and deletes in its one write, the retirement's.
 //   - daemon suspension at the end of a doubtful turn: the daemon's suspension, held for the turn,
 //     lands at its end, and settle's suspended branch retires the phase's task; the let-go untells
 //     first (recordEnd), and the first prompt of the claim's next task carries the sentence.
@@ -2258,8 +2191,6 @@ func TestARetirementOfADoubtfulConfirmationTellsTheEarlierEndAgain(t *testing.T)
 	newer := RequestDeliver{Claim: testToken, Task: "review the change", ID: "outbox:newer"}
 	stopped := RequestDeliver{Claim: testToken, Task: "implement the plan", ID: "outbox:3",
 		Phase: phase.Implementing, Generation: run, Entry: stoppedEntry}
-	returned := RequestDeliver{Claim: testToken, Task: "carry the implementation on after the wait", ID: "outbox:9",
-		Phase: phase.Implementing, Generation: run, Entry: stoppedEntry + 1}
 	// queueTheNewer delivers the newer task to a claim working in the turn that confirmed doubt,
 	// and holds the store to queue's retirement of doubt in its place.
 	queueTheNewer := func(h *harness, doubt string) {
@@ -2268,17 +2199,6 @@ func TestARetirementOfADoubtfulConfirmationTellsTheEarlierEndAgain(t *testing.T)
 		if stored, ok := h.store.delivery(h.token); !deliveryRetired(h, doubt) || !ok || stored.ID != newer.ID {
 			h.t.Fatalf("after the newer task arrived the store holds %+v (held %t, delivery writes %v), want %s retired and the newer task %s in its place",
 				stored, ok, h.store.deliveryLog(), doubt, newer.ID)
-		}
-	}
-	// retireTheStopped is RetireStoppedTask's retirement of the stopped phase's task, the outbox
-	// running its retire_task row.
-	retireTheStopped := func(h *harness, doubt string) {
-		h.t.Helper()
-		retired, err := h.m.RetireStoppedTask(h.ctx, phase.Implementing, run, stoppedEntry)
-		h.settle(h.m)
-		if err != nil || !retired || !deliveryRetired(h, doubt) {
-			h.t.Fatalf("RetireStoppedTask answered %t, %v (delivery writes %v); want the stopped phase's task %s retired",
-				retired, err, h.store.deliveryLog(), doubt)
 		}
 	}
 	// wantTheNewerSent ends the turn the retirement ran in and holds the newer task's prompt to
@@ -2365,17 +2285,6 @@ func TestARetirementOfADoubtfulConfirmationTellsTheEarlierEndAgain(t *testing.T)
 		})
 	})
 
-	t.Run("stopped phase", func(t *testing.T) {
-		h := newHarness(t)
-		doubt, ended := toldWhileTheSendWaits(h, stopped)
-		before := len(h.prompts())
-
-		retireTheStopped(h, doubt)
-
-		h.wantEndedTold(false, "", "after RetireStoppedTask retired the task whose confirmation was in doubt")
-		wantTheRecordToldAgain(h, ended, before, returned)
-	})
-
 	t.Run("queue after the result", func(t *testing.T) {
 		h := newHarness(t)
 		doubt, _ := toldWhileTheSendWaits(h, deliver)
@@ -2390,27 +2299,6 @@ func TestARetirementOfADoubtfulConfirmationTellsTheEarlierEndAgain(t *testing.T)
 
 		h.wantEndedTold(true, doubt, "after the newer task retired a task whose clean result backed its confirmation")
 		wantTheNewerSent(h, before, newer.Task)
-	})
-
-	t.Run("stopped phase after the result", func(t *testing.T) {
-		h := newHarness(t)
-		doubt, _ := toldWhileTheSendWaits(h, stopped)
-		h.must(StreamPromptResult{Claim: h.token, DeliveryID: doubt, AgentInvoked: true})
-		h.wantState(StateWorking)
-		if p := h.pending(); p.ID != doubt {
-			t.Fatalf("fixture: after the task's clean result in its turn the claim holds %+v, want %s still pending", p, doubt)
-		}
-		before := len(h.prompts())
-
-		retireTheStopped(h, doubt)
-
-		h.wantEndedTold(true, doubt, "after RetireStoppedTask retired a task whose clean result backed its confirmation")
-		h.mustQuiet(StreamTurnEnd{Claim: h.token})
-		h.wantPrompts(before)
-		h.must(returned)
-		if sent := h.wantPrompts(before + 1)[before]; sent.DeliveryID != returned.ID || sent.Message != returned.Task {
-			t.Fatalf("the return's task went out as %+v, want %s as its task alone", sent, returned.ID)
-		}
 	})
 
 	t.Run("queue after a restart", func(t *testing.T) {
@@ -2429,51 +2317,6 @@ func TestARetirementOfADoubtfulConfirmationTellsTheEarlierEndAgain(t *testing.T)
 
 		h.wantPrompts(before + 1)
 		wantDoubtLines(h, AwaitsResultLine, doubt, doubtByRestart)
-		wantNoLine(h, ResentInDoubtLine)
-	})
-
-	t.Run("refused retirement", func(t *testing.T) {
-		h, s := refusingHarness(t, queuedClaim())
-		doubt, ended := toldWhileTheSendWaits(h, stopped)
-		before := len(h.prompts())
-		mark := s.mark()
-		s.refuseCalls("RetireDelivery")
-		retired, err := h.m.RetireStoppedTask(h.ctx, phase.Implementing, run, stoppedEntry)
-		h.settle(h.m)
-		s.refuseWhere(nil)
-		if retired || !errors.Is(err, s.err) || !slices.Contains(s.since(mark), "RetireDelivery"+refusedCall) {
-			t.Fatalf("fixture: RetireStoppedTask answered %t, %v (store calls %v), want the store's refusal of its RetireDelivery", retired, err, s.since(mark))
-		}
-		wantReread(h)
-		wantStoredConfirmed(h, doubt)
-		h.wantEndedTold(true, doubt, "fixture: after the refused retirement, which leaves the row as it was")
-		h.wantState(StateWorking)
-
-		// The outbox row runs the retirement again once the window after the read has ended.
-		h.advance(testProbe)
-		mark = s.mark()
-		var retiredWith []Claim
-		s.refuseWhere(func(method string, c Claim) bool {
-			if method == "RetireDelivery" {
-				retiredWith = append(retiredWith, c)
-			}
-			return false
-		})
-		retired, err = h.m.RetireStoppedTask(h.ctx, phase.Implementing, run, stoppedEntry)
-		h.settle(h.m)
-		s.refuseWhere(nil)
-		if calls := s.since(mark); err != nil || !retired || len(calls) == 0 || calls[0] != "RetireDelivery" || len(retiredWith) != 1 ||
-			!deliveryRetired(h, doubt) {
-			t.Fatalf("the retry of RetireStoppedTask answered %t, %v with the store calls %v (delivery writes %v), want one RetireDelivery of %s, its first write",
-				retired, err, calls, h.store.deliveryLog(), doubt)
-		}
-		if e := retiredWith[0].EndedWork; e.Told || e.ToldBy != "" {
-			t.Fatalf("the retry's retirement wrote the record of the earlier let-go told=%v by %q with the delete, want it untold in that same write: the rebuilt machine reads the stored confirmation as in doubt",
-				e.Told, e.ToldBy)
-		}
-		h.wantEndedTold(false, "", "after the retry of the refused retirement")
-		wantTheRecordToldAgain(h, ended, before, returned)
-		wantDoubtLines(h, AwaitsResultLine, doubt, doubtByRefusedWrite)
 		wantNoLine(h, ResentInDoubtLine)
 	})
 

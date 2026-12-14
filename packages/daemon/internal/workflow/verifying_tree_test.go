@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -15,7 +16,7 @@ import (
 )
 
 // The workflow's half of the rules beneath a merged issue (D10 of the done-by-checks plan): a
-// child held under its root starts at the root's merge, a child in verifying holds the close and
+// child set todo under its root in merging starts, a child in verifying holds the close and
 // not the sign-off, a filed child in backlog holds the close, and a next change in a closed tree
 // is not adopted.
 
@@ -51,35 +52,30 @@ func (r *waitRig) beneath(key string) []string {
 	return keys
 }
 
-// A child held at admitted under its root in merging starts at the root's merge: a root in
-// verifying is not accepted (record.Accepted), so the hold ends, the line offers the child a
-// slot, and the root's close waits for it. Before the merge the hold stands and the root's own
-// wait leaves the child out, which is what keeps the two from deadlocking.
-func TestAHeldChildStartsAtItsRootsMerge(t *testing.T) {
+// A child a person sets todo under a root in merging starts its first phase while the root merges,
+// and the root's merge leaves the root's close waiting for the child.
+func TestAChildSetTodoUnderAMergingRootStartsAndTheRootsCloseWaitsForIt(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
 	rig.seedRoot(phase.Merging, "retro")
-	rig.seedChild(waitChild, phase.Admitted, "todo")
 	seedGate(t, rig.pool, record.DesignGate{Issue: waitRoot, ArtifactID: "spec-208", LatestVersion: 1, ApprovedVersion: new(1)})
 
-	root, child := rig.issue(waitRoot), rig.issue(waitChild)
-	members := []record.Issue{root, child}
-	if !record.HeldUnderAccepted(child, recordsByKey(members)) {
-		t.Fatalf("%s is not held under %s in merging: this case is the hold the merge ends", waitChild, waitRoot)
+	applyRefusingNothing(t, rig.pool, testEngine(config.DesignGateRootIssues, nil),
+		intake.DispatchIssue{Key: waitChild, ResolvedRepo: waitRepo, Seq: 3, Type: "issue.updated", Status: "todo", Title: "child", Parent: waitRoot, Rank: "Z"})
+	rig.stands(waitChild, phase.Admitted, "todo")
+	if !lineOffersASlot(t, rig, waitChild) {
+		t.Fatalf("the line offers %s no slot while %s merges, want its first phase offered", waitChild, waitRoot)
 	}
-	if lineOffersASlot(t, rig, waitChild) {
-		t.Fatalf("the line offers %s a slot while %s is merging, want it held", waitChild, waitRoot)
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		return rig.engine.StartFirstPhase(t.Context(), tx, rig.issue(waitChild), nil)
+	})
+	if got := rig.issue(waitChild); got.Phase != phase.Planning {
+		t.Fatalf("%s after its first phase started = %s, want planning", waitChild, got.Phase)
 	}
 
 	rig.mergeRoot()
 
 	rig.stands(waitRoot, phase.Verifying, "testing")
-	if record.Accepted(rig.issue(waitRoot)) {
-		t.Fatalf("%s in verifying reads as accepted, want not: its head merged already", waitRoot)
-	}
-	if !lineOffersASlot(t, rig, waitChild) {
-		t.Fatalf("the line offers %s no slot after its root's merge, want it started", waitChild)
-	}
 	if got := rig.beneath(waitRoot); !slices.Equal(got, []string{waitChild}) {
 		t.Fatalf("the stored wait's issues beneath %s = %v, want %s", waitRoot, got, waitChild)
 	}

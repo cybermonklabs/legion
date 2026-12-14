@@ -298,21 +298,23 @@ func TestAReadmissionClearsTheHeldStart(t *testing.T) {
 func TestARestartBetweenTheMoveAndTheReturnChangesNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	given := "Continue LEGION-300. Issue: LEGION-300. Phase: implementing. Reason: a review asked for changes."
-	spSeedParent(t, pool, spParent, phase.Implementing, true, nil)
-	seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
-	seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer"}, 3, given, fixedNow.Add(-time.Hour))
+	admission := pwAdmission(t, 2)
+	spSeedParent(t, pool, spParent, phase.Testing, true, nil)
+	pwPullRequest(t, pool, spParent, record.PullRequestOpen)
 	seedMirrorChild(t, pool, spChild, "backlog", spParent)
 
-	spPass(t, pool, quiet(t, 2))
+	pwApplied(t, pool, admission, "api", "failed", intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleTester,
+		Claim: pwRoleToken(t, spParent, claim.RoleTester), Summary: "a check failed", Verdict: "fail", Commit: "head-42",
+		HandoffRecord: "test-1", HandoffVersion: 1})
 	moved := issue(t, pool, spParent)
-	if moved.Phase != phase.AwaitingChildren || moved.ChildrenWait == nil || moved.ChildrenWait.Task != given {
-		t.Fatalf("the parent after the move = phase %s, held start %+v; want awaiting_children holding implementing on %q", moved.Phase, moved.ChildrenWait, given)
+	if moved.Phase != phase.AwaitingChildren || moved.ChildrenWait == nil || moved.ChildrenWait.Start != phase.Implementing {
+		t.Fatalf("the parent after the move = phase %s, held start %+v; want awaiting_children holding implementing", moved.Phase, moved.ChildrenWait)
 	}
+	given := moved.ChildrenWait.Task
 
 	// The restart: nothing of the first admission or its engine is used again, and the record is
 	// all the restarted one reads.
-	restarted := quiet(t, 2)
+	restarted := pwAdmission(t, 2)
 	spPass(t, pool, restarted)
 	if again := issue(t, pool, spParent); again.Phase != phase.AwaitingChildren || !sameHeldStart(again.ChildrenWait, moved.ChildrenWait) ||
 		again.ChildrenWaitedAt == nil || !again.ChildrenWaitedAt.Equal(*moved.ChildrenWaitedAt) {

@@ -1410,8 +1410,6 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return err
 	case record.RetroBound:
 		return r.retroBound(ctx, row, value)
-	case record.PhaseEnded:
-		return r.phaseEnded(ctx, row, value)
 	case record.HookPrompt:
 		return r.hookPrompt(ctx, row, value)
 	case record.CapPrompt:
@@ -3095,93 +3093,6 @@ func (r *outbox) heldMessageOwed(ctx context.Context, row record.OutboxRow, view
 	return pause, nil
 }
 
-// phaseEnded publishes the message of a phase-ended row (record.PhaseEnded) to the Envoy topic of
-// the worker whose phase the admission pass ended when it moved a parent into awaiting_children
-// (workflow's StopForChildren), the claim the row names, else that role's own token on the row's
-// issue (record.ClaimOrOwn), and to nothing else. It is no architect notice: it carries one
-// sentence of the daemon's own rather than a Notice, waits behind no other row of its issue (its
-// own lane, record.LaneRoleMessage), and its recipient is the role the workflow named rather than
-// whichever architect owns the issue. The message stops nothing it reaches: pi-envoy hands it to
-// an Oh My Pi session at its next model turn and ends a running wait, the Claude Code bridge puts
-// it in that session's inbox, and the role's turn, jobs and process run on.
-//
-// The row publishes with keep and names no source session, through the flow every kept role
-// message takes (publishKeptToRole, which says what each answer does to the row). A listener before
-// cybermonklabs/legion#5412 answers a topic with no live holder kept: it holds the message on the
-// role's kept lane for one hour and hands it to the next session that holds the role live in that
-// hour, and the row ends with one log line, since the listener is then the message's keeper. A
-// listener from that change on refuses to keep a publish that names no source session, since no
-// sender would be told if the copy expired, and answers notify.ErrNoHolder with nothing kept, so
-// the row is the message's keeper and waits, tried again on its backoff, as a hook prompt's row
-// does. That is what reaches a released role: the row's first attempt wakes the role's pod and
-// waits, and the attempts after the resume has launched publish, the first of them before the
-// woken session has claimed the role, and one after it delivers. The row's end, a claim that
-// failed or was retired or an hour that passed with no wake coming (keptRoleMessageEnded), ends
-// the row with the Info line "outbox phase-ended message finished undelivered: no live session
-// holds the role" and the end's why, and no message on the issue names it, as one names an
-// undelivered hook prompt: the role's next task from the daemon names its phase anyway.
-//
-// The row is not held for a holder as an architect's notice is held: publishKeptToRole says why a
-// kept copy or a waiting row can reach a later round's session and what bounds it, and the phases
-// the message names tell its reader which round it was for.
-//
-// The three answers of the confirmed publish route are different failures and keep the ordinary
-// retry: a holder that did not confirm in time (notify.ErrNotDelivered) can take it on the next
-// attempt, a holder that does not advertise the delivery mode (notify.ErrRefusedByHolder) can be
-// replaced by another session on the role, and a forward the listener's own NATS grant denies
-// (notify.ErrPublishDenied) goes through once an operator changes that grant.
-func (r *outbox) phaseEnded(ctx context.Context, row record.OutboxRow, payload record.PhaseEnded) error {
-	if r.notices == nil {
-		return errors.New("phase-ended executor has no Envoy publisher")
-	}
-	token, err := record.ClaimOrOwn(r.project, row.Issue, payload.Role, payload.Claim)
-	if err != nil {
-		return fmt.Errorf("the %s of %s: %w", payload.Role, row.Issue, err)
-	}
-	fields := []any{"row", row.ID, "issue", row.Issue, "role", payload.Role, "from", payload.From, "to", payload.To}
-	ended, err := r.publishKeptToRole(ctx, row, token, keptRoleMessage{
-		what: "the phase-ended message", subject: "the end of " + row.Issue + "'s " + string(payload.From) + " phase",
-		who: "the role", after: "the phase ended", took: "the message", role: payload.Role, message: payload.Message(row.Issue),
-		kept: "outbox phase-ended message finished: the listener keeps it for the role's next holder", fields: fields,
-	})
-	if ended != nil {
-		r.log.Info("outbox phase-ended message finished undelivered: no live session holds the role", append(fields, "why", ended.why)...)
-		return nil
-	}
-	return err
-}
-
-// retireStoppedTask runs a `retire_task` row (record.SuperviseRequest): the admission pass's move
-// of a parent into awaiting_children stopped the phase its worker was in (workflow's
-// StopForChildren), and the task that worker's claim holds for that phase goes — the claim the row
-// names, else its role's own token (record.SuperviseRequest.ClaimOf)
-// (supervise.Machine.RetireStoppedTask), so no relaunch, fresh session or wake during the wait,
-// and no send after the return to that same phase, carries the stopped phase's work. It stops
-// nothing and starts no phase. The one prompt it can lead to is the claim's untold record of what
-// its last let-go ended, sent alone in place of the retired task that would have carried it
-// (supervise's relaunchAfterDrop).
-//
-// A row of an earlier run finishes without acting, as every supervise row of one does, at the
-// generation check supervise makes before it hands the row here. The phase is not fenced: the
-// row names the phase the issue has left, and the machine retires only a task of that phase, that
-// run and an entry no later than the row's, so the task of the return's own start is never one it
-// takes. A claim this daemon does not supervise holds no task to retire. A task on its way to the
-// agent keeps the row (supervise.ErrTaskSending, a wait), which runs again once the send has
-// settled.
-func (r *outbox) retireStoppedTask(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue, token claim.Token) error {
-	machine, found := r.supervisor.Machine(token)
-	if !found {
-		return nil
-	}
-	retired, err := machine.RetireStoppedTask(ctx, payload.Phase, payload.Generation, payload.Entry)
-	if err != nil {
-		return fmt.Errorf("retire the %s task of %s's %s: %w", payload.Phase, row.Issue, payload.Role, err)
-	}
-	r.log.Info("outbox retired the task of a stopped phase", "row", row.ID, "issue", issue.Key, "role", payload.Role,
-		"phase", payload.Phase, "entry", payload.Entry, "held", retired)
-	return nil
-}
-
 // retireLookTask runs a `retire_look` row (record.SuperviseRequest): the workflow ended a look of
 // the issue's production check — a report of it, its bound, a hold its start met, a failed claim,
 // a close of the check, a re-entry or a re-admission of its issue (workflow's retireLook) — and the
@@ -3288,7 +3199,7 @@ func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload r
 //
 // The row's end, a claim that failed or was retired or an hour that passed with no wake coming
 // (keptRoleMessageEnded), ends the row with the Info line "outbox cap prompt finished undelivered:
-// no live session holds the role" and the end's why, as a phase-ended message's end does, and posts
+// no live session holds the role" and the end's why, and posts
 // nothing on the issue: the cap's message there names each agent the prompt was for, which the
 // issue's architect reads with its pr-blocked notice.
 func (r *outbox) capPrompt(ctx context.Context, row record.OutboxRow, payload record.CapPrompt) error {
@@ -3426,8 +3337,8 @@ func (r *outbox) updateAskLeftRound(row record.OutboxRow, payload record.UpdateA
 //
 // Its one caller is mergeQueueRemoval, which reads it while a merge-queue removal row runs, with
 // that row's own issue (record.OutboxRow.Issue), for the merger's step, and delivers the row's
-// message to that claim's Envoy topic (deliverHeld, under notify.RoleTopicPrefix). phaseEnded,
-// hookPrompt and updateAsk publish to the claim their row names, else the role's own token, and
+// message to that claim's Envoy topic (deliverHeld, under notify.RoleTopicPrefix). hookPrompt
+// and updateAsk publish to the claim their row names, else the role's own token, and
 // roleDecline names the claim its workspace check names, else the role's own token, in the role
 // message of a decline (record.ClaimOrOwn): none of them reads the record for it.
 func (r *outbox) workerToken(ctx context.Context, issue string, role claim.Role) (claim.Token, error) {
@@ -4047,15 +3958,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			r.log.Info("outbox supervise row serves an earlier generation; finished without acting", "row", row.ID, "issue", issue.Key,
 				"generation", payload.Generation, "current", current, "op", payload.Op, "role", payload.Role)
 			return nil
-		}
-		// A task's retirement names the phase that was stopped, which the issue has left by
-		// design — it waits in awaiting_children, or has come back to that phase on an entry of
-		// its own — so it is decided here, after the generation check and before the phase and
-		// entry fences below, which would finish it unrun. Its own bounds are the run and the
-		// entry it names (retireStoppedTask). It carries no check look (record's validation
-		// refuses one on any operation but a start), so it always reaches this branch.
-		if payload.Op == "retire_task" {
-			return r.retireStoppedTask(ctx, row, payload, issue, token)
 		}
 		// A start names the phase it was queued for, the phase of the step a run of its claim
 		// works, and one whose step no longer stands is not its work: the claim runs no open run of

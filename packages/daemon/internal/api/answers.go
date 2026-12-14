@@ -675,7 +675,10 @@ var lineKinds = []EnumeratedValue{
 // reading record.HeldReasons, because a word added to the ladder later arrives at its own
 // contract.
 var heldReasons = []EnumeratedValue{
-	{Value: string(record.HeldAcceptedAncestor), Since: heldContract},
+	// The daemon writes `accepted_ancestor` no longer (dispatch://INFRA-3570 R29 deleted the hold).
+	// It stays in the domain because a value never leaves one: a reader that dropped it would refuse
+	// a body an older daemon of a mixed pod still serves with it.
+	{Value: "accepted_ancestor", Since: heldContract},
 	{Value: string(record.HeldAncestry), Since: heldContract},
 	{Value: string(record.HeldAtWork), Since: heldContract},
 	{Value: string(record.HeldChildrenBeforeRetro), Since: OwnerPlanContract},

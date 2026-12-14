@@ -209,7 +209,7 @@ func refusedBeforeTheRoles(row record.OutboxRow) error {
 		if !claim.IsBuiltin(named.Role) && (named.Op != "start" || named.Phase == "") {
 			return fmt.Errorf("derive claim for outbox row %d: claim token: %q is not a role", row.ID, named.Role)
 		}
-	case record.OutboxKindPhaseEnded, record.OutboxKindHookPrompt, record.OutboxKindUpdateAsk:
+	case record.OutboxKindHookPrompt, record.OutboxKindUpdateAsk:
 		if !claim.IsBuiltin(named.Role) {
 			return fmt.Errorf("a %s row goes to %q, which is none of a claim's six", row.Kind, named.Role)
 		}
@@ -375,8 +375,6 @@ func deploymentRolesWayBackRows(project string) []deploymentRolesQueued {
 			Generation: 1, Linger: 1}),
 		deletes("an issue's close of a role of the deployment", issue, record.SuperviseRequest{Op: "issue_close", Tree: issue, Role: checker,
 			Generation: 1, Reason: issue + " is done"}),
-		deletes("a retirement of the task of a role of the deployment's stopped step", issue, record.SuperviseRequest{Op: "retire_task",
-			Tree: issue, Role: checker, Generation: 1, Phase: phase.Step, Entry: 2}),
 		deletes("a wake's start of a role of the deployment", issue, record.SuperviseRequest{Op: "start", Tree: issue, Role: checker,
 			Generation: 1, Task: "The backstop of " + issue + " came due: read the issue and go on with your step.", WakeKind: "backstop",
 			WakeDetail: "the backstop of " + issue}),
@@ -386,12 +384,6 @@ func deploymentRolesWayBackRows(project string) []deploymentRolesQueued {
 			Op: "start", Tree: issue, Role: checker, Generation: 1, Phase: phase.Implementing}),
 		keeps("a start that brings the implementer back while its issue stands at step", issue, record.SuperviseRequest{Op: "start",
 			Tree: issue, Role: claim.RoleImplementer, Generation: 1, Phase: phase.Step}),
-		deletes("a phase-ended message to a role of the deployment", issue, record.PhaseEnded{Role: checker, From: phase.Step,
-			To: phase.AwaitingChildren, Reason: "the admission pass stopped checker's step, while these Dispatch children of " + issue +
-				" were open: " + project + "-312 (todo)"}),
-		keeps("a phase-ended message to the tester", issue, record.PhaseEnded{Role: claim.RoleTester, From: phase.Testing,
-			To: phase.AwaitingChildren, Reason: "the admission pass stopped the tester's testing phase, while these Dispatch children of " +
-				issue + " were open: " + project + "-312 (todo)"}),
 		deletes("a hook prompt to a role of the deployment", issue, record.HookPrompt{Hook: "back-to-checker", Role: checker, From: phase.Step,
 			To: phase.Step, Count: 1, Counts: map[string]int{"step-step": 1}, Prompt: "Read what the last check found before you run it again."}),
 		keeps("a hook prompt to the implementer", issue, record.HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer,

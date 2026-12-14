@@ -4750,6 +4750,9 @@ type Store interface {
 	IssuesWithAgentWaiters(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error)
 	// IssuesWithJoinWaiters is each issue whose current plan holds a running task waiting for its join.
 	IssuesWithJoinWaiters(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error)
+	// IssuesOfSeveralTasks is each of keys whose plan at its issue's generation holds two or more
+	// tasks, in one query for all of keys.
+	IssuesOfSeveralTasks(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error)
 	// AssignTaskBranch gives task its GitHub branch, once, and answers it: the issue's own branch
 	// for the first task of the generation to start, else the first give of the task's slug that
 	// the generation has given no task, even one a later version removed. The one task of a plan of

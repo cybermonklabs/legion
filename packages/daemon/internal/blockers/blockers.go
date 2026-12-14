@@ -346,9 +346,11 @@ func startedIssues(issues []record.Issue, slots []record.Slot, facts record.Line
 // SlotRule.KeepsSlotAt) has no row to give back for a wait, whatever its links say. In accepting,
 // retro and merging, a rule with BindsPastReview keeps a slot only with a live binding of the
 // effective review approval; even a bound issue there gives no row back for a wait on another
-// issue. In either case, admit's releaseSlotsForWaits frees no row and marks no release, and the
-// line places the issue in no entry of record.LineWaitingOnIssue. None of that rests on the order
-// the admission pass runs its releases in.
+// issue, save a parent in accepting whose sign-off its open children hold
+// (record.LineFacts.AcceptanceWaits): it has no work under way, and the child it waits for may need
+// that row to start. In either case, admit's releaseSlotsForWaits frees no row and marks no
+// release, and the line places the issue in no entry of record.LineWaitingOnIssue. None of that
+// rests on the order the admission pass runs its releases in.
 //
 // Three started issues wait on neither, though a rule names them. A root waiting on a person
 // (awaiting_person, answered or not) is waiting on that person and nothing else, and the slot it
@@ -366,7 +368,17 @@ func startedIssues(issues []record.Issue, slots []record.Slot, facts record.Line
 // carrying a run gives its row back like any other.
 func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) []string {
 	rule := facts.Rule.OrMain()
-	if !facts.KeepsSlot(issue) || (rule.BindsPastReview && record.PastReviewSlotPhase(record.StandsAt(issue))) {
+	if !facts.KeepsSlot(issue) {
+		return nil
+	}
+	if held, ok := facts.AcceptanceWaits[issue.Key]; ok {
+		waits := make([]string, 0, len(held.Open))
+		for _, child := range held.Open {
+			waits = append(waits, child.Key)
+		}
+		return waits
+	}
+	if rule.BindsPastReview && record.PastReviewSlotPhase(record.StandsAt(issue)) {
 		return nil
 	}
 	if issue.AwaitingPerson() {

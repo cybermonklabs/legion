@@ -29,14 +29,13 @@ func planHoldFacts(trees []string, parents ...Issue) LineFacts {
 }
 
 // heldFactsOf is the facts the ladder reads over issues, built as HeldList and Waiting build
-// them: the records by key, the live roots and the chain over the records the read leaves out.
+// them: the records by key and the live roots.
 func heldFactsOf(issues []Issue, facts LineFacts) HeldFacts {
 	byKey := make(map[string]Issue, len(issues))
 	for _, issue := range issues {
 		byKey[issue.Key] = issue
 	}
-	return HeldFacts{ByKey: byKey, Live: liveRoots(issues, facts, queuedRoots(issues, facts)),
-		Chain: chainOf(byKey, facts.Parents), Facts: facts}
+	return HeldFacts{ByKey: byKey, Live: liveRoots(issues, facts, queuedRoots(issues, facts)), Facts: facts}
 }
 
 // withRetroHolds is facts with the three holds on the acceptance of each parent among issues held
