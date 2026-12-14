@@ -164,3 +164,40 @@ func TestAFailedStartTryHasFinishedClosingWhenItReturns(t *testing.T) {
 		})
 	}
 }
+
+// A failed start whose close is still being handled when closeSettled's bound passes returns, and
+// the WARN that says what it stopped waiting for goes to the client's own logger (WithLogger), as
+// the close's other lines do, not where slog.Default points. The client's handling of the close is
+// held (WithClosedHook) until the test ends, so the bound, made short here (WithCloseSettleBound),
+// always passes first.
+func TestAFailedStartWhoseCloseOutlastsItsBoundWarnsOnItsClientsLogger(t *testing.T) {
+	t.Parallel()
+	errCheck := errors.New("the start check failed")
+	var records logtest.Recorder
+	name := "failed-start-" + t.Name()
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	client, err := Connect([]string{testnats.URL(t)}, WithEnvironment(testnats.SeedOnly("")), WithName(name),
+		WithLogger(slog.New(&records)), WithClosedHook(func() { <-release }), WithCloseSettleBound(time.Millisecond),
+		WithStartCheck(func(*Client) error { return errCheck }))
+	if client != nil {
+		client.Close()
+		t.Fatalf("the failed start returned a client, with %v", err)
+	}
+	if !errors.Is(err, errCheck) {
+		t.Fatalf("the start returned %v, want an error wrapping %v", err, errCheck)
+	}
+	const warned = "envoy nats a failed start's connection close was not handled in time; the start goes on"
+	logged := map[string]bool{}
+	for _, record := range records.Records() {
+		record.Attrs(func(attr slog.Attr) bool {
+			if attr.Key == "name" && attr.Value.String() == name {
+				logged[record.Message] = true
+			}
+			return true
+		})
+	}
+	if !logged[warned] {
+		t.Fatalf("the client's logger has no %q; it logged %v", warned, logged)
+	}
+}
