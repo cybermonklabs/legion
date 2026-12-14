@@ -496,10 +496,7 @@ func connectBrowser(t *testing.T, serverURL, artifactID, login string) *docstest
 // ygo applies the update to the room in its own transaction, under the room's lock - the path every
 // browser edit takes. It returns once the room's update observer has run for that update -
 // creditContentChange credited it and queueUpdateClass counted its durable append - whether or not
-// the append has reached storage. The signal is an observer this helper registers on the room after
-// the service's own: ygo fires a transaction's update observers in the order they were registered
-// (reearth/ygo crdt/doc.go, the onUpdate snapshot loop), so this one runs after the service's has
-// finished with the same update.
+// the append has reached storage (observeBrowserUpdate).
 func editAsBrowser(t *testing.T, service *Service, artifactID string, browser *docstest.Peer, markdown string) {
 	t.Helper()
 	recorded, unsubscribe := sendAsBrowser(t, service, artifactID, browser, markdown)
@@ -529,8 +526,24 @@ func sendAsBrowser(t *testing.T, service *Service, artifactID string, browser *d
 // makes the update, under the copy's own lock, and the copy's fragment (typeAsBrowser).
 func sendChangeAsBrowser(t *testing.T, service *Service, artifactID string, browser *docstest.Peer, change func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) error) (<-chan struct{}, func()) {
 	t.Helper()
-	// These take the copy's lock themselves, so they are read before the transaction that holds it.
+	// This takes the copy's lock itself, so it is read before the transaction that holds it.
 	fragment := browser.Doc.GetXmlFragment(fragmentName)
+	recorded, unsubscribe := observeBrowserUpdate(t, service, artifactID, browser)
+	var changeErr error
+	if _, err := browser.Send(func(txn *crdt.Transaction) {
+		changeErr = change(txn, fragment)
+	}); err != nil || changeErr != nil {
+		unsubscribe()
+		t.Fatalf("send the browser's edit: %v %v", err, changeErr)
+	}
+	return recorded, unsubscribe
+}
+
+// ygo runs update observers in registration order (reearth/ygo crdt/doc.go, the onUpdate
+// snapshot loop), so this observer runs after the service's. Read the browser's clock before
+// the edit's transaction: that transaction holds the copy's lock.
+func observeBrowserUpdate(t *testing.T, service *Service, artifactID string, browser *docstest.Peer) (<-chan struct{}, func()) {
+	t.Helper()
 	client := browser.Doc.ClientID()
 	sentFrom := browser.Doc.StateVector().Clock(client)
 	room := service.srv.GetDoc(artifactID)
@@ -544,13 +557,6 @@ func sendChangeAsBrowser(t *testing.T, service *Service, artifactID string, brow
 			once.Do(func() { close(recorded) })
 		}
 	})
-	var changeErr error
-	if _, err := browser.Send(func(txn *crdt.Transaction) {
-		changeErr = change(txn, fragment)
-	}); err != nil || changeErr != nil {
-		unsubscribe()
-		t.Fatalf("send the browser's edit: %v %v", err, changeErr)
-	}
 	return recorded, unsubscribe
 }
 
