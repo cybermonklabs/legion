@@ -83,7 +83,8 @@ Its named steps check:
 3. Genuine older loaded idle and working sessions at the measured restart, with a daemon-managed controller and separately with an operator-managed controller.
    An idle process/session/generation remains unchanged; the working process stays until its real held model request ends; the managed controller relaunches without waiting for that worker turn.
 
-4. Successful old-plugin activity, owed and turn-outcome calls before the idle session's next task.
+4. Successful old-plugin activity, owed and turn-outcome calls before the idle session's next task, every call the old plugin's message turn makes included.
+   In the registration case the old plugin first starts an owned job that outlives its message turn; when the job ends, the plugin's own between-turns activity report reaches the daemon while the daemon reads that claim idle on the same old process, and the daemon must serve it.
    A separate registration case resumes an idle session once more on the genuine old bundles after enabling the current plugin source.
    The observer keeps that plugin's 409 registration answer, including the new sentence, and the driver checks that the refused process ends and its replacement registers on the current contract.
 
@@ -112,8 +113,8 @@ Read each daemon's contract and the loaded plugin versions from the run, and kee
 The pre-change configuration's omitted rate remains its valid default of 8; the driver does not reject that configuration before observing the real wave.
 The explicit-rate-zero case must reach the pause API and record `409 PAUSE_UNAVAILABLE`.
 The registration case starts two idle stale sessions with a one-wake-a-minute rate and burst 1.
-The old refresh gate admits only one at the boot, leaving another on its old plugin long enough for its activity call to reach the daemon before any relaunch.
-The driver keeps that refused activity answer even if the boot-preservation step failed.
+The old refresh gate admits only one at the boot, leaving another on its old plugin long enough for its between-turns activity report and its message turn to reach the daemon before any relaunch.
+The driver keeps those answers even if the boot-preservation step failed, and the control must show that between-turns report refused while the daemon reads the old process idle.
 
 Accept the control only when it reaches the named runtime assertions and fails on the changed behavior: paced waits, pause refused at explicit rate zero, eager idle relaunch, refused stale activity, the old registration sentence, a missing combined first prompt, or missing restored-row logging.
 A compile error, missing input, skipped test or nonzero wrapper status alone is not a behavioral control.

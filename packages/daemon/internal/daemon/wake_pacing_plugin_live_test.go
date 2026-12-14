@@ -434,6 +434,7 @@ func wakePluginCutover(t *testing.T, v wakePluginVariant) {
 				ran := slices.ContainsFunc(wakePluginLines(r, mark, wakePluginRan), func(line loggedRecord) bool { return line.Attrs["claim"] == string(token) })
 				if pane := idles[token]; !ran && pane.running() && r.rt.current(token) == pane {
 					model := map[claim.Token]*wakePluginModel{idle: idleModel, idle2: idle2Model}[token]
+					wakePluginIdleActivity(r, observer, token, model, sessions[token], pane, oldContract, "stale-idle-activity")
 					wakePluginOldCalls(r, observer, token, model, sessions[token], pane, oldContract, "stale-idle-calls")
 					return
 				}
@@ -646,8 +647,9 @@ func wakePluginStartBackground(r *rig, token claim.Token, model *wakePluginModel
 }
 
 // wakePluginOldCalls has token's loaded old plugin take a message turn and reads the daemon's
-// answers to that turn's activity, owed and turn-outcome calls at the old contract. Every
-// answer is kept before the served test, so a refused call's answer is evidence.
+// answers to that turn's activity, owed and turn-outcome calls at the old contract. The calls
+// that follow the turn's end can come after the daemon reads the claim idle again, so the answers
+// are read once the calls stop, and every one of them must be served.
 func wakePluginOldCalls(r *rig, observer *wakePluginHTTP, token claim.Token, model *wakePluginModel, session string, pane *localPane, oldContract int, evidence string) {
 	r.t.Helper()
 	marker := "OLD-SURFACE-" + randomSuffix(r.t)
@@ -667,11 +669,23 @@ func wakePluginOldCalls(r *rig, observer *wakePluginHTTP, token claim.Token, mod
 	// The calls are kept and judged before the turn's own tool result is awaited, so a build that
 	// refuses them is shown refusing them even where the refused process never finishes its turn.
 	testwait.Holds(time.Minute, 50*time.Millisecond, answered)
+	seen, settled := len(observer.callsSince(since, session)), time.Now()
+	testwait.Holds(30*time.Second, 100*time.Millisecond, func() bool {
+		if n := len(observer.callsSince(since, session)); n != seen {
+			seen, settled = n, time.Now()
+		}
+		return time.Since(settled) >= 2*time.Second
+	})
 	calls := observer.callsSince(since, session)
 	wakePluginEvidence(r, evidence+".json", map[string]any{"claim": token, "session": session, "calls": calls})
 	for _, route := range routes {
 		if !observer.servedSince(since, session, route, oldContract) {
 			r.fails("old-activity-owed-and-turn-outcome-served", "%s's %s at contract %d was not served; its calls: %+v", token, route, oldContract, calls)
+		}
+	}
+	for _, c := range calls {
+		if c.Status < 200 || c.Status >= 300 {
+			r.fails("old-activity-owed-and-turn-outcome-served", "%s's %s at contract %d was answered %d %s; its calls: %+v", token, c.Route, c.Contract, c.Status, c.Body, calls)
 		}
 	}
 	result := call.awaitResult(r.t, time.Minute)
@@ -680,6 +694,65 @@ func wakePluginOldCalls(r *rig, observer *wakePluginHTTP, token claim.Token, mod
 		r.fails("still-real-old-plugin", "the message/call path replaced %s's old worker before its task", token)
 	}
 	wakePluginQuiet(r, token)
+}
+
+// wakePluginIdleActivity has token's loaded old plugin start an owned job that outlives the
+// message turn that starts it. The plugin reads its jobs every 5 s and reports its activity
+// between turns when that reading changes, so the job's end sends a report of the plugin's own
+// while the daemon reads the claim idle on its old process. The claim is read after the turn's
+// own report and again after the between-turns report's answer: the same process, session,
+// generation and turn start in both reads show that no turn or relaunch came between them.
+func wakePluginIdleActivity(r *rig, observer *wakePluginHTTP, token claim.Token, model *wakePluginModel, session string, pane *localPane, oldContract int, evidence string) {
+	r.t.Helper()
+	const job = "sleep 6"
+	marker := "OLD-IDLE-JOB-" + randomSuffix(r.t)
+	model.callBash(marker, job)
+	since := time.Now()
+	wakePluginPublish(r, token, marker, true)
+	samePane := func(c api.OperatorClaim) bool {
+		return c.State == "idle" && pane.running() && r.rt.current(token) == pane && c.Session == session && c.PluginContract == oldContract
+	}
+	activity := func(at time.Time, running bool) (wakePluginHTTPCall, bool) {
+		for _, c := range observer.callsSince(at, session) {
+			if c.Route == "/legion/v1/claims/activity" && c.Activity != nil && c.Activity.Running == running {
+				return c, true
+			}
+		}
+		return wakePluginHTTPCall{}, false
+	}
+	var before api.OperatorClaim
+	var beforeAt time.Time
+	idle := testwait.Holds(time.Minute, 50*time.Millisecond, func() bool {
+		_, turnEnd := activity(since, true)
+		beforeAt, before = time.Now(), r.claim(token)
+		return turnEnd && samePane(before)
+	})
+	var report wakePluginHTTPCall
+	reported := idle && testwait.Holds(30*time.Second, 50*time.Millisecond, func() bool {
+		var sent bool
+		report, sent = activity(beforeAt, false)
+		return sent
+	})
+	after := r.claim(token)
+	wakePluginEvidence(r, evidence+".json", map[string]any{"claim": token, "session": session, "job": job,
+		"trigger": "the old plugin's own between-turns activity report at its job's end",
+		"before":  before, "beforeAt": beforeAt, "report": report, "after": after, "calls": observer.callsSince(since, session)})
+	if !idle {
+		r.fails("old-process-idle-with-its-job-running", "%s did not read idle on its old process after reporting its running job: %+v", token, before)
+	}
+	if !reported {
+		r.fails("between-turns-activity-sent", "%s's old plugin sent no activity report after its job ended; its calls: %+v", token, observer.callsSince(since, session))
+	}
+	if !samePane(after) || after.Generation != before.Generation || !sameMoment(after.LastTurnStart, before.LastTurnStart) {
+		r.fails("activity-sent-while-idle", "a turn or a relaunch came between the reads around %s's report: before %+v, after %+v", token, before, after)
+	}
+	if report.Status < 200 || report.Status >= 300 {
+		r.fails("idle-old-activity-served", "%s's between-turns activity report at contract %d was answered %d %s", token, report.Contract, report.Status, report.Body)
+	}
+}
+
+func sameMoment(a, b *time.Time) bool {
+	return a == nil && b == nil || a != nil && b != nil && a.Equal(*b)
 }
 
 // wakePluginStaleRegistration suspends token's idle old-plugin process and resumes its
@@ -1196,6 +1269,14 @@ type wakePluginHTTPCall struct {
 	Status   int       `json:"status"`
 	// Body is the daemon's answer to a refused call; a served call's answer is not kept.
 	Body string `json:"body,omitempty"`
+	// Activity is what an activity report said, without the claim's secret beside it.
+	Activity *wakePluginActivityReport `json:"activity,omitempty"`
+}
+
+type wakePluginActivityReport struct {
+	At      time.Time `json:"at"`
+	Running bool      `json:"running"`
+	Kinds   []string  `json:"kinds"`
 }
 
 // This proxy observes the actual plugin calls without changing requests, responses
@@ -1233,17 +1314,29 @@ func (o *wakePluginHTTP) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		Session  string `json:"sessionId"`
 		Claim    string `json:"claimToken"`
 		Contract int    `json:"pluginContract"`
+		Activity *struct {
+			At             time.Time `json:"at"`
+			BackgroundWork struct {
+				Running bool     `json:"running"`
+				Kinds   []string `json:"kinds"`
+			} `json:"backgroundWork"`
+		} `json:"activity"`
 	}
 	_ = json.Unmarshal(body, &identity)
 	contract, _ := strconv.Atoi(req.Header.Get("Legion-Plugin-Contract"))
 	if identity.Contract != 0 {
 		contract = identity.Contract
 	}
+	var activity *wakePluginActivityReport
+	if identity.Activity != nil {
+		activity = &wakePluginActivityReport{At: identity.Activity.At, Running: identity.Activity.BackgroundWork.Running, Kinds: identity.Activity.BackgroundWork.Kinds}
+	}
 	req.Body = io.NopCloser(bytes.NewReader(body))
 	capture := &wakePluginStatus{ResponseWriter: w, status: http.StatusOK}
 	o.proxy.ServeHTTP(capture, req)
 	o.mu.Lock()
-	o.calls = append(o.calls, wakePluginHTTPCall{At: time.Now(), Route: req.URL.Path, Session: identity.Session, Claim: identity.Claim, Contract: contract, Status: capture.status, Body: capture.refused.String()})
+	o.calls = append(o.calls, wakePluginHTTPCall{At: time.Now(), Route: req.URL.Path, Session: identity.Session, Claim: identity.Claim,
+		Contract: contract, Status: capture.status, Body: capture.refused.String(), Activity: activity})
 	o.mu.Unlock()
 }
 
