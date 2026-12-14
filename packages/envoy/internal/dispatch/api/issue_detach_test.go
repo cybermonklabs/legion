@@ -138,11 +138,17 @@ func TestOnlyAPersonOrTheProjectsControllerDetachesWork(t *testing.T) {
 				architect,
 				{name: "the controller's session named on the shared token", send: rig.bearer("agent-token", map[string]any{"kind": "session", "id": detachController})},
 				{name: "a personal token holding issue-create", send: rig.bearer(personalTokenHolding(t, rig.database, model.ScopeIssueCreate), sessionActor())},
+				rig.credential(t, "a project's broker token"),
+				rig.credential(t, "a job's named broker token"),
+				rig.credential(t, "a job's public broker token"),
+				rig.credential(t, "a pod's Kubernetes token"),
+				rig.credential(t, legionDaemonToken),
 			}
 			allowed := []legionCredential{
 				controller,
 				rig.credential(t, legionBrowserSignIn),
 				rig.credential(t, "a personal token holding person"),
+				rig.credential(t, legionPersonScopedToken),
 			}
 			for _, write := range detachWrites() {
 				t.Run(write.name, func(t *testing.T) {
@@ -222,5 +228,185 @@ func TestOnlyAPersonOrTheProjectsControllerDetachesWork(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestDetachReportsCommittedStepsWhenControllerBindingChanges(t *testing.T) {
+	t.Parallel()
+	rig := newLegionStatusRigOn(t, testServerOptions{parentStatusRule: true})
+	daemon := rig.credential(t, legionDaemonToken)
+	requireTaken(t, "bind controller", daemon.send(t, http.MethodPut, controllerAPIPath(brokerTestProject),
+		map[string]any{"session": detachController, "revision": 1}), http.StatusOK)
+	parent := rig.issue(t, nil, "", "in_progress")
+	first := rig.issue(t, nil, parent, "todo")
+	second := rig.issue(t, nil, parent, "todo")
+	rig.served.statusChangeAfterStep = func(ctx context.Context, step int) {
+		if step == 0 {
+			requireTaken(t, "replace controller", daemon.send(t, http.MethodPut, controllerAPIPath(brokerTestProject),
+				map[string]any{"session": "ses-replacement-controller", "revision": 2}), http.StatusOK)
+		}
+	}
+	response := rig.provenSession(t, detachController).send(t, http.MethodPost, legionStatusChangePath(parent),
+		map[string]any{"status": "done", "unlink_children": true})
+	requireRefused(t, response, http.StatusForbidden, apicode.DetachNotPermitted.V1Name())
+	answer := decodeBody[struct {
+		Error   string              `json:"error"`
+		Changed []statusChangeEntry `json:"changed"`
+	}](t, response)
+	if strings.Contains(answer.Error, "Nothing was written") {
+		t.Errorf("the refusal claims no write after a child was unlinked: %s", answer.Error)
+	}
+	if len(answer.Changed) != 1 {
+		t.Fatalf("changed = %+v, want the one committed unlink", answer.Changed)
+	}
+	unlinked, kept := first, second
+	if answer.Changed[0].Key == second {
+		unlinked, kept = second, first
+	}
+	checker := ruleRig{database: rig.database}
+	checker.requireIssue(t, unlinked, "todo", "")
+	checker.requireIssue(t, kept, "todo", parent)
+	checker.requireIssue(t, parent, "in_progress", "")
+}
+
+func TestArchitectReparentTakesWorkInButCannotGiveItAway(t *testing.T) {
+	t.Parallel()
+	rig := newLegionStatusRigOn(t, testServerOptions{parentStatusRule: true})
+	mine := rig.issue(t, nil, "", "in_progress")
+	other := rig.issue(t, nil, "", "in_progress")
+	acquired := rig.issue(t, nil, other, "todo")
+	owned := rig.issue(t, nil, mine, "todo")
+	rig.publishRoles(t, mine, architectOf(detachArchitect))
+	architect := rig.provenSession(t, detachArchitect)
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			child := owned
+			if version == "v2" {
+				child = rig.issue(t, nil, mine, "todo")
+			}
+			before := detachWritten(t, rig.database, mine, other, child)
+			response := architect.send(t, http.MethodPatch, "/api/"+version+"/issues/"+child, map[string]any{"parent": other})
+			requireDetachRefused(t, response)
+			if after := detachWritten(t, rig.database, mine, other, child); after != before {
+				t.Errorf("giving work away changed %s to %s", before, after)
+			}
+		})
+	}
+	requireTaken(t, "take work into the architect's own scope",
+		architect.send(t, http.MethodPatch, "/api/v1/issues/"+acquired, map[string]any{"parent": mine}), http.StatusOK)
+	checker := ruleRig{database: rig.database}
+	checker.requireIssue(t, acquired, "todo", mine)
+}
+
+func TestCrossProjectDetachUsesTheChildControllersAuthorityOnEveryPath(t *testing.T) {
+	t.Parallel()
+	rig := newControllerAPIRig(t, testServerOptions{parentStatusRule: true})
+	childController := "ses-child-project-controller"
+	parentController := "ses-parent-project-controller"
+	rig.publishRevision(t, brokerTestProject, &parentController, 1)
+	rig.publishRevision(t, otherControllerProject, &childController, 1)
+	rig.saySession("parent-controller", brokerTestProject, parentController)
+	rig.saySession("child-controller", otherControllerProject, childController)
+	for _, write := range detachWrites() {
+		t.Run(write.name, func(t *testing.T) {
+			parent := rig.issue(t, brokerTestProject, "Cross-project parent", nil).Key
+			child := rig.issue(t, otherControllerProject, "Cross-project child", map[string]any{"parent": parent}).Key
+			requireTaken(t, "move parent to work", rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+parent,
+				map[string]any{"status": "in_progress"}), http.StatusOK)
+			requireTaken(t, "move child to work", rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+child,
+				map[string]any{"status": "todo"}), http.StatusOK)
+			method, path, body := write.request(parent, child)
+			before := detachWritten(t, rig.database, parent, child)
+			requireDetachRefused(t, rig.send(t, "parent-controller", method, path, body))
+			if after := detachWritten(t, rig.database, parent, child); after != before {
+				t.Errorf("parent controller's refusal changed %s to %s", before, after)
+			}
+			requireTaken(t, "child project's controller detaches", rig.send(t, "child-controller", method, path, body), http.StatusOK)
+			checker := ruleRig{database: rig.database}
+			checker.requireIssue(t, child, "todo", "")
+		})
+	}
+}
+
+func TestUnlinkRequiresAuthorityForEveryChild(t *testing.T) {
+	t.Parallel()
+	rig := newControllerAPIRig(t, testServerOptions{parentStatusRule: true})
+	const thirdProject = "THR"
+	requireTaken(t, "create "+thirdProject, rig.asPerson(t, http.MethodPost, "/api/v1/projects",
+		map[string]any{"key": thirdProject, "name": thirdProject}), http.StatusCreated)
+	controller := "ses-child-project-controller"
+	rig.publishRevision(t, brokerTestProject, &controller, 1)
+	rig.saySession("controller", brokerTestProject, controller)
+	unlink := func(t *testing.T, parent string) *httptest.ResponseRecorder {
+		return rig.send(t, "controller", http.MethodPost, legionStatusChangePath(parent),
+			map[string]any{"status": "in_progress", "unlink_children": true})
+	}
+	checker := ruleRig{database: rig.database}
+
+	t.Run("the caller controls only one child's project", func(t *testing.T) {
+		parent := rig.issue(t, otherControllerProject, "Parent of two projects' children", nil).Key
+		controlled := rig.issue(t, brokerTestProject, "Child the caller controls", map[string]any{"parent": parent}).Key
+		uncontrolled := rig.issue(t, thirdProject, "Child the caller does not control", map[string]any{"parent": parent}).Key
+		before := detachWritten(t, rig.database, parent, controlled, uncontrolled)
+		requireDetachRefused(t, unlink(t, parent))
+		if after := detachWritten(t, rig.database, parent, controlled, uncontrolled); after != before {
+			t.Errorf("unlink without authority over both children changed %s to %s", before, after)
+		}
+	})
+
+	t.Run("the caller controls every child's project", func(t *testing.T) {
+		parent := rig.issue(t, otherControllerProject, "Parent of the caller's children", nil).Key
+		first := rig.issue(t, brokerTestProject, "First child the caller controls", map[string]any{"parent": parent}).Key
+		second := rig.issue(t, brokerTestProject, "Second child the caller controls", map[string]any{"parent": parent}).Key
+		requireTaken(t, "unlink children of the caller's project", unlink(t, parent), http.StatusOK)
+		for _, child := range []string{first, second} {
+			if _, got := checker.issue(t, child); got != nil {
+				t.Errorf("%s stays under %s, want it unlinked", child, *got)
+			}
+		}
+	})
+}
+
+func TestUnlinkLeavesAnInaccessiblePrivateChildOutWithoutNamingIt(t *testing.T) {
+	t.Parallel()
+	rig := newControllerAPIRig(t, testServerOptions{parentStatusRule: true})
+	requireTaken(t, "create "+privateTestProject, rig.asPerson(t, http.MethodPost, "/api/v1/projects",
+		map[string]any{"key": privateTestProject, "name": privateTestProject}), http.StatusCreated)
+	controller := "ses-child-project-controller"
+	rig.publishRevision(t, brokerTestProject, &controller, 1)
+	rig.saySession("controller", brokerTestProject, controller)
+	parent := rig.issue(t, otherControllerProject, "Parent over a private child", nil).Key
+	visible := rig.issue(t, brokerTestProject, "Child the caller controls", map[string]any{"parent": parent}).Key
+	hidden := rig.issue(t, privateTestProject, "Private child", map[string]any{"parent": parent}).Key
+	(&privateProjectRig{brokerTokenRig: rig.brokerTokenRig}).makePrivate(t)
+	body := map[string]any{"status": "in_progress", "unlink_children": true}
+	dryRun := rig.send(t, "controller", http.MethodPost, legionStatusChangePath(parent), withMembers(body, map[string]any{"dry_run": true}))
+	requireTaken(t, "dry run of the unlink", dryRun, http.StatusOK)
+	response := rig.send(t, "controller", http.MethodPost, legionStatusChangePath(parent), body)
+	requireTaken(t, "unlink the visible child", response, http.StatusOK)
+	for name, answer := range map[string]*httptest.ResponseRecorder{"dry run": dryRun, "call": response} {
+		if strings.Contains(answer.Body.String(), hidden) {
+			t.Errorf("the %s named the private child %s: %s", name, hidden, answer.Body.String())
+		}
+	}
+	checker := ruleRig{database: rig.database}
+	if _, got := checker.issue(t, visible); got != nil {
+		t.Errorf("%s stays under %s, want it unlinked", visible, *got)
+	}
+	if _, got := checker.issue(t, hidden); got == nil || *got != parent {
+		t.Errorf("private child %s parent = %v, want %s", hidden, got, parent)
+	}
+}
+
+func TestAgentCannotRequestUnlinkWithoutChildren(t *testing.T) {
+	t.Parallel()
+	rig := newLegionStatusRigOn(t, testServerOptions{parentStatusRule: true})
+	parent := rig.issue(t, nil, "", "in_progress")
+	before := detachWritten(t, rig.database, parent)
+	response := rig.provenSession(t, detachArchitect).send(t, http.MethodPost, legionStatusChangePath(parent),
+		map[string]any{"status": "done", "unlink_children": true})
+	requireDetachRefused(t, response)
+	if after := detachWritten(t, rig.database, parent); after != before {
+		t.Errorf("refused unlink with no children changed %s to %s", before, after)
 	}
 }

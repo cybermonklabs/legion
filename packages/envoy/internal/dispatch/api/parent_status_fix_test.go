@@ -204,6 +204,38 @@ func (rig fixRig) fixThrough(t *testing.T, leases duty.Leases) {
 	}
 }
 
+func TestEnablingParentStatusRuleKeepsOpenChildrenUnderReopenedParents(t *testing.T) {
+	t.Parallel()
+	rig := newFixRig(t)
+	rig.fix(t)
+	after := rig.stored(t)
+	for _, pair := range []struct{ parent, child string }{
+		{"ACME-901", "ACME-902"},
+		{"ACME-22", "ACME-79"},
+		{"ZETA-1407", "ZETA-1637"},
+	} {
+		child := after[pair.child]
+		if child.Parent == nil || *child.Parent != pair.parent {
+			t.Errorf("%s parent = %v, want %s", pair.child, child.Parent, pair.parent)
+		}
+		if after[pair.parent].Status == "done" {
+			t.Errorf("%s remained done above open child %s", pair.parent, pair.child)
+		}
+	}
+	var links int
+	if err := rig.database.Pool.QueryRow(t.Context(),
+		`select count(*) from issue_external_links where issue_key = 'ACME-79' and url = $1`, fixPullRequest).Scan(&links); err != nil || links != 1 {
+		t.Errorf("completed-work link count = %d, error %v, want 1", links, err)
+	}
+	rig.fix(t)
+	again := rig.stored(t)
+	for _, key := range rig.keys {
+		if !stringPointersEqual(after[key].Parent, again[key].Parent) || after[key].Status != again[key].Status {
+			t.Errorf("second boot changed %s: %+v to %+v", key, after[key], again[key])
+		}
+	}
+}
+
 // leaseStatementsOfAFix runs the fix as fix does, through a lease pool of its own whose statements
 // it counts, and answers how many statements the fix sent through that pool. The fix takes its
 // lease on that pool (duty.Exclusive), so a start that takes the lease sends some, and a start
