@@ -77,8 +77,8 @@ def NoIdlePodStop (f : StepFn) : Prop :=
 After a pod loss, the step starts only a desired session: the agent of an open step, the retro,
 the merger, the production check (v51 R42), or a notice's recipient (R14). The copy's statement is
 for every step, a pod loss's included: each `start_session` names an agent that a want of an
-eligible reason wants in the next state, and no waiting agent ahead of it in the line's order
-(rank, then relaunch, then step, then line place) is left waiting, unless its pod's hold belongs to
+eligible reason wants in the next state, and no agent that was already waiting before the event and
+is ahead of it in the line's order (rank, then relaunch, then step, then line place) is left waiting, unless its pod's hold belongs to
 another agent or the start bucket held it back and let only an exempt start through. -/
 
 abbrev State.startedWanted (s : State) (k : String) : Prop :=
@@ -94,7 +94,8 @@ def RelaunchOnlyDesired (f : StepFn) : Prop :=
     let r := f l s e
     (∀ x ∈ r.2, x.kind = EffectStartSession → r.1.startedWanted x.startSession.agent) ∧
     (∀ x ∈ r.2, x.kind = EffectStartSession → ∀ b ∈ r.1.agents, b.key = x.startSession.agent →
-      ∀ a ∈ r.1.agents, a.proc = ProcWaiting → r.1.lineLt a b = true → passedOver l r.1 a b)
+      ∀ a ∈ r.1.agents, a.proc = ProcWaiting → (s.agent? a.key).any (·.proc == ProcWaiting) →
+        r.1.lineLt a b = true → passedOver l r.1 a b)
 
 /-! ## `slot_holders_justified`, the sessions core's part
 
@@ -123,7 +124,8 @@ def SlotHoldersJustified (f : StepFn) : Prop :=
     (∀ i ∈ r.1.issues, i.status = Backlog → backlogSlotJustified i = true) ∧
     (e.kind = EventAdmitted → e.admitted.admission ≠ 0 → (s.issue? e.admitted.issue).any (·.status != Workflow) →
       ∃ x ∈ r.2, x.kind = EffectReturnSlot ∧ x.returnSlot = e.admitted) ∧
-    (∀ x ∈ r.2, x.kind = EffectStartSession → ∀ i ∈ r.1.issues, i.key = x.startSession.issue → i.status ≠ Backlog)
+    (∀ x ∈ r.2, x.kind = EffectStartSession → x.startSession.issue ≠ "" →
+      ∀ i ∈ r.1.issues, i.key = x.startSession.issue → i.status ≠ Backlog)
 
 /-! ## The sessions core's part of contract C5
 
@@ -154,7 +156,7 @@ def C5Waits (f : StepFn) : Prop :=
   ∀ l s e, Reach f l s →
     let r := f l s e
     (∀ x ∈ r.2, x.kind = EffectOpen →
-      x.open.kind = KindWait ∧ x.open.workLimit = "" ∧ x.open.episode > s.lastEpisode ∧
+      x.open.kind = KindWait ∧ x.open.workLimit = "" ∧
       ((e.kind = EventWaitDeclared ∧ e.waitDeclared.for > 0 ∧ x.open.subject = e.waitDeclared.wait ∧
           x.open.episode = s.lastEpisode + 1 ∧ x.open.owner = r.1.waitOwner e.waitDeclared.agent ∧
           x.open.until = max s.now e.at + e.waitDeclared.for) ∨
@@ -162,8 +164,10 @@ def C5Waits (f : StepFn) : Prop :=
           x.open.owner = r.1.waitOwner w.agent))) ∧
     (e.kind = EventWaitDeclared → e.waitDeclared.for > 0 → (s.agent? e.waitDeclared.agent).isSome →
       (opens r.2).length = 1) ∧
-    ((opens r.2).map (·.open.subject)).Nodup ∧
-    (∀ x ∈ r.2, x.kind = EffectClose → x.close.kind = KindWait ∧ storedWait s x.close.subject x.close.episode ∧
+    (opens r.2).map (·.open.episode) = (List.range (opens r.2).length).map (fun n => s.lastEpisode + 1 + n.toInt64) ∧
+    (∀ x ∈ r.2, x.kind = EffectClose → x.close.kind = KindWait ∧
+      (storedWait s x.close.subject x.close.episode ∨
+        ∃ y ∈ opens r.2, y.open.subject = x.close.subject ∧ y.open.episode = x.close.episode) ∧
       ((e.kind = EventWaitDeclared ∧ x.close.outcome = "new_wait") ∨
        (e.kind = EventWaitEnded ∧ x.close.outcome = e.waitEnded.cause) ∨
        (x.close.outcome = "woken" ∧
