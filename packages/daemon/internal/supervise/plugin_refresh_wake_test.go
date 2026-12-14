@@ -367,18 +367,18 @@ func TestTheRetryOfARefusedRefreshWaitsUnderTheLanesOwnKind(t *testing.T) {
 }
 
 // wantRetryRunsUnderTheLanesKind is the tail both roads to a retry of this lane end in, from the
-// store answering again to the mark the retry that ran wrote. A wave of a daemon's own claims is
-// queued ahead of the retry, so it waits a turn of its own, which is the wake the kind is read
-// off: without the queue the limiter has caught up over the probe interval and the retry runs
-// where it is raised, which is no park at all. That turn starts the process the relaunch owed
-// and marks the claim for this daemon's contract, and the lines this claim's wakes wrote name
-// the lane for both of its turns, the one launch-kind wake being the first launch of the walk to
-// idle.
+// store answering again to the mark the retry that ran wrote. A wave of a daemon's own claims
+// longer than the four turns of the probe interval is queued ahead of the retry, so it waits a
+// turn of its own, which is the wake the kind is read off: without the queue the limiter has
+// caught up over the probe interval and the retry runs where it is raised, which is no park at
+// all. That turn starts the process the relaunch owed and marks the claim for this daemon's
+// contract, and the lines this claim's wakes wrote name the lane for both of its turns, the one
+// launch-kind wake being the first launch of the walk to idle.
 //
 // which names the retry, for the lines a failure of either road writes.
 func (h *harness) wantRetryRunsUnderTheLanesKind(which string) {
 	h.t.Helper()
-	queueAhead(h, 4)
+	queueAhead(h, 6)
 	h.advance(testProbe)
 
 	h.wantWaitingWake(WakePluginRefresh)

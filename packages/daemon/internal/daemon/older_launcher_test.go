@@ -678,9 +678,9 @@ func TestAnOlderLauncherStartThatDoesNotRegisterForgetsTheSessionAtTheNextTry(t 
 		{"the registration deadline passes", func(r *olderLauncherRig, _ uint64) { r.deadline() }},
 		{"the agent registers as another session, which is refused, and its process is gone", func(r *olderLauncherRig, _ uint64) {
 			// The older launcher's pod carries the earlier release's plugin, so the registration
-			// speaks an older contract: the mark names this generation, which is what keeps the
-			// roll edge's rule from it.
-			if err := r.registerAs(olderLauncherOther, olderLauncherOtherFile, api.DaemonAPIVersion()-1); !errors.Is(err, claim.SameAgentRefusal) {
+			// speaks a contract below the floor: the mark names this generation, which is what
+			// keeps the roll edge's rule from it.
+			if err := r.registerAs(olderLauncherOther, olderLauncherOtherFile, api.PluginFloor()-1); !errors.Is(err, claim.SameAgentRefusal) {
 				r.t.Fatalf("the registration as %s = %v; want the same-agent refusal, 409", olderLauncherOther, err)
 			}
 			r.gone()

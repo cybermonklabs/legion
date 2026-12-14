@@ -862,7 +862,7 @@ func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
 		}
 		h.start(h.store.load(h.token))
 		h.reach(StateIdle)
-		h.m.deps.PluginContract = refreshContract
+		h.m.deps.PluginContract, h.m.deps.PluginFloor = refreshContract, refreshContract
 		h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 		waiting := h.wantWaitingWake(WakePluginRefresh)
 		mu.Lock()

@@ -1002,7 +1002,7 @@ func TestPodUpdateRelaunchesAStalePluginAtItsNextTask(t *testing.T) {
 		t.Run("at contract "+strconv.Itoa(contract), func(t *testing.T) {
 			h := updateHarness(t, contract)
 			h.reach(StateReady)
-			h.m.deps.PluginContract = PodUpdateContract + 1
+			h.m.deps.PluginContract, h.m.deps.PluginFloor = PodUpdateContract+1, PodUpdateContract+1
 			h.m.deps.PluginRelaunchable = true
 
 			h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
@@ -1024,7 +1024,7 @@ func TestPodUpdateRelaunchesAStalePluginAtItsNextTask(t *testing.T) {
 func TestPodUpdateRelaunchesAStaleRegistrationAtOnce(t *testing.T) {
 	h := updateHarness(t, PodUpdateContract)
 	h.reach(StateReady)
-	h.m.deps.PluginContract = PodUpdateContract + 1
+	h.m.deps.PluginContract, h.m.deps.PluginFloor = PodUpdateContract+1, PodUpdateContract+1
 	h.m.deps.PluginRelaunchable = true
 
 	err := h.handle(RequestRegister{
@@ -1300,10 +1300,9 @@ func TestPodUpdateANewRoundReplacesTheEarlierRoundsUnreadAsk(t *testing.T) {
 	h.wantPrompts(sent)
 }
 
-// The project controller's own claim keeps the immediate relaunch whatever contract it records,
-// and it keeps it mid-turn. Every other worker's turn is waited out because what that turn
-// would lose is work it has not pushed; the controller's pod holds no issue workspace, so it
-// has nothing to push and nothing to wait for.
+// The project controller's own claim, found out of a turn on a contract below the floor, is
+// relaunched at once whatever contract it records: its pod holds no issue workspace, so it has
+// nothing to push and no task to wait for.
 func TestPodUpdateRelaunchesTheControllersStalePluginAtOnce(t *testing.T) {
 	h := newBareHarness(t)
 	h.deps.PluginContract = PodUpdateContract
@@ -1315,7 +1314,7 @@ func TestPodUpdateRelaunchesTheControllersStalePluginAtOnce(t *testing.T) {
 	}
 	h.start(c)
 	h.reach(StateReady)
-	h.m.deps.PluginContract = PodUpdateContract + 1
+	h.m.deps.PluginContract, h.m.deps.PluginFloor = PodUpdateContract+1, PodUpdateContract+1
 
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 
