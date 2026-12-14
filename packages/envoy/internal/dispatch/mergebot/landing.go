@@ -2,6 +2,7 @@ package mergebot
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -313,11 +314,7 @@ func (b *Bot) rollbackLanding(ctx context.Context, store QueueStore, reads Queue
 		dequeue, attempted := queueAction(actions, member, "dequeue")
 		if index < 0 {
 			if attempted && dequeue.ConfirmedAt.IsZero() {
-				state, at, err := reads.QueueRemovalHistory(ctx, s.Repo, member.Number, historySince(dequeue.IntendedAt))
-				if err != nil || state != "removed" {
-					return errors.New("cannot prove a pending dequeue completed")
-				}
-				if err := store.ConfirmQueueActionAt(ctx, dequeue.ID, queueReceipt(0), at); err != nil {
+				if err := settleGoneDequeue(ctx, store, reads, s, member, dequeue); err != nil {
 					return err
 				}
 			} else if exists && !enqueue.ConfirmedAt.IsZero() && !attempted {
@@ -400,6 +397,47 @@ const queueClockSkew = time.Minute
 
 func historySince(intended time.Time) time.Time {
 	return intended.Add(-queueClockSkew)
+}
+
+// settleGoneDequeue confirms the unconfirmed dequeue of a member the queue no longer holds from
+// GitHub's own state: the App's removal after the intent, a merge (GitHub can merge the entry
+// while the dequeue is refused or its answer is lost), or one removal GitHub itself made after
+// the intent, which is journalled as the bot journals any removal it did not ask for. A manual
+// removal by another actor, or more than one removal, proves nothing.
+func settleGoneDequeue(ctx context.Context, store QueueStore, reads QueueReads, s Staging, member Member, dequeue QueueAction) error {
+	state, at, err := reads.QueueRemovalHistory(ctx, s.Repo, member.Number, historySince(dequeue.IntendedAt))
+	if err != nil {
+		return err
+	}
+	if state == "removed" {
+		return store.ConfirmQueueActionAt(ctx, dequeue.ID, queueReceipt(0), at)
+	}
+	_, _, _, _, merged, err := reads.QueuePull(ctx, s.Repo, member.Number)
+	if err != nil {
+		return err
+	}
+	if merged {
+		return store.ConfirmQueueAction(ctx, dequeue.ID, `{"observed":"merged"}`)
+	}
+	event, found, err := reads.QueueRemovalObservation(ctx, s.Repo, member.Number, historySince(dequeue.IntendedAt))
+	if err != nil {
+		return err
+	}
+	if !found || strings.EqualFold(event.Reason, "manual") {
+		return errors.New("cannot prove a pending dequeue completed")
+	}
+	recorded, err := store.RecordQueueRemoval(ctx, s.Repo, member.Number, member.Head, event.Reason, event.At)
+	if err != nil {
+		return err
+	}
+	if !recorded {
+		return errors.New("observed removal has no confirmed enqueue")
+	}
+	receipt, err := json.Marshal(map[string]string{"observed": "removed", "reason": event.Reason})
+	if err != nil {
+		return err
+	}
+	return store.ConfirmQueueActionAt(ctx, dequeue.ID, string(receipt), event.At)
 }
 
 func observeQueueRemoval(ctx context.Context, store QueueStore, reads QueueReads, s Staging, member Member, enqueue QueueAction) (bool, error) {

@@ -442,6 +442,68 @@ func TestMergeBotLandingSettlesAPendingDequeueFromItsTimeline(t *testing.T) {
 	}
 }
 
+// A pending dequeue whose entry GitHub then merged, or removed itself, is settled from GitHub's
+// state, so the failed landing ends instead of holding every later landing of the repository. A
+// manual removal by another actor proves nothing, and the landing stays in flight.
+func TestMergeBotLandingSettlesADequeueGitHubOvertook(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason, receipt string
+		refused, merged       bool
+		ended                 bool
+	}{
+		{name: "merged after an unconfirmed dequeue", merged: true, receipt: `{"observed": "merged"}`, ended: true},
+		{name: "removed by GitHub after a refused dequeue", refused: true, reason: "FAILED_CHECKS", receipt: `{"reason": "FAILED_CHECKS", "observed": "removed"}`, ended: true},
+		{name: "removed by hand after a refused dequeue", refused: true, reason: "MANUAL"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, read, writes := newLandingRig(t)
+			writes.refuse = 2
+			if tc.refused {
+				writes.refuseDequeue = 1
+			} else {
+				writes.dropDequeue = 1
+			}
+			r.step(t)
+			if len(read.queue) != 1 || writes.dequeues[1] != 1 || r.first(t).Verdict != mergebot.StagingPassed {
+				t.Fatalf("unfinished dequeue setup: queue=%+v dequeues=%v staging=%+v", read.queue, writes.dequeues, r.first(t))
+			}
+			read.queue = nil
+			if tc.merged {
+				p := read.pull[1]
+				p.Merged, p.Closed = true, true
+				read.pull[1] = p
+			} else {
+				read.removals[1] = mergebot.RemovalEvent{Reason: tc.reason, At: recordEvent(t, read, 1, mergebot.QueueEvent{})}
+			}
+			r.step(t)
+			got := r.first(t)
+			ended := got.Verdict == mergebot.StagingNotReady && !got.EndedAt.IsZero()
+			if ended != tc.ended || writes.dequeues[1] != 1 {
+				t.Fatalf("ended=%t dequeues=%v (verdict %s), want ended=%t and no second dequeue; logs=%s", ended, writes.dequeues, got.Verdict, tc.ended, r.logs.String())
+			}
+			var receipt *string
+			if err := r.p.QueryRow(t.Context(), `select response::text from merge_bot_queue_actions where repo=$1 and number=1 and action='dequeue'`, stagingRepo).Scan(&receipt); err != nil {
+				t.Fatal(err)
+			}
+			if got := ""; receipt != nil {
+				got = *receipt
+				if got != tc.receipt {
+					t.Fatalf("dequeue receipt %s, want %q", got, tc.receipt)
+				}
+			} else if tc.receipt != "" {
+				t.Fatalf("dequeue unconfirmed, want receipt %s", tc.receipt)
+			}
+			var removed int
+			if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_queue_actions where repo=$1 and number=1 and action='removed' and reason=$2`, stagingRepo, tc.reason).Scan(&removed); err != nil {
+				t.Fatal(err)
+			}
+			if want := map[bool]int{true: 1, false: 0}[tc.ended && !tc.merged]; removed != want {
+				t.Fatalf("journal holds %d removed rows of reason %q, want %d", removed, tc.reason, want)
+			}
+		})
+	}
+}
+
 func TestMergeBotLandingReadsHistoryPastClockSkew(t *testing.T) {
 	r, read, writes := newLandingRig(t)
 	writes.loseAnswer = 1
