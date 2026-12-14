@@ -984,7 +984,7 @@ func pinnedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, docu
 	var partOf *int
 	if owedRemoval {
 		current, removedVersion = false, owed.version
-		holder, removed, recorded, err := refs.LatestHolder(ctx, q, document.ID, ref.Block, owed.version)
+		holder, removed, recorded, err := refs.LatestHolder(ctx, q, owed.texts, document.ID, ref.Block, owed.version)
 		if err != nil {
 			return model.GraphNode{}, err
 		}

@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // storeUnread is the Queryer of a read that reads nothing of the store: each statement fails t.
@@ -55,7 +57,7 @@ func heldVersions(t *testing.T, c *VersionTexts) []int {
 // read of the oldest held moves it to the newest, so the next version evicts the one after it
 // instead. A held version answers its block's text, and that it holds no other block, reading
 // nothing of the store and parsing nothing. Of a block whose id it holds more than once, it
-// answers the first text, and that it holds no one block of that id.
+// answers the first text.
 func TestAThirtyThirdVersionEvictsTheOneReadLeastRecently(t *testing.T) {
 	t.Parallel()
 	const document = "00000000-0000-4000-8000-000000000001"
@@ -95,14 +97,8 @@ func TestAThirtyThirdVersionEvictsTheOneReadLeastRecently(t *testing.T) {
 	if text, held, err := cache.BlockText(ctx, storeUnread{t}, document, 2, "c"); err != nil || held || text != "" {
 		t.Fatalf("block c of held version 2, which it does not hold, answers %q, held %t, error %v, want no text", text, held, err)
 	}
-	if text, held, err := cache.OnlyBlockText(ctx, storeUnread{t}, document, 2, "b"); err != nil || !held || text != "version 2" {
-		t.Fatalf("the one block b of held version 2 answers %q, held %t, error %v, want %q", text, held, err, "version 2")
-	}
 	if text, held, err := cache.BlockText(ctx, storeUnread{t}, document, 2, "r"); err != nil || !held || text != "first" {
 		t.Fatalf("block r of held version 2, which holds that id twice, answers %q, held %t, error %v, want the first, %q", text, held, err, "first")
-	}
-	if text, held, err := cache.OnlyBlockText(ctx, storeUnread{t}, document, 2, "r"); err != nil || held || text != "" {
-		t.Fatalf("the one block r of held version 2, which holds that id twice, answers %q, held %t, error %v, want none", text, held, err)
 	}
 	if parses := cache.Parses(); parses != 0 {
 		t.Fatalf("the cache parsed %d versions, want none: every version was put or held", parses)
@@ -139,5 +135,94 @@ func TestAVersionHoldingAPasteBesideItselfRepeatsTheBlocksID(t *testing.T) {
 				t.Fatalf("%s repeated = %t, want %t", id, repeated, test.repeated)
 			}
 		})
+	}
+}
+
+// storedVersions is the Queryer of a document whose versions' stored markdown it holds by number:
+// it answers each read of a version's markdown, and counts them.
+type storedVersions struct {
+	markdown map[int]string
+	reads    *int
+}
+
+func (s storedVersions) QueryRow(_ context.Context, _ string, args ...any) pgx.Row {
+	*s.reads++
+	return markdownRow(s.markdown[args[1].(int)])
+}
+
+func (s storedVersions) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	return nil, errors.New("the store answers no query here")
+}
+
+// markdownRow is the row of one version's markdown.
+type markdownRow string
+
+func (m markdownRow) Scan(dest ...any) error {
+	*dest[0].(*string) = string(m)
+	return nil
+}
+
+// Each version of an owed history is read once for every block of its document: the first read
+// of a block parses each earlier build's version once, the owed version's own included, whose
+// texts the read of its text holds already, and every later read, of any block, after a
+// write that records its own listing and after the reconciliation carries rows through one of
+// those versions, reads nothing of the store and parses nothing, even once the versions' texts
+// have left the cache. Each read still answers its own block: one a version changed, and one a
+// version holds twice beside itself, does not read unchanged.
+func TestEachVersionOfAnOwedHistoryIsReadOnceForEveryBlock(t *testing.T) {
+	t.Parallel()
+	const document = "00000000-0000-4000-8000-000000000002"
+	decision := func(id, words string) string { return ":::decision{#" + id + "}\n" + words + "\n:::\n\n" }
+	same, changed, pasted := decision("a", "Kept."), decision("b", "Changed later."), decision("c", "Pasted later.")
+	reads := 0
+	stored := storedVersions{reads: &reads, markdown: map[int]string{
+		2: same + changed + pasted,
+		3: same + changed + pasted + pasted,
+		4: same + decision("b", "Changed.") + pasted,
+		5: same + changed + pasted,
+	}}
+	sumOf := func(markdown, id string) string { return BlockTextSum(versionTextsOf(markdown).texts[id]) }
+	var cache VersionTexts
+	ctx := context.Background()
+	read := func(q store.Queryer, id, markdown string, owed int, listed []historyVersion, want bool) {
+		t.Helper()
+		unchanged, err := unchangedSince(ctx, q, &cache, document, id, sumOf(markdown, id), 1, owed, listed)
+		if err != nil || unchanged != want {
+			t.Fatalf("block %s through version %d reads unchanged %t, error %v, want %t", id, owed, unchanged, err, want)
+		}
+	}
+	if text, held, err := cache.BlockText(ctx, stored, document, 5, "a"); err != nil || !held || text != versionTextsOf(same).texts["a"] {
+		t.Fatalf("block a of the owed version 5 answers %q, held %t, error %v", text, held, err)
+	}
+	read(stored, "a", same, 5, nil, true)
+	if reads != 4 || cache.Parses() != 4 {
+		t.Fatalf("the owed version's text and the first read read %d versions and parsed %d, want each of the 4 once", reads, cache.Parses())
+	}
+	read(stored, "b", changed, 5, nil, false)
+	read(stored, "c", pasted, 5, nil, false)
+	if reads != 4 || cache.Parses() != 4 {
+		t.Fatalf("the reads of b and c read %d versions and parsed %d in all, want the first read's 4", reads, cache.Parses())
+	}
+
+	cache.mu.Lock()
+	clear(cache.entries)
+	cache.order.Init()
+	cache.mu.Unlock()
+	written := []listingRow{{version: 6, xmin: "x6", blocks: []byte(`[{"id": "a", "sum": "` + sumOf(same, "a") + `"}, {"id": "b", "sum": "` + sumOf(changed, "b") + `"}]`)}}
+	listed, err := cache.listedFacts(document, 1, written, cache.heldListings(document))
+	if err != nil {
+		t.Fatal(err)
+	}
+	read(storeUnread{t}, "a", same, 6, listed, true)
+	read(storeUnread{t}, "b", changed, 6, listed, false)
+
+	carried := []listingRow{{version: 2, carried: true, xmin: "x2", blocks: []byte(`[{"id": "a"}]`)}, {version: 6, xmin: "x6"}}
+	listed, err = cache.listedFacts(document, 1, carried, cache.heldListings(document))
+	if err != nil {
+		t.Fatal(err)
+	}
+	read(storeUnread{t}, "a", same, 6, listed, true)
+	if cache.Parses() != 4 {
+		t.Fatalf("the reads after version 6's write and the carry through version 2 parsed %d versions in all, want the first read's 4", cache.Parses())
 	}
 }

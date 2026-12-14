@@ -46,6 +46,7 @@ go_library(
         "target_prefixes.go",
         "target_texts.go",
         "typed_facts.go",
+        "version_facts.go",
         "version_texts.go",
         "visibility.go",
     ],

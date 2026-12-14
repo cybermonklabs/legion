@@ -29,7 +29,9 @@ body: |-
   same bytes, as each write's listing, a carried listing or an earlier build's stored text shows
   it, so a block that one owed version changed and a later one restored, or that a version holds
   twice beside itself, answers no earlier version than the reconciliation records. Each write's
-  listing records its blocks' text sums for that read. A pinned reference to such a block, and
+  listing records its blocks' text sums for that read. A process reads each listing and each
+  earlier build's version once for all of a document's blocks, not again for each block read or
+  after each later write. A pinned reference to such a block, and
   the lens read of one, read it as the owed version holds it: changed to its text there, current
   again where that version holds it again, or removed and gone where the reconciliation will record
   its deletion, part of the latest version it indexes that holds the block.

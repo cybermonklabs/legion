@@ -692,12 +692,14 @@ func KeepUnchangedVersion(ctx context.Context, q store.Queryer, texts *VersionTe
 	var changedAt time.Time
 	var authors []byte
 	var indexed *int
-	var listed []byte
 	owedSum := BlockTextSum(node.Text)
+	held := texts.heldListings(node.Parent.ID)
+	heldVersions, heldXmins := heldSources(held)
 	// One statement, so the row, the version the index holds and the listings the reconciliation
-	// has not deleted yet are one snapshot. The listings are read only where the row's sum is the
-	// owed text's, the one case that compares them.
-	err := q.QueryRow(ctx, `
+	// has not deleted yet are one snapshot: one row for each listing, or one with no listing. The
+	// listings are read only where the row's sum is the owed text's, the one case that compares
+	// them, and a listing texts holds already comes with no blocks.
+	rows, err := q.Query(ctx, `
 		with row as (
 			select b.artifact_id, b.text_sha256, b.changed_version, b.changed_at, v.authors,
 			       (select max(i.version) from document_indexed_versions i where i.artifact_id = b.artifact_id) as indexed
@@ -706,25 +708,28 @@ func KeepUnchangedVersion(ctx context.Context, q store.Queryer, texts *VersionTe
 			where b.artifact_id = $1::uuid and b.block_id = $2
 		)
 		select row.text_sha256, row.changed_version, row.changed_at, row.authors, row.indexed,
-		       coalesce((
-		           select jsonb_agg(jsonb_build_array(l.version, l.carried,
-		                      jsonb_path_query_first(l.blocks, '$[*] ? (@.id == $id)', jsonb_build_object('id', $2::text))))
-		           from document_version_listings l
-		           where row.text_sha256 = $4 and l.artifact_id = row.artifact_id and l.version > row.indexed and l.version <= $3
-		       ), '[]'::jsonb)
-		from row`, node.Parent.ID, node.BlockID, node.ChangedVersion, owedSum).Scan(&sum, &changed, &changedAt, &authors, &indexed, &listed)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
+		       l.version, l.carried, l.xmin::text, `+listingBlocksUnlessHeld(5, 6)+`
+		from row
+		left join document_version_listings l
+		  on row.text_sha256 = $4 and l.artifact_id = row.artifact_id and l.version > row.indexed and l.version <= $3
+		order by l.version`, node.Parent.ID, node.BlockID, node.ChangedVersion, owedSum, heldVersions, heldXmins)
 	if err != nil {
 		return fmt.Errorf("read the indexed row of block %s: %w", node.ID, err)
 	}
-	if sum != owedSum {
+	listings, found, err := scanListingRows(rows, &sum, &changed, &changedAt, &authors, &indexed)
+	if err != nil {
+		return fmt.Errorf("read the indexed row of block %s: %w", node.ID, err)
+	}
+	if !found || sum != owedSum {
 		return nil
 	}
 	// An index with no record of the version it holds (IndexedThrough) is compared with the
 	// latest version directly, so there is no history to read.
 	if indexed != nil {
+		listed, err := texts.listedFacts(node.Parent.ID, *indexed, listings, held)
+		if err != nil {
+			return err
+		}
 		unchanged, err := unchangedSince(ctx, q, texts, node.Parent.ID, node.BlockID, sum, *indexed, node.ChangedVersion, listed)
 		if err != nil || !unchanged {
 			return err
@@ -738,48 +743,53 @@ func KeepUnchangedVersion(ctx context.Context, q store.Queryer, texts *VersionTe
 	return nil
 }
 
+// listingBlocksUnlessHeld is the SQL of the blocks of listing l, or null where the read holds that
+// listing already: its version and row xmin are among those the statement takes as the parameters
+// numbered versions and xmins (heldSources). The xmin names the row as written, so a listing
+// written again since sends its blocks.
+func listingBlocksUnlessHeld(versions, xmins int) string {
+	return fmt.Sprintf(`case when exists (
+			select 1 from unnest($%d::int[], $%d::text[]) cached(version, xmin) where cached.version = l.version and cached.xmin = l.xmin::text
+		) then null else l.blocks end`, versions, xmins)
+}
+
 // unchangedSince reports whether every version of document artifactID after indexed, the version
-// the block index holds, up to owed holds block blockID in bytes whose sum is sum. listed is what
-// KeepUnchangedVersion read of those versions' listings: for each, its version, whether the
-// reconciliation carried rows through it (carried), and the first listed block of that id, the
-// one the reconciliation indexes where a version repeats an id (uniqueBlocks). A version its
-// write listed holds the block where that block has that sum (listedBlock.Sum). A version the
-// reconciliation carried rows through holds it unchanged where it carried the block's row, which
-// it does only where the block reads the same in its place there (CarryRows). Any other version,
-// an earlier build's, is read from its stored markdown (texts), as the owed version's own text
-// is; one with no markdown, one that does not read back, and one that holds no block of that id
-// or holds it more than once, as a paste of the block beside itself leaves it, does not hold it,
-// since the reconciliation carries no row whose group of identical siblings changed its count
-// there. The listings are checked first, so a change they show parses nothing.
-func unchangedSince(ctx context.Context, q store.Queryer, texts *VersionTexts, artifactID, blockID, sum string, indexed, owed int, listed []byte) (bool, error) {
-	var rows [][3]json.RawMessage
-	if err := json.Unmarshal(listed, &rows); err != nil {
-		return false, fmt.Errorf("decode the listings of %s after version %d: %w", artifactID, indexed, err)
+// the block index holds, up to owed holds block blockID in bytes whose sum is sum. listed is the
+// facts of those versions' listings (VersionTexts.listedFacts). A version its write listed holds
+// the block where its listing gives that block that sum. A version the reconciliation carried rows
+// through holds it unchanged where it carried the block's row, which it does only where the block
+// reads the same in its place there (CarryRows). Any other version, an earlier build's, is read
+// from its stored markdown (VersionTexts.storedFacts), as the owed version's own text is; one with
+// no markdown, one that does not read back, and one that holds no block of that id or holds it
+// more than once, as a paste of the block beside itself leaves it, does not hold it, since the
+// reconciliation carries no row whose group of identical siblings changed its count there. The
+// listings are checked first, so a change they show parses nothing. texts holds each version's
+// facts, so the reads of every block of a document, however many writes follow, read each listing
+// and parse each earlier build's version once.
+func unchangedSince(ctx context.Context, q store.Queryer, texts *VersionTexts, artifactID, blockID, sum string, indexed, owed int, listed []historyVersion) (bool, error) {
+	var want [sha256.Size]byte
+	if len(sum) != hex.EncodedLen(sha256.Size) {
+		return false, nil
 	}
-	known := make(map[int]bool, len(rows))
-	for _, row := range rows {
-		var version int
-		var carried bool
-		var block *struct {
-			Sum string `json:"sum"`
-		}
-		if err := errors.Join(json.Unmarshal(row[0], &version), json.Unmarshal(row[1], &carried), json.Unmarshal(row[2], &block)); err != nil {
-			return false, fmt.Errorf("decode the listing of %s version %d: %w", artifactID, version, err)
-		}
-		if block == nil || !carried && block.Sum != sum {
+	if _, err := hex.Decode(want[:], []byte(sum)); err != nil {
+		return false, nil
+	}
+	known := make(map[int]bool, len(listed))
+	for _, version := range listed {
+		if !version.facts.holdsUnchanged(blockID, want) {
 			return false, nil
 		}
-		known[version] = true
+		known[version.version] = true
 	}
 	for version := indexed + 1; version <= owed; version++ {
 		if known[version] {
 			continue
 		}
-		text, held, err := texts.OnlyBlockText(ctx, q, artifactID, version, blockID)
+		facts, err := texts.storedFacts(ctx, q, artifactID, version)
 		if err != nil {
 			return false, err
 		}
-		if !held || BlockTextSum(text) != sum {
+		if !facts.holdsUnchanged(blockID, want) {
 			return false, nil
 		}
 	}
@@ -793,44 +803,45 @@ func unchangedSince(ctx context.Context, q store.Queryer, texts *VersionTexts, a
 // reconciliation indexes the version the index holds and each version whose write recorded its
 // listing (document_version_listings), and carries the index's rows through a version with no
 // listing without indexing it (CarryRows), so it records no deletion there and a removed block is
-// part of no such version: LatestHolder reads the listings alone and parses nothing. Where no
-// listed version follows the holder below owed, removed is owed. Where the index records no
-// version it holds (IndexedThrough), the reconciliation compares the owed version with the rows
-// directly, and recorded is false.
-func LatestHolder(ctx context.Context, q store.Queryer, artifactID, blockID string, owed int) (holder, removed int, recorded bool, err error) {
+// part of no such version: LatestHolder reads the listings alone and parses nothing, each listing
+// once in a process (texts). Where no listed version follows the holder below owed, removed is
+// owed. Where the index records no version it holds (IndexedThrough), the reconciliation compares
+// the owed version with the rows directly, and recorded is false.
+func LatestHolder(ctx context.Context, q store.Queryer, texts *VersionTexts, artifactID, blockID string, owed int) (holder, removed int, recorded bool, err error) {
 	var indexed *int
-	var listed []byte
-	if err := q.QueryRow(ctx, `
+	held := texts.heldListings(artifactID)
+	heldVersions, heldXmins := heldSources(held)
+	rows, err := q.Query(ctx, `
 		with held as (
 			select max(i.version) as version from document_indexed_versions i where i.artifact_id = $1::uuid
 		)
-		select held.version, coalesce((
-			select jsonb_agg(jsonb_build_array(l.version, jsonb_path_exists(l.blocks, '$[*] ? (@.id == $id)', jsonb_build_object('id', $2::text))) order by l.version)
-			from document_version_listings l
-			where l.artifact_id = $1::uuid and not l.carried and l.version > held.version and l.version < $3
-		), '[]'::jsonb)
-		from held`, artifactID, blockID, owed).Scan(&indexed, &listed); err != nil {
+		select held.version, l.version, l.carried, l.xmin::text, `+listingBlocksUnlessHeld(3, 4)+`
+		from held
+		left join document_version_listings l
+		  on l.artifact_id = $1::uuid and not l.carried and l.version > held.version and l.version < $2
+		order by l.version`, artifactID, owed, heldVersions, heldXmins)
+	if err != nil {
+		return 0, 0, false, fmt.Errorf("read the listed versions of %s that may hold block %s: %w", artifactID, blockID, err)
+	}
+	listings, _, err := scanListingRows(rows, &indexed)
+	if err != nil {
 		return 0, 0, false, fmt.Errorf("read the listed versions of %s that may hold block %s: %w", artifactID, blockID, err)
 	}
 	if indexed == nil {
 		return 0, 0, false, nil
 	}
-	var rows [][2]json.RawMessage
-	if err := json.Unmarshal(listed, &rows); err != nil {
-		return 0, 0, false, fmt.Errorf("decode the listings of %s after version %d: %w", artifactID, *indexed, err)
+	listed, err := texts.listedFacts(artifactID, *indexed, listings, held)
+	if err != nil {
+		return 0, 0, false, err
 	}
 	holder, removed = *indexed, owed
-	for _, row := range rows {
-		var version int
-		var holds bool
-		if err := errors.Join(json.Unmarshal(row[0], &version), json.Unmarshal(row[1], &holds)); err != nil {
-			return 0, 0, false, fmt.Errorf("decode a listing of %s: %w", artifactID, err)
-		}
+	for _, version := range listed {
+		_, holds := version.facts.find(blockID)
 		switch {
 		case holds:
-			holder, removed = version, owed
+			holder, removed = version.version, owed
 		case removed == owed:
-			removed = version
+			removed = version.version
 		}
 	}
 	return holder, removed, true, nil

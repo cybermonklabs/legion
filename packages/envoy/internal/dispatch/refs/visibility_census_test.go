@@ -272,8 +272,6 @@ var readsWithoutAViewer = map[string]string{
 		"source to fill; it answers a yes or no and no node",
 	"VersionTexts.BlockText": nodeDetail + " - the text, at the owed version, of a block of a document whose block index is owed, " +
 		"which its caller read through OwedBlockNode, cut from that version's stored markdown",
-	"VersionTexts.OnlyBlockText": nodeDetail + " - the text, at a version between the indexed and the owed one, of a block of a " +
-		"document whose block index is owed, which KeepUnchangedVersion's caller read through OwedBlockNode",
 }
 
 // SeedStoreThroughItsWriters writes the people and agents a running deployment's store holds, as
