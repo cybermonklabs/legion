@@ -5,7 +5,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -20,13 +19,9 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type famMiscSeeds struct {
@@ -1003,173 +998,10 @@ func famMiscSendSettled(t *testing.T, settler *famKeyedSettler, b famMiscBuild, 
 	t.Helper()
 	auth := famKeyedBuiltAuthorization(b.stack, req)
 	settler.settle(t, label, b.stack, auth, req.ExtraTables, b.beside...)
-	if famMiscAwaitSessionReaps(t, label, b.stack) {
-		settler.settle(t, label, b.stack, auth, req.ExtraTables, b.beside...)
-	}
 	before := captureEffectSnapshot(t, context.Background(), b.stack.Pool, b.stack.Probes, req.ExtraTables)
 	ans, _, logLines := b.stack.sendBuilt(t, req)
 	after := captureEffectSnapshot(t, context.Background(), b.stack.Pool, b.stack.Probes, req.ExtraTables)
 	return ans, logLines, before, after
-}
-
-// famMiscReapLead bounds what follows a wait for the session reaper before a case's second
-// snapshot: the settle that runs again after the wait (quiesce, a listener_ready heartbeat it waits
-// out, the decisions step's backfill) and the case's own request.
-const famMiscReapLead = 2 * time.Minute
-
-type famMiscReapTiming struct{ horizon, interval time.Duration }
-
-// famMiscReapTimings are the session windows each stack's listener logged at its start, by stack.
-var famMiscReapTimings sync.Map
-
-// famMiscAwaitSessionReaps waits until the session reaper of stack's listener owes no reap within
-// famMiscReapLead. A session registered once and never refreshed, as each session a case or the
-// stack's start registers is, reaches the listener's gone horizon that long after it registered,
-// and the reaper's next pass deletes its record and then its consumer, recording the consumer's
-// resume floor on notifications.envoy.resume.<session id> before that delete: a publish on the
-// stack's notification stream that no request made (session.ReapSessions, cmd/listener's
-// sessionDelivery.deleteConsumer, bus.SessionConsumers.Delete). Each session whose record is within
-// the lead of the horizon is waited for until it registered again, or until its record and its
-// consumer are both gone, which leaves the floor recorded. It answers whether it waited, so the
-// caller settles the stack's other writers again.
-func famMiscAwaitSessionReaps(t *testing.T, label string, stack *identifierRoleStack) bool {
-	t.Helper()
-	if stack.Listener == nil || stack.Probes == nil || stack.Probes.NATSJetStream == nil {
-		return false
-	}
-	timing := famMiscListenerReapTiming(t, stack)
-	owed := famMiscReapsOwed(t, stack, timing.horizon)
-	if len(owed) == 0 {
-		return false
-	}
-	began := time.Now()
-	testwait.Until(t, label+": the session reaper of "+stack.Role+"'s listener to make the reaps it owes", func() (string, bool) {
-		for id := range owed {
-			if !famMiscReapOwed(t, stack, timing.horizon, id) {
-				delete(owed, id)
-			}
-		}
-		if len(owed) == 0 {
-			if owed = famMiscReapsOwed(t, stack, timing.horizon); len(owed) == 0 {
-				return "no reap owed", true
-			}
-		}
-		if waited := time.Since(began); waited > famMiscReapLead+2*timing.interval+30*time.Second {
-			t.Fatalf("%s: %s's listener still owes %d session reap(s) after %s, two reaper passes past the lead",
-				label, stack.Role, len(owed), waited.Round(time.Second))
-		}
-		return fmt.Sprintf("%d reap(s) owed", len(owed)), false
-	})
-	return true
-}
-
-// famMiscListenerReapTiming is the gone horizon and the reaper's interval stack's listener runs
-// with, as it logs them at its start.
-func famMiscListenerReapTiming(t *testing.T, stack *identifierRoleStack) famMiscReapTiming {
-	t.Helper()
-	if cached, ok := famMiscReapTimings.Load(stack); ok {
-		return cached.(famMiscReapTiming)
-	}
-	for line := range strings.SplitSeq(stack.Listener.Output.String(), "\n") {
-		if !strings.Contains(line, "gone_horizon") {
-			continue
-		}
-		fields := parseSlogTextLine(line)
-		if trimmed := strings.TrimSpace(line); strings.HasPrefix(trimmed, "{") {
-			var record map[string]any
-			if json.Unmarshal([]byte(trimmed), &record) != nil {
-				continue
-			}
-			fields = map[string]string{}
-			for key, value := range record {
-				if s, ok := value.(string); ok {
-					fields[key] = s
-				}
-			}
-		}
-		horizon, horizonErr := time.ParseDuration(fields["gone_horizon"])
-		interval, intervalErr := time.ParseDuration(fields["reap_interval"])
-		if horizonErr != nil || intervalErr != nil {
-			continue
-		}
-		timing := famMiscReapTiming{horizon: horizon, interval: interval}
-		famMiscReapTimings.Store(stack, timing)
-		return timing
-	}
-	t.Fatalf("%s's listener logged no session windows (gone_horizon, reap_interval) at its start", stack.Role)
-	return famMiscReapTiming{}
-}
-
-// famMiscReapsOwed is each session of stack's listener the reaper owes a reap (famMiscReapOwed).
-func famMiscReapsOwed(t *testing.T, stack *identifierRoleStack, horizon time.Duration) map[string]bool {
-	t.Helper()
-	kv := famMiscSessionBucket(t, stack)
-	if kv == nil {
-		return nil
-	}
-	keys, err := kv.Keys()
-	if errors.Is(err, natsgo.ErrNoKeysFound) {
-		return nil
-	}
-	if err != nil {
-		t.Fatalf("list %s's session records: %v", stack.Role, err)
-	}
-	owed := map[string]bool{}
-	for _, id := range keys {
-		if famMiscReapOwed(t, stack, horizon, id) {
-			owed[id] = true
-		}
-	}
-	return owed
-}
-
-// famMiscReapOwed reports whether the reaper owes a reap of session id: its record is within
-// famMiscReapLead of the gone horizon or past it, or the record is gone while the session's
-// consumer stands, which the reaper deletes only once it has recorded the consumer's floor.
-func famMiscReapOwed(t *testing.T, stack *identifierRoleStack, horizon time.Duration, id string) bool {
-	t.Helper()
-	kv := famMiscSessionBucket(t, stack)
-	if kv == nil {
-		return false
-	}
-	entry, err := kv.Get(id)
-	switch {
-	case errors.Is(err, natsgo.ErrKeyNotFound):
-		name, ok := bus.SessionConsumerName(id)
-		if !ok {
-			return false
-		}
-		_, err := stack.Probes.NATSJetStream.ConsumerInfo(bus.Stream, name)
-		if errors.Is(err, natsgo.ErrConsumerNotFound) {
-			return false
-		}
-		if err != nil {
-			t.Fatalf("read %s's session consumer: %v", stack.Role, err)
-		}
-		return true
-	case err != nil:
-		t.Fatalf("read %s's session record: %v", stack.Role, err)
-	}
-	var record struct {
-		UpdatedAt int64 `json:"updated_at"`
-	}
-	if err := json.Unmarshal(entry.Value(), &record); err != nil {
-		t.Fatalf("decode %s's session record: %v", stack.Role, err)
-	}
-	return record.UpdatedAt <= 0 || time.Since(time.UnixMilli(record.UpdatedAt)) >= horizon-famMiscReapLead
-}
-
-// famMiscSessionBucket is the session bucket of stack's listener, nil while it holds none.
-func famMiscSessionBucket(t *testing.T, stack *identifierRoleStack) natsgo.KeyValue {
-	t.Helper()
-	kv, err := stack.Probes.NATSJetStream.KeyValue(bus.SessionBucket)
-	if errors.Is(err, natsgo.ErrBucketNotFound) {
-		return nil
-	}
-	if err != nil {
-		t.Fatalf("open %s's session bucket: %v", stack.Role, err)
-	}
-	return kv
 }
 
 // famMiscCheck is one assertion on an answer, as data, so that the same assertion can be required
