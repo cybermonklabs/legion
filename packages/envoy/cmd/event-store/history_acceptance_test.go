@@ -31,12 +31,18 @@ import (
 
 // historyTablesCopied are the source tables, each with the SQL of its key, its write time and
 // whether a reader beyond its parties may read it, and the family whose cut bounds it, read
-// independently of the copy's own statements. An event with no owner (a message that names no
-// issue) and a document a session owns, with its versions and events, are Dispatch's for their
-// parties alone, and the bus never carries them.
+// independently of the copy's own statements. A document a session owns, with its versions and
+// events, and an event with no owner (a session's message or state) are Dispatch's for their
+// parties alone, and the bus never carries them. Three kinds of event with no owner belong to no
+// party: a priority's change, a group's change, and the published references of a document that
+// no session owns.
 var historyTablesCopied = []struct{ name, keyTimeShared, family string }{
-	{"events", `SELECT e.id::text, e.created_at,
-		NOT ((e.issue_key IS NULL AND e.project_key IS NULL AND e.artifact_id IS NULL) OR a.session_id IS NOT NULL)
+	{"events", `SELECT e.id::text, e.created_at, CASE
+		WHEN e.issue_key IS NOT NULL OR e.project_key IS NOT NULL THEN true
+		WHEN e.artifact_id IS NOT NULL THEN a.session_id IS NULL
+		WHEN e.type IN ('priority.updated', 'access_group.changed') THEN true
+		WHEN e.type = 'references.published' THEN coalesce((SELECT r.session_id IS NULL FROM artifacts r WHERE r.id::text = e.payload ->> 'artifact_id'), false)
+		ELSE false END
 		FROM events e LEFT JOIN artifacts a ON a.id = e.artifact_id`, dispatchFamily},
 	{"legion_observations", "SELECT id::text, observed_at, true FROM legion_observations", legionFamily},
 	{"handoffs", "SELECT id::text, created_at, true FROM handoffs", dispatchFamily},

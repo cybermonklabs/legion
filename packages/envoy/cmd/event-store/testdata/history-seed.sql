@@ -26,7 +26,8 @@ SELECT a.id, v, '# Version ' || v || E'\n\n' || repeat('body text ', 50), conver
 FROM artifacts a CROSS JOIN generate_series(1, 12) v
 WHERE a.project_key IN ('HIST', 'HOLD') OR a.session_id = 'session-1';
 
--- 6,000 issue events, 300 events of the documents, 60 project events and 12 events of no owner.
+-- 6,000 issue events, 300 events of the documents, 60 project events, 12 session messages of no
+-- owner, and one event of each other kind Dispatch writes with no owner.
 INSERT INTO events (issue_key, seq, type, actor, payload, notify, created_at)
 SELECT 'HIST-' || (n % 50 + 1), n / 50 + 1, 'comment.created', '{"kind":"session","id":"session-1"}',
        jsonb_build_object('body', 'comment ' || n, 'issue_key', 'HIST-' || (n % 50 + 1)), false,
@@ -34,8 +35,8 @@ SELECT 'HIST-' || (n % 50 + 1), n / 50 + 1, 'comment.created', '{"kind":"session
 FROM generate_series(0, 5999) n;
 INSERT INTO events (artifact_id, seq, type, actor, payload, notify, created_at)
 SELECT a.id, s, 'artifact.version', '{"kind":"person","id":"p@example.test"}', jsonb_build_object('version', s), false,
-       :'base'::timestamptz + (row_number() OVER (ORDER BY a.id, s)) * interval '2 hours 11 minutes'
-FROM (SELECT id FROM artifacts WHERE project_key IN ('HIST', 'HOLD') OR session_id = 'session-1' ORDER BY created_at, slug, issue_key LIMIT 50) a
+       :'base'::timestamptz + (row_number() OVER (ORDER BY a.slug, a.issue_key, s)) * interval '2 hours 11 minutes'
+FROM (SELECT id, slug, issue_key FROM artifacts WHERE project_key IN ('HIST', 'HOLD') OR session_id = 'session-1' ORDER BY created_at, slug, issue_key LIMIT 50) a
 CROSS JOIN generate_series(1, 6) s;
 INSERT INTO events (project_key, seq, type, actor, payload, notify, created_at)
 SELECT 'HOLD', s, 'project.updated', '{"kind":"person","id":"p@example.test"}', '{}', false, :'base'::timestamptz + s * interval '11 hours'
@@ -43,6 +44,18 @@ FROM generate_series(1, 60) s;
 INSERT INTO events (seq, type, actor, payload, notify, created_at)
 SELECT s, 'agent.message', '{"kind":"session","id":"session-1"}', '{}', false, :'base'::timestamptz + s * interval '2 days'
 FROM generate_series(1, 12) s;
+-- Of no owner and no party, so copied: a priority's change, a group's change, and the published
+-- references of a project's document. Of no owner and a session's, so not copied: the published
+-- references of the session's own document, and a kind of no owner no list names.
+INSERT INTO events (seq, type, actor, payload, notify, created_at)
+SELECT 1, kind, '{"kind":"system","id":"block-index"}', payload, false, :'base'::timestamptz + n * interval '3 hours'
+FROM (VALUES
+  (1, 'priority.updated', '{"id":"priority-1","change":"ranked"}'::jsonb),
+  (2, 'access_group.changed', '{"name":"reviewers","change":"member_added"}'::jsonb),
+  (3, 'references.published', jsonb_build_object('artifact_id', (SELECT id FROM artifacts WHERE issue_key = 'HIST-1'), 'version', 1, 'version_event_id', 1)),
+  (4, 'references.published', jsonb_build_object('artifact_id', (SELECT id FROM artifacts WHERE session_id = 'session-1'), 'version', 1, 'version_event_id', 1)),
+  (5, 'session.state', '{"session":"session-1"}'::jsonb)
+) AS ownerless(n, kind, payload);
 INSERT INTO events (issue_key, seq, type, actor, payload, notify, created_at) VALUES
   ('HIST-1', 1000, 'comment.created', '{"kind":"session","id":"session-1"}', '{"edge":"before"}', false, :'dispatch_cut'::timestamptz),
   ('HIST-1', 1001, 'comment.created', '{"kind":"session","id":"session-1"}', '{"edge":"after"}', false, :'dispatch_cut'::timestamptz + interval '1 microsecond'),

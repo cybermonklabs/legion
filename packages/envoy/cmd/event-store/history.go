@@ -88,10 +88,14 @@ const nilUUID = "00000000-0000-0000-0000-000000000000"
 // columns of artifact_versions are read from the catalogue, so a column a later migration adds is
 // copied unless it is one of historyBodyColumns.
 //
-// An event with no issue and no project, a message that names no issue among them, and a document
-// of no issue and no project, which a session owns, are Dispatch's for their parties alone, and
-// the bus never carries them (the publisher refuses an event with no owner and a document event
-// with no project); every caller of the store reads the history table, so neither is copied.
+// Every caller of the store reads the history table, so the copy leaves out the rows Dispatch keeps
+// for their parties alone, which the bus never carries either: a document a session owns, with no
+// issue and no project, with its versions and events; and every event with no owner but the kinds
+// that belong to no party. Those kinds, an explicit list so a kind Dispatch adds later is left out
+// until it is named here, are priority.updated and access_group.changed, whose priority or group
+// belongs to no project, issue or document, and references.published when the document its payload
+// names has a project. A session's message or state, and any other event with no owner, is not
+// copied.
 func historyTables(ctx context.Context, db *dispatchDB) ([]historyTable, error) {
 	metadata, err := metadataColumns(ctx, db)
 	if err != nil {
@@ -99,10 +103,15 @@ func historyTables(ctx context.Context, db *dispatchDB) ([]historyTable, error) 
 	}
 	return []historyTable{{
 		name: "events", family: dispatchFamily, numeric: true, start: "0",
-		page: historyPage("e.id::text", "e.created_at", "coalesce(e.issue_key, e.project_key, ar.issue_key, ar.project_key) IS NOT NULL",
+		page: historyPage("e.id::text", "e.created_at",
+			"(coalesce(e.issue_key, e.project_key, ar.issue_key, ar.project_key) IS NOT NULL OR "+
+				"(e.issue_key IS NULL AND e.project_key IS NULL AND e.artifact_id IS NULL AND "+
+				"(e.type IN ('priority.updated', 'access_group.changed') OR (e.type = 'references.published' AND referenced.project_key IS NOT NULL))))",
 			historyLine("events", "e.id::text", "e.created_at",
 				"coalesce(e.project_key, i.project_key, ar.project_key, '')", "coalesce(e.issue_key, ar.issue_key, '')", "row_to_json(e)"),
-			"events e LEFT JOIN issues i ON i.key = e.issue_key LEFT JOIN artifacts ar ON ar.id = e.artifact_id",
+			"events e LEFT JOIN issues i ON i.key = e.issue_key LEFT JOIN artifacts ar ON ar.id = e.artifact_id "+
+				"LEFT JOIN artifacts referenced ON referenced.id = CASE WHEN e.type = 'references.published' AND e.payload ->> 'artifact_id' ~ "+
+				"'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (e.payload ->> 'artifact_id')::uuid END",
 			"e.id > $1::text::bigint", "e.id"),
 	}, {
 		name: "legion_observations", family: legionFamily, numeric: true, start: "0",
@@ -263,8 +272,11 @@ func (h *history) run(ctx context.Context, databaseURL string) error {
 	config.RuntimeParams["application_name"] = "event-store-history"
 	// row_to_json writes each timestamp in the session's zone.
 	config.RuntimeParams["timezone"] = "UTC"
-	db := &dispatchDB{config: config}
-	defer db.close()
+	db, err := connectDispatch(ctx, config)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.conn.Close(context.Background()) }()
 	tables, err := historyTables(ctx, db)
 	if err != nil {
 		return err
@@ -277,36 +289,36 @@ func (h *history) run(ctx context.Context, databaseURL string) error {
 	return nil
 }
 
-// dispatchDB is the copy's one connection to Dispatch's database, opened when a read finds none.
-// The read-only login's server ends a session idle past its timeout, and a page's inserts leave the
-// session idle, so a read that finds its session ended opens one again (closed).
+// dispatchDB is the copy's one connection to Dispatch's database. The read-only login's server ends
+// a session idle past its timeout, and a page's inserts leave the session idle, so a read that finds
+// its session ended opens one again (closed).
 type dispatchDB struct {
 	config *pgx.ConnConfig
 	conn   *pgx.Conn
 }
 
+func connectDispatch(ctx context.Context, config *pgx.ConnConfig) (*dispatchDB, error) {
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		return nil, fmt.Errorf("connect to Dispatch's database: %w", err)
+	}
+	return &dispatchDB{config: config, conn: conn}, nil
+}
+
 func (d *dispatchDB) query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	if d.conn == nil || d.conn.IsClosed() {
-		if d.conn != nil {
-			slog.Warn("Dispatch's database ended the session; connecting again")
-		}
-		conn, err := pgx.ConnectConfig(ctx, d.config)
+	if d.closed() {
+		slog.Warn("Dispatch's database ended the session; connecting again")
+		opened, err := connectDispatch(ctx, d.config)
 		if err != nil {
-			return nil, fmt.Errorf("connect to Dispatch's database: %w", err)
+			return nil, err
 		}
-		d.conn = conn
+		d.conn = opened.conn
 	}
 	return d.conn.Query(ctx, sql, args...)
 }
 
 // closed reports a session the server ended, which a read opens again.
-func (d *dispatchDB) closed() bool { return d.conn != nil && d.conn.IsClosed() }
-
-func (d *dispatchDB) close() {
-	if d.conn != nil {
-		_ = d.conn.Close(context.Background())
-	}
-}
+func (d *dispatchDB) closed() bool { return d.conn.IsClosed() }
 
 // cuts reads, for each capture family, the publish time of the oldest message events.bus holds. A
 // family with none has no cut yet, and the copy refuses to start.
@@ -398,9 +410,6 @@ func (h *history) copyTable(ctx context.Context, db *dispatchDB, table historyTa
 		}
 		copied += len(page.lines)
 		skipped += page.read - len(page.lines)
-		if page.read == 0 {
-			break
-		}
 		after = page.last
 		if page.read < h.pageRows {
 			break

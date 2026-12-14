@@ -181,10 +181,13 @@ table, id, write time, project and issue: the event log, the daemon's field chan
 document versions less their text and bytes.
 The store's schema change that orders history by issue creates that table and grants the history
 login its reads and inserts there; this command runs only once that change is applied.
-Rows Dispatch keeps for their parties alone are not copied: an event with no issue and no project,
-a message that names no issue among them, and the versions and events of a document a session
-owns.
-The bus never carries them, and every caller of the store reads the history table.
+Rows Dispatch keeps for their parties alone are not copied: the versions and events of a document a
+session owns, and every event with no owner but the kinds of no party, which an explicit list
+names: `priority.updated`, `access_group.changed`, and `references.published` when the document
+its payload names has a project.
+So a session's message or state is not copied, nor is a kind of no owner that Dispatch adds later
+until the list names it.
+The bus never carries such rows, and every caller of the store reads the history table.
 It reads `DISPATCH_DATABASE_URL`, a read-only login it holds one connection of, opened again when
 the server ends an idle session; `HISTORY_URL`, the front door's history route; and
 `HISTORY_TOKEN_FILE`, the projected token it reads again before every request.
