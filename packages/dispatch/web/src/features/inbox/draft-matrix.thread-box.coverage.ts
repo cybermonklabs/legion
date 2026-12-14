@@ -84,11 +84,11 @@ export const coverage: readonly CoverageEntry[] = [
   ),
   ...answers(
     // biome-ignore lint/suspicious/noTemplateCurlyInString: the key holds the expression's own source text, whose template literal this is.
-    "AgentThreadBody | AgentMessageComposer | key | <AgentMessageComposer key={`composer:${thread.thread_id}`}>",
+    "AgentThreadView | AgentMessageComposer | key | <AgentMessageComposer key={`composer:${thread.thread_id}`}>",
     cells(`${HOST} · the column moves to another row, then back · an Agent row's box`)
   ),
   ...answers(
-    "AgentThreadBody | AgentMessageComposer | conditional | !(agent === undefined || read === undefined || newest === undefined) ? …",
+    "AgentThreadView | AgentMessageComposer | conditional | !(agent === undefined || read === undefined || newest === undefined) ? …",
     { reason: REASONS[9] }
   ),
   ...answers("ThreadTurns | AgentMessageComposer | conditional | (composerFirst) ? …", {
@@ -98,25 +98,25 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[8],
   }),
   ...answers(
-    "AgentThreadBody | AgentMessageComposer | early return | if (messages.isPending || (byRoot && !answered && !refused && read === undefined)) return …",
+    "AgentThreadBody | AgentThreadView | early return | if (messages.isPending || (byRoot && !answered && !refused && read === undefined)) return …",
     cells(
       `${HOST} · an Agent row's conversation leaves the session's list, then is read by its root`
     ),
     { reason: REASONS[7] }
   ),
   ...answers(
-    "AgentThreadBody | AgentMessageComposer | early return | if (refused && isNotOfferedYet(focused.error)) return …",
+    "AgentThreadBody | AgentThreadView | early return | if (refused && isNotOfferedYet(focused.error)) return …",
     { reason: REASONS[7] }
   ),
   ...answers(
-    "AgentThreadBody | AgentMessageComposer | early return | if (messages.isError || refused) return …",
+    "AgentThreadBody | AgentThreadView | early return | if (messages.isError || refused) return …",
     { reason: REASONS[7] }
   ),
-  ...answers("AgentThreadBody | AgentMessageComposer | address prop | agent={agent}", {
+  ...answers("AgentThreadView | AgentMessageComposer | address prop | agent={agent}", {
     reason: REASONS[9],
   }),
   ...answers(
-    "AgentThreadBody | AgentMessageComposer | address prop | replyTo={agentReplyTo(agent, read, newest)}",
+    "AgentThreadView | AgentMessageComposer | address prop | replyTo={agentReplyTo(agent, read, newest)}",
     cells(`${HOST} · host moves it over a refusal (elsewhere)`, ["refused", "stopped"]),
     {
       row: `${HOST} · typed while a refusal is held elsewhere, then the composer unmounts · refused`,
@@ -126,12 +126,29 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[6] }
   ),
   ...answers(
-    "AgentThreadBody | AgentMessageComposer | address prop | sendKey={sendKey}",
+    "AgentThreadView | AgentMessageComposer | address prop | sendKey={sendKey}",
     cells(`${HOST} · the column moves to another row, then back · an Agent row's box`)
   ),
-  ...answers("AgentThreadBody | AgentMessageComposer | address prop | standing", {
+  ...answers("AgentThreadView | AgentMessageComposer | address prop | standing", {
     reason: REASONS[4],
   }),
+  ...answers("AgentThreadBody | AgentThreadView | address prop | live={live}", {
+    reason: REASONS[9],
+  }),
+  ...answers(
+    "AgentThreadBody | AgentThreadView | address prop | read={read}",
+    cells(`${HOST} · host moves it over a refusal (elsewhere)`, ["refused", "stopped"]),
+    {
+      row: `${HOST} · typed while a refusal is held elsewhere, then the composer unmounts · refused`,
+    },
+    { row: `${HOST} · Agents pick · cannot make: an Agent row's box draws no issue picker` },
+    { reason: REASONS[2] },
+    { reason: REASONS[6] }
+  ),
+  ...answers(
+    "AgentThreadBody | AgentThreadView | address prop | thread={thread}",
+    cells(`${HOST} · the column moves to another row, then back · an Agent row's box`)
+  ),
   ...answers(
     'ThreadBody | AgentThreadBody | conditional | if (row.kind === "agent")',
     cells(`${HOST} · the column moves to another row, then back · an Agent row's box`)

@@ -61,6 +61,7 @@ import { OrderPicker } from "../threads/order-picker-fixture";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
 import { SelectedWordsBar } from "../threads/SelectedWordsBar";
+import * as layout from "../threads/thread-layout";
 import { AskCard } from "./AskCard";
 import { answeredAsk, thread as askRead } from "./ask-card-fixture";
 import { InboxOpenContext, type InboxOpenTiming } from "./inbox-open-timing";
@@ -1270,6 +1271,59 @@ test("a selected Agent root out of the list again never draws an answer older th
   await act(async () => fresh.resolve(listedOnce("Fresh words")));
   await screen.findByText("Fresh words");
   expect(screen.queryByText("Listed again")).toBeNull();
+});
+
+// A list answer that still leaves the root out changes nothing the conversation draws, so its turns
+// are drawn again only for the read by root's answer and for a list answer that holds the root:
+// a render of the unchanged turns would put the next answer's paint behind it.
+test("a selected Agent root out of the list draws its turns again only for an answer that changes them", async () => {
+  listed([session]);
+  let stage: "listed" | "evicted" | "refresh" | "listed again" = "listed";
+  const list = Promise.withResolvers<MessageRead[]>();
+  const byRoot = Promise.withResolvers<MessageRead[]>();
+  const reads = spyOn(api, "listAgentMessages").mockImplementation(async (_s, _p, root) => {
+    switch (stage) {
+      case "listed":
+        return listedOnce("Listed words");
+      case "evicted":
+        return root === undefined ? [] : listedOnce("Focused words");
+      case "refresh":
+        return root === undefined ? list.promise : byRoot.promise;
+      case "listed again":
+        return listedOnce("Listed again");
+    }
+  });
+  restores.push(reads);
+  const client = renderCard(plannerAgentRow({ unread_reply_ids: [] }));
+  const listKey = agentMessagesQuery("planner").queryKey;
+  const focusedKey = agentConversationQuery("planner", "message-1").queryKey;
+  await screen.findByText("Listed words");
+  stage = "evicted";
+  await act(() => client.invalidateQueries({ queryKey: listKey }));
+  await screen.findByText("Focused words");
+  stage = "refresh";
+  act(() => {
+    void client.invalidateQueries({ queryKey: listKey });
+  });
+  await waitFor(() => {
+    expect(client.getQueryState(listKey)?.fetchStatus).toBe("fetching");
+    expect(client.getQueryState(focusedKey)?.fetchStatus).toBe("fetching");
+  });
+  const layouts = spyOn(layout, "threadLayout");
+  restores.push(layouts);
+  await act(async () => list.resolve([]));
+  await waitFor(() => expect(client.getQueryState(listKey)?.fetchStatus).toBe("idle"));
+  expect(layouts).toHaveBeenCalledTimes(0);
+  expect(screen.getByText("Focused words")).toBeInTheDocument();
+  await act(async () => byRoot.resolve(listedOnce("Fresher focused words")));
+  await screen.findByText("Fresher focused words");
+  expect(layouts).toHaveBeenCalledTimes(1);
+  layouts.mockClear();
+  stage = "listed again";
+  await act(() => client.refetchQueries({ exact: true, queryKey: listKey }));
+  await screen.findByText("Listed again");
+  expect(layouts).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText("Fresher focused words")).toBeNull();
 });
 
 // While a release rolls, a build from before `root` answers a read by root with its window. The

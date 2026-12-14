@@ -23,6 +23,7 @@ import {
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  memo,
   type ReactNode,
   use,
   useCallback,
@@ -74,7 +75,12 @@ import { MentionComposer } from "../conversation/MentionComposer";
 import { placeInView } from "../doc/readers-place";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { AgentName } from "../refs/AgentName";
-import { registeredAgent, useAgentStates } from "../refs/agent-registry";
+import {
+  type AgentList,
+  type AgentRow,
+  registeredAgent,
+  useAgentStates,
+} from "../refs/agent-registry";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildAgentLivePath } from "../refs/page-routes";
@@ -735,6 +741,125 @@ function LiveTurnNote({
 }
 
 /**
+ * What an Agent thread draws of the answer its body chose: the turns, the composer, and the line of
+ * a session the live list no longer holds. Drawn again only when a prop changes: a list answer that
+ * still leaves the root out changes none, and drawing the turns and the composer again for it would
+ * put the render of the next answer, which does change them, behind that work.
+ */
+const AgentThreadView = memo(function AgentThreadView({
+  dataAt,
+  live,
+  markNewest,
+  openAtFirstUnread,
+  read,
+  thread,
+}: {
+  dataAt: number;
+  live: AgentList<AgentRow>;
+  markNewest: DwellRef;
+  openAtFirstUnread: boolean;
+  read: MessageRead | undefined;
+  thread: MyReplyAgentRow;
+}): ReactNode {
+  const sessionId = thread.session.id;
+  const agent = registeredAgent(live.agents, sessionId);
+  const sendKey = threadSendKey(thread.thread_id);
+  const hold = useSending(sendKey);
+  const newest = read === undefined ? undefined : ((read.replies ?? []).at(-1) ?? read.message);
+  const turn = (message: MessageWithTrees): ThreadTurn => {
+    const withdrawn = withdrawnFromSession(message.deliveries, sessionId);
+    const accepted = message.deliveries?.some((attempt) => attempt.accepted_as === "user_turn");
+    return messageTurn(
+      message,
+      withdrawn || accepted ? (
+        <LiveTurnNote sessionId={sessionId} withdrawn={withdrawn} />
+      ) : undefined
+    );
+  };
+  const turns = read === undefined ? [] : [read.message, ...(read.replies ?? [])].map(turn);
+  // The warning of a session whose capabilities hold no delivery mode; undefined for one that
+  // takes a mode.
+  const noDelivery = noDeliveryLine(agent?.capabilities ?? []);
+  return (
+    <>
+      <QuotableText
+        onQuote={
+          agent === undefined ||
+          read === undefined ||
+          newest === undefined ||
+          noDelivery !== undefined ||
+          hold.sending
+            ? undefined
+            : (blocks) => {
+                if (hold.sendingNow()) return;
+                quoteInto(sendKey, blocks);
+              }
+        }
+      >
+        <ThreadTurns
+          composer={
+            agent === undefined || read === undefined || newest === undefined ? null : (
+              <div data-inbox-agent-composer="">
+                {noDelivery !== undefined ? (
+                  <>
+                    <p className={`mt-2 text-xs ${textMutedOnCanvas}`}>Takes no messages</p>
+                    <p
+                      className={`mt-1 text-sm ${dangerText}`}
+                      data-testid="agent-takes-no-messages"
+                    >
+                      {noDelivery}
+                    </p>
+                  </>
+                ) : null}
+                {/* Keyed by the thread, as a comment thread's composer is (`CommentThreadBody`), and
+                  its send named by it (`threadSendKey`): the draft, its uploads and its reply out
+                  or refused are this thread's, and the session's other sends it shows are the
+                  ones answering this thread. */}
+                <AgentMessageComposer
+                  agent={agent}
+                  hold={hold}
+                  key={`composer:${thread.thread_id}`}
+                  onCancelReply={noReturn}
+                  onClose={noReturn}
+                  replyParent={newest}
+                  replyTo={agentReplyTo(agent, read, newest)}
+                  sendKey={sendKey}
+                  standing
+                  thread={new Set(turns.map((shown) => shown.id))}
+                />
+              </div>
+            )
+          }
+          dataAt={dataAt}
+          markNewest={markNewest}
+          openAtFirstUnread={openAtFirstUnread}
+          replies={turns.slice(1)}
+          root={turns[0]}
+          threadId={thread.thread_id}
+          threadOn={null}
+          unread={unreadWrites(thread, turns)}
+        />
+      </QuotableText>
+      {/* A session the live list no longer holds takes no message at all, so the thread shows
+          what the live view shows and offers no composer, as the Agents page's "Replied, no
+          longer connected" rows do. A build from before the states read answers it as a route it
+          does not serve, which says nothing of the session: the pane says the release is under
+          way instead. */}
+      {agent !== undefined || live.isPending ? null : live.error ===
+        NO_ROUTE_ROLLING_RELEASE_MESSAGE ? (
+        <p className={`mt-2 text-xs ${textMutedOnCanvas}`} role="status">
+          {NO_ROUTE_ROLLING_RELEASE_MESSAGE}
+        </p>
+      ) : (
+        <p className={`mt-2 text-xs ${textMutedOnCanvas}`} data-testid="agent-session-ended">
+          {ENDED_SESSION_LINE}
+        </p>
+      )}
+    </>
+  );
+});
+
+/**
  * A one-off message the reader sent an agent session, with every message under it: the reader's
  * own follow-ups included, and a reply the session took as a turn of its live conversation saying
  * so. The composer replies under the thread's newest message, in the mode the Agents page uses for
@@ -776,9 +901,6 @@ function AgentThreadBody({
   const timing = useInboxOpenRead(options.queryKey, DISPATCH_TIMING_GET_ROUTES.live);
   const messages = useQuery(inboxAgentQuery(sessionId, timing.read));
   const live = useAgentStates({ sessions: [sessionId] });
-  const agent = registeredAgent(live.agents, sessionId);
-  const sendKey = threadSendKey(thread.thread_id);
-  const hold = useSending(sendKey);
   const listed = messages.data?.find((candidate) => candidate.message.id === thread.thread_id);
   // The list is a window of the newest fifty conversations and the unread ones, so marking this
   // conversation's replies read can leave its root out. That says nothing of the conversation,
@@ -872,97 +994,15 @@ function AgentThreadBody({
   if (messages.isError || refused) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this conversation.</p>;
   }
-  const newest = read === undefined ? undefined : ((read.replies ?? []).at(-1) ?? read.message);
-  const turn = (message: MessageWithTrees): ThreadTurn => {
-    const withdrawn = withdrawnFromSession(message.deliveries, sessionId);
-    const accepted = message.deliveries?.some((attempt) => attempt.accepted_as === "user_turn");
-    return messageTurn(
-      message,
-      withdrawn || accepted ? (
-        <LiveTurnNote sessionId={sessionId} withdrawn={withdrawn} />
-      ) : undefined
-    );
-  };
-  const turns = read === undefined ? [] : [read.message, ...(read.replies ?? [])].map(turn);
-  // The warning of a session whose capabilities hold no delivery mode; undefined for one that
-  // takes a mode.
-  const noDelivery = noDeliveryLine(agent?.capabilities ?? []);
   return (
-    <>
-      <QuotableText
-        onQuote={
-          agent === undefined ||
-          read === undefined ||
-          newest === undefined ||
-          noDelivery !== undefined ||
-          hold.sending
-            ? undefined
-            : (blocks) => {
-                if (hold.sendingNow()) return;
-                quoteInto(sendKey, blocks);
-              }
-        }
-      >
-        <ThreadTurns
-          composer={
-            agent === undefined || read === undefined || newest === undefined ? null : (
-              <div data-inbox-agent-composer="">
-                {noDelivery !== undefined ? (
-                  <>
-                    <p className={`mt-2 text-xs ${textMutedOnCanvas}`}>Takes no messages</p>
-                    <p
-                      className={`mt-1 text-sm ${dangerText}`}
-                      data-testid="agent-takes-no-messages"
-                    >
-                      {noDelivery}
-                    </p>
-                  </>
-                ) : null}
-                {/* Keyed by the thread, as a comment thread's composer is (`CommentThreadBody`), and
-                  its send named by it (`threadSendKey`): the draft, its uploads and its reply out
-                  or refused are this thread's, and the session's other sends it shows are the
-                  ones answering this thread. */}
-                <AgentMessageComposer
-                  agent={agent}
-                  hold={hold}
-                  key={`composer:${thread.thread_id}`}
-                  onCancelReply={noReturn}
-                  onClose={noReturn}
-                  replyParent={newest}
-                  replyTo={agentReplyTo(agent, read, newest)}
-                  sendKey={sendKey}
-                  standing
-                  thread={new Set(turns.map((shown) => shown.id))}
-                />
-              </div>
-            )
-          }
-          dataAt={drawnAt}
-          markNewest={markNewest}
-          openAtFirstUnread={openAtFirstUnread}
-          replies={turns.slice(1)}
-          root={turns[0]}
-          threadId={thread.thread_id}
-          threadOn={null}
-          unread={unreadWrites(thread, turns)}
-        />
-      </QuotableText>
-      {/* A session the live list no longer holds takes no message at all, so the thread shows
-          what the live view shows and offers no composer, as the Agents page's "Replied, no
-          longer connected" rows do. A build from before the states read answers it as a route it
-          does not serve, which says nothing of the session: the pane says the release is under
-          way instead. */}
-      {agent !== undefined || live.isPending ? null : live.error ===
-        NO_ROUTE_ROLLING_RELEASE_MESSAGE ? (
-        <p className={`mt-2 text-xs ${textMutedOnCanvas}`} role="status">
-          {NO_ROUTE_ROLLING_RELEASE_MESSAGE}
-        </p>
-      ) : (
-        <p className={`mt-2 text-xs ${textMutedOnCanvas}`} data-testid="agent-session-ended">
-          {ENDED_SESSION_LINE}
-        </p>
-      )}
-    </>
+    <AgentThreadView
+      dataAt={drawnAt}
+      live={live}
+      markNewest={markNewest}
+      openAtFirstUnread={openAtFirstUnread}
+      read={read}
+      thread={thread}
+    />
   );
 }
 
