@@ -5,8 +5,10 @@ import {
   canonicalRole,
   canonicalTopic,
   claimProject,
+  type IssueReloadHint,
   issueEventKey,
   issueProject,
+  issueReloadHints,
   legacyTwin,
   parseRoleClaimKey,
   roleClaimKey,
@@ -33,6 +35,7 @@ const fixture = JSON.parse(
   roleClaimKey: { project: string; role: string; key: string }[];
   issueEventKey: { subject: string; key: string; legacy: boolean; ok: boolean }[];
   claimProject: { role: string; requested: string; project?: string; error?: boolean }[];
+  issueReloadHints: { name: string; follows: string[]; want: IssueReloadHint[] }[];
 };
 
 // Each section held at least this many rows when this was written: a read that finds a handful,
@@ -49,6 +52,7 @@ const least = {
   roleClaimKey: 9,
   issueEventKey: 13,
   claimProject: 12,
+  issueReloadHints: 31,
 } as const;
 
 for (const [section, count] of Object.entries(least)) {
@@ -145,3 +149,10 @@ test("a claim's project is its role's, or the one it asks for when the name has 
 test("the families the reader has a row for are the shared fixture's, in its order", () => {
   expect(subjectProjectFamilies()).toEqual(fixture.families);
 });
+
+for (const row of fixture.issueReloadHints) {
+  test(`issue reload hints: ${row.name}`, () => {
+    expect(issueReloadHints(row.follows)).toEqual(row.want);
+    expect(issueReloadHints([...row.follows].reverse())).toEqual(row.want);
+  });
+}

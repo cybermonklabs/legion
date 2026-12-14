@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `issueReloadHints` classifies a context's applied follows as one issue, one project's issues,
+  or the issues its scope permits. It reads old-form issue follows, including wildcard event
+  filters, before classification. Distinct hints sort by project then key. Shared vectors hold
+  this hand-written reader to Go's `contracts.IssueReloadHints`; the list is a reload hint, not
+  recovery of lost events.
+time: 2026-12-14T04:24:30Z
+custom:
+    Issue: INFRA-9024-reload-hints

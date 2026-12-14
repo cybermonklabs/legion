@@ -102,6 +102,7 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 - The envelope, the shared constants, the Dispatch tool specs and the typed-block schema come from `packages/contracts`: `packages/contracts/scripts/gen-go.ts` writes the `*generated.go` files of `listenerwire`, `internal/contracts` and `internal/dispatch/pmdoc`.
 
 - A topic is compared only through `contracts.TopicForms`, never as one string: issue, agent and role subjects have an old and a project form.
+  Reload hints use `contracts.IssueReloadHints`; it reads old-form follows through `CanonicalTopic` and old-only issue filters through `LegacyIssueFilter` before classifying their issue-subject matches.
 
 - The Legion daemon (`packages/daemon`) is a Go module of its own, and Go's internal rule bars it from `internal/`.
   A package it needs sits at this module's root instead, as `listenerwire`, `steprecord`, `subjectforms` and `cipherclient` do; `cipherclient` re-exports, for that reason alone, the token client of `internal/cipherclient` and its readers of the broker's secret-request refusals (`LifetimeBound`, `GrantNeverEnds` and `SuccessorNotLater`, with their error types and codes).
