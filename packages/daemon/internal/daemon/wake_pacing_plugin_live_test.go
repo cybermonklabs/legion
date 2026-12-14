@@ -736,7 +736,8 @@ func wakePluginIdleActivity(r *rig, observer *wakePluginHTTP, token claim.Token,
 	after := r.claim(token)
 	wakePluginEvidence(r, evidence+".json", map[string]any{"claim": token, "session": session, "job": job,
 		"trigger": "the old plugin's own between-turns activity report at its job's end",
-		"before":  before, "beforeAt": beforeAt, "report": report, "after": after, "calls": observer.callsSince(since, session)})
+		"before":  before, "beforeAt": beforeAt, "report": report, "after": after, "calls": observer.callsSince(since, session),
+		"turns": model.turnsCarrying(since, marker)})
 	if !idle {
 		r.fails("old-process-idle-with-its-job-running", "%s did not read idle on its old process after reporting its running job: %+v", token, before)
 	}
@@ -1187,7 +1188,7 @@ func (m *wakePluginModel) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		m.activeResult = ""
 	}
 	bashCommand := ""
-	if m.bashMarker != "" && promptCarrying(m.bashMarker)(seen) {
+	if m.bashMarker != "" && openingTurnCarrying(body, seen, m.bashMarker) {
 		bashCommand, m.bashMarker, m.bashCommand = m.bashCommand, "", ""
 	}
 	bashID := fmt.Sprintf("toolu_%s_background_%d", m.name, len(m.seen))
@@ -1229,6 +1230,24 @@ func (m *wakePluginModel) finishWithoutWaiting(marker string) {
 	m.activeResult = marker
 }
 
+// openingTurnCarrying is whether a role turn's opening request carries marker anywhere in its
+// turn (turnOf), not only in its newest message: a notice the host or a plugin adds beside the
+// published message, such as one a daemon restart raises, can come after it.
+func openingTurnCarrying(body []byte, seen seenRequest, marker string) bool {
+	if seen.side || seen.subagent {
+		return false
+	}
+	var request messagesRequest
+	if json.Unmarshal(body, &request) != nil {
+		return false
+	}
+	turn := turnOf(request)
+	if slices.ContainsFunc(turn, func(block requestBlock) bool { return block.Type == "tool_result" }) {
+		return false
+	}
+	return strings.Contains(blocksText(turn), marker)
+}
+
 func (m *wakePluginModel) holdPrompt(marker string) *heldRequest {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1258,6 +1277,21 @@ func (m *wakePluginModel) requestCarryingAfter(at time.Time, text string) (wakeP
 		}
 	}
 	return wakePluginRequest{}, false
+}
+
+// turnsCarrying is the turn text (turnOf) of each request after at whose conversation carries
+// text: where the host put the message that carried it, and what it put beside it.
+func (m *wakePluginModel) turnsCarrying(at time.Time, text string) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var turns []string
+	for _, seen := range m.seen {
+		var request messagesRequest
+		if seen.at.After(at) && strings.Contains(seen.body, text) && json.Unmarshal([]byte(seen.body), &request) == nil {
+			turns = append(turns, blocksText(turnOf(request)))
+		}
+	}
+	return turns
 }
 
 type wakePluginHTTPCall struct {
