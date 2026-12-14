@@ -100,7 +100,7 @@ const USAGE = `usage: bun short-transactions.ts <subcommand> [flags]
   sample    --database-env NAME --interval-ms N --out FILE --ready FILE
   clock-sample --database-env NAME --interval-ms N --out FILE --ready FILE
   lock-sample --database-env NAME --interval-ms N --out FILE --ready FILE
-  load      --url URL --token-env NAME --inputs FILE --fixture FILE --phase cold|measured
+  load      --url URL --token-env NAME --inputs FILE --fixture FILE --phase cold|measured|post-window
             --out DIR [--revisions FILE] [--until FILE] [--ready FILE] [--setup-stop FILE]
   capture   install|remove --database-env NAME --record FILE
   rollback-rows --database-env NAME --run DIR --out FILE
@@ -155,12 +155,14 @@ function main(argv: string[]): Promise<number> {
     "clock-sample": runClockSample,
     "lock-sample": runLockSample,
     "small-cases": runSmallCases,
+    "window-row": runWindowRow,
     "search-exclusion": runSearchExclusion,
     load: runLoad,
     prime: runPrime,
     "commit-drain": runCommitDrain,
     "lock-waits": runLockWaits,
     "lock-wait-budget": runLockWaitBudget,
+    "post-window-bounds": runPostWindowBounds,
     capture: runCapture,
     "rollback-rows": runRollbackRows,
     analyze: runAnalyze,
@@ -3874,11 +3876,12 @@ interface KindTally {
 }
 
 /**
- * LoadPhase is which of a drive's two loads runs: the cold phase, for inputs.cold_s from the
- * measured boot, or the measured window, whose first inputs.duration_s are the load span. The two
- * send the same kinds at the same rates and concurrency.
+ * LoadPhase is which of a drive's loads runs: the cold phase, for inputs.cold_s from the measured
+ * boot; the measured window, whose first inputs.duration_s are the load span; or a diagnostic's
+ * post-window load, after the measured window has closed, for its small cases only, until its
+ * --until file exists. All three send the same kinds at the same rates and concurrency.
  */
-type LoadPhase = "cold" | "measured";
+type LoadPhase = "cold" | "measured" | "post-window";
 
 async function runLoad(flags: Flags): Promise<number> {
   refuseUnknown(flags, [
@@ -3899,18 +3902,24 @@ async function runLoad(flags: Flags): Promise<number> {
   const fixture = readJSON<Fixture>(required(flags, "--fixture"));
   const out = required(flags, "--out").replace(/\/+$/, "");
   const phaseFlag = required(flags, "--phase");
-  if (phaseFlag !== "cold" && phaseFlag !== "measured") {
-    throw new InputError("--phase must be cold or measured");
+  if (phaseFlag !== "cold" && phaseFlag !== "measured" && phaseFlag !== "post-window") {
+    throw new InputError("--phase must be cold, measured or post-window");
   }
   const phase: LoadPhase = phaseFlag;
-  const lengthS = phase === "cold" ? inputs.cold_s : inputs.duration_s;
+  const lengthS = phase === "cold" ? inputs.cold_s : phase === "measured" ? inputs.duration_s : 0;
   // A measured load given --until runs its length, the load span, and then on, at the same rates,
   // until that file exists: the lock-wait phase runs inside it after the load span and makes the
   // file once its last site has ended, so every lock wait is driven under the load
-  // (short-transactions.sh st_drive_window).
+  // (short-transactions.sh st_drive_window). The post-window load runs only until its file exists,
+  // from the revisions the measured load left.
   const until = optional(flags, "--until");
-  if (until !== undefined && phase !== "measured")
-    throw new InputError("--until is the measured load's");
+  if (until !== undefined && phase === "cold")
+    throw new InputError("--until is not the cold load's");
+  if (
+    phase === "post-window" &&
+    (until === undefined || optional(flags, "--revisions") === undefined)
+  )
+    throw new InputError("the post-window load needs --until and --revisions");
   const setupStop = optional(flags, "--setup-stop");
   if (setupStop !== undefined && phase !== "measured")
     throw new InputError(
@@ -9878,11 +9887,59 @@ async function runLockWaitBudget(flags: Flags): Promise<number> {
     integer(optional(flags, "--phase-limit-s") ?? "14400", "--phase-limit-s", 1, 86400),
     optional(flags, "--diagnostic") === "true"
   );
-  const record = { ...budget, schedule };
+  // A diagnostic's cases run after the window, past the phase's bound, each under a bound of its
+  // own (postWindowBounds), which the Job's deadline holds too.
+  const record = {
+    ...budget,
+    schedule,
+    ...(budget.diagnostic ? { post_window: postWindowBounds() } : {}),
+  };
   const out = optional(flags, "--out");
   if (out !== undefined) writeFileSync(out, canonical(record));
   console.log(canonical(record));
   return budget.pass ? 0 : 2;
+}
+
+/**
+ * postWindowBounds is the longest each of a diagnostic's cases after the measured window can take,
+ * in seconds, from the waits each makes at most: each request its whole timeout
+ * (REQUEST_TIMEOUT_MS), each wait for a pass its census reach, each statement log's open and close
+ * a reload's 10 s, and a minute's slack. The drive bounds each case by it, and the post-window
+ * load's stop by load_stop_s (short-transactions.sh st_post_window_cases); the launcher adds
+ * total_s to a diagnostic Job's deadline.
+ */
+export function postWindowBounds(plan: LockPlan = LOCK_PLAN) {
+  const request = REQUEST_TIMEOUT_MS / 1000;
+  const logs = 2 * 10;
+  const slack = 60;
+  // The sign-in, three text reads, three edits and the coverage read; then the wait for the edit's
+  // claim and commit, with its last 5 s poll, and the 2 s pause before the last read.
+  const smallCases = logs + 8 * request + plan.complete_limit_s + 5 + 2 + slack;
+  // Each attempt waits at most a census reach, and a poll, for each of its three passes.
+  const windowRow =
+    WINDOW_ROW_ATTEMPTS *
+    (logs + 3 * (plan.census_reach_limit_s + (plan.poll_ms * 10) / 1000) + slack);
+  // Two table holds, each its 10 s lock timeout, its pauses (10 s at most) and the bound on the
+  // search it holds back (SEARCH_HOLD_LIMIT_MS); the keyword-only search; the searches still in
+  // flight; the 2 s pause before the last read.
+  const searchExclusion =
+    logs + 2 * (10 + 10 + SEARCH_HOLD_LIMIT_MS / 1000) + 2 * request + 2 + slack;
+  // The load sends nothing once its until file exists and stops once its last request is answered.
+  const loadStop = request + 10;
+  return {
+    small_cases_s: smallCases,
+    window_row_s: windowRow,
+    search_exclusion_s: searchExclusion,
+    load_stop_s: loadStop,
+    total_s: smallCases + windowRow + searchExclusion + loadStop,
+  };
+}
+
+/** runPostWindowBounds prints postWindowBounds, for the drive and the launcher. */
+async function runPostWindowBounds(flags: Flags): Promise<number> {
+  refuseUnknown(flags, []);
+  console.log(canonical(postWindowBounds()));
+  return 0;
 }
 
 /** The application names of the lock-wait phase's own sessions. */
@@ -17948,6 +18005,8 @@ interface R3Transaction {
   LengthMs: number;
   LengthMinMs: number;
   End?: string;
+  /** The lower bound of its start on the serving process's clock (longtx.Transaction.Opened). */
+  Opened?: string;
 }
 
 /**
@@ -18299,10 +18358,27 @@ interface Run {
   lock_waits_start_us?: number;
   lock_waits_end_us?: number;
   tail_s: number;
+  /**
+   * A diagnostic's cases after the measured window, from the post-window load's start to the end
+   * of its last case (short-transactions.sh st_post_window_cases); absent from every other run.
+   */
+  post_window_start_us?: number;
+  post_window_end_us?: number;
   logs: { boot1: string; measured: string; stub: string };
   inputs: Inputs;
   /** A cold case's run (short-transactions.sh cold-case), absent from a drive's. */
   cold_case?: ColdCaseRecord;
+}
+
+/**
+ * windowEndUs is the measured window's end: the later of its load's end and the lock-wait phase's,
+ * so a phase that outlasted its load is still read whole, then the tail. Nothing after it is the
+ * window's: a diagnostic's post-window cases begin after it.
+ */
+function windowEndUs(run: Pick<Run, "load_end_us" | "lock_waits_end_us" | "tail_s">): number {
+  return (
+    Math.max(run.load_end_us, run.lock_waits_end_us ?? run.load_end_us) + run.tail_s * 1_000_000
+  );
 }
 
 /**
@@ -19928,8 +20004,11 @@ function diagnosticExemption(
  * waited on I/O alone is unproven on storage slower per block read than production's), the
  * search-exclusion case judged against the meaning catalog the analysis read and accepted; and every
  * site the lock-wait phase scheduled ran and finished, driven whole by the analysis's own report of
- * it, with no attempt left in flight. The summary also keeps the storage gates, the lock-wait
- * budget, the expected environment the drive was held to and the run's own check of it
+ * it, with no attempt left in flight. The small cases run after the measured window has closed
+ * (small-cases.json, window-row.json, search-exclusion.json), so the analysis judges none of their
+ * span; the long server transactions R3 read there are listed apart (postWindowTransactions),
+ * counted for nothing and dropped from nothing. The summary also keeps the storage gates, the
+ * lock-wait budget, the expected environment the drive was held to and the run's own check of it
  * (manifestCheck), the observation's failures by kind (observationHealth), each of
  * DIAGNOSTIC_PATHS's long transactions and the per-site times a schedule's --site-times reads. It
  * exits 0 on a pass, 1 on a fail.
@@ -19960,8 +20039,13 @@ async function runDiagnosticSummary(flags: Flags): Promise<number> {
     .map((line) => ({ rule: diagnosticExemption(line, scheduled, manifestHeld), line }))
     .filter((entry) => entry.rule !== null);
   const storage = member(member(member(analysis, "pressure"), "time_per_block_read"), "storage");
-  const smallCases =
-    ((member(read("small-cases.json"), "cases") as SmallCase[] | undefined) ?? null)?.map((one) =>
+  const caseFiles = ["small-cases.json", "window-row.json"].map((name) => ({
+    name,
+    record: read(name),
+  }));
+  const smallCases = caseFiles
+    .flatMap(({ record }) => (member(record, "cases") as SmallCase[] | undefined) ?? [])
+    .map((one) =>
       one.verdict === "fail" && one.io_only === true && storage === "slower"
         ? {
             ...one,
@@ -19972,7 +20056,8 @@ async function runDiagnosticSummary(flags: Flags): Promise<number> {
             ],
           }
         : one
-    ) ?? null;
+    );
+  const searchRecord = read("search-exclusion.json") as SearchExclusionRecord | null;
   const catalogRecord = member(member(analysis, "meaning_search"), "catalog");
   const catalogFile = stringMember(catalogRecord, "file");
   const catalogText = catalogFile === undefined ? undefined : readIfPresent(catalogFile);
@@ -19983,15 +20068,40 @@ async function runDiagnosticSummary(flags: Flags): Promise<number> {
         ? "the catalog file is not the one the analysis read"
         : null;
   const cases = [
-    ...(smallCases ?? []),
+    ...smallCases,
     searchExclusionCase(
-      read("search-exclusion.json") as SearchExclusionRecord | null,
+      searchRecord,
       catalogIndex(
         catalogReason === null ? (parseJSON(catalogText ?? "null") as MeaningCatalog) : null
       ),
       catalogReason
     ),
   ];
+  const run = read("run.json") as Run | null;
+  const postWindowEnd = run?.post_window_end_us;
+  const windowEnd = run === null ? null : windowEndUs(run);
+  const postReading =
+    windowEnd === null || postWindowEnd === undefined
+      ? null
+      : readR3(
+          dir,
+          "r3-post-window",
+          windowEnd,
+          postWindowEnd,
+          `the post-window cases' span (${isoOf(windowEnd)} to ${isoOf(postWindowEnd)})`,
+          "after the window, ",
+          null
+        );
+  const caseSpans = [
+    ...caseFiles.map(({ name, record }) => ({ file: name, record })),
+    { file: "search-exclusion.json", record: searchRecord as unknown },
+  ].flatMap(({ file, record }) => {
+    const span = member(record, "span") as CaseSpan | undefined;
+    const ids = ((member(record, "cases") as SmallCase[] | undefined) ?? []).map((one) => one.id);
+    return span === undefined
+      ? []
+      : [{ file, cases: file === "search-exclusion.json" ? ["search-exclusion"] : ids, ...span }];
+  });
   const reports =
     (member(analysis, "lock_waits") as { id: string; driven: boolean }[] | undefined) ?? [];
   const undriven = [...scheduled].filter(
@@ -20013,7 +20123,9 @@ async function runDiagnosticSummary(flags: Flags): Promise<number> {
       : (coldUnknown ?? 0) > 0
         ? [`the cold phase holds ${coldUnknown} unknown observations (cold_phase.unknown)`]
         : []),
-    ...(smallCases === null ? ["the run holds no small-cases.json"] : []),
+    ...caseFiles
+      .filter(({ record }) => record === null)
+      .map(({ name }) => `the run holds no ${name}`),
     ...SMALL_CASE_IDS.filter((id) => !cases.some((one) => one.id === id)).map(
       (id) => `small case ${id} did not run`
     ),
@@ -20056,12 +20168,82 @@ async function runDiagnosticSummary(flags: Flags): Promise<number> {
       ])
     ),
     site_times: read("site-times.json"),
+    post_window: {
+      counts_for: "nothing: after the window's close, under the small cases' statement logging",
+      window_end_us: windowEnd,
+      end_us: postWindowEnd ?? null,
+      case_spans: caseSpans,
+      reading:
+        postReading === null
+          ? { status: null, problems: ["run.json records no post-window span"] }
+          : { status: postReading.status, problems: postReading.problems },
+      transactions:
+        windowEnd === null
+          ? []
+          : postWindowTransactions(postReading?.verdict ?? null, windowEnd, caseSpans),
+    },
   };
   writeFileSync(required(flags, "--out"), canonical(summary));
   return reasons.length === 0 ? 0 : 1;
 }
 
 // --- small cases -----------------------------------------------------------------------------------
+
+/** The span of a diagnostic's case after the measured window: its statement log's open to close. */
+export interface CaseSpan {
+  started_us: number;
+  ended_us: number;
+}
+
+/** A long server transaction R3 read after the measured window's close, listed apart. */
+export interface PostWindowTransaction {
+  tx: string;
+  path: string;
+  opened: string | null;
+  /** Its length where R3 read its end, else null and at least at_least_ms. */
+  length_ms: number | null;
+  at_least_ms: number;
+  /** The case file whose span it began in, or null where it began between them. */
+  case_span: string | null;
+  logging: string;
+}
+
+/**
+ * postWindowTransactions lists each long transaction (over 5 s) R3 read over a diagnostic's cases
+ * after the measured window that began at or after the window's end, with its path, its length,
+ * and the case span it began in, under that case's statement logging. One opened before the end
+ * straddles the window's close and stays the window's: the analysis judges it from the window's own
+ * reading, so it is not listed here. One whose start R3 does not bound is listed, its start unknown.
+ */
+export function postWindowTransactions(
+  verdict: R3Verdict | null,
+  windowEnd: number,
+  spans: (CaseSpan & { file: string })[]
+): PostWindowTransaction[] {
+  return (verdict?.Transactions ?? []).flatMap((tx) => {
+    const opened = rfc3339Micros(tx.Opened ?? "");
+    if (!Number.isNaN(opened) && opened < windowEnd) return [];
+    const span = Number.isNaN(opened)
+      ? undefined
+      : spans.find((one) => one.started_us <= opened && opened <= one.ended_us);
+    return [
+      {
+        tx: tx.Tx,
+        path: tx.Path,
+        opened: Number.isNaN(opened) ? null : (tx.Opened ?? null),
+        length_ms: tx.Ended ? tx.LengthMs : null,
+        at_least_ms: tx.Ended ? tx.LengthMinMs : tx.AgeMs,
+        case_span: span?.file ?? null,
+        logging:
+          span !== undefined
+            ? "under statement logging"
+            : Number.isNaN(opened)
+              ? "its start unknown"
+              : "between the cases' statement logs",
+      },
+    ];
+  });
+}
 
 /**
  * SmallCase is one small case's own drive in a diagnostic run (small-cases): the fixture state it
@@ -20506,6 +20688,40 @@ export interface WindowState {
   state_xmin: string | null;
 }
 
+/**
+ * The source of the window-row case's owner, which its windows are made from: its newest version
+ * (artifact_versions), the version its blocks are indexed at (document_block_versions.version) and
+ * a digest of its block rows (document_blocks: each block's id, text digest and changed version).
+ * The case's own staging changes none of them.
+ */
+export interface OwnerSource {
+  version: number | null;
+  block_version: number | null;
+  blocks: string;
+}
+
+/**
+ * ownerSourceChange names how the owner's source differs between its staging and the last read,
+ * or null where it is the same: a new version of the document, a block index of it, or a block
+ * write of it. A source not read at both is no proof that it held.
+ */
+export function ownerSourceChange(
+  staged: OwnerSource | null,
+  last: OwnerSource | null
+): string | null {
+  if (staged === null || last === null) return "the owner's source was not read at both";
+  const changes = [
+    ...(staged.version === last.version
+      ? []
+      : [`its newest version ${staged.version} became ${last.version}`]),
+    ...(staged.block_version === last.block_version
+      ? []
+      : [`its indexed block version ${staged.block_version} became ${last.block_version}`]),
+    ...(staged.blocks === last.blocks ? [] : ["its block rows were written"]),
+  ];
+  return changes.length === 0 ? null : changes.join("; ");
+}
+
 /** A window a window write bound in its payload ($3): its id suffix, text and covers. */
 export interface LoggedWindow {
   suffix: string;
@@ -20658,32 +20874,52 @@ export function windowInvocations(log: string, ownerKey: string): LoggedInvocati
 }
 
 /**
- * The embedding queue's statements that write embeddings rows, each by a part of its text the
- * server sends, the same before and after the claim and the commit took their rows with skip locked
- * (041d3029): scanPending's claim (queue.go claimStatement's claimed part), its renewal (claim.go
- * extendClaim), the commit (queue.go commitEmbeddings) and the retry (queue.go retryRows). Each but
- * the claim names the rows it writes in its bound ids ($2); the claim picks its rows by its own scan.
+ * The embedding queue's statements that write embeddings rows and change none of the window arm's
+ * columns (text_snapshot, content_hash, covers, project_key), each by the text the server sends from
+ * its update's whole SET list through its FROM, so a statement that matches sets nothing else; the
+ * same before and after the claim and the commit took their rows with skip locked (041d3029):
+ * scanPending's claim (queue.go claimStatement's claimed part; its settled part writes the
+ * embedder's columns alone too), its renewal (claim.go extendClaim), the commit (queue.go
+ * commitEmbeddings), the retry (queue.go retryRows), and the coverage pass's dropForeignVectors,
+ * readmitForeignDead and settleDeadNothingToEmbed (coverage.go). Each but the claim names the rows
+ * it writes in its bound ids (ids_param); the claim picks its rows by its own scan. The coverage
+ * pass's repairStaleIssues writes text_snapshot and content_hash, so it is not among them.
  */
-const EMBEDDER_STATEMENTS: { kind: string; text: string; names_rows: boolean }[] = [
+const EMBEDDER_STATEMENTS: { kind: string; text: string; ids_param: number | null }[] = [
   {
     kind: "claim",
     text: "claimed as ( update embeddings e set next_attempt_at = now() + $2 from",
-    names_rows: false,
+    ids_param: null,
   },
   {
     kind: "renewal",
     text: "update embeddings e set next_attempt_at = now() + $4 from unnest($1::text[], $2::text[], $3::text[]) as v(kind, id, content_hash)",
-    names_rows: true,
+    ids_param: 2,
   },
   {
     kind: "commit",
-    text: "update embeddings e set embedding = v.embedding::vector, embedded_hash = e.content_hash, model = $5,",
-    names_rows: true,
+    text: "update embeddings e set embedding = v.embedding::vector, embedded_hash = e.content_hash, model = $5, embedded_at = now(), attempt_count = 0, confirmed_failures = 0, next_attempt_at = now() from",
+    ids_param: 2,
   },
   {
     kind: "retry",
-    text: "update embeddings e set attempt_count = v.attempts, confirmed_failures = v.confirmed_failures, next_attempt_at = v.next_attempt_at, dead = v.dead,",
-    names_rows: true,
+    text: "update embeddings e set attempt_count = v.attempts, confirmed_failures = v.confirmed_failures, next_attempt_at = v.next_attempt_at, dead = v.dead, dead_model = case when v.dead then $8::text end from",
+    ids_param: 2,
+  },
+  {
+    kind: "drop-foreign-vectors",
+    text: "update embeddings e set embedding = null, model = null, embedded_hash = null, embedded_at = null, attempt_count = case when e.embedded_hash = e.content_hash then 0 else e.attempt_count end, confirmed_failures = case when e.embedded_hash = e.content_hash then 0 else e.confirmed_failures end, next_attempt_at = case when e.embedded_hash = e.content_hash then now() else e.next_attempt_at end, pending_since = case when e.embedded_hash = e.content_hash then now() else e.pending_since end from picked",
+    ids_param: 3,
+  },
+  {
+    kind: "readmit-foreign-dead",
+    text: "update embeddings e set dead = false, confirmed_failures = 0, attempt_count = 0, next_attempt_at = now(), pending_since = now(), dead_model = null from weighed w",
+    ids_param: 3,
+  },
+  {
+    kind: "settle-dead-nothing-to-embed",
+    text: "update embeddings e set embedding = null, embedded_hash = e.content_hash, model = $2::text, embedded_at = now(), attempt_count = 0, confirmed_failures = 0, dead = false, dead_model = null, next_attempt_at = now() from picked",
+    ids_param: 3,
   },
 ];
 
@@ -20718,12 +20954,12 @@ export function embedderWrites(
         break;
       }
       kinds.push(known.kind);
-      if (!known.names_rows) {
+      if (known.ids_param === null) {
         ids = null;
         continue;
       }
       const bound = parameterValues(boundParameters(entries, indexOf.get(entry) ?? -1) ?? "").get(
-        2
+        known.ids_param
       );
       const named = /^\{(.*)\}$/.exec(bound ?? "")?.[1];
       if (ids !== null && named !== undefined)
@@ -20956,6 +21192,9 @@ export function windowRowCase(
     sample_gaps_us: number[];
     samples: number;
     sampled_until_us: number;
+    /** The owner's source at its staging and at the last read (ownerSourceChange). */
+    source_staged: OwnerSource | null;
+    source_last: OwnerSource | null;
     /** The statement log from the hold through the last read, and the measured server's log. */
     statement_log: string;
     server_log: string;
@@ -21091,6 +21330,9 @@ export function windowRowCase(
       (state) => state?.rows.map((row) => row.xmin) ?? []
     )
   );
+  // New input to the owner after staging makes a later window write the head's due, so the
+  // attempt proves nothing either way; its other findings stay listed after the reason.
+  const changed = ownerSourceChange(evidence.source_staged, evidence.source_last);
   return {
     ...base,
     witness: {
@@ -21102,47 +21344,54 @@ export function windowRowCase(
       rollbacks: { reported: Object.fromEntries(rollbacks.reported), untied: rollbacks.untied },
       embedder_writes: Object.fromEntries([...embedders].filter(([xid]) => versions.has(xid))),
     },
-    verdict: reasons.length === 0 ? "pass" : "fail",
-    reasons,
+    verdict: changed !== null ? "unproven" : reasons.length === 0 ? "pass" : "fail",
+    reasons:
+      changed === null
+        ? reasons
+        : [
+            `the owner's source changed between its staging and the last read (${changed}), so this attempt proves nothing`,
+            ...reasons,
+          ],
   };
 }
 
 /**
- * runSmallCases is a diagnostic drive's small cases, each its own drive under the recipe's load on
- * the measured server: an edit alone of a large editable document as the load edits it
- * (version-insert), the claims and embedding commits it brings and every other in the window
- * (claim-commit) and a coverage read (search-coverage), all inside one statement log with
- * auto_explain at 0 ms for its span only; then, under the usual logging, the
- * embedding window row's no-wait drive (window-row). It writes small-cases.json (--out) with each
- * case and its own sessions, which the analysis leaves out of the server's transactions.
+ * The large editable document the version-insert case edits, which the window-row case keeps clear
+ * of.
+ */
+function smallCaseDocument(fixture: Fixture): FixtureDoc {
+  const doc = fixture.docs.find((one) => one.band === "large") ?? fixture.docs[0];
+  if (doc === undefined) throw new InputError("the fixture holds no editable document");
+  return doc;
+}
+
+/**
+ * runSmallCases is a diagnostic drive's load cases, run after the measured window has closed under
+ * the post-window load, each its own drive on the measured server: an edit alone of a large
+ * editable document as the load edits it (version-insert), the claims and embedding commits it
+ * brings and every other in the case window (claim-commit) and a coverage read (search-coverage),
+ * all inside one statement log with auto_explain at 0 ms for its span only, beside a 50 ms
+ * pg_stat_activity sampler of their own. It writes small-cases.json (--out) with each case, its
+ * own sessions, the span its statement log ran and its sampler's record.
  */
 async function runSmallCases(flags: Flags): Promise<number> {
-  refuseUnknown(flags, [
-    "--url",
-    "--token-env",
-    "--admin-env",
-    "--fixture",
-    "--server-log",
-    "--out",
-  ]);
+  refuseUnknown(flags, ["--url", "--token-env", "--admin-env", "--fixture", "--out"]);
   const url = required(flags, "--url").replace(/\/+$/, "");
   const bearer = { bearer: secretFrom(flags, "--token-env") };
   const admin = parseConninfo(secretFrom(flags, "--admin-env"));
   const fixture = readJSON<Fixture>(required(flags, "--fixture"));
-  const serverLog = required(flags, "--server-log");
   const out = required(flags, "--out");
   const plan = LOCK_PLAN;
   const stage = connect(admin);
-  const holder = connect(admin);
   const watch = connect(admin);
   const cleanups: SiteResources["cleanups"] = [];
   const cases: SmallCase[] = [];
   try {
     const sessions = [
       await nameSession(stage, "stage", "short-transactions-small-stage"),
-      await nameSession(holder, "holder", "short-transactions-small-holder"),
       await nameSession(watch, "watch", "short-transactions-small-watch"),
     ];
+    const spanStartUs = nowMicros();
     const person = { cookie: await signIn(url, fixture.person) };
     const timed = async (what: string, run: () => Promise<Answer>) => {
       const answer = await run();
@@ -21162,7 +21411,9 @@ async function runSmallCases(flags: Flags): Promise<number> {
     let sampling = true;
     const samples: WaitSample[] = [];
     const sampledWaits: string[] = [];
-    const sampler = (async () => {
+    const sampler = { started_us: nowMicros(), ended_us: 0, rounds: 0, max_gap_us: 0 };
+    const sampled = (async () => {
+      let last = sampler.started_us;
       while (sampling) {
         const rows: (WaitSample & { wait_event: string | null; query: string })[] = await watch`
           select (extract(epoch from clock_timestamp()) * 1000000)::float8 as at_us, pid,
@@ -21171,6 +21422,10 @@ async function runSmallCases(flags: Flags): Promise<number> {
           from pg_stat_activity
           where datname = current_database() and pid <> pg_backend_pid()
             and xact_start is not null`;
+        const now = nowMicros();
+        sampler.max_gap_us = Math.max(sampler.max_gap_us, now - last);
+        sampler.rounds++;
+        sampler.ended_us = last = now;
         for (const row of rows) {
           samples.push({
             at_us: row.at_us,
@@ -21188,8 +21443,7 @@ async function runSmallCases(flags: Flags): Promise<number> {
         await Bun.sleep(50);
       }
     })();
-    const doc = fixture.docs.find((one) => one.band === "large") ?? fixture.docs[0];
-    if (doc === undefined) throw new InputError("the fixture holds no editable document");
+    const doc = smallCaseDocument(fixture);
     let edit = await timed("no edit", async () => ({
       status: 0,
       text: "",
@@ -21235,11 +21489,12 @@ async function runSmallCases(flags: Flags): Promise<number> {
     await Bun.sleep(2000);
     text = await statementLog.read();
     sampling = false;
-    await sampler;
+    await sampled;
     await statementLog.close();
+    const spanEndUs = nowMicros();
     const transactions = loggedTransactions(text);
     const loadState =
-      "the fixture's state under the recipe's own load, which runs on through the case";
+      "the fixture's state after the measured window, under the post-window load at the recipe's rates, which runs on through the case";
     cases.push(
       boundedCase(
         {
@@ -21289,23 +21544,111 @@ async function runSmallCases(flags: Flags): Promise<number> {
         samples
       )
     );
-    cases.push(
-      await windowRowDrive(
-        stage,
-        holder,
-        watch,
-        fixture,
-        doc.artifact_id,
-        serverLog,
-        plan,
-        cleanups
-      )
+    writeFileSync(
+      out,
+      canonical({
+        cases,
+        sessions,
+        span: { started_us: spanStartUs, ended_us: spanEndUs },
+        sampler: { ...sampler, samples: samples.length },
+      })
     );
-    writeFileSync(out, canonical({ cases, sessions }));
     for (const one of cases)
       console.log(
         `small case ${one.id}: ${one.verdict}${one.reasons.length === 0 ? "" : `: ${one.reasons.join("; ")}`}`
       );
+    return 0;
+  } finally {
+    for (const cleanup of cleanups) await cleanup();
+    await Promise.all([stage.close(), watch.close()]);
+  }
+}
+
+/**
+ * postWindowLoadStopped is whether the post-window load has stopped whole, from its summary.json:
+ * it sends nothing once its until file exists, and it writes its summary, with load_end_us, only
+ * after every request it sent has been answered. It answers that end and the moment this check
+ * confirmed it, or why the load has not stopped, so the window-row case stages on no live input.
+ */
+export function postWindowLoadStopped(
+  summary: unknown,
+  confirmedUs: number
+): { load_end_us: number; confirmed_us: number } | { refused: string } {
+  const end = member(summary, "load_end_us");
+  const last = member(summary, "last_scheduled_us");
+  if (summary === null || summary === undefined)
+    return { refused: "the post-window load wrote no summary" };
+  if (member(summary, "phase") !== "post-window" || typeof member(summary, "until") !== "string")
+    return { refused: "the summary is not the post-window load's" };
+  if (typeof end !== "number" || typeof last !== "number" || last > end)
+    return { refused: "the summary records no answer to every request the load sent" };
+  if (end > confirmedUs) return { refused: "the load's end is after this check" };
+  return { load_end_us: end, confirmed_us: confirmedUs };
+}
+
+/**
+ * runWindowRow is a diagnostic drive's embedding window row case (windowRowAttempt, at most
+ * WINDOW_ROW_ATTEMPTS attempts, windowRowAttempts), run after the
+ * post-window load has stopped whole, which it confirms from that load's summary (--load-summary)
+ * before anything else, refusing to stage otherwise: it needs the server's block-index tick and its
+ * embedder, not the load. It writes window-row.json (--out) with the case, its own sessions, its
+ * span and the load's end with the moment it confirmed it.
+ */
+async function runWindowRow(flags: Flags): Promise<number> {
+  refuseUnknown(flags, ["--admin-env", "--fixture", "--server-log", "--load-summary", "--out"]);
+  const loadSummary = required(flags, "--load-summary");
+  const stopped = postWindowLoadStopped(
+    parseJSON(readIfPresent(loadSummary) ?? "null"),
+    nowMicros()
+  );
+  if ("refused" in stopped)
+    throw new InputError(
+      `window-row stages only once the post-window load has stopped whole: ${stopped.refused} (${loadSummary})`
+    );
+  const admin = parseConninfo(secretFrom(flags, "--admin-env"));
+  const fixture = readJSON<Fixture>(required(flags, "--fixture"));
+  const serverLog = required(flags, "--server-log");
+  const out = required(flags, "--out");
+  const stage = connect(admin);
+  const holder = connect(admin);
+  const watch = connect(admin);
+  const cleanups: SiteResources["cleanups"] = [];
+  try {
+    const sessions = [
+      await nameSession(stage, "stage", "short-transactions-window-stage"),
+      await nameSession(holder, "holder", "short-transactions-window-holder"),
+      await nameSession(watch, "watch", "short-transactions-window-watch"),
+    ];
+    const spanStartUs = nowMicros();
+    const attempts: SmallCase[] = [];
+    for (let attempt = 1; attempt <= WINDOW_ROW_ATTEMPTS; attempt++) {
+      const one = await windowRowAttempt(
+        stage,
+        holder,
+        watch,
+        fixture,
+        smallCaseDocument(fixture).artifact_id,
+        serverLog,
+        LOCK_PLAN,
+        cleanups
+      );
+      attempts.push(one);
+      console.log(`window-row attempt ${attempt}: ${one.verdict}`);
+      if (one.verdict !== "unproven") break;
+    }
+    const windowRow = windowRowAttempts(attempts);
+    writeFileSync(
+      out,
+      canonical({
+        cases: [windowRow],
+        sessions,
+        span: { started_us: spanStartUs, ended_us: nowMicros() },
+        load: { summary: loadSummary, ...stopped },
+      })
+    );
+    console.log(
+      `small case window-row: ${windowRow.verdict}${windowRow.reasons.length === 0 ? "" : `: ${windowRow.reasons.join("; ")}`}`
+    );
     return 0;
   } finally {
     for (const cleanup of cleanups) await cleanup();
@@ -21326,18 +21669,48 @@ const WINDOW_CASE_LOG: Record<string, string> = {
 };
 
 /**
- * windowRowDrive is the embedding window row's no-wait drive (windowRowCase). Holder takes one of an
- * ordinary editable document's window rows FOR UPDATE; stage owes the document's windows at the head
- * of the block-index queue and reads the baseline after that write; watch samples every 50 ms for
- * every ungranted lock request, from the hold through the later pass; and a statement log
- * (log_duration on, parameters whole) names each transaction that tried this document's window
- * rows, with its transaction id and the windows it wrote, and the embedding queue's writes, from
- * the hold through the last read. Each read of the state takes the window rows' versions and the
- * window arm's own columns. The hold lasts until the protected pass has ended and for more than
- * 5 s; then the first later pass whose own transaction id the cleared debt carries is taken, and a
- * further one must pass, each within a census reach.
+ * How many attempts the window-row case makes at most: an attempt whose owner's source changed
+ * between its staging and its last read proves nothing and is made again.
  */
-async function windowRowDrive(
+const WINDOW_ROW_ATTEMPTS = 3;
+
+/**
+ * windowRowAttempts is the window-row case from its attempts, each recorded: the first attempt
+ * whose owner's source held decides it, pass or fail; where every attempt saw its source change,
+ * the case is unproven, never a failure of the head.
+ */
+export function windowRowAttempts(attempts: SmallCase[]): SmallCase {
+  const last = attempts.at(-1);
+  if (last === undefined) throw new Error("the window-row case made no attempt");
+  return {
+    ...last,
+    witness: {
+      attempts: attempts.map(({ verdict, reasons, witness }) => ({ verdict, reasons, witness })),
+    },
+    reasons:
+      last.verdict === "unproven"
+        ? [
+            `each of its ${attempts.length} attempts saw the owner's source change after its staging`,
+            ...last.reasons,
+          ]
+        : last.reasons,
+  };
+}
+
+/**
+ * windowRowAttempt is one attempt of the embedding window row's no-wait drive (windowRowCase).
+ * Holder takes one of an ordinary editable document's window rows FOR UPDATE; stage owes the
+ * document's windows at the head of the block-index queue, reads the baseline after that write and
+ * the document's source (OwnerSource) with it; watch samples every 50 ms for every ungranted lock
+ * request, from the hold through the later pass; and a statement log (log_duration on, parameters
+ * whole) names each transaction that tried this document's window rows, with its transaction id
+ * and the windows it wrote, and the embedding queue's writes, from the hold through the last read.
+ * Each read of the state takes the window rows' versions and the window arm's own columns. The hold
+ * lasts until the protected pass has ended and for more than 5 s; then the first later pass whose
+ * own transaction id the cleared debt carries is taken, and a further one must pass, each within a
+ * census reach; the last read takes the source again.
+ */
+async function windowRowAttempt(
   stage: SQL,
   holder: SQL,
   watch: SQL,
@@ -21370,6 +21743,16 @@ async function windowRowDrive(
       owed: state[0]?.owed === true,
       state_xmin: state[0]?.xmin ?? null,
     };
+  };
+  const sourceOf = async (): Promise<OwnerSource> => {
+    const rows: OwnerSource[] = await stage`
+      select (select max(number) from artifact_versions where artifact_id = ${ownerKey}::uuid) as version,
+        (select version from document_block_versions where artifact_id = ${ownerKey}::uuid) as block_version,
+        (select md5(coalesce(string_agg(block_id || ':' || text_sha256 || ':' || changed_version, ','
+          order by block_id), '')) from document_blocks where artifact_id = ${ownerKey}::uuid) as blocks`;
+    const row = rows[0];
+    if (row === undefined) throw new Error("the owner's source read answered no row");
+    return row;
   };
   const statementLog = await openWitnessLog(stage, cleanups, WINDOW_CASE_LOG);
   const ungranted: UngrantedRequest[] = [];
@@ -21422,6 +21805,7 @@ async function windowRowDrive(
   // The no-write baseline is the state after the staging write, which itself gives the state row a
   // new version.
   const staged = await stateOf();
+  const sourceStaged = await sourceOf();
   const protectedPass =
     held.length === 0
       ? null
@@ -21457,6 +21841,7 @@ async function windowRowDrive(
     if (furtherPass === null) await Bun.sleep(plan.poll_ms * 10);
   }
   const afterFurther = await stateOf();
+  const sourceLast = await sourceOf();
   const afterFurtherUs = nowMicros();
   // The log stays open through the last read: a window write of the owner after the later pass, or
   // an embedding queue write that gave a row its last version, is in it.
@@ -21465,7 +21850,7 @@ async function windowRowDrive(
   return windowRowCase(
     {
       id: "window-row",
-      fixture_state: `the fixture's state under the recipe's load; ordinary editable document ${owner?.key ?? "none"}'s windows, one row held FOR UPDATE and its windows owed at the head of the queue`,
+      fixture_state: `the fixture's state once the post-window load has stopped whole; ordinary editable document ${owner?.key ?? "none"}'s windows, one row held FOR UPDATE and its windows owed at the head of the queue`,
       invocation: {
         what: "the running block-index tick's window arm, three passes",
         started_us: startedUs,
@@ -21492,6 +21877,8 @@ async function windowRowDrive(
       sample_gaps_us: gaps,
       samples,
       sampled_until_us: sampledUntil,
+      source_staged: sourceStaged,
+      source_last: sourceLast,
       statement_log: statementText,
       server_log: readIfPresent(serverLog) ?? "",
     }
@@ -21594,6 +21981,8 @@ export interface SearchExclusionRecord {
   requests: SearchRequest[];
   transactions: SearchTransaction[];
   sessions: RecipeSession[];
+  /** The span its statement log ran, after the measured window. */
+  span: CaseSpan;
 }
 
 /** The text a statement bound as $1, from its DETAIL line's parameters, or null. */
@@ -22030,6 +22419,7 @@ async function runSearchExclusion(flags: Flags): Promise<number> {
       await nameSession(stage, "stage", "short-transactions-search-stage"),
       await nameSession(holder, "holder", "short-transactions-search-holder"),
     ];
+    const spanStartUs = nowMicros();
     const statementLog = await openWitnessLog(stage, cleanups, SEARCH_CASE_LOG);
     const search = async (id: SearchRequest["id"], extra = ""): Promise<SearchRequest> => {
       const text = searchRequestText(id, texts);
@@ -22121,6 +22511,7 @@ async function runSearchExclusion(flags: Flags): Promise<number> {
     await Bun.sleep(2000);
     const text = await statementLog.read();
     await statementLog.close();
+    const spanEndUs = nowMicros();
     const record: SearchExclusionRecord = {
       holds: { meaning: meaningHold, keyword: keywordHold },
       requests,
@@ -22130,6 +22521,7 @@ async function runSearchExclusion(flags: Flags): Promise<number> {
         evidencePathsOf(readIfPresent(serverLog) ?? "")
       ),
       sessions,
+      span: { started_us: spanStartUs, ended_us: spanEndUs },
     };
     writeFileSync(out, canonical(record));
     for (const hold of [meaningHold, keywordHold])
@@ -23436,11 +23828,8 @@ async function runAnalyze(flags: Flags): Promise<number> {
   const comparedDir = optional(flags, "--compared-run")?.replace(/\/+$/, "");
   const windowStart = run.window_start_us;
   // The window holds the cold phase, the measured load (the load span, then a drive's lock-wait
-  // phase under the same load), and the tail after both. The end is the later of the load's and
-  // the phase's, so a lock-wait phase that outlasted its load is still read whole, though the check
-  // below fails it.
-  const windowEnd =
-    Math.max(run.load_end_us, run.lock_waits_end_us ?? run.load_end_us) + run.tail_s * 1_000_000;
+  // phase under the same load), and the tail after both (windowEndUs).
+  const windowEnd = windowEndUs(run);
   // The measured window, the span the head is decided on, starts with the measured load; what
   // ends before it is the cold phase's.
   // A cold case's measured window starts with PostgreSQL's new start: every transaction from there
@@ -23681,14 +24070,9 @@ async function runAnalyze(flags: Flags): Promise<number> {
       }`
     );
   }
-  // The lock-wait phase's sessions, and the small cases' own (small-cases.json, search-exclusion.json).
-  const caseSessions = ["small-cases.json", "search-exclusion.json"].flatMap(
-    (name) =>
-      (member(parseJSON(readIfPresent(`${dir}/${name}`) ?? "null"), "sessions") as
-        | RecipeSession[]
-        | undefined) ?? []
-  );
-  const recipeSessions = [...(lockWaits?.sessions ?? []), ...caseSessions];
+  // The lock-wait phase's sessions. A diagnostic's small cases run after the window has closed, so
+  // none of their sessions is in it.
+  const recipeSessions = lockWaits?.sessions ?? [];
   const waiterPaths = new Map<string, number>();
   for (const record of (lockWaits?.waits ?? []).flatMap(allWaitDrives)) {
     const index = PATHS.findIndex((path) => path.wait === record.holder?.lock);

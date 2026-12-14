@@ -5457,12 +5457,28 @@ lane plus overhead, times 1.25, passes the bound; the margin covers variability 
 runs it before the fixture is copied, and `lock-waits` again before the phase.
 
 `drive --diagnostic [--witness-sites ID,...]` counts for no check. It records the budget without
-refusing, runs the small cases (below), then drives every site of the plan, or each named site,
-alone, one after another, and timed, so `site-times.json` holds this recipe's own time for each
-and the phase's overhead. Its result is `diagnostic-summary.json` and its verdict, which passes
-only when the analysis exists and none of its failures counts, its cold phase holds no unknown
-observation (`cold_phase.unknown`), every small case ran and passed, and every site the phase
-scheduled was driven whole by the analysis's own report, with no attempt left in flight. Every
+refusing, then drives every site of the plan, or each named site, alone, one after another, and
+timed, so `site-times.json` holds this recipe's own time for each and the phase's overhead. Its
+measured window holds exactly what a counted wave's holds, the load span and the lock-wait drives,
+so its verdict predicts the counted wave's: the small cases (below) run only after that window
+has closed, the tail read and the window's samplers stopped, as `st_post_window_cases` orders
+them. A second load at the recipe's rates and concurrency starts from the revisions the measured
+load left (`load --phase post-window`), and `version-insert`, `claim-commit` and `search-coverage`
+run under it (`small-cases.json`); the load is told to stop, and the drive waits until it has
+stopped whole, every request it sent answered; then `window-row` runs with no load
+(`window-row.json`) and `search-exclusion` last. Each case runs under its own bound and the load's
+stop under its own, the longest each can take from the waits it makes at most
+(`short-transactions.ts post-window-bounds`, `post-window-bounds.json`; the budget records them as
+`post_window`), and the launcher adds their sum to a diagnostic Job's deadline; the lock-wait
+phase's own bound is unchanged. The analysis judges nothing after the window's close: R3's reading
+of the cases' span (`r3-post-window.json`) judges nothing, and the summary lists each long server
+transaction it holds that began after the window's end in its own section (`post_window`: path,
+length, the case span it began in, under that case's statement logging), counted for nothing and
+dropped from nothing; one open across the window's close is the window's, which the window's own
+reading holds. Its result is `diagnostic-summary.json` and its verdict, which passes only when
+the analysis exists and none of its failures counts, its cold phase holds no unknown observation
+(`cold_phase.unknown`), every small case ran and passed, and every site the phase scheduled was
+driven whole by the analysis's own report, with no attempt left in flight. Every
 failure line counts (an R1 recurrence, a sampler that failed, a missing R3 reading among them)
 except one a named rule exempts. There are two rules: `witness-subset` exempts a moved wait outside
 the sites a `--witness-sites` run scheduled, and `expected-environment` exempts the analysis's "no
@@ -5480,8 +5496,8 @@ its inputs but the lock-wait phase's, its resources with the CPU model, and its 
 settings) or, where `--compared-json` is an expected environment, with that (`--match-manifest`,
 below), and its cold phase and load span are the counted head's.
 
-The small cases (`short-transactions.ts small-cases`, `small-cases.json`) are each a drive of its
-own on the measured server under the recipe's load, after the load span: an explicit invocation,
+The small cases (`short-transactions.ts small-cases`, `window-row` and `search-exclusion`) are each
+a drive of its own on the measured server after the measured window: an explicit invocation,
 the fixture state it starts from, a reach witness and a verdict. A case's witness is its
 invocation's own transaction: of the transactions of its path begun within the invocation's span,
 the one whose statements and bind parameters hold every value the invocation sent of its own,
@@ -5503,10 +5519,13 @@ fails where either statement never ran, one waited on another transaction's lock
 `log_lock_waits` lines and a 50 ms `pg_stat_activity` sampler), its transaction ran past 5 s, or a
 statement that wrote one row ran past 5 s (the owner's one-row case); it is unproven where an
 execution was cancelled, its cost unknown, or an end is unknown. `search-coverage` records the
-coverage read for the census under its 10 s bound. Those three run inside one statement log
-(`log_statement=all`, `log_duration=on`, the witness prefix with `%v` and `%c`, and
-`auto_explain.log_min_duration=0`) for their span only, put back after it; the analysis still
-reads only plans past 5 s. `window-row` holds one of an ordinary editable document's window rows
+coverage read for the census under its 10 s bound. Those three run under the post-window load,
+inside one statement log (`log_statement=all`, `log_duration=on`, the witness prefix with `%v` and
+`%c`, and `auto_explain.log_min_duration=0`) for their span only, put back after it, beside a
+50 ms `pg_stat_activity` sampler of their own, whose span, rounds and longest gap
+`small-cases.json` records. `window-row` confirms from the post-window load's summary that the
+load has stopped whole, every request answered, before it stages, and records when it confirmed
+it; it refuses to stage otherwise. It holds one of an ordinary editable document's window rows
 `FOR UPDATE` for more than 5 s, owes the document's windows at the head of the block-index queue,
 and passes only on Verification v25's whole no-wait predicate, judged from the state after its own
 staging write. Each read takes the window rows' versions and the window arm's own columns (text,
@@ -5524,23 +5543,30 @@ hold and committed by the whole-set's commit, none that a server rollback line r
 staging as `embeddings_enqueue_window` writes them, and the rows read after the release must be
 what the replay leaves. A row whose version is not the replay's own writer (or its version then)
 must carry the id of a transaction the log shows to be the embedding queue's claim, renewal,
-commit or retry of that row and nothing else; its window columns are still the pass's. A further
-pass ran, no window transaction of the document began after the later pass, and the block-index
-state and window columns kept what they were, any new row version the queue's. The same rule holds
-in the hold, with no write. Each line that fails names the row and its version's transaction id.
-The 50 ms sampling of `pg_locks` ran from the hold through the later pass with no gap past 100 ms.
+commit or retry of that row, or the coverage pass's drop of a foreign vector, re-admission of a
+foreign dead row or settling of a dead row with nothing to embed, and nothing else: each of those
+sets only the embedder's columns, and the coverage pass's repair of stale text, which writes
+`text_snapshot` and `content_hash`, explains no version. Its window columns are still the pass's.
+A further pass ran, no window transaction of the document began after the later pass, and the
+block-index state and window columns kept what they were, any new row version the queue's. The
+same rule holds in the hold, with no write. Each line that fails names the row and its version's
+transaction id. The document's source (its newest version, the version its blocks are indexed at
+and its block rows) is read at its staging and at the last read; where it changed, new input made
+any later window write the head's due, so that attempt proves nothing either way and is made
+again, at most three attempts, each recorded; the first whose source held decides the case, and
+where none did the case is unproven, never a failure. The 50 ms sampling of `pg_locks` ran from
+the hold through the later pass with no gap past 100 ms.
 A case whose one failure is its timing is I/O-only only where complete samples of its
 backend, from its transaction's start to its last line with no gap past 100 ms (the 50 ms sampler
 reads every backend in a transaction, however young), each show an I/O wait; one whose start no
 sample covers is not. Such a case is unproven, never a failure, where the analysis finds the
-storage slower per block read than production's. The small cases' sessions are in
-`small-cases.json`, and the analysis leaves them out of the server's transactions. The summary
-reads the producers' own records: a lock-wait phase whose `in_flight` map is empty finished, and
-the cold phase's unknowns are the analysis's lists and its count not judged against 5 s.
+storage slower per block read than production's. The summary reads the producers' own records: a
+lock-wait phase whose `in_flight` map is empty finished, and the cold phase's unknowns are the
+analysis's lists and its count not judged against 5 s.
 
 The search-exclusion case (`short-transactions.ts search-exclusion`, `search-exclusion.json`) runs
-in a diagnostic only, once the measured window has closed and the samplers have stopped, before
-the server stops, so nothing it causes falls in a judged span. Under one statement log whose
+last of the cases after the measured window, once the post-window load has stopped, before the
+server stops, so nothing it causes falls in a judged span. Under one statement log whose
 prefix also holds each line's query id (`%Q`), a holder session takes `embeddings` ACCESS
 EXCLUSIVE (`lock_timeout` 10 s), recording its backend and the hold's start and end, and lets it
 go on any failure. Seven searches of the fixture's six queries run: the fallback search and two

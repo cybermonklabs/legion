@@ -57,9 +57,11 @@ import {
   type NodePauseInput,
   newLockWaitsFile,
   notApplicableAtBase,
+  type OwnerSource,
   observationHealth,
   pickProtectedRead,
   postgresScramVerifier,
+  postWindowLoadStopped,
   prepareQuietOwners,
   productionPathTableProblems,
   type ReadWitness,
@@ -91,6 +93,7 @@ import {
   type WindowState,
   watchProtectedRead,
   windowInvocations,
+  windowRowAttempts,
   windowRowCase,
   withinBound,
   writeLockWaits,
@@ -213,6 +216,8 @@ interface R3Record {
   LengthMs: number;
   LengthMinMs: number;
   Closed: boolean;
+  /** The lower bound of its start (longtx.Transaction.Opened), where the record names one. */
+  Opened?: string;
 }
 
 /** r3Of is R3's record of tx confirmed long at ageMs. */
@@ -11900,6 +11905,8 @@ test("F2: a small case's witness is its own invocation's transaction, correlated
 /** The window-row case's owner and the times of its statement log (witnessLine's), in microseconds. */
 const WINDOW_OWNER = "doc-a";
 const WINDOW_AT = (s: string) => Date.parse(`2026-12-14T05:00:${s}Z`) * 1000;
+/** The owner's source as the window-row case reads it at its staging and at its last read. */
+const WINDOW_SOURCE: OwnerSource = { version: 5, block_version: 5, blocks: "d".repeat(32) };
 
 /**
  * The statements of the window arm (refs at 7f847e19) and the embedding queue (its claim and
@@ -11918,6 +11925,16 @@ const WINDOW_SQL = {
     "update embeddings e set next_attempt_at = now() + $4 from unnest($1::text[], $2::text[], $3::text[]) as v(kind, id, content_hash) where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash",
   commit:
     "with v as ( select * from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as v(kind, id, content_hash, embedding) ), locked as ( select e.kind, e.id from v join embeddings e on e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash for update of e skip locked ), written as ( update embeddings e set embedding = v.embedding::vector, embedded_hash = e.content_hash, model = $5, embedded_at = now(), attempt_count = 0, confirmed_failures = 0, next_attempt_at = now() from v join locked l on l.kind = v.kind and l.id = v.id where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash returning e.kind, e.id ) select true, kind, id from written",
+  // The coverage pass's changes (coverage.go); the first three bind the window's keys as $3.
+  dropForeignVectors:
+    "with picked as ( select kind, id from embeddings where kind = $1 and id = any($3::text[]) and embedding is not null and model is distinct from $2 for update skip locked ) update embeddings e set embedding = null, model = null, embedded_hash = null, embedded_at = null, attempt_count = case when e.embedded_hash = e.content_hash then 0 else e.attempt_count end, confirmed_failures = case when e.embedded_hash = e.content_hash then 0 else e.confirmed_failures end, next_attempt_at = case when e.embedded_hash = e.content_hash then now() else e.next_attempt_at end, pending_since = case when e.embedded_hash = e.content_hash then now() else e.pending_since end from picked where e.kind = picked.kind and e.id = picked.id",
+  readmitForeignDead:
+    "with candidates as materialized ( select kind, id, embedding is not null as vector from embeddings where kind = $1 and id = any($3::text[]) and dead and dead_model is distinct from $2 order by id for update skip locked ), weighed as materialized ( select candidates.*, sum(case when vector then $5 else 0 end) over (order by id) as inserts from candidates ), changed as ( update embeddings e set dead = false, confirmed_failures = 0, attempt_count = 0, next_attempt_at = now(), pending_since = now(), dead_model = null from weighed w where e.kind = w.kind and e.id = w.id and w.inserts <= $4 and (w.vector or e.embedding is null) returning 1 ) select (select count(*) from changed), (select id from weighed where inserts > $4 order by id limit 1)",
+  settleDeadNothingToEmbed:
+    "with picked as ( select kind, id from embeddings where kind = $1 and id = any($3::text[]) and dead and (text_snapshot !~ '[^[:space:]]') for update skip locked ) update embeddings e set embedding = null, embedded_hash = e.content_hash, model = $2::text, embedded_at = now(), attempt_count = 0, confirmed_failures = 0, dead = false, dead_model = null, next_attempt_at = now() from picked where e.kind = picked.kind and e.id = picked.id",
+  // It writes text_snapshot and content_hash, so it is none of the embedder's own writes.
+  repairStaleIssues:
+    "with candidates as materialized ( select e.kind, e.id, found.seen, item.text, item.hash, e.embedding is not null as vector from unnest($2::text[], $3::text[]) as found (id, seen) join embeddings e on e.kind = $1::text and e.id = found.id order by e.id ), weighed as materialized ( select candidates.*, sum(case when vector then $5 else 0 end) over (order by id) as inserts from candidates ), changed as ( update embeddings e set text_snapshot = w.text, content_hash = w.hash, attempt_count = 0, confirmed_failures = 0, dead = false, dead_model = null, next_attempt_at = now(), pending_since = now() from weighed w where e.kind = w.kind and e.id = w.id and w.inserts <= $6 and (w.vector or e.embedding is null) and e.content_hash = w.seen returning 1 ) select (select count(*) from changed), (select id from weighed where inserts > $6 order by id limit 1)",
 };
 
 /**
@@ -11995,6 +12012,31 @@ function embedderLines(
             `Parameters: $1 = '{document_block}', $2 = '{${ids.join(",")}}', $3 = '{h}'`
           ),
         ]),
+    witnessLine(at, pid, vxid, "LOG", "duration: 1.000 ms", xid),
+  ];
+}
+
+/**
+ * A coverage pass change's lines (coverage.go apply): its statement, its own implicit transaction,
+ * binding the kind, the embedder's identity and the window's keys ($3).
+ */
+function coverageLines(
+  at: string,
+  pid: number,
+  vxid: string,
+  xid: number,
+  sql: string,
+  ids: string[]
+): string[] {
+  return [
+    witnessLine(at, pid, vxid, "LOG", `execute s8: ${sql}`),
+    witnessLine(
+      at,
+      pid,
+      vxid,
+      "DETAIL",
+      `Parameters: $1 = 'document_block', $2 = 'stub-identity', $3 = '{${ids.join(",")}}'`
+    ),
     witnessLine(at, pid, vxid, "LOG", "duration: 1.000 ms", xid),
   ];
 }
@@ -12111,6 +12153,10 @@ test("F3: the window row's no-wait drive judges from the state after its own sta
     sample_gaps_us: [50_000, 51_000],
     samples: 2,
     sampled_until_us: WINDOW_AT("10.000"),
+    // The owner's source held from its staging to the last read: no load or other write gave it
+    // new input.
+    source_staged: WINDOW_SOURCE as OwnerSource | null,
+    source_last: WINDOW_SOURCE as OwnerSource | null,
     statement_log: log,
     server_log: "",
   };
@@ -12263,6 +12309,99 @@ test("F3: the window row's no-wait drive judges from the state after its own sta
     expect(judged.verdict).toBe("fail");
     expect(judged.reasons.join("; ")).toContain(reason);
   }
+  // New input to the owner between its staging and the last read (a new version, a block index of
+  // it, a block write) makes the attempt unproven, never a failure, though it brings a window write
+  // after the later pass; with the source held, that write fails (above).
+  const laterWrite = {
+    statement_log: logOf({
+      extra: windowArmLines(["12.500", "12.550", "12.600", "12.601"], 33, "7/1", 130, {
+        sql: WINDOW_SQL.prewrite,
+        windows: windows.slice(0, 1),
+      }),
+    }),
+  };
+  for (const sourceLast of [
+    { ...WINDOW_SOURCE, version: 6 },
+    { ...WINDOW_SOURCE, block_version: 6 },
+    { ...WINDOW_SOURCE, blocks: "e".repeat(32) },
+    null,
+  ]) {
+    const judged = windowRowCase(SMALL_BASE("window-row"), {
+      ...evidence,
+      ...laterWrite,
+      source_last: sourceLast,
+    });
+    expect(judged.verdict).toBe("unproven");
+    expect(judged.reasons[0]).toContain(
+      "the owner's source changed between its staging and the last read"
+    );
+    expect(judged.reasons.join("; ")).toContain("began after the later pass");
+  }
+  // An attempt that saw its source change is made again; the first whose source held decides the
+  // case, and where none did the case is unproven, each attempt recorded.
+  const changedAttempt = windowRowCase(SMALL_BASE("window-row"), {
+    ...evidence,
+    ...laterWrite,
+    source_last: { ...WINDOW_SOURCE, version: 6 },
+  });
+  expect(windowRowAttempts([changedAttempt, passed])).toMatchObject({
+    verdict: "pass",
+    reasons: [],
+    witness: { attempts: [{ verdict: "unproven" }, { verdict: "pass" }] },
+  });
+  const failedAttempt = windowRowCase(SMALL_BASE("window-row"), { ...evidence, ...laterWrite });
+  expect(windowRowAttempts([changedAttempt, failedAttempt]).verdict).toBe("fail");
+  const neverHeld = windowRowAttempts([changedAttempt, changedAttempt, changedAttempt]);
+  expect(neverHeld.verdict).toBe("unproven");
+  expect(neverHeld.reasons[0]).toBe(
+    "each of its 3 attempts saw the owner's source change after its staging"
+  );
+  // The coverage pass's changes that write only the embedder's columns are the queue's own writes
+  // of the rows they name; its repair of stale text writes text_snapshot and content_hash, so a
+  // row version it made is no write the case can explain.
+  for (const [sql, xid] of [
+    [WINDOW_SQL.dropForeignVectors, 131],
+    [WINDOW_SQL.readmitForeignDead, 132],
+    [WINDOW_SQL.settleDeadNothingToEmbed, 133],
+  ] as const) {
+    expect(
+      windowRowCase(SMALL_BASE("window-row"), {
+        ...evidence,
+        statement_log: logOf({
+          extra: coverageLines("09.800", 42, "9/5", xid, sql, [`${WINDOW_OWNER}#2`]),
+        }),
+        after_release: withRow(afterRelease, "2", { xmin: String(xid) }),
+        after_further: withRow(afterFurther, "2", { xmin: String(xid) }),
+      })
+    ).toMatchObject({ verdict: "pass", reasons: [] });
+  }
+  const repaired = windowRowCase(SMALL_BASE("window-row"), {
+    ...evidence,
+    statement_log: logOf({
+      extra: coverageLines("09.800", 42, "9/5", 134, WINDOW_SQL.repairStaleIssues, [
+        `${WINDOW_OWNER}#2`,
+      ]),
+    }),
+    after_release: withRow(afterRelease, "2", { xmin: "134" }),
+    after_further: withRow(afterFurther, "2", { xmin: "134" }),
+  });
+  expect(repaired.verdict).toBe("fail");
+  expect(repaired.reasons.join("; ")).toContain(
+    `window row ${WINDOW_OWNER}#2's version (xid 134) is neither`
+  );
+  // The queue's coverage write of another row explains no version of this one.
+  expect(
+    windowRowCase(SMALL_BASE("window-row"), {
+      ...evidence,
+      statement_log: logOf({
+        extra: coverageLines("09.800", 42, "9/5", 131, WINDOW_SQL.dropForeignVectors, [
+          `${WINDOW_OWNER}#3`,
+        ]),
+      }),
+      after_release: withRow(afterRelease, "2", { xmin: "131" }),
+      after_further: withRow(afterFurther, "2", { xmin: "131" }),
+    }).verdict
+  ).toBe("fail");
   // The reader walks every pass after the release: a rollback, then a commit that wrote nothing,
   // then one whose transaction id the cleared debt carries; and a commit is never credited with a
   // later pass's write.
@@ -12539,6 +12678,7 @@ function searchCaseFixture(
         evidenceMap
       ),
       sessions: [],
+      span: { started_us: SEARCH_AT("00.000"), ended_us: SEARCH_AT("40.000") },
     },
     catalog: {
       commit: "c".repeat(40),
@@ -13061,6 +13201,241 @@ test("F8: expected-environment writes a valid run's machine and settings, the fi
   expect(incomplete.stderr.toString()).toContain("fixture.tar_sha256 is no sha256");
 });
 
+test("F9: the diagnostic's cases after the window are judged by no window analysis; their long server transactions are listed apart, counted for nothing, and one open across the window's close stays the window's", () => {
+  // writeRun's window ends at the later of its load's and its phase's end, then its 1 s tail.
+  const windowEnd = LOCK_END + S;
+  const commitStack =
+    "dispatch/embedqueue.commitEmbeddings commit.go:212 < dispatch/embedqueue.scanPending";
+  const at = (us: number) => new Date(us / 1000).toISOString();
+  const long = (pid: number, opened: number | null, ended: boolean): R3Record => ({
+    ...r3Of({ pid, vxid: `13/${pid}`, from: LOAD_END, to: LOAD_END, query: "" }, 7300),
+    Path: commitStack,
+    Ended: ended,
+    ...(opened === null ? {} : { Opened: at(opened) }),
+  });
+  // The straddler opened before the window's end: the window's own reading holds it and fails on
+  // it. The same path opened after the end is in the post-window reading alone.
+  const straddler = long(902, windowEnd - 3 * S, true);
+  const dir = writeRun({ transactions: headTries(), r3: { Transactions: [straddler] } });
+  const run = JSON.parse(readFileSync(join(dir, "run.json"), "utf8"));
+  writeFileSync(
+    join(dir, "run.json"),
+    JSON.stringify({
+      ...run,
+      post_window_start_us: windowEnd + 5 * S,
+      post_window_end_us: windowEnd + 600 * S,
+    })
+  );
+  const spans = {
+    "small-cases.json": [windowEnd + 10 * S, windowEnd + 60 * S],
+    "window-row.json": [windowEnd + 300 * S, windowEnd + 400 * S],
+    "search-exclusion.json": [windowEnd + 400 * S, windowEnd + 500 * S],
+  };
+  // Each case file as its command writes it, with the span its statement log ran.
+  const search = searchCaseFixture().record;
+  for (const [name, [started = 0, ended = 0]] of Object.entries(spans))
+    writeFileSync(
+      join(dir, name),
+      JSON.stringify({
+        ...(name === "search-exclusion.json" ? search : { cases: [], sessions: [] }),
+        span: { started_us: started, ended_us: ended },
+      })
+    );
+  writeFileSync(
+    join(dir, "r3-post-window.json"),
+    JSON.stringify({
+      From: at(windowEnd - S),
+      To: at(windowEnd + 601 * S),
+      Pass: false,
+      Records: [],
+      Transactions: [
+        straddler,
+        long(700, windowEnd + 20 * S, true),
+        long(701, windowEnd + 200 * S, false),
+        long(702, null, true),
+      ],
+      Coverage: [],
+      Gaps: [],
+    })
+  );
+  writeFileSync(join(dir, "r3-post-window.status"), "1\n");
+  const analysis = analyze(dir, "head");
+  expect(analysis.failures).toContainEqual(
+    expect.stringContaining(`R3 confirmed 902@${BACKEND_START}#13/902 long (7300 ms)`)
+  );
+  for (const pid of [700, 701, 702]) {
+    expect(analysis.failures.join("\n")).not.toContain(`#13/${pid}`);
+    expect(analysis.census.transactions.filter((tx) => tx.pid === pid)).toEqual([]);
+  }
+  const summarized = Bun.spawnSync([
+    process.execPath,
+    SCRIPT,
+    "diagnostic-summary",
+    "--run",
+    dir,
+    "--out",
+    join(dir, "diagnostic-summary.json"),
+  ]);
+  expect(summarized.stderr.toString()).toBe("");
+  expect(summarized.exitCode).toBe(1);
+  const summary = JSON.parse(readFileSync(join(dir, "diagnostic-summary.json"), "utf8"));
+  expect(summary.post_window).toMatchObject({
+    window_end_us: windowEnd,
+    end_us: windowEnd + 600 * S,
+    reading: { status: "1", problems: [] },
+    transactions: [
+      {
+        tx: `700@${BACKEND_START}#13/700`,
+        path: commitStack,
+        length_ms: 7300,
+        case_span: "small-cases.json",
+        logging: "under statement logging",
+      },
+      {
+        tx: `701@${BACKEND_START}#13/701`,
+        length_ms: null,
+        at_least_ms: 7300,
+        case_span: null,
+        logging: "between the cases' statement logs",
+      },
+      { tx: `702@${BACKEND_START}#13/702`, opened: null, logging: "its start unknown" },
+    ],
+  });
+  // Listed, never counted: no reason of the verdict names the cases' span, and the window's own
+  // failure of the straddler is the only one of these the analysis counts.
+  expect(summary.reasons.join("\n")).not.toContain("#13/70");
+  expect(summary.analysis_failures.join("\n")).not.toContain("#13/70");
+  expect(summary.analysis_failures).toContainEqual(expect.stringContaining("#13/902"));
+  // A reading that was not run is named, not passed over.
+  rmSync(join(dir, "r3-post-window.status"));
+  Bun.spawnSync([
+    process.execPath,
+    SCRIPT,
+    "diagnostic-summary",
+    "--run",
+    dir,
+    "--out",
+    join(dir, "diagnostic-summary.json"),
+  ]);
+  expect(
+    JSON.parse(readFileSync(join(dir, "diagnostic-summary.json"), "utf8")).post_window.reading
+      .problems
+  ).toEqual([expect.stringContaining("after the window, R3's reading program was not run")]);
+}, 20_000);
+
+test("F10: after the window, the load cases run under the post-window load, which stops whole before window-row and search-exclusion run", () => {
+  const root = join(work, `post-window-${runs++}`);
+  mkdirSync(root, { recursive: true });
+  const record = join(root, "record");
+  writeFileSync(record, "");
+  // Stand-ins for bun: the load marks itself alive until its until file exists, then writes its
+  // summary once its last answer is in; each case records whether the load was alive and whether
+  // the load's summary existed when it ran.
+  const body = String.raw`
+st_ts=ts st_out=$ST_ROOT/out st_work=$ST_ROOT/work baseline_token=t baseline_url=u
+admin_conninfo=a fixture_json=f baseline_log=l st_load_pid="" post_window_start_us="" post_window_end_us=""
+mkdir -p "$st_out/logs" "$st_work"
+st_log() { :; }
+st_die() { printf 'died: %s\n' "$*" >>"$ST_RECORD"; exit 1; }
+st_now_us() { date +%s%6N; }
+timeout() { shift 3; "$@"; }
+bun() {
+  local sub=$2 arg until="" ready="" out="" summary=""
+  shift 2
+  while (($#)); do
+    case "$1" in
+      --until) until=$2 ;;
+      --ready) ready=$2 ;;
+      --out) out=$2 ;;
+      --load-summary) summary=$2 ;;
+    esac
+    shift
+  done
+  case "$sub" in
+    post-window-bounds) printf '{}\n' ;;
+    get) printf '5\n5\n5\n5\n' ;;
+    load)
+      : >"$st_work/load.alive"
+      date +%s%6N >"$ready"
+      until [[ -e "$until" ]]; do sleep 0.05; done
+      sleep 0.3
+      rm -f "$st_work/load.alive"
+      printf '{"phase":"post-window"}\n' >"$out/summary.json"
+      ;;
+    *)
+      printf '%s %s %s\n' "$sub" "$([[ -e "$st_work/load.alive" ]] && echo load || echo no-load)" \
+        "$([[ -n "$summary" && -e "$summary" ]] && echo stopped || echo -)" >>"$ST_RECORD"
+      ;;
+  esac
+}
+st_post_window_cases
+printf 'span %s %s\n' "$([[ -n "$post_window_start_us" ]] && echo start)" "$([[ -n "$post_window_end_us" ]] && echo end)" >>"$ST_RECORD"
+`;
+  const ran = recipeShell(["st_post_window_cases"], body, [], {
+    ST_ROOT: root,
+    ST_RECORD: record,
+  });
+  expect(ran.stderr.toString()).toBe("");
+  expect(ran.exitCode).toBe(0);
+  expect(readFileSync(record, "utf8").split("\n").filter(Boolean)).toEqual([
+    "small-cases load -",
+    "window-row no-load stopped",
+    "search-exclusion no-load -",
+    "span start end",
+  ]);
+});
+
+test("F10: window-row stages only once the post-window load has stopped whole, every request it sent answered, and records when it confirmed that", () => {
+  const stopped = {
+    phase: "post-window",
+    until: "/w/post-window-load.done",
+    last_scheduled_us: 1_000,
+    load_end_us: 2_000,
+  };
+  expect(postWindowLoadStopped(stopped, 3_000)).toEqual({
+    load_end_us: 2_000,
+    confirmed_us: 3_000,
+  });
+  for (const [summary, refused] of [
+    [null, "the post-window load wrote no summary"],
+    [{ ...stopped, phase: "measured" }, "the summary is not the post-window load's"],
+    [{ ...stopped, load_end_us: undefined }, "the summary records no answer to every request"],
+    [{ ...stopped, last_scheduled_us: 2_500 }, "the summary records no answer to every request"],
+  ] as const)
+    expect(postWindowLoadStopped(summary, 3_000)).toEqual({
+      refused: expect.stringContaining(refused),
+    });
+  expect(postWindowLoadStopped(stopped, 1_500)).toEqual({
+    refused: "the load's end is after this check",
+  });
+  // The command refuses before it connects or stages anything.
+  const dir = join(work, `window-row-${runs++}`);
+  mkdirSync(dir);
+  const refusedRun = Bun.spawnSync(
+    [
+      process.execPath,
+      SCRIPT,
+      "window-row",
+      "--admin-env",
+      "ST_NONE",
+      "--fixture",
+      join(dir, "fixture.json"),
+      "--server-log",
+      join(dir, "measured.log"),
+      "--load-summary",
+      join(dir, "summary.json"),
+      "--out",
+      join(dir, "window-row.json"),
+    ],
+    { env: { ...process.env, ST_NONE: "" } }
+  );
+  expect(refusedRun.exitCode).toBe(2);
+  expect(refusedRun.stderr.toString()).toContain(
+    "window-row stages only once the post-window load has stopped whole: the post-window load wrote no summary"
+  );
+  expect(existsSync(join(dir, "window-row.json"))).toBe(false);
+});
+
 const OBSERVATION_LINES = {
   sampler_gaps:
     "activity sampler: coverage gap 341.6 ms ending at 2026-12-14T05:20:00Z is not a node pause proved by every sampler under Verification v21",
@@ -13165,9 +13540,15 @@ test("F1: the diagnostic verdict reads the producers' own records, keeps every a
       join(dir, "search-exclusion.json"),
       JSON.stringify(change.record ?? search.record)
     );
+    // The load cases' file and window-row's, as their two commands write them after the window.
+    const cases = change.cases ?? every;
     writeFileSync(
       join(dir, "small-cases.json"),
-      JSON.stringify({ cases: change.cases ?? every, sessions: [] })
+      JSON.stringify({ cases: cases.filter((one) => one.id !== "window-row"), sessions: [] })
+    );
+    writeFileSync(
+      join(dir, "window-row.json"),
+      JSON.stringify({ cases: cases.filter((one) => one.id === "window-row"), sessions: [] })
     );
     const out = join(dir, "diagnostic-summary.json");
     const ran = Bun.spawnSync([

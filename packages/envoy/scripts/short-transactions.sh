@@ -2160,12 +2160,13 @@ st_drive() {
   fi
   # The lock-wait schedule fits its bound with its margin, or the drive stops before the fixture
   # is copied: every site needs a whole-site time of this recipe's own (short-transactions.ts
-  # lock-wait-budget). A diagnostic records the same check and goes on.
+  # lock-wait-budget). A diagnostic records the same check, with the bounds of its cases after the
+  # window (post_window), and goes on.
   if [[ "$lock_waits" == drives ]]; then
     local budget_args=(--inputs "$st_out/inputs.json" --phase-limit-s "$lock_wait_limit"
       --out "$st_out/lock-wait-budget.json")
     if [[ -n "$diagnostic" ]]; then
-      bun "$st_ts" lock-wait-budget "${budget_args[@]}" >"$st_out/logs/lock-wait-budget.log" ||
+      bun "$st_ts" lock-wait-budget "${budget_args[@]}" --diagnostic true >"$st_out/logs/lock-wait-budget.log" ||
         st_log "the full lock-wait schedule does not fit (lock-wait-budget.json); this diagnostic counts for no check and goes on"
     else
       bun "$st_ts" lock-wait-budget "${budget_args[@]}" >"$st_out/logs/lock-wait-budget.log" ||
@@ -2308,6 +2309,7 @@ SQL
   local stop_us="" stopped_us="" postmaster_start_us="" ready_us="" statements_start_us="" reconnected_us=""
   local embedder_paused_us="" embedder_resumed_us="" primed_calls=0
   local client_release_us="" setup_load_start_us="" setup_load_end_us=""
+  local post_window_start_us="" post_window_end_us=""
   if [[ -n "$st_case" ]]; then
     st_cold_window
   else
@@ -2385,6 +2387,12 @@ SQL
         "lock_waits_start_us:n=$lock_start_us"
         "lock_waits_end_us:n=$lock_end_us"
         "lock_waits_status:n=$lock_status"
+      )
+    fi
+    if [[ -n "$post_window_end_us" ]]; then
+      manifest+=(
+        "post_window_start_us:n=$post_window_start_us"
+        "post_window_end_us:n=$post_window_end_us"
       )
     fi
   fi
@@ -2608,17 +2616,6 @@ st_drive_window() {
     # The load span's own pair, as the analysis judges it, before the lock-wait phase's hours: it
     # must prove storage no faster than production's, or the drive stops (storage-gate-load-span.json).
     st_storage_gate statements-measured-start.json statements-load-span-end.json storage-gate-load-span.json refuse
-    if [[ -n "$diagnostic" ]]; then
-      # A diagnostic's small cases, each its own drive under the same load on the measured server
-      # (short-transactions.ts small-cases, small-cases.json), before the lock-wait phase; the
-      # summary judges them, so a failed case stops nothing here.
-      st_log "the small cases run under the load (logs/small-cases.log, small-cases.json)"
-      ST_AGENT_TOKEN="$baseline_token" ST_SMALL_ADMIN="$admin_conninfo" bun "$st_ts" small-cases \
-        --url "$baseline_url" --token-env ST_AGENT_TOKEN --admin-env ST_SMALL_ADMIN \
-        --fixture "$fixture_json" --server-log "$baseline_log" --out "$st_out/small-cases.json" \
-        >"$st_out/logs/small-cases.log" 2>&1 ||
-        st_log "the small cases ended in an error (logs/small-cases.log); the summary finds no small-cases.json"
-    fi
     # The lock-wait phase runs inside the measured window after the load span, under its load:
     # each lock wait the head moves out of its transaction that a request reaches
     # (short-transactions.ts SITES) is held by a session of the recipe's own while the real
@@ -2684,16 +2681,10 @@ st_drive_window() {
   sleep "$st_settle_s"
   st_stop_samplers
   if [[ -n "$diagnostic" ]]; then
-    # A diagnostic's search-exclusion case runs once the measured window has closed and the
-    # samplers have stopped, so nothing it causes falls in a judged span: embeddings held past the
-    # meaning statement's bound while its searches run (short-transactions.ts search-exclusion,
-    # search-exclusion.json). The summary judges it, so a failed case stops nothing here.
-    st_log "the search-exclusion case runs after the measured window (logs/search-exclusion.log, search-exclusion.json)"
-    ST_AGENT_TOKEN="$baseline_token" ST_SMALL_ADMIN="$admin_conninfo" bun "$st_ts" search-exclusion \
-      --url "$baseline_url" --token-env ST_AGENT_TOKEN --admin-env ST_SMALL_ADMIN \
-      --fixture "$fixture_json" --server-log "$baseline_log" --out "$st_out/search-exclusion.json" \
-      >"$st_out/logs/search-exclusion.log" 2>&1 ||
-      st_log "the search-exclusion case ended in an error (logs/search-exclusion.log); the summary finds no search-exclusion.json"
+    # A diagnostic's small cases run once the measured window has closed and its samplers have
+    # stopped, so its window holds what a counted wave's holds, and nothing a case causes falls in
+    # a judged span (st_post_window_cases).
+    st_post_window_cases
   fi
   baseline_stop_server
   # No Dispatch process writes any more, so the capture's triggers come off without queueing one.
@@ -2717,27 +2708,102 @@ st_drive_window() {
   # its observer's start record (the window's start where it wrote none) to the measured window's
   # start, the cold phase; r3.json judges the measured window, from its load's start to the end of
   # the tail after that load, which ran on until a lock-wait phase after the load span had ended.
-  # The restart between the two boots is a stretch no process covers, which the reader never
-  # passes. Each writes its verdict as JSON and as text, and exits 0 only on a pass.
-  local observed cold_from="" cold_to="" measured_from="" to=""
+  # A diagnostic's reading of its cases after the window, r3-post-window.json, from the window's end
+  # to their end, judges nothing: the summary lists its long transactions apart. The restart
+  # between the two boots is a stretch no process covers, which the reader never passes. Each
+  # writes its verdict as JSON and as text, and exits 0 only on a pass.
+  local observed cold_from="" cold_to="" measured_from="" to="" post_from="" post_to=""
   if [[ -n "$r3" ]]; then
     observed="$(sed -n '/msg="dispatch: transaction observer started"/{s/^time=\([^ ]*\) .*/\1/p;q;}' "$st_out/logs/measured.log")"
     cold_from="${observed:-$(date -u -d "@$((window_start / 1000000))" +%Y-%m-%dT%H:%M:%SZ)}"
     cold_to="$(date -u -d "@$(((load_start_us / 1000000) + 1))" +%Y-%m-%dT%H:%M:%SZ)"
     measured_from="$(date -u -d "@$((load_start_us / 1000000))" +%Y-%m-%dT%H:%M:%SZ)"
     to="$(date -u -d "@$(((load_end_us > lock_end_us ? load_end_us : lock_end_us) / 1000000 + st_tail_s + 1))" +%Y-%m-%dT%H:%M:%SZ)"
+    if [[ -n "$post_window_end_us" ]]; then
+      post_from="$(date -u -d "@$(((load_end_us > lock_end_us ? load_end_us : lock_end_us) / 1000000 + st_tail_s))" +%Y-%m-%dT%H:%M:%SZ)"
+      post_to="$(date -u -d "@$((post_window_end_us / 1000000 + 1))" +%Y-%m-%dT%H:%M:%SZ)"
+    fi
   fi
-  st_r3_drive_readings "$r3" "$cold_from" "$cold_to" "$measured_from" "$to"
+  st_r3_drive_readings "$r3" "$cold_from" "$cold_to" "$measured_from" "$to" "$post_from" "$post_to"
 }
 
-# st_r3_drive_readings READER COLD_FROM COLD_TO FROM TO: records every serving-process log as
-# an R3 source, including boots preserved before retries, even if its observer start is missing.
-# A command log becomes a source only when it contains an observer start. Other command logs are
-# recorded as "no R3 observer", not submitted to R3, and remain subject to the site's own witness.
-# r3-sources.json records each source's kind and every excluded command log. If READER is empty,
-# record the inventory without running the readings; otherwise read each span as JSON and text.
+# st_post_window_cases: a diagnostic's small cases after its measured window has closed, inside
+# st_drive, whose locals it reads and sets (post_window_start_us, post_window_end_us). A second
+# load at the recipe's rates and concurrency starts from the revisions the measured load left
+# (short-transactions.ts load --phase post-window); version-insert, claim-commit and
+# search-coverage run under it, with their statement log and their own sampler (small-cases.json).
+# The load is then told to stop, and the drive waits until it has stopped whole, every request it
+# sent answered (load/post-window/summary.json); window-row, which needs the block-index tick and
+# the embedder, not the load, confirms that from the summary before it stages (window-row.json);
+# search-exclusion runs last (search-exclusion.json). Each case runs under its own bound and the
+# load's stop under its own (short-transactions.ts post-window-bounds, post-window-bounds.json);
+# the summary judges the cases, so a failed case stops nothing here.
+st_post_window_cases() {
+  local bounds small_s window_s search_s stop_s waited=0 status=0
+  bun "$st_ts" post-window-bounds >"$st_out/post-window-bounds.json" ||
+    st_die "could not write the post-window cases' bounds"
+  bounds="$(bun "$st_ts" get --file "$st_out/post-window-bounds.json" \
+    --keys small_cases_s,window_row_s,search_exclusion_s,load_stop_s)" ||
+    st_die "could not read the post-window cases' bounds"
+  { read -r small_s; read -r window_s; read -r search_s; read -r stop_s; } <<<"$bounds"
+  post_window_start_us="$(st_now_us)"
+  mkdir -p "$st_out/load/post-window" || st_die "could not make load/post-window"
+  st_log "the post-window load starts at the recipe's rates (logs/load-post-window.log)"
+  ST_AGENT_TOKEN="$baseline_token" bun "$st_ts" load --url "$baseline_url" --token-env ST_AGENT_TOKEN \
+    --inputs "$st_out/inputs.json" --fixture "$fixture_json" --phase post-window \
+    --revisions "$st_out/load/measured/summary.json" --out "$st_out/load/post-window" \
+    --until "$st_work/post-window-load.done" --ready "$st_work/post-window-load.ready" \
+    >"$st_out/logs/load-post-window.log" 2>&1 &
+  st_load_pid=$!
+  until [[ -s "$st_work/post-window-load.ready" ]]; do
+    kill -0 "$st_load_pid" 2>/dev/null ||
+      st_die "the post-window load exited before it started: $(tail -n 5 "$st_out/logs/load-post-window.log")"
+    [[ "$waited" -lt 300 ]] || st_die "the post-window load did not start within 60 s"
+    sleep 0.2
+    waited=$((waited + 1))
+  done
+  st_log "the load cases run under it (logs/small-cases.log, small-cases.json)"
+  ST_AGENT_TOKEN="$baseline_token" ST_SMALL_ADMIN="$admin_conninfo" \
+    timeout --signal=TERM --kill-after=30 "${small_s}s" bun "$st_ts" small-cases \
+    --url "$baseline_url" --token-env ST_AGENT_TOKEN --admin-env ST_SMALL_ADMIN \
+    --fixture "$fixture_json" --out "$st_out/small-cases.json" >"$st_out/logs/small-cases.log" 2>&1 ||
+    st_log "the load cases ended in an error or at their ${small_s} s bound (logs/small-cases.log); the summary finds no small-cases.json"
+  : >"$st_work/post-window-load.done" || st_die "could not tell the post-window load to stop"
+  waited=0
+  while kill -0 "$st_load_pid" 2>/dev/null && ((waited < stop_s * 5)); do
+    sleep 0.2
+    waited=$((waited + 1))
+  done
+  kill -0 "$st_load_pid" 2>/dev/null && kill -TERM "$st_load_pid" 2>/dev/null
+  wait "$st_load_pid" || status=$?
+  st_load_pid=""
+  st_log "the post-window load stopped with exit $status (load/post-window/summary.json)"
+  st_log "the window-row case runs with no load (logs/window-row.log, window-row.json)"
+  ST_SMALL_ADMIN="$admin_conninfo" timeout --signal=TERM --kill-after=30 "${window_s}s" \
+    bun "$st_ts" window-row --admin-env ST_SMALL_ADMIN --fixture "$fixture_json" \
+    --server-log "$baseline_log" --load-summary "$st_out/load/post-window/summary.json" \
+    --out "$st_out/window-row.json" >"$st_out/logs/window-row.log" 2>&1 ||
+    st_log "the window-row case ended in an error, was refused or reached its ${window_s} s bound (logs/window-row.log); the summary finds no window-row.json"
+  st_log "the search-exclusion case runs last (logs/search-exclusion.log, search-exclusion.json)"
+  ST_AGENT_TOKEN="$baseline_token" ST_SMALL_ADMIN="$admin_conninfo" \
+    timeout --signal=TERM --kill-after=30 "${search_s}s" bun "$st_ts" search-exclusion \
+    --url "$baseline_url" --token-env ST_AGENT_TOKEN --admin-env ST_SMALL_ADMIN \
+    --fixture "$fixture_json" --server-log "$baseline_log" --out "$st_out/search-exclusion.json" \
+    >"$st_out/logs/search-exclusion.log" 2>&1 ||
+    st_log "the search-exclusion case ended in an error or at its ${search_s} s bound (logs/search-exclusion.log); the summary finds no search-exclusion.json"
+  post_window_end_us="$(st_now_us)"
+}
+
+# st_r3_drive_readings READER COLD_FROM COLD_TO FROM TO [POST_FROM POST_TO]: records every
+# serving-process log as an R3 source, including boots preserved before retries, even if its
+# observer start is missing. A command log becomes a source only when it contains an observer
+# start. Other command logs are recorded as "no R3 observer", not submitted to R3, and remain
+# subject to the site's own witness. r3-sources.json records each source's kind and every excluded
+# command log. If READER is empty, record the inventory without running the readings; otherwise
+# read each span as JSON and text, and a diagnostic's cases after the window (POST_FROM to POST_TO)
+# as r3-post-window.
 st_r3_drive_readings() {
-  local reader=$1 cold_from=$2 cold_to=$3 from=$4 to=$5 log status
+  local reader=$1 cold_from=$2 cold_to=$3 from=$4 to=$5 post_from=${6:-} post_to=${7:-} log status
   local serving="$st_work/r3-serving.list" commands="$st_work/r3-commands.list"
   local unobserved="$st_work/r3-unobserved-commands.list"
   local r3_logs=("$st_out/logs/boot1.log" "$st_out/logs/measured.log")
@@ -2769,6 +2835,7 @@ st_r3_drive_readings() {
   [[ -n "$reader" ]] || return 0
   st_r3_reading "$reader" r3-cold "$cold_from" "$cold_to" "${r3_logs[@]}"
   st_r3_reading "$reader" r3 "$from" "$to" "${r3_logs[@]}"
+  [[ -z "$post_to" ]] || st_r3_reading "$reader" r3-post-window "$post_from" "$post_to" "${r3_logs[@]}"
 }
 
 # st_cold_window: a cold case's window, inside st_drive, whose locals it reads and sets. The measured
