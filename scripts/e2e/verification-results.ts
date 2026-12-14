@@ -2409,7 +2409,7 @@ async function recordProof(key: string, check: string, sha: string): Promise<voi
 let deliveryConfigured = false;
 async function enableProofDelivery(): Promise<void> {
   if (deliveryConfigured) return;
-  await asSession("PUT", "/api/v2/settings/delivery", {
+  await asPerson("PUT", "/api/v2/settings/delivery", {
     deploy_repo: sweepRepo,
     deploy_workflow_path: ".github/workflows/deploy.yml",
     production_job_names: ["release"],
