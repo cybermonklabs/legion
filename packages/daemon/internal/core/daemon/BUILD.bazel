@@ -28,6 +28,7 @@ go_test(
         "sessions_faults_test.go",
         "sessions_generate_test.go",
         "sessions_lean_test.go",
+        "sessions_test.go",
         "table_test.go",
     ],
     embed = [":daemon"],

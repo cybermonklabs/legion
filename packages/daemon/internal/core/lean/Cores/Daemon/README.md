@@ -138,7 +138,6 @@ Files:
 The Go side:
 
 - `internal/core/daemon/sessions_test.go`: `TestStepSessionsRoutes`, a fixed case for the wait's wake at its work point (the wait ends, the wake's deliver obligation opens in the same step, no one is told) and for the `up`, `facts`, `down`, `tell`, `need`, `no_need`, `work` and `wait_ended` routes and a request at the depth; each case's control runs the same events under a wrong rule of the routing, and the check must fail there.
-- `internal/core/daemon/sessions_findings_test.go`: the two runs where a wait closes woken while no deliver obligation of its wake opens (below).
 - `internal/core/daemon/sessions_faults_test.go`: a copy of the routing, built from the cores' exported steps, that takes one wrong rule and names each branch it takes; `TestComposedCopyIsTheStepWithoutItsFault` pins the copy with no wrong rule to `StepSessions` and requires each wrong rule to change an answer of the fixed sequences.
 - `internal/core/daemon/sessions_generate_test.go`: the composed generator, which draws the sessions core's events with `internal/core/sessions/leancopy`'s generator and a drive that brings agents to ready, declares their waits and moves their issues to backlog and back, the delivery core's events of producers, the stream and executors over the same agents, the point events the table asked for (on time, early, late and twice), restarts of either core, point events that are no point and events of no kind; under the default and short table limits, a depth of 1, 2 or 16, and one start in three holding another core's obligation. `TestComposedSeedsReachEveryBranch` fails when the 12 fixed sequences stop reaching a branch of the routing, each request kind of each core and each work point rule among them.
 - `internal/core/daemon/sessions_lean_test.go`: `TestSessionsStepAgreesWithLean` compares the bytes of the whole next state and of every effect after each event of the fixed sequences, with the empty-not-nil check; `FuzzSessionsStepAgreesWithLean`; `TestSessionsCodecRoundTrip`.
@@ -149,10 +148,10 @@ A request or an obligation given twice, or a Moot given as a Close, leaves the s
 
 Two rules of the cores make a declared wait close woken while no deliver obligation of its wake opens:
 
-- The sessions core reads an agent whose task a person stopped as wanted for its step (`eligible` does not read `TaskStopped`), so it wakes the agent's wait; the agent's facts say `task_stopped`, so the delivery core opens no obligation of the wake's task (`TestAStoppedTasksWorkerIsWokenWithNoObligation`).
-- The wake's task id is `wait:<agent>/<wait id>`: a second wake of the same wait id while the first wake's task is held is a repeat to the delivery core, which opens nothing; the second wait's work then rests on the first wake's obligation, which the table ends once a turn of its owner carries a notice of it (`TestASecondWakeOfOneWaitIDOpensNoObligation`).
-
-Each case fails once its core's rule changes so the wake's obligation opens.
+- The sessions core reads an agent whose task a person stopped as wanted for its step (`eligible` does not read `TaskStopped`), so it wakes the agent's wait; the agent's facts say `task_stopped`, so the delivery core opens no obligation of the wake's task.
+  `TestAStoppedTasksWaitIsNotWoken` (`internal/core/sessions/wake_stopped_task_test.go`) fails until the sessions core keeps such a wait open or withdraws it.
+- The wake's task id is `wait:<agent>/<wait id>`: a second wake of the same wait id while the first wake's task is held is a repeat to the delivery core, which opens nothing.
+  `TestEachWakeOfAWaitNamesItsOwnTask` (`internal/core/sessions/wake_task_id_test.go`) fails until each wake names a task of its own.
 
 What the comparison does not show:
 
