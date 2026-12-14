@@ -24,6 +24,36 @@ import (
 // whose promotion starts each claim on its session where it stopped (ResumeFromBacklog, admit's
 // returnFromBacklog). A root's pause stops its own agents alone: its children keep their statuses.
 
+// backlogLeave is the part of a leave of issue for status that a backlog's pause owns, and says
+// whether the leave ends there. A backlog of an issue whose run started pauses it
+// (pausesOnBacklog). A backlog of an issue whose pause already stopped its agents and saved its
+// work, which a todo brought back to wait for its slot, keeps that pause as it stood: nothing runs
+// to save. Any other move of a paused issue out of the workflow ends its pause and leaves as for
+// any issue, so a later todo enters it as a run of its own rather than as the pause's return.
+func (e *Engine) backlogLeave(ctx context.Context, tx pgx.Tx, issue *record.Issue, status, by string) (bool, error) {
+	if status == record.BacklogStatus {
+		if issue.StoppedForBacklog() {
+			e.logOnCommit(ctx, "workflow: a backlog keeps the saved pause of the issue that waited for its slot", "issue", issue.Key)
+			return true, nil
+		}
+		pauses, err := e.pausesOnBacklog(ctx, tx, *issue)
+		if err != nil {
+			return true, err
+		}
+		if pauses {
+			return true, e.pauseForBacklog(ctx, tx, *issue, by)
+		}
+	}
+	if issue.Backlog == nil {
+		return false, nil
+	}
+	if err := e.store.EndBacklogPause(ctx, tx, issue.Key); err != nil {
+		return true, err
+	}
+	issue.Backlog = nil
+	return false, nil
+}
+
 // pausesOnBacklog says whether a move to backlog pauses issue rather than taking it out of the
 // workflow: it is in the workflow, its run has started — it holds its admission slot or has stood
 // in a phase of its run (record.Issue.TakenBack) — and, for a root, the operator holds no tree

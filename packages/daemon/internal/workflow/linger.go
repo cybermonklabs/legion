@@ -17,8 +17,8 @@ import (
 )
 
 // leave is an issue leaving the workflow for status (done, icebox, or triage). A root takes its
-// tree with it into linger. A move to backlog of an issue whose run started pauses it instead
-// (pausesOnBacklog, pauseForBacklog), root and child alike.
+// tree with it into linger. A move to backlog of an issue whose run started pauses it instead,
+// root and child alike, and any other move ends a pause before the issue leaves (backlogLeave).
 // A stacked merge does not delay the close. Only its production check waits for the merge
 // that carries the change to the default branch.
 // The root's production checks (openChecksIfMerged) open behind the linger's rows: the root's own
@@ -122,14 +122,8 @@ import (
 // Closing the check does not write Dispatch status, close the issue, or suspend the pod.
 // The leave decides those as it does for an issue with no check.
 func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string) error {
-	if status == record.BacklogStatus {
-		pauses, err := e.pausesOnBacklog(ctx, tx, issue)
-		if err != nil {
-			return err
-		}
-		if pauses {
-			return e.pauseForBacklog(ctx, tx, issue, by)
-		}
+	if ends, err := e.backlogLeave(ctx, tx, &issue, status, by); err != nil || ends {
+		return err
 	}
 	e.logOnCommit(ctx, "workflow: issue left the workflow", "issue", issue.Key, "tree", issue.Tree, "status", status)
 	if err := e.endSlotBinding(ctx, tx, &issue); err != nil {
