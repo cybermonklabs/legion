@@ -86,9 +86,12 @@ func tasksWaitingOn(stored *record.StoredPlan, task string) []string {
 //
 // At the gate's opening of a next change, each task's first start names each reason the change
 // carries, whatever its kind (carriedByChange, withChangeReasons, D7), as transition's start names
-// them on a run with no plan rows. Other first-step starts name only the reason their own task
-// kept while waiting at no act (waitAtNoAct), including the reports its restart carried before
-// waiting for unfinished needs. A child wait keeps that same disclosure.
+// them on a run with no plan rows. Every first start names the reason its own task kept while
+// waiting at no act (waitAtNoAct), and the reported defects the generation carries for that task
+// from a return (carriedFor, withCarried), read from the record: a restart that waited for
+// unfinished needs, and a later restart after a stop of the waiting task, both name them. A sibling
+// names none, and the gate's opening names none twice, since the change's carry names no task. A
+// child wait keeps that same disclosure.
 func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, trigger TriggerKind, cause string) error {
 	if stored == nil {
 		return nil
@@ -156,7 +159,11 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			startReason = row.StartReason
 			readmission = row.Readmission
 		}
-		startReason = withChangeReasons(startReason, carried)
+		own, err := e.carriedFor(ctx, tx, s.issue, id)
+		if err != nil {
+			return err
+		}
+		startReason = withChangeReasons(withCarried(startReason, own), carried)
 		if trigger != TriggerGateOpened {
 			pr, err := e.scopePullRequest(ctx, tx, s)
 			if err != nil {

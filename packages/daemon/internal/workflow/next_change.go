@@ -116,7 +116,7 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	for _, reason := range reasons {
 		ids = append(ids, reason.ID)
 	}
-	if err := e.store.CarryDefects(ctx, tx, issue.Key, next, ids); err != nil {
+	if err := e.store.CarryDefects(ctx, tx, issue.Key, next, "", ids); err != nil {
 		return nil, err
 	}
 	// The todo is the row of its own kind, record.NextChangeStatusRow (nextChangeStatus), observed
@@ -818,7 +818,7 @@ func (e *Engine) joinReasons(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	for _, reason := range reasons {
 		ids = append(ids, reason.ID)
 	}
-	if err := e.store.CarryDefects(ctx, tx, issue.Key, issue.NextChange, ids); err != nil {
+	if err := e.store.CarryDefects(ctx, tx, issue.Key, issue.NextChange, "", ids); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a reason joins the open next change", "issue", issue.Key, "generation", issue.NextChange, "reasons", ids)
@@ -845,32 +845,59 @@ func (e *Engine) mergerCompleted(ctx context.Context, tx pgx.Tx, key string) err
 	return e.judgeClose(ctx, tx, *issue)
 }
 
-// carryReturn is the carry of a return (D7): a role returns its task for a cause that stays, out
-// of its retro or its merge, and each open defect reported in this generation that no change
-// carries yet is carried by this generation, so the returned work takes it and its merge starts no
-// second change for it. It answers the defects it carried, which the start task of the phase the
-// return reaches names.
-func (e *Engine) carryReturn(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.Defect, error) {
+// carryReturn is the carry of a return (D7) of task: a role returns its task for a cause that
+// stays, out of its retro or its merge, or a stopped task starts again at its first step
+// (startAtFirstStep), and each open defect reported in this generation that no change carries yet
+// is carried by this generation for task (record.Defect.CarriedTask), so the returned work takes it
+// and its merge starts no second change for it. It answers what the start task of that work names:
+// every defect the generation carries for task (carriedForTask), those an earlier return of the
+// task carried among them.
+func (e *Engine) carryReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) ([]record.Defect, error) {
 	open, err := e.store.OpenDefects(ctx, tx, issue.Key)
 	if err != nil {
 		return nil, err
 	}
-	var carried []record.Defect
 	var ids []int64
-	for _, defect := range open {
+	for i, defect := range open {
 		if record.CarriedNow(defect, issue) || defect.Generation != issue.Generation || defect.Kind != record.DefectKindDefect {
 			continue
 		}
-		carried, ids = append(carried, defect), append(ids, defect.ID)
+		ids = append(ids, defect.ID)
+		open[i].CarriedBy, open[i].CarriedTask = issue.Generation, task
 	}
-	if len(ids) == 0 {
-		return nil, nil
+	if len(ids) > 0 {
+		if err := e.store.CarryDefects(ctx, tx, issue.Key, issue.Generation, task, ids); err != nil {
+			return nil, err
+		}
+		e.logOnCommit(ctx, "workflow: a return carries the defects of its generation", "issue", issue.Key, "generation", issue.Generation,
+			"task", task, "defects", ids)
 	}
-	if err := e.store.CarryDefects(ctx, tx, issue.Key, issue.Generation, ids); err != nil {
+	return carriedForTask(open, issue, task), nil
+}
+
+// carriedFor is each open reported defect the issue's generation carries for task (carriedForTask),
+// read from the record: what a start of task's first step names (startReady), so a stop or a later
+// version that clears the task's own start text loses none of it.
+func (e *Engine) carriedFor(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) ([]record.Defect, error) {
+	open, err := e.store.OpenDefects(ctx, tx, issue.Key)
+	if err != nil {
 		return nil, err
 	}
-	e.logOnCommit(ctx, "workflow: a return carries the defects of its generation", "issue", issue.Key, "generation", issue.Generation, "defects", ids)
-	return carried, nil
+	return carriedForTask(open, issue, task), nil
+}
+
+// carriedForTask is each of open, the issue's open defects oldest first, that is a reported defect
+// the issue's generation carries for task from a return (carryReturn). Every other carry names no
+// task (record.Store.CarryDefects), so a start of another task, or of task in another generation,
+// names none of what this generation's returns of task carried.
+func carriedForTask(open []record.Defect, issue record.Issue, task string) []record.Defect {
+	var carried []record.Defect
+	for _, defect := range open {
+		if defect.Open() && defect.Kind == record.DefectKindDefect && defect.CarriedBy == issue.Generation && defect.CarriedTask == task {
+			carried = append(carried, defect)
+		}
+	}
+	return carried
 }
 
 // withNamed is reason, the move's own words for the start task, followed by lead and a line for
@@ -886,10 +913,10 @@ func withNamed(reason, lead string, carried []record.Defect) string {
 	return sentence(reason) + " " + named
 }
 
-// withCarried is reason followed by what the start task says of the defects the return carried
-// (carryReturn): each by id with what it says, which this generation's work takes. The words reach
-// the task alone: the move posts reason on the issue as it was (moveReason), so no role's defect
-// text is posted there.
+// withCarried is reason followed by what the start task says of the defects a return of its task
+// carries (carryReturn, carriedFor): each by id with what it says, which this generation's work
+// takes. The words reach the task alone: the move posts reason on the issue as it was
+// (moveReason), so no role's defect text is posted there.
 func withCarried(reason string, carried []record.Defect) string {
 	return withNamed(reason, "This return carries these defects of the change, which your work takes:", carried)
 }

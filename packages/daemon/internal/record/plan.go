@@ -295,7 +295,8 @@ type PlanTask struct {
 // kept so the start after the wait names it too.
 // StartReason and Readmission also keep the next first start of a task waiting at no act
 // (KeepStartAtNoAct, workflow's waitAtNoAct and startReady): a restart waiting for unfinished needs
-// keeps its reason and carried reports, and a person's todo on a held root keeps that re-admission.
+// keeps its reason, and a person's todo on a held root keeps that re-admission; the defects a return
+// carries for the task stay on their own rows (Defect.CarriedTask), which that start reads too.
 // That start reads both before moving the task clears them. Each field is empty, false or nil
 // where the start kept none of it, and the zero WaitedStart is the row of every task that kept no
 // start since its last move.
@@ -1328,6 +1329,14 @@ func (s *Postgres) DeletePlan(ctx context.Context, tx pgx.Tx, issue string, gene
 // later version that removes a task writes. Only a waiting or a stopped task is removed, since a
 // later version changes nothing that runs or ran; a name that is neither, or that the plan does not
 // hold, is refused, naming it.
+//
+// It also gives back the carry of each open reported defect the generation carries for a removed
+// task (Defect.CarriedTask, workflow's carryReturn): carried_by and carried_task are cleared, so
+// the defect is a reason of the generation again, which the next return carries, or which the
+// change after the merge carries where no return does. Only the return told its work about such a
+// defect, so a task the version adds beside the others, whose start names none of it, does not
+// resolve it at the merge. A carry that names no task, a next change's or a check's among them, is
+// never given back.
 func (s *Postgres) DeleteTasks(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tasks []string) error {
 	describe := fmt.Sprintf("delete tasks %v of the plan of %s at generation %d", tasks, issue, generation)
 	rows, err := tx.Query(ctx, `delete from plan_tasks where issue = $1 and generation = $2 and task = any($3)
@@ -1348,9 +1357,15 @@ func (s *Postgres) DeleteTasks(ctx context.Context, tx pgx.Tx, issue string, gen
 	if len(kept) > 0 {
 		return fmt.Errorf("%s: the plan holds no waiting or stopped task %v", describe, kept)
 	}
-	if len(deleted) > 0 {
-		noteRecordWrite(ctx)
+	if len(deleted) == 0 {
+		return nil
 	}
+	if _, err := tx.Exec(ctx, `update defects set carried_by = null, carried_task = ''
+		where issue = $1 and carried_by = $2 and kind = '`+string(DefectKindDefect)+`' and carried_task = any($3) and `+openDefect,
+		issue, int64(generation), deleted); err != nil {
+		return fmt.Errorf("%s: give back the carries of the removed tasks: %w", describe, err)
+	}
+	noteRecordWrite(ctx)
 	return nil
 }
 

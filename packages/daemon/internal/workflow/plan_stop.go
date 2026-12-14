@@ -352,15 +352,17 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 // scope the caller read, its copy carrying any observation the caller keeps: the stopped task, or
 // the new task of a later version, waiting at no act.
 //
-// The restarted work takes each eligible open report of this generation (carryReturn).
-// Responsibility is recorded before a start is composed or held for children.
-// The start task names the reports it takes (withCarried).
+// The restarted work takes each eligible open report of this generation for its task
+// (carryReturn), before a start is composed or held for children. The start task names every report
+// the generation carries for that task (withCarried), those an earlier return of it carried among
+// them, read from the record.
 //
 // Where its work ran (record.TaskPlace.Started) its pass is raised, so a completion of this run
 // takes a key of its own (the completion key names the task and its pass), and no pair, round or
 // hook is counted, since no step failed; a task stopped before its first step went out, and a new
 // task, keep their counts. Where a task it needs is not done, it waits at no act, its stop's reason
-// gone (moveTask), keeping its start's reason and carried reports on its own row (waitAtNoAct).
+// gone (moveTask), keeping its start's reason on its own row (waitAtNoAct); the reports it carries
+// stay on their own rows.
 // It starts when its needs are done (startReady); the issue stands where its tasks then put it
 // (putScope). Else it takes its branch (startTaskCopy: the one it was given at its first
 // start, or its first), the hold is cleared, the task runs at step 1 with its stop's reason gone
@@ -405,7 +407,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 		}
 	}
 	issue := s.issue
-	carried, err := e.carryReturn(ctx, tx, issue)
+	carried, err := e.carryReturn(ctx, tx, issue, s.walk.Task)
 	if err != nil {
 		return err
 	}
@@ -420,7 +422,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 		}
 	}
 	if !needsDone(s.plan, row) {
-		if _, err := e.waitAtNoAct(ctx, tx, &s, withCarried(reason, carried)); err != nil {
+		if _, err := e.waitAtNoAct(ctx, tx, &s, reason); err != nil {
 			return err
 		}
 		e.logOnCommit(ctx, "workflow: a stopped task waits for the tasks it needs", "issue", issue.Key, "tree", issue.Tree, "task", s.walk.Task,
@@ -526,10 +528,10 @@ func (e *Engine) waitForFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 // hold is cleared, the issue is written where its tasks put it (putScope), and its leaving held is
 // marked as a movement (the rule in dispatchIssue). Its callers each log their own act:
 // waitForFirstStep, and startAtFirstStep for a task a need of which is not done. The task's row
-// keeps reason for its first start, including the reports its restart carried, and, where a held
-// root's release ends the stop (withReadmission), that person's re-admission
-// (record.Store.KeepStartAtNoAct). Admission or a need's completion makes that start on a later
-// fact (startReady), which reads both before moving the task.
+// keeps reason for its first start and, where a held root's release ends the stop
+// (withReadmission), that person's re-admission (record.Store.KeepStartAtNoAct). Admission or a
+// need's completion makes that start on a later fact (startReady), which reads both before moving
+// the task, and reads the reports a return carries for the task from their own rows (carriedFor).
 func (e *Engine) waitAtNoAct(ctx context.Context, tx pgx.Tx, s *TaskScope, reason string) (record.Issue, error) {
 	if err := e.moveTask(ctx, tx, s, phase.Admitted, record.TaskPlace{}, record.TaskWaiting); err != nil {
 		return record.Issue{}, err

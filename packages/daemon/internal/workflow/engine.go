@@ -4321,15 +4321,16 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 		return err
 	}
 	// A move back out of the retro or the merge is a return for a cause that stays, and it carries
-	// each open defect reported in this generation (carryReturn), which the start task of the phase
-	// it reaches names: the returned work takes them, and this generation's merge ends them (D7).
+	// each open defect reported in this generation for the moving task (carryReturn), which the start
+	// task of the phase it reaches names, with each defect an earlier return carried for that task:
+	// the returned work takes them, and this generation's merge ends them (D7).
 	var carried []record.Defect
 	if movedBack {
 		if err := e.recordPass(ctx, tx, s, issue.Phase, row.To, pr, len(open) > 0); err != nil {
 			return err
 		}
 		if record.AcceptedPhase(record.StandsAt(issue)) {
-			if carried, err = e.carryReturn(ctx, tx, issue); err != nil {
+			if carried, err = e.carryReturn(ctx, tx, issue, w.Task); err != nil {
 				return err
 			}
 		}

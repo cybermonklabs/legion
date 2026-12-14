@@ -1003,7 +1003,12 @@ Its task and its skill say where each defect goes.
 If the owner stops the task and restarts it with a revised plan, the restarted work takes the eligible reports of its generation.
 This applies when the task keeps its ID or a new task replaces it.
 The same applies when a person's `todo` on a root held for a stopped task restarts it at its first step.
-Its first step names those reports, including a start held for open children.
+Legion records which task carries each report.
+Each later start of that task's first step names those reports, including a start held for open children, a start that waited for the tasks it needs, and a start after the task is stopped and restarted again.
+No other task's start names them.
+If a later version removes the task that carries reports, those reports are no longer carried.
+Where the version replaces the whole plan of a stopped task and so restarts its new tasks, the first new task carries them.
+Otherwise the next return of the generation carries them; where none comes, the merge leaves them open, and they start the next change after that merge.
 The restart raises the pass of a task whose work ran, not the issue generation.
 A replacement task starts at pass zero.
 That generation's merge resolves only the reports it carries, leaving unrelated reports open for later work.

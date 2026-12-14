@@ -619,7 +619,7 @@ func TestWithdrawDefectAnswersEachCase(t *testing.T) {
 			Role: claim.RoleMerger, Head: defectHead, ReportedAt: time.Date(2026, 11, 27, 5, 0, 0, 0, time.UTC)})
 		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			records := record.NewStore()
-			if err := records.CarryDefects(ctx, tx, statusRoot, 2, []int64{id}); err != nil {
+			if err := records.CarryDefects(ctx, tx, statusRoot, 2, "", []int64{id}); err != nil {
 				return err
 			}
 			return records.MergeDefects(ctx, tx, statusRoot, 2, time.Date(2026, 11, 27, 6, 0, 0, 0, time.UTC))

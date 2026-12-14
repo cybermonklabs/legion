@@ -418,7 +418,7 @@ func (e *Engine) CarryOpenRequests(ctx context.Context, tx pgx.Tx, key string, g
 	}
 	e.logOnCommit(ctx, "workflow: the rerun a request takes as today carries the open requests of its issue", "issue", key,
 		"generation", generation, "requests", carried)
-	return e.store.CarryDefects(ctx, tx, key, generation, carried)
+	return e.store.CarryDefects(ctx, tx, key, generation, "", carried)
 }
 
 // requestedChangeReasons is each of open, an issue's open reasons, that the change a request

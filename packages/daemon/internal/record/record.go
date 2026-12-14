@@ -4591,9 +4591,11 @@ type Store interface {
 	// check's reason, one already withdrawn, or one a merged change carried. The reason is
 	// required. Who may end a request is the workflow's to judge (a person's request is refused).
 	WithdrawDefect(ctx context.Context, tx pgx.Tx, issue string, id int64, reason string, at time.Time) (bool, error)
-	// CarryDefects marks each open defect of ids on issue as carried by generation: the change of
-	// that generation takes it, so its merge starts no second change for it.
-	CarryDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, ids []int64) error
+	// CarryDefects marks each open defect of ids on issue as carried by generation, for task: the
+	// change of that generation takes it, so its merge starts no second change for it. task is the
+	// plan task whose return carries the defects (workflow's carryReturn) and "" for every other
+	// carry, written over whatever an earlier carry left, so no carry keeps an earlier one's task.
+	CarryDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, ids []int64) error
 	// MergeDefects marks each open defect of issue that generation carries as merged at at: the
 	// change that carried it merged, so it holds the close no more.
 	MergeDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, at time.Time) error
@@ -4740,7 +4742,8 @@ type Store interface {
 	CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error
 	// DeletePlan deletes the plan of issue at generation from its three tables.
 	DeletePlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
-	// DeleteTasks deletes each of tasks, waiting or stopped, with its steps.
+	// DeleteTasks deletes each of tasks, waiting or stopped, with its steps, and gives back the
+	// carry of each open reported defect the generation carries for one of them.
 	DeleteTasks(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tasks []string) error
 	// RunningSteps is issue's running steps as a fresh read would answer them (Issue.Running),
 	// read from its plan rows with issue's own phase and hold.

@@ -96,7 +96,7 @@ func TestADefectRoundTrips(t *testing.T) {
 	// The change of generation 4 carries the check's reason: it stays open until that change
 	// merges, and an end of another generation's change ends nothing of it.
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.CarryDefects(ctx, tx, issue.Key, 4, []int64{failedID}))
+		must(t, records.CarryDefects(ctx, tx, issue.Key, 4, "", []int64{failedID}))
 		must(t, records.MergeDefects(ctx, tx, issue.Key, 5, at.Add(2*time.Hour)))
 	})
 	failed.CarriedBy = 4
@@ -210,7 +210,7 @@ func TestAPersonsDoneEndsEachOpenDefectAsClosedByThatPerson(t *testing.T) {
 		if ok, err := records.WithdrawDefect(ctx, tx, issue.Key, ids["withdrawn"], "same as 9", withdrawnAt); err != nil || !ok {
 			t.Fatalf("the owner's withdrawal = %t, %v, want it taken", ok, err)
 		}
-		must(t, records.CarryDefects(ctx, tx, issue.Key, 4, []int64{ids["merged"]}))
+		must(t, records.CarryDefects(ctx, tx, issue.Key, 4, "", []int64{ids["merged"]}))
 		must(t, records.MergeDefects(ctx, tx, issue.Key, 4, mergedAt))
 	})
 

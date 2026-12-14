@@ -226,12 +226,13 @@ func (s *Postgres) KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string,
 
 // KeepStartAtNoAct writes reason and r as what the next start of task of the plan of issue at
 // generation names (PlanTask.WaitedStart.StartReason and Readmission), where the task waits at no
-// act: a restart waiting for unfinished needs keeps its reason and carried reports, and a person's
-// todo on a held root keeps that re-admission for a stopped task waiting for its first step or its
-// needs (workflow's waitAtNoAct). Admission or a need's completion makes that start on a later
-// fact (workflow's startReady), which reads both before the task's arrival clears them (MoveTask).
-// An empty reason and a nil r write none. A task that is not waiting at no act, or that the plan
-// does not hold, is refused, naming it.
+// act: a restart waiting for unfinished needs keeps its reason, and a person's todo on a held root
+// keeps that re-admission for a stopped task waiting for its first step or its needs (workflow's
+// waitAtNoAct). Admission or a need's completion makes that start on a later fact (workflow's
+// startReady), which reads both before the task's arrival clears them (MoveTask). It writes both
+// whatever they hold, the empty reason and a nil r included; workflow's waitAtNoAct calls it only
+// where one of them holds something. A task that is not waiting at no act, or that the plan does
+// not hold, is refused, naming it.
 func (s *Postgres) KeepStartAtNoAct(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, reason string, r *Readmission) error {
 	describe := fmt.Sprintf("keep the next start of task %s of %s at generation %d at no act", task, issue, generation)
 	tag, err := tx.Exec(ctx, `update plan_tasks set start_reason = $4, start_readmission = $5
