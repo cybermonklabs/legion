@@ -56,6 +56,7 @@ go_test(
         "github_actions_test.go",
         "githubactions_test.go",
         "googleprinted_test.go",
+        "identity_http_test.go",
         "issuer_ended_test.go",
         "lifetimebound_test.go",
         "machine_identities_test.go",

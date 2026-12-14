@@ -32,6 +32,7 @@ go_test(
         "frames_test.go",
         "leak_check_test.go",
         "reader_test.go",
+        "readiness_test.go",
         "totals_test.go",
         "workspace_answer_test.go",
         "workspace_work_test.go",

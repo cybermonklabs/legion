@@ -5,14 +5,10 @@ go_library(
     srcs = [
         "exchange.go",
         "jobs.go",
-        "private_projects.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/exchange",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = [
-        "//packages/envoy/internal/cipher/oauthwire",
-        "//packages/envoy/internal/contracts",
-    ],
+    deps = ["//packages/envoy/internal/cipher/oauthwire"],
 )
 
 go_test(
@@ -22,7 +18,6 @@ go_test(
         "entry_project_key_test.go",
         "exchange_test.go",
         "jobs_test.go",
-        "private_projects_test.go",
         "projects_test.go",
         "restricted_test.go",
         "signin_principal_test.go",

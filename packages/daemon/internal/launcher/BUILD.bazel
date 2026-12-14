@@ -92,6 +92,7 @@ go_test(
         "packrefs_test.go",
         "process_linux_test.go",
         "processrig_orphan_test.go",
+        "readiness_test.go",
         "reaporphans_test.go",
         "roleinit_fork_test.go",
         "roleinit_group_test.go",

@@ -4,6 +4,7 @@ go_library(
     name = "projectaccess",
     srcs = [
         "kept.go",
+        "last_read.go",
         "person.go",
         "projectaccess.go",
     ],

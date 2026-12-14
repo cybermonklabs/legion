@@ -28,7 +28,9 @@ go_test(
     embed = [":controller"],
     tags = ["x86_64"],
     deps = [
+        "//packages/daemon/internal/notify",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/testport",
+        "//packages/daemon/internal/testwait",
     ],
 )

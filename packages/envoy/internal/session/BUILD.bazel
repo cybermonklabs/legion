@@ -59,6 +59,7 @@ go_test(
         "known_move_run_over_test.go",
         "known_present_test.go",
         "known_principal_test.go",
+        "known_projects_test.go",
         "known_stale_bound_test.go",
         "known_test.go",
         "known_touch_test.go",

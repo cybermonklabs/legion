@@ -6,6 +6,8 @@ go_library(
         "approval.go",
         "client.go",
         "dispatch_signin.go",
+        "project_daemon.go",
+        "replica.go",
         "rig.go",
         "validfor.go",
     ],

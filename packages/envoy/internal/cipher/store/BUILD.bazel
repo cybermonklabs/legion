@@ -5,8 +5,9 @@ go_library(
     srcs = [
         "browser_sessions.go",
         "chainverifier.go",
-        "developer_box_tokens.go",
+        "closing_fences.go",
         "grantlog.go",
+        "outside_tokens.go",
         "pending_requests.go",
         "person_signin.go",
         "person_signin_approve.go",
@@ -53,6 +54,7 @@ go_test(
         "identity_test.go",
         "migrate_guard_test.go",
         "nontransactional_runner_test.go",
+        "outside_tokens_test.go",
         "person_signin_fold_test.go",
         "person_signin_plan_test.go",
         "person_signin_test.go",
@@ -70,6 +72,7 @@ go_test(
     tags = ["external"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/identity/google",
+        "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/store/storetest",
@@ -81,6 +84,7 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/lockwaittest",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",

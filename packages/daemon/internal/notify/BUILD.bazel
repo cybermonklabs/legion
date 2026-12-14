@@ -23,6 +23,7 @@ go_test(
     name = "notify_test",
     srcs = [
         "credential_tail_test.go",
+        "credential_test.go",
         "cut_answer_test.go",
         "daemon_token_test.go",
         "envelope_role_field_test.go",
@@ -41,6 +42,7 @@ go_test(
     deps = [
         "//packages/daemon/internal/notify/publishfixture",
         "//packages/daemon/internal/testport",
+        "//packages/daemon/internal/testwait",
         "//packages/envoy/listenerwire",
     ],
 )

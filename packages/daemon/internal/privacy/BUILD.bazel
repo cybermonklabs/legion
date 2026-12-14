@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "privacy",
+    srcs = ["gate.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/privacy",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/clock",
+        "//packages/daemon/internal/dispatch",
+    ],
+)
+
+go_test(
+    name = "privacy_test",
+    srcs = ["gate_test.go"],
+    embed = [":privacy"],
+    deps = [
+        "//packages/daemon/internal/clock/clocktest",
+        "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/testlog",
+        "//packages/daemon/internal/testwait",
+    ],
+)

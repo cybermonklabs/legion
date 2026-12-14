@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "detached.go",
         "edge.go",
+        "handlers_closing_fences.go",
         "handlers_enroll.go",
         "handlers_grantlog.go",
         "handlers_introspect.go",
@@ -84,6 +85,7 @@ go_test(
         "carried_decode_test.go",
         "carried_test.go",
         "client_address_test.go",
+        "closing_fences_test.go",
         "detached_test.go",
         "dispatch_signin_test.go",
         "edge_limits_test.go",
