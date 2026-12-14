@@ -97,7 +97,7 @@ Under a context that carries a cut the decorator binds each statement before it 
 PostgreSQL resolves the table's name to that member before the table, so the statement reads the table as it stood at the cut.
 So a read at a cut runs the filters, the joins, the order and the pages of the read at the present.
 A shadow answers the columns of its table at the cut (`asof.ShadowedTables`, `TestEveryShadowAnswersEveryColumnOfItsTable`).
-It reads `events`, the append-only tables, `post_body_history`, `schema_migrations`, `artifacts_history`, and the present rows of `issues`, `issue_links`, `issue_components`, `priority_tuples`, `projects`, `project_rank_orders`, `asks`, `comments`, `messages`, `comment_deliveries`, `message_deliveries` and `artifacts`.
+It reads `events`, the append-only tables, `post_body_history`, `schema_migrations`, `artifacts_history`, `projects_history`, and the present rows of `issues`, `issue_links`, `issue_components`, `priority_tuples`, `projects`, `project_rank_orders`, `asks`, `comments`, `messages`, `comment_deliveries`, `message_deliveries` and `artifacts`.
 It keeps a present row only where the row existed at the cut, and takes the row's values at the cut from the events where they record them, or from their typed history.
 The cut is a `timestamptz` literal in each shadow, written from the parsed time and never from the text of a request.
 Each base table in a shadow is named with the schema `public`, so no shadow reads another shadow.
@@ -131,6 +131,12 @@ Its type list is every type of `contracts.DispatchEventTypes`: besides renames a
 Its function writes `artifacts_history` alone; `20261214100212` fills earlier events under the same type list and owner predicate, keeping rows the trigger already wrote.
 The reader still reads present documents and their retirement marks: a removed document is absent at every cut, and the role stays null after its first retirement even if a rollback restored it.
 The frozen-oracle tests in `asof/history*_test.go` compare every column at the event and row-time boundaries, across writes before, after and around the trigger and fill.
+
+The `projects` shadow reads `projects_history`, not `events`.
+Migrations `20261214100005`, `20261214100105` and `20261214100205` create that table, install its trigger on `events` and fill it, as the `artifacts` history's do, under the type list of every type of `contracts.DispatchEventTypes`: every event of a project's own sequence can advance its `last_seq`.
+The owner predicate also takes each `issue.created` whose payload names a project, whichever issue owns it, since `next_number` counts the issues numbered in the project after the cut.
+The reader still reads the present row for `next_number`'s starting value, the access columns and each setting that no event at or after the cut decides.
+It still compares the cut with the fixed time Dispatch began to record default assignees and with the `applied_at` of `default_repo`'s migration.
 
 
 **Each purpose pool is declared by the package that uses it.**
@@ -194,7 +200,7 @@ Reads at a cut stay correct until then, and slower.
 
 - `20261130142333_events_artifact_deleted`, `((payload->'artifact'->>'id'), id)` over `asof.ArtifactDeletedTypes`: the deleted mark of a document at the cut, the time and the actor of its newest `artifact.removed` at or before the cut where no `artifact.restored` follows it (the `artifact_deletions` shadow).
 
-- `20261120140008_events_project_setting`, `(project_key, seq desc) include (created_at)` over the project setting types: the default assignee and the gated steps of a project at the cut (the `projects` shadow).
+- `20261120140008_events_project_setting`, `(project_key, seq desc) include (created_at)` over the project setting types: the delivery-rank setting of a project at the cut (the `project_rank_orders` shadow). The `projects` shadow reads its default assignee and gated steps through `projects_history_setting`.
 
 **The keyword table holds each past version of the searchable text.**
 Migration `20261120021308_search_text_versions` creates two tables, with no foreign key.
