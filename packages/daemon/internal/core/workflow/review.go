@@ -409,9 +409,9 @@ func (st *stepping) approveAttestation(t Task, row Row) bool {
 // its own work, or a step that attests nothing, returns as any other. Else the failure must name the
 // inputs it failed — evidence of this entry and join attempt, read at the head the decision was
 // given at and of the input's passed head — or, where the step attests one input alone and the
-// decision read a head that input's work is at, that input is recorded failed. A decision that names
-// no input of a step that attests several asks the reviewer to name them, once for the head, and
-// returns nothing.
+// decision read a head that input's work is at, that input is recorded failed. A completion that
+// names no input of a step that attests several is refused before the round (rule 14c), so no
+// completion reaches the engine's ask to name them, which only the review event sends.
 func (st *stepping) rejectedAttestation(t Task, row Row) bool {
 	if implements(t) {
 		return true
@@ -433,9 +433,6 @@ func (st *stepping) rejectedAttestation(t Task, row Row) bool {
 		return true
 	}
 	if len(inputs) != 1 || !decided {
-		if decided {
-			st.clarifyAttestationFailure(t, row, inputs, entry.Entry)
-		}
 		return false
 	}
 	input, _ := taskOf(st.s.Tasks, inputs[0])
@@ -446,19 +443,6 @@ func (st *stepping) rejectedAttestation(t Task, row Row) bool {
 	st.s.Evidence = putAttestation(st.s.Evidence, Attestation{Task: input.ID, Attester: t.ID, Position: t.At, Entry: entry.Entry,
 		Attempt: t.JoinAttempt, SourceHead: input.PassedHead, ReadHead: head, Verdict: VerdictFail, Report: row.Record})
 	return true
-}
-
-// clarifyAttestationFailure asks the reviewer to complete again naming every failed input, once for
-// the task, entry, join attempt and head the decision was given at.
-func (st *stepping) clarifyAttestationFailure(t Task, row Row, inputs []string, entry int64) {
-	told := Told{Kind: "attestation-failure-clarification",
-		Key: clarifyKey(st.s.Issue, st.s.Generation, t.ID, entry, t.JoinAttempt, row.Decision.Head)}
-	if slices.Contains(st.s.Told, told) {
-		return
-	}
-	st.s.Told = putTold(st.s.Told, told)
-	st.emit(Effect{Kind: EffectTell, Tell: Tell{Claim: reviewerClaim(st.s, t), Role: Reviewer, Task: t.ID,
-		Why: clarifyWords(t.ID, row.Decision.Head, inputs)}})
 }
 
 // deferredFor says whether the stuck notice row's decision defers is of pr as it stands and of the

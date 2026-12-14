@@ -326,6 +326,15 @@ func reviewSequences() []sequence {
 			},
 		},
 		{
+			name:    "a review that attests its own task's work with no passed head kept is refused unspent",
+			control: "the inputs a completion attests are taken while one has no passed head",
+			start:   attestingOwn(""),
+			steps: []step{
+				{NewReport(200, reviewerReport()), refused(attestingOwn(""), 1), []Effect{refuse(1, 409, "ATTESTATION_INPUT_RUNNING",
+					"An implementation input has not passed at a recorded head. Nothing was recorded.")}},
+			},
+		},
+		{
 			name:    "an approved round of a head that attests no input's work moves nothing",
 			control: "the approval's attestation gate is not read",
 			start:   attestingOwn("h1"),
