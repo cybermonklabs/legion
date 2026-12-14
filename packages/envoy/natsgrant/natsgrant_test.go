@@ -1491,12 +1491,12 @@ func operatorHeld() []string {
 	return publish
 }
 
-// measureUpdate is the update of ENVOY_MEASURE, which envoy-infra streams update sends to raise
-// its copies. Held alone holds it: no grant outside a hold holds a stream update.
+// measureUpdate is the update of ENVOY_MEASURE, which envoy-infra streams update sends to apply
+// the table's row. Held alone holds it: no grant outside a hold holds a stream update.
 const measureUpdate = "$JS.API.STREAM.UPDATE.ENVOY_MEASURE"
 
 // taskBucketUpdate is the update of the Legion task bucket, which envoy-infra streams update sends
-// to raise its copies. Held alone holds it, as it holds ENVOY_MEASURE's.
+// to apply the table's row. Held alone holds it, as it holds ENVOY_MEASURE's.
 const taskBucketUpdate = "$JS.API.STREAM.UPDATE.KV_legion_tasks"
 
 // Operator's three phases and HoldProbe are each exactly the lists the plan writes, entry for

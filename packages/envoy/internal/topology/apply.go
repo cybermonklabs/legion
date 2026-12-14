@@ -102,6 +102,24 @@ func Apply(ctx context.Context, conn Requester, stores []topology.Store, names C
 	return changes, errors.Join(refusals...)
 }
 
+// Errors is each error err joins, flattened in order: for Apply's error, a Refusal for each
+// difference it refused and then the error that ended it. It is err alone when err joins none,
+// and empty for nil.
+func Errors(err error) []error {
+	if err == nil {
+		return nil
+	}
+	joined, ok := err.(interface{ Unwrap() []error })
+	if !ok {
+		return []error{err}
+	}
+	var errs []error
+	for _, child := range joined.Unwrap() {
+		errs = append(errs, Errors(child)...)
+	}
+	return errs
+}
+
 // applyStore is Apply's work on one store in the consumer-name mode names: the changes it made,
 // the differences it refused, and the error that ended it.
 func applyStore(ctx context.Context, conn Requester, store topology.Store, names ConsumerNames) ([]Change, []error, error) {

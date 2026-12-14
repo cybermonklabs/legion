@@ -3,6 +3,7 @@ package writerhold
 import (
 	"bytes"
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -48,10 +49,9 @@ func (w *signalWriter) String() string {
 	return w.buf.String()
 }
 
-// updateHold is a streams-update hold set without its steps, with ENVOY_NOTIFICATIONS deleted
-// inside it, as a lost stream would be, so the update's first change is its create; and the
-// operator's JetStream, the one client a held row admits.
-func (h *heldStack) updateHold() (string, nats.JetStreamContext) {
+// updateHold is a streams-update hold set without its steps, with each of deleted deleted inside
+// it, as a lost stream would be; and the operator's JetStream, the one client a held row admits.
+func (h *heldStack) updateHold(deleted ...string) (string, nats.JetStreamContext) {
 	h.t.Helper()
 	ctx := context.Background()
 	id := h.s.Prepare(h.t, holdrecord.WorkflowStreamsUpdate)
@@ -61,78 +61,99 @@ func (h *heldStack) updateHold() (string, nats.JetStreamContext) {
 	h.t.Cleanup(nc.Close)
 	js, err := nc.JetStream(nats.MaxWait(10 * time.Second))
 	require.NoError(h.t, err)
-	require.NoError(h.t, js.DeleteStream(bus.Stream))
+	for _, stream := range deleted {
+		require.NoError(h.t, js.DeleteStream(stream))
+	}
 	return id, js
 }
 
 // JetStream refusing to place a three-copy create (code 10005, JSClusterNoPeersErrF) makes `streams
 // update` send its run again (RetryPlacement), and the update in its hold is done once placement is
-// possible again. The refusal is the real server's, planted on one member by a config reload with
-// the server tag "!jetstream" (jsExcludePlacement), which takes the member out of placement; a
-// three-copy create of ENVOY_NOTIFICATIONS as the operator, refused with that code, shows the plant
-// took before the command runs, and one placed before the plant took is deleted again. When the
-// command prints its first retry, the tag is lifted by another reload, and the update must then
-// make the stream and be done. The retry's line is printed just before the next attempt, and the
-// write holding it returns only once the lift's reload has returned (signalWriter's released), so
-// that attempt never runs while the member reloads: a STREAM.NAMES sent during the reload went
-// unanswered for its whole 10 s in 5 of 10 runs here, and the update then stopped UNKNOWN.
+// possible again: for ENVOY_NOTIFICATIONS, deleted inside the hold, which update makes by a start's
+// rules (streamset.Ensure), and for the topology table's first stream, which the stack does not
+// seed and update makes by the topology service's rules (internal/topology.Apply), whose refusal
+// is that package's own API error. The refusal is the real server's, planted on one member by a
+// config reload with the server tag "!jetstream" (jsExcludePlacement), which takes the member out
+// of placement; a three-copy create of the row's stream as the operator, refused with that code,
+// shows the plant took before the command runs, and one placed before the plant took is deleted
+// again. When the command prints its first retry, the tag is lifted by another reload, and the
+// update must then make the stream and be done. The retry's line is printed just before the next
+// attempt, and the write holding it returns only once the lift's reload has returned
+// (signalWriter's released), so that attempt never runs while the member reloads: a STREAM.NAMES
+// sent during the reload went unanswered for its whole 10 s in 5 of 10 runs here, and the update
+// then stopped UNKNOWN.
 //
-// Control: an update that does not go through RetryPlacement, whose one attempt fails with that code (exit 1).
+// Controls: an update that does not go through RetryPlacement, whose one attempt fails with that
+// code (exit 1); and a PlacementRefused that reads nats.go's and jsm.go's errors alone, whose table
+// row fails the same way.
 func TestHoldAnUpdateJetStreamCannotPlaceYetIsMadeOncePlacementIsPossible(t *testing.T) {
-	h := newHeldStack(t)
-	h.seedProtectedStreams()
-	ctx := context.Background()
-	id, js := h.updateHold()
-	cluster := h.s.Cluster // its members, for the plant
-	member := cluster.Servers[len(cluster.Servers)-1]
-	config := member.Config(t)
-	require.NoError(t, member.Reload(t, config+"\nserver_tags: [\"!jetstream\"]\n"), "setup: reload with the exclude tag")
-	notifications := streamset.Declared(streamset.Settings{Replicas: 3})[0]
-	require.Equal(t, bus.Stream, notifications.Name)
-	conn, err := h.s.ConnectOperator(ctx)
-	require.NoError(t, err)
-	t.Cleanup(conn.Close)
-	planted := false
-	for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline) && !planted; {
-		err := streamset.Ensure(ctx, conn, js, notifications)
-		switch {
-		case err == nil:
-			require.NoError(t, js.DeleteStream(bus.Stream), "setup: delete the probe placed before the tag took")
-			time.Sleep(250 * time.Millisecond)
-		case PlacementRefused(err):
-			planted = true
-			t.Logf("setup: a three-copy create is refused: %v", err)
-		default:
-			t.Fatalf("setup: the probe create: %v", err)
-		}
+	declared := streamset.Declared(streamset.Settings{Replicas: 3})
+	require.Equal(t, bus.Stream, declared[0].Name)
+	firstRow := slices.IndexFunc(declared, func(stream streamset.Stream) bool { return stream.Row != nil })
+	require.NotEqual(t, -1, firstRow, "the declared set holds no stream of the topology table")
+	for _, row := range []struct {
+		name    string
+		stream  streamset.Stream
+		deleted []string
+	}{
+		{"the notification stream", declared[0], []string{bus.Stream}},
+		{"a stream of the topology table", declared[firstRow], nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			h := newHeldStack(t)
+			h.seedProtectedStreams()
+			ctx := context.Background()
+			id, js := h.updateHold(row.deleted...)
+			cluster := h.s.Cluster // its members, for the plant
+			member := cluster.Servers[len(cluster.Servers)-1]
+			config := member.Config(t)
+			require.NoError(t, member.Reload(t, config+"\nserver_tags: [\"!jetstream\"]\n"), "setup: reload with the exclude tag")
+			conn, err := h.s.ConnectOperator(ctx)
+			require.NoError(t, err)
+			t.Cleanup(conn.Close)
+			planted := false
+			for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline) && !planted; {
+				err := streamset.Ensure(ctx, conn, js, row.stream)
+				switch {
+				case err == nil:
+					require.NoError(t, js.DeleteStream(row.stream.Name), "setup: delete the probe placed before the tag took")
+					time.Sleep(250 * time.Millisecond)
+				case PlacementRefused(err):
+					planted = true
+					t.Logf("setup: a three-copy create is refused: %v", err)
+				default:
+					t.Fatalf("setup: the probe create: %v", err)
+				}
+			}
+			require.True(t, planted, "setup: no three-copy create was refused within a minute of the exclude tag")
+
+			lifted := make(chan struct{})
+			stdout := &signalWriter{mark: "JetStream could not place it yet", seen: make(chan struct{}), released: lifted}
+			go func() {
+				defer close(lifted)
+				select {
+				case <-stdout.seen:
+				case <-time.After(time.Minute):
+				}
+				if err := member.Reload(t, config); err != nil {
+					t.Errorf("lift the exclude tag: %v", err)
+				}
+			}()
+			t.Cleanup(func() { <-lifted })
+
+			var stderr bytes.Buffer
+			code := StreamsCommand(ctx, h.streamsArgs("update", "--hold", id), stdout, &stderr, h.d)
+			t.Logf("envoy-infra streams update: exit %d\n%s%s", code, stdout.String(), stderr.String())
+			require.Zero(t, code, "streams update while placement is refused")
+			require.Contains(t, stdout.String(), "JetStream could not place it yet", "the create was placed at its first attempt, so the refusal was not planted")
+			require.Contains(t, stdout.String(), "CHANGED "+row.stream.Name+": made")
+			require.Contains(t, stdout.String(), "streams update done in hold")
+			require.Contains(t, h.journalCommands(id), CommandStreamsUpdate+" done")
+			<-lifted
+			_, err = js.StreamInfo(row.stream.Name, nats.MaxWait(30*time.Second))
+			require.NoError(t, err, "%s after the update", row.stream.Name)
+		})
 	}
-	require.True(t, planted, "setup: no three-copy create was refused within a minute of the exclude tag")
-
-	lifted := make(chan struct{})
-	stdout := &signalWriter{mark: "JetStream could not place it yet", seen: make(chan struct{}), released: lifted}
-	go func() {
-		defer close(lifted)
-		select {
-		case <-stdout.seen:
-		case <-time.After(time.Minute):
-		}
-		if err := member.Reload(t, config); err != nil {
-			t.Errorf("lift the exclude tag: %v", err)
-		}
-	}()
-	t.Cleanup(func() { <-lifted })
-
-	var stderr bytes.Buffer
-	code := StreamsCommand(ctx, h.streamsArgs("update", "--hold", id), stdout, &stderr, h.d)
-	t.Logf("envoy-infra streams update: exit %d\n%s%s", code, stdout.String(), stderr.String())
-	require.Zero(t, code, "streams update while placement is refused")
-	require.Contains(t, stdout.String(), "JetStream could not place it yet", "the create was placed at its first attempt, so the refusal was not planted")
-	require.Contains(t, stdout.String(), "CHANGED "+bus.Stream+": made")
-	require.Contains(t, stdout.String(), "streams update done in hold")
-	require.Contains(t, h.journalCommands(id), CommandStreamsUpdate+" done")
-	<-lifted
-	_, err = js.StreamInfo(bus.Stream, nats.MaxWait(30*time.Second))
-	require.NoError(t, err, "%s after the update", bus.Stream)
 }
 
 // A create JetStream refuses with the same code for a reason no retry mends, five copies asked of
@@ -144,7 +165,7 @@ func TestHoldAnUpdateJetStreamCannotPlaceYetIsMadeOncePlacementIsPossible(t *tes
 func TestHoldAnUpdateJetStreamCanNeverPlaceStopsUnknownNamingTheCode(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()
-	id, js := h.updateHold()
+	id, js := h.updateHold(bus.Stream)
 	h.op.RestartLimit = 3 * time.Second
 	t.Cleanup(func() { h.op.RestartLimit = 3 * time.Minute })
 

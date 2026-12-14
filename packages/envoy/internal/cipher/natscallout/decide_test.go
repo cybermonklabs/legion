@@ -672,104 +672,93 @@ func TestATopologyServiceIsAnsweredWithTheTopologyGrant(t *testing.T) {
 	require.Equal(t, Decision{Name: "topology/" + topologyAccount, Grant: natsgrant.Topology(), Expires: now.Add(50 * time.Minute)}, decision)
 }
 
-func TestTheTopologyServiceLosesOnlyItsStreamCallsWhenStreamsAreOperatorMade(t *testing.T) {
-	t.Parallel()
+// heldServiceMatrix is a platform service whose answer the writer hold decides: its entry's caller
+// is refused held while the hold row holds held, and under released and prepare is answered
+// released while BROKER_NATS_STREAMS_OPERATOR_MADE is off and operatorMade while it is on, which
+// holds no stream create, update, delete or restore.
+type heldServiceMatrix struct {
+	kind, account string
+	services      []config.NATSService
+	ttl           time.Duration
+	released      natsgrant.Permissions
+	operatorMade  natsgrant.Permissions
+}
+
+func (m heldServiceMatrix) run(t *testing.T) {
 	now := time.Now()
-	const account = "system:serviceaccount:envoy:topology"
-	services := []config.NATSService{{Kind: config.NATSTopology, Account: inCluster(account), AllProjects: true}}
+	token := m.kind + "-token"
 	signer := newHoldSigner(t)
 	for _, operatorMade := range []bool{false, true} {
 		for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare, natsgrant.OperatorPhaseHeld} {
 			t.Run(fmt.Sprintf("operator-made=%t/%s", operatorMade, phase), func(t *testing.T) {
 				stub := &holdStub{}
-				stub.set(rowOf(signer.reading(t, 1, phase, "h-topology")))
+				stub.set(rowOf(signer.reading(t, 1, phase, "h-"+m.kind)))
 				deps := Deps{
 					ServiceToken: serviceTokens(map[string]platformToken{
-						"topology-token": {account: account, issued: now, expiry: now.Add(50 * time.Minute)},
+						token: {account: m.account, issued: now, expiry: now.Add(m.ttl)},
 					}),
 					Now: func() time.Time { return now }, Hold: NewHoldView(stub.read, signer.HoldKeys, nil, nil),
 					StreamsOperatorMade: operatorMade,
 				}
-				decision, err := Decide(t.Context(), deps, services, serviceRequest("topology-token"))
+				decision, err := Decide(t.Context(), deps, m.services, serviceRequest(token))
 				if phase == natsgrant.OperatorPhaseHeld {
 					var refused *Refusal
-					require.ErrorAs(t, err, &refused)
+					require.ErrorAs(t, err, &refused, "the %s service was admitted under held", m.kind)
 					require.Equal(t, labelHeld, refused.Label)
 					return
 				}
 				require.NoError(t, err)
-				require.Equal(t, "topology/"+account, decision.Name)
-				require.Equal(t, now.Add(50*time.Minute), decision.Expires)
-				if !operatorMade {
-					require.Equal(t, natsgrant.Topology(), decision.Grant)
-					require.NotEmpty(t, streamWriters(decision.Grant))
-					return
+				want := m.released
+				if operatorMade {
+					want = m.operatorMade
+					require.Empty(t, streamWriters(want))
 				}
-				require.Equal(t, []string{
-					"$JS.API.INFO",
-					"$JS.API.STREAM.INFO.ENVOY_CI_REVISIONS",
-					"$JS.API.CONSUMER.INFO.ENVOY_CI_REVISIONS.dispatch-ci-revisions",
-					"$JS.API.CONSUMER.CREATE.ENVOY_CI_REVISIONS.dispatch-ci-revisions",
-					"$JS.API.CONSUMER.CREATE.ENVOY_CI_REVISIONS.dispatch-ci-revisions.>",
-					"$JS.API.STREAM.INFO.KV_envoy_listener",
-					"$JS.API.STREAM.INFO.ENVOY_MEASURE",
-					"$JS.API.STREAM.INFO.KV_legion_tasks",
-				}, decision.Grant.Publish)
-				require.Equal(t, []string{"_INBOX_envoy._topology.>"}, decision.Grant.Subscribe)
-				require.Empty(t, decision.Grant.PublishDeny)
-				require.Empty(t, decision.Grant.SubscribeDeny)
-				require.Empty(t, streamWriters(decision.Grant))
+				require.Equal(t, Decision{Name: m.kind + "/" + m.account, Grant: want, Expires: now.Add(m.ttl)}, decision)
 			})
 		}
 	}
 }
 
-// The proof-frontier service passes the writer hold as the topology service does
-// (TestTheTopologyServiceLosesOnlyItsStreamCallsWhenStreamsAreOperatorMade): its entry's caller is
-// refused held while the hold row holds held, and under released and prepare is answered
-// natsgrant.ProofFrontier of the entry's projects whole while BROKER_NATS_STREAMS_OPERATOR_MADE is
-// off and what natsgrant.ForCallout leaves of it while the setting is on, with no stream create,
-// update, delete or restore. ProofFrontier reaches none of those calls, so ForCallout leaves it
-// whole; a call added to it is one the setting-on rows require the answer to lose.
+// The topology service, whose grant makes and updates the topology table's streams, keeps only its
+// reads and Dispatch's durable while streams are operator-made.
+func TestTheTopologyServiceLosesOnlyItsStreamCallsWhenStreamsAreOperatorMade(t *testing.T) {
+	t.Parallel()
+	const account = "system:serviceaccount:envoy:topology"
+	require.NotEmpty(t, streamWriters(natsgrant.Topology()), "the topology grant has no stream call to lose")
+	heldServiceMatrix{
+		kind: "topology", account: account, ttl: 50 * time.Minute,
+		services: []config.NATSService{{Kind: config.NATSTopology, Account: inCluster(account), AllProjects: true}},
+		released: natsgrant.Topology(),
+		operatorMade: natsgrant.Permissions{
+			Publish: []string{
+				"$JS.API.INFO",
+				"$JS.API.STREAM.INFO.ENVOY_CI_REVISIONS",
+				"$JS.API.CONSUMER.INFO.ENVOY_CI_REVISIONS.dispatch-ci-revisions",
+				"$JS.API.CONSUMER.CREATE.ENVOY_CI_REVISIONS.dispatch-ci-revisions",
+				"$JS.API.CONSUMER.CREATE.ENVOY_CI_REVISIONS.dispatch-ci-revisions.>",
+				"$JS.API.STREAM.INFO.KV_envoy_listener",
+				"$JS.API.STREAM.INFO.ENVOY_MEASURE",
+				"$JS.API.STREAM.INFO.KV_legion_tasks",
+			},
+			Subscribe: []string{"_INBOX_envoy._topology.>"},
+		},
+	}.run(t)
+}
+
+// The proof-frontier service is answered natsgrant.ProofFrontier of the entry's projects, and what
+// natsgrant.ForCallout leaves of it while streams are operator-made. ProofFrontier reaches no
+// stream call, so ForCallout leaves it whole; a call added to it is one the setting-on rows
+// require the answer to lose.
 func TestTheProofFrontierServiceIsRefusedWhileHeldAndNarrowedWhenStreamsAreOperatorMade(t *testing.T) {
 	t.Parallel()
-	now := time.Now()
 	services, err := config.ParseNATSServices("proof-frontier/-/EXAMPLE="+proofFrontierAccount, boot.Settings{})
 	require.NoError(t, err)
 	grant, err := natsgrant.ProofFrontier([]string{"EXAMPLE"})
 	require.NoError(t, err)
-	signer := newHoldSigner(t)
-	for _, operatorMade := range []bool{false, true} {
-		for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare, natsgrant.OperatorPhaseHeld} {
-			t.Run(fmt.Sprintf("operator-made=%t/%s", operatorMade, phase), func(t *testing.T) {
-				stub := &holdStub{}
-				stub.set(rowOf(signer.reading(t, 1, phase, "h-proof-frontier")))
-				deps := Deps{
-					ServiceToken: serviceTokens(map[string]platformToken{
-						"proof-frontier-token": {account: proofFrontierAccount, issued: now, expiry: now.Add(30 * time.Minute)},
-					}),
-					Now: func() time.Time { return now }, Hold: NewHoldView(stub.read, signer.HoldKeys, nil, nil),
-					StreamsOperatorMade: operatorMade,
-				}
-				decision, err := Decide(t.Context(), deps, services, serviceRequest("proof-frontier-token"))
-				if phase == natsgrant.OperatorPhaseHeld {
-					var refused *Refusal
-					require.ErrorAs(t, err, &refused, "the proof-frontier service was admitted under held")
-					require.Equal(t, labelHeld, refused.Label)
-					return
-				}
-				require.NoError(t, err)
-				want := grant
-				if operatorMade {
-					want = natsgrant.ForCallout(grant)
-				}
-				require.Equal(t, Decision{Name: "proof-frontier/" + proofFrontierAccount, Grant: want, Expires: now.Add(30 * time.Minute)}, decision)
-				if operatorMade {
-					require.Empty(t, streamWriters(decision.Grant))
-				}
-			})
-		}
-	}
+	heldServiceMatrix{
+		kind: "proof-frontier", account: proofFrontierAccount, ttl: 30 * time.Minute, services: services,
+		released: grant, operatorMade: natsgrant.ForCallout(grant),
+	}.run(t)
 }
 
 // One account named in a jsread entry and in a stepdown entry, as the deployment names each

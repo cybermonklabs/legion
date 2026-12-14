@@ -10,6 +10,8 @@ import (
 	"github.com/nats-io/jsm.go"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	reconcile "github.com/sjawhar/envoy/internal/topology"
 )
 
 // placementCode is JetStream's error code for a stream it cannot place (nats-server's
@@ -18,7 +20,9 @@ import (
 const placementCode = 10005
 
 // PlacementRefused reports whether err is JetStream's refusal to place a stream (placementCode),
-// read by its code in nats.go's two API errors or jsm.go's, never by its text.
+// read by its code in nats.go's two API errors, jsm.go's, or the API error of the topology
+// service's rules (internal/topology.Apply), by which `streams update` makes the topology table's
+// streams; never by its text.
 func PlacementRefused(err error) bool {
 	var legacy *nats.APIError
 	if errors.As(err, &legacy) && legacy.ErrorCode == placementCode {
@@ -26,6 +30,10 @@ func PlacementRefused(err error) bool {
 	}
 	var current *jetstream.APIError
 	if errors.As(err, &current) && current.ErrorCode == placementCode {
+		return true
+	}
+	var applied *reconcile.APIError
+	if errors.As(err, &applied) && applied.ErrCode == placementCode {
 		return true
 	}
 	return jsm.IsNatsError(err, placementCode)

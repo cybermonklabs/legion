@@ -224,9 +224,12 @@ func Check(ctx context.Context, conn *nats.Conn, settings streamset.Settings) Re
 // naming `envoy-infra buckets create`, and goes on, since only that command makes one, inside its
 // own held workflows. At the first other stream with any other difference
 // (streamset.Difference.Raise) it stops, naming the stream and the setting, and leaves that stream
-// as it is. A missing stream is read from the account's stream names (presentStreams). It runs as
-// the operator inside a hold, whose grant holds those creates and updates, and refuses to run
-// unless phase reads the hold row held (ErrWrongPhase). No grant outside a hold holds a stream
+// as it is. A create or update stops it as a failure only when the hub answers refusing it, or Apply
+// refuses a difference; any other error, such as a request that drew no answer, stops it UNKNOWN,
+// since the write may have landed. A stream of the topology table is missing when Apply's own read
+// of its info finds none; any other is read from the account's stream names (presentStreams). It
+// runs as the operator inside a hold, whose grant holds those creates and updates, and refuses to
+// run unless phase reads the hold row held (ErrWrongPhase). No grant outside a hold holds a stream
 // create or update, ENVOY_MEASURE's included: a create or an update carries a configuration of the
 // caller's choosing, whose republish could write any subject, so once the topology service loses
 // its stream calls (natsgrant.ForCallout) this is the one maker of the table's streams.
@@ -277,7 +280,12 @@ func Update(ctx context.Context, conn *nats.Conn, settings streamset.Settings, p
 			}
 		}
 		if err := streamset.Ensure(ctx, conn, js, stream); err != nil {
-			report.Failures = append(report.Failures, Finding{Stream: stream.Name, What: err.Error(), Err: err})
+			var answer *nats.APIError
+			if errors.As(err, &answer) {
+				report.Failures = append(report.Failures, Finding{Stream: stream.Name, What: err.Error(), Err: err})
+			} else {
+				report.Unknown = append(report.Unknown, stream.Name+": "+err.Error())
+			}
 			return report, nil
 		}
 		what := "made"
@@ -291,25 +299,25 @@ func Update(ctx context.Context, conn *nats.Conn, settings streamset.Settings, p
 
 // applyRow applies row, a store of the topology table, on conn by the topology service's own rules
 // (reconcile.Apply), with no consumer, and adds to report each change Apply made, then a failure
-// with Apply's own text for each difference it refused and for the error that ended it. It
-// reports whether update goes on past the row.
+// with Apply's own text for each difference it refused and for each answer the hub gave refusing a
+// request. Any other error, such as a read or a write that drew no answer, is UNKNOWN: a write
+// whose answer was lost may have landed. It reports whether update goes on past the row.
 func applyRow(ctx context.Context, conn *nats.Conn, row topology.Store, report *Report) bool {
 	row.Consumers = nil
 	changes, err := reconcile.Apply(ctx, conn, []topology.Store{row}, reconcile.FixedNames)
 	for _, change := range changes {
 		report.Changes = append(report.Changes, Finding{Stream: change.Stream, What: change.String()})
 	}
-	if err == nil {
-		return true
+	for _, failure := range reconcile.Errors(err) {
+		var refusal *reconcile.Refusal
+		var answer *reconcile.APIError
+		if errors.As(failure, &refusal) || errors.As(failure, &answer) {
+			report.Failures = append(report.Failures, Finding{Stream: row.Name(), What: failure.Error(), Err: failure})
+		} else {
+			report.Unknown = append(report.Unknown, row.Name()+": "+failure.Error())
+		}
 	}
-	failures := []error{err}
-	if joined, ok := err.(interface{ Unwrap() []error }); ok {
-		failures = joined.Unwrap()
-	}
-	for _, failure := range failures {
-		report.Failures = append(report.Failures, Finding{Stream: row.Name(), What: failure.Error(), Err: failure})
-	}
-	return false
+	return err == nil
 }
 
 func differences(drift []streamset.Difference) string {

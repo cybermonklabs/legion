@@ -102,6 +102,20 @@ func (c *census) consumers(t *testing.T, stream string) []string {
 	return names
 }
 
+// requireConsumerKept fails unless before, a consumer of stream read before the census, is there
+// as it was: not made again, with its configuration and its delivery state.
+func (c *census) requireConsumerKept(t *testing.T, stream string, before *natsgo.ConsumerInfo) {
+	t.Helper()
+	after, err := c.js.ConsumerInfo(stream, before.Name)
+	require.NoError(t, err, "the census removed %s", before.Name)
+	require.Equal(t, before.Created, after.Created, "the census made %s again", before.Name)
+	require.Equal(t, before.Config, after.Config)
+	require.Equal(t, before.Delivered, after.Delivered)
+	require.Equal(t, before.AckFloor, after.AckFloor)
+	require.Equal(t, before.NumPending, after.NumPending)
+	require.Equal(t, before.NumAckPending, after.NumAckPending)
+}
+
 // oneMetaLeader is a census's meta barrier that runs the listing and answers that one meta leader
 // answered the barrier and the listing.
 func oneMetaLeader(ctx context.Context, listing func(context.Context) error) error {
@@ -164,13 +178,13 @@ func TestStreamsCensusRemovesWhatIsNotDeclared(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, report.Unknown)
 	require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
-	requireFailureNaming(t, report, "PLANT", "undeclared")
+	requireFinding(t, report.Failures, "PLANT", "undeclared")
 	requireConsumerFailure(t, report, bus.Stream, "plant", "matches no declared consumer")
 	requireConsumerFailure(t, report, bus.Stream, bus.ListenerDurable("x"), "filter subjects")
-	requireFailureNaming(t, report, interests, "republish")
-	requireFailureNaming(t, report, streamset.MeasureStream, "republish")
+	requireFinding(t, report.Failures, interests, "republish")
+	requireFinding(t, report.Failures, streamset.MeasureStream, "republish")
 	require.Contains(t, report.Lines(), "CHANGED "+streamset.MeasureStream+": updated back to the build's configuration, without republish")
-	requireFailureNaming(t, report, "KV_"+legiontasks.Bucket, "republish")
+	requireFinding(t, report.Failures, "KV_"+legiontasks.Bucket, "republish")
 	require.Contains(t, report.Lines(), "CHANGED KV_"+legiontasks.Bucket+": updated back to the build's configuration, without republish")
 	for _, change := range report.Changes {
 		require.NotEqual(t, interests, change.Stream, "the census changed the protected stream %s: %v", interests, report.Lines())
@@ -217,7 +231,7 @@ func TestStreamsCensusRemovesWhatIsNotDeclared(t *testing.T) {
 	require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
 	require.Empty(t, report.Changes, "the second census changed something: %v", report.Lines())
 	require.Len(t, report.Failures, 1, "the second census: %v", report.Lines())
-	requireFailureNaming(t, report, interests, "republish")
+	requireFinding(t, report.Failures, interests, "republish")
 }
 
 // The census keeps Dispatch's CI revisions durable, which the topology table declares, and with it
@@ -273,14 +287,7 @@ func TestTheCensusKeepsDispatchsRevisionsDurable(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, []string{"CLEAN"}, report.Lines())
 	}
-	after, err := c.js.ConsumerInfo("ENVOY_CI_REVISIONS", "dispatch-ci-revisions", natsgo.Context(ctx))
-	require.NoError(t, err, "the census removed Dispatch's durable")
-	require.Equal(t, before.Created, after.Created, "the census made Dispatch's durable again")
-	require.Equal(t, before.Config, after.Config)
-	require.Equal(t, before.Delivered, after.Delivered)
-	require.Equal(t, before.AckFloor, after.AckFloor)
-	require.Equal(t, before.NumPending, after.NumPending)
-	require.Equal(t, before.NumAckPending, after.NumAckPending)
+	c.requireConsumerKept(t, "ENVOY_CI_REVISIONS", before)
 	for _, message := range stored {
 		left, err := c.js.GetMsg("ENVOY_CI_REVISIONS", message.Sequence, natsgo.Context(ctx))
 		require.NoError(t, err, "the census lost a revision Dispatch has not acknowledged")
@@ -386,7 +393,7 @@ func TestStreamsCensusRetainedTaskStreamStillReconciles(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, report.Unknown)
 	require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
-	requireFailureNaming(t, report, taskStream, "republish")
+	requireFinding(t, report.Failures, taskStream, "republish")
 	require.Contains(t, report.Changes, streams.Finding{Stream: taskStream, What: "updated back to the build's configuration, without republish"})
 	requireConsumerFailure(t, report, taskStream, "plant", "matches no declared consumer")
 	require.Contains(t, report.Changes, streams.Finding{Stream: taskStream, Consumer: "plant", What: "removed"})
@@ -429,7 +436,7 @@ func TestStreamsCensusRetainedTaskStreamStillRefusesSealed(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, report.Unknown)
 	require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
-	requireFailureNaming(t, report, taskStream, "sealed")
+	requireFinding(t, report.Failures, taskStream, "sealed")
 	require.Empty(t, report.Changes)
 	require.Empty(t, writes.Take(t))
 	after, err := c.js.StreamInfo(taskStream)
@@ -499,8 +506,8 @@ func TestStreamsCensusListsInsideTheMetaBarrier(t *testing.T) {
 	report, err = streams.Census(t.Context(), conn, in)
 	require.NoError(t, err)
 	require.Empty(t, report.Unknown)
-	requireFailureNaming(t, report, "PLANT", "undeclared")
-	requireFailureNaming(t, report, "BEFORE", "undeclared")
+	requireFinding(t, report.Failures, "PLANT", "undeclared")
+	requireFinding(t, report.Failures, "BEFORE", "undeclared")
 	requireConsumerFailure(t, report, bus.Stream, "before", "matches no declared consumer")
 	for _, finding := range slices.Concat(report.Failures, report.Changes, report.Left) {
 		require.False(t, finding.Stream == "AFTER" || finding.Consumer == "after", "the census named %v, made after its barrier's listing: %v", finding, report.Lines())
@@ -620,13 +627,7 @@ func TestStreamsCensusKeepsTheDurablesTheGrantsRead(t *testing.T) {
 		require.NotContains(t, left, name, "the census kept %s", name)
 	}
 	for _, before := range kept {
-		after, err := c.js.ConsumerInfo(bus.Stream, before.Name)
-		require.NoError(t, err, "the census removed %s: %v", before.Name, report.Lines())
-		require.Equal(t, before.Created, after.Created, "the census made %s again", before.Name)
-		require.Equal(t, before.Config, after.Config)
-		require.Equal(t, before.Delivered, after.Delivered)
-		require.Equal(t, before.AckFloor, after.AckFloor)
-		require.Equal(t, before.NumPending, after.NumPending)
+		c.requireConsumerKept(t, bus.Stream, before)
 	}
 
 	report, err = streams.Census(t.Context(), conn, c.input())
@@ -670,14 +671,8 @@ func TestTheCensusDeclaresEveryDurableTheGrantsName(t *testing.T) {
 			name = member
 		}
 		require.True(t, slices.ContainsFunc(shapes, func(shape streams.ConsumerShape) bool {
-			if shape.Stream != bus.Stream {
-				return false
-			}
-			if shape.Family != nil {
-				_, taken := shape.Family(name)
-				return taken
-			}
-			return shape.Name == name
+			_, takes := shape.For(name)
+			return shape.Stream == bus.Stream && takes
 		}), "no declared consumer shape takes the durable %s, so a hold's census deletes it", name)
 	}
 }
@@ -759,7 +754,7 @@ func requireConsumerFailure(t *testing.T, report streams.Report, stream, consume
 			return
 		}
 	}
-	t.Fatalf("no failure names %s consumer %s %q: %v", stream, consumer, what, failures(report))
+	t.Fatalf("no failure names %s consumer %s %q: %v", stream, consumer, what, report.Failures)
 }
 
 // Under a hold no creator runs, so a consumer in a family's fresh form, <base>~<nuid>, that no

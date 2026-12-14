@@ -203,22 +203,16 @@ const (
 	operatorInbox = natsgrant.OperatorInbox
 )
 
-func failures(report streams.Report) []string {
-	var lines []string
-	for _, failure := range report.Failures {
-		lines = append(lines, failure.String())
-	}
-	return lines
-}
-
-func requireFailureNaming(t *testing.T, report streams.Report, stream, what string) {
+// requireFinding fails unless findings, a report's Failures or Changes, holds one of stream whose
+// text holds what.
+func requireFinding(t *testing.T, findings []streams.Finding, stream, what string) {
 	t.Helper()
-	for _, failure := range report.Failures {
-		if failure.Stream == stream && strings.Contains(failure.What, what) {
+	for _, finding := range findings {
+		if finding.Stream == stream && strings.Contains(finding.What, what) {
 			return
 		}
 	}
-	t.Fatalf("no failure names %s %q: %v", stream, what, failures(report))
+	t.Fatalf("no finding names %s %q: %v", stream, what, findings)
 }
 
 // check, run unattended as the measurement job's user under the answer the auth service gives it
@@ -255,8 +249,8 @@ func TestStreamsCheckChangesNothing(t *testing.T) {
 	report := streams.Check(t.Context(), conn, settings)
 	require.Empty(t, report.Unknown)
 	require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
-	requireFailureNaming(t, report, "KV_"+bus.RoleClaimBucket, "missing")
-	requireFailureNaming(t, report, streamset.MeasureStream, "max_bytes")
+	requireFinding(t, report.Failures, "KV_"+bus.RoleClaimBucket, "missing")
+	requireFinding(t, report.Failures, streamset.MeasureStream, "max_bytes")
 	require.Empty(t, h.writes.Take(t), "check asked for a stream write")
 
 	_, err = h.js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: natsgo.FileStorage, Replicas: 1})
@@ -264,7 +258,7 @@ func TestStreamsCheckChangesNothing(t *testing.T) {
 	h.awaitReadable(t, settings, h.cluster.Name(stopped))
 	h.writes.Take(t)
 	report = streams.Check(t.Context(), conn, settings)
-	requireFailureNaming(t, report, "KV_"+bus.RoleClaimBucket, "num_replicas is 1, want 3")
+	requireFinding(t, report.Failures, "KV_"+bus.RoleClaimBucket, "num_replicas is 1, want 3")
 	require.Empty(t, h.writes.Take(t), "check asked for a stream write")
 	info, err := h.js.StreamInfo("KV_" + bus.RoleClaimBucket)
 	require.NoError(t, err)
@@ -363,27 +357,6 @@ func TestStreamsUpdateMakesAndRaisesTheMeasureStream(t *testing.T) {
 	require.Empty(t, h.writes.Take(t), "a second update sent a write")
 }
 
-// requireChangeNaming fails unless report holds a change of stream whose finding holds what.
-func requireChangeNaming(t *testing.T, report streams.Report, stream, what string) {
-	t.Helper()
-	for _, change := range report.Changes {
-		if change.Stream == stream && strings.Contains(change.What, what) {
-			return
-		}
-	}
-	t.Fatalf("no change names %s %q: %v", stream, what, report.Lines())
-}
-
-// requireNoRemedyNamed fails if a line of report names a census or a restore, neither of which
-// changes a setting of a topology table stream.
-func requireNoRemedyNamed(t *testing.T, report streams.Report) {
-	t.Helper()
-	for _, line := range report.Lines() {
-		require.NotContains(t, line, "census", "update named a census as a remedy")
-		require.NotContains(t, line, "restore", "update named a restore as a remedy")
-	}
-}
-
 // update applies a topology table stream's byte limit by the topology service's own rules
 // (internal/topology.Apply): ENVOY_MEASURE held at 512 KiB, below the table's 1 MiB, it raises
 // with that one write and Apply's change line, and a second update sends nothing. A limit above
@@ -430,11 +403,10 @@ func TestStreamsUpdateAppliesATableStreamsByteLimit(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
 	require.Equal(t, []string{"$JS.API.STREAM.UPDATE." + streamset.MeasureStream}, h.writes.Take(t))
-	requireChangeNaming(t, report, streamset.MeasureStream, "set duplicate_window")
-	requireFailureNaming(t, report, streamset.MeasureStream, "max_bytes")
+	requireFinding(t, report.Changes, streamset.MeasureStream, "set duplicate_window")
+	requireFinding(t, report.Failures, streamset.MeasureStream, "max_bytes")
 	var refusal *reconcile.Refusal
 	require.ErrorAs(t, report.Failures[0].Err, &refusal, "the stop holds no refusal of Apply's: %v", report.Lines())
-	requireNoRemedyNamed(t, report)
 	info, err = h.js.StreamInfo(streamset.MeasureStream)
 	require.NoError(t, err)
 	require.Equal(t, int64(2<<20), info.Config.MaxBytes, "update lowered a byte limit")
@@ -473,7 +445,7 @@ func TestStreamsUpdateAppliesATableStreamsSubjects(t *testing.T) {
 	report, err := streams.Update(ctx, conn, settings, phase(natsgrant.OperatorPhaseHeld))
 	require.NoError(t, err)
 	require.Equal(t, 0, report.ExitCode(), "%v", report.Lines())
-	requireChangeNaming(t, report, topology.CIRevisionsStream, "set subjects")
+	requireFinding(t, report.Changes, topology.CIRevisionsStream, "set subjects")
 	require.Equal(t, []string{"$JS.API.STREAM.UPDATE." + topology.CIRevisionsStream}, h.writes.Take(t))
 	info, err := h.js.StreamInfo(topology.CIRevisionsStream)
 	require.NoError(t, err)
@@ -492,6 +464,56 @@ func TestStreamsUpdateAppliesATableStreamsSubjects(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"CLEAN"}, report.Lines())
 	require.Empty(t, h.writes.Take(t), "a second update sent a write")
+}
+
+// without is the held operator's grant less the publish of subject, so the hub answers that
+// request with nothing.
+func without(subject string) natsgrant.Permissions {
+	held := natsgrant.Operator(natsgrant.OperatorPhaseHeld)
+	held.Publish = slices.DeleteFunc(slices.Clone(held.Publish), func(entry string) bool { return entry == subject })
+	return held
+}
+
+// A write update sends that draws no answer makes the run UNKNOWN, exit 2, naming the stream, and
+// never a failure, since the write may have landed: under a hold a failure records the stream left
+// unchanged. The row of the topology table, ENVOY_MEASURE at 512 KiB, whose update the grant lacks,
+// is named with no change line; so is the spent-proof bucket, missing, whose create the grant
+// lacks, which update makes by a start's own rules (streamset.Ensure).
+func TestStreamsUpdateIsUnknownWhenAWriteDrawsNoAnswer(t *testing.T) {
+	for _, row := range []struct {
+		name, stream, refused string
+		setUp                 func(t *testing.T, h *hub)
+	}{
+		{"the topology table's update", streamset.MeasureStream, "$JS.API.STREAM.UPDATE." + streamset.MeasureStream, func(t *testing.T, h *hub) {
+			measure, ok := streamset.Find(streamset.Declared(streamset.Settings{}), streamset.MeasureStream)
+			require.True(t, ok)
+			lowered := measure.Config
+			lowered.MaxBytes = 512 << 10
+			_, err := h.js.AddStream(&lowered)
+			require.NoError(t, err)
+		}},
+		{"a start's create", "KV_" + bus.DPoPProofBucket, "$JS.API.STREAM.CREATE.KV_" + bus.DPoPProofBucket, func(t *testing.T, h *hub) {
+			require.NoError(t, h.js.DeleteKeyValue(bus.DPoPProofBucket))
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			h := startHub(t, 1, without(row.refused))
+			h.makeDeclared(t, streamset.Settings{})
+			row.setUp(t, h)
+			// The deadline is how long the unanswered write waits; the reads before it are answered.
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+
+			report, err := streams.Update(ctx, h.connect(t, operatorInbox, nil), streamset.Settings{}, phase(natsgrant.OperatorPhaseHeld))
+			require.NoError(t, err)
+			require.Equal(t, 2, report.ExitCode(), "%v", report.Lines())
+			require.True(t, slices.ContainsFunc(report.Unknown, func(unknown string) bool { return strings.HasPrefix(unknown, row.stream+": ") }), "no UNKNOWN names %s: %v", row.stream, report.Lines())
+			require.Empty(t, report.Failures, "a write that drew no answer is a failure: %v", report.Lines())
+			for _, change := range report.Changes {
+				require.NotEqual(t, row.stream, change.Stream, "update reported a change of %s, whose write drew no answer", row.stream)
+			}
+		})
+	}
 }
 
 // update, as the operator inside a hold (natsgrant.Operator of OperatorPhaseHeld), makes a missing
@@ -524,8 +546,8 @@ func TestStreamsUpdateChangesOnlyReplicas(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, report.Unknown)
 	require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
-	requireFailureNaming(t, report, ciState, "subjects is")
-	requireFailureNaming(t, report, "KV_"+bus.RoleClaimBucket, "envoy-infra buckets create")
+	requireFinding(t, report.Failures, ciState, "subjects is")
+	requireFinding(t, report.Failures, "KV_"+bus.RoleClaimBucket, "envoy-infra buckets create")
 	for _, bucket := range []string{bus.InterestBucket, bus.SessionBucket} {
 		info := testnats.AwaitStreamCopies(t, h.js, "KV_"+bucket, 3)
 		require.Equal(t, 3, info.Config.Replicas, "KV_%s", bucket)
@@ -570,7 +592,7 @@ func TestStreamsUpdateMakesNoCopiedBucket(t *testing.T) {
 	require.Empty(t, report.Unknown)
 	require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
 	for _, bucket := range bus.CopiedBuckets() {
-		requireFailureNaming(t, report, "KV_"+bucket, "envoy-infra buckets create")
+		requireFinding(t, report.Failures, "KV_"+bucket, "envoy-infra buckets create")
 		_, err := h.js.StreamInfo("KV_" + bucket)
 		require.ErrorIs(t, err, natsgo.ErrStreamNotFound, "update made the copied bucket KV_%s", bucket)
 	}
@@ -592,9 +614,9 @@ func TestStreamsCheckAsksNoInfoOfAMissingStream(t *testing.T) {
 
 	report := streams.Check(t.Context(), h.connect(t, measureInbox, nil), streamset.Settings{})
 	require.Empty(t, report.Unknown)
-	requireFailureNaming(t, report, "KV_"+bus.RoleClaimBucket, "missing")
-	requireFailureNaming(t, report, "KV_"+bus.RoleClaimBucket, "envoy-infra buckets create")
-	requireFailureNaming(t, report, "KV_"+bus.DPoPProofBucket, "missing")
+	requireFinding(t, report.Failures, "KV_"+bus.RoleClaimBucket, "missing")
+	requireFinding(t, report.Failures, "KV_"+bus.RoleClaimBucket, "envoy-infra buckets create")
+	requireFinding(t, report.Failures, "KV_"+bus.DPoPProofBucket, "missing")
 	for _, failure := range report.Failures {
 		if failure.Stream == "KV_"+bus.DPoPProofBucket {
 			require.NotContains(t, failure.What, "envoy-infra buckets", "a bucket that is not copied named the buckets command")

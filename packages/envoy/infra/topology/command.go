@@ -225,11 +225,7 @@ func requestError(ctx context.Context, err error) error {
 
 // printErrors prints every joined error on its own line, including each Refusal Apply returns.
 func printErrors(w io.Writer, program string, err error) {
-	if joined, ok := err.(interface{ Unwrap() []error }); ok {
-		for _, child := range joined.Unwrap() {
-			printErrors(w, program, child)
-		}
-		return
+	for _, each := range reconcile.Errors(err) {
+		fmt.Fprintf(w, "%s: %v\n", program, each)
 	}
-	fmt.Fprintf(w, "%s: %v\n", program, err)
 }

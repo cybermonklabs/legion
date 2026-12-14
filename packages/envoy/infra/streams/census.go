@@ -69,6 +69,24 @@ type ConsumerShape struct {
 	AckPolicy nats.AckPolicy
 }
 
+// For is the shape s is for a consumer named name, and whether s takes that name: a family's
+// member (Family) as that name with its one filter subject, and any other named shape as itself
+// when name is its Name or that name's fresh form. An ordered watcher (Ordered) takes no name.
+func (s ConsumerShape) For(name string) (ConsumerShape, bool) {
+	switch {
+	case s.Ordered:
+		return ConsumerShape{}, false
+	case s.Family != nil:
+		filter, member := s.Family(name)
+		if !member {
+			return ConsumerShape{}, false
+		}
+		s.Name, s.FilterSubjects = name, []string{filter}
+		return s, true
+	}
+	return s, name == s.Name || freshFormOf(s.Name, name)
+}
+
 // ConsumerSet is what a deployment's declared consumers are built from, beyond the code's own
 // names: the machine id of each of its listeners, and each Legion daemon's consumers, named
 // legion-go-<project>-<kind>.
@@ -407,26 +425,19 @@ func shapeMismatch(shapes []ConsumerShape, fresh map[string]bool, stream string,
 			}
 			continue
 		}
-		if shape.Family != nil {
-			filter, member := shape.Family(consumer.Name)
-			if !member {
-				continue
-			}
-			shape.Name, shape.FilterSubjects = consumer.Name, []string{filter}
-		}
-		own, freshForm := consumer.Name == shape.Name, freshFormOf(shape.Name, consumer.Name)
-		if !own && !freshForm {
+		taken, takes := shape.For(consumer.Name)
+		if !takes {
 			continue
 		}
-		if freshForm && !fresh[consumer.Name] {
-			mismatch = "a fresh name of " + shape.Name + " that no selection record names: under a hold no creator runs, so it is a crashed create's orphan"
+		if freshFormOf(taken.Name, consumer.Name) && !fresh[consumer.Name] {
+			mismatch = "a fresh name of " + taken.Name + " that no selection record names: under a hold no creator runs, so it is a crashed create's orphan"
 			continue
 		}
-		reason := configMismatch(shape, consumer.Config)
+		reason := configMismatch(taken, consumer.Config)
 		if reason == "" {
 			return ""
 		}
-		mismatch = "named for " + shape.Name + ", but " + reason
+		mismatch = "named for " + taken.Name + ", but " + reason
 	}
 	if mismatch != "" {
 		return mismatch
