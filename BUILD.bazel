@@ -733,6 +733,7 @@ filegroup(
         "//packages/daemon/internal/core/leancopy:all_files",
         "//packages/daemon/internal/core/leanlink:all_files",
         "//packages/daemon/internal/core/sessions:all_files",
+        "//packages/daemon/internal/core/sessions/leancopy:all_files",
         "//packages/daemon/internal/credential:all_files",
         "//packages/daemon/internal/daemon:all_files",
         "//packages/daemon/internal/dispatch:all_files",
