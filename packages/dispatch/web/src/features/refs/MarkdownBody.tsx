@@ -313,7 +313,7 @@ function PaintedBody({
   // reads the page's reads wait until this body has drawn the links of its current references -
   // however long its engine, its worker or its slices take - and the titles those links read
   // join the page's last request, which this held back (`useHoldReadsTogether`). Only such a page
-  // tracks what each paint drew; elsewhere the hold does nothing and a paint sets no state for it.
+  // asks what each paint drew; elsewhere the hold does nothing.
   const gathered = useReadsTogether() !== undefined;
   const { drawnReferences, isFallback, isPending, portals } = useRenderedMarkdown(
     inline ? inlineRoot : blockRoot,
