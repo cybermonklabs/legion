@@ -150,7 +150,7 @@ func NoteFailure(ctx context.Context, err error) {
 		return
 	}
 	if current, ok := unfailed(ctx); ok {
-		current.note(err)
+		current.note(viewed(ctx, err))
 	}
 }
 
@@ -160,8 +160,27 @@ func NoteFailure(ctx context.Context, err error) {
 // the leased passes reaches too.
 func NoteFailuref(ctx context.Context, format string, args ...any) {
 	if current, ok := unfailed(ctx); ok {
-		current.note(fmt.Errorf(format, args...))
+		current.note(viewed(ctx, fmt.Errorf(format, args...)))
 	}
+}
+
+// viewKey is the context key of a view of the failures noted under a context (WithView).
+type viewKey struct{}
+
+// WithView returns ctx whose failure notes, the client's included, are made from view(err) in
+// place of err: the view a named caller shows the failures of the requests it sends under ctx in
+// (githubapp.PreparedError, githubapp.PathFailure). A note under any other context, the
+// caller's own context included, takes no view.
+func WithView(ctx context.Context, view func(error) error) context.Context {
+	return context.WithValue(ctx, viewKey{}, view)
+}
+
+// viewed is err as the view ctx carries shows it, and err itself where ctx carries none.
+func viewed(ctx context.Context, err error) error {
+	if view, ok := ctx.Value(viewKey{}).(func(error) error); ok {
+		return view(err)
+	}
+	return err
 }
 
 // unfailed returns the frame ctx carries while its attempt holds no failure: a note made after
