@@ -128,7 +128,11 @@ func excerpt(line []byte) string {
 //   - a line whose text begins with testMark, a statement of the test's own, is left out;
 //   - a statement or execute line, or an ERROR line, is one statement, which must show clientName,
 //     the opening's line and a refused statement's included: a statement logs its duration only when
-//     it ends without an error, so a refused one is counted once, by its ERROR line;
+//     it ends without an error, so a refused one is counted once, by its ERROR line. A refused
+//     opening's ERROR line alone may show another name, since its statement, the opening whole,
+//     names the client: the server can refuse the opening before its SET LOCAL of application_name
+//     runs, as a left statement_timeout of 50 ms does when it cancels the opening's BEGIN on a slow
+//     server (SQLSTATE 57014, "canceling statement due to user request");
 //   - a parse or bind line must show clientName, and is not counted, since its statement's execute
 //     line or ERROR line counts it. A prepared statement has any name (pgx's stmtcache_<hash>,
 //     PgBouncer's PGBOUNCER_<n>, psql's <unnamed>), and one prepared in an earlier transaction logs
@@ -174,8 +178,9 @@ func clientStatementsInLog(jsonlog []byte, pids map[uint32]bool) (statements int
 		}
 		step, text, ok := logStatement(record)
 		counted := ok && step != "parse" && step != "bind"
+		opening := counted && (text == OpenRead || text == OpenWrite)
 		switch {
-		case counted && (text == OpenRead || text == OpenWrite):
+		case opening:
 			inWindow[pid] = true
 		case counted && endsTransaction(text):
 			inWindow[pid] = false
@@ -202,7 +207,7 @@ func clientStatementsInLog(jsonlog []byte, pids map[uint32]bool) (statements int
 			}
 		default:
 			statements++
-			if !named {
+			if !named && !(opening && step == "ERROR") {
 				other = append(other, fmt.Sprintf("%s: the %s line of %s shows %s", where, step, shown(text), shownName(record)))
 			}
 		}
@@ -249,12 +254,16 @@ var fixtureSessions = []struct {
 // earlier transaction, adds one statement under the client's name. A parse tree line the server
 // writes in a window under legion-session-client, as debug_print_parse writes one there, is held to
 // the name and counts no statement, before the refused statement of session 1 and after it, where
-// the server writes it for the ROLLBACK while the opening's SET LOCAL still holds. The controls are
-// lines the rule must name as problems: a line of a client's pid that is not JSON, a line in a window
-// of no shape the rule reads, a bind line under another name, a parse tree line under another name
-// before the refused statement and after it, and the FATAL line a backend writes when a left
-// idle_in_transaction_session_timeout ends it after that refused statement, before the ROLLBACK
-// comes; a line that is not JSON of a pid the client did not use is left out.
+// the server writes it for the ROLLBACK while the opening's SET LOCAL still holds. A refused
+// opening's ERROR line with no application_name before session 2's opening, as a left
+// statement_timeout that cancels the opening's BEGIN writes one, adds one statement and none under
+// another name. The controls are lines the rule must name as problems: a line of a client's pid
+// that is not JSON, a line in a window of no shape the rule reads, a bind line under another name,
+// a parse tree line under another name before the refused statement and after it, and the FATAL
+// line a backend writes when a left idle_in_transaction_session_timeout ends it after that refused
+// statement, before the ROLLBACK comes; and statements the rule must count under another name:
+// session 2's completed opening and session 1's refused statement, each under psql. A line that is
+// not JSON of a pid the client did not use is left out.
 func TestTheLogRuleCountsEveryStatementOfTheClientUnderItsName(t *testing.T) {
 	captured, err := os.ReadFile(logFixture)
 	if err != nil {
@@ -322,6 +331,12 @@ func TestTheLogRuleCountsEveryStatementOfTheClientUnderItsName(t *testing.T) {
 	with := func(after int, inserted ...string) []byte {
 		return []byte(strings.Join(slices.Insert(slices.Clone(lines), after+1, inserted...), "\n") + "\n")
 	}
+	// changed is the fixture with the line at index at changed to line.
+	changed := func(at int, line string) []byte {
+		edited := slices.Clone(lines)
+		edited[at] = line
+		return []byte(strings.Join(edited, "\n") + "\n")
+	}
 	// replaced is line with its first old replaced by by; line must hold old.
 	replaced := func(line, old, by string) string {
 		if !strings.Contains(line, old) {
@@ -344,6 +359,25 @@ func TestTheLogRuleCountsEveryStatementOfTheClientUnderItsName(t *testing.T) {
 		return fmt.Sprintf(`{"timestamp":"2026-12-13 05:19:58.102 UTC","user":"legion_client","dbname":"leftset","pid":%d,`+
 			`"remote_host":"[local]","ps":"idle in transaction (aborted)","error_severity":"FATAL","state_code":"25P03",`+
 			`"message":"terminating connection due to idle-in-transaction timeout","backend_type":"client backend","query_id":0}`, pid)
+	}
+	// cancelledOpening is the ERROR line backend pid writes when a left statement_timeout of 50 ms
+	// cancels the BEGIN of opening on a slow server, before the opening's SET LOCAL of
+	// application_name runs, so the line shows the session's own name, which the left-settings test's
+	// client leaves unset. PostgreSQL 16.16 at 0.1 CPU wrote it so, ps "BEGIN" and SQLSTATE 57014,
+	// once in 2,700 OpenRead openings under a session statement_timeout of 50 ms.
+	cancelledOpening := func(pid uint32, opening string) string {
+		statement, err := json.Marshal(opening)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf(`{"timestamp":"2026-12-14 00:56:59.311 UTC","user":"legion_client","dbname":"leftset","pid":%d,`+
+			`"remote_host":"[local]","ps":"BEGIN","error_severity":"ERROR","state_code":"57014",`+
+			`"message":"canceling statement due to user request","statement":%s,"backend_type":"client backend","query_id":0}`, pid, statement)
+	}
+	opening2, refused := sessions[1].lines[0], find(0, "ERROR", "")
+	// underPsql is the line at index at under the application_name psql in place of the client's.
+	underPsql := func(at int) string {
+		return replaced(lines[at], `"application_name":"legion-session-client"`, `"application_name":"psql"`)
 	}
 	_, bound, _ := logStatement(records[find(1, "execute", "")])
 	type row struct {
@@ -401,6 +435,16 @@ func TestTheLogRuleCountsEveryStatementOfTheClientUnderItsName(t *testing.T) {
 			jsonlog: with(find(0, "ERROR", ""), idleEnd(sessions[0].pid)), pids: all, statements: statements, other: other,
 			problem: fmt.Sprintf(`line %d (pid %d) is in a transaction of the client and has no shape the rule reads: error_severity "FATAL"`,
 				find(0, "ERROR", "")+2, sessions[0].pid)},
+		row{name: "a refused opening's ERROR line with no application_name, as a statement_timeout that cancels its BEGIN writes it, " +
+			"counts the opening",
+			jsonlog: with(opening2-1, cancelledOpening(sessions[1].pid, OpenRead)), pids: all, statements: statements + 1, other: other,
+			otherLines: []int{setOther + 2, selectOne + 2}},
+		row{name: "control: a completed opening's statement line under another name",
+			jsonlog: changed(opening2, underPsql(opening2)), pids: all, statements: statements, other: other + 1,
+			otherLines: []int{opening2 + 1, setOther + 1, selectOne + 1}},
+		row{name: "control: a refused statement of the work under another name",
+			jsonlog: changed(refused, underPsql(refused)), pids: all, statements: statements, other: other + 1,
+			otherLines: []int{refused + 1, setOther + 1, selectOne + 1}},
 	)
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
