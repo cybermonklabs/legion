@@ -81,8 +81,9 @@ func withPayloadField(t *testing.T, payload json.RawMessage, field string, value
 // place in the issue's event log. Both forms of the shared fixture decode, the set form with no
 // check and no state. An event of another project's issue is no fact. A payload the workflow
 // cannot read is an error, so the consumer terminates it as poison rather than passing it over in
-// silence. The payload's pull requests, check version and serial are not read, so a payload with
-// no serial decodes.
+// silence. Each reason the event's schema accepts decodes as itself, and any other reason is such
+// an error, as a CI case outside its list is. The payload's pull requests, check version and
+// serial are not read, so a payload with no serial decodes.
 func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 	t.Parallel()
 	fixture := readCheckStateChangedFixture(t)
@@ -135,6 +136,14 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 		})
 	}
 
+	for _, reason := range []string{"", "fail", "no_result", "pass_and_fail", "read_failed"} {
+		event := checkStateEvent(t, fixture, "ACME-1", 46, withPayloadField(t, fixture.CheckForm, "reason", reason))
+		fact, _, err := DecodeDispatchEvent("ACME", "ACME-1", event)
+		if state, ok := fact.(DispatchCheckState); err != nil || !ok || state.Reason != reason {
+			t.Fatalf("DecodeDispatchEvent decoded the reason %q to %#v, %v; want the state with that reason", reason, fact, err)
+		}
+	}
+
 	for _, poison := range []struct {
 		shape   string
 		payload json.RawMessage
@@ -148,6 +157,9 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 		{"a check with no state", withPayloadField(t, fixture.CheckForm, "state", nil), "state"},
 		{"a state of no check", withPayloadField(t, fixture.SetForm, "state", "yes"), "state"},
 		{"another issue's payload", withPayloadField(t, fixture.CheckForm, "issue", "ACME-9"), "ACME-9"},
+		// The reason is one of the event schema's closed list; a reason Dispatch gives a pass of a
+		// check, such as not_placed, is no reason of a state.
+		{"a reason outside the list", withPayloadField(t, fixture.CheckForm, "reason", "not_placed"), `reason "not_placed"`},
 		// The case is one of contracts' closed list (github.com/sjawhar/envoy/cicase), the list the
 		// event's schema accepts; a case outside it says nothing the workflow can keep.
 		{"a CI case outside the list", withPayloadField(t, fixture.CheckForm, "ci_case", "a_case_no_dispatch_writes"), "ci_case"},

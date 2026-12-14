@@ -69,12 +69,14 @@ var _ intake.Reader = (*Engine)(nil)
 // controller of a fail. Only a step's start and its end use a read (keepStartTotals, writeCounts).
 // The read of the checks it asks for applies later as a fact of its own (intake.CloseChecksRead),
 // which reads the totals as every other fact does. So an agent that answers no read does not hold
-// such a change for the read's bound, nor the facts the Dispatch consumer delivers behind it.
+// such a change for the read's bound, nor the facts the Dispatch consumer delivers behind it. A
+// check's state (intake.DispatchCheckState) reads nothing either: its handler (checkState) holds
+// the state and starts and ends no step.
 func (e *Engine) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fact) context.Context {
 	switch fact.(type) {
 	// An actual start has no agent connection to read yet. Its boundary uses the old launch's
 	// final totals and starts the new generation from zero; reading sibling agents adds nothing.
-	case intake.ClaimLaunched, intake.DispatchResultChanged:
+	case intake.ClaimLaunched, intake.DispatchResultChanged, intake.DispatchCheckState:
 		return withAppliedFact(ctx, fact, nil)
 	}
 	var reads FactReads
@@ -112,12 +114,8 @@ func (e *Engine) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fa
 // factIssues is each issue fact names: its own, or the issue of each pull request it names by
 // number or by branch (pullRequestRow, pullRequestRowsOnBranch). So it is found under a renamed
 // repository's other name too, and only where its issue is on the fact's repository. It is nil for
-// a fact that names none, or a pull request the store does not hold, and for a check state
-// (intake.DispatchCheckState), which starts and ends no step, so ReadFact reads no totals for it.
+// a fact that names none, or a pull request the store does not hold.
 func (e *Engine) factIssues(ctx context.Context, tx pgx.Tx, fact intake.Fact) ([]string, error) {
-	if _, ok := fact.(intake.DispatchCheckState); ok {
-		return nil, nil
-	}
 	if issue, ok := intake.IssueOf(fact); ok {
 		return []string{issue}, nil
 	}

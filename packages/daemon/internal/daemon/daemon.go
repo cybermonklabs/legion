@@ -1083,11 +1083,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// cursor, a page at a time, and applies the check.state_changed events it finds
 		// (catchUpCheckStates), so the daemon holds a state Dispatch published while it was down. It
 		// bounds each page by bootTimeout and keeps across retries how far it read each issue, so a
-		// retry reads on from the page it stopped at. checkStatesAttempt classifies the attempt's own
-		// bound, as catchUpAttempt does the roots' one. It runs before the durable consumers start, as
-		// the roots' catch-up does: they exist from before the listing, so a state event Dispatch
-		// publishes while this reads is theirs to deliver after it, and an event both apply changes
-		// nothing the second time.
+		// retry reads on after the last event it handled. checkStatesAttempt classifies the
+		// attempt's own bound, as catchUpAttempt does the roots' one. It runs before the durable
+		// consumers start, as the roots' catch-up does: they exist from before the listing, so a
+		// state event Dispatch publishes while this reads is theirs to deliver after it, and an event
+		// both apply changes nothing the second time.
 		if err == nil {
 			bound := o.catchUpAttemptBound
 			if bound == 0 {
