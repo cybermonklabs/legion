@@ -1471,7 +1471,17 @@ func r4NativeCaseSlotDSend(t *testing.T, h *identifierRefusalsHarness) {
 			cleanSid = "r4-slotd-disp-clean"
 			dispRole = "r4-slotd-disp-send-role"
 		)
-		driveDispSend := func(t *testing.T, role string, input identifierRoleInput) (msgErr, recErr, readErr string) {
+		type dispSendObs struct {
+			msgID    string
+			agedAt   time.Time
+			msgErr   string
+			recErr   string
+			readErr  string
+			retryObs identifierObservedAnswer
+			row      r4TableRow
+			window   identifierTimeWindow
+		}
+		driveDispSend := func(t *testing.T, role string, input identifierRoleInput) dispSendObs {
 			t.Helper()
 			eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
 				Role:  role + "-slotd-send",
@@ -1516,32 +1526,37 @@ func r4NativeCaseSlotDSend(t *testing.T, h *identifierRefusalsHarness) {
 				ID string `json:"id"`
 			}
 			_ = json.Unmarshal(mAns.body, &mOut)
-			// Native role-marked send answers 404 code=role_not_kept, which awaitRoleHolder
-			// (api/message_delivery.go:1126,1136,1161) keeps pending for roleHolderWait (1h);
-			// age created_at past 1h and invoke Retry so attempt 1 settles with the listener's refusal.
 			r4NativeWaitUntil(t, 10*time.Second, role+" role-marked send awaiting role holder", func() bool {
 				var st string
 				var claimedNil bool
 				return eph.Stack.Pool.QueryRow(context.Background(),
 					`SELECT state, claimed_at IS NULL FROM message_deliveries WHERE message_id = $1 AND attempt = 1`, mOut.ID).Scan(&st, &claimedNil) == nil && st == "pending" && claimedNil
 			})
-			if _, err := eph.Stack.Pool.Exec(context.Background(),
-				`UPDATE message_deliveries SET created_at = now() - interval '2 hours' WHERE message_id = $1 AND attempt = 1`, mOut.ID); err != nil {
+			// Age created_at past roleHolderWait = roleholder.KeptRoleWindow (message_delivery.go:1126, by Postgres's clock, no test hook) identically on B and H before the compared retry.
+			var agedCreatedAt time.Time
+			if err := eph.Stack.Pool.QueryRow(context.Background(),
+				`UPDATE message_deliveries SET created_at = now() - interval '2 hours' WHERE message_id = $1 AND attempt = 1 RETURNING created_at`, mOut.ID).Scan(&agedCreatedAt); err != nil {
 				t.Fatalf("%s age role-marked send attempt: %v", role, err)
 			}
+			retryStart := time.Now().UTC()
 			retryBody, _ := json.Marshal(map[string]any{"delivery": "aside"})
-			retryAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
-				Method: http.MethodPost, Path: "/api/v1/messages/" + mOut.ID + "/deliveries", Body: string(retryBody),
+			retryAns, retryObs, _ := r4NativeSendObserved(t, eph.Stack, identifierBuiltRequest{
+				Method: http.MethodPost, Path: "/api/v2/messages/" + mOut.ID + "/deliveries", Body: string(retryBody),
 				Credential: credPersonCookie, UserAgent: h.nextUserAgent("slotd-dispsend-retry-" + role),
 			})
 			if retryAns.status != http.StatusCreated {
 				t.Fatalf("%s retry aged role-marked send status=%d", role, retryAns.status)
 			}
 			var mPtr, rPtr *string
+			var settledState string
+			var settledCreatedAt time.Time
 			r4NativeWaitUntil(t, 10*time.Second, role+" role-marked send message_deliveries.error", func() bool {
 				return eph.Stack.Pool.QueryRow(context.Background(),
-					`SELECT error FROM message_deliveries WHERE message_id = $1 ORDER BY attempt ASC LIMIT 1`, mOut.ID).Scan(&mPtr) == nil && mPtr != nil && *mPtr != ""
+					`SELECT state, error, created_at FROM message_deliveries WHERE message_id = $1 AND attempt = 1`, mOut.ID).Scan(&settledState, &mPtr, &settledCreatedAt) == nil && mPtr != nil && *mPtr != ""
 			})
+			if !settledCreatedAt.Equal(agedCreatedAt) {
+				t.Errorf("%s role-marked send settled created_at=%s, want aged %s", role, settledCreatedAt.UTC().Format(time.RFC3339Nano), agedCreatedAt.UTC().Format(time.RFC3339Nano))
+			}
 			r4NativeWaitUntil(t, 10*time.Second, role+" role-marked send receipt payload.error", func() bool {
 				return eph.Stack.Pool.QueryRow(context.Background(),
 					`SELECT payload->>'error' FROM events WHERE type = 'message.delivery' AND payload->>'message_id' = $1 ORDER BY id ASC LIMIT 1`, mOut.ID).Scan(&rPtr) == nil && rPtr != nil && *rPtr != ""
@@ -1560,18 +1575,35 @@ func r4NativeCaseSlotDSend(t *testing.T, h *identifierRefusalsHarness) {
 			if json.Unmarshal(readAns.body, &msgRead) != nil || len(msgRead.Message.Deliveries) == 0 || msgRead.Message.Deliveries[0].Error == nil {
 				t.Fatalf("%s GET message missing delivery error", role)
 			}
-			return *mPtr, *rPtr, *msgRead.Message.Deliveries[0].Error
+			return dispSendObs{
+				msgID:    mOut.ID,
+				agedAt:   agedCreatedAt,
+				msgErr:   *mPtr,
+				recErr:   *rPtr,
+				readErr:  *msgRead.Message.Deliveries[0].Error,
+				retryObs: retryObs,
+				row: r4TableRow{
+					Key: "attempt=1",
+					Columns: map[string]any{
+						"message_id": mOut.ID,
+						"state":      settledState,
+						"error":      *mPtr,
+						"created_at": settledCreatedAt.UTC().Format(time.RFC3339Nano),
+					},
+				},
+				window: identifierTimeWindow{Start: retryStart, End: time.Now().UTC()},
+			}
 		}
 
-		var bMsg, bRec, bRead string
+		var bDisp dispSendObs
 		if h.Inputs.Mode == idRefModeComplete {
-			bMsg, bRec, bRead = driveDispSend(t, "B", h.Inputs.Base)
+			bDisp = driveDispSend(t, "B", h.Inputs.Base)
 		}
-		hMsg, hRec, hRead := driveDispSend(t, "H", h.Inputs.Head)
+		hDisp := driveDispSend(t, "H", h.Inputs.Head)
 		for label, pair := range map[string][2]string{
-			"message_deliveries.error":    {bMsg, hMsg},
-			"receipt.payload.error":       {bRec, hRec},
-			"message-read.delivery.error": {bRead, hRead},
+			"message_deliveries.error":    {bDisp.msgErr, hDisp.msgErr},
+			"receipt.payload.error":       {bDisp.recErr, hDisp.recErr},
+			"message-read.delivery.error": {bDisp.readErr, hDisp.readErr},
 		} {
 			if !strings.Contains(pair[1], r4NativeLoneCRWords) || strings.Contains(pair[1], leftTok) || strings.Contains(pair[1], rightTok) {
 				t.Errorf("H dispatch role-marked send %s did not protect lone-CR holder", label)
@@ -1579,6 +1611,47 @@ func r4NativeCaseSlotDSend(t *testing.T, h *identifierRefusalsHarness) {
 			if pair[0] != "" && pair[1] != strings.ReplaceAll(pair[0], holderID, r4NativeLoneCRWords) {
 				t.Errorf("H dispatch role-marked send %s differs from B with only holder replaced", label)
 			}
+		}
+		if h.Inputs.Mode == idRefModeComplete {
+			binder := newIdentifierIDBinder()
+			if err := binder.BindPair(bDisp.msgID, hDisp.msgID, "messages.id"); err != nil {
+				t.Fatalf("bind slot-d/send message id: %v", err)
+			}
+			agedBind := identifierTimestampBinding{
+				SourceColumn:  "message_deliveries.created_at",
+				LeftExpected:  bDisp.agedAt,
+				RightExpected: hDisp.agedAt,
+				Preexisting:   true,
+			}
+			r4NativeAssertCompareTriple(t, "r4/native/slot-d/send/dispatch-role-marked-send", nil,
+				r4Observation{
+					Role:    "B",
+					Answers: map[string]identifierObservedAnswer{"aged_retry": bDisp.retryObs},
+					Tables:  map[string][]r4TableRow{"message_deliveries": {bDisp.row}},
+					Window:  bDisp.window,
+				},
+				r4Observation{
+					Role:    "H",
+					Answers: map[string]identifierObservedAnswer{"aged_retry": hDisp.retryObs},
+					Tables:  map[string][]r4TableRow{"message_deliveries": {hDisp.row}},
+					Window:  hDisp.window,
+				},
+				r4ComparisonConfig{},
+				r4ComparisonConfig{
+					IDBinder: binder,
+					AnswerConfigs: map[string]identifierComparisonConfig{
+						"aged_retry": {
+							IDPaths:        map[string]string{"$.message_id": "messages.id"},
+							TimestampPaths: map[string]identifierTimestampBinding{"$.created_at": agedBind},
+						},
+					},
+					TableIDPaths:    map[string]string{"message_deliveries.message_id": "messages.id"},
+					TableTimestamps: map[string]identifierTimestampBinding{"message_deliveries.created_at": agedBind},
+					Permitted: []r4PermittedTransform{
+						{RuleID: "D33", Location: r4JSONLocation("aged_retry", "$.error"), Kind: r4TransformWholeIdentifier, Slot: holderID},
+						{RuleID: "D33", Location: r4TableLocation("message_deliveries", "attempt=1", "error"), Kind: r4TransformWholeIdentifier, Slot: holderID},
+					},
+				})
 		}
 	})
 }

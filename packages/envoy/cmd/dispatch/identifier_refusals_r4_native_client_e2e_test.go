@@ -542,10 +542,25 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		writeEnvoyLogs []string
 		logs           []string
 	}
+	const (
+		rnkPrefL = "RNKOPAA"
+		rnkPrefR = "RNKOPBB"
+		rnkBareL = "RNKBRAA"
+		rnkBareR = "RNKBRBB"
+	)
+	type agedRetryObs struct {
+		msgID    string
+		agedAt   time.Time
+		retryObs identifierObservedAnswer
+		row      r4TableRow
+		window   identifierTimeWindow
+	}
 	type d27RoleObs struct {
 		reasons           map[string]reasonCaseObs
 		rnkPrefErr        string
 		rnkBareErr        string
+		rnkPrefAged       agedRetryObs
+		rnkBareAged       agedRetryObs
 		rnkPrefCalls      int
 		rnkBareCalls      int
 		msErr             string
@@ -651,10 +666,6 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		}
 
 		const (
-			rnkPrefL   = "RNKOPAA"
-			rnkPrefR   = "RNKOPBB"
-			rnkBareL   = "RNKBRAA"
-			rnkBareR   = "RNKBRBB"
 			msL        = "MSOPAA"
 			msR        = "MSOPBB"
 			rnkPrefSid = "r4-d27-rnk-pref-session"
@@ -732,7 +743,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			return false
 		})
 
-		postAndWaitErr := func(target, tag string, roleNotKept bool, counter *atomic.Int64) (string, int) {
+		postAndWaitErr := func(target, tag, rowKey string, roleNotKept bool, counter *atomic.Int64) (string, int, agedRetryObs) {
 			body, _ := json.Marshal(map[string]any{"body": tag, "target": target, "delivery": "aside"})
 			a, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
 				Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(body),
@@ -746,10 +757,8 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			}
 			_ = json.Unmarshal(a.body, &outID)
 			firstCalls := int(counter.Load())
+			var aged agedRetryObs
 			if roleNotKept {
-				// awaitRoleHolder (api/message_delivery.go:1126,1136,1161) keeps role_not_kept attempts pending
-				// for roleHolderWait (1h); age created_at past 1h and invoke Retry so attempt 1 settles with
-				// the listener's projected reason without waiting an hour.
 				r4NativeWaitUntil(t, 10*time.Second, role+" "+tag+" awaiting role holder", func() bool {
 					var st string
 					var claimedNil bool
@@ -757,33 +766,55 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 						`SELECT state, claimed_at IS NULL FROM message_deliveries WHERE message_id = $1 AND attempt = 1`, outID.ID).Scan(&st, &claimedNil) == nil && st == "pending" && claimedNil
 				})
 				firstCalls = int(counter.Load())
-				if _, err := eph.Stack.Pool.Exec(context.Background(),
-					`UPDATE message_deliveries SET created_at = now() - interval '2 hours' WHERE message_id = $1 AND attempt = 1`, outID.ID); err != nil {
+				// Age created_at past roleHolderWait = roleholder.KeptRoleWindow (message_delivery.go:1126, by Postgres's clock, no test hook) identically on B and H before the compared retry.
+				var agedCreatedAt time.Time
+				if err := eph.Stack.Pool.QueryRow(context.Background(),
+					`UPDATE message_deliveries SET created_at = now() - interval '2 hours' WHERE message_id = $1 AND attempt = 1 RETURNING created_at`, outID.ID).Scan(&agedCreatedAt); err != nil {
 					t.Fatalf("%s %s age role_not_kept attempt: %v", role, tag, err)
 				}
+				retryStart := time.Now().UTC()
 				retryBody, _ := json.Marshal(map[string]any{"delivery": "aside"})
-				rAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
-					Method: http.MethodPost, Path: "/api/v1/messages/" + outID.ID + "/deliveries", Body: string(retryBody),
+				rAns, rObs, _ := r4NativeSendObserved(t, eph.Stack, identifierBuiltRequest{
+					Method: http.MethodPost, Path: "/api/v2/messages/" + outID.ID + "/deliveries", Body: string(retryBody),
 					Credential: credPersonCookie, UserAgent: h.nextUserAgent(tag + "-settle-" + role),
 				})
 				if rAns.status != http.StatusCreated {
 					t.Fatalf("%s %s aged retry status=%d", role, tag, rAns.status)
 				}
+				aged.msgID = outID.ID
+				aged.agedAt = agedCreatedAt
+				aged.retryObs = rObs
+				aged.window = identifierTimeWindow{Start: retryStart, End: time.Now().UTC()}
 			}
 			var errPtr *string
+			var settledState string
+			var settledCreatedAt time.Time
 			r4NativeWaitUntil(t, 25*time.Second, role+" "+tag+" message_deliveries.error", func() bool {
 				return eph.Stack.Pool.QueryRow(context.Background(),
-					`SELECT error FROM message_deliveries WHERE message_id = $1 ORDER BY attempt DESC LIMIT 1`, outID.ID).Scan(&errPtr) == nil && errPtr != nil && *errPtr != ""
+					`SELECT state, error, created_at FROM message_deliveries WHERE message_id = $1 ORDER BY attempt DESC LIMIT 1`, outID.ID).Scan(&settledState, &errPtr, &settledCreatedAt) == nil && errPtr != nil && *errPtr != ""
 			})
-			if !roleNotKept {
+			if roleNotKept {
+				if !settledCreatedAt.Equal(aged.agedAt) {
+					t.Errorf("%s %s settled created_at=%s, want aged %s", role, tag, settledCreatedAt.UTC().Format(time.RFC3339Nano), aged.agedAt.UTC().Format(time.RFC3339Nano))
+				}
+				aged.row = r4TableRow{
+					Key: rowKey,
+					Columns: map[string]any{
+						"message_id": outID.ID,
+						"state":      settledState,
+						"error":      *errPtr,
+						"created_at": settledCreatedAt.UTC().Format(time.RFC3339Nano),
+					},
+				}
+			} else {
 				firstCalls = int(counter.Load())
 			}
-			return *errPtr, firstCalls
+			return *errPtr, firstCalls, aged
 		}
 
-		out.rnkPrefErr, out.rnkPrefCalls = postAndWaitErr("role:r4-d27-rnk-pref-role", "d27-rnk-pref", true, &rnkPrefCalls)
-		out.rnkBareErr, out.rnkBareCalls = postAndWaitErr("role:r4-d27-rnk-bare-role", "d27-rnk-bare", true, &rnkBareCalls)
-		out.msErr, out.msCalls = postAndWaitErr("role:r4-d27-ms-role", "d27-ms", false, &msCalls)
+		out.rnkPrefErr, out.rnkPrefCalls, out.rnkPrefAged = postAndWaitErr("role:r4-d27-rnk-pref-role", "d27-rnk-pref", "route=rnk-pref", true, &rnkPrefCalls)
+		out.rnkBareErr, out.rnkBareCalls, out.rnkBareAged = postAndWaitErr("role:r4-d27-rnk-bare-role", "d27-rnk-bare", "route=rnk-bare", true, &rnkBareCalls)
+		out.msErr, out.msCalls, _ = postAndWaitErr("role:r4-d27-ms-role", "d27-ms", "", false, &msCalls)
 		resBody, _ := json.Marshal(map[string]any{"body": "resumed attempt", "target": "session:" + resumedSid, "delivery": "aside"})
 		resAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(resBody),
@@ -999,6 +1030,75 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 	}
 	if hOut.msCalls < 2 {
 		t.Errorf("H CodeMaybeStored must retry under retryableDeliveryFailure (calls=%d, want >=2)", hOut.msCalls)
+	}
+	if h.Inputs.Mode == idRefModeComplete {
+		binder := newIdentifierIDBinder()
+		if err := binder.BindPair(bOut.rnkPrefAged.msgID, hOut.rnkPrefAged.msgID, "messages.id"); err != nil {
+			t.Fatalf("bind d27 rnk-pref message id: %v", err)
+		}
+		if err := binder.BindPair(bOut.rnkBareAged.msgID, hOut.rnkBareAged.msgID, "messages.id"); err != nil {
+			t.Fatalf("bind d27 rnk-bare message id: %v", err)
+		}
+		prefBind := identifierTimestampBinding{
+			SourceColumn:  "message_deliveries.created_at",
+			LeftExpected:  bOut.rnkPrefAged.agedAt,
+			RightExpected: hOut.rnkPrefAged.agedAt,
+			Preexisting:   true,
+		}
+		bareBind := identifierTimestampBinding{
+			SourceColumn:  "message_deliveries.created_at",
+			LeftExpected:  bOut.rnkBareAged.agedAt,
+			RightExpected: hOut.rnkBareAged.agedAt,
+			Preexisting:   true,
+		}
+		r4NativeAssertCompareTriple(t, "r4/listener-reason/role-not-kept/aged-retry", nil,
+			r4Observation{
+				Role: "B",
+				Answers: map[string]identifierObservedAnswer{
+					"rnk_pref_retry": bOut.rnkPrefAged.retryObs,
+					"rnk_bare_retry": bOut.rnkBareAged.retryObs,
+				},
+				Tables: map[string][]r4TableRow{
+					"message_deliveries": {bOut.rnkPrefAged.row, bOut.rnkBareAged.row},
+				},
+				Window: identifierTimeWindow{Start: bOut.rnkPrefAged.window.Start, End: bOut.rnkBareAged.window.End},
+			},
+			r4Observation{
+				Role: "H",
+				Answers: map[string]identifierObservedAnswer{
+					"rnk_pref_retry": hOut.rnkPrefAged.retryObs,
+					"rnk_bare_retry": hOut.rnkBareAged.retryObs,
+				},
+				Tables: map[string][]r4TableRow{
+					"message_deliveries": {hOut.rnkPrefAged.row, hOut.rnkBareAged.row},
+				},
+				Window: identifierTimeWindow{Start: hOut.rnkPrefAged.window.Start, End: hOut.rnkBareAged.window.End},
+			},
+			r4ComparisonConfig{},
+			r4ComparisonConfig{
+				IDBinder: binder,
+				AnswerConfigs: map[string]identifierComparisonConfig{
+					"rnk_pref_retry": {
+						IDPaths:        map[string]string{"$.message_id": "messages.id"},
+						TimestampPaths: map[string]identifierTimestampBinding{"$.created_at": prefBind},
+					},
+					"rnk_bare_retry": {
+						IDPaths:        map[string]string{"$.message_id": "messages.id"},
+						TimestampPaths: map[string]identifierTimestampBinding{"$.created_at": bareBind},
+					},
+				},
+				TableIDPaths: map[string]string{"message_deliveries.message_id": "messages.id"},
+				TableTimestamps: map[string]identifierTimestampBinding{
+					"table:message_deliveries[route=rnk-pref].created_at": prefBind,
+					"table:message_deliveries[route=rnk-bare].created_at": bareBind,
+				},
+				Permitted: []r4PermittedTransform{
+					{RuleID: "D27", Location: r4JSONLocation("rnk_pref_retry", "$.error"), Kind: r4TransformWholeIdentifier, Slot: rnkPrefL + "\r" + rnkPrefR},
+					{RuleID: "D27", Location: r4JSONLocation("rnk_bare_retry", "$.error"), Kind: r4TransformWholeIdentifier, Slot: rnkBareL + "\r" + rnkBareR},
+					{RuleID: "D27", Location: r4TableLocation("message_deliveries", "route=rnk-pref", "error"), Kind: r4TransformWholeIdentifier, Slot: rnkPrefL + "\r" + rnkPrefR},
+					{RuleID: "D27", Location: r4TableLocation("message_deliveries", "route=rnk-bare", "error"), Kind: r4TransformWholeIdentifier, Slot: rnkBareL + "\r" + rnkBareR},
+				},
+			})
 	}
 	if hOut.resumedState != "sent" || hOut.resumedPinnedSess != "r4-d27-resumed-session" || hOut.resumedSendCalls < 2 {
 		t.Errorf("H resumed attempt failed to retry and pin session (state=%q pinned=%q calls=%d)",
