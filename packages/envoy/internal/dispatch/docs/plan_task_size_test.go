@@ -135,6 +135,31 @@ func TestAnUploadOverAnOpenAnchorKeepsTheSizeItsTaskHolds(t *testing.T) {
 	}
 }
 
+// In a build that creates size, a write refuses the `m` form only in text the writer brings. A task
+// that holds 90 minutes, a number in the live tree (a version-16 document's stored "90m" reads as
+// one, and a page's Yjs update brings one), reads back as size="90", so an upload of that text
+// that changes only another paragraph is taken; an upload of old text that spells the same 90
+// minutes as size="90m" is refused.
+func TestABuildThatCreatesSizeRefusesTheMFormOnlyInTheTextAWriteBrings(t *testing.T) {
+	// Not parallel: it makes the process create what the manifest stages (CreateStagedForTest).
+	testcleanup.Add(t, pmdoc.CreateStagedForTest())
+	service, artifactID := newTestService(t)
+	seedServiceText(t, service, artifactID, ":::plan_task{#a}\nDraft the plan.\n:::\n\nNotes.\n")
+	setLiveAttribute(t, service, artifactID, "a", "size", float64(90))
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	current, err := service.Text(context.Background(), artifactID)
+	if err != nil || !strings.Contains(current, `{#a size="90"}`) {
+		t.Fatalf("the document reads %q (%v), want task a holding size=\"90\"", current, err)
+	}
+	if _, err := joinedReplaceText(service, artifactID, strings.Replace(current, "Notes.", "More notes.", 1), alice); err != nil {
+		t.Errorf("the upload changing only another paragraph = %v, want it taken", err)
+	}
+	old := strings.Replace(current, `{#a size="90"}`, `{#a size="90m"}`, 1)
+	if _, err := joinedReplaceText(service, artifactID, old, alice); err == nil {
+		t.Errorf("the upload of old text spelling the same size as size=\"90m\" was taken, want it refused")
+	}
+}
+
 // A settlement stamps a sized plan_task whose id repeats another's and keeps both sizes: the stamp
 // changes block ids alone and is judged against the tree it stamped (writeJudged), so the id it
 // mints names no size the write sets. The room stays up, and the settlement's version holds each
