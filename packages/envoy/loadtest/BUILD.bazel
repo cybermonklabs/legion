@@ -116,6 +116,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/loadtest",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/dispatchwire/documents",
+        "//packages/envoy/dispatchwire/search",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/oauthwire",
@@ -123,8 +125,8 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/asks",
-        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/fold",
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/oauthrefusal",
         "//packages/envoy/internal/session",
@@ -261,6 +263,8 @@ go_test(
         "requires-network",
     ],  # keep
     deps = [
+        "//packages/envoy/dispatchwire/documents",
+        "//packages/envoy/dispatchwire/search",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/clock/clocktest",

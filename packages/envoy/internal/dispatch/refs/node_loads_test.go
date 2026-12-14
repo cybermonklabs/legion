@@ -2,11 +2,17 @@ package refs
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -73,22 +79,194 @@ func TestEveryNodeKindLoadsInTheOneBatch(t *testing.T) {
 	if blind := recorder.Blind(); len(blind) != 0 {
 		t.Errorf("recorder missed wire data: %v", blind)
 	}
+	t.Run("retired far ends and parents", func(t *testing.T) {
+		requireRetiredNodeLoadsInOneTrip(t, database, pool, recorder)
+	})
 }
 
-// requireNodeLoadExchanges fails unless trips are the exchanges of one resolveNodes of edges: the
-// first holds the one loader statement of each kind, and a second, where one comes, holds the
-// loads of the parents the lenses it read stand on (placeReasoningNodes), which only a statement
-// of the first names.
+// requireNodeLoadExchanges holds the node loaders to one exchange, including loads of the
+// parents and retired documents' issues that only the database can name from the given ids.
 func requireNodeLoadExchanges(t *testing.T, trips []storetest.RoundTrip, edges []edgeRow) {
 	t.Helper()
-	if len(trips) == 0 || len(trips) > 2 || len(trips[0].Statements) != len(edges) {
+	if len(trips) != 1 || len(trips[0].Statements) != len(edges) {
 		statements := 0
 		for _, trip := range trips {
 			statements += len(trip.Statements)
 		}
-		t.Fatalf("node loads sent %d exchanges and %d statements, want one exchange of %d statements and at most one more for the lenses' parents",
+		t.Fatalf("node loads sent %d exchanges and %d statements, want one exchange of %d statements",
 			len(trips), statements, len(edges))
 	}
+}
+
+func requireRetiredNodeLoadsInOneTrip(t *testing.T, database *store.Store, pool *store.Pool, recorder *storetest.SentStatements) {
+	t.Helper()
+	refKey, lens := seedRetiredDocumentParent(t, database)
+	edges := []edgeRow{{otherKind: "artifact", otherID: refKey}, {otherKind: graphstore.KindLens, otherID: lens}}
+	for _, who := range []model.Actor{privateAuthor, privateReader, {}} {
+		want, err := resolveNodes(t.Context(), struct{ store.Queryer }{database.Pool}, who, true, edges)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := recorder.RoundTripCount()
+		got, err := resolveNodes(t.Context(), pool, who, true, edges)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireNodeLoadExchanges(t, recorder.RoundTripsSince(before), edges)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("reader %#v: one-trip nodes %#v, sequential nodes %#v", who, got, want)
+		}
+		if document := got[[2]string{"artifact", refKey}]; document.Kind != "issue" || document.ID != "OPS-1" {
+			t.Errorf("retired document resolved as %#v, want OPS-1", document)
+		}
+		if node := got[[2]string{graphstore.KindLens, lens}]; node.Parent == nil || node.Parent.Kind != "issue" || node.Parent.ID != "OPS-1" {
+			t.Errorf("lens parent = %#v, want OPS-1", node.Parent)
+		}
+	}
+}
+
+// A lens names the node it stands on as that node's own loader answers it to the same reader -
+// its kind, its id and its address, and no parent where that loader answers no node - for a node
+// of every kind the registry loads that is no standing kind, a block of an item named as a block
+// too, and a retired document, whose address answers its issue. A lens is placed through the
+// store's writer on each kind api's farEndOf names; on every other kind, where no route places
+// one, its part_of is seeded straight into the store, as a row an older build or a backfill
+// stored would hold it. The parents are read once as their kinds hold them and once reserved for
+// their author, and the lenses on all of them each time in one statement of one exchange.
+func TestALensNamesItsParentAsItsParentsLoaderAnswersIt(t *testing.T) {
+	t.Parallel()
+	database, edges := nodeLoadFixture(t)
+	ctx := WithResultNodes(t.Context())
+	type placement struct{ kind, toKind, toID string }
+	refKey, retiredLens := seedRetiredDocumentParent(t, database)
+	lenses := map[string]placement{retiredLens: {graphstore.KindArtifact, graphstore.KindArtifact, refKey}}
+	itemBlockKinds := []string{ItemAsk.BlockKind(), ItemComment.BlockKind(), ItemMessage.BlockKind()}
+	routed := append([]string{graphstore.KindIssue, graphstore.KindArtifact, BlockNodeKind, string(ItemAsk), string(ItemComment),
+		string(ItemMessage), ResultNodeKind}, itemBlockKinds...)
+	writer, at := model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC()
+	var nodes []graphstore.Node
+	var tuples, seeded []graphstore.Tuple
+	place := func(on placement) {
+		lens := fmt.Sprintf("00000000-0000-4000-8000-%012x", 0x400+len(lenses))
+		lenses[lens] = on
+		nodes = append(nodes, graphstore.Node{
+			Kind: graphstore.KindLens, ID: lens, Supertag: graphstore.KindLens, Visibility: graphstore.VisibilityProject,
+			State: graphstore.StateLive, Project: "CORE", MadeAt: at, MadeBy: writer, SourceEvent: graphstore.NoEvent,
+		})
+		tuple := graphstore.Tuple{
+			FromKind: graphstore.KindLens, FromID: lens, Kind: graphstore.TuplePartOf, ToKind: on.toKind, ToID: on.toID,
+			At: at, Who: writer, SourceEvent: graphstore.NoEvent, Asserted: true,
+		}
+		if slices.Contains(routed, on.kind) {
+			tuples = append(tuples, tuple)
+		} else {
+			seeded = append(seeded, tuple)
+		}
+	}
+	for _, edge := range edges {
+		on := placement{edge.otherKind, edge.otherKind, edge.otherID}
+		switch {
+		case slices.Contains(standingKinds, edge.otherKind):
+			continue
+		case edge.otherKind == graphstore.KindArtifact:
+			if err := database.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1::uuid`, edge.otherID).Scan(&on.toID); err != nil {
+				t.Fatalf("read the document's address: %v", err)
+			}
+		case slices.Contains(itemBlockKinds, edge.otherKind):
+			place(placement{edge.otherKind, BlockNodeKind, edge.otherID})
+		}
+		place(on)
+	}
+	if len(seeded) == 0 {
+		t.Fatal("no lens stands on a kind no route places one on")
+	}
+	parents := make(map[[2]string]bool)
+	for _, on := range lenses {
+		parents[[2]string{StoredKindOf(on.kind), on.toID}] = true
+	}
+	// The census writes some of these nodes as the system. Each parent is made its author's, so a
+	// node its kind reserves for its author - an interaction - reaches her in the first read.
+	madeTheAuthors := func(tx pgx.Tx) {
+		for parent := range parents {
+			execFixture(t, tx, "make the parent the author's", `update graph_nodes set made_by = '{"kind":"user","id":"alice"}'
+				where kind = $1 and id = $2`, parent[0], parent[1])
+		}
+	}
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
+			return err
+		}
+		for _, tuple := range seeded {
+			execFixture(t, tx, "seed the part_of of a lens no route places", `
+				insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+				values ($1, $2, $3, $4, $5, now(), '{"kind":"user","id":"alice"}'::jsonb, 0, true)`,
+				tuple.FromKind, tuple.FromID, tuple.Kind, tuple.ToKind, tuple.ToID)
+		}
+		madeTheAuthors(tx)
+		return nil
+	}); err != nil {
+		t.Fatalf("write the lenses: %v", err)
+	}
+
+	recorder := &storetest.SentStatements{}
+	pool := storetest.SentStore(t, database, recorder, storetest.SentStoreWithMaxConns(1)).Pool
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Release()
+	var read []edgeRow
+	for lens := range lenses {
+		read = append(read, edgeRow{otherKind: graphstore.KindLens, otherID: lens})
+	}
+	requireParents := func(t *testing.T, reserved bool) {
+		for _, who := range []model.Actor{privateAuthor, privateReader, {}} {
+			before := recorder.RoundTripCount()
+			got, err := resolveNodes(ctx, pool, who, false, read)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if trips := recorder.RoundTripsSince(before); len(trips) != 1 || len(trips[0].Statements) != 1 {
+				t.Errorf("reader %v: the lenses were read in %d exchanges, want one exchange of one statement: %#v", who, len(trips), trips)
+			}
+			for lens, on := range lenses {
+				loaded, err := resolveNodes(ctx, database.Pool, who, true, []edgeRow{{otherKind: on.kind, otherID: on.toID}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var want *model.NodeParent
+				parent, found := loaded[[2]string{on.kind, on.toID}]
+				if found {
+					want = &model.NodeParent{Kind: parent.Kind, ID: parent.ID, Ref: parent.Ref}
+				}
+				switch {
+				case who == privateAuthor && !found:
+					t.Errorf("the %s %s answers no node to its author, so its lens shows nothing of the parent it names", on.kind, on.toID)
+				case who != privateAuthor && reserved && found:
+					t.Errorf("the %s %s reserved for its author answers %v too, so its lens shows nothing of a hidden parent", on.kind, on.toID, who)
+				}
+				node, found := got[[2]string{graphstore.KindLens, lens}]
+				if !found {
+					t.Fatalf("reader %v: the lens on the %s %s resolved to nothing", who, on.kind, on.toID)
+				}
+				if !reflect.DeepEqual(node.Parent, want) {
+					t.Errorf("reader %v: the lens on the %s %s, named %s, has the parent %#v, want %#v, as its loader answers it",
+						who, on.kind, on.toID, on.toKind, node.Parent, want)
+				}
+			}
+		}
+	}
+	t.Run("parents as their kinds hold them", func(t *testing.T) { requireParents(t, false) })
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		for parent := range parents {
+			reserveForAuthor(t, tx, parent[0], parent[1])
+		}
+		madeTheAuthors(tx)
+		return nil
+	}); err != nil {
+		t.Fatalf("reserve the parents for their author: %v", err)
+	}
+	t.Run("parents reserved for their author", func(t *testing.T) { requireParents(t, true) })
 }
 
 // nodeLoadFixture supplies one real row per loader, and checks the inventory against the registry

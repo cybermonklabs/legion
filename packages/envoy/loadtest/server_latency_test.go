@@ -527,14 +527,26 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 		}
 	})
 
-	t.Run("production's read lines are judged, and an unmatched route is not", func(t *testing.T) {
+	t.Run("production's read lines are judged by the time window's rules", func(t *testing.T) {
 		r := serverLatencyOver(t, reads, "--from", "2026-12-01T00:00:00Z")
 		r.wantFail(t)
 		r.wantVerdict(t, "GET /api/v1/asks/{id}", "pass")
 		r.wantVerdict(t, "GET /api/v1/comments/{id}", "pass")
 		r.wantVerdict(t, "GET /api/v1/references", "FAIL", "p95 1152 ms > 300 ms", "p99 1152 ms > 1,000 ms")
-		r.wantVerdict(t, "GET /api/v1/search", "FAIL", "p95 16878 ms", "p99 16878 ms", "3 of 4 answers are 5xx or 429")
-		r.wantVerdict(t, "GET unmatched", "not judged")
+		r.wantVerdict(t, "GET /api/v1/search", "FAIL", "p95 16878 ms", "p99 16878 ms", "3 of 4 answers are 5xx, over")
+		r.wantVerdict(t, "GET unmatched", "pass")
+	})
+
+	t.Run("without --window a 429 is no error and the table has no 429 column", func(t *testing.T) {
+		var b strings.Builder
+		at := latencyWindowStart
+		logLines(&b, &at, fixtureRequestLine(t, "request-lines-stack.txt", "/api/v1/references/questions"), 1, 429, 5)
+		r := serverLatencyOver(t, b.String(), "--from", from)
+		r.wantPass(t)
+		r.wantCells(t, questionMapRoute, map[string]string{"count": "1", "5xx": "0"})
+		if _, ok := r.rows[questionMapRoute]["429"]; ok {
+			t.Errorf("a report without --window has a 429 column:\n%s", r.out)
+		}
 	})
 
 	for _, tc := range []struct{ name, line, why string }{
@@ -559,15 +571,17 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 		r.wantVerdict(t, "GET /api/v1/asks/{id}", "not listed")
 	})
 
-	t.Run("a 429 counts against the error limit", func(t *testing.T) {
+	t.Run("with --window a 429 counts against the error limit and an unmatched route is not judged", func(t *testing.T) {
 		v := newVerdictWitness(t)
 		v.request(askMixName, askPattern, 429, 1, false, true)
+		v.request("plain GET /api/v1/unrouted", "GET "+unmatchedRoute, 404, 1, false, true)
 		writeLatencyInput(t, v.window, v.windowText.String())
 		writeLatencyInput(t, v.log, v.logText.String())
 		r := serverLatencyTo(t, v.latency, "--log", v.log, "--window", v.window)
 		r.wantFail(t)
 		r.wantCells(t, askPattern, map[string]string{"429": "1", "5xx": "0"})
 		r.wantVerdict(t, askPattern, "FAIL", "1 of 1 answers are 5xx or 429")
+		r.wantVerdict(t, "GET "+unmatchedRoute, "not judged")
 	})
 
 	t.Run("the subscriber routes reported are not judged", func(t *testing.T) {

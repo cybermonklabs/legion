@@ -9,7 +9,7 @@
 // latest mode keeps for a document. The column is a smallint with no check on its value, so the
 // third mode needed no migration: a body's row is simply a row of mode 2.
 //
-// It is a package of its own, depending on store, pmdoc and model and on nothing else of the
+// It is a package of its own, depending on store and pmdoc and on nothing else of the
 // server, because neither of the two packages that write stored texts can own it: api and docs
 // both write them, and docs cannot import api. Everything either of them needs is here, so a
 // third writer - the architecture importer is one - reaches the table the same way, and the one

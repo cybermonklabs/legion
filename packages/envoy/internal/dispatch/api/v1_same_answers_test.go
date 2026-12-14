@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -145,7 +146,7 @@ func openV1AnswersDB(t *testing.T, dsn string) *store.Store {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(database.Pool.Close)
+	testcleanup.Add(t, database.Pool.Close)
 	if err := database.Migrate(t.Context()); err != nil {
 		t.Fatalf("migrate comparison database: %v", err)
 	}
@@ -373,6 +374,8 @@ var v1AnswerQueryFilters = map[string]map[string]string{
 	"/api/v1/artifacts/{id}/spec-form":                       {"version": "version of the selected artifact"},
 	"/api/v1/artifacts/{id}/_test/live-write-pauses/{point}": {"wait": "test hook wait"},
 	"/api/v1/inbox":                                          {"assignee": "me selects the caller"},
+	"/api/v1/projects/{key}/legion/observations":             {"from": "window start", "to": "window end"},
+	"/api/v1/agents/{session_id}/stream/history":             {"before": "history cursor: probe asks for support and reads no turn"},
 }
 
 var v1AnswerPathParts = map[string]string{
@@ -432,7 +435,10 @@ func v1AnswerTargets(t *testing.T, world *driveWorld, state v1AnswerState, patte
 			}
 		}
 	}
-	caller := strings.HasPrefix(pattern, "/api/v1/me/") || pattern == "/api/v1/whoami" || query.Get("approver") == "me" || query.Get("assignee") == "me"
+	// A definition answers its own person alone, and seedSample writes each sample's $definition
+	// as its $person, so the definition is read as that person.
+	caller := strings.HasPrefix(pattern, "/api/v1/me/") || pattern == "/api/v1/whoami" || pattern == "/api/v1/definitions/{id}" ||
+		query.Get("approver") == "me" || query.Get("assignee") == "me"
 	if caller {
 		selectors = append(selectors, "person")
 	}
@@ -530,7 +536,7 @@ func dumpV1Row(t *testing.T, world *driveWorld, state v1AnswerState, route apiRo
 							request.Header.Del(displayTreesHeader)
 						}
 						response := world.rig.serve(request)
-						checkV1AnswerStatus(t, route, drive, credential.who, path, cut, response)
+						checkV1AnswerStatus(t, route, drive, credential, path, cut, response)
 						if route.Pattern == "/api/v1/deploys" && !cut && !trees && response.Code == http.StatusOK {
 							got := decodeBody[deploysResponse](t, response)
 							if got.Repo != request.URL.Query().Get("repo") || len(got.Deploys) == 0 {
@@ -575,7 +581,7 @@ func dumpV1Row(t *testing.T, world *driveWorld, state v1AnswerState, route apiRo
 	return count
 }
 
-func checkV1AnswerStatus(t *testing.T, route apiRoute, drive rowDrive, who, path string, cut bool, response *httptest.ResponseRecorder) {
+func checkV1AnswerStatus(t *testing.T, route apiRoute, drive rowDrive, credential driveSend, path string, cut bool, response *httptest.ResponseRecorder) {
 	t.Helper()
 	want := drive.status
 	if want == 0 {
@@ -588,8 +594,12 @@ func checkV1AnswerStatus(t *testing.T, route apiRoute, drive rowDrive, who, path
 			code, _ = renderCode(route.Version, apicode.QueryKeyUnknown, 0)
 		}
 	}
+	// The live socket's credential boundary refuses read-only tokens before checking the query.
+	if drive.readOnlyRefused && credential.readOnly {
+		want, code = http.StatusForbidden, contracts.DispatchReadOnlyToken
+	}
 	if response.Code != want || (code != "" && gateRefusalOf(response).Code != code) {
-		t.Errorf("GET %s target %s as %s: status %d, want %d %s; body: %s", route.Pattern, path, who, response.Code, want, code, cutBody(response.Body.String()))
+		t.Errorf("GET %s target %s as %s: status %d, want %d %s; body: %s", route.Pattern, path, credential.who, response.Code, want, code, cutBody(response.Body.String()))
 	}
 }
 

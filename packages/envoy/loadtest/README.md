@@ -850,11 +850,14 @@ packages/envoy/loadtest/stack.sh loadgen server-latency --log "$STEP_DIR/dispatc
 the request lines of the sent requests in the window alone, joined by the sequence number in
 `loadgen/1 <step> <n>`, not by the time on the line. Give it the log for that step, including
 lines written after the window closed. A second line of one request, or a line of another step,
-stops it with no report. Set `--subscribers reported` to report the v1 and v2 issue and artifact
-subscriber routes without judging them. The report ends with a JSON data block that the
-read-limits verdict reads. A sent request with no line takes the run's verdict away, and the
-report is still written, so the read-limits verdict can check the driver's transport counts. It
-exits 0 when every judged route passes, and 1 when a route fails or the run takes no verdict.
+stops it with no report. The read limits count a 429 as an error, so with `--window` alone the
+table has a 429 column, a route passes at p95 ≤ 300 ms, p99 ≤ 1,000 ms and at most one 5xx or
+429 per 1,000 requests, and Dispatch's `unmatched` lines are not judged. Set
+`--subscribers reported` to report the v1 and v2 issue and artifact subscriber routes without
+judging them. The report ends with a JSON data block that the read-limits verdict reads. A sent
+request with no line takes the run's verdict away, and the report is still written, so the
+read-limits verdict can check the driver's transport counts. It exits 0 when every judged route
+passes, and 1 when a route fails or the run takes no verdict.
 
 ## Delivered read load and limits (`read-limits-verdict`)
 
@@ -1043,13 +1046,13 @@ It reads Dispatch's request lines, the one line each served request writes
 (`msg="dispatch: request"`, `internal/dispatch/accesslog`), whose time is in `[--from, --to]`
 (`--to` defaults to the log's end), and reduces them by method and route pattern to a table:
 the count, p50, p95 and p99 of `elapsed_ms` by nearest rank, the max, the count of 1 s or more,
-the 5xx, 503 and 429 counts, and the mean of `db_ms`. Each route is judged: p95 at most 300 ms,
-p99 at most 1,000 ms, and 1,000 × (5xx + 429) at most the count. A route Dispatch matched to no
-pattern (`route=unmatched`) is not judged.
+the 5xx and 503 counts, and the mean of `db_ms`. Each route is judged: p95 at most 300 ms, p99 at
+most 1,000 ms, and 1,000 × 5xx at most the count.
 
 - `--window` reads the request lines of the step's `window-requests.txt` instead, whatever their
   time (Server latency, above), and ends the report with the data block `read-limits-verdict`
-  reads.
+  reads. With it alone the table has a 429 column, the error limit is 1,000 × (5xx + 429) at most
+  the count, and a route Dispatch matched to no pattern (`route=unmatched`) is not judged.
 - `--subscribers reported` reports the v1 and v2 issue and artifact subscriber routes as
   `report-only` and judges neither.
 - `--out` writes the report to a file rather than to standard output.

@@ -379,12 +379,15 @@ type commentThreadOptions struct {
 // reply blocks. It reads the root's anchor position and, when requested, its indexed
 // blocks. A missing root returns pgx.ErrNoRows in v1 or COMMENT_NOT_FOUND in v2.
 //
-// With the blocks, the first stage runs in one read-only transaction at repeatable read, so the
-// body the answer carries is the body its revision and its blocks are of. A client that edits
-// from this answer sends that revision back as base_revision beside the block ids it carries:
-// read apart, a save that committed between the two reads paired the body from before it with
-// the save's revision, and the ids carried at that revision were placed on a body their editor
-// never read. GET /api/v2/comments/{id}/body reads its body the same way (readCommentBody).
+// With the blocks, both stages run in one read-only transaction at repeatable read, so the body
+// the answer carries is the body its revision, its blocks and its side tables are of. A client
+// that edits from this answer sends that revision back as base_revision beside the block ids it
+// carries: read apart, a save that committed between the two reads paired the body from before it
+// with the save's revision, and the ids carried at that revision were placed on a body their
+// editor never read. GET /api/v2/comments/{id}/body reads its body the same way
+// (readCommentBody). The answer is shaped once the transaction has ended, since the shaping reads
+// the pool, which a request that holds a transaction may not (store.ErrNestedAcquire), and the
+// document service.
 func (s *server) readCommentThread(ctx context.Context, who model.Actor, id string, opts commentThreadOptions) (commentRead, *model.ItemBlocks, error) {
 	var first pgx.Batch
 	comments := make([]model.Comment, 1)
@@ -397,37 +400,44 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 		return err
 	})
 	queueCommentThreadReplies(&first, id, &comments)
-	pool := s.deps.Store.Pool
-	send := func() error { return pool.SendBatchInOneTrip(ctx, &first).Close() }
 	var blockRead *queuedCommentBlocks
 	if opts.includeBlocks {
 		blockRead = queueCommentBlocks(&first, who, id)
-		send = func() error {
-			return pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-				return pool.SendTxBatchInOneTrip(ctx, tx, &first).Close()
-			})
-		}
 	}
-	if err := send(); err != nil && !blockRead.embeddingFailedWith(err) {
+	var applySides func()
+	var applyCut func() map[string]bool
+	reply := elementsOf("/replies")
+	stages := func(send func(*pgx.Batch) pgx.BatchResults) error {
+		if err := send(&first).Close(); err != nil && !blockRead.embeddingFailedWith(err) {
+			return err
+		}
+		var second pgx.Batch
+		var err error
+		if applySides, err = queueCommentSideTables(&second, who, comments); err != nil {
+			return err
+		}
+		applyCut = queueCommentsAtTheCut(ctx, &second, comments, func(index int) string {
+			if index == 0 {
+				return "/comment"
+			}
+			return reply(index - 1)
+		}, opts.trees)
+		return send(&second).Close()
+	}
+	pool := s.deps.Store.Pool
+	var err error
+	if opts.includeBlocks {
+		err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+			return stages(func(b *pgx.Batch) pgx.BatchResults { return pool.SendTxBatchInOneTrip(ctx, tx, b) })
+		})
+	} else {
+		err = stages(func(b *pgx.Batch) pgx.BatchResults { return pool.SendBatchInOneTrip(ctx, b) })
+	}
+	if err != nil {
 		return commentRead{}, nil, err
 	}
 	blocks, err := blockRead.answer()
 	if err != nil {
-		return commentRead{}, nil, err
-	}
-	var second pgx.Batch
-	applySides, err := queueCommentSideTables(&second, who, comments)
-	if err != nil {
-		return commentRead{}, nil, err
-	}
-	reply := elementsOf("/replies")
-	applyCut := queueCommentsAtTheCut(ctx, &second, comments, func(index int) string {
-		if index == 0 {
-			return "/comment"
-		}
-		return reply(index - 1)
-	}, opts.trees)
-	if err := pool.SendBatchInOneTrip(ctx, &second).Close(); err != nil {
 		return commentRead{}, nil, err
 	}
 	applySides()

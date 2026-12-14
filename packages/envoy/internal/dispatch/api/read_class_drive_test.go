@@ -155,7 +155,7 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/delivery/runs/{id}": {target: "/api/v1/delivery/runs/$pipelineRun",
 		statement: statementOf(`\bfrom\s+delivery_run_jobs\s+where\s+repo\s*=\s*\$1\s+and\s+run_id\s*=\s*\$2\b`)},
 	// The plan of the merge window's repository at its cap, from the queue the seed recorded.
-	"GET /api/v1/merge-window/repos/{owner}/{name}/tail": {target: "/api/v1/merge-window/repos/" + driveWindowRepo + "/tail",
+	"GET /api/v1/merge-window/repos/{owner}/{name}/tail": {target: "/api/v1/merge-window/repos/$windowOwner/$windowRepo/tail",
 		statement: statementOf(`\bfrom\s+merge_window_queues\s+where\s+repo\s*=\s*\$1\b`),
 		volatile:  []volatileMember{{"made_at", readTime}}},
 	// The merge bot's reads of a repository's day: its groups, and the shadow read, which reads the
@@ -261,7 +261,7 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/agents/{session_id}/answers":  {target: "/api/v1/agents/$session/answers?since=$answersSince", statement: statementOf(`\bwith\s+reached_by_destination\s+as\b`)},
 	"GET /api/v1/agents/{session_id}/messages": {target: "/api/v1/agents/$session/messages", statement: statementOf(`\bwith\s+recursive\s+direct_roots\s+as\b`)},
 	"GET /api/v1/agents/{session_id}/stream/history": {
-		target:     "/api/v1/agents/" + plannerSessionID + "/stream/history?before=probe",
+		target:     "/api/v1/agents/$historySession/stream/history?before=probe",
 		fromMemory: "it relays the session's own answer without reading Postgres; this fixture has no relay",
 		status:     http.StatusServiceUnavailable, readOnlyRefused: true,
 	},
@@ -549,6 +549,7 @@ func drivenRows(t *testing.T, class readWrites) ([]string, map[string]rowDrive) 
 type driveSend struct {
 	who      string
 	personal bool
+	readOnly bool
 	request  func(t *testing.T, target string) *http.Request
 }
 
@@ -580,10 +581,14 @@ func personalSend(who, token string) driveSend {
 // pairs is every pair of credentials a read row is sent with: a read-only credential and its
 // writer, the same identity holding person and not read, each pair sent on one state.
 func (w *driveWorld) pairs() [][2]driveSend {
-	return [][2]driveSend{
+	pairs := [][2]driveSend{
 		{w.brokerSend("the machine login's narrowed token", w.readOnly), w.brokerSend("its writer", w.writer)},
 		{personalSend("P's personal token holding read and person", w.personalReadOnly), personalSend("P's personal token holding person", w.personalWriter)},
 	}
+	for i := range pairs {
+		pairs[i][0].readOnly = true
+	}
+	return pairs
 }
 
 // driveTally counts what one world of the read drive saw, for its log line.

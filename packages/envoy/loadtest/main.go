@@ -62,7 +62,8 @@ commands:
                    a pass or a fail for each criterion of R8; exit 1 on a failed clause
   server-latency   the server's time per route from a step's dispatch.log request lines, in a time
                    window or of the requests of its window-requests.txt (count, p50, p95, p99, max,
-                   5xx, 429, mean db_ms) and a verdict per route; exit 1 on a fail or no verdict
+                   5xx, mean db_ms, and 429 with the latter) and a verdict per route; exit 1 on a
+                   fail or no verdict
   codepaths        CODEPATHS.md and codepaths.json: a replay step's CPU and memory by code path beside the outage
   backlog          publish envelopes to the sessions' agent subjects (restart-step.sh); writes a JSON summary
   restart-report   the backlog and duplicate report of one restart run (restart-step.sh)

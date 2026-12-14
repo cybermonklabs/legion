@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type threadCorpus struct {
@@ -396,7 +397,7 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 			http.NotFound(w, r)
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	routed := routedIssueKey(t, seed, "session:s1")
 	askID := openAskAs(t, seed, routed, "s1", "Routed question?")
 	unrecorded, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, identity: headerIdentity(database), settle: time.Hour, envoyURL: listener.URL})

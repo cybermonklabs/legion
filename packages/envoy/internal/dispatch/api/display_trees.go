@@ -209,8 +209,27 @@ func (a *shapedAsk) shape(reader *displayTreeReader) {
 	if a.Ask.Resolution != nil {
 		a.Resolution = &askResolutionRead{AskResolution: *a.Ask.Resolution}
 	}
-	registerAskTexts(reader, texttrees.AskContentOf(a.Ask), a.treeField)
+	registerAskTexts(reader, askContentOf(a.Ask), a.treeField)
 	registerChosenLabels(reader, a.Answer)
+}
+
+// askContentOf is the content of ask that the walk of its stored texts reads: its question, its
+// options, its answer's text and its resolution's reason.
+func askContentOf(ask model.Ask) texttrees.AskContent[model.AskOption] {
+	content := texttrees.AskContent[model.AskOption]{Question: ask.Question, Options: ask.Options}
+	if ask.Answer != nil && ask.Answer.Text != nil {
+		content.AnswerText = *ask.Answer.Text
+	}
+	if ask.Resolution != nil {
+		content.ResolutionReason = ask.Resolution.Reason
+	}
+	return content
+}
+
+// askEditPreviousContent is the content an edit replaced: the question and the options as they
+// stood, which the ask's row no longer holds and every read of its history is shown.
+func askEditPreviousContent(previous model.AskEditPrevious) texttrees.AskContent[model.AskOption] {
+	return texttrees.AskContent[model.AskOption]{Question: previous.Question, Options: previous.Options}
 }
 
 // treeField is the field of this read that carries the tree of text, and nil for a text this
@@ -242,7 +261,7 @@ func (a *shapedAsk) treeField(text texttrees.AskText) *displaymodel.DisplayTree 
 // shadowing field is built before the walk and none of them is appended to afterwards.
 func registerAskTexts(
 	reader *displayTreeReader,
-	content texttrees.AskContent,
+	content texttrees.AskContent[model.AskOption],
 	fieldOf func(texttrees.AskText) *displaymodel.DisplayTree,
 ) {
 	texttrees.VisitAskTexts(content, func(text texttrees.AskText) {
@@ -333,7 +352,7 @@ func askEditReads(edits []model.AskEdit, reader *displayTreeReader) []askEditRea
 			Options:         askOptionReads(edit.Previous.Options),
 		}}
 		previous := &reads[index].Previous
-		registerAskTexts(reader, texttrees.AskEditPreviousContent(edit.Previous), previous.treeField)
+		registerAskTexts(reader, askEditPreviousContent(edit.Previous), previous.treeField)
 	}
 	return reads
 }

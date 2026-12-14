@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -121,7 +122,7 @@ var roundTripRoutes = []roundTripRoute{
 	{http.MethodGet, inboxRoute, "project=RINB", true, inboxStages()},
 	{http.MethodGet, v1CommentRoute, "", true, []readStage{readCommentStage, readReplySides}},
 	{http.MethodGet, v2CommentRoute, "", true, []readStage{readCommentStage, readReplySides}},
-	{http.MethodGet, v2CommentRoute, "include=blocks", true, []readStage{{beginSnapshot}, slices.Concat(readCommentStage, readCommentBlocksStage), {commitRead}, readReplySides}},
+	{http.MethodGet, v2CommentRoute, "include=blocks", true, []readStage{{beginSnapshot}, slices.Concat(readCommentStage, readCommentBlocksStage), readReplySides, {commitRead}}},
 }
 
 func myRepliesStages(count, agent bool) []readStage {
@@ -606,7 +607,7 @@ func roundTripTable(t *testing.T, atCut bool) *strings.Builder {
 		when = "cut"
 	}
 	const heading = "| route and form | when | n | read | status | executing | prepare-only | describe | other | statements | exchanges |\n| --- | --- | ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |\n"
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		path := os.Getenv("ROUND_TRIP_REPORT")
 		if path == "" {
 			t.Logf("round trips at the %s:\n%s%s", when, heading, table.String())

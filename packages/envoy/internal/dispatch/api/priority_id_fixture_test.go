@@ -19,9 +19,9 @@ import (
 	"strings"
 	"testing"
 
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 )
 
@@ -83,7 +83,7 @@ func hashedPriorityIDOf(title string) string {
 // it is no start of the slug. A slug that itself begins with the word priority is a cut like any
 // other, since it starts with its own id.
 func priorityIDIsHashed(priorityCase priorityIDCase) bool {
-	return !strings.HasPrefix(model.ArtifactSlug(priorityCase.Title), priorityCase.ID)
+	return !strings.HasPrefix(documentwire.ArtifactSlug(priorityCase.Title), priorityCase.ID)
 }
 
 // priorityIDCutProblem says what is wrong with id as the cut of slug, or "" when nothing is. The
@@ -122,7 +122,7 @@ func TestPriorityIDFromTitle(t *testing.T) {
 			t.Errorf("the title %q derives the id %q, which priorityIDRefusal refuses: %s", title, id, refusal)
 		}
 		if !priorityIDIsHashed(priorityCase) {
-			if problem := priorityIDCutProblem(model.ArtifactSlug(title), id); problem != "" {
+			if problem := priorityIDCutProblem(documentwire.ArtifactSlug(title), id); problem != "" {
 				t.Errorf("the title %q: %s", title, problem)
 			}
 			continue
@@ -161,7 +161,7 @@ func TestPriorityIDFromTitleThroughTheRoute(t *testing.T) {
 			t.Errorf("the title %q is written as %q, want it whole", title, made.Title)
 		}
 		if !priorityIDIsHashed(priorityCase) {
-			if problem := priorityIDCutProblem(model.ArtifactSlug(title), made.ID); problem != "" {
+			if problem := priorityIDCutProblem(documentwire.ArtifactSlug(title), made.ID); problem != "" {
 				t.Errorf("the title %q: %s", title, problem)
 			}
 		}

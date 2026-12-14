@@ -3,8 +3,8 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/dispatchwire/search"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRoute(routeDecl{
@@ -35,5 +35,5 @@ var _ = declareRoute(routeDecl{
 	Handler:   (*server).searchCoverage,
 	Successor: successorIs(http.MethodGet, "/search-coverage"),
 	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape:     routeShape{Status: http.StatusOK, Response: model.SearchCoverage{}},
+	Shape:     routeShape{Status: http.StatusOK, Response: search.SearchCoverage{}},
 })

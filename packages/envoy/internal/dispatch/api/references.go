@@ -1316,7 +1316,7 @@ func referencesQueryFor(to, from, kinds string, origins text.Origins) (refs.Quer
 // inReferencesListRead is getReferences's list: query's edges (refs.Edges), with, on an inbound
 // read, the excerpts stored on the document mentions among them (documentMentionExcerpts), all
 // read in a read transaction of its own whose first statement sets jit off (inJITOffRead). The
-// edges' far ends are read through oneTripTx, so each stage of their node loads is one round trip
+// edges' far ends are read through oneTripTx, so their node loads are one round trip
 // whatever the number of kinds and nodes.
 //
 // JIT is off because compiling the read's statement over graph_edges (readEdgeRows) costs more

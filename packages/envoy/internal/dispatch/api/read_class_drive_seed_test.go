@@ -137,6 +137,17 @@ func driveRepository(i int) (owner, repo string) {
 	return fmt.Sprintf("org-%02d", i), fmt.Sprintf("repo-%02d", i)
 }
 
+// The dump requires distinct owner and repository selectors for every sample. Window repositories
+// differ from driveRepository so the window owes no read of a pull request the sample's issues
+// link, which would add to what the seed writes.
+func driveWindowRepository(i int) (owner, repo string) {
+	if i == 0 {
+		owner, repo, _ := strings.Cut(driveWindowRepo, "/")
+		return owner, repo
+	}
+	return fmt.Sprintf("org-%02d", i), fmt.Sprintf("gadgets-%02d", i)
+}
+
 // driveKeys are the two signing keys a replay must use again.
 type driveKeys struct {
 	AppPEM string
@@ -176,9 +187,9 @@ func newDriveRig(t *testing.T) *driveWorld {
 
 // newDriveRigOn installs the same stand-ins on a supplied database without minting credentials:
 // the server, traced whole where trace says, with a GitHub, a listener of samples sessions, a merge
-// window and the test hooks. Its server is one whose process runs the search items worker
-// (searchItemsWorkerRuns), as production's is, so a search on it makes no write of
-// search_items_queue or search_items, which no read may make.
+// window serving samples repositories (driveWindowRepository) and the test hooks. Its server is
+// one whose process runs the search items worker (searchItemsWorkerRuns), as production's is, so a
+// search on it makes no write of search_items_queue or search_items, which no read may make.
 func newDriveRigOn(t *testing.T, raw *store.Store, keys driveKeys, samples int, trace bool) *driveWorld {
 	t.Helper()
 	world := &driveWorld{raw: raw, tracer: &poolStatements{}, github: &driveGitHub{}, values: map[string]string{}, resultIssues: map[string]string{}}
@@ -194,10 +205,15 @@ func newDriveRigOn(t *testing.T, raw *store.Store, keys driveKeys, samples int, 
 	}
 	sessions := make([]string, 0, samples)
 	interests := make(map[string][]string, samples)
+	windowRepos := make([]string, 0, samples)
+	windowCaps := make(mergewindow.QueueCaps, samples)
 	for i := range samples {
 		project, session, _ := driveSampleIdentity(i)
 		sessions = append(sessions, strings.ReplaceAll(driveSessionsJSON[1:len(driveSessionsJSON)-1], driveSession, session))
 		interests[session] = []string{"notifications.dispatch.issue." + project + "-1.>", "notifications.dispatch.document." + project + ".>"}
+		owner, repo := driveWindowRepository(i)
+		windowRepos = append(windowRepos, owner+"/"+repo)
+		windowCaps[owner+"/"+repo] = driveWindowCap
 	}
 	world.rig = newBrokerTokenRigOn(t, testServerOptions{
 		store:                 raw,
@@ -207,8 +223,8 @@ func newDriveRigOn(t *testing.T, raw *store.Store, keys driveKeys, samples int, 
 		app:                   &auth.AppConfig{ClientID: "Iv1.test", PEM: keys.AppPEM},
 		githubAPIBase:         world.github.serve(t),
 		envoyURL:              driveListener(t, "["+strings.Join(sessions, ",")+"]", interests),
-		mergeWindowRepos:      []string{driveWindowRepo},
-		mergeWindowQueueCaps:  mergewindow.QueueCaps{driveWindowRepo: driveWindowCap},
+		mergeWindowRepos:      windowRepos,
+		mergeWindowQueueCaps:  windowCaps,
 		dashboardAssets:       holdingSourceMap(driveSourceMap),
 	})
 	world.rig.served.readWorkers = &duty.Work{}
@@ -422,6 +438,15 @@ func (w *driveWorld) seedSample(t *testing.T, i int) {
 	w.values["session"], w.values["person"], w.values["project"] = session, ada, project
 	w.values["relatedProject"], w.values["precheckProject"] = related, precheck
 	w.values["githubOwner"], w.values["githubRepo"] = repoOwner, repoName
+	windowOwner, windowName := driveWindowRepository(i)
+	windowRepo := windowOwner + "/" + windowName
+	w.values["windowOwner"], w.values["windowRepo"] = windowOwner, windowName
+	// The relay's history names a session by a UUID (agentStreamSessionID), which no sample's
+	// session is, so each sample names one of its own; the first keeps the planner's.
+	w.values["historySession"] = plannerSessionID
+	if i != 0 {
+		w.values["historySession"] = fmt.Sprintf("01a0e090-4848-7473-acc5-%012x", i)
+	}
 
 	// The drive project has a default repository and assignee and reads its architecture from
 	// legion/arch. The related projects have no work and no term statistics.
@@ -633,27 +658,24 @@ func (w *driveWorld) seedSample(t *testing.T, i int) {
 	}
 	w.values["nearCopy"] = nearCopy
 
-	// The merge window's facts of the repository it serves, as its reconcile records them, which
-	// the tail row plans from: a complete read of the repository and a read of its queue, one entry
-	// being built and two behind it, which the plan removes. The recorded base-branch required checks
-	// include the exact name merge-window, so the configured cap applies. Both reads are stamped at
-	// the end of the run (runLeft), since the window holds a read older than 15 minutes as not read,
-	// and the plan then lists however late in the run the drive reads it. The server serves one
-	// window, whatever the samples, so the first sample records its facts alone.
-	if i == 0 {
-		if _, err := w.raw.Pool.Exec(context.Background(), `
-			insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-			values ($1, 'main', 'base', $3, now() + make_interval(secs => $2));
-			`, driveWindowRepo, runLeft(t).Seconds(), []string{mergewindow.CheckRunName}); err != nil {
-			t.Fatalf("record the merge window's read of %s: %v", driveWindowRepo, err)
-		}
-		if _, err := w.raw.Pool.Exec(context.Background(), `
-			insert into merge_window_queues (repo, read_at, entries) values ($1, now() + make_interval(secs => $2),
-				'[{"number": 21, "head": "head-21", "group": "group-21", "position": 1, "state": "AWAITING_CHECKS"},
-				  {"number": 22, "head": "head-22", "position": 2, "state": "QUEUED"}, {"number": 23, "head": "head-23", "position": 3, "state": "QUEUED", "against_held": true}]')
-			`, driveWindowRepo, runLeft(t).Seconds()); err != nil {
-			t.Fatalf("record the merge window's read of the queue of %s: %v", driveWindowRepo, err)
-		}
+	// The merge window's facts of the sample's repository it serves, as its reconcile records them,
+	// which the tail row plans from: a complete read of the repository and a read of its queue, one
+	// entry being built and two behind it, which the plan removes. The recorded base-branch required
+	// checks include the exact name merge-window, so the configured cap applies. Both reads are
+	// stamped at the end of the run (runLeft), since the window holds a read older than 15 minutes as
+	// not read, and the plan then lists however late in the run the drive reads it.
+	if _, err := w.raw.Pool.Exec(context.Background(), `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', 'base', $3, now() + make_interval(secs => $2));
+		`, windowRepo, runLeft(t).Seconds(), []string{mergewindow.CheckRunName}); err != nil {
+		t.Fatalf("record the merge window's read of %s: %v", windowRepo, err)
+	}
+	if _, err := w.raw.Pool.Exec(context.Background(), `
+		insert into merge_window_queues (repo, read_at, entries) values ($1, now() + make_interval(secs => $2),
+			'[{"number": 21, "head": "head-21", "group": "group-21", "position": 1, "state": "AWAITING_CHECKS"},
+			  {"number": 22, "head": "head-22", "position": 2, "state": "QUEUED"}, {"number": 23, "head": "head-23", "position": 3, "state": "QUEUED", "against_held": true}]')
+		`, windowRepo, runLeft(t).Seconds()); err != nil {
+		t.Fatalf("record the merge window's read of the queue of %s: %v", windowRepo, err)
 	}
 
 	// The pre-check's prose: a document no other test or world of this process has shown. A write

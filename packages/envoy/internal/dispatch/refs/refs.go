@@ -27,7 +27,7 @@ import (
 )
 
 // nodeBatchSender is a store.Queryer that also sends a batch in one round trip (store.Pool):
-// resolveNodesWith sends each stage of its node loads on it as one batch (readNodeStages).
+// resolveNodesWith sends all of its node loads on it as one batch.
 type nodeBatchSender interface {
 	SendBatchInOneTrip(context.Context, *pgx.Batch) pgx.BatchResults
 }

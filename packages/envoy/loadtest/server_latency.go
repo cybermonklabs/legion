@@ -24,14 +24,14 @@ import (
 //
 // It reduces the request lines whose time is in [--from, --to] (--to defaults to the log's end) by
 // method and route pattern to their count, p50, p95 and p99 by nearest rank of elapsed_ms, the max,
-// the count of 1 s or more, the 5xx, 503 and 429 counts and the mean of db_ms, and judges each
-// route: p95 at most 300 ms, p99 at most 1,000 ms and 1,000 × (5xx + 429) at most the count.
-// --routes names the routes the run must cover, one `<METHOD> <route pattern>` a line, as the
-// request line names them; a listed route with no line fails the run, and a route it does not list
-// is reported and not judged. A route Dispatch matched to no pattern (route=unmatched) is not
-// judged, and with --subscribers reported neither are the issue and artifact subscriber routes of
-// /api/v1 and /api/v2 (reportOnly). A request line that does not parse is counted and named, and
-// fails the run. A line that is no request line is skipped. It exits non-zero when the run fails.
+// the count of 1 s or more, the 5xx and 503 counts and the mean of db_ms, and judges each route:
+// p95 at most 300 ms, p99 at most 1,000 ms and 1,000 × 5xx at most the count. --routes names the
+// routes the run must cover, one `<METHOD> <route pattern>` a line, as the request line names them;
+// a listed route with no line fails the run, and a route it does not list is reported and not
+// judged. With --subscribers reported the issue and artifact subscriber routes of /api/v1 and
+// /api/v2 are reported and not judged (reportOnly). A request line that does not parse is counted
+// and named, and fails the run. A line that is no request line is skipped. It exits non-zero when
+// the run fails.
 //
 // --window reads the step's window-requests.txt (step.writeWindowRequests): each request the
 // generator sent in its window, by the sequence number its user agent carries, loadgen/1 <step>
@@ -39,7 +39,10 @@ import (
 // time, and needs --from only to narrow them further. A second line of one request, or a line of
 // another step, stops it with no report. A request of the window with no line takes the run's
 // verdict away, and the report ends with a JSON data block, each route's counts and each mix line's
-// matches, that loadgen read-limits-verdict reads (readLatencyReport).
+// matches, that loadgen read-limits-verdict reads (readLatencyReport). The read limits that run
+// judges count a 429 as an error, so with --window the table has a 429 column, the error limit is
+// 1,000 × (5xx + 429) at most the count, and a route Dispatch matched to no pattern
+// (route=unmatched) is not judged.
 //
 // --scheduled reads the step's summary.json (routeSummary, keyed by the mix line's name
 // `<caller> GET <template>`) and needs --routes. Each mix line is credited to the one listed route
@@ -235,9 +238,6 @@ func (rl *routeLatency) add(r requestLine) {
 		rl.slow++
 	}
 }
-
-// errorAnswers are the answers the route's error limit counts: its 5xx and its 429s.
-func (rl *routeLatency) errorAnswers() int { return rl.fiveXX + rl.status[429] }
 
 // stats is the route's row of the report's data block, once elapsed is sorted.
 func (rl *routeLatency) stats() latencyStats {
@@ -440,7 +440,7 @@ func (w *requestWindow) match(req requestLine) (bool, error) {
 	if wr.Matched == nil {
 		wr.Matched = make(map[string]int)
 	}
-	wr.Matched[req.routeKey.String()]++
+	wr.Matched[req.String()]++
 	w.lines[r.name] = wr
 	return true, nil
 }
@@ -621,13 +621,15 @@ func creditMixLines(sum latencySummary, listed []routeKey) (map[routeKey]*schedu
 
 // latencyRow is one route's row of the report and its verdict. unjudged is why the route takes no
 // verdict, "" for a judged route; sched is nil without --scheduled and for a route --routes does
-// not list; aside is the step's set_aside.
+// not list; aside is the step's set_aside. windowed marks a row of a --window run, whose error
+// limit counts 429s beside 5xx and whose table has a 429 column.
 type latencyRow struct {
 	key      routeKey
 	rl       *routeLatency
 	unjudged string
 	sched    *scheduledCounts
 	aside    *setAsideSummary
+	windowed bool
 	reasons  []string
 }
 
@@ -657,8 +659,12 @@ func (row *latencyRow) judge() {
 	if p99 := nearestRank(sorted, 99); p99 > latencyP99LimitMs {
 		row.reasons = append(row.reasons, fmt.Sprintf("p99 %d ms > %s ms", p99, num(latencyP99LimitMs, 0)))
 	}
-	if errs := row.rl.errorAnswers(); 1000*errs > count {
-		row.reasons = append(row.reasons, fmt.Sprintf("%s of %s answers are 5xx or 429, over 1 in 1,000", num(float64(errs), 0), num(float64(count), 0)))
+	errs, what := row.rl.fiveXX, "5xx"
+	if row.windowed {
+		errs, what = errs+row.rl.status[429], "5xx or 429"
+	}
+	if 1000*errs > count {
+		row.reasons = append(row.reasons, fmt.Sprintf("%s of %s answers are %s, over 1 in 1,000", num(float64(errs), 0), num(float64(count), 0), what))
 	}
 	if row.sched == nil {
 		return
@@ -696,13 +702,20 @@ func (row *latencyRow) cells(withSchedule bool) []string {
 	n := func(v int) string { return num(float64(v), 0) }
 	var out []string
 	if count := row.lines(); count == 0 {
-		out = []string{"0", "-", "-", "-", "-", "-", "-", "-", "-", "-"}
+		out = []string{"0", "-", "-", "-", "-", "-", "-", "-"}
+		if row.windowed {
+			out = append(out, "-")
+		}
+		out = append(out, "-")
 	} else {
 		sorted := row.rl.elapsed
 		ms := func(v int64) string { return num(float64(v), 0) }
 		out = []string{n(count), ms(nearestRank(sorted, 50)), ms(nearestRank(sorted, 95)), ms(nearestRank(sorted, 99)),
-			ms(sorted[count-1]), n(row.rl.slow), n(row.rl.fiveXX), n(row.rl.five03), n(row.rl.status[429]),
-			num(float64(row.rl.dbSum)/float64(count), 1)}
+			ms(sorted[count-1]), n(row.rl.slow), n(row.rl.fiveXX), n(row.rl.five03)}
+		if row.windowed {
+			out = append(out, n(row.rl.status[429]))
+		}
+		out = append(out, num(float64(row.rl.dbSum)/float64(count), 1))
 	}
 	if !withSchedule {
 		return out
@@ -803,11 +816,12 @@ func serverLatency(args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("read %s: %w", *logPath, err)
 	}
 
+	windowed := window != nil
 	unjudged := func(key routeKey, judged bool) string {
 		switch {
 		case reportOnly(key.String(), *mode):
 			return "report-only"
-		case key.route == unmatchedRoute:
+		case windowed && key.route == unmatchedRoute:
 			return "not judged: no route matched"
 		case !judged:
 			return "not listed"
@@ -817,7 +831,7 @@ func serverLatency(args []string, stdout, stderr io.Writer) error {
 	var rows []*latencyRow
 	seen := map[routeKey]bool{}
 	for _, key := range listed {
-		rows = append(rows, &latencyRow{key: key, rl: lg.routes[key], unjudged: unjudged(key, true), sched: sched[key], aside: aside})
+		rows = append(rows, &latencyRow{key: key, rl: lg.routes[key], unjudged: unjudged(key, true), sched: sched[key], aside: aside, windowed: windowed})
 		seen[key] = true
 	}
 	var rest []routeKey
@@ -828,7 +842,7 @@ func serverLatency(args []string, stdout, stderr io.Writer) error {
 	}
 	slices.SortFunc(rest, func(a, b routeKey) int { return strings.Compare(a.String(), b.String()) })
 	for _, key := range rest {
-		rows = append(rows, &latencyRow{key: key, rl: lg.routes[key], unjudged: unjudged(key, listed == nil), aside: aside})
+		rows = append(rows, &latencyRow{key: key, rl: lg.routes[key], unjudged: unjudged(key, listed == nil), aside: aside, windowed: windowed})
 	}
 
 	var failures []string
@@ -866,7 +880,11 @@ func serverLatency(args []string, stdout, stderr io.Writer) error {
 	if aside != nil {
 		md.line("The step is set aside (%s set_aside), so no route takes a verdict: %s\n", *scheduledPath, aside.Why)
 	}
-	header := []string{"route", "count", "p50 ms", "p95 ms", "p99 ms", "max ms", "≥ 1 s", "5xx", "503", "429", "mean db_ms"}
+	header := []string{"route", "count", "p50 ms", "p95 ms", "p99 ms", "max ms", "≥ 1 s", "5xx", "503"}
+	if windowed {
+		header = append(header, "429")
+	}
+	header = append(header, "mean db_ms")
 	if withSchedule {
 		header = append(header, "scheduled", "dropped", "sent", "answered", "200s", "304s")
 	}

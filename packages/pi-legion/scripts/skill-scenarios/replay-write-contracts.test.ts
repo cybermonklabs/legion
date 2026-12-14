@@ -32,7 +32,7 @@ import { PARSER_BUILD, rowWithLimit } from "./test-limit";
 import { Refused, refusal } from "./write-route";
 
 const parser = repositoryParser();
-// This served build still includes decisions-md in model.RoleDocumentSlugs and refuses files
+// This served build still includes decisions-md in its RoleDocumentSlugs and refuses files
 // there through api.fileUnderRoleNameRefusal; the repository build has only plan and verification.
 // Each era row opens its build under its own guard; a filtered run selecting none of those rows
 // neither fetches nor builds the served commit.

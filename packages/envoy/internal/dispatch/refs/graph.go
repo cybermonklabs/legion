@@ -1060,21 +1060,6 @@ func resolveNodes(ctx context.Context, q store.Queryer, who model.Actor, byRefKe
 // as a build whose registry is registry would: a test reads an older build's answer through it
 // without writing the package's registry under every other test of the process.
 func resolveNodesWith(ctx context.Context, q store.Queryer, who model.Actor, byRefKey bool, rows []edgeRow, registry map[string]nodeKind) (map[[2]string]resolvedNode, error) {
-	var nodes map[[2]string]resolvedNode
-	if err := readNodeStages(ctx, q, VisibilityArg(who), func(read nodeRead) error {
-		var err error
-		nodes, err = loadNodes(read, byRefKey, rows, registry)
-		return err
-	}); err != nil {
-		return nil, err
-	}
-	return nodes, nil
-}
-
-// loadNodes hands every distinct far end of rows to the loader of its kind in registry, kind by
-// kind in sorted order, in read. The nodes it answers are whole once read's stages are done
-// (readNodeStages).
-func loadNodes(read nodeRead, byRefKey bool, rows []edgeRow, registry map[string]nodeKind) (map[[2]string]resolvedNode, error) {
 	byKind := make(map[string][]string)
 	seen := make(map[[2]string]struct{})
 	for _, row := range rows {
@@ -1091,52 +1076,33 @@ func loadNodes(read nodeRead, byRefKey bool, rows []edgeRow, registry map[string
 		seen[key] = struct{}{}
 		byKind[row.otherKind] = append(byKind[row.otherKind], row.otherID)
 	}
+	read := nodeRead{ctx: ctx, q: q, credential: VisibilityArg(who)}
+	sender, batched := q.(nodeBatchSender)
+	if batched {
+		read.batch = &pgx.Batch{}
+	}
 	nodes := make(map[[2]string]resolvedNode, len(seen))
 	for _, kind := range slices.Sorted(maps.Keys(byKind)) {
 		if err := registry[kind].load(read, kind, byRefKey, byKind[kind], nodes); err != nil {
 			return nil, err
 		}
 	}
+	if batched && read.batch.Len() != 0 {
+		if err := sender.SendBatchInOneTrip(ctx, read.batch).Close(); err != nil {
+			return nil, err
+		}
+	}
 	return nodes, nil
 }
 
-// readNodeStages runs first as one stage, then each load a stage hands on (nodeRead.then) in the
-// stage after it, until a stage hands on none. On a queryer that sends a batch in one round trip
-// (nodeBatchSender), a stage's statements are sent as one batch, so a read costs one round trip a
-// stage whatever the number of nodes it resolves; a stage that queues none sends nothing.
-func readNodeStages(ctx context.Context, q store.Queryer, credential any, first func(nodeRead) error) error {
-	sender, batched := q.(nodeBatchSender)
-	for loads := []func(nodeRead) error{first}; len(loads) > 0; {
-		var later []func(nodeRead) error
-		read := nodeRead{ctx: ctx, q: q, credential: credential, later: &later}
-		if batched {
-			read.batch = &pgx.Batch{}
-		}
-		for _, load := range loads {
-			if err := load(read); err != nil {
-				return err
-			}
-		}
-		if batched && read.batch.Len() != 0 {
-			if err := sender.SendBatchInOneTrip(ctx, read.batch).Close(); err != nil {
-				return err
-			}
-		}
-		loads = later
-	}
-	return nil
-}
-
-// nodeRead either queues a loader's statement and its scanner together in its stage's batch, or
-// runs them now on a queryer that sends no batch, such as the closure's, which must set its
-// remaining timeout before each statement. A load that needs what a statement of the stage reads
-// goes to then.
+// nodeRead either queues a loader's statement and its scanner together in the read's one batch,
+// or runs them now on a queryer that sends no batch, such as the closure's, which must set its
+// remaining timeout before each statement.
 type nodeRead struct {
 	ctx        context.Context
 	q          store.Queryer
 	batch      *pgx.Batch
 	credential any
-	later      *[]func(nodeRead) error
 }
 
 func (r nodeRead) query(kind, sql string, scan func(pgx.Rows) error, args ...any) error {
@@ -1149,11 +1115,6 @@ func (r nodeRead) query(kind, sql string, scan func(pgx.Rows) error, args ...any
 	}
 	rows, err := r.q.Query(r.ctx, sql, args...)
 	return scanNodeRows(kind, rows, err, scan)
-}
-
-// then runs load in the stage after this one, once every statement of this one is read.
-func (r nodeRead) then(load func(nodeRead) error) {
-	*r.later = append(*r.later, load)
 }
 
 func scanNodeRows(kind string, rows pgx.Rows, err error, scan func(pgx.Rows) error) error {
@@ -1201,38 +1162,63 @@ func scanStoreNodes(rows pgx.Rows, kind string, nodes map[[2]string]resolvedNode
 // deploy notice or a comment is no change of it), by that event's actor. It belongs to its parent
 // issue, which has no versions. Its status is read in the same statement, for TargetNames.
 func loadIssueNodes(read nodeRead, kind string, _ bool, keys []string, nodes map[[2]string]resolvedNode) error {
+	return read.query(kind, issueNodesStatement(`i.key = any($1)`, "$2"),
+		func(rows pgx.Rows) error { return scanIssueNodes(rows, nodes) }, keys, read.credential)
+}
+
+// issueNodesStatement is loadIssueNodes' statement over the issues the SQL condition addressed
+// holds of the row i, for the reader whose credential is the SQL credential, so loadArtifactNodes
+// reads the issue a retired document's address answers exactly as the issue loader would.
+func issueNodesStatement(addressed, credential string) string {
 	storedJoin, storedColumns := storedNode("issue", "i.key")
-	return read.query(kind, `
+	return `
 		select i.key, i.project_key, i.title, i.status, i.created_by, i.created_at, i.parent_key, change.actor, change.created_at,
-		       `+storedColumns+`
+		       ` + storedColumns + `
 		from issues i
 		left join lateral (
 			select e.actor, e.created_at from events e
 			where e.issue_key = i.key and e.type = any('{issue.created,issue.updated,issue.closed}')
 			order by e.seq desc limit 1
 		) change on true
-		`+storedJoin+`
-		where i.key = any($1) and `+VisibleKind("issue", "i.key", "$2"),
-		func(rows pgx.Rows) error { return scanIssueNodes(rows, nodes) }, keys, read.credential)
+		` + storedJoin + `
+		where ` + addressed + ` and ` + VisibleKind("issue", "i.key", credential)
+}
+
+// issueNodeRow is one row of issueNodesStatement, every column nil where a left join over it found
+// no issue.
+type issueNodeRow struct {
+	key, project, title, status, parentKey *string
+	createdBy, changedBy                   []byte
+	createdAt, changedAt                   *time.Time
+	stored                                 StoredNode
+}
+
+func (r *issueNodeRow) targets() []any {
+	return []any{&r.key, &r.project, &r.title, &r.status, &r.createdBy, &r.createdAt, &r.parentKey,
+		&r.changedBy, &r.changedAt, &r.stored.State, &r.stored.Visibility}
+}
+
+func (r issueNodeRow) node() (resolvedNode, error) {
+	node := model.GraphNode{Kind: "issue", ID: *r.key, IssueKey: r.key, Project: *r.project,
+		Ref: "dispatch://" + *r.key, Parent: issueParent(r.parentKey)}
+	if err := setMadeAndChanged(&node, r.createdBy, *r.createdAt, r.changedBy, r.changedAt, storedActor); err != nil {
+		return resolvedNode{}, err
+	}
+	setStored(&node, r.stored)
+	return resolvedNode{GraphNode: node, text: *r.title, status: *r.status}, nil
 }
 
 func scanIssueNodes(rows pgx.Rows, nodes map[[2]string]resolvedNode) error {
 	for rows.Next() {
-		var key, project, title, status string
-		var createdBy, changedBy []byte
-		var createdAt time.Time
-		var changedAt *time.Time
-		var parentKey *string
-		var stored StoredNode
-		if err := rows.Scan(&key, &project, &title, &status, &createdBy, &createdAt, &parentKey, &changedBy, &changedAt, &stored.State, &stored.Visibility); err != nil {
+		var row issueNodeRow
+		if err := rows.Scan(row.targets()...); err != nil {
 			return fmt.Errorf("scan issue node: %w", err)
 		}
-		node := model.GraphNode{Kind: "issue", ID: key, IssueKey: new(key), Project: project, Ref: "dispatch://" + key, Parent: issueParent(parentKey)}
-		if err := setMadeAndChanged(&node, createdBy, createdAt, changedBy, changedAt, storedActor); err != nil {
+		node, err := row.node()
+		if err != nil {
 			return err
 		}
-		setStored(&node, stored)
-		nodes[[2]string{"issue", key}] = resolvedNode{GraphNode: node, text: title, status: status}
+		nodes[[2]string{"issue", node.ID}] = node
 	}
 	return rows.Err()
 }
@@ -1249,7 +1235,9 @@ func scanIssueNodes(rows pgx.Rows, nodes map[[2]string]resolvedNode) error {
 // answers in the document's place, while the document is not deleted: the document plays no part
 // in its issue any more, and a citation of it stays valid and reaches what took its place, the
 // issue and its reads. Until its restore, a deleted retired document keeps its own address and
-// its deleted mark.
+// its deleted mark. That issue is read in the document's own statement, by the issue loader's
+// statement for the same reader (issueNodesStatement), since no other statement of the read's one
+// batch can name it from the addresses the read was given.
 // The document read by its uuid is the document still, so its versions, its blocks
 // and its own edges stay readable. Whether a document is retired, and its deleted mark, are each
 // read through a lateral join that its limit keeps the planner from flattening, so that each
@@ -1279,9 +1267,16 @@ func loadArtifactNodes(read nodeRead, kind string, byRefKey bool, ids []string, 
 		predicate, addressed = column+` = any($1)`, ids
 	}
 	storedJoin, storedColumns := storedNode("artifact", "a.ref_key")
+	var retiredIssueColumns, retiredIssueJoin string
+	if byRefKey {
+		retiredIssueColumns = `, retired_issue.*`
+		retiredIssueJoin = `left join lateral (
+			` + issueNodesStatement(`i.key = a.issue_key and retirement.retired is not null and deletion.deleted_at is null`, "$2") + `
+		) retired_issue on true`
+	}
 	return read.query(kind, `
 		select a.id::text, a.ref_key, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.name, a.kind, a.is_primary,
-		       a.created_by, a.created_at, latest.authors, latest.created_at, deletion.deleted_at, deletion.deleted_by, `+storedColumns+`, retirement.retired is not null
+		       a.created_by, a.created_at, latest.authors, latest.created_at, deletion.deleted_at, deletion.deleted_by, `+storedColumns+`, retirement.retired is not null`+retiredIssueColumns+`
 		from artifacts a
 		left join lateral (
 			select v.authors, v.created_at from artifact_versions v
@@ -1293,22 +1288,13 @@ func loadArtifactNodes(read nodeRead, kind string, byRefKey bool, ids []string, 
 		left join lateral (
 			select d.deleted_at, d.deleted_by from artifact_deletions d where d.artifact_id = a.id limit 1
 		) deletion on true
+		`+retiredIssueJoin+`
 		`+storedJoin+`
 		where `+predicate+` and `+VisibleKind("artifact", "a.ref_key", "$2"),
-		func(rows pgx.Rows) error {
-			retiredIssues, err := scanArtifactNodes(rows, byRefKey, nodes)
-			if err != nil || len(retiredIssues) == 0 {
-				return err
-			}
-			read.then(func(next nodeRead) error { return loadRetiredIssues(next, retiredIssues, nodes) })
-			return nil
-		}, addressed, read.credential)
+		func(rows pgx.Rows) error { return scanArtifactNodes(rows, byRefKey, nodes) }, addressed, read.credential)
 }
 
-// scanArtifactNodes enters each artifact of rows into nodes, and answers the issue each retired
-// document's address resolves to, by that address, which it enters nothing for.
-func scanArtifactNodes(rows pgx.Rows, byRefKey bool, nodes map[[2]string]resolvedNode) (map[string]string, error) {
-	var retiredIssues map[string]string
+func scanArtifactNodes(rows pgx.Rows, byRefKey bool, nodes map[[2]string]resolvedNode) error {
 	for rows.Next() {
 		var id, refKey, project, slug, name, kind string
 		var issueKey, session *string
@@ -1317,27 +1303,36 @@ func scanArtifactNodes(rows pgx.Rows, byRefKey bool, nodes map[[2]string]resolve
 		var createdAt time.Time
 		var versionAt, deletedAt *time.Time
 		var stored StoredNode
-		if err := rows.Scan(&id, &refKey, &issueKey, &project, &session, &slug, &name, &kind, &primary, &createdBy, &createdAt, &authors, &versionAt, &deletedAt, &deletedBy, &stored.State, &stored.Visibility, &retired); err != nil {
-			return nil, fmt.Errorf("scan artifact node: %w", err)
+		var issue issueNodeRow
+		targets := []any{&id, &refKey, &issueKey, &project, &session, &slug, &name, &kind, &primary, &createdBy, &createdAt, &authors, &versionAt,
+			&deletedAt, &deletedBy, &stored.State, &stored.Visibility, &retired}
+		if byRefKey {
+			targets = append(targets, issue.targets()...)
+		}
+		if err := rows.Scan(targets...); err != nil {
+			return fmt.Errorf("scan artifact node: %w", err)
 		}
 		lookup := id
 		if byRefKey {
 			lookup = refKey
 		}
 		if byRefKey && retired && deletedAt == nil && issueKey != nil {
-			if retiredIssues == nil {
-				retiredIssues = make(map[string]string)
+			if issue.key != nil {
+				node, err := issue.node()
+				if err != nil {
+					return err
+				}
+				nodes[[2]string{"artifact", lookup}] = node
 			}
-			retiredIssues[lookup] = *issueKey
 			continue
 		}
 		node := model.GraphNode{Kind: "artifact", ID: id, IssueKey: issueKey, Project: project, Ref: ArtifactRef(issueKey, project, session, slug, kind, primary)}
 		if err := setMadeAndChanged(&node, createdBy, createdAt, authors, versionAt, storedActors); err != nil {
-			return nil, err
+			return err
 		}
 		var err error
 		if node.DeletedAt, node.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
-			return nil, fmt.Errorf("decode the deleted mark of document %s: %w", id, err)
+			return fmt.Errorf("decode the deleted mark of document %s: %w", id, err)
 		}
 		setStored(&node, stored)
 		switch {
@@ -1348,33 +1343,7 @@ func scanArtifactNodes(rows pgx.Rows, byRefKey bool, nodes map[[2]string]resolve
 		}
 		nodes[[2]string{"artifact", lookup}] = resolvedNode{GraphNode: node, text: name, refKey: refKey}
 	}
-	return retiredIssues, rows.Err()
-}
-
-// loadRetiredIssues reads the issue each retired document's address resolves to (retiredIssues,
-// by that address) as the issue loader reads it, for the reader of read: an issue they may not
-// see answers what an address nobody holds answers, as its own address would. Once read, each
-// issue's node stands in nodes for every address that resolves to it.
-func loadRetiredIssues(read nodeRead, retiredIssues map[string]string, nodes map[[2]string]resolvedNode) error {
-	keys := make([]string, 0, len(retiredIssues))
-	for _, key := range retiredIssues {
-		if !slices.Contains(keys, key) {
-			keys = append(keys, key)
-		}
-	}
-	issues := make(map[[2]string]resolvedNode, len(keys))
-	if err := loadIssueNodes(read, "issue", false, keys, issues); err != nil {
-		return err
-	}
-	read.then(func(nodeRead) error {
-		for lookup, key := range retiredIssues {
-			if issue, found := issues[[2]string{"issue", key}]; found {
-				nodes[[2]string{"artifact", lookup}] = issue
-			}
-		}
-		return nil
-	})
-	return nil
+	return rows.Err()
 }
 
 // loadBlockNodes resolves block nodes, addressed '<document ref_key>#<block id>', from the

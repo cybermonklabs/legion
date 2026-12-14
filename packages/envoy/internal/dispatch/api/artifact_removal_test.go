@@ -19,6 +19,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -489,7 +490,7 @@ func TestTheDeleteRefusesThePrimaryAndARoleDocument(t *testing.T) {
 		what, id, why string
 	}{
 		{"the issue's spec", issue.PrimaryArtifactID, "it is the issue's primary document"},
-		{"the issue's plan.md", plan.ID, "it plays the " + model.ArtifactRolePlan + " role"},
+		{"the issue's plan.md", plan.ID, "it plays the " + documentwire.ArtifactRolePlan + " role"},
 	} {
 		for _, version := range []string{"v1", "v2"} {
 			requireMarkWriteRefused(t, "delete "+refused.what+" at /api/"+version,

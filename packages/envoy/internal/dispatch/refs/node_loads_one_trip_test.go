@@ -79,4 +79,7 @@ func TestEveryNodeKindLoadsAlikeInOneTrip(t *testing.T) {
 	if blind := sent.Blind(); len(blind) != 0 {
 		t.Errorf("recorder missed wire data: %v", blind)
 	}
+	t.Run("retired far ends and parents", func(t *testing.T) {
+		requireRetiredNodeLoadsInOneTrip(t, database, pool, sent)
+	})
 }

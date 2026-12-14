@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // TestReferenceNodeLoadsAtProductionSize uses the route's edge read to supply the exact IDs
@@ -228,12 +229,12 @@ func openReadSize(t *testing.T) *readSize {
 		t.Fatalf("connect to the measurement database: %v", err)
 	}
 	b.pool = store.NewPool(opened)
-	t.Cleanup(b.pool.Close)
+	testcleanup.Add(t, b.pool.Close)
 	conn, err := b.pool.Acquire(t.Context())
 	if err != nil {
 		t.Fatalf("connect to the measurement database: %v", err)
 	}
-	t.Cleanup(conn.Release)
+	testcleanup.Add(t, conn.Release)
 	b.conn = conn.Conn()
 	return b
 }

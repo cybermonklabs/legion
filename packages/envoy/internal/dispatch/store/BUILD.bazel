@@ -247,6 +247,7 @@ go_test(
     # store_group1_test takes these tags.
     tags = ["external"],  # keep
     deps = [
+        "//packages/envoy/dispatchwire/documents",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",

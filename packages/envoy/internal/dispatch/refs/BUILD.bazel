@@ -124,6 +124,7 @@ go_test(
         "parallel_rule_test.go",
         "prefix_test.go",
         "question_blocks_cache_test.go",
+        "reasoning_retired_parent_test.go",
         "rebuild_race_test.go",
         "refs_decisions_forms_owed_test.go",
         "refs_forms_owed_test.go",
