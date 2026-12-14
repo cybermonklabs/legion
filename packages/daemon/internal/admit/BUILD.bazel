@@ -230,6 +230,7 @@ go_test(
         "//packages/daemon/internal/classify",
         "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/config",
+        "//packages/daemon/internal/corerun/workflowcore",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/dispatch/dispatchtest",
         "//packages/daemon/internal/ghbranch",

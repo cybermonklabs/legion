@@ -220,7 +220,7 @@ func TestImplementationReachesTestingWhenHandoffAndPullRequestArriveInEitherOrde
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			handoff := func() {
-				if _, err := intake.ApplyFact(ctx, pool, "api", "handoff", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", Commit: "head", HandoffRecord: "implement-1", HandoffVersion: 1, Verdict: "pass"}, engine, admissionStub{}); err != nil {
+				if _, err := intake.ApplyFact(ctx, pool, "api", "handoff", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", Commit: "head", HandoffRecord: "implement-1", HandoffVersion: 1, Verdict: "pass"}, completion(pool, engine, "handoff"), engine, admissionStub{}); err != nil {
 					t.Fatalf("ApplyFact handoff: %v", err)
 				}
 			}
@@ -401,7 +401,7 @@ func TestAPhaseFinishedNoticeCarriesTheWorkersSummaryAndItsVerdict(t *testing.T)
 
 	if _, err := intake.ApplyFact(ctx, pool, "api", "tester-passed", intake.HandoffComplete{
 		Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Generation: 1, Summary: "twelve scenarios pass against the head", Verdict: "pass", HandoffRecord: "test-handoff", HandoffVersion: 1,
-	}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	}, completion(pool, testEngine(config.DesignGateRootIssues, nil), "tester-passed"), testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact tester completion: %v", err)
 	}
 	var payload []byte
@@ -640,7 +640,8 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 			if tc.setup != nil {
 				tc.setup(t, pool)
 			}
-			if _, err := intake.ApplyFact(context.Background(), pool, "fact", tc.name, tc.fact(t, pool), testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			if _, err := intake.ApplyFact(context.Background(), pool, "fact", tc.name, tc.fact(t, pool), completion(pool, engine, tc.name), engine, admissionStub{}); err != nil {
 				t.Fatalf("ApplyFact: %v", err)
 			}
 			var gotPhase, gotStatus string

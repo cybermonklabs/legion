@@ -92,7 +92,7 @@ func TestEachRolesTaskNamesEachOpenPullRequest(t *testing.T) {
 		t.Parallel()
 		pool, engine, root := seed(t, phase.Retro)
 		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: "implement-claim"})
-		mustSpend(t, "retro completes", applyFacts(t, pool, engine)("retro-done", intake.HandoffComplete{
+		mustSpend(t, "retro completes", complete(t, pool, engine, "retro-done", intake.HandoffComplete{
 			Generation: 1, Issue: root.Key, Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "retro done", Commit: "head"}))
 		namesBoth(t, "started merger", lastStart(t, pool, root.Key, claim.RoleMerger))
 	})
@@ -265,7 +265,7 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 		mustSpend(t, "the approval of "+linkedPR, apply("approve-linked", approveLinked))
 		mustSpend(t, "sign-off", apply("sign-off", intake.SignOff{Issue: root.Key, Generation: 1,
 			By: claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect)), Entry: record.StepEntry{Place: placeOf("step", 5), Starts: 1}}))
-		mustSpend(t, "retro completes", apply("retro-done", intake.HandoffComplete{Generation: 1, Issue: root.Key,
+		mustSpend(t, "retro completes", complete(t, pool, engine, "retro-done", intake.HandoffComplete{Generation: 1, Issue: root.Key,
 			Role: claim.RoleImplementer, Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleImplementer)), Summary: "retro done", Commit: headOne}))
 		merger := lastStart(t, pool, root.Key, claim.RoleMerger)
 		namesBoth(t, "started merger", merger)

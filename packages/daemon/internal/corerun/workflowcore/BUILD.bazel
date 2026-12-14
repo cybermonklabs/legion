@@ -6,6 +6,7 @@ go_library(
         "carry.go",
         "completion.go",
         "doc.go",
+        "events.go",
         "line.go",
         "load.go",
         "report.go",
@@ -32,6 +33,7 @@ go_library(
 go_test(
     name = "workflowcore_test",
     srcs = [
+        "carriers_test.go",
         "report_test.go",
         "rig_test.go",
         "workflowcore_test.go",

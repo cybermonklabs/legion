@@ -203,7 +203,7 @@ func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 				}
 				finishRetroWalkAncestry(t, r.pool, r.engine, key, w.Task)
 			}
-			mustTake(t, "the worker's passing completion", r.apply("retro-walk-complete:"+run.Kept.ID, report))
+			mustTake(t, "the worker's passing completion", complete(t, r.pool, r.engine, "retro-walk-complete:"+run.Kept.ID, report))
 		}
 		finishRetroWalkAncestry(t, r.pool, r.engine, key, w.Task)
 		if got := issueAt(t, r.pool, key); got != line[next] {

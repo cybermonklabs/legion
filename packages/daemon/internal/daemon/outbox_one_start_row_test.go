@@ -100,7 +100,7 @@ func newOneStartRig(t *testing.T) oneStartRig {
 	}
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
-	applyFact(t, pool, "api", "plan-complete", intake.HandoffComplete{Generation: 1, Issue: issue.Key,
+	applyCompletion(t, pool, "plan-complete", intake.HandoffComplete{Generation: 1, Issue: issue.Key,
 		Role: claim.RolePlanner, Claim: "plan-claim", HandoffRecord: "plan", HandoffVersion: 1}, engine)
 
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())

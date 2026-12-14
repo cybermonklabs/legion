@@ -9,8 +9,9 @@ import (
 
 // mainEntriesBelowTheFloor are the ids of the merged entries that sort below the floor's entry,
 // one-call-completion (20261214075937): the 24 entries main held below reviewer-own-clone
-// (20261130013039) at cef0916a, the floor's entry before it, and the entries from that one up to
-// the one-call entry's base, b3440b88. Every new entry takes the UTC second its script ran
+// (20261130013039) at cef0916a, the floor's entry before it, the entries from that one up to the
+// one-call entry's base, b3440b88, and the entries the pull request of that base added after it,
+// which merges first. Every new entry takes the UTC second its script ran
 // (scripts/daemon-contract-entry.sh), so a new entry sorts above every merged one. A change that
 // raises the floor (version.go's rule) adds here each merged entry that then sorts below the new
 // floor's entry, since a merged entry is never renamed (CONTRIBUTING.md).
@@ -87,6 +88,8 @@ var mainEntriesBelowTheFloor = []int{
 	20261209115026, // watched-workflows-alert-route
 	20261209150614, // retired-merger-retries
 	20261211120656, // retired-activity
+	20261214065839, // completion-run-phase
+	20261214073354, // phase-entry-role
 }
 
 // floorEntry is the id of the entry this build numbers DaemonAPIFloor(), the floor's entry.
