@@ -348,3 +348,68 @@ func TestRetentionKeepsTheVersionOfAnAnnouncedBuildNoProcessOfWhichRuns(t *testi
 		})
 	}
 }
+
+// unknownBuildRowVersions is the transaction id that wrote each row of text_tree_builds (xmin), by
+// its build commit: a row an upsert rewrites gets a new one.
+func unknownBuildRowVersions(t *testing.T, database *store.Store) map[string]string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `select build_commit, xmin::text from text_tree_builds`)
+	if err != nil {
+		t.Fatalf("read the rows of text_tree_builds: %v", err)
+	}
+	versions := map[string]string{}
+	for rows.Next() {
+		var commit, xmin string
+		if err := rows.Scan(&commit, &xmin); err != nil {
+			t.Fatalf("read the rows of text_tree_builds: %v", err)
+		}
+		versions[commit] = xmin
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the rows of text_tree_builds: %v", err)
+	}
+	return versions
+}
+
+// A boot and every hourly pass record the builds of unknown version again, so a recording that
+// finds nothing newer rewrites no row, and a newer announcement rewrites the one row it moves
+// forward, to that announcement's time.
+func TestRecordingUnknownBuildsAgainRewritesOnlyTheRowANewerStartMoves(t *testing.T) {
+	ctx := context.Background()
+	database, _ := openFill(t)
+	announce(t, database, "first", 3*time.Hour)
+	announce(t, database, "second", 2*time.Hour)
+	record := func() map[string]string {
+		t.Helper()
+		before := unknownBuildRowVersions(t, database)
+		if err := recordUnknownBuilds(ctx, database.Pool); err != nil {
+			t.Fatal(err)
+		}
+		after := unknownBuildRowVersions(t, database)
+		rewritten := map[string]string{}
+		for commit, xmin := range after {
+			if before[commit] != xmin {
+				rewritten[commit] = xmin
+			}
+		}
+		return rewritten
+	}
+	if got := record(); len(got) != 2 {
+		t.Fatalf("the first recording wrote the rows of %v, want first and second", got)
+	}
+
+	if got := record(); len(got) != 0 {
+		t.Errorf("a recording with nothing newer rewrote the rows of %v, want none", got)
+	}
+
+	announce(t, database, "second", time.Hour)
+	got := record()
+	if _, moved := got["second"]; !moved || len(got) != 1 {
+		t.Errorf("a recording after a newer announcement of second rewrote the rows of %v, want second's alone", got)
+	}
+	var latest bool
+	if err := database.Pool.QueryRow(ctx, `select last_started = (select max(announced_at) from server_build_announcements where commit = 'second')
+		from text_tree_builds where build_commit = 'second'`).Scan(&latest); err != nil || !latest {
+		t.Errorf("second's last_started is its latest announcement: %v, %v", latest, err)
+	}
+}

@@ -322,7 +322,8 @@ func RecordBuild(ctx context.Context, pool *store.Pool, commit string) error {
 // recordUnknownBuildsQuery records each build with no recorded version that served, as a
 // text_tree_builds row whose version is null: a release that predates text_tree_builds, as after
 // a rollback to one. A row with a recorded version is never touched, and a later sighting moves an
-// unknown build's last_started only forward. It takes such builds from two records:
+// unknown build's last_started only forward, writing no row whose start would not move, since a
+// boot and every hourly pass record again. It takes such builds from two records:
 //   - server_build_announcements, where every server process of every release since the registry
 //     (internal/dispatch/startup's announcer, this release's and the ones before it) writes the
 //     commit the whole fleet serves, once it serves it alone and the latest row names another;
@@ -347,8 +348,8 @@ const recordUnknownBuildsQuery = `
 	  ) served
 	 where not exists (select from text_tree_builds b where b.build_commit = served.commit and b.version is not null)
 	 group by served.commit
-	on conflict (build_commit) do update set last_started = greatest(text_tree_builds.last_started, excluded.last_started)
-	 where text_tree_builds.version is null`
+	on conflict (build_commit) do update set last_started = excluded.last_started
+	 where text_tree_builds.version is null and excluded.last_started > text_tree_builds.last_started`
 
 // recordUnknownBuilds runs recordUnknownBuildsQuery over the fleet's window.
 func recordUnknownBuilds(ctx context.Context, pool *store.Pool) error {
