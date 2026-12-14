@@ -135,11 +135,11 @@ func TestANumberedStepStartsOnItsOwnClaimAndSession(t *testing.T) {
 	}
 }
 
-// completion applies a handoff completion through the engine and admission in a fact of its own,
-// and answers the refusal it met, nil for one taken.
+// completion applies a handoff completion as the completion route does (complete), then
+// admission, in a fact of its own, and answers the refusal it met, nil for one taken.
 func (r *adoptionRig) completion(fact intake.HandoffComplete) *intake.Refusal {
 	r.t.Helper()
-	result, err := intake.ApplyFact(r.ctx, r.pool, "test", "complete-"+string(fact.Claim), fact, r.engine, r.admission)
+	result, err := complete(r.t, r.ctx, r.pool, "complete-"+string(fact.Claim), fact, r.engine, r.admission)
 	if err != nil {
 		r.t.Fatalf("apply the completion of %s: %v", fact.Claim, err)
 	}

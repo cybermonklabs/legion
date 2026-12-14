@@ -794,25 +794,8 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 	if marks.readmission == nil && begun.StepWaitFrom == phase.Admitted {
 		marks.readmission = s.issue.Readmitted()
 	}
-	if err := e.started(ctx, tx, s, role, sent, entry, marks); err != nil {
-		return err
-	}
-	if started, _ := ctx.Value(completionStartKey{}).(*completionStart); started != nil &&
-		started.issue == s.issue.Key && started.task == s.walk.Task && started.role == "" {
-		started.role = role
-	}
-	return nil
+	return e.started(ctx, tx, s, role, sent, entry, marks)
 }
-
-// completionStart records only the next worker of the task a handoff completes. A start reaches
-// it after queuing the worker's task, never on a wait or on the architect's separate revival.
-type completionStart struct {
-	issue string
-	task  string
-	role  claim.Role
-}
-
-type completionStartKey struct{}
 
 // waitForJoin queues the join of the needs of s's task, the task_branch row of the attempt its step
 // waits for (record.TaskBranch, Walk.JoinAttempt), and keeps begun, what the start that waits would
@@ -1174,54 +1157,6 @@ func (e *Engine) SendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 	return e.holdSentWorker(ctx, tx, s, role, run.Claim, nil)
 }
 
-// SendStaleEntry queues to the completing claim the task of the entry its role stands on where
-// fact's task stands, for a completion the route refused HANDOFF_STALE_ENTRY on its own read
-// (api's answerCompletion), in the caller's transaction, which holds the fact lock. It reads the
-// scope a completion is read on (completionScope) and the run of the role's entry there
-// (entryRunOn), as handoff does, and sends as queueStaleEntry does.
-func (e *Engine) SendStaleEntry(ctx context.Context, tx pgx.Tx, fact intake.HandoffComplete) error {
-	issue, err := e.store.Issue(ctx, tx, fact.Issue)
-	if err != nil || issue == nil {
-		return err
-	}
-	s, ok, err := e.completionScope(ctx, tx, *issue, fact)
-	if err != nil || !ok {
-		return err
-	}
-	entry, err := e.entryRunOn(ctx, tx, s.issue, s.walk, fact.Role)
-	if err != nil {
-		return err
-	}
-	return e.queueStaleEntry(ctx, tx, s, fact.Role, fact.Claim, entry)
-}
-
-// queueStaleEntry is the send a stale entry's refusal makes, the route's (SendStaleEntry) and the
-// workflow's own (handoff): the work of entry, the run of the entry role stands on, sent to the
-// claim token as the admission pass sends a claim behind its entry (SendOwedEntry), where that
-// claim is owed it (OwedEntry) — its given entry is below the run's and no queued start of the
-// role carries that entry. A claim given the entry already, or one whose start waits in the
-// outbox, has the task queued; it comes as the worker's next prompt, which is what the refusal
-// tells the worker. An issue out of the workflow, or of a lingering tree, is sent nothing.
-func (e *Engine) queueStaleEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, token claim.Token, entry record.Run) error {
-	if record.OutOfWorkflow(s.issue.Status) {
-		return nil
-	}
-	root, err := e.store.Issue(ctx, tx, s.issue.Tree)
-	if err != nil || root == nil || root.Lingers() {
-		return err
-	}
-	run, err := e.store.RoleRun(ctx, tx, token, s.issue, role)
-	if err != nil || !OwedEntry(run, *root, role, entry.Entry.Entry) {
-		return err
-	}
-	if err := e.SendOwedEntry(ctx, tx, s, role, entry); err != nil {
-		return err
-	}
-	e.logOnCommit(ctx, "workflow: a stale entry's completion was refused, and the task of the entry its role stands on was queued to its claim",
-		"issue", s.issue.Key, "role", role, "claim", token, "entry", entry.Entry.Entry)
-	return nil
-}
-
 // sendOwedEntry is the send SendOwedEntry makes before its hold, and the one the ready of a launch
 // (readyWorkerTask), which holds the worker itself, the builder of the boot's resume by rule and of
 // the cutover's repair of a merger the `awaiting_merge` cutover left released (resume.go's
@@ -1432,6 +1367,10 @@ type startMarks struct {
 	reasserts bool
 	// afterSignOff belongs only to the first merge start caused by that sign-off.
 	afterSignOff bool
+	// owedEffect is the workflow core's id of the owe_task effect the start carries out
+	// (record.SuperviseRequest.OwedEffect), which the outbox names when it tells the core the task
+	// reached its claim; 0 for every start the core did not owe.
+	owedEffect int64
 }
 
 // started enqueues the start each of its six callers makes, each of which has held role to one
@@ -1573,7 +1512,7 @@ func startRequest(s TaskScope, role claim.Role, worker claim.Token, task string,
 		Generation: issue.GenerationOf("start", role), Phase: s.workPhase(), Entry: entry, ResendEntry: marks.resend,
 		ResumeTask: marks.resumeTask, RoundNamed: marks.roundNamed && NamesTheRound(role), RuleResume: marks.ruleResume,
 		FreshSession: marks.freshSession, AfterSignOff: marks.afterSignOff && role == claim.RoleMerger, Agent: stepAgent(s),
-		Readmission: marks.readmission}
+		Readmission: marks.readmission, OwedEffect: marks.owedEffect}
 }
 
 // movement says whether a start of a phase worker is news of its issue, which startOrOwe marks
@@ -1825,10 +1764,9 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 // phase, which the caller reads of the move it made — a transition's move (phase.MovesBack), the
 // return out of awaiting_children (ReturnFromChildren), which asks for the phase's work to be done
 // again now that the children's work is in, so a completion from before the wait is refused at
-// the same head, and the restart of a stopped task at its first step (startAtFirstStep). Its one
-// reader is the entry fence (intake.EntryFence), which the completion route judges and the
-// workflow's handoff judges again under the fact's lock: it takes a completion of an earlier entry
-// at the head the record holds and refuses it whatever head it names when the entry standing now
+// the same head, and the restart of a stopped task at its first step (startAtFirstStep). The
+// workflow core reads it when it takes a completion: it takes a completion of an earlier entry at
+// the head the record holds and refuses it whatever head it names when the entry standing now
 // was raised by a move back, since such an entry asks for the phase's work to be done again
 // (record.RunEntry.MovedBack). It is written here rather than counted anywhere: Pass rises on
 // every move back and a phase is never re-entered without one, so no count tells it.

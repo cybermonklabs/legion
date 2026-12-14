@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
+	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
@@ -138,6 +139,9 @@ type outbox struct {
 	// alerts receives every controller notice of an alert kind, including when no topic is set.
 	// A missing topic fails delivery instead of sending an alert to the controller.
 	alerts *alertline.Route
+	// owedDelivered tells the workflow core that the task one of its effects owed reached its claim
+	// (workflowRuntime.owedTaskDelivered); nil, an outbox a test builds by hand, tells nothing.
+	owedDelivered func(ctx context.Context, issue string, id core.EffectID) error
 	// backstop is how long after a release its one open phase's worker is woken whatever else
 	// happens (config.IdleReleaseConfig.Backstop, `backstop_minutes`); zero where the deployment
 	// releases no pod, and then a release arms none.
@@ -3280,7 +3284,7 @@ func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload r
 // one for the review round cap to each agent of the task (workflow's capAgents), for the head of an
 // input task to an implementation task that reads it (workflow's tellInputHead), and for a rejected
 // review to its reviewer or to the implementation tasks it failed (workflow's
-// clarifyAttestationFailure and deliverLateAttestationReport). Each asks that agent for work or
+// clarifyAttestationFailure, and the workflow core's late review report). Each asks that agent for work or
 // tells it what its work reads, so it must reach the agent: it publishes with keep and names no
 // source session, through the flow every kept role message takes (publishKeptToRole, which says
 // what each answer does to the row). A role whose pod an idle release took is woken, and the
@@ -4785,6 +4789,14 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return fmt.Errorf("deliver to claim %s: %w", token, err)
 			}
 			gave = true
+		}
+		// The core waits for the task it owed until the claim has it: given here, held already for
+		// this row's entry, or taken by the declared wait the claim resumes. A claim that holds an
+		// earlier entry's task has not been given this one.
+		if payload.OwedEffect != 0 && r.owedDelivered != nil && (gave || waits || keeps && held.HoldsEntryOf(payload.Role, payload.Entry)) {
+			if err := r.owedDelivered(ctx, issue.Key, core.EffectID(payload.OwedEffect)); err != nil {
+				return fmt.Errorf("tell the workflow core that claim %s has the task it owed: %w", token, err)
+			}
 		}
 		// A start that finds an architect running is a return of its issue while its session
 		// lived on: a tree's re-admission for a root's architect; for a child's own, the tree's

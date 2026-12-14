@@ -495,7 +495,7 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 		completed := intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleImplementer,
 			Claim: agentClaim(t, root.Key, "k"), Summary: "done", Commit: "head", HandoffRecord: "k-m", HandoffVersion: 1}
 
-		mustTake(t, "k's completion", applyFacts(t, pool, engine)("k-implemented", completed))
+		mustTake(t, "k's completion", complete(t, pool, engine, "k-implemented", completed))
 
 		tasks := tasksOf(t, pool, engine, root.Key)
 		assertTask(t, tasks, "m", record.TaskDone, stepPlace(1))

@@ -319,6 +319,20 @@ func newLinkedRig(t *testing.T, pool *store.Pool, github *linkedGitHub, tune ...
 	return rig
 }
 
+// captureClaim is role's own claim of issue in the CAPTURE project the rig serves.
+func captureClaim(t *testing.T, issue string, role claim.Role) claim.Token {
+	t.Helper()
+	project, err := claim.ProjectToken("CAPTURE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := claim.NewToken(project, issue, role)
+	if err != nil {
+		t.Fatalf("claim token of %s %s: %v", issue, role, err)
+	}
+	return token
+}
+
 // told is the last set of repositories GitHub intake was told to hear.
 func (r *linkedRig) told() []ghrepo.Repository {
 	r.mu.Lock()
@@ -961,9 +975,9 @@ func TestAChildMergedWhileTheBootReadsItsLinksWaitsInMergingForTheRead(t *testin
 			at:    phase.Retro,
 			links: []string{deployURL},
 			during: func(t *testing.T, rig *linkedRig) {
-				retro := intake.HandoffComplete{Generation: 1, Issue: "CAPTURE-2", Role: claim.RoleImplementer, Claim: "implement-claim",
+				retro := intake.HandoffComplete{Generation: 1, Issue: "CAPTURE-2", Role: claim.RoleImplementer, Claim: captureClaim(t, "CAPTURE-2", claim.RoleImplementer),
 					Summary: "retro done", Commit: "own-head"}
-				result, err := intake.ApplyFact(ctx, rig.pool, "api", "retro-completed", retro, rig.w.handlers...)
+				result, err := complete(t, ctx, rig.pool, "retro-completed", retro, rig.w.handlers...)
 				if err != nil || result.Refusal != nil {
 					t.Fatalf("apply the implementer's completion of CAPTURE-2's retro = %+v, %v; want it applied", result.Refusal, err)
 				}
@@ -993,7 +1007,7 @@ func TestAChildMergedWhileTheBootReadsItsLinksWaitsInMergingForTheRead(t *testin
 					Parent: &root, Project: "CAPTURE", Title: "child", Phase: tc.at, Generation: 1, Status: "in_progress", Rank: "V"}, tc.at); err != nil {
 					return err
 				}
-				if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: "CAPTURE-2", Role: claim.RoleImplementer, Claim: "implement-claim"}); err != nil {
+				if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: "CAPTURE-2", Role: claim.RoleImplementer, Claim: captureClaim(t, "CAPTURE-2", claim.RoleImplementer)}); err != nil {
 					return err
 				}
 				return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "CAPTURE-2", Repo: "acme/widgets", Number: 87,

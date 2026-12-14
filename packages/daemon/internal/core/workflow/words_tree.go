@@ -71,16 +71,26 @@ func retroHeldWords(parent string, hold retroHold) string {
 	return words
 }
 
+// restingNames names each root by its steps that rest and its phase. The record lists a root by the
+// steps that rest on the issue, so it names at least one; a root that names none still holds the
+// retro, as any root holds the sign-off, and is named by its phase alone.
 func restingNames(roots []RestingRoot) string {
 	names := make([]string, len(roots))
 	for i, root := range roots {
-		names[i] = fmt.Sprintf("%s (its %s, in %s)", root.Key, stepsPhrase(root.Steps), root.Phase)
+		names[i] = fmt.Sprintf("%s (in %s)", root.Key, root.Phase)
+		if steps := stepsPhrase(root.Steps); steps != "" {
+			names[i] = fmt.Sprintf("%s (its %s, in %s)", root.Key, steps, root.Phase)
+		}
 	}
 	return strings.Join(names, ", ")
 }
 
+// stepsPhrase names steps as a sentence does, "spec step" or "criteria and spec steps"; "" for none.
 func stepsPhrase(steps []string) string {
-	if len(steps) == 1 {
+	switch len(steps) {
+	case 0:
+		return ""
+	case 1:
 		return steps[0] + " step"
 	}
 	return strings.Join(steps[:len(steps)-1], ", ") + " and " + steps[len(steps)-1] + " steps"

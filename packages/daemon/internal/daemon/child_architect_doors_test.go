@@ -143,6 +143,13 @@ func (r *childArchitectRig) apply(id string, fact intake.Fact) {
 	applyFact(r.t, r.pool, "test", id, fact, r.handlers...)
 }
 
+// complete is a phase worker's completion as the completion route applies it (applyCompletion):
+// through the runner first, then the mirror, the engine and admission, keyed by its id.
+func (r *childArchitectRig) complete(id string, fact intake.HandoffComplete) {
+	r.t.Helper()
+	applyCompletion(r.t, r.pool, id, fact, r.handlers...)
+}
+
 // written is a route of the daemon's own write of the child's status in Dispatch — an architect's
 // release_children or rerun_child — as Dispatch answered it (issue), and the fact the route then
 // applies (api's recordOwnStatusWrite): Dispatch's view of the issue, which applies to an issue the

@@ -18,21 +18,59 @@ import (
 // Name is the name the runner keeps the workflow core's rows under.
 const Name = "workflow"
 
-// Engine is what the adapter reuses of the engine's writes (internal/workflow), so a start, a send
-// or an issue written here is the one the engine writes. The adapter declares it rather than
-// importing the engine, whose own tests build the runner over their engine; *workflow.Engine
-// satisfies it.
+// Engine is what the adapter reuses of the engine (internal/workflow), so a start, a send, a step
+// record or an issue written here is the one the engine writes, and a fact read here is the one
+// the engine reads. The adapter declares it rather than importing the engine, whose own tests
+// build the runner over their engine; *workflow.Engine satisfies it.
 type Engine interface {
 	// StartStep starts role's step of task as a move's start does, its task composed by the engine
-	// from where the work stands and handoff, the row of the report the step follows.
+	// from where the work stands, handoff, the row of the report the step follows, and reason; the
+	// start names owed, the owe_task effect it carries out.
 	StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, handoff record.PhaseRow,
-		from phase.Phase, movedBack bool) error
+		from phase.Phase, movedBack bool, reason string, owed int64) error
 	// SendOwedEntryOfStep sends the claim of run, which is behind its entry, the task of that entry.
 	SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep, run record.Run) error
 	// WriteIssue is the engine's one writer of an issue, which derives where it stands from its tasks.
 	WriteIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error
+	// PutTaskStanding writes the issue where its tasks put it once a task moved, with the status of
+	// the phase it entered.
+	PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
 	// JudgeClose judges again the close of an issue in verifying.
 	JudgeClose(ctx context.Context, tx pgx.Tx, issue record.Issue) error
+	// NameStepEnd names how the run of the step at place ended, which the fact's settle writes.
+	NameStepEnd(ctx context.Context, issue record.Issue, place record.StepPlace, result string, returnedTo *int, report, commit string) error
+	// ReportEndedStep adds a completion's handoff record to the record of a run already ended.
+	ReportEndedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, ref record.StepRef, report string) error
+	// RateRetro writes the retro's rating of the plan onto the record of task's retro.
+	RateRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, rating record.PlanRating) error
+	// ReadMergeStateOnCommit asks GitHub's merge state of a pull request once the transaction commits.
+	ReadMergeStateOnCommit(ctx context.Context, repo string, number int)
+	// ReviewRoundCap is the deployment's review round cap.
+	ReviewRoundCap() int
+	// LinkedPullRequests is each open linked pull request the issue's roles work beside own.
+	LinkedPullRequests(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) ([]record.PullRequest, error)
+	// PutLinkedDecision writes the review decision a linked pull request holds of its own.
+	PutLinkedDecision(ctx context.Context, tx pgx.Tx, repo string, number int, decision *record.ReviewDecision) error
+	// HeadChecks is the line of each check run GitHub reported on a pull request's head.
+	HeadChecks(pr record.PullRequest) string
+	// ProvenReview is the head a run proves a review read, "" for none.
+	ProvenReview(run record.Run) string
+	// TaskWorker is the claim of the worker on role's step of task.
+	TaskWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role) (claim.Token, error)
+	// ChildrenOpen is each open Dispatch child under issue that holds a phase's start.
+	ChildrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.OpenChild, error)
+	// AttestationReport is the report of an attesting step's completion, as the engine tells it.
+	AttestationReport(issue record.Issue, row record.PhaseRow) string
+	// WorkingCopyArg is the working copy a task names for a pull request on branch.
+	WorkingCopyArg(issue record.Issue, branch string) string
+	// Enqueue queues payload for issue now, as the engine queues its own rows.
+	Enqueue(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload) error
+	// FactOpen says whether ctx carries one of the engine's facts already, a handler's.
+	FactOpen(ctx context.Context) bool
+	// AwaitChildren holds the start of start at the place the core moved task to on the issue's wait
+	// on its open children, with the task that start would have given, telling no notice.
+	AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, start, from phase.Phase, handoff record.PhaseRow,
+		movedBack bool) error
 	// OpenFact and SettleFact hold an apply to the engine's rules over a whole fact, the end of each
 	// step's run it leaves over among them, without which the engine starts no step.
 	OpenFact(ctx context.Context) context.Context
@@ -55,11 +93,25 @@ func New(records record.Store, flow Engine) Core {
 	return Core{store: records, flow: flow}
 }
 
-// OpenFact opens one of the engine's facts for an apply (corerun.Settler).
-func (c Core) OpenFact(ctx context.Context) context.Context { return c.flow.OpenFact(ctx) }
+// OpenFact opens the apply's queue of starts and, unless ctx carries a fact of the engine already
+// (an event a handler of that fact raised), one of the engine's facts, which SettleFact settles
+// (corerun.Settler).
+func (c Core) OpenFact(ctx context.Context) context.Context {
+	if c.flow.FactOpen(ctx) {
+		return withStarts(ctx, false)
+	}
+	return withStarts(c.flow.OpenFact(ctx), true)
+}
 
-// SettleFact settles the engine's fact an apply opened, after its last carrier (corerun.Settler).
-func (c Core) SettleFact(ctx context.Context, tx pgx.Tx) error { return c.flow.SettleFact(ctx, tx) }
+// SettleFact runs the starts still queued, then settles the engine's fact where the apply opened
+// it, after its last carrier (corerun.Settler). A fact a handler opened is settled by that fact.
+func (c Core) SettleFact(ctx context.Context, tx pgx.Tx) error {
+	q, err := runStarts(ctx, tx)
+	if err != nil || !q.owns {
+		return err
+	}
+	return c.flow.SettleFact(ctx, tx)
+}
 
 // Runner is the runner of the workflow core's step through c on pool.
 func Runner(pool store.TxPool, c Core) *corerun.Runner[workflow.State, workflow.Event, workflow.Effect] {
@@ -79,7 +131,7 @@ func (Core) At(e workflow.Event, at core.Time) workflow.Event {
 func (Core) Minted(s workflow.State) core.EffectID { return s.LastEffect }
 
 // Spent: a report spends its key where the step applied it, refusals marked spent among them
-// (Applied gains the key); a delivery and a restart always do.
+// (Applied gains the key); every other event always does.
 func (Core) Spent(e workflow.Event, _, next workflow.State) bool {
 	if e.Kind != workflow.EventReport {
 		return true
@@ -93,14 +145,16 @@ func (Core) Spent(e workflow.Event, _, next workflow.State) bool {
 }
 
 // Effect: an owed task is carried to the start queue and kept until its delivery or the close or
-// moot of its wait settles it, a notice is carried, and an obligation effect is kept for the
-// composed step, which holds the obligation table.
+// moot of its wait settles it; every effect that writes or tells is carried; an obligation effect
+// is kept for the composed step, which holds the obligation table; a refusal is the answer alone.
 func (Core) Effect(f workflow.Effect) corerun.Effect {
 	view := corerun.Effect{ID: f.ID, Kind: string(f.Kind)}
 	switch f.Kind {
 	case workflow.EffectOweTask, workflow.EffectOweEntry:
 		view.Carry, view.Keep = true, true
-	case workflow.EffectStop, workflow.EffectNotice:
+	case workflow.EffectStop, workflow.EffectNotice, workflow.EffectEndStep, workflow.EffectReportStep, workflow.EffectRateRetro,
+		workflow.EffectJudgeClose, workflow.EffectReadMergeState, workflow.EffectAwaitChildren, workflow.EffectPost,
+		workflow.EffectRoleMessage, workflow.EffectTell, workflow.EffectLateReview, workflow.EffectReadInputs, workflow.EffectJoin:
 		view.Carry = true
 	case workflow.EffectOpen:
 		view.Keep = true
@@ -130,16 +184,18 @@ func (Core) Deliver(workflow.Effect) workflow.Event { return workflow.Event{} }
 
 // Answer is what the completion route answers for one apply of a report.
 type Answer struct {
-	// Recorded: the report's key was spent by an earlier apply, HANDOFF_ALREADY_RECORDED.
+	// Recorded: the report was taken before, HANDOFF_ALREADY_RECORDED.
 	Recorded bool
 	// Refusal is the refusal the step answered, nil for none.
 	Refusal *workflow.Refusal
 }
 
-// AnswerOf is the answer of result: a repeat is recorded, whatever the first apply answered, and
-// otherwise the answer is the step's last effect where that is a refusal.
+// AnswerOf is the answer of result: a repeat is recorded, whatever the first apply answered, and so
+// is a report the step took as one applied earlier under another key, a merger's repeat its receipt
+// recovers (workflow.Recorded), which it answers with no effect and leaves unspent; otherwise the
+// answer is the step's last effect where that is a refusal.
 func AnswerOf(result corerun.Result[workflow.Effect]) Answer {
-	if result.Repeat {
+	if result.Repeat || !result.Spent && len(result.Effects) == 0 {
 		return Answer{Recorded: true}
 	}
 	if n := len(result.Effects); n > 0 && result.Effects[n-1].Kind == workflow.EffectRefuse {

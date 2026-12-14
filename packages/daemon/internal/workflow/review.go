@@ -1659,18 +1659,6 @@ func undecidedReason(row record.PhaseRow, pr record.PullRequest) string {
 	return reason
 }
 
-// implementationReady moves issue from implementing to its task's next step (testing, in the
-// default steps) on the implementer's completion of
-// the round that row records, once the pull request pr is recorded open or merged
-// (TriggerImplementationReady: a record closed without merging, or none, moves nothing). It
-// reads no CI result: a settlement that arrived while the implementer worked moved nothing and
-// moves nothing now, since the roles were told what it said when it arrived (checks). A pull
-// request event moves the issue on a completion recorded before it only through the workflow
-// core's pull_request event (ownPullRequestReady).
-func (e *Engine) implementationReady(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pr *record.PullRequest) error {
-	return e.transition(ctx, tx, s, TriggerImplementationReady, record.TaskPlace{}, row, pr, "")
-}
-
 // settleRound acts on what the review round of s's task comes to (reviewRound, with row its
 // reviewer's and pulls the pull requests of its round as the fact left them), and says whether it
 // moved the issue. An ended round moves on, its request for changes back to the first step of the

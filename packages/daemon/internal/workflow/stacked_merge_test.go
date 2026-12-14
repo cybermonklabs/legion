@@ -137,7 +137,7 @@ func TestAMergeIntoAProjectBaseIsTheIssuesMerge(t *testing.T) {
 
 			retro := intake.HandoffComplete{Issue: child, Generation: 1, Role: claim.RoleImplementer,
 				Claim: "implementer-claim", Summary: "retro done", Commit: "head"}
-			if result, err := intake.ApplyFact(t.Context(), pool, "api", "retro", retro, engine, admissionStub{}); err != nil || result.Refusal != nil {
+			if result, err := intake.ApplyFact(t.Context(), pool, "api", "retro", retro, completion(pool, engine, "retro"), engine, admissionStub{}); err != nil || result.Refusal != nil {
 				t.Fatalf("ApplyFact retro = %+v, %v", result.Refusal, err)
 			}
 			if got := storedIssue(t, pool, child).Phase; got != phase.Merging {
@@ -219,7 +219,7 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 			engine := New(record.NewStore(), cfg, nil)
 			apply := func(source, id string, fact intake.Fact) {
 				t.Helper()
-				if result, err := intake.ApplyFact(t.Context(), pool, source, id, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
+				if result, err := intake.ApplyFact(t.Context(), pool, source, id, fact, completion(pool, engine, id), engine, admissionStub{}); err != nil || result.Refusal != nil {
 					t.Fatalf("ApplyFact %s = %+v, %v", id, result.Refusal, err)
 				}
 			}

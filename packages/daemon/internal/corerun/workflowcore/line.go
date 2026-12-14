@@ -50,6 +50,25 @@ func lineOf(lines []line, task string) (line, bool) {
 	return line{}, false
 }
 
+// runTask is the task l's runs are kept under: its plan task, and for a run with no plan rows the
+// task default the engine runs today's steps under (plan.DefaultTask).
+func (l line) runTask() string {
+	if !l.planned {
+		return plan.DefaultTask
+	}
+	return l.task.Task
+}
+
+// lineOfRun is the line whose runs are kept under task.
+func lineOfRun(lines []line, task string) (line, bool) {
+	for _, l := range lines {
+		if l.runTask() == task {
+			return l, true
+		}
+	}
+	return line{}, false
+}
+
 // place is the core's place of tp on l, 0 for no act and for a place l's line does not hold: the
 // retro of a run that walks it beside the merge among them.
 func (l line) place(tp record.TaskPlace) int64 {
@@ -131,8 +150,9 @@ func (l line) rowKey(p int64) (string, int) {
 }
 
 // lineSteps is l's line as the core reads it: each place's phase, the role that works it, the
-// claim its start runs under (record.StepRunClaim) and whether its step is of the type
-// implementation.
+// claim its start runs under (record.StepRunClaim), whether its step is of the type
+// implementation, whether it attests its task's inputs (record.AttestingStep), its plan step's type
+// and whether the owner does it.
 func (l line) lineSteps(project, issue string) ([]workflow.LineStep, error) {
 	steps := make([]workflow.LineStep, len(l.phases))
 	for i := range l.phases {
@@ -144,29 +164,40 @@ func (l line) lineSteps(project, issue string) ([]workflow.LineStep, error) {
 		if err != nil {
 			return nil, err
 		}
-		steps[i] = workflow.LineStep{Phase: workflow.Phase(l.phases[i]), Role: string(role), Claim: string(token),
+		read := workflow.LineStep{Phase: workflow.Phase(l.phases[i]), Role: string(role), Claim: string(token),
 			Implements: tp.Kind == record.PlaceStep && step.Type == plan.TypeImplementation}
+		if tp.Kind == record.PlaceStep && found {
+			read.Attests, read.Type, read.Owner = record.AttestingStep(step), string(step.Type), step.PlanAgent().Owner()
+		}
+		steps[i] = read
 	}
 	return steps, nil
 }
 
-// state is where l's task stands as the core reads it, and why it stopped. The core has no held
-// task: a held one moves nothing until its hold ends, as a stopped one, so it reads as stopped. A
-// task left by its issue reads as done, and the done task that merges reads as verifying while its
-// issue's close waits (record.StandingOfTask).
+// state is where l's task stands as the core reads it, and why it stopped. A task held for its
+// children before its retro (record.HoldForChildren) is held for them; a running task whose start
+// the issue's wait on its children holds (record.Issue.WaitHolds) awaits them; any other held one
+// moves nothing until its hold ends, as a stopped one, so it reads as stopped. A task left by its
+// issue reads as done, and the done task that merges reads as verifying while its issue's close
+// waits (record.StandingOfTask).
 func (l line) state(issue record.Issue) (workflow.TaskState, string) {
 	if !l.planned {
-		switch issue.OwnState {
-		case record.IssueDone:
+		switch {
+		case issue.OwnState == record.IssueDone:
 			return workflow.TaskDone, ""
-		case record.IssueVerifying:
+		case issue.OwnState == record.IssueVerifying:
 			return workflow.TaskVerifying, ""
+		case issue.Hold != nil:
+			return workflow.TaskStopped, "its step is held: " + string(issue.Hold.Reason)
 		}
 		return workflow.TaskRunning, ""
 	}
 	switch l.task.State {
 	case record.TaskHeld:
-		if l.task.HoldReason == "" {
+		switch l.task.HoldReason {
+		case record.HoldForChildren:
+			return workflow.TaskHeldForChildren, ""
+		case "":
 			return workflow.TaskStopped, "its step is held"
 		}
 		return workflow.TaskStopped, "its step is held: " + string(l.task.HoldReason)
@@ -182,7 +213,29 @@ func (l line) state(issue record.Issue) (workflow.TaskState, string) {
 	case record.TaskLeft:
 		return workflow.TaskDone, ""
 	}
+	if at := l.place(l.task.Place); at != 0 && issue.WaitHolds(l.task, l.phases[at-1]) {
+		return workflow.TaskAwaitingChildren, ""
+	}
 	return workflow.TaskRunning, ""
+}
+
+// at is the core's place of l's task: its plan place, and for a run with no plan rows the place of
+// the phase its issue stands in on today's line, a held issue's the phase its hold is from (the
+// engine's noPlanScope reads the issue's own standing).
+func (l line) at(issue record.Issue) int64 {
+	if l.planned {
+		return l.place(l.task.Place)
+	}
+	stands := issue.Phase
+	if issue.Hold != nil {
+		stands = issue.Hold.From
+	}
+	for i, p := range l.phases {
+		if p == stands {
+			return int64(i + 1)
+		}
+	}
+	return 0
 }
 
 // recordState is the record's state of a task the core moved into state.

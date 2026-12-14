@@ -193,7 +193,7 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 // has moved past (HANDOFF_STALE_ENTRY) or of a phase the role does not work
 // (HANDOFF_NOT_CURRENT_PHASE). The other way does not hold, and it is not wanted: the route also
 // records a completion that arrives after the daemon moved the issue out of the role's phase
-// (workflow's leftItsPhase), and a phase the daemon ended is not reminded (R8).
+// (the workflow core's left-phase rule), and a phase the daemon ended is not reminded (R8).
 //
 // A step is owed only by its stored run's claim. A keyed agent can work a run of another
 // role, and an owner can work an implementer's retro; stepRole reads that immutable run role.
@@ -235,8 +235,9 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 //
 //   - The claim serves a run, and that run is the issue's current generation. The run and the
 //     entry are claimServes's, the one function the completion route (answerCompletion) reads for
-//     its HANDOFF_NO_RUN and HANDOFF_STALE_GENERATION refusals and for its entry fence, so the two
-//     routes read one rule; it reads them as the reminder hold and the backstop read them too
+//     the run and the entry its completion names to the workflow core, and for its own
+//     HANDOFF_STALE_GENERATION refusal, so the two routes read one rule; it reads them as the
+//     reminder hold and the backstop read them too
 //     (supervise.Claim.ServingAt). The daemon's own delivery of a relaunch's record
 //     (supervise.HoldsTask) carries no run, no entry and no look, so a claim that holds it and was
 //     left serving no run serves none, confirmed or not; and a wake's task names no phase, so a
@@ -271,7 +272,7 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 //     the role of the open run of the pull request's task (record.MergeForwardWorker), for an ask
 //     of the implementer made after implementing, in that phase or carried into it, one that
 //     records no asked role included, and not once the implementer was told the ask is withdrawn.
-//     The completion fence of a merge forward (workflow's mergedForwardRefusal) reads that rule
+//     The completion fence of a merge forward (the workflow core's merged-forward rule) reads that rule
 //     too, and so does every start of the phase's worker, which holds that worker by it rather
 //     than asking it (workflow's holdStartedWorker, mergeForwardOnEntry). The hold never reaches
 //     the role the daemon asked to make the merge (record.MergeForward.Asked): the implementer, in

@@ -45,8 +45,8 @@ import (
 //
 // A role the deployment or the issue's plan defines whose step at step is of the type review gets
 // one sentence (reviewround.CommitSentence), ` Last reviewed commit: <sha>.`, naming the commit
-// its row holds (record.PhaseRow.ReviewedHead, written by the workflow's recordStepReview for a
-// review step alone): a deployment role's row holds the commit its step's newest run read
+// its row holds (record.PhaseRow.ReviewedHead, written when the workflow core takes a review
+// step's report): a deployment role's row holds the commit its step's newest run read
 // (keepsOneCommit), and a plan role's row holds its own agent's newest review on the same task
 // and role, kept in the review history of the row's agent (recordReview). It gets that sentence
 // only where the commit is spelled as a head (reviewround.IsHead), and none where its row holds no
@@ -119,15 +119,7 @@ func reviewHistoryRow(ctx context.Context, tx pgx.Tx, store record.Store, issue 
 		return run.Ref.Issue() == issue.Key && run.Ref.Generation() == issue.Generation &&
 			run.Ref.Task().String() == task && run.Ref.Kind() == record.PlaceStep && run.Role == row.Role &&
 			(row.StepTask == "" || row.StepTask == task && run.Ref.Position() == row.StepPlace) &&
-			run.Entry.Task != "" && run.Entry.Entry > 0 &&
-			run.Mark == record.RunEnded && run.EndCommit == head &&
-			run.Kept.Task == task && run.Kept.Kind == record.PlaceStep && run.Kept.Step == run.Ref.Position() &&
-			run.Kept.Generation == run.Ref.Generation() && run.Kept.Role == string(run.Role) &&
-			plan.Type(run.Kept.Type) == plan.TypeReview && run.Kept.Agent == string(run.Claim) &&
-			run.Kept.Session != nil && *run.Kept.Session != "" &&
-			run.Kept.EndCommit != nil && *run.Kept.EndCommit == head &&
-			run.Kept.EndedAt != nil && run.Kept.Result != nil &&
-			(*run.Kept.Result == string(ResultPassed) || *run.Kept.Result == string(ResultFailed))
+			provenReview(run) == head
 	}
 	var selected record.Run
 	found := false
@@ -181,6 +173,23 @@ func reviewHistoryRow(ctx context.Context, tx pgx.Tx, store record.Store, issue 
 		row.Reviews, row.ReviewedHead = recorded.Reviews, head
 	}
 	return row, nil
+}
+
+// provenReview is the head run proved it reviewed: its end commit, where run is ended, was given
+// its entry's work, and is kept as a review step of its own claim and place, with a session, the
+// same end commit and a passed or failed result; else "".
+func provenReview(run record.Run) string {
+	if run.Entry.Task == "" || run.Entry.Entry <= 0 || run.Mark != record.RunEnded ||
+		run.Kept.Task != run.Ref.Task().String() || run.Kept.Kind != record.PlaceStep || run.Kept.Step != run.Ref.Position() ||
+		run.Kept.Generation != run.Ref.Generation() || run.Kept.Role != string(run.Role) ||
+		plan.Type(run.Kept.Type) != plan.TypeReview || run.Kept.Agent != string(run.Claim) ||
+		run.Kept.Session == nil || *run.Kept.Session == "" ||
+		run.Kept.EndCommit == nil || *run.Kept.EndCommit != run.EndCommit ||
+		run.Kept.EndedAt == nil || run.Kept.Result == nil ||
+		*run.Kept.Result != string(ResultPassed) && *run.Kept.Result != string(ResultFailed) {
+		return ""
+	}
+	return run.EndCommit
 }
 
 // reviewHistoryRows prepares only snapshots read by this task and role's history lookup.
