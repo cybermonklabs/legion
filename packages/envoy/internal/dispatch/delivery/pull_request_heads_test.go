@@ -466,6 +466,77 @@ func TestALinkNamesAPullRequestOnlyOfARepositoryGitHubCanName(t *testing.T) {
 	}
 }
 
+// A link's scheme and host are case-insensitive, but its path must be the pull request's own
+// path. The results read must find the stored head through the real linked-pulls SQL parser.
+func TestLinkedHeadReadAcceptsSchemeAndHostCaseOnly(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	cases := []struct {
+		name, url string
+		number    int
+		want      bool
+	}{
+		{"lowercase", "https://github.com/linkcase/repo/pull/101", 101, true},
+		{"capital host", "https://GitHub.com/LinkCase/Repo/pull/102", 102, true},
+		{"capital scheme", "HTTPS://github.com/LinkCase/Repo/pull/103", 103, true},
+		{"mixed scheme and host", "HtTpS://GiThUb.CoM/LinkCase/Repo/pull/104", 104, true},
+		{"path case", "https://github.com/linkcase/repo/PULL/105", 105, false},
+		{"lookalike host", "https://github.com.evil.example/linkcase/repo/pull/106", 106, false},
+		{"wrong scheme", "http://github.com/linkcase/repo/pull/107", 107, false},
+		{"port", "https://github.com:443/linkcase/repo/pull/108", 108, false},
+		{"extra path", "https://github.com/linkcase/repo/pull/109/files", 109, false},
+		{"query", "https://github.com/linkcase/repo/pull/110?x=1", 110, false},
+		{"dot repository", "https://github.com/linkcase/../pull/111", 111, false},
+		{"leading zero", "https://github.com/linkcase/repo/pull/0112", 112, false},
+	}
+	a := NewAttributor()
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			issue := seedHeadIssue(t, ctx, pool, 200+i)
+			if _, err := pool.Exec(ctx, `delete from issue_external_links where issue_key = $1`, issue); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, issue, tc.url); err != nil {
+				t.Fatal(err)
+			}
+			if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+				Repo: "LinkCase/Repo", Number: tc.number, HeadSHA: sha, HeadRef: "work", BaseRef: "main",
+				State: "open", AttributionSource: string(sourceNone),
+				URL: fmt.Sprintf("https://github.com/LinkCase/Repo/pull/%d", tc.number),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			pulls, err := a.LinkedPullRequests(ctx, pool, issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want {
+				if len(pulls) != 1 || pulls[0] != (LinkedPullRequest{Repo: "linkcase/repo", Number: tc.number}) {
+					t.Errorf("LinkedPullRequests(%q) = %+v, want linkcase/repo#%d", tc.url, pulls, tc.number)
+				}
+			} else if len(pulls) != 0 {
+				t.Errorf("LinkedPullRequests(%q) = %+v, want none", tc.url, pulls)
+			}
+			heads, err := a.HeadsAttributedTo(ctx, pool, issue, HeadAnswers{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want {
+				if len(heads) != 1 || heads[0].Repo != "LinkCase/Repo" || heads[0].Number != tc.number || heads[0].HeadSHA != sha {
+					t.Errorf("HeadsAttributedTo(%q) = %+v, want LinkCase/Repo#%d at %s", tc.url, heads, tc.number, sha)
+				}
+			} else if len(heads) != 0 {
+				t.Errorf("HeadsAttributedTo(%q) = %+v, want none", tc.url, heads)
+			}
+			found, err := a.HeadAttributedTo(ctx, pool, issue, sha)
+			if err != nil || found != tc.want {
+				t.Errorf("HeadAttributedTo(%q) = %v, %v; want %v", tc.url, found, err, tc.want)
+			}
+		})
+	}
+}
+
 // NewestPullRequestHead answers the head of an issue's open pull request of the highest number,
 // and only where none is open the head of its merged pull request of the highest number. An open
 // pull request of a lower number wins over a merged one of a higher, a closed-unmerged pull
