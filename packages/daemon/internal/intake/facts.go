@@ -1964,6 +1964,14 @@ type HandoffComplete struct {
 	FailedTasks []string
 	// AttestationRead is daemon-read ancestry evidence, never request metadata.
 	AttestationRead *AttestationRead
+	// Serving is the run the claim serves, 0 where it serves none, which the workflow core judges
+	// apart from Generation (its rule 3). ClaimHolds is what such a claim holds, in the route's
+	// words, which the core's refusal of a completion of no run names.
+	Serving    uint64
+	ClaimHolds string
+	// OwnClaim says Claim is the role's own claim of the issue (claim.NewToken), which the core reads
+	// for a completion that names no task.
+	OwnClaim bool
 }
 
 func (f HandoffComplete) namedIssue() (string, bool) { return f.Issue, true }
