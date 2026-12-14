@@ -4,6 +4,9 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -50,6 +53,7 @@ func TestOutboxNativeDuplicateLeavesLostAcknowledgementUnresolved(t *testing.T) 
 			var logs logtest.Recorder
 			logtest.SetDefault(t, &logs)
 			const subject = "notifications.dispatch.issue.T-1.message.created"
+			projectSubject := contracts.DispatchIssueSubject("TT", "T-1", "message.created")
 			_, uri := testnats.Start(t)
 			relay := testnats.StartReplyHoldRelay(t, uri, subject)
 			client, err := bus.ConnectOwningStream([]string{relay.URL()}, bus.WithReplicas(1))
@@ -66,6 +70,7 @@ func TestOutboxNativeDuplicateLeavesLostAcknowledgementUnresolved(t *testing.T) 
 				return done
 			}
 			baseline := 0
+			copies := map[string]uint64{subject: 1, projectSubject: 0}
 			if seeded {
 				if _, err := rig.database.Pool.Exec(context.Background(), `
 					create function refuse_seed_record() returns trigger language plpgsql as $$
@@ -80,12 +85,14 @@ func TestOutboxNativeDuplicateLeavesLostAcknowledgementUnresolved(t *testing.T) 
 					t.Fatal(err)
 				}
 				testwait.Receive(t, "the earlier holder's native record", done)
-				requireOutboxPublishes(t, met, "jetstream", 0, 1, 0)
+				requireOutboxPublishes(t, met, "jetstream", 0, 2, 0)
+				copies[projectSubject] = 1
+				requireOutboxStoredCopies(t, client, copies)
 				if _, err := rig.database.Pool.Exec(context.Background(), `drop trigger refuse_seed_record on events`); err != nil {
 					t.Fatal(err)
 				}
 				o.deps.publications.endHold()
-				baseline = 1
+				baseline = 2
 			}
 			done := start()
 			awaitOutboxReply(t, relay)
@@ -97,6 +104,7 @@ func TestOutboxNativeDuplicateLeavesLostAcknowledgementUnresolved(t *testing.T) 
 			requireOutboxPublishes(t, met, "jetstream", 0, baseline, 0)
 			dueNow(t, rig.database, event.ID)
 			testwait.Until(t, "the outbox client reconnected", func() (bool, bool) { connected := client.Connected(); return connected, connected })
+			requireOutboxStoredCopies(t, client, copies)
 			done = start()
 			awaitOutboxReply(t, relay)
 			if err := relay.Release(); err != nil {
@@ -106,12 +114,21 @@ func TestOutboxNativeDuplicateLeavesLostAcknowledgementUnresolved(t *testing.T) 
 			if publishedAt(t, rig.database, event.ID) == nil {
 				t.Fatal("native Duplicate handling did not commit publication")
 			}
-			requireOutboxPublishes(t, met, "jetstream", 1, baseline, 1)
+			records, retries := 1, 1
+			if seeded {
+				records, retries = 2, 2
+			}
+			requireOutboxPublishes(t, met, "jetstream", 1, records, retries)
+			copies[projectSubject] = 1
+			requireOutboxStoredCopies(t, client, copies)
 			msgID := bus.ForwardMsgID(fmt.Sprintf("dispatch-%d", event.ID), subject)
 			requireOutboxUnresolved(t, &logs, subject, msgID, 1)
-			stored, err := client.NextStoredMessage(testwait.Context(t), subject, 1)
-			if err != nil || stored.MsgID != msgID {
-				t.Fatalf("native outbox message id = %q (%v), want %q", stored.MsgID, err, msgID)
+			for _, destination := range []string{subject, projectSubject} {
+				stored, err := client.NextStoredMessage(testwait.Context(t), destination, 1)
+				wantID := bus.ForwardMsgID(fmt.Sprintf("dispatch-%d", event.ID), destination)
+				if err != nil || stored.MsgID != wantID {
+					t.Fatalf("native outbox message id on %s = %q (%v), want %q", destination, stored.MsgID, err, wantID)
+				}
 			}
 			o.deps.publications.endHold()
 			requireOutboxUnresolved(t, &logs, subject, msgID, 1)
@@ -153,16 +170,28 @@ func TestOutboxPartialEventUnresolvedAtEndHoldIsNotRecoveredByLaterHold(t *testi
 	}
 	turn(func() {
 		awaitOutboxReply(t, relay)
+		testwait.Until(t, "both owner copies acknowledged before losing the session reply", func() (string, bool) {
+			rr := httptest.NewRecorder()
+			met.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+			body := rr.Body.String()
+			return body, strings.Contains(body, `envoy_logical_publish_records_total{producer="dispatch_outbox"} 2`+"\n")
+		})
 		relay.Drop()
 		if err := client.Connection().ForceReconnect(); err != nil {
 			t.Fatal(err)
 		}
 	})
-	requireOutboxPublishes(t, met, "jetstream", 0, 1, 0)
+	requireOutboxPublishes(t, met, "jetstream", 0, 2, 0)
+	copies := map[string]uint64{
+		contracts.LegacyDispatchIssueSubject("T-1", "message.created"): 1,
+		contracts.DispatchIssueSubject("TT", "T-1", "message.created"): 1,
+		subject: 1,
+	}
 	msgID := bus.ForwardMsgID(fmt.Sprintf("dispatch-%d", event.ID), subject)
 	requireOutboxUnresolved(t, &logs, subject, msgID, 1)
 	dueNow(t, rig.database, event.ID)
 	testwait.Until(t, "the client reconnected for a later hold", func() (bool, bool) { connected := client.Connected(); return connected, connected })
+	requireOutboxStoredCopies(t, client, copies)
 	turn(func() {
 		awaitOutboxReply(t, relay)
 		if err := relay.Release(); err != nil {
@@ -172,6 +201,7 @@ func TestOutboxPartialEventUnresolvedAtEndHoldIsNotRecoveredByLaterHold(t *testi
 	if publishedAt(t, rig.database, event.ID) == nil {
 		t.Fatal("later hold did not commit publication")
 	}
-	requireOutboxPublishes(t, met, "jetstream", 1, 1, 1)
+	requireOutboxPublishes(t, met, "jetstream", 1, 2, 1)
+	requireOutboxStoredCopies(t, client, copies)
 	requireOutboxUnresolved(t, &logs, subject, msgID, 1)
 }

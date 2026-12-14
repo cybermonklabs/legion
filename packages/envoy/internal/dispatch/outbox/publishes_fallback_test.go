@@ -32,7 +32,13 @@ func TestAnOrphanFallbackReportsItsUnresolvedOutcomeWithoutAnotherLogicalPublish
 	deps.Publishes = bus.NewPublishes(met)
 	ctx := store.WithTransactionTracking(context.Background())
 	commentID := seedHeldFallbackCopy(ctx, t, deps)
-	requireOutboxPublishes(t, met, "jetstream", 1, 1, 0)
+	requireOutboxPublishes(t, met, "jetstream", 1, 2, 0)
+	copies := map[string]uint64{
+		contracts.LegacyDispatchIssueSubject("T-1", "comment.created"): 1,
+		contracts.DispatchIssueSubject("TT", "T-1", "comment.created"): 1,
+		subject: 0,
+	}
+	requireOutboxStoredCopies(t, client, copies)
 	o := holding(t, deps)
 	pass := func() <-chan struct{} {
 		done := make(chan struct{})
@@ -46,8 +52,10 @@ func TestAnOrphanFallbackReportsItsUnresolvedOutcomeWithoutAnotherLogicalPublish
 		t.Fatal(err)
 	}
 	testwait.Receive(t, "the orphan fallback pass whose reply was lost", done)
-	requireOutboxPublishes(t, met, "jetstream", 1, 1, 0)
+	requireOutboxPublishes(t, met, "jetstream", 1, 2, 0)
 	testwait.Until(t, "the fallback publisher reconnected", func() (bool, bool) { connected := client.Connected(); return connected, connected })
+	copies[subject] = 1
+	requireOutboxStoredCopies(t, client, copies)
 	stored, err := client.NextStoredMessage(testwait.Context(t), subject, 1)
 	if err != nil || stored.MsgID == "" {
 		t.Fatalf("orphan fallback native stored message = %+v (%v)", stored, err)
@@ -62,7 +70,8 @@ func TestAnOrphanFallbackReportsItsUnresolvedOutcomeWithoutAnotherLogicalPublish
 		t.Fatal(err)
 	}
 	testwait.Receive(t, "the orphan fallback pass with native Duplicate", done)
-	requireOutboxPublishes(t, met, "jetstream", 1, 1, 1)
+	requireOutboxPublishes(t, met, "jetstream", 1, 2, 1)
+	requireOutboxStoredCopies(t, client, copies)
 	requireOutboxUnresolved(t, &logs, subject, stored.MsgID, 1)
 	o.deps.publications.endHold()
 	requireOutboxUnresolved(t, &logs, subject, stored.MsgID, 1)

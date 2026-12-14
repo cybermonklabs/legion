@@ -43,6 +43,15 @@ func requireOutboxPublishes(t *testing.T, met *metrics.Registry, transport strin
 	}
 }
 
+func requireOutboxStoredCopies(t *testing.T, client *bus.Client, want map[string]uint64) {
+	t.Helper()
+	for subject, copies := range want {
+		if got := storedCopies(t, client, subject); got != copies {
+			t.Errorf("%s holds %d records, want %d", subject, got, copies)
+		}
+	}
+}
+
 func logicalEvent(t *testing.T, rig *roleRig, route *string) model.Event {
 	t.Helper()
 	seedIssue(t, rig.database, "T-1", route)
@@ -88,6 +97,9 @@ func (w cancelAfterTopicWindow) PublishAsync(item contracts.Envelope) <-chan err
 
 func TestEachProducerCountsItsLogicalPublishOnceWithItsRecordsAndRetries(t *testing.T) {
 	t.Parallel()
+	owner := contracts.LegacyDispatchIssueSubject("T-1", "message.created")
+	projectOwner := contracts.DispatchIssueSubject("TT", "T-1", "message.created")
+	s1 := contracts.LegacyAgentSubject("s1")
 	t.Run("owner topic and session", func(t *testing.T) {
 		rig := newRoleRig(t)
 		event := logicalEvent(t, rig, new("session:s1"))
@@ -96,16 +108,14 @@ func TestEachProducerCountsItsLogicalPublishOnceWithItsRecordsAndRetries(t *test
 		if publishedAt(t, rig.database, event.ID) == nil {
 			t.Fatal("event was not committed published")
 		}
-		requireOutboxPublishes(t, met, "jetstream", 1, 2, 0)
-		for _, subject := range []string{"notifications.dispatch.issue.T-1.message.created", contracts.LegacyAgentSubject("s1")} {
-			if got := storedCopies(t, rig.client, subject); got != 1 {
-				t.Fatalf("%s holds %d records, want 1", subject, got)
-			}
-		}
+		requireOutboxPublishes(t, met, "jetstream", 1, 3, 0)
+		copies := map[string]uint64{owner: 1, projectOwner: 1, s1: 1}
+		requireOutboxStoredCopies(t, rig.client, copies)
 		o.scan(context.Background(), unfenced{})
-		requireOutboxPublishes(t, met, "jetstream", 1, 2, 0)
+		requireOutboxPublishes(t, met, "jetstream", 1, 3, 0)
+		requireOutboxStoredCopies(t, rig.client, copies)
 	})
-	t.Run("full refusal then two stored copies", func(t *testing.T) {
+	t.Run("full refusal then three stored copies", func(t *testing.T) {
 		_, url := testnats.Start(t)
 		client, err := bus.ConnectOwningStream([]string{url}, bus.WithStreamMaxBytes(16<<10))
 		if err != nil {
@@ -118,6 +128,7 @@ func TestEachProducerCountsItsLogicalPublishOnceWithItsRecordsAndRetries(t *test
 		bustest.FillStream(t, client)
 		o.scan(context.Background(), unfenced{})
 		requireOutboxPublishes(t, met, "jetstream", 0, 0, 1)
+		requireOutboxStoredCopies(t, client, map[string]uint64{owner: 0, projectOwner: 0, s1: 0})
 		if publishedAt(t, rig.database, event.ID) != nil {
 			t.Fatal("first send published a refused event")
 		}
@@ -129,7 +140,8 @@ func TestEachProducerCountsItsLogicalPublishOnceWithItsRecordsAndRetries(t *test
 		}
 		dueNow(t, rig.database, event.ID)
 		o.scan(context.Background(), unfenced{})
-		requireOutboxPublishes(t, met, "jetstream", 1, 2, 1)
+		requireOutboxPublishes(t, met, "jetstream", 1, 3, 1)
+		requireOutboxStoredCopies(t, client, map[string]uint64{owner: 1, projectOwner: 1, s1: 1})
 	})
 	t.Run("partial storage survives release", func(t *testing.T) {
 		rig := newRoleRig(t)
@@ -144,9 +156,7 @@ func TestEachProducerCountsItsLogicalPublishOnceWithItsRecordsAndRetries(t *test
 		if publishedAt(t, rig.database, event.ID) != nil {
 			t.Fatal("released event was published")
 		}
-		if got := storedCopies(t, rig.client, "notifications.dispatch.issue.T-1.message.created"); got != 1 {
-			t.Fatalf("native topic records = %d, want 1", got)
-		}
+		requireOutboxStoredCopies(t, rig.client, map[string]uint64{owner: 1, projectOwner: 0, s1: 0})
 		requireOutboxPublishes(t, met, "jetstream", 0, 1, 0)
 	})
 	t.Run("failed database record then replay", func(t *testing.T) {
@@ -164,7 +174,9 @@ func TestEachProducerCountsItsLogicalPublishOnceWithItsRecordsAndRetries(t *test
 		if publishedAt(t, rig.database, event.ID) != nil {
 			t.Fatal("failed transaction published the event")
 		}
-		requireOutboxPublishes(t, met, "jetstream", 0, 2, 0)
+		requireOutboxPublishes(t, met, "jetstream", 0, 3, 0)
+		copies := map[string]uint64{owner: 1, projectOwner: 1, s1: 1}
+		requireOutboxStoredCopies(t, rig.client, copies)
 		if _, err := rig.database.Pool.Exec(context.Background(), `drop trigger refuse_logical_record on events`); err != nil {
 			t.Fatal(err)
 		}
@@ -172,7 +184,8 @@ func TestEachProducerCountsItsLogicalPublishOnceWithItsRecordsAndRetries(t *test
 		if publishedAt(t, rig.database, event.ID) == nil {
 			t.Fatal("replay did not commit publication")
 		}
-		requireOutboxPublishes(t, met, "jetstream", 1, 2, 2)
+		requireOutboxPublishes(t, met, "jetstream", 1, 3, 3)
+		requireOutboxStoredCopies(t, rig.client, copies)
 	})
 	t.Run("ten answered refusals continue until publication", func(t *testing.T) {
 		_, url := testnats.Start(t)
@@ -189,6 +202,7 @@ func TestEachProducerCountsItsLogicalPublishOnceWithItsRecordsAndRetries(t *test
 			dueNow(t, rig.database, event.ID)
 			o.scan(context.Background(), unfenced{})
 			requireOutboxPublishes(t, met, "jetstream", 0, 0, attempt)
+			requireOutboxStoredCopies(t, client, map[string]uint64{owner: 0, projectOwner: 0})
 		}
 		if publishedAt(t, rig.database, event.ID) != nil {
 			t.Fatal("threshold exhaustion was counted as publication")
@@ -198,7 +212,8 @@ func TestEachProducerCountsItsLogicalPublishOnceWithItsRecordsAndRetries(t *test
 		}
 		dueNow(t, rig.database, event.ID)
 		o.scan(context.Background(), unfenced{})
-		requireOutboxPublishes(t, met, "jetstream", 1, 1, 10)
+		requireOutboxPublishes(t, met, "jetstream", 1, 2, 10)
+		requireOutboxStoredCopies(t, client, map[string]uint64{owner: 1, projectOwner: 1})
 	})
 	t.Run("mixed transports count once", func(t *testing.T) {
 		rig := newRoleRig(t)
@@ -209,7 +224,11 @@ func TestEachProducerCountsItsLogicalPublishOnceWithItsRecordsAndRetries(t *test
 		if publishedAt(t, rig.database, event.ID) == nil {
 			t.Fatal("mixed event was not published")
 		}
-		requireOutboxPublishes(t, met, "other", 1, 2, 0)
+		requireOutboxPublishes(t, met, "other", 1, 3, 0)
+		requireOutboxStoredCopies(t, rig.client, map[string]uint64{
+			owner: 1, projectOwner: 1, contracts.LegacyAgentSubject("ses_logical_role"): 1,
+			contracts.RoleTopicPrefix + "reviewer": 0,
+		})
 	})
 	t.Run("no-send holder backoff is no retry", func(t *testing.T) {
 		rig := newRoleRig(t)
@@ -217,10 +236,16 @@ func TestEachProducerCountsItsLogicalPublishOnceWithItsRecordsAndRetries(t *test
 		event := rig.routedEvent(t, "T-1", "reviewer", model.Actor{Kind: "user", ID: "alice"})
 		o, met := logicalOutbox(t, rig)
 		o.scan(context.Background(), unfenced{})
-		requireOutboxPublishes(t, met, "jetstream", 0, 1, 0)
+		requireOutboxPublishes(t, met, "jetstream", 0, 2, 0)
+		copies := map[string]uint64{
+			owner: 1, projectOwner: 1, contracts.LegacyAgentSubject("ses_logical_stalled"): 0,
+			contracts.RoleTopicPrefix + "reviewer": 0,
+		}
+		requireOutboxStoredCopies(t, rig.client, copies)
 		dueNow(t, rig.database, event.ID)
 		o.scan(context.Background(), unfenced{})
-		requireOutboxPublishes(t, met, "jetstream", 0, 1, 0)
+		requireOutboxPublishes(t, met, "jetstream", 0, 2, 0)
+		requireOutboxStoredCopies(t, rig.client, copies)
 	})
 	t.Run("fallback copy stores a record and is no logical publish", func(t *testing.T) {
 		rig := newRoleRig(t)
@@ -229,11 +254,13 @@ func TestEachProducerCountsItsLogicalPublishOnceWithItsRecordsAndRetries(t *test
 		deps.Publishes = bus.NewPublishes(met)
 		ctx := store.WithTransactionTracking(context.Background())
 		commentID := seedHeldFallbackCopy(ctx, t, deps)
-		s1 := contracts.LegacyAgentSubject("s1")
-		if got := storedCopies(t, rig.client, s1); got != 0 {
-			t.Fatalf("the comment's scan stored %d records on %s, want none: the fallback row holds that copy", got, s1)
+		copies := map[string]uint64{
+			contracts.LegacyDispatchIssueSubject("T-1", "comment.created"): 1,
+			contracts.DispatchIssueSubject("TT", "T-1", "comment.created"): 1,
+			s1: 0,
 		}
-		requireOutboxPublishes(t, met, "jetstream", 1, 1, 0)
+		requireOutboxStoredCopies(t, rig.client, copies)
+		requireOutboxPublishes(t, met, "jetstream", 1, 2, 0)
 		if _, err := rig.database.Pool.Exec(ctx, `
 			create function refuse_fallback_record() returns trigger language plpgsql as $$
 			begin raise exception 'recording the fallback copy is failing'; end $$;
@@ -245,7 +272,9 @@ func TestEachProducerCountsItsLogicalPublishOnceWithItsRecordsAndRetries(t *test
 		if row := readHeldCopy(t, rig.database, commentID, s1); row.settled || row.published {
 			t.Fatalf("the failed record left settled=%v published=%v, want neither", row.settled, row.published)
 		}
-		requireOutboxPublishes(t, met, "jetstream", 1, 2, 0)
+		copies[s1] = 1
+		requireOutboxStoredCopies(t, rig.client, copies)
+		requireOutboxPublishes(t, met, "jetstream", 1, 3, 0)
 		if _, err := rig.database.Pool.Exec(ctx, `drop trigger refuse_fallback_record on comment_fallback_copies`); err != nil {
 			t.Fatal(err)
 		}
@@ -256,9 +285,7 @@ func TestEachProducerCountsItsLogicalPublishOnceWithItsRecordsAndRetries(t *test
 		if row := readHeldCopy(t, rig.database, commentID, s1); !row.settled || !row.published {
 			t.Fatalf("the held copy is settled=%v published=%v, want published", row.settled, row.published)
 		}
-		if got := storedCopies(t, rig.client, s1); got != 1 {
-			t.Fatalf("%s holds %d records, want the fallback copy's 1", s1, got)
-		}
-		requireOutboxPublishes(t, met, "jetstream", 1, 2, 1)
+		requireOutboxStoredCopies(t, rig.client, copies)
+		requireOutboxPublishes(t, met, "jetstream", 1, 3, 1)
 	})
 }
