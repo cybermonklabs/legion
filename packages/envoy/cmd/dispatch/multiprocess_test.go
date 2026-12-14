@@ -1715,20 +1715,22 @@ func TestOneProcessPublishesTheOutboxAtATime(t *testing.T) {
 	_, sawPublisher := waitForPublisher(t, pair, takeOverWithin)
 	stop()
 
-	// now is the moment the lines below were read, which is how far a period still open runs. It
-	// is not what ends a stretch with no publisher: that is sawPublisher above, the moment the
-	// read that found a publisher was issued, which is before that read's own answer and before
-	// stop(), while now is after both.
-	now := time.Now()
 	// held and logged are each process's publishing periods and the lines they were read from,
 	// kept so that the assertions below and the failures they print work from one parse.
 	held := map[*dispatchProcess][]publishingPeriod{}
 	logged := map[*dispatchProcess][]outboxLine{}
+	for _, process := range []*dispatchProcess{pair.a, pair.b} {
+		logged[process] = process.outboxLines(t)
+	}
+	// now is read once every line is read, so no line below is later than it: it is how far a
+	// period still open runs. It is not what ends a stretch with no publisher: that is
+	// sawPublisher above, the moment the read that found a publisher was issued, which is before
+	// that read's own answer and before stop(), while now is after both.
+	now := time.Now()
 	owners := map[string]*dispatchProcess{}
 	batches := 0
 	for _, process := range []*dispatchProcess{pair.a, pair.b} {
-		lines := process.outboxLines(t)
-		logged[process] = lines
+		lines := logged[process]
 		instances := map[string]bool{}
 		for _, line := range lines {
 			// Only the four messages this row reads are kept, and every one of them carries its
