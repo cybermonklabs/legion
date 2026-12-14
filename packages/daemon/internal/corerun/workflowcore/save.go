@@ -45,7 +45,7 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 	if err := c.saveRows(ctx, tx, issue.Key, lines, was.Rows, next.Rows); err != nil {
 		return err
 	}
-	moved, err := c.saveTasks(ctx, tx, *issue, lines, was.Tasks, next)
+	standing, err := c.saveTasks(ctx, tx, *issue, lines, was.Tasks, next)
 	if err != nil {
 		return err
 	}
@@ -88,15 +88,8 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 			return err
 		}
 	}
-	if moved {
-		for _, task := range next.Tasks {
-			if before, _ := taskIn(was.Tasks, task.ID); task.At != before.At || task.State != before.State {
-				if task.State == workflow.TaskAwaitingChildren {
-					break
-				}
-				return c.flow.PutTaskStanding(ctx, tx, *issue, task.ID)
-			}
-		}
+	if standing != "" {
+		return c.flow.PutTaskStanding(ctx, tx, *issue, standing)
 	}
 	if !completed {
 		return nil
@@ -144,13 +137,17 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 	return nil
 }
 
-// saveTasks writes each task of next that the step changed onto its plan row, and answers whether
-// any moved: its place and state, a stop with its reason, a hold for its children before its retro
-// with the marks of the holds told for the retro's latest run, its counts of returns, its passed and
-// joined heads, and what its step waits for, a join at the attempt the core raised. The task of a
+// saveTasks writes each task of next that the step changed onto its plan row, and answers the task
+// whose move puts the issue where it stands, "" for none: its place and state, a stop with its
+// reason, a hold for its children before its retro with the marks of the holds told for the
+// retro's latest run, its counts of returns, its passed and joined heads, and what its step waits
+// for, a join at the attempt the core raised. A move into a running step at another place is the
+// owe_task carrier's, which enters it through the engine's own move (deferMove), else written as
+// any move where no carrier enters it. A move into the wait on open children is the
+// await_children carrier's to stand the issue in, so it puts the issue nowhere here. The task of a
 // run with no plan rows has no row, and the step moves it nowhere.
-func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, was []workflow.Task, next workflow.State) (bool, error) {
-	moved := false
+func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, was []workflow.Task, next workflow.State) (string, error) {
+	standing, awaiting := "", false
 	for _, task := range next.Tasks {
 		before, _ := taskIn(was, task.ID)
 		l, ok := lineOf(lines, task.ID)
@@ -160,56 +157,77 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		if task.Pass > before.Pass && before.At >= 1 && task.At >= 1 && task.At != before.At {
 			if err := c.flow.RecordPass(ctx, tx, issue, task.ID, l.phases[before.At-1], l.phases[task.At-1],
 				task.State == workflow.TaskAwaitingChildren); err != nil {
-				return false, err
+				return "", err
 			}
 		}
 		if task.At != before.At || task.State != before.State {
+			move := func(ctx context.Context, tx pgx.Tx) error {
+				return c.store.MoveTask(ctx, tx, l.task.ID, l.taskPlace(task.At), recordState(task.State))
+			}
 			var err error
-			switch task.State {
-			case workflow.TaskStopped:
+			switch {
+			case task.State == workflow.TaskRunning && task.At != before.At && deferMove(ctx, task.ID, task.At, func(ctx context.Context, tx pgx.Tx) error {
+				if err := move(ctx, tx); err != nil {
+					return err
+				}
+				stood, err := c.issue(ctx, tx, issue.Key)
+				if err != nil {
+					return err
+				}
+				return c.flow.PutTaskStanding(ctx, tx, stood, task.ID)
+			}):
+			case task.State == workflow.TaskStopped:
 				err = c.store.StopTask(ctx, tx, l.task.ID, task.StoppedReason)
-			case workflow.TaskHeldForChildren:
+			case task.State == workflow.TaskHeldForChildren:
 				if err = c.store.MoveTask(ctx, tx, l.task.ID, l.taskPlace(task.At), record.TaskRunning); err == nil {
 					err = c.store.HoldTask(ctx, tx, l.task.ID, record.HoldForChildren)
 				}
 			default:
-				err = c.store.MoveTask(ctx, tx, l.task.ID, l.taskPlace(task.At), recordState(task.State))
+				err = move(ctx, tx)
 			}
 			if err != nil {
-				return false, err
+				return "", err
 			}
-			moved = true
+			switch {
+			case task.State == workflow.TaskAwaitingChildren:
+				awaiting = true
+			case standing == "" && !(task.State == workflow.TaskRunning && task.At != before.At && deferredMove(ctx, task.ID)):
+				standing = task.ID
+			}
 		}
 		if err := c.saveRetroHeld(ctx, tx, issue, l, before, task); err != nil {
-			return false, err
+			return "", err
 		}
 		if task.Pass != before.Pass || task.Rounds != before.Rounds || task.ConflictRounds != before.ConflictRounds || task.CapTold != before.CapTold {
 			counts, err := c.store.ReturnCounts(ctx, tx, issue.Key, issue.Generation, task.ID)
 			if err != nil {
-				return false, err
+				return "", err
 			}
 			counts.Pass, counts.Rounds, counts.ConflictRounds, counts.CapTold = int(task.Pass), int(task.Rounds), int(task.ConflictRounds), int(task.CapTold)
 			if err := c.store.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, task.ID, counts); err != nil {
-				return false, err
+				return "", err
 			}
 		}
 		if task.PassedHead != before.PassedHead && task.PassedHead != "" {
 			if err := c.store.SetPassedHead(ctx, tx, issue.Key, issue.Generation, task.ID, task.PassedHead); err != nil {
-				return false, err
+				return "", err
 			}
 		}
 		if task.JoinedHead != before.JoinedHead || !slices.Equal(task.JoinedInputs, before.JoinedInputs) {
 			if err := c.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, task.ID, task.JoinedHead, headsOf(task.JoinedInputs)); err != nil {
-				return false, err
+				return "", err
 			}
 		}
 		if task.Wait != before.Wait {
 			if err := c.saveWait(ctx, tx, issue, task, clockOf(next.MovedAt)); err != nil {
-				return false, err
+				return "", err
 			}
 		}
 	}
-	return moved, nil
+	if awaiting {
+		return "", nil
+	}
+	return standing, nil
 }
 
 // saveWait writes what task's step waits for: a join at the attempt the core raised, which the

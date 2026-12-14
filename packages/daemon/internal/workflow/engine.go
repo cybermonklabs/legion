@@ -4098,6 +4098,9 @@ type moveStart struct {
 	// pull is the start's decision where its caller read an open run or the new run's own row.
 	// The historical pr argument remains the move's judgement until a new start decides its own.
 	pull taskPull
+	// owedEffect is the workflow core's id of the owe_task effect the start carries out
+	// (startMarks.owedEffect), 0 for a move the core did not owe.
+	owedEffect int64
 }
 
 // startMove starts what the move of s's task into move.into starts once the move is written, on s,
@@ -4193,7 +4196,7 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 		if err := e.startStandingStep(ctx, tx, s, pull); err != nil {
 			return err
 		}
-	} else if err := e.startWith(ctx, tx, s, move.role, move.start, startMarks{afterSignOff: taken.Owed}, pull); err != nil {
+	} else if err := e.startWith(ctx, tx, s, move.role, move.start, startMarks{afterSignOff: taken.Owed, owedEffect: move.owedEffect}, pull); err != nil {
 		return err
 	} else if taken.Unproved != "" && move.role == claim.RoleMerger {
 		if err := e.logUnprovedStart(ctx, s, taken.Unproved); err != nil {
