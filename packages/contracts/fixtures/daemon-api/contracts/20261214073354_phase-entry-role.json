@@ -3,13 +3,19 @@
     {
       "answer": "issue-record",
       "addKeyPaths": [
-        "phaseEntryRole"
+        "phaseEntryRole",
+        "tasks.*.givenEntry",
+        "tasks.*.phaseEntry",
+        "tasks.*.phaseEntryRole"
       ]
     },
     {
       "answer": "state",
       "addKeyPaths": [
-        "issues.*.phaseEntryRole"
+        "issues.*.phaseEntryRole",
+        "issues.*.tasks.*.givenEntry",
+        "issues.*.tasks.*.phaseEntry",
+        "issues.*.tasks.*.phaseEntryRole"
       ]
     }
   ],

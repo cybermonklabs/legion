@@ -94,6 +94,57 @@ func TestAConflictOfATaskAheadOfAnotherIsToldToThatTasksStep(t *testing.T) {
 	}
 }
 
+// A confirmed conflict on a pull request the issue links, which no task holds, while a and b
+// implement is read on the scope of c, the task that merges, whose agent works the issue's links
+// (ofAgentTask), and is told where c stands: c waits for a and b at no act, in admitted, which the
+// architect works, so the notice goes to the architect that owns the issue, at admitted. The fault:
+// the notice of a link read the issue's phase, implementing, where a and b stand, and went to the
+// worker of c's implementer step at implementing, a step c has not started, whose claim then falls
+// back to the implementer's own token (its control: conflictAt reading record.StandsAt of the issue
+// for a pull request no task holds).
+func TestAConflictOfALinkIsToldWhereTheTaskThatMergesStands(t *testing.T) {
+	t.Parallel()
+	engine, root, pool := aheadOfB(t)
+	link := record.PullRequestLink{Repo: "acme/other", Number: 45}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return engine.store.ReplacePullRequestLinks(t.Context(), tx, root.Key, []record.PullRequestLink{link})
+	})
+	const head = "head-link"
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: link.Repo, Number: link.Number,
+		Branch: "fix/other", Base: "main", HeadSHA: head, ConflictingHead: head, Failing: []string{}})
+	if linked := storedPullRequest(t, pool, link.Repo, link.Number); linked == nil || !linked.Linked || linked.Task != "" {
+		t.Fatalf("UNKNOWN: %s#%d is %+v, want the issue's link, no task's: the case's premise", link.Repo, link.Number, linked)
+	}
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing {
+		t.Fatalf("UNKNOWN: %s stands in %s, want implementing, where a and b stand: the case's premise", root.Key, issue.Phase)
+	}
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		pr, err := engine.pullRequest(ctx, tx, link.Repo, link.Number)
+		if err != nil {
+			return err
+		}
+		if pr == nil {
+			t.Fatalf("UNKNOWN: the record holds no row of %s#%d", link.Repo, link.Number)
+		}
+		s, ok, err := engine.issueOfPullRequest(ctx, tx, *pr)
+		if err != nil {
+			return err
+		}
+		if !ok || s.Task() != "c" {
+			t.Fatalf("UNKNOWN: %s#%d is read on the scope of task %q (its issue recorded: %t), want c, the task that merges", link.Repo, link.Number, s.Task(), ok)
+		}
+		return engine.tellConfirmedConflict(ctx, tx, s, pr)
+	})
+	told := record.ConflictDelivery{Generation: root.Generation, Phase: phase.Admitted, Repo: link.Repo, Number: link.Number, Head: head}
+	if got := conflictDeliveries(t, pool); !reflect.DeepEqual(got, []record.ConflictDelivery{told}) {
+		t.Fatalf("the conflict notices queued = %+v, want %+v alone", got, told)
+	}
+	architect := treeRoleToken(t, root.Key, claim.RoleArchitect)
+	if messages := roleMessagesOf(t, pool, root.Key); len(messages) != 1 || messages[0].Role != architect {
+		t.Fatalf("the role messages = %+v, want one to the architect that owns %s, %s", messages, root.Key, architect)
+	}
+}
+
 // While the parent waits in awaiting_children for the start of b, the wait's owner, and no task
 // runs, the owner's stop of a, a waiting task that is not the owner, stops a and leaves the wait
 // standing; the stop of b, the owner, is still refused WAITING_ON_CHILDREN, since the wait holds
