@@ -4,6 +4,9 @@ go_library(
     name = "leancopy",
     srcs = [
         "codec.go",
+        "delivery.go",
+        "delivery_codec.go",
+        "delivery_stub.go",
         "link.go",
         "stub.go",
     ],
@@ -13,6 +16,8 @@ go_library(
     deps = [
         "//packages/daemon/internal/core",
         "//packages/daemon/internal/core/daemon",
+        "//packages/daemon/internal/core/delivery",
+        "//packages/daemon/internal/core/delivery/leancopy",
         "//packages/daemon/internal/core/leancodec",
         "//packages/daemon/internal/core/leanlink",
     ],
@@ -22,6 +27,7 @@ go_test(
     name = "leancopy_test",
     srcs = [
         "codec_test.go",
+        "delivery_lean_test.go",
         "lean_test.go",
     ],
     embed = [":leancopy"],
