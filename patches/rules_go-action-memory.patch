@@ -1,7 +1,7 @@
 diff -r a/go/private/actions/compilepkg.bzl b/go/private/actions/compilepkg.bzl
 --- a/go/private/actions/compilepkg.bzl	2026-12-14 09:47:32.232226984 +0000
-+++ b/go/private/actions/compilepkg.bzl	2026-12-14 09:49:26.917549964 +0000
-@@ -19,6 +19,50 @@
++++ b/go/private/actions/compilepkg.bzl	2026-12-14 18:46:03.539156457 +0000
+@@ -19,6 +19,69 @@
  )
  load("//go/private/actions:utils.bzl", "path_mapping_action_settings", "quote_opts")
  
@@ -39,12 +39,31 @@ diff -r a/go/private/actions/compilepkg.bzl b/go/private/actions/compilepkg.bzl
 +    (150, _compile_memory_1300),
 +]
 +
-+def _compile_resource_set(sources, is_external_pkg):
++# A package of a generated Pulumi SDK (github.com/pulumi/pulumi-<provider>/sdk/...) holds few files,
++# each a large one of generated types, so its compile's peak grows faster than 5.6 MB a file: up to
++# 52 MB a file was measured (kubernetes core/v1, 50 files, 2.6 GB; aws iam 58 files 0.8 GB, s3 68
++# 1.6 GB, aws ec2 183 3.4 GB, gcp compute 287 7.4 GB). Each step reserves 52 MB a file for the
++# largest package it holds, so ec2 and compute, which ran at once on a test-arm64 leg and ran its
++# runner out of memory, each run alone.
++_PULUMI_SDK_COMPILE_MEMORY = [
++    (124, _compile_memory_8500),
++    (83, _compile_memory_6400),
++    (56, _compile_memory_4300),
++    (37, _compile_memory_2900),
++    (26, _compile_memory_1900),
++    (1, _compile_memory_1300),
++]
++
++def _is_pulumi_sdk(importpath):
++    return importpath.startswith("github.com/pulumi/pulumi-") and "/sdk/" in importpath
++
++def _compile_resource_set(sources, is_external_pkg, importpath):
 +    # An external test package's compile reads only the _test files of sources, which measured
 +    # under 60 MB, so it keeps Bazel's reservation.
 +    if is_external_pkg:
 +        return None
-+    for least, resource_set in _COMPILE_MEMORY:
++    steps = _PULUMI_SDK_COMPILE_MEMORY if _is_pulumi_sdk(importpath) else _COMPILE_MEMORY
++    for least, resource_set in steps:
 +        if len(sources) >= least:
 +            return resource_set
 +    return None
@@ -52,11 +71,11 @@ diff -r a/go/private/actions/compilepkg.bzl b/go/private/actions/compilepkg.bzl
  def _archive(v):
      importpaths = [v.data.importpath]
      importpaths.extend(v.data.importpath_aliases)
-@@ -207,6 +251,7 @@
+@@ -207,6 +270,7 @@
          env = env,
          toolchain = GO_TOOLCHAIN_LABEL,
          execution_requirements = execution_requirements,
-+        resource_set = _compile_resource_set(sources, is_external_pkg),
++        resource_set = _compile_resource_set(sources, is_external_pkg, importpath),
      )
  
      if have_nogo:

@@ -81,6 +81,7 @@ def wrapper_contract_tests():
         _require("deadline:" + deadline in public["tags"], name + " has the wrong deadline tag")
         _require(not [arg for arg in public["args"] if arg.startswith("-test.timeout")], name + " passes its inner a Go timeout of its own, which overrides what is left of the deadline as deadline.sh and wrapper.sh give it in TEST_TIMEOUT, got %r" % (public["args"],))
         _require(list(public["args"][-len(inner["args"]):]) == list(inner["args"]), name + " must pass its inner its own args last, got %r" % (public["args"],))
+        _require(inner["args"][0] == "-test.paniconexit0", name + " inner must take -test.paniconexit0 first, as go test passes it, got %r" % (inner["args"],))
         _require(public["env"].get("WRAPPER_USER_ENV") == "kept", name + " lost the user's env")
         _require("WRAPPER_TEST_INHERITED" in public["env_inherit"], name + " lost env_inherit")
         _require(public["target_compatible_with"] == inner["target_compatible_with"], name + " lost its platform constraint")
@@ -100,7 +101,7 @@ def wrapper_contract_tests():
     _require(native.existing_rule("full_deadline_test")["timeout"] == "long", "480 s deadline lost its Bazel timeout category")
     plain = native.existing_rule("plain_test")
     _require(plain["kind"] == "go_test", "an unwrapped test gained a wrapper")
-    _require(list(plain["args"]) == ["-test.run", "^TestNoTools$$"], "an unwrapped test's args changed")
+    _require(list(plain["args"]) == ["-test.paniconexit0", "-test.run", "^TestNoTools$$"], "an unwrapped test's args changed")
     _require(not native.existing_rule("plain_test_inner"), "an unwrapped test gained an inner")
     no_deadline = native.existing_rule("no_deadline_test")
     _require(str(no_deadline["srcs"][0]).endswith("//bazel/tools:with-tools.sh"), "a test without a deadline gained an outer timer")
@@ -109,6 +110,7 @@ def wrapper_contract_tests():
         "--check",
         "$(rootpath :check)",
         "$(rootpath :no_deadline_test_inner)",
+        "-test.paniconexit0",
         "-test.run",
         "^TestTools$$",
     ], "a wrapper without a deadline gained a Go timeout or reordered args")
