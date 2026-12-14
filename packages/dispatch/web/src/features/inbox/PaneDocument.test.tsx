@@ -24,7 +24,13 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DWELL_MS } from "../shell/useDwell";
 import { installInboxApiMocks } from "./inbox-fixture";
 import { mockMissingCommentReads } from "./inbox-page-fixture";
-import { DOCUMENT_SETTLE_MS } from "./PaneDocument";
+import {
+  DOCUMENT_SETTLE_MS,
+  DocumentOwner,
+  DocumentPane,
+  type DocumentPaneProps,
+  type PaneThread,
+} from "./PaneDocument";
 import { ThreadPane } from "./ThreadPane";
 
 /**
@@ -768,6 +774,73 @@ test("the pane's editor draws a requirement with no slot", async () => {
     expect(drawn?.dataset.blockId, "the editor drew no requirement").toBe("r1");
     expect(drawn?.querySelectorAll("[data-requirement-slot]")).toHaveLength(0);
   } finally {
+    view.unmount();
+  }
+});
+
+/** A host drawing `pane` under the column's one owner of its document, and drawn again with the
+ *  pane `rerender` gives it, as a host the Inbox draws again does. */
+function renderOwned(pane: DocumentPaneProps) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const runtime = fakeDocumentRuntime({ text: "" }).runtime;
+  const tree = (next: DocumentPaneProps) => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <DocumentRuntime.Provider value={runtime}>
+          <MarginProvider>
+            <DocumentOwner>
+              <DocumentPane {...next} />
+            </DocumentOwner>
+          </MarginProvider>
+        </DocumentRuntime.Provider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(tree(pane));
+  return { rerender: (next: DocumentPaneProps) => view.rerender(tree(next)), view };
+}
+
+test("a host drawn again draws its document again only where the pane it hands differs, one level into its thread", async () => {
+  jest.useFakeTimers();
+  let heads = 0;
+  const head = () => {
+    heads += 1;
+    return <p>The head</p>;
+  };
+  const thread: PaneThread = {
+    alone: (host) => <div data-alone="">{host}</div>,
+    blockId: "budget",
+    body: () => <p data-inbox-thread="comment-1">The thread</p>,
+    markId: "mark-1",
+  };
+  const pane: DocumentPaneProps = {
+    artifactId: "artifact-1",
+    blockId: "budget",
+    head,
+    issueKey: "CORE-1",
+    item: "comment-1",
+    loadingName: "spec.md",
+    thread,
+  };
+  const { rerender, view } = renderOwned(pane);
+  try {
+    await screen.findByText("The thread");
+    await act(async () => {});
+    const drawn = heads;
+    act(() => rerender({ ...pane, thread: { ...thread } }));
+    expect(heads).toBe(drawn);
+    act(() =>
+      rerender({ ...pane, thread: { ...thread, body: () => <p data-inbox-thread="">Edited</p> } })
+    );
+    expect(heads).toBe(drawn + 1);
+    expect(screen.getByText("Edited")).toBeTruthy();
+    act(() => rerender({ ...pane, head: () => <p>Another head</p> }));
+    expect(screen.getByText("Another head")).toBeTruthy();
+  } finally {
+    realClock();
     view.unmount();
   }
 });

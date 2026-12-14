@@ -11,7 +11,7 @@
  */
 
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
-import type { ReactNode } from "react";
+import { type ReactNode, useCallback, useMemo } from "react";
 
 import type { Ask, MyReplyRow, MyReplyThreadRow } from "../../api/types";
 import { InboxOpenPaintScope } from "../../lib/inbox-open-paint";
@@ -24,7 +24,7 @@ import { postDeletion } from "../refs/post-marks";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { isDecisionAsk } from "./ask-decision";
 import { type InboxOpenTiming, useInboxAskRead } from "./inbox-open-timing";
-import { DocumentPane, PaneFrame } from "./PaneDocument";
+import { DocumentPane, type DocumentPaneProps, PaneFrame, type PaneThread } from "./PaneDocument";
 import { type QuestionDocument, ThreadPaneHead } from "./ReadingPaneHead";
 import { ThreadBody } from "./ThreadBody";
 
@@ -166,6 +166,48 @@ function ThreadDocumentBody({
   questionDocument: QuestionDocument | undefined;
   thread: MyReplyThreadRow;
 }): ReactNode {
+  // The column's document draws again only for a change of what this hands it (`DocumentPane`),
+  // so what is built here is kept while the row and the anchor it is built from are.
+  const fallback = useMemo(
+    () => <ThreadBodyContent body={body} fallback quote thread={thread} />,
+    [body, thread]
+  );
+  // The open-page link lands at the section only where the row's own page is the document's:
+  // an issue comment's page is the comment's, whose `#b-` would name a block of its body.
+  const head = useCallback<DocumentPaneProps["head"]>(
+    (document) => (
+      <ThreadPaneHead
+        questionDocument={document.showsDocument ? questionDocument : undefined}
+        sectionBlockId={
+          thread.kind === "comment" && thread.document === undefined
+            ? undefined
+            : document.sectionBlockId
+        }
+        thread={thread}
+      />
+    ),
+    [questionDocument, thread]
+  );
+  const anchorBlockId = anchor?.blockId;
+  const anchorMarkId = anchor?.markId;
+  const paneThread = useMemo<PaneThread | undefined>(
+    () =>
+      anchorBlockId === undefined || anchorMarkId === undefined
+        ? undefined
+        : {
+            alone: (host, fallback) => (
+              <ThreadAlone body={body} early={!fallback} fallback={fallback} thread={thread}>
+                {host}
+              </ThreadAlone>
+            ),
+            blockId: anchorBlockId,
+            body: (placed, fallback) => (
+              <ThreadBody openAtFirstUnread={!placed} quote={fallback} thread={thread} />
+            ),
+            markId: anchorMarkId,
+          },
+    [anchorBlockId, anchorMarkId, body, thread]
+  );
   return (
     <DocumentPane
       artifactId={artifactId}
@@ -180,41 +222,14 @@ function ThreadDocumentBody({
               owner: thread.document,
             }
       }
-      fallback={<ThreadBodyContent body={body} fallback quote thread={thread} />}
-      // The open-page link lands at the section only where the row's own page is the document's:
-      // an issue comment's page is the comment's, whose `#b-` would name a block of its body.
-      head={(document) => (
-        <ThreadPaneHead
-          questionDocument={document.showsDocument ? questionDocument : undefined}
-          sectionBlockId={
-            thread.kind === "comment" && thread.document === undefined
-              ? undefined
-              : document.sectionBlockId
-          }
-          thread={thread}
-        />
-      )}
+      fallback={fallback}
+      head={head}
       issueKey={issueKey}
       item={thread.thread_id}
       label="Selected thread"
       loadingName={loadingName}
       paneBody={body}
-      thread={
-        anchor === undefined
-          ? undefined
-          : {
-              alone: (host, fallback) => (
-                <ThreadAlone body={body} early={!fallback} fallback={fallback} thread={thread}>
-                  {host}
-                </ThreadAlone>
-              ),
-              blockId: anchor.blockId,
-              body: (placed, fallback) => (
-                <ThreadBody openAtFirstUnread={!placed} quote={fallback} thread={thread} />
-              ),
-              markId: anchor.markId,
-            }
-      }
+      thread={paneThread}
     />
   );
 }
@@ -226,6 +241,13 @@ function AskThreadPane({ thread }: { thread: MyReplyThreadRow }): ReactNode {
   // The card's own key, so the card below reads no second copy of the same thread.
   const { open, thread: read } = useInboxAskRead(thread.thread_id);
   const ask = read.data?.ask;
+  const questionDocument = useMemo<QuestionDocument | undefined>(
+    () =>
+      ask === undefined || !isDecisionAsk(ask) || ask.issue_key === null
+        ? undefined
+        : { blockId: ask.block_id, document: ask.block_artifact, issueKey: ask.issue_key },
+    [ask]
+  );
   // A decision's result is its early form, whose readiness only its document's owner knows, so
   // the owner watches for it; every other ask's card watches for its own (`AskThreadBody`).
   if (ask !== undefined && isDecisionAsk(ask) && ask.id === thread.thread_id) {
@@ -238,11 +260,7 @@ function AskThreadPane({ thread }: { thread: MyReplyThreadRow }): ReactNode {
         decision={{ ask, open }}
         issueKey={ask.issue_key}
         loadingName={thread.document?.name ?? "the document"}
-        questionDocument={
-          ask.issue_key === null
-            ? undefined
-            : { blockId: ask.block_id, document: ask.block_artifact, issueKey: ask.issue_key }
-        }
+        questionDocument={questionDocument}
         thread={thread}
       />
     );

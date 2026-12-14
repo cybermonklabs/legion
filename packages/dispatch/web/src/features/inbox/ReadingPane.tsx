@@ -53,6 +53,7 @@ import {
   artifactQueryOptions,
   DocumentOwner,
   DocumentPane,
+  type DocumentPaneProps,
   PaneFrame,
   useSettledOnDocument,
 } from "./PaneDocument";
@@ -607,33 +608,48 @@ function DecisionBody({
   blockId: string;
   open: InboxOpenTiming | undefined;
 }): ReactNode {
+  // The column's document draws again only for a change of what this hands it (`DocumentPane`),
+  // so what is built here is kept while its inputs are. The Inbox's answer callback is new at
+  // each of its renders and is called only on an answer, so the head and the card call its latest.
+  const answered = useRef(onAnswered);
+  answered.current = onAnswered;
+  const onAskAnswered = useCallback<AskAnswered>((askId) => answered.current(askId), []);
+  const initialThread = useMemo(() => ({ ask, ...ask.thread }), [ask]);
+  const fallback = useMemo(
+    () => <QuestionCard ask={ask} onAnswered={onAskAnswered} />,
+    [ask, onAskAnswered]
+  );
+  const head = useCallback<DocumentPaneProps["head"]>(
+    (document) => (
+      <ReadingPaneHead
+        artifact={document.artifact}
+        ask={ask}
+        key={ask.id}
+        onAnswered={onAskAnswered}
+        onNextChange={undefined}
+        onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}
+        sectionBlockId={document.sectionBlockId}
+        viewer={viewer}
+      />
+    ),
+    [ask, onAskAnswered, viewer]
+  );
   return (
     <DocumentPane
       artifactId={artifactId}
       blockId={blockId}
       decision={{
         ask,
-        initialThread: { ask, ...ask.thread },
+        initialThread,
         open,
         owner: ask.issue_key === null ? ask.document : undefined,
       }}
-      fallback={<QuestionCard ask={ask} onAnswered={onAnswered} />}
-      head={(document) => (
-        <ReadingPaneHead
-          artifact={document.artifact}
-          ask={ask}
-          key={ask.id}
-          onAnswered={onAnswered}
-          onNextChange={undefined}
-          onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}
-          sectionBlockId={document.sectionBlockId}
-          viewer={viewer}
-        />
-      )}
+      fallback={fallback}
+      head={head}
       issueKey={ask.issue_key}
       item={ask.id}
       loadingName={ask.approval?.name ?? ask.document?.name ?? "the document"}
-      onAskAnswered={onAnswered}
+      onAskAnswered={onAskAnswered}
     />
   );
 }

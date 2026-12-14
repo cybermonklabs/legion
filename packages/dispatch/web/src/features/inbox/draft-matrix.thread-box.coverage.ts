@@ -162,7 +162,7 @@ export const coverage: readonly CoverageEntry[] = [
     cells(`${HOST} · the column moves to another row, then back`)
   ),
   ...answers(
-    "ThreadDocumentBody | ThreadBody | conditional | !(anchor === undefined) ? …",
+    "ThreadDocumentBody | ThreadBody | conditional | !(anchorBlockId === undefined || anchorMarkId === undefined) ? …",
     cells(`${HOST} · the thread drawn alone before its document, then placed under its block`),
     { reason: REASONS[10] }
   ),
