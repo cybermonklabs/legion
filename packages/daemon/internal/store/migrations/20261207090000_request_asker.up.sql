@@ -53,15 +53,11 @@
 -- every writer of the daemon's records its row first. While that writer still waits on Dispatch,
 -- the event waits for it and is applied again. Every other fact takes no asker.
 --
--- This is the one migration of the release whose request on a closed issue starts one next
--- change, so its way back is the rollback of that release to the release before it. That release
--- holds every migration through 20261207001429_production_check_of_each_merge, among them
--- 20261201135504_slot_binding, 20261201223437_done_by_checks, 20261201223438_merged_new_work,
--- 20261202160500_branch_refusals, 20261204000500_stacked_merge_snapshots and
--- 20261205212853_claim_launch_failure_times, and none of the doors. It decodes a merge_read row
--- strictly, and its MergeRead has neither toldAt nor person. It knows no merge-unread notice. It
--- applies no merge read's answer, and its boot listing runs the whole tree of a closed issue that
--- Dispatch shows todo again.
+-- Its way back is run at the rollback of the release that holds it to the release before, the one
+-- without the doors that start one next change from a request on a closed issue. That release
+-- decodes a merge_read row strictly, and its MergeRead has neither toldAt nor person. It knows no
+-- merge-unread notice. It applies no merge read's answer, and its boot listing runs the whole tree
+-- of a closed issue that Dispatch shows todo again.
 --
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
