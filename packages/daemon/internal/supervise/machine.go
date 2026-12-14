@@ -2347,8 +2347,9 @@ type Machine struct {
 	// that id credits it, since the shim answers every prompt of an id after the first from its
 	// record. startSend records each prompt it writes, and every answer of Oh My Pi that ends the
 	// shim's record forgets it: a refusal, an answer that ran no turn and a result whose turn ended
-	// in an error. It is memory only, and a build from the store over a task a prompt was put to
-	// (Delivery.Prompted) knows a record may stand and not what it carries.
+	// in an error. Every write of the delivery records it as it stands for the next prompt
+	// (Delivery.ShimRecord, shimRecord), and a build from the store reads that back
+	// (restoredShimCopy).
 	shimCopy shimCopy
 	// ranTask is the pending delivery's id when promptResulted last took a result as a turn that
 	// ran with no provider error: the task that result completed. It ends confirmationInDoubt
@@ -2902,10 +2903,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.lostCause, m.refusedEarlierRelease, m.awaitingRecord = "", 0, afterRecord{}
 	m.outstanding, m.answeredBusy, m.waitedOut, m.ranTask, m.carryPending = nil, "", waitedOut{}, "", false
 	m.markedThrough = 0
-	m.shimCopy = shimCopy{}
-	if p := c.Pending; p != nil && p.Prompted {
-		m.shimCopy = shimCopy{id: p.ID, generation: c.Generation}
-	}
+	m.shimCopy = restoredShimCopy(c)
 	m.completedTask = ""
 	m.workAdvance = WorkAdvance{}
 	m.askFirst, m.unansweredAsks = false, 0
@@ -7619,8 +7617,11 @@ func (m *Machine) writeCarried(ctx context.Context) error {
 // writes the claim row under it. Every write of a whole delivery alone that a decision makes goes
 // through it, and it marks nothing and puts nothing to the rule: a delivery write that fails has a
 // mark of its own (saved, settle), and its caller puts the failure to the rule (writeFailed). The
-// mark of a prompt's clean result is written apart (markDeliveryRan).
+// mark of a prompt's clean result is written apart (markDeliveryRan). The write records what this
+// machine knows of the shim's record of d's id (Delivery.ShimRecord), as putClaimAndDelivery's
+// does.
 func (m *Machine) putDelivery(ctx context.Context, d Delivery) error {
+	d.ShimRecord = m.shimRecord(d)
 	return m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.PutDelivery(ctx, m.claim.Token, d) })
 }
 
@@ -7672,6 +7673,7 @@ func (m *Machine) markDeliveryRan(ctx context.Context) error {
 // Each caller puts the failure to the rule itself (claimWriteFailed, writeFailed). A write that
 // lands moves the row to c's state (Machine.rowState), whatever else of c is ahead of memory.
 func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) error {
+	d.ShimRecord = m.shimRecord(d)
 	if err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.PutClaimAndDelivery(ctx, c, d) }); err != nil {
 		return err
 	}

@@ -5,8 +5,10 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -330,6 +332,14 @@ type Delivery struct {
 	// (takeBackConfirmation, takeBackInterrupted), so the result of an earlier confirmation never
 	// backs a later one.
 	Ran bool
+	// ShimRecord is what this delivery's last write knew of the shim's record of its id
+	// (Machine.shimCopy, shimRecord), the zero value where it knew of none: the shim answers every
+	// prompt of an id it holds from the record of the first, so the agent read that record's news,
+	// and a machine built from the row (a daemon start, the read after a refused claim write)
+	// credits a confirmation with exactly that news, or with none where it may differ. A prompt
+	// goes out only after the write of the News it carries, so a prompt no write of the row saw
+	// carried the row's own News.
+	ShimRecord ShimRecord
 	// NewsOnly says the task was queued for news of the approved design alone
 	// (RequestDeliver.NewsOnly, the daemon's news-only start). It names its member's phase and run,
 	// so that it is dropped once that step no longer stands (stepStands), but it is no task of
@@ -3494,28 +3504,51 @@ func (m *Machine) awaitResult(id string, news []byte) {
 // shimCopy is what this machine knows of the news of the approved design that the shim's record
 // of a delivery id carries (Machine.shimCopy): the id, the generation of the process whose shim it
 // was sent to, the news of the first prompt of that id this machine wrote since the shim last
-// forgot it, and whether every prompt of the id written since carried the same news (known). The
-// shim forwards the first prompt of an id it holds no record of and answers every later one from
-// that record (shimwire's Dedupe), so the agent read that first prompt's news, whichever prompt
-// of the id is acknowledged. The zero value knows of no record.
+// forgot it, whether every prompt of the id written since carried the same news (known), and
+// whether the shim holds that record for certain (stands): an acknowledgement of a prompt of the
+// id came while the copy was known, and the shim answered it, whether it forwarded the prompt or
+// answered from its record. The shim forwards the first prompt of an id it holds no record of and
+// answers every later one from that record (shimwire's Dedupe), so the agent read that first
+// prompt's news, whichever prompt of the id is acknowledged. The zero value knows of no record.
 type shimCopy struct {
 	id         string
 	generation uint64
 	news       []byte
 	known      bool
+	stands     bool
+}
+
+// ShimRecord is a delivery's stored form of the machine's copy of the shim's record of its id
+// (Delivery.ShimRecord, shimCopy): the generation of the process whose shim holds it, 0 for none;
+// the news it carries, where Known; and whether the shim holds it for certain (Stands).
+type ShimRecord struct {
+	Generation uint64
+	News       []byte
+	Known      bool
+	Stands     bool
 }
 
 // wrote records a prompt of id carrying news, written to the shim of the process of generation.
-// A prompt of an id the copy names no record of starts one; a later prompt of the same id that
-// carries other news leaves the copy unknown, since the agent read one of the two and the
+// A prompt of an id the copy names no record of starts one. A later prompt of the same id that
+// carries other news leaves a record that stands as it is, since the shim answers that prompt from
+// it, and leaves any other record unknown, since the agent read one of the two and the
 // acknowledgement does not say which.
 func (c *shimCopy) wrote(id string, generation uint64, news []byte) {
 	if c.id != id || c.generation != generation {
 		*c = shimCopy{id: id, generation: generation, news: news, known: true}
 		return
 	}
-	if !bytes.Equal(c.news, news) {
+	if !c.stands && !sameNews(c.news, news) {
 		c.known = false
+	}
+}
+
+// acknowledged records an acknowledgement of a prompt of id from the shim of the process of
+// generation: where every prompt of the id since the record began carried the copy's news, the
+// shim holds a record carrying it, and answers every later prompt of the id from that record.
+func (c *shimCopy) acknowledged(id string, generation uint64) {
+	if c.id == id && c.generation == generation && c.known {
+		c.stands = true
 	}
 }
 
@@ -3524,6 +3557,20 @@ func (c *shimCopy) wrote(id string, generation uint64, news []byte) {
 func (c *shimCopy) forgot(id string) {
 	if c.id == id {
 		*c = shimCopy{}
+	}
+}
+
+// forgetShimCopy is the shim's record of id gone (shimCopy.forgot). Where id is the pending
+// delivery's, its row still says what it said of the record, so the delivery is left unsaved for
+// the settle that ends this decision to write it (Delivery.ShimRecord): a daemon built from the row
+// would credit a turn with the news of a record the shim no longer holds.
+func (m *Machine) forgetShimCopy(id string) {
+	if m.shimCopy.id != id {
+		return
+	}
+	m.shimCopy.forgot(id)
+	if p := m.claim.Pending; p != nil && p.ID == id {
+		m.unsaved = true
 	}
 }
 
@@ -3541,6 +3588,54 @@ func (m *Machine) promptCopy(p *Delivery) []byte {
 		return nil
 	}
 	return c.news
+}
+
+// shimRecord is what a write of d records of the shim's record of d's id (Delivery.ShimRecord):
+// this machine's copy of it, where the copy names d's id in the claim's process, as it stands for
+// the next prompt of d, which carries d's News — unknown where the copy, not standing, carries
+// other news — and the zero value where the copy names none, so the next prompt starts the
+// record with d's own News.
+func (m *Machine) shimRecord(d Delivery) ShimRecord {
+	c := m.shimCopy
+	if c.id != d.ID || c.generation == 0 || c.generation != m.claim.Generation {
+		return ShimRecord{}
+	}
+	if c.stands || (c.known && sameNews(c.news, d.News)) {
+		return ShimRecord{Generation: c.generation, News: c.news, Known: true, Stands: c.stands}
+	}
+	return ShimRecord{Generation: c.generation}
+}
+
+// sameNews is whether two encodings of news of the approved design say the same thing: the store's
+// jsonb column gives back what a render wrote with its keys reordered and its spaces dropped, so a
+// delivery read back from the store carries the same news in other bytes.
+func sameNews(a, b []byte) bool {
+	if bytes.Equal(a, b) {
+		return true
+	}
+	if len(a) == 0 || len(b) == 0 {
+		return false
+	}
+	var x, y any
+	if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
+		return false
+	}
+	return reflect.DeepEqual(x, y)
+}
+
+// restoredShimCopy is the copy of the shim's record of the pending delivery's id a machine built
+// from the claim c holds: the one its row recorded for the claim's process (Delivery.ShimRecord),
+// and otherwise one carrying the delivery's own News, since a prompt no write of the row saw
+// carried that.
+func restoredShimCopy(c Claim) shimCopy {
+	p := c.Pending
+	if p == nil {
+		return shimCopy{}
+	}
+	if r := p.ShimRecord; r.Generation != 0 && r.Generation == c.Generation {
+		return shimCopy{id: p.ID, generation: r.Generation, news: r.News, known: r.Known, stands: r.Stands}
+	}
+	return shimCopy{id: p.ID, generation: c.Generation, news: p.News, known: true}
 }
 
 // keepHeldPrompt keeps the prompt of a send the compaction held, whose frame the daemon wrote and
