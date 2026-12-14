@@ -78,13 +78,23 @@ The same routes are served under `/api/v2`.
 Only the attempt's recipient session or the session named in the path may write its report; another session gets `403 HELD_FORBIDDEN` without a change.
 Where the message's issue or the session's projects require proven sessions, a credential that does not prove that session gets `403 HELD_NOT_PROVEN`, even when the body claims `proven: true`.
 Elsewhere, the pane's existing credential may name its own session without proving it, as it does on an accept.
-A hold needs `record_unsaved` or `behind_undecided`; `held: false` or `count: 0` clears it.
-Dispatch also clears an attempt's hold in the transaction that stores its reply, host failure, withdrawal, receipt expiry or positive write receipt.
-A completed transport send or a queued copy is not a positive take and does not clear a hold.
+An attempt hold needs `record_unsaved` or `behind_undecided`.
+Any supplied nonempty reason outside those two words is refused even with `held: false`.
+A session also accepts `output_unsaved` when unsealed output cannot yet be durably recorded.
+This reason takes precedence over the session's delivery-hold reasons, but never replaces an attempt's own status.
+The session count is the distinct union of active held delivery identities and handovers with blocked unsealed output; an identity contributing both is counted once.
+It is not a count of undelivered Sends.
+When output drains, the bridge removes only that output contribution and reports the remaining hold reason and count.
+`held: false` or `count: 0` clears its own report, never the other.
+Dispatch also clears an attempt's hold in the transaction that records its reply, host refusal, withdrawal, terminal delivery refusal or positive write receipt.
+Receipt expiry and a gone session do not settle the attempt or clear its hold; recovery keeps the same held reason and timestamp until later authoritative evidence settles it.
+A completed transport send or a queued copy is neither a positive take nor a terminal refusal and does not clear a hold.
 Dispatch never derives the session's held count from these outcomes; only the bridge reports that count.
 Current attempt reads carry `held_reason` and `held_at`, both null when not held; receipt events may omit them, and older servers omit them.
 Both agent-list reads carry `held_count` and nullable `held_reason`; a session with no hold reads `held_count: 0` and `held_reason: null`.
-The live view replays these fields on reload, hides ended holds, and replaces a gone session's held attempt with the late-resume warning.
+The live view replays these fields on reload and shows `Output held: the session record cannot be saved yet` separately from each attempt's delivery explanation.
+Clearing the session count or changing its reason never hides an unresolved attempt hold.
+A gone or expired attempt keeps its held explanation beside the late-resume warning, not Delivered or Retry.
 Older clients report nothing and keep their existing behavior.
 Deploy Dispatch before the reporting bridge; an older server's refusal is a failed report, not a failed delivery.
 

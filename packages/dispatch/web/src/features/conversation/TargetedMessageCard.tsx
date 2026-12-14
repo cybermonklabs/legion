@@ -176,8 +176,11 @@ export function DeliveryStatus({
 }): ReactNode {
   const delivery = deliveries.at(-1);
   const headline = deliveryHeadline(answeredBy, delivery, targetName, retryRow);
+  const outcome = attemptOutcome(delivery);
   const hold =
-    attemptOutcome(delivery) === "pending" ? heldNotice(delivery?.heldReason) : undefined;
+    outcome === "pending" || outcome === "unconfirmed"
+      ? heldNotice(delivery?.heldReason)
+      : undefined;
   return (
     <>
       <p className={`mt-2 text-sm font-semibold ${textPrimaryOnSurface}`}>

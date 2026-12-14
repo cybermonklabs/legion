@@ -131,21 +131,33 @@ test("the delivery card shows held reasons beside the pending receipt and remove
   }
 });
 
-test("a gone session's held card shows the late-resume warning without a held line or Retry", () => {
-  const held = row({
-    withdrawn_at: undefined,
-    write_receipt: "pending",
-    held_reason: "record_unsaved",
+for (const end of ["gone", "expired"] as const) {
+  test(`a ${end} session's held card keeps its held explanation beside the late-resume warning without Retry`, () => {
+    const held = row({
+      withdrawn_at: undefined,
+      write_receipt: end === "expired" ? "unconfirmed" : "pending",
+      write_receipt_expired_at: end === "expired" ? "2026-10-12T01:00:06Z" : null,
+      state: end === "expired" ? "failed" : "sent",
+      error: end === "expired" ? "The session ended without confirming a transcript write." : null,
+      held_reason: "record_unsaved",
+    });
+    const attempts =
+      end === "gone"
+        ? deliveryAttempts([held], "planner", "session:planner", [])
+        : deliveryAttempts([held], "planner", "session:planner");
+    const view = render(card(attempts));
+    try {
+      expect(screen.getByText(/It may still arrive if the session resumes/)).toBeInTheDocument();
+      expect(
+        screen.getByText("Held: the session's record of this message cannot be saved yet")
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/Delivered to/)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    } finally {
+      view.unmount();
+    }
   });
-  const view = render(card(deliveryAttempts([held], "planner", "session:planner", [])));
-  try {
-    expect(screen.getByText(/It may still arrive if the session resumes/)).toBeInTheDocument();
-    expect(screen.queryByText(/^Held:/)).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
-  } finally {
-    view.unmount();
-  }
-});
+}
 
 test("a held attempt without receipt metadata explains the hold rather than claiming delivery", () => {
   const held = row({
@@ -155,7 +167,9 @@ test("a held attempt without receipt metadata explains the hold rather than clai
   });
   const view = render(card(deliveryAttempts([held], "planner", "session:planner")));
   try {
-    expect(screen.getByText("Held: waiting behind an earlier message the session has not confirmed")).toBeInTheDocument();
+    expect(
+      screen.getByText("Held: waiting behind an earlier message the session has not confirmed")
+    ).toBeInTheDocument();
     expect(screen.queryByText(/Delivered to/)).not.toBeInTheDocument();
   } finally {
     view.unmount();

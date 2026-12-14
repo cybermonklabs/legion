@@ -33,6 +33,7 @@ import {
   issueFields,
   messageDeliveryFields,
   messageFields,
+  SessionHeldReasonSchema,
   versionFields,
 } from "@legion/contracts";
 import { z } from "zod";
@@ -464,7 +465,7 @@ export const WRITE_ROWS = {
   setSessionHeld: writeObject({
     session_id: z.string(),
     held_count: z.number().int().nonnegative(),
-    held_reason: messageDeliveryFields.held_reason,
+    held_reason: SessionHeldReasonSchema.nullish(),
   }),
   docEdit: writeObject({
     applied: z.number().int(),

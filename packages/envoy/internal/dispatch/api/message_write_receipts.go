@@ -324,7 +324,7 @@ func (s *server) reconcileWriteReceipt(ctx context.Context, row dueWriteReceipt)
 	}
 	attempt, err := scanMessageDelivery(tx.QueryRow(ctx, `update message_deliveries
 		set write_receipt = 'unconfirmed', write_receipt_due_at = null, write_receipt_expired_at = now(),
-			state = 'failed', error = $3, held_reason = null, held_at = null
+			state = 'failed', error = $3
 		where message_id = $1 and attempt = $2 returning `+messageDeliveryColumns,
 		row.message, row.attempt, unconfirmedWriteError))
 	if err != nil {

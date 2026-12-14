@@ -2087,3 +2087,12 @@ test("delivery event readers retain held reasons and their clear", () => {
     expect(MessageDeliveryEventPayloadSchema.parse(row)).toEqual(row);
   }
 });
+
+test("delivery event readers reject a session-only output hold", () => {
+  expect(
+    MessageDeliveryEventPayloadSchema.safeParse({
+      held_reason: "output_unsaved",
+      held_at: "2026-12-14T00:00:00Z",
+    }).success
+  ).toBe(false);
+});

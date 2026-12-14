@@ -269,7 +269,164 @@ test("the live view replays and clears the session held count for a Send behind 
   }
 });
 
-test("a gone session replaces a held attempt and count with the late-resume outcome", async () => {
+test("retiring a session's held count leaves its unresolved legacy attempt held", async () => {
+  const read = withdrawnSend(false, {
+    withdrawn_at: undefined,
+    write_receipt: null,
+    held_reason: "record_unsaved",
+    held_at: "2026-09-27T21:16:17Z",
+  });
+  const explanation = "Held: the session's record of this message cannot be saved yet";
+  try {
+    const client = openLiveView(read, [{ ...agent, held_count: 1, held_reason: "record_unsaved" }]);
+    await screen.findByText(explanation);
+    await act(async () => {
+      seedChunk(client, [`session:${SESSION}`], [{ ...agent, held_count: 0, held_reason: null }]);
+    });
+    expect(screen.getByText(explanation)).toBeInTheDocument();
+    expect(screen.queryByText(/^Delivered to/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    cleanup();
+    openLiveView(structuredClone(read), [{ ...agent, held_count: 0, held_reason: null }]);
+    expect(await screen.findByText(explanation)).toBeInTheDocument();
+    expect(screen.queryByText(/^Delivered to/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  } finally {
+    cleanup();
+  }
+});
+
+test("an output-only hold replays separately from a confirmed delivery and clears with the session report", async () => {
+  const read = withdrawnSend(false, {
+    withdrawn_at: undefined,
+    write_receipt: "written",
+    written_at: "2026-09-27T21:16:17Z",
+  });
+  const held: Agent = { ...agent, held_count: 1, held_reason: "output_unsaved" };
+  const notice = "Output held: the session record cannot be saved yet";
+  try {
+    openLiveView(read, [held]);
+    expect(await screen.findByText(notice)).toBeInTheDocument();
+    expect(await screen.findByText("Delivered to the session's conversation.")).toBeInTheDocument();
+    expect(screen.queryByText(/^Held:/)).not.toBeInTheDocument();
+    cleanup();
+    const client = openLiveView(structuredClone(read), [structuredClone(held)]);
+    expect(await screen.findByText(notice)).toBeInTheDocument();
+    await act(async () => {
+      seedChunk(client, [`session:${SESSION}`], [{ ...held, held_count: 0 }]);
+    });
+    expect(screen.queryByText(notice)).not.toBeInTheDocument();
+    expect(screen.getByText("Delivered to the session's conversation.")).toBeInTheDocument();
+  } finally {
+    cleanup();
+  }
+});
+
+for (const reason of ["record_unsaved", "behind_undecided"] as const) {
+  test(`output draining preserves a legacy attempt held for ${reason} across reload and session clear`, async () => {
+    const read = withdrawnSend(false, {
+      withdrawn_at: undefined,
+      write_receipt: null,
+      held_reason: reason,
+      held_at: "2026-09-27T21:16:17Z",
+    });
+    const held: Agent = { ...agent, held_count: 2, held_reason: "output_unsaved" };
+    const notice = "Output held: the session record cannot be saved yet";
+    const explanation =
+      reason === "record_unsaved"
+        ? "Held: the session's record of this message cannot be saved yet"
+        : "Held: waiting behind an earlier message the session has not confirmed";
+    const remaining =
+      reason === "record_unsaved"
+        ? "1 message held: the session's record cannot be saved"
+        : "1 message held: waiting behind an earlier message the session has not confirmed";
+    try {
+      openLiveView(read, [held]);
+      expect(await screen.findByText(notice)).toBeInTheDocument();
+      expect(await screen.findByText(explanation)).toBeInTheDocument();
+      expect(screen.queryByText(/^Delivered to/)).not.toBeInTheDocument();
+      cleanup();
+      const client = openLiveView(structuredClone(read), [structuredClone(held)]);
+      expect(await screen.findByText(notice)).toBeInTheDocument();
+      expect(await screen.findByText(explanation)).toBeInTheDocument();
+      await act(async () => {
+        seedChunk(
+          client,
+          [`session:${SESSION}`],
+          [{ ...agent, held_count: 1, held_reason: reason }]
+        );
+      });
+      expect(await screen.findByText(remaining)).toBeInTheDocument();
+      expect(screen.queryByText(notice)).not.toBeInTheDocument();
+      expect(screen.getByText(explanation)).toBeInTheDocument();
+      await act(async () => {
+        seedChunk(client, [`session:${SESSION}`], [{ ...agent, held_count: 0, held_reason: null }]);
+      });
+      expect(screen.queryByTestId("session-held")).not.toBeInTheDocument();
+      expect(screen.getByText(explanation)).toBeInTheDocument();
+      expect(screen.queryByText(/^Delivered to/)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+      cleanup();
+      openLiveView(structuredClone(read), [{ ...agent, held_count: 0, held_reason: null }]);
+      expect(await screen.findByText(explanation)).toBeInTheDocument();
+      expect(screen.queryByText(notice)).not.toBeInTheDocument();
+      expect(screen.queryByText(/^Delivered to/)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    } finally {
+      cleanup();
+    }
+  });
+}
+
+for (const end of ["gone", "expired"] as const) {
+  test(`an output hold never turns a ${end} attempt into Delivered or Retry`, async () => {
+    const read = withdrawnSend(false, {
+      withdrawn_at: undefined,
+      write_receipt: end === "expired" ? "unconfirmed" : "pending",
+      write_receipt_expired_at: end === "expired" ? "2026-09-27T21:16:18Z" : null,
+      state: end === "expired" ? "failed" : "sent",
+      error: end === "expired" ? "The session ended without confirming a transcript write." : null,
+      held_reason: "record_unsaved",
+      held_at: "2026-09-27T21:16:17Z",
+    });
+    const held: Agent = { ...agent, held_count: 1, held_reason: "output_unsaved" };
+    const notice = "Output held: the session record cannot be saved yet";
+    try {
+      const client = openLiveView(read, [held]);
+      expect(await screen.findByText(notice)).toBeInTheDocument();
+      if (end === "gone") {
+        await act(async () => {
+          seedChunk(client, [`session:${SESSION}`], []);
+        });
+        expect(screen.queryByText(notice)).not.toBeInTheDocument();
+      }
+      expect(
+        await screen.findByText(/It may still arrive if the session resumes/)
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText("Held: the session's record of this message cannot be saved yet")
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/^Delivered to/)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+      cleanup();
+      openLiveView(structuredClone(read), end === "gone" ? [] : [structuredClone(held)]);
+      expect(
+        await screen.findByText(/It may still arrive if the session resumes/)
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText("Held: the session's record of this message cannot be saved yet")
+      ).toBeInTheDocument();
+      if (end === "gone") expect(screen.queryByText(notice)).not.toBeInTheDocument();
+      else expect(screen.getByText(notice)).toBeInTheDocument();
+      expect(screen.queryByText(/^Delivered to/)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    } finally {
+      cleanup();
+    }
+  });
+}
+
+test("a gone session keeps its held attempt explanation beside the late-resume outcome", async () => {
   const read = withdrawnSend(false, {
     withdrawn_at: undefined,
     write_receipt: "pending",
@@ -287,7 +444,10 @@ test("a gone session replaces a held attempt and count with the late-resume outc
     expect(
       await screen.findByText(/It may still arrive if the session resumes/)
     ).toBeInTheDocument();
-    expect(screen.queryByText(/Held:|messages held:/)).not.toBeInTheDocument();
+    expect(
+      screen.getByText("Held: the session's record of this message cannot be saved yet")
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("session-held")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     spies.push(spyOn(api, "listAgentStates").mockRejectedValue(new Error("registry unavailable")));
     await act(async () => {
@@ -295,7 +455,10 @@ test("a gone session replaces a held attempt and count with the late-resume outc
     });
     await screen.findByTestId("agent-list-unreachable");
     expect(screen.getByText(/It may still arrive if the session resumes/)).toBeInTheDocument();
-    expect(screen.queryByText(/^Held:|messages held:/)).not.toBeInTheDocument();
+    expect(
+      screen.getByText("Held: the session's record of this message cannot be saved yet")
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("session-held")).not.toBeInTheDocument();
   } finally {
     cleanup();
   }

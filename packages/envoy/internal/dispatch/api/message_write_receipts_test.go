@@ -108,6 +108,8 @@ func TestWriteReceiptDeadlineFindsAGoneSessionWithoutAnyHostOrSendSweep(t *testi
 	if deref(accepted.WriteReceipt) != "pending" || accepted.WrittenAt != nil {
 		t.Fatalf("reservation = %+v", accepted)
 	}
+	reportAttemptHeld(t, world, 1, "record_unsaved")
+	held := world.read(t)
 	world.listener.Store(0)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -119,7 +121,8 @@ func TestWriteReceiptDeadlineFindsAGoneSessionWithoutAnyHostOrSendSweep(t *testi
 	cancel()
 	testwait.Receive(t, "the receipt worker to stop", stopped)
 	if got := world.read(t); got.State != "failed" || deref(got.Error) != unconfirmedWriteError || got.ReplyID != nil ||
-		got.WriteReceiptExpiredAt == nil {
+		got.WriteReceiptExpiredAt == nil || deref(got.HeldReason) != "record_unsaved" || got.HeldAt == nil ||
+		held.HeldAt == nil || !got.HeldAt.Equal(*held.HeldAt) {
 		t.Fatalf("outcome = %+v", got)
 	}
 	read := bearerRequest(t, world.handler, http.MethodGet, "/api/v1/messages/"+world.message.ID+"?session=s1", nil)
@@ -127,13 +130,16 @@ func TestWriteReceiptDeadlineFindsAGoneSessionWithoutAnyHostOrSendSweep(t *testi
 		t.Fatalf("consumer read: %d %s", read.Code, read.Body.String())
 	}
 	if got := decodeBody[messageRead](t, read).Message.Deliveries[0]; deref(got.WriteReceipt) != "unconfirmed" || got.State != "failed" ||
-		got.WriteReceiptExpiredAt == nil {
+		got.WriteReceiptExpiredAt == nil || deref(got.HeldReason) != "record_unsaved" || got.HeldAt == nil ||
+		held.HeldAt == nil || !got.HeldAt.Equal(*held.HeldAt) {
 		t.Fatalf("consumer outcome = %+v", got)
 	}
 	// The conversation a person reads carries the same expiry fact on the attempt.
 	conversation := decodeBody[[]messageRead](t, dispatchRequest(t, world.handler, http.MethodGet, "/api/v1/agents/s1/messages", nil, "alice"))
 	index := slices.IndexFunc(conversation, func(entry messageRead) bool { return entry.Message.ID == world.message.ID })
-	if index < 0 || len(conversation[index].Message.Deliveries) != 1 || conversation[index].Message.Deliveries[0].WriteReceiptExpiredAt == nil {
+	if index < 0 || len(conversation[index].Message.Deliveries) != 1 || conversation[index].Message.Deliveries[0].WriteReceiptExpiredAt == nil ||
+		deref(conversation[index].Message.Deliveries[0].HeldReason) != "record_unsaved" || conversation[index].Message.Deliveries[0].HeldAt == nil ||
+		held.HeldAt == nil || !conversation[index].Message.Deliveries[0].HeldAt.Equal(*held.HeldAt) {
 		t.Fatalf("conversation read of the expired Send = %+v", conversation)
 	}
 }
@@ -161,6 +167,30 @@ func TestWriteReceiptLateNativeEvidenceCorrectsExpiryAndIsIdempotent(t *testing.
 	t.Parallel()
 	world := newWriteReceiptWorld(t)
 	world.accept(t, "required")
+	reportAttemptHeld(t, world, 1, "record_unsaved")
+	held := world.read(t)
+	if held.HeldAt == nil {
+		t.Fatal("held attempt has no hold timestamp")
+	}
+	session := bearerRequest(t, world.handler, http.MethodPost, "/api/v1/agents/s1/held-reports", map[string]any{
+		"actor": map[string]any{"kind": "session", "id": "s1"}, "count": 7, "reason": "output_unsaved",
+	})
+	if session.Code != http.StatusOK {
+		t.Fatalf("session output hold: %d %s", session.Code, session.Body.String())
+	}
+	assertSessionHeld := func() {
+		t.Helper()
+		if got := heldAgentRead(t, world); got["held_count"] != float64(7) || got["held_reason"] != "output_unsaved" {
+			t.Fatalf("receipt evidence changed the session output hold: %+v", got)
+		}
+	}
+	assertAttemptHeld := func(stage string, got model.MessageDelivery) {
+		t.Helper()
+		if deref(got.HeldReason) != "record_unsaved" || got.HeldAt == nil || !got.HeldAt.Equal(*held.HeldAt) {
+			t.Fatalf("%s changed the unresolved attempt's hold: before=%+v after=%+v", stage, held, got)
+		}
+		assertSessionHeld()
+	}
 	row := world.due(t)
 	if err := world.server.reconcileWriteReceipt(t.Context(), row); err != nil {
 		t.Fatal(err)
@@ -168,27 +198,34 @@ func TestWriteReceiptLateNativeEvidenceCorrectsExpiryAndIsIdempotent(t *testing.
 	if got := world.read(t); deref(got.WriteReceipt) != "unconfirmed" || got.WriteReceiptExpiredAt == nil {
 		t.Fatalf("before resume = %+v", got)
 	}
-	if recovered := world.accept(t, "recover"); recovered.Answered || recovered.WriteReceiptExpiredAt == nil {
+	assertAttemptHeld("expiry", world.read(t))
+	recovered := world.accept(t, "recover")
+	if recovered.Answered || recovered.WriteReceiptExpiredAt == nil {
 		t.Fatalf("recovery of Dispatch's own expiry = %+v, want it unsettled with its expiry fact", recovered)
 	}
+	assertAttemptHeld("recovery answer", recovered.MessageDelivery)
+	assertAttemptHeld("stored recovery", world.read(t))
 	written := world.accept(t, "written")
 	if deref(written.WriteReceipt) != "written" || written.WrittenAt == nil || written.State != "sent" || written.Error != nil ||
-		written.WriteReceiptExpiredAt != nil || written.Answered {
+		written.WriteReceiptExpiredAt != nil || written.Answered || written.HeldReason != nil || written.HeldAt != nil {
 		t.Fatalf("late native write = %+v", written)
 	}
-	if got := world.read(t); got.State != "sent" || got.WriteReceiptExpiredAt != nil {
-		t.Fatalf("late native write left the expiry stored: %+v", got)
+	if got := world.read(t); got.State != "sent" || got.WriteReceiptExpiredAt != nil || got.HeldReason != nil || got.HeldAt != nil {
+		t.Fatalf("late native write left expiry or held metadata stored: %+v", got)
 	}
+	assertSessionHeld()
 	again := world.accept(t, "written")
-	if !again.WrittenAt.Equal(*written.WrittenAt) {
+	if !again.WrittenAt.Equal(*written.WrittenAt) || again.HeldReason != nil || again.HeldAt != nil {
 		t.Fatalf("duplicate receipt moved native write time: %+v", again)
 	}
 	if err := world.server.reconcileWriteReceipt(t.Context(), row); err != nil {
 		t.Fatal(err)
 	}
-	if got := world.read(t); deref(got.WriteReceipt) != "written" || got.State != "sent" || got.WriteReceiptExpiredAt != nil {
-		t.Fatalf("stale expiry overwrote native evidence: %+v", got)
+	if got := world.read(t); deref(got.WriteReceipt) != "written" || got.State != "sent" || got.WriteReceiptExpiredAt != nil ||
+		got.HeldReason != nil || got.HeldAt != nil {
+		t.Fatalf("stale expiry overwrote native evidence or restored a hold: %+v", got)
 	}
+	assertSessionHeld()
 }
 
 func TestWriteReceiptLegacyAcceptNeverBecomesNewlyMissing(t *testing.T) {

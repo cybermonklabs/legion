@@ -3601,3 +3601,38 @@ test("held writes preserve attempt reasons and session counts without changing a
     { actor, count: 0 },
   ]);
 });
+
+test("session output holds decode through drain and clear without widening attempt answers", async () => {
+  const { fetchImpl, requests } = fakeFetch([
+    jsonResponse({ session_id: "session-1", held_count: 2, held_reason: "output_unsaved" }),
+    jsonResponse({ session_id: "session-1", held_count: 1, held_reason: "behind_undecided" }),
+    jsonResponse({ session_id: "session-1", held_count: 0, held_reason: null }),
+    jsonResponse({
+      message_id: "message",
+      body: "stored",
+      delivery: "steer",
+      held_reason: "output_unsaved",
+      held_at: "2026-12-14T00:00:00Z",
+    }),
+  ]);
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+  const output = await client.setSessionHeld("session-1", {
+    actor,
+    count: 2,
+    reason: "output_unsaved",
+  });
+  expect(output.held_reason).toBe("output_unsaved");
+  expect(output.held_count).toBe(2);
+  const drained = await client.setSessionHeld("session-1", {
+    actor,
+    count: 1,
+    reason: "behind_undecided",
+  });
+  expect(drained.held_reason).toBe("behind_undecided");
+  expect(drained.held_count).toBe(1);
+  expect((await client.setSessionHeld("session-1", { actor, count: 0 })).held_reason).toBeNull();
+  await expect(
+    client.setMessageDeliveryHeld("message", 1, { actor, held: true, reason: "record_unsaved" })
+  ).rejects.toMatchObject({ code: "ANSWER_LOST" });
+  expect(requests).toHaveLength(4);
+});

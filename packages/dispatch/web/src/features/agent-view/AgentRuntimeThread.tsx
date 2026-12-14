@@ -263,7 +263,7 @@ function storedDeliveryNotice(
   if (latest === undefined) return undefined;
   const outcome = attemptOutcome({ ...deliveryOutcome(latest), sessionGone });
   if (outcome === "refused") return `Failed: ${latest.error ?? "delivery failed"}`;
-  if (latest.held_reason != null && outcome === "pending") {
+  if (latest.held_reason != null && (outcome === "pending" || outcome === "unconfirmed")) {
     return [nativeWriteNotice(outcome), heldNotice(latest.held_reason)].filter(Boolean).join("\n");
   }
   return nativeWriteNotice(outcome);

@@ -21,17 +21,21 @@ type deliveryHeldInput struct {
 type sessionHeldInput struct {
 	Actor  *model.Actor `json:"actor"`
 	Count  *int         `json:"count"`
-	Reason *string      `json:"reason,omitempty" enum:"record_unsaved,behind_undecided"`
+	Reason *string      `json:"reason,omitempty" enum:"record_unsaved,behind_undecided,output_unsaved"`
 }
 
 type sessionHeldResponse struct {
 	SessionID  string  `json:"session_id"`
 	HeldCount  int     `json:"held_count"`
-	HeldReason *string `json:"held_reason" enum:"record_unsaved,behind_undecided"`
+	HeldReason *string `json:"held_reason" enum:"record_unsaved,behind_undecided,output_unsaved"`
 }
 
 func validHeldReason(reason *string) bool {
 	return reason != nil && (*reason == "record_unsaved" || *reason == "behind_undecided")
+}
+
+func validSessionHeldReason(reason *string) bool {
+	return validHeldReason(reason) || (reason != nil && *reason == "output_unsaved")
 }
 
 func refuseUnprovenHeldReport(ctx context.Context, q queryer, actor model.Actor, issue *string) error {
@@ -71,7 +75,8 @@ func (s *server) recordDeliveryHeld(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if input.Held == nil || (*input.Held && !validHeldReason(input.Reason)) {
+	if input.Held == nil || (*input.Held && !validHeldReason(input.Reason)) ||
+		(input.Reason != nil && *input.Reason != "" && !validHeldReason(input.Reason)) {
 		writeError(w, r, apicode.HeldInput, "held is required; a held attempt needs record_unsaved or behind_undecided as its reason")
 		return
 	}
@@ -163,8 +168,8 @@ func (s *server) recordSessionHeld(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.HeldForbidden, "only a session may report its own held count")
 		return
 	}
-	if input.Count == nil || *input.Count < 0 || !fitsIntegerColumn(*input.Count) || (*input.Count > 0 && !validHeldReason(input.Reason)) {
-		writeError(w, r, apicode.HeldInput, "count must be a nonnegative integer; a positive count needs record_unsaved or behind_undecided as its reason")
+	if input.Count == nil || *input.Count < 0 || !fitsIntegerColumn(*input.Count) || (*input.Count > 0 && !validSessionHeldReason(input.Reason)) {
+		writeError(w, r, apicode.HeldInput, "count must be a nonnegative integer; a positive count needs record_unsaved, behind_undecided or output_unsaved as its reason")
 		return
 	}
 	if err := refuseUnprovenHeldReport(r.Context(), s.deps.Store.Pool, actor, nil); err != nil {

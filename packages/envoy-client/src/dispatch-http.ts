@@ -106,6 +106,7 @@ import type {
   SearchResponse,
   SearchResultKind,
   SessionAnswersResponse,
+  SessionHeldReason,
   SpecCheckResult,
   SpecCheckResultInput,
   SpecCheckResults,
@@ -3404,11 +3405,11 @@ export class DispatchClient {
 
   async setSessionHeld(
     sessionId: string,
-    input: { readonly actor: Actor; readonly count: number; readonly reason?: DeliveryHeldReason }
+    input: { readonly actor: Actor; readonly count: number; readonly reason?: SessionHeldReason }
   ): Promise<{
     readonly session_id: string;
     readonly held_count: number;
-    readonly held_reason: DeliveryHeldReason | null;
+    readonly held_reason: SessionHeldReason | null;
   }> {
     return this.#write(
       "POST",

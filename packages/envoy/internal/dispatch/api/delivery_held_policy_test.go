@@ -60,8 +60,9 @@ func TestHeldReportsRequireProofWhereTheProjectRecordsProvenSessions(t *testing.
 			}{
 				{"attempt", fmt.Sprintf("/api/v1/messages/%s/deliveries/1/held-reports", id), map[string]any{"held": true, "reason": "record_unsaved"}, map[string]any{"held": false}},
 				{"session", "/api/v1/agents/" + brokerTestSession + "/held-reports", map[string]any{"count": 4, "reason": "behind_undecided"}, map[string]any{"count": 0}},
+				{"session output", "/api/v1/agents/" + brokerTestSession + "/held-reports", map[string]any{"count": 4, "reason": "output_unsaved"}, map[string]any{"count": 0}},
 			} {
-				if source == "message issue" && report.name == "session" {
+				if source == "message issue" && report.name != "attempt" {
 					continue
 				}
 				t.Run(report.name, func(t *testing.T) {
@@ -104,8 +105,24 @@ func TestHeldReportsRequireProofWhereTheProjectRecordsProvenSessions(t *testing.
 
 func TestSettlingAnAttemptClearsItsHoldWithoutDerivingTheSessionCount(t *testing.T) {
 	t.Parallel()
-	for _, outcome := range []string{"written", "stored reply", "host error", "receipt expiry", "Stop", "sender failure", "accepted sender failure", "sender sent", "sender queued", "mode superseded", "deleted message"} {
-		t.Run(outcome, func(t *testing.T) {
+	for _, trial := range []struct {
+		outcome string
+		clears  bool
+	}{
+		{"written", true},
+		{"stored reply", true},
+		{"host error", true},
+		{"receipt expiry", false},
+		{"Stop", true},
+		{"sender failure", true},
+		{"accepted sender failure", false},
+		{"sender sent", false},
+		{"sender queued", false},
+		{"mode superseded", true},
+		{"deleted message", true},
+	} {
+		t.Run(trial.outcome, func(t *testing.T) {
+			outcome := trial.outcome
 			world := newWriteReceiptWorld(t)
 			if outcome == "Stop" {
 				stream := agentstream.NewMemory()
@@ -118,8 +135,8 @@ func TestSettlingAnAttemptClearsItsHoldWithoutDerivingTheSessionCount(t *testing
 				world.accept(t, "required")
 			}
 			reportAttemptHeld(t, world, 1, "record_unsaved")
+			held := world.read(t)
 			seedExec(t, world.database, "the bridge's independent backlog count", `insert into session_holds (session_id, held_count, held_reason) values ($1, 7, 'behind_undecided')`, world.message.Deliveries[0].SessionID)
-			wantCleared := true
 			switch outcome {
 			case "written":
 				world.accept(t, "written")
@@ -153,7 +170,6 @@ func TestSettlingAnAttemptClearsItsHoldWithoutDerivingTheSessionCount(t *testing
 				if _, err := world.server.completeMessageDelivery(t.Context(), world.message, model.Actor{Kind: "user", ID: "alice"}, pending, sent); err != nil {
 					t.Fatal(err)
 				}
-				wantCleared = outcome == "sender failure"
 			case "mode superseded":
 				strandStoredAttempt(t, world.database, "message_deliveries", "message_id", world.message.ID, "'10 minutes'", "'10 minutes'")
 				response := dispatchRequest(t, world.handler, http.MethodPost, "/api/v1/messages/"+world.message.ID+"/deliveries", map[string]any{"delivery": "aside"}, "alice")
@@ -206,16 +222,17 @@ func TestSettlingAnAttemptClearsItsHoldWithoutDerivingTheSessionCount(t *testing
 			if deref(shown.HeldReason) != deref(got.HeldReason) || (shown.HeldAt == nil) != (got.HeldAt == nil) {
 				t.Errorf("the conversation read differs from the stored hold: shown=%+v stored=%+v", shown, got)
 			}
-			if wantCleared {
+			if trial.clears {
 				if got.HeldReason != nil || got.HeldAt != nil {
 					t.Errorf("%s left the hold on the settled attempt: %+v", outcome, got)
 				}
-			} else if deref(got.HeldReason) != "record_unsaved" || got.HeldAt == nil {
-				t.Errorf("%s is not a take or failure and must preserve the hold: %+v", outcome, got)
+			} else if deref(got.HeldReason) != "record_unsaved" || got.HeldAt == nil || held.HeldAt == nil || !got.HeldAt.Equal(*held.HeldAt) {
+				t.Errorf("%s records neither a take nor a terminal refusal and must preserve the hold: before=%+v after=%+v", outcome, held, got)
 			}
 			var count int
-			if err := world.database.Pool.QueryRow(t.Context(), `select held_count from session_holds where session_id = $1`, world.message.Deliveries[0].SessionID).Scan(&count); err != nil || count != 7 {
-				t.Errorf("%s derived the bridge's session count: %d, %v", outcome, count, err)
+			var reason string
+			if err := world.database.Pool.QueryRow(t.Context(), `select held_count, held_reason from session_holds where session_id = $1`, world.message.Deliveries[0].SessionID).Scan(&count, &reason); err != nil || count != 7 || reason != "behind_undecided" {
+				t.Errorf("%s changed the bridge's session hold: count=%d reason=%q, %v", outcome, count, reason, err)
 			}
 		})
 	}

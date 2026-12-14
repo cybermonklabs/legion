@@ -164,9 +164,9 @@ func TestAnUnprovenHeldReportChangesNoDeliveryOrResume(t *testing.T) {
 				reason  string
 				attempt int
 			}
-			trials := []heldTrial{{"absent", 1}, {"record_unsaved", 1}, {"behind_undecided", 1}, {"cleared", 1}}
+			trials := []heldTrial{{"absent", 1}, {"record_unsaved", 1}, {"behind_undecided", 1}, {"cleared", 1}, {"output_unsaved", 1}, {"output cleared", 1}, {"foreign output", 1}}
 			if decision == "follow_up chooses retry" || decision == "Stop names attempt" {
-				trials = append(trials, heldTrial{"record_unsaved", 2}, heldTrial{"behind_undecided", 2}, heldTrial{"cleared", 2})
+				trials = append(trials, heldTrial{"record_unsaved", 2}, heldTrial{"behind_undecided", 2}, heldTrial{"cleared", 2}, heldTrial{"output_unsaved", 2}, heldTrial{"output cleared", 2})
 			}
 			for trial, variant := range trials {
 				reason := variant.reason
@@ -181,16 +181,29 @@ func TestAnUnprovenHeldReportChangesNoDeliveryOrResume(t *testing.T) {
 					seedExec(t, world.database, "reset the bridge's count", `delete from session_holds where session_id = $1`, session)
 					if reason != "absent" {
 						heldReason := reason
-						if reason == "cleared" {
+						if reason == "cleared" || reason == "output_unsaved" || reason == "output cleared" || reason == "foreign output" {
 							heldReason = "record_unsaved"
 						}
 						reportAttemptHeld(t, world, variant.attempt, heldReason)
-						count := bearerRequest(t, world.handler, http.MethodPost, "/api/v1/agents/"+session+"/held-reports", map[string]any{"actor": actor, "count": 9, "reason": heldReason})
-						if count.Code != http.StatusOK {
+						reportActor := actor
+						if reason == "output_unsaved" || reason == "output cleared" || reason == "foreign output" {
+							heldReason = "output_unsaved"
+						}
+						if reason == "foreign output" {
+							reportActor = map[string]any{"kind": "session", "id": "another-session"}
+						}
+						count := bearerRequest(t, world.handler, http.MethodPost, "/api/v1/agents/"+session+"/held-reports", map[string]any{"actor": reportActor, "count": 9, "reason": heldReason})
+						if reason == "foreign output" {
+							if count.Code != http.StatusForbidden || decodeBody[map[string]any](t, count)["code"] != "HELD_FORBIDDEN" {
+								t.Fatalf("foreign output report: %d %s", count.Code, count.Body.String())
+							}
+						} else if count.Code != http.StatusOK {
 							t.Fatalf("unproven session count: %d %s", count.Code, count.Body.String())
 						}
-						if reason == "cleared" {
-							reportAttemptHeld(t, world, variant.attempt, "")
+						if reason == "cleared" || reason == "output cleared" {
+							if reason == "cleared" {
+								reportAttemptHeld(t, world, variant.attempt, "")
+							}
 							clear := bearerRequest(t, world.handler, http.MethodPost, "/api/v1/agents/"+session+"/held-reports", map[string]any{"actor": actor, "count": 0})
 							if clear.Code != http.StatusOK {
 								t.Fatalf("clear session count: %d %s", clear.Code, clear.Body.String())

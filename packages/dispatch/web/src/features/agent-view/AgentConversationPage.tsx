@@ -603,10 +603,16 @@ export function AgentConversationPage({
       </header>
       {agent !== undefined && (agent.held_count ?? 0) > 0 && agent.held_reason != null ? (
         <p className={`mt-2 text-sm ${textMutedOnCanvas}`} data-testid="session-held">
-          {agent.held_count} {agent.held_count === 1 ? "message" : "messages"} held:{" "}
-          {agent.held_reason === "record_unsaved"
-            ? "the session's record cannot be saved"
-            : "waiting behind an earlier message the session has not confirmed"}
+          {agent.held_reason === "output_unsaved" ? (
+            "Output held: the session record cannot be saved yet"
+          ) : (
+            <>
+              {agent.held_count} {agent.held_count === 1 ? "message" : "messages"} held:{" "}
+              {agent.held_reason === "record_unsaved"
+                ? "the session's record cannot be saved"
+                : "waiting behind an earlier message the session has not confirmed"}
+            </>
+          )}
         </p>
       ) : null}
       {stored.isError ? (

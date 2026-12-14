@@ -137,6 +137,11 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261211035406_agent_token_scopes_issue_create": {
 			"agent_tokens": {"AccessExclusiveLock"},
 		},
+		"20261213220536_delivery_holds": {
+			"message_deliveries": {"AccessExclusiveLock"},
+		},
+		// session_holds is created earlier in this pending set, not an existing relation here.
+		"20261214042049_session_output_holds": {},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))
