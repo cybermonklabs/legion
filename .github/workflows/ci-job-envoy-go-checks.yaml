@@ -6,8 +6,7 @@ name: CI job envoy-go-checks
 # in a file of their own.
 # ci.yaml's job of each id calls this file and passes its own id as `job`.
 # The matching job and its helper jobs run while the other caller's jobs are skipped.
-# Each caller keeps `needs: changes` and the `if:` that decides whether its call runs; the
-# envoy-go-build job's own `if:` also skips that job on a pull request, and unit-openapi with it.
+# Each caller keeps `needs: changes` and the `if:` that decides whether its call runs.
 # The two callers share a file because ci.yaml already calls as many reusable workflows as
 # .github/scripts/check-workflow-files.sh allows it.
 #
@@ -21,8 +20,8 @@ name: CI job envoy-go-checks
 # graph reach. .github/ci/pull-request-held-back.json does not hold this caller; merge groups
 # request its full eligible population. Labels do not change that placement.
 # The build, vet, format, generated-code and migration producers belong to envoy-go-build: with
-# the package tests that need no database, they are held on pull requests and run in the merge
-# group and on the daily run.
+# the package tests that need no database, they run on a pull request when Bazel reaches them,
+# in the merge group and on the daily run.
 #
 # Each script harness is a Bazel target in this job's `envoy-go-checks/envoy-go-checks` unit
 # (`.github/actions/bazel-test`), so Bazel runs only the reached targets in parallel and uploads
@@ -182,9 +181,7 @@ jobs:
           job-status: ${{ job.status }}
 
   envoy-go-build:
-    # The second term skips a pull request in the caller-qualified form .github/scripts/ci_ok_classes.py
-    # reads for .github/ci/pull-request-held-back.json's hold, since two callers share this file.
-    if: inputs.job == 'envoy-go-build' && (inputs.job != 'envoy-go-build' || github.event_name != 'pull_request')
+    if: inputs.job == 'envoy-go-build'
     name: envoy-go-build-share
     # ubuntu-24.04, the runner release-envoy-listener.yaml builds the release's listener archives on.
     # why: .github/ci-notes/ci-job-envoy-go-checks.md#envoy-go-builds-runner-and-its-limit
@@ -606,7 +603,7 @@ jobs:
   # exited 0. It reads the receipt above and no Bazel result, so a neighbouring unit's pass cannot
   # stand for it. This job evaluates receipts even if an unrelated producer step failed, and runs
   # only for the envoy-go-build caller, whose job uploads the receipt, and only when that job was
-  # not skipped (it skips a pull request).
+  # not skipped.
   # It posts no check, and its checkout and its download of this run's artifact need only the
   # read of the repository.
   unit-openapi:
