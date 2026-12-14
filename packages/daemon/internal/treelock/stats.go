@@ -11,7 +11,9 @@ import (
 var serial atomic.Bool
 
 // UseSerial sets the operator switch fact_scope: serial, read once at boot, under which Take turns
-// every scope into Exclusive and the fact gate admits every caller exclusive: today's one turn.
+// every scope into Exclusive of the projects it names, the runner (store.TransactScoped) sends every
+// write exclusive from its first attempt, and the fact gate admits every caller exclusive: today's
+// one turn.
 func UseSerial(enabled bool) { serial.Store(enabled) }
 
 // Serial is whether UseSerial set serial.
