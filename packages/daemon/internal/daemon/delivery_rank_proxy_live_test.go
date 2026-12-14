@@ -636,17 +636,34 @@ func (p *deliveryRankProof) returnDuringRead() {
 }
 
 // holdForNewLine frees the holder's slot while the line is empty, then holds the answer to the
-// read that the issues joining the line ask for. The stored decision ranks none of them
-// (record.LineFacts.RankRanked), so none starts while that answer is held and the slot stands
-// free. The held answer lists no holder, so the freeing is no part of what makes it stale.
+// read that the issues joining the line ask for. Each issue joins with a Dispatch write of its
+// own, and a read that answered for the first alone would start it, so the proxy refuses every
+// read until all of them wait; the stored decision ranks none of them
+// (record.LineFacts.RankRanked), so none starts while the reads are refused or the answer is held,
+// and the slot stands free. The held answer lists no holder, so the freeing is no part of what
+// makes it stale.
 func (p *deliveryRankProof) holdForNewLine(a *rankProject, proxy *rankProxy, holder scratchIssue, join func(), order ...string) *rankGate {
 	p.t.Helper()
 	a.free(holder, "backlog")
 	a.wait("the freed slot with an empty line", func(s api.State) bool {
 		return len(holders(s)) == 0 && len(s.Admission.Waiting) == 0 && s.Admission.Rank != nil && s.Admission.Rank.Unread == nil
 	})
-	held := proxy.hold(p.t)
+	proxy.refusing(true)
 	join()
+	a.wait("the issues new to the line waiting, their reads refused, with the slot free", func(s api.State) bool {
+		if len(holders(s)) != 0 || s.Admission.Rank == nil || s.Admission.Rank.Unread == nil ||
+			!strings.Contains(s.Admission.Rank.Unread.Reason, "RANK_FIXTURE") {
+			return false
+		}
+		for _, key := range order {
+			if !slices.Contains(s.Admission.Waiting, key) {
+				return false
+			}
+		}
+		return true
+	})
+	held := proxy.hold(p.t)
+	proxy.refusing(false)
 	answer := p.rankDecision(p.snapshot(held, order...))
 	if len(answer.Holders) != 0 {
 		p.t.Fatalf("held answer lists holders %+v, want none after freeing %s", answer.Holders, holder.Key)
