@@ -146,7 +146,8 @@ declare
 begin
 	for plan in select * from public.dispatch_rule_project_cascade_plan(source_table) order by depth, table_name, copies, predicate loop
 		select p.keys,p.copy_source into keys,copy_source from public.dispatch_rule_project_keys(plan.table_name) p;
-		select string_agg(format('l.%I', k), ', ') into ordering from unnest(keys) k;
+		select string_agg(case when plan.table_name='graph_nodes' then format('l.%I collate "C"', k)
+			else format('l.%I', k) end, ', ') into ordering from unnest(keys) k;
 		if plan.table_name='doc_ask_block_authors' then
 			ordering := 'l.artifact_id,public.block_id_key(l.block_id)';
 		end if;

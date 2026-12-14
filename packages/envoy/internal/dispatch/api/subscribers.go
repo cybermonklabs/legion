@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -55,7 +56,15 @@ type subscriber struct {
 // issueSubscriberBase is the bare NATS subject family root a session must be
 // interested in (with or without a trailing ".>") to receive an issue's events.
 func issueSubscriberBase(key string) string {
-	return "notifications.dispatch.issue." + key
+	return strings.TrimSuffix(contracts.LegacyDispatchIssueSubject(key, ""), ".")
+}
+
+func issueSubscriberBases(project, key string) []string {
+	bases := []string{issueSubscriberBase(key)}
+	if project != "" {
+		bases = append(bases, strings.TrimSuffix(contracts.DispatchIssueSubject(project, key, ""), "."))
+	}
+	return bases
 }
 
 // documentSubscriberBase is the bare NATS subject family root for an unlinked
@@ -73,7 +82,7 @@ func topicMatchesSubject(topic, subject string) bool {
 }
 
 // matchingTopics returns the subset of topics that would actually deliver an
-// event published under base, using the listener's own wildcard semantics
+// event published under any base, using the listener's own wildcard semantics
 // (routing.Match): a bare subject alone (no ".>") never matches, since NATS
 // only delivers a typed event like "<base>.issue.created" to a subscriber of
 // "<base>.>" or a broader wildcard, never to a subscriber of "<base>" alone.
@@ -81,28 +90,30 @@ func topicMatchesSubject(topic, subject string) bool {
 // the listener filters a session's consumer on both forms of each topic, so a
 // session following an issue in the form naming its project receives that
 // issue's events and is its subscriber, as one following the old form is.
-func matchingTopics(topics []string, base string) []string {
-	candidate := base + subscriberSubjectSuffix
+func matchingTopics(topics []string, bases ...string) []string {
+	candidates := make([]string, len(bases))
+	for index, base := range bases {
+		candidates[index] = base + subscriberSubjectSuffix
+	}
 	matched := make([]string, 0, len(topics))
 	for _, topic := range topics {
-		if topicMatchesSubject(topic, candidate) {
+		if slices.ContainsFunc(candidates, func(candidate string) bool { return topicMatchesSubject(topic, candidate) }) {
 			matched = append(matched, topic)
 		}
 	}
 	return matched
 }
 
-// exactTopics returns the subset of topics scoped exactly to base (base
+// exactTopics returns the subset of topics scoped exactly to any base (base
 // itself, or base+".>"), in either form of the name (contracts.TopicForms) —
 // the only forms safe to remove without silently unsubscribing the session
 // from every other issue or document a broader wildcard among its topics also
 // happens to cover. Each is returned as the session wrote it, which is how the
 // listener's unsubscribe finds it.
-func exactTopics(topics []string, base string) []string {
-	wildcard := base + ".>"
+func exactTopics(topics []string, bases ...string) []string {
 	exact := make([]string, 0, len(topics))
 	for _, topic := range topics {
-		if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return form == base || form == wildcard }) {
+		if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return slices.Contains(bases, strings.TrimSuffix(form, ".>")) }) {
 			exact = append(exact, topic)
 		}
 	}
@@ -114,10 +125,11 @@ func exactTopics(topics []string, base string) []string {
 // caller does not read answers 404 ISSUE_NOT_FOUND, as one that does not exist (requireSeenIssue).
 func (s *server) listIssueSubscribers(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	if !s.requireSeenIssue(w, r, key) {
+	project, ok := s.requireSeenIssue(w, r, key)
+	if !ok {
 		return
 	}
-	s.writeSubscribers(w, r, issueSubscriberBase(key))
+	s.writeSubscribers(w, r, issueSubscriberBases(project, key)...)
 }
 
 func (s *server) listArtifactSubscribers(w http.ResponseWriter, r *http.Request) {
@@ -129,22 +141,30 @@ func (s *server) listArtifactSubscribers(w http.ResponseWriter, r *http.Request)
 }
 
 // requireSeenIssue holds a subscriber route of the issue key to the projects its caller may read
-// (requireSeenProject), the issue's project read first, and answers whether the route may go on.
+// (requireSeenProject), and returns its stored project and whether the route may go on.
 // An issue no row holds and an issue of a project the caller does not see are one answer, 404
 // ISSUE_NOT_FOUND, written here. Both versions of the issue's list and of its removal call it
 // first for every caller, a person among them, before any other refusal and before the listener
 // is asked.
-func (s *server) requireSeenIssue(w http.ResponseWriter, r *http.Request, key string) bool {
+func (s *server) requireSeenIssue(w http.ResponseWriter, r *http.Request, key string) (string, bool) {
 	if _, _, err := s.optionalActor(r); err != nil {
 		s.writeAuthenticationError(w, r, err)
-		return false
+		return "", false
 	}
+	project, ok := s.subscriberIssueProject(w, r, key)
+	if !ok {
+		return "", false
+	}
+	return project, s.requireSeenProject(w, r, project, errorf(apicode.IssueNotFound, "no issue %s", key))
+}
+
+func (s *server) subscriberIssueProject(w http.ResponseWriter, r *http.Request, key string) (string, bool) {
 	project, _, err := issueProject(r.Context(), s.deps.Store.Pool, key)
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read the issue's project: %w", err))
-		return false
+		return "", false
 	}
-	return s.requireSeenProject(w, r, project, errorf(apicode.IssueNotFound, "no issue %s", key))
+	return project, true
 }
 
 // seenDocument is the artifact the path's {id} names, held to the projects its caller may read
@@ -203,15 +223,15 @@ func (s *server) requireSeenProject(w http.ResponseWriter, r *http.Request, proj
 	return false
 }
 
-func (s *server) writeSubscribers(w http.ResponseWriter, r *http.Request, base string) {
-	subscribers, ok := s.subscribersOf(w, r, base)
+func (s *server) writeSubscribers(w http.ResponseWriter, r *http.Request, bases ...string) {
+	subscribers, ok := s.subscribersOf(w, r, bases...)
 	if !ok {
 		return
 	}
 	WriteJSON(w, http.StatusOK, subscribers)
 }
 
-// subscribersOf is every session whose Envoy interests deliver the events published under base,
+// subscribersOf is every session whose Envoy interests deliver events published under any base,
 // newest heartbeat first: what the /api/v1 subscriber lists answer (writeSubscribers), and what
 // GET /api/v2/issues/{key}/subscribers and GET /api/v2/artifacts/{id}/subscribers page. Each
 // matching interest row is listed, and a session the request's viewer does not see
@@ -219,15 +239,32 @@ func (s *server) writeSubscribers(w http.ResponseWriter, r *http.Request, base s
 // listener's session cache knows is: it takes nothing from either, so its row's updated_at is its
 // last_seen, which the list is sorted by. It writes the listener's refusal, and a failed read of
 // that sight, itself and answers false.
-func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, base string) ([]subscriber, bool) {
+func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...string) ([]subscriber, bool) {
 	if s.deps.Envoy == nil {
 		writeError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
 		return nil, false
 	}
-	interests, err := s.deps.Envoy.ListInterests(r.Context(), base+subscriberSubjectSuffix)
-	if err != nil {
-		s.writeEnvoyError(w, r, err)
-		return nil, false
+	interests := make(map[string]listenerwire.InterestRow)
+	for _, base := range bases {
+		rows, err := s.deps.Envoy.ListInterests(r.Context(), base+subscriberSubjectSuffix)
+		if err != nil {
+			s.writeEnvoyError(w, r, err)
+			return nil, false
+		}
+		for _, interest := range rows {
+			if previous, found := interests[interest.SessionID]; found {
+				for _, topic := range interest.Topics {
+					if !slices.Contains(previous.Topics, topic) {
+						previous.Topics = append(previous.Topics, topic)
+					}
+				}
+				previous.LastSeen = max(previous.LastSeen, interest.LastSeen)
+				previous.UpdatedAt = max(previous.UpdatedAt, interest.UpdatedAt)
+				interests[interest.SessionID] = previous
+			} else {
+				interests[interest.SessionID] = interest
+			}
+		}
 	}
 	sessions, err := s.deps.Envoy.Sessions(r.Context())
 	if err != nil {
@@ -241,10 +278,9 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, base stri
 		registered[session.SessionID] = session
 	}
 
-	// The interest rows whose topics deliver base's events, each holding only those topics.
-	matching := interests[:0]
+	matching := make([]listenerwire.InterestRow, 0, len(interests))
 	for _, interest := range interests {
-		if interest.Topics = matchingTopics(interest.Topics, base); len(interest.Topics) > 0 {
+		if interest.Topics = matchingTopics(interest.Topics, bases...); len(interest.Topics) > 0 {
 			matching = append(matching, interest)
 		}
 	}
@@ -257,7 +293,7 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, base stri
 	result := make([]subscriber, 0, len(matching))
 	for _, interest := range matching {
 		entry := subscriber{SessionID: interest.SessionID, Topics: interest.Topics, LastSeen: interest.UpdatedAt}
-		if exact := exactTopics(interest.Topics, base); len(exact) > 0 {
+		if exact := exactTopics(interest.Topics, bases...); len(exact) > 0 {
 			entry.Removable = true
 		} else {
 			entry.Via = interest.Topics[0]
@@ -309,14 +345,15 @@ func hiddenSubscriberSessions(ctx context.Context, q queryer, interests []listen
 func (s *server) unsubscribeIssueSession(w http.ResponseWriter, r *http.Request) {
 	r = s.withResolvedCaller(r)
 	key := r.PathValue("key")
-	if !s.requireSeenIssue(w, r, key) {
+	project, ok := s.requireSeenIssue(w, r, key)
+	if !ok {
 		return
 	}
 	actor, ok := s.subscriptionRemoverV1(w, r)
 	if !ok {
 		return
 	}
-	s.unsubscribeSession(w, r, actor, issueOwner(key), issueSubscriberBase(key))
+	s.unsubscribeSession(w, r, actor, issueOwner(key), issueSubscriberBases(project, key)...)
 }
 
 // unsubscribeArtifactSession answers DELETE /api/v1/artifacts/{id}/subscribers/{session_id}: the
@@ -570,7 +607,7 @@ func (s *server) unsubscribeSession(
 	r *http.Request,
 	actor model.Actor,
 	own owner,
-	base string,
+	bases ...string,
 ) {
 	if s.deps.Envoy == nil {
 		writeError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
@@ -586,7 +623,7 @@ func (s *server) unsubscribeSession(
 		s.writeEnvoyError(w, r, err)
 		return
 	}
-	matched := matchingTopics(interest.Topics, base)
+	matched := matchingTopics(interest.Topics, bases...)
 	if len(matched) == 0 {
 		s.finishPendingRemoval(w, r, own, sessionID, actor)
 		return
@@ -595,7 +632,7 @@ func (s *server) unsubscribeSession(
 	// wildcard among the session's topics (e.g. "notifications.dispatch.>")
 	// also covers every other issue and document, so removing it here would
 	// silently unsubscribe the session everywhere else too.
-	exact := exactTopics(matched, base)
+	exact := exactTopics(matched, bases...)
 	if len(exact) == 0 {
 		writeError(
 			w, r, apicode.NotRemovable,

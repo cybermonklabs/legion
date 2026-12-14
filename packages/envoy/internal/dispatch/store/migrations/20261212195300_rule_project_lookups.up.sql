@@ -162,14 +162,14 @@ begin
 			 and split_part(split_part(child.id, '#', 1), '/', 1) = owner.kind
 			 and split_part(split_part(child.id, '#', 1), '/', 2) = owner.id
 			where (owner.project_key is not null or owner.parties is not null)
-			  and (lower_kind is null or (child.kind, child.id) > (lower_kind, lower_id))
-			  and (upper_kind is null or (child.kind, child.id) <= (upper_kind, upper_id))
+			  and (lower_kind is null or (child.kind collate "C", child.id collate "C") > (lower_kind collate "C", lower_id collate "C"))
+			  and (upper_kind is null or (child.kind collate "C", child.id collate "C") <= (upper_kind collate "C", upper_id collate "C"))
 		)
 		select 1 from public.graph_nodes held
 		join locked_keys k on k.kind = held.kind and k.id = held.id
-		where (lower_kind is null or (held.kind, held.id) > (lower_kind, lower_id))
-		  and (upper_kind is null or (held.kind, held.id) <= (upper_kind, upper_id))
-		order by held.kind, held.id
+		where (lower_kind is null or (held.kind collate "C", held.id collate "C") > (lower_kind collate "C", lower_id collate "C"))
+		  and (upper_kind is null or (held.kind collate "C", held.id collate "C") <= (upper_kind collate "C", upper_id collate "C"))
+		order by held.kind collate "C", held.id collate "C"
 		for update of held
 	) locked;
 	return true;

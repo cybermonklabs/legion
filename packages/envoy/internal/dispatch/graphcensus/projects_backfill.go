@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -528,7 +529,7 @@ func derefText(value *string) string {
 // (graphstore.ErrProjectMoved), which is a difference for the census to report rather than for
 // this run to paper over. Each node and what it states carry its row's own create event where the
 // read found one (readObjectNodes), and the sentinel otherwise: the batch writes its nodes in
-// ascending id, in runs of consecutive nodes of one cause, each run's nodes queued as one write
+// byte order by id, in runs of consecutive nodes of one cause, each run's nodes queued as one write
 // (graphstore.PlanUncaused and graphstore.QueueNodes) and then stated through graphstore.Caused
 // under that cause, and the report counts the tuples the store appended for those runs
 // (graphstore.Counting).
@@ -609,6 +610,17 @@ func writeObjectBatch(ctx context.Context, database *store.Store, kind objectKin
 				taken[node.ID] = gone
 			}
 			write = append(write, node)
+		}
+		// QueueNodes orders one cause's nodes in SQL, but separate causes keep their locks
+		// until commit. Only this owned buffer may change order: the read cursor follows
+		// its index's collation, which need not be byte order.
+		for index := 1; index < len(write); index++ {
+			if write[index].SourceEvent != write[0].SourceEvent {
+				slices.SortFunc(write, func(left, right graphstore.Node) int {
+					return strings.Compare(left.ID, right.ID)
+				})
+				break
+			}
 		}
 		written.Rows, written.Nodes = int64(len(write)), int64(len(write))
 		for start := 0; start < len(write); {

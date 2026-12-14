@@ -1120,15 +1120,10 @@ func TestDocumentDeleteRestoreAndDeletedReadsKeepTheReadersSight(t *testing.T) {
 	caller := newBrokerCaller(t)
 	rig.broker.Says("document-writer", liveNamedToken(caller.jkt))
 	const missingID = "00000000-0000-4000-8000-000000000099"
-	service := rig.served.deps.Docs.(*docs.Service)
-	socketServer := httptest.NewServer(service)
+	socketServer := httptest.NewServer(rig.handler)
 	testcleanup.Add(t, socketServer.Close)
 	socket := func(login, id string) *httptest.ResponseRecorder {
-		request := httptest.NewRequest(http.MethodGet, "/ws/doc/"+id, nil)
-		request.Header.Set("X-Dispatch-User", login)
-		response := httptest.NewRecorder()
-		service.ServeHTTP(response, request)
-		return response
+		return dispatchRequest(t, rig.handler, http.MethodGet, "/ws/doc/"+id, nil, login)
 	}
 	for _, version := range []string{"v1", "v2"} {
 		for _, owner := range []string{"issue", "project"} {

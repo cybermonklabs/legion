@@ -3870,6 +3870,13 @@ func everyGraphNodesWriteKeepsItsTuplesCopies(t *testing.T, inventory *ruleProje
 			if graphNodeIntervalLocks(weakened) {
 				t.Error("the interval-lock review accepts a hook without the incoming FOR UPDATE upgrade")
 			}
+			for _, operand := range []string{"child.kind", "child.id", "held.kind", "held.id", "lower_kind", "lower_id", "upper_kind", "upper_id"} {
+				control := function
+				control.source = strings.ReplaceAll(function.source, operand+` collate "C"`, operand+` collate "default"`)
+				if control.source == function.source || graphNodeIntervalLocks(control) {
+					t.Errorf("the interval-lock review accepts non-C operand %s", operand)
+				}
+			}
 		}
 	}
 	if !intervalLocks {
@@ -3960,8 +3967,27 @@ func graphNodeIntervalLocks(function catalogFunction) bool {
 	if err != nil {
 		return false
 	}
+	var ranges []*pg.Node
+	for _, alias := range []string{"child", "held"} {
+		for _, bound := range []struct{ name, comparison string }{{"lower", ">"}, {"upper", "<="}} {
+			expected, err := sourcetest.ParseSQL(fmt.Sprintf(`select 1 where
+				%s_kind is null or (%s.kind collate "C", %s.id collate "C") %s
+				(%s_kind collate "C", %s_id collate "C")`,
+				bound.name, alias, alias, bound.comparison, bound.name, bound.name))
+			if err != nil {
+				return false
+			}
+			ranges = append(ranges, expected.GetStmts()[0].GetStmt().GetSelectStmt().GetWhereClause())
+		}
+	}
+	matched := make([]bool, len(ranges))
 	found := false
 	sourcetest.WalkSQL(tree.ProtoReflect(), func(message protoreflect.Message) {
+		if expression, ok := message.Interface().(*pg.Node); ok {
+			for index, expected := range ranges {
+				matched[index] = matched[index] || lookupRepairTreesEqual(expression.ProtoReflect(), expected.ProtoReflect())
+			}
+		}
 		query, ok := message.Interface().(*pg.SelectStmt)
 		if !ok || len(query.GetSortClause()) != 2 {
 			return
@@ -3979,8 +4005,12 @@ func graphNodeIntervalLocks(function catalogFunction) bool {
 		}
 		for index, column := range []string{"kind", "id"} {
 			order := query.GetSortClause()[index].GetSortBy()
-			fields := order.GetNode().GetColumnRef().GetFields()
-			if len(fields) != 2 || fields[0].GetString_().GetSval() != "held" || fields[1].GetString_().GetSval() != column ||
+			collation := order.GetNode().GetCollateClause()
+			names := collation.GetCollname()
+			fields := collation.GetArg().GetColumnRef().GetFields()
+			if len(names) != 1 || names[0].GetString_().GetSval() != "C" ||
+				len(fields) != 2 || fields[0].GetString_().GetSval() != "held" || fields[1].GetString_().GetSval() != column ||
+				order.GetSortbyNulls() != pg.SortByNulls_SORTBY_NULLS_DEFAULT ||
 				(order.GetSortbyDir() != pg.SortByDir_SORTBY_DEFAULT && order.GetSortbyDir() != pg.SortByDir_SORTBY_ASC) {
 				return
 			}
@@ -3995,7 +4025,7 @@ func graphNodeIntervalLocks(function catalogFunction) bool {
 			}
 		}
 	})
-	return found
+	return found && !slices.Contains(matched, false)
 }
 
 func graphNodeInsertCallsInterval(sql string) bool {

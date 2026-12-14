@@ -761,7 +761,16 @@ func (w orderedWrite) lockReasons(lock *pg.SelectStmt, cte string, key []string)
 	ordered := len(sorts) == len(key)
 	for index, item := range sorts {
 		by := item.GetSortBy()
-		if !ordered || (by.GetSortbyDir() != pg.SortByDir_SORTBY_DEFAULT && by.GetSortbyDir() != pg.SortByDir_SORTBY_ASC) || by.GetSortbyNulls() != pg.SortByNulls_SORTBY_NULLS_DEFAULT || columnOf(by.GetNode(), alias) != key[index] {
+		column := by.GetNode()
+		if table == "graph_nodes" {
+			collation := column.GetCollateClause()
+			names := collation.GetCollname()
+			if len(names) != 1 || names[0].GetString_().GetSval() != "C" {
+				ordered = false
+			}
+			column = collation.GetArg()
+		}
+		if !ordered || (by.GetSortbyDir() != pg.SortByDir_SORTBY_DEFAULT && by.GetSortbyDir() != pg.SortByDir_SORTBY_ASC) || by.GetSortbyNulls() != pg.SortByNulls_SORTBY_NULLS_DEFAULT || columnOf(column, alias) != key[index] {
 			ordered = false
 		}
 	}

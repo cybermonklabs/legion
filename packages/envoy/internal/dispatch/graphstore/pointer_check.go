@@ -279,7 +279,7 @@ func (c *pointerCheck) queue(b *store.WriteBatch) {
 			what: "lock the lenses whose kind the write states",
 			sql: `select 1 from graph_nodes held
 				where held.kind = $1 and held.id = any($2::text[])
-				order by held.id
+				order by held.id collate "C"
 				for no key update of held`,
 			args: []any{KindLens, c.locked},
 			fill: func(pgx.Rows) error { return nil },

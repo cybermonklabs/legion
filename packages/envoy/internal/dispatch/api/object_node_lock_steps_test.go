@@ -81,7 +81,7 @@ func objectNodeSteps(object, table, insert string) []storeStep {
 			takes: []tableLock{{table, rowExclusiveMode}},
 		},
 		eventAppendStep(),
-		tupleAppendStep(),
+		firstTupleAppendStep(),
 	}
 }
 

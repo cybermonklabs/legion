@@ -212,7 +212,7 @@ func nodeArm(first int, states, hasScope bool) string {
 	select kind, id, supertag, visibility, state, attributes, made_at, made_by, ` + source + `,
 	       project_key, string_to_array(parties, ' ')
 	from unnest(` + nodeArrays(first) + `) as node(` + nodeColumns + `)
-	order by kind, id`
+	order by kind collate "C", id collate "C"`
 	}
 	written := `graph_nodes_written as (
 	insert into graph_nodes (` + nodeColumns + `)` + insertSource + `

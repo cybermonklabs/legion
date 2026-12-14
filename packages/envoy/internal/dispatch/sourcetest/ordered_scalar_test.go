@@ -1,6 +1,9 @@
 package sourcetest
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
 
 func TestOrderedWritesDistinguishScalarKeysFromPerRowBounds(t *testing.T) {
 	t.Parallel()
@@ -69,6 +72,70 @@ func TestOrderedWritesRequireEveryCompositeKeyScalar(t *testing.T) {
 			}
 			problems := OrderedWriteProblems(Statement{Path: "scalar_control.go", Function: "deleteRef", SQL: sql},
 				map[string]bool{"refs": true}, map[string][]string{"refs": {"from_kind", "from_id", "to_kind", "to_id"}})
+			if got := len(problems) == 0; got != test.ordered {
+				t.Errorf("ordered=%t, want %t: %v", got, test.ordered, problems)
+			}
+		})
+	}
+}
+
+func TestOrderedGraphNodeScansRequireExactCKeys(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, order string
+		ordered     bool
+	}{
+		{"C keys", `n.kind collate "C", n.id collate "C"`, true},
+		{"explicit ascending C keys", `n.kind collate "C" asc, n.id collate "C" asc`, true},
+		{"default keys", `n.kind, n.id`, false},
+		{"one default key", `n.kind collate "C", n.id`, false},
+		{"another collation", `n.kind collate "C", n.id collate "default"`, false},
+		{"expression key", `n.kind collate "C", (n.id || '') collate "C"`, false},
+		{"nested collation", `n.kind collate "C", (n.id collate "default") collate "C"`, false},
+		{"reversed keys", `n.id collate "C", n.kind collate "C"`, false},
+		{"descending key", `n.kind collate "C", n.id collate "C" desc`, false},
+		{"explicit null placement", `n.kind collate "C", n.id collate "C" nulls first`, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			sql := fmt.Sprintf(`with locked as materialized (
+				select n.kind, n.id from graph_nodes n
+				where n.state = 'gone' and dispatch_rule_project_writing()
+				order by %s for no key update of n
+			) update graph_nodes g set visibility = 'hidden'
+			where g.state = 'gone' and (select count(*) from locked) >= 0`, test.order)
+			if _, err := ParseSQL(sql); err != nil {
+				t.Fatal(err)
+			}
+			problems := OrderedWriteProblems(Statement{Path: "ordered_control.go", Function: "hideNodes", SQL: sql},
+				map[string]bool{"graph_nodes": true}, map[string][]string{"graph_nodes": {"kind", "id"}})
+			if got := len(problems) == 0; got != test.ordered {
+				t.Errorf("ordered=%t, want %t: %v", got, test.ordered, problems)
+			}
+		})
+	}
+}
+
+func TestOrderedOtherTablesKeepTheirKeyComparators(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, table, key, order string
+		ordered                 bool
+	}{
+		{"integer tuple sequence", "graph_tuples", "seq", "n.seq", true},
+		{"tuple expression", "graph_tuples", "seq", "n.seq + 0", false},
+		{"text table default", "issues", "key", "n.key", true},
+		{"text table C is not an exemption", "issues", "key", `n.key collate "C"`, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			sql := fmt.Sprintf(`with locked as materialized (
+				select n.%s from %s n where dispatch_rule_project_writing()
+				order by %s for update of n
+			) delete from %s where (select count(*) from locked) >= 0`, test.key, test.table, test.order, test.table)
+			if _, err := ParseSQL(sql); err != nil {
+				t.Fatal(err)
+			}
+			problems := OrderedWriteProblems(Statement{Path: "ordered_control.go", Function: "deleteRows", SQL: sql},
+				map[string]bool{test.table: true}, map[string][]string{test.table: {test.key}})
 			if got := len(problems) == 0; got != test.ordered {
 				t.Errorf("ordered=%t, want %t: %v", got, test.ordered, problems)
 			}

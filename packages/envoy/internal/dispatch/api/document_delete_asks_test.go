@@ -437,6 +437,26 @@ func TestTheReopenOpensNoAskOfADeletedDocument(t *testing.T) {
 	requireAskReads(t, handler, designAsk, "design.md's ask after the restore", "open", "")
 }
 
+// These fixtures run no settlement resumption, and one holds the debounce at an hour to keep
+// another document malformed, so their setup must settle the intended issue explicitly.
+func settleRepairDocuments(t *testing.T, database *store.Store, documents *docs.Service, issue string, ids ...string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(testwait.Context(t), time.Minute)
+	defer cancel()
+	if err := documents.SettleIssueDocuments(ctx, issue); err != nil {
+		t.Fatalf("settle %s before the next repair step: %v", issue, err)
+	}
+	testwait.Eventually(t, fmt.Sprintf("documents %v to owe no settlement", ids), func() bool {
+		var pending int
+		if err := database.Pool.QueryRow(ctx, `
+			select count(*) from doc_settlements_pending where artifact_id = any($1::uuid[])
+		`, ids).Scan(&pending); err != nil {
+			t.Fatalf("read pending settlements for %v: %v", ids, err)
+		}
+		return pending == 0
+	})
+}
+
 // The ask repair opens no ask of a deleted document: an issue reopened once, an ask of a deleted
 // document and one of a live document each left withdrawn as an earlier release's close leaves
 // one. The repair, run for the issue through its test hook, opens the live document's ask and
@@ -480,7 +500,7 @@ func TestTheAskRepairOpensNoAskOfADeletedDocument(t *testing.T) {
 	// Draining the first hook's work before rewinding the ask prevents a settlement from
 	// satisfying the second hook's transition; this fixture starts no boot or interval repair.
 	awaitBackgroundWrites(t, served)
-	awaitSettled(t, database, live.ID)
+	settleRepairDocuments(t, database, deps.Docs.(*docs.Service), issue, live.ID)
 	hidden := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue, nil, "bob")
 	if hidden.Code != http.StatusNotFound {
 		t.Fatalf("bob reads the hidden repair target: %d %s, want 404", hidden.Code, hidden.Body.String())
@@ -738,8 +758,9 @@ func askResolutionsBetween(t *testing.T, database *store.Store, issue string, af
 // document_deleted, and the restore rewrites each such ask back to withdrawn. Each rewrite appends
 // one ask.resolved marked quiet, with thread_logins [] and the resolution the live read gives,
 // and the read at a cut equals the live read. The outbox publishes each such event on the issue's
-// topic alone, on an issue routed to a session and with a session following both asks: neither
-// the route nor the follower is told again that an ask closed. The resolution before the rewrite
+// own topic alone, once in each of its two subjects (the key-only one, then the project-keyed
+// one), on an issue routed to a session and with a session following both asks: neither the route
+// nor the follower is told again that an ask closed. The resolution before the rewrite
 // in each order - the close's withdrawal, or the delete's of an ask still open - closed an open
 // ask: it is not quiet, and reaches the route and the follower, so the issue is one where a
 // resolution reaches both.
@@ -851,7 +872,10 @@ func TestAClosedIssuesAskRewritesAreQuietResolutions(t *testing.T) {
 				unpublished := countRows(t, database, `select count(*) from events where issue_key = $1 and published_at is null`, issue)
 				return unpublished, unpublished == 0
 			})
-			issueTopic := "notifications.dispatch.issue." + issue + ".ask.resolved"
+			issueTopics := []string{
+				contracts.LegacyDispatchIssueSubject(issue, "ask.resolved"),
+				contracts.DispatchIssueSubject(tc.project, issue, "ask.resolved"),
+			}
 			routeTopic, followerTopic := contracts.LegacyAgentSubject(routed), contracts.LegacyAgentSubject(follower)
 			for _, closed := range closes {
 				if destinations := publishedDestinations(t, database, closed.id); !slices.Contains(destinations, routeTopic) || !slices.Contains(destinations, followerTopic) {
@@ -860,8 +884,9 @@ func TestAClosedIssuesAskRewritesAreQuietResolutions(t *testing.T) {
 				}
 			}
 			for _, rewrite := range rewrites {
-				if destinations := publishedDestinations(t, database, rewrite.id); !slices.Equal(destinations, []string{issueTopic}) {
-					t.Fatalf("the quiet rewrite of ask %s was published to %v, want %s alone", rewrite.payload.ID, destinations, issueTopic)
+				if destinations := publishedDestinations(t, database, rewrite.id); !slices.Equal(destinations, issueTopics) {
+					t.Fatalf("the quiet rewrite of ask %s was published to %v, want %v and nothing else: the issue's own topic "+
+						"once in each of its two subjects, and no session's", rewrite.payload.ID, destinations, issueTopics)
 				}
 			}
 		})
@@ -1040,7 +1065,7 @@ func TestDocumentMarkRepairsAForeignHiddenAskAtomically(t *testing.T) {
 	registerTwoBuilds(t, database)
 	document := uploadDocument(t, handler, "/api/v1/issues/"+visibleIssue, "linked.md", documentOf("Linked",
 		askBlockText("closed_hidden_q", "Which store keeps the closed records?"))).Artifact
-	awaitSettled(t, database, document.ID)
+	settleRepairDocuments(t, database, documents, visibleIssue, document.ID)
 	indexed := requireBlockAsk(t, handler, visibleIssue, document.ID, "closed_hidden_q")
 	if _, err := database.Pool.Exec(t.Context(), `delete from asks where id = $1`, indexed); err != nil {
 		t.Fatal(err)
@@ -1175,8 +1200,8 @@ func TestDocumentMarkRepairsAForeignHiddenAskAtomically(t *testing.T) {
 
 func TestHiddenDocumentAskRepairKeepsSessionSight(t *testing.T) {
 	t.Parallel()
-	for _, person := range []bool{false, true} {
-		t.Run(fmt.Sprintf("person_%t", person), func(t *testing.T) {
+	for _, row := range []struct{ person, closedOwner bool }{{false, false}, {false, true}, {true, false}, {true, true}} {
+		t.Run(fmt.Sprintf("person_%t/closed_owner_%t", row.person, row.closedOwner), func(t *testing.T) {
 			t.Parallel()
 			w := newActsWorld(t, true)
 			document := uploadDocument(t, w.handler, "/api/v1/issues/"+w.issue[rlsOpen], "linked.md", "# Linked\n").Artifact
@@ -1212,7 +1237,7 @@ func TestHiddenDocumentAskRepairKeepsSessionSight(t *testing.T) {
 			}
 			call := func(method, path string) *httptest.ResponseRecorder {
 				t.Helper()
-				if !person {
+				if !row.person {
 					token := w.token("the-document-writers-token", actsPublic, rlsMember, rlsOpen)
 					return w.serve(t, w.caller.presenting(t, method, path, token, nil))
 				}
@@ -1234,7 +1259,7 @@ func TestHiddenDocumentAskRepairKeepsSessionSight(t *testing.T) {
 			}
 			requireWriter := func(what string, writer model.Actor) {
 				t.Helper()
-				if person {
+				if row.person {
 					if writer.Kind != "user" || writer.ID != rlsMember || writer.Act == nil || writer.Act.Session != actsPublic || !writer.Act.SessionProven {
 						t.Errorf("%s lost the proven person's act: %+v", what, writer)
 					}
@@ -1242,14 +1267,21 @@ func TestHiddenDocumentAskRepairKeepsSessionSight(t *testing.T) {
 					t.Errorf("%s lost the proven session: %+v", what, writer)
 				}
 			}
+			restoreEvent := "ask.opened"
+			if row.closedOwner {
+				restoreEvent = "ask.resolved"
+			}
 			requireSight("before the mark")
 			for _, step := range []struct {
 				method, path, event string
 				status              int
 			}{
 				{http.MethodDelete, "/api/v1/artifacts/" + document.ID, "ask.resolved", http.StatusNoContent},
-				{http.MethodPost, "/api/v2/artifacts/" + document.ID + "/restores", "ask.opened", http.StatusOK},
+				{http.MethodPost, "/api/v2/artifacts/" + document.ID + "/restores", restoreEvent, http.StatusOK},
 			} {
+				if step.method == http.MethodPost && row.closedOwner {
+					closeArtifactIssue(t, w.handler, w.issue[rlsHush])
+				}
 				answer := call(step.method, step.path)
 				if answer.Code != step.status {
 					t.Fatalf("%s = %d %s, want %d", step.method, answer.Code, answer.Body.String(), step.status)
@@ -1273,6 +1305,24 @@ func TestHiddenDocumentAskRepairKeepsSessionSight(t *testing.T) {
 				if step.method == http.MethodDelete {
 					ask := requireAskReads(t, w.handler, askID, "the real writer of the hidden resolution", "resolved", model.AskResolutionDocumentDeleted)
 					requireWriter("resolution", ask.Resolution.Actor)
+				} else if row.closedOwner {
+					ask := requireAskReads(t, w.handler, askID, "the hidden ask restored on its closed owner", "resolved", model.AskResolutionWithdrawn)
+					requireWriter("restore resolution", ask.Resolution.Actor)
+					if ask.Resolution.Reason != WithdrawnReason(w.issue[rlsHush]) {
+						t.Errorf("the hidden ask's restored resolution = %q, want %q", ask.Resolution.Reason, WithdrawnReason(w.issue[rlsHush]))
+					}
+					if count := askEventCount(t, w.database, askID, "ask.resolved"); count != 2 {
+						t.Errorf("the hidden ask has %d resolutions, want the delete and closed-owner restore", count)
+					}
+					if count := askEventCount(t, w.database, askID, "ask.opened"); count != 1 {
+						t.Errorf("the hidden ask has %d openings, want only its creation", count)
+					}
+					var quiet bool
+					if err := w.database.Pool.QueryRow(t.Context(), `select coalesce((payload->>'quiet')::boolean, false) from events
+						where type = 'ask.resolved' and payload->>'id' = $1 order by id desc limit 1`, askID).Scan(&quiet); err != nil || !quiet {
+						t.Errorf("the hidden ask's closed-owner restore is quiet=%t, %v; want true", quiet, err)
+					}
+					requireNewestResolvedThreadLoginsEmpty(t, w.database, askID, "the hidden ask's closed-owner restore")
 				} else {
 					requireAskReads(t, w.handler, askID, "the hidden ask after restore", "open", "")
 				}

@@ -484,6 +484,35 @@ func TestWriteRecipientsMatchActualEventSubscriptionsAndDeduplicateClaimant(t *t
 	}
 }
 
+func TestWriteRecipientsIncludeProjectOnlySubscribers(t *testing.T) {
+	t.Parallel()
+	f := newRecipientFixture(t)
+	legacy := "notifications.dispatch.issue." + f.issue
+	project := "notifications.dispatch.issue.RECIP." + f.issue
+	f.mu.Lock()
+	f.interests = map[string][]string{
+		"project-only":  {"notifications.dispatch.issue.RECIP.>"},
+		"legacy-only":   {legacy + ".comment.>"},
+		"both":          {legacy + ".comment.>", project + ".comment.>"},
+		"other-project": {"notifications.dispatch.issue.OTHER.>"},
+		"too-short":     {project + ".*"},
+	}
+	f.mu.Unlock()
+	answer := audienceOf(t, f.request(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/comments",
+		map[string]any{"body": "Project-scoped subscription audience."}, false, uuid.NewString(), false))
+	counts := map[string]int{}
+	for _, item := range answer.Items {
+		if item.Kind == "session" {
+			counts[item.ID]++
+		}
+	}
+	if !answer.Known || len(counts) != 4 || counts["project-only"] != 1 || counts["legacy-only"] != 1 ||
+		counts["both"] != 1 || counts["recipient"] != 1 {
+		t.Fatalf("project-scoped subscriber audience = %#v", answer)
+	}
+	f.comparePublication(t, answer)
+}
+
 func TestWriteRecipientsReplayUsesStoredEventAndCurrentRoute(t *testing.T) {
 	t.Parallel()
 	f := newRecipientFixture(t)

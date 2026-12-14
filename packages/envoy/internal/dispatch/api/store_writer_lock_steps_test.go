@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -125,6 +126,12 @@ func TestEveryApiStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 			requireEachStepIsWaitedAtInTurn(t, ctx, rig, writer)
 		})
 	}
+	t.Run("an early base tuple append is rejected", func(t *testing.T) {
+		requireEarlyApiBaseTupleAppendIsRejected(t, ctx, rig)
+	})
+	t.Run("an early zero-row tuple insert is rejected", func(t *testing.T) {
+		requireEarlyApiZeroRowTupleInsertIsRejected(t, ctx, rig)
+	})
 }
 
 // --- the steps ----------------------------------------------------------------------------
@@ -296,8 +303,9 @@ const (
 // (graphstore.QueueNodes) before the comments row that names it, appends comment.created, then
 // appends the tuples that event caused (graphstore.QueueCaused) and, in one statement, the
 // author's node and the authored_by tuple under that event (graphstore.QueueAuthored). The
-// comment's id is drawn inside its own transaction, so no other transaction can hold its node, its
-// row or its tuples before they exist: those steps are held as the tables they are written to.
+// comment's id is drawn inside its own transaction, so no other transaction can hold its node or
+// row before they exist: those steps are held as their tables. Its first tuple insert is held at
+// the seq it draws, since the scoped node write first repairs copied projects with an UPDATE.
 // Each run's author is a person no write has recorded, so the author's node is new and is held as
 // its row.
 func (r *storeWriterRig) commentCreate(name, route string, owner storeStep) storeWriter {
@@ -316,7 +324,7 @@ func (r *storeWriterRig) commentCreate(name, route string, owner storeStep) stor
 				takes: []tableLock{{"comments", rowExclusiveMode}},
 			},
 			eventAppendStep(),
-			tupleAppendStep(),
+			firstTupleAppendStep(),
 			authorNodeStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
@@ -353,7 +361,7 @@ func (r *storeWriterRig) mentionReply() storeWriter {
 				takes: []tableLock{{"comments", rowExclusiveMode}},
 			},
 			eventAppendStep(),
-			tupleAppendStep(),
+			firstTupleAppendStep(),
 			authorNodeStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
@@ -485,9 +493,9 @@ func (r *storeWriterRig) messageDeliverySettle() storeWriter {
 // the run's interaction node and its author's node in one statement and appends their tuples, in
 // one batch of their own (graphstore.Write), and then writes the going_requests row that projects
 // the node. It appends no event. The run's uuid is drawn inside its own transaction, so no other
-// transaction can hold its node, its tuples or its row before they exist: each step is held as
-// the table it is written to. Each run's asker is a person no write has recorded, so both nodes
-// are new.
+// transaction can hold its node or row before they exist: each is held as its table. Its first
+// tuple insert is held at the seq it draws, past the scoped node's copy-only project repair.
+// Each run's asker is a person no write has recorded, so both nodes are new.
 func (r *storeWriterRig) goingRecord() storeWriter {
 	return storeWriter{
 		name: "recordGoingRequest",
@@ -499,7 +507,7 @@ func (r *storeWriterRig) goingRecord() storeWriter {
 			},
 			{
 				name: "the run's tuples", order: tupleStep,
-				hold: holdTableWrites("graph_tuples"), at: tupleAppendStatement,
+				hold: holdFirstTupleAppend, at: tupleAppendStatement,
 				takes: []tableLock{{"graph_tuples", rowExclusiveMode}},
 			},
 			{
@@ -589,8 +597,9 @@ func (r *storeWriterRig) goingFrame() storeWriter {
 // row. Those three come after locks the steps before took already - the node's table, the run's
 // row, the tuple append - so the frame's row is the one of them a hold can stop it at. The node
 // the frame looks for is no row, so the first step is held as graph_nodes in exclusive mode, the
-// one level that waits on that table lock; the run's row is held `for update`; the node write and
-// the tuple append are held as their tables, since their rows are new, and so is the frame's row.
+// one level that waits on that table lock; the run's row is held `for update`. The node write and
+// the frame's row are held as their tables, since their rows are new. The first tuple insert is
+// held at the seq it draws, past the scoped node's copy-only project repair.
 // The asker is a person no write has recorded, so both nodes the frame writes are new.
 func (r *storeWriterRig) goingFrameOfARunWithNoNode() storeWriter {
 	return storeWriter{
@@ -621,7 +630,7 @@ func (r *storeWriterRig) goingFrameOfARunWithNoNode() storeWriter {
 			},
 			{
 				name: "the run's tuples", order: tupleStep,
-				hold: holdTableWrites("graph_tuples"), at: tupleAppendStatement,
+				hold: holdFirstTupleAppend, at: tupleAppendStatement,
 				takes: []tableLock{{"graph_tuples", rowExclusiveMode}},
 			},
 			{
@@ -774,7 +783,7 @@ func (r *storeWriterRig) issuePatchForRun() storeWriter {
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
 			event,
-			tupleAppendStep(),
+			tupleInsertStatementStep(r),
 		},
 		projectKeyShare: true,
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
@@ -822,7 +831,7 @@ func (r *storeWriterRig) askEditForRun() storeWriter {
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
 			eventAppendStep(),
-			tupleAppendStep(),
+			tupleInsertStatementStep(r),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			ask := createIssueAsk(t, r.handler, r.issue, r.fresh("Which words do the lock steps hold"))
@@ -871,7 +880,7 @@ func (r *storeWriterRig) commentEditForRun() storeWriter {
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
 			eventAppendStep(),
-			tupleAppendStep(),
+			tupleInsertStatementStep(r),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			login := r.fresh("lockcommenter")
@@ -926,7 +935,7 @@ func (r *storeWriterRig) messageEditForRun() storeWriter {
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
 			eventAppendStep(),
-			tupleAppendStep(),
+			tupleInsertStatementStep(r),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			login := r.fresh("lockmessager")
@@ -977,7 +986,7 @@ func (r *storeWriterRig) commentDeleteForRun() storeWriter {
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
 			eventAppendStep(),
-			tupleAppendStep(),
+			tupleInsertStatementStep(r),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			login := r.fresh("lockdeleter")
@@ -1030,7 +1039,7 @@ func (r *storeWriterRig) messageDeleteForRun() storeWriter {
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
 			eventAppendStep(),
-			tupleAppendStep(),
+			tupleInsertStatementStep(r),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			login := r.fresh("lockunsender")
@@ -1101,7 +1110,7 @@ func (r *storeWriterRig) askCreate() storeWriter {
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
 			eventAppendStep(),
-			tupleAppendStep(),
+			firstTupleAppendStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			session := r.fresh("lock-steps-asker")
@@ -1420,6 +1429,22 @@ func tupleAppendStep() storeStep {
 	}
 }
 
+// firstTupleAppendStep lets the scoped node write's copy-only UPDATE run before the first
+// nonempty INSERT. It cannot hold an INSERT that draws no seq.
+func firstTupleAppendStep() storeStep {
+	step := tupleAppendStep()
+	step.hold = holdFirstTupleAppend
+	return step
+}
+
+// A restatement can append no base tuples, so it must be held at INSERT execution rather than
+// a row or seq. The preceding copy-only UPDATE must still run.
+func tupleInsertStatementStep(r *storeWriterRig) storeStep {
+	step := tupleAppendStep()
+	step.hold = r.holdTupleInsertStatement
+	return step
+}
+
 // authorNodeStep is graphstore.QueueAuthored: the author's node and the authored_by tuple under
 // the event, in one statement.
 func authorNodeStep() storeStep {
@@ -1507,7 +1532,7 @@ func blockRowsStep() storeStep {
 // the version (graphstore.QueueCaused): the block nodes moved onto that event, an update of rows the
 // path holds since its node step, then the tuples.
 func blockTuplesStep() storeStep {
-	step := tupleAppendStep()
+	step := firstTupleAppendStep()
 	step.name = "the block index's tuple append"
 	step.fenced = true
 	return step
@@ -1537,6 +1562,51 @@ func holdTableWrites(table string) func(t *testing.T, ctx context.Context, holde
 		if _, err := holder.Exec(ctx, "lock table "+table+" in share mode"); err != nil {
 			t.Fatalf("hold the writes of %s: %v", table, err)
 		}
+	}
+}
+
+// holdFirstTupleAppend holds the seq the write's first insert into graph_tuples draws, as an
+// uncommitted row in holder. A copy-only project repair UPDATE draws no seq and ignores holder's
+// uncommitted row, so only the first base append waits on holder.
+func holdFirstTupleAppend(t *testing.T, ctx context.Context, holder pgx.Tx, _ storeWriterRun) {
+	t.Helper()
+	var next int64
+	if err := holder.QueryRow(ctx, `
+		select coalesce(pg_sequence_last_value(pg_get_serial_sequence('graph_tuples', 'seq')::regclass), 0) + 1
+	`).Scan(&next); err != nil {
+		t.Fatalf("read the next seq of graph_tuples: %v", err)
+	}
+	if _, err := holder.Exec(ctx, `
+		insert into graph_tuples (seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		values ($1, 'held', 'held', 'held', 'held', 'held', $2, '{"kind":"user","id":"alice"}'::jsonb, 0, true)
+	`, next, time.Now().UTC()); err != nil {
+		t.Fatalf("hold the next seq %d of graph_tuples: %v", next, err)
+	}
+}
+
+const tupleInsertGateFunction = `
+	create or replace function lock_steps_tuple_insert_gate() returns trigger language plpgsql as $$
+	begin
+		perform pg_advisory_xact_lock_shared(tg_argv[0]::bigint);
+		return null;
+	end $$`
+
+var tupleInsertGateKeys atomic.Int64
+
+// The trigger is committed outside holder so it stops INSERT execution, not schema preparation.
+// Old gates keep unused keys until the isolated database is dropped.
+func (r *storeWriterRig) holdTupleInsertStatement(t *testing.T, ctx context.Context, holder pgx.Tx, _ storeWriterRun) {
+	t.Helper()
+	key := 1_160_000_000 + tupleInsertGateKeys.Add(1)
+	trigger := fmt.Sprintf(`create trigger lock_steps_tuple_insert_%d before insert on graph_tuples for each statement execute function lock_steps_tuple_insert_gate('%d')`,
+		key, key)
+	for _, statement := range []string{tupleInsertGateFunction, trigger} {
+		if _, err := r.database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("make the statement gate of graph_tuples: %v", err)
+		}
+	}
+	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock($1)`, key); err != nil {
+		t.Fatalf("hold the INSERT statement of graph_tuples: %v", err)
 	}
 }
 
@@ -1602,6 +1672,11 @@ func requireTheWrittenOrderAdmits(t *testing.T, writer storeWriter) {
 // (parseTimeMode).
 func requireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *storeWriterRig, writer storeWriter) {
 	t.Helper()
+	checkEachStepIsWaitedAtInTurn(t, ctx, rig, writer, t.Errorf)
+}
+
+func checkEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *storeWriterRig, writer storeWriter, report func(format string, args ...any)) {
+	t.Helper()
 	first := firstTakers(writer.steps)
 	for index, step := range writer.steps {
 		run := writer.ready(t, ctx)
@@ -1617,7 +1692,7 @@ func requireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *sto
 		t.Logf("held at %s, %s waits at: %s", step.name, writer.name, running)
 		t.Logf("held at %s, %s holds: %v", step.name, writer.name, held)
 		if !strings.HasPrefix(running, normalizedStatement(step.at)) {
-			t.Errorf("%s held at %s waits at %q, which is not the statement that takes %s (%q)",
+			report("%s held at %s waits at %q, which is not the statement that takes %s (%q)",
 				writer.name, step.name, running, step.name, step.at)
 		}
 		for position, other := range writer.steps {
@@ -1627,15 +1702,15 @@ func requireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *sto
 				}
 				switch {
 				case position < index && !slices.Contains(held, lock):
-					t.Errorf("%s held at %s holds no %s, which %s takes, an earlier step: it reached %s before it took %s (it holds %v)",
+					report("%s held at %s holds no %s, which %s takes, an earlier step: it reached %s before it took %s (it holds %v)",
 						writer.name, step.name, lock, other.name, step.name, other.name, held)
 				case position > index:
 					if !parseTimeMode(lock.mode) && slices.Contains(held, lock) {
-						t.Errorf("%s held at %s already holds %s, which %s takes, a later step: it took %s before %s (it holds %v)",
+						report("%s held at %s already holds %s, which %s takes, a later step: it took %s before %s (it holds %v)",
 							writer.name, step.name, lock, other.name, other.name, step.name, held)
 					}
 					if locked := rig.rowsLocked(t, ctx, backend, lock.table); len(locked) > 0 {
-						t.Errorf("%s held at %s has locked rows %v of %s, which %s takes, a later step: it took %s before %s",
+						report("%s held at %s has locked rows %v of %s, which %s takes, a later step: it took %s before %s",
 							writer.name, step.name, locked, lock.table, other.name, other.name, step.name)
 					}
 				}
@@ -1647,7 +1722,7 @@ func requireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *sto
 		// owns an issue's create and a project a new document's foreign key reads.
 		if !writer.projectOwner && !writer.projectKeyShare {
 			if locked := rig.rowsLocked(t, ctx, backend, "projects"); len(locked) > 0 {
-				t.Errorf("%s held at %s has locked projects rows %v: it took the project of its event, which an issue's or a document's event does not name",
+				report("%s held at %s has locked projects rows %v: it took the project of its event, which an issue's or a document's event does not name",
 					writer.name, step.name, locked)
 			}
 		}
@@ -1661,6 +1736,131 @@ func requireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *sto
 			t.Fatalf("%s did not commit within %s of being let go at %s", writer.name, storeStepWait, step.name)
 		}
 		storetest.RequireNoMarkedCause(t, rig.database, writer.name+" let go at "+step.name)
+	}
+}
+
+// The event is in a later batch so its parse-time relation lock cannot mask the early INSERT.
+func requireEarlyApiBaseTupleAppendIsRejected(t *testing.T, ctx context.Context, rig *storeWriterRig) {
+	t.Helper()
+	issue := rig.issue
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	writer := storeWriter{
+		name: "earlyBaseTupleAppendControl", onSystem: true,
+		steps: []storeStep{
+			ownerLockStep(store.IssueOwner(issue)),
+			eventAppendStep(),
+			firstTupleAppendStep(),
+		},
+		ready: func(t *testing.T, _ context.Context) storeWriterRun {
+			node := graphstore.ArtifactNode(issue+"/"+rig.fresh("early-tuple-control"), rig.project, "", alice, time.Now().UTC())
+			return storeWriterRun{write: func() error {
+				return pgx.BeginFunc(ctx, rig.callSystem.Pool, func(tx pgx.Tx) error {
+					if err := store.LockOwner(ctx, tx, store.IssueOwner(issue)); err != nil {
+						return err
+					}
+					if err := graphstore.Write(ctx, tx, []graphstore.Node{node}, nil); err != nil {
+						return err
+					}
+					return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+						return rig.direct.deps.Events.QueueAppend(b, model.Event{
+							IssueKey: &issue,
+							Type:     "issue.updated",
+							Actor:    alice,
+							Payload:  map[string]any{"control": "early-tuple-append"},
+						}, func(model.Event) {})
+					})
+				})
+			}}
+		},
+	}
+	requireTheWrittenOrderAdmits(t, writer)
+	var failures []string
+	checkEachStepIsWaitedAtInTurn(t, ctx, rig, writer, func(format string, args ...any) {
+		failures = append(failures, fmt.Sprintf(format, args...))
+	})
+	foundMissingEvent := false
+	for _, failure := range failures {
+		if strings.Contains(failure, "which is not the statement that takes") {
+			t.Fatalf("the control stalled at the wrong statement instead of the real base tuple append: %s", failure)
+		}
+		if strings.Contains(failure, "holds no RowExclusiveLock on events") {
+			foundMissingEvent = true
+			continue
+		}
+		t.Errorf("the early base tuple append control reported an unexpected failure: %s", failure)
+	}
+	if !foundMissingEvent {
+		t.Fatalf("moving the real base tuple append before the event was not rejected for missing events lock (failures = %v)", failures)
+	}
+}
+
+// A repeated scoped node leaves the base INSERT empty. Its event is in a later batch so no
+// parse-time events lock can hide that the INSERT ran first.
+func requireEarlyApiZeroRowTupleInsertIsRejected(t *testing.T, ctx context.Context, rig *storeWriterRig) {
+	t.Helper()
+	issue := rig.issue
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	writer := storeWriter{
+		name: "earlyZeroRowTupleInsertControl", onSystem: true,
+		steps: []storeStep{
+			ownerLockStep(store.IssueOwner(issue)),
+			eventAppendStep(),
+			tupleInsertStatementStep(rig),
+		},
+		ready: func(t *testing.T, _ context.Context) storeWriterRun {
+			node := graphstore.ArtifactNode(issue+"/"+rig.fresh("zero-row-tuple-control"), rig.project, "", alice, time.Now().UTC())
+			if err := pgx.BeginFunc(ctx, rig.database.Pool, func(tx pgx.Tx) error {
+				return graphstore.Write(ctx, tx, []graphstore.Node{node}, nil)
+			}); err != nil {
+				t.Fatalf("seed the unchanged scoped node for the zero-row INSERT control: %v", err)
+			}
+			return storeWriterRun{write: func() error {
+				return pgx.BeginFunc(ctx, rig.callSystem.Pool, func(tx pgx.Tx) error {
+					if err := store.LockOwner(ctx, tx, store.IssueOwner(issue)); err != nil {
+						return err
+					}
+					var appended int64
+					held := graphstore.Counting(graphstore.PlanUncaused([]graphstore.Node{node}, nil), &appended)
+					if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+						graphstore.QueueNodes(b, held)
+						graphstore.QueueCaused(b, held, graphstore.NoEvent)
+						return nil
+					}); err != nil {
+						return err
+					}
+					if appended != 0 {
+						return fmt.Errorf("the repeated scoped node's base INSERT appended %d tuples, want zero", appended)
+					}
+					return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+						return rig.direct.deps.Events.QueueAppend(b, model.Event{
+							IssueKey: &issue,
+							Type:     "issue.updated",
+							Actor:    alice,
+							Payload:  map[string]any{"control": "early-zero-row-tuple-insert"},
+						}, func(model.Event) {})
+					})
+				})
+			}}
+		},
+	}
+	requireTheWrittenOrderAdmits(t, writer)
+	var failures []string
+	checkEachStepIsWaitedAtInTurn(t, ctx, rig, writer, func(format string, args ...any) {
+		failures = append(failures, fmt.Sprintf(format, args...))
+	})
+	foundMissingEvent := false
+	for _, failure := range failures {
+		if strings.Contains(failure, "which is not the statement that takes") {
+			t.Fatalf("the control stalled at the wrong statement instead of the zero-row tuple INSERT: %s", failure)
+		}
+		if strings.Contains(failure, "holds no RowExclusiveLock on events") {
+			foundMissingEvent = true
+			continue
+		}
+		t.Errorf("the early zero-row tuple INSERT control reported an unexpected failure: %s", failure)
+	}
+	if !foundMissingEvent {
+		t.Fatalf("moving the zero-row tuple INSERT before the event was not rejected for missing events lock (failures = %v)", failures)
 	}
 }
 

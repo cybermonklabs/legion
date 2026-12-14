@@ -1858,7 +1858,7 @@ const lookupBlockRepairContract = `
 	), locked as materialized (
 		select child.kind, child.id from block_ends named
 		join graph_nodes child on child.kind = named.kind and child.id = named.id
-		order by child.kind, child.id for no key update of child
+		order by child.kind collate "C", child.id collate "C" for no key update of child
 	), repaired as materialized (
 		select kind, id, dispatch_rule_project_of_node(kind, id) as project,
 		       dispatch_rule_project_of_node_source(kind, id) as source_project
@@ -2320,7 +2320,7 @@ func lookupRepairControls(t *testing.T, runs []lookupRepairRun) {
 	var block, tuple, arms string
 	for _, run := range runs {
 		for _, sql := range run.statements {
-			normalized := strings.TrimSpace(sourcetest.SQLWhitespace.ReplaceAllString(strings.ToLower(sql), " "))
+			normalized := strings.TrimSpace(sourcetest.SQLWhitespace.ReplaceAllString(sql, " "))
 			if run.family == "queueTupleProjectRepair" {
 				if strings.Contains(normalized, "update graph_nodes child") {
 					block = normalized
@@ -2347,6 +2347,9 @@ func lookupRepairControls(t *testing.T, runs []lookupRepairRun) {
 		{"missing_writing_gate", "queueTupleProjectRepair", tuple, "and dispatch_rule_project_writing()", ""},
 		{"missing_lock_order", "queueTupleProjectRepair", tuple, "order by t.seq for no key update of t", "for no key update of t"},
 		{"missing_row_lock", "queueTupleProjectRepair", tuple, "for no key update of t", ""},
+		{"block_default_collation", "queueTupleProjectRepair", block, `order by child.kind collate "C", child.id collate "C"`, "order by child.kind, child.id"},
+		{"block_linguistic_collation", "queueTupleProjectRepair", block, `child.id collate "C"`, `child.id collate "default"`},
+		{"block_expression_key", "queueTupleProjectRepair", block, `child.id collate "C"`, `(child.id || '') collate "C"`},
 		{"missing_identical_copy_filter", "queueTupleProjectRepair", block, "and (child.rule_project, child.source_rule_project) is distinct from (repaired.project, repaired.source_project)", ""},
 		{"lookup_outside_repaired_cte", "queueTupleProjectRepair", tuple, "then r.from_project else", "then dispatch_rule_project_of_node(t.from_kind, t.from_id) else"},
 		{"arm_returning_lookup", "writeArms", arms, "returning 1)", "returning repaired.project)"},

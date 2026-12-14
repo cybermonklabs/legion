@@ -94,7 +94,7 @@ func scopedGraphNodesLock(owners, candidates string) string {
 	)
 	select 1 from public.graph_nodes held
 	join locked_keys on locked_keys.kind = held.kind and locked_keys.id = held.id
-	order by held.kind, held.id
+	order by held.kind collate "C", held.id collate "C"
 	for update of held`
 }
 
@@ -115,7 +115,7 @@ func scopedGraphNodeInsertSource(first int, sourceExpr string) string {
 			union all select null::text, null::text, null::text, null::text, null::text,
 			                 null::jsonb, null::timestamptz, null::jsonb, null::bigint, null::text, null::text, true
 		) raw
-		window ordered as (order by kind, id)
+		window ordered as (order by kind collate "C", id collate "C")
 		offset 0
 	) bounded
 	where case when public.dispatch_rule_project_lock_interval(
@@ -145,7 +145,7 @@ const blockNodeProjectRepairRows = `
 	), locked as materialized (
 		select child.kind, child.id from block_ends named
 		join graph_nodes child on child.kind = named.kind and child.id = named.id
-		order by child.kind, child.id for no key update of child
+		order by child.kind collate "C", child.id collate "C" for no key update of child
 	), repaired as materialized (
 		select kind, id, dispatch_rule_project_of_node(kind, id) as project,
 		       dispatch_rule_project_of_node_source(kind, id) as source_project

@@ -84,7 +84,7 @@ var nodePairs = []nodePair{
 func TestEveryStoreWriteTakesOneLockOrder(t *testing.T) {
 	ctx := context.Background()
 	requireTheWrittenLockOrder(t)
-	fixture := newLockOrderFixture(t)
+	fixture := newLockOrderFixture(t, storetest.Open(t))
 
 	for _, pair := range nodePairs {
 		t.Run("two writes over "+pair.name+" in opposite orders both commit", func(t *testing.T) {
@@ -112,6 +112,72 @@ func TestEveryStoreWriteTakesOneLockOrder(t *testing.T) {
 	storetest.RequireNoMarkedCause(t, fixture.database, "every write the lock order test committed")
 }
 
+func TestNodeUpsertsUseCOrderForNonBytewiseIDs(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	var icu bool
+	if err := database.Pool.QueryRow(ctx, `select exists (select 1 from pg_collation where collprovider = 'i')`).Scan(&icu); err != nil {
+		t.Fatal(err)
+	}
+	if !icu {
+		t.Skip("this collation witness requires PostgreSQL built with ICU")
+	}
+	if _, err := database.Pool.Exec(ctx, `create collation node_order_icu (provider = icu, locale = 'en-US-u-ka-shifted')`); err != nil {
+		t.Fatal(err)
+	}
+	fixture := newLockOrderFixture(t, database)
+	// A default that weighs punctuation after letters reverses this pair. The node writers
+	// must agree with the cross-role merge's C order, not inherit that default.
+	var byteOrder, icuOrder bool
+	if err := fixture.database.Pool.QueryRow(ctx, `
+		select $1::text collate "C" < $2::text collate "C",
+		       $1::text collate node_order_icu < $2::text collate node_order_icu`,
+		"GRAPH/plan#ci-fixes", "GRAPH/plan#cicd").Scan(&byteOrder, &icuOrder); err != nil {
+		t.Fatal(err)
+	}
+	if !byteOrder || icuOrder {
+		t.Fatalf("the witness orders ci-fixes before cicd under C = %t and ICU = %t, want true and false", byteOrder, icuOrder)
+	}
+	for writerIndex, writer := range storeWriters {
+		for _, reversed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/reversed_%t", writer.name, reversed), func(t *testing.T) {
+				pair := nodePair{
+					name:  "the C and ICU witness",
+					lower: lockOrderNode("block", fmt.Sprintf("GRAPH/plan#ci-fixes-%d-%t", writerIndex, reversed)),
+					upper: lockOrderNode("block", fmt.Sprintf("GRAPH/plan#cicd-%d-%t", writerIndex, reversed)),
+				}
+				lower, releaseLower := beginHolder(t, ctx, fixture.database)
+				insertNodeRow(t, ctx, lower, pair.lower)
+				upper, releaseUpper := beginHolder(t, ctx, fixture.database)
+				insertNodeRow(t, ctx, upper, pair.upper)
+				conn, err := fixture.database.Pool.Acquire(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				nodes := []Node{pair.lower, pair.upper}
+				if reversed {
+					slices.Reverse(nodes)
+				}
+				done := make(chan error, 1)
+				go func() {
+					defer conn.Release()
+					done <- writer.write(ctx, conn, nodes, nil)
+				}()
+				behindLower, behindUpper := waitForTheHolderItWaitsOn(t, ctx, lower, upper, conn, done, writer.name)
+				if !behindLower || behindUpper {
+					t.Errorf("%s first waits on ci-fixes = %t and cicd = %t, want the C order rather than the witnessed ICU order",
+						writer.name, behindLower, behindUpper)
+				}
+				releaseLower()
+				requireQueued(t, upper, conn, done, writer.name+" after the C-first node is released")
+				releaseUpper()
+				requireCommitted(t, done, writer.name+" over the C and ICU witness")
+			})
+		}
+	}
+}
+
 // --- the fixture ------------------------------------------------------------------------
 
 // lockOrderFixture is the project, issue, comment and nodes every part of this test writes
@@ -122,10 +188,9 @@ type lockOrderFixture struct {
 	comment  string
 }
 
-func newLockOrderFixture(t *testing.T) *lockOrderFixture {
+func newLockOrderFixture(t *testing.T, database *store.Store) *lockOrderFixture {
 	t.Helper()
 	ctx := context.Background()
-	database := storetest.Open(t)
 	fixture := &lockOrderFixture{database: database, broker: events.NewBroker()}
 	actor := `{"kind":"user","id":"alice"}`
 	// Every project names a default assignee (migration 20261111210103). The column is a
@@ -994,32 +1059,208 @@ func TestScopedNodeInsertIntervalsLockHiddenBlocksAndUpgradeIncomingRowsInOrder(
 	}
 }
 
-func TestScopedNodeInsertBoundariesUseTheDatabaseCollation(t *testing.T) {
+// Actor marks do not constrain scope. The serving producers supply unscoped person/session
+// nodes; item-block addresses start ask/, comment/ or message/, so any dependent they can
+// contribute sorts before every person/session role boundary. This schedule includes all three
+// dependent kinds and an interleaved request person, rather than inferring expanded order from
+// the supplied-key sort alone.
+func TestScopedRoleRunsDrainDependentIntervalsBeforeActors(t *testing.T) {
 	t.Parallel()
-	for _, writer := range []string{"queueNodes", "WriteArms"} {
+	ctx := context.Background()
+	database := newIntervalLockDatabase(t)
+	ownerLogin := "ann-b"
+	author := model.Actor{Kind: "session", ID: "interval-author", Owner: &ownerLogin,
+		Act: &model.ActorAct{Session: "interval-author"}}
+	owner, stated := CommentFacts(nil, "interval-mixed-owner", author, time.Now().UTC(), NoEvent, "", "", lockOrderProj, nil)
+	authors, facts, named := AuthorFacts(owner.Kind, owner.ID, author, owner.MadeAt, NoEvent)
+	if !named {
+		t.Fatal("the recorded session produced no author facts")
+	}
+	storedPerson := PersonNode("anna", owner.MadeBy, owner.MadeAt, NoEvent)
+	requestPerson := PersonNode("ann0", owner.MadeBy, owner.MadeAt, NoEvent)
+	prefix := intervalBlockNode("ask_block", owner, "prefix")
+	middle := intervalBlockNode("comment_block", owner, "middle")
+	tail := intervalBlockNode("message_block", owner, "tail")
+	ordered := []Node{prefix, owner, middle, tail, authors[1], requestPerson, storedPerson, authors[0]}
+	seeded := slices.Clone(ordered)
+	seeded[1].Project = ""
+	writeInOneTransaction(t, ctx, database.Pool, seeded, nil, "the expanded role-run lock domain before its owner gains scope")
+	write := PlanAuthored([]Node{storedPerson, authors[0], requestPerson, owner, authors[1]},
+		append(stated, facts...), author)
+	write.MarkActorNode(storedPerson.Kind, storedPerson.ID)
+	request := storetest.Request(t, database)
+	viewed := intervalLockViewer(ctx)
+	requireIntervalNodesHidden(t, viewed, request, []Node{prefix, middle, tail})
+	holders := make([]pgx.Tx, len(ordered))
+	releases := make([]func(), len(ordered))
+	for index, node := range ordered {
+		holders[index], releases[index] = beginHolder(t, ctx, database)
+		lockNodeRow(t, ctx, holders[index], node)
+	}
+	tx, err := request.Pool.Begin(viewed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := tx.Conn().PgConn().PID()
+	done := make(chan error, 1)
+	go func() {
+		defer tx.Rollback(context.Background())
+		err := store.RunWrite(viewed, tx, func(b *store.WriteBatch) error {
+			QueueNodes(b, write)
+			QueueCaused(b, write, NoEvent)
+			return nil
+		})
+		if err == nil {
+			err = tx.Commit(viewed)
+		}
+		done <- err
+	}()
+	probe, releaseProbe := beginHolder(t, ctx, database)
+	for index, node := range ordered {
+		requireIntervalQueued(t, holders[index], pid, done, "expanded role runs at "+node.Kind+"/"+node.ID)
+		for before := range index {
+			requireIntervalNodeLock(t, ctx, probe, ordered[before], "no key update", true)
+		}
+		for after := index + 1; after < len(ordered); after++ {
+			// The independent holder, not the writer, owns these locks until released.
+			releases[after]()
+			requireIntervalNodeLock(t, ctx, probe, ordered[after], "no key update", false)
+			holders[after], releases[after] = beginHolder(t, ctx, database)
+			lockNodeRow(t, ctx, holders[after], ordered[after])
+		}
+		releases[index]()
+	}
+	releaseProbe()
+	requireCommitted(t, done, "expanded request/actor role runs")
+}
+
+func TestScopedNodeInsertBoundariesUseCOrder(t *testing.T) {
+	t.Parallel()
+	for _, writer := range []string{"queueNodes", "WriteArms", "WriteArms ICU control"} {
 		t.Run(writer, func(t *testing.T) {
 			ctx := context.Background()
 			database := newIntervalLockDatabase(t)
-			nodes := []Node{lockOrderNode("comment", "A"), lockOrderNode("comment", "a")}
-			var first string
-			if err := database.Pool.QueryRow(ctx, `select id from unnest(array['A', 'a']) named(id) order by id limit 1`).Scan(&first); err != nil {
+			var icu bool
+			if err := database.Pool.QueryRow(ctx, `select exists (select 1 from pg_collation where collprovider = 'i')`).Scan(&icu); err != nil {
 				t.Fatal(err)
 			}
-			if nodes[0].ID != first {
-				nodes[0], nodes[1] = nodes[1], nodes[0]
+			if !icu {
+				t.Skip("the interval-boundary collation witness requires PostgreSQL built with ICU")
 			}
-			t.Logf("SQL orders comment/%s before comment/%s", nodes[0].ID, nodes[1].ID)
+			if _, err := database.Pool.Exec(ctx, `create collation node_order_icu (provider = icu, locale = 'en-US-u-ka-shifted')`); err != nil {
+				t.Fatal(err)
+			}
+			nodes := []Node{lockOrderNode("comment", "ci-fixes"), lockOrderNode("comment", "cicd")}
+			var byteOrder, linguisticOrder bool
+			if err := database.Pool.QueryRow(ctx, `
+				select $1::text collate "C" < $2::text collate "C",
+				       $2::text collate node_order_icu < $1::text collate node_order_icu`,
+				nodes[0].ID, nodes[1].ID).Scan(&byteOrder, &linguisticOrder); err != nil {
+				t.Fatal(err)
+			}
+			if !byteOrder || !linguisticOrder {
+				t.Fatalf("interval witness C order = %t, reversed ICU order = %t, want both true", byteOrder, linguisticOrder)
+			}
 			request := storetest.Request(t, database)
 			lower, releaseLower := beginHolder(t, ctx, database)
 			insertNodeRow(t, ctx, lower, nodes[0])
 			upper, releaseUpper := beginHolder(t, ctx, database)
 			insertNodeRow(t, ctx, upper, nodes[1])
 			pid, done := startIntervalNodeWrite(t, intervalLockViewer(ctx), request, writer, []Node{nodes[1], nodes[0]}, "")
-			requireIntervalQueued(t, lower, pid, done, writer+" at the SQL-lower key")
+			if writer == "WriteArms ICU control" {
+				requireIntervalQueued(t, upper, pid, done, writer+" at the linguistically lower key")
+				releaseUpper()
+				requireIntervalQueued(t, lower, pid, done, writer+" at the linguistically upper key")
+			} else {
+				requireIntervalQueued(t, lower, pid, done, writer+" at the C-lower key")
+				releaseLower()
+				requireIntervalQueued(t, upper, pid, done, writer+" at the C-upper key")
+			}
 			releaseLower()
-			requireIntervalQueued(t, upper, pid, done, writer+" at the SQL-upper key")
 			releaseUpper()
 			requireCommitted(t, done, writer)
+		})
+	}
+}
+
+func TestGraphNodeCopyCascadesUseCOrderInEveryBlockingMode(t *testing.T) {
+	t.Parallel()
+	for _, linguisticControl := range []bool{false, true} {
+		t.Run(fmt.Sprintf("linguistic_control=%t", linguisticControl), func(t *testing.T) {
+			ctx := testwait.Context(t)
+			database := newIntervalLockDatabase(t)
+			var icu bool
+			if err := database.Pool.QueryRow(ctx, `select exists (select 1 from pg_collation where collprovider = 'i')`).Scan(&icu); err != nil {
+				t.Fatal(err)
+			}
+			if !icu {
+				t.Skip("the generated-cascade collation witness requires PostgreSQL built with ICU")
+			}
+			if _, err := database.Pool.Exec(ctx, `create collation node_order_icu (provider = icu, locale = 'en-US-u-ka-shifted')`); err != nil {
+				t.Fatal(err)
+			}
+			const sourceID = "00112233-4455-6677-8899-aabbccddeeff"
+			owner := lockOrderNode("message", sourceID)
+			lower := intervalBlockNode("message_block", owner, "ci-fixes")
+			upper := intervalBlockNode("message_block", owner, "cicd")
+			var byteOrder, linguisticOrder bool
+			if err := database.Pool.QueryRow(ctx, `
+				select $1::text collate "C" < $2::text collate "C",
+				       $2::text collate node_order_icu < $1::text collate node_order_icu`,
+				lower.ID, upper.ID).Scan(&byteOrder, &linguisticOrder); err != nil {
+				t.Fatal(err)
+			}
+			if !byteOrder || !linguisticOrder {
+				t.Fatalf("cascade witness C order = %t, reversed ICU order = %t, want both true", byteOrder, linguisticOrder)
+			}
+			writeInOneTransaction(t, ctx, database.Pool, []Node{lower, upper}, nil, "the generated cascade's item blocks")
+			if linguisticControl {
+				var definition string
+				if err := database.Pool.QueryRow(ctx, `select pg_get_functiondef(
+					'public.dispatch_rule_project_repair(text,jsonb,text)'::regprocedure)`).Scan(&definition); err != nil {
+					t.Fatal(err)
+				}
+				control := strings.Replace(definition, `format('l.%I collate "C"', k)`,
+					`format('l.%I collate node_order_icu', k)`, 1)
+				if control == definition {
+					t.Fatal("the linguistic control did not change the generated graph-node comparator")
+				}
+				if _, err := database.Pool.Exec(ctx, control); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, operation := range []string{"change", "delete", "truncate", "block_second"} {
+				t.Run(operation, func(t *testing.T) {
+					first, releaseFirst := beginHolder(t, ctx, database)
+					second, releaseSecond := beginHolder(t, ctx, database)
+					firstNode, secondNode := lower, upper
+					if linguisticControl {
+						firstNode, secondNode = upper, lower
+					}
+					lockNodeRow(t, ctx, first, firstNode)
+					lockNodeRow(t, ctx, second, secondNode)
+					tx, err := database.Pool.Begin(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					pid := tx.Conn().PgConn().PID()
+					done := make(chan error, 1)
+					go func() {
+						defer tx.Rollback(context.Background())
+						_, err := tx.Exec(ctx, `select public.dispatch_rule_project_repair(
+							'messages', jsonb_build_object('id', $1::text), $2::text)`, sourceID, operation)
+						if err == nil {
+							err = tx.Commit(ctx)
+						}
+						done <- err
+					}()
+					requireIntervalQueued(t, first, pid, done, operation+" at its first generated key")
+					releaseFirst()
+					requireIntervalQueued(t, second, pid, done, operation+" at its second generated key")
+					releaseSecond()
+					requireCommitted(t, done, operation+" copy cascade")
+				})
+			}
 		})
 	}
 }
@@ -1111,14 +1352,18 @@ func startIntervalNodeWrite(t *testing.T, ctx context.Context, database *store.S
 		switch writer {
 		case "queueNodes":
 			err = Write(ctx, tx, nodes, nil)
-		case "WriteArms", "WriteArmsUncaused":
+		case "WriteArms", "WriteArmsUncaused", "WriteArms ICU control":
 			var arms string
 			var args []any
 			var held Uncaused
-			if writer == "WriteArms" {
+			if writer != "WriteArmsUncaused" {
 				arms, args, err = WriteArms(1, nodes, nil, nil)
 			} else {
 				arms, args, held, err = WriteArmsUncaused(1, nodes, nil, nil)
+			}
+			if writer == "WriteArms ICU control" {
+				arms = strings.ReplaceAll(arms, `window ordered as (order by kind collate "C", id collate "C")`,
+					`window ordered as (order by kind collate node_order_icu, id collate node_order_icu)`)
 			}
 			if final == "" {
 				final = "select 1"

@@ -303,29 +303,62 @@ type searchSplitSQL struct{ ranked, rankFree string }
 // ts_rank_cd (searchKeywordLegs takes the rank expression).
 var searchSplitRankFreeLegs = searchKeywordLegs(func(string) string { return "0::real" })
 
-// The document arm's where clause as main wrote it and as the head writes it: the head's arm
-// leaves out a document its delete marked (an anti-join on artifact_deletions).
-const (
-	searchSplitMainDocumentWhere = "where a.kind = 'doc' and v.search @@ q.tsq"
-	searchSplitHeadDocumentWhere = "where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null) and v.search @@ q.tsq"
-)
-
-// searchSplitHeadClauses are the clauses by which the head's keyword legs differ from main's
-// frozen legs, each as main wrote it and as the head writes it, with the number of arms that
-// carry it: the document arm's where clause, and each arm's project scope (searchProjectScope.of),
-// beside which the head tests whether the caller may read the row's project - ofReadable in the
-// two issue arms, the document arm and the message arm, and ofOwnedReadable in the comment and
-// ask arms, whose rows can belong to no project. Those tests read q.viewer, which main's
-// statements do not bind.
+// The head's candidate functions preserve the GIN match under row security and their
+// materialized reads prevent a function call per joined row. The swaps stay explicit rather than
+// calling matchedOnce, so a change to that access path cannot silently change the split's oracle.
+// The other swaps preserve deleted-document filtering, project and owner visibility, and the
+// leakproof ask-document join. Main's frozen statements must remain independent of all of them.
 var searchSplitHeadClauses = []struct {
 	main, head string
 	arms       int
 }{
-	{searchSplitMainDocumentWhere, searchSplitHeadDocumentWhere, 1},
-	{searchOneProject.of("i.project_key"), searchOneProject.ofReadable("i.project_key"), 3},
-	{searchOneProject.of("p.key"), searchOneProject.ofReadable("p.key"), 1},
-	{searchOneProject.of("coalesce(i.project_key, p.key)"),
-		searchOneProject.ofOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id"), 2},
+	{`from issues i, q
+   where i.search @@ q.tsq and not (i.key = any(q.own_keys)) and ($2 = '' or i.project_key = $2)`,
+		`from q cross join (with matched as materialized (select m.key from q, dispatch_issue_matches(q.tsq, $2) m)
+          select key from matched) found
+    join issues i on i.key = found.key
+   where not (i.key = any(q.own_keys)) and ` + searchReadable("i.project_key"), 1},
+	{`where i.key = named.key and ($2 = '' or i.project_key = $2)`,
+		`where i.key = named.key and ` + searchOneProject.ofReadable("i.project_key"), 1},
+	{`from document_search v`,
+		`from q cross join (with matched as materialized (select m.artifact_id from q, dispatch_document_matches(q.tsq, $2) m)
+          select artifact_id from matched) found
+    join document_search v on v.artifact_id = found.artifact_id`, 1},
+	{`join projects p on p.key = a.project_key, q
+   where a.kind = 'doc' and v.search @@ q.tsq and ($2 = '' or p.key = $2)`,
+		`join projects p on p.key = a.project_key
+   where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null) and ` + searchReadable("p.key"), 1},
+	{`from comments c
+    left join issues i on i.key = c.issue_key
+    left join artifacts a on a.id = c.artifact_id
+    left join projects p on p.key = a.project_key, q
+   where c.search @@ q.tsq and ($2 = '' or coalesce(i.project_key, p.key) = $2)`,
+		`from q cross join (with matched as materialized (select m.id from q, dispatch_comment_matches(q.tsq, $2) m)
+          select id from matched) found
+    join comments c on c.id = found.id
+    left join issues i on i.key = c.issue_key
+    left join artifacts a on a.id = c.artifact_id
+    left join projects p on p.key = a.project_key
+   where true and ` + searchOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id"), 1},
+	{`from asks k
+    left join issues i on i.key = k.issue_key
+    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
+    left join projects p on p.key = a.project_key, q
+   where k.search @@ q.tsq and ($2 = '' or coalesce(i.project_key, p.key) = $2)`,
+		`from q cross join (with matched as materialized (select m.id from q, dispatch_ask_matches(q.tsq, $2) m)
+          select id from matched) found
+    join asks k on k.id = found.id
+    left join issues i on i.key = k.issue_key
+    left join artifacts a on a.id = case when k.artifact_id is null then k.block_artifact_id else k.artifact_id end
+    left join projects p on p.key = a.project_key
+   where true and ` + searchOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id"), 1},
+	{`from messages m join issues i on i.key = m.issue_key, q
+   where m.search @@ q.tsq and ($2 = '' or i.project_key = $2)`,
+		`from q cross join (with matched as materialized (select m.id from q, dispatch_issue_message_matches(q.tsq, $2) m)
+          select id from matched) found
+    join messages m on m.id = found.id
+    join issues i on i.key = m.issue_key
+   where true and ` + searchReadable("i.project_key"), 1},
 }
 
 // searchSplitHeadLegsOfMain is legs, main's, with each of the head's clauses
@@ -413,12 +446,8 @@ func searchSplitStatements(t *testing.T) map[string]map[string]searchSplitSQL {
 	}
 }
 
-// TestTheSplitHoldsTheHeadsKeywordLegsToMains runs searchSplitStatements' hold of the head's
-// keyword legs to main's frozen legs, which allows the head's clauses alone
-// (searchSplitHeadClauses): the deleted-document clause, and the test of the caller's access to
-// the row's project beside each arm's project scope. It needs no database and no script
-// directory, so a change of the legs is caught in every run and not only where the split's
-// scripts are written (TestSearchReadSplitScript).
+// The frozen side must not pick up head-only access paths or visibility rules when the split
+// removes ranking. Checking here also guards runs that do not write the split's scripts.
 func TestTheSplitHoldsTheHeadsKeywordLegsToMains(t *testing.T) {
 	t.Parallel()
 	searchSplitStatements(t)

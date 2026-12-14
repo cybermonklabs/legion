@@ -25,6 +25,9 @@ import (
 const recipientPreference = `return=representation; include="dispatch-recipients"`
 const canonicalWriteValueHeader = "Dispatch-Canonical-Write-Value"
 
+// The space-bearing prefix is stripped by deployed readers before they copy stored headers.
+const storedWriteRecipients = storedSuccessorValue + "write recipients"
+
 const writeRecipientAnswerDescription = "The optional write_recipients member names receiving people, sessions and addressed roles. " +
 	"It is a write-time routing snapshot, not a delivery receipt. A known empty audience means nobody. " +
 	"Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. " +
@@ -178,10 +181,10 @@ func (w *writeRecipientWriter) writeJSON(status int, body any) {
 		}
 	}
 	object := len(encoded) > 0 && encoded[0] == '{'
-	_, keyed := w.ResponseWriter.(*keyedAnswer)
+	keyed, keepsAnswer := w.ResponseWriter.(*keyedAnswer)
 	preferred := wantsWriteRecipients(w.request)
-	if !object && !keyed && !preferred {
-		w.Header().Add("Vary", "Prefer")
+	if !object && !keepsAnswer && !preferred {
+		mergeWriteVary(w.Header(), []string{"Prefer"})
 		if status == http.StatusNoContent {
 			w.ResponseWriter.WriteHeader(status)
 		} else {
@@ -201,9 +204,15 @@ func (w *writeRecipientWriter) writeJSON(status int, body any) {
 			recipientJSON{body: encoded, source: body, recipients: shown}, masked)
 		return
 	}
-	w.Header().Add("Vary", "Prefer")
-	if keyed {
-		w.Header().Set(canonicalWriteValueHeader, http.StatusText(status))
+	mergeWriteVary(w.Header(), []string{"Prefer"})
+	if keepsAnswer {
+		keyed.recipients, keyed.shownRecipients = record, shown
+		if status == http.StatusNoContent {
+			w.ResponseWriter.WriteHeader(status)
+		} else {
+			WriteJSON(w.ResponseWriter, status, body)
+		}
+		return
 	}
 	if preferred {
 		w.Header().Set("Preference-Applied", recipientPreference)
@@ -730,37 +739,75 @@ func (s *server) addRecordedWriteRecipients(ctx context.Context, event model.Eve
 var writeRecipientAskedOfQuery = `select ` + askedOfPersonExpression + ` ` + askReadFrom +
 	` where a.id = $1 and ` + strings.ReplaceAll(inboxListedAsks, "$1", "$2")
 
-// deliverWriteAnswer applies representation negotiation after the keyed layer stored its
-// canonical answer. Prefer is not part of a write's identity or recovery point.
-func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, headers http.Header, body []byte) error {
-	canonical := headers.Get(canonicalWriteValueHeader)
+func takeStoredWriteRecipients(headers http.Header) *model.WriteRecipients {
+	values := headers[storedWriteRecipients]
+	delete(headers, storedWriteRecipients)
+	var recipients *model.WriteRecipients
+	if len(values) == 1 {
+		_ = json.Unmarshal([]byte(values[0]), &recipients)
+	}
+	return recipients
+}
+
+func mergeWriteVary(header http.Header, lines []string) {
+	var members []string
+	for _, group := range [2][]string{header.Values("Vary"), lines} {
+		for _, line := range group {
+			for member := range strings.SplitSeq(line, ",") {
+				member = strings.TrimSpace(member)
+				if member != "" && !slices.ContainsFunc(members, func(existing string) bool {
+					return strings.EqualFold(existing, member)
+				}) {
+					members = append(members, member)
+				}
+			}
+		}
+	}
+	if len(members) > 0 {
+		header.Set("Vary", strings.Join(members, ", "))
+	}
+}
+
+// Prefer is applied only after the canonical status and body have been kept, so a rollback
+// reader can replay the write without knowing about recipient negotiation.
+func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, headers http.Header, body []byte, recipients *model.WriteRecipients) error {
 	for key, values := range headers {
-		if key != http.CanonicalHeaderKey(canonicalWriteValueHeader) {
+		switch {
+		case strings.EqualFold(key, canonicalWriteValueHeader), key == storedWriteRecipients:
+		case strings.EqualFold(key, "Vary"):
+			mergeWriteVary(w.Header(), values)
+		default:
 			w.Header()[key] = values
 		}
 	}
-	if canonical != "" {
-		w.Header().Add("Vary", "Prefer")
+	w.Header().Del(canonicalWriteValueHeader)
+	nonObject := status >= 200 && status < 300 &&
+		(status == http.StatusNoContent || recipients != nil || bytes.HasPrefix(bytes.TrimSpace(body), []byte("[")))
+	if nonObject {
+		mergeWriteVary(w.Header(), []string{"Prefer"})
+		w.Header().Del("Preference-Applied")
 		if wantsWriteRecipients(r) {
-			w.Header().Set("Preference-Applied", recipientPreference)
-		} else {
-			w.Header().Del("Preference-Applied")
-			if canonical == http.StatusText(http.StatusNoContent) {
-				w.Header().Del("Content-Type")
-				w.WriteHeader(http.StatusNoContent)
-				return nil
+			if recipients == nil {
+				recipients = &model.WriteRecipients{Items: []model.WriteRecipient{}, EventIDs: []int64{}}
 			}
-			var envelope struct {
-				Value json.RawMessage `json:"value"`
+			value := json.RawMessage(body)
+			if status == http.StatusNoContent {
+				status, value = http.StatusOK, json.RawMessage("null")
 			}
-			if err := json.Unmarshal(body, &envelope); err != nil {
+			encoded, err := json.Marshal(writeValueResponse{Value: value, writeRecipientFields: writeRecipientFields{Recipients: recipients}})
+			if err != nil {
 				return err
 			}
-			body = envelope.Value
+			body = append(encoded, '\n')
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Del("Content-Length")
+			w.Header().Set("Preference-Applied", recipientPreference)
 		}
 	}
-	w.Header().Del(canonicalWriteValueHeader)
 	w.WriteHeader(status)
+	if status == http.StatusNoContent {
+		return nil
+	}
 	_, err := w.Write(body)
 	return err
 }

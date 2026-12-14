@@ -81,6 +81,9 @@ func TestAProjectionRowCommitsOnlyWithItsNode(t *testing.T) {
 	t.Run("no stored function or trigger writes a projected table", func(t *testing.T) {
 		requireNoStoredFunctionWritesAProjection(t, ctx, run)
 	})
+	t.Run("the stored function census finds parsed and text-bodied projection writers", func(t *testing.T) {
+		requireTheFunctionCensusFindsBothBodyForms(t, ctx)
+	})
 	t.Run("no projected table carries a deferred check", func(t *testing.T) {
 		requireNoDeferredCheckOnAProjection(t, ctx, run)
 	})
@@ -1114,6 +1117,40 @@ func newProjectionRun(t *testing.T) *projectionRun {
 	return run
 }
 
+// SQL-standard bodies leave prosrc empty. Internal bodies name entry points, not SQL.
+const projectionFunctionBodiesQuery = `
+	select p.proname, coalesce(pg_get_function_sqlbody(p.oid), p.prosrc)
+	from pg_proc p
+	join pg_namespace n on n.oid = p.pronamespace
+	where n.nspname = current_schema()
+		and p.prolang <> (select l.oid from pg_language l where l.lanname = 'internal')
+`
+
+func requireTheFunctionCensusFindsBothBodyForms(t *testing.T, ctx context.Context) {
+	t.Helper()
+	// Each control gets its own clone so its writers cannot enter the no-writer proof.
+	run := &projectionRun{database: storetest.Open(t)}
+	if _, err := run.database.Pool.Exec(ctx, `
+		create function projection_parsed_writer(uuid) returns void language sql
+		begin atomic
+			delete from comments where id = $1;
+		end;
+		create function projection_text_writer(uuid) returns void language sql
+		as $$delete from comments where id = $1$$;
+	`); err != nil {
+		t.Fatalf("create the parsed and text-bodied projection writers: %v", err)
+	}
+	writes, _ := catalogueProjectionWrites(t, ctx, run, projectionFunctionBodiesQuery)
+	for _, want := range []string{
+		"projection_parsed_writer writes comments: delete from comments",
+		"projection_text_writer writes comments: delete from comments",
+	} {
+		if !slices.Contains(writes, want) {
+			t.Errorf("the stored function census found %q, want the finding %q", writes, want)
+		}
+	}
+}
+
 // requireNoStoredFunctionWritesAProjection reads the catalogue: no function of the schema and
 // no trigger makes or unmakes a row of a projected table or sets a column a tuple projects, so a
 // write hidden in plpgsql is found where the Go sources cannot show it. Each scan gathers every
@@ -1121,17 +1158,7 @@ func newProjectionRun(t *testing.T) *projectionRun {
 // only logs its rows cannot fail.
 func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context, run *projectionRun) {
 	t.Helper()
-	// prolang is the oid of a pg_language row, so the language is named through pg_language.
-	// An internal function's body is the name of a C entry point, not statements, so it is left
-	// out. 'internal'::regtype::oid is the oid of the type named internal (2281), which no
-	// language has, so comparing prolang with it left nothing out.
-	functions, read := catalogueProjectionWrites(t, ctx, run, `
-		select p.proname, p.prosrc
-		from pg_proc p
-		join pg_namespace n on n.oid = p.pronamespace
-		where n.nspname = current_schema()
-			and p.prolang <> (select l.oid from pg_language l where l.lanname = 'internal')
-	`)
+	functions, read := catalogueProjectionWrites(t, ctx, run, projectionFunctionBodiesQuery)
 	if read == 0 {
 		t.Fatal("no stored function was read, so nothing was checked")
 	}
