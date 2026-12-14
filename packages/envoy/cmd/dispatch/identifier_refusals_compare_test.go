@@ -6196,6 +6196,9 @@ type r4ComparisonConfig struct {
 	TableCompatRules  []r4TableCompatibilityRule
 	Permitted         []r4PermittedTransform
 	TablePermissions  []r4TablePermission
+	// LogLeftLineFeeds names log attributes by path (log:<stream>[<index>].<attr>) whose left value
+	// every later check of the attribute reads with each lone CR written as LF.
+	LogLeftLineFeeds map[string]bool
 }
 
 type r4TripleComparisonResult struct {
@@ -6283,7 +6286,7 @@ func compareR4ObservationsUnrecorded(left, right r4Observation, cfg r4Comparison
 		res.Differences = append(res.Differences, "b-to-h R4 comparison forbids w-to-b compatibility rules")
 		return res
 	}
-	if cfg.Mode == compareWToB && (len(cfg.Permitted) > 0 || len(cfg.TablePermissions) > 0) {
+	if cfg.Mode == compareWToB && (len(cfg.Permitted) > 0 || len(cfg.TablePermissions) > 0 || len(cfg.LogLeftLineFeeds) > 0) {
 		res.Differences = append(res.Differences, "w-to-b R4 comparison forbids R4 permitted transformations")
 		return res
 	}
@@ -6696,6 +6699,14 @@ func compareR4Logs(left, right r4Observation, cfg r4ComparisonConfig, logPerms m
 						Left: identifierFactPresence(lHas, lVal), Right: identifierFactPresence(rHas, rVal),
 					})
 					continue
+				}
+				if cfg.LogLeftLineFeeds[path] {
+					ls, ok := lVal.(string)
+					if !ok {
+						res.Differences = append(res.Differences, fmt.Sprintf("%s lone-CR-to-LF view expects a string: left=%T", path, lVal))
+						continue
+					}
+					lVal = r4StringLoneCRToLF(ls)
 				}
 				attrKey := stream + "." + attr
 				if tsBind, ok := cfg.LogTimestampAttrs[attrKey]; ok {

@@ -14,6 +14,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // identifierLiveRevision is api/live_frames.go's deliveryLiveRevision: the 64-bit FNV-1a of an
@@ -1284,6 +1287,130 @@ func identifierWindowsReplaced(text, from string, tf, ff []identifierWindowFragm
 	return text
 }
 
+// r4PreparedLastErrorLimit is the most bytes of a reconcile failure message spec v9 P10 keeps in
+// last_error before a cut's marker.
+const r4PreparedLastErrorLimit = 4000
+
+// r4PreparedStorable reports whether Postgres stores value in a text column: valid UTF-8 without NUL.
+func r4PreparedStorable(value string) bool {
+	return utf8.ValidString(value) && strings.IndexByte(value, 0) < 0
+}
+
+// r4PreparedStoredBounds is how spec v9 P10 keeps raw, a reconcile failure message: repaired by
+// text.StorableReplacement where its legacy cut, its first r4PreparedLastErrorLimit bytes, is not
+// storable, and the bytes of raw, or of its repair, that the value holds before a cut's marker:
+// all of them within the budget, otherwise the budget's worth, cut back to whole characters where
+// repaired.
+func r4PreparedStoredBounds(raw string) (repaired bool, kept int) {
+	if r4PreparedStorable(raw[:min(len(raw), r4PreparedLastErrorLimit)]) {
+		return false, min(len(raw), r4PreparedLastErrorLimit)
+	}
+	value := text.StorableReplacement(raw)
+	kept = min(len(value), r4PreparedLastErrorLimit)
+	for kept < len(value) && kept > 0 && !utf8.RuneStart(value[kept]) {
+		kept--
+	}
+	return true, kept
+}
+
+// r4PreparedStepFailure is one entry of a reconcile pass's raw failure message: a failed step and
+// the error record logs on the step's ERROR line and joins into the message as "<step>: <error>"
+// (delivery/reconcile.go runOnce).
+type r4PreparedStepFailure struct{ Step, Error string }
+
+// r4PreparedJoinFailures is the raw failure message of failures: their entries joined by "; ".
+func r4PreparedJoinFailures(failures []r4PreparedStepFailure) string {
+	entries := make([]string, len(failures))
+	for index, failure := range failures {
+		entries[index] = failure.Step + ": " + failure.Error
+	}
+	return strings.Join(entries, "; ")
+}
+
+// r4PreparedStoredEntryError checks that stored, the last_error of the pass whose raw failure
+// message failures join, holds failures[index]'s entry with the error as the step's log line
+// carries it, and names how P10 kept the entry. A whole entry's bytes are compared directly. Where
+// P10 repairs the message, stored holds the entry's repair, since text.StorableReplacement repairs
+// each entry alone between the ASCII joins. Where P10 cuts the message inside the entry, stored
+// holds the entry's bytes up to the cut, with a CR the cut parts from its LF written as LF by the
+// conversion after the cut. No other byte may differ: a lone CR the log line keeps where stored
+// holds an LF fails.
+func r4PreparedStoredEntryError(stored string, failures []r4PreparedStepFailure, index int) (string, error) {
+	repaired, kept := r4PreparedStoredBounds(r4PreparedJoinFailures(failures))
+	prefix := r4PreparedJoinFailures(failures[:index])
+	if index > 0 {
+		prefix += "; "
+	}
+	entry := failures[index].Step + ": " + failures[index].Error
+	relation := "whole"
+	if repaired {
+		prefix = text.StorableReplacement(prefix)
+		if repair := text.StorableReplacement(entry); repair != entry {
+			entry, relation = repair, "repaired"
+		}
+	}
+	at := len(prefix)
+	if at >= kept {
+		return "", fmt.Errorf("last_error keeps none of the entry, which starts at byte %d of the %d it keeps", at, kept)
+	}
+	end := min(at+len(entry), kept)
+	want := entry[:end-at]
+	if end < at+len(entry) {
+		relation += fmt.Sprintf(", cut at byte %d", end)
+		if strings.HasSuffix(want, "\r") && entry[len(want)] == '\n' {
+			want = want[:len(want)-1] + "\n"
+		}
+	}
+	if len(stored) < end {
+		return "", fmt.Errorf("last_error ends at byte %d, before the end of the entry (%s) at byte %d", len(stored), relation, end)
+	}
+	if got := stored[at:end]; got != want {
+		first := 0
+		for got[first] == want[first] {
+			first++
+		}
+		return "", fmt.Errorf("last_error's bytes [%d, %d) differ from the entry (%s) first at its byte %d: %q, want %q",
+			at, end, relation, first, got[first:min(first+16, len(got))], want[first:min(first+16, len(want))])
+	}
+	return relation, nil
+}
+
+// r4PreparedContributionSteps are the reconcile steps whose failure is a named contribution's
+// diagnostic view: each lists one workflow's runs through reconcileWorkflow
+// (delivery/reconcile.go), whose workflow page, per-run reads and repository token show GitHub's
+// text with each lone CR written as LF (githubapp.PreparedError), and record logs that one error
+// on the step's ERROR line and joins it into last_error.
+var r4PreparedContributionSteps = map[string]bool{
+	"reconcile deploy workflow runs":    true,
+	"reconcile PR-checks workflow runs": true,
+}
+
+// r4PreparedContributionLine names the step of entry where entry is the ERROR line on which record
+// logs a contribution step's failure.
+func r4PreparedContributionLine(entry r4LogEntry) (string, bool) {
+	msg, _ := entry.Attrs["msg"].(string)
+	step, found := strings.CutPrefix(msg, "dispatch delivery: ")
+	return step, found && entry.Attrs["level"] == "ERROR" && r4PreparedContributionSteps[step]
+}
+
+// r4PreparedPermitContributionLines lets the error attribute of each line of stream that B and H
+// both log as one contribution step's failure differ only by the lone-CR-to-LF conversion of B's
+// value, which the step's view gives GitHub's text on H: the window binding and every other check
+// of the attribute read B's value converted.
+func r4PreparedPermitContributionLines(cfg *r4ComparisonConfig, b, h *r4Observation, stream string) {
+	for index := range min(len(b.Logs[stream]), len(h.Logs[stream])) {
+		bStep, bLine := r4PreparedContributionLine(b.Logs[stream][index])
+		hStep, hLine := r4PreparedContributionLine(h.Logs[stream][index])
+		if !bLine || !hLine || bStep != hStep {
+			continue
+		}
+		if cfg.LogLeftLineFeeds == nil {
+			cfg.LogLeftLineFeeds = map[string]bool{}
+		}
+		cfg.LogLeftLineFeeds[r4LogLocation(stream, index, "error").canonicalPath()] = true
+	}
+}
+
 func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 	t.Parallel()
 	const harnessPID, leftPID, rightPID = 4100, 4200, 4300
@@ -1821,4 +1948,169 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 			t.Fatalf("a halved resumed window one second off gave %v", err)
 		}
 	})
+
+	// A named contribution's step-failure line: on H the step's view writes each lone CR of
+	// GitHub's text as LF in the one error record logs and joins into last_error
+	// (delivery/reconcile.go runOnce).
+	const prPath = ".github/workflows/pr.yml"
+	prScope := prPath + " workflow runs for acme/r4widgets"
+	stepsPass := func(pid int, sample time.Time) *identifierReconcilePass {
+		return pass(pid, sample.Add(-100*time.Millisecond), firstPass(sample), []identifierReconcileStep{
+			{Scope: scope, Step: "merged_pull_requests/installation/1", Through: &through},
+			{Scope: runsScope, Step: "runs/deploy", WorkflowPath: runsPath},
+			{Scope: prScope, Step: "runs/pr_checks", WorkflowPath: prPath},
+		})
+	}
+	leftSteps, rightSteps := stepsPass(leftPID, leftSample), stepsPass(rightPID, rightSample)
+	const searchStep, deployStep, prStep = "reconcile merged pull requests", "reconcile deploy workflow runs", "reconcile PR-checks workflow runs"
+	// stepError is the error step's line logs for a pass sampled at sample, ending in GitHub's text.
+	stepError := func(step string, sample time.Time, github string) string {
+		runs := func(kind, listed string) string {
+			return "list " + kind + " workflow runs: " + listed + " in [" + bound(sample.Add(-28*24*time.Hour)) + ", " + bound(sample) +
+				"]: page 1 (after 1 attempts): status 422: " + github
+		}
+		switch step {
+		case deployStep:
+			return runs("deploy", runsScope)
+		case prStep:
+			return runs("pr_checks", prScope)
+		}
+		return scope + " in [" + bound(through.Add(-time.Hour)) + ", " + bound(sample) + "]: status 422: " + github
+	}
+	// stepForm is one failed step's line: the GitHub text of its error on B and on H, and of a
+	// cause attribute where one is set.
+	type stepForm struct{ step, left, right, leftCause, rightCause string }
+	const stepStream = "sub|error-log"
+	stepLogs := func(forms ...stepForm) (*r4Observation, *r4Observation) {
+		observe := func(role string, sample time.Time, github func(stepForm) (string, string)) *r4Observation {
+			obs := &r4Observation{Role: role, Answers: map[string]identifierObservedAnswer{}, Tables: map[string][]r4TableRow{},
+				Logs: map[string][]r4LogEntry{}, Probes: map[string]int64{}}
+			for _, form := range forms {
+				errorText, cause := github(form)
+				attrs := map[string]any{"level": "ERROR", "msg": "dispatch delivery: " + form.step, "error": stepError(form.step, sample, errorText)}
+				if cause != "" {
+					attrs["cause"] = stepError(form.step, sample, cause)
+				}
+				obs.Logs[stepStream] = append(obs.Logs[stepStream], r4LogEntry{Attrs: attrs})
+			}
+			return obs
+		}
+		return observe("B", leftSample, func(form stepForm) (string, string) { return form.left, form.leftCause }),
+			observe("H", rightSample, func(form stepForm) (string, string) { return form.right, form.rightCause })
+	}
+	compareStepLogs := func(b, h *r4Observation) identifierComparisonResult {
+		cfg := r4ComparisonConfig{LogRunScopedAttrs: map[string]func(string, string) error{
+			stepStream + ".error": identifierFragmentLogCheck(leftSteps, rightSteps),
+			stepStream + ".cause": identifierFragmentLogCheck(leftSteps, rightSteps),
+		}}
+		r4PreparedPermitContributionLines(&cfg, b, h, stepStream)
+		return compareR4BToH(*b, *h, cfg)
+	}
+	t.Run("contribution-step-lines-take-the-lone-cr-conversion", func(t *testing.T) {
+		result := compareStepLogs(stepLogs(
+			stepForm{step: searchStep, left: "R4S\r\nT", right: "R4S\r\nT"},
+			stepForm{step: deployStep, left: "R4A\rB\r\nC", right: "R4A\nB\r\nC"},
+			stepForm{step: prStep, left: "R4P\rQ\r", right: "R4P\nQ\n"},
+		))
+		if !result.Equal {
+			t.Fatalf("a contribution step's line that differs from B only by the lone-CR conversion did not bind: %v", result.Differences)
+		}
+		if got := count(result, "log-run-scoped"); got != 3 {
+			t.Fatalf("bound %d step lines through their windows, want 3", got)
+		}
+	})
+	for _, control := range []struct {
+		name, path string
+		forms      []stepForm
+	}{
+		{"contribution-line-keeps-a-lone-cr", "[1].error", []stepForm{{step: searchStep, left: "x", right: "x"}, {step: deployStep, left: "R4A\rB", right: "R4A\rB"}}},
+		{"contribution-line-adds-a-byte", "[0].error", []stepForm{{step: deployStep, left: "R4A\rB", right: "R4A\nBX"}}},
+		{"contribution-line-converts-a-crlf", "[0].error", []stepForm{{step: prStep, left: "R4A\r\nB", right: "R4A\nB"}}},
+		{"contribution-line-converts-a-literal-cr", "[0].error", []stepForm{{step: deployStep, left: `R4A\rB`, right: `R4A\nB`}}},
+		{"other-step-line-takes-the-conversion", "[0].error", []stepForm{{step: searchStep, left: "R4A\rB", right: "R4A\nB"}, {step: deployStep, left: "R4A\rB", right: "R4A\nB"}}},
+		{"contribution-line-other-attribute-takes-the-conversion", "[0].cause", []stepForm{
+			{step: deployStep, left: "R4A\rB", right: "R4A\nB", leftCause: "R4C\rD", rightCause: "R4C\nD"}}},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			result := compareStepLogs(stepLogs(control.forms...))
+			want := "log:" + stepStream + control.path + " run-scoped binding failed: differs outside its window fragments"
+			if result.Equal || len(result.Differences) != 1 || result.Differences[0] != want {
+				t.Fatalf("compared %v with differences %v; want only %q", result.Equal, result.Differences, want)
+			}
+		})
+	}
+	t.Run("contribution-line-conversion-refused-from-w-to-b", func(t *testing.T) {
+		w, b := stepLogs(stepForm{step: deployStep, left: "R4A\rB", right: "R4A\nB"})
+		var cfg r4ComparisonConfig
+		r4PreparedPermitContributionLines(&cfg, w, b, stepStream)
+		if len(cfg.LogLeftLineFeeds) != 1 {
+			t.Fatalf("declared %v, want the one deploy line", cfg.LogLeftLineFeeds)
+		}
+		result := compareR4WToB(*w, *b, cfg)
+		if result.Equal || !slices.Contains(result.Differences, "w-to-b R4 comparison forbids R4 permitted transformations") {
+			t.Fatalf("a W-to-B comparison took the lone-CR conversion: equal=%v %v", result.Equal, result.Differences)
+		}
+	})
+
+	// H's line must carry its own last_error entry: whole, repaired or cut as P10 keeps it.
+	const searchEntry, deployEntry = searchStep + ": ", "; " + deployStep + ": "
+	marker := func(length int) string { return fmt.Sprintf(" ... (truncated from %d bytes)", length) }
+	// padTo is the deploy error "status 422: " and as many a's as put the message's next byte at
+	// at, after a search entry of search.
+	padTo := func(at int, search string) string {
+		head := "status 422: "
+		return head + strings.Repeat("a", at-len(searchEntry+search+deployEntry+head))
+	}
+	cutCRLF := padTo(r4PreparedLastErrorLimit-1, "s") + "\r\n" + strings.Repeat("t", 40)
+	cutCRLFRaw := searchEntry + "s" + deployEntry + cutCRLF
+	splitRune := padTo(r4PreparedLastErrorLimit-2, "s") + "\xffB\nC" + strings.Repeat("u", 40)
+	splitRuneRepaired := searchEntry + "s" + deployEntry + strings.Replace(splitRune, "\xff", "\uFFFD", 1)
+	cutLoneCR := padTo(r4PreparedLastErrorLimit-1, "s") + "\rx" + strings.Repeat("t", 40)
+	cutLoneCRRaw := searchEntry + "s" + deployEntry + cutLoneCR
+	pastSearch := strings.Repeat("s", r4PreparedLastErrorLimit)
+	pastRaw := searchEntry + pastSearch + deployEntry + "status 422: A\nB"
+	// differsAt is the refusal of an entry, kept as relation, whose bytes first differ after the
+	// deploy step's entry begins with head.
+	differsAt := func(relation, head string) string {
+		return fmt.Sprintf("differ from the entry (%s) first at its byte %d", relation, len(deployStep+": "+head))
+	}
+	for _, form := range []struct {
+		name, search, deploy, stored, relation, reason string
+	}{
+		{name: "whole-entry", search: "m\rx", deploy: "status 422: A\nB\r\nC",
+			stored: searchEntry + "m\nx" + deployEntry + "status 422: A\nB\r\nC", relation: "whole"},
+		{name: "whole-entry-after-a-repaired-one", search: "m\x00x", deploy: "status 422: A\nB",
+			stored: searchEntry + "m\uFFFDx" + deployEntry + "status 422: A\nB", relation: "whole"},
+		{name: "repaired-entry", search: "m", deploy: "status 422: A\xffB\nC",
+			stored: searchEntry + "m" + deployEntry + "status 422: A\uFFFDB\nC", relation: "repaired"},
+		{name: "entry-cut-through-a-crlf", search: "s", deploy: cutCRLF,
+			stored: cutCRLFRaw[:r4PreparedLastErrorLimit-1] + "\n" + marker(len(cutCRLFRaw)), relation: "whole, cut at byte 4000"},
+		{name: "repaired-entry-cut-before-a-split-character", search: "s", deploy: splitRune,
+			stored: splitRuneRepaired[:r4PreparedLastErrorLimit-2] + marker(len(splitRuneRepaired)), relation: "repaired, cut at byte 3998"},
+		{name: "line-keeps-a-lone-cr-its-entry-holds-as-lf", search: "s", deploy: "status 422: A\rB",
+			stored: searchEntry + "s" + deployEntry + "status 422: A\nB", reason: differsAt("whole", "status 422: A")},
+		{name: "line-differs-by-a-byte", search: "s", deploy: "status 422: A\nB",
+			stored: searchEntry + "s" + deployEntry + "status 422: A\nC", reason: differsAt("whole", "status 422: A\n")},
+		{name: "repaired-line-differs-by-a-byte", search: "s", deploy: "status 422: A\xffB\nC",
+			stored: searchEntry + "s" + deployEntry + "status 422: A\uFFFDB\nD", reason: differsAt("repaired", "status 422: A\uFFFDB\n")},
+		{name: "cut-line-keeps-a-lone-cr", search: "s", deploy: cutLoneCR,
+			stored: cutLoneCRRaw[:r4PreparedLastErrorLimit-1] + "\n" + marker(len(cutLoneCRRaw)),
+			reason: differsAt("whole, cut at byte 4000", cutLoneCR[:len(cutLoneCR)-len("\rx")-40])},
+		{name: "entry-past-the-cut", search: pastSearch, deploy: "status 422: A\nB",
+			stored: pastRaw[:r4PreparedLastErrorLimit] + marker(len(pastRaw)), reason: "keeps none of the entry"},
+	} {
+		t.Run("stored-entry-"+form.name, func(t *testing.T) {
+			failures := []r4PreparedStepFailure{{Step: searchStep, Error: form.search}, {Step: deployStep, Error: form.deploy}}
+			relation, err := r4PreparedStoredEntryError(form.stored, failures, 1)
+			if form.reason == "" {
+				if err != nil || relation != form.relation {
+					t.Fatalf("tied the line as %q (%v); want %q", relation, err, form.relation)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), form.reason) {
+				t.Fatalf("tied a line its entry does not hold as %q (%v); want it refused because of %q", relation, err, form.reason)
+			}
+		})
+	}
 }
