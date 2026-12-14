@@ -272,39 +272,70 @@ function instrument(measureJson: boolean): void {
     const clip = port.getBoundingClientRect();
     return rect.bottom > clip.top && rect.top < clip.bottom;
   };
-  const diag = { entries: [] as Record<string, unknown>[], mutations: [] as Record<string, unknown>[] };
+  const diag = {
+    app: [] as Record<string, unknown>[],
+    entries: [] as Record<string, unknown>[],
+    mutations: [] as Record<string, unknown>[],
+  };
   (window as unknown as { __diag: typeof diag }).__diag = diag;
   const OPEN = "inbox-open:";
-  new PerformanceObserver((list) => {
+  type ElementEntry = PerformanceEntry & {
+    element: Element | null;
+    identifier: string;
+    intersectionRect: DOMRectReadOnly;
+    loadTime: number;
+    renderTime: number;
+  };
+  const describeEntry = (entry: ElementEntry, at: number) => {
+    const element = entry.element;
+    return {
+      at,
+      element:
+        element === null
+          ? null
+          : {
+              attr: element.getAttribute("elementtiming"),
+              connected: element.isConnected,
+              inTarget: state.target !== null && element.closest(state.target) !== null,
+              tag: element.tagName,
+              visible: element.isConnected && shownBy(element, false),
+            },
+      id: entry.identifier,
+      loadTime: entry.loadTime,
+      rect: [Math.round(entry.intersectionRect.width), Math.round(entry.intersectionRect.height)],
+      renderTime: entry.renderTime,
+    };
+  };
+  const NativeObserver = PerformanceObserver;
+  new NativeObserver((list) => {
     const at = performance.now();
-    for (const entry of list.getEntries() as (PerformanceEntry & {
-      element: Element | null;
-      identifier: string;
-      intersectionRect: DOMRectReadOnly;
-      loadTime: number;
-      renderTime: number;
-    })[]) {
-      if (!entry.identifier.startsWith(OPEN)) continue;
-      const element = entry.element;
-      diag.entries.push({
-        at,
-        element:
-          element === null
-            ? null
-            : {
-                attr: element.getAttribute("elementtiming"),
-                connected: element.isConnected,
-                inTarget: state.target !== null && element.closest(state.target) !== null,
-                tag: element.tagName,
-                visible: element.isConnected && shownBy(element, false),
-              },
-        id: entry.identifier,
-        loadTime: entry.loadTime,
-        rect: [Math.round(entry.intersectionRect.width), Math.round(entry.intersectionRect.height)],
-        renderTime: entry.renderTime,
-      });
+    for (const entry of list.getEntries() as ElementEntry[]) {
+      if (entry.identifier.startsWith(OPEN)) diag.entries.push(describeEntry(entry, at));
     }
   }).observe({ buffered: true, type: "element" });
+  // The page's own reads of its entries, in its observer's callback and in its `takeRecords()`,
+  // each recorded at that call, before the page's own code sees the entries.
+  const appRead = (entries: PerformanceEntryList, via: string) => {
+    const at = performance.now();
+    for (const entry of entries as ElementEntry[]) {
+      if (entry.entryType !== "element" || !entry.identifier.startsWith(OPEN)) continue;
+      diag.app.push({ ...describeEntry(entry, at), via });
+    }
+  };
+  class ReadObserver extends NativeObserver {
+    constructor(callback: PerformanceObserverCallback) {
+      super((list, observer) => {
+        appRead(list.getEntries(), "callback");
+        callback(list, observer);
+      });
+    }
+    override takeRecords(): PerformanceEntryList {
+      const records = super.takeRecords();
+      appRead(records, "take");
+      return records;
+    }
+  }
+  window.PerformanceObserver = ReadObserver;
   new MutationObserver((records) => {
     const at = performance.now();
     for (const record of records) {
@@ -853,7 +884,11 @@ async function press(
       inputs,
       jsonReads,
       longTasks,
-      diag: (window as unknown as { __diag: { entries: { at: number }[]; mutations: { at: number }[] } })
+      diag: (
+        window as unknown as {
+          __diag: { app: { at: number }[]; entries: { at: number }[]; mutations: { at: number }[] };
+        }
+      )
         .__diag,
       marks,
       now: performance.now(),
@@ -990,6 +1025,7 @@ async function press(
     userAgent: session.userAgent,
     ...({
       diag: {
+        app: state.diag.app.filter((entry) => inputAt !== null && entry.at >= inputAt - 1),
         entries: state.diag.entries.filter((entry) => inputAt !== null && entry.at >= inputAt - 1),
         mutations: state.diag.mutations.filter(
           (entry) => inputAt !== null && entry.at >= inputAt - 1
