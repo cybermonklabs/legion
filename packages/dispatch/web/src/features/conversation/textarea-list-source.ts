@@ -350,6 +350,12 @@ interface Reading {
 const readings = new Map<string, Reading>();
 const KEPT_READINGS = 4;
 
+/** Whether `emptyItemChain` holds for each line of the last text `sourceReading` read, by the line
+ *  from its first marker or its content on: a key reads several texts that share most of their
+ *  lines, and an outline repeats the same marker lines. Only the last text's are kept: they are
+ *  slices of that text, which would otherwise stay held after the readings let it go. */
+let lastChainLines: ReadonlyMap<string, boolean> = new Map();
+
 /** The columns `chunks` span: micromark reads a tab as its own code and one virtual space for each
  *  further column it reaches, so each code is one column. */
 function chunkColumns(chunks: Chunks): number {
@@ -593,17 +599,22 @@ function sourceReading(text: string): Reading {
   const tree = fromMarkdown(text, BOX_READING).children;
   let lines = readLines(text);
   const chainLines: { readonly at: number; readonly number: number; readonly probe: Probe }[] = [];
+  const judged = new Map<string, boolean>();
   let number = 0;
   for (const line of lines.values()) {
     number++;
     const at = line.pieces.find((piece) => piece.kind === "list")?.start ?? line.contentStart;
-    if (!emptyItemChain(text.slice(at, line.end))) continue;
+    const tail = text.slice(at, line.end);
+    const chain = judged.get(tail) ?? lastChainLines.get(tail) ?? emptyItemChain(tail);
+    judged.set(tail, chain);
+    if (!chain) continue;
     let quote = line.pieces.length - 1;
     while (quote >= 0 && (line.pieces[quote].kind !== "quote" || line.pieces[quote].end > at))
       quote--;
     const quotes = text.slice(line.start, line.pieces[quote]?.end ?? line.start);
     chainLines.push({ at, number, probe: { at: line.start, text: `${quotes}\n` } });
   }
+  lastChainLines = judged;
   // A speculative blank can take every candidate out of its item. Their negative judgements
   // survive returning to the raw tree; otherwise dropping that blank would invent new chains.
   // Once a settled chain survives, its own marker-only items must not split the batch of later

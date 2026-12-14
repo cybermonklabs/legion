@@ -20,6 +20,7 @@ import {
   checkedNewline,
   type NewlineIntent,
   type NewlinePlan,
+  TYPED_WORD,
 } from "./textarea-list-newline-intent";
 import { editedText, placeAfter } from "./textarea-list-readback";
 import {
@@ -73,7 +74,10 @@ import {
  */
 
 /** Padding is measured in the line the new marker writes, inside the whole box's containers.
- *  The probe word makes the parser expose whether blanks are padding or code indentation. */
+ *  The probe word makes the parser expose whether blanks are padding or code indentation. It is
+ *  the word the one contract types at the caret the key leaves (`TYPED_WORD`): where the key
+ *  writes the new marker line as read here and leaves the caret at its end, as at the end of the
+ *  text, the contract reads this same text, and the source reads it once. */
 function newMarkerReading(
   text: string,
   head: ListMarker,
@@ -81,7 +85,8 @@ function newMarkerReading(
   token: string,
   padding: string
 ): ListMarker {
-  const source = `${text.slice(0, head.end)}\n${lead}${token}${padding}x${text.slice(head.end)}`;
+  const line = `${lead}${token}${padding}${TYPED_WORD}`;
+  const source = `${text.slice(0, head.end)}\n${line}${text.slice(head.end)}`;
   const read = markerAt(source, head.end + 1 + lead.length);
   if (read === undefined) throw new Error("The new marker has no parser content column");
   return read;

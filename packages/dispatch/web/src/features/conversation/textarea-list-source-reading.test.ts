@@ -37,16 +37,21 @@ function press(text: string, key: Key): void {
   else listTabEdit(text, text.length, false);
 }
 
-/** A line read alone, as a chain's own line is, is no whole-text read. */
-function wholeReads(text: string, key: Key | "boxBlocks"): number {
+/** What a key, or `boxBlocks`, reads of `text`: the whole text, or a line of it. */
+function reads(text: string, key: Key | "boxBlocks"): string[] {
   const read = spyOn(markdown, "fromMarkdown");
   try {
     if (key === "boxBlocks") boxBlocks(text);
     else press(text, key);
-    return read.mock.calls.filter(([value]) => String(value).length > text.length / 2).length;
+    return read.mock.calls.map(([value]) => String(value));
   } finally {
     read.mockRestore();
   }
+}
+
+/** A line read alone, as a chain's own line is, is no whole-text read. */
+function wholeReads(text: string, key: Key | "boxBlocks"): number {
+  return reads(text, key).filter((value) => value.length > text.length / 2).length;
 }
 
 /** The physical line numbers the box reads as chains of empty items. */
@@ -138,6 +143,26 @@ for (const key of ["Enter", "Tab"] as const) {
     });
     expect(reads[0]).toBeGreaterThan(0);
     expect(reads).toEqual([reads[0], reads[0], reads[0]]);
+  });
+}
+
+// The new marker's columns are read in the text with the word the contract types after the key,
+// so Enter at the end of a text reads it, the text it writes and that one with the word typed.
+test("Enter at the end of an outline reads three texts whole", () => {
+  const reading = wholeReads(outline(40), "boxBlocks");
+  expect(reading).toBeGreaterThan(0);
+  expect(wholeReads(outline(40), "Enter")).toBe(3 * reading);
+});
+
+for (const key of ["Enter", "Tab"] as const) {
+  test(`${key} reads as many lines alone on an alternating outline of 10, 20 and 40 units`, () => {
+    press(alternating(2), "Enter");
+    press(alternating(2), "Tab");
+    const lines = [10, 20, 40].map((units) => {
+      const text = alternating(units);
+      return reads(text, key).filter((value) => value.length <= text.length / 2).length;
+    });
+    expect(lines).toEqual([lines[0], lines[0], lines[0]]);
   });
 }
 

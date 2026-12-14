@@ -93,7 +93,7 @@ export interface NewlinePlan {
 
 /** A word typed at the caret the newline key leaves: letters alone, so it opens no syntax of its
  *  own. */
-const TYPED_WORD = "Zed";
+export const TYPED_WORD = "Zed";
 
 /** The words of a task's empty box, `[ ]`, as a reading holds words (`ReadBlock`): with no blank. */
 const EMPTY_BOX = "[]";
