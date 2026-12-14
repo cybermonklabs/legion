@@ -20,7 +20,7 @@ func TestLean_limits_decode_encode(t *testing.T) { codec.Check(t, "Sessions.limi
 
 var proofs = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Sessions.Proofs", Names: []string{
 	"Sessions.c5_waits", "Sessions.no_idle_pod_stop", "Sessions.relaunch_started_wanted",
-	"Sessions.late_admission_returned", "Sessions.backlog_starts_nothing",
+	"Sessions.slot_holders_justified", "Sessions.late_admission_returned", "Sessions.backlog_starts_nothing",
 	"Sessions.Witness.restoring_justified", "Sessions.Witness.only_then_admits",
 }}
 
@@ -28,6 +28,10 @@ func TestLean_c5_waits(t *testing.T)         { proofs.Check(t, "Sessions.c5_wait
 func TestLean_no_idle_pod_stop(t *testing.T) { proofs.Check(t, "Sessions.no_idle_pod_stop") }
 func TestLean_relaunch_started_wanted(t *testing.T) {
 	proofs.Check(t, "Sessions.relaunch_started_wanted")
+}
+
+func TestLean_slot_holders_justified(t *testing.T) {
+	proofs.Check(t, "Sessions.slot_holders_justified")
 }
 
 // Clauses 2 and 3 of SlotHoldersJustified.
