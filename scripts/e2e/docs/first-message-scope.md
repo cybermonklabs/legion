@@ -1,6 +1,6 @@
 # first-message-scope.sh
 
-Run the whole daemon with this checkout's listener, scratch Dispatch, PostgreSQL, NATS and local Oh My Pi workers. The proof publishes kept messages to an unassigned role, an unknown issue, a token of another project and an issue of another project. It waits for each listener wake report to be acknowledged before checking that no worker was created. It then sends a message to an assigned future role and checks that it starts, using the same listener and claim reader.
+Run the whole daemon with this checkout's listener, scratch Dispatch, PostgreSQL, NATS and local Oh My Pi workers. The proof creates a real issue in another scratch Dispatch project and seeds its running task, then publishes kept messages to that issue, an unassigned role, an unknown issue and a token of another project. It waits for each listener wake report to be acknowledged before checking that no worker was created. It then sends a message to an assigned future role and checks that it starts, using the same listener and claim reader.
 
 ```sh
 LEGION_OMP_PATH=/opt/omp/bin/omp \
