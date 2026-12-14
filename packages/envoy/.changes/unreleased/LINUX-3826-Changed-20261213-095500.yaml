@@ -7,7 +7,10 @@ body: |-
   from the Inbox, and another person's edit, delete or reply, refresh the open thread.
   A thread anchored in a document, and a decision block's question, draw in the pane at once and
   move under their block once the document is placed, keeping the draft, focus, caret, folds and
-  reading position. The document itself is still read only once the selection settles, so
+  reading position. An anchored comment thread read oldest first opens at its first unread reply
+  and, where the column holds both, with the comment's marked words in view beside it; a scroll of
+  the pane that the page did not make, such as a find-in-page jump, stays where it went while the
+  thread is placed. The document itself is still read only once the selection settles, so
   holding `j` or `k` across rows opens the document of the row the selection stops on, and no
   other.
   An ordinary decision question in a retired document opens with the notice "This document is

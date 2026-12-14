@@ -140,26 +140,17 @@ function sameBar(left: SectionBar | undefined, right: SectionBar | undefined): b
   return left?.height === right?.height && left?.top === right?.top;
 }
 
-/**
- * Brings what the column was opened for - a comment's own mark, or a decision's card - into the
- * column's visible box, and moves the column as little as it can: an element above the box comes
- * to its top, one below it comes to its foot, and one taller than the box comes to its top. One
- * already in view moves nothing. The editor draws a mark as one span for each run of its text, so
- * a range across a link or an emphasis is several spans, and the box measured is the box of all
- * of them. Only the column is moved, so the focus stays where it was, and it is moved through
- * `moveTheBox`, so the document's landing correction, which watches this same column, reads the
- * move as the page's own rather than as the reader taking the column over
- * (`features/doc/readers-place.ts`).
- */
-function bringIntoView(
+/** Where what the column was opened for - a comment's own mark, or a decision's card - stands on
+ *  the screen, or nothing where the document draws none of it. The editor draws a mark as one
+ *  span for each run of its text, so a range across a link or an emphasis is several spans, and
+ *  the box measured is the box of all of them. */
+function boxOf(
   content: HTMLElement,
-  selector: string,
-  column: HTMLElement,
-  hiddenOnly: boolean
-): void {
+  selector: string
+): { readonly bottom: number; readonly top: number } | undefined {
   const spans = content.querySelectorAll(selector);
   if (spans.length === 0) {
-    return;
+    return undefined;
   }
   let top = Number.POSITIVE_INFINITY;
   let bottom = Number.NEGATIVE_INFINITY;
@@ -169,17 +160,44 @@ function bringIntoView(
     top = Math.min(top, rect.top);
     bottom = Math.max(bottom, rect.bottom);
   }
+  return { bottom, top };
+}
+
+/** How far the column moves to bring what stands from `top` to `bottom` on the screen into its
+ *  visible box, as little as it can: what is above the box comes to its top, what is below it
+ *  comes to its foot, and what is taller than the box comes to its top. What is already in view
+ *  moves nothing. In whole pixels, rounded toward what is brought in, since the column scrolls by
+ *  whole pixels: a fraction rounded away would leave that fraction outside the box. */
+function leastMove(top: number, bottom: number, box: DOMRect): number {
+  if (top < box.top) return -Math.ceil(box.top - top);
+  if (bottom > box.bottom) {
+    return Math.min(Math.ceil(bottom - box.bottom), Math.floor(top - box.top));
+  }
+  return 0;
+}
+
+/**
+ * Brings what the column was opened for - a comment's own mark, or a decision's card - into the
+ * column's visible box by the least move (`leastMove`). Only the column is moved, so the focus
+ * stays where it was, and it is moved through `moveTheBox`, so the document's landing correction,
+ * which watches this same column, reads the move as the page's own rather than as the reader
+ * taking the column over (`features/doc/readers-place.ts`).
+ */
+function bringIntoView(
+  content: HTMLElement,
+  selector: string,
+  column: HTMLElement,
+  hiddenOnly: boolean
+): void {
+  const at = boxOf(content, selector);
+  if (at === undefined) {
+    return;
+  }
   const box = column.getBoundingClientRect();
   // A decision's card the base's section placement already shows, whole or cut by the foot,
   // stays where the base leaves it: only a card wholly out of view is brought in.
-  if (hiddenOnly && top < box.bottom && bottom > box.top) return;
-  // In whole pixels, rounded toward the mark, since the column scrolls by whole pixels: a
-  // fraction rounded away would leave that fraction of the mark outside the box.
-  if (top < box.top) {
-    moveTheBox(column, -Math.ceil(box.top - top));
-  } else if (bottom > box.bottom) {
-    moveTheBox(column, Math.min(Math.ceil(bottom - box.bottom), Math.floor(top - box.top)));
-  }
+  if (hiddenOnly && at.top < box.bottom && at.bottom > box.top) return;
+  moveTheBox(column, leastMove(at.top, at.bottom, box));
 }
 
 /** Whether the column has settled on this document: it follows the selection only once the
@@ -281,6 +299,14 @@ interface DocumentAtBlock {
   readonly editorDrawn: boolean;
   /** The document cannot be opened beside the list: the read failed, or its own admission did. */
   readonly failed: boolean;
+  /** The thread of `item` fell back to standing alone, which no drawing pass places: the turn the
+   *  early stage opened at keeps its place through that change, and the column is the reader's
+   *  from there, with the browser's own scroll anchoring back on (`pane-placement.ts`). */
+  readonly fellBack: (item: string) => void;
+  /** Holds the reader's turn of the early stage in the column once the thread stands under its
+   *  block, with the comment's mark brought into view beside it while the column may still be
+   *  written (`keepTheirTurn`). */
+  readonly holdTheirTurn: (turn: TheirTurn) => void;
   readonly isClosed: boolean;
   readonly onUnavailable: () => void;
   readonly ownerRead: boolean;
@@ -295,12 +321,14 @@ interface DocumentAtBlock {
   readonly skipToBlock: () => void;
   readonly user: AuthenticatedUser | undefined;
   /** Whether the column may still be written for the open item: no press, scroll, touch or key
-   *  of the reader's in it yet, and its drawing not yet settled (`pane-placement.ts`). */
+   *  of the reader's in it yet, no scroll of it by anybody else, and its drawing not yet settled
+   *  (`pane-placement.ts`, which names the scrolls that leave it held). */
   readonly writes: () => boolean;
 }
 
-/** The turn of an early thread the reader was reading when the document placed it, and where it
- *  stood under the column's top then. */
+/** The turn of an early thread the column holds in place, and where it stands under the column's
+ *  top: the one the early stage opened at, from that scroll, while the column may be written, and
+ *  the one the reader left in view once they have taken the column over. */
 interface TheirTurn {
   readonly element: HTMLElement;
   readonly top: number;
@@ -311,17 +339,44 @@ interface EarlyThread {
   /** The thread stands alone above the document with its turns drawn, so the reader reads it
    *  there: no section or mark is placed over it. */
   readonly holds: () => boolean;
-  /** The turn the placement holds in place once the thread stands under its block. */
+  /** The turn the early stage and then the placement hold in place. */
   readonly theirTurn: RefObject<TheirTurn | undefined>;
 }
 
-/** Puts the reader's turn back where it stood under the column's top. */
-function keepTheirTurn(turn: TheirTurn, column: HTMLElement): void {
+/** `element` as the reader's turn: where it stands under the column's top now. */
+function turnAt(element: HTMLElement, column: HTMLElement): TheirTurn {
+  return { element, top: element.getBoundingClientRect().top - column.getBoundingClientRect().top };
+}
+
+/** Puts the reader's turn back where it stood under the column's top. Given the comment's mark,
+ *  the same write also brings the whole mark into view by the least scroll that keeps the turn's
+ *  start inside the column, so the reader sees the words the comment is about beside the turn the
+ *  early stage showed them. Where no scroll shows the whole mark with the turn's start inside the
+ *  column, the turn keeps its place and nothing else moves: a scroll part of the way would show
+ *  no more of the mark and hide most of the turn. One write for both, so no frame shows the turn
+ *  kept and the mark not yet brought. */
+function keepTheirTurn(
+  turn: TheirTurn,
+  column: HTMLElement,
+  mark?: { readonly content: HTMLElement; readonly selector: string }
+): void {
   if (!turn.element.isConnected) return;
-  moveTheBox(
-    column,
-    turn.element.getBoundingClientRect().top - column.getBoundingClientRect().top - turn.top
+  const box = column.getBoundingClientRect();
+  const kept = turn.element.getBoundingClientRect().top - box.top - turn.top;
+  const at = mark === undefined ? undefined : boxOf(mark.content, mark.selector);
+  if (at === undefined) {
+    moveTheBox(column, kept);
+    return;
+  }
+  // Once kept, a further move of `m` whole pixels leaves the turn's start `turn.top - m` under the
+  // column's top, and the mark from `at.top - kept - m` to `at.bottom - kept - m` on the screen:
+  // the moves from `least` to `most` show the whole mark with the turn's start inside the column.
+  const least = Math.max(
+    Math.ceil(at.bottom - kept - box.bottom),
+    Math.floor(turn.top - box.height) + 1
   );
+  const most = Math.min(Math.floor(at.top - kept - box.top), Math.floor(turn.top));
+  moveTheBox(column, kept + (least > most ? 0 : Math.min(Math.max(least, 0), most)));
 }
 
 /**
@@ -340,9 +395,10 @@ function keepTheirTurn(turn: TheirTurn, column: HTMLElement): void {
  *
  * A thread with an early stage (`early`) holds the column from the press, since the reader reads
  * that stage before the document is placed: once they act in the column, nothing here scrolls
- * it. While the stage stands alone above the document nothing is placed over it, and once the
- * thread stands under its block, the turn the reader was reading is held in place instead of the
- * section and the mark.
+ * it. While the stage stands alone above the document nothing is placed over it, and the turn it
+ * opened at is kept where that scroll put it; once the thread stands under its block, that turn
+ * is held in the column instead of the section, with the comment's mark brought into view beside
+ * it (`keepTheirTurn`). A thread that falls back to standing alone lets the column go.
  */
 function useDocumentAtBlock({
   artifactId,
@@ -389,6 +445,9 @@ function useDocumentAtBlock({
   const settled = useSettledOnDocument(artifactId);
   const earlyRef = useRef(early);
   earlyRef.current = early;
+  // What comes into view with the reader's turn: a comment's mark. A decision's card holds the
+  // turn itself, which comes alone.
+  const mark = inViewHiddenOnly ? null : inView;
   const hasEarly = early !== undefined;
   // A layout effect, so the hold is armed before the thread's own effects tell the early stage's
   // turn, and let go in the same phase. The placement is let go with the item it was armed for,
@@ -498,9 +557,13 @@ function useDocumentAtBlock({
       if (hold?.writes() === true && !early) {
         const turn = earlyRef.current?.theirTurn.current;
         if (turn !== undefined) {
-          // The reader was reading the thread's early stage: the turn they read stays where it
-          // stood, and neither the section nor the mark is scrolled to over it.
-          keepTheirTurn(turn, column);
+          // The reader was reading the thread's early stage: the turn they read stays in the
+          // column, and the section is not scrolled to over it.
+          keepTheirTurn(
+            turn,
+            column,
+            mark === null ? undefined : { content: drawn, selector: mark }
+          );
         } else if (headingId === undefined || heading !== null) {
           // A block before any heading has no section, so the column opens at the document's
           // start. That write stays for a document the column already shows: the scroller is
@@ -551,7 +614,7 @@ function useDocumentAtBlock({
       resizing.disconnect();
       if (frame !== undefined) cancelAnimationFrame(frame);
     };
-  }, [artifactId, blockId, inView, inViewHiddenOnly, item, showsDocument]);
+  }, [artifactId, blockId, inView, inViewHiddenOnly, item, mark, showsDocument]);
 
   const skipToBlock = useCallback(() => {
     const column = scroller.current;
@@ -567,12 +630,76 @@ function useDocumentAtBlock({
 
   const writes = useCallback(() => placement.current?.hold.writes() === true, []);
 
+  // The early stage's turn is kept where the scroll that opened it put it, on every change of what
+  // the column holds, as the placed stage's is above: the browser's own anchoring is off while the
+  // hold is on (`pane-placement.ts`), and an earlier turn edited live or a picture drawn above it
+  // would otherwise push it down the column.
+  useEffect(() => {
+    const column = scroller.current;
+    const drawn = content.current;
+    if (!hasEarly || column === null || drawn === null) {
+      return;
+    }
+    let frame: number | undefined;
+    const keep = () => {
+      frame = undefined;
+      const turn = earlyRef.current?.theirTurn.current;
+      if (turn !== undefined && earlyRef.current?.holds() === true && writes()) {
+        keepTheirTurn(turn, column);
+      }
+    };
+    const nextFrame = () => {
+      frame ??= requestAnimationFrame(keep);
+    };
+    const changes = new MutationObserver(nextFrame);
+    changes.observe(drawn, {
+      attributes: true,
+      characterData: true,
+      childList: true,
+      subtree: true,
+    });
+    const sizes = new ResizeObserver(nextFrame);
+    sizes.observe(drawn);
+    return () => {
+      changes.disconnect();
+      sizes.disconnect();
+      if (frame !== undefined) cancelAnimationFrame(frame);
+    };
+  }, [hasEarly, writes]);
+
+  const fellBack = useCallback(
+    (fallen: string) => {
+      const column = scroller.current;
+      const turn = earlyRef.current?.theirTurn.current;
+      if (placement.current?.item !== fallen) return;
+      if (column !== null && turn !== undefined && writes()) keepTheirTurn(turn, column);
+      placement.current.hold.release();
+    },
+    [writes]
+  );
+
+  const holdTheirTurn = useCallback(
+    (turn: TheirTurn) => {
+      const column = scroller.current;
+      const drawn = content.current;
+      if (column === null) return;
+      keepTheirTurn(
+        turn,
+        column,
+        mark !== null && drawn !== null && writes() ? { content: drawn, selector: mark } : undefined
+      );
+    },
+    [mark, writes]
+  );
+
   return {
     artifact,
     blockFound,
     content,
     editorDrawn: drawnEditor === artifactId,
     failed,
+    fellBack,
+    holdTheirTurn,
     isClosed: issue.data !== undefined && issue.data.closed_at !== null,
     onUnavailable: () => setUnavailable(artifactId),
     ownerRead: issueKey === null || issue.isSuccess || issue.isError,
@@ -723,19 +850,18 @@ export function DocumentOwner({ children }: { children: ReactNode }): ReactNode 
   );
 }
 
-type Fields = Readonly<Record<string, unknown>>;
-
 /** The props a host hands whose objects it builds afresh at each render, compared one level in. */
 const HANDED_OBJECTS: readonly string[] = ["decision", "thread"];
 
 /** Whether `left` and `right` hold the same values at the same keys, the objects at `deeper` keys
  *  compared the same way one level down. */
-function sameFields(left: Fields, right: Fields, deeper: readonly string[] = []): boolean {
-  const keys = Object.keys(left);
-  if (keys.length !== Object.keys(right).length) return false;
-  return keys.every((key) => {
-    const was = left[key];
-    const is = right[key];
+function sameFields(left: object, right: object, deeper: readonly string[] = []): boolean {
+  const ours: readonly (readonly [string, unknown])[] = Object.entries(left);
+  const theirs = new Map<string, unknown>(Object.entries(right));
+  if (ours.length !== theirs.size) return false;
+  return ours.every(([key, was]) => {
+    if (!theirs.has(key)) return false;
+    const is = theirs.get(key);
     if (Object.is(was, is)) return true;
     return (
       deeper.includes(key) &&
@@ -743,7 +869,7 @@ function sameFields(left: Fields, right: Fields, deeper: readonly string[] = [])
       was !== null &&
       typeof is === "object" &&
       is !== null &&
-      sameFields(was as Fields, is as Fields)
+      sameFields(was, is)
     );
   });
 }
@@ -774,7 +900,7 @@ export function DocumentPane(pane: DocumentPaneProps): ReactNode {
     onAskAnswered: pane.onAskAnswered === undefined ? undefined : onAskAnswered,
   };
   const handed = useRef(next);
-  if (!sameFields(handed.current as Fields, next as Fields, HANDED_OBJECTS)) {
+  if (!sameFields(handed.current, next, HANDED_OBJECTS)) {
     handed.current = next;
   }
   const kept = handed.current;
@@ -916,6 +1042,12 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   const itemRef = useRef(item);
   itemRef.current = item;
   const theirTurn = useRef<TheirTurn | undefined>(undefined);
+  // Whether the item's thread is done opening - opened (`placement.opened`), or its own read gave
+  // up (`placement.failed`) - and whether it fell back before that: a thread that falls back first
+  // still opens at its first unread message, as a thread the pane shows alone does, and lets the
+  // column go only once that scroll is made or will never be.
+  const openingDone = useRef(false);
+  const fellBeforeOpening = useRef(false);
   const hasThread = thread !== undefined;
   const hasEarly = hasThread || decision !== undefined;
   // What stands in the element once the item's first content has drawn there.
@@ -1055,9 +1187,12 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   const keptFor = builds ? artifactId : undefined;
   if (kept.artifactId !== keptFor) setKept({ artifactId: keptFor, footers: new Map() });
 
-  // The turn is of `item`: the next item's placement holds no turn the reader read in this one.
+  // The turn, and whether the thread is done opening or fell back, are of `item`: the next item's
+  // placement holds no turn the reader read in this one.
   useLayoutEffect(() => {
     theirTurn.current = undefined;
+    openingDone.current = false;
+    fellBeforeOpening.current = false;
   }, [item]);
 
   // The item's first content has drawn once it stands in the element with no Markdown still
@@ -1092,20 +1227,33 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   }, [drawnSelector, hasEarly, host, item]);
 
   const writes = document.writes;
+  const scroller = document.scroller;
+  const fellBack = document.fellBack;
   const placement = useMemo<DocumentThreadPlacement>(
     () => ({
       failed: (threadId) => {
-        if (threadId === itemRef.current) setDrawnItem(threadId);
+        if (threadId !== itemRef.current) return;
+        setDrawnItem(threadId);
+        openingDone.current = true;
+        if (fellBeforeOpening.current) fellBack(threadId);
       },
       opened: (threadId, firstUnread) => {
         // The thread's own rule picks the turn it opens at; the scroll is this column's, and
         // only while the reader has not taken the column over. A thread opened under its block
         // is placed with its section instead, as it always was.
-        if (threadId !== itemRef.current || placedRef.current || firstUnread === null) return;
-        if (writes()) placeInView(firstUnread, { block: "start" });
+        const column = scroller.current;
+        if (threadId !== itemRef.current || placedRef.current) return;
+        openingDone.current = true;
+        if (firstUnread !== null && column !== null && writes()) {
+          placeInView(firstUnread, { block: "start" });
+          // Where that scroll put it, wherever the column's end stopped it: the early stage keeps
+          // it there, and so does the placement once the thread stands under its block.
+          theirTurn.current = turnAt(firstUnread, column);
+        }
+        if (fellBeforeOpening.current) fellBack(threadId);
       },
     }),
-    [writes]
+    [fellBack, scroller, writes]
   );
 
   const holdQuestion = useCallback(
@@ -1122,11 +1270,17 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     },
     [host]
   );
-  const scroller = document.scroller;
   const holdUnderBlock = useCallback(
     (target: HTMLElement) => {
       const column = scroller.current;
-      if (column !== null && early?.holds() === true) {
+      const opened = theirTurn.current;
+      // A reader who has not acted reads the turn the early stage opened at, where it was kept;
+      // one who has taken the column over reads whatever turn they left in view.
+      if (
+        column !== null &&
+        early?.holds() === true &&
+        (!writes() || opened === undefined || !host.contains(opened.element))
+      ) {
         theirTurn.current = turnInView(host, column);
       }
       moveThreadHost(host, target);
@@ -1137,16 +1291,29 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
         setPlaced(false);
       };
     },
-    [early, host, scroller]
+    [early, host, scroller, writes]
   );
   // The element left the early stage, which goes once this commit draws: the turn the reader was
   // reading is put back where it stood, whether or not they have taken the column over since,
-  // since neither the stage's going nor the document's coming above it is a move of theirs.
+  // since neither the stage's going nor the document's coming above it is a move of theirs. The
+  // comment's mark comes into view with it only while the column may still be written. Once, as
+  // the element moves: a mark that changes afterwards moves no turn, and keeping one then would
+  // undo whatever the reader has scrolled since.
+  const holdTheirTurn = useRef(document.holdTheirTurn);
+  holdTheirTurn.current = document.holdTheirTurn;
   useLayoutEffect(() => {
-    const column = scroller.current;
     const turn = theirTurn.current;
-    if (placed && column !== null && turn !== undefined) keepTheirTurn(turn, column);
-  }, [placed, scroller]);
+    if (placed && turn !== undefined) holdTheirTurn.current(turn);
+  }, [placed]);
+  // A thread that falls back stands alone for good, with no drawing pass to place it: it lets the
+  // column go once it is done opening, and a document that comes back before then leaves the
+  // placement on.
+  useLayoutEffect(() => {
+    fellBeforeOpening.current = false;
+    if (!hasThread || !fallsBack) return;
+    if (openingDone.current) fellBack(item);
+    else fellBeforeOpening.current = true;
+  }, [fallsBack, fellBack, hasThread, item]);
   // The placed result is named for the open's profile timeline (`io-recorder`), on the selected
   // item's element alone.
   useLayoutEffect(() => {
@@ -1589,7 +1756,7 @@ function turnInView(host: HTMLElement, column: HTMLElement): TheirTurn | undefin
   const element =
     [...turns].find((turn) => turn.getBoundingClientRect().bottom > top) ??
     host.querySelector<HTMLElement>("[data-inbox-thread]");
-  return element === null ? undefined : { element, top: element.getBoundingClientRect().top - top };
+  return element === null ? undefined : turnAt(element, column);
 }
 
 /** Moves the thread's element into `target`. The browser's own move keeps the focus, the caret

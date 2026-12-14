@@ -164,6 +164,12 @@ export function thePageLeftItThere(scroller: HTMLElement | null): boolean {
   return left !== undefined && left === whereTheReaderIs(scroller);
 }
 
+/** Where the page's own place-keeping last left `scroller`, whether or not it still stands there;
+ *  undefined where the page has never moved it. */
+export function whereThePageLeftIt(scroller: HTMLElement): number | undefined {
+  return thePageLeftBoxesAt.get(scroller);
+}
+
 // The table of the reader's inputs reads a scroll while a press is held as the press's first
 // movement, and this record is what says which scrolls the page made itself: a box's scroll is
 // told at the box, the page's own at the document.

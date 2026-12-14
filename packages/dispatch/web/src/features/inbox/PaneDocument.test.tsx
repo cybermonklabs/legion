@@ -7,21 +7,25 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
+import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { onFakeClock, onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
+import { nextFrame } from "../../__tests__/frames";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { requirementSchema } from "../../__tests__/requirement-blocks";
+import { installResizeObserver, type ResizeControl } from "../../__tests__/scroll-box";
 import { answerThreadReads } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { myRepliesOwnerQuery } from "../../api/queries";
 import type { Artifact, Comment, IssueDetails, MyReplyThreadRow } from "../../api/types";
 import { claimInboxOpenRenewal } from "../../lib/inbox-open-paint";
+import { PRESS_LIMIT_MS } from "../../lib/timing-contract";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DWELL_MS } from "../shell/useDwell";
+import { COLUMN_LIMIT_MS } from "./column-limit";
 import { installInboxApiMocks } from "./inbox-fixture";
 import { mockMissingCommentReads } from "./inbox-page-fixture";
 import {
@@ -252,6 +256,7 @@ function renderPane(
   );
   const view = render(tree(thread));
   return {
+    client,
     rerender: (row: MyReplyThreadRow) => view.rerender(tree(row)),
     runtime: fake,
     view,
@@ -636,6 +641,770 @@ test("bringing the mark into view moves no focus", async () => {
     restoreLayout();
   }
 });
+
+/** Where each turn of `THREAD_READ` and `SECOND_THREAD_READ` stands down the column's content,
+ *  each `TURN_HEIGHT` tall: alone above the document while it is read and built (the early
+ *  stage), the reply being the thread's first unread message, and under the block holding the
+ *  comment's mark once the document places the thread. */
+const TURN_HEIGHT = 80;
+const EARLY_TURNS: Record<string, number> = {
+  "comment-1": 40,
+  "comment-2": 200,
+  "comment-5": 40,
+  "comment-6": 200,
+};
+const PLACED_TURNS: Record<string, number> = {
+  "comment-1": MARK_AT + 60,
+  "comment-2": MARK_AT + 160,
+  "comment-5": MARK_AT + 60,
+  "comment-6": MARK_AT + 160,
+};
+const PLACED_REPLY_AT = MARK_AT + 160;
+/** Where another range of the thread's block stands, which a live refresh can anchor the comment
+ *  to as `mark-1b`. */
+const MARK_B_AT = MARK_AT - 100;
+/** How tall the quote a fallen-back thread draws above its turns stands. */
+const QUOTE_HEIGHT = 40;
+
+/** Draws the section's heading and under it the thread's block, `budget`, as the editor draws a
+ *  thread's block (`drawAnchoredBlock`), with the comment's mark in its text. */
+function drawMarkedSection(inner: CreateEditor): CreateEditor {
+  const anchored = drawAnchoredBlock(inner);
+  return async (root, options) => {
+    const handle = await anchored(root, options);
+    const block = root.querySelector('[data-block-id="budget"]');
+    if (block === null) throw new Error("the editor drew no block");
+    block.innerHTML = 'Each lease gets <span data-id="mark-1">three attempts</span>.';
+    const heading = document.createElement("h2");
+    heading.dataset.blockId = "rollout";
+    heading.textContent = "Rollout";
+    root.prepend(heading);
+    return handle;
+  };
+}
+
+interface ThreadLayout {
+  /** Moves everything in the column down `by` pixels more, as what grows above it does. */
+  readonly grow: (by: number) => void;
+  readonly restore: () => void;
+}
+
+/**
+ * Lays the column out as happy-dom does not: a box that scrolls (`whatScrolls`, which the early
+ * stage's scroll to its first unread message walks), `height` tall at the top of the window, with
+ * the heading `HEADING_AT` and the mark `MARK_AT` down its content and each turn where
+ * `EARLY_TURNS` or `PLACED_TURNS` says, all moved up by the column's `scrollTop` and down by what
+ * `grow` says grew above them; a thread standing alone with its quote stands `QUOTE_HEIGHT`
+ * lower. A wrapper the thread draws around one turn stands where the turn does. Every other
+ * element keeps happy-dom's own box, which `restore` gives back.
+ */
+function layOutThread(height: number): ThreadLayout {
+  const scroller = screen.getByTestId("inbox-pane-scroller");
+  scroller.style.overflowY = "auto";
+  Object.defineProperty(scroller, "clientHeight", { configurable: true, get: () => height });
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => 10_000 });
+  let grown = 0;
+  const real = Element.prototype.getBoundingClientRect;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const at = (top: number, tall: number) =>
+      new DOMRect(0, top + grown - scroller.scrollTop, 400, tall);
+    if (this === scroller) {
+      return new DOMRect(0, 0, 400, height);
+    }
+    if (this.matches('[data-block-id="rollout"]')) {
+      return at(HEADING_AT, 24);
+    }
+    if (this.matches('[data-id="mark-1"]')) {
+      return at(MARK_AT, MARK_HEIGHT);
+    }
+    if (this.matches('[data-id="mark-1b"]')) {
+      return at(MARK_B_AT, MARK_HEIGHT);
+    }
+    const turns = this.matches("[data-inbox-thread-turn]")
+      ? [this]
+      : [...this.querySelectorAll("[data-inbox-thread-turn]")];
+    const turn = turns.length === 1 ? turns[0]?.getAttribute("data-inbox-thread-turn") : null;
+    if (turn !== null && turn !== undefined) {
+      const placed = this.closest("[data-dispatch-thread-slot]") !== null;
+      if (placed) return at(PLACED_TURNS[turn] ?? 0, TURN_HEIGHT);
+      const quoted =
+        scroller.querySelector("[data-inbox-thread-quote]") === null ? 0 : QUOTE_HEIGHT;
+      return at((EARLY_TURNS[turn] ?? 0) + quoted, TURN_HEIGHT);
+    }
+    return real.call(this);
+  });
+  return {
+    grow: (by) => {
+      grown += by;
+    },
+    restore: () => rect.mockRestore(),
+  };
+}
+
+/** Builds the document, waits on real turns - moving no clock - until it has placed the thread
+ *  under its block, and lets the drawing passes that placement starts run. */
+async function placeThread(runtime: FakeDocumentRuntime, container: HTMLElement): Promise<void> {
+  await waitFor(() => expect(runtime.connections).toHaveLength(1));
+  act(() => runtime.sync());
+  await onRealTurns(
+    () => container.querySelector("[data-inbox-placed]") !== null,
+    "the thread placed under its block"
+  );
+  for (let frame = 0; frame < 4; frame += 1) await act(nextFrame);
+}
+
+/** Where the element holding `text`, or the comment's mark, stands on the screen. */
+function boxOf(container: HTMLElement, what: "mark" | "reply" | "root"): DOMRect {
+  const element =
+    what === "mark"
+      ? container.querySelector('[data-id="mark-1"]')
+      : container.querySelector(
+          `[data-inbox-thread-turn="${what === "root" ? "comment-1" : "comment-2"}"]`
+        );
+  if (element === null) throw new Error(`the column drew no ${what}`);
+  return element.getBoundingClientRect();
+}
+
+test("a thread placed under its block brings the comment's mark into view with its first unread reply where both fit", async () => {
+  getComment.mockResolvedValue(THREAD_READ);
+  const { runtime, view } = renderPane(issueThread(), drawMarkedSection);
+  const layout = layOutThread(COLUMN_HEIGHT);
+  try {
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    // The early stage opens at the first unread reply, at the column's top.
+    await waitFor(() => expect(scroller.scrollTop).toBe(EARLY_TURNS["comment-2"]));
+    await placeThread(runtime, view.container);
+    // The mark stood above the column once the reply was kept at its top: it comes to the top,
+    // the least move that brings it in, with the root and the reply under it.
+    expect(scroller.scrollTop).toBe(MARK_AT);
+    const mark = boxOf(view.container, "mark");
+    expect(mark.top).toBeGreaterThanOrEqual(0);
+    expect(mark.bottom).toBeLessThanOrEqual(COLUMN_HEIGHT);
+    expect(boxOf(view.container, "root").top).toBeGreaterThanOrEqual(0);
+    const reply = boxOf(view.container, "reply").top;
+    expect(reply).toBeGreaterThanOrEqual(0);
+    expect(reply).toBeLessThan(COLUMN_HEIGHT);
+  } finally {
+    view.unmount();
+    layout.restore();
+  }
+});
+
+test("a column too short to show the whole mark with the first unread reply's start inside it keeps the reply where it stood, and moves nothing toward the mark", async () => {
+  // The reply's start stands 160 px under the mark's top: no column this short shows both, and a
+  // move part of the way would show no more of the mark and hide most of the reply.
+  const short = 120;
+  getComment.mockResolvedValue(THREAD_READ);
+  const { runtime, view } = renderPane(issueThread(), drawMarkedSection);
+  const layout = layOutThread(short);
+  try {
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    await waitFor(() => expect(scroller.scrollTop).toBe(EARLY_TURNS["comment-2"]));
+    await placeThread(runtime, view.container);
+    expect(scroller.scrollTop).toBe(PLACED_REPLY_AT);
+    expect(boxOf(view.container, "reply").top).toBe(0);
+    expect(boxOf(view.container, "mark").bottom).toBeLessThan(0);
+  } finally {
+    view.unmount();
+    layout.restore();
+  }
+});
+
+test("a wheel in the early stage leaves the reply where the reader left it once placed, with no mark brought in", async () => {
+  getComment.mockResolvedValue(THREAD_READ);
+  const { runtime, view } = renderPane(issueThread(), drawMarkedSection);
+  const layout = layOutThread(COLUMN_HEIGHT);
+  try {
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    await waitFor(() => expect(scroller.scrollTop).toBe(EARLY_TURNS["comment-2"]));
+    const reply = screen.getByText("Agreed; keep the lease.");
+    act(() => {
+      reply.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 40 }));
+    });
+    await placeThread(runtime, view.container);
+    expect(scroller.scrollTop).toBe(PLACED_REPLY_AT);
+    expect(boxOf(view.container, "reply").top).toBe(0);
+    expect(boxOf(view.container, "mark").bottom).toBeLessThan(0);
+  } finally {
+    view.unmount();
+    layout.restore();
+  }
+});
+
+test("after the reader's key in the column, a drawing pass that moves the thread scrolls nothing", async () => {
+  getComment.mockResolvedValue(THREAD_READ);
+  const { runtime, view } = renderPane(issueThread(), drawMarkedSection);
+  const layout = layOutThread(COLUMN_HEIGHT);
+  try {
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    await waitFor(() => expect(scroller.scrollTop).toBe(EARLY_TURNS["comment-2"]));
+    await placeThread(runtime, view.container);
+    const placedAt = scroller.scrollTop;
+    act(() => {
+      scroller.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "ArrowDown" }));
+    });
+    const writes = recordScrollWrites(scroller);
+    scroller.scrollTop = placedAt;
+    // A block above the section grows, which a pass of the placement would answer.
+    layout.grow(100);
+    act(() => {
+      view.container.querySelector('[data-block-id="rollout"]')?.setAttribute("data-grown", "");
+    });
+    for (let frame = 0; frame < 4; frame += 1) await act(nextFrame);
+    expect(writes).toEqual([placedAt]);
+  } finally {
+    view.unmount();
+    layout.restore();
+  }
+});
+
+test("a scroll of the column nothing on the page wrote, in the frame after what the column holds changed, stays where it was set through the next drawing pass", async () => {
+  // On the fake clock, so the hold's quiet cannot end it while the row runs: only the scroll can.
+  jest.useFakeTimers();
+  getComment.mockResolvedValue(THREAD_READ);
+  const { runtime, view } = renderPane(issueThread(), drawMarkedSection);
+  const layout = layOutThread(COLUMN_HEIGHT);
+  try {
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    await waitFor(() => expect(scroller.scrollTop).toBe(EARLY_TURNS["comment-2"]));
+    await placeThread(runtime, view.container);
+    // A block of the document changes, which the next drawing pass answers; before that pass, a
+    // find-in-page jump, a link to a block or a script's `scrollIntoView` moves the column,
+    // reported as a browser reports it, since happy-dom reports no scroll itself.
+    await act(async () => {
+      view.container.querySelector('[data-block-id="rollout"]')?.setAttribute("data-grown", "");
+      await Promise.resolve();
+      scroller.scrollTop = 1500;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    for (let frame = 0; frame < 4; frame += 1) await act(nextFrame);
+    expect(scroller.scrollTop).toBe(1500);
+  } finally {
+    view.unmount();
+    layout.restore();
+    realClock();
+  }
+});
+
+/** How far what grows above the reply the early stage opened at grows. */
+const GROWN = 100;
+
+/** What grows above the reply the early stage opened at, `GROWN` pixels of it: a live edit that
+ *  lengthens the thread's root, which changes what the column holds, or a picture in the root
+ *  that loads, which reserves no room before it does and changes only the column's size. */
+const GROWTHS: readonly {
+  readonly grow: (pane: {
+    client: QueryClient;
+    layout: ThreadLayout;
+    resizes: ResizeControl;
+  }) => void;
+  readonly name: string;
+}[] = [
+  {
+    grow: ({ client, layout }) => {
+      layout.grow(GROWN);
+      act(() =>
+        client.setQueryData(["comment", "comment-1"], {
+          ...THREAD_READ,
+          comment: { ...THREAD_READ.comment, body: "The retry budget needs another attempt, now." },
+        })
+      );
+    },
+    name: "a live edit that lengthens the root above it",
+  },
+  {
+    grow: ({ layout, resizes }) => {
+      layout.grow(GROWN);
+      const content = screen
+        .getByTestId("inbox-pane-scroller")
+        .querySelector("[data-inbox-pane-content]");
+      if (content === null) throw new Error("the column holds no content box");
+      resizes.resize(content);
+    },
+    name: "a picture loading in the root above it",
+  },
+];
+
+for (const { grow, name } of GROWTHS) {
+  test(`${name} leaves the reply the early stage opened at where it stood`, async () => {
+    const resizes = installResizeObserver();
+    // The document is never read, so the thread stands alone for the whole row.
+    getArtifact.mockImplementation(() => new Promise(() => {}));
+    getComment.mockResolvedValue(THREAD_READ);
+    const { client, view } = renderPane(issueThread());
+    const layout = layOutThread(COLUMN_HEIGHT);
+    try {
+      const scroller = screen.getByTestId("inbox-pane-scroller");
+      await waitFor(() => expect(scroller.scrollTop).toBe(EARLY_TURNS["comment-2"]));
+      grow({ client, layout, resizes });
+      for (let frame = 0; frame < 4; frame += 1) await act(nextFrame);
+      expect(boxOf(view.container, "reply").top).toBe(0);
+      expect(scroller.scrollTop).toBe(EARLY_TURNS["comment-2"] + GROWN);
+    } finally {
+      view.unmount();
+      layout.restore();
+      resizes.restore();
+    }
+  });
+
+  test(`a thread fallen back to standing alone keeps the reply it opened at through its quote and gives the column back, writing nothing for ${name}`, async () => {
+    const resizes = installResizeObserver();
+    const held = Promise.withResolvers<Artifact>();
+    getArtifact.mockImplementation(() => held.promise);
+    getComment.mockResolvedValue(THREAD_READ);
+    const { client, view } = renderPane(issueThread());
+    const layout = layOutThread(COLUMN_HEIGHT);
+    try {
+      const scroller = screen.getByTestId("inbox-pane-scroller");
+      await waitFor(() => expect(scroller.scrollTop).toBe(EARLY_TURNS["comment-2"]));
+      await act(async () => {
+        held.reject(new Error("the document is gone"));
+        await held.promise.catch(() => {});
+      });
+      await waitFor(() =>
+        expect(view.container.querySelector("[data-inbox-thread-quote]")).not.toBeNull()
+      );
+      // The quote the thread falls back with stands above its turns.
+      expect(boxOf(view.container, "reply").top).toBe(0);
+      const fellAt = EARLY_TURNS["comment-2"] + QUOTE_HEIGHT;
+      expect(scroller.scrollTop).toBe(fellAt);
+      // No drawing pass places a thread standing alone for good: the column is the reader's, and
+      // the browser's own scroll anchoring, back on, keeps the reply where it stands.
+      expect(scroller.style.getPropertyValue("overflow-anchor")).toBe("");
+      const writes = recordScrollWrites(scroller);
+      scroller.scrollTop = fellAt;
+      grow({ client, layout, resizes });
+      for (let frame = 0; frame < 4; frame += 1) await act(nextFrame);
+      expect(writes).toEqual([fellAt]);
+    } finally {
+      view.unmount();
+      layout.restore();
+      resizes.restore();
+    }
+  });
+}
+
+// No move shows the whole mark with the reply in a column this short, so the reply's own place is
+// all the placement writes.
+test("what grew above the opened reply by the time the document places the thread leaves the reply where the early stage opened it", async () => {
+  getComment.mockResolvedValue(THREAD_READ);
+  const { runtime, view } = renderPane(issueThread(), drawMarkedSection);
+  const layout = layOutThread(120);
+  try {
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    await waitFor(() => expect(scroller.scrollTop).toBe(EARLY_TURNS["comment-2"]));
+    layout.grow(GROWN);
+    await placeThread(runtime, view.container);
+    expect(boxOf(view.container, "reply").top).toBe(0);
+  } finally {
+    view.unmount();
+    layout.restore();
+  }
+});
+
+/** A live refresh of the row that anchors the comment to `mark-1b`, another range of its block,
+ *  drawn there as the editor draws every mark. */
+function anchorAnew(container: HTMLElement, rerender: (row: MyReplyThreadRow) => void): void {
+  act(() => {
+    const block = container.querySelector('[data-block-id="budget"]');
+    if (block === null) throw new Error("the editor drew no block");
+    block.insertAdjacentHTML("afterbegin", '<span data-id="mark-1b">Each lease</span>');
+    rerender(
+      issueThread({
+        anchor: {
+          artifact_id: "artifact-1",
+          block_id: "budget",
+          mark_id: "mark-1b",
+          orphaned: false,
+          quote: "Each lease",
+          version: 1,
+        },
+      })
+    );
+  });
+}
+
+test("a mark that changes for the same thread before the reader acts comes into view by the least move that keeps the first unread reply's start inside the column", async () => {
+  // On the fake clock, so the hold's quiet cannot end it while the row runs.
+  jest.useFakeTimers();
+  getComment.mockResolvedValue(THREAD_READ);
+  const { rerender, runtime, view } = renderPane(issueThread(), drawMarkedSection);
+  const layout = layOutThread(COLUMN_HEIGHT);
+  try {
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    await waitFor(() => expect(scroller.scrollTop).toBe(EARLY_TURNS["comment-2"]));
+    await placeThread(runtime, view.container);
+    expect(scroller.scrollTop).toBe(MARK_AT);
+    anchorAnew(view.container, rerender);
+    for (let frame = 0; frame < 4; frame += 1) await act(nextFrame);
+    // The new mark comes to the column's top, the reply 260 px under it.
+    expect(scroller.scrollTop).toBe(MARK_B_AT);
+    expect(boxOf(view.container, "reply").top).toBe(PLACED_REPLY_AT - MARK_B_AT);
+  } finally {
+    view.unmount();
+    layout.restore();
+    realClock();
+  }
+});
+
+test("a mark that changes for the same thread after the reader has scrolled scrolls nothing", async () => {
+  jest.useFakeTimers();
+  getComment.mockResolvedValue(THREAD_READ);
+  const { rerender, runtime, view } = renderPane(issueThread(), drawMarkedSection);
+  const layout = layOutThread(COLUMN_HEIGHT);
+  try {
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    await waitFor(() => expect(scroller.scrollTop).toBe(EARLY_TURNS["comment-2"]));
+    await placeThread(runtime, view.container);
+    const placedAt = scroller.scrollTop;
+    act(() => {
+      scroller.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 400 }));
+    });
+    const writes = recordScrollWrites(scroller);
+    scroller.scrollTop = placedAt + 400;
+    anchorAnew(view.container, rerender);
+    for (let frame = 0; frame < 4; frame += 1) await act(nextFrame);
+    expect(writes).toEqual([placedAt + 400]);
+  } finally {
+    view.unmount();
+    layout.restore();
+    realClock();
+  }
+});
+
+/** The issue's other thread anchored in the same block of its spec, with its reply unread. */
+const SECOND_THREAD = issueThread({
+  ref: "/issues/CORE-1/comments/comment-5",
+  reply: {
+    author: { id: "bob", kind: "user" },
+    created_at: "2026-10-12T01:00:00Z",
+    first_line: "Only while it renews.",
+    id: "comment-6",
+    kind: "reply",
+  },
+  thread_id: "comment-5",
+});
+
+const SECOND_THREAD_READ = {
+  comment: comment("comment-5", "Should the lease outlive the worker?"),
+  replies: [comment("comment-6", "Only while it renews.", "comment-5")],
+};
+
+/**
+ * What happens to one anchored thread's open, in the order it reaches the column:
+ * - `T+` the thread's own read answers: it draws, and opens at its first unread reply - the
+ *   opening scroll - while the column is held;
+ * - `T-` the thread's own read gives up;
+ * - `D+` the document reads and draws, and places the thread under its block;
+ * - `D-` the document's read fails, and the thread falls back to standing alone;
+ * - `Dx` the document draws without the thread's block, and the thread falls back;
+ * - `D-+` the read of a document that failed lands;
+ * - `R` the reader's wheel in the column, and the scroll it makes;
+ * - `L` the reader leaves the thread for another of the same block, whose read has answered.
+ */
+type OpenEvent = "D+" | "D-" | "D-+" | "Dx" | "L" | "R" | "T+" | "T-";
+
+/**
+ * What the column shows once an event has landed: whether the column is still held, and how the
+ * event moved it:
+ * - `opens`: the selected thread's first unread reply stands at the column's top;
+ * - `marked`: the thread stands under its block, with the comment's mark brought into view at
+ *   the column's top and that reply under it;
+ * - `section`: the thread stands under its block with no turn to hold, the section's heading put
+ *   at the column's top and the mark then brought up to its foot;
+ * - `steady`: the turn the reader was reading keeps its line as the thread moves under its block;
+ * - `none`: the pane writes nothing (a reader's wheel writes the reader's own scroll alone).
+ */
+interface OpenOutcome {
+  readonly held: boolean;
+  readonly moves: "marked" | "none" | "opens" | "section" | "steady";
+}
+
+/** Where the column stands once the thread is placed at its section with no turn to hold. */
+const SECTION_AT = MARK_AT + MARK_HEIGHT - COLUMN_HEIGHT;
+
+/** What each event of `order` leaves, by the rules of one open, applied in order:
+ *  1. the opening scroll is made only while the column is held;
+ *  2. a thread that fell back before it was done opening lets the column go once it is;
+ *  3. a thread that falls back once done opening - opened, or its read given up - lets the
+ *     column go at once, keeping the reply it opened at in place through the change;
+ *  4. a document that comes back before the opening leaves the placement on;
+ *  5. each item the reader selects starts with a hold of its own and nothing of the last one's;
+ *  6. after the reader's act the pane writes nothing, but for keeping the turn they read on its
+ *     line as the thread moves under its block;
+ *  and the placement under the block is released by the column's own clocks. */
+function outcomesOf(order: readonly OpenEvent[]): OpenOutcome[] {
+  let held = true;
+  let left = false;
+  let documentState: "drawn" | "failed" | "pending" = "pending";
+  let done = false;
+  let turn = false;
+  let drawnAlone = false;
+  let fellBefore = false;
+  let placed = false;
+  return order.map((event): OpenOutcome => {
+    let moves: OpenOutcome["moves"] = "none";
+    if (event === "R") {
+      held = false;
+    } else if (event === "T+" || event === "T-") {
+      // The read of a thread the reader has left lands on nothing.
+      if (!left) {
+        done = true;
+        if (placed) {
+          if (held) moves = "section";
+        } else if (event === "T+") {
+          drawnAlone = true;
+          if (held) {
+            moves = "opens";
+            turn = true;
+          }
+        }
+        if (fellBefore) {
+          held = false;
+          fellBefore = false;
+        }
+      }
+    } else if (event === "D-" || event === "Dx") {
+      documentState = "failed";
+      if (done) {
+        if (held && turn) moves = "opens";
+        held = false;
+      } else {
+        fellBefore = true;
+      }
+    } else if (event === "D-+") {
+      documentState = "pending";
+      fellBefore = false;
+    } else if (event === "D+") {
+      documentState = "drawn";
+      placed = true;
+      if (held) moves = turn ? "marked" : "section";
+      else if (drawnAlone) moves = "steady";
+    } else {
+      left = true;
+      held = true;
+      done = true;
+      fellBefore = false;
+      placed = documentState === "drawn";
+      turn = !placed;
+      drawnAlone = !placed;
+      moves = placed ? "section" : "opens";
+      if (documentState === "failed") held = false;
+    }
+    return { held, moves };
+  });
+}
+
+/** Every order the events of one open can come in: the thread's read answers or gives up, once;
+ *  the document draws, fails, draws without the block, or fails and comes back before it draws;
+ *  a document drawn before the thread's read is done is built at the open's bound. */
+const OPEN_ORDERS: readonly (readonly OpenEvent[])[] = [
+  ["T+", "D+"],
+  ["D+", "T+"],
+  ["T-", "D+"],
+  ["D+", "T-"],
+  ["T+", "D-"],
+  ["D-", "T+"],
+  ["T-", "D-"],
+  ["D-", "T-"],
+  ["T+", "Dx"],
+  ["Dx", "T+"],
+  ["T-", "Dx"],
+  ["Dx", "T-"],
+  ["D-", "D-+", "T+", "D+"],
+  ["D-", "T+", "D-+", "D+"],
+  ["T+", "D-", "D-+", "D+"],
+  ["D-", "D-+", "D+", "T+"],
+  ["D-", "D-+", "T-", "D+"],
+  ["D-", "T-", "D-+", "D+"],
+  ["T-", "D-", "D-+", "D+"],
+  ["D-", "D-+", "D+", "T-"],
+];
+
+/** Each order alone, with the reader's wheel before each event and after the last, and with the
+ *  reader leaving the thread after each event. */
+const OPEN_ROWS: readonly (readonly OpenEvent[])[] = OPEN_ORDERS.flatMap((order) => [
+  order,
+  ...[...order.keys(), order.length].map((at) => [
+    ...order.slice(0, at),
+    "R" as const,
+    ...order.slice(at),
+  ]),
+  ...[...order.keys()].map((at) => [
+    ...order.slice(0, at + 1),
+    "L" as const,
+    ...order.slice(at + 1),
+  ]),
+]);
+
+/** The first turn of the column's thread that reaches into the column, and where it stands. */
+function turnInColumn(container: HTMLElement): { element: Element; top: number } | undefined {
+  const element = [...container.querySelectorAll("[data-inbox-thread-turn]")].find(
+    (turn) => turn.getBoundingClientRect().bottom > 0
+  );
+  return element === undefined ? undefined : { element, top: element.getBoundingClientRect().top };
+}
+
+for (const order of OPEN_ROWS) {
+  test(`an anchored thread's open, ${order.join(" ")}`, async () => {
+    // On the fake clock, which only the row moves: the settle, the open's bound and the
+    // placement's own clocks run when a step says.
+    jest.useFakeTimers();
+    const threadRead = Promise.withResolvers<typeof THREAD_READ>();
+    threadRead.promise.catch(() => {});
+    const documentRead = Promise.withResolvers<Artifact>();
+    documentRead.promise.catch(() => {});
+    let documentBack = false;
+    getArtifact.mockImplementation((id) =>
+      id === "artifact-1" && !documentBack ? documentRead.promise : Promise.resolve(spec(id))
+    );
+    getComment.mockImplementation((id) =>
+      id === "comment-5" ? Promise.resolve(SECOND_THREAD_READ) : threadRead.promise
+    );
+    const { client, rerender, runtime, view } = renderPane(
+      issueThread(),
+      order.includes("Dx")
+        ? drawDocument([], '<h2 data-block-id="rollout">Rollout</h2>')
+        : drawMarkedSection
+    );
+    const layout = layOutThread(COLUMN_HEIGHT);
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    const writes = recordScrollWrites(scroller);
+    let left = false;
+    let answered = false;
+    let readerAt = 0;
+    // The document drew without the thread's block, so the thread's fall-back took it down.
+    let blockless = false;
+    const flush = async () => {
+      for (let frame = 0; frame < 4; frame += 1) await act(nextFrame);
+    };
+    const reply = () =>
+      view.container.querySelector(
+        `[data-inbox-thread-turn="${left ? "comment-6" : "comment-2"}"]`
+      );
+    const fellBack = () => view.container.querySelector("[data-inbox-pane-fallback]") !== null;
+    // The document's room syncs once the column builds the document.
+    const syncRoom = async () => {
+      await onRealTurns(
+        () => runtime.connections.some((connection) => !connection.destroyed),
+        "the document's room opened"
+      );
+      act(() => runtime.sync());
+    };
+    const drawDocumentOut = async (drawn: () => boolean, what: string) => {
+      await act(async () => documentRead.resolve(spec("artifact-1")));
+      // A document whose thread's read is still out is built at the open's bound.
+      if (!answered) await tick(PRESS_LIMIT_MS);
+      await syncRoom();
+      await onRealTurns(drawn, what);
+      await flush();
+    };
+    const steps: Record<OpenEvent, () => Promise<void>> = {
+      "D+": () =>
+        drawDocumentOut(
+          () => view.container.querySelector("[data-inbox-placed]") !== null,
+          "the thread placed under its block"
+        ),
+      "D-": async () => {
+        await act(async () => {
+          documentRead.reject(new Error("the document is gone"));
+          await documentRead.promise.catch(() => {});
+        });
+        await onRealTurns(fellBack, "the thread fallen back");
+        await flush();
+      },
+      "D-+": async () => {
+        documentBack = true;
+        await act(async () => {
+          await client.invalidateQueries({ exact: true, queryKey: ["artifact", "artifact-1"] });
+        });
+        await onRealTurns(() => !fellBack(), "the document read again");
+        await flush();
+      },
+      Dx: async () => {
+        blockless = true;
+        await drawDocumentOut(fellBack, "the thread fallen back from a document without its block");
+      },
+      L: async () => {
+        left = true;
+        answered = true;
+        act(() => rerender(SECOND_THREAD));
+        await onRealTurns(() => reply() !== null, "the second thread drawn");
+        // Selecting another thread builds the document again, which holds no block for it either.
+        if (blockless) {
+          await syncRoom();
+          await onRealTurns(fellBack, "the second thread fallen back");
+        }
+        await flush();
+      },
+      R: async () => {
+        readerAt = scroller.scrollTop + 30;
+        act(() => {
+          scroller.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 30 }));
+          scroller.scrollTop = readerAt;
+          scroller.dispatchEvent(new Event("scroll"));
+        });
+        await flush();
+      },
+      "T+": async () => {
+        if (!left) answered = true;
+        await act(async () => threadRead.resolve(THREAD_READ));
+        if (!left) await onRealTurns(() => reply() !== null, "the thread drawn");
+        await flush();
+      },
+      "T-": async () => {
+        if (!left) answered = true;
+        await act(async () => {
+          threadRead.reject(new Error("the thread is gone"));
+          await threadRead.promise.catch(() => {});
+        });
+        if (!left) {
+          await onRealTurns(
+            () => view.container.textContent?.includes("Could not load this thread.") === true,
+            "the thread's read given up"
+          );
+        }
+        await flush();
+      },
+    };
+    try {
+      // The document is read once the selection has settled.
+      await tick(DOCUMENT_SETTLE_MS);
+      const outcomes = outcomesOf(order);
+      for (const [index, event] of order.entries()) {
+        const before = writes.length;
+        const reading = turnInColumn(view.container);
+        await steps[event]();
+        const outcome = outcomes[index];
+        const step = `${event}, step ${index + 1}`;
+        expect(scroller.style.getPropertyValue("overflow-anchor"), step).toBe(
+          outcome?.held === true ? "none" : ""
+        );
+        if (outcome?.moves === "none") {
+          expect(writes.slice(before), step).toEqual(event === "R" ? [readerAt] : []);
+        } else if (outcome?.moves === "opens") {
+          expect(reply()?.getBoundingClientRect().top, step).toBe(0);
+        } else if (outcome?.moves === "marked") {
+          expect(scroller.scrollTop, step).toBe(MARK_AT);
+        } else if (outcome?.moves === "section") {
+          expect(scroller.scrollTop, step).toBe(SECTION_AT);
+        } else {
+          expect(reading?.element.getBoundingClientRect().top, step).toBe(reading?.top);
+        }
+      }
+      // No order leaves the column held: whatever still holds it ends by the column's own clocks.
+      await tick(COLUMN_LIMIT_MS);
+      await flush();
+      expect(scroller.style.getPropertyValue("overflow-anchor"), "the column's limit").toBe("");
+    } finally {
+      view.unmount();
+      layout.restore();
+      realClock();
+    }
+  });
+}
 
 /** The document where a fold of `plan` hides its section, as the editor draws it: each hidden
  *  block carries the fold's attribute, the section's heading `rollout` stands inside a hidden

@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 
+import { nextFrame } from "../../__tests__/frames";
+import { moveTheBox } from "../doc/readers-place";
 import { holdSection } from "./pane-placement";
 
 // The hold's two clocks are timers of the test's own process, so every row runs them on Bun's
@@ -172,6 +174,184 @@ test("an event of another kind leaves the column written until the bound", () =>
     expect(hold.writes()).toBe(false);
   } finally {
     hold.release();
+    box.remove();
+  }
+});
+
+// happy-dom scrolls nothing and reports no scroll, so each row writes the offset and reports the
+// scroll as a browser would.
+function scrolledTo(box: HTMLElement, top: number): void {
+  box.scrollTop = top;
+  box.dispatchEvent(new Event("scroll"));
+}
+
+// A find-in-page jump, a link to a block, an assistive tool or a script's `scrollIntoView`: none
+// is a press, wheel, touch or key in the column, and the next drawing pass would undo it.
+test("a scroll of the column nothing on the page wrote lets it go", () => {
+  const { box } = column();
+  const hold = holdSection(box, BOUNDS);
+  try {
+    hold.drawing();
+    scrolledTo(box, 120);
+    expect(hold.writes()).toBe(false);
+  } finally {
+    hold.release();
+    box.remove();
+  }
+});
+
+test("a scroll the page's own place-keeping wrote leaves the column held", () => {
+  const { box } = column();
+  const hold = holdSection(box, BOUNDS);
+  try {
+    hold.drawing();
+    moveTheBox(box, 120);
+    box.dispatchEvent(new Event("scroll"));
+    expect(hold.writes()).toBe(true);
+  } finally {
+    hold.release();
+    box.remove();
+  }
+});
+
+// The browser lays the column out again in the frame after what it holds changed, so a scroll
+// reported then is no sign that the browser made it: one the page did not record and that leaves
+// the column short of its end is somebody else's, and the next drawing pass would undo it.
+test("a scroll nothing on the page wrote lets the column go in the frame after what it holds changed", async () => {
+  const { box, inside } = column();
+  const hold = holdSection(box, BOUNDS);
+  try {
+    hold.drawing();
+    inside.append("A block drawn above the reader.");
+    await Promise.resolve();
+    scrolledTo(box, 140);
+    expect(hold.writes()).toBe(false);
+  } finally {
+    hold.release();
+    box.remove();
+  }
+});
+
+/** Lays `box` out as a column `size.height` tall over content `size.tall` high, which happy-dom
+ *  does not; the row changes `size` as the column or its content changes. */
+function laidOut(box: HTMLElement, size: { height: number; tall: number }): void {
+  Object.defineProperty(box, "clientHeight", { configurable: true, get: () => size.height });
+  Object.defineProperty(box, "scrollHeight", { configurable: true, get: () => size.tall });
+}
+
+// A column whose content got shorter than where it stood, or which itself got taller, is put at
+// its new end by the browser: that is the page laid out again, not somebody taking the column.
+test("the browser's clamp of the column to its new end leaves it held", () => {
+  const { box } = column();
+  const size = { height: 300, tall: 3_000 };
+  laidOut(box, size);
+  const hold = holdSection(box, BOUNDS);
+  try {
+    hold.drawing();
+    moveTheBox(box, 1_200);
+    box.dispatchEvent(new Event("scroll"));
+    size.tall = 1_000;
+    scrolledTo(box, 700);
+    expect(hold.writes()).toBe(true);
+  } finally {
+    hold.release();
+    box.remove();
+  }
+});
+
+// A browser reports one scroll for every move of a frame: the page's write and the clamp after it
+// in that frame come as one scroll, from where the column stood before the write.
+test("a clamp in the frame the page wrote the column leaves it held", () => {
+  const { box } = column();
+  const size = { height: 300, tall: 3_000 };
+  laidOut(box, size);
+  const hold = holdSection(box, BOUNDS);
+  try {
+    hold.drawing();
+    moveTheBox(box, 1_200);
+    size.tall = 1_000;
+    scrolledTo(box, 700);
+    expect(hold.writes()).toBe(true);
+  } finally {
+    hold.release();
+    box.remove();
+  }
+});
+
+// The column is one element, which outlives the item: the reader's own scroll of one item leaves
+// it wherever they took it, and the next item's shorter content clamps it from there.
+test("the clamp of a column the reader took further down than the next item's content reaches leaves that item held", async () => {
+  const { box, inside } = column();
+  const size = { height: 300, tall: 3_000 };
+  laidOut(box, size);
+  const first = holdSection(box, BOUNDS);
+  inside.dispatchEvent(new Event("wheel", { bubbles: true }));
+  scrolledTo(box, 2_000);
+  for (const _ of [0, 1, 2]) await nextFrame();
+  const next = holdSection(box, BOUNDS);
+  try {
+    size.tall = 1_000;
+    scrolledTo(box, 700);
+    expect(next.writes()).toBe(true);
+  } finally {
+    first.release();
+    next.release();
+    box.remove();
+  }
+});
+
+test("a scroll that brings the column down to its end lets it go", () => {
+  const { box } = column();
+  laidOut(box, { height: 300, tall: 1_000 });
+  const hold = holdSection(box, BOUNDS);
+  try {
+    hold.drawing();
+    scrolledTo(box, 700);
+    expect(hold.writes()).toBe(false);
+  } finally {
+    hold.release();
+    box.remove();
+  }
+});
+
+// The browser's own scroll anchoring moves the column, with no record, whenever something grows
+// above what it anchors to; while the hold is on, every drawing pass puts the column back itself.
+test("a held column's own scroll anchoring is off until the hold lets go, which gives back what the column had", () => {
+  const { box } = column();
+  box.style.setProperty("overflow-anchor", "auto");
+  const hold = holdSection(box, BOUNDS);
+  try {
+    expect(box.style.getPropertyValue("overflow-anchor")).toBe("none");
+    hold.release();
+    expect(box.style.getPropertyValue("overflow-anchor")).toBe("auto");
+  } finally {
+    hold.release();
+    box.remove();
+  }
+});
+
+// A wheel or a key the engine animates, or a finger's fling, goes on scrolling the column for
+// frames after the act, and the reader may open the next item meanwhile, whose hold is armed on
+// the same column after the act it would have let go at.
+test("the tail of the reader's own scroll of the column leaves the next item's hold held, and a scroll once it has stopped lets it go", async () => {
+  const { box, inside } = column();
+  const first = holdSection(box, BOUNDS);
+  first.drawing();
+  jest.advanceTimersByTime(QUIET_MS);
+  inside.dispatchEvent(new Event("wheel", { bubbles: true }));
+  scrolledTo(box, 100);
+  const next = holdSection(box, BOUNDS);
+  try {
+    scrolledTo(box, 160);
+    await nextFrame();
+    scrolledTo(box, 200);
+    expect(next.writes()).toBe(true);
+    for (const _ of [0, 1, 2]) await nextFrame();
+    scrolledTo(box, 400);
+    expect(next.writes()).toBe(false);
+  } finally {
+    first.release();
+    next.release();
     box.remove();
   }
 });
