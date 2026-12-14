@@ -35,6 +35,8 @@ func isolationGrants(t *testing.T) map[string]natsgrant.Permissions {
 	require.NoError(t, err)
 	edge, err := natsgrant.Edge("isolation", []string{"PRIV"})
 	require.NoError(t, err)
+	proofFrontier, err := natsgrant.ProofFrontier([]string{"PRIV"})
+	require.NoError(t, err)
 	grants := map[string]natsgrant.Permissions{
 		"Listener":            natsgrant.Listener("isolation"),
 		"ListenerHost":        natsgrant.ListenerHost("isolation"),
@@ -56,6 +58,7 @@ func isolationGrants(t *testing.T) map[string]natsgrant.Permissions {
 		"Operator/prepare":    natsgrant.Operator(natsgrant.OperatorPhasePrepare),
 		"Operator/held":       natsgrant.Operator(natsgrant.OperatorPhaseHeld),
 		"Topology":            natsgrant.Topology(),
+		"ProofFrontier":       proofFrontier,
 	}
 	dir := filepath.Join("..", "..", "natsgrant")
 	entries, err := os.ReadDir(dir)
@@ -219,7 +222,7 @@ func TestCIRevisionsReaderIsolationIncludesAccountImports(t *testing.T) {
 			prefix := map[string]string{"JSRead": natsgrant.JSReadInbox, "Measure": natsgrant.MeasureInbox,
 				"Operator/held": natsgrant.OperatorInbox, "Operator/prepare": natsgrant.OperatorInbox,
 				"Operator/released": natsgrant.OperatorInbox, "StepDown": natsgrant.StepDownInbox,
-				"Topology": natsgrant.TopologyInbox}[name]
+				"Topology": natsgrant.TopologyInbox, "ProofFrontier": natsgrant.ProofFrontierInbox}[name]
 			conn := isolationConnect(t, uri, seeds[name], prefix)
 			isolationRefused(t, conn, true, cievidence.RevisionsSubjects)
 			isolationRefused(t, conn, true, subject)

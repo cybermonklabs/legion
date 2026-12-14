@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -122,7 +123,7 @@ func TestEveryReaderOfTheSettlementDecodesTheFieldsItReads(t *testing.T) {
 	t.Run("WindowReconcile.readChecks", func(t *testing.T) {
 		t.Parallel()
 		pool, ctx := deliveryTestPool(t)
-		conn := testnats.Connect(t, testnats.URL(t))
+		conn := bustest.Connect(t, testnats.URL(t))
 		js, err := jetstream.New(conn)
 		if err != nil {
 			t.Fatal(err)
