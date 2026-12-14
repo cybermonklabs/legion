@@ -8327,12 +8327,12 @@ No other `basebuild` test runs in CI.
 `TestTwoBuildsPassMessagesBothWays` observes complete `delivery-events` binding decisions in each restarted process's own output rather than treating a quiet interval as an attempt.
 For the restarted current build, it checks ownership after the first decision and again after the same intake hold's recorded expiry advances by a full 15-second TTL and a fresh decision follows.
 A forbidden bind or changed consumer binding ends the wait for the original ownership assertion to reject.
-After each hand-over, the test drains the durable through its consumer and stream acknowledgement floors and joins entered counted GitHub handlers.
-It requires no eligible partial pull-request rows after the previous build boots and after either drain; the fake's unlabelled deploy pull requests and empty merged search leave reconcile's counted producer inactive without disabling reconcile.
+After each hand-over, the test drains the durable through its consumer and stream acknowledgement floors.
+It requires no eligible partial pull-request rows after the previous build boots and after either drain: the fake lists no App installations and leaves its deploy pull requests unlabelled, so reconcile's counted producer has no partial row to fetch, without disabling reconcile.
 The handling snapshot follows the restarted previous build's terminal decision and the second drain.
 These boundaries cover the observed attempts and published messages, not every future poll of a process left running.
-The separate 65-second wait proves that the bus settings stay as they are across two settings polls with both builds running.
-`TestTwoBuildIntakeOutcomeFixtures` checks captured binding-decision formats, rejected nonterminal or incomplete lines, early failure observations, and the inactive-reconcile predicate against a disposable migrated database.
+A previous build before holds (before `legion-envoy-v30.21.0`) polls the delivery durables' settings while it stands by, logging each pass under the durable's consumer lease; the test compares the bus settings after two such polls of each durable.
+A previous build that holds the intake's hold polls nothing, and the test compares the settings after each restart only.
 
 ### Restoring legacy approvals
 
