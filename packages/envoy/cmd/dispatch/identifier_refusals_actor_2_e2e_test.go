@@ -1536,10 +1536,12 @@ func actorOwnSessCheckOK(checks []actorOwnSessCheck, name string) bool {
 
 // actorOwnSessStateProvenance tries to reach, through the native listener alone, the two removal
 // states besides the cold one: an interest the listener answers for the lone-CR session, and a
-// removal of it left pending. Each is recorded as established or not with the answers that bound
-// it; a state no native path reaches is never built with SQL or a cache row. Only the v1 issue
-// route is driven: all four routes read the session's interest through the same call
-// (unsubscribeSession, subscribers.go:600), so one listener's answer bounds them all.
+// removal of it left pending. A state no native path reaches is never built with SQL or a cache
+// row; its record carries the source bound the architect's ruling sets out
+// (dispatch://LINUX-3242/comment/d85be1e0-e5ca-4af7-9906-f7310fc4ad82), and a state the run does
+// produce contradicts that bound and fails. Only the v1 issue route is driven: all four routes read
+// the session's interest through the same call (unsubscribeSession, subscribers.go:600), so one
+// listener's answer bounds them all.
 func actorOwnSessStateProvenance(t *testing.T, h *identifierRefusalsHarness, entry identifierInventoryEntry, stack *identifierRoleStack, form string) {
 	t.Helper()
 	seq := h.caseCounter.Add(1)
@@ -1590,12 +1592,56 @@ func actorOwnSessStateProvenance(t *testing.T, h *identifierRefusalsHarness, ent
 	if pending > 0 {
 		remove("pending-removal")
 	}
-	t.Logf("state %s %s pending-removal: established=%v (pending=%d); source: unsubscribeSession writes a pending subscription.remove_requested only after the interest it read matched this owner (subscribers.go:606-640), so it needs the cached-interest state",
-		stack.Role, form, pending > 0, pending)
-	if !cached && pending == 0 {
-		t.Logf("state %s %s: listener-answered and pending-removal have no native provenance for this lone-CR session; they are not control rows, not accepted-W fallbacks and not passed cases, and no row was built to stand for them", stack.Role, form)
+	cold := fmt.Sprintf("subscribe=%d interest_read=%d listed_raw=%v listed_trimmed=%v pending=%d",
+		sub.status, read.status, listedRaw, listedTrimmed, pending)
+	scope := fmt.Sprintf("this classification covers W 6cece6d2 and B 9e78cb99 (this stack: %s at %s). %s", stack.Role, stack.Health.Commit, actorOwnSessHDiffCheck)
+	if stack.Role == actorOwnSessRoleH {
+		scope = fmt.Sprintf("the classification covers W 6cece6d2 and B 9e78cb99 only; this stack runs the tests-only head %s, which has no production source, so this record classifies nothing for H. %s", stack.Health.Commit, actorOwnSessHDiffCheck)
+	}
+	for _, st := range []struct {
+		name    string
+		reached bool
+		bound   string
+	}{
+		{name: "cached-interest", reached: cached, bound: actorOwnSessCachedBound},
+		{name: "pending-removal", reached: pending > 0, bound: actorOwnSessPendingBound},
+	} {
+		if st.reached {
+			t.Errorf("state %s %s %s: produced natively (%s), which the source bound says no native writer can do: %s",
+				stack.Role, form, st.name, cold, st.bound)
+			continue
+		}
+		t.Logf("state %s %s %s record:\n  (1) source bound: %s\n  (2) observed outcome: none; the state was not produced. The cold results here (%s) and in every lone-CR case (listener Interest read answered 400, zero pending rows) are consistent with the bound; they are not an observation of this state.\n  (3) v9 limit: %s\n  (4) %s\n  (5) scope: %s",
+			stack.Role, form, st.name, st.bound, cold, actorOwnSessV9Limit, actorOwnSessPending204, scope)
 	}
 }
+
+// The source bound on the two unreached own-session states, at B 9e78cb99 with the matching W
+// 6cece6d2 lines, from the architect's ruling dispatch://LINUX-3242/comment/d85be1e0.
+const (
+	actorOwnSessCachedBound = "unsubscribeSession reads the interest of the untrimmed path session (internal/dispatch/api/subscribers.go:599-600 at B, :381 at W) " +
+		"through the listener's adminInterestsHandler, which reads the path id untrimmed (cmd/listener/api.go:2536,2578 at B; :2428,2470 at W), " +
+		"from its cache first, and the cache does not check the key (internal/store/interest_reads.go:186-195 at B, :188 at W); a watcher delivery is also stored without a key check " +
+		"(internal/store/interest_cache.go:76). So the bound rests on writers: every native Envoy bucket write and read runs KeyValue.check, whose validSubject refuses \" \\t\\r\\n\" " +
+		"(internal/bus/kv.go:394-401 at B, :365-372 at W; internal/bus/nats.go:3574-3576 at B, :3538-3540 at W); every cache write other than a watcher delivery follows such a successful " +
+		"bucket call, and a watcher delivery carries only keys a write stored, so no native writer stores a key holding a CR, and on a miss the bucket read is refused and the listener " +
+		"answers 400. Subscribe trims a leading or trailing CR (cmd/listener/api.go:4138 at B, :3968 at W), so the interest is stored under the trimmed id, and a lookup of the CR-bearing id " +
+		"never reads it because the cache matches the exact key (internal/kvwatch/copy.go:76 at B, :73 at W); an interior CR is refused at registration admission (503, " +
+		"cmd/listener/api.go:4202-4208 at B) or at the interest plan read (400), so nothing reaches the bucket or the cache. Excluded: a key a direct bucket write stored, the case " +
+		"internal/dispatch/envoy/client.go:810-815 names, which v9 forbids manufacturing (\"Do not manufacture native acceptance with synthetic SQL, cache or pending-removal rows.\")."
+	actorOwnSessPendingBound = "the only writer of subscription.remove_requested is unsubscribeSession (internal/dispatch/api/subscribers.go:644 at B, :426 at W), which writes it only after " +
+		"Envoy.Interest returned topics matching this owner (subscribers.go:600-637 at B, :381-419 at W), which needs the cached-interest state. The client maps the listener's 400 to " +
+		"ErrNotFound (internal/dispatch/envoy/client.go:825 at B, :778 at W), so the removal goes to finishPendingRemoval, whose query matches the exact payload session_id " +
+		"(subscribers.go:479 at B, :261 at W), finds no row and answers 404 (subscribers.go:567-575 at B, :349-357 at W); a pending row stored under a trimmed id is never read for the " +
+		"CR-bearing id, and no route accepts an event type from the caller. Excluded: a pending row written outside that writer, by SQL or otherwise, which v9 forbids manufacturing " +
+		"(\"Do not manufacture native acceptance with synthetic SQL, cache or pending-removal rows.\")."
+	actorOwnSessV9Limit    = "A state with unestablished native provenance is not a native control row, an automatic accepted-W fallback, a fabricated fixture or a passed case."
+	actorOwnSessPending204 = "the pending-removal 204 branch of finishPendingRemoval (internal/dispatch/api/subscribers.go:576-585 at B, :358-367 at W) was never observed natively; it is " +
+		"not observed native acceptance."
+	actorOwnSessHDiffCheck = "When a real H exists, check its diff for any change to a writer of interests or of subscription.remove_requested, and for any change to a line this bound " +
+		"cites: the untrimmed path id in adminInterestsHandler and in unsubscribeSession, the exact-key cache lookup, the exact-match pending query, validSubject, the subscribe trim " +
+		"and the client's 400-to-ErrNotFound mapping. With none, the bound carries to H; with one, H's classification is open again."
+)
 
 func actorOwnSessBuild(
 	t *testing.T,
