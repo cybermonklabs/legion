@@ -3,14 +3,13 @@
 package record
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-
-	pg_query "github.com/pganalyze/pg_query_go/v6"
 
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/textcheck/claimwalk"
@@ -30,30 +29,64 @@ var putPullRequestCallers = []string{
 	"internal/workflow recordAskEnd",
 }
 
+// resTargets is a list of pg_query_go's ResTarget nodes, as its JSON gives them: a column an
+// INSERT names, or a SET of an UPDATE or of an ON CONFLICT DO UPDATE.
+type resTargets []struct {
+	ResTarget struct {
+		Name string `json:"name"`
+	} `json:"ResTarget"`
+}
+
+// names is each target's column.
+func (targets resTargets) names() []string {
+	names := make([]string, 0, len(targets))
+	for _, target := range targets {
+		names = append(names, target.ResTarget.Name)
+	}
+	return names
+}
+
 // writtenColumns is each column of pull_requests that text, one runtime statement, writes: the
-// columns of an INSERT into it, of its ON CONFLICT DO UPDATE, and of an UPDATE of it.
+// columns of an INSERT into it, of its ON CONFLICT DO UPDATE, and of an UPDATE of it. It parses
+// through claimwalk.ParseJSON, which calls libpg_query one call at a time with the walk's calls.
 func writtenColumns(text string) ([]string, error) {
-	parsed, err := pg_query.Parse(claimwalk.Unread.ReplaceAllString(text, "0"))
+	parsed, err := claimwalk.ParseJSON(claimwalk.Unread.ReplaceAllString(text, "0"))
 	if err != nil {
 		return nil, err
 	}
+	type relation struct {
+		Relname string `json:"relname"`
+	}
+	var tree struct {
+		Stmts []struct {
+			Stmt struct {
+				InsertStmt *struct {
+					Relation         relation   `json:"relation"`
+					Cols             resTargets `json:"cols"`
+					OnConflictClause *struct {
+						TargetList resTargets `json:"targetList"`
+					} `json:"onConflictClause"`
+				} `json:"InsertStmt"`
+				UpdateStmt *struct {
+					Relation   relation   `json:"relation"`
+					TargetList resTargets `json:"targetList"`
+				} `json:"UpdateStmt"`
+			} `json:"stmt"`
+		} `json:"stmts"`
+	}
+	if err := json.Unmarshal([]byte(parsed), &tree); err != nil {
+		return nil, fmt.Errorf("read the parse tree: %w", err)
+	}
 	var columns []string
-	for _, raw := range parsed.GetStmts() {
-		statement := raw.GetStmt()
-		if insert := statement.GetInsertStmt(); insert != nil && insert.GetRelation().GetRelname() == "pull_requests" {
-			for _, target := range insert.GetCols() {
-				columns = append(columns, target.GetResTarget().GetName())
-			}
-			if update := insert.GetOnConflictClause(); update != nil {
-				for _, target := range update.GetTargetList() {
-					columns = append(columns, target.GetResTarget().GetName())
-				}
+	for _, raw := range tree.Stmts {
+		if insert := raw.Stmt.InsertStmt; insert != nil && insert.Relation.Relname == "pull_requests" {
+			columns = append(columns, insert.Cols.names()...)
+			if update := insert.OnConflictClause; update != nil {
+				columns = append(columns, update.TargetList.names()...)
 			}
 		}
-		if update := statement.GetUpdateStmt(); update != nil && update.GetRelation().GetRelname() == "pull_requests" {
-			for _, target := range update.GetTargetList() {
-				columns = append(columns, target.GetResTarget().GetName())
-			}
+		if update := raw.Stmt.UpdateStmt; update != nil && update.Relation.Relname == "pull_requests" {
+			columns = append(columns, update.TargetList.names()...)
 		}
 	}
 	return columns, nil
