@@ -6,12 +6,14 @@
 // (bazel/bun/runner.sh, --tmpdir-left-empty) and fails the target on anything left there.
 
 import { expect, test } from "bun:test";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-const makeDirectory = temporaryDirectories("stack-directories");
+const makeModules = temporaryDirectories("stack-directories", { root: bunModuleRoot() });
+const makeDirectory = temporaryDirectories("stack-directories-tmp");
 
 /** How late the child below starts each removal's process, in seconds. */
 const LATE_S = 0.5;
@@ -57,16 +59,15 @@ test("writes into each stack's directory", () => {
 }
 
 test("each stack's directory is gone when the bun test process that reserved it ends, though its removal starts late", () => {
-  const work = makeDirectory("run");
+  const work = makeModules("run");
   writeFileSync(join(work, "stacks.test.ts"), stacksSource());
-  // A file after it, as in the CI run whose target failed on a stack's directory: there
-  // nats-stall.test.ts reserved it, and result-command.test.ts was the run's last file.
+  // A one-row file runs after the stacks' file, so the run ends a moment after that file's
+  // `afterAll`, not with it.
   writeFileSync(
     join(work, "after.test.ts"),
     `import { test } from "bun:test";\n\ntest("a file after the stacks", () => {});\n`
   );
-  const tmp = join(work, "tmp");
-  mkdirSync(tmp);
+  const tmp = makeDirectory("tmp");
   // The child writes to a file, as runner.sh's child writes to the target's log: a removal's
   // process inherits the child's stderr, and a pipe there would hold the wait below until that
   // process ended, so a removal nothing waits for would still end before the read.
