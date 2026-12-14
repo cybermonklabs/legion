@@ -443,7 +443,10 @@ func TestTheRevisionsAreCountedAndLoggedEachHour(t *testing.T) {
 	})
 	lines := a.endHour(t)
 
-	acked := loggedLines(r.logs, "ci revision acknowledged")
+	acked := testwait.Until(t, "all acknowledged revisions to be logged", func() ([]map[string]any, bool) {
+		lines := loggedLines(r.logs, "ci revision acknowledged")
+		return lines, len(lines) >= len(received)
+	})
 	for _, got := range received {
 		found := false
 		for _, line := range acked {

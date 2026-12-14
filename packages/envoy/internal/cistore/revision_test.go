@@ -751,7 +751,11 @@ func TestEachChangeOfARecordPublishesOneRevision(t *testing.T) {
 	if last := r.streamLastSeq(t); last != 3 {
 		t.Fatalf("the stream stored %d revisions, want one for each of the three changes", last)
 	}
-	lines := loggedLines(r.logs, "ci revision acknowledged")
+	// The acknowledgement commits before sendNext logs it.
+	lines := testwait.Until(t, "all acknowledged revisions to be logged", func() ([]map[string]any, bool) {
+		lines := loggedLines(r.logs, "ci revision acknowledged")
+		return lines, len(lines) >= len(received)
+	})
 	if len(lines) != 3 {
 		t.Fatalf("%d acknowledged-revision lines, want three:\n%s", len(lines), r.logs.String())
 	}
