@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The bundled `dispatch project-update` takes `--default-repository owner/name`, which sets a
+  project's default repository, and `--clear-default-repository`, which clears it, and prints the
+  repository Dispatch stored, or none. A call names exactly one setting: no setting, or a repository
+  setting beside `--proven-sessions`, exits 2 and sends nothing. A deployment credential or a
+  signed-in person may make the write; a project-scoped credential is still refused with 403
+  PROJECT_SCOPE_DEPLOYMENT. AskGate does not review the command.
+time: 2026-12-14T09:05:00Z
+custom:
+  Issue: pr9470
