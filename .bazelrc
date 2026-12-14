@@ -84,11 +84,11 @@ test:ci --test_env=LEGION_TEST_UV
 test:ci --test_env=LEGION_TEST_RUNTIME_ID
 # Versioned hashes of actual runner executable/shared-library bytes, service image digests and
 # effective service settings. setup-bazel writes LEGION_RUNNER_TOOLS, and the identities of no
-# services for the two service keys. Those hold a job's own services only where a step writes them
-# with `runtime-inputs services --bazelrc $RUNNER_TEMP/runtime.bazelrc` and the test step reads
-# that file (`bazel --bazelrc=... test --config=ci`, whose test:ci lines come after these); at this
-# tree no workflow step does. Addresses are not service identities. These are declared inputs
-# only: job-service tests remain external.
+# services for the two service keys. Browser shards replace those service keys in GITHUB_ENV
+# through runtime-inputs before their configured run; these lines forward the client's values.
+# A caller can instead use `runtime-inputs services --bazelrc` and read its test:ci lines after
+# these. Addresses are not service identities. These are declared inputs only:
+# job-service tests remain external.
 test:ci --test_env=LEGION_RUNNER_TOOLS
 test:ci --test_env=LEGION_SERVICE_IMAGES
 test:ci --test_env=LEGION_SERVICE_SETTINGS

@@ -405,6 +405,7 @@ filegroup(
     srcs = [
         "//.github/scripts:dispatch-browser-samples.sh",
         "//.github/scripts:dispatch-browser-shard-suite.sh",
+        "//scripts/e2e/lib:process-tree.sh",
     ],
 )
 
@@ -414,6 +415,7 @@ filegroup(
     srcs = [
         "//.github/scripts:dispatch-browser-wait-for-store.sh",
         "//packages/envoy/internal/tests3:one-collection.sh",
+        "//scripts/e2e/lib:process-tree.sh",
     ],
 )
 
@@ -602,20 +604,23 @@ job_steps_test(
         "//:.github/workflows/dispatch-browser.yaml",
         "//.github/scripts:dispatch-browser-alone-record.sh",
         "//.github/scripts:dispatch-browser-alone-suite.sh",
-        "//.github/scripts:dispatch-browser-fetch-artifact.sh",
         "//.github/scripts:dispatch-browser-merge-reports.sh",
         "//.github/scripts:dispatch-browser-postgres.sh",
         "//.github/scripts:dispatch-browser-reading-flake-rate.sh",
         "//.github/scripts:dispatch-browser-reading-leg-exits.sh",
         "//.github/scripts:dispatch-browser-reading-row-durations.sh",
+        "//.github/scripts:dispatch-browser-shard-by-name.sh",
+        "//.github/scripts:dispatch-browser-shard-outputs.sh",
         "//.github/scripts:dispatch-browser-shard-record.sh",
         "//.github/scripts:dispatch-browser-verdict.sh",
         "//.github/scripts:dispatch-browser-visual-suite.sh",
         # The multiprocess job's step "Fetch main's history and the release tags, without their
         # files".
         "//.github/scripts:fetch-main-history.sh",
-        # The dashboard and merge jobs' steps "Run bun install --frozen-lockfile".
+        # The merge job's step "Run bun install --frozen-lockfile".
         "//.github/scripts:install-frozen-bun.sh",
+        # The modelled jobs' step "Publish the declared Bun checkout install".
+        "//bazel/tools:all_files",
         "//packages/contracts:api_documents",
         # The multiprocess job's step "Find the retention pair the roll rows need".
         "//packages/dispatch:e2e/tools/retention-pair.ts",
@@ -640,16 +645,19 @@ job_steps_test(
         ":dispatch_browser_shard_suite",
         ":dispatch_browser_wait_for_store",
         "//:.github/workflows/dispatch-browser.yaml",
-        "//.github/scripts:dispatch-browser-fetch-artifact.sh",
         "//.github/scripts:dispatch-browser-merge-reports.sh",
         "//.github/scripts:dispatch-browser-postgres.sh",
         "//.github/scripts:dispatch-browser-reading-flake-rate.sh",
         "//.github/scripts:dispatch-browser-reading-leg-exits.sh",
         "//.github/scripts:dispatch-browser-reading-row-durations.sh",
+        "//.github/scripts:dispatch-browser-shard-by-name.sh",
+        "//.github/scripts:dispatch-browser-shard-outputs.sh",
         "//.github/scripts:dispatch-browser-shard-record.sh",
         "//.github/scripts:dispatch-browser-verdict.sh",
-        # The dashboard and merge jobs' steps "Run bun install --frozen-lockfile".
+        # The merge job's step "Run bun install --frozen-lockfile".
         "//.github/scripts:install-frozen-bun.sh",
+        # The modelled jobs' step "Publish the declared Bun checkout install".
+        "//bazel/tools:all_files",
         "//packages/contracts:api_documents",
         "//packages/envoy:go.mod",
     ],
@@ -696,6 +704,8 @@ job_steps_test(
         "//:.github/workflows/ci-job-dispatch-two-builds.yaml",
         "//.github/scripts:fetch-main-history.sh",
         "//.github/scripts:require-go-test-pass.sh",
+        # The share job's step "Publish the declared Bun checkout install".
+        "//bazel/tools:all_files",
         "//packages/envoy:go.mod",
         "//packages/envoy/scripts:build-dispatch-build.sh",
     ],
@@ -1497,7 +1507,9 @@ job_steps_test(
 # dispatch-two-builds' Go step, "Two-build tests of the Dispatch server", which
 # dispatch_two_builds_go gates: its test target is //packages/envoy/cmd/dispatch:dispatch_test
 # (under --config=twobuild), and this target holds the files the step reads beside it:
-# the two builds' script, the service checks, the install the twobuild CLI rows run bun from, and
+# the two builds' script, the service checks, the install the twobuild CLI rows run bun from (its
+# inputs, the rules that make it and the publisher of the share job's step "Publish the declared
+# Bun checkout install"), and
 # the contracts this tree's dispatch command imports there, so a change to the contracts alone
 # runs the rows that pair the previous build's server with this tree's CLI.
 job_steps_test(
@@ -1507,6 +1519,8 @@ job_steps_test(
         ":action_setup_bazel",
         ":pg_connection_ceiling",
         "//:bun_install_inputs",
+        "//bazel/bun:all_files",
+        "//bazel/tools:all_files",
         "//packages/contracts:head_build_inputs",
         "//packages/envoy:go.mod",
         "//packages/envoy/scripts:build-dispatch-build.sh",
