@@ -275,25 +275,23 @@ func TestARetryOfAClaimRetriesTheHeldTaskOfItsRole(t *testing.T) {
 	}
 }
 
-// A retry of a claim whose role stands at no held step names no task: LEGION-209's owner stopped
-// task a, `implementer`, at its implementer's step, which ended that step's run, and a failed
-// claim held task b, `implementer reviewer`, at its reviewer's step, so no task runs and the issue
-// stands held from implementing, a's phase, which comes first, for the stop (workflow's
-// issuePhaseOfTasks). The operator's retry of the implementer's own claim reaches the retry of a
-// held issue (intake.RetryOrEscalate), since the step the stop ended is the implementer's
-// (worksPhase, record.Store.StoppedStep), and names no task in it: a stopped task is no held task a
-// retry releases, and b, the one held task, stands at another role's step (heldTaskOfClaim). The
-// workflow reads a retry that names no task as one of the one held task, b (workflow's heldScope),
-// whose reviewer's step another claim works, and refuses it PHASE_NOT_RESTARTED (workflow's
-// stepMovedRefusal), so a stays stopped and b held.
+// A retry of a claim whose role stands at no held step and no running step reaches no retry of a
+// held issue: LEGION-209's owner stopped task a, `implementer`, at its implementer's step, which
+// ended that step's run, and a failed claim held task b, `implementer reviewer`, at its reviewer's
+// step, so no task runs and the issue stands held from reviewing, b's phase, for b's hold: a
+// stopped task holds nothing (workflow's issuePhaseOfTasks). The operator's retry of the
+// implementer's own claim finds no held task of its role, since b's held step is the reviewer's
+// (heldTaskOfClaim), and no running step of its role where the issue stands, since a stopped
+// task's step is no running step, so it applies no intake.RetryOrEscalate, and a stays stopped and
+// b held.
 //
 // The fault it catches is a retry's held task picked without its role (its control:
 // heldTaskOfClaim without its test of the task's role, `task.Role != role`), under which the
 // retry of the implementer's claim names task b, the plan's one held task, though b's step is the
 // reviewer's.
-func TestARetryOfAClaimWithNoHeldTaskOfItsRoleNamesNoTask(t *testing.T) {
+func TestARetryOfAClaimWithNoHeldOrRunningStepOfItsRoleRetriesNoHold(t *testing.T) {
 	h, facts, token := heldTasks(t, heldTaskSeed{
-		phase: phase.Held, hold: &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped},
+		phase: phase.Held, hold: &record.Hold{From: phase.Reviewing},
 		steps: []record.PlanStep{
 			{Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
 			{Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
@@ -306,17 +304,15 @@ func TestARetryOfAClaimWithNoHeldTaskOfItsRoleNamesNoTask(t *testing.T) {
 	})
 
 	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil)
-	if recorder.Code != http.StatusConflict {
-		t.Fatalf("the operator's retry = %d, want %d; body %s", recorder.Code, http.StatusConflict, recorder.Body)
-	}
 	var retries []intake.RetryOrEscalate
 	for _, fact := range facts.recorded() {
 		if retry, ok := fact.(intake.RetryOrEscalate); ok {
 			retries = append(retries, retry)
 		}
 	}
-	if len(retries) != 1 || retries[0].Issue != "LEGION-209" || retries[0].Decision != intake.RetryDecision || retries[0].Task != "" || retries[0].Claim != token {
-		t.Fatalf("the operator's retry of the implementer's claim applied the retries %+v, want one retry of LEGION-209 naming no task and claim %s", retries, token)
+	if len(retries) != 0 {
+		t.Fatalf("the operator's retry of the implementer's claim = %d (body %s) applied the retries %+v, want none: its role works no held and no running step",
+			recorder.Code, recorder.Body, retries)
 	}
 	tasks := taskStates(t, h)
 	if a := tasks["a"]; a.State != record.TaskStopped || a.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {

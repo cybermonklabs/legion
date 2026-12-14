@@ -780,8 +780,8 @@ function giveUpSelection(
 
 /** The task of the issue's plan an owner's call names (entry 20261130093045, owner-acts-task),
  * `{}` where it names none: the daemon reads the one task at the act the call answers, and
- * answers TASK_REQUIRED where two or more stand there. One named is passed on as given; a blank
- * one is refused before any grant. */
+ * answers TASK_REQUIRED where two or more tasks that are not stopped stand there. One named is
+ * passed on as given; a blank one is refused before any grant. */
 function namedTask(
   parameters: Record<string, unknown>,
   operation: string
@@ -1070,13 +1070,13 @@ export function createLegionTool(deps: {
         "An issue whose experiment's group runs the project's default steps takes only a version that changes just the text of its " +
         "running task default. Legion refuses every other plan of it (PLAN_NOT_TAKEN, naming the group): it records nothing, and " +
         "the same plan given again gets the same answer. " +
-        "stop_task (issue, task) stops one task of the plan Legion runs for a recorded issue: its running step stops, and the task is " +
-        "held until a later version of the plan, given with register_plan, changes or replaces it, " +
-        "or, on a root held for the stop, a person sets the root todo; the task then starts at its first step (a task that never started waits for its " +
-        "gate and its line, as any task does before its first step), unless a step of it names a role the deployment no longer " +
-        "defines, whose stop stands; retry_or_escalate does not start it again (TASK_STOPPED). The tasks " +
-        "that need it wait for it, and each other task goes on: the issue is held, `holdReason` task-stopped, only where no other task " +
-        "of it runs. On an " +
+        "stop_task (issue, task) stops one task of the plan Legion runs for a recorded issue: its running step stops, and the " +
+        "process of its agent stops with its session kept. A stopped task holds no admission slot and stops no other task: the " +
+        "tasks that need it wait for it, and each other task goes on. It works at no step while stopped, and starts again at its " +
+        "place, the step where it stopped, when you give a later version of the plan with register_plan that changes it, or at " +
+        "the earliest step that version added or altered before that place; a task of another id that replaces it starts at its " +
+        "first step (a task that never started waits for its gate and its line, as any task does before its " +
+        "first step). A stop does not pause the issue: to pause the issue, a person or the project controller moves it to backlog. On an " +
         "issue whose first step has not run, the stop first settles the plan that step would walk, then stops its task: its " +
         "current-generation plan or, without one, the project's default steps (task default) for a next change and the newest plan " +
         "you gave or the default steps for any other run. The daemon refuses a task the plan does not hold " +
@@ -1089,8 +1089,9 @@ export function createLegionTool(deps: {
         "of the issue that ended before Legion applied it: read the issue again (TASK_STALE_GENERATION). " +
         "sign_off (issue, task) is the architect's acceptance of a task of an issue in accepting, moving the task to its next step; where the " +
         "acceptance is the task's last step, it moves the task that no task needs to merging, starting the merger and the retro together, " +
-        "and any other task is done. task names the task where two or more tasks of the issue stand in accepting " +
-        "(TASK_REQUIRED where it names none, TASK_NOT_AT_PHASE for a task that does not stand there). The daemon refuses, changing nothing, a " +
+        "and any other task is done. task names the task where two or more tasks of the issue that are not stopped stand in accepting " +
+        "(TASK_REQUIRED where it names none, TASK_NOT_AT_PHASE for a task that does not stand there, and for a stopped task, named or " +
+        "standing there alone). The daemon refuses, changing nothing, a " +
         "sign-off of an issue you no longer own (ISSUE_NOT_OWNED, or ISSUE_OUTSIDE_TREE once it left your tree), one of a run of the " +
         "issue or of accepting that ended before Legion applied it (SIGNOFF_STALE_GENERATION, SIGNOFF_STALE_ENTRY: read the issue and " +
         "its evidence again), one in every other phase (SIGNOFF_OUTSIDE_ACCEPTING) and one on an issue in awaiting_children " +

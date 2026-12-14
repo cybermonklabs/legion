@@ -175,7 +175,7 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 		{"LEGION-208", 2, record.Hold{From: phase.Merging, Reason: record.HoldForChildren}, record.TaskPlace{Kind: record.PlaceMerge}},
 		{"LEGION-209", 1, record.Hold{From: phase.Retro, Reason: record.HoldForChildren}, record.TaskPlace{Kind: record.PlaceRetro}},
 		{"LEGION-210", 1, record.Hold{From: phase.Merging, Reason: record.HoldEscalated}, record.TaskPlace{Kind: record.PlaceMerge}},
-		{"LEGION-211", 1, record.Hold{From: phase.Merging, Reason: record.HoldTaskStopped}, record.TaskPlace{Kind: record.PlaceMerge}},
+		{"LEGION-211", 1, record.Hold{From: phase.Merging, Reason: stoppedThen}, record.TaskPlace{Kind: record.PlaceMerge}},
 	}
 	if err := Transact(ctx, store.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := putTaskAt(ctx, tx, records, "LEGION-208", 1, given, record.TaskPlace{Kind: record.PlaceMerge}); err != nil {
@@ -187,7 +187,7 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 				return err
 			}
 			switch seed.hold.Reason {
-			case record.HoldTaskStopped:
+			case stoppedThen:
 				if err := records.StopTask(ctx, tx, id, "The owner stopped the merge."); err != nil {
 					return err
 				}

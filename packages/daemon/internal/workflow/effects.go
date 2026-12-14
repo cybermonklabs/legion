@@ -673,7 +673,7 @@ func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role c
 // carries (startMarks.roundNamed). Its callers are startMove, for the transition and the release of
 // a retro held for children (StartHeldRetro), and, through start with no mark, the return out of
 // awaiting_children (ReturnFromChildren), the start of each ready task at its first step
-// (startReady), the start again of a stopped task there (startAtFirstStep) and the hand-on of a
+// (startReady), the start again of a stopped task at its place (restartTask) and the hand-on of a
 // freed agent (handOn), so a move into a phase starts the same things whichever makes it: a held
 // accepting whose pull request merged during the wait goes back on today's path into accepting.
 //
@@ -1458,9 +1458,9 @@ type readmissionKey struct{}
 // withReadmission answers ctx naming r, a person's re-admission that opens no generation: a todo on
 // a held root, which releases the hold in the root's own generation (releaseHeldRoot). Every start
 // of r's issue written on the answered ctx names r (started): the held phase's retry (restart), the
-// start of a review round the retry settles and the restart of a stopped task at its first step
-// (startAtFirstStep), each a start of that one move, so each claim it reaches starts the hour of its
-// failed launches over once for it. A start the move leaves to a later
+// start of a review round the retry settles, each a start of that one move, so each claim it
+// reaches starts the hour of its failed launches over once for it. A start the move leaves to a
+// later
 // fact keeps r on the wait that holds it, which the start the wait later writes names: the held
 // start of a wait on open children (childrenHold.Readmission, record.ChildrenWait.Readmission), the
 // start of a step that waits for its agent (start, record.WaitedStart.Readmission) and the first
@@ -1772,7 +1772,7 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 // phase, which the caller reads of the move it made — a transition's move (phase.MovesBack), the
 // return out of awaiting_children (ReturnFromChildren), which asks for the phase's work to be done
 // again now that the children's work is in, so a completion from before the wait is refused at
-// the same head, and the restart of a stopped task at its first step (startAtFirstStep). Its one
+// the same head, and the restart of a stopped task at its place (restartTask). Its one
 // reader is the entry fence (intake.EntryFence), which the completion route judges and the
 // workflow's handoff judges again under the fact's lock: it takes a completion of an earlier entry
 // at the head the record holds and refuses it whatever head it names when the entry standing now
@@ -1781,8 +1781,9 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 // every move back and a phase is never re-entered without one, so no count tells it.
 //
 // from is written with them too: the phase the move that raises this entry left, "" where no
-// move raises it (StartPromotedWorker, EnterArchitect), which is no move back, and held for the
-// release of a hold that raises one (startAtFirstStep, StartHeldRetro). The admission pass reads it
+// move raises it (StartPromotedWorker, EnterArchitect), which is no move back, the phase the
+// stopped task stood at for its restart (restartTask), and held for the release of a hold that
+// raises one (StartHeldRetro). The admission pass reads it
 // to leave a parent whose entry a role's move back raised out of retro or merging where it stands
 // (record.RunEntry.From, StopForChildren).
 //
@@ -2398,22 +2399,19 @@ func HeldNotice(ctx context.Context, s record.Store, tx pgx.Tx, issue record.Iss
 	if err != nil {
 		return record.Notice{}, err
 	}
-	return heldNoticeOf(ctx, s, tx, held)
+	return heldNoticeOf(held), nil
 }
 
 // heldNoticeOf is the notice of the hold of s's task: the phase it stands at (TaskScope.standsAt),
 // the role that works it, and why it is held (its hold's reason). The role is the one the hold
-// keeps at that phase (heldStepRole, read in tx on store: the task's running step held there;
-// where its hold is its stop, the step the stop ended, read from the plan rows, since a stopped
-// task's step is no running step; and where no step stands there, the role of that phase on the
-// task's walk).
-func heldNoticeOf(ctx context.Context, store record.Store, tx pgx.Tx, s TaskScope) (record.Notice, error) {
-	role, err := heldStepRole(ctx, store, tx, s)
+// keeps at that phase (heldStepRole: the task's running step held there, and where no step stands
+// there, the role of that phase on the task's walk).
+func heldNoticeOf(s TaskScope) record.Notice {
 	var reason record.HoldReason
 	if hold := s.hold(); hold != nil {
 		reason = hold.Reason
 	}
-	return record.Notice{Kind: "held", Role: role, Phase: s.standsAt(), Reason: string(reason)}, err
+	return record.Notice{Kind: "held", Role: heldStepRole(s), Phase: s.standsAt(), Reason: string(reason)}
 }
 
 // ChildReenteredNotice is the notice the architect above a re-entered child is told, whichever path

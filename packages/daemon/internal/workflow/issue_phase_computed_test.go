@@ -372,7 +372,7 @@ func TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt(t *testing.T) {
 		{name: "a held from its checker's step", a: checker, then: hold(""), at: phase.Held, want: "checker"},
 		{name: "a held for the children at its checker's step", a: checker, then: hold(record.HoldForChildren), at: phase.Held},
 		{name: "a stopped at its checker's step while b implements", a: checker, b: implementer, then: stop, at: phase.Implementing},
-		{name: "a stopped at its checker's step", a: checker, then: stop, at: phase.Held, want: "checker"},
+		{name: "a stopped at its checker's step", a: checker, then: stop, at: phase.Step, want: "checker"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

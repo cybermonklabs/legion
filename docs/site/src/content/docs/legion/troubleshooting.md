@@ -1045,11 +1045,13 @@ legion state --config legion.yaml --json | jq '.issues["<KEY>"] | {phase, holdRe
 `phase` is `held`, `heldFrom` names the phase the hold took the issue out of, and the failed
 claim's `state` is `failed` with its `failure` beside it. A phase worker held for its failure is
 its architect's to retry or escalate, and `holdReason: "escalated"` means it went to the
-controller. A hold whose `holdReason` is `task-stopped` (its owner stopped its task, or a step
-failed with no earlier step of the type implementation to take its work back, which stops the
-task) or `children` (a parent waits, after its last step passed, for the issues beneath it, the roots that
-rest on its approval or its open Dispatch children, and the refusal names which) is no failure,
-and a retry of it is refused with `TASK_STOPPED` or `HELD_FOR_CHILDREN`. A root's
+controller. A hold whose `holdReason` is `children` (a parent waits, after its last step passed,
+for the issues beneath it, the roots that rest on its approval or its open Dispatch children, and
+the refusal names which) is no failure, and a retry of it is refused with `HELD_FOR_CHILDREN`. A
+stopped task holds no issue and no admission slot: its owner stopped it, or a step failed with no
+earlier step of the type implementation to take its work back, and the issue's `admission.held`
+row reads `tasks_stopped` where its tasks are each stopped, done or left. A later version of the
+plan that changes the task starts it again at its place. A root's
 architect that failed (`architect.state` is `failed` on the root) leaves nobody to act on the
 notices that come to it, and the controller is woken. Unless the root's `phase` is `done`, the
 controller relaunches the architect with `retry`, which keeps its session.
@@ -2214,7 +2216,7 @@ the reviewer, where the merge follows its technical review, or, at `step`, the r
 deployment whose step runs, is told to stop writing the workspace and not to complete its phase at
 the old head, and is then told the new head, and `workflow: the merge forward landed` names both
 heads.
-At `step`, a role the deployment no longer defines is told neither, since its task stays stopped until the role is defined again.
+At `step`, a role the deployment no longer defines is told neither, since its task stays stopped until its owner gives a later version of the plan that changes it.
 A hold or a landed queued for such a role before the restart that dropped it is not sent either: the
 restarted daemon logs `outbox merge-forward message finished undelivered: the workflow no longer
 delivers it` with `why` naming `the deployment no longer defines the role <role>`, and the role's

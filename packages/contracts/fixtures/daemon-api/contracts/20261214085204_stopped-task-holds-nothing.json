@@ -1,0 +1,23 @@
+{
+  "answers": [
+    {
+      "answer": "state",
+      "addValues": {
+        "admission.held.*.reason": [
+          "tasks_stopped"
+        ]
+      }
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": [
+    {
+      "answer": "state",
+      "keyPath": "admission.held.*.reason",
+      "values": [
+        "tasks_stopped"
+      ]
+    }
+  ]
+}

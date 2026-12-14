@@ -271,8 +271,7 @@ func TestLegacyReviewHistoryWithoutHistoricalProvenanceIsUncredited(t *testing.T
 		}
 		mustTake(t, "stop before a new entry", applyFacts(t, pool, engine)("stop-unknown", ownersStop(t, root, "a")))
 		give(2)
-		assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(1))
-		reportsAtEntry(t, pool, engine, "implement-second", root.Key, root.Generation, claim.RoleImplementer, "", stepCommitY, 0)
+		assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
 		next := roleEntryRowOf(t, pool, engine, root.Key, "critic")
 		if next.Entry <= first.Entry.Entry || len(next.Reviews) != 0 || next.ReviewedHead != stepCommitX ||
 			strings.Contains(next.EntryTask, reviewround.CommitLabel) || strings.Contains(next.EntryTask, reviewround.AnotherAgentsSentence(stepCommitX)) {

@@ -1154,10 +1154,10 @@ func stackedCheckClause(defaultBranch string, path stackedCheckPath) string {
 }
 
 // closeMerged takes the merge of s's task, the task that merges (Walk.Merges), which awaits it in
-// merging (or is held from merging, a hold the move clears: a failed merger's claim, an
-// escalation, a stopped task's or the upgrade's data move's), on its merged pull request pr, the
-// issue's merge. Only that task walks a merge (plan.Line), so a pull request of a task another
-// task needs never reaches it: that task never stands in merging.
+// merging (or is held from merging, a hold the move clears: a failed merger's claim, an escalation
+// or the upgrade's data move's; or is stopped at its merge, which the take sets running first), on
+// its merged pull request pr, the issue's merge. Only that task walks a merge (plan.Line), so a
+// pull request of a task another task needs never reaches it: that task never stands in merging.
 //
 // Its take (takeMerge) is the one function where the two conditions of a merged issue's move meet
 // (dispatch://INFRA-5910 D4 and dispatch://INFRA-5580; the second change to land puts them
@@ -1212,9 +1212,9 @@ func stackedCheckClause(defaultBranch string, path stackedCheckPath) string {
 // the merge moves the issue nowhere either: it waits in merging, and the boot's sweep takes it.
 // Its callers never pass a merge recorded as one into another issue's branch
 // (record.PullRequest.MergedIntoIssueBase): that merge is no merge of the issue, which stays where
-// it stands. The take itself is takeMerge's, which the owning architect's done on a child held
-// with its task stopped also makes (stoppedMergeVerifies): such a child does not await its merge,
-// so its merge moved it nowhere.
+// it stands. The take itself is takeMerge's, which the owning architect's done on a child whose
+// task stopped before its merge also makes (stoppedMergeVerifies): such a child does not await its
+// merge, so its merge moved it nowhere.
 func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, applied *record.PullRequest) ([]heldLink, error) {
 	// A task held from merging still awaits its merge (TaskScope.awaitsMerge), and the move goes
 	// on from merging itself, so every row takeMerge writes reads one shape.

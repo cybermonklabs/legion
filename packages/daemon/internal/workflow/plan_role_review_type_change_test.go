@@ -58,9 +58,9 @@ func TestAPlanRoleChangedFromReviewToTestingReceivesNoReviewedCommit(t *testing.
 				strings.Contains(second.EntryTask, reviewround.AnotherAgentsSentence(stepCommitX)) {
 				t.Errorf("the non-review step received review history: %s", second.EntryTask)
 			}
+			// The task stops at the critic's step 2, and version 3 starts it again there, at its place.
 			mustTake(t, "stop the non-review task", apply("stop-non-review", ownersStop(t, root, "a")))
 			give(3, plan.TypeReview)
-			reportsAtEntry(t, pool, engine, "impl-3", key, generation, claim.RoleImplementer, "", stepCommitY, 0)
 			third := roleEntryRowOf(t, pool, engine, key, "critic")
 			if third.Entry <= second.Entry {
 				t.Fatalf("the restored review step's entry = %d, want a new entry after %d", third.Entry, second.Entry)

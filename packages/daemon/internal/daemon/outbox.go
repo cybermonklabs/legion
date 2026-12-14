@@ -4131,27 +4131,30 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return nil
 			}
 			// The role of a stopped task's step starts again only when its task does
-			// (workflow.StoppedStepRole): the start that a later version of the plan, or a person's
-			// todo on a stopped root, queues for it comes with the hold cleared. Every other start of
-			// that role while the hold stands — a promotion's start of a held member's roles after a
-			// hand-over or a re-admission, a wake — finishes here, the one place every start row of
-			// a role runs, above StartedBy, so it records no start and the claim stays where the
-			// stop left it. A stopped task's step is no running step, so its role is read from the
-			// plan rows, of the task the start names (record.SuperviseRequest.PlanTask), or, for a
-			// start that names none, of the first stopped task, and only for an issue its stopped
-			// task holds.
-			if record.HeldFor(issue, record.HoldTaskStopped) {
+			// (workflow.StoppedTaskRole): the start a later version of the plan queues for it comes
+			// with the task running again. Every other start of that role while its task stands
+			// stopped — a promotion's start of a member's roles after a hand-over or a re-admission,
+			// a wake — finishes here, the one place every start row of a role runs, above
+			// StartedBy, so it records no start and the claim stays where the stop left it. The plan
+			// rows are read only where they can answer a stop: the task the start names runs no
+			// step, or a start that names none is of an issue whose tasks are each stopped, done or
+			// left.
+			mayStop := issue.TasksStopped
+			if payload.PlanTask != "" {
+				mayStop = !slices.ContainsFunc(issue.Running, func(step record.RunningStep) bool { return step.Task == payload.PlanTask })
+			}
+			if mayStop {
 				var stopped claim.Role
 				if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 					var err error
-					stopped, err = workflow.StoppedStepRole(ctx, r.records, tx, issue, payload.PlanTask)
+					stopped, err = workflow.StoppedTaskRole(ctx, r.records, tx, issue, payload.PlanTask)
 					return err
 				}); err != nil {
-					return fmt.Errorf("read the stopped step of %s for outbox row %d: %w", issue.Key, row.ID, err)
+					return fmt.Errorf("read the stopped task of %s for outbox row %d: %w", issue.Key, row.ID, err)
 				}
 				if stopped == payload.Role {
 					r.log.Info("outbox start of the role of a stopped task's step; finished without acting", "row", row.ID,
-						"issue", issue.Key, "role", payload.Role, "from", issue.Hold.From)
+						"issue", issue.Key, "role", payload.Role, "task", payload.PlanTask, "phase", issue.Phase)
 					return nil
 				}
 			}

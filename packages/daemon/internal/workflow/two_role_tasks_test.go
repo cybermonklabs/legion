@@ -149,22 +149,20 @@ func TestAStopOfATaskOfOneRoleHoldsOnlyTheTasksThatNeedIt(t *testing.T) {
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "a", record.TaskDone, stepPlace(1))
 	assertTask(t, tasks, "d", record.TaskWaiting, record.TaskPlace{})
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held ||
-		!reflect.DeepEqual(issue.Hold, &record.Hold{From: phase.Reviewing, Reason: record.HoldTaskStopped, Since: new(engine.now())}) {
-		t.Fatalf("%s once a is done stands in %s (hold %+v), want held from reviewing, c's phase, for the stopped task since the engine's %s: a's move to done put the issue in held, and dates its hold",
-			root.Key, issue.Phase, issue.Hold, engine.now())
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Reviewing || issue.Hold != nil {
+		t.Fatalf("%s once a is done stands in %s (hold %+v), want reviewing, c's place, with no hold", root.Key, issue.Phase, issue.Hold)
 	}
 }
 
-// A version that changes the stopped task of a held issue starts that task again at its first
-// step, where its needs are done, whatever the role of its step, and the issue's hold goes: of the
-// plan seedRolesAToE writes, b done and c stopped by its owner, a's implementation leaves a done
-// and nothing running, so the issue is held from reviewing for the stopped task. A version that
-// changes c's text starts c's reviewer again at its step, d waits for c, and the issue stands in
-// reviewing with no hold. c's start again is the one start the version queues (startsSince).
+// A version that changes a stopped task starts that task again at its place, where its needs are
+// done, whatever the role of its step: of the plan seedRolesAToE writes, b done and c stopped by its
+// owner at its step 1, a's implementation leaves a done and nothing running, and the issue stands
+// in reviewing, c's place, with no hold, since a stop holds nothing. A version that changes c's text
+// starts c's reviewer again at its step, d waits for c, and the issue stands in reviewing with no
+// hold. c's start again is the one start the version queues (startsSince).
 //
-// The fault it catches is a held issue that a change of its stopped task leaves held (its control:
-// afterVersion ending no stop of a held issue, under which c stays stopped and the issue held).
+// The fault it catches is a change of a stopped task that leaves it stopped (its control:
+// afterVersion ending no stop, under which c stays stopped and no start is queued).
 func TestAVersionThatChangesTheStoppedTaskOfAnotherRoleStartsItAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -172,8 +170,8 @@ func TestAVersionThatChangesTheStoppedTaskOfAnotherRoleStartsItAgain(t *testing.
 	root := stepRoot(t, pool, phase.Admitted)
 	stoppedC(t, pool, engine, root)
 	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil {
-		t.Fatalf("premise: %s once a is done stands in %s (hold %+v), want held for the stopped c", root.Key, issue.Phase, issue.Hold)
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Reviewing || issue.Hold != nil {
+		t.Fatalf("premise: %s once a is done stands in %s (hold %+v), want reviewing, the stopped c's place, with no hold", root.Key, issue.Phase, issue.Hold)
 	}
 	mark := lastOutboxID(t, pool)
 

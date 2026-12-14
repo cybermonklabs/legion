@@ -423,41 +423,30 @@ func (e *Engine) rateRetro(ctx context.Context, tx pgx.Tx, s TaskScope, rating r
 	return e.enqueue(ctx, tx, issue.Key, write)
 }
 
-// planHold says whether s's task is held by its plan rather than by a failure: its owner stopped
-// it (record.HoldTaskStopped), or, as the task of a parent whose last step is not the owner's
-// acceptance, it waits in place of its retro while a hold on its acceptance holds it
-// (record.HoldForChildren), each read on the task's own standing (TaskScope.heldFor). No path that
-// resumes the work of a held task resumes such a hold: a later version of the plan or a person's
-// todo on a root ends a task's stop (startAtFirstStep, or waitForFirstStep for a task stopped
-// before its first step), and the parent's retro starts once nothing holds it (StartHeldRetro). A
-// run with no plan rows holds no task, so no plan holds it.
+// planHold says whether s's task is held by its plan rather than by a failure: as the task of a
+// parent whose last step is not the owner's acceptance, it waits in place of its retro while a hold
+// on its acceptance holds it (record.HoldForChildren), read on the task's own standing
+// (TaskScope.heldFor). No path that resumes the work of a held task resumes such a hold: the
+// parent's retro starts once nothing holds it (StartHeldRetro). A run with no plan rows holds no
+// task, so no plan holds it.
 func planHold(s TaskScope) bool {
-	if !s.walk.Stored {
-		return false
-	}
-	at, hold := s.standing()
-	return record.HeldForOf(at, hold, record.HoldTaskStopped) || record.HeldForOf(at, hold, record.HoldForChildren)
+	return s.walk.Stored && s.heldFor(record.HoldForChildren)
 }
 
 // planHoldRefusal is the answer to a release of the hold of s's task — the architect's retry or
 // escalation (retryOrEscalate), the operator's restart (restartPhase) — where its plan holds it
-// (planHold), and nil for any other hold. A retry would start the role of the phase the hold is
-// from and an escalation would overwrite the reason, so each is refused with what starts the work
-// again: for a stopped task a later version of its plan (RetryOfStoppedTask), for a parent held
-// for its children why it still waits (heldParentWait's refusal).
+// (planHold), and nil for any other hold: a retry would start the role of the phase the hold is
+// from and an escalation would overwrite the reason, so each is refused with why the parent still
+// waits (heldParentWait's refusal).
 func (e *Engine) planHoldRefusal(ctx context.Context, tx pgx.Tx, s TaskScope) (*intake.Refusal, error) {
-	issue, w := s.issue, s.walk
 	if !planHold(s) {
 		return nil, nil
 	}
-	if s.heldFor(record.HoldForChildren) {
-		wait, err := e.heldParentWaitOf(ctx, tx, issue, s.placedAt())
-		if err != nil {
-			return nil, err
-		}
-		return wait.refusal(), nil
+	wait, err := e.heldParentWaitOf(ctx, tx, s.issue, s.placedAt())
+	if err != nil {
+		return nil, err
 	}
-	return intake.RetryOfStoppedTask(issue.Key, w.Task, w.StoppedReason), nil
+	return wait.refusal(), nil
 }
 
 // pastReport is the run that a completion of a phase its issue no longer stands in reports, which
@@ -473,17 +462,17 @@ const (
 	// without it (leftItsPhase), whatever event moved it, which handoff records on the role's row
 	// and writes onto the ended step (reportEndedStep), moving nothing.
 	leftPhaseReported
-	// stoppedStepReported is a completion of the phase the issue is held from because its task
-	// was stopped there (record.HoldTaskStopped).
-	stoppedStepReported
+	// stopEndedReported is a completion of the step the stop of its task ended: its task stands
+	// stopped at that step (record.TaskStopped).
+	stopEndedReported
 )
 
 // pastReportOf is the run that role's completion of reported, a phase issue no longer stands in,
 // reports. A held issue stands where no role works, so no role has left its phase there
-// (leftItsPhase), but a hold of an owner's plan, which stands where its issue stands: a parent held
-// for its children at its retro, and a stopped task at the step the stop ended, whose own role's
-// report is the run the stop ended and is no left phase's, so a run of a left phase is never also
-// that run.
+// (leftItsPhase), but a parent held for its children at its retro, whose own role's report is no
+// left phase's; and a stopped task stands at the step the stop ended, which no role works, so the
+// report of that step's role is the run the stop ended and is no left phase's either: a run of a
+// left phase is never also that run.
 // A left phase is reported only if its row holds this run's started task (ranUnreported), not
 // merely a claim that may have been created to look at a production check. row is the role's row
 // where s's task stands, as the caller read it.
@@ -495,18 +484,15 @@ func (e *Engine) pastReportOf(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 	switch {
 	case left:
 		return leftPhaseReported, nil
-	case s.heldFor(record.HoldTaskStopped) && s.placedAt() == reported:
-		if !planHold(s) {
-			return noRunReported, nil
-		}
-		return stoppedStepReported, nil
+	case s.walk.Stored && s.walk.State == record.TaskStopped && s.placedAt() == reported:
+		return stopEndedReported, nil
 	}
 	return noRunReported, nil
 }
 
 // lateReport is the refusal of fact, role's report of reported, a phase issue no longer stands in,
 // where issue's run has plan rows and a stop of its task ended the run the report is of. past is
-// the run the report is of (pastReportOf). The report of the phase a stop holds the issue from is
+// the run the report is of (pastReportOf). The report of the step a stop ended is
 // late only where its row still holds this run's started task (ranUnreported); its first sentence
 // is the reason the task stores (LateReportOfStoppedTask). Every other report gets nil: the first report of a run an
 // event ended, whatever step the task stands at now, which handoff takes as it takes one on an
@@ -518,7 +504,7 @@ func (e *Engine) pastReportOf(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 // read it, and entry the run of the role's entry there (entryRunIn).
 func (e *Engine) lateReport(s TaskScope, row record.PhaseRow, entry record.Run, fact intake.HandoffComplete, reported phase.Phase, past pastReport) *intake.Refusal {
 	issue, w := s.issue, s.walk
-	if past != stoppedStepReported || !w.Stored {
+	if past != stopEndedReported || !w.Stored {
 		return nil
 	}
 	// The report is of the role's own step, so of two steps that run as step, only the one the stop

@@ -418,7 +418,7 @@ func TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStep
 		{name: "held by a failed claim", at: phase.Held, heldFrom: phase.Implementing, rows: step(2, "implementer")},
 		{name: "held for an escalation", at: phase.Held, heldFrom: phase.Step, rows: step(5, "checker")},
 		{name: "held for its children", at: phase.Held, heldFrom: phase.Retro, rows: row("retro", 0, "implementer", 2)},
-		{name: "held for its stopped task", at: phase.Held, heldFrom: phase.Testing},
+		{name: "held with no step running", at: phase.Held, heldFrom: phase.Testing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// A held task's row carries its hold, as pods.RunningColumn reads it; the owner's

@@ -1264,11 +1264,13 @@ const legionIssue = z.object({
   repoChangePending: nonEmptyString.optional(),
   repoChangeReason: nonEmptyString.optional(),
   /** Why a held issue is held, when its hold has one: `escalated` once its architect sent it to
-   * the controller; and from contract 219 `task-stopped` once its owner stopped its task with
-   * stop_task, and `children` while a parent whose task's last step is not the owner's acceptance
-   * waits, before its retro, for the issues beneath it, the roots that rest on its approval or its
-   * open Dispatch children. A caller whose contract (the one it states, else its pod's
-   * lowest) is below 219 is served an issue held for either of those two with no `holdReason`
+   * the controller; and from contract 219 `children` while a parent whose task's last step is not
+   * the owner's acceptance waits, before its retro, for the issues beneath it, the roots that rest
+   * on its approval or its open Dispatch children. `task-stopped` came with contract 219 too, and
+   * no daemon serves it since entry 20261214085204 (stopped-task-holds-nothing), where a stopped
+   * task holds nothing; the enum keeps it so that an older daemon's body still parses. A caller
+   * whose contract (the one it states, else its pod's lowest) is below 219 is served an issue held
+   * for either of those two with no `holdReason`
    * (the daemon's value strip `withoutUnadmittedHoldReason`). `heldFrom` beside it is the phase
    * the hold took the issue out of, and is absent for an issue that is not held and for a hold
    * whose origin the record does not know: a hold an earlier release left with no phase, which
@@ -1587,7 +1589,11 @@ const legionBlockedIssue = z.object({
  * served each such row as `children_first`. `close_waits` came with entry 20261203053525
  * (defect-calls); a caller below it is served each such row as `at_work`, the word a merged issue
  * whose close waits read before that entry gave the wait a held word of its own. Those are the
- * two words that strip stands another in for (`heldReasonStandIn`).
+ * two words that strip stands another in for (`heldReasonStandIn`). `tasks_stopped`, an issue
+ * whose tasks are each stopped, done or left, came with entry 20261214085204
+ * (stopped-task-holds-nothing); a caller below it is served each such row as `unclassified`. No
+ * daemon serves `task_stopped` since that entry; the list keeps it so that an older daemon's body
+ * still parses.
  * `at_work` names an issue in `accepting`, `retro` or `merging`, which keeps no admission slot;
  * `record.HeldAtWork` says which issues read it.
  */
@@ -1604,6 +1610,7 @@ export const LEGION_HELD_REASONS = [
   "accepted_ancestor",
   "children_before_retro",
   "task_stopped",
+  "tasks_stopped",
   "close_waits",
   "at_work",
   "unclassified",
@@ -3647,8 +3654,10 @@ export const LegionPhaseBackwardRequest = z.strictObject({
   returnTo: z.number().int().positive().optional(),
   /** The task of the issue's plan the move is of (entry 20261130093045, owner-acts-task): an
    * architect's move that names none is of the one task at `accepting`, and the daemon answers
-   * `409 TASK_REQUIRED` where two or more stand there and `409 TASK_NOT_AT_PHASE` for a named
-   * task that does not; a phase worker's move is of the task of its own step, and a task it names
+   * `409 TASK_REQUIRED` where two or more tasks that are not stopped stand there and
+   * `409 TASK_NOT_AT_PHASE` for a named task that does not, or for a stopped task, named or, where
+   * it alone stands there, unnamed (entry 20261214085204, stopped-task-holds-nothing); a phase
+   * worker's move is of the task of its own step, and a task it names
    * must be that one (`400 TASK_NOT_GRANTS`). On an issue with no plan rows, which holds no task,
    * either move that names a task is refused `409 TASK_NOT_AT_PHASE`. */
   task: nonEmptyString.optional(),
@@ -3728,7 +3737,9 @@ export const LegionStallStoppedRequest = z.strictObject({
  * children and the start it holds, before any of those (R11). `task` names the task of the
  * issue's plan it accepts (entry 20261130093045, owner-acts-task): a sign-off that names none is
  * of the one task at `accepting`, and the daemon answers `409 TASK_REQUIRED` where two or more
- * stand there and `409 TASK_NOT_AT_PHASE` for a named task that does not. A sign-off that accepts
+ * tasks that are not stopped stand there and `409 TASK_NOT_AT_PHASE` for a named task that does
+ * not, or for a stopped task, named or, where it alone stands there, unnamed (entry
+ * 20261214085204). A sign-off that accepts
  * the issue writes `retro` in Dispatch before the daemon records it, and the daemon records nothing
  * where that write is refused or not made: `409 SIGNOFF_CHILD_OPEN`, `409 ISSUE_CHANGED`,
  * `500 RECORD_UNAVAILABLE`, or a `502` that carries `DISPATCH_FAILED` or Dispatch's own code. The
@@ -3774,8 +3785,10 @@ export const LegionPlanRegisterRequest = z.strictObject({
 });
 
 /** `api.TaskStopRequest`, stop_task (contract 219): the owner of a recorded issue stops one task of
- * the plan Legion runs for it, so that a later version of the plan may change that task; the issue
- * is then held with `holdReason` `task-stopped`. On an issue whose first step has not run, the
+ * the plan Legion runs for it, so that a later version of the plan may change that task. Since
+ * entry 20261214085204 (stopped-task-holds-nothing) the stop holds nothing: the issue's other
+ * tasks go on, the issue stands where its tasks put it, and an issue whose tasks are each stopped,
+ * done or left keeps no admission slot. On an issue whose first step has not run, the
  * stop first settles the plan that step would walk, then stops its task: its current-generation
  * plan or, without one, the project's default steps (task `default`) for a next change and the
  * newest plan its owner gave or the default steps for any other run. A task the plan does not

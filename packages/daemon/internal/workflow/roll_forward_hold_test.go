@@ -124,11 +124,11 @@ func TestARunOnNoStepOfItsWalkEndsAtTheNextSettle(t *testing.T) {
 	}
 }
 
-// After the issue-plan way back clears task-stopped or children and drops the plan, a roll
-// forward gives the held issue the default plan with a plain hold. The retry releases a stopped
-// root into the phase it is held from, a person's todo on it starts that phase's role, and the
-// last child's leave of a parent held for its children applies and starts no retro. Each control
-// keeps its plan rows and the reason of the hold, which its plan holds.
+// After the issue-plan way back clears the children reason and drops the plan, a roll forward gives
+// the held parent the default plan with a plain hold: the last child's leave of a parent held for
+// its children applies and starts no retro. The control keeps its plan rows and the reason of the
+// hold, which its plan holds, and the leave starts its retro. A stopped task holds no issue, so no
+// stop leaves a hold for the way back to turn into a plain one.
 func TestAHoldWhosePlanRowsTheWayBackDroppedIsAPlainHold(t *testing.T) {
 	t.Parallel()
 	for _, dropped := range []bool{false, true} {
@@ -136,52 +136,6 @@ func TestAHoldWhosePlanRowsTheWayBackDroppedIsAPlainHold(t *testing.T) {
 		if dropped {
 			suffix = ": rows dropped by the way back"
 		}
-		t.Run("a retry of a stopped root"+suffix, func(t *testing.T) {
-			pool := migratedPool(t)
-			engine := returnEngine()
-			root := stoppedAtTesting(t, pool, engine)
-			if dropped {
-				rollForwardWithoutPlan(t, pool, root.Key)
-			}
-			result := applyFacts(t, pool, engine)("retry", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: "go on"})
-			got := issueOf(t, pool, engine, root.Key)
-			if !dropped {
-				if result.Refusal == nil || result.Refusal.Code != "TASK_STOPPED" || got.Phase != phase.Held {
-					t.Fatalf("the retry = %+v, %s in %s; want TASK_STOPPED and the hold kept", result.Refusal, root.Key, got.Phase)
-				}
-				return
-			}
-			if result.Refusal != nil || got.Phase != phase.Testing {
-				t.Fatalf("the retry = %+v, %s in %s; want the plain hold released into testing", result.Refusal, root.Key, got.Phase)
-			}
-		})
-
-		t.Run("a person's todo on a stopped root"+suffix, func(t *testing.T) {
-			pool := migratedPool(t)
-			engine := returnEngine()
-			root := stoppedAtTesting(t, pool, engine)
-			if dropped {
-				rollForwardWithoutPlan(t, pool, root.Key)
-			}
-			statuses := len(issueOutboxOf(t, pool, root.Key, string(record.OutboxKindDispatchStatus)))
-			if result := applyFacts(t, pool, engine)("todo", personsTodo(root.Key)); result.Refusal != nil {
-				t.Fatalf("the todo = %+v, want it taken", result.Refusal)
-			}
-			got := issueOf(t, pool, engine, root.Key)
-			if !dropped {
-				if got.Phase != phase.Implementing {
-					t.Fatalf("%s stands in %s after the todo, want the stopped task started again at its first step", root.Key, got.Phase)
-				}
-				return
-			}
-			// The release of a plain hold starts the phase's role again and queues that phase's
-			// status (releaseHeldRoot's retryPhase); the stop's own path, which takes a task back to
-			// its first step, writes none.
-			if now := len(issueOutboxOf(t, pool, root.Key, string(record.OutboxKindDispatchStatus))); got.Phase != phase.Testing || got.Hold != nil || now != statuses+1 {
-				t.Fatalf("%s stands in %s (hold %+v) with %d status writes after the todo (before %d), want testing released with its status written", root.Key, got.Phase, got.Hold, now, statuses)
-			}
-		})
-
 		t.Run("the last child's leave of a parent held for its children"+suffix, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := returnEngine()
