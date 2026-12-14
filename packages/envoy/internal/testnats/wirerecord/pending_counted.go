@@ -22,26 +22,38 @@ const (
 
 // AwaitPendingCounted waits, for at most pendingCountBound, until every durable of every stream
 // conn reaches counts as pending each stored message its filters take past its delivered sequence,
-// and answers the durables still short when the bound passed. A stream raises its durables'
-// pending counts from a goroutine of its own after it acknowledges a publish (nats-server's
-// signalConsumersLoop), so a store read made right after a publish can find a count short. The
-// caller reads the store whatever this answers: a count that never settles reaches the
-// comparison, which reports it.
+// and answers any counts or scans still unresolved when the bound passes.
+// A stream raises its durables' pending counts from a goroutine of its own after it acknowledges
+// a publish (nats-server's signalConsumersLoop), so a store read made right after a publish can
+// find a count short. The caller reads the store whatever this answers: a count that never
+// settles reaches the comparison, which reports it.
 func AwaitPendingCounted(ctx context.Context, conn *natsgo.Conn) ([]string, error) {
 	js, err := jetstream.New(conn)
 	if err != nil {
 		return nil, fmt.Errorf("open JetStream: %w", err)
 	}
-	expired := time.Now().Add(pendingCountBound)
+	waitCtx, cancel := context.WithTimeout(ctx, pendingCountBound)
+	defer cancel()
+	poll := time.NewTicker(pendingCountPoll)
+	defer poll.Stop()
 	for {
-		short, err := pendingShort(ctx, js)
-		if err != nil || len(short) == 0 || !time.Now().Before(expired) {
+		short, err := pendingShort(waitCtx, js)
+		if ctx.Err() != nil {
+			return short, ctx.Err()
+		}
+		if waitCtx.Err() != nil {
+			return append(short, "pending-count scan reached its bound before confirming every durable"), nil
+		}
+		if err != nil || len(short) == 0 {
 			return short, err
 		}
 		select {
-		case <-ctx.Done():
-			return short, ctx.Err()
-		case <-time.After(pendingCountPoll):
+		case <-waitCtx.Done():
+			if ctx.Err() != nil {
+				return short, ctx.Err()
+			}
+			return short, nil
+		case <-poll.C:
 		}
 	}
 }

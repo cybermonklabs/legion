@@ -104,6 +104,7 @@ go_test(
         "kept_expiry_test.go",
         "normalize_fields_test.go",
         "passed_sequences_test.go",
+        "pending_counted_test.go",
         "projection_test.go",
         "request_timing_test.go",
         "review_test.go",
