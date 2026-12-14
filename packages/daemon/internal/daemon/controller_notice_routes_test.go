@@ -124,13 +124,16 @@ func TestAControllerNoticeIsPublishedWithTheDaemonsOriginAndItsClass(t *testing.
 	}
 }
 
-// alertKinds are a controller notice of each alert kind (record.ClassAlert), as its row carries it.
+// alertKinds are a controller notice of each alert kind (record.ClassAlert) on LEGION-208, as its
+// row carries it: every builder of these kinds names the issue in the record's head
+// (texts.NoticeHead), so the notice carries it.
 var alertKinds = []record.ControllerNotice{
-	{Kind: record.ClaimWriteRefusedNotice, Role: claim.RoleImplementer, Generation: 1, StoreCall: "PutClaim", StoredState: "idle", RefusedState: "suspended",
-		SQLState: "23514", Constraint: "claims_state_check"},
-	{Kind: "session-store-fault", Role: claim.RoleImplementer, Phase: phase.Implementing, Detail: "the session store could not be asked", RetryEvery: time.Minute.String()},
-	{Kind: "worker-stalled", Role: claim.RoleArchitect, SilentFor: time.Hour.String(), Stop: texts.StopUnconfirmed},
-	{Kind: record.StallStoppedNotice, Role: claim.RoleArchitect, CallTool: "bash", CallID: "call-stopped", Stop: "exit-cap", Exits: 3},
+	{Kind: record.ClaimWriteRefusedNotice, Role: claim.RoleImplementer, Issue: "LEGION-208", Generation: 1, StoreCall: "PutClaim", StoredState: "idle",
+		RefusedState: "suspended", SQLState: "23514", Constraint: "claims_state_check"},
+	{Kind: "session-store-fault", Role: claim.RoleImplementer, Phase: phase.Implementing, Issue: "LEGION-208", Detail: "the session store could not be asked",
+		RetryEvery: time.Minute.String()},
+	{Kind: "worker-stalled", Role: claim.RoleArchitect, Issue: "LEGION-208", SilentFor: time.Hour.String(), Stop: texts.StopUnconfirmed},
+	{Kind: record.StallStoppedNotice, Role: claim.RoleArchitect, Issue: "LEGION-208", CallTool: "bash", CallID: "call-stopped", Stop: "exit-cap", Exits: 3},
 }
 
 // An alert goes to its topic, never to a controller topic or the controller's read-back.
@@ -171,7 +174,6 @@ func TestAnAlertWithAnAlertTopicReachesNoController(t *testing.T) {
 			head, encoded, found := strings.Cut(text, "\nnotice: ")
 			var facts record.Notice
 			wantFacts := record.Notice(notice)
-			wantFacts.Issue = "LEGION-208"
 			if !found {
 				t.Fatalf("the alert line has no notice facts: %q", text)
 			}

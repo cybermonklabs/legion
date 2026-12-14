@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 	"time"
 
@@ -207,9 +208,13 @@ func (r *newsPathRig) markFor(token claim.Token) closeMark {
 	return closeMark{row: r.lastRowID(), published: len(r.publishesTo(token))}
 }
 
+// wantTurnStops fails the test unless payload, the record the outbox published (a pointer, as
+// record.RoleMessage.Record decodes a row's fields), is the closed-turn record of key's move to
+// status by the person alice at a moment within moved, with retro_follows exactly where retro says
+// the claim is kept for the retro.
 func wantTurnStops(t *testing.T, payload any, key, status string, moved movedAt, retro bool) {
 	t.Helper()
-	notice, ok := payload.(texts.ClosedTurnRecord)
+	notice, ok := payload.(*texts.ClosedTurnRecord)
 	if !ok {
 		t.Fatalf("the close notice payload is %T, want the closed-turn record", payload)
 	}
@@ -575,7 +580,7 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 			t.Fatalf("the publishes to %s's role topic = %+v, want the first attempt and its retry", turn.token, published)
 		}
 		for _, attempt := range published {
-			if attempt.key != key || attempt.message != published[0].message {
+			if attempt.key != key || attempt.message != published[0].message || !reflect.DeepEqual(attempt.payload, published[0].payload) {
 				t.Fatalf("the publishes to %s's role topic = %+v, want each attempt of the one row under its key %s, saying the same", turn.token, published, key)
 			}
 		}

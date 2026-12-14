@@ -527,7 +527,6 @@ func TestANoReaderHoldAndItsNoticesSayWhetherAShimRefused(t *testing.T) {
 		hold    workflow.IdleHold
 		detail  string
 		says    []string
-		never   []string
 	}{
 		{
 			name: "a_shim_refused", rig: func(t *testing.T) *idleRig { return newLeftPodRig(t, false) }, read: noReaderRead,
@@ -539,7 +538,7 @@ func TestANoReaderHoldAndItsNoticesSayWhetherAShimRefused(t *testing.T) {
 			name: "no_shim_was_asked", rig: func(t *testing.T) *idleRig { rig, _ := noRoleRig(t, false); return rig }, read: launcherNoReaderRead,
 			release: func(rig *idleRig) { rig.w.releaseUnownedPods(context.Background()) }, hold: workflow.IdleHoldUnownedWorkspaceNoReader,
 			detail: "no role shim of pod " + readerPod + " was asked to read the workspace: ",
-			says:   []string{"no role process runs in the pod", "did not say in its hello that it reads a workspace"},
+			says:   []string{"did not say in its hello that it reads a workspace"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

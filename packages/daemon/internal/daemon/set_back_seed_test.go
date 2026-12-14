@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -339,7 +340,8 @@ func TestASetBackFinishedWithoutWritingQueuesTheWaitingSeeds(t *testing.T) {
 		if gate := w.rig.gate(); gate.PendingOnBasis() || gate.Basis != nil {
 			t.Fatalf("the spec step after the seed = %#v, want its wait ended", gate)
 		}
-		if ended := noticesOfKind(t, w.rig.pool, basisSeedRoot, "basis-ended"); len(ended) != 1 || !strings.Contains(ended[0].Reason, "LEGION-100 retro, so LEGION-100 is accepted.") {
+		if ended := noticesOfKind(t, w.rig.pool, basisSeedRoot, "basis-ended"); len(ended) != 1 || ended[0].Ancestor != basisSeedAncestor ||
+			basisEndOf(ended[0]) != (texts.BasisEnd{EndedBy: texts.EndedByAncestorAccepted, AcceptedBy: texts.AcceptedByDispatch, AncestorStatus: "retro"}) {
 			t.Fatalf("basis-ended notices = %#v, want one naming the ancestor's retro", ended)
 		}
 
@@ -379,7 +381,7 @@ func TestASetBackFinishedWithoutWritingQueuesTheWaitingSeeds(t *testing.T) {
 
 		w.drain(basisSeedRoot, record.OutboxKindPendingBasisSeed)
 		ended := noticesOfKind(t, w.rig.pool, basisSeedRoot, "basis-ended")
-		if len(ended) != 1 || ended[0].Actor != done.actor.Name() || !strings.Contains(ended[0].Reason, "closed approval request ask-100") {
+		if len(ended) != 1 || ended[0].Actor != done.actor.Name() || ended[0].Ask != "ask-100" || ended[0].RequestState != "resolved" {
 			t.Fatalf("basis-ended notices = %#v, want one naming %s, who closed ask-100", ended, done.actor.Name())
 		}
 	})

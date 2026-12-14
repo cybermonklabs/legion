@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // lacksRoleRuntime is the pause rig's runtime with issue pods as the Sandbox runtime keeps them
@@ -452,47 +454,23 @@ func (r *lacksRoleRig) wantStartWaits(row int64) {
 }
 
 // podWaitNotices is each pod-wait-held notice queued for the controller of the rig's issue.
-func (r *lacksRoleRig) podWaitNotices() []record.ControllerNotice {
+func (r *lacksRoleRig) podWaitNotices() []texts.PodWaitHeldRecord {
 	r.t.Helper()
-	rows, err := r.pool.Query(r.ctx, `select payload from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3 order by id`,
-		string(record.OutboxKindControllerNotice), r.issue, string(record.PodWaitHeldNotice))
-	if err != nil {
-		r.t.Fatalf("read the controller's notices of %s: %v", r.issue, err)
-	}
-	defer rows.Close()
-	var notices []record.ControllerNotice
-	for rows.Next() {
-		var payload []byte
-		var notice record.ControllerNotice
-		if err := rows.Scan(&payload); err != nil {
-			r.t.Fatal(err)
-		}
-		if err := json.Unmarshal(payload, &notice); err != nil {
-			r.t.Fatalf("decode a notice of %s: %v", r.issue, err)
-		}
-		notices = append(notices, notice)
-	}
-	if err := rows.Err(); err != nil {
-		r.t.Fatal(err)
-	}
-	return notices
+	return queuedPodWaitHeld(r.t, r.pool, r.issue)
 }
 
 // wantToldOnce holds the controller's notices of the rig's issue to one pod-wait-held notice, of
-// the checker, naming the checker, the issue and the pod.
+// the checker, waiting on the rig's pod, which was built before the deployment defined it.
 func (r *lacksRoleRig) wantToldOnce(what string) {
 	r.t.Helper()
 	notices := r.podWaitNotices()
 	if len(notices) != 1 {
 		r.t.Fatalf("%s: the controller was told %d pod-wait-held notices (%+v), want one", what, len(notices), notices)
 	}
-	if notices[0].Role != checkerRole {
-		r.t.Errorf("%s: the notice is of %q, want the checker", what, notices[0].Role)
-	}
-	for _, named := range []string{string(checkerRole), r.issue, r.pod} {
-		if !strings.Contains(notices[0].Reason, named) {
-			r.t.Errorf("%s: the notice %q does not name %s", what, notices[0].Reason, named)
-		}
+	waiting := []texts.PodWaiterFacts{{Role: checkerRole, Slot: claim.Agent(checkerRole), LacksRole: true}}
+	if notice := notices[0]; notice.Issue != r.issue || notice.Pod != r.pod ||
+		!slices.Equal(notice.WaitingRoles, []claim.Role{checkerRole}) || !slices.Equal(notice.Waiting, waiting) {
+		r.t.Errorf("%s: the notice is %+v, want the checker waiting on %s's pod %s, which was built without it", what, notice, r.issue, r.pod)
 	}
 }
 

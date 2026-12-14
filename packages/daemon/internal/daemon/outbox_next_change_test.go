@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // Each kind of status row makes its write through one client call, and only the todo that starts a
@@ -396,7 +397,7 @@ func TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite(t *testing.T) {
 		if r.rowLeft() {
 			t.Fatalf("outbox row %d stands, want it finished refused", r.row.ID)
 		}
-		if told := r.notices(); len(told) != 1 || told[0].Kind != "message-refused" || told[0].Role != claim.RoleArchitect {
+		if told := r.notices(); !toldTheArchitect(told) {
 			t.Fatalf("notices = %+v, want the architect's one message-refused notice", told)
 		}
 		r.wantMarked(requestAt{seq: 7})
@@ -597,7 +598,7 @@ func TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite(t *testing.T) {
 			if r.rowLeft() {
 				t.Fatalf("outbox row %d stands, want it finished refused", r.row.ID)
 			}
-			if told := r.notices(); len(told) != 1 || told[0].Kind != "message-refused" || told[0].Role != claim.RoleArchitect {
+			if told := r.notices(); !toldTheArchitect(told) {
 				t.Fatalf("notices = %+v, want the architect's one message-refused notice", told)
 			}
 			r.wantMarked(requestAt{seq: 7})
@@ -805,6 +806,14 @@ func (r *nextChangeRig) notices() []record.Notice {
 		told = append(told, notice)
 	}
 	return told
+}
+
+// toldTheArchitect says whether told is one message-refused notice. A notice of the list carries
+// its reader in its kind's entry, not in a field of its row, and that entry names the architect.
+func toldTheArchitect(told []record.Notice) bool {
+	entry, listed := texts.Lookup(texts.MessageRefused)
+	return len(told) == 1 && told[0].Kind == texts.MessageRefused && listed && entry.Form == texts.Notice &&
+		slices.Equal(entry.Readers, []claim.Role{claim.RoleArchitect})
 }
 
 // wantFinished holds the run to having finished the row: no error, and the row gone.
