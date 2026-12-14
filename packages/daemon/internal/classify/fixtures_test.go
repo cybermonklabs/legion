@@ -182,47 +182,26 @@ func replayFixture(function string, input json.RawMessage) ([]byte, error) {
 			return nil, err
 		}
 		return canonicalOutcome(EffectiveOutcome(decoded.PR.record(), decoded.Incoming.candidate()))
-	case "reduceDispatchEvent":
-		return replayDispatchDecision(input)
-	case "reduceGithubEvent":
-		// The shipped GitHub reducer's recorded answer is its fix-attempt count, and no daemon
-		// counts one since a CI result stopped moving an issue (dispatch://INFRA-714/spec R1), so
-		// there is nothing of it left to replay. The records stay for the TypeScript reducer they
-		// were taken from, held to the directory contract
-		// (TestFixtureRecordsFollowTheDirectoryContract).
+	case "reduceDispatchEvent", "reduceGithubEvent":
+		// The shipped Dispatch reducer's recorded answer is a design gate's state, and the gate is
+		// gone: approval is read from Dispatch, never derived from its events. The shipped GitHub
+		// reducer's recorded answer is its fix-attempt count, and no daemon counts one since a CI
+		// result stopped moving an issue (dispatch://INFRA-714/spec R1). So there is nothing of
+		// either left to replay. The records stay for the TypeScript reducers they were taken from,
+		// held to the directory contract (TestFixtureRecordsFollowTheDirectoryContract).
 		return nil, nil
 	default:
 		return nil, fmt.Errorf("unknown fixture function %q", function)
 	}
 }
 
-func replayDispatchDecision(input json.RawMessage) ([]byte, error) {
-	var decoded fixtureDispatchInput
-	if err := json.Unmarshal(input, &decoded); err != nil {
-		return nil, err
-	}
-	before, found := decoded.State.Gates[decoded.Event.Key]
-	if !found || decoded.State.Issues[decoded.Event.Key] == nil || before.ArtifactID != stringValue(decoded.Event.Payload, "artifact_id") {
-		return canonicalJSON(map[string]any{})
-	}
-	kind := DesignGateEventKind(strings.TrimPrefix(decoded.Event.Type, "artifact."))
-	version := fixtureVersion(decoded.Event.Payload)
-	after := ApplyDesignGateEvent(before.record(decoded.Event.Key), kind, version, record.EventMark{})
-	if sameGate(before.record(decoded.Event.Key), after) {
-		return canonicalJSON(map[string]any{})
-	}
-	return canonicalJSON(map[string]any{"gate": fixtureGateValue(after)})
-}
-
-// keptFixtureOutput is the part of a record's output the Go classifier answers for: the shipped
-// Dispatch reducer's gate, and of an effective outcome its failing checks, since the Go classifier
-// keeps no settlement verdict of its own. A GitHub event's recorded decision was its fix-attempt
-// count alone, which nothing counts any more, so those records are replayed no longer
-// (replayFixture) and none of them reaches here.
+// keptFixtureOutput is the part of a record's output the Go classifier answers for: of an
+// effective outcome its failing checks, since the Go classifier keeps no settlement verdict of its
+// own. A Dispatch or GitHub event's recorded decision is no longer replayed (replayFixture), so
+// none of those records reaches here.
 func keptFixtureOutput(function string, raw json.RawMessage) ([]byte, error) {
 	keys := map[string][]string{
-		"reduceDispatchEvent": {"gate"},
-		"effectiveOutcome":    {"failing"},
+		"effectiveOutcome": {"failing"},
 	}[function]
 	if keys == nil {
 		return canonicalRecordJSON(raw)
@@ -336,21 +315,8 @@ func (fixture fixturePullRequest) record() record.PullRequest {
 		CheckRuns: checkRuns, Generation: generation, Snapshot: snapshot, Pushes: pushes}
 }
 
-type fixtureGate struct {
-	ArtifactID      string `json:"artifactId"`
-	LatestVersion   int    `json:"latestVersion"`
-	ApprovedVersion *int   `json:"approvedVersion"`
-}
-
-func (fixture fixtureGate) record(issue string) record.DesignGate {
-	return record.DesignGate{
-		Issue: issue, ArtifactID: fixture.ArtifactID, LatestVersion: fixture.LatestVersion, ApprovedVersion: fixture.ApprovedVersion,
-	}
-}
-
 type fixtureState struct {
 	Issues       map[string]json.RawMessage    `json:"issues"`
-	Gates        map[string]fixtureGate        `json:"gates"`
 	PRs          map[string]fixturePullRequest `json:"prs"`
 	PRByBranch   map[string]string             `json:"prByBranch"`
 	PRTombstones map[string]json.RawMessage    `json:"prTombstones"`
@@ -369,15 +335,6 @@ func (state fixtureState) pullRequest(payload map[string]any) (record.PullReques
 		return pr.record(), ok
 	}
 	return record.PullRequest{}, false
-}
-
-type fixtureDispatchInput struct {
-	State fixtureState `json:"state"`
-	Event struct {
-		Key     string         `json:"key"`
-		Type    string         `json:"type"`
-		Payload map[string]any `json:"payload"`
-	} `json:"event"`
 }
 
 type fixtureGithubInput struct {
@@ -461,15 +418,6 @@ func numberValue(values map[string]any, key string) int {
 	}
 	return 0
 }
-func fixtureVersion(values map[string]any) int {
-	if value := numberValue(values, "version"); value != 0 {
-		return value
-	}
-	if version, ok := values["version"].(map[string]any); ok {
-		return numberValue(version, "number")
-	}
-	return 0
-}
 func attemptRuns(values map[string]any) []record.AttemptRun { return nil }
 func stringSlice(values map[string]any, key string) []string {
 	raw, _ := values[key].([]any)
@@ -480,20 +428,4 @@ func stringSlice(values map[string]any, key string) []string {
 		}
 	}
 	return result
-}
-func fixtureGateValue(gate record.DesignGate) map[string]any {
-	value := map[string]any{"artifactId": gate.ArtifactID, "latestVersion": gate.LatestVersion}
-	if gate.ApprovedVersion != nil {
-		value["approvedVersion"] = *gate.ApprovedVersion
-	}
-	return value
-}
-func sameGate(left, right record.DesignGate) bool {
-	if left.ArtifactID != right.ArtifactID || left.LatestVersion != right.LatestVersion {
-		return false
-	}
-	if left.ApprovedVersion == nil || right.ApprovedVersion == nil {
-		return left.ApprovedVersion == nil && right.ApprovedVersion == nil
-	}
-	return *left.ApprovedVersion == *right.ApprovedVersion
 }

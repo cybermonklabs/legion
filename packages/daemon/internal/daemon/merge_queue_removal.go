@@ -130,12 +130,7 @@ func (r *outbox) mergeQueueRead(ctx context.Context, row record.OutboxRow, paylo
 //
 // Each attempt first finishes the row undelivered, with one log line naming why, once the issue
 // has left merging at the row's head (mergingAt, the read row's own rule); what follows - a claim
-// that failed or retired, the design gate and the news the merger is owed, the wake and the
-// publish - is deliverHeld's.
-//
-// A merger the design gate holds may not know the gate closed, and woken by this message it could
-// enqueue the pull request again against the gate, which holds the merge; a merger woken before
-// what changed is recorded could enqueue it again before it reads that change.
+// that failed or retired, the wake and the publish - is deliverHeld's.
 func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, payload record.MergeQueueRemoval) error {
 	if r.notices == nil {
 		return errors.New("merge-queue removal executor has no Envoy publisher")
@@ -209,15 +204,9 @@ type heldMessage struct {
 // the claim and a listener that takes it names no launch told.
 //
 // The row finishes undelivered, logging m.claimEnded, once the role's claim has failed or
-// retired.
-// A released merger is held by the rule that holds its start
-// (mergerWaitsForTheDesignGate: the design gate, and the news of the approved design it is owed),
-// and a released role of another kind while the root's design gate is closed (designGateClosed):
-// such a role is neither woken nor told, and the row waits, since a role the gate holds may not
-// know the gate closed, and woken by this message it would work against the gate. A role whose
-// session holds it is told at once, gate or none, and m.delivered is logged. A reviewer is told
-// nothing by a process launched for a head other than the one its record holds now: the row waits
-// while its machine starts it again, on its session, for the record's head
+// retired. A role whose session holds it is told at once, and m.delivered is logged. A reviewer is
+// told nothing by a process launched for a head other than the one its record holds now: the row
+// waits while its machine starts it again, on its session, for the record's head
 // (reviewerAtRecordedHead, supervise's ReviewHeadHolds). The three
 // other answers of the confirmed publish route keep the ordinary retry, as they do for a hook
 // prompt: a holder that did not confirm in time (notify.ErrNotDelivered), one that does not
@@ -250,17 +239,6 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		}
 		r.log.Info(m.claimEnded, append(m.attributes, "state", held.State)...)
 		return nil
-	}
-	if held.Released() {
-		if m.role == claim.RoleMerger {
-			if err := r.mergerWaitsForTheDesignGate(ctx, m.issue, m.role); err != nil {
-				return err
-			}
-		} else if closed, err := r.designGateClosed(ctx, m.issue); err != nil {
-			return err
-		} else if closed {
-			return wait.Errorf("%s waits for the design gate of %s to open before it wakes the released %s", m.what, m.issue.Tree, m.role)
-		}
 	}
 	// This runs before the publish, which would otherwise answer ErrNoHolder for the released
 	// role on every attempt and wait for a session nothing brings back. A launch the wake pacing

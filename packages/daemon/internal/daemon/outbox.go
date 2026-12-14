@@ -2458,10 +2458,8 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // row's own issue as the snapshot holds it and its architect's claim as it runs now): the re-hold
 // reads the claim from memory and writes its copy outside ApplyFact's lock, so it can lose the
 // race to a ready and commit an older copy after the fresh catch-up. A catch-up that publishes
-// records the telling and forgets the decisions it named (toldKept, settleTold), but for a kept
-// approval that the told standing alone withheld from a text published under its key before that
-// telling, which the delivery marks before each such publish (withheldKept), and whose row it
-// leaves kept; one a newer catch-up superseded hands them to a fresh catch-up instead
+// records the telling and forgets the decisions it named (toldKept, settleTold); one a newer
+// catch-up superseded hands them to a fresh catch-up instead
 // (supersededKept), since the newer one was composed without them; one that finishes any other
 // way leaves them claimed until its row's deletion releases them, for the architect's next ready
 // to name. However the row ends, a catch-up that told its decisions in any run forgets them here
@@ -2560,11 +2558,11 @@ func (r *outbox) wakeRan(row record.OutboxRow, notice record.Notice) {
 // stood when the row was queued: the delivery's one read of the tree composes it again for the
 // row's own issue (readNoticeTree, workflow.TreeCatchUp: a root's whole tree, a child's own issue
 // and every issue under it), and its record half (record.CatchUpTree) is replaced whole with what
-// that read states, as the notice's Reason is, so a gate registered or an issue added while the
+// that read states, as the notice's Reason is, so an approval recorded or an issue added while the
 // row waited reaches the architect with the catch-up (dispatch://INFRA-2819). The Reason keeps in
 // front of it the sentence of what the architect's last process ended that the row was queued
 // with (record.CatchUp.Relaunch), which stays the row's. Decided is written again in that read
-// from the decisions the row claimed, each asked of the gates as they stand then
+// from the decisions the row claimed, each asked of the recorded approvals as they stand then
 // (workflow.SupersedingApproval), so a decision that stopped being the person's word while the row
 // waited is not named. The order is the fence's: whether a newer catch-up supersedes this one
 // (catchUpSuperseded) is read on the payload as the row holds it, before anything is replaced,
@@ -2573,11 +2571,7 @@ func (r *outbox) wakeRan(row record.OutboxRow, notice record.Notice) {
 // issue with itself and never be superseded. So Generation and Launch stay the row's. So does
 // Kept: the row's own queueing claimed those decisions for this row (workflow.EnqueueNaming), and
 // the settling that follows the publish (settleTold, supersededKept) is keyed to what the row
-// claimed, not to what a read at delivery would name. The one thing the settling takes from the
-// read is whether Decided leaves out the kept approval because the told standing alone withholds
-// it (recomposedCatchUp.withheld). That is marked under the key before the publish, on every
-// attempt whose text withholds it until the key is told (withheldKept, which says why the mark
-// does not wait for the answer).
+// claimed, not to what a read at delivery would name.
 func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
 	if r.notices == nil {
 		return errors.New("notice executor has no Envoy publisher")
@@ -2610,7 +2604,6 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if err != nil {
 		return fmt.Errorf("the architect of %s: %w", row.Issue, err)
 	}
-	var withheld bool
 	if payload.CatchUp != nil {
 		held := r.supervisedClaim(architect).Claim
 		if catchUpSuperseded(*payload.CatchUp, held, &issue) {
@@ -2645,7 +2638,6 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		delivered := *payload.CatchUp
 		delivered.CatchUpTree, delivered.Decided = recomposed.tree, recomposed.decided
 		payload.CatchUp, payload.Reason = &delivered, recomposed.reason
-		withheld = recomposed.withheld
 	}
 	// The architect whose stop_task stopped the task is answered by its own call, so a
 	// task-stopped notice that names it finishes here, and the one the issue's notices reach is
@@ -2745,11 +2737,6 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 				architect, row.ID, earlier, due.Format(time.RFC3339)))
 		}
 		return fmt.Errorf("%w: %s's notice row %d waits behind its row %d", errNoticeWaits, architect, row.ID, earlier)
-	}
-	if withheld {
-		if err := r.withheldKept(ctx, tree.root.Key, key); err != nil {
-			return err
-		}
 	}
 	// The owner's claim is read before the publish of an owner-step, and the publish answers the
 	// session the listener forwarded it to; which of the two the step's run records is
@@ -3350,11 +3337,11 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
 // (record.RelayParkedDecision). A row deleted under its lease, which is what a clear of its
 // generation does to a request the person's approval followed, and a request the approval followed
 // each finish with nothing published and one line, the second naming the approved version. A
-// request a clear found standing keeps its row while the clear deletes its gates, so that row is
-// asked of the gates as they stand when it runs. One window is left, as in deliverNotice: an
-// approval that commits between that read and the publish, which reaches the controller after the
-// request it answered. Every other notice, a kept decision of any other kind among them, is
-// published as it is, with no read.
+// request a clear found standing keeps its row while the clear deletes its approval records, so
+// that row is asked of the records as they stand when it runs. One window is left, as in
+// deliverNotice: an approval that commits between that read and the publish, which reaches the
+// controller after the request it answered. Every other notice, a kept decision of any other kind
+// among them, is published as it is, with no read.
 //
 // The notice is published only once the session that holds the project's controller registration
 // is the controller role's live holder at the listener (controllerHolds), and without keep. Until
@@ -4872,7 +4859,7 @@ func (r *outbox) startAgent(ctx context.Context, issue string, token claim.Token
 }
 
 // childArchitectFirstStart says whether payload is the plain start of issue's own architect that a
-// child's first phase start queues (workflow's childArchitectStart, from gateOpened): the
+// child's first phase start queues (workflow's childArchitectStart, from StartFirstPhase): the
 // architect's role, on an issue that is not its tree's root, naming no phase, carrying no task, and
 // queued for more than news. Other rows of that shape — a failed architect's revive (workflow's
 // reviveArchitect), a released one's resume (releaseResume) — start a claim that exists, so
@@ -5157,15 +5144,15 @@ func (r *outbox) root(ctx context.Context, issue record.Issue) (*record.Issue, e
 // startRoot is root for a start and, when first asks, what the first start of a child's own
 // architect that found no claim (childArchitectFirstStart) still waits for, "" for nothing: the
 // tree of root to run again, while root lingers or waits in the line for its tree to be opened
-// (record.QueuedRoot, under the design-gate steps the project gates); then the branch of issue,
-// while a branch row of it is still in the outbox (record.Store.BranchQueued). The ordering rule
-// holds a start behind an older branch row of its issue alone (record's outboxInOrder), and a
-// re-admission queues the child's branch row again, newer than this start, which may have waited
-// out the whole linger: so the wait on the row keeps the order the child's first phase start
-// queued the two in (workflow's gateOpened), and no role of the issue starts before its branch
-// exists. It is all read in one read-only repeatable-read transaction, so the rule judges one state
-// of the root, its gate and the outbox, once per try and for that start alone: the gate is not read
-// of a root that lingers, nor the branch row of a tree that does not run.
+// (record.QueuedRoot); then the branch of issue, while a branch row of it is still in the outbox
+// (record.Store.BranchQueued). The ordering rule holds a start behind an older branch row of its
+// issue alone (record's outboxInOrder), and a re-admission queues the child's branch row again,
+// newer than this start, which may have waited out the whole linger: so the wait on the row keeps
+// the order the child's first phase start queued the two in (workflow's StartFirstPhase), and no
+// role of the issue starts before its branch exists. It is all read in one read-only
+// repeatable-read transaction, so the rule judges one state of the root and the outbox, once per
+// try and for that start alone: the root's design is not read of a root that lingers, nor the
+// branch row of a tree that does not run.
 func (r *outbox) startRoot(ctx context.Context, issue record.Issue, first bool) (*record.Issue, string, error) {
 	var root *record.Issue
 	waitsFor := ""
@@ -5176,11 +5163,11 @@ func (r *outbox) startRoot(ctx context.Context, issue record.Issue, first bool) 
 		}
 		waits := root.Lingers()
 		if !waits {
-			lifecycle, gate, err := record.RootFacts(ctx, r.records, tx, *root, r.gatedSteps)
+			lifecycle, designed, err := record.RootFacts(ctx, r.records, tx, *root)
 			if err != nil {
 				return err
 			}
-			waits = record.QueuedRoot(*root, lifecycle, gate)
+			waits = record.QueuedRoot(*root, lifecycle, designed)
 		}
 		if waits {
 			waitsFor = fmt.Sprintf("the tree of %s to run again", root.Key)

@@ -537,8 +537,9 @@ type RepositoryRenameSettings struct {
 	To   string `json:"to"`
 }
 
-// GatesSettings is `gates`. Design is the design-gate steps the deployment gates, in the order
-// `gates.design` named them, and `[]` for a deployment that gates none.
+// GatesSettings is `gates`. Design is the design documents the project requires a person to
+// approve before implementation, in the order `gates.design` named them, and `[]` for a project
+// that requires no approval.
 type GatesSettings struct {
 	Design []record.DesignStep `json:"design"`
 }

@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  `LegionGateRegisterRequest` and the held reason `design_gate` are gone with the daemon's design gate, and an issue of the daemon's state carries no `designGate` or `gatedSteps`; a tree root carries `approvals` instead.
+time: 2026-12-14T07:44:34Z
+custom:
+  Issue: INFRA-3570

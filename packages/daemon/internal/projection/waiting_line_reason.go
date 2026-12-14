@@ -54,7 +54,7 @@ func waitingLineReason(entry record.LineEntry, partLength, returnedLength int) s
 		case record.LineAnswered:
 			came = "A person answered it, and its work came back"
 		case record.LineFirstPhase:
-			came = "Its design gate opened"
+			came = "Its design was complete"
 		case record.LineWaitingOnIssue:
 			came = "It gave its admission slot back to wait on another issue"
 			if len(entry.Waits) > 0 {

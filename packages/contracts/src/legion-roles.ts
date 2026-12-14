@@ -20,10 +20,10 @@ export type LegionRole = (typeof LEGION_ROLES)[number];
 /** A phase worker's claim role. This is a string; `isStepRole` checks the grammar at runtime. */
 export type LegionStepRole = string;
 
-/** The design-gate steps a Legion deployment gates, each naming one document of a root issue a
- * person must approve before the tree's work runs: `criteria` its Verification document, `spec`
- * its primary document. The daemon's own API (`legion-api.ts`) and pi-legion's `register_gate`
- * take this list. The `decisions` step is gone: decisions are nodes of the spec. */
+/** The design documents a Legion project may require a person to approve before implementation
+ * (`gates.design`), each naming one document of a root issue: `criteria` its Verification
+ * document, `spec` its primary document. The daemon's own API (`legion-api.ts`) takes this list.
+ * The `decisions` step is gone: decisions are nodes of the spec. */
 export const DESIGN_GATE_STEPS = ["criteria", "spec"] as const;
 
 /** The steps a Dispatch project row's `gated_steps` may hold as this build reads it: the

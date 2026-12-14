@@ -38,17 +38,17 @@ type ControllerSecretRequest struct {
 }
 
 // ControllerSecretResponse is `POST /legion/v1/controller/secret`'s answer: the capability the
-// controller's Oh My Pi registers with, the design-gate steps the project gates
-// (`gates.design`), in the order it gates them, which `legion controller start` tells the
-// controller so its take comment promises a design approval only where the deployment gates a
-// step, and the watched workflows, which this daemon answers as the empty list, since it sends
-// each failed run of the project's `watched_workflows` to its alert route itself
-// (watchedWorkflowsAlertRouteContract). `legion controller start` refuses an answer that omits
-// the steps, which is a daemon from before contract 55.
+// controller's Oh My Pi registers with, the design documents the project requires a person to
+// approve before implementation (`gates.design`), in the order it names them, which `legion
+// controller start` tells the controller so its take comment promises a design approval only
+// where the project requires one, and the watched workflows, which this daemon answers as the
+// empty list, since it sends each failed run of the project's `watched_workflows` to its alert
+// route itself (watchedWorkflowsAlertRouteContract). `legion controller start` refuses an answer
+// that omits the steps, which is a daemon from before contract 55.
 // `legion controller start` reads it; the plugin never does.
 type ControllerSecretResponse struct {
 	Secret string `json:"secret"`
-	// DesignGateSteps is the deployment's list, never nil, so a deployment that gates no step
+	// DesignGateSteps is the project's list, never nil, so a project that requires no approval
 	// answers `[]` and only a daemon that does not know the field answers nothing at all.
 	DesignGateSteps []record.DesignStep `json:"designGateSteps"`
 	// WatchedWorkflows is the empty list, never nil, whatever the project names: the daemon tells

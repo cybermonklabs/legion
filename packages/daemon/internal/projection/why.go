@@ -28,9 +28,8 @@ import (
 // what says the work of an issue in accepting, retro or merging is going on; stranded are the claims the
 // daemon judges nothing will wake, handed to Project because this package may not read
 // internal/workflow; rows is the Dispatch mirror this pass judged the links from, and facts the
-// pass's own (record.LineFacts): its children-first judgement (ChildWaits, record.ChildWaitsOf),
-// each tree's design gate by its root (Gates), which the design gate's sentence reads
-// (heldReason), and the slot rule the state is read under (Rule).
+// pass's own (record.LineFacts): its children-first judgement (ChildWaits, record.ChildWaitsOf)
+// and the slot rule the state is read under (Rule).
 //
 // The four states are read in one order, so no issue carries two answers: claim_stopped, then
 // waiting, then blocked, then unlisted. claim_stopped is first because its fact is about the
@@ -45,8 +44,9 @@ import (
 // or merging that keeps no slot (record.StandsAt and SlotRule.KeepsSlotAt) has no running
 // worker and stands in neither the line nor `admission.active`, so the last arm answers it. An
 // issue of `admission.active` reads `waiting` instead where its next change's start waits for the
-// head of the merge the change's branch starts from (nextChangeStartWaitReason): no role of it
-// starts while no place has given that head, so its slot holds no work.
+// head of the merge the change's branch starts from (nextChangeStartWaitReason), or where its
+// implementation waits for a person's approval of its tree's design (approvalWaitReason): no role
+// of it starts while that wait stands, so its slot holds no work.
 //
 // A blocked issue and an unlisted one may read the sentence of the held word the record carries
 // for it; heldSentences states the rule, which covers the order of the blocked arm's three
@@ -166,7 +166,7 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 			// under `blocked`, then the links and children: heldSentences states the rule.
 			cycle := cycles[issue.Key]
 			if cycle == "" {
-				if reason, serves := heldReason(api.WhyBlocked, causes[issue.Key], facts.Gates); serves {
+				if reason, serves := heldWordReason(api.WhyBlocked, causes[issue.Key]); serves {
 					why = &api.WhyView{State: api.WhyBlocked, Reason: reason}
 					break
 				}
@@ -183,11 +183,15 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 			// issue that is not working now: an issue holding one of the cap's slots, which
 			// `admission.active` names, and an issue working in accepting, retro or merging with
 			// no slot bound by the effective review approval of its head, which stands in
-			// `admission.held` (atWorkInSlotlessPhase). The one slot holder that is not working
-			// now is an issue whose next change's start waits for the head of the merge the
-			// change's branch starts from: it reads `waiting` while no place has given that head.
+			// `admission.held` (atWorkInSlotlessPhase). A slot holder that is not working now is
+			// an issue whose next change's start waits for the head of the merge the change's
+			// branch starts from, or whose implementation waits for a person's approval of its
+			// tree's design: it reads `waiting` while that wait stands.
 			if _, placed := active[issue.Key]; placed {
 				reason := nextChangeStartWaitReason(issue)
+				if reason == "" {
+					reason = approvalWaitReason(issue, view.Tasks)
+				}
 				if reason == "" {
 					continue
 				}
@@ -209,7 +213,7 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 				why = &api.WhyView{State: api.WhyWaiting, Reason: closeWaitReason(view.CloseWait)}
 				break
 			}
-			reason, _ := heldReason(api.WhyUnlisted, cause, facts.Gates)
+			reason, _ := heldWordReason(api.WhyUnlisted, cause)
 			why = &api.WhyView{State: api.WhyUnlisted, Reason: reason}
 		}
 		// An issue whose sentence renders nothing is served no `why` at all, rather than a state
@@ -273,6 +277,38 @@ func nextChangeStartWaitReason(issue record.Issue) string {
 	return fmt.Sprintf("Its next change's start at %s waits for the final head of #%d, the merge the change's branch starts from: "+
 		"a head that the record names, or that a read of GitHub gives. The record names none.",
 		claim.IssueBranch(issue.Key), start.Number)
+}
+
+// approvalWaitReason is the sentence of an issue whose implementation waits for a person's
+// approval of its tree's design (api.WhyWaiting), and "" otherwise. Where the project requires
+// approval, the start of each implementation step waits (record.StepWaitApproval) until a read of
+// Dispatch shows a person's approval of each design document the tree's root requires, while every
+// other step runs before it; so an issue a step of which runs (record.Issue.Running) is at work
+// and reads no sentence here. tasks are the issue's task views, whose `wait` this reads, so `why`
+// and the task name one wait.
+func approvalWaitReason(issue record.Issue, tasks []api.TaskView) string {
+	if len(issue.Running) > 0 {
+		return ""
+	}
+	var waiting []string
+	for _, task := range tasks {
+		if task.Wait == string(record.StepWaitApproval) {
+			waiting = append(waiting, task.ID)
+		}
+	}
+	if len(waiting) == 0 {
+		return ""
+	}
+	design := "the design of its tree's root, " + issue.Tree
+	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+		design = "its design"
+	}
+	steps := "the implementation step of task " + englishIssues(waiting) + " starts"
+	if len(waiting) > 1 {
+		steps = "the implementation steps of tasks " + englishIssues(waiting) + " start"
+	}
+	return "Its implementation waits for a person's approval: " + steps + " only once Dispatch shows that a person approved " +
+		design + "."
 }
 
 // blockedReason is the sentence of an issue something holds where it stands (api.WhyBlocked),
@@ -386,9 +422,7 @@ func atWorkInSlotlessPhase(issue record.Issue, running map[string]struct{}, fact
 // that `why` can serve, the states it serves the word under (states) and the sentence it serves
 // (sentence), rendered over heldBy, the issues of the row record.HeldList published for the
 // issue, joined by englishIssues. It is the one statement of the rule below; whyStates reads it
-// in both arms that serve a held word, through heldReason (heldWordReason). The design gate's
-// word is the one exception to the table's sentence: a tree whose root holds a step on an
-// ancestor's approval reads basisGateReason instead.
+// in both arms that serve a held word (heldWordReason).
 //
 // The arms. A blocked issue (api.WhyBlocked) reads one of three sentences, in this order. First,
 // a child whose own blocked_by link holds it under an ancestor in its tree (a children-first
@@ -453,10 +487,6 @@ var heldSentences = map[record.HeldReason]heldSentence{
 		return "It waits on its open children: the daemon runs no phase of its own work, and holds the " +
 			"start it had, while a child of it is open."
 	}},
-	record.HeldDesignGate: {states: []api.WhyState{api.WhyBlocked, api.WhyUnlisted}, sentence: func(heldBy string) string {
-		return "The design gate of its tree stands shut: " + heldBy + " waits for a person's approval of each gated " +
-			"step's document at its current version, and the daemon starts no issue of that tree until it opens."
-	}},
 	record.HeldAcceptedAncestor: {states: []api.WhyState{api.WhyUnlisted}, sentence: func(heldBy string) string {
 		return "The daemon has accepted the head of " + heldBy + " that the last step of its task passed, and " + heldBy + " stands above it, " +
 			"so nothing of its own work starts while that issue stands in retro or merging."
@@ -498,60 +528,6 @@ func heldWordReason(state api.WhyState, cause record.HeldIssue) (string, bool) {
 		entry = heldSentences[record.HeldUnclassified]
 	}
 	return entry.sentence(englishIssues(cause.HeldBy)), serves
-}
-
-// heldReason is the sentence of cause's held word under state, and whether the table serves the
-// word under state (heldWordReason). The design gate's word reads its own words instead for a tree
-// whose root holds a step on an ancestor's approval (basisGateReason), since the table's sentence
-// says that a person's approval of each gated step's document is what that root waits for.
-func heldReason(state api.WhyState, cause record.HeldIssue, gates map[string]record.TreeGate) (string, bool) {
-	reason, serves := heldWordReason(state, cause)
-	if serves && cause.Reason == record.HeldDesignGate && len(cause.HeldBy) == 1 {
-		if words := basisGateReason(cause.HeldBy[0], gates[cause.HeldBy[0]]); words != "" {
-			return words, true
-		}
-	}
-	return reason, serves
-}
-
-// basisGateReason is the sentence of the design gate's word for the tree of root, where root holds
-// a step the tree is gated on that stands open on an ancestor's approval or waits on an ancestor's
-// approval request (dispatch://INFRA-3320, R1 and R2); "" for a root that holds neither, which
-// reads the table's sentence. The steps are the ones the gate holds the tree's work on
-// (record.TreeGate.Required, over record.TreeSteps): the deployment's, in the order it names them,
-// and a Verification document the root registered beside a deployment that gates the spec alone,
-// which holds the tree as the spec does. Each is named with its own state: a step open on an
-// ancestor's approval names that approval and no person's approval of the root's document, and a
-// step that waits on an ancestor's request names that request. The sentence keeps the rule of
-// heldSentences: it says what is true now and what does not start the tree, and promises nothing.
-func basisGateReason(root string, gate record.TreeGate) string {
-	steps := gate.Required()
-	if !slices.ContainsFunc(steps, func(step record.DesignStep) bool { return gate.Rows[step].Basis != nil }) {
-		return ""
-	}
-	words := []string{"The design gate of its tree stands shut, and the daemon starts no issue of that tree until it opens."}
-	for _, step := range steps {
-		row, registered := gate.Rows[step]
-		switch {
-		case !registered:
-			words = append(words, fmt.Sprintf("No document of %s is registered for its %s step.", root, step))
-		case row.OnBasis():
-			// The basis version is the ancestor's latest version Dispatch reported the person's
-			// approval standing for, which can be above the version the person approved
-			// (record.GateBasis.Version), so the sentence names it as that.
-			words = append(words, fmt.Sprintf("The %s step of %s stands open on an ancestor's approval: a person's approval of the %s of %s stands for its version %d.",
-				step, root, step.Document(), row.Basis.Issue, row.Basis.Version))
-		case row.PendingOnBasis():
-			words = append(words, fmt.Sprintf("The %s step of %s waits on the ancestor's approval request %s, which asks a person to approve version %d of the %s of %s.",
-				step, root, row.Basis.Pending.Ask, row.Basis.Version, step.Document(), row.Basis.Issue))
-		case record.GateOpen(row):
-			words = append(words, fmt.Sprintf("The %s step of %s stands open on a person's approval.", step, root))
-		default:
-			words = append(words, fmt.Sprintf("The %s step of %s waits for a person's approval of its %s at version %d.",
-				step, root, step.Document(), row.LatestVersion))
-		}
-	}
-	return strings.Join(words, " ")
 }
 
 // englishIssues is a list of issue keys as a person writes it: `INFRA-123` alone,

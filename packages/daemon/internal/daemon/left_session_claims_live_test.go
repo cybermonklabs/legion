@@ -7,7 +7,7 @@
 // runs against, which it names in LEGION_E2E_NATS_URL; the PostgreSQL is LEGION_TEST_PG_DSN's.
 //
 // Nothing of the release path is stood in for. The rig is the person-handover proofs'
-// (person_handover_scratch_dispatch_test.go), as register_gate_basis_live_test.go runs it: the real
+// (person_handover_scratch_dispatch_test.go), on the script's broker and checkout: the real
 // Dispatch server this checkout builds, on a database of its own, publishing its events on that
 // broker, and the whole daemon (run, through startDaemonLogging) with dispatch_url at it, reading
 // those events. Dispatch judges a session's claim by that session's record in the Envoy registry,

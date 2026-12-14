@@ -247,7 +247,7 @@ func withoutHeldUnderAccepted(waits map[string]ChildWait, records map[string]Iss
 //
 // A child the architect has filed and not released yet — backlog or triage, with no record of its
 // own — is open, because it is work of the parent that has still to happen: the parent's wait
-// therefore begins at its gate's opening, before the design-approved turn releases the wave. The
+// therefore begins when its design is complete, before the wave of its children is released. The
 // same two statuses on a child some tree of the daemon records are the opposite case, a child a
 // tree ran and parked or finished, which holds nothing. Which tree recorded it does not come into
 // it: a parked child holds nothing wherever it was parked, and reading it as open because another

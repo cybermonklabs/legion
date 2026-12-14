@@ -172,10 +172,6 @@ func closedIssueFixture(key string, generation uint64) Issue {
 	return issue
 }
 
-// forgetNothing is the forget a clear of a generation is required to be handed (KeptForget),
-// for a test whose issues keep no decision and queue no request: it has nothing to delete.
-var forgetNothing KeptForget = func(context.Context, pgx.Tx, string, KeptDecisions, []QueuedChanges) error { return nil }
-
 // outboxKeys names rows for comparison: `kind:issue`, with a supervise row's op or a status
 // write's status after it.
 func outboxKeys(rows []OutboxRow) []string {

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The live proof that a role an owner's plan defines runs a step of that plan: the owner of an issue
 # writes plan.md with a role block, prober of the type testing on the model prober-model, and the
-# task `implementer prober`, gives it to Legion with register_plan before the issue's gate opens,
+# task `implementer prober`, gives it to Legion with register_plan, which starts the issue's run,
 # and the whole daemon runs the implementer, then the prober with the plan's prompt on the plan's
 # model, then the retro and the merge. The driver
 # (packages/daemon/internal/daemon/plan_roles_live_test.go, which this script builds with
@@ -30,7 +30,7 @@
 #     session, and version 1 read with ?blocks=true lists plan_role prober with type=testing,
 #     model=prober-model and the plan's prompt as its body, and plan_task a;
 #   - plan-role-runs: register_plan of that version is taken (200, one task a naming implementer and
-#     prober); the gate opens at implementing, the implementer completes, the prober launches with a
+#     prober); once the spec is approved the implementer starts, completes, the prober launches with a
 #     spawn spec naming prober-model and a prompt holding the plan's, its task names the issue, the
 #     task's text and ` Step 1 (implementer) reported:`, and its pass starts the merger and the
 #     retro beside it, which run to done; `dispatch steps --issue <KEY>` prints step 1

@@ -49,7 +49,6 @@ type WaveReleaseRequest struct {
 //
 // started names children whose first phase began since the request's first read. held names
 // children that did not start because they wait on unfinished issues, and names those issues.
-// A child withheld by a closed design gate is in released alone until the gate opens.
 // If a child joins a line the last rank decision does not cover, the daemon reads the next
 // decision outside the request's transaction. The pass that applies it can start the child
 // when a slot is free. The response lists the child in started only if that start commits
@@ -581,7 +580,7 @@ const (
 // or another session, has none: the release writes it nothing, and Dispatch would make no event for
 // a status the issue already has. So the release applies Dispatch's view of the child, as just read,
 // as that observation, at the child's own Dispatch sequence: the child takes the path its todo event
-// would, recorded under the live tree and started once its gate is open, and a live event of it
+// would, recorded under the live tree and started as that event starts it, and a live event of it
 // from before the read stops at the sequence fence. The view applies only while the child stays
 // unrecorded (intake.DispatchIssue.Observed): an event that recorded it meanwhile has the record
 // carried on by the child's own events, each with its actor. A child already recorded in the
@@ -1249,7 +1248,7 @@ func underTodoChild(children []releasedChild) map[string]bool {
 // (a parent outside the wave that the daemon does not record), whose write's event, when the
 // consumer delivers it, enters it on that same wait.
 //
-// A child in neither started nor held can be waiting for its design gate, its written event,
+// A child in neither started nor held can be waiting for its written event,
 // a decision that covers its line, or a free slot. A child already running before this request
 // is also in neither list.
 func (s *server) releaseOutcome(ctx context.Context, children []releasedChild) ([]string, []HeldChild, error) {
@@ -1507,10 +1506,9 @@ func (s *server) phaseRetry(w http.ResponseWriter, r *http.Request) {
 // issue, moving it into retro, or into merging on the line of the retro beside the merge, writes
 // retro, the status of both, in Dispatch before the daemon records it
 // (acceptStatus): so the acceptance this sign-off makes is in Dispatch before the daemon records
-// it, another project's daemon refuses a registration on the issue (register_gate's
-// BASIS_ACCEPTED) from that moment, and Dispatch refuses the write while a child of another
-// project is open under the issue, also one filed after the last controller tick: the two checks
-// on an ancestor's acceptance hold across projects too. A sign-off whose plan moves the issue to a
+// it, and Dispatch refuses the write while a child of another project is open under the issue,
+// also one filed after the last controller tick: the check on an ancestor's acceptance holds
+// across projects too. A sign-off whose plan moves the issue to a
 // later step, a tester's or a reviewer's, accepts nothing, so it writes nothing ahead and is
 // applied as any fact.
 func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
@@ -2080,31 +2078,6 @@ func (s *server) writeAtRead(ctx context.Context, read dispatch.Issue, write fun
 //     the act's own write's answer (written), so Dispatch refuses the write back (ISSUE_CHANGED)
 //     where anything was recorded on the issue since. A read at another status is someone's later
 //     move, a person's close among them, and is left as it is.
-//
-// Two limits stand at this undo, each documented and neither observed. Each needs a sign_off's or
-// a close_root's Dispatch write that its fact then refuses, so that this write back undoes it.
-// Both run through the pending-basis seed: an event that is a cue for a step waiting on the
-// ancestor's request queues it (workflow's readBasisOnCue), and its read of Dispatch decides
-// (workflow's pendingBasisRead, judgeBasisRead):
-//
-//   - sign_off: while Dispatch showed the ancestor retro, a root's pending registration on the
-//     ancestor may end, in this project or another, when a seed reads Dispatch in that window:
-//     judgeBasisRead takes the retro Dispatch shows as the ancestor having left R1's first
-//     condition, with the person's approval of the version present or not. In this project the
-//     seed is queued by another cue in that window, such as the person's approval of the
-//     ancestor's document, since the act's own retro event is no cue (workflow's
-//     signOffWriteAhead); in another project, by that project's controller tick. The root's
-//     architect gets a basis-ended notice naming the ancestor, and registers again once the
-//     ancestor is open, which the write back makes it.
-//   - close_root: Dispatch's done withdrew the ancestor's open approval requests, and the close
-//     of each request is a cue whose seed reads the request closed (workflow's RequestClosed),
-//     which ends every root's pending registration on them, here and in other projects. Each
-//     root's architect gets a basis-ended notice naming the close, and registers again, or the
-//     ancestor's architect requests approval again, once the ancestor is open.
-//
-// Holding either would need the daemons of two projects to agree on one act, which nothing here
-// does: TestARootWhoseWaitARefusedAcceptanceEndedRegistersAgainOnceTheAncestorIsOpen pins the
-// recovery.
 func (s *server) writeBack(ctx context.Context, a acceptAct, shown, written dispatch.Issue) string {
 	recorded, err := s.recordedIssue(ctx, a.issue)
 	if err != nil {

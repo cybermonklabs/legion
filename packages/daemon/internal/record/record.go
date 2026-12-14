@@ -377,12 +377,6 @@ type Issue struct {
 	// that queues the notice, and PutIssue keeps the stored value as it does for moved_at: every
 	// pass that records an issue holds a copy read before its own telling.
 	TreeStalledToldAt *time.Time
-	// ViewOf is the ancestor whose requirement blocks the issue's spec is a view on (the view
-	// fact of dispatch://INFRA-3320 R4): the nearest reviewed ancestor that marks requirement
-	// blocks, written at each registration of the issue's spec step, "" where there is none. It
-	// belongs to the issue whose documents were read, so a step a hand-over carries to a child
-	// carries none.
-	ViewOf string
 	// ChildrenWait is the phase start the issue's one wait on its open Dispatch children holds, for
 	// the one task it names (ChildrenWait.Owner), nil for none. The issue stands in awaiting_children
 	// while that task waits and no other task of its plan runs; another task's work puts it where
@@ -398,13 +392,12 @@ type Issue struct {
 	// in three places. Two bring the members back in the same transaction (admit's
 	// returnOwedMembers): the root's promotion from the waiting line, and the first admission pass
 	// that finds its tree running before any promotion while the root is still handed to Legion
-	// and its design gate has opened (admit's returnMembersOfRunningTrees, MembersReturnOwed). The
+	// and its design is complete (admit's returnMembersOfRunningTrees, MembersReturnOwed). The
 	// third is that same pass meeting a root a daemon of an earlier release promoted, which brought
 	// the members back and never names the column (admit's promotedByEarlierRelease). It clears
 	// that mark and starts nothing. A root whose label a person takes off while it waits stops
 	// being a queued root and keeps the mark until the label returns. While the mark stands, a
-	// tree whose lifecycle is not open under the workflow keeps
-	// its root queued whatever the gate says (ran).
+	// tree whose lifecycle is not open under the workflow keeps its root queued (ran).
 	// It is false on a child's row and on every root no re-admission started. Only Store.OweMembers
 	// and Store.ClearMembersOwed write it, and PutIssue keeps the stored value, as it does for
 	// released_for_wait_at: every write site that records the root holds a copy read before its own
@@ -642,10 +635,10 @@ func (i Issue) Readmitted() *Readmission {
 	return &Readmission{Issue: i.Key, Seq: i.ReadmittedSeq}
 }
 
-// ArchitectGeneration is the generation the issue's architect runs on, and its design gate's
-// rows with it: the tree's run (TreeRun) on a tree root, whose architect is the tree's, and the
-// issue's own generation on a child, whose own architect runs on the child's run. A root's next
-// change raises its Generation alone, so it ends no run of its tree's architect.
+// ArchitectGeneration is the generation the issue's architect runs on: the tree's run (TreeRun) on
+// a tree root, whose architect is the tree's, and the issue's own generation on a child, whose own
+// architect runs on the child's run. A root's next change raises its Generation alone, so it ends
+// no run of its tree's architect.
 func (i Issue) ArchitectGeneration() uint64 {
 	return claim.StartGeneration(claim.RoleArchitect, i.Key, i.Tree, i.Generation, i.TreeGeneration)
 }
@@ -834,7 +827,7 @@ type Assignment struct {
 	// Experiment is the name the project declares the experiment under (config.Experiment.Name).
 	Experiment string
 	// Unit is what the draw covered, a config.ExperimentUnit word: `tree` or `issue`. It is taken
-	// as a string because internal/config imports this package itself (the design gate's steps are
+	// as a string because internal/config imports this package itself (`gates.design`'s steps are
 	// record.DesignStep), so an import of config here would close a cycle.
 	Unit string
 	// Variant is the arm drawn (config.Variant.Name), "" for no variant: an experiment at mode
@@ -935,12 +928,11 @@ const HoldEscalated HoldReason = "escalated"
 const HoldTaskStopped HoldReason = "task-stopped"
 
 // HoldForChildren is a hold that stands in place of the retro of an issue whose task's last step
-// is not the owner's acceptance, while one of the three holds on its acceptance holds it: an
-// issue beneath it whose work has still to happen (WorkBeneath), a root that rests on its approval
-// still in the workflow, or an open Dispatch child of it (workflow's acceptanceHeld,
-// dispatch://INFRA-3320 R8). From is the phase the pass of the last step moved into, the place its
-// task stands at (PlacedAt), and the issue stands at its retro on every line (StandsAt), which
-// holds no slot: the retro starts once none of them holds it.
+// is not the owner's acceptance, while one of the two holds on its acceptance holds it: an issue
+// beneath it whose work has still to happen (WorkBeneath), or an open Dispatch child of it
+// (workflow's acceptanceHeld, dispatch://INFRA-3320 R8). From is the phase the pass of the last
+// step moved into, the place its task stands at (PlacedAt), and the issue stands at its retro on
+// every line (StandsAt), which holds no slot: the retro starts once none of them holds it.
 const HoldForChildren HoldReason = "children"
 
 // TaskStanding is where an issue stands for one task alone, whose place's phase is at (PhaseAt)
@@ -1269,10 +1261,8 @@ func ReturnStep(steps []phase.Phase, held phase.Phase) phase.Phase {
 // claiming row that reached no architect hands it over instead (workflow.Engine.HandOverKept): it goes
 // back to KEPT, and a fresh catch-up names it at once while its tree has an architect to tell, so
 // a release never leaves it kept with nobody to name it again. A design decision that is no
-// longer the person's word is deleted unnamed, by the task that asks it or by the clear of a
-// generation, before it deletes the gate that records what took its place
-// (workflow.ForgetSuperseded, the one forget, which Store.ClearGeneration is handed): nothing of
-// it is left to tell.
+// longer the person's word is deleted unnamed by the task that asks it (workflow.ForgetSuperseded,
+// the one forget): nothing of it is left to tell.
 type ParkedDecision struct {
 	// Issue is where in Dispatch the decision was made: the issue of the ask, comment or spec it
 	// was made on. It is the row's key with Ref, and what says whose debt the row is: the
@@ -1285,27 +1275,27 @@ type ParkedDecision struct {
 	Actor    string
 	// At and Seq place the decision: for a spec decision, where Dispatch recorded the person's
 	// review (the notice's Review: Dispatch's time of it and its event's sequence, Seq 0 when
-	// Dispatch gave none), so it is judged against the gate's approval mark by Dispatch's own order
+	// Dispatch gave none), so it is judged against the approval's mark by Dispatch's own order
 	// (workflow.SupersedingApproval); the daemon's clock at keep time only where the notice carried
 	// no time of the review. For an answer, resolution or reply on an ask, the daemon's clock at
-	// keep time and no sequence: those are never judged against a gate. At is also the row's
+	// keep time and no sequence: those are never judged against an approval. At is also the row's
 	// identity with Ref (DecisionMark).
 	At  time.Time
 	Seq int64
 	// Artifact is the Dispatch artifact id of the document a spec decision's review is of (the
 	// notice's Artifact, which its relay to the controller carries too), so the kept decision is
-	// asked of that document as its relay is (workflow.SupersedingApproval): a step's gate can
-	// move to another document while Ref stays the step's, and the approval of that document
+	// asked of that document as its relay is (workflow.SupersedingApproval): a step's approval row
+	// can move to another document while Ref stays the step's, and the approval of that document
 	// answers no review of this one. It is "" for an answer, resolution or reply on an ask, for a
 	// notice that carried none, and for a row kept before the column was added, and such a
-	// decision is asked of whichever document the gate holds (workflow's keptSuperseded).
+	// decision is asked of whichever document the approval row holds (workflow's keptSuperseded).
 	Artifact string
 	// Version is the version of that document the review is of (the notice's Version, which its
 	// relay carries too), so the kept decision is asked at the version the person reviewed as its
 	// relay is (workflow.SupersedingApproval): an approval of a later version is the person's word
 	// in the review's place, whichever of the two Dispatch marked first. It is 0 for an answer,
 	// resolution or reply on an ask, for a notice that carried none, and for a row kept before the
-	// column was added, and such a decision is asked at the version its gate holds approved.
+	// column was added, and such a decision is asked at the version its approval row holds.
 	Version int
 	// ClaimedBy is the outbox row claiming it, 0 when no row does; HeldBy is the claim and the
 	// delivery id of the queued start task holding it, the zero value when none does.
@@ -1315,7 +1305,7 @@ type ParkedDecision struct {
 
 // Mark is the mark a task names d by (DecisionMark): the row's identity, what the task says of
 // it, and Dispatch's sequence of its review, the document reviewed and its version, which a send
-// asks the gate with.
+// asks the approval with.
 func (d ParkedDecision) Mark() DecisionMark {
 	return DecisionMark{Ref: d.Ref, At: d.At, Issue: d.Issue, Decision: d.Decision, Actor: d.Actor, Seq: d.Seq,
 		Artifact: d.Artifact, Version: d.Version}
@@ -1370,9 +1360,8 @@ func (i Issue) Answered() bool { return i.AwaitingPerson() && i.Awaiting.Answere
 // workflow's waitForAgent, agentBusyIn and handOn, and the agent waiters (Store.AgentWaiters).
 // The design news is kept under RunsAsAgent (DesignTold.Agent), so it follows the claim and its
 // session: the holder of an agent's news (PhaseHolder, NewsClaims.HoldsRecord), the records
-// OwedNews weighs (newsRecords), the opening a gate's move settles (workflow's tellGateMoved and
-// acceptingStepAgent) and the record a start writes (workflow's baselineTold, through agentOf)
-// read it.
+// OwedNews weighs (newsRecords) and the record a start writes (workflow's baselineTold, through
+// agentOf) read it.
 //
 // A parent held for its children (HeldForChildren) reads the step of a task that stands at its
 // merge as the step of its retro, where such a parent stands on every line (StandsAt, RunningOf):
@@ -1895,7 +1884,7 @@ type PhaseRow struct {
 	// EntryAwaiting is the wait a person answered, as the resume of a root raised the architect's
 	// entry on it (workflow's ResumeAwaitedRoot), and nil on every entry anything else raised. It is
 	// what the resume's start was built from, and the record keeps it rather than the text that
-	// start was rendered into: the text names the person's review as the gate stood at the raise,
+	// start was rendered into: the text names the person's review as the approval stood at the raise,
 	// and a person can approve or review again before the work is sent. So the sweep's send of the
 	// entry again (workflow's SendArchitectStart) builds the resume's own start from it, which the
 	// send renders from the record as it stands then (workflow.ResumeAwaitedRootTask, through the
@@ -3231,10 +3220,11 @@ func (a DesignApproval) Approved() bool {
 // later one arrives. Kind (AskQuestion, AskApproval, "" until an event names a kind this daemon
 // knows), Artifact (the document an approval request asks a person to approve, "" for a question)
 // and ByTree (a session of the root's tree opened it) are facts of the ask, kept whatever order its
-// events arrive in. A design gate's approval request is an approval row whose Artifact is the
-// gate's document: the mirror needs no binding to know it. PersonAnswerSeq is the newest answer of
-// the ask by a person, and PersonSeq the newest other act of a person that would answer a root
-// waiting on that person (workflow's personAct); PersonActSeq is the newest of the two that does.
+// events arrive in. An approval request of a design document of the root is an approval row whose
+// Artifact is that document: the mirror needs no binding to know it. PersonAnswerSeq is the newest
+// answer of the ask by a person, and PersonSeq the newest other act of a person that would answer
+// a root waiting on that person (workflow's personAct); PersonActSeq is the newest of the two that
+// does.
 //
 // Decline is a person's decline to answer the ask, nil where nobody declined it: the resume
 // prints Dispatch's own words and the person's note from it (workflow's resumeTask), so the
@@ -3273,7 +3263,7 @@ type AskDecline struct {
 }
 
 // The ask kinds the mirror knows (RootAsk.Kind): an ordinary question, and the approval request
-// of a document (a design gate's request among them).
+// of a document (a request of a design document of the root among them).
 const (
 	AskQuestion = "question"
 	AskApproval = "approval"
@@ -3290,24 +3280,25 @@ const (
 // WithHuman says whether the ask is open and waits on the person.
 func (a RootAsk) WithHuman() bool { return a.Open && a.WaitingOn != "agent" }
 
-// GateRequestOf says whether the ask is an approval request of one of gateArtifacts, the
-// documents design gates of the root are registered on. A root holds one gate for each step its
-// deployment gates, so a caller that means one step passes that step's document alone.
-func (a RootAsk) GateRequestOf(gateArtifacts ...string) bool {
+// ApprovalRequestOf says whether the ask is an approval request of one of documents, the design
+// documents of the root (DesignApproval.ArtifactID). A caller that means one step passes that
+// step's document alone.
+func (a RootAsk) ApprovalRequestOf(documents ...string) bool {
 	if a.Kind != AskApproval || a.Artifact == "" {
 		return false
 	}
-	return slices.Contains(gateArtifacts, a.Artifact)
+	return slices.Contains(documents, a.Artifact)
 }
 
 // PersonActSeq is the newest act of a person on the ask that would answer a root waiting on that
 // person, 0 for none: every act PersonSeq records, and an answer of the ask unless it is an
-// approval request of one of gateArtifacts, the documents the root's design gates are registered
-// on (none for a root with no gate), whose answer is a review that answers through its own
+// approval request of one of documents, the root's design documents (none for a root whose
+// documents the record does not hold), whose answer is a review that answers through its own
 // artifact.* event. It reads the row's own facts and those documents as they stand, so it gives
-// the same whatever order the ask's events, the gates' registrations and their reviews arrive in.
-func (a RootAsk) PersonActSeq(gateArtifacts ...string) int64 {
-	if a.GateRequestOf(gateArtifacts...) {
+// the same whatever order the ask's events, the documents' approval rows and their reviews arrive
+// in.
+func (a RootAsk) PersonActSeq(documents ...string) int64 {
+	if a.ApprovalRequestOf(documents...) {
 		return a.PersonSeq
 	}
 	return max(a.PersonSeq, a.PersonAnswerSeq)
@@ -4147,10 +4138,10 @@ type Store interface {
 	// ForgetKeptDecisions tells what outbox row's published catch-up named of what tree is owed
 	// (KeptDecisions), of the rows row claims or nothing claims: every parked decision still
 	// standing at the reference and time it named — a newer decision on the same reference, kept
-	// since and unclaimed, survives — and the readmitted approval still standing at the pair of
-	// versions it named. One whose issue has left tree since the row was composed is told nothing:
-	// its claim and hold are cleared instead, so the tree it stands in now names it. A row whose
-	// task reached no architect tells nothing and hands over instead (ReleaseKeptClaims).
+	// since and unclaimed, survives. One whose issue has left tree since the row was composed is
+	// told nothing: its claim and hold are cleared instead, so the tree it stands in now names it.
+	// A row whose task reached no architect tells nothing and hands over instead
+	// (ReleaseKeptClaims).
 	ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) error
 	// ClaimSession is the session claims records for token and the agent whose session it is
 	// (claims.session_agent, supervise.Claim.SessionAgent, "" where the claim records none), "", ""
@@ -4502,6 +4493,9 @@ type Store interface {
 	IssuesWithAgentWaiters(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error)
 	// IssuesWithJoinWaiters is each issue whose current plan holds a running task waiting for its join.
 	IssuesWithJoinWaiters(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error)
+	// IssuesWithApprovalWaiters is each issue whose current plan holds a running task whose step
+	// waits for approval (StepWaitApproval).
+	IssuesWithApprovalWaiters(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error)
 	// AssignTaskBranch gives task its GitHub branch, once, and answers it: the issue's own branch
 	// for the first task of the generation to start, else the first give of the task's slug that
 	// the generation has given no task, even one a later version removed. The one task of a plan of
@@ -4602,8 +4596,9 @@ type Store interface {
 	// StartHandout records that the daemon gives issue's architect work now: HandoutSeq rises to
 	// the highest Dispatch sequence the record holds of the issue (its last observation, the claim
 	// its Dispatch mirror shows, its wait's start, every fence and person's act of its mirrored
-	// asks, its gate's reviews), DeclaredSeq clears, and an issue with no catch-up cursor (recorded
-	// before it existed) gets one at 0, so its next catch-up reads from this handout.
+	// asks, the approvals of its design documents), DeclaredSeq clears, and an issue with no
+	// catch-up cursor (recorded before it existed) gets one at 0, so its next catch-up reads from
+	// this handout.
 	StartHandout(ctx context.Context, tx pgx.Tx, issue string) error
 	// TakeInThrough records work the daemon gives issue's architect about an event at seq (a
 	// design-changes notice): HandoutSeq rises to seq, and DeclaredSeq clears only when it is at or
@@ -4954,11 +4949,9 @@ type Store interface {
 	// architect that already has the publish in its hands a person's decision twice. Such a row is
 	// left for its own ending to settle what it claims (and a row a dead run left claimed waits for
 	// the sweep to claim and settle it after its lease lapses): its publish forgets exactly what it
-	// named (ForgetKeptDecisions), but for a kept approval that the told standing alone withheld from
-	// a text published under its key before the telling (KeptApprovalWithheldSource), which it leaves
-	// KEPT (workflow.KeptApprovalWithheld), a newer catch-up that supersedes it hands those rows over
-	// (workflow.Engine.HandOverKept), and every other ending leaves them to the row's deletion, for the
-	// architect's next ready to name. A claim of one of the issue's catch-ups and this drop are
+	// named (ForgetKeptDecisions), a newer catch-up that supersedes it hands those rows over
+	// (workflow.Engine.HandOverKept), and every other ending leaves them to the row's deletion, for
+	// the architect's next ready to name. A claim of one of the issue's catch-ups and this drop are
 	// serialized by an advisory lock keyed by the issue, which ClaimRow takes too: a claim either
 	// commits before the drop reads the tokens, and is seen, or it waits for the drop and claims
 	// nothing when the drop deleted its row (TestDroppingCatchUpsLeavesTheRowALaneIsLeasing,
@@ -5266,7 +5259,7 @@ func TreeLingers(ctx context.Context, store Store, tx pgx.Tx, tree string) (bool
 // the one rule of who owns an issue, and both readers of that hold to it: an architect's call on a
 // recorded issue (api's architectForIssue, register_plan, and rerun_child's childOfTree over the
 // tree it read, ArchitectOfTreeIn) and the giver of a stored plan at the issue's first step
-// (PlansOfEarlierOwners, which the workflow's gateOpened reads). So an
+// (PlansOfEarlierOwners, which the workflow reads at that step's start). So an
 // architect whose issue moved to another tree, or whose tree the issue left, is no owner of it any
 // longer, whatever tree its claim was registered in. A claim that ends in no architect role is
 // none; a member whose key yields no claim token holds no claim, so it matches nothing. The tree
@@ -5311,8 +5304,7 @@ func architectOfTree(architect claim.Token, issue Issue, members func() ([]Issue
 // request's route judges and its fact judges again under the fact lock (workflow's Engine.Apply):
 // OwnerOfTree, every architect of the issue's tree (ArchitectOfTree), for register_plan and
 // stop_task; or OwnerAbove, of those the issue's own architect or one above it in its tree
-// (ArchitectAbove), for sign_off, request_backward_move, retry_or_escalate, close_root and
-// register_gate.
+// (ArchitectAbove), for sign_off, request_backward_move, retry_or_escalate and close_root.
 type OwnerRule int
 
 const (

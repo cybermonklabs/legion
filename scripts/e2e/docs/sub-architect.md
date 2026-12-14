@@ -34,7 +34,7 @@ The four checks below are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.m
 | `proof` | the seven steps below, each printing what it drove and what it read back between its own `== <name>` and `ok <name>` |
 
 The driver boots the whole daemon through `run`, the function `legion start` calls, over that PostgreSQL and that broker, with an admission cap of 6, a slot for the root and one for each of the five children the proof starts, and seeds one live tree:
-T, in planning with its design gate approved and its architect's launch unfinished, which the boot relaunches and the driver registers over the daemon's own worker stream and routes.
+T, in planning with its plan given, its spec approved and its architect's launch unfinished, which the boot relaunches and the driver registers over the daemon's own worker stream and routes.
 Every child is recorded by the daemon from its own Dispatch envelopes on the `ENVOY_NOTIFICATIONS` stream.
 Each claim a step plays is registered, readied and answered over the daemon's own routes and worker stream, as a pane's shim and its agent do;
 each release, rerun and completion is that claim's own call, with a grant its registered session bought, and each status write of an architect in Dispatch is that write's `issue.updated` envelope, with the architect's registered session as its actor.
@@ -70,7 +70,7 @@ After the failed-state and no-early-relaunch assertions, the driver advances it 
 This moves the recorded failures outside the hourly window without deleting them.
 The workflow stamps outbox rows with this clock, but the outbox uses wall time, so the next phase's rows stay due.
 No timer fires on its own, so a claim the driver does not play stays launching.
-T, its gate, its slot and its architect's unfinished launch are seeded through the store, as every daemon test seeds its fixture.
+T, its plan, the approval of its spec, its slot and its architect's unfinished launch are seeded through the store, as every daemon test seeds its fixture.
 The configuration load, the store and its migrations, the HTTP API, the claim supervision, `openWorkflow`, the JetStream consumers and the outbox lanes are the real ones.
 An earlier version of this driver, copied with its script onto main's code at `a45e5b588d0e`, built and failed at `release`:
 C planned on its slot with its planner's claim and no `architect` entry, and the step's wait ended ``timed out waiting for <C> planning on a slot of its own with its own architect's claim``.

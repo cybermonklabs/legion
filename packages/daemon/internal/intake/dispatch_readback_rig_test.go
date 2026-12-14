@@ -19,7 +19,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -553,8 +552,8 @@ func (r *readBack) requireProcessedOnce(t *testing.T, eventID string) {
 }
 
 // requirePreparedWith fails t unless the preparer of fact's type, and no other, was handed fact
-// once: PrepareRepository an issue fact, PrepareArtifact a review, version or digest fact, and
-// neither any other fact.
+// once: PrepareRepository an issue fact, PrepareArtifact a review or version fact, and neither any
+// other fact.
 func (r *readBack) requirePreparedWith(t *testing.T, fact Fact) {
 	t.Helper()
 	var want []feedStep
@@ -636,22 +635,6 @@ func readBackPair(t *testing.T, variant string) capturedPair {
 		t.Fatalf("the captured envelope of %s names event %q (%v), want %s, the feed's event", variant, head.EventID, err, pair.eventID())
 	}
 	pair.subject = head.Topic
-	return pair
-}
-
-// digestPair is the one pair of the read-back that is no capture: no Dispatch at the head writes
-// artifact.digest, so its event is packages/contracts' hash-gate fixture in the event's envelope
-// (hashGateEvent), event 9041 of ACME-7 at sequence 41, and the Envoy envelope carries that event
-// on the subject Dispatch's publisher would name it by.
-func digestPair(t *testing.T) capturedPair {
-	t.Helper()
-	const subject = "notifications.dispatch.issue.ACME-7.artifact.digest"
-	event := hashGateEvent(t, "artifact-digest.json", 41, "2026-11-27T18:00:01.5Z", dispatch.Actor{Kind: "system", ID: "digest-fill"})
-	envelope := editedJSON(t, envelopeJSON(t, "dispatch-9041", "dispatch", string(event)), func(fields map[string]any) {
-		fields["topic"] = subject
-	})
-	pair := pairOf(t, event, envelope)
-	pair.subject = subject
 	return pair
 }
 

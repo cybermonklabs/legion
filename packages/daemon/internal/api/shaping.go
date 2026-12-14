@@ -1556,6 +1556,68 @@ func withoutGateBasis(issue Issue) (Issue, bool) {
 	return issue, moved
 }
 
+// withoutApprovals is the issue with no `approvals`, the one key approvalTransitionContract added
+// to the state. It is written on a tree root of a project that requires approval and on no other
+// issue, so the band reports a move only for an issue that carries one.
+func withoutApprovals(issue Issue) (Issue, bool) {
+	moved := len(issue.Approvals) > 0
+	issue.Approvals = nil
+	return issue, moved
+}
+
+// slowBeforeGateArm is the architect stall arm a root slow to give its design read before
+// approvalTransitionContract, when its design was complete at the design gate's registration.
+// No daemon reads it from then on; it is the word the strip serves `slow-design` as
+// (stallArmStandIn), and a recorded value of `architectStalls` (answers.go).
+const slowBeforeGateArm record.ArchitectStallArm = "slow-before-gate"
+
+// withoutUnadmittedStallArms is the issue whose `architectStalls` holds no arm restore's reader
+// does not admit: one the declared table holds back from restore (the arrivals of
+// `architectStalls.*`; fieldArrivals.heldBack says which values and why). Today that is the
+// `slow-design` of approvalTransitionContract, and tomorrow any arm the table gives a later
+// arrival. Such an arm is served as the older arm that stands in for it (stallArmStandIn), in its
+// place, where the reader admits that one and the list does not hold it already, and is left off
+// otherwise: every reader takes the list as optional and each arm alone. A caller below
+// entryTimesContract has lost the list with that band already (shapeIssue runs the bands
+// first). The list is copied before it is written, so the state the source answered is left as it
+// was. It reports whether it took an arm, which is what the log line of this strip is written
+// from (tookOff).
+func withoutUnadmittedStallArms(issue Issue, restore int) (Issue, bool) {
+	arrivals := arrivalsAt(issueKeyPath + "architectStalls.*")
+	unadmitted := func(arm record.ArchitectStallArm) bool { return arrivals.heldBack(string(arm), restore) }
+	if !slices.ContainsFunc(issue.ArchitectStalls, unadmitted) {
+		return issue, false
+	}
+	arms := make([]record.ArchitectStallArm, 0, len(issue.ArchitectStalls))
+	for _, arm := range issue.ArchitectStalls {
+		if unadmitted(arm) {
+			standIn, ok := stallArmStandIn(arm)
+			if !ok || unadmitted(standIn) || slices.Contains(issue.ArchitectStalls, standIn) {
+				continue
+			}
+			arm = standIn
+		}
+		arms = append(arms, arm)
+	}
+	issue.ArchitectStalls = arms
+	if len(arms) == 0 {
+		issue.ArchitectStalls = nil
+	}
+	return issue, true
+}
+
+// stallArmStandIn is the arm a reader that does not admit arm is served in its place, and false
+// where no older arm stands in for it. `slow-design` is served as `slow-before-gate`: both are a
+// root standing at admitted 90 minutes with its design not complete, which a reader before
+// approvalTransitionContract read as no step of its design gate registered, and the word arrived
+// with the field at entryTimesContract, so every reader of the list admits it.
+func stallArmStandIn(arm record.ArchitectStallArm) (record.ArchitectStallArm, bool) {
+	if arm == record.ArchitectSlowDesign {
+		return slowBeforeGateArm, true
+	}
+	return "", false
+}
+
 // withoutUnadmittedPhases is the issue with every phase word restore's reader does not admit
 // served down: a word the declared table holds back from restore (the arrivals of each field's
 // row, answers.go's phases and workflowPhases with the values entries add to them;

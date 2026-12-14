@@ -40,7 +40,7 @@ import (
 // longer delivered, since a wake would resume a claim whose launch then fails. Role-message rows
 // run in no order of the issue's, so a hold still queued behind its landed would otherwise tell
 // the worker to wait for a head that already came.
-// What follows - a claim that failed or retired, the design gate, the wake and the publish - is
+// What follows - a claim that failed or retired, the wake and the publish - is
 // deliverHeld's, as it is a merge-queue removal's.
 //
 // An ask tells no launch below the one the row was sent at (record.MergeForwardMessage.SentLaunch).

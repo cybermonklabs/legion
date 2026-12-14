@@ -475,7 +475,7 @@ func newPersonHandoverRig(t *testing.T, admissionCap int) *personHandoverRig {
 // one a live proof's script runs), which the daemon consumes Dispatch's events from and which
 // holds no stream of an earlier run, the checkout it runs from, and where its output goes
 // besides. A live proof whose script owns the broker and runs the driver from the checkout's root
-// (register_gate_basis_live_test.go, plan_experiment_live_test.go) names all three; every other
+// (left_session_claims_live_test.go, plan_experiment_live_test.go) names all three; every other
 // proof takes newPersonHandoverRig.
 func newPersonHandoverRigOn(t *testing.T, board scratchDispatchOptions, admissionCap int) *personHandoverRig {
 	t.Helper()

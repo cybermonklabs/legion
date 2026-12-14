@@ -119,9 +119,9 @@ func FromBlocks(artifactID, document string, version int, blocks []Block) (Plan,
 	return resolveNeeds(elementNeeds(p, document), document), nil
 }
 
-// taskOf is one `plan_task` block as a task, before Places says where it stands. `needs` is its
-// words, each kept whole; `parent` and `issue` are kept whole as ParentRef and IssueRef;
-// `merges` is read by its presence, and only the word false says the task does not merge.
+// taskOf is one `plan_task` block as a task, before Places says where it stands. `needs` and
+// `serves` are its words, each kept whole; `parent` and `issue` are kept whole as ParentRef and
+// IssueRef; `merges` is read by its presence, and only the word false says the task does not merge.
 func taskOf(block Block) (Task, error) {
 	attributes := block.Attributes
 	issueRef, named := attributes["issue"]
@@ -134,6 +134,9 @@ func taskOf(block Block) (Task, error) {
 	}
 	if needs := strings.Fields(attributes["needs"]); len(needs) > 0 {
 		task.Needs = needs
+	}
+	if serves := strings.Fields(attributes["serves"]); len(serves) > 0 {
+		task.Serves = serves
 	}
 	if merges, ok := attributes["merges"]; ok && merges != "false" {
 		task.Merges = true
@@ -321,6 +324,19 @@ func neededID(word string) string {
 	// url.PathUnescape answers "" with its error, for an escape that does not decode.
 	id, _ := url.PathUnescape(encoded)
 	return id
+}
+
+// ServedBlock is the id of the block of document that ref, one word of a task's `serves`
+// (Task.Serves), cites: the fragment after document's `#b-`, read as neededID reads one (its pin
+// cut, percent-decoded). It is "" for a reference to another document, a word that is no block
+// reference, and an id that does not decode. document is the design document as Dispatch writes a
+// reference to it (dispatch.DocumentRef).
+func ServedBlock(ref, document string) string {
+	encoded, ok := strings.CutPrefix(ref, document+"#b-")
+	if !ok {
+		return ""
+	}
+	return neededID("#b-" + encoded)
 }
 
 // ChangedTasks is the ids of the tasks next changes against held, in the order of their ids: each

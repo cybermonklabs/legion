@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The live proof that a role the settings define runs a step of an issue's plan: the settings file
 # defines checker, a role of the type testing with a prompt file and a model, the owner of an issue
-# gives Legion the plan `implementer checker` with register_plan before the issue's gate opens, and
+# gives Legion the plan `implementer checker` with register_plan, which starts the issue's run, and
 # the whole daemon runs the implementer, then the checker on the model the settings give it, then
 # the retro and the merge. The driver (packages/daemon/internal/daemon/roles_live_test.go, which
 # this script builds with `-tags e2e`) writes the settings file and loads it with the daemon's own
@@ -17,9 +17,9 @@
 #     prober: {type: testing, prompt_file: prober.md}}`) answers RoleOf(checker) with the type
 #     testing, the prompt file beside the file, the model checker-model and the review App;
 #   - plan-registered: POST /legion/v1/plans/register of plan.md, one task a with
-#     `steps="implementer checker"`, under the architect's grant before the gate opens, answers 200
+#     `steps="implementer checker"`, under the architect's grant while the issue stands at admitted, answers 200
 #     with that one task;
-#   - walk-implementer-checker: the gate opens at implementing, the implementer completes, the
+#   - walk-implementer-checker: once the spec is approved the implementer starts and completes, the
 #     checker launches with a spawn spec naming checker-model and a prompt holding its prompt
 #     file's text, its task names the issue, the task's text and ` Step 1 (implementer) reported:`,
 #     its pass runs the retro and the merge to done, and no planner and no tester is launched;

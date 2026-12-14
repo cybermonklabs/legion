@@ -135,14 +135,16 @@ func (a *Admission) quietTrees(ctx context.Context, tx pgx.Tx, issues []record.I
 //     once, so a project with no controller registered builds no membership and judges no tree
 //     for a notice that could not be queued;
 //  4. the membership of the candidate trees and the silencing rule over what the caller handed
-//     over (lineHolds, everyIssueWaitsByDesign, lineCanMove), which cost no query and no second
-//     walk of the line (record.Waiting): the line, the words and the child waits are the line's
-//     own walk's, made before this method was reached, and they are put in maps by key here, at
-//     this step and at no earlier one, so that a pass that ends above it builds nothing for them.
-//     What this step loops over beyond those maps is the records the pass already holds, once
-//     for the membership and once for the slot holders (lineCanMove). The rule that
-//     decides which trees are told is asked here, before anything is built or read for one
-//     tree, so that a tree it silences costs the pass nothing further;
+//     over (lineHolds, everyIssueWaitsByDesign, lineCanMove), which cost no walk of the line
+//     (record.Waiting): the line, the words and the child waits are the line's own walk's, made
+//     before this method was reached, and they are put in maps by key here, at this step and at
+//     no earlier one, so that a pass that ends above it builds nothing for them. Beside them is
+//     one read of the steps that wait for a person's approval (approvalWaiters), of the members
+//     of the candidate trees and the slot holders alone, since the issue records carry no
+//     task's step wait. What this step loops over beyond those maps is the records the pass
+//     already holds, once for the membership and once for the slot holders (lineCanMove). The
+//     rule that decides which trees are told is asked here, before anything is built or read
+//     for one tree, so that a tree it silences costs the pass nothing further;
 //  5. for the trees that are going to be told and for no other, whether each root's own
 //     tree-stalled notice is still unsent (record.Store.ControllerNoticesPending, one batched
 //     read) and then the pull requests of those trees' members (record.Store.PullRequestsOf,
@@ -283,6 +285,9 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 	// silence whatever it says (an issue in verifying, lineHolds.waitsOnWorkOutsideItsTree). Its
 	// claim term reads the trees R6 counts at work, the set step 2 built if it built one.
 	holds := lineHoldsOf(issues, facts, slots, line, dropped)
+	if holds.approvalWaits, err = a.approvalWaiters(ctx, tx, issues, telling, holds.holders); err != nil {
+		return err
+	}
 	if working == nil {
 		if working, err = a.workingTrees(ctx, tx, issues, facts, claims, now); err != nil {
 			return err
@@ -354,7 +359,7 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 	for _, root := range unsent {
 		measure := quiet[root.Key]
 		notice := record.ControllerNotice{Kind: record.TreeStalledNotice,
-			Reason: stalledTreeReason(root.Key, measure, members[root.Key], requests, stoppedSteps)}
+			Reason: stalledTreeReason(root.Key, measure, members[root.Key], requests, stoppedSteps, holds.approvalWaits)}
 		told, err := a.wakeController(ctx, tx, notice, root.Key, a.now())
 		if err != nil {
 			return fmt.Errorf("tell the controller that the tree of %s has stopped: %w", root.Key, err)
@@ -371,6 +376,36 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 		})
 	}
 	return nil
+}
+
+// approvalWaiters is, by key, each issue of the project whose run holds a running task whose step
+// waits for a person's approval (record.StepWaitApproval), asked of the two sets the silencing
+// rule asks lineHolds.waitsByDesign of: the members of the trees the pass would tell (telling, by
+// root, record.TreeMember) and the slot holders (holders), which the liveness clause walks
+// (lineCanMove). It is one statement for both (record.Store.IssuesWithApprovalWaiters), and none
+// where neither holds an issue.
+func (a *Admission) approvalWaiters(ctx context.Context, tx pgx.Tx, issues []record.Issue, telling, holders map[string]struct{},
+) (map[string]struct{}, error) {
+	asked := make([]string, 0, len(holders))
+	for _, issue := range issues {
+		_, tells := telling[issue.Tree]
+		_, holds := holders[issue.Key]
+		if holds || tells && record.TreeMember(issue) {
+			asked = append(asked, issue.Key)
+		}
+	}
+	if len(asked) == 0 {
+		return nil, nil
+	}
+	waiting, err := a.store.IssuesWithApprovalWaiters(ctx, tx, asked)
+	if err != nil {
+		return nil, err
+	}
+	waits := make(map[string]struct{}, len(waiting))
+	for _, key := range waiting {
+		waits[key] = struct{}{}
+	}
+	return waits, nil
 }
 
 // workingTrees is the trees of the project that R6 counts at work, keyed by root: every tree a
@@ -505,6 +540,11 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 // test of that wait is the need and not the mechanism: each earlier reading of it named a
 // mechanism and missed a shape that answers to the same cause.
 //
+// One more wait by design is no word of the ladder's: a step that waits for a person's approval
+// of its tree's design (record.StepWaitApproval), which stands on a task's step and not on the
+// issue's place in the line, so the rule beside this table reads it of the task
+// (lineHolds.waitsByDesign, approvalWaits).
+//
 // A started issue that gave its row back to wait on another issue (blockers.waitsOf, admit's
 // releaseSlotsForWaits) is that membership too, and so is no word of the ladder's either: it
 // stands in the line as record.LineWaitingOnIssue holding no slot, and record.Waiting leaves no
@@ -608,6 +648,10 @@ type lineHolds struct {
 	// child of a close's wait that is among them is one the daemon released, which
 	// waitsForItsChecks reads.
 	inWorkflow map[string]struct{}
+	// approvalWaits is the issues whose run holds a running task whose step waits for a person's
+	// approval (record.StepWaitApproval), by key, as approvalWaiters read them for this pass; an
+	// issue it did not ask about has no entry.
+	approvalWaits map[string]struct{}
 }
 
 // lineHoldsOf puts by key what the caller handed over. It is built once per pass, at step 4 of
@@ -649,7 +693,10 @@ func lineHoldsOf(issues []record.Issue, facts record.LineFacts, slots []record.S
 //  1. an issue waiting on a person (record.Issue.AwaitingPerson, a root in awaiting_person,
 //     answered or not) waits by design wherever the walk placed it: it keeps its slot while it
 //     waits (record.KeepsSlot, the ruling on dispatch://INFRA-1909), and once answered it
-//     stands in the line as well, so neither membership says anything of why it stands still;
+//     stands in the line as well, so neither membership says anything of why it stands still.
+//     So does an issue a step of which waits for a person's approval of its tree's design
+//     (approvalWaits) while no step of it runs (record.Issue.Running): its architect asked that
+//     person for it, and only that person's approval ends the wait;
 //  2. an issue whose work merged and whose close waits (phase.Verifying) is not asked here.
 //     everyIssueWaitsByDesign reads that wait first, whatever lineCanMove answers
 //     (lineHolds.waitsForItsChecks, which tells a close that waits on an open child nobody
@@ -681,6 +728,9 @@ func lineHoldsOf(issues []record.Issue, facts record.LineFacts, slots []record.S
 //     to report and not a wait by design (dispatch://INFRA-2560, R5).
 func (h lineHolds) waitsByDesign(issue record.Issue) bool {
 	if issue.AwaitingPerson() {
+		return true
+	}
+	if _, waits := h.approvalWaits[issue.Key]; waits && len(issue.Running) == 0 {
 		return true
 	}
 	if entry, waits := h.line[issue.Key]; waits {
@@ -973,7 +1023,9 @@ func (a *Admission) everyIssueWaitsByDesign(members []record.Issue, holds lineHo
 // steps are read at the phase it was held from (record.RunningOf). It ends by telling the
 // controller to read the tree and decide. An issue standing at admitted runs no step
 // (record.RunningOf), so it is told as a phase no role works, and an issue standing at accepting
-// names the architect, whose step the owner's acceptance is. A stopped task's step is no running
+// names the architect, whose step the owner's acceptance is. A member a step of which waits for a
+// person's approval (approval, as the caller read it: approvalWaiters) is told as waiting for
+// approval rather than as a phase no role works. A stopped task's step is no running
 // step, and a member held for its stopped task names the role of the step the stop ended all the
 // same, after the roles of its running steps where none of them is that role: stopped holds that
 // role by the member's key, which the caller reads from the plan rows (record.Store.StoppedStep).
@@ -991,7 +1043,7 @@ func (a *Admission) everyIssueWaitsByDesign(members []record.Issue, holds lineHo
 // merged one — the tree whose work landed and whose roles then stopped — which no list of the
 // open pull requests could answer.
 func stalledTreeReason(root string, measure record.TreeQuiet, members []record.Issue, requests map[string][]record.PullRequest,
-	stopped map[string]claim.Role,
+	stopped map[string]claim.Role, approval map[string]struct{},
 ) string {
 	var reason strings.Builder
 	fmt.Fprintf(&reason, "%s has stopped. The tree has been quiet for %.1f hours. No agent of the tree is at work.",
@@ -1007,7 +1059,9 @@ func stalledTreeReason(root string, measure record.TreeQuiet, members []record.I
 		if role, ok := stopped[member.Key]; ok && !slices.Contains(roles, role) {
 			roles = append(roles, role)
 		}
-		if len(roles) == 0 {
+		if _, waits := approval[member.Key]; waits {
+			reason.WriteString("A step of it waits for a person's approval of the design. ")
+		} else if len(roles) == 0 {
 			reason.WriteString("No role works this phase. ")
 		}
 		for _, role := range roles {

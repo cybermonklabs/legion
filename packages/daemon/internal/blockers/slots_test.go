@@ -78,7 +78,7 @@ func TestTheSlotsReadingUsesDispatchsHolderComparisons(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &slotsLine{facts: record.LineFacts{Rule: record.MainRule, Lifecycles: map[string]treelifecycle.Lifecycle{},
-				Gates: map[string]record.TreeGate{}, Roots: map[string]record.Issue{}, ChildWaits: map[string]record.ChildWait{}}}
+				Designed: map[string]time.Time{}, Roots: map[string]record.Issue{}, ChildWaits: map[string]record.ChildWait{}}}
 			f.add(slotsIssue("ACME-1", "todo", phase.Admitted))
 			f.hold(slotsIssue("ACME-3", "in_progress", phase.Implementing))
 			f.hold(slotsIssue("ACME-4", "in_progress", phase.Implementing))

@@ -507,14 +507,13 @@ func (e *Engine) heldLookEnded(ctx context.Context, tx pgx.Tx, issue record.Issu
 
 // TreeCatchUp is what issue's architect owns as the record holds it, the record half of a
 // catch-up (record.CatchUpTree). A tree root's architect owns its whole tree: the catch-up says
-// whether a hand-over created the root at this generation, and whether its old root's gate came
-// with it, each design-gate step the root must hold open and how it stands, and every issue of the
-// tree in key order. The steps are the ones the tree's work waits on (record.TreeGate.Required),
-// so a criteria row the architect registered beside a deployment that gates spec and not criteria
-// is listed after the spec, gated as the spec is. A child's architect owns the child and every
-// issue whose recorded parent chain reaches it (record.Beneath), listed in key order at the
-// child's own generation: a child registers no gate and no hand-over creates one, so its catch-up
-// states no step and is neither handed over nor carried.
+// whether a hand-over created the root at this generation, each design document a person must
+// approve before implementation (record.RequiredSteps of steps, the steps `gates.design` names,
+// over the record's approvals of the root) with the newest version of it a person approved as the
+// daemon last read Dispatch (record.DesignApproval), and every issue of the tree in key order. A
+// child's architect owns the child and every issue whose recorded parent chain reaches it
+// (record.Beneath), listed in key order at the child's own generation: a child's design asks no
+// approval and no hand-over creates one, so its catch-up states no document and is not handed over.
 //
 // With it comes the notice's reason, which says whose issues these are and names, in key order,
 // the listed issues waiting for this architect's acceptance (awaitingAcceptance). No worker runs
@@ -525,13 +524,6 @@ func (e *Engine) heldLookEnded(ctx context.Context, tx pgx.Tx, issue record.Issu
 // the reason names these keys so that the catch-up, which a revived architect reads as its issues
 // already running, says what is the architect's own to do.
 //
-// The reason also names, for each listed issue still in the workflow, in key order, the roots
-// that rest on its approval and are still in the workflow (record.RestingRoots,
-// dispatch://INFRA-3320 R8), read for all of them at once (record.RestingRootsOn): their work holds
-// that issue's acceptance and its close, and a resting-root notice that told of one is ended
-// undelivered when the architect's claim has failed, as the phase-finished notice is, so the
-// reason names them beside the accepting list (restingClause).
-//
 // It is a pure read of the record in tx and writes nothing: the generation and the launch, and the
 // kept decisions a catch-up names and claims, are QueueCatchUp's. It is called twice for one
 // catch-up, each time for the issue the row is queued on: where the row is queued (QueueCatchUp),
@@ -539,42 +531,27 @@ func (e *Engine) heldLookEnded(ctx context.Context, tx pgx.Tx, issue record.Issu
 // the tree), so what the architect reads is the record at the moment of delivery rather than at
 // the moment the row was written (dispatch://INFRA-2819).
 func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, issue record.Issue) (record.CatchUpTree, string, error) {
-	catchUp := record.CatchUpTree{Gates: []record.CatchUpGate{}}
+	catchUp := record.CatchUpTree{Approvals: []record.CatchUpApproval{}}
 	root := claim.IsTreeRoot(issue.Key, issue.Tree)
 	if root {
 		handed, err := ArchitectCarried(ctx, tx, store, issue)
 		if err != nil {
 			return record.CatchUpTree{}, "", err
 		}
-		if handed != nil {
-			catchUp.HandedOver, catchUp.Carried = true, handed.GateCarried
-		}
-		gates, err := store.GatesOf(ctx, tx, issue.Key)
+		catchUp.HandedOver = handed != nil
+		approvals, err := store.ApprovalsOf(ctx, tx, issue.Key)
 		if err != nil {
 			return record.CatchUpTree{}, "", err
 		}
-		gated := classify.TreeSteps(steps, gates)
-		required := record.TreeGate{Steps: steps, Rows: gates}.Required()
-		catchUp.Gates = make([]record.CatchUpGate, 0, len(required))
-		for _, step := range required {
-			stated := record.CatchUpGate{Step: step, Gated: slices.Contains(gated, step)}
-			if recorded, ok := gates[step]; ok {
-				// Whether the step is open is the standing the tree was last told
-				// (record.ToldStanding), as every text says it (dispatch://INFRA-6065).
-				stated.Artifact, stated.Version, stated.Open = recorded.ArtifactID, recorded.LatestVersion, record.ToldStanding(recorded)
-				// A step open on an ancestor's approval holds the version the root registered as
-				// its ApprovedVersion, which no person approved, so it states no approved version:
-				// the basis beside it is what opened the step (dispatch://INFRA-3320, R2).
-				if recorded.ApprovedVersion != nil && !recorded.OnBasis() {
+		for _, step := range record.RequiredSteps(steps, approvals) {
+			stated := record.CatchUpApproval{Step: step}
+			if recorded, ok := approvals[step]; ok {
+				stated.Artifact = recorded.ArtifactID
+				if recorded.ApprovedVersion != nil {
 					stated.Approved = *recorded.ApprovedVersion
 				}
-				if recorded.Basis != nil {
-					stated.Pending, stated.Basis = recorded.PendingOnBasis(), record.CatchUpBasisOf(*recorded.Basis)
-				}
-			} else {
-				stated.Unregistered = true
 			}
-			catchUp.Gates = append(catchUp.Gates, stated)
+			catchUp.Approvals = append(catchUp.Approvals, stated)
 		}
 	}
 	members, err := store.TreeIssues(ctx, tx, issue.Tree)
@@ -600,7 +577,6 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 	}
 	catchUp.Issues = make([]record.CatchUpIssue, 0, len(owned))
 	var accepting []record.Issue
-	var live []string
 	for _, member := range members {
 		if !owned[member.Key] {
 			continue
@@ -613,19 +589,11 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 			listed.Parent = *member.Parent
 		}
 		catchUp.Issues = append(catchUp.Issues, listed)
-		if !record.InWorkflow(member) {
-			continue
-		}
-		if member.Phase == phase.Accepting {
+		if member.Phase == phase.Accepting && record.InWorkflow(member) {
 			accepting = append(accepting, member)
 		}
-		live = append(live, member.Key)
 	}
 	awaiting, err := awaitingAcceptance(ctx, tx, store, issue, accepting)
-	if err != nil {
-		return record.CatchUpTree{}, "", err
-	}
-	resting, err := record.RestingRootsOn(ctx, tx, store, live)
 	if err != nil {
 		return record.CatchUpTree{}, "", err
 	}
@@ -637,11 +605,6 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 	}
 	if len(awaiting) > 0 {
 		reason += fmt.Sprintf("; in accepting, waiting for your acceptance, which no worker gives: %s (read the evidence, then sign_off or request_backward_move)", strings.Join(awaiting, ", "))
-	}
-	for _, key := range live {
-		if roots := resting[key]; len(roots) > 0 {
-			reason += restingClause(key, roots)
-		}
 	}
 	return catchUp, reason, nil
 }

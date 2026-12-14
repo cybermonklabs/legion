@@ -201,9 +201,7 @@
         // scripts/skill-scenarios/dispatch-proxy.test.ts runs it as a process.
         "scripts/skill-scenarios/dispatch-proxy.ts",
         // src/host-stop.test.ts runs it as a process.
-        "test/host-stop-pane.ts",
-        // scripts/e2e/register-gate-basis.sh, at the repository root.
-        "test/register-gate-basis-driver.ts"
+        "test/host-stop-pane.ts"
       ]
     },
     "packages/envoy-client": {

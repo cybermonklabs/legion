@@ -319,10 +319,11 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 			return 0, err
 		}
 	}
-	// The design-gate steps the daemon gates, then the owner accounts the controller's GitHub App
-	// is installed on, is the controller's addressing. The owners are the ones the
-	// daemon has just answered with the controller's gh bundle (controllerStartGitHubCredential,
-	// controllerReach): the accounts it read the review App installed on, less any whose
+	// The documents the project requires a person to approve before implementation, then the
+	// owner accounts the controller's GitHub App is installed on, is the controller's addressing.
+	// The owners are the ones the daemon has just answered with the controller's gh bundle
+	// (controllerStartGitHubCredential, controllerReach): the accounts it read the review App
+	// installed on, less any whose
 	// directory the bundle does not hold, and none where the daemon has no GitHub App to act as.
 	// They are not the owners of the repositories the state lists (api.RepositoriesView.Live):
 	// the repositories the live records name bound no token's reach (INFRA-2543), so those name
@@ -336,7 +337,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	// An answer without it, including an older daemon's, adds none.
 	// The start message travels as LEGION_CONTROLLER_START_MESSAGE (controllerEnvironment) and the
 	// command line ends with the word daemon.ControllerStartCommand, whose doc says why.
-	addressing := daemon.DesignGateFragment(answer.DesignGateSteps) + " " + daemon.RepositoriesSentence(reach)
+	addressing := daemon.ApprovalStepsFragment(answer.DesignGateSteps) + " " + daemon.RepositoriesSentence(reach)
 	prompt, err := runtime.ComposePrompt(runtime.PromptParts{
 		RolePromptPaths:            controllerPrompts,
 		RepositoryRole:             repositoryRole.Text,
@@ -609,8 +610,8 @@ func writeRepositorySkills(dir string, files []api.RepositorySkillFile) error {
 
 // fetchControllerSecret is `POST /legion/v1/controller/secret` with the operator token as a
 // bearer and the plugin's daemon API contract in the body, answering the capability, the
-// design-gate steps the deployment gates and, where there are any, the controller's repository
-// role file (`repositoryRole`) and its repository's skills
+// documents the deployment requires a person to approve before implementation and, where there
+// are any, the controller's repository role file (`repositoryRole`) and its repository's skills
 // (`repositorySkills`), each absent for none. A failed request
 // names the daemon URL and never tries another address; a refusal quotes the daemon's `error`,
 // except a daemon from before contract 12, which refuses the contract field itself as unknown, so
@@ -620,7 +621,7 @@ func writeRepositorySkills(dir string, files []api.RepositorySkillFile) error {
 // before contract 55, and one that names a step this release does not know is a daemon beyond
 // it: both are refused rather than guessed at, since the controller would otherwise promise, or
 // withhold, a design approval on an assumption. The empty list is not that case — it is a
-// deployment that gates no step, which the daemon answers as `[]`.
+// deployment that requires no approval, which the daemon answers as `[]`.
 func fetchControllerSecret(ctx context.Context, daemonURL, operatorToken string, contract int) (api.ControllerSecretResponse, error) {
 	const route = "/legion/v1/controller/secret"
 	status, body, err := operator{base: daemonURL, bearer: operatorToken}.do(ctx, http.MethodPost, route, api.ControllerSecretRequest{PluginContract: contract})
@@ -647,11 +648,11 @@ func fetchControllerSecret(ctx context.Context, daemonURL, operatorToken string,
 		return api.ControllerSecretResponse{}, fmt.Errorf("%s%s answered with no secret", daemonURL, route)
 	}
 	if answer.DesignGateSteps == nil {
-		return api.ControllerSecretResponse{}, fmt.Errorf("%s%s answered no design gate steps (designGateSteps); upgrade the daemon to this legion's release", daemonURL, route)
+		return api.ControllerSecretResponse{}, fmt.Errorf("%s%s answered no approval steps (designGateSteps); upgrade the daemon to this legion's release", daemonURL, route)
 	}
 	for _, step := range answer.DesignGateSteps {
 		if !step.Valid() {
-			return api.ControllerSecretResponse{}, fmt.Errorf("%s%s answered design gate step %q, not %s; upgrade the daemon to this legion's release", daemonURL, route, step, record.StepWords())
+			return api.ControllerSecretResponse{}, fmt.Errorf("%s%s answered approval step %q, not %s; upgrade the daemon to this legion's release", daemonURL, route, step, record.StepWords())
 		}
 	}
 	return answer, nil

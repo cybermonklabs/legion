@@ -25,8 +25,8 @@ const (
 	// HolderStopped is a holder whose work has stopped: its phase is held, or a claim of it is one
 	// nothing will wake (claim_stopped in its why).
 	HolderStopped HolderState = "stopped"
-	// HolderPerson is a tree root waiting on a person, on an ask of its architect or on its
-	// design gate (awaiting_person).
+	// HolderPerson is a tree root waiting on a person, on an ask of its architect
+	// (awaiting_person).
 	HolderPerson HolderState = "person"
 	// HolderIssue is a holder that waits on another issue, an unfinished Dispatch blocker or an
 	// open child, and keeps its slot through that wait under the slot rule it is read under.
@@ -77,8 +77,8 @@ type HolderFacts struct {
 	// such time.
 	Stranded  bool
 	StoppedAt *time.Time
-	// Person says the holder is a tree root waiting on a person, on an ask or on its design gate
-	// (awaiting_person), and PersonSince where that wait began (Awaiting.Since).
+	// Person says the holder is a tree root waiting on a person, on an ask (awaiting_person), and
+	// PersonSince where that wait began (Awaiting.Since).
 	Person      bool
 	PersonSince *time.Time
 	// WaitsOnIssue says the holder waits on another issue and keeps its slot through the wait

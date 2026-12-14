@@ -25,7 +25,7 @@
 # non-zero, naming it:
 #   - tasks-at-one-time: the example plan of the spec, a and b `implementer reviewer` needing
 #     nothing, c and d `implementer:cd reviewer:r`, c needing b and d needing a and c, and e
-#     `tester` needing d; once the gate opens a and b both run, their first steps taken by two
+#     `tester` needing d; once the plan is given and the spec approved a and b both run, their first steps taken by two
 #     agents in two directories, while c, d and e wait; then c starts once b has passed its own
 #     steps, d once a and c have, e once d has, e's pull request merges, the issue is done, and
 #     every launch of the issue went into its one pod, each agent that took a step launched once,
@@ -39,7 +39,7 @@
 #     step passed, as `task d needs [a,c]: 1 implementer:cd passed, 2 reviewer:r passed`, a passed
 #     run of each step, and e's retro and merge;
 #   - step-waits-for-agent: on the second issue, x and y each one step `implementer:k` and z
-#     `tester` needing both; once the gate opens x and y run, and y's step waits for its agent with
+#     `tester` needing both; once the plan is given and the spec approved x and y run, and y's step waits for its agent with
 #     no start of its own; x's step is given to k; once it passes, y's step is given to k's claim in
 #     its one session, the implementer was launched once, and once y's step passes z runs;
 #   - later-version: on the third issue, while a (`implementer:a reviewer:ar`) runs its first step,
@@ -54,7 +54,7 @@
 #     and the issue holds no plan row.
 # The joined case's checks, on the plan a and b `implementer`, c needing both `tester reviewer`:
 #   - joined-concurrent: the joined issue's run selects the rules of task attestations
-#     (run_retros.task_attestations); once the gate opens a and b both run, neither step waiting
+#     (run_retros.task_attestations); once the plan is given and the spec approved a and b both run, neither step waiting
 #     for its agent, their first steps taken by two agents, both in a turn, in two directories,
 #     and every launch of the issue in its one pod with no other pod asked for;
 #   - joined-start-after-own-pass: the daemon restarted while a and b run, each implementer passes

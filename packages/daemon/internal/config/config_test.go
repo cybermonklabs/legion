@@ -574,14 +574,14 @@ func TestDispatchTokenTransitionFileNeedsTheBroker(t *testing.T) {
 	}
 }
 
-// `gates.design` takes the steps a deployment gates, in the order it names them, and the two
-// words it took before the list as the lists they mean. A key that names nothing, written as
-// `design:` or as the empty string, is the unset key the loader read before the list, the single
-// step spec. A value it does not take, and a list naming one step twice, are refused by a
-// message naming what the key takes. The `decisions` step an earlier release gated is refused by
-// a message of its own, which says the step is gone, that decisions are nodes of the spec, and to
-// gate `spec`, and still names the steps the key takes.
-func TestLoadReadsTheDesignGateSteps(t *testing.T) {
+// `gates.design` takes the documents a deployment requires a person to approve before
+// implementation, in the order it names them, and the two words it took before the list as the
+// lists they mean. A key that names nothing, written as `design:` or as the empty string, is the
+// unset key the loader read before the list, the single step spec. A value it does not take, and a
+// list naming one step twice, are refused by a message naming what the key takes. The `decisions`
+// step an earlier release required is refused by a message of its own, which says the step is gone,
+// that decisions are nodes of the spec, and to name `spec`, and still names the steps the key takes.
+func TestLoadReadsTheDocumentsGatesDesignNames(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		body    string
@@ -627,21 +627,20 @@ func TestLoadReadsTheDesignGateSteps(t *testing.T) {
 	}
 }
 
-// A Config nobody gave a Gates field gates the spec. The zero value is what every rig that
-// builds a Config literal holds, and a gate that waves a root's spec through because a field
-// was left out is a gate nobody notices is gone; the value a deployment writes for `off` is a
-// list that is empty rather than absent, so the two are told apart by the field being nil.
-// This asserts the zero value itself, so a field added to Gates later breaks a test here rather
-// than the gate of a deployment.
-func TestTheZeroValueOfGatesGatesTheSpec(t *testing.T) {
+// A Config nobody gave a Gates field requires the spec's approval. The zero value is what every rig
+// that builds a Config literal holds, and a field left out that waved implementation through with
+// no approval would go unnoticed; the value a deployment writes for `off` is a list that is empty
+// rather than absent, so the two are told apart by the field being nil. This asserts the zero value
+// itself, so a field added to Gates later breaks a test here rather than a deployment's approval.
+func TestTheZeroValueOfGatesRequiresTheSpecsApproval(t *testing.T) {
 	var cfg Config
 	if want := []record.DesignStep{record.DesignStepSpec}; !reflect.DeepEqual(cfg.Gates.Steps(), want) {
-		t.Fatalf("the zero Config's Gates.Steps() = %v, want %v: an unset field is the gate the daemon held before a deployment could name a list",
+		t.Fatalf("the zero Config's Gates.Steps() = %v, want %v: an unset field requires the approval the key meant before a deployment could name a list",
 			cfg.Gates.Steps(), want)
 	}
 	off := Config{Gates: Gates{Design: DesignGateOff.Steps()}}
 	if steps := off.Gates.Steps(); len(steps) != 0 || steps == nil {
-		t.Fatalf("Gates.Steps() under 'off' = %#v, want the non-nil empty list: 'off' gates no step and is not the unset field", steps)
+		t.Fatalf("Gates.Steps() under 'off' = %#v, want the non-nil empty list: 'off' requires no approval and is not the unset field", steps)
 	}
 }
 

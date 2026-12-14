@@ -303,47 +303,6 @@ func Accepted(issue Issue) bool {
 	return AcceptedPhase(StandsAt(issue)) && !HeldForChildren(issue)
 }
 
-// CopyAcceptance is what the daemon's copy of Dispatch's issues (DispatchIssueRow) holds of
-// ancestor: the accepted status it shows (AcceptedStatus), "" for none, and whether it holds a
-// reading of ancestor at all. Each value of the copy is its newest reading's, so a late or
-// replayed event of ancestor finds the newer status here.
-func CopyAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor string) (string, bool, error) {
-	mirrored, err := store.DispatchIssuesOf(ctx, tx, []string{ancestor})
-	if err != nil {
-		return "", false, fmt.Errorf("read the Dispatch mirror of ancestor %s: %w", ancestor, err)
-	}
-	for _, row := range mirrored {
-		if row.Key == ancestor {
-			if AcceptedStatus(row.Status) {
-				return row.Status, true, nil
-			}
-			return "", true, nil
-		}
-	}
-	return "", false, nil
-}
-
-// ReassertedStatuses is every status Dispatch may show for key that the daemon has queued a
-// re-assert of its own over and not yet finished (ReassertStatusWrite, still in the outbox), keyed
-// by that status: a session's write the workflow sets back (workflow's sessionStatusWrite), and the
-// status an act writes ahead of its fact, whose set-back the route queues before the write and the
-// fact drops once it is taken (api's queueSetBack, Store.DropSetBacksOver). A set-back that a later
-// status change supersedes leaves the outbox in that change's own transaction, where its event
-// reaches the workflow (SupersededSetBacks), or when the outbox finishes it without writing, where
-// its event does not, so its status is no longer among these. The rows are read in key's own
-// project (claim.ProjectOfKey), whichever project's daemon queued them.
-func ReassertedStatuses(ctx context.Context, store Store, tx pgx.Tx, key string) (map[string]bool, error) {
-	over := map[string]bool{}
-	if err := eachSetBack(ctx, store, tx, key, func(_ int64, write StatusWrite) {
-		if write.ObservedStatus != "" {
-			over[write.ObservedStatus] = true
-		}
-	}); err != nil {
-		return nil, err
-	}
-	return over, nil
-}
-
 // SupersededSetBacks is the id of each set-back of key still in the outbox (ReassertStatusWrite)
 // that undoes a write before seq: 0 < ObservedSeq < seq. A status change of key at seq, made by
 // anyone but the daemon, supersedes each of them by the rule the outbox asks of the events after a
@@ -352,7 +311,8 @@ func ReassertedStatuses(ctx context.Context, store Store, tx pgx.Tx, key string)
 // retireSupersededSetBacks). A set-back at seq itself stays: that event is the write it undoes,
 // delivered again, or, for an act's set-back, the event the act's request was fenced on. So does a
 // set-back with no sequence, which an earlier release queued and which writes as that release
-// judged it. The rows are read in key's own project, as ReassertedStatuses reads them.
+// judged it. The rows are read in key's own project (claim.ProjectOfKey), whichever project's
+// daemon queued them.
 func SupersededSetBacks(ctx context.Context, store Store, tx pgx.Tx, key string, seq int64) ([]int64, error) {
 	var superseded []int64
 	if err := eachSetBack(ctx, store, tx, key, func(id int64, write StatusWrite) {
@@ -386,48 +346,6 @@ func eachSetBack(ctx context.Context, store Store, tx pgx.Tx, key string, each f
 		}
 	}
 	return nil
-}
-
-// shownAccepted is the sentence of ancestor's acceptance by status as Dispatch shows it, "" for
-// none.
-func shownAccepted(ancestor, status string) string {
-	if status == "" {
-		return ""
-	}
-	return fmt.Sprintf("Dispatch shows %s %s", ancestor, status)
-}
-
-// recordByKey is the record of ancestor, read by key whatever project it is in
-// (Store.IssuesByKey), nil where the daemon records none.
-func recordByKey(ctx context.Context, store Store, tx pgx.Tx, ancestor string) (*Issue, error) {
-	rows, err := store.IssuesByKey(ctx, tx, []string{ancestor})
-	if err != nil {
-		return nil, fmt.Errorf("read the record of ancestor %s: %w", ancestor, err)
-	}
-	var recorded *Issue
-	for i := range rows {
-		if rows[i].Key == ancestor {
-			recorded = &rows[i]
-		}
-	}
-	return recorded, nil
-}
-
-// recordAcceptance is the record's half of BasisAcceptance, of recorded, ancestor's record (nil
-// for none): its Dispatch status where dispatchStatus says to read it, then the daemon's own close
-// or move.
-func recordAcceptance(ancestor string, recorded *Issue, dispatchStatus bool) string {
-	switch {
-	case recorded == nil:
-		return ""
-	case dispatchStatus && AcceptedStatus(recorded.DispatchStatus):
-		return shownAccepted(ancestor, recorded.DispatchStatus)
-	case recorded.Status == DoneStatus:
-		return fmt.Sprintf("The daemon records %s %s", ancestor, recorded.Status)
-	case Accepted(*recorded):
-		return fmt.Sprintf("The daemon records %s in %s", ancestor, StandsAt(*recorded))
-	}
-	return ""
 }
 
 // HeldFor says whether issue stands in held for reason.
@@ -859,14 +777,14 @@ type LineFacts struct {
 	// since the judgement reads the mirror against the daemon's records in the transaction the line
 	// is never given; it is never stored, and each read of the facts judges it again.
 	StartedParentWaits map[string]ChildWait
-	// RetroHolds is the three holds on the acceptance of each parent held before its retro
+	// RetroHolds is the two holds on the acceptance of each parent held before its retro
 	// (HoldForChildren, RetroHeldParents), by parent key (retroHoldsOf): the issues beneath it
-	// whose work has still to happen (WorkBeneath), the roots still in the workflow that rest on its
-	// approval (RestingRootsOn) and its open Dispatch children, judged as StartedParentWaits is
-	// (readChildWaits). They are the three that hold its retro (workflow's acceptanceHeld), which
-	// the held word children_before_retro names in R8's order (HeldReasonOf) and the admission
-	// pass compares from one pass to the next (admit's childrenWaits). ReadLineFacts fills it, and
-	// reads nothing for it where no parent is held before its retro.
+	// whose work has still to happen (WorkBeneath) and its open Dispatch children, judged as
+	// StartedParentWaits is (readChildWaits). They are the two that hold its retro (workflow's
+	// acceptanceHeld), which the held word children_before_retro names in R8's order
+	// (HeldReasonOf) and the admission pass compares from one pass to the next (admit's
+	// childrenWaits). ReadLineFacts fills it, and reads nothing for it where no parent is held
+	// before its retro.
 	RetroHolds map[string]RetroHolds
 	// childrenFirst is the children-first judgement ReadLineFacts made from the read of the
 	// children it judged StartedParentWaits from (readChildWaits), which ChildWaitsOf hands the
@@ -1283,9 +1201,9 @@ func KeepsSlot(issue Issue) bool {
 // working and waits on another issue, is not stated here: it is admit's releaseSlotsForWaits,
 // judged by blockers.waitsOf. This answers true of such an issue all the same, so the issue
 // keeps its place in the line while it holds no slot. root is the record of
-// the issue's tree root; live is whether the tree is live (LiveRoots). The design gate is read
-// by no part of this: a gate open or closed changes neither whether the tree runs nor whether
-// the issue keeps a row (KeepsSlot). The slot is accounting only: taking one away
+// the issue's tree root; live is whether the tree is live (LiveRoots). Approval is read by no part
+// of this: it changes neither whether the tree runs nor whether the issue keeps a row
+// (KeepsSlot). The slot is accounting only: taking one away
 // suspends no claim, moves no phase and writes no Dispatch status.
 //
 // It is the daemon's own rule's statement (MainRule.NeedsSlot), kept under this name for the

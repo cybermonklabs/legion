@@ -395,7 +395,6 @@
       ],
       "mode": "go json tolerant",
       "held": [
-        ["daemon/internal/dispatch/hash_gate_test.go", "TestHashGateApprovalReadsTheVerdict"],
         [
           "daemon/internal/dispatch/approval_readers_test.go",
           "TestBaselineApprovalReadReplaysTheCapturedAnswers"
@@ -445,7 +444,6 @@
       "anchors": [["daemon/internal/intake/decode.go", "case \"artifact.version\":"]],
       "mode": "go json tolerant",
       "held": [
-        ["daemon/internal/intake/hash_gate_test.go", "TestHashGateDecodesDigestEvents"],
         [
           "daemon/internal/intake/approval_readers_test.go",
           "TestBaselineReviewEventsAcceptCarryProvenance"
@@ -456,24 +454,20 @@
     {
       "id": "D5",
       "reads": "the daemon's artifact.digest decoder",
-      "anchors": [["daemon/internal/intake/decode.go", "case \"artifact.digest\":"]],
+      "anchors": [],
       "mode": "go json tolerant",
-      "held": [["daemon/internal/intake/hash_gate_test.go", "TestHashGateDecodesDigestEvents"]],
-      "later": ["workflow#TestRealDispatchDigestDrivesTheBaselineGate"]
+      "held": [],
+      "later": [],
+      "removed": "the change that replaced the design gate with approval before implementation deleted the decoder and its test (intake/decode.go, intake/hash_gate_test.go): the daemon decodes no artifact.digest event"
     },
     {
       "id": "D6",
       "reads": "the verdict's consumers after decoding: Stands, the gate's fact and its rule",
-      "anchors": [
-        ["daemon/internal/dispatch/types.go", "func (a Approval) Stands() bool {"],
-        ["daemon/internal/workflow/gate.go", "func gateFactOf("],
-        ["daemon/internal/classify/hash_gate.go", "func ApplyGateFact("]
-      ],
+      "anchors": [],
       "mode": "go typed",
-      "held": [
-        ["daemon/internal/workflow/hash_gate_test.go", "TestHashGateFollowsDispatchApprovalVerdict"]
-      ],
-      "later": []
+      "held": [],
+      "later": [],
+      "removed": "the change that replaced the design gate with approval before implementation deleted every consumer of the verdict and their tests (dispatch's Approval.Stands, workflow's gateFactOf, classify's ApplyGateFact): the daemon reads no hash-gate verdict"
     },
     {
       "id": "C1",

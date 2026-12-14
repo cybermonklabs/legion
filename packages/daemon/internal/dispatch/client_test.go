@@ -1267,9 +1267,8 @@ func TestAnUploadOverATokenNamesItAndAStaleTokenAnswersTheTokenThatStands(t *tes
 	}
 }
 
-// approvedAtLatestBody is the artifact read of a Dispatch that sends no hash-gate field: LEGION-6's
-// document approved at its latest version 3 by user:alice, the review at sequence 12.
-// TestHashGateApprovalReadsTheVerdict reads it as version mode too.
+// approvedAtLatestBody is the artifact read of LEGION-6's document approved at its latest version 3
+// by user:alice, the review at sequence 12.
 var approvedAtLatestBody = map[string]any{"id": "artifact-6", "issue_key": "LEGION-6", "approval": map[string]any{
 	"state": "approved", "latest_version": 3, "version": 3, "at": "2026-10-23T18:00:00.123456Z", "seq": 12,
 	"by": map[string]any{"kind": "user", "id": "alice"}}}
@@ -1301,7 +1300,7 @@ func TestApprovalReturnsCurrentDocumentApproval(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read approval: %v", err)
 	}
-	if approval.IssueKey != "LEGION-6" || approval.State != "approved" || approval.LatestVersion != 3 || approval.Version == nil || *approval.Version != 3 || approval.ApprovedLatest() != 3 ||
+	if approval.IssueKey != "LEGION-6" || approval.State != "approved" || approval.LatestVersion != 3 || approval.Version == nil || *approval.Version != 3 || !approval.ByPerson() ||
 		!approval.At.Equal(time.Date(2026, 10, 23, 18, 0, 0, 123456000, time.UTC)) || approval.Seq != 12 ||
 		approval.By != (Actor{Kind: "user", ID: "alice"}) || approval.By.Name() != "user:alice" {
 		t.Fatalf("approval = %#v, want LEGION-6's document approved at version 3 by user:alice, the review at sequence 12", approval)
@@ -1310,7 +1309,7 @@ func TestApprovalReturnsCurrentDocumentApproval(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read awaiting approval: %v", err)
 	}
-	if awaiting.State != "awaiting" || awaiting.ApprovedLatest() != 0 || awaiting.By != (Actor{}) ||
+	if awaiting.State != "awaiting" || awaiting.ByPerson() || awaiting.By != (Actor{}) ||
 		!awaiting.At.Equal(time.Date(2026, 10, 23, 17, 0, 0, 0, time.UTC)) || awaiting.Seq != 0 {
 		t.Fatalf("awaiting approval = %#v, want an open request reviewed by nobody, its review's time and no sequence", awaiting)
 	}
@@ -1411,20 +1410,6 @@ func TestReadsCarryTheClaimHolder(t *testing.T) {
 	}
 	if unread.Claim != nil || !unread.ClaimUnread {
 		t.Fatalf("claim = %#v (unread %t), want an unread claim", unread.Claim, unread.ClaimUnread)
-	}
-}
-
-// A changes request counts only on Dispatch's latest version: a newer version supersedes it.
-func TestChangesRequestedLatestNamesOnlyTheLatestVersion(t *testing.T) {
-	reason := "name the rollback path"
-	if version, got := (Approval{State: "changes_requested", LatestVersion: 4, Version: new(4), Reason: &reason}).ChangesRequestedLatest(); version != 4 || got != reason {
-		t.Fatalf("changes requested on the latest version = %d %q, want 4 with the reason", version, got)
-	}
-	if version, _ := (Approval{State: "changes_requested", LatestVersion: 5, Version: new(4)}).ChangesRequestedLatest(); version != 0 {
-		t.Fatalf("changes requested on an older version = %d, want 0", version)
-	}
-	if version, got := (Approval{State: "changes_requested", LatestVersion: 4, Version: new(4)}).ChangesRequestedLatest(); version != 4 || got == "" {
-		t.Fatalf("changes requested with no reason = %d %q, want 4 with Dispatch's default reason", version, got)
 	}
 }
 
@@ -1939,13 +1924,6 @@ func clientWrites() []clientWrite {
 			},
 			body:   `{"session":"ses-controller","revision":7,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 			answer: `{"session":"ses-controller","written_at":"2026-11-16T23:00:00Z","revision":7}`,
-		},
-		{
-			method: "PutDesignGates", route: "PUT /api/v1/issues/OTHER-7/design-gates",
-			call: func(ctx context.Context, client *HTTPClient) error {
-				return client.PutDesignGates(ctx, "OTHER-7", []DesignGateDocument{{Step: "spec", ArtifactID: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"}})
-			},
-			body: `{"gates":[{"step":"spec","artifact_id":"6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b","holds":null}],"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
 			method: "PutRoleHolders", route: "PUT /api/v2/issues/OTHER-7/role-holder-session-set",

@@ -267,8 +267,9 @@ func pluginsLine(cfg config.Config) string {
 // file names one, and no identity variable: the trade at the secrets broker is boot's alone
 // (dispatch://INFRA-4425 R1). Each refusal is written to stderr through printRefusal, as `legion
 // start` writes its own, so a URL a refusal quotes loses its query and its userinfo in both
-// commands. The OK line names the design-gate steps the file resolved to, in the order it named
-// them (`design-gate-steps=`, `none` for a deployment that gates none), each NATS nkey seed's
+// commands. The OK line names the documents the file requires a person to approve before
+// implementation, in the order it named them (`approval-steps=`, `none` for a deployment that
+// requires none), each NATS nkey seed's
 // public key when there is one, never the seed, and the account the daemon's service token names
 // (`nats-daemon-service-account=`) when nats_daemon_service_token_file, or
 // NATS_DAEMON_SERVICE_TOKEN_FILE in its place, is set, never the token.
@@ -342,7 +343,7 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 		printRefusal(stderr, "legion config check", err)
 		return 1
 	}
-	ok := "Config OK: project=" + cfg.Project + " design-gate-steps=" + designGateSteps(cfg.Gates.Steps())
+	ok := "Config OK: project=" + cfg.Project + " approval-steps=" + approvalSteps(cfg.Gates.Steps())
 	if checked.PaneUser != "" {
 		ok += " nats-nkey-user=" + checked.PaneUser
 	}
@@ -414,10 +415,10 @@ func planGuidanceLine(cfg config.Config) (string, bool) {
 	return "plan_guidance: " + cfg.PlanGuidancePath + " — each owner's system prompt carries this guidance after its addressing; Legion requires none of it", true
 }
 
-// designGateSteps is the deployment's design-gate steps as the OK line names them: the step
-// names in the order the file resolved them to, comma-separated, and `none` where the
-// deployment gates no step.
-func designGateSteps(steps []record.DesignStep) string {
+// approvalSteps is the documents the deployment requires a person to approve before
+// implementation as the OK line names them: the step names in the order the file resolved them
+// to, comma-separated, and `none` where the deployment requires none.
+func approvalSteps(steps []record.DesignStep) string {
 	if len(steps) == 0 {
 		return "none"
 	}
@@ -1109,9 +1110,8 @@ func experimentLine(name string, counts map[armDraw]int) string {
 //
 // The second count reads the published line rather than judging the wait a second time. An
 // answered root stands in that line, within its band of Dispatch's delivery rank, among the issues
-// whose work came back, oldest first
-// (record.Waiting carries every answered root there, whatever its design gate
-// says), until the pass that resumes it. Two answered roots are in no line this summary reads:
+// whose work came back, oldest first (record.Waiting carries every answered root there), until
+// the pass that resumes it. Two answered roots are in no line this summary reads:
 // one of another Dispatch project, whose line this daemon does not build, and every one of them
 // when the daemon answering is older than contract 58 and has no `waitingLine` to send. The
 // caller is the operator's `legion state`, which a daemon of this release serves in full
@@ -1137,9 +1137,6 @@ func awaitingSummary(issues map[string]api.Issue) string {
 	for i, key := range keys {
 		wait := issues[key].WaitingOn
 		on := "ask " + wait.Ask
-		if wait.Kind == "gate" {
-			on = fmt.Sprintf("spec version %d of %s", wait.GateVersion, wait.ArtifactID)
-		}
 		state := "unanswered"
 		if wait.AnsweredAt != nil {
 			state = fmt.Sprintf("answered at %s (%s)", wait.AnsweredAt.UTC().Format(time.RFC3339), wait.AnsweredBy)

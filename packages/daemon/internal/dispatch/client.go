@@ -490,13 +490,14 @@ func (c *HTTPClient) ReleaseClaim(ctx context.Context, key string) error {
 	return c.request(ctx, http.MethodDelete, "/api/v1/issues/"+url.PathEscape(key)+"/claim", daemonWrite{Actor: c.actor(key)}, nil)
 }
 
-// PutGatedSteps publishes the deployment's design-gate steps onto project's row through PUT
+// PutGatedSteps publishes the documents of a tree root the deployment requires a person to approve
+// before implementation (`gates.design`) onto project's row through PUT
 // /api/v1/projects/{key}/gated-steps, as the daemon's own session, the actor every write of this
-// client carries. The list is always sent, empty for a deployment that gates nothing: Dispatch
-// refuses a body that names no list rather than read it as the empty one, so a nil slice would
-// be refused where it means the same thing. A Dispatch older than the route answers its router's
-// 404 (NoRoute), which the outbox's row waits on: the route arrives with the next server release,
-// and nothing is lost by waiting for it.
+// client carries. The list is always sent, empty for a deployment that requires no approval:
+// Dispatch refuses a body that names no list rather than read it as the empty one, so a nil slice
+// would be refused where it means the same thing. A Dispatch older than the route answers its
+// router's 404 (NoRoute), which the outbox's row waits on: the route arrives with the next server
+// release, and nothing is lost by waiting for it.
 func (c *HTTPClient) PutGatedSteps(ctx context.Context, project string, steps []string) error {
 	if steps == nil {
 		steps = []string{}
@@ -527,32 +528,6 @@ func (c *HTTPClient) PutProjectController(ctx context.Context, project string, s
 		return ProjectControllerRecord{}, err
 	}
 	return stored, nil
-}
-
-// PutDesignGates publishes the document each of the issue's design-gate steps records onto its
-// row through PUT /api/v1/issues/{key}/design-gates, as the daemon's own session, the actor
-// every write of this client carries. The write replaces the issue's whole set, appends no event
-// and notifies nobody. The list is always sent, empty for an issue whose gates record no
-// document: Dispatch refuses a body that names no list rather than read it as the empty one, so a
-// nil slice would be refused where it means the same thing. Dispatch answers 400 INVALID_ISSUE
-// for a set it will not take and 404 ISSUE_NOT_FOUND for an issue it does not know; a Dispatch
-// older than the route answers its router's 404 (NoRoute), which the outbox's row waits on until
-// the server release that has the route. A Dispatch that has the route but not an entry's `holds`
-// ignores that member, as it ignores every member a body carries that it does not declare (its
-// decodeJSON), and answers 200: the publish finishes, and that Dispatch keeps no `holds` for the
-// row. Its advice then reads the row by the project's gated steps, so a `criteria` row a root
-// registered beside a deployment whose list names `spec` and not `criteria` is left out of the
-// superseded-approval advice until the set is published again, which every daemon boot does
-// (queueRecordedGatesPublish). So deploy Dispatch first, or restart the daemon once Dispatch has
-// the column.
-func (c *HTTPClient) PutDesignGates(ctx context.Context, key string, gates []DesignGateDocument) error {
-	if gates == nil {
-		gates = []DesignGateDocument{}
-	}
-	return c.request(ctx, http.MethodPut, "/api/v1/issues/"+url.PathEscape(key)+"/design-gates", designGatesWrite{
-		Gates: gates,
-		Actor: c.actor(key),
-	}, nil)
 }
 
 // PutRoleHolders publishes the session of each role of the issue, Legion's and each role of the
@@ -1040,13 +1015,11 @@ func (c *HTTPClient) messageBody(ctx context.Context, key, id string) (string, e
 	return response.Message.Body, nil
 }
 
-// Approval reads GET /api/v1/artifacts/{id} and returns the document's derived approval state,
-// with Dispatch's hash-gate verdict on its latest version where it sends one, the issue carrying
-// it, and what the document is on that issue: its primary flag and its role, which is how a
-// design-gate step finds the document it binds to, and its slug. The latest review's `kind` and
-// `carries_version` are read as Dispatch's record holds them (DecodeReviewKind,
-// DecodeCarriesVersion), and a `carries_version` that is no version fails the read, naming the
-// document.
+// Approval reads GET /api/v1/artifacts/{id} and returns the document's derived approval state, the
+// issue carrying it, and what the document is on that issue: its primary flag and its slug. The
+// latest review's `kind` and `carries_version` are read as Dispatch's record holds them
+// (DecodeReviewKind, DecodeCarriesVersion), and a `carries_version` that is no version fails the
+// read, naming the document.
 func (c *HTTPClient) Approval(ctx context.Context, artifactID string) (Approval, error) {
 	var response artifactResponse
 	if err := c.request(ctx, http.MethodGet, "/api/v1/artifacts/"+url.PathEscape(artifactID), nil, &response); err != nil {
@@ -1070,10 +1043,7 @@ func (c *HTTPClient) Approval(ctx context.Context, artifactID string) (Approval,
 		Version:        response.Approval.Version,
 		Reason:         response.Approval.Reason,
 		Primary:        response.Primary,
-		Role:           response.Role,
 		Slug:           response.Slug,
-		CurrentSHA256:  response.Approval.CurrentSHA256,
-		DigestOwed:     response.Approval.DigestOwed,
 		Kind:           DecodeReviewKind(response.Approval.Kind),
 		CarriesVersion: carries,
 		CarryKnown:     carryKnown,
@@ -1224,15 +1194,15 @@ func (c *HTTPClient) PlanDocument(ctx context.Context, artifactID string, versio
 // between versions from and to, both positive and from below to, as Dispatch answers them (a pair
 // from 0 has no earlier version to compare, and Dispatch refuses it). A 404 ARTIFACT_NOT_FOUND is
 // ErrDocumentNotFound wrapped around Dispatch's own refusal (documentNotFound): Dispatch holds no
-// document of that id, a document deleted since its gate recorded it, and the caller records the
+// document of that id, a document deleted since the daemon recorded it, and the caller records the
 // pair unreadable at once, since a deleted document does not come back. The router's `404
 // NOT_FOUND` `no route for <METHOD> <path>`, and a 405, are ErrNoChangesRoute wrapped the same
 // way: the build that answered has no such route. During a roll of Dispatch two builds answer,
 // and the next attempt can reach the one that has it, so the caller retries that answer as any
 // other failure within its bounded attempts. Dispatch also answers 404 NOT_FOUND for a version
 // the document does not have, which the daemon does not ask for, since the versions it reads are
-// the ones its gate recorded; that answer, and every other failure, is the request's own, which a
-// caller rides out.
+// the ones the daemon recorded of it; that answer, and every other failure, is the request's own,
+// which a caller rides out.
 func (c *HTTPClient) ArtifactChanges(ctx context.Context, artifactID string, from, to int) (ArtifactChanges, error) {
 	query := url.Values{}
 	query.Set("from", fmt.Sprint(from))
@@ -1263,7 +1233,7 @@ func (c *HTTPClient) ArtifactChanges(ctx context.Context, artifactID string, fro
 // version that is no person's, whatever its version and wherever it stands in the list, Dispatch
 // ordering the list by when each review was made and not by version, for the caller to log each
 // as passed over. A 404 ARTIFACT_NOT_FOUND is ErrDocumentNotFound wrapped around Dispatch's own
-// refusal, as ArtifactChanges answers it: a document deleted since its gate recorded it, whose
+// refusal, as ArtifactChanges answers it: a document deleted since the daemon recorded it, whose
 // review history the caller records unread at once rather than read again on its backoff.
 func (c *HTTPClient) ApprovedVersionBefore(ctx context.Context, artifactID string, version int) (int, []Review, error) {
 	var response []reviewResponse

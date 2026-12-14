@@ -134,6 +134,11 @@ type Task struct {
 	// its own plan, and an issue waits for another issue by a link between the two issues.
 	// Validate refuses each one.
 	OutsideIssue []string
+	// Serves is `serves` as the block writes it, each word kept whole: the references (`dispatch://`
+	// with a `#b-<id>` block) to the requirements and checks of the tree root's design documents the
+	// task's work serves. A change of an approved design document is news to the task's agents only
+	// where it changes a block one of them cites.
+	Serves []string
 	// PartOf is the task this task is a part of, "" for a task at the top (Places): what Legion
 	// carries out. Owner is `owner` as the block writes it, "" when unset.
 	PartOf, Owner string

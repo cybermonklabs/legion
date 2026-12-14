@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -147,13 +146,10 @@ type Client interface {
 	// over. A Dispatch that answers 404 ARTIFACT_NOT_FOUND there is ErrDocumentNotFound.
 	ApprovedVersionBefore(ctx context.Context, artifactID string, version int) (int, []Review, error)
 	Handoff(ctx context.Context, id string) (Handoff, error)
-	// PutGatedSteps publishes the design-gate steps the deployment gates onto project's Dispatch
-	// project row, in the order it gates them; an empty list is a deployment that gates none.
+	// PutGatedSteps publishes the documents of a tree root the deployment requires a person to
+	// approve before implementation onto project's Dispatch project row, in the order the
+	// deployment names them; an empty list is a deployment that requires no approval.
 	PutGatedSteps(ctx context.Context, project string, steps []string) error
-	// PutDesignGates publishes the document each of the issue's design-gate steps records onto
-	// the issue's Dispatch row, replacing whatever set it holds; an empty list is an issue whose
-	// gates record none.
-	PutDesignGates(ctx context.Context, key string, gates []DesignGateDocument) error
 	// PutRoleHolders publishes the session that holds each Legion role of the issue onto the
 	// issue's Dispatch row, replacing whatever set it holds; an empty list is an issue where no
 	// session holds a role.
@@ -181,19 +177,6 @@ type Client interface {
 	// WebhookAppInstalled is whether Dispatch's GitHub App, the one GitHub sends a repository's
 	// webhook events through, is installed on repo (owner/name).
 	WebhookAppInstalled(ctx context.Context, repo string) (bool, error)
-}
-
-// DesignGateDocument is one entry of an issue's design-gate publication, as Dispatch's route
-// takes and answers it: Step is `criteria` or `spec`, ArtifactID the document that step's gate
-// recorded, and Holds whether the issue's tree is gated on that step, which Dispatch's advice
-// reads in place of the project's gated steps. Holds is sent as null only for an entry an older
-// daemon queued without it, which Dispatch answers by the project's list. The step is a string
-// here rather than the record's own type, because this package names Dispatch's wire shapes and
-// imports no record of the daemon's.
-type DesignGateDocument struct {
-	Step       string `json:"step"`
-	ArtifactID string `json:"artifact_id"`
-	Holds      *bool  `json:"holds"`
 }
 
 // RoleHolder is one entry of an issue's role-holder publication, as Dispatch's route takes it: Role
@@ -404,8 +387,8 @@ type Issue struct {
 	Labels            []string
 	HandedOver        bool
 	PrimaryArtifactID string
-	// VerificationArtifactID is the issue's Verification document (Approval.Role
-	// ArtifactRoleVerification), empty when the issue holds none.
+	// VerificationArtifactID is the issue's Verification document (the document whose role
+	// Dispatch records as ArtifactRoleVerification), empty when the issue holds none.
 	VerificationArtifactID string
 	LastSeq                int64
 	// Priority is IssueSummary.Priority.
@@ -663,17 +646,9 @@ var SettlementActor = Actor{Kind: "system", ID: "document-settlement"}
 // CarriesVersion and CarryKnown are that review's, as Review holds them, and ByPerson reads By and
 // Kind.
 //
-// CurrentSHA256 and DigestOwed are Dispatch's hash-gate verdict on the latest version (R1 of
-// dispatch://INFRA-6065): the latest version's digest, nil while it is owed and from a Dispatch
-// that sends none, and whether Dispatch still owes that digest, nil from a Dispatch that sends no
-// digest_owed, so an absent field reads apart from false. Stands, OwesDigest and DigestFound read
-// them.
-//
-// Primary and Role are what the document is on its issue, which is how a design-gate step finds
-// the document it binds to (api's gateRegister): Primary is the issue's primary document, and Role
-// the part it plays beside it (ArtifactRoleVerification, or "" for none). Slug is the name
-// Dispatch filed it under, which a reference to one of its blocks names (DocumentRef, api's
-// planAt).
+// Primary says whether the document is its issue's primary document, and Slug is the name
+// Dispatch filed it under: the two name the document a reference to one of its blocks names
+// (DocumentRef, api's planAt).
 type Approval struct {
 	IssueKey      string
 	State         string
@@ -686,10 +661,7 @@ type Approval struct {
 	Seq           int64
 	By            Actor
 	Primary       bool
-	Role          string
 	Slug          string
-	CurrentSHA256 *string
-	DigestOwed    *bool
 	// Kind is the review's kind: nil only where Dispatch's record holds no `kind` key; where the
 	// key is present, a pointer to the string it holds, and a pointer to the empty string where it
 	// holds null or any value that is no string.
@@ -703,7 +675,7 @@ type Approval struct {
 
 // ArtifactRoleVerification is the part Dispatch records a Verification document playing on its
 // issue (model.Artifact.Role), and VerificationSlug the name it files that document under, which a
-// reference to it names (workflow's stepRef). No mechanism shares a value between this module and
+// reference to it names (DocumentRef). No mechanism shares a value between this module and
 // Dispatch's, so the spellings change together.
 const (
 	ArtifactRoleVerification = "verification"
@@ -714,32 +686,13 @@ const (
 // `#b-`, as Dispatch writes one (FormatBlockRef in packages/envoy/internal/dispatch/text):
 // `dispatch://<issue>/spec` for the issue's primary document, and
 // `dispatch://<issue>/artifact/<slug>` for any other, which Dispatch files under slug. It is the
-// daemon's one writer of that form: the document a design-gate step reviews (workflow's stepRef)
-// and the plan document a block's `parent` is read against (api's planAt) are both named by it.
+// daemon's one writer of that form: a root's design document, which a task's `serves` cites, and
+// the plan document a block's `parent` is read against (api's planAt) are both named by it.
 func DocumentRef(issue string, primary bool, slug string) string {
 	if primary {
 		return "dispatch://" + issue + "/spec"
 	}
 	return "dispatch://" + issue + "/artifact/" + slug
-}
-
-func (a Approval) ApprovedLatest() int {
-	if a.State == "approved" && a.Version != nil && *a.Version == a.LatestVersion {
-		return *a.Version
-	}
-	return 0
-}
-
-// Stands says whether Dispatch's approval of the document stands for its latest version, the one
-// question each reader that asks it asks here (R5 of dispatch://INFRA-6065). Where Dispatch sends
-// digest_owed, the approval stands when State is approved and Dispatch owes no digest, whatever
-// the version approved, which stays Version. Where it sends none, it stands only when it is an
-// approval of the latest version (ApprovedLatest).
-func (a Approval) Stands() bool {
-	if a.DigestOwed != nil {
-		return a.State == "approved" && !*a.DigestOwed
-	}
-	return a.ApprovedLatest() != 0
 }
 
 // ByPerson says whether the review the approval shows is a person's (ByPerson of By and Kind). An
@@ -763,99 +716,6 @@ func equalPointed[T comparable](a, b *T) bool {
 		return a == b
 	}
 	return *a == *b
-}
-
-// CarryOpens is the rule of a step that waits on version of a document and opens on Dispatch's
-// carry of a person's approval of it. It looks only at an approval that stands (Stands), is
-// `approved`, is a carry (CarriesVersion set) and is a person's (ByPerson), at a version V above
-// version, with CarriesVersion O. Where O is version, it opens, with no reviews read. Where O is
-// below version, it opens only where the person's newest approved review of version, older than
-// the carry, is a carry whose CarriesVersion is O: Dispatch carried the same approval onto
-// version. It scans reviews, the document's whole list newest first, from the review after the
-// carry (the first review of the list the approval Shows; a list that holds none opens nothing),
-// for the first review of version that is `approved`, whose actor is the carry's (the same kind
-// and id) and which is a person's (Review.ByPerson), so a `plan_review` by the same `user` is
-// never the person's review; that review opens the step only where it is a carry of O. Where O is
-// above version, it does not open. passed is each `approved` review that is no person's which the
-// scan visits, whatever its version: from the review after the carry down to the review the scan
-// takes, or to the end of the list where it takes none.
-func CarryOpens(approval Approval, reviews []Review, version int) (opens bool, passed []Review) {
-	if !personsCarryAbove(approval, version) {
-		return false, nil
-	}
-	origin := *approval.CarriesVersion
-	switch {
-	case origin == version:
-		return true, nil
-	case origin > version:
-		return false, nil
-	}
-	after := slices.IndexFunc(reviews, approval.Shows) + 1
-	if after == 0 {
-		return false, nil
-	}
-	for _, review := range reviews[after:] {
-		if review.State != "approved" {
-			continue
-		}
-		if !review.ByPerson() {
-			passed = append(passed, review)
-			continue
-		}
-		if review.Version == version && review.Actor == approval.By {
-			return review.CarriesVersion != nil && *review.CarriesVersion == origin, passed
-		}
-	}
-	return false, passed
-}
-
-// personsCarryAbove says whether approval is one CarryOpens looks at: it stands (Stands), is a
-// carry (CarriesVersion set) and is a person's (ByPerson), at a version above version.
-func personsCarryAbove(approval Approval, version int) bool {
-	return approval.Stands() && approval.CarriesVersion != nil && approval.ByPerson() && approval.Version != nil && *approval.Version > version
-}
-
-// CarryReadsReviews says whether CarryOpens needs the document's reviews to decide on approval for
-// a step that waits on version: approval is a person's standing carry at a version above version
-// (personsCarryAbove) that carries a version below it. A carry of version or above it, a carry
-// that is no person's, and one that does not stand are decided with none.
-func CarryReadsReviews(approval Approval, version int) bool {
-	return personsCarryAbove(approval, version) && *approval.CarriesVersion < version
-}
-
-// OwesDigest says whether Dispatch sends digest_owed and still owes the digest of the latest
-// version, so its verdict on that version is still to come (R1 of dispatch://INFRA-6065). It is
-// false from a Dispatch that sends no digest_owed.
-func (a Approval) OwesDigest() bool {
-	return a.DigestOwed != nil && *a.DigestOwed
-}
-
-// DigestFound is what a read of the approval found of Dispatch's hash gate, as the id of the fact
-// that carries the read names it (api's gateRegister, the outbox's gate seed and pending-basis
-// seed): whether Dispatch owes the latest version's digest and, where it gave one, that digest
-// (current_sha256), each as Dispatch sent it (R3 of dispatch://INFRA-6065), so a later read whose
-// only change is the digest Dispatch filled since is a fact of its own. A read of a Dispatch that
-// sends no digest_owed finds "", and its fact keeps the id it always had.
-func (a Approval) DigestFound() string {
-	if a.DigestOwed == nil {
-		return ""
-	}
-	found := ":digest-owed:" + strconv.FormatBool(*a.DigestOwed)
-	if a.CurrentSHA256 != nil {
-		found += ":current:" + *a.CurrentSHA256
-	}
-	return found
-}
-
-func (a Approval) ChangesRequestedLatest() (int, string) {
-	if a.State != "changes_requested" || a.Version == nil || *a.Version != a.LatestVersion {
-		return 0, ""
-	}
-	reason := "Dispatch reports changes requested"
-	if a.Reason != nil && *a.Reason != "" {
-		reason = *a.Reason
-	}
-	return *a.Version, reason
 }
 
 // Ask is one ask as Dispatch reads it by its id (GET /api/v1/asks/{id}). State is the ask's state,
@@ -945,17 +805,17 @@ var ErrNoBlocks = errors.New("Dispatch answered the document version without its
 
 // ArtifactChanges is what changed in a document from version From to version To, as Dispatch's
 // GET /api/v1/artifacts/{id}/changes answers it (its artifactChanges), whose JSON it decodes as it
-// stands, as DesignGateDocument names its route's shape. Both versions are compared with their
-// ask blocks cut out, so an answer a person gave, or an ask added or moved, changes no
-// section and no block. Dispatch makes exactly one of three things true of an answer:
-// DecisionOnly, the cut is the whole change (the stored texts differ and cut to the same text);
-// Unchanged, the two versions differ in nothing any section, run or block holds (their stored
-// texts are the same, or what differs is in none of them); or Sections or Blocks names at least
-// one item. So an answer that names nothing says which of the first two it is. A Dispatch from
-// before Unchanged sends no such field, so an identical version from it decodes as an answer that
-// names nothing and is neither. Two versions of a document never change, so the answer for one
-// pair never goes stale. DecisionOnly is the route's field decision_only, which names ask blocks:
-// the cut keeps every `decision` block, so a change to one is a change of the work.
+// stands. Both versions are compared with their ask blocks cut out, so an answer a person gave, or
+// an ask added or moved, changes no section and no block. Dispatch makes exactly one of three
+// things true of an answer: DecisionOnly, the cut is the whole change (the stored texts differ and
+// cut to the same text); Unchanged, the two versions differ in nothing any section, run or block
+// holds (their stored texts are the same, or what differs is in none of them); or Sections or
+// Blocks names at least one item. So an answer that names nothing says which of the first two it
+// is. A Dispatch from before Unchanged sends no such field, so an identical version from it
+// decodes as an answer that names nothing and is neither. Two versions of a document never change,
+// so the answer for one pair never goes stale. DecisionOnly is the route's field decision_only,
+// which names ask blocks: the cut keeps every `decision` block, so a change to one is a change of
+// the work.
 type ArtifactChanges struct {
 	ArtifactID   string `json:"artifact_id"`
 	From         int    `json:"from"`
@@ -1093,7 +953,7 @@ var ErrNoChangesRoute = errors.New("dispatch has no changes route")
 // ErrDocumentNotFound is a Dispatch that holds no document of the id a read of one document
 // names, GET /api/v1/artifacts/{id}/changes or GET /api/v1/artifacts/{id}/reviews, or no
 // document of the slug a read of an issue's document names (ArtifactToken): it answered 404
-// ARTIFACT_NOT_FOUND (ArtifactNotFound), a document deleted since its gate recorded it, or one
+// ARTIFACT_NOT_FOUND (ArtifactNotFound), a document deleted since the daemon recorded it, or one
 // never written. A build without a route answers its router's own 404, whose code is not this one
 // (NoRoute), so the two stay apart and the reason recorded says which it was. ArtifactChanges,
 // ApprovedVersionBefore and ArtifactToken wrap it around Dispatch's own refusal. A caller of the
@@ -1275,14 +1135,12 @@ const (
 )
 
 // IssueNotFound is Dispatch's own spelling of the 404 its issue routes answer for an issue it
-// does not know. It is the one refusal a design-gates publish ends on, which is why the daemon
-// names the code rather than the status: a Dispatch whose release has no design-gates route at
-// all answers its router's own 404 under the code NOT_FOUND (measured against a built server and
-// against this deployment's own Dispatch; the router writes it in
-// packages/envoy/internal/dispatch/routes/router.go), which is not this code, so that publication
-// is retried and waits for the upgrade. Narrowing the test to the status alone would end every
-// one of them. No mechanism shares a value between this module and Dispatch's, so the spellings
-// change together.
+// does not know. A publication onto an issue's row ends on it, which is why the daemon names the
+// code rather than the status: a Dispatch whose release has no such route at all answers its
+// router's own 404 under the code NOT_FOUND (packages/envoy/internal/dispatch/routes/router.go,
+// NoRoute), which is not this code, so that publication is retried and waits for the upgrade.
+// Narrowing the test to the status alone would end every one of them. No mechanism shares a value
+// between this module and Dispatch's, so the spellings change together.
 const IssueNotFound = "ISSUE_NOT_FOUND"
 
 // NoRoute is whether err is a Dispatch process's answer that it has no route for the request: its

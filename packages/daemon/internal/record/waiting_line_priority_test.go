@@ -9,20 +9,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// openGate is a tree's design gate approved at version 1 at the moment opened, as a gate whose
-// spec a person approved reads.
-func openGate(root string, opened time.Time) TreeGate {
-	approved := 1
-	return TreeGate{Rows: map[DesignStep]DesignGate{DesignStepSpec: {Issue: root, Step: DesignStepSpec, LatestVersion: 1,
-		ApprovedVersion: &approved, ApprovedMark: EventMark{Seq: 7, At: opened}, EverOpened: true}}}
-}
-
 // Waiting returns work that came back first. OrderLine can put a starting issue in a higher
 // band ahead of it, whichever priorities and board ranks the issue records hold.
 func TestOrderLineUsesDispatchBandsAcrossParts(t *testing.T) {
 	base := time.Date(2026, 11, 24, 6, 0, 0, 0, time.UTC)
-	opened, owedAt := base.Add(-3*time.Hour), base.Add(-time.Hour)
-	// A running P1 tree, its gate open, its root holding the row of its run and waiting on its
+	designed, owedAt := base.Add(-3*time.Hour), base.Add(-time.Hour)
+	// A running P1 tree, its design complete, its root holding the row of its run and waiting on its
 	// open child (the children-first wait), so the root itself stands in no line; and its
 	// released P0 child, waiting for its first phase.
 	treeRoot := withPriority(linePartIssue("LEGION-10", "LEGION-10", "in_progress", phase.Admitted, "M"), P1)
@@ -40,11 +32,11 @@ func TestOrderLineUsesDispatchBandsAcrossParts(t *testing.T) {
 			"LEGION-10": {Tree: "LEGION-10", Authority: treelifecycle.AuthorityWorkflow},
 			"LEGION-20": {Tree: "LEGION-20", Authority: treelifecycle.AuthorityWorkflow},
 		},
-		Gates:      map[string]TreeGate{"LEGION-10": openGate("LEGION-10", opened), "LEGION-20": openGate("LEGION-20", opened)},
+		Designed:   map[string]time.Time{"LEGION-10": designed, "LEGION-20": designed},
 		Owed:       map[string]OwedStart{"LEGION-20": {Issue: "LEGION-20", ID: 42, CreatedAt: owedAt}},
 		ChildWaits: map[string]ChildWait{"LEGION-10": {Parent: "LEGION-10", Open: []OpenChild{{Key: "LEGION-11", Status: "todo", Released: true}}}},
 	}
-	slots := []Slot{{Issue: "LEGION-10", Index: 0, AdmittedAt: opened}}
+	slots := []Slot{{Issue: "LEGION-10", Index: 0, AdmittedAt: designed}}
 
 	line, _ := Waiting(issues, slots, facts)
 	if got, want := keysOf(WaitingIssues(line)), []string{"LEGION-20", "LEGION-11", "LEGION-30"}; !reflect.DeepEqual(got, want) {
@@ -84,7 +76,7 @@ func TestOrderLineUsesDispatchBandsAcrossParts(t *testing.T) {
 // A child with no priority can take any band Dispatch assigns. Two starts in one band
 // use the decision's order, even when it contradicts the board ranks on their records.
 func TestOrderLineUsesDispatchOrderWithinAStartingBand(t *testing.T) {
-	opened := time.Date(2026, 11, 24, 3, 0, 0, 0, time.UTC)
+	designed := time.Date(2026, 11, 24, 3, 0, 0, 0, time.UTC)
 	// A running P0 tree ranked in the middle of the board, its root waiting on its open child,
 	// and that child, released with no priority of its own.
 	treeRoot := withPriority(linePartIssue("LEGION-40", "LEGION-40", "in_progress", phase.Admitted, "M"), P0)
@@ -102,10 +94,10 @@ func TestOrderLineUsesDispatchOrderWithinAStartingBand(t *testing.T) {
 	}
 	facts := LineFacts{
 		Lifecycles: map[string]treelifecycle.Lifecycle{"LEGION-40": {Tree: "LEGION-40", Authority: treelifecycle.AuthorityWorkflow}},
-		Gates:      map[string]TreeGate{"LEGION-40": openGate("LEGION-40", opened)},
+		Designed:   map[string]time.Time{"LEGION-40": designed},
 		ChildWaits: map[string]ChildWait{"LEGION-40": {Parent: "LEGION-40", Open: []OpenChild{{Key: "LEGION-41", Status: "todo", Released: true}}}},
 	}
-	slots := []Slot{{Issue: "LEGION-40", Index: 0, AdmittedAt: opened}}
+	slots := []Slot{{Issue: "LEGION-40", Index: 0, AdmittedAt: designed}}
 
 	line, _ := Waiting(issues, slots, facts)
 	line, ok := OrderLine(line, RankDecision{Setting: PriorityFirst, Bands: []RankBand{

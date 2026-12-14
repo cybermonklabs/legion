@@ -93,7 +93,7 @@ Do steps 1 to 6 in order. Do step 7 each time that you rely on a document.
 
 ## Working with Legion
 
-- **Plans that Legion runs.** Write `plan_task` blocks in Dispatch's `plan.md`, with roles ordered in `steps`. When a person asks for an estimate, put expected work time in the task's text, in minutes or hours. Put each task's skills and docs on `Skills:` and `Docs:` lines. Name in each task's `serves` each requirement and check that it serves: Legion tells a task's worker of an approved change only when its `serves` cites a changed block. You are your issue's planner: without a named `planner` step, your task text is the plan. Register a version with `register_plan`.
+- **Plans that Legion runs.** Write `plan_task` blocks in Dispatch's `plan.md`, with roles ordered in `steps`. When a person asks for an estimate, put expected work time in the task's text, in minutes or hours. Put each task's skills and docs on `Skills:` and `Docs:` lines. You are your issue's planner: without a named `planner` step, your task text is the plan. Register a version with `register_plan`.
 - **Task decisions.** Answer scope, approved-design and plan-authority questions, and plan departures, in the task's thread. Put later decisions in the task's text. Send the recorded decision's link to a running step.
 - **Act on each wake when it comes.** If you cannot go on, end your turn with a `WAITING` line.
 - **A released child that does not start** waits for its blockers or a free admission slot. The release answer's `held` lists only the children that a blocker holds. So report a child with no blocker as a slot wait. A release can stop partway: read the refused child, and call the same release again.
@@ -115,7 +115,7 @@ Do steps 1 to 6 in order. Do step 7 each time that you rely on a document.
 | Skill | Use it when | Where Legion differs |
 | --- | --- | --- |
 | `skill://brainstorming` | You draft the spec (step 1). | The design document is the spec. Its questions are ask blocks in the spec, at the part that each changes. "Lay out the approaches" is one decision with its options and their costs. Its approval is `dispatch request-approval`. Its visual companion is a picture or a running build on the issue. |
-| `skill://dispatch-writing-specs` | You write the spec and its checks. | Legion adds the approval before implementation, and the plan. |
+| `skill://dispatch-writing-specs` | You write the spec and its checks. | Legion adds the approval and the plan. |
 | `skill://ce-strategy` | A requirement of the spec changes `STRATEGY.md`. | Put its questions to the person in the spec as ask blocks. The tree's pull request makes the change. |
 | `skill://ce-doc-review` | You review a draft spec (step 2). | Run it in its non-interactive mode. |
 | `skill://writing-plans` | You write a plan (step 4). | The plan is `plan.md` on the issue. Its execution handoff is `register_plan`, and no person approves the plan. |

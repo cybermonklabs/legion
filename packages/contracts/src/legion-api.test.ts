@@ -37,7 +37,6 @@ import {
   LegionErrorResponse,
   LegionEscalateRequest,
   LegionFreshSessionResponse,
-  LegionGateRegisterRequest,
   LegionGrantRequest,
   LegionGrantResponse,
   LegionHandoffCompleteRequest,
@@ -291,7 +290,6 @@ const schemas: Record<string, z.ZodType> = {
   "agent-suspend.json": LegionAgentActionResponse,
   "agent-resume.json": LegionAgentActionResponse,
   "issue-pod-update.json": LegionPodUpdateResponse,
-  "gate-register.json": LegionEmptyResponse,
   "wave-release.json": LegionWaveReleaseResponse,
   "phase-backward.json": LegionEmptyResponse,
   "phase-retry.json": LegionEmptyResponse,
@@ -1507,8 +1505,8 @@ test("the held words are the daemon's, with awaiting_children before design_gate
 });
 
 // Contract 40: the state golden carries LEGION-212, a root waiting on a person whose question the
-// person answered. Both shapes of `waitingOn` parse, an answer comes with the act that gave it,
-// and a wait half answered, an act no answer names, or a `kind` no shape has is refused.
+// person answered. A wait on an ask parses, an answer comes with the act that gave it, and a wait
+// half answered, an act no answer names, or a `kind` no shape has is refused.
 test("the state golden carries what an awaiting_person root waits on", () => {
   const state = fixture("state.json") as {
     issues: Record<string, { phase: string; waitingOn?: Record<string, unknown> }>;
@@ -1531,12 +1529,10 @@ test("the state golden carries what an awaiting_person root waits on", () => {
     return LegionStateResponse.safeParse(state).success;
   };
   expect(parses({ kind: "ask", ask: "ask-7" })).toBeTrue();
-  expect(parses({ kind: "gate", gateVersion: 3, artifactId: "spec-doc" })).toBeTrue();
   expect(
     parses({
-      kind: "gate",
-      gateVersion: 3,
-      artifactId: "spec-doc",
+      kind: "ask",
+      ask: "ask-7",
       answeredAt: "2026-09-22T09:21:00Z",
       answeredBy: "approved",
     })
@@ -1546,9 +1542,9 @@ test("the state golden carries what an awaiting_person root waits on", () => {
   expect(
     parses({ kind: "ask", ask: "ask-7", answeredAt: "2026-09-22T09:21:00Z", answeredBy: "guess" })
   ).toBeFalse();
-  // `artifactId` is no field this plugin reads, so a gate wait without it is read, not refused;
-  // the discriminator is the one key the union itself requires.
-  expect(parses({ kind: "gate", gateVersion: 3 })).toBeTrue();
+  // The gate wait is gone (entry 20261214065905, approval-transition): no daemon of this build
+  // writes kind `gate`, and this reader refuses it as it refuses any other kind no shape has.
+  expect(parses({ kind: "gate", gateVersion: 3, artifactId: "spec-doc" })).toBeFalse();
   expect(parses({ kind: "other", ask: "ask-7" })).toBeFalse();
 });
 
@@ -2680,16 +2676,6 @@ test("every request the plugin sends parses and names its required fields", () =
       "claim recovery of a deployment role",
       LegionClaimRequest,
       { grantId: "grant-208", issue: "LEGION-209", role: "checker" },
-    ],
-    [
-      "gate register",
-      LegionGateRegisterRequest,
-      {
-        grantId: "grant-208",
-        issue: "LEGION-208",
-        artifactId: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
-        version: 7,
-      },
     ],
     ["wave release", LegionWaveReleaseRequest, { grantId: "grant-208", issues: ["LEGION-209"] }],
     [
@@ -3964,47 +3950,12 @@ test("a reader at the previous contract parses the state body this daemon serves
   expect(droppedFromState(served)).toBe("strandedClaims[0].suspendedBy");
 });
 
-// The gate-basis contract entry: a root's gated step may stand open on an ancestor's approval (`open_on_basis`) or
-// wait, closed, on an ancestor's open approval request (`pending_on_basis`), each with the `basis`
-// that names the approval or the request, and every root the daemon records says whether its
-// tree runs (`treeRuns`). The state golden carries LEGION-207's step open on LEGION-200's
-// approval, LEGION-214's waiting on LEGION-200's request, and `treeRuns` on every root and on no
-// child. What a caller below the contract is served — no `treeRuns`, and no `gatedSteps` on an
-// issue with a step on a basis — still parses, and a word no step reads, a basis that names no
-// version and a `treeRuns` that is no boolean are refused.
-test("the state golden carries a step on an ancestor's basis and whether each root's tree runs", () => {
+// The gate-basis contract entry: every root the daemon records says whether its tree runs
+// (`treeRuns`). The state golden carries `treeRuns` on every root and on no child. What a caller
+// below the contract is served, no `treeRuns`, still parses, and a `treeRuns` that is no boolean
+// is refused.
+test("the state golden says whether each root's tree runs", () => {
   const state = LegionStateResponse.parse(fixture("state.json"));
-  expect(state.issues["LEGION-207"]?.gatedSteps).toEqual([
-    {
-      step: "spec",
-      artifactId: "0c7e5a31-9d84-4b26-a0f3-5e81c2d47b90",
-      currentVersion: 4,
-      approvedVersion: 4,
-      status: "open_on_basis",
-      basis: {
-        issue: "LEGION-200",
-        artifactId: "f3b8d1a6-5c27-4e90-8a14-6e9c2d7b0f58",
-        version: 5,
-        approver: "user:alice",
-        approvedAt: "2126-09-20T15:02:41Z",
-      },
-    },
-  ]);
-  expect(state.issues["LEGION-214"]?.gatedSteps).toEqual([
-    {
-      step: "spec",
-      artifactId: "a4c9e2f7-1b3d-4e68-9f05-7d2b8c6e1a39",
-      currentVersion: 2,
-      approvedVersion: null,
-      status: "pending_on_basis",
-      basis: {
-        issue: "LEGION-200",
-        artifactId: "f3b8d1a6-5c27-4e90-8a14-6e9c2d7b0f58",
-        version: 6,
-        askId: "c81e5d3a-7f42-4b96-a0d8-3e6f9b1c2a75",
-      },
-    },
-  ]);
   const runs = Object.fromEntries(
     Object.entries(state.issues).map(([key, issue]) => [key, issue.treeRuns])
   );
@@ -4025,99 +3976,22 @@ test("the state golden carries a step on an ancestor's basis and whether each ro
     "LEGION-241": true,
   });
   expect("treeRuns" in (state.issues["LEGION-209"] ?? {})).toBeFalse();
-
-  type Served = {
-    issues: Record<string, { treeRuns?: unknown; gatedSteps?: Record<string, unknown>[] }>;
-  };
+  type Served = { issues: Record<string, { treeRuns?: unknown }> };
   const served = () => fixture("state.json") as Served;
-  const issueOf = (body: Served, key: string) => {
-    const issue = body.issues[key];
-    if (issue === undefined) {
-      throw new Error(`state fixture lacks ${key}`);
-    }
-    return issue;
-  };
-  const stepOf = (body: Served, key: string) => {
-    const step = issueOf(body, key).gatedSteps?.[0];
-    if (step === undefined) {
-      throw new Error(`state fixture lacks a gated step of ${key}`);
-    }
-    return step;
-  };
 
   const older = served();
   for (const issue of Object.values(older.issues)) {
     delete issue.treeRuns;
-    if (issue.gatedSteps?.some((step) => step.basis !== undefined)) {
-      delete issue.gatedSteps;
-    }
   }
   expect(LegionStateResponse.safeParse(older).error?.issues ?? []).toEqual([]);
 
-  const unknownWord = served();
-  stepOf(unknownWord, "LEGION-207").status = "approved_on_basis";
-  expect(LegionStateResponse.safeParse(unknownWord).success).toBeFalse();
-  const noVersion = served();
-  delete (stepOf(noVersion, "LEGION-214").basis as Record<string, unknown>).version;
-  expect(LegionStateResponse.safeParse(noVersion).success).toBeFalse();
   const notBoolean = served();
-  issueOf(notBoolean, "LEGION-208").treeRuns = "yes";
+  const root = notBoolean.issues["LEGION-208"];
+  if (root === undefined) {
+    throw new Error("state fixture lacks LEGION-208");
+  }
+  root.treeRuns = "yes";
   expect(LegionStateResponse.safeParse(notBoolean).success).toBeFalse();
-});
-
-// `legionGatedStepView`'s status as contracts 55 to 275 hold it: four words, in an enum. Every
-// plugin parses the state with the schema of the contract it was built at, so this reader is live
-// in every pod still on an image before the gate-basis entry. It reads every step of the golden that stands on no
-// basis, and refuses the two words of that entry — and with them the whole state body, since
-// `gatedSteps` is an array it parses whole — which is why the state route serves a caller below
-// that entry's contract no `gatedSteps` on an issue with a step on a basis (`api`'s `withoutGateBasis` and
-// `withoutUnadmittedStepStatuses`, pinned on the Go side): neither `waiting` nor `approved` is true
-// of such a step, so it serves no entry of that issue rather than a wrong one.
-const gatedStepStatusBeforeBasis = z.object({
-  status: z.enum(["unregistered", "waiting", "approved", "changes_requested"]),
-});
-
-test("a reader before the basis words reads every gated step but those on a basis", () => {
-  const state = fixture("state.json") as {
-    issues: Record<string, { gatedSteps?: { status: string }[] }>;
-  };
-  const steps = Object.values(state.issues).flatMap((issue) => issue.gatedSteps ?? []);
-  const words = new Set(["open_on_basis", "pending_on_basis"]);
-  const older = steps.filter((step) => !words.has(step.status));
-  const onBasis = steps.filter((step) => words.has(step.status));
-  expect(older.length).toBeGreaterThan(1);
-  expect(onBasis.length).toBe(2);
-  for (const step of older) {
-    expect(gatedStepStatusBeforeBasis.safeParse(step).error?.issues ?? []).toEqual([]);
-  }
-  for (const step of onBasis) {
-    const refused = gatedStepStatusBeforeBasis.safeParse(step);
-    expect(refused.success).toBeFalse();
-    expect(refused.error?.issues[0]?.path).toEqual(["status"]);
-  }
-});
-
-test("a gate registration names a basis by its document, its version and a reason", () => {
-  const request = {
-    grantId: "grant-208",
-    issue: "LEGION-208",
-    artifactId: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
-    version: 7,
-    step: "spec",
-    basisArtifactId: "f3b8d1a6-5c27-4e90-8a14-6e9c2d7b0f58",
-    basisVersion: 5,
-    reason: "LEGION-208 delivers r1 of LEGION-200 in this repository.",
-  };
-  expect(LegionGateRegisterRequest.safeParse(request).error?.issues ?? []).toEqual([]);
-  expect(
-    LegionGateRegisterRequest.safeParse({ ...request, basisArtifactId: "spec" }).success
-  ).toBeFalse();
-  expect(LegionGateRegisterRequest.safeParse({ ...request, basisVersion: 0 }).success).toBeFalse();
-  expect(LegionGateRegisterRequest.safeParse({ ...request, reason: "" }).success).toBeFalse();
-  const { grantId, issue, artifactId, version } = request;
-  expect(
-    LegionGateRegisterRequest.safeParse({ grantId, issue, artifactId, version }).success
-  ).toBeTrue();
 });
 
 // A plugin from 152 to 189 reads the repositories block with contract 152's schema

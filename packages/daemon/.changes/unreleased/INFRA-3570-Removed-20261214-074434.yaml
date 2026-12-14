@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+  The design gate is gone. A root's architect registers no gate: `POST /legion/v1/gates/register` is a removed route, and so are the gate's basis on an ancestor's approval, its hash verdicts, a gate carried with a hand-over, the approval a re-admission kept, and every hold a closed gate put on a first phase, a merger or a merge-queue entry.
+  `GET /legion/v1/state` drops `designGate`, `gatedSteps`, the `gate` wait of `waitingOn` and its `version` answer; a tree root carries `approvals` instead.
+  The architect stall arm `slow-before-gate` is now `slow-design`: a root still at `admitted` with no plan 90 minutes after its admission.
+  The line every root architect and the controller are told reads `Approval steps: …` in place of `Design gate steps: …`, and `legion config check` prints `approval-steps=` in place of `design-gate-steps=`.
+  A store migration drops the gate's tables and columns, and converts no stored gate row.
+time: 2026-12-14T07:44:34Z
+custom:
+  Issue: INFRA-3570

@@ -2,7 +2,7 @@
 
 `packages/daemon` is the Go module `github.com/sjawhar/legion/daemon`: the Legion daemon and the `legion` CLI (`cmd/legion`), the role prompts the binary embeds (`internal/prompts`), and the worker image (`docker/worker.Dockerfile`).
 `docs/deployment.md` and `docs/kubernetes.md` at the repository root say how it runs.
-`docs/site/src/content/docs/legion/concepts.md` describes admission, the design gate, task steps, merge and production checks.
+`docs/site/src/content/docs/legion/concepts.md` describes admission, the approval before implementation, task steps, merge and production checks.
 This package has no `AGENTS.md`.
 
 ## Principles
@@ -114,7 +114,7 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 
 ## Workflow and role boundaries
 
-- The daemon alone starts phase workers: `internal/workflow` chooses the next step after an observed handoff or gate event and queues its start for supervision.
+- The daemon alone starts phase workers: `internal/workflow` chooses the next step after an observed handoff, approval or GitHub event and queues its start for supervision.
   Architects delegate code, tests, reviews and merges to those workers rather than starting their processes themselves.
 
 - Phase state lives in `internal/record` and the daemon's Postgres tables, not in GitHub or Dispatch labels.
@@ -126,11 +126,15 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 - The API requires an architect grant for `release_children`, `rerun_child`, `sign_off` and `close_root`, so a sub-owner cannot take them.
   `release_children` and `rerun_child` reach only issues below that architect's own issue (`internal/api/architect.go`).
 
-- The design gate belongs to the tree root, never a child: `register_gate` refuses a child issue.
-  Each gated step names its own document: `spec` the primary document and `criteria` the Verification document (`internal/config/keytable.go`).
+- Approval belongs to the tree root, never a child.
+  A root's design is complete once its owner gives it a plan with `register_plan`, and only the root's own first phase waits for that.
+  Where `gates.design` names a step, the start of each implementation step of the tree waits for a person's approval of the root's documents (`record.StepWaitApproval`); every other step runs before it.
+  Each named step is one document: `spec` the primary document and `criteria` the Verification document (`internal/config/keytable.go`).
   Decisions are nodes of the spec and are covered by its approval.
+  The daemon's record of approvals (`design_approvals`) is a cache of Dispatch's state, stale from Dispatch's next review of the document, so it starts and holds no step: a waiting step starts on an approval seed's read of Dispatch (`record.EnqueueApprovalSeed`).
 
-- A closed design gate holds the start of a merger; closing it over a merger already running sends a notice without moving the phase (`internal/workflow/gate.go`).
+- No approval holds a merge: a draft stops no task, holds no merger and takes nothing out of the merge queue.
+  News of an approved change goes to the root's architect and to each worker whose task's `serves` cites a changed block, and asks no answer.
   The daemon submits no merge and changes no merge setting: the merger follows the repository's required reviews, checks and rulesets without bypassing or re-implementing them.
   The merger acts only on the pull request its issue records.
   A merger's completion records its phase row without advancing an issue in `merging`; a completion taken in `verifying` rejudges the close (`internal/workflow/engine.go`, `internal/workflow/next_change.go`).

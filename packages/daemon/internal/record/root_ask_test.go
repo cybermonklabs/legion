@@ -90,18 +90,18 @@ func TestARootAskCarriesAPersonsDecline(t *testing.T) {
 }
 
 // An approval request's answer is a review of its document: it answers no root waiting on the
-// person when that document is the root's design gate's, and does for any other document or for a
-// question. PersonSeq's acts count whatever the document.
-func TestAnAnswerOfTheGatesDocumentIsNoPersonsAct(t *testing.T) {
+// person when that document is a design document of the root, and does for any other document or
+// for a question. PersonSeq's acts count whatever the document.
+func TestAnAnswerOfADesignDocumentsApprovalRequestIsNoPersonsAct(t *testing.T) {
 	request := RootAsk{Kind: AskApproval, Artifact: "artifact-1", PersonSeq: 4, PersonAnswerSeq: 9}
-	if !request.GateRequestOf("artifact-1") || request.PersonActSeq("artifact-1") != 4 {
-		t.Fatalf("the gate's request = %t, act %d; want its answer left out, its other act at 4", request.GateRequestOf("artifact-1"), request.PersonActSeq("artifact-1"))
+	if !request.ApprovalRequestOf("artifact-1") || request.PersonActSeq("artifact-1") != 4 {
+		t.Fatalf("the approval request = %t, act %d; want its answer left out, its other act at 4", request.ApprovalRequestOf("artifact-1"), request.PersonActSeq("artifact-1"))
 	}
-	if request.GateRequestOf("artifact-2") || request.PersonActSeq("artifact-2") != 9 || request.PersonActSeq("") != 9 {
-		t.Fatalf("another document's request acts at %d (no gate: %d), want its answer at 9", request.PersonActSeq("artifact-2"), request.PersonActSeq(""))
+	if request.ApprovalRequestOf("artifact-2") || request.PersonActSeq("artifact-2") != 9 || request.PersonActSeq("") != 9 {
+		t.Fatalf("another document's request acts at %d (no document: %d), want its answer at 9", request.PersonActSeq("artifact-2"), request.PersonActSeq(""))
 	}
 	question := RootAsk{Kind: AskQuestion, PersonAnswerSeq: 9}
-	if question.GateRequestOf("") || question.PersonActSeq("") != 9 {
+	if question.ApprovalRequestOf("") || question.PersonActSeq("") != 9 {
 		t.Fatalf("a question's answer acts at %d, want 9", question.PersonActSeq(""))
 	}
 }

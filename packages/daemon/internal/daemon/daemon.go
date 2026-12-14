@@ -379,9 +379,9 @@ type overrides struct {
 	checkLaunch func(context.Context, supervise.Claim) error
 	// holdOutbox answers whether the workflow's outbox leaves row unrun for now (outbox.hold):
 	// the row is put back, due again a moment later, and runs on the first claim the hook lets
-	// through. A test holds the rows of one kind — a gate seed, a pending-basis seed — until it
-	// has done what it needs done before them, and releases them by answering false. nil, in
-	// production, holds nothing.
+	// through. A test holds the rows of one kind — an approval seed — until it has done what it
+	// needs done before them, and releases them by answering false. nil, in production, holds
+	// nothing.
 	holdOutbox func(record.OutboxRow) bool
 	// outboxLaneCount observes the granted permit count in whole-daemon tests.
 	outboxLaneCount func(int)
@@ -392,11 +392,6 @@ type overrides struct {
 	// still holding an earlier task, and a test holds the hand-over here to put every run in that
 	// order.
 	beforeStartTask func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
-	// gateRegistrationRead is api.Options.GateRegistrationRead: told of each register_gate call
-	// once its Dispatch reads are made and before its fact is applied, on the route's goroutine,
-	// so a test can act on Dispatch between the two and release the call by returning. nil, in
-	// production, tells no one.
-	gateRegistrationRead func(ctx context.Context, issue string)
 	// afterSignOffStatusWrite is api.Options.AfterSignOffStatusWrite: told of each sign_off once
 	// its status write in Dispatch has landed and before its fact is applied, on the route's
 	// goroutine, so a test can act while Dispatch shows the issue accepted and this daemon does not
@@ -2013,13 +2008,12 @@ type plan struct {
 	enqueue func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
 	// enqueueOnce also marks an event in processed_events, for adoption notices across restarts.
 	enqueueOnce func(ctx context.Context, issue, eventID string, notice record.Notice) (bool, error)
-	// holdOutbox, beforeStartTask, gateRegistrationRead, statusWriteRead, afterSignOffStatusWrite,
+	// holdOutbox, beforeStartTask, statusWriteRead, afterSignOffStatusWrite,
 	// beforeOutboxStatusWrite, dropConsumedEvent and failOutboxFinish are the overrides of those
 	// names; nil holds, runs, tells, drops and fails nothing.
 	holdOutbox              func(record.OutboxRow) bool
 	outboxLaneCount         func(int)
 	beforeStartTask         func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
-	gateRegistrationRead    func(ctx context.Context, issue string)
 	statusWriteRead         func(ctx context.Context, route, issue string)
 	afterSignOffStatusWrite func(ctx context.Context, issue string)
 	beforeOutboxStatusWrite func(record.OutboxRow)
@@ -2255,7 +2249,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,
 		beforeServingLatched: o.beforeServingLatched,
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
-		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
+		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
 		outboxLaneCount:         o.outboxLaneCount,
 		afterSignOffStatusWrite: o.afterSignOffStatusWrite, beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
@@ -4629,9 +4623,8 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		RoleHoldersChanged: roleHoldersChanged,
 		ReleaseRecords:     st,
 		ClaimActivity:      st,
-		// Three test seams alone (overrides.gateRegistrationRead, overrides.statusWriteRead,
-		// overrides.afterSignOffStatusWrite); nil in production.
-		GateRegistrationRead:    p.gateRegistrationRead,
+		// Two test seams alone (overrides.statusWriteRead, overrides.afterSignOffStatusWrite); nil
+		// in production.
 		StatusWriteRead:         p.statusWriteRead,
 		AfterSignOffStatusWrite: p.afterSignOffStatusWrite,
 		Acceptance:              acceptance,
@@ -4682,7 +4675,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		// transaction refuses nothing but itself a second connection.
 		report, cancel := context.WithTimeout(store.ForConcurrentWorker(serving), strandedReportTimeout)
 		defer cancel()
-		reportStranded(report, st, projectRecords{Store: record.NewStore(), project: cfg.Project}, cfg.Project, p.project, cfg.Gates.Steps(), p.clock.Now, s.log)
+		reportStranded(report, st, projectRecords{Store: record.NewStore(), project: cfg.Project}, cfg.Project, p.project, p.clock.Now, s.log)
 		if p.strandedReported != nil {
 			p.strandedReported()
 		}
@@ -4775,9 +4768,9 @@ type source struct {
 	// none. State reads it once and hands that read to deployment and to the repositories' view
 	// alike, so the capability row and `repositories` describe one read.
 	caches func() []sandbox.CacheStatus
-	// gatedSteps are the design-gate steps the deployment gates (config.Gates.Steps). Every root
-	// of the state answers the steps its tree is gated on, which these steps and the root's gate
-	// rows make (record.TreeSteps); the empty list gates none.
+	// gatedSteps are the design documents the project requires a person to approve before
+	// implementation (config.Gates.Steps), which each root of the state names with what a person
+	// approved of each (record.RequiredSteps); the empty list requires none.
 	gatedSteps []record.DesignStep
 	// experiments are the project's declared experiments (config.Project.ExperimentsDeclared),
 	// whose order every issue's `assignments` ride in; the empty list declares none. It is read
@@ -4892,14 +4885,12 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 // Its writes take the same rule from the other side: no row is written into the outbox keyed by
 // another project's issue (ownsKey, claim.KeyOfProject). Every write of record.Store that inserts,
 // upserts, expedites or deletes outbox rows by a key — Enqueue, EnqueueID, EnqueueStart,
-// NameUndeliveredHookPrompt, ExpediteOutbox, EnqueueDesignGates, EnqueueGatedSteps,
-// EnqueueProjectController, DropCatchUps, DropUnfencedCheckWakes, DropStatusWrites and
-// DropSetBacksOver — refuses a key of another project. EnqueueID refuses it with
-// claim.ErrKeyOfAnotherProject. ClearGeneration and
-// ClearTreeGeneration refuse one too: they write no outbox row, since their caller queues the
-// publication of the gates they empty (workflow's Engine.ClearGeneration, through
-// EnqueueDesignGates). The facts they delete belong to that project's daemon, as do the rows
-// DropOutboxRows deletes by id, which only its caller's own write or read hands it. The state
+// NameUndeliveredHookPrompt, ExpediteOutbox, EnqueueGatedSteps, EnqueueProjectController,
+// DropCatchUps, DropUnfencedCheckWakes, DropStatusWrites and DropSetBacksOver — refuses a key of
+// another project. EnqueueID refuses it with claim.ErrKeyOfAnotherProject. ClearGeneration and
+// ClearTreeGeneration refuse one too (ownsClear): they write no outbox row, but the facts they
+// delete belong to that project's daemon, as do the rows DropOutboxRows deletes by id, which only
+// its caller's own write or read hands it. The state
 // rows that internal/record and internal/store queue inside their own writes (package
 // stateevent's comment names them) are not among those writes: each is keyed by the bare
 // Dispatch project key of what its write names. The boot row goes in through Enqueue
@@ -5186,20 +5177,6 @@ func (s projectRecords) DropOutboxRow(ctx context.Context, tx pgx.Tx, row record
 	return dropped, nil
 }
 
-// EnqueueDesignGates wakes the issue's board lane as Enqueue does. The enqueue writes its row
-// with a statement of its own rather than through Enqueue (record.Postgres.EnqueueDesignGates),
-// so this is the one place that can tell the lane a gate change left a publication due.
-func (s projectRecords) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish record.DesignGatesPublish, nextAt time.Time) error {
-	if !s.ownsKey(record.OutboxKindDesignGatesPublish, publish.Issue) {
-		return nil
-	}
-	if err := s.Store.EnqueueDesignGates(ctx, tx, publish, nextAt); err != nil {
-		return err
-	}
-	s.wakeOnCommit(ctx, record.OutboxRow{Issue: publish.Issue, Kind: record.OutboxKindDesignGatesPublish})
-	return nil
-}
-
 // EnqueueGatedSteps's row is keyed by the bare project key, not by an issue
 // (record.Postgres.EnqueueGatedSteps), so that key is the one the rule reads.
 func (s projectRecords) EnqueueGatedSteps(ctx context.Context, tx pgx.Tx, publish record.GatedStepsPublish, nextAt time.Time) error {
@@ -5254,24 +5231,35 @@ func (s projectRecords) DropSetBacksOver(ctx context.Context, tx pgx.Tx, issue, 
 	return s.Store.DropSetBacksOver(ctx, tx, issue, status)
 }
 
-// ClearGeneration deletes the facts of the issue's generation and answers the issues whose gates
-// it emptied, whose publication its caller queues (record.Postgres.clearGates), so a clear of
-// another project's issue is refused whole, emptying nothing and answering no issue: the facts it
-// would delete are that project's daemon's.
-func (s projectRecords) ClearGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue, forget record.KeptForget) ([]string, error) {
-	if !s.ownsKey(record.OutboxKindDesignGatesPublish, issue.Key) {
-		return nil, nil
+// ownsClear is whether a clear of the generation of key's issue is the daemon's to make
+// (claim.KeyOfProject): the facts a clear deletes belong to the daemon of key's project. A refusal
+// clears nothing and returns no error, and is logged at Warn, as ownsKey logs one, since only a
+// defect of the caller makes it.
+func (s projectRecords) ownsClear(key string) bool {
+	if claim.KeyOfProject(s.project, key) {
+		return true
 	}
-	return s.Store.ClearGeneration(ctx, tx, issue, forget)
+	s.logger().Warn("record: refused a clear of another project's issue; only that project's daemon clears its facts",
+		"issue", key, "project", s.project)
+	return false
+}
+
+// ClearGeneration deletes the facts of the issue's generation, and a clear of another project's
+// issue is refused whole (ownsClear).
+func (s projectRecords) ClearGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	if !s.ownsClear(issue.Key) {
+		return nil
+	}
+	return s.Store.ClearGeneration(ctx, tx, issue)
 }
 
 // ClearTreeGeneration is ClearGeneration for every issue of tree, each of which is of tree's
 // project: a record takes its root's project when the workflow writes it.
-func (s projectRecords) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64, forget record.KeptForget) ([]string, error) {
-	if !s.ownsKey(record.OutboxKindDesignGatesPublish, tree) {
-		return nil, nil
+func (s projectRecords) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64) error {
+	if !s.ownsClear(tree) {
+		return nil
 	}
-	return s.Store.ClearTreeGeneration(ctx, tx, tree, generation, forget)
+	return s.Store.ClearTreeGeneration(ctx, tx, tree, generation)
 }
 
 // PutSlot grants the slot and then wakes the issue's lifecycle lane once the transaction
@@ -5377,7 +5365,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	if err != nil {
 		return api.State{}, nil, err
 	}
-	stranded, err := workflow.Stranded(ctx, tx, records, s.project, s.gatedSteps, claims, resumes, now)
+	stranded, err := workflow.Stranded(ctx, tx, records, s.project, claims, resumes, now)
 	if err != nil {
 		return api.State{}, nil, err
 	}
@@ -5551,7 +5539,7 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 	if err != nil {
 		return api.State{}, nil, err
 	}
-	stranded, err := workflow.Stranded(ctx, tx, records, s.project, s.gatedSteps, issueClaims, resumes, now)
+	stranded, err := workflow.Stranded(ctx, tx, records, s.project, issueClaims, resumes, now)
 	if err != nil {
 		return api.State{}, nil, err
 	}
@@ -5693,7 +5681,7 @@ func (s *source) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []sup
 	}
 	observed, err := projection.Observe(ctx, projection.ObservedInputs{
 		Tx: tx, Store: projectRecords{Store: s.records, project: s.project}, Project: s.project,
-		Cap: s.admissionCap, Steps: s.gatedSteps, Claims: claims, Now: now,
+		Cap: s.admissionCap, Claims: claims, Now: now,
 	})
 	if err != nil {
 		return api.State{}, nil, err

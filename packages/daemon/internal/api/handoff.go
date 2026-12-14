@@ -469,8 +469,8 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// run's completion carries the new issue generation and serving run, another key. The tree's
 	// generation is part of it for the same reason: re-admission starts a new generation of the tree
 	// by bumping only the root's, and restarts a child's worker in the phase it stood in, so a
-	// child's completion refused before (while the tree lingered, or while the old gate was closed)
-	// would otherwise take the new generation's key.
+	// child's completion refused before (while the tree lingered) would otherwise take the new
+	// generation's key.
 	//
 	// For an issue with plan rows the pass is the completing task's (completionPosition), and the
 	// task is in the key before it, so a new task at pass 0 takes no key an earlier task of the

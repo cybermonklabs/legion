@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Approval holds implementation alone. A root's first phase starts once its architect gives the root a plan with `register_plan`; for the project's default steps that plan has one task that names no steps.
+  Where `gates.design` names a document, each implementation step of the tree waits, its task showing `wait: "approval"`, until the daemon reads in Dispatch a person's approval of each document named; the planner, every other step and every merge wait for no approval.
+  Where no read shows the approval within 30 minutes, the root's architect gets an `approval-unread` notice and the step keeps waiting.
+  A version written after the approved one stops no task, holds no merger and takes nothing out of the merge queue.
+  When a person approves a changed version, the root's architect is told of the change, and a worker is told only when its task's `serves` cites a changed requirement or check; the news asks for no answer.
+time: 2026-12-14T07:44:34Z
+custom:
+  Issue: INFRA-3570

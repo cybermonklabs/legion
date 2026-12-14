@@ -164,10 +164,10 @@ func SilenceBound(issue record.Issue, configured time.Duration) time.Duration {
 //     (supervise.Claim.SuspensionHeld), and the outbox refuses the start while it holds.
 //   - a finished phase or an accepted completion is not a term: this reads no store, so its
 //     callers ask PhaseWorkerOwedTurn as well.
-func SilentPhaseWorker(issue, root record.Issue, gate record.TreeGate, role claim.Role, current phase.Phase, run record.RoleRun,
+func SilentPhaseWorker(issue, root record.Issue, designed bool, role claim.Role, current phase.Phase, run record.RoleRun,
 	bound time.Duration, now time.Time,
 ) bool {
-	if !unpromptedPhaseWorker(issue, root, gate, role, current, run) {
+	if !unpromptedPhaseWorker(issue, root, designed, role, current, run) {
 		return false
 	}
 	c := run.Claim
@@ -188,15 +188,17 @@ func SilentPhaseWorker(issue, root record.Issue, gate record.TreeGate, role clai
 // both then send that entry's work (repairSilence, SendOwedEntry); whichever writes first leaves a
 // queued start the other's rule reads and passes over. BackgroundStalledWorker stands on it too,
 // so the two rules agree on which claim they are about. current is the phase of the selected
-// task's step, not issue.Phase, which can describe another task's work.
-func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role claim.Role, current phase.Phase, run record.RoleRun) bool {
+// task's step, not issue.Phase, which can describe another task's work. designed says whether the
+// design of root's tree is complete (record.LineFacts.IsDesigned), which AtWork reads of a root at
+// admitted.
+func unpromptedPhaseWorker(issue, root record.Issue, designed bool, role claim.Role, current phase.Phase, run record.RoleRun) bool {
 	if run.Claim == nil {
 		return false
 	}
 	if _, ok := readyStep(issue, role); !ok {
 		return false
 	}
-	if !record.AtWork(issue, gate) || root.Lingers() {
+	if !record.AtWork(issue, designed) || root.Lingers() {
 		return false
 	}
 	c := run.Claim
@@ -653,19 +655,25 @@ func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.R
 	return e.startWith(ctx, tx, s, role, begun, startMarks{}, pull)
 }
 
-// startWaited sends a persisted start after its join or agent wait. An explicit first-start mark
-// keeps its text free of an own pull request and resolves it at the actual start (resolvedFirst),
-// neither from its origin phase nor from its text. Otherwise a known selection decides the new
-// run, while unknown legacy work keeps its old text and selection.
+// startWaited sends a persisted start after its join, agent or approval wait. An explicit
+// first-start mark keeps its text free of an own pull request and resolves it at the actual start
+// (resolvedFirst), neither from its origin phase nor from its text. Otherwise a known selection
+// decides the new run, while unknown legacy work keeps its old text and selection.
 func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart) error {
+	return e.startWaitedWith(ctx, tx, s, role, begun, startMarks{})
+}
+
+// startWaitedWith is startWaited with marks, which the start of a step whose approval the
+// approval seed's read showed sets (startApproved).
+func (e *Engine) startWaitedWith(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart, marks startMarks) error {
 	if begun.StartFirst {
-		return e.start(ctx, tx, s, role, begun, firstStartPull)
+		return e.startWith(ctx, tx, s, role, begun, marks, firstStartPull)
 	}
 	pull, err := e.savedPull(ctx, tx, s, begun.StartPull)
 	if err != nil {
 		return err
 	}
-	return e.start(ctx, tx, s, role, begun, pull)
+	return e.startWith(ctx, tx, s, role, begun, marks, pull)
 }
 
 // startWith starts what a move of issue into the phase it now stands in starts, from being the
@@ -721,6 +729,9 @@ func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role c
 // after the wait, which the settle makes once the agent is free (handOnAgents), raises the entry
 // and sends the work this start kept. A start waiting for its join queues that join first.
 // The merge never waits for an agent, so its sign-off mark is never lost in this queue.
+// Before the agent's wait, an implementation step of a project that requires approval waits for a
+// person's approval of the tree root's design in the same way (approvalHolds, waitForApproval),
+// unless the approval seed's read already showed it approved (startMarks.approved).
 //
 // The start names the person's re-admission that produced it (startMarks.readmission), which
 // resets each claim it reaches once: the one begun keeps
@@ -766,6 +777,9 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 			return err
 		}
 		return e.tellOwnersAcceptance(ctx, tx, s, pull, func(at Standing) string { return startTaskOf(begun, s.issue, at) })
+	}
+	if !marks.approved && e.approvalHolds(s.walk) {
+		return e.waitForApproval(ctx, tx, s, role, begun)
 	}
 	waits, err := e.waitForAgent(ctx, tx, &s, role)
 	if err != nil {
@@ -1379,6 +1393,10 @@ type startMarks struct {
 	reasserts bool
 	// afterSignOff belongs only to the first merge start caused by that sign-off.
 	afterSignOff bool
+	// approved says the approval seed's read showed the tree root's design approved, so an
+	// implementation step starts without waiting for approval again (startApproved). It rides on
+	// no request.
+	approved bool
 }
 
 // started enqueues the start each of its six callers makes, each of which has held role to one
@@ -2188,14 +2206,9 @@ const continueOpening = "Continue "
 
 // continueLine is the line of a phase worker's task that follows its working copy line
 // (taskOpening): the issue's Dispatch title, then its key and the phase the worker starts in, at
-// (continueEnding), and, for an issue whose spec is a view on an ancestor's requirements, the
-// sentence that says so (viewSentence).
+// (continueEnding).
 func continueLine(issue record.Issue, at phase.Phase) string {
-	text := continueOpening + issue.Title + continueEnding(issue.Key) + string(at) + "."
-	if view := viewSentence(issue); view != "" {
-		text += " " + view
-	}
-	return text
+	return continueOpening + issue.Title + continueEnding(issue.Key) + string(at) + "."
 }
 
 // continueEnding is what the continue line of the issue key holds between its title and its
@@ -2206,29 +2219,6 @@ func continueLine(issue record.Issue, at phase.Phase) string {
 // place (earlierWorkingCopy), and a title that holds them hides the line in such a task alone.
 func continueEnding(key string) string {
 	return ". Issue: " + key + ". " + phaseLabel + ": "
-}
-
-// viewSentence is the one sentence each task of a phase worker of issue carries when its spec is
-// a view on an ancestor's requirements (record.Issue.ViewOf, dispatch://INFRA-3320, R4), and ""
-// for any other issue: the issue's requirements are the parts of the ancestor's requirements that
-// the Delivers: line of the issue's spec names. It says what Dispatch's Coverage line for the issue
-// reads, and why that is no gap. A view holds no requirement block (api's viewOf refuses one,
-// VIEW_HOLDS_REQUIREMENT), and Dispatch's coverage of a spec that marks none is the single gap
-// line "the spec marks no requirements" (envoy's dispatch/api/coverage.go, noRequirementsGap).
-// Every check of a view serves a requirement block of the ancestor's primary document
-// (VIEW_SERVES_OUTSIDE_BASIS, VIEW_CHECK_SERVES_NOTHING), the ancestor stands on the issue's
-// child_of chain, and the ancestor's coverage counts the check blocks of every issue under it
-// that serve its requirements (coverage.go, refs.IssueDescendants and servingBlockCounts), so the
-// view's checks count there. The task is built from the record alone, inside the transition, so
-// the view fact the last registration of the spec step recorded is what it reads, whether a basis
-// or a person's approval opened that step, and no document is read.
-func viewSentence(issue record.Issue) string {
-	if issue.ViewOf == "" {
-		return ""
-	}
-	return fmt.Sprintf("%[1]s is a view on %[2]s: the requirements of %[1]s are the parts of the requirements of %[2]s that the Delivers: line in the spec of %[1]s names,"+
-		" so Dispatch's Coverage line for %[1]s reads \"the spec marks no requirements\", which is no gap in its work: %[1]s's checks count in %[2]s's Coverage.",
-		issue.Key, issue.ViewOf)
 }
 
 // handoffWord is the word of the Dispatch handoff record role writes (phase.Handoff's writer), ""

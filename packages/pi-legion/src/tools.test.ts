@@ -122,7 +122,6 @@ function recordingDaemon(options: {
 }) {
   const calls: Array<readonly [string, object | undefined]> = [];
   const routes = [
-    "gateRegister",
     "waveRelease",
     "phaseBackward",
     "phaseRetry",
@@ -275,7 +274,6 @@ const OMP_LEGION_TOOL_SCHEMA = {
     op: {
       type: "string",
       enum: [
-        "register_gate",
         "register_plan",
         "stop_task",
         "release_children",
@@ -315,9 +313,6 @@ const OMP_LEGION_TOOL_SCHEMA = {
     since: { type: "string" },
     artifactId: { type: "string" },
     version: { type: "number" },
-    step: { type: "string", enum: ["criteria", "spec"] },
-    basis: { type: "string" },
-    basisVersion: { type: "number" },
     issues: { type: "array", items: { type: "string" } },
     task: { type: "string" },
     to: {
@@ -374,10 +369,7 @@ const OMP_LEGION_TOOL_SCHEMA = {
 /** The properties whose description the tool states, in the order it declares them, each with the
  * operations, fields, flags and values that description names. */
 const DESCRIBED_PROPERTIES: Readonly<Record<string, readonly string[]>> = {
-  artifactId: ["register_gate", "register_plan", "--artifact"],
-  step: ["register_gate", "criteria", "spec"],
-  basis: ["register_gate", "basisVersion", "reason"],
-  basisVersion: ["register_gate"],
+  artifactId: ["register_plan", "--artifact"],
   task: ["stop_task", "plan_task", "default"],
   reason: [
     "close_root",
@@ -389,7 +381,6 @@ const DESCRIBED_PROPERTIES: Readonly<Record<string, readonly string[]>> = {
     "set_p0_bound",
     "clear_p0_bound",
     "confirm_pod_release",
-    "register_gate",
     "discard_give_up",
     "replay_give_up",
     "rerun_child",
@@ -545,30 +536,6 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
     dispatch: noDispatch,
     session: () => worker,
   });
-
-  await expect(
-    run(architect, {
-      op: "register_gate",
-      issue: "LEGION-208",
-      artifactId: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
-      version: 7,
-    })
-  ).resolves.toMatchObject({ details: {} });
-  expect(calls).toEqual([
-    [
-      "grant",
-      { sessionId: "ses_208", secret: CLAIM_SECRET, tree: "LEGION-208", issue: "LEGION-208" },
-    ],
-    [
-      "gateRegister",
-      {
-        grantId: "grant-208",
-        issue: "LEGION-208",
-        artifactId: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
-        version: 7,
-      },
-    ],
-  ]);
 
   expect(
     (phaseWorkerTool.parameters as z.ZodType).safeParse({
@@ -872,12 +839,8 @@ test("rerun_child refuses a reason before any grant, naming issue and the dispat
     ],
     // A field other than `reason` is refused naming what the operation takes, and nothing more.
     [
-      { op: "register_gate", issue: "LEGION-208", artifactId: "spec", version: 1, steps: "spec" },
-      'register_gate does not accept field "steps"; it takes issue, artifactId, version, step, basis, basisVersion, reason',
-    ],
-    [
-      { op: "register_plan", issue: "LEGION-209", artifactId: "plan", version: 1, step: "spec" },
-      'register_plan does not accept field "step"; it takes issue, artifactId, version',
+      { op: "register_plan", issue: "LEGION-209", artifactId: "plan", version: 1, task: "a" },
+      'register_plan does not accept field "task"; it takes issue, artifactId, version',
     ],
     [
       { op: "stop_task", issue: "LEGION-209", task: "a", reason: "the plan changed" },

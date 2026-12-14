@@ -60,7 +60,7 @@ func (e *Engine) workerSilent(ctx context.Context, tx pgx.Tx, fact intake.Worker
 	}
 	issue, now := read.scope.issue, e.now()
 	current := read.scope.workPhase()
-	if unpromptedPhaseWorker(issue, read.root, read.gate, fact.Role, current, read.run) {
+	if unpromptedPhaseWorker(issue, read.root, read.designed, fact.Role, current, read.run) {
 		if ReportExplainsQuiet(read.run.Claim.ActivityBackground, read.run.Claim.ActivityNextReminderAt, now) {
 			return intake.Result{Unspent: true}, nil
 		}
@@ -68,7 +68,7 @@ func (e *Engine) workerSilent(ctx context.Context, tx pgx.Tx, fact intake.Worker
 			return intake.Result{Unspent: true}, nil
 		}
 	}
-	if !SilentPhaseWorker(issue, read.root, read.gate, fact.Role, current, read.run, fact.Bound, now) {
+	if !SilentPhaseWorker(issue, read.root, read.designed, fact.Role, current, read.run, fact.Bound, now) {
 		return intake.Result{}, nil
 	}
 	// A step after the fact's is a turn taken since the sweep read; that silence is over, and a
@@ -198,7 +198,7 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 			return nil, err
 		}
 	}
-	gates, err := e.store.GatesOf(ctx, tx, issue.Tree)
+	designed, err := record.ReadDesigned(ctx, tx, e.store, []record.Issue{*root})
 	if err != nil {
 		return nil, err
 	}
@@ -206,20 +206,22 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 	if err != nil {
 		return nil, err
 	}
-	return &phaseWorkerReading{scope: scope, root: *root, gate: record.TreeGate{Steps: e.cfg.Steps, Rows: gates}, run: run, entry: entry}, nil
+	_, complete := designed[root.Key]
+	return &phaseWorkerReading{scope: scope, root: *root, designed: complete, run: run, entry: entry}, nil
 }
 
 // phaseWorkerReading is what phaseWorkerRecord answers: scope is the scope of the worker's step's
 // task, whose copy of the issue is the issue every reader of the worker reads, and entry the open
-// run of that step, whose entry the repair weighs the claim against. waits says the open run holds
-// a declared wait that still stands, and then nothing else is read.
+// run of that step, whose entry the repair weighs the claim against. designed says the design of
+// root's tree is complete (record.ReadDesigned). waits says the open run holds a declared wait that
+// still stands, and then nothing else is read.
 type phaseWorkerReading struct {
-	scope TaskScope
-	root  record.Issue
-	gate  record.TreeGate
-	run   record.RoleRun
-	entry record.Run
-	waits bool
+	scope    TaskScope
+	root     record.Issue
+	designed bool
+	run      record.RoleRun
+	entry    record.Run
+	waits    bool
 }
 
 // repairSilence writes the start row that sends the silent worker its work again and the
@@ -337,7 +339,7 @@ func (e *Engine) workerBackgroundStalled(ctx context.Context, tx pgx.Tx, fact in
 	}
 	issue, now := read.scope.issue, e.now()
 	current := read.scope.workPhase()
-	if !BackgroundStalledWorker(issue, read.root, read.gate, fact.Role, current, read.run, fact.Bound, now) {
+	if !BackgroundStalledWorker(issue, read.root, read.designed, fact.Role, current, read.run, fact.Bound, now) {
 		return intake.Result{}, nil
 	}
 	// A report of another moment than the fact's is another reading than the one the sweep
@@ -360,10 +362,10 @@ func (e *Engine) workerBackgroundStalled(ctx context.Context, tx pgx.Tx, fact in
 // session reports background work of its own running, with that report past bound. current is the
 // phase of the selected task's step. This is the claim SilentPhaseWorker refuses for that report.
 // The `worker-background-stalled` handler and admission's tick list (admit's silentWorkers) read it.
-func BackgroundStalledWorker(issue, root record.Issue, gate record.TreeGate, role claim.Role, current phase.Phase, run record.RoleRun,
+func BackgroundStalledWorker(issue, root record.Issue, designed bool, role claim.Role, current phase.Phase, run record.RoleRun,
 	bound time.Duration, now time.Time,
 ) bool {
-	if !unpromptedPhaseWorker(issue, root, gate, role, current, run) {
+	if !unpromptedPhaseWorker(issue, root, designed, role, current, run) {
 		return false
 	}
 	c := run.Claim

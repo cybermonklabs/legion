@@ -1,5 +1,4 @@
 import {
-  DESIGN_GATE_STEPS,
   isLegionRole,
   isStepRole,
   LEGION_ROLES,
@@ -10,22 +9,13 @@ import {
 } from "@legion/contracts";
 import {
   LEGION_PHASES,
-  LegionGateRegisterRequest,
   type LegionGrant,
   type LegionIssue,
   LegionP0BoundNumber,
   LegionPlanRegisterRequest,
   type LegionState,
 } from "@legion/contracts/legion-api";
-import {
-  OPEN_BLOCK_ASK_THE_HUMAN,
-  OPEN_BLOCK_SETTLES,
-  OPEN_BLOCK_WAIVED,
-  parseDispatchRef,
-  refuseOpenDecisionBlocks,
-  resolveIssueDocument,
-  resolveIssueDocumentId,
-} from "@legion/envoy-client/dispatch-execute";
+import { resolveIssueDocumentId } from "@legion/envoy-client/dispatch-execute";
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
@@ -106,7 +96,6 @@ const AGENT_FIELDS = ["issue", "role"] as const;
  * is a phase op, which the architect lists beside its `withdraw_defect`. */
 const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
   architect: [
-    "register_gate",
     "register_plan",
     "stop_task",
     "release_children",
@@ -156,7 +145,6 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
  * file's own branch rather than through `executePhaseOp`, so this is where its one check that
  * it takes no field stands. */
 const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
-  register_gate: ["issue", "artifactId", "version", "step", "basis", "basisVersion", "reason"],
   register_plan: ["issue", "artifactId", "version"],
   stop_task: ["issue", "task"],
   release_children: ["issues"],
@@ -389,12 +377,9 @@ const SUMMARY_LEGEND =
   "repository the live records name that GitHub's last read did not name or a role App is not " +
   "installed on; issues <count>; then " +
   "<KEY> <phase> <status> for every issue the daemon records, and under each issue Legion still " +
-  "runs its slot, hold, gate <current> <spec step status>, approved version <version|none> (the " +
-  "step's status word as the daemon last told it: approved with an approved version below the " +
-  "current one is an approval Dispatch reports current for the current version; " +
-  "gate <current> approved <version|none> where the state names no spec step; for a spec step on " +
-  "an ancestor's basis, gate <current> open_on_basis|pending_on_basis <ancestor> <version>: open on " +
-  "a person's approval of that ancestor version, or waiting on the request for one) and <role> " +
+  "runs its slot, hold, approval <step> approved <version|none> for each design document a root's " +
+  "project requires a person to approve before implementation (the daemon's record of Dispatch's " +
+  "approvals, which can be behind Dispatch) and <role> " +
   "<claim state> <last turn start> <last turn end> lines, - for a value the daemon has none for. " +
   "read_state with issue, issues, phase or settings returns the full records it names.";
 
@@ -403,7 +388,7 @@ const SUMMARY_LEGEND =
  * or its last pause, the admission lists, the wakes the pacing holds, each consumer's open
  * give-ups, each capability's status, each repository the live records name that GitHub's last
  * read did not name or a role App is not installed on, and why, one line per recorded issue, and
- * under each issue Legion still runs its slot, its hold, its gate and its claims.
+ * under each issue Legion still runs its slot, its hold, its approvals and its claims.
  *
  * Line-oriented, not JSON: the INFRA deployment's state is about 160 KB of JSON for the 92 issues
  * it records, and the tool's output reaches the controller cut at about 41 KB
@@ -501,28 +486,11 @@ function stateSummary(state: LegionState): string {
       lines.push(`  slot ${issue.slot.index} since ${issue.slot.admittedAt}`);
     }
     if (issue.holdReason !== undefined) lines.push(`  hold ${issue.holdReason}`);
-    if (issue.designGate !== undefined) {
-      const gate = issue.designGate;
-      // The spec step's line names its status word, its entry's in `gatedSteps`: with a Dispatch
-      // that sends a digest verdict, a gate stands open with `approvedVersion` below
-      // `currentVersion` (entry 20261128003114 (hash-gate-verdict)), so the two numbers alone would
-      // read an open gate as stale. A spec step open on an ancestor's approval holds in
-      // `approvedVersion` the version its root registered, which no person approved (entry
-      // 20261125161152 (gate-basis)), so a step on a basis names the ancestor and version it opened
-      // on or waits on instead. A state that names no spec step gives the two numbers alone.
-      // The loop binds each entry of `gatedSteps`, so the read census sees every field read off
-      // one, under the list's name (`LEGION_ANSWER_READS`).
-      const approved = gate.approvedVersion ?? "none";
-      let line = `  gate ${gate.currentVersion} approved ${approved}`;
-      for (const gatedStep of issue.gatedSteps ?? []) {
-        if (gatedStep.step !== "spec") continue;
-        line =
-          gatedStep.basis === undefined
-            ? `  gate ${gate.currentVersion} ${gatedStep.status}, approved version ${approved}`
-            : `  gate ${gate.currentVersion} ${gatedStep.status} ${gatedStep.basis.issue} ${gatedStep.basis.version}`;
-        break;
-      }
-      lines.push(line);
+    // A root's approvals are the daemon's record of Dispatch's, which can be behind it, so each
+    // line says what a person approved of a document and the controller decides nothing from it
+    // alone: an implementation step waits on Dispatch's own read.
+    for (const approval of issue.approvals ?? []) {
+      lines.push(`  approval ${approval.step ?? "-"} approved ${approval.approved ?? "none"}`);
     }
     const claims: Array<readonly [string, SummaryClaim]> = [];
     if (issue.architect !== undefined) claims.push(["architect", issue.architect]);
@@ -615,35 +583,10 @@ function toolSchema(pi: PiApi): unknown {
     artifactId: z
       .string()
       .describe(
-        "register_gate's document for the step it registers, and register_plan's plan: its artifact id, slug, or filename, as a dispatch command's --artifact takes it"
+        "register_plan's plan: its artifact id, slug, or filename, as a dispatch command's --artifact takes it"
       )
       .optional(),
     version: z.number().optional(),
-    // The steps are `DESIGN_GATE_STEPS`, the one tuple the contracts package holds them in, so
-    // this schema and the daemon's own (`LegionGateRegisterRequest.shape.step`) admit the same
-    // words and a step added to the contract reaches both. The tuple is what crosses, not a zod
-    // schema: this schema is built with the host's own zod instance (`pi.zod`).
-    step: z
-      .enum(DESIGN_GATE_STEPS)
-      .describe(
-        "register_gate's design-gate step: criteria for the issue's Verification document, spec for its primary document. A deployment that gates one step takes a registration of that step's document without it"
-      )
-      .optional(),
-    // A basis (dispatch://INFRA-3320, R1): the ancestor's document for the same step, which the
-    // tool resolves to the id the daemon takes (`basisArtifactId`), with its version and the
-    // architect's reason.
-    basis: z
-      .string()
-      .describe(
-        "register_gate's basis: the ancestor's document for the same step, as dispatch://<KEY>/spec, dispatch://<KEY>/artifact/<slug> or its artifact id. basis, basisVersion and reason come together or not at all"
-      )
-      .optional(),
-    basisVersion: z
-      .number()
-      .describe(
-        "register_gate's basis version: the version of the basis document a person approved, or the version its open approval request asks a person to approve"
-      )
-      .optional(),
     issues: z.array(z.string()).optional(),
     task: z
       .string()
@@ -652,13 +595,13 @@ function toolSchema(pi: PiApi): unknown {
       )
       .optional(),
     to: phaseOp.to,
-    // The why of the operations that take one, a string as the phase op's own `reason` is, and
-    // register_gate's reason for its basis. Agents sent it to rerun_child too, whose daemon route
-    // keeps no why, so the field says where that why goes.
+    // The why of the operations that take one, a string as the phase op's own `reason` is. Agents
+    // sent it to rerun_child too, whose daemon route keeps no why, so the field says where that
+    // why goes.
     reason: z
       .string()
       .describe(
-        "close_root's and request_backward_move's why, retry_or_escalate's optional why, escalate's evidence, withdraw_defect's why, the controller's pause's why, set_p0_bound's and clear_p0_bound's why, confirm_pod_release's why, register_gate's reason for its basis, and discard_give_up's why, which it requires. No other operation takes it, replay_give_up included. rerun_child takes only issue: say why in a dispatch comment on the child"
+        "close_root's and request_backward_move's why, retry_or_escalate's optional why, escalate's evidence, withdraw_defect's why, the controller's pause's why, set_p0_bound's and clear_p0_bound's why, confirm_pod_release's why, and discard_give_up's why, which it requires. No other operation takes it, replay_give_up included. rerun_child takes only issue: say why in a dispatch comment on the child"
       )
       .optional(),
     decision: z.enum(["retry", "escalate"]).optional(),
@@ -819,68 +762,9 @@ function assertOperationInput(parameters: Record<string, unknown>, operation: st
   );
 }
 
-/** The ancestor's document a register_gate basis names: its artifact id, which the daemon takes as
- * it is, or the issue and the document a dispatch:// reference names. */
-type BasisDocument =
-  | { readonly id: string }
-  | { readonly issue: string; readonly document: string };
-
-/** The ancestor's document `basis` names: an artifact id, or a dispatch:// reference to an issue's
- * document, which names its issue (`dispatch://<KEY>/spec` for its primary document,
- * `dispatch://<KEY>/artifact/<slug>` for another). A reference pinned to a version names
- * basisVersion's, else the call contradicts itself. */
-function basisDocument(basis: string, version: number): BasisDocument {
-  if (LegionGateRegisterRequest.shape.basisArtifactId.safeParse(basis).success)
-    return { id: basis };
-  const ref = parseDispatchRef(basis);
-  const owner = ref?.owner;
-  if (ref === null || owner?.kind !== "issue" || (ref.kind !== "spec" && ref.kind !== "artifact")) {
-    throw new Error(
-      `register_gate's basis is the ancestor's document as dispatch://<KEY>/spec, dispatch://<KEY>/artifact/<slug> or its artifact id, not "${basis}"`
-    );
-  }
-  if (ref.version !== undefined && ref.version !== version) {
-    throw new Error(
-      `register_gate's basis ${basis} names version ${ref.version}, not basisVersion ${version}`
-    );
-  }
-  // The id of a `/spec` reference is `spec`, which names the issue's primary document.
-  return { issue: owner.issue, document: ref.id };
-}
-
-/** register_gate's basis as the call names it: the ancestor's document, its version and the
- * architect's reason, which come together or not at all (the daemon's BASIS_INCOMPLETE), so a
- * call that names some is refused before anything is read; undefined for a call that names none. */
-function registrationBasis(
-  parameters: Record<string, unknown>
-):
-  | { readonly document: BasisDocument; readonly version: number; readonly reason: string }
-  | undefined {
-  const fields = ["basis", "basisVersion", "reason"] as const;
-  const given = fields.filter((name) => parameters[name] !== undefined);
-  if (given.length === 0) return undefined;
-  if (given.length < fields.length) {
-    const missing = fields.filter((name) => !given.includes(name));
-    throw new Error(
-      `register_gate takes basis, basisVersion and reason together or not at all; this call names ${given.join(" and ")} without ${missing.join(" and ")}`
-    );
-  }
-  const version = LegionGateRegisterRequest.shape.basisVersion
-    .unwrap()
-    .safeParse(parameters.basisVersion);
-  if (!version.success) {
-    throw new Error("register_gate's basisVersion is a positive integer");
-  }
-  return {
-    document: basisDocument(requiredString(parameters, "register_gate", "basis"), version.data),
-    version: version.data,
-    reason: requiredString(parameters, "register_gate", "reason"),
-  };
-}
-
 /** `read`'s answer, a failure named as `operation`'s lookup of `reference` on `issue`. */
 async function lookUpDocument<T>(
-  operation: "register_gate" | "register_plan",
+  operation: keyof typeof DOCUMENT_ID,
   issue: string,
   reference: string,
   read: () => Promise<T>
@@ -896,7 +780,6 @@ async function lookUpDocument<T>(
 
 /** Each operation's document id, as its request to the daemon takes it. */
 const DOCUMENT_ID = {
-  register_gate: LegionGateRegisterRequest.shape.artifactId,
   register_plan: LegionPlanRegisterRequest.shape.artifactId,
 } as const;
 
@@ -922,25 +805,6 @@ async function documentIdOf(
     resolveIssueDocumentId(board, issue, reference)
   );
 }
-
-/** register_gate's words around the open ask blocks of the root's own document, which it refuses
- * a basis over as `dispatch request-approval` refuses an approval request
- * (`refuseOpenDecisionBlocks`). */
-const OPEN_BLOCKS_UNDER_A_BASIS = {
-  call: "legion register_gate",
-  // kept for one release: stored-ask-state
-  decidedBy: "version",
-  effect:
-    "A basis opens the step with no person's review of this document, so its open question would go unanswered, and answering one writes a new version, which this registration does not name.",
-  remedy:
-    "Do not register on a basis over an open block. " +
-    OPEN_BLOCK_ASK_THE_HUMAN +
-    " " +
-    OPEN_BLOCK_SETTLES +
-    " " +
-    OPEN_BLOCK_WAIVED +
-    " and write their decision into the text with dispatch doc-edit. Then register the new version.",
-} as const;
 
 /** The daemon's role-local workflow surface: no operation can schedule a worker. Every operation
  * that writes mints its own grant in-process and posts it with the request; nothing is written
@@ -969,10 +833,8 @@ export function createLegionTool(deps: {
   readonly handoffReport: PhaseOpRuntime["handoffReport"];
   readonly branchHead: PhaseOpRuntime["branchHead"];
   /** Resolves to the pane's Dispatch, the one its `dispatch` commands reach, or to undefined where
-   * the pane has none configured. register_gate looks a document reference up there
-   * (`resolveIssueDocumentId`, as a `dispatch` command's `--artifact` is) and, for a registration
-   * on a basis, reads the root's own document for an open ask block
-   * (`refuseOpenDecisionBlocks`). */
+   * the pane has none configured. register_plan looks a document reference up there
+   * (`resolveIssueDocumentId`, as a `dispatch` command's `--artifact` is). */
   readonly dispatch: () => Promise<DispatchClient | undefined>;
   /** The clock `handoff_complete` and `sign_off` wait out a daemon restart on; a test's own. */
   readonly restartClock?: Pick<DaemonRestartRetry, "now" | "sleep">;
@@ -996,8 +858,8 @@ export function createLegionTool(deps: {
     // handoff_complete's contract, since the records it answers are not read from its name;
     // after that contract the shared sentences on request_backward_move (an architect's names
     // the issue it returns from accepting) and report_defect, the architect's withdraw_defect, the
-    // shared sentence on read_build, then the architect's register_gate
-    // basis, its retry_or_escalate, its register_plan and stop_task, its sign_off and the
+    // shared sentence on read_build, then the architect's retry_or_escalate, its register_plan and
+    // stop_task, its sign_off and the
     // controller's operations. tools.test.ts holds two things of this text and no other word of
     // it: every phase worker is given this one description, which names the `verdict` field and
     // pass|fail, and the description carries the rules for ending a child and the sentence after
@@ -1020,13 +882,6 @@ export function createLegionTool(deps: {
         "long (DEFECT_REASON_TOO_LONG) or one that holds a decision block (DEFECT_REASON_DECISION_BLOCK); it refuses both calls for a key " +
         "that is no issue key (INVALID_ISSUE) and for an issue it has not recorded (ISSUE_NOT_FOUND). " +
         PHASE_OP_SENTENCES.readBuild +
-        "register_gate (issue, artifactId, version, step) may also name a basis, the ancestor's document for the same step, " +
-        "with basisVersion and your reason, all three or none: the step then opens on the ancestor's approval, or waits on " +
-        "the ancestor's open approval request, and no person is asked to approve your own document. " +
-        "The daemon takes a basis only where your root's spec is a view on the nearest reviewed ancestor, which carries the " +
-        "legion label and is not accepted, and the version is that document's latest, approved by a person or asked of one in an " +
-        "open request, and refuses any other with a code that names what Dispatch shows; the tool refuses one while your " +
-        "document holds an open ask block, as dispatch request-approval does. " +
         "retry_or_escalate decides a task the daemon holds after its worker failed (issue, decision, and task where two or more " +
         "tasks of the issue are held, TASK_REQUIRED where it names none): retry puts the task back in the phase it was held from " +
         "and starts that phase's worker again, escalate leaves it held for the controller, and an optional reason says why you " +
@@ -1060,7 +915,9 @@ export function createLegionTool(deps: {
         "run at one time. Exactly one task is needed by no other task. Only that task merges the issue's work and runs its " +
         "retro. If it has no implementation step, its owner performs the retro with handoff_complete, plan_rating and " +
         "plan_reason. A task with no explicit steps runs the project's default steps. Give the plan before the issue's " +
-        "work starts: a root's before its design gate opens, a child's before release_children releases it. A later version that changes only " +
+        "work starts: a child's before release_children releases it, and a root's first plan completes its design. Where the project " +
+        "requires approval, each implementation step of the tree waits until a person approves the root's design documents in " +
+        "Dispatch (its task's wait reads approval), and every other step runs before that. A later version that changes only " +
         "the text of a running task is taken: the task goes on at its step, and every later start of it reads the new text. The answer is the " +
         "plan Legion took, each task with its steps and its needs, and the tasks the version added. A task that runs carries `running`, a list of one entry: the act it stands at " +
         "now, with its place and the role whose agent works it. That agent reads no new start, so send it a message for a decision " +
@@ -1079,13 +936,14 @@ export function createLegionTool(deps: {
         "(ISSUE_ALREADY_RELEASED), a version that changes a task that is done (TASK_DONE), a plan given for a run of the issue " +
         "that ended before Legion applied it: give it again (PLAN_STALE_GENERATION), and every plan of a recorded issue whose tree " +
         "lingers after it left the workflow, the plan in force among them (TREE_LINGERING). " +
-        "An issue whose experiment's group runs the project's default steps takes only a version that changes just the text of its " +
-        "running task default. Legion refuses every other plan of it (PLAN_NOT_TAKEN, naming the group): it records nothing, and " +
-        "the same plan given again gets the same answer. " +
+        "A root whose experiment's group runs the project's default steps has its first plan, given before its first step, taken as " +
+        "those steps: the answer is the plan Legion stored, one task default, and that give completes the root's design. After that, " +
+        "an issue of that group takes only a version that changes just the text of its running task default. Legion refuses every " +
+        "other plan of it (PLAN_NOT_TAKEN, naming the group): it records nothing, and the same plan given again gets the same answer. " +
         "stop_task (issue, task) stops one task of the plan Legion runs for a recorded issue: its running step stops, and the task is " +
         "held until a later version of the plan, given with register_plan, changes or replaces it, " +
         "or, on a root held for the stop, a person sets the root todo; the task then starts at its first step (a task that never started waits for its " +
-        "gate and its line, as any task does before its first step), unless a step of it names a role the deployment no longer " +
+        "line, as any task does before its first step), unless a step of it names a role the deployment no longer " +
         "defines, whose stop stands; retry_or_escalate does not start it again (TASK_STOPPED). The tasks " +
         "that need it wait for it, and each other task goes on: the issue is held, `holdReason` task-stopped, only where no other task " +
         "of it runs. On an " +
@@ -1145,16 +1003,13 @@ export function createLegionTool(deps: {
         "When the daemon set the move back, write it again. " +
         "A status that you wrote and that the daemon has not taken yet does not count until read_record shows it. " +
         "When a child can neither finish nor take one of these moves, ask the person. Hold the acceptance until they answer. " +
-        "Past that refusal the daemon refuses it while a root whose design-gate step rests on the issue's approval is still " +
-        "in the workflow (SIGNOFF_RESTING_ROOT_IN_WORKFLOW, naming each one): that root's own architect, or a person, " +
-        "moves it, and you sign off again once each one is done or out of the workflow. " +
-        "Last, it refuses it while a Dispatch child of the issue is open, one that runs as a tree of its own included " +
+        "Past that refusal, it refuses it while a Dispatch child of the issue is open, one that runs as a tree of its own included " +
         "(SIGNOFF_CHILD_OPEN, naming each one with its Dispatch status): run each one to done, or end one by the same rules, " +
         "and the parent waits for them as it waits for an issue beneath it. " +
         "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own " +
         "project, once it has the legion label, and its own architect or a person moves it. " +
-        "close_root is refused the same way, with the same three codes in the same order, while an issue beneath the root " +
-        "is still in the workflow, a root rests on its approval or a Dispatch child of it is open, since closing it would " +
+        "close_root is refused the same way, with the same codes in the same order, while an issue beneath the root " +
+        "is still in the workflow or a Dispatch child of it is open, since closing it would " +
         "stop that work mid-turn or leave it undone. Answer that refusal the same way. " +
         "A sign_off that accepts the issue, and every close_root, writes retro or done in Dispatch before the daemon records it, " +
         "and records nothing where that write is refused or not made: 409 SIGNOFF_CHILD_OPEN, 409 ISSUE_CHANGED, " +
@@ -1180,7 +1035,7 @@ export function createLegionTool(deps: {
         "many give-ups each intake consumer has open and the newest stream sequence among them, each " +
         "capability, each repository whose last GitHub read failed or that a role App is not installed on, with why " +
         "(none for one GitHub has not answered yet), one line per recorded issue, and under each issue " +
-        "Legion still runs its slot, hold, gate and each claim's state with its last turn times — and with issue, issues, " +
+        "Legion still runs its slot, hold, approvals and each claim's state with its last turn times — and with issue, issues, " +
         "phase or settings returns the full records it names; " +
         "set_status (issue, status, sequence) moves an issue to todo, backlog or icebox. " +
         "sequence is the last_seq of your newest reading of the issue: .last_seq of dispatch api --path /api/v1/issues/<KEY>, read " +
@@ -1390,7 +1245,7 @@ export function createLegionTool(deps: {
     parameters: toolSchema(pi),
     execute: async (_id, parameters, signal, onUpdate, context) => {
       // The writes the daemon applies at most once however often they arrive (handoff_complete,
-      // sign_off, register_gate, register_plan, stop_task, escalate) wait out its restart until
+      // sign_off, register_plan, stop_task, escalate) wait out its restart until
       // the agent's abort.
       // The retry notice goes out once as a partial result, which Oh My Pi shows in its TUI and
       // RPC event stream; the model sees only the final result.
@@ -1565,88 +1420,6 @@ export function createLegionTool(deps: {
           return jsonSuccess({});
         }
         switch (operation) {
-          case "register_gate": {
-            const parsedVersion = LegionGateRegisterRequest.shape.version.safeParse(
-              parameters.version
-            );
-            if (!parsedVersion.success) {
-              throw new Error("register_gate requires a positive integer version");
-            }
-            const version = parsedVersion.data;
-            // The gate is the tree root's, registered by the root's own architect, as the daemon
-            // requires: anyone else is refused before a lookup could answer for the wrong issue.
-            const issue = requiredString(parameters, operation, "issue");
-            if (active.issue !== active.tree) {
-              throw new Error(
-                `the design gate belongs to the tree root ${active.tree}; its root architect registers it`
-              );
-            }
-            if (issue !== active.issue) {
-              throw new Error(
-                `the design gate belongs to the tree root ${active.tree}; register it there`
-              );
-            }
-            const reference = requiredString(parameters, operation, "artifactId");
-            // The step the document is for; a deployment that gates one step takes the
-            // registration without it, and one that gates several refuses it.
-            const named = LegionGateRegisterRequest.shape.step.safeParse(parameters.step);
-            if (!named.success) {
-              throw new Error(`register_gate's step is one of ${DESIGN_GATE_STEPS.join(", ")}`);
-            }
-            const step = named.data;
-            // A basis is checked whole before anything is read, Dispatch or the daemon.
-            const basis = registrationBasis(parameters);
-            let artifactId: string;
-            let basisFields: { basisArtifactId?: string; basisVersion?: number; reason?: string } =
-              {};
-            if (basis === undefined) {
-              artifactId = await documentIdOf("register_gate", dispatch, issue, reference);
-            } else {
-              const board = await dispatch();
-              if (board === undefined) {
-                throw new Error(
-                  `register_gate cannot register ${issue} on a basis: this pane has no Dispatch configured, where the tool reads the root's document for an open ask block`
-                );
-              }
-              // A basis opens the step with no person's review of the root's own document, so a
-              // question that document still puts to a person refuses the call here, with the
-              // test `dispatch request-approval` makes, and the daemon is asked nothing.
-              const own = await lookUpDocument("register_gate", issue, reference, () =>
-                resolveIssueDocument(board, issue, reference)
-              );
-              await refuseOpenDecisionBlocks(board, own, OPEN_BLOCKS_UNDER_A_BASIS);
-              artifactId = own.artifact.id;
-              // A reference names its own issue, the ancestor's, which is where it is looked up, an
-              // artifact id it carries as well as a slug: a document of another issue is refused,
-              // naming the reference and the issue. A bare artifact id names no issue, and goes to
-              // the daemon as it is.
-              const ancestor = basis.document;
-              const basisArtifactId =
-                "id" in ancestor
-                  ? ancestor.id
-                  : await lookUpDocument("register_gate", ancestor.issue, ancestor.document, () =>
-                      resolveIssueDocumentId(board, ancestor.issue, ancestor.document)
-                    );
-              basisFields = { basisArtifactId, basisVersion: basis.version, reason: basis.reason };
-            }
-            // The fact is keyed by the gate's issue, generation, step, document, version and
-            // Dispatch sequence, and by its basis document, version and pending state; a repeat
-            // after the sequence moved is a re-registration the gate absorbs.
-            await retryWhileDaemonRestarts(
-              "register_gate",
-              async () =>
-                client.gateRegister({
-                  grantId: await mintClaimGrant(client, active),
-                  issue,
-                  artifactId,
-                  version,
-                  ...(step === undefined ? {} : { step }),
-                  ...basisFields,
-                }),
-              restart
-            );
-            return jsonSuccess({});
-          }
           case "register_plan": {
             // The owner gives the plan of any issue of its tree, a child the daemon has not
             // recorded yet included; which issues those are is the daemon's to hold

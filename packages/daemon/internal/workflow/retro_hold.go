@@ -40,18 +40,16 @@ func (e *Engine) retroHeld(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 }
 
 // retroHeldNotice tells the owner of parent that Legion holds it before its retro while held, the
-// first of the three holds on its acceptance, holds it: the move that entered the hold, the pass of
+// first of the two holds on its acceptance, holds it: the move that entered the hold, the pass of
 // its task's last step or, where movedBack, a move back out of merging; what the hold holds the
 // parent before, by from, the phase it is from (intake.HeldParentWaitsBefore: on the line of the
 // retro beside the merge, from merging, its merge and its retro, which start together); each issue
 // of that hold, in the words of the sign-off's refusal of it (acceptanceHold.holding); what that
 // refusal tells the owner to do about them (holdTexts.retro); and what starts the retro
-// (intake.HeldParentRetroStarts). A notice of the issues beneath it or of its open Dispatch
-// children ends with the sentence on a write the daemon has not taken yet and that write's rules
-// word for word (endChildWords), as the sign-off's refusal does (endChildrenFirst); a resting root
-// is a tree of its own, which no status write of this architect ends. It names the retro and the
-// implementer whose work the hold keeps, as the held notice of any hold names the phase it is from
-// (HeldNotice).
+// (intake.HeldParentRetroStarts). The notice ends with the sentence on a write the daemon has not
+// taken yet and that write's rules word for word (endChildWords), as the sign-off's refusal does
+// (endChildrenFirst). It names the retro and the implementer whose work the hold keeps, as the
+// held notice of any hold names the phase it is from (HeldNotice).
 func retroHeldNotice(parent string, held acceptanceHold, movedBack bool, from phase.Phase) record.Notice {
 	texts := acceptanceHolds[held.code]
 	entered := "%[1]s passed its last step"
@@ -177,23 +175,20 @@ func (w heldParentWait) reason() string {
 // releaseHeldParents is where a parent held before its retro (record.HoldForChildren) is released
 // at the settle of every fact and of every other transaction the daemon settles (SettleFact,
 // intake.OpenSettlers): each such parent of each tree in which the fact wrote an issue
-// (record.IssuesWritten), or which holds an ancestor a root stopped resting on in the fact
-// (restEnded), has its retro started where none of the three holds on its acceptance holds it and
+// (record.IssuesWritten) has its retro started where neither hold on its acceptance holds it and
 // its tree runs, and is told a hold no notice of its run has named where one does
 // (StartHeldRetro). Every change of what stands beneath a parent is the write of an issue of the
 // parent's tree: an issue beneath it that leaves the workflow (leave), a re-parent in Dispatch
 // that moves one out from under it (admit's recordObservation), the parent itself handed over as a
 // root of its own with its hold and its plan once its old root's linger closes (admit's readmit),
-// and the promotion or the reopen of a root, which makes a tree that ran nothing run again. A root
-// that rests on the parent's approval stops resting on it when it leaves the workflow or when its
-// step's wait on the parent's approval request ends, each of which names the parent (restEnded).
-// The end of a hold over a Dispatch child, a child never released among them, changes the daemon's
+// and the promotion or the reopen of a root, which makes a tree that ran nothing run again. The
+// end of a hold over a Dispatch child, a child never released among them, changes the daemon's
 // mirror of Dispatch alone, which the admission pass reads for every held parent of its project
 // (admit's childrenWaits, StartHeldRetro). So nothing leaves a parent held with nothing holding it
 // in a tree that runs past the next settle or pass: such a parent stands in a tree that runs
 // nothing, whose root lingers or waits in the line, and the hold's refusal of a retry names that
 // wait (planHoldRefusal) where it names no issue that holds it. Each tree is read once, and a fact
-// that wrote no issue and ended no rest reads nothing.
+// that wrote no issue reads nothing.
 func (e *Engine) releaseHeldParents(ctx context.Context, tx pgx.Tx, written []string) error {
 	var trees []string
 	for _, key := range written {
@@ -251,7 +246,7 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	if err != nil || root == nil {
 		return false, err
 	}
-	if running, err := record.TreeRunning(ctx, e.store, tx, *root, e.cfg.Steps); err != nil || !running {
+	if running, err := record.TreeRunning(ctx, e.store, tx, *root); err != nil || !running {
 		return false, err
 	}
 	// The task held for the issues beneath the parent is the one that stands held for them

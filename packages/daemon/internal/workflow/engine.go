@@ -379,20 +379,12 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	switch fact := fact.(type) {
 	case intake.DispatchIssue:
 		return e.dispatchIssue(ctx, tx, fact)
-	case intake.GateRegistered:
-		return e.gateRegistered(ctx, tx, fact)
 	case intake.DispatchArtifact:
 		return e.dispatchArtifact(ctx, tx, fact)
-	case intake.GateAboveDispatch:
-		return e.gateAboveDispatch(ctx, tx, fact)
-	case intake.PendingBasisRead:
-		return e.pendingBasisRead(ctx, tx, fact)
-	case intake.BasisChangesRead:
-		return e.basisChangesRead(ctx, tx, fact)
-	case intake.ReparentRead:
-		return e.reparentRead(ctx, tx, fact)
-	case intake.GateRequestFound:
-		return e.gateRequestFound(ctx, tx, fact)
+	case intake.ApprovalRead:
+		return e.approvalRead(ctx, tx, fact)
+	case intake.ApprovalUnread:
+		return e.approvalUnread(ctx, tx, fact)
 	case intake.CatchUpApplied:
 		return e.catchUpApplied(ctx, tx, fact)
 	case intake.DispatchAskOpened:
@@ -571,22 +563,10 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		return intake.Result{}, err
 	}
 	// A status change anyone but the daemon made retires each set-back of the issue it supersedes
-	// (retireSupersededSetBacks) before anything below reads them: the pending-basis cue, which
-	// takes no status the daemon sets back as acceptance, and the record's fences, at which an event
-	// a listing has already recorded stops.
+	// (retireSupersededSetBacks) before anything below reads them: the record's fences, at which an
+	// event a listing has already recorded stops.
 	if err := e.retireSupersededSetBacks(ctx, tx, fact); err != nil {
 		return intake.Result{}, err
-	}
-	// The issue may be an ancestor that steps of other roots wait on, closed, whatever tree it is
-	// in or none, so this, which ends the wait of each step its event is a cue for where the event
-	// is a person's and the copy of Dispatch shows the ancestor in retro, and queues the
-	// pending-basis seed of each other one (endPendingOnLeave, readBasisLater), runs before the
-	// record's own fences and before an unrecorded issue's return. The event of a sign_off's own
-	// retro write is no cue (signOffWriteAhead).
-	if !signOffWriteAhead(issue, fact) {
-		if err := e.readBasisOnCue(ctx, tx, fact); err != nil {
-			return intake.Result{}, err
-		}
 	}
 	if fact, err = SettleRetainedRepository(fact, issue); err != nil {
 		return intake.Result{}, err
@@ -594,8 +574,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if issue == nil {
 		// An unrecorded issue's event at or below the newest issue fact of it the daemon applied
 		// records no child (intake.DispatchIssue.OutdatedBy): it would record the issue as that older
-		// event showed it. Its cue above ran, as a recorded issue's older event's does before the
-		// record's own fence below.
+		// event showed it.
 		if fact.OutdatedBy != 0 {
 			return intake.Result{}, nil
 		}
@@ -1072,7 +1051,7 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 		// lifecycle still stands open: where no tree runs, an outside session's write is a person's
 		// move, which is the whole of the question.
 		waiting := claim.IsTreeRoot(issue.Key, issue.Tree) && issue.AwaitingPerson() && !issue.Lingers()
-		if admitted, err := record.TreeRunning(ctx, e.store, tx, issue, e.cfg.Steps); err != nil || !admitted && !waiting {
+		if admitted, err := record.TreeRunning(ctx, e.store, tx, issue); err != nil || !admitted && !waiting {
 			return false, err
 		}
 	}
@@ -1288,7 +1267,7 @@ func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact i
 	if err != nil || root == nil {
 		return intake.Result{}, err
 	}
-	live, err := record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
+	live, err := record.TreeLive(ctx, e.store, tx, *root)
 	if err != nil || !live {
 		return intake.Result{}, err
 	}
@@ -1387,7 +1366,7 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	if err != nil || root == nil {
 		return err
 	}
-	live, err := record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
+	live, err := record.TreeLive(ctx, e.store, tx, *root)
 	if err != nil || !live {
 		return err
 	}
@@ -1406,7 +1385,7 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	if err := e.EndOpenRetro(ctx, tx, child, record.RetroEndTodo); err != nil {
 		return err
 	}
-	if err := e.ClearGeneration(ctx, tx, child, e.now()); err != nil {
+	if err := e.ClearGeneration(ctx, tx, child); err != nil {
 		return err
 	}
 	// The new run is the child's re-admission where a person or the controller moved it back to
@@ -3836,16 +3815,15 @@ const childrenLeave = otherProjectChild + " A child you released and a child you
 const otherProjectChild = "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
 	"once it has the legion label, and its own architect or a person moves it."
 
-// The three holds on an issue's acceptance (signOff) and on a root's close (closeRoot) after the
-// work under it, by their refusal codes, in the order the daemon answers them when more than one
-// holds (dispatch://INFRA-3320, R8).
+// The two holds on an issue's acceptance (signOff) and on a root's close (closeRoot) after the
+// work under it, by their refusal codes, in the order the daemon answers them when both hold
+// (dispatch://INFRA-3320, R8).
 const (
 	signOffChildInWorkflow = "SIGNOFF_CHILD_IN_WORKFLOW"
-	signOffRestingRoot     = "SIGNOFF_RESTING_ROOT_IN_WORKFLOW"
 	signOffChildOpen       = "SIGNOFF_CHILD_OPEN"
 )
 
-// acceptanceHold is the first of the three holds that holds an issue's acceptance or its close
+// acceptanceHold is the first of the two holds that holds an issue's acceptance or its close
 // (acceptanceHeld): its refusal code, "" for none, and the issues it names, each as the refusal
 // names it.
 type acceptanceHold struct {
@@ -3857,7 +3835,6 @@ type acceptanceHold struct {
 // names the issues of a hold reads before them (holdTexts.holding, and its refusals).
 const (
 	beneathHolding   = "these issues beneath it are still in the workflow"
-	restingHolding   = "these roots that rest on its approval are still in the workflow"
 	openChildHolding = "these Dispatch children of it are open"
 )
 
@@ -3870,17 +3847,11 @@ func (h acceptanceHold) holding() string {
 }
 
 // The sentences that more than one text of the holds acceptanceHeld answers says
-// (acceptanceHolds): beneathAccepted, what a parent with issues beneath it is accepted after;
-// restingAfter, a format of the issue's key, the start of why a resting root holds the issue,
-// which restingAcceptedAfter (the sign-off's refusal and the retro-held notice) and the close's
-// refusal end each in its own words; restingTreeMover, who moves a resting root; and
+// (acceptanceHolds): beneathAccepted, what a parent with issues beneath it is accepted after; and
 // childrenAcceptedAfter and ownTreeChildMover, what the sign-off's refusal over an open Dispatch
 // child and the retro-held notice of a parent such a child holds tell the owner.
 const (
 	beneathAccepted       = "A parent is accepted only once no issue beneath it is still in the workflow and not in verifying"
-	restingAfter          = "The design-gate step of each rests on an approval of %[1]s, so %[1]s"
-	restingTreeMover      = "Each is a tree of its own: its own architect, or a person, moves it."
-	restingAcceptedAfter  = restingAfter + " is accepted after them. " + restingTreeMover
 	childrenAcceptedAfter = "A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. " + otherProjectChild
 	ownTreeChildMover     = "A child that runs as a tree of its own is moved by its own architect or a person."
 )
@@ -3931,14 +3902,6 @@ var acceptanceHolds = map[string]holdTexts{
 		retro:      beneathAccepted + ". Run each one to done, or end it.",
 		childRules: true,
 	},
-	signOffRestingRoot: {
-		holding: restingHolding,
-		refusals: map[architectAct]string{
-			actSignOff:   "%[1]s is not accepted while " + restingHolding + ": %[2]s. " + restingAcceptedAfter + " Sign off again once each one is done or out of the workflow",
-			actCloseRoot: "%[1]s is not closed while " + restingHolding + ": %[2]s. " + restingAfter + " closes after them. " + restingTreeMover + " Close the tree again once each one is done or out of the workflow",
-		},
-		retro: restingAcceptedAfter,
-	},
 	signOffChildOpen: {
 		holding: openChildHolding,
 		refusals: map[architectAct]string{
@@ -3978,19 +3941,15 @@ func heldAcceptanceBack(w Walk) string {
 	return ""
 }
 
-// acceptanceHeld reads the three holds on issue's acceptance and on its close, in R8's order, and
-// answers the first that holds; each later one is read only when the one before it holds nothing.
-// First, an issue beneath it in its own tree whose work has still to happen (record.WorkBeneath,
+// acceptanceHeld reads the two holds on issue's acceptance and on its close, in R8's order, and
+// answers the first that holds; the later one is read only when the first holds nothing. First,
+// an issue beneath it in its own tree whose work has still to happen (record.WorkBeneath,
 // SIGNOFF_CHILD_IN_WORKFLOW): a child in verifying has merged its work and holds no acceptance
-// (D10), though close_root, which ends the tree, refuses on it first (OpenBeneath). Then a root
-// of any tree whose design-gate step rests on its approval and is still in the workflow
-// (record.RestingRoots, SIGNOFF_RESTING_ROOT_IN_WORKFLOW): the checks
-// of the issues under an ancestor prove its requirements together, so it is accepted only after
-// them. Then a Dispatch child of it that is still open, one that runs as a tree of its own included
-// (childrenOpen, SIGNOFF_CHILD_OPEN). A root that rests on the issue's approval and is a Dispatch
-// child of it is named by the second, as it holds there first. It is the one statement of the
-// rule for the sign-off (signOff), the close of a root (closeRoot), and the retro of a parent that
-// no sign-off accepts, which it holds (retroHeld) and releases (StartHeldRetro).
+// (D10), though close_root, which ends the tree, refuses on it first (OpenBeneath). Then a Dispatch
+// child of it that is still open, one that runs as a tree of its own included (childrenOpen,
+// SIGNOFF_CHILD_OPEN). It is the one statement of the rule for the sign-off (signOff), the close
+// of a root (closeRoot), and the retro of a parent that no sign-off accepts, which it holds
+// (retroHeld) and releases (StartHeldRetro).
 func (e *Engine) acceptanceHeld(ctx context.Context, tx pgx.Tx, issue record.Issue) (acceptanceHold, error) {
 	members, err := e.treeMembers(ctx, tx, issue)
 	if err != nil {
@@ -4005,13 +3964,6 @@ func (e *Engine) acceptanceHeld(ctx context.Context, tx pgx.Tx, issue record.Iss
 func (e *Engine) acceptanceHeldOver(ctx context.Context, tx pgx.Tx, issue record.Issue, members []record.Issue) (acceptanceHold, error) {
 	if open := record.WorkBeneath(issue, members); len(open) > 0 {
 		return acceptanceHold{code: signOffChildInWorkflow, names: strings.Join(open, ", ")}, nil
-	}
-	resting, err := record.RestingRoots(ctx, tx, e.store, issue.Key)
-	if err != nil {
-		return acceptanceHold{}, err
-	}
-	if len(resting) > 0 {
-		return acceptanceHold{code: signOffRestingRoot, names: restingNames(resting)}, nil
 	}
 	children, err := e.childrenOpen(ctx, tx, issue, members)
 	if err != nil || len(children) == 0 {
@@ -4078,11 +4030,10 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 // for a sign-off that comes before that pass, and the hold itself for a parent whose pull request
 // has merged, which the wait leaves where it stands.
 //
-// Past that, it is refused while a root whose step rests on the issue's approval is still in the
-// workflow (SIGNOFF_RESTING_ROOT_IN_WORKFLOW), and then while a Dispatch child of the issue is open
-// (SIGNOFF_CHILD_OPEN), each naming what holds it, in that order (acceptanceHeld,
-// dispatch://INFRA-3320 R8): the issue's requirements are proved by the checks of the issues under
-// it together, so it is accepted after them, before the admission pass that would move it. A
+// Past that, it is refused while a Dispatch child of the issue is open (SIGNOFF_CHILD_OPEN),
+// naming them (acceptanceHeld, dispatch://INFRA-3320 R8): the issue's requirements are proved by
+// the checks of the issues under it together, so it is accepted after them, before the admission
+// pass that would move it. A
 // parent that the wait has already moved stands in awaiting_children, no phase that sign_off acts
 // on, and is refused with the wait's own code, naming its open children (waitingRefusal, R11).
 // The judgement is SignOffRefusal's, which the sign_off route asks first in a read-only
@@ -4618,12 +4569,6 @@ type moveStart struct {
 // release of a parent held before its retro (StartHeldRetro) both run, so each change to it reaches
 // both; what one caller does otherwise its call says, beside it. In its order:
 //
-//   - The end of the waits on issue, where the move leaves it accepted (record.Accepted): an issue
-//     the daemon moves into retro or merging leaves R1's first condition, and every step of another
-//     root that waits on it as an ancestor ends its wait (endPendingOn, movedAccepted;
-//     dispatch://INFRA-3320). A step that stands open on it stays open (R3). The release hands in
-//     its parent standing in its retro or its merge with no hold, so accepted as the pass of its
-//     last step makes it.
 //   - The clear of the handoff move.role reported for its previous phase (clearHandoff), so that
 //     role's recorded handoff is always its current phase's.
 //   - The start of the step of the phase entered. A pull request GitHub already merged when the
@@ -4660,11 +4605,6 @@ type moveStart struct {
 //     its close wait names them (enterVerifying).
 func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, move moveStart) error {
 	issue, w := s.issue, s.walk
-	if record.Accepted(issue) {
-		if err := e.endPendingOn(ctx, tx, issue.Key, movedAccepted(issue.Key, move.into)); err != nil {
-			return err
-		}
-	}
 	if err := e.clearHandoff(ctx, tx, issue, w, move.role); err != nil {
 		return err
 	}

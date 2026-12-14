@@ -73,7 +73,7 @@ Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITE
 
 - `docs/testing.md`: the rules a test must follow that the code does not show.
 
-- `docs/site/src/content/docs/legion/concepts.md`: admission, the design gate, the merge and the production check.
+- `docs/site/src/content/docs/legion/concepts.md`: admission, the approval before implementation, the merge and the production check.
 
 - `STRATEGY.md`: what Legion and Dispatch are for.
 

@@ -137,18 +137,10 @@ func withEveryReview(t *testing.T, body []byte, change func(review map[string]an
 }
 
 // approvalRead is what TestBaselineApprovalReadReplaysTheCapturedAnswers records of one read: the
-// request the client sent, the Approval it decoded and the verdicts that Approval gives.
+// request the client sent and the Approval it decoded.
 type approvalRead struct {
-	Request                sentRequest `json:"request"`
-	Approval               Approval    `json:"approval"`
-	Stands                 bool        `json:"stands"`
-	ApprovedLatest         int         `json:"approved_latest"`
-	OwesDigest             bool        `json:"owes_digest"`
-	DigestFound            string      `json:"digest_found"`
-	ChangesRequestedLatest struct {
-		Version int    `json:"version"`
-		Reason  string `json:"reason"`
-	} `json:"changes_requested_latest"`
+	Request  sentRequest `json:"request"`
+	Approval Approval    `json:"approval"`
 }
 
 // The baseline daemon's approval read (D1 of the approval reader inventory) is the read the
@@ -157,12 +149,12 @@ type approvalRead struct {
 // parameter or capability header asks Dispatch for another shape. It replays every answer
 // Dispatch's route gave in the capture (v1-artifact.json): a person's own approval, an approval
 // Dispatch carried to a later version, a plan review's, a stale approval, a request for changes,
-// an open request and a draft. None of them carries current_sha256 or digest_owed, so each
-// approval stands by today's rule, approved at its latest version, and the carried one stands as
-// a person's own does, told apart by its carries_version (Approval.CarriesVersion), never by its
-// reason. Each answer with carried_from_version (a version on the carried approval, null on every
-// other) and with members no release names, on the approval and on the document, decodes to the
-// same Approval: json.Unmarshal ignores what the client does not declare.
+// an open request and a draft. Each decodes to its state, versions, reviewer, reason and request,
+// and the carried one is told apart from a person's own by its carries_version
+// (Approval.CarriesVersion), never by its reason. Each answer with carried_from_version (a version
+// on the carried approval, null on every other) and with members no release names, on the approval
+// and on the document, decodes to the same Approval: json.Unmarshal ignores what the client does
+// not declare.
 // daemon-approval-reads.json holds each request and decode, which -update writes and which a
 // later Dispatch must still give this client.
 func TestBaselineApprovalReadReplaysTheCapturedAnswers(t *testing.T) {
@@ -189,18 +181,16 @@ func TestBaselineApprovalReadReplaysTheCapturedAnswers(t *testing.T) {
 	}
 
 	type want struct {
-		state                 string
-		version, latest       int
-		stands                bool
-		reason, askID, waits  string
-		changesRequestedOfOne bool
+		state                string
+		version, latest      int
+		reason, askID, waits string
 	}
 	wants := map[string]want{
-		"own":               {state: "approved", version: 1, latest: 1, stands: true},
-		"carried":           {state: "approved", version: 3, latest: 3, stands: true, reason: carriedReason},
-		"plan_review":       {state: "approved", version: 2, latest: 2, stands: true},
+		"own":               {state: "approved", version: 1, latest: 1},
+		"carried":           {state: "approved", version: 3, latest: 3, reason: carriedReason},
+		"plan_review":       {state: "approved", version: 2, latest: 2},
 		"stale":             {state: "stale", version: 1, latest: 2},
-		"changes_requested": {state: "changes_requested", version: 1, latest: 1, reason: "Name the rollback path.", changesRequestedOfOne: true},
+		"changes_requested": {state: "changes_requested", version: 1, latest: 1, reason: "Name the rollback path."},
 		"awaiting":          {state: "awaiting", latest: 1, askID: "00000000-0000-4000-8000-000000000010", waits: "human"},
 		"draft":             {state: "draft", latest: 1},
 	}
@@ -230,21 +220,12 @@ func TestBaselineApprovalReadReplaysTheCapturedAnswers(t *testing.T) {
 			if approval.State != w.state || gotVersion != w.version || approval.LatestVersion != w.latest || approval.IssueKey != "READER-1" {
 				t.Fatalf("approval = %#v, want %s of version %d at latest %d on READER-1", approval, w.state, w.version, w.latest)
 			}
-			if approval.CurrentSHA256 != nil || approval.DigestOwed != nil || approval.OwesDigest() || approval.DigestFound() != "" {
-				t.Fatalf("approval = %#v, want no hash-gate verdict from a Dispatch that sends none", approval)
-			}
-			if approval.Stands() != w.stands || (approval.ApprovedLatest() != 0) != w.stands {
-				t.Fatalf("Stands = %t and ApprovedLatest = %d, want %t by today's rule", approval.Stands(), approval.ApprovedLatest(), w.stands)
-			}
 			gotReason := ""
 			if approval.Reason != nil {
 				gotReason = *approval.Reason
 			}
 			if gotReason != w.reason || approval.AskID != w.askID || approval.WaitingOn != w.waits {
 				t.Fatalf("approval = %#v, want reason %q, ask %q waiting on %q", approval, w.reason, w.askID, w.waits)
-			}
-			if version, reason := approval.ChangesRequestedLatest(); (version == 1 && reason == w.reason) != w.changesRequestedOfOne {
-				t.Fatalf("ChangesRequestedLatest = %d, %q", version, reason)
 			}
 			if w.state != "draft" && w.state != "awaiting" && (approval.By != Actor{Kind: "user", ID: "alice"} || approval.At.IsZero() || approval.Seq == 0) {
 				t.Fatalf("approval = %#v, want alice's review with its time and sequence", approval)
@@ -274,10 +255,7 @@ func TestBaselineApprovalReadReplaysTheCapturedAnswers(t *testing.T) {
 				t.Fatalf("the read with carried_from_version %s and unknown members = %#v from %+v, want %#v from %+v", provenance, again, againRequest, approval, request)
 			}
 
-			recorded := approvalRead{Request: request, Approval: approval, Stands: approval.Stands(), ApprovedLatest: approval.ApprovedLatest(),
-				OwesDigest: approval.OwesDigest(), DigestFound: approval.DigestFound()}
-			recorded.ChangesRequestedLatest.Version, recorded.ChangesRequestedLatest.Reason = approval.ChangesRequestedLatest()
-			reads[scenario] = recorded
+			reads[scenario] = approvalRead{Request: request, Approval: approval}
 		})
 	}
 	if t.Failed() {

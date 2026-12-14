@@ -23,15 +23,15 @@ const strandedRoleRunBatchSize = 200
 // running out, and reads it here rather than keeping a second ten minutes of its own.
 const StrandedReleaseWake = 10 * time.Minute
 
-// ArchitectGateWake is how long a root may stand at phase.Admitted with no step of its design
-// gate registered before the controller is told its architect has not moved it (admit's
-// architectSlowBeforeGate, record.ArchitectSlowBeforeGate): 90 minutes, above the longest
-// healthy time measured, 77 minutes (dispatch://INFRA-2614). It is the bound of that arm alone,
-// since a root writing its own design has turns of its own to take before it registers
-// anything, and the two arms that read a handshake take StrandedReleaseWake. It is the one copy
-// of that bound, and admission reads it here. `legion state`'s plain line prints the arms the
-// state serves (api.Issue.ArchitectStalls) and reads no bound of its own.
-const ArchitectGateWake = 90 * time.Minute
+// ArchitectDesignWake is how long a root may stand at phase.Admitted with its design not complete
+// (no plan given at its generation) before the controller is told its architect has not moved it
+// (admit's slow-design arm, record.ArchitectSlowDesign): 90 minutes, above the longest healthy time
+// measured, 77 minutes (dispatch://INFRA-2614). It is the bound of that arm alone, since a root
+// writing its own design has turns of its own to take before it gives its plan, and the two arms
+// that read a handshake take StrandedReleaseWake. It is the one copy of that bound, and admission
+// reads it here. `legion state`'s plain line prints the arms the state serves
+// (api.Issue.ArchitectStalls) and reads no bound of its own.
+const ArchitectDesignWake = 90 * time.Minute
 
 // ReleasedWake is one recorded wake of a released pod as the stranded rule reads it: the claim the
 // wake brought back, when its stuck clock started, and whether a stuck pass has already said so.
@@ -156,8 +156,7 @@ func strandedReleaseWakes(wakes []ReleasedWake, now time.Time) map[claim.Token]b
 //
 // Candidates' queued starts and their claims are read through RoleRuns in bounded batches: a
 // fleet of hundreds of suspended claims makes a few snapshot queries, never one pair per claim.
-// steps are the design-gate steps the deployment gates, which say whether a root's tree runs.
-func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, steps []record.DesignStep, claims []supervise.Claim, wakes []ReleasedWake, now time.Time) ([]supervise.Claim, error) {
+func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, claims []supervise.Claim, wakes []ReleasedWake, now time.Time) ([]supervise.Claim, error) {
 	woken := strandedReleaseWakes(wakes, now)
 	issues, err := s.Issues(ctx, tx)
 	if err != nil {
@@ -167,7 +166,7 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 	for _, issue := range issues {
 		recorded[issue.Key] = issue
 	}
-	running, err := record.ReadRunningRoots(ctx, tx, s, project, issues, steps)
+	running, err := record.ReadRunningRoots(ctx, tx, s, project, issues)
 	if err != nil {
 		return nil, err
 	}

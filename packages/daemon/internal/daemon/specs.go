@@ -98,16 +98,16 @@ type specs struct {
 	// daemon's own store). Boot always sets it; it is nil only in a test whose specs literal
 	// leaves it out, and such a specs launches every role in no experiment.
 	variants func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error)
-	// designSteps is the design-gate steps the project gates (gates.design), in the order it
-	// gates them, which a tree's root architect is told after its addressing
-	// (DesignGateFragment); empty for a deployment that gates no step.
+	// designSteps is the design documents the project requires a person to approve before
+	// implementation (gates.design), which a tree's root architect is told after its addressing
+	// (ApprovalStepsFragment); empty for a project that requires none.
 	designSteps []record.DesignStep
 	// productionCheck is the project's `production_check` (config.Project.ProductionCheck): every
 	// architect is told it after its addressing (ProductionCheckFragment). The empty role, a
 	// test's zero value, reads `off`.
 	productionCheck claim.Role
 	// slackChannels is the project's slack_channels, which the controller is told after the
-	// design gate steps (SlackChannelsFragment); its LEGION_SLACK_CHANNELS is the runtime's to set.
+	// approval steps (SlackChannelsFragment); its LEGION_SLACK_CHANNELS is the runtime's to set.
 	slackChannels []string
 	// commitIssueTrailerRepos is the project's commit_issue_trailer_repos, the repositories whose
 	// commits a pane stamps with its issue key (runtime.SpawnSpec.IssueTrailer); nil for a
@@ -153,7 +153,7 @@ type specs struct {
 	repository func(ctx context.Context, issue string) (launchRepository, error)
 	// appOwners is the owner accounts the role's own GitHub App is installed on AND the role's gh
 	// bundle holds a directory for, lowercased and sorted: the reach a worker's addressing names
-	// beside its own issue's repository, and the controller's after its design gate steps
+	// beside its own issue's repository, and the controller's after its approval steps
 	// (RepositoriesClause). The two conditions are one rule, GitHubDirs': an installed owner the
 	// last bundle left out — not installed, suspended, granted none, permissions refused, or a
 	// login that is no directory name — holds no token this role could use, so naming it would
@@ -431,13 +431,12 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	addressing := addressingFragment(s.project, c, architect, spec.Repository, spec.DefaultBranch, s.ownersOf(resolved.app, c.Role), corrected)
 	// An owner writes a plan, whose steps name the roles this sentence lists (OwnsPlan), and whose
 	// own roles name the listed models the next sentence gives; both stand before the tree
-	// architect's design-gate line, and the production check line ends every architect's
-	// addressing.
+	// architect's approval line, and the production check line ends every architect's addressing.
 	if OwnsPlan(c) {
 		addressing += " " + DeploymentRolesFragment(s.roles) + " " + ModelsFragment(s.models)
 	}
 	if claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
-		addressing += " " + DesignGateFragment(s.designSteps)
+		addressing += " " + ApprovalStepsFragment(s.designSteps)
 	}
 	if c.Role == claim.RoleArchitect {
 		addressing += " " + ProductionCheckFragment(s.productionCheck)
@@ -778,7 +777,8 @@ func (s specs) stalePluginInstall(c supervise.Claim, backend runtime.Backend) *r
 }
 
 // controllerSpawnSpec is the daemon's controller's launch (`controller: daemon`): its role part and
-// the headless part; as its addressing the design-gate steps the project gates, then the reach
+// the headless part; as its addressing the approval steps the project requires
+// (ApprovalStepsFragment), then the reach
 // its GitHub App gives it as a sentence of its own (RepositoriesSentence, which also says when
 // its App is installed on no owner, so that it has no GitHub owner) and, when it names any, its
 // Slack channels; then the deployment instructions and the launch secrets. It names no watched
@@ -819,7 +819,7 @@ func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runt
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
-	addressing := DesignGateFragment(s.designSteps) + " " + RepositoriesSentence(s.ownersOf(resolved.app, c.Role))
+	addressing := ApprovalStepsFragment(s.designSteps) + " " + RepositoriesSentence(s.ownersOf(resolved.app, c.Role))
 	if len(s.slackChannels) > 0 {
 		addressing += " " + SlackChannelsFragment(s.slackChannels)
 	}
@@ -1109,35 +1109,27 @@ func RepositoriesClause(owners []string) string {
 }
 
 // RepositoriesSentence is RepositoriesClause as a sentence of its own, for the controller's
-// addressing, which follows the design gate steps' sentence. The controller works Dispatch and
-// no checkout, so it is told the reach without an issue's repository before it.
+// addressing, which follows the approval steps' sentence. The controller works Dispatch and no
+// checkout, so it is told the reach without an issue's repository before it.
 func RepositoriesSentence(owners []string) string {
 	clause := RepositoriesClause(owners)
 	return strings.ToUpper(clause[:1]) + clause[1:]
 }
 
-// DesignGateFragment is the sentence a tree's root architect is told after its addressing, and
-// the controller as its launch addressing: the design-gate steps this deployment gates, in the
-// order it gates them, each in backticks, which is the "Design gate steps" line the shared role
-// prompts read. A deployment that gates no step is told so by name, since a line that named
-// nothing would read as a line the daemon failed to fill. What each step asks of the architect,
-// and which document each records, is in the root architect's role prompt.
-//
-// The steps the line names are the ones every root must register. A deployment that gates spec
-// and not criteria holds a root on criteria too once its architect registers the Verification
-// document as that step (record.TreeSteps), so its line says that as a sentence of its own: a
-// step no root must register, and that holds the root that registers it.
-func DesignGateFragment(steps []record.DesignStep) string {
+// ApprovalStepsFragment is the sentence a tree's root architect is told after its addressing, and
+// the controller as its launch addressing: the design documents of a root a person must approve
+// before its implementation starts (gates.design), which is the "Approval steps" line the shared
+// role prompts read. A project that requires none is told so by name, since a line that named
+// nothing would read as a line the daemon failed to fill. A project that names spec and not
+// criteria requires the root's Verification document too once the root has one
+// (record.RequiredSteps), so its line says that as a sentence of its own.
+func ApprovalStepsFragment(steps []record.DesignStep) string {
 	if len(steps) == 0 {
-		return "Design gate steps: none."
+		return "Approval steps: none."
 	}
-	quoted := make([]string, len(steps))
-	for i, step := range steps {
-		quoted[i] = "`" + string(step) + "`"
-	}
-	line := fmt.Sprintf("Design gate steps: %s.", strings.Join(quoted, ", "))
-	if record.JoinsByRegistration(steps, record.DesignStepCriteria) {
-		line += " A root that registers its Verification document as `criteria` is held on that step too."
+	line := fmt.Sprintf("Approval steps: %s.", strings.Join(record.StepNames(steps), ", "))
+	if slices.Contains(steps, record.DesignStepSpec) && !slices.Contains(steps, record.DesignStepCriteria) {
+		line += " The root's Verification document needs approval too once it exists."
 	}
 	return line
 }
@@ -1149,7 +1141,7 @@ func DesignGateFragment(steps []record.DesignStep) string {
 // the architect prompt reads: where it names a role, the architect writes one `after_merge`
 // check for that check in each Verification document it writes, while the issue is open, since a
 // closed issue takes no new document; where it reads `off`, it writes none (dispatch://INFRA-175
-// R7). A root architect is told it after the design gate steps, and a sub-architect, which is
+// R7). A root architect is told it after the approval steps, and a sub-architect, which is
 // told no steps, after its addressing. The controller writes no Verification document and is
 // told nothing of it.
 func ProductionCheckFragment(check claim.Role) string {
@@ -1179,7 +1171,7 @@ func DeploymentRolesFragment(roles []config.Role) string {
 }
 
 // ModelsFragment is the sentence an owner is told after the roles of its deployment
-// (DeploymentRolesFragment), before the design gate's line and the production check's
+// (DeploymentRolesFragment), before the approval steps' line and the production check's
 // (workerSpawnSpec): the models a role of its plan can name, the deployment's listed models
 // (config.Config.ListedModels) in their order, or, where it lists none, that a role of its plan
 // names none and starts on the default model.

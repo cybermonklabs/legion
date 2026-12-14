@@ -77,7 +77,6 @@ function liveDaemon(refuse?: { path: string; status: number; body: object }) {
         "/legion/v1/grants": "grant.json",
         "/legion/v1/handoff/complete": "handoff-complete.json",
         "/legion/v1/signoff": "signoff.json",
-        "/legion/v1/gates/register": "gate-register.json",
         "/legion/v1/plans/register": "plan-register.json",
         "/legion/v1/tasks/stop": "task-stop.json",
       }[route];
@@ -261,25 +260,6 @@ test("the daemon's own 502 or 503, which carries its code, is its answer and is 
   expect(live.answered).toEqual(["/legion/v1/grants", "/legion/v1/signoff"]);
   expect(clock.waits).toEqual([]);
   expect(updates).toEqual([]);
-});
-
-test("register_gate waits out a restarting daemon", async () => {
-  const live = liveDaemon();
-  const clock = virtualClock();
-  const client = restartingClient(live.url, refusingOrigin(), 2);
-  const tool = toolFor("architect", client, clock, "LEGION-208");
-
-  const { result, updates } = await run(tool, {
-    op: "register_gate",
-    issue: "LEGION-208",
-    artifactId: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
-    version: 1,
-  });
-
-  expect(result).toEqual({ content: [{ type: "text", text: "{}" }], details: {} });
-  expect(live.answered).toEqual(["/legion/v1/grants", "/legion/v1/gates/register"]);
-  expect(clock.waits).toEqual([500, 1000]);
-  expect(updates).toHaveLength(1);
 });
 
 // The owner's plan (contract 219): the daemon answers a registration it applied, given again, as

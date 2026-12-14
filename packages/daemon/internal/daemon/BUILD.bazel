@@ -839,7 +839,6 @@ go_test(
         "recovery_repository_edit_test.go",
         "refresh_drop_test.go",
         "refusal_fact_lock_test.go",
-        "register_gate_basis_live_test.go",
         "registration_stop_test.go",
         "registrations_test.go",
         "relaunch_sentence_test.go",

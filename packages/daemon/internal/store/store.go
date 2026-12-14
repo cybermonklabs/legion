@@ -373,49 +373,14 @@ func schemaVersion(ctx context.Context, tx pgx.Tx) (int, error) {
 	return version, nil
 }
 
-// RecordBoot writes the row that says this daemon started and returns its id: the
-// boot of a daemon without the workflow, which records it once it is ready. The
-// daemon holds the id for the life of the process and stamps it on the way out
-// (StopBoot), as it stamps a boot RecordWorkflowBoot recorded on each return
-// after that record; a row with no stopped_at is a boot that never shut down.
-// It writes no row of design_gate_verdict_boots: a daemon without the workflow
-// runs no reset of its project's design gates, so the next boot with the
-// workflow reads this one as it reads an earlier release's boot, and resets.
+// RecordBoot writes the row that says this daemon started and returns its id. The daemon holds the
+// id for the life of the process and stamps it on the way out (StopBoot); a row with no stopped_at
+// is a boot that never shut down.
 func (s *Store) RecordBoot(ctx context.Context, project string, at time.Time) (int64, error) {
 	var id int64
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		id, err = insertBoot(ctx, tx, project, at)
-		return err
-	})
-	if err != nil {
-		return 0, fmt.Errorf("record the boot of %s: %w", project, err)
-	}
-	return id, nil
-}
-
-// RecordWorkflowBoot writes the boot of a daemon with the workflow, which
-// records it before it applies any fact (the daemon's openWorkflow), and returns
-// its id, as RecordBoot does. reset runs first in the transaction: the boot's
-// reset after an earlier release's boot (record.ResetGatesAfterEarlierRelease),
-// which reads the newest daemon_boot row of the project before this boot's, and
-// whose writes commit with the boot or not at all. Then the transaction writes
-// the boot's daemon_boot row and its row of design_gate_verdict_boots, the
-// marker, which says the boot ran that reset. So a daemon_boot row with no
-// marker is a boot that ran none: an earlier release's, which knows nothing of
-// the hash gate's columns, or a boot of this release without the workflow
-// (RecordBoot).
-func (s *Store) RecordWorkflowBoot(ctx context.Context, project string, at time.Time, reset func(context.Context, pgx.Tx) error) (int64, error) {
-	var id int64
-	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := reset(ctx, tx); err != nil {
-			return err
-		}
-		var err error
-		if id, err = insertBoot(ctx, tx, project, at); err != nil {
-			return err
-		}
-		_, err = tx.Exec(ctx, "insert into design_gate_verdict_boots (boot) values ($1)", id)
 		return err
 	})
 	if err != nil {

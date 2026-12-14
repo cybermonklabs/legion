@@ -109,9 +109,9 @@ type Options struct {
 	// the claim registration route registers a session on, and the grants route authenticates
 	// the registered session against.
 	Controller ControllerStore
-	// Steps are the design-gate steps the deployment gates (config.Gates.Steps), in the order it
-	// named them: what register_gate resolves a registration's step against, and what the
-	// controller secret route answers `legion controller start`. The empty list gates no step.
+	// Steps are the design documents the project requires a person to approve before
+	// implementation (config.Gates.Steps), in the order it named them, which the controller secret
+	// route answers `legion controller start`. The empty list requires no approval.
 	Steps []record.DesignStep
 	// Deployment is the roles a step of this deployment names, each with its type, its model and its
 	// harness (config.Config.Deployment): Legion's own and each role the deployment defines, and the
@@ -322,11 +322,6 @@ type Options struct {
 	// claim route `POST /legion/v1/claims/activity` writes. Nil answers that route 500 and
 	// changes nothing else.
 	ClaimActivity ClaimActivityStore
-	// GateRegistrationRead is told of each register_gate call once every Dispatch read it makes
-	// is made and before its fact is applied: the issue it registers, on the route's own context
-	// and goroutine, so the registration waits for it to return. It is a test's seam alone, to act
-	// on Dispatch between a registration's reads and its commit; nil, the daemon's, tells no one.
-	GateRegistrationRead func(ctx context.Context, issue string)
 	// AfterSignOffStatusWrite is told of each sign_off once its status write in Dispatch has
 	// landed and before its fact is applied: the issue it signs off, on the route's own context and
 	// goroutine, so the sign-off waits for it to return, and holding the issue's lock
@@ -440,7 +435,7 @@ type server struct {
 	operatorSet     bool
 	operatorHash    [sha256.Size]byte
 	controller      ControllerStore
-	// steps is Options.Steps, resolved: the deployment's design-gate steps, nil never.
+	// steps is Options.Steps: the design documents the project requires a person to approve.
 	steps []record.DesignStep
 	// deployment is Options.Deployment, resolved: Legion's own roles where none was given.
 	deployment plan.Deployment
@@ -501,9 +496,8 @@ type server struct {
 	roleHoldersChanged func(ctx context.Context, c supervise.Claim) error
 	releaseRecordStore ReleaseRecordStore
 	claimActivity      ClaimActivityStore
-	// gateRead is Options.GateRegistrationRead, statusWriteRead Options.StatusWriteRead, and
-	// signOffWritten Options.AfterSignOffStatusWrite.
-	gateRead        func(ctx context.Context, issue string)
+	// statusWriteRead is Options.StatusWriteRead, and signOffWritten
+	// Options.AfterSignOffStatusWrite.
 	signOffWritten  func(ctx context.Context, issue string)
 	statusWriteRead func(ctx context.Context, route, issue string)
 	// acceptanceRetryWait is Options.AcceptanceRetryWait, a second where it is zero.
@@ -615,7 +609,6 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		roleHoldersChanged:   opts.RoleHoldersChanged,
 		releaseRecordStore:   opts.ReleaseRecords,
 		claimActivity:        opts.ClaimActivity,
-		gateRead:             opts.GateRegistrationRead,
 		signOffWritten:       opts.AfterSignOffStatusWrite,
 		statusWriteRead:      opts.StatusWriteRead,
 		acceptanceRetryWait:  cmp.Or(opts.AcceptanceRetryWait, time.Second),
@@ -746,7 +739,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/agents/retry", s.retryAgent},
 		{"POST /legion/v1/agents/suspend", s.suspendAgent},
 		{"POST /legion/v1/agents/resume", s.resumeAgent},
-		{"POST /legion/v1/gates/register", s.gateRegister},
+		{"POST /legion/v1/gates/register", s.removedGateRoute},
 		{"POST /legion/v1/plans/register", s.registerPlan},
 		{"POST /legion/v1/tasks/stop", s.stopTask},
 		{"POST /legion/v1/waves/release", s.waveRelease},
@@ -1026,9 +1019,9 @@ const recordNotFound = "RECORD_NOT_FOUND"
 // It builds the record through the state's own projection (StateSource.Record) and answers
 // `state.Issues[key]` out of it, because an unclaimed record must equal the record of that issue
 // inside the whole-project body field for field: `waitingLine` and `slot` come from the project's
-// admission, `check` from its open production checks, `gatedSteps` from the tree's steps
-// (record.TreeSteps: the deployment's, and a criteria row its root registered beside them) and the
-// three memory fields from the tree's draw. None of the six is a fact of the issue's own row.
+// admission, `check` from its open production checks, `approvals` from the tree's design
+// documents (record.RequiredSteps over the root's design_approvals rows) and the three memory
+// fields from the tree's draw. None of the six is a fact of the issue's own row.
 // Building the answer through the projection the whole-project body is built through makes that
 // equality hold by construction, and a test holds a later change to it. What it reads of the
 // claims is only what that entry needs: the project's live claims, the issue's own and its live

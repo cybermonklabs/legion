@@ -557,7 +557,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
     readonly projectResume: (body: object) => Promise<unknown>;
     readonly intakeReplay: (body: object) => Promise<unknown>;
     readonly intakeDiscard: (body: object) => Promise<unknown>;
-    readonly gateRegister: (body: object) => Promise<unknown>;
     readonly waveRelease: (body: object) => Promise<unknown>;
     readonly phaseBackward: (body: object) => Promise<unknown>;
     readonly phaseRetry: (body: object) => Promise<unknown>;
@@ -707,34 +706,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       "intake-discard.json",
     ],
     [
-      "gateRegister",
-      "/legion/v1/gates/register",
-      {
-        grantId: "grant-208",
-        issue: "LEGION-208",
-        artifactId: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
-        version: 7,
-      },
-      "gate-register.json",
-    ],
-    // A registration on an ancestor's basis carries the ancestor's document id, its version and
-    // the architect's reason beside the root's own document (entry 20261125161152 (gate-basis)).
-    [
-      "gateRegister",
-      "/legion/v1/gates/register",
-      {
-        grantId: "grant-208",
-        issue: "LEGION-208",
-        artifactId: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
-        version: 4,
-        step: "spec",
-        basisArtifactId: "6f4a2c8e-1b3d-4f5a-8c7e-9d0b1a2c3e4f",
-        basisVersion: 3,
-        reason: "LEGION-208's checks serve P2 of LEGION-100's approved spec.",
-      },
-      "gate-register.json",
-    ],
-    [
       "waveRelease",
       "/legion/v1/waves/release",
       { grantId: "grant-208", issues: ["LEGION-209"] },
@@ -842,29 +813,20 @@ test("a workflow refusal surfaces its stable code and message", async () => {
     pluginContract: CONTRACT,
     fetch: daemon(() =>
       Response.json(
-        { code: "GATE_UNAPPROVED", error: "the current spec version needs approval" },
+        { code: "SIGNOFF_OUTSIDE_ACCEPTING", error: "LEGION-208 is not in accepting" },
         { status: 409 }
       )
     ).fetch,
-  }) as unknown as {
-    readonly gateRegister?: (body: object) => Promise<unknown>;
-  };
+  });
 
-  expect(client.gateRegister, "gateRegister is available").toBeDefined();
-  if (client.gateRegister === undefined) return;
   const refused = await client
-    .gateRegister({
-      grantId: "grant-208",
-      issue: "LEGION-208",
-      artifactId: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
-      version: 7,
-    })
+    .signOff({ grantId: "grant-208", issue: "LEGION-208" })
     .catch((error: unknown) => error);
   expect(refused).toMatchObject({
-    code: "GATE_UNAPPROVED",
-    detail: "the current spec version needs approval",
+    code: "SIGNOFF_OUTSIDE_ACCEPTING",
+    detail: "LEGION-208 is not in accepting",
     message:
-      "POST /legion/v1/gates/register failed with 409 GATE_UNAPPROVED: the current spec version needs approval",
+      "POST /legion/v1/signoff failed with 409 SIGNOFF_OUTSIDE_ACCEPTING: LEGION-208 is not in accepting",
   });
 });
 
@@ -1203,11 +1165,11 @@ test("a 409 refusal keeps its stable code through a key no schema names", async 
 // record again (`packages/daemon/internal/intake/facts.go`). A plugin a release behind its daemon
 // has no line for any of them, so this guards what both releases do with a code they do not know:
 // the agent is shown it with its sentence after one request, and nothing sends it again. sign_off
-// and register_gate run through the restart retry, as the legion tool runs them; the backward
-// move, retry_or_escalate and close_root go to the daemon once, with no retry around them.
+// runs through the restart retry, as the legion tool runs it; the backward move,
+// retry_or_escalate and close_root go to the daemon once, with no retry around them.
 test("a refusal of a stale request is shown with its code and sentence after one request, and is never retried", async () => {
   type Refusable = Record<
-    "signOff" | "gateRegister" | "phaseBackward" | "phaseRetry" | "rootClose",
+    "signOff" | "phaseBackward" | "phaseRetry" | "rootClose",
     (body: object) => Promise<unknown>
   >;
   const rows: ReadonlyArray<{
@@ -1278,20 +1240,6 @@ test("a refusal of a stale request is shown with its code and sentence after one
       body: { grantId: "grant-208", issue: "LEGION-208", reason: "the work is done elsewhere" },
       sentence:
         "the close was asked for generation 1 of LEGION-208, and LEGION-208 is on generation 2 now. Read the root again before you close it. This close changed nothing.",
-    },
-    {
-      code: "GATE_STALE_GENERATION",
-      operation: "gateRegister",
-      retriedAs: "register_gate",
-      route: "/legion/v1/gates/register",
-      body: {
-        grantId: "grant-208",
-        issue: "LEGION-208",
-        artifactId: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
-        version: 7,
-      },
-      sentence:
-        "the registration was asked for generation 1 of LEGION-208, and LEGION-208 is on generation 2 now. Register the document again for the run that stands. This registration changed nothing.",
     },
   ];
 

@@ -22,43 +22,30 @@ import (
 // designNews answers supervise's Deps.DesignNews: what a task that carries news of the approved
 // design says now, at the moment it is about to be sent. The start that queued the task read the
 // record when it ran, and the task can wait behind a turn, a busy agent or a provider's error long
-// enough for the record to move: a later version can close the gate the news says opened, a later
-// approval or a changes request can leave an item naming a version that is no longer the person's
-// word, and another delivery's confirmation can tell it first. A task composed from the record
-// then and sent as it was would be the copy dispatch://INFRA-3136 forbids, so the text is rendered
-// here again, from the record as one read transaction finds it, by the one render
-// (workflow.RenderNews):
+// enough for the record to move: a later approval or a changes request can leave an item naming a
+// version that is no longer the person's word, and another delivery's confirmation can tell it
+// first. A task composed from the record then and sent as it was would be the copy
+// dispatch://INFRA-3136 forbids, so the text is rendered here again, from the record as one read
+// transaction finds it, by the one render (workflow.RenderNews):
 //
-//   - the gate sentence is said of the tree root's gate rows as they stand now, so a task composed
-//     while the gate stood open and sent after a later version closed it says closed;
 //   - an item stands while the approval it names is still the person's word, as the one predicate
-//     answers it (workflow.StepApprovalStands), the tree still holds a gate row of its step, and
-//     the told row of its audience still holds a version below To or none it knows (itemStands);
-//     every other item is dropped from the text and from the news the delivery carries, so its
-//     confirmation credits only what was told;
-//   - an item or an opening told to the holder audience of a member stands only while the claim
-//     the task is held for holds the step of the agent the item names now
-//     (record.DeliveryNewsItem.Agent, record.NewsClaims.HolderOf): the claim of that agent's
-//     running step, or, for a member in accepting, the architect that owns it. The confirmation
-//     credits that agent's record, which records what that agent took. So an architect's task
-//     does not tell a member that its architect signed off while the task waited: the member's
-//     next holder is told it;
-//   - an opening stands while the told row of its audience still owes it and the standing gate is
-//     open, under the opening number that row holds now (record.DesignTold.Opening), which the
-//     task carries with it (record.DeliveryOpening.Seq). A row that owes the opening while the gate
-//     stands open is told it by every task that speaks to that row, whether or not the start
-//     carried it. The gate can close and open again while a task waits, and the opening then
-//     finds the holder owed news, so no role message tells it (workflow's openingDelivery), and
-//     the reconcile queues no news-only start beside the task the holder has not taken
-//     (record.HoldsUntakenTask). The task is then the one delivery of that opening, and the credit
-//     of the prompt that carried it tells it, and no earlier or later one. A task that carried an
-//     opening and is sent after a later version closed the gate again says the gate is closed, and
-//     carries the opening marked closed (record.DeliveryOpening.Closed), which clears nothing;
+//     answers it (workflow.StepApprovalStands), the tree still holds the record of its step's
+//     document, and the told row of its audience still holds a version below To or none it knows
+//     (itemStands); every other item is dropped from the text and from the news the delivery
+//     carries, so its confirmation credits only what was told;
+//   - an item told to the holder audience of a member stands only while the claim the task is held
+//     for holds the step of the agent the item names now (record.DeliveryNewsItem.Agent,
+//     record.NewsClaims.HolderOf): the claim of that agent's running step, or, for a member in
+//     accepting, the architect that owns it. The confirmation credits that agent's record, which
+//     records what that agent took. So an architect's task does not tell a member that its
+//     architect signed off while the task waited: the member's next holder is told it;
+//   - an item told to the holder audience stands only while its change is news to that holder
+//     (newsReach.tells): a change of a block the `serves` of the tasks of the agent's steps cite;
 //   - an item is re-keyed to the version its audience's told row holds of its step now, whenever
 //     the item carries another (rekeyed): the row can have come to know a version, another
 //     delivery's credit can have told part of the news, or a credit the item was rendered against
 //     can have been given back, and the pair the send names is the pair the audience is owed now;
-//   - every item and opening it keeps is marked with the run its issue stands in now (inRun): the
+//   - every item it keeps is marked with the run its issue stands in now (inRun): the
 //     issue's generation and its tree root's. The credit of the prompt that carries it counts only
 //     while the record still holds that run (the SQL function design_news_current), so what a
 //     prompt sent before a clear of a generation told counts nothing for the run after it, and a
@@ -80,19 +67,19 @@ import (
 // The task text is the start's own text (record.DeliveryNews.Task), a blank line, and the news,
 // rendered by the one render every task of news goes through (renderNews). A phase start whose
 // news is all dropped is sent as its own text alone, carrying no news; a task queued for its news
-// alone (supervise.Delivery.NewsOnly) with nothing left to say — no item standing, and no opening
-// owed while the gate stands open — answers "", which the machine retires rather than sends. A task
-// whose news all stands as it is carried is answered with the bytes it carries, so a send of a task
-// the record has not moved under writes nothing; one whose items the send dropped, re-keyed or told
-// by another state than they carry, or whose openings it dropped, took on, numbered anew or said
-// closed, is answered with its news encoded again, so any later send reads what this send told, and
-// so does the copy this prompt's acknowledgement records (supervise.Delivery.Carried), which is
-// what the confirmation of this prompt's turn credits.
+// alone (supervise.Delivery.NewsOnly) with no item left standing answers "", which the machine
+// retires rather than sends. A task whose news all stands as it is carried is answered with the
+// bytes it carries, so a send of a task the record has not moved under writes nothing; one whose
+// items the send dropped, re-keyed or told by another state than they carry is answered with its
+// news encoded again, so any later send reads what this send told, and so does the copy this
+// prompt's acknowledgement records (supervise.Delivery.Carried), which is what the confirmation of
+// this prompt's turn credits.
 //
 // An item dropped from the text and the delivery queues one design_changes row for its tree
 // (record.QueueDesignNews) where a reconcile has something to send it: the item no longer stands,
-// the record could not tell it yet, or its holder is another claim now, and the reconcile weighs
-// again what that tree's holders are owed and records what changed. An item whose issue or tree
+// the record could not tell it yet, its holder is another claim now, or it is no news to its
+// holder, and the reconcile weighs again what that tree's holders are owed and records what
+// changed. An item whose issue or tree
 // the record does not hold, and one to the architect of a lingering tree, queue none, since no
 // reconcile can send them anything (readNewsAtSend).
 //
@@ -187,8 +174,7 @@ func renderNews(ctx context.Context, tx pgx.Tx, records record.Store, steps []re
 	rendered := renderedNews{task: paragraphs(body, sent.text) + round, says: sent.says, dropped: sent.dropped}
 	switch {
 	case sent.kept.Empty():
-	case encoded != nil && !sent.rewritten && len(sent.kept.Items) == len(carried.Items) &&
-		len(sent.kept.Openings) == len(carried.Openings):
+	case encoded != nil && !sent.rewritten && len(sent.kept.Items) == len(carried.Items):
 		rendered.news = encoded
 	default:
 		if rendered.news, err = json.Marshal(sent.kept); err != nil {
@@ -200,15 +186,12 @@ func renderNews(ctx context.Context, tx pgx.Tx, records record.Store, steps []re
 
 // newsAtSend is what a delivery's news says at its send: the text that follows the start's own
 // (text), what of the news still stands (kept, which keeps the start's own text), whether any of
-// it is worth a task of its own (says): an item that stands, or an opening owed while the gate
-// stands open, whether it keeps the news otherwise than it was carried (rewritten: an item
-// re-keyed to the version its told row holds now, marked with another run (inRun), or with its
-// unread review history taken on or let go, carriedChange, or an opening the delivery did not
-// carry, one it carried and no longer tells, one it carries under another opening number or
-// another run, or one it now says is closed), and the tree of each item it dropped that a
-// reconcile can still send (dropped), each once, whose reconcile the send queues: not the tree of
-// an item dropped because the record does not hold its issue or its tree, or because it is to the
-// architect of a lingering tree (readNewsAtSend).
+// it is worth a task of its own (says: an item stands), whether it keeps the news otherwise than it
+// was carried (rewritten: an item re-keyed to the version its told row holds now, marked with
+// another run (inRun), or with its unread review history taken on or let go, carriedChange), and
+// the tree of each item it dropped that a reconcile can still send (dropped), each once, whose
+// reconcile the send queues: not the tree of an item dropped because the record does not hold its
+// issue or its tree, or because it is to the architect of a lingering tree (readNewsAtSend).
 type newsAtSend struct {
 	text      string
 	kept      record.DeliveryNews
@@ -219,13 +202,12 @@ type newsAtSend struct {
 
 // newsListener is one audience of one issue a delivery speaks to, for the holder audience the
 // record of one agent (record.DeliveryNewsItem.Agent): the items it tells that record, by their
-// place in the delivery's news, and the opening it carries it, nil for none.
+// place in the delivery's news.
 type newsListener struct {
 	issue    string
 	audience record.DesignAudience
 	agent    claim.Agent
 	items    []int
-	opening  *record.DeliveryOpening
 }
 
 // listenersOf is each record of each audience of each issue news speaks to, in the order the news
@@ -246,52 +228,49 @@ func listenersOf(news record.DeliveryNews) []*newsListener {
 		listener := find(item.Issue, item.Audience, item.Agent)
 		listener.items = append(listener.items, i)
 	}
-	for _, opening := range news.Openings {
-		find(opening.Issue, opening.Audience, opening.Agent).opening = &opening
-	}
 	return listeners
 }
 
-// newsTree is what the send reads of one tree: its root's record, the root's gate rows, whether
-// the standing gate is open (record.TreeGate.Open), the told rows of its issues, and what names the
-// holder of each member's phase (record.NewsClaims), which reads the tree's architect claims only
-// the first time the owner of a member in accepting is asked.
+// newsTree is what the send reads of one tree: its root's record, the facts its owed news is read
+// from (record.TreeNewsFacts) with what they owe (record.OwedNews), the `serves` of each task of
+// each member owed news (readServes), and what names the holder of each member's phase
+// (record.NewsClaims), which reads the tree's architect claims only the first time the owner of a
+// member in accepting is asked.
 type newsTree struct {
 	root   record.Issue
-	gates  map[record.DesignStep]record.DesignGate
-	open   bool
-	told   []record.DesignTold
+	facts  record.NewsFacts
+	owed   record.TreeNews
+	serves map[string]map[string][]string
 	claims *record.NewsClaims
 }
 
 // newsListened is one listener as the record stands at the send: its issue's record and tree, its
-// told row, the items of it that stand, the opening the send says to it (nil for none), and, for
+// told row, for a holder which changes are news to it (reach), the items of it that stand, and, for
 // the tree root's architect, the members its summary names.
 type newsListened struct {
 	listener *newsListener
 	issue    record.Issue
 	tree     *newsTree
 	told     record.DesignTold
+	reach    newsReach
 	items    []int
-	opening  *record.DeliveryOpening
 	members  []memberDraft
 }
 
 // readNewsAtSend reads, in the caller's one transaction, what carried says as the record stands at
 // the moment the clock now gives, read for the claim whose token is reader, and renders it
-// (designNews). An item, an opening or a listener whose issue the record does not hold is dropped:
-// nothing can say what the gate of a tree the record does not know stands at. So is the architect
-// of a tree that lingers, items, opening and summary alike. A holder listener whose agent's
-// step reader does not hold now (record.NewsClaims.HolderOf) is dropped too, items and opening: its
-// told row is the record of that agent, and the claim that holds its step is another now, whose own
-// task tells it. An item dropped as an item of such a listener, as one that no longer stands, or as
-// one the record cannot tell yet names its tree among the dropped, for the reconcile its caller
-// queues.
+// (designNews). An item or a listener whose issue the record does not hold is dropped: nothing can
+// say what the design documents of a tree the record does not know stand at. So is the architect
+// of a tree that lingers, items and summary alike. A holder listener whose agent's step reader
+// does not hold now (record.NewsClaims.HolderOf) is dropped too: its told row is the record of
+// that agent, and the claim that holds its step is another now, whose own task tells it. A holder's
+// item whose change is no news to it (newsReach.tells) is dropped as well. An item dropped as an
+// item of such a listener, as one that no longer stands, as no news to its holder, or as one the
+// record cannot tell yet names its tree among the dropped, for the reconcile its caller queues.
 // An item dropped because the record does not hold its issue or its tree, or because it is to the
 // architect of a lingering tree, names none, since no reconcile has anything to send it. An item
 // that stands is decided on what the delivery carries (rekeyed, carriedChange); the summary's
-// members are read as a start reads the record (memberDraft.told). The gate's state is said to a
-// listener as openingAtSend decides.
+// members are read as a start reads the record (memberDraft.told).
 func readNewsAtSend(ctx context.Context, tx pgx.Tx, records record.Store, steps []record.DesignStep, reader claim.Token,
 	carried record.DeliveryNews, now func() time.Time) (newsAtSend, error) {
 	trees := map[string]*newsTree{}
@@ -319,9 +298,9 @@ func readNewsAtSend(ctx context.Context, tx pgx.Tx, records record.Store, steps 
 			continue
 		}
 		heard := newsListened{listener: listener, issue: *issue, tree: tree,
-			told: record.ToldRow(tree.told, listener.issue, listener.audience, listener.agent)}
+			told: record.ToldRow(tree.facts.Told, listener.issue, listener.audience, listener.agent)}
 		if listener.audience == record.AudienceHolder {
-			held, err := tree.claims.HoldsRecord(ctx, tx, records, *issue, tree.told, listener.agent, reader)
+			held, err := tree.claims.HoldsRecord(ctx, tx, records, *issue, tree.facts.Told, listener.agent, reader)
 			if err != nil {
 				return newsAtSend{}, err
 			}
@@ -329,10 +308,11 @@ func readNewsAtSend(ctx context.Context, tx pgx.Tx, records record.Store, steps 
 				listened = append(listened, heard)
 				continue
 			}
+			heard.reach = holderReach(tree.root.Key, tree.serves[issue.Key], tree.holderTasks(issue.Key, listener.agent))
 		}
 		for _, i := range listener.items {
 			item := carried.Items[i]
-			if !itemStands(item, tree.gates, heard.told) {
+			if !itemStands(item, tree.facts.Approvals, heard.told) {
 				continue
 			}
 			generation, treeGeneration := newsRun(listener.audience, *issue, tree.root)
@@ -343,9 +323,8 @@ func readNewsAtSend(ctx context.Context, tx pgx.Tx, records record.Store, steps 
 				asks.add(issue.Tree, items[i].NewsItem())
 			}
 		}
-		heard.opening = heard.openingAtSend()
 		if listener.audience == record.AudienceArchitect && claim.IsTreeRoot(issue.Key, issue.Tree) {
-			if heard.members, err = readTreeMembers(ctx, tx, records, steps, tree.claims); err != nil {
+			if heard.members, err = readTreeMembers(ctx, tx, records, tree); err != nil {
 				return newsAtSend{}, err
 			}
 			for _, member := range heard.members {
@@ -363,7 +342,7 @@ func readNewsAtSend(ctx context.Context, tx pgx.Tx, records record.Store, steps 
 	var texts []string
 	for _, heard := range listened {
 		news := workflow.News{Audience: heard.listener.audience, Tree: heard.issue.Tree, Issue: heard.issue.Key,
-			Phase: heard.issue.Phase, Steps: steps, Gates: heard.tree.gates, OpeningOwed: heard.opening != nil}
+			Phase: heard.issue.Phase}
 		// The holder form of an issue in accepting answers with a move back, whose phases are read
 		// from the issue's task (moveBackOf).
 		if heard.listener.audience == record.AudienceHolder && heard.issue.Phase == phase.Accepting {
@@ -373,7 +352,7 @@ func readNewsAtSend(ctx context.Context, tx pgx.Tx, records record.Store, steps 
 		}
 		for _, i := range heard.items {
 			change, kept, ok := recorded.carriedChange(items[i])
-			if !ok {
+			if !ok || heard.listener.audience == record.AudienceHolder && !heard.reach.tells(change) {
 				continue
 			}
 			items[i] = kept
@@ -383,14 +362,10 @@ func readNewsAtSend(ctx context.Context, tx pgx.Tx, records record.Store, steps 
 		for _, member := range heard.members {
 			news.Members = append(news.Members, member.told(recorded))
 		}
-		if heard.opening != nil {
-			sent.kept.Openings = append(sent.kept.Openings, *heard.opening)
-		}
-		sent.rewritten = sent.rewritten || !sameOpening(heard.opening, heard.listener.opening)
-		if len(news.Items) == 0 && heard.opening == nil {
+		if len(news.Items) == 0 {
 			continue
 		}
-		sent.says = sent.says || len(news.Items) > 0 || (heard.opening != nil && !heard.opening.Closed)
+		sent.says = true
 		texts = append(texts, workflow.RenderNews(news))
 	}
 	for i, item := range items {
@@ -412,47 +387,8 @@ func readNewsAtSend(ctx context.Context, tx pgx.Tx, records record.Store, steps 
 	return sent, nil
 }
 
-// openingAtSend is the gate's state a send says to heard's listener, whose told row is heard.told,
-// while the standing gate of heard's tree is open or not, as the opening the send carries (nil for
-// none), marked with the run of heard's issue and of its tree's root (inRun):
-//
-//   - while the gate stands open and the row owes the opening, the opening, under the number the
-//     row holds for it now (record.DesignTold.Opening), whether or not the delivery carried it: the
-//     gate can close and open again while the task waits, and the opening that the reopening owes
-//     is a new one, which only a prompt carrying its number tells (the claim store's credit of a
-//     delivery counts no other, and design_news_opening_told clears no other);
-//   - while the gate stands closed and the delivery carried an opening, the close: a task composed
-//     while the gate stood open and sent after a later version closed it says closed (RenderNews),
-//     and carries the opening marked closed, which the confirmation clears nothing for;
-//   - otherwise nothing: the row owes no opening, so the opened role message or a confirmation
-//     told it, or the gate is closed and the delivery carried none.
-func (heard *newsListened) openingAtSend() *record.DeliveryOpening {
-	listener, open := heard.listener, heard.tree.open
-	generation, treeGeneration := newsRun(listener.audience, heard.issue, heard.tree.root)
-	switch {
-	case open && heard.told.OpeningOwed:
-		return &record.DeliveryOpening{Issue: listener.issue, Audience: listener.audience, Agent: listener.agent, Seq: heard.told.Opening,
-			Generation: generation, TreeGeneration: treeGeneration}
-	case !open && listener.opening != nil:
-		closed := *listener.opening
-		closed.Closed, closed.Generation, closed.TreeGeneration = true, generation, treeGeneration
-		return &closed
-	}
-	return nil
-}
-
-// sameOpening says whether two openings a delivery carries, each nil for none, are the same: the
-// same audience told the same opening, opened or closed, so a send that says it as carried writes
-// the news back unchanged.
-func sameOpening(a, b *record.DeliveryOpening) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return *a == *b
-}
-
-// readNewsTree is the tree whose root is root, gated on steps as the deployment names them, read
-// once for every listener of it; nil when the record holds no such root.
+// readNewsTree is the tree whose root is root, its owed news read over the design documents steps
+// names, read once for every listener of it; nil when the record holds no such root.
 func readNewsTree(ctx context.Context, tx pgx.Tx, records record.Store, steps []record.DesignStep, trees map[string]*newsTree,
 	root string) (*newsTree, error) {
 	if tree, read := trees[root]; read {
@@ -463,34 +399,49 @@ func readNewsTree(ctx context.Context, tx pgx.Tx, records record.Store, steps []
 		trees[root] = nil
 		return nil, err
 	}
-	gates, err := records.GatesOf(ctx, tx, root)
+	facts, err := record.TreeNewsFacts(ctx, records, tx, steps, root)
 	if err != nil {
 		return nil, err
 	}
-	told, err := records.TreeTold(ctx, tx, root)
-	if err != nil {
+	tree := &newsTree{root: *issue, facts: facts, owed: record.OwedNews(facts)}
+	if tree.serves, err = readServes(ctx, tx, records, owedMembers(tree.owed)); err != nil {
 		return nil, err
 	}
-	trees[root] = &newsTree{root: *issue, gates: gates, open: record.TreeGate{Steps: steps, Rows: gates}.Open(), told: told,
-		claims: record.NewNewsClaims(*issue, nil)}
-	return trees[root], nil
+	tree.claims = record.NewNewsClaims(*issue, &tree.facts)
+	trees[root] = tree
+	return tree, nil
+}
+
+// holderTasks is the tasks of the steps of member whose news is kept on agent's record, the record
+// a delivery names (record.DeliveryNewsItem.Agent, which record.ToldRow answers for the agent of
+// each step), as t owes them (record.MemberNews.Tasks).
+func (t *newsTree) holderTasks(member string, agent claim.Agent) []string {
+	var tasks []string
+	for _, news := range t.owed.Members {
+		if news.Issue == member && record.ToldRow(t.facts.Told, member, record.AudienceHolder, news.Agent).Agent == agent {
+			tasks = append(tasks, news.Tasks...)
+		}
+	}
+	return tasks
 }
 
 // itemStands says whether an item a delivery carries is still news its audience is owed, read from
-// gates, the gates of the item's tree, and told, the audience's told row, in three parts:
+// approvals, the records of the design documents of the item's tree, and told, the audience's told
+// row, in three parts:
 //
 //   - the person's word: the approval the item names is still theirs, as the one predicate
 //     answers it (workflow.StepApprovalStands);
-//   - a fact of the tree: the tree still holds a gate row of the item's step. A gate that is gone
-//     (a clear of the tree's generation deleted it) holds no approval to tell an audience of, so
-//     the item drops. This is no second rule of the person's word, which the clear leaves standing;
+//   - a fact of the tree: the tree still holds the record of the item's step. A record that is
+//     gone (a clear of the tree's generation deleted it) holds no approval to tell an audience of,
+//     so the item drops. This is no second rule of the person's word, which the clear leaves
+//     standing;
 //   - a fact of the audience: its told row holds a version of that step below the item's, or none
 //     it knows, so the item is still news to it.
-func itemStands(item record.DeliveryNewsItem, gates map[record.DesignStep]record.DesignGate, told record.DesignTold) bool {
-	if !workflow.StepApprovalStands(gates, item.Step, item.Artifact, item.To, true) {
+func itemStands(item record.DeliveryNewsItem, approvals map[record.DesignStep]record.DesignApproval, told record.DesignTold) bool {
+	if !workflow.StepApprovalStands(approvals, item.Step, item.Artifact, item.To) {
 		return false
 	}
-	if _, held := gates[item.Step]; !held {
+	if _, held := approvals[item.Step]; !held {
 		return false
 	}
 	took, known := told.Took(item.Step)
@@ -576,32 +527,29 @@ func (n newsRecorded) carriedChange(item record.DeliveryNewsItem) (workflow.News
 // sets are read, once for each of its agents owed news and once where none is: its record, how it
 // is told (memberTelling: its state, and the issue whose architect holds it in accepting where that
 // is not the tree root's), for an agent owed news, the items its record is owed now
-// (record.OwedNews) and whether its record owes the opening, and, for a member the root architect
-// answers itself (workflow.NewsYouAnswer), the phases a move back of it reaches (moveBackOf), which
-// its line names.
+// (record.OwedNews) and which changes are news to it (holderReach), and, for a member the root
+// architect answers itself (workflow.NewsYouAnswer), the phases a move back of it reaches
+// (moveBackOf), which its line names.
 type memberDraft struct {
 	memberTelling
-	issue       record.Issue
-	owed        []record.NewsItem
-	openingOwed bool
-	back        []phase.Phase
+	issue record.Issue
+	owed  []record.NewsItem
+	reach newsReach
+	back  []phase.Phase
 }
 
 // told is the member as the summary names it, given what is recorded: its owed items with their
 // change sets, or with the review history that could not say which version its agent took, or
 // told nothing, for that reason, where the reconcile raises what its agent took and sends nothing
-// (settlementOf's settleRaise): every item it is owed is recorded as changing nothing of the work
-// (record.DesignChanges.WorkUnchanged: ask blocks alone, or nothing at all), and its record
-// owes no opening. A record that owes the opening is sent a task with it, so the member is named
-// with its items and how its agent is told. An owed item the record cannot tell yet
-// (newsRecorded.change) is named by none.
+// (settlementOf's settleRaise): no item it is owed is news to it (newsReach.tells). An owed item
+// the record cannot tell yet (newsRecorded.change) is named by none.
 func (m memberDraft) told(recorded newsRecorded) workflow.NewsMember {
 	standing := m.issue.Phase
 	if m.phase != "" {
 		standing = m.phase
 	}
 	member := workflow.NewsMember{Issue: m.issue.Key, Phase: standing, Role: m.role, State: m.state, Architect: m.architect, Back: m.back}
-	if len(m.owed) > 0 && settlementOf(m.owed, recorded, m.openingOwed) == settleRaise {
+	if len(m.owed) > 0 && settlementOf(m.owed, recorded, m.reach) == settleRaise {
 		member.State = workflow.NewsWorkUnchanged
 		return member
 	}
@@ -613,12 +561,11 @@ func (m memberDraft) told(recorded newsRecorded) workflow.NewsMember {
 	return member
 }
 
-// readTreeMembers is every member of the tree whose holders claims names, the root first, as its
-// root architect's summary names it: what OwedNews owes each agent of each member now, read from the
-// facts that rule reads (record.TreeNewsFacts), one line for each agent owed news, and what each is
-// told. claims is the send's own for the tree (newsTree.claims), so a holder item of the same send
-// and this read share one read of the tree's architect claims, and each member is read through it
-// (record.NewsClaims.Member).
+// readTreeMembers is every member of tree, the root first, as its root architect's summary names
+// it: what OwedNews owes each agent of each member now, read from the facts the send read of the
+// tree (newsTree), one line for each agent owed news, and what each is told. The holder of each is
+// named through the send's own claims for the tree (newsTree.claims), so a holder item of the same
+// send and this read share one read of the tree's architect claims.
 //
 // An agent owed news is told by a task now (workflow.NewsSentNow) when the claim of its step was
 // given its phase's current entry, runs and holds no task its worker has not taken yet — the claim
@@ -635,26 +582,15 @@ func (m memberDraft) told(recorded newsRecorded) workflow.NewsMember {
 // (record.ReadOwedHolders).
 //
 // A member none of whose agents is owed anything is told nothing, for the reason OwedNews gives
-// (record.TreeNews.Untold), as the summary says it (untoldReason), on one line. A member that
-// reason says OwedNews holds back (record.UntoldHeldBack) is one whose news the standing gate
-// holds, closed again before the summary was sent: OwedNews owes no member anything while it is
-// closed, so no task carries any member's news and no start will, and each such member is told
-// nothing yet, for that reason (workflow.NewsGateClosed), rather than said to be told now or at
-// its next start. The summary of a lingering tree is never sent.
-func readTreeMembers(ctx context.Context, tx pgx.Tx, records record.Store, steps []record.DesignStep, claims *record.NewsClaims) ([]memberDraft, error) {
-	facts, err := record.TreeNewsFacts(ctx, records, tx, steps, claims.Root().Key)
-	if err != nil {
-		return nil, err
-	}
-	// The facts read every member of the tree in this transaction, so the claims that name each
-	// member's holder take them from here rather than read the tree's issues a second time.
-	claims.Seed(&facts)
-	members := facts.Members
+// (record.TreeNews.Untold), as the summary says it (untoldReason), on one line. The summary of a
+// lingering tree is never sent.
+func readTreeMembers(ctx context.Context, tx pgx.Tx, records record.Store, tree *newsTree) ([]memberDraft, error) {
+	members := slices.Clone(tree.facts.Members)
 	slices.SortStableFunc(members, func(a, b record.Issue) int {
 		return boolOrder(claim.IsTreeRoot(b.Key, b.Tree)) - boolOrder(claim.IsTreeRoot(a.Key, a.Tree))
 	})
-	owed := record.OwedNews(facts)
-	told, err := readMemberClaims(ctx, tx, records, claims, owed)
+	owed := tree.owed
+	told, err := readMemberClaims(ctx, tx, records, tree.claims, owed)
 	if err != nil {
 		return nil, err
 	}
@@ -673,7 +609,7 @@ func readTreeMembers(ctx context.Context, tx pgx.Tx, records record.Store, steps
 			}
 			key := record.ToldKey{Issue: news.Issue, Audience: record.AudienceHolder, Agent: news.Agent}
 			draft := memberDraft{memberTelling: told[key], issue: member, owed: news.Items,
-				openingOwed: record.ToldRow(facts.Told, member.Key, record.AudienceHolder, news.Agent).OpeningOwed}
+				reach: holderReach(tree.root.Key, tree.serves[member.Key], news.Tasks)}
 			if draft.state == workflow.NewsYouAnswer {
 				if !backRead {
 					if back, err = moveBackOf(ctx, tx, records, member); err != nil {
@@ -755,8 +691,8 @@ func readMemberClaims(ctx context.Context, tx pgx.Tx, records record.Store, clai
 
 // untoldReason is how the root architect's summary says why OwedNews owes a member nothing
 // (record.UntoldReason, decided there once; readTreeMembers). A member OwedNews holds back is one
-// whose news the standing gate holds, closed again (workflow.NewsGateClosed): a lingering tree, the
-// rule's other hold, gets no summary at all (readNewsAtSend).
+// no role works the phase of now (workflow.NewsNoWorker): a lingering tree, the rule's other hold,
+// gets no summary at all (readNewsAtSend).
 func untoldReason(reason record.UntoldReason) workflow.NewsState {
 	switch reason {
 	case record.UntoldTaken:
@@ -778,7 +714,7 @@ func untoldReason(reason record.UntoldReason) workflow.NewsState {
 	case record.UntoldAwaitingChildren:
 		return workflow.NewsAwaitingChildren
 	}
-	return workflow.NewsGateClosed
+	return workflow.NewsNoWorker
 }
 
 // boolOrder is 1 for true and 0 for false, to order by a predicate.

@@ -5,7 +5,6 @@ import { legionStepRole as stepRole } from "./legion-claim-recovery";
 import {
   DESIGN_GATE_STEPS,
   DISPATCH_KEY_PATTERN,
-  GATED_STEPS,
   LEGION_PLAN_RATING_LEAST,
   LEGION_PLAN_RATING_MOST,
   LEGION_PLAN_REASON_MAX,
@@ -570,7 +569,10 @@ const legionMergeWaitView = z.object({
   toldState: legionMergeState.optional(),
 });
 
-/** `api.TaskView` — one task of the current plan. Words are open to values added by a later daemon. */
+/** `api.TaskView` — one task of the current plan. Words are open to values added by a later daemon.
+ * `wait` is what the step at the task's place waits for before its start: `join`, `agent`,
+ * `attestation`, or, from entry 20261214065905 (approval-transition), `approval`, a person's
+ * approval of the root's design documents where the project requires one. */
 const legionTaskView = z.object({
   id: nonEmptyString.optional(),
   state: nonEmptyString.optional(),
@@ -605,87 +607,22 @@ const legionTaskView = z.object({
     .optional(),
 });
 
-/** `api.GateView` — the design gate; `approvedVersion` is null until a human approves one. With a
- * Dispatch that sends no digest verdict the gate is open exactly when it equals `currentVersion`;
- * with one that does, the gate can stand open with `approvedVersion` below `currentVersion`, where
- * Dispatch reports that approval current for the current version (entry 20261128003114
- * (hash-gate-verdict)), so a reader of whether the gate is open reads the step's `status` in
- * `gatedSteps`, not these two numbers. A spec step that stands open on an
- * ancestor's approval (entry 20261125161152 (gate-basis)) holds the version its root registered there, which no person
- * approved: the step's entry in `gatedSteps` reads `open_on_basis` and names that approval, so a
- * reader that names a person's approval reads `gatedSteps`, not this. */
-const legionGateView = z.object({
-  artifactId: nonEmptyString.optional(),
-  currentVersion: z.number().int().positive().optional(),
-  approvedVersion: z.number().int().positive().nullable().optional(),
-});
-
-/** `record.DesignStep` — one step of a deployment's design gate, each naming one document of the
- * root issue: `criteria` its Verification document, `spec` its primary document. The `decisions`
- * step is gone, behind the `DaemonAPIVersion` bump: decisions are nodes of the spec. */
+/** `record.DesignStep` — one design document of a tree root: `criteria` its Verification
+ * document, `spec` its primary document, each a document `gates.design` may require a person to
+ * approve before implementation. The `decisions` step is gone: decisions are nodes of the spec. */
 const legionDesignStep = z.enum(DESIGN_GATE_STEPS);
 
-/** `api.GatedStepBasis` — the ancestor's approval a step stands open on, or the ancestor's open
- * approval request it waits on (entry 20261125161152 (gate-basis)): the ancestor `issue`, its document's `artifactId`
- * and a `version` of it. For an approval, `version` is the ancestor's latest version when the root
- * registered, whose approval by a person Dispatch reported standing then: the version that person
- * approved, or, with a Dispatch that sends a digest verdict, a later one Dispatch reported that
- * approval current for (entry 20261128003114 (hash-gate-verdict)), so it names no version a person
- * approved; `approver`, who gave the approval as Dispatch names an actor (`user:<login>`), and
- * `approvedAt`, Dispatch's time of it where Dispatch gave one, ride beside it. For a request,
- * `version` is the version the request asks a person to approve, beside its `askId`. */
-const legionGatedStepBasis = z.object({
-  issue: issueKey,
-  artifactId: nonEmptyString.optional(),
-  version: z.number().int().positive(),
-  approver: nonEmptyString.optional(),
-  approvedAt: timestamp.optional(),
-  askId: nonEmptyString.optional(),
-});
-
-/** `api.GatedStepView` — one step of a tree's design gate (`record.TreeSteps`) as its root
- * stands in it (contract 55). `artifactId` and `currentVersion` are the document its architect
- * registered for the step and that document's current version, absent until one is registered;
- * `approvedVersion` is the version a person approved, null until one does. `status` is where the
- * step stands: `unregistered` (the deployment gates it and the issue holds no record of it, so it
- * holds the tree's work), `waiting` (registered, and no person has reviewed its current version),
- * `approved` (a person's approval stands for its current version, which lets the work past the
- * step: an approval of that version, or, with a Dispatch that sends a digest verdict, of an older
- * version, its `approvedVersion` below `currentVersion`, that Dispatch reports current for it;
- * entry 20261128003114 (hash-gate-verdict)) or
- * `changes_requested` (its reviewer asked for changes at its current version, with
- * `changesReason` the reason they gave; absent under every other status). Entry 20261125161152 (gate-basis) adds two
- * words and `basis` beside them: `open_on_basis`, a step its architect registered on a person's
- * approval of an ancestor's document, which lets the work past the step as an approval does and is
- * no person's approval of the root, its `approvedVersion` being the root's version registered; and
- * `pending_on_basis`, a step that waits, closed, on the ancestor's open approval request, which a
- * person's approval of that version opens, its `approvedVersion` being a person's approval of the
- * root's own earlier version, if any. `basis` is present under those two words alone. A daemon at
- * that contract serves a caller below it no `gatedSteps` on an issue any step of which reads either
- * word. Each word is the standing the daemon last told the tree, so a step whose newer version
- * owes Dispatch's digest keeps `approved` or `open_on_basis` until the digest settles it (entry
- * 20261128003114 (hash-gate-verdict)). `step` reads GATED_STEPS, the gone `decisions` included:
- * the daemon sends one of DESIGN_GATE_STEPS, and its record of every contract since 55 still
- * admits `decisions`, which this reader parses so that the view's enumeration is the daemon's own
- * (legion-api.test.ts). */
-const legionGatedStepView = z.object({
-  // kept for one release: contract-read-side
-  step: z.enum(GATED_STEPS).optional(),
-  artifactId: nonEmptyString.optional(),
-  currentVersion: z.number().int().positive().optional(),
-  approvedVersion: z.number().int().positive().nullable().optional(),
-  status: z
-    .enum([
-      "unregistered",
-      "waiting",
-      "approved",
-      "changes_requested",
-      "open_on_basis",
-      "pending_on_basis",
-    ])
-    .optional(),
-  changesReason: nonEmptyString.optional(),
-  basis: legionGatedStepBasis.optional(),
+/** `api.ApprovalView` (`record.CatchUpApproval`) — one design document of a tree root that the
+ * project requires a person to approve before implementation (entry 20261214065905
+ * (approval-transition)): its `step`, the document's id as `artifact` where the daemon has recorded
+ * it, and `approved`, the newest version a person approved, absent for none. It is the daemon's
+ * record of Dispatch's approvals, which can be behind Dispatch, so a reader decides nothing by it:
+ * the start of an implementation step reads Dispatch itself, and its task's `wait` reads
+ * `approval` until that read shows the approval. */
+const legionApprovalView = z.object({
+  step: legionDesignStep.optional(),
+  artifact: nonEmptyString.optional(),
+  approved: z.number().int().positive().optional(),
 });
 
 /** `api.SlotView` — the admission slot the issue occupies and when it took it, and what the issue
@@ -806,8 +743,10 @@ const legionCheckView = z.object({
  * ask (`ask`), its retraction by Dispatch's settlement (`retracted`) or its close by someone who is
  * not a person (`closed`), a person's act on another ask (`reply`), a person's decline to answer an
  * ask of the root, the awaited one or any other (`declined`, contract 68), a session handing the
- * last question back to the agent's turn (`turn`), a person's review of the spec (`approved`,
- * `changes_requested`), or a spec version newer than the one waited on (`version`). */
+ * last question back to the agent's turn (`turn`), or a person's review of a root design document
+ * (`approved`, `changes_requested`). `version` answered the gate wait a daemon before entry
+ * 20261214065905 (approval-transition) wrote; the daemon writes it no more, and every daemon
+ * record since the floor admits it, so this reader admits it too. */
 export const LEGION_WAIT_ANSWERS = [
   "ask",
   "retracted",
@@ -832,18 +771,11 @@ const legionWaitTimes = {
 };
 
 /** `api.WaitingOnView` — what an `awaiting_person` root waits on from a person: `ask`, the oldest
- * question of its tree still with the person, or `gate`, a spec version (`gateVersion` of document
- * `artifactId`) a person has not reviewed. Contract 40 carries both shapes, and a daemon writes either. */
+ * question of its tree still with the person. A daemon before entry 20261214065905
+ * (approval-transition) also wrote kind `gate`, a spec version a person had not reviewed; this
+ * build's daemon writes none. */
 const legionWaitingOn = z
-  .discriminatedUnion("kind", [
-    z.object({ kind: z.literal("ask"), ask: nonEmptyString.optional(), ...legionWaitTimes }),
-    z.object({
-      kind: z.literal("gate"),
-      gateVersion: z.number().int().positive().optional(),
-      artifactId: nonEmptyString.optional(),
-      ...legionWaitTimes,
-    }),
-  ])
+  .object({ kind: z.literal("ask"), ask: nonEmptyString.optional(), ...legionWaitTimes })
   .refine((wait) => (wait.answeredAt === undefined) === (wait.answeredBy === undefined), {
     message: "answeredAt and answeredBy appear together",
   });
@@ -1330,18 +1262,12 @@ const legionIssue = z.object({
    * none, and a caller whose contract is below that entry is served every issue without it (the
    * daemon's `withoutPullRequests`), which is why a reader takes it as optional. */
   pullRequests: z.array(legionSetPullRequestView).optional(),
-  designGate: legionGateView.optional(),
-  /** The design gate as this issue stands in it, one entry for each step that holds its tree: the
-   * steps the deployment gates, in the order it gates them (contract 55), then `criteria` where
-   * the deployment's list names `spec` and not `criteria` and the root registered its
-   * Verification document. This daemon always writes it, and it is empty for an issue that is not
-   * its tree's root, for a deployment that gates no step and for an issue the workflow does not
-   * record; a daemon before contract 55 writes none, which is why a reader takes it as absent
-   * rather than as an empty list.
-   * `designGate` above is unchanged beside it, the `spec` step's row, which a reader that asks one
-   * question of one gate takes. A caller from before the two basis words of `legionGatedStepView`
-   * is served no `gatedSteps` on an issue any step of which reads one of them. */
-  gatedSteps: z.array(legionGatedStepView).optional(),
+  /** For a tree root of a project that requires approval before implementation, the design
+   * documents the project requires a person to approve, each with what a person approved of it
+   * (`legionApprovalView`, entry 20261214065905 (approval-transition)). Absent for every other
+   * issue, and a caller whose contract is below that entry is served every issue without it (the
+   * daemon's `withoutApprovals`), which is why a reader takes it as optional. */
+  approvals: z.array(legionApprovalView).optional(),
   slot: legionSlotView.optional(),
   /** Where the issue stands in `admission.waiting` (contract 58): present only for an issue that
    * list names, so every issue the line does not carry has none, and a daemon before contract 58
@@ -1426,16 +1352,19 @@ const legionIssue = z.object({
    * backoff), or no architect claim stands, no start of one was queued in the last ten minutes,
    * and the work of its entry has waited the same ten minutes, which holds of a root waiting on a
    * person as of any root, since the daemon queues the next start of such a root's architect only
-   * when that wait is answered; `slow-before-gate`, it stands at `admitted` with no design-gate
-   * step registered 90 minutes after the later of its admission and its architect's last raised
-   * entry. The daemon reads the arms by the predicates its own `architect-stalled` wake uses and
+   * when that wait is answered; `slow-design`, it stands at `admitted` with no plan given at its
+   * generation 90 minutes after the later of its admission and its architect's last raised entry
+   * (entry 20261214065905 (approval-transition); a caller below it is served the arm as
+   * `slow-before-gate`, the arm of a root with no design-gate step registered). The daemon reads
+   * the arms by the predicates its own `architect-stalled` wake uses and
    * serves them whether or not the controller was told, and `legion state`'s plain line prints
    * them and names a root for nothing else. Absent for a root no arm holds for and for every issue
    * that is not a tree's root; a daemon before contract 146 writes none, and a caller in a pod
    * whose plugin declares a contract below 146 is served the state without it (the daemon's
-   * `withoutEntryTimes`), which is why a reader takes it as optional. */
+   * `withoutEntryTimes`), which is why a reader takes it as optional. `slow-before-gate` stays in
+   * the enumeration because every daemon record since 146 admits it. */
   architectStalls: z
-    .array(z.enum(["took-nothing", "claim-unreachable", "slow-before-gate"]))
+    .array(z.enum(["took-nothing", "claim-unreachable", "slow-before-gate", "slow-design"]))
     .optional(),
   /** When the daemon last saw anything of this issue's tree move, and how long that tree has
    * been still at this read, in hours (contract 111). The pair is the tree's and not the issue's,
@@ -1586,7 +1515,9 @@ const legionBlockedIssue = z.object({
  * whose close waits read before that entry gave the wait a held word of its own. Those are the
  * two words that strip stands another in for (`heldReasonStandIn`).
  * `at_work` names an issue in `accepting`, `retro` or `merging`, which keeps no admission slot;
- * `record.HeldAtWork` says which issues read it.
+ * `record.HeldAtWork` says which issues read it. `design_gate` named an issue of a tree whose design
+ * gate stood shut; no daemon writes it from entry 20261214065905 (approval-transition) on, and every
+ * daemon record since contract 98 admits it, so this reader admits it too.
  */
 export const LEGION_HELD_REASONS = [
   "tree_closed",
@@ -1715,8 +1646,7 @@ const legionP0Bound = z.object({
  * hold none (in the default steps, the phases after the review), and a step after `accepting`
  * whose phase keeps a slot waits for one again. So `active` carries an issue at work, one `held`
  * and one waiting on a person, while an issue in `accepting`, `retro` or `merging` — a merger at
- * work in `merging`, one in `merging`
- * whose start a closed design gate holds, a merged root standing in `merging` while the rest
+ * work in `merging`, a merged root standing in `merging` while the rest
  * of its tree runs — and one whose phase has left the workflow, `done` or a status Dispatch
  * took it out of the workflow with, are in neither list. A started issue that waits on another
  * issue in a phase that keeps a slot is missing from `active` too, other than the three roots that keep
@@ -2763,9 +2693,10 @@ export const LegionControllerRegisterResponse = z.object({
 export type LegionControllerRegistration = z.output<typeof LegionControllerRegisterResponse>;
 
 /** `api.ControllerSecretResponse`, the body of `POST /legion/v1/controller/secret`: the controller
- * capability the operator's bearer bought, the design-gate steps the project gates
- * (`gates.design`), in the order it gates them, which `legion controller start` tells the
- * controller (contract 55), and `watchedWorkflows` (contract entry 20261127193422).
+ * capability the operator's bearer bought, the design documents the project requires a person to
+ * approve before implementation (`gates.design`, `[]` for none), in the order it names them, which
+ * `legion controller start` tells the controller (contract 55), and `watchedWorkflows` (contract
+ * entry 20261127193422).
  * The workflow list is always empty because the daemon handles the alerts itself (contract entry
  * 20261209115026). The key stays required, as contract entry 20261127193422 declared it: the later
  * entry changes its value, not its shape.
@@ -3589,33 +3520,6 @@ export const LegionOperatorPodReleaseConfirmationRequest = z.strictObject({
   source: nonEmptyString.optional(),
 });
 
-/** `api.GateRegisterRequest`, the tree root's architect's current Dispatch document approval
- * target, for one step of the tree's design gate (`record.TreeSteps`); the daemon refuses it from
- * a child's own architect (`GATE_ROOT_ONLY`). `step` is the step the document is for; the
- * deployment's list says which steps a registration takes, with `criteria` beside a list that
- * names `spec` and not `criteria`. A deployment that gates one step alone takes a request that
- * leaves it out, and one that gates several refuses it (`GATE_STEP_REQUIRED`). `basisArtifactId`,
- * `basisVersion` and `reason` name a basis (entry 20261125161152 (gate-basis)): the same step's document of an ancestor
- * on the issue's Dispatch `child_of` chain, at its latest version, where Dispatch reports a
- * person's approval standing for it, whatever version the person approved (entry 20261128003114
- * (hash-gate-verdict)), or where an open approval request asks a person to approve it, and the
- * architect's reason, 1 to 1,000 characters
- * with no decision block, which the daemon posts on the issue. The three come together or not at
- * all (`BASIS_INCOMPLETE`), and the daemon checks the basis against what Dispatch shows before it
- * records anything, refusing one it cannot take with a code that names what Dispatch shows
- * (`BASIS_*`, `ROOT_VERSION_NOT_LATEST`, `ROOT_CHANGES_REQUESTED`, `VIEW_*`, `REASON_INVALID`,
- * `REASON_HOLDS_DECISION_BLOCK`). */
-export const LegionGateRegisterRequest = z.strictObject({
-  grantId: nonEmptyString,
-  issue: nonEmptyString,
-  artifactId: z.uuid(),
-  version: z.number().int().positive(),
-  step: legionDesignStep.optional(),
-  basisArtifactId: z.uuid().optional(),
-  basisVersion: z.number().int().positive().optional(),
-  reason: nonEmptyString.optional(),
-});
-
 /** `api.WaveReleaseRequest`, the architect's selected child issues. */
 export const LegionWaveReleaseRequest = z.strictObject({
   grantId: nonEmptyString,
@@ -3712,11 +3616,9 @@ export const LegionStallStoppedRequest = z.strictObject({
  * before their parent, since a parent is accepted only once no issue beneath it is still in the
  * workflow and not in `verifying` (dispatch://INFRA-980), and it is accepted on a head that need
  * not carry their merges once its checks pass on a base commit that carries them
- * (dispatch://INFRA-3320 R14). Since entry 20261125161152
- * (gate-basis) it is refused after that while a root whose design-gate step rests on the issue's approval is
- * still in the workflow (`SIGNOFF_RESTING_ROOT_IN_WORKFLOW`, naming each), and last while a
- * Dispatch child of the issue is open (`SIGNOFF_CHILD_OPEN`, naming each with its Dispatch
- * status): the daemon answers the first of the three that holds (dispatch://INFRA-3320, R8). On an
+ * (dispatch://INFRA-3320 R14). Since entry 20261125161152 (gate-basis) it is refused after that
+ * while a Dispatch child of the issue is open (`SIGNOFF_CHILD_OPEN`, naming each with its Dispatch
+ * status): the daemon answers the first of the two that holds (dispatch://INFRA-3320, R8). On an
  * issue in `awaiting_children` it is refused `WAITING_ON_CHILDREN`, naming its open Dispatch
  * children and the start it holds, before any of those (R11). `task` names the task of the
  * issue's plan it accepts (entry 20261130093045, owner-acts-task): a sign-off that names none is
@@ -3733,9 +3635,9 @@ export const LegionSignOffRequest = z.strictObject({
 });
 
 /** `api.RootCloseRequest`, a root architect's close of its tree before the tree's first phase starts,
- * with the reason the daemon posts on the issue. It is refused with the sign-off's three codes, in
- * the same order (`SIGNOFF_CHILD_IN_WORKFLOW`, `SIGNOFF_RESTING_ROOT_IN_WORKFLOW`,
- * `SIGNOFF_CHILD_OPEN`). It writes `done` in Dispatch before the daemon records the close, and
+ * with the reason the daemon posts on the issue. It is refused with the sign-off's two codes, in
+ * the same order (`SIGNOFF_CHILD_IN_WORKFLOW`, `SIGNOFF_CHILD_OPEN`). It writes `done` in Dispatch
+ * before the daemon records the close, and
  * the daemon records nothing where that write is refused or not made, with the sign-off's answers
  * (`409 SIGNOFF_CHILD_OPEN`, `409 ISSUE_CHANGED`, `500 RECORD_UNAVAILABLE`, or a `502` that
  * carries `DISPATCH_FAILED` or Dispatch's own code). The architect does what the refusal's own
@@ -3859,8 +3761,8 @@ export const LegionDefectWithdrawResponse = z.object({
  * handoff reader uses in place of the issue's. A named production-check report reads no issue
  * record.
  * The controller's `read_state` summary (`pi-legion/src/tools.ts`) reads each issue's status, hold
- * reason, slot and design gate, and the spec step's entry in its gated steps (its step, status and
- * basis). It also reads the state and both turn times of the architect's claim and every worker's
+ * reason, slot and each of its approvals (its step and the version approved). It also reads the
+ * state and both turn times of the architect's claim and every worker's
  * claim.
  * The record route and the state's `issues{}` answer the same node, so the read set below names
  * these paths at both, `LegionIssueRecordResponse` as they stand and `LegionStateResponse` under
@@ -3899,15 +3801,9 @@ const ISSUE_RECORD_READS = [
   "workers{}.claim.state",
   "workers{}.claim.lastTurnStart",
   "workers{}.claim.lastTurnEnd",
-  "designGate",
-  "designGate.currentVersion",
-  "designGate.approvedVersion",
-  "gatedSteps",
-  "gatedSteps[].step",
-  "gatedSteps[].status",
-  "gatedSteps[].basis",
-  "gatedSteps[].basis.issue",
-  "gatedSteps[].basis.version",
+  "approvals",
+  "approvals[].step",
+  "approvals[].approved",
   "slot",
   "slot.index",
   "slot.admittedAt",
@@ -3923,8 +3819,7 @@ const ISSUE_RECORD_READS = [
  * names `LegionHealthResponse`'s `project` and not its `status`, or off the same node reached by
  * another path, since one node several paths reach is named at each of them (below): the issue
  * record's root is the state's `issues{}` node, so the record names `status`, `holdReason`,
- * `designGate`, `gatedSteps` and `slot`, which the `read_state` summary reads off the state's
- * issues.
+ * `approvals` and `slot`, which the `read_state` summary reads off the state's issues.
  * A path names each key from that schema's root, with a record's value written `{}` and a list's
  * element `[]`, as the object census in `legion-api.test.ts` writes them, and a discriminated
  * union's member by its index after `|` (`paused.by|0.session`, the controller's entry). An

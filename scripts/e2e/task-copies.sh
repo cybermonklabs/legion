@@ -22,7 +22,7 @@
 # non-zero, naming it:
 #   - two-tasks-two-copies: the example plan of the spec, a and b `implementer reviewer` needing
 #     nothing, c and d `implementer:cd reviewer:r`, c needing b and d needing a and c, and e
-#     `tester` needing d; once the gate opens, a's and b's first steps are taken by two agents,
+#     `tester` needing d; once the plan is given and the spec approved, a's and b's first steps are taken by two agents,
 #     both in a turn at one time, a's in the issue's own working copy, on legion/<KEY>, and b's in
 #     the one of legion/<KEY>.b, which the adoption of that branch made: two directories; each
 #     implementer then commits in the directory its task names;

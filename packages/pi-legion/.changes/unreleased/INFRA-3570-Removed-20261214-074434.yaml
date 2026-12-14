@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The `legion` tool's `register_gate` op is gone, with the daemon route it called: a root's architect completes its design by giving its plan with `register_plan`, and requests the person's approval in Dispatch.
+time: 2026-12-14T07:44:34Z
+custom:
+  Issue: INFRA-3570

@@ -28,7 +28,7 @@ The control is the script again, run as a shell of its own with `--control`, so 
 Any other argument is refused with exit 2.
 
 The rig is `step-records.sh`'s (`newStepRecordsRigWith`, in `internal/daemon/step_records_rig_test.go`):
-the real Dispatch server on a database of its own, a project of the run's own (`SR<6 hex>`) with one issue a person creates, in progress with the `legion` label, seeded in the daemon's store at `admitted` with its design gate approved, and the whole daemon booted through `run` with `dispatch_url` at that server.
+the real Dispatch server on a database of its own, a project of the run's own (`SR<6 hex>`) with one issue a person creates, in progress with the `legion` label, seeded in the daemon's store at `admitted` with its plan given and its spec approved, and the whole daemon booted through `run` with `dispatch_url` at that server.
 The boot launches the issue's architect and the admission pass its planner, the agent of the issue's first step.
 The runtime is the package's fake one, which records each launch's spec, and each check composes the launch's prompt from that spec with `runtime.ComposePrompt`, the function every runtime writes an agent's prompt file with.
 

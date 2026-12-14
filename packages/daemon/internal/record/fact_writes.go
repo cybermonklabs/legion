@@ -47,7 +47,7 @@ func IssuesWritten(ctx context.Context) []string {
 // admission reads, which is what a fact runs the admission pass for (admit's Admission.Apply).
 // That record is an issue's own rows — its issues row in any column, its phase rows, its slot,
 // its pull request, its hand-over fence, and what a clear of its generation empties — the copy of
-// what Dispatch says of an issue and of its claim, a root's asks, a design gate, a plan's
+// what Dispatch says of an issue and of its claim, a root's asks, a plan's
 // rows, and the delivery rank state. Every writer of those rows keeps the mark when its
 // statement matches a row (noteRowsWritten). A statement that matches no row, one a row's own
 // fence refuses among them, keeps nothing. A statement that matches a row and sets a value the

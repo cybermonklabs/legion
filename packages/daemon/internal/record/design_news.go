@@ -307,11 +307,15 @@ const (
 )
 
 // MemberNews is what one agent of a step of a member is owed (Agent, as newsAgent reads its run,
-// "" for the issue's own record): the items its record has not taken (OwedNews).
+// "" for the issue's own record): the items its record has not taken (OwedNews). Tasks is the task
+// of each running step of the member whose agent Agent is, in Running's order, which the
+// reconcile reads the `serves` of (PlanTask.Serves); nil for the folded record of a member that
+// runs no step.
 type MemberNews struct {
 	Issue string
 	Agent claim.Agent
 	Phase phase.Phase
+	Tasks []string
 	Items []NewsItem
 }
 
@@ -428,7 +432,8 @@ func OwedNews(facts NewsFacts) TreeNews {
 				continue
 			}
 			owed = true
-			news.Members = append(news.Members, MemberNews{Issue: member.Key, Agent: weighed.agent, Phase: member.Phase, Items: items})
+			news.Members = append(news.Members, MemberNews{Issue: member.Key, Agent: weighed.agent, Phase: member.Phase,
+				Tasks: weighed.tasks, Items: items})
 		}
 		if owed {
 			continue
@@ -445,9 +450,11 @@ func OwedNews(facts NewsFacts) TreeNews {
 }
 
 // newsRecord is one record OwedNews weighs a member on (newsRecords): the agent whose news it is
-// (MemberNews.Agent) and the record that agent is weighed on.
+// (MemberNews.Agent), the tasks of its running steps (MemberNews.Tasks) and the record that agent
+// is weighed on.
 type newsRecord struct {
 	agent claim.Agent
+	tasks []string
 	told  DesignTold
 }
 
@@ -463,9 +470,12 @@ func newsRecords(told []DesignTold, member Issue, runs []Run) []newsRecord {
 	for _, step := range member.Running {
 		run, open := RunOfStep(runs, member.Key, step)
 		agent := newsAgent(step, run, open)
-		if !slices.ContainsFunc(records, func(weighed newsRecord) bool { return weighed.agent == agent }) {
+		at := slices.IndexFunc(records, func(weighed newsRecord) bool { return weighed.agent == agent })
+		if at < 0 {
 			records = append(records, newsRecord{agent: agent, told: ToldRow(told, member.Key, AudienceHolder, agent)})
+			at = len(records) - 1
 		}
+		records[at].tasks = append(records[at].tasks, step.Task)
 	}
 	if len(records) == 0 {
 		return []newsRecord{{told: foldedTold(told, member.Key)}}

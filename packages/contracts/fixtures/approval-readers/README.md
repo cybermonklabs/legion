@@ -64,8 +64,7 @@ does not hold.
 
 `daemon-approval-reads.json` normalizes nothing: it holds, by the scenario of `v1-artifact.json`,
 the request the daemon's client sent (method, path, query, headers and body size, the test's own
-bearer and the client's unstamped `User-Agent` among the headers) and the `Approval` it decoded,
-with `Stands`, `ApprovedLatest`, `OwesDigest`, `DigestFound` and `ChangesRequestedLatest` of it.
+bearer and the client's unstamped `User-Agent` among the headers) and the `Approval` it decoded.
 
 ## Who replays them
 

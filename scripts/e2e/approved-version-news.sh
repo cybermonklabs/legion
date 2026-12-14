@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# The live proof of dispatch://INFRA-175 (its check c-live): one approval request covers a root's
-# spec and its Verification document, one approval opens both and a new version of either closes
-# the gate, and an approved new version reaches the worker holding each affected issue's phase,
-# naming what changed, without the daemon moving an issue or stopping a turn. It is one script in
-# two parts: a driver with no agent proves what the daemon sends, and real sessions prove what the
-# prompts make an agent do, which no driver can stand in for.
+# The live proof of dispatch://INFRA-175 (its check c-live), under the rule that approval holds
+# implementation alone: one approval request covers a root's spec and its Verification document,
+# one approval of both starts the implementation that waited for it, a draft holds no merger, and
+# an approved new version reaches the worker of each task whose `serves` cites a changed block,
+# naming what changed, and no other worker, without the daemon moving an issue or stopping a turn.
+# It is one script in two parts: a driver with no agent proves what the daemon sends, and real
+# sessions prove what the prompts make an agent do, which no driver can stand in for.
 #
 # Part one is a driver with no agent (packages/daemon/internal/daemon/approved_version_news_live_test.go,
 # which this script builds with `-tags e2e`): it builds and starts the real Dispatch server from
@@ -14,36 +15,40 @@
 # it tells is started by the daemon's own start path, at the entry production gives it, and the
 # boot fails the run as `FAIL setup: …` where a claim stands anywhere else, or where a told record
 # row the driver writes by hand differs from the row that path writes. Its steps run in this
-# order, A2's first, because a daemon from before the change refuses A1's criteria registration
-# and the negative control must fail at a delivery rather than there. Each prints
+# order, A2's first, because the negative control must fail at a delivery rather than at a setup
+# the base daemon does not take. Each prints
 # `== <step>`, what it drove and read, one `   assert <step>: …` line for each check that held,
 # and `ok <step>`; the first check that does not hold prints `FAIL <step>: …` and ends the run:
-#   - a2-the-reviewer-is-told-the-changed-sections: a tree registering its spec alone; the task of
-#     an approved version that changed `## Design` waits behind the reviewer's open turn, then
-#     names `Design` and both versions; the issue stays in reviewing until the reviewer's
-#     request_backward_move; a tree whose gate did not move is sent nothing in that window;
-#   - a1-one-request-opens-both-rows: one request names both documents, register_gate takes
-#     criteria then spec under root-issues, one approval opens both rows of GET /legion/v1/state's
-#     gatedSteps, and a new Verification version closes the criteria row;
+#   - a2-the-reviewer-is-told-the-changed-sections: two trees whose reviewers' tasks serve the
+#     spec's `## Design` block; the task of an approved version that changed that block waits
+#     behind the reviewer's open turn, then names `Design` and both versions; the issue stays in
+#     reviewing until the reviewer's request_backward_move; a tree whose spec did not change is
+#     sent nothing in that window;
+#   - a1-one-request-covers-both-documents: one request names both documents, the root's
+#     implementation step waits on approval (`wait: "approval"`) while GET /legion/v1/state's
+#     `approvals` shows neither document approved, one approval of both starts it, and a new
+#     Verification version that no person approved stops nothing;
 #   - a3-a-checks-change-reaches-accepting-and-implementing: a checks-only approval reaches the
-#     root architect for a root in accepting and the implementer for one in implementing; an
-#     answered ask block alone sends nothing, in a window the accepting root's task arrives in;
+#     root architect for a root in accepting and the implementer whose task serves the changed
+#     check for one in implementing; an answered ask block alone sends nothing, in a window the
+#     accepting root's task arrives in;
 #   - a5-the-tester-passes-and-the-reviewer-is-told: a tester in a turn at a checks-only approval
-#     completes with a pass, and the reviewer's start task names the changed check, while in a
-#     second tree, whose root waits at admitted for its child, the start task of that child's
-#     reviewer, whose issue its root's checks-only version changed nothing of, names none;
+#     completes with a pass, and the reviewer's start task names the changed check its task serves,
+#     while in a second tree, whose root waits at admitted for its child, the start task of that
+#     child's reviewer, whose task cites none of its root's changed checks, names none;
 #   - a6-a-merged-root-is-told-nothing: a root whose pull request GitHub reports merged moves from
 #     merging to verifying, where its close waits for its child, is sent nothing, and its merger's
 #     request_backward_move is refused, while its unmerged child in reviewing is sent the task;
-#   - a7-the-merger-waits-then-reads-the-opening: with the gate closed the merger is not launched,
-#     in the window a merger whose gate is open is launched; the approval launches it with a start
-#     task that holds the start's own text, a blank line, and then the news, which opens with the
-#     gate's opening and names what changed;
-#   - r6-only-the-root-is-told-of-its-checks: a root's checks-only approval reaches the root's
-#     phase holder and the root's architect, each at the entry the daemon's start path gave it,
-#     and its children's workers are sent no task;
-#   - off-the-daemon-sends-nothing: a second daemon under gates.design off, on Dispatch again; an
-#     approved version sends no holder anything, in the window another tree's reviewer is started.
+#   - a7-a-draft-holds-no-merger: a new Verification version that no person approved launches no
+#     news and holds no merger: both roots' mergers launch in one window; the approval of that
+#     version then sends the first root's merger, whose task serves the changed check, the news;
+#   - r6-only-the-tasks-that-cite-the-change-are-told: a root's checks-only approval reaches the
+#     root's phase holder, the root's architect and the worker of the child whose task serves the
+#     changed check, each at the entry the daemon's start path gave it, and the worker of the child
+#     whose task cites no changed block is sent no task;
+#   - off-the-daemon-sends-nothing: a second daemon under gates.design off, on Dispatch again; the
+#     plan each architect gives starts its tree with no person asked, and an approved version sends
+#     no holder anything, in the window another tree's reviewer is started.
 # Part one passes only when every step printed its `ok` and the script counts, for each step, as
 # many `assert` lines as it expects (part_one_checks below): the final line names the count it
 # made beside the count expected.
@@ -55,9 +60,10 @@
 # checkout, the real Dispatch, and the real model behind the gateway ANTHROPIC_BASE_URL names. It
 # runs the steps of the driver's step table, each as many times as the table says in each arm the
 # table runs it in, the head's prompts and the base's (the base below): today
-# a4-the-architect-tells-the-child-reviewer and
-# answers-a-stale-reviewer-moves-back-a-current-one-comments three times in the head arm alone, and
-# off-the-architect-tells-the-holders three times in each, which the driver's file describes. The
+# a4-the-architect-tells-the-child-reviewer three times in the head arm alone, and
+# off-the-architect-tells-the-holders and
+# answers-a-stale-reviewer-moves-back-a-current-one-goes-on three times in each, which the
+# driver's file describes. The
 # plan check builds the driver first, the one build both parts then run, and runs it with
 # -part-two-plan, which prints that plan (each step, its arms and the count of runs) and makes no
 # run, and this script counts each step's arms and the driver's deadline from it, keeping no copy
@@ -77,19 +83,18 @@
 # The base arm is the control of each step it runs: it bites when a base run failed at its
 # assertion. A base arm that passed every run that reached its assertion is printed as no control
 # for that step, which fails nothing, and a setup failure is never counted as the control biting.
-# The base arms of a4 and answers are retired, each by the measurement its entry of head_only
-# below holds: each passed every one of its ten runs at the base, so the arms cannot be separated
-# there, for a reason of its own. a4 runs through the child's own architect, which main's #4203
-# gives every started child, and main's own text meets R4 since #4203 (a child's own architect
-# tells its workers of a version once its parent approves it). The rule answers tests is written
-# in the daemon's own news task (holderRule), which both arms run, since the daemon is the head's
-# in both. The last line says so in each one's place: `a4 head 3/3 (head only: <why>)`, and
-# answers' the same. Those measurements are the one fact of part two's steps the driver does not
-# know, and the plan check fails the run, naming the step, where the driver's plan makes a step in
-# the head arm alone that head_only holds no measurement for, or makes a step head_only holds one
-# for in both arms or not at all. off is the one step whose control can bite at its base. The driver
-# stops at the first head run that does not pass, since the proof then fails whatever the rest
-# show.
+# The base arm of a4 is retired by the measurement its entry of head_only below holds: it passed
+# every one of its ten runs at the base, so the arms cannot be separated there. a4 runs through the
+# child's own architect, which main's #4203 gives every started child, and main's own text meets
+# R4 since #4203 (a child's own architect tells its workers of a version once its parent approves
+# it). The last line says so in its place: `a4 head 3/3 (head only: <why>)`. That measurement is
+# the one fact of part two's steps the driver does not know, and the plan check fails the run,
+# naming the step, where the driver's plan makes a step in the head arm alone that head_only holds
+# no measurement for, or makes a step head_only holds one for in both arms or not at all. The rule
+# answers tests is written in the daemon's own news task (holderRule), which both arms run, since
+# the daemon is the head's in both, so its base arm is likely to read as no control; it runs
+# until a measurement of this rule retires it. The driver stops at the first head run that does
+# not pass, since the proof then fails whatever the rest show.
 #
 # Part two's model key is a file: APPROVED_VERSION_NEWS_MODEL_KEY_FILE, by default
 # /var/run/model-gateway-key/key, where a role pod mounts the gateway's key. Where that file holds
@@ -118,8 +123,8 @@
 # its driver unchanged: APPROVED_VERSION_NEWS_STEP names one step by the word the last line names
 # it by (a4, off or answers), APPROVED_VERSION_NEWS_ARM one arm (head or base), and
 # APPROVED_VERSION_NEWS_RUNS how many runs each arm makes of each step, a whole number of 1 or more.
-# Each left unset keeps every step, each step's own arms (the head arm alone for a4 and answers,
-# both for off), or three runs; an arm the pick names is the one arm of every step it keeps, a
+# Each left unset keeps every step, each step's own arms (the head arm alone for a4, both for off
+# and answers), or three runs; an arm the pick names is the one arm of every step it keeps, a
 # retired base arm among them. The driver's plan says which runs a pick makes: the plan check
 # refuses with exit 2, in the driver's own words, a value the driver refuses because it names none
 # of these, and the arguments check refuses with exit 2 any of the three beside --part one,
@@ -132,8 +137,8 @@
 # its assertion and pass still makes the last line FAIL. A measurement that reaches its end exits
 # 0, as a control that bites does: what it is run for is the counts its last line prints, a base
 # arm that failed at its assertion among them, which no exit status says. So the measurement that
-# retired a base arm is repeated by one command, a4's here and answers' with
-# APPROVED_VERSION_NEWS_STEP=answers:
+# retired a4's base arm is repeated by one command, and the same command with
+# APPROVED_VERSION_NEWS_STEP=answers measures answers':
 #   APPROVED_VERSION_NEWS_STEP=a4 APPROVED_VERSION_NEWS_ARM=base APPROVED_VERSION_NEWS_RUNS=10 \
 #     bash scripts/e2e/approved-version-news.sh
 # with the variables of the usage below beside them.
@@ -168,8 +173,8 @@
 # The base is e3152081a4c3, the commit before the change this proof measures: the first parent of
 # news_change, #3995's squash commit on main, which brought the approved-version news (news_base).
 # A commit hash names one tree for good, so no later edit of the prompts or of either driver moves
-# the base, and a change to main cannot move the control input. The driver compiles there, and its
-# registeredStep refuses nothing A2 needs, since A2 registers its spec alone. Each tree's root
+# the base, and a change to main cannot move the control input. The driver compiles there with the
+# seams the control supplies (below). Each tree's root
 # names its repository as its own. The base's Dispatch accepts it too, so the driver sets no
 # project default. The base is a fixed commit rather than the merge base with origin/main: the
 # merge base of a branch merged forward past news_change holds that change, and part one's control
@@ -225,18 +230,19 @@ sessions_test=TestRealSessionsTellAndAnswerANewVersionLive
 # than it says here, or more, fails the run however it ended.
 part_one_checks=(
   a2-the-reviewer-is-told-the-changed-sections:11
-  a1-one-request-opens-both-rows:5
+  a1-one-request-covers-both-documents:5
   a3-a-checks-change-reaches-accepting-and-implementing:7
   a5-the-tester-passes-and-the-reviewer-is-told:9
   a6-a-merged-root-is-told-nothing:5
-  a7-the-merger-waits-then-reads-the-opening:7
-  r6-only-the-root-is-told-of-its-checks:4
+  a7-a-draft-holds-no-merger:5
+  r6-only-the-tasks-that-cite-the-change-are-told:4
   off-the-daemon-sends-nothing:5
 )
 # The step the negative control must fail at, and how many of its checks come before its first
-# one-approval check: the two trees' setup approvals, the new version that closes the gate, the
-# reviewer's open turn and the approval that opens the gate again, each of which holds on a daemon
-# from before the change too. A control that fails earlier failed for another reason.
+# one-approval check: the two trees' setup approvals, the new version that changes the block the
+# reviewer's task serves, the reviewer's open turn and the person's approval of that version, each
+# of which holds on a daemon from before the change too. A control that fails earlier failed for
+# another reason.
 control_step=a2-the-reviewer-is-told-the-changed-sections
 control_setup_checks=5
 # The words that check fails with on a daemon from before the change, as an extended regular
@@ -255,14 +261,14 @@ control_failure='waited [^ ]+ for a task queued for the reviewer of [^ ]+ behind
 # the lib's for part two, part_two_minutes for each run this run's plan makes, the eight minutes
 # the driver bounds a run at and one for its daemon to boot and stop, with part_two_setup_minutes
 # more for what the driver builds and starts before its first run: eighteen runs of real sessions
-# took 44 minutes in a measured run.
+# took 44 minutes in a measured run of an earlier step table.
 part_two_minutes=9
 part_two_setup_minutes=20
 # The measurement that retired a step's base arm, as `<word>:<why>`, which the last line prints in
 # the step's place (head_only_why): the one fact of part two's steps the driver does not know. The
 # driver's plan of a full run makes each such step in the head arm alone, and the plan check fails
 # the run, naming the step, where that plan makes a step in the head arm alone that has no entry
-# here, or makes the step of an entry here in both arms or not at all (check_plan). Each was
+# here, or makes the step of an entry here in both arms or not at all (check_plan). It was
 # measured by APPROVED_VERSION_NEWS_STEP=<word> APPROVED_VERSION_NEWS_ARM=base
 # APPROVED_VERSION_NEWS_RUNS=10, then ARM=head RUNS=3, alone; that command repeats it, and a base
 # arm that passed 3 or more of the 10 cannot be told from the head arm at that base.
@@ -271,18 +277,12 @@ part_two_setup_minutes=20
 #     version once its parent approves it. At 26392323 against its merge base, main 578c6abb, the
 #     base arm passed 10 of 10 runs (dispatch://INFRA-175/artifact/a4-base10-2639232-txt) and the
 #     head arm 3 of 3 (dispatch://INFRA-175/artifact/a4-head3-2639232-txt).
-#   - answers tests the rule that a holder whose work a new version makes stale moves back with a
-#     reason naming the version and the change, and one whose work it leaves current writes a
-#     comment naming the version and why. The daemon's own news task states that rule
-#     (holderRule, packages/daemon/internal/workflow/design_news.go), and both arms run the head's
-#     daemon, so the base's role prompts need not carry it. At e5081eb2 against its merge base,
-#     main 578c6abb, the base arm passed 10 of 10 runs
-#     (dispatch://INFRA-175/artifact/answers-base10-e5081eb-txt) and the head arm 3 of 3
-#     (dispatch://INFRA-175/artifact/answers-head3-e5081eb-txt).
-# off is the one step left whose base arm the full run makes: its base arm passed 0 of 3 runs.
+# off and answers are the steps whose base arm the full run makes: off's base arm passed 0 of 3
+# runs, and answers, whose rule the daemon's own news task states (holderRule,
+# packages/daemon/internal/workflow/design_news.go) in both arms, holds no measurement of the rule
+# that a holder whose work is current answers nothing.
 head_only=(
   "a4:the base arm passed 10 of 10 at 578c6abb, main meets R4 since #4203"
-  "answers:the base arm passed 10 of 10 at 578c6abb, the daemon's news task states the rule in both arms"
 )
 
 # Part two's identity token, where the run mints one (the header says when). A token the metadata
@@ -411,7 +411,7 @@ news_base() {
 # builds, the base's version of each of the four seams this checkout's part-one driver calls
 # that an older base lacks, each a test file of package daemon of the control's own under
 # //go:build e2e, so the base's own packages and any daemon built from them carry none. The
-# head defines all four beside the tests that use them (basis_stays_scratch_dispatch_test.go and
+# head defines all four in files of their own (approved_version_news_seams_test.go and
 # seed_at_test.go), files the control does not copy. Each seam's Go is a file under scripts/e2e/lib
 # whose name ends .go.txt, which no Go tool reads there, and the control copies it where TREE's
 # package daemon defines no function of that name. seedTransact, the seed's transaction

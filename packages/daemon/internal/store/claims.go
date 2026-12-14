@@ -1435,9 +1435,7 @@ func (s *Store) PutDelivery(ctx context.Context, token claim.Token, d supervise.
 // (MarkDeliveryRan), and a write here of a delivery that holds it — the settle that makes a mark
 // the store did not take, or any later write before the retirement — writes the mark beside the
 // rest; either makes the credit final and folds it into the told rows (settleDesignNews), and on a
-// delivery with no copy folds nothing. Each rendering of its news takes the next mark of the order
-// of opening writes when it is first written, and the copy keeps the mark of the rendering it
-// copies (deliveryMarks).
+// delivery with no copy folds nothing.
 // All of it is in the caller's transaction, so no row is ever held by a delivery the store does
 // not hold, and no confirmation commits without telling what it confirmed.
 //
@@ -1477,11 +1475,7 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 			return err
 		}
 	}
-	newsMark, carriedMark, err := deliveryMarks(ctx, tx, token, news, carried)
-	if err != nil {
-		return fmt.Errorf("put delivery %s on %s: %w", d.ID, token, err)
-	}
-	if err := settleDesignNews(ctx, tx, token, d, carried, carriedMark); err != nil {
+	if err := settleDesignNews(ctx, tx, token, d, carried); err != nil {
 		return err
 	}
 	assignmentID := ""
@@ -1495,11 +1489,11 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		confirmed_at, interrupted, prompted, out_of_memory,
 		send_failures, last_send_failure_at, last_send_error, kept_decisions,
 		provider_error_retries, provider_error_note, resume, design_news, carried_news, carried_ran,
-		news_only, round_named, start_at, retro_run, look_id, agent, news_mark, carried_mark, plan_task, branch, role, wait_id,
+		news_only, round_named, start_at, retro_run, look_id, agent, plan_task, branch, role, wait_id,
 		phase_assignment_id, phase_assignment_entry, phase_assignment_revision)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
 		coalesce($19::jsonb, '{}'::jsonb), $20, $21, $22::jsonb, $23::jsonb, $24::jsonb, $25, $26, $27, $28::jsonb, $29, nullif($30::text, ''),
-		$31, $32, $33, $34, $35, $36, $37, $38, $39, $40)
+		$31, $32, $33, $34, $35, $36, $37, $38)
 		on conflict (claim_token) do update set delivery_id = excluded.delivery_id,
 		task = excluded.task, phase = excluded.phase, generation = excluded.generation,
 		entry = excluded.entry, check_look = excluded.check_look,
@@ -1514,7 +1508,7 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		design_news = excluded.design_news, carried_news = excluded.carried_news,
 		carried_ran = excluded.carried_ran, news_only = excluded.news_only,
 		round_named = excluded.round_named, start_at = excluded.start_at, look_id = excluded.look_id, agent = excluded.agent,
-		news_mark = excluded.news_mark, carried_mark = excluded.carried_mark, plan_task = excluded.plan_task,
+		plan_task = excluded.plan_task,
 		branch = excluded.branch, role = excluded.role, wait_id = excluded.wait_id, phase_assignment_id = excluded.phase_assignment_id,
 		phase_assignment_entry = excluded.phase_assignment_entry, phase_assignment_revision = excluded.phase_assignment_revision`,
 		string(token), d.ID, d.Task, string(d.Phase), int64(d.Generation), d.Entry,
@@ -1522,7 +1516,7 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		instant(d.ConfirmedAt), d.Interrupted, d.Prompted, d.OutOfMemory,
 		d.SendFailures, instant(d.LastSendFailureAt), d.LastSendError, kept,
 		d.ProviderErrorRetries, d.ProviderErrorNote, resume, news, carried, d.Ran, d.NewsOnly, d.RoundNamed,
-		startAt, int64(d.RetroRun), d.LookID, string(d.Agent), newsMark, carriedMark, d.PlanTask, d.Branch, string(d.Role), d.WaitID,
+		startAt, int64(d.RetroRun), d.LookID, string(d.Agent), d.PlanTask, d.Branch, string(d.Role), d.WaitID,
 		assignmentID, d.PhaseAssignmentEntry, assignmentRevision,
 	)
 	if err != nil {
@@ -1625,21 +1619,20 @@ func (s *Store) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryI
 // id committed would write the delivery memory holds over the one the row holds.
 //
 // On a confirmed delivery that holds a copy (carried_news), the same transaction makes that credit
-// final and folds it into the told rows (settleDesignNews), with the confirmation and the copy's
-// mark as the row holds them; on a delivery with no copy or no confirmation it folds nothing. Made
-// twice, it sets a mark already set and folds a copy whose second fold changes nothing.
+// final and folds it into the told rows (settleDesignNews), with the confirmation and the copy as
+// the row holds them; on a delivery with no copy or no confirmation it folds nothing. Made twice,
+// it sets a mark already set and folds a copy whose second fold changes nothing.
 func (s *Store) MarkDeliveryRan(ctx context.Context, token claim.Token, deliveryID string) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var (
 			confirmed *time.Time
 			carried   []byte
-			mark      int64
 		)
 		err := tx.QueryRow(ctx, `update pending_task_deliveries set carried_ran = true
 			where claim_token = $1 and delivery_id = $2
-			returning confirmed_at, carried_news, carried_mark`,
+			returning confirmed_at, carried_news`,
 			string(token), deliveryID,
-		).Scan(&confirmed, &carried, &mark)
+		).Scan(&confirmed, &carried)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fencedRefusal(ctx, tx, token, fmt.Sprintf("mark delivery %s ran on %s", deliveryID, token))
 		}
@@ -1647,7 +1640,7 @@ func (s *Store) MarkDeliveryRan(ctx context.Context, token claim.Token, delivery
 			return fmt.Errorf("mark delivery %s ran on %s: %w", deliveryID, token, err)
 		}
 		marked := supervise.Delivery{ID: deliveryID, ConfirmedAt: orZero(confirmed), Ran: true}
-		return settleDesignNews(ctx, tx, token, marked, designNews(carried), mark)
+		return settleDesignNews(ctx, tx, token, marked, designNews(carried))
 	})
 }
 

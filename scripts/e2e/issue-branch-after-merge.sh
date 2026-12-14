@@ -11,8 +11,8 @@
 # implementer's session. Each check prints `== <name>`, what it drove and read back and
 # `ok <name>`; the first that fails ends the run non-zero, naming it:
 #   - arm-one-no-branch-after-own-merge-completion-at-merged-head-taken: an issue whose pull
-#     request squash-merged into main and whose branch was deleted is given a plan and its gate
-#     opens, which starts its task again; once the implementer's task is delivered and no
+#     request squash-merged into main and whose branch was deleted is given a plan and its spec is
+#     approved, which starts its task again; once the implementer's task is delivered and no
 #     issue_branch row of the issue is unfinished, origin holds no legion/<KEY>; the implementer
 #     stands on the merged head, writes its record there and refreshes jj's remote state, and the
 #     report the real findHandoffReport builds carries the merged head and is taken, the issue

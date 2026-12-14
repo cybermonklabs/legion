@@ -272,8 +272,8 @@ type ReturnCounts struct {
 }
 
 // PlanTask is one task of a plan. PlanVersion is the version that wrote its text; BlockText, Needs,
-// Merges and StepsByDefault are what that version's block says. Dispatch owns the block's part,
-// parent and owner. The task row stores its runtime state, counts, branch and join results.
+// Serves, Merges and StepsByDefault are what that version's block says. Dispatch owns the block's
+// part, parent and owner. The task row stores its runtime state, counts, branch and join results.
 // HoldOriginUnknown preserves a legacy hold whose origin was not recorded.
 // The issue alone stores a start held for open children (Issue.ChildrenWait).
 // StepWait and StepWaitSince describe a start waiting for its join or its agent.
@@ -288,7 +288,11 @@ type PlanTask struct {
 	PlanVersion int
 	BlockText   string
 	Needs       []string
-	Merges      bool
+	// Serves is the block's `serves`: the references to the requirements and checks of the tree
+	// root's design documents the task's work serves (plan.Task.Serves), whose change alone is news
+	// to the task's agents.
+	Serves []string
+	Merges bool
 	// StepsByDefault says that the block names no step, so the task's steps (PlanStep) are the
 	// default steps it runs (plan.StepsOf), not steps its block names: a later version is compared
 	// with the block as it was given, which names none (plan.ChangedTasks).
@@ -690,13 +694,14 @@ func NamedSteps(steps []PlanStep) []plan.Step {
 	return named
 }
 
-// Block returns what this row stores of the task's block: its id, needs, merges and text. The
-// steps are rows of their own (NamedSteps), and the block's part, `parent` and owner are the plan
-// document's alone, which no row stores.
+// Block returns what this row stores of the task's block: its id, needs, serves, merges and text.
+// The steps are rows of their own (NamedSteps), and the block's part, `parent` and owner are the
+// plan document's alone, which no row stores.
 func (t *PlanTask) Block() plan.Task {
 	return plan.Task{
 		ID:     t.Task,
 		Needs:  t.Needs,
+		Serves: t.Serves,
 		Merges: t.Merges,
 		Text:   t.BlockText,
 	}
@@ -887,12 +892,16 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 		if needs == nil {
 			needs = []string{}
 		}
-		if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges,
+		serves := task.Serves
+		if serves == nil {
+			serves = []string{}
+		}
+		if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, serves, merges,
 			steps_by_default, state, stopped_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves, cap_told)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
 			on conflict (issue, generation, task) do update set plan_version = excluded.plan_version, block_text = excluded.block_text,
-			needs = excluded.needs, merges = excluded.merges, steps_by_default = excluded.steps_by_default`,
-			v.Issue, int64(v.Generation), task.Task, task.PlanVersion, task.BlockText, needs, task.Merges,
+			needs = excluded.needs, serves = excluded.serves, merges = excluded.merges, steps_by_default = excluded.steps_by_default`,
+			v.Issue, int64(v.Generation), task.Task, task.PlanVersion, task.BlockText, needs, serves, task.Merges,
 			task.StepsByDefault, task.State, task.StoppedReason, task.Place.Kind, task.Place.Position,
 			task.Counts.Pass, task.Counts.Rounds, task.Counts.ConflictRounds, moves, task.Counts.CapTold); err != nil {
 			return fmt.Errorf("%s: task %s: %w", describe, task.Task, err)
@@ -1277,7 +1286,7 @@ func (s *Postgres) PlanTasksOf(ctx context.Context, tx pgx.Tx, project string) (
 // planTaskColumns is the columns of a plan_tasks row, named by their table so a read joined to
 // another table names no column twice, in the order scanPlanTasks reads them.
 const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.task, plan_tasks.plan_version,
-	plan_tasks.block_text, plan_tasks.needs, plan_tasks.merges,
+	plan_tasks.block_text, plan_tasks.needs, plan_tasks.serves, plan_tasks.merges,
 	plan_tasks.steps_by_default, plan_tasks.state, plan_tasks.stopped_reason, plan_tasks.running_kind, plan_tasks.position,
 	plan_tasks.pass, plan_tasks.rounds, plan_tasks.conflict_rounds, plan_tasks.backward_moves, plan_tasks.cap_told,
 	plan_tasks.branch, plan_tasks.join_conflicts, plan_tasks.hold_reason, plan_tasks.hold_origin_unknown,
@@ -1318,7 +1327,7 @@ type planTaskScan struct {
 
 func (s *planTaskScan) targets() []any {
 	task := &s.read
-	return []any{&task.Issue, &s.generation, &task.Task, &task.PlanVersion, &task.BlockText, &task.Needs,
+	return []any{&task.Issue, &s.generation, &task.Task, &task.PlanVersion, &task.BlockText, &task.Needs, &task.Serves,
 		&task.Merges, &task.StepsByDefault, &task.State, &task.StoppedReason, &task.Place.Kind, &task.Place.Position,
 		&task.Counts.Pass, &task.Counts.Rounds, &task.Counts.ConflictRounds, &s.moves, &task.Counts.CapTold,
 		&task.Branch, &task.JoinConflicts, &task.HoldReason, &task.HoldOriginUnknown,
@@ -1334,6 +1343,9 @@ func (s *planTaskScan) task() (PlanTask, error) {
 	task.ID = TaskID{issue: task.Issue, generation: task.Generation, id: task.Task}
 	if len(task.Needs) == 0 {
 		task.Needs = nil
+	}
+	if len(task.Serves) == 0 {
+		task.Serves = nil
 	}
 	if len(task.JoinConflicts) == 0 {
 		task.JoinConflicts = nil
@@ -1507,18 +1519,18 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 	if taken {
 		return fmt.Errorf("%s: generation %d holds a plan already", describe, to)
 	}
-	tasks := `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges, steps_by_default, state)
-		select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default, 'waiting'
+	tasks := `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, serves, merges, steps_by_default, state)
+		select issue, $3, task, plan_version, block_text, needs, serves, merges, steps_by_default, 'waiting'
 		from plan_tasks where issue = $1 and generation = $2`
 	var names []string
 	if carried {
-		tasks = `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges,
+		tasks = `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, serves, merges,
 			steps_by_default, state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass, rounds,
 			conflict_rounds, backward_moves, cap_told, branch, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs)
-			select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default,
+			select issue, $3, task, plan_version, block_text, needs, serves, merges, steps_by_default,
 			state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass, rounds,
 			conflict_rounds, backward_moves, cap_told, branch, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
@@ -1716,14 +1728,26 @@ func (s *Postgres) IssuesWithAgentWaiters(ctx context.Context, tx pgx.Tx, keys [
 // running task whose step waits for the join of its task's needs (StepWaitJoin), in one query for
 // all of keys, in key order; an issue the record does not hold holds none.
 func (s *Postgres) IssuesWithJoinWaiters(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error) {
+	return issuesWithStepWait(ctx, tx, keys, StepWaitJoin, "its join")
+}
+
+// IssuesWithApprovalWaiters is IssuesWithJoinWaiters for a step that waits for approval
+// (StepWaitApproval).
+func (s *Postgres) IssuesWithApprovalWaiters(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error) {
+	return issuesWithStepWait(ctx, tx, keys, StepWaitApproval, "approval")
+}
+
+// issuesWithStepWait is each of keys whose issue's run, at the issue's generation, holds a running
+// task whose step waits for wait, in key order; what names the wait in an error.
+func issuesWithStepWait(ctx context.Context, tx pgx.Tx, keys []string, wait StepWait, what string) ([]string, error) {
 	rows, err := tx.Query(ctx, `select i.key from issues i where i.key = any($1::text[]) and exists (select 1 from plan_tasks t
-		where t.issue = i.key and t.generation = i.generation and t.state = $2 and t.step_wait = $3) order by i.key`, keys, string(TaskRunning), string(StepWaitJoin))
+		where t.issue = i.key and t.generation = i.generation and t.state = $2 and t.step_wait = $3) order by i.key`, keys, string(TaskRunning), string(wait))
 	if err != nil {
-		return nil, fmt.Errorf("read which of %d issues hold a step that waits for its join: %w", len(keys), err)
+		return nil, fmt.Errorf("read which of %d issues hold a step that waits for %s: %w", len(keys), what, err)
 	}
 	waited, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return nil, fmt.Errorf("read which of %d issues hold a step that waits for its join: %w", len(keys), err)
+		return nil, fmt.Errorf("read which of %d issues hold a step that waits for %s: %w", len(keys), what, err)
 	}
 	return waited, nil
 }

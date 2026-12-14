@@ -38,7 +38,7 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 		return nil, true
 	}
 	if task.StepWait != record.StepWaitNone {
-		s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_WAITING", "this step waits for its inputs or its gate and accepts no completion; nothing was recorded")
+		s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_WAITING", fmt.Sprintf("this step waits (%s) and accepts no completion; nothing was recorded", task.StepWait))
 		return nil, false
 	}
 	inputs, ready := p.plan.CompletionInputs(p.task, p.at.Position)

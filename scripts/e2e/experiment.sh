@@ -19,11 +19,12 @@
 #     assignment of `planning`, arm `a`, mode `on`, with the instant of its draw; control: before
 #     either issue the same command prints `planning: none`;
 #   - owner-plan-taken: the owner of the first of them gives the plan `implementer reviewer`, which
-#     register_plan answers 200; once the person opens its gate, its run starts at implementing on
-#     the owner's plan;
+#     register_plan answers 200; once the person approves its spec, its run starts at implementing
+#     on the owner's plan;
 #   - default-not-taken: the daemon is stopped and booted again with the arm `b` in force, and a
-#     third issue is handed to Legion; register_plan on it answers 409 PLAN_NOT_TAKEN, and the same
-#     call sent again the same; once its gate opens, its run starts at planning, the project's
+#     third issue is handed to Legion; the first register_plan on it answers 200 with the plan of
+#     the project's default steps stored in its place, which completes its design, and the same
+#     call sent again answers 409 PLAN_NOT_TAKEN; its run starts at planning, the project's
 #     default steps; `legion state` prints `planning: 3 issues — 2 a (on), 1 b (on)`, the issues
 #     drawn before the second boot keeping the arm `a`;
 #   - variant-on-steps: the real `dispatch steps --issue <KEY>` prints `Experiment planning:

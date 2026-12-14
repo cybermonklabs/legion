@@ -59,9 +59,9 @@ func TestMirrorWritesTheRowOfADispatchIssueFact(t *testing.T) {
 // re-read of each issue it waits on, and its listing) and the release's read of the children it
 // adopts each write the row of the issue they read; a turn that observed nothing writes nothing;
 // a claim event writes the claim and no row. Every other fact writes neither, whatever issue it
-// names: a fact the daemon makes says what the daemon intends, never what Dispatch said, and a
-// seed's read of a document or of a new parent (PendingBasisRead, BasisChangesRead, ReparentRead)
-// carries no value of the copy at a Dispatch sequence. The kinds are read from package intake's
+// names: a fact the daemon makes says what the daemon intends, never what Dispatch said, and the
+// approval seed's read of a root's design documents (ApprovalRead) carries no value of the copy
+// at a Dispatch sequence. The kinds are read from package intake's
 // own source, each type that is an intake.Fact, so a kind added there fails this test until a row
 // here says what the mirror writes for it. Each row is applied in a transaction of its own, which
 // is rolled back, so each meets an empty copy.
@@ -85,7 +85,7 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 		{fact: intake.DispatchClaim{Key: "LEGION-903", Seq: 3, ClaimedBy: "user:alice"}, claims: []string{"LEGION-903"}},
 	}
 	for _, fact := range []intake.Fact{
-		intake.Handover{}, intake.DispatchArtifact{}, intake.GateAboveDispatch{},
+		intake.Handover{}, intake.DispatchArtifact{},
 		intake.DispatchAskOpened{}, intake.DispatchAskRestored{}, intake.DispatchAskClosed{}, intake.DispatchAskReply{},
 		intake.DispatchApprovalMoved{}, intake.DispatchResultChanged{}, intake.DispatchConsumerPosition{}, intake.EntrySweep{}, intake.ProjectResumed{}, intake.SignalDeadline{},
 		intake.ProjectUpdated{Project: testProject, Seq: 4},
@@ -99,15 +99,14 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 		intake.MergeSnapshotRead{}, intake.PullRequestMissing{}, intake.Push{}, intake.BasePush{},
 		intake.ForwardMergeComputed{},
 		intake.HandoffComplete{}, intake.DefectReport{}, intake.DefectWithdrawal{}, intake.BackwardMove{}, intake.RetryOrEscalate{}, intake.RestartPhase{}, intake.SignOff{},
-		intake.GateRegistered{}, intake.PlanGiven{}, intake.TaskStopped{}, intake.CloseRoot{}, intake.ClaimFailed{},
+		intake.PlanGiven{}, intake.TaskStopped{}, intake.CloseRoot{}, intake.ClaimFailed{},
 		intake.SessionLost{}, intake.SessionStoreFault{}, intake.ClaimWriteRefused{},
 		intake.MemoryGuardKill{}, intake.ControllerMemoryGuardKill{}, intake.VolumeNearFull{}, intake.ClaimLaunched{}, intake.ClaimReady{}, intake.TaskConfirmed{},
-		intake.GateRequestFound{},
 		intake.CatchUpApplied{}, intake.LingerExpired{}, intake.LingerDeadline{}, intake.OwedPass{}, intake.DaemonBooted{},
 		intake.CutoverMergerRepair{}, intake.OwnersAcceptanceRepair{}, intake.CheckReport{}, intake.CheckWakeDue{}, intake.CheckLookEnded{},
 		intake.CheckBound{}, intake.RetroReport{}, intake.RetroBoundEnded{}, intake.ListenerWake{}, intake.PodBackstopDue{},
-		intake.WorkerSilent{}, intake.WorkerBackgroundStalled{}, intake.PendingBasisRead{}, intake.BasisChangesRead{},
-		intake.ReparentRead{}, intake.TaskJoined{}, intake.MergeRead{},
+		intake.WorkerSilent{}, intake.WorkerBackgroundStalled{}, intake.ApprovalRead{}, intake.ApprovalUnread{},
+		intake.TaskJoined{}, intake.MergeRead{},
 		// A worker's declared wait, the news its session reports and the wait's time are the
 		// daemon's own reading of a claim's request and its timer, never a reading of Dispatch.
 		intake.WaitDeclared{}, intake.WaitNews{}, intake.WaitDue{},

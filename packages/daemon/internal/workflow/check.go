@@ -478,10 +478,8 @@ const checkTaskLead = "Production check of "
 // Scoped checks use their own repository's applicable merge. The production check's identity
 // and the recorded pull request and merge named in the task stay unchanged.
 //
-// For an issue whose spec is a view on an ancestor's requirements, the line after the first says
-// so (viewSentence), as every phase task of the issue does. This text is the one place the look
-// id reaches the role (R3 of dispatch://INFRA-3518): the id is a secret, so no log line carries
-// the text.
+// This text is the one place the look id reaches the role (R3 of dispatch://INFRA-3518): the id
+// is a secret, so no log line carries the text.
 func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, detail string, last bool, checks []dispatch.CheckBlock, unread, target string) string {
 	merge := check.MergeSHA
 	if merge == "" {
@@ -492,9 +490,6 @@ func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, 
 	}
 	var text strings.Builder
 	fmt.Fprintf(&text, "%s%s: %s.\n", checkTaskLead, issue.Key, issue.Title)
-	if view := viewSentence(issue); view != "" {
-		text.WriteString(view + "\n")
-	}
 	fmt.Fprintf(&text, "Repository %s, pull request %s, merge commit %s. Look %d, woken by %s.", check.Repo, prName(check.Repo, check.Number), merge, check.Looks, wokenBy(cause, detail))
 	openedAt := check.OpenedAt.UTC().Format(time.RFC3339Nano)
 	fmt.Fprintf(&text, " The check opened at `%s`: your report names it with check_opened_at `%s`.",

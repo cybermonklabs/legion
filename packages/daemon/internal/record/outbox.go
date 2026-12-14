@@ -1470,18 +1470,16 @@ type SuperviseRequest struct {
 	// Kept is what an architect start's Task named of the decisions its root keeps
 	// (workflow.Engine.ParkedDecisionTask). The start settles them once it has run (the outbox's
 	// settleKept): a task the root architect's claim queued forgets them
-	// (Store.ForgetKeptDecisions), but for a kept approval that the told standing alone withholds
-	// from the task at its send, which stays KEPT (workflow.KeptApprovalWithheld), and a start that
-	// reached no claim hands them over to a fresh catch-up (workflow.Engine.HandOverKept). Every
-	// other request carries none.
+	// (Store.ForgetKeptDecisions), and a start that reached no claim hands them over to a fresh
+	// catch-up (workflow.Engine.HandOverKept). Every other request carries none.
 	Kept *KeptDecisions `json:"kept,omitempty"`
 	// Awaiting is the wait an architect start answers when it is the resume task of a root a
 	// person answered (workflow.Engine.ResumeAwaitedRoot), and nil for every other start, which
 	// carries its text in Task as it always has. Such a start carries no Task: the text is rendered
-	// at send (workflow.ResumeAwaitedRootTask, through the daemon's rootTask), because the gate
-	// may move between the moment the row is written and the moment the task is sent, and the
-	// delivery carries the wait on to every send of it (supervise.Delivery.Resume), since the
-	// issue's record clears its wait when the root resumes. The field is decoded strictly, as
+	// at send (workflow.ResumeAwaitedRootTask, through the daemon's rootTask), because a person can
+	// approve or review again between the moment the row is written and the moment the task is
+	// sent, and the delivery carries the wait on to every send of it (supervise.Delivery.Resume),
+	// since the issue's record clears its wait when the root resumes. The field is decoded strictly, as
 	// every field is (DecodeOutboxPayload), so a daemon of an earlier release refuses a row this
 	// one wrote and retries it on its backoff until this release runs again; a row an earlier
 	// release wrote has no Awaiting and carries its Task, which this release delivers as it was
@@ -1626,8 +1624,8 @@ type SuperviseRequest struct {
 	// (workflow.Engine.StartPromotedArchitect), every start its return of the tree's mid-phase
 	// members writes (admit's startMidPhaseMembers: each phase worker's,
 	// workflow.Engine.StartPromotedWorker, and each other role's that has run), each start of the
-	// re-admitted issue's first phase, a root's or a child's (workflow's gateOpened: a child's own
-	// architect and the first step's worker), and each start a person's todo on a held root
+	// re-admitted issue's first phase, a root's or a child's (a child's own architect and the first
+	// step's worker), and each start a person's todo on a held root
 	// produces, which reopens no generation (workflow's releaseHeldRoot: the held phase's retry among
 	// them). A start such a move leaves to a later fact names it as well, from the wait that kept it
 	// (ChildrenWait.Readmission, WaitedStart.Readmission). Such a start is a

@@ -27,21 +27,10 @@
         "ID": ""
       },
       "Primary": false,
-      "Role": "",
       "Slug": "awaiting-md",
-      "CurrentSHA256": null,
-      "DigestOwed": null,
       "Kind": null,
       "CarriesVersion": null,
       "CarryKnown": true
-    },
-    "stands": false,
-    "approved_latest": 0,
-    "owes_digest": false,
-    "digest_found": "",
-    "changes_requested_latest": {
-      "version": 0,
-      "reason": ""
     }
   },
   "carried": {
@@ -72,21 +61,10 @@
         "ID": "alice"
       },
       "Primary": false,
-      "Role": "",
       "Slug": "notes-md",
-      "CurrentSHA256": null,
-      "DigestOwed": null,
       "Kind": "person",
       "CarriesVersion": 1,
       "CarryKnown": true
-    },
-    "stands": true,
-    "approved_latest": 3,
-    "owes_digest": false,
-    "digest_found": "",
-    "changes_requested_latest": {
-      "version": 0,
-      "reason": ""
     }
   },
   "changes_requested": {
@@ -117,21 +95,10 @@
         "ID": "alice"
       },
       "Primary": false,
-      "Role": "",
       "Slug": "changes-md",
-      "CurrentSHA256": null,
-      "DigestOwed": null,
       "Kind": "person",
       "CarriesVersion": null,
       "CarryKnown": true
-    },
-    "stands": false,
-    "approved_latest": 0,
-    "owes_digest": false,
-    "digest_found": "",
-    "changes_requested_latest": {
-      "version": 1,
-      "reason": "Name the rollback path."
     }
   },
   "draft": {
@@ -162,21 +129,10 @@
         "ID": ""
       },
       "Primary": false,
-      "Role": "",
       "Slug": "draft-md",
-      "CurrentSHA256": null,
-      "DigestOwed": null,
       "Kind": null,
       "CarriesVersion": null,
       "CarryKnown": true
-    },
-    "stands": false,
-    "approved_latest": 0,
-    "owes_digest": false,
-    "digest_found": "",
-    "changes_requested_latest": {
-      "version": 0,
-      "reason": ""
     }
   },
   "own": {
@@ -207,21 +163,10 @@
         "ID": "alice"
       },
       "Primary": true,
-      "Role": "",
       "Slug": "spec",
-      "CurrentSHA256": null,
-      "DigestOwed": null,
       "Kind": "person",
       "CarriesVersion": null,
       "CarryKnown": true
-    },
-    "stands": true,
-    "approved_latest": 1,
-    "owes_digest": false,
-    "digest_found": "",
-    "changes_requested_latest": {
-      "version": 0,
-      "reason": ""
     }
   },
   "plan_review": {
@@ -252,21 +197,10 @@
         "ID": "alice"
       },
       "Primary": false,
-      "Role": "plan",
       "Slug": "plan-md",
-      "CurrentSHA256": null,
-      "DigestOwed": null,
       "Kind": "plan_review",
       "CarriesVersion": null,
       "CarryKnown": true
-    },
-    "stands": true,
-    "approved_latest": 2,
-    "owes_digest": false,
-    "digest_found": "",
-    "changes_requested_latest": {
-      "version": 0,
-      "reason": ""
     }
   },
   "stale": {
@@ -297,21 +231,10 @@
         "ID": "alice"
       },
       "Primary": false,
-      "Role": "",
       "Slug": "notes-md",
-      "CurrentSHA256": null,
-      "DigestOwed": null,
       "Kind": "person",
       "CarriesVersion": null,
       "CarryKnown": true
-    },
-    "stands": false,
-    "approved_latest": 0,
-    "owes_digest": false,
-    "digest_found": "",
-    "changes_requested_latest": {
-      "version": 0,
-      "reason": ""
     }
   }
 }

@@ -142,9 +142,9 @@ func keepKind(row *record.RootAsk, kind string) {
 // personAct is the one rule for which acts on an ask are a person's acts that would answer a root
 // waiting on that person, and the mirror records each on the ask's row: answer is a person's
 // answer of the ask (RootAsk.PersonAnswerSeq), which answers such a root unless the ask is an
-// approval request of the document the root's design gate is registered on, whose answer is a
-// review that answers through its own artifact.* event (RootAsk.PersonActSeq leaves it out by the
-// row's own document, so no binding is involved); other is a person's resolution of the ask, or a
+// approval request of one of the root's design documents, whose answer is a review that answers
+// through its own artifact.* event (RootAsk.PersonActSeq leaves it out by the row's own document);
+// other is a person's resolution of the ask, or a
 // person's reply that does not leave the ask with the person — one handing it to the agent, or a
 // comment on a closed ask (RootAsk.PersonSeq). A person's reply that leaves the ask on their own
 // turn hands nothing to anyone. The live answer (personAnswered, through answersWait) and
@@ -163,27 +163,33 @@ func personAct(act intake.Fact) (answer, other bool) {
 	return false, false
 }
 
-// gateArtifacts is the document of each design gate root holds, empty when it holds none.
-func (e *Engine) gateArtifacts(ctx context.Context, tx pgx.Tx, root record.Issue) ([]string, error) {
-	gates, err := e.store.GatesOf(ctx, tx, root.Key)
+// designDocuments is the document of each design document of root the record caches
+// (record.DesignApproval), empty when it caches none.
+func (e *Engine) designDocuments(ctx context.Context, tx pgx.Tx, root record.Issue) ([]string, error) {
+	approvals, err := e.store.ApprovalsOf(ctx, tx, root.Key)
 	if err != nil {
 		return nil, err
 	}
-	return gateDocuments(gates), nil
+	documents := make([]string, 0, len(approvals))
+	for _, approval := range approvals {
+		documents = append(documents, approval.ArtifactID)
+	}
+	return documents, nil
 }
 
 // answersWait says whether a person's act personAct named (answer, other) on the ask whose row is
 // now after answers a root waiting on that person, by the rule RootAsk.PersonActSeq reads: every
-// other act, and an answer unless the ask is an approval request of a gate's document.
+// other act, and an answer unless the ask is an approval request of one of the root's design
+// documents.
 func (e *Engine) answersWait(ctx context.Context, tx pgx.Tx, root record.Issue, after record.RootAsk, answer, other bool) (bool, error) {
 	if other || !answer {
 		return other, nil
 	}
-	artifacts, err := e.gateArtifacts(ctx, tx, root)
+	documents, err := e.designDocuments(ctx, tx, root)
 	if err != nil {
 		return false, err
 	}
-	return !after.GateRequestOf(artifacts...), nil
+	return !after.ApprovalRequestOf(documents...), nil
 }
 
 // dispatchAskOpened opens the ask's mirror row on the person's turn, recording its kind, an
@@ -231,14 +237,10 @@ func (e *Engine) dispatchAskRestored(ctx context.Context, tx pgx.Tx, fact intake
 	return intake.Result{}, e.itemLeft(ctx, tx, *root, before, after, record.AnsweredByClosed, "Dispatch's settlement, which restored its earlier answer")
 }
 
-// dispatchAskClosed queues the pending-basis seed of every step of a root that waits, closed, on
-// the ask as an ancestor's approval request, where the close is a cue for it (readBasisOnCue), so
-// the seed's read of Dispatch opens or ends that wait, whatever issue the ask is on and whether or
-// not the daemon records it; applies the close to the ask's mirror row
-// and the root's wait (closeAsk); and relays a person's answer or resolution of a question on a
-// tree Legion is not running to the controller (relayParkedDecision): nobody inside such a tree
-// hears it. An approval ask's answer arrives again as the document's review, which the gate
-// relays, so it is not relayed as an ask.
+// dispatchAskClosed applies the close to the ask's mirror row and the root's wait (closeAsk), and
+// relays a person's answer or resolution of a question on a tree Legion is not running to the
+// controller (relayParkedDecision): nobody inside such a tree hears it. An approval ask's answer
+// arrives again as the document's review, so it is not relayed as an ask.
 //
 // A question can close more than once — Dispatch's settlement restores a retracted one — and every
 // close is kept under the one ref of its question, so the relay is the newest close's alone: a
@@ -250,9 +252,6 @@ func (e *Engine) dispatchAskRestored(ctx context.Context, tx pgx.Tx, fact intake
 // among those kept. A child's question has no such row, so its late close is still relayed, and
 // decidedAt keeps the newer decision in its place.
 func (e *Engine) dispatchAskClosed(ctx context.Context, tx pgx.Tx, fact intake.DispatchAskClosed) (intake.Result, error) {
-	if err := e.readBasisOnCue(ctx, tx, fact); err != nil {
-		return intake.Result{}, err
-	}
 	if err := e.closeAsk(ctx, tx, fact); err != nil || fact.Kind != record.AskQuestion {
 		return intake.Result{}, err
 	}
@@ -368,10 +367,10 @@ func (e *Engine) dispatchAskReply(ctx context.Context, tx pgx.Tx, fact intake.Di
 // give it the agent's turn never applies here.) A person's act personAct names is recorded, and
 // answers the root's wait (personAnswered) — as the reply it is, never as a decline, which only a
 // close can be, so a person's reply in the thread of an ask they declined earlier resumes the
-// architect on that reply. A session of the root's own tree leaving a question that
-// tree opened, or an approval request of the root's closed, armed design gate's document, with the
-// person hands it back (declare), unless a newer turn of the ask is already recorded (handsTurn). Any other reply that takes an ask of the root's wait away from the person —
-// a session's progress note handing it to the agent's turn — moves the wait (itemLeft).
+// architect on that reply. A session of the root's own tree leaving a question that tree opened
+// with the person hands it back (declare), unless a newer turn of the ask is already recorded
+// (handsTurn). Any other reply that takes an ask of the root's wait away from the person — a
+// session's progress note handing it to the agent's turn — moves the wait (itemLeft).
 func (e *Engine) replyToAsk(ctx context.Context, tx pgx.Tx, fact intake.DispatchAskReply) error {
 	root, err := e.recordedRoot(ctx, tx, fact.Key)
 	if err != nil || root == nil {
@@ -405,23 +404,15 @@ func (e *Engine) replyToAsk(ctx context.Context, tx pgx.Tx, fact intake.Dispatch
 			return nil
 		}
 		return e.declare(ctx, tx, *root, fact.Mark, "question "+fact.Ask+" handed back")
-	case inTree && fact.WaitingOn == "human":
-		gates, err := e.store.GatesOf(ctx, tx, root.Key)
-		if err != nil || !after.GateRequestOf(gateRequestArtifact(e.cfg.Steps, gates)) || !change.handsTurn(before) {
-			return err
-		}
-		return e.declare(ctx, tx, *root, fact.Mark, "approval request "+fact.Ask+" handed back")
 	}
 	return e.itemLeft(ctx, tx, *root, before, after, record.AnsweredByTurn, fact.Ask)
 }
 
 // dispatchApprovalMoved moves an approval request to its agent's turn for a version that moved it
-// past the version handed to the person, as Dispatch does, from the request's own ask.edited event:
-// whichever request of whichever document it is, bound by any registration or none, and whatever
-// order it arrives in beside the request's other events and the gate's registration. It says
-// nothing of whether the request is open, and records no person's act. It answers no wait here: the
-// version's own artifact.version event answers a root waiting on its gate (answerAwaitedGate), and
-// a root at admitted finds the request no longer with the person at the next pass (withHuman).
+// past the version handed to the person, as Dispatch does, from the request's own ask.edited event,
+// whichever request of whichever document it is, and whatever order it arrives in beside the
+// request's other events. It says nothing of whether the request is open, records no person's act
+// and answers no wait.
 func (e *Engine) dispatchApprovalMoved(ctx context.Context, tx pgx.Tx, fact intake.DispatchApprovalMoved) (intake.Result, error) {
 	root, err := e.recordedRoot(ctx, tx, fact.Key)
 	if err != nil || root == nil {

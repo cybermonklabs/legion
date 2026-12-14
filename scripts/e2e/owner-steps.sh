@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # The live proof that the plan the owner of an issue gives picks which of today's steps run and in
 # which order: the owner writes plan.md with the real `dispatch` CLI and gives it to Legion with
-# register_plan before the issue's gate opens, and the whole daemon runs the steps that plan names,
-# in its order and no other, then the retro and the merge, while an issue whose owner gives no plan
-# runs the project's default steps. The driver
+# register_plan, which starts the issue's run, and the whole daemon runs the steps that plan names,
+# in its order and no other, then the retro and the merge, while an issue whose plan's one task
+# names no steps runs the project's default steps. The driver
 # (packages/daemon/internal/daemon/owner_steps_live_test.go, which this script builds with
 # `-tags e2e`) builds and starts the real Dispatch server from this checkout's
 # packages/envoy on a database of its own, boots the whole daemon with dispatch_url at it over five
@@ -16,27 +16,26 @@
 #   - plan-written: the owner's session writes plan.md on the first issue with one block
 #     `:::plan_task{#a steps="implementer reviewer"}` through `dispatch artifact`, and the daemon's
 #     own client reads version 1 back with that one block;
-#   - plan-registered: before the gate opens, POST /legion/v1/plans/register with the architect's
-#     grant and version 1 answers 200 with one task a naming implementer and reviewer;
-#   - walk-implementer-reviewer: the gate opens and the issue walks implementing, reviewing, retro
+#   - plan-registered: while the issue stands at admitted, POST /legion/v1/plans/register with the
+#     architect's grant and version 1 answers 200 with one task a naming implementer and reviewer;
+#   - walk-implementer-reviewer: the plan starts the issue's run, and the issue walks implementing, reviewing, retro
 #     and merging, GitHub's merge takes it to verifying, where its close waits for its checks, or
 #     on through it to done once they pass, and no planner and no tester is launched;
 #   - steps-read: `dispatch steps --issue <KEY>` as the person prints task a's step 1 implementer
 #     and step 2 reviewer, then the retro and the merge, each ended passed, and no other run; the
 #     line `task a needs …` of the plan before them is no run, and the check passes over it;
-#   - walk-default-steps: the second issue, given no plan, walks planning, implementing, testing,
+#   - walk-default-steps: the second issue, given a plan whose one task names no steps, walks planning, implementing, testing,
 #     reviewing, accepting (the architect's sign-off), retro and merging, leaves merging on its
-#     merge for verifying or done, and holds issue_plans version 0 of the source default, its task
-#     default done, plan_steps at places 1 to 5, one start of each step, and the seven records of
-#     task default in `dispatch steps`;
-#   - control-default-rows-deleted: the third issue, given no plan, finishes the default walk through its merge.
+#     merge for verifying or done, and holds the rows of the default steps: plan_steps at places 1
+#     to 5, one start of each step, and the seven records of its task in `dispatch steps`;
+#   - control-default-rows-deleted: the third issue, given a plan whose one task names no steps, finishes the default walk through its merge.
 #     The row check passes before plan_steps, plan_tasks and issue_plans are deleted from that issue.
 #     The same check then fails, naming its issue_plans rows as [].
 #   - control-refused: a plan whose task a names `implementer checker` is refused 409 PLAN_REFUSED
 #     with the reason that no deployment and no plan defines the role checker, naming task a;
-#   - control-no-plan-rows: the fourth issue is given the plan `implementer reviewer`, and its rows
-#     are deleted before its gate opens; it starts a planner, and the check of
-#     walk-implementer-reviewer fails on it;
+#   - control-no-plan-rows: the fourth issue is given the plan `implementer reviewer`, and its task
+#     and step rows are deleted before its first step, its issue_plans row kept; it starts a
+#     planner, and the check of walk-implementer-reviewer fails on it;
 #   - control-tester-first: register_plan of `tester implementer` on the fifth issue is refused 409
 #     PLAN_REFUSED with the one reason that step 1 names the tester and no step before it the
 #     implementer whose pull request it reads, naming task a, and records nothing;

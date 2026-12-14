@@ -961,7 +961,17 @@ type Issue struct {
 	// below the contract entry that added it (pullRequestsContract) is served no `pullRequests` and
 	// reads PullRequest alone (withoutPullRequests).
 	PullRequests []SetPullRequestView `json:"pullRequests,omitempty"`
-	Slot       *SlotView       `json:"slot,omitempty"`
+	// Approvals is, for a tree root of a project that requires approval before implementation
+	// (`gates.design` names a document), one entry for each design document the project requires
+	// a person to approve (record.RequiredSteps), in that order: the step, the document where the
+	// daemon has recorded it, and the newest version a person approved, absent for none. It is
+	// read from the daemon's record of Dispatch's approvals (record.Store.ApprovalsOf), which can
+	// be behind Dispatch, so it decides nothing: the start of an implementation step reads
+	// Dispatch itself, and its task shows `wait: "approval"` until that read shows the approval.
+	// Absent for every other issue, and from every issue of the body the route serves a caller
+	// below approvalTransitionContract (withoutApprovals).
+	Approvals []ApprovalView `json:"approvals,omitempty"`
+	Slot      *SlotView      `json:"slot,omitempty"`
 	// WaitingLine is where this issue stands in `admission.waiting` (contract 58). It is present
 	// only for an issue that list names, a slot holder whose work came back among them, and
 	// absent for every other issue.
@@ -1933,6 +1943,11 @@ func (p SetPullRequestView) MarshalJSON() ([]byte, error) {
 		Linked bool   `json:"linked"`
 	}{wire: wire(p.PullRequestView), Task: p.Task, Linked: p.Linked})
 }
+
+// ApprovalView is one design document of a tree root that the project requires a person to
+// approve before implementation, as Issue.Approvals states it: record.CatchUpApproval, the shape
+// the architect's catch-up states it in, so the two readings of one root's approvals cannot part.
+type ApprovalView = record.CatchUpApproval
 
 // SlotView is the admission slot the issue occupies and when it took it, and what the issue is
 // doing with it: its holder state (record.HolderState, the word `admission.slots` counts it

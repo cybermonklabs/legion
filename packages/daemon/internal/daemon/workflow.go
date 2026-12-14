@@ -89,18 +89,18 @@ type workflowRuntime struct {
 	// the engine's status repair: one daemon process serves the project, so a lock of the process
 	// holds every writer of its issues' statuses.
 	issueLocks *issuelock.Locks
-	// gatedSteps are the design-gate steps the project gates, which the send-time narrowing of a
-	// held architect task reads (rootTask). The catch-up it writes to another tree's architect goes
-	// through the engine (workflow.Engine.CatchUpTheTreesOwed) and is composed under the engine's
-	// own steps, not these. The empty list gates no step (config.Gates.Steps).
+	// gatedSteps are the design documents the project requires a person to approve before
+	// implementation, which the send-time narrowing of a held architect task reads (rootTask). The
+	// catch-up it writes to another tree's architect goes through the engine
+	// (workflow.Engine.CatchUpTheTreesOwed) and is composed under the engine's own steps, not these.
+	// The empty list requires none (config.Gates.Steps).
 	gatedSteps []record.DesignStep
 	// bootRecord is this boot's daemon_boot row, which openWorkflow writes in bootStore before any
-	// fact, in the transaction of the reset after an earlier release's boot (recordBoot). While it
-	// is set the runtime answers for the row's stamp: a boot that returns before run takes the row
-	// over (takeBoot) stamps it at openWorkflow's own failure or at the runtime's stop, which each
-	// of run's returns before then calls (stampRecordedBoot), so a daemon_boot row with no end is a
-	// boot that never shut down. run records no second row, and stamps the one it took at its own
-	// stop.
+	// fact (recordBoot). While it is set the runtime answers for the row's stamp: a boot that
+	// returns before run takes the row over (takeBoot) stamps it at openWorkflow's own failure or
+	// at the runtime's stop, which each of run's returns before then calls (stampRecordedBoot), so
+	// a daemon_boot row with no end is a boot that never shut down. run records no second row, and
+	// stamps the one it took at its own stop.
 	bootRecord int64
 	bootStore  *store.Store
 	// tokens mints every lease the workflow's own reads and writes use. apps is that same token
@@ -809,18 +809,14 @@ func proveAppKeys(ctx context.Context, apps appauth.OwnerInstallations, installe
 
 // openWorkflow opens the workflow in the order a refusal names its cause: the configuration, the
 // Apps' logins, the proof of each App's key (proveAppKeys, which records the owners each App is
-// installed on into installed), the records and the pool, the boot's own record, in one
-// transaction with the reset of the project's design gates where an earlier release booted since
-// this release's last boot (recordBoot), the fill of any record written before the record
-// carried its repository (backfillRepositories, which leaves a record it cannot fill for the
-// refresher), then the deployment's design-gate steps queued for the project's Dispatch row
-// (queueGatedStepsPublish) and the recorded gate of every issue Dispatch has not closed queued
-// for its own, with a seed for each step that waits on an ancestor's request
-// (queueRecordedGatesPublish). The key proof under the App's JWT mints no token for an owner. It
-// reads GitHub for a repository only to fill a record that lacks its repository columns, one read
-// per such record bounded by the read attempt bound (repositoryReadBounds.attempt, backfillRead),
-// which mints the token that read needs, a read that fails leaving the record for the refresher;
-// the preparation of the
+// installed on into installed), the records and the pool, the boot's own record (recordBoot), the
+// fill of any record written before the record carried its repository (backfillRepositories,
+// which leaves a record it cannot fill for the refresher), then the design documents the project
+// requires approved queued for the project's Dispatch row (queueGatedStepsPublish). The key proof
+// under the App's JWT mints no token for an owner. It reads GitHub for a repository only to fill a
+// record that lacks its repository columns, one read per such record bounded by the read attempt
+// bound (repositoryReadBounds.attempt, backfillRead), which mints the token that read needs, a read
+// that fails leaving the record for the refresher; the preparation of the
 // repositories the records name is the refresher's first job, once the API serves
 // (prepareAtStart), beside the boot, so no other read of GitHub for a repository here can stop or
 // slow the boot. The boot's one-time rename pass, which runs after this (renameAtBoot), reads
@@ -1016,10 +1012,9 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// exists for, and admission runs second in any case.
 	w.handlers, w.reviewAppLogin = admit.Handlers(w.records, cfg.Project, w.engine, w.admission), reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
-	// The boot records itself, with the reset after an earlier release's boot, before its first
-	// write of a record and before any fact (recordBoot). A step after it that fails stamps the row
-	// it recorded, as the runtime's stop does on a failure after openWorkflow returns
-	// (stampRecordedBoot).
+	// The boot records itself before its first write of a record and before any fact (recordBoot).
+	// A step after it that fails stamps the row it recorded, as the runtime's stop does on a failure
+	// after openWorkflow returns (stampRecordedBoot).
 	if err := w.recordBoot(ctx, st); err != nil {
 		return nil, err
 	}
@@ -1039,9 +1034,6 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	}
 	w.backfillPending.Store(left)
 	if err := w.queueGatedStepsPublish(ctx); err != nil {
-		return nil, err
-	}
-	if err := w.queueRecordedGatesPublish(ctx); err != nil {
 		return nil, err
 	}
 	if err := w.queueRoleHoldersPublish(ctx); err != nil {
@@ -1068,41 +1060,23 @@ func (w *workflowRuntime) useRankWake() {
 	})
 }
 
-// recordBoot writes this boot's daemon_boot row and its marker (store.Store.RecordWorkflowBoot),
-// and in the same transaction, before those rows, the boot's reset after an earlier release's boot
-// (record.ResetGatesAfterEarlierRelease): where the project's newest
-// earlier boot has no marker, an earlier release, or this release without the workflow, booted
-// since this release's last boot with it, and the reset puts the design gates of the project's
-// issues in version mode, ending no basis and telling nothing, and queues the gate seed of each
-// registered step of each tree in the workflow, whose verdict then tells each change from the
-// standing version mode reads. openWorkflow runs it before the boot's first write of a record and
-// before any fact: the repository backfill, the publications and seeds queued after it, the open
-// of the uncounted runs, the reconcile, the catch-up and the consumers all come after it, and so
-// do the daemon's port, its supervision and the image probe. The boot and the reset commit
-// together, so a boot that fails after this leaves its marked row, which it stamps as it returns
-// (stampRecordedBoot), and the next boot resets nothing over rows this release wrote since; and
+// recordBoot writes this boot's daemon_boot row (store.Store.RecordBoot). openWorkflow runs it
+// before the boot's first write of a record and before any fact: the repository backfill, the
+// publications queued after it, the open of the uncounted runs, the reconcile, the catch-up and the
+// consumers all come after it, and so do the daemon's port, its supervision and the image probe. A
+// boot that fails after this leaves its row, which it stamps as it returns (stampRecordedBoot); and
 // run takes over the id written here (takeBoot) rather than recording a second row. A boot that
 // cannot write it fails, as the publications after it do. From here the engine holds every merge
 // in merging, every close of an issue in verifying and the opening of its production checks until
 // this boot's fact is applied (workflow.Engine.AwaitBoot), since that fact is applied beside the
 // consumers and every fact of the boot comes after this.
 func (w *workflowRuntime) recordBoot(ctx context.Context, st *store.Store) error {
-	var reset record.GateReset
-	startedAt := time.Now().UTC()
-	id, err := st.RecordWorkflowBoot(ctx, w.dispatchProject, startedAt, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		reset, err = record.ResetGatesAfterEarlierRelease(ctx, tx, w.records, w.dispatchProject, w.gatedSteps, startedAt)
-		return err
-	})
+	id, err := st.RecordBoot(ctx, w.dispatchProject, time.Now().UTC())
 	if err != nil {
 		return err
 	}
 	w.bootRecord, w.bootStore = id, st
 	w.engine.AwaitBoot(w.bootFact(id))
-	if reset.EarlierBoot != 0 {
-		w.log.Info("legion workflow boot found that an earlier release, or this release without the workflow, booted since this release's last boot with it, and put the project's design gates in version mode",
-			"earlierBoot", reset.EarlierBoot, "boot", id, "rowsReset", reset.Rows, "gateSeeds", reset.Seeds)
-	}
 	return nil
 }
 
@@ -1130,9 +1104,10 @@ func (w *workflowRuntime) stampRecordedBoot() {
 	}
 }
 
-// queueGatedStepsPublish queues the deployment's design-gate steps for the project's Dispatch
-// row. The boot queues it rather than writing it, so a Dispatch that is down or has not got the
-// route refuses no boot; the outbox's first sweep after attach runs the row.
+// queueGatedStepsPublish queues the design documents the project requires a person to approve
+// before implementation for the project's Dispatch row. The boot queues it rather than writing it,
+// so a Dispatch that is down or has not got the route refuses no boot; the outbox's first sweep
+// after attach runs the row.
 //
 // It queues at every boot, because the daemon stores no list it last published: the route writes
 // only a difference (`gated_steps is distinct from`), so a boot on an unchanged list touches no
@@ -1155,229 +1130,6 @@ func (w *workflowRuntime) enqueueProjectController(ctx context.Context, tx pgx.T
 	return w.records.EnqueueProjectController(ctx, tx, w.dispatchProject, time.Now().UTC())
 }
 
-// queueRecordedGatesPublish queues one design-gates publication for each recorded issue that
-// holds a gate and that Dispatch does not show as done. Dispatch may not yet know a recorded
-// gate, so this pass publishes it without waiting for its document set to change: a tree waiting
-// on approval may otherwise never change that set. A boot that cannot write the rows fails the
-// boot, as the project's gated-steps publication does.
-//
-// A done issue is left out, by the read itself (record.GatedIssues): Dispatch names a gate while
-// its issue is not done there (api.supersededApprovalGates), so a done issue's set is the one set
-// Dispatch would never name, and a closed issue never comes back. An issue in `triage`, `icebox`
-// or `backlog` is published, since Dispatch names its gate as it names a running one, and its tree
-// answers for it the moment a person brings it back. The status read is dispatch_status, what
-// Dispatch last showed, rather than status, which is what the daemon means by the issue.
-//
-// It queues at every boot, as the project's list does, because the daemon keeps no record of what
-// it last published, so each boot does cost Dispatch one write for every live gated issue: the
-// enqueue's payload comparison (EnqueueDesignGates) matches only a row still waiting in the
-// outbox, and a row the lane has delivered is gone. What it buys is a restart loop, where the
-// rows of the boot before are still pending and a second boot queues no row beside them. A boot
-// costs the record two queries — the issues to publish, then their gates — and one enqueue each.
-// The lane is woken on commit (projectRecords), which before attach reaches nothing: the outbox's
-// first sweep runs whatever this pass left.
-//
-// Each set says which of its rows hold their tree under this boot's steps (record.GateDocuments),
-// so a boot on a `gates.design` the operator has changed since corrects what Dispatch holds, and
-// a row still pending from an older daemon, whose set says nothing of it, takes this boot's set
-// in its place (the enqueue writes a payload that differs).
-//
-// The same pass over the gates it holds queues one pending-basis seed (record.PendingBasisSeed)
-// for each step of the project that waits, closed, on an ancestor's approval request
-// (record.DesignGate.PendingOnBasis), whatever phase its root stands in, since the boot's catch-up
-// reads no root in a phase of its tree (record.CatchesUp) and the ancestor's events may have come while
-// the daemon was down or been dropped: each seed reads Dispatch's state of the ancestor's document
-// and issue (readBasis), which the workflow judges by its one verdict (workflow's judgeBasisRead),
-// so the person's approval of the version opens the step and a changes request, a newer version,
-// the request's close or the ancestor's leave ends its wait. The seeds
-// carry their roots' generations, which the pass reads once (record.ReadIssuesAndTreeRoots, the
-// read the gate seeds below share) where any step waits so or any gate reads closed, and not at all
-// otherwise, and run on each root's lifecycle lane once the outbox attaches. An issue Dispatch
-// shows done is left out by the read (record.GatedIssues), as its gates are left out of the
-// publication. A restart loop that queues a second seed beside one still waiting costs one more
-// read of Dispatch: the seed's fact is the step, the request, the registration it reads for and
-// what the read found, so it applies once.
-//
-// It queues as well one gate seed (record.GateSeed) for each registered step of a gated document
-// that reads closed (record.GateOpen false), carried copies and steps pending on an ancestor's
-// request among them, of each issue whose tree's root is in the workflow (record.InWorkflow), so
-// a verdict the intake lost is read again from Dispatch. A boot
-// after an earlier release's boot has queued the seed of every registered step already, open or
-// closed (recordBoot), and this queues none beside one still
-// pending. A gate open on the record is read before the starts it holds (the outbox's
-// designGateStandsInDispatch), and a step no person approves (record.TakesStep) holds nothing.
-// Which closed steps get a seed is the rule the reset's seeds follow too (record.EnqueueGateSeeds).
-// The seeds read their issues' generations, and their roots' records, in the same read as the
-// pending-basis seeds (record.ReadIssuesAndTreeRoots), and a seed still pending from the boot
-// before is that read, so a restart loop queues none beside it (record.EnqueueGateSeed).
-func (w *workflowRuntime) queueRecordedGatesPublish(ctx context.Context) error {
-	now := time.Now().UTC()
-	queued, seeded := 0, 0
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		live, err := w.records.GatedIssues(ctx, tx, w.dispatchProject)
-		if err != nil {
-			return err
-		}
-		gates, err := w.records.Gates(ctx, tx, live)
-		if err != nil {
-			return err
-		}
-		var pending, closed []record.DesignGate
-		var keys []string
-		for _, issue := range live {
-			publish := record.DesignGatesPublish{Issue: issue, Gates: record.GateDocuments(w.gatedSteps, gates[issue])}
-			if err := w.records.EnqueueDesignGates(ctx, tx, publish, now); err != nil {
-				return err
-			}
-			for _, gate := range gates[issue] {
-				wanted := false
-				if gate.PendingOnBasis() {
-					pending, wanted = append(pending, gate), true
-				}
-				if !record.GateOpen(gate) {
-					closed, wanted = append(closed, gate), true
-				}
-				if wanted {
-					keys = append(keys, issue)
-				}
-			}
-		}
-		if len(keys) == 0 {
-			return nil
-		}
-		issues, err := record.ReadIssuesAndTreeRoots(ctx, tx, w.records, w.dispatchProject, keys)
-		if err != nil {
-			return err
-		}
-		generations := make(map[string]uint64, len(issues))
-		for key, issue := range issues {
-			generations[key] = issue.Generation
-		}
-		if queued, err = queueBasisSeeds(ctx, w.records, tx, pending, generations, now); err != nil {
-			return err
-		}
-		seeded, err = record.EnqueueGateSeeds(ctx, tx, w.records, w.gatedSteps, closed, issues, now)
-		return err
-	}); err != nil {
-		return fmt.Errorf("queue the recorded design-gates publications, pending-basis seeds and gate seeds of %s: %w", w.dispatchProject, err)
-	}
-	if queued > 0 {
-		w.log.Info("legion workflow boot queued a pending-basis seed for each step waiting on an ancestor's request", "steps", queued)
-	}
-	if seeded > 0 {
-		w.log.Info("legion workflow boot queued a gate seed for each closed step of a gated document in a tree in the workflow", "steps", seeded)
-	}
-	return nil
-}
-
-// queueBasisSeeds queues, in tx through records, the seed that reads Dispatch again for each of
-// gates that rests on an ancestor's document: a pending-basis seed (record.PendingBasisSeedOf) for a
-// step that waits, closed, on the ancestor's open approval request, which the person's approval
-// opens and a changes request, a newer version, the request's close or the ancestor's leave ends;
-// and a gate seed (record.GateSeed) at the step's latest version for a step that stands open on the
-// ancestor's approval, which reads the root's own document as ever and the ancestor's reviews of
-// the version the basis names, so a changes request on it reaches the root's architect and the step
-// stays open. Each seed carries its root's generation (generations); a gate whose issue has none
-// there, or that rests on nothing, is left out. It answers how many seeds it queued. The boot
-// hands it the steps that wait on a request (queueRecordedGatesPublish), the controller tick every
-// step that rests on an issue of another project (queueBasisSeedsOfOtherProjects), and the outbox
-// the steps waiting on the issue of a set-back it finishes without writing under a person's
-// accepting move (the outbox's finishUnwritten).
-func queueBasisSeeds(ctx context.Context, records record.Store, tx pgx.Tx, gates []record.DesignGate, generations map[string]uint64, now time.Time) (int, error) {
-	queued := 0
-	for _, gate := range gates {
-		generation, recorded := generations[gate.Issue]
-		if !recorded {
-			continue
-		}
-		seed, ok := basisSeedOf(gate, generation)
-		if !ok {
-			continue
-		}
-		row, err := record.NewOutboxRow(gate.Issue, seed, now)
-		if err != nil {
-			return queued, err
-		}
-		if err := records.Enqueue(ctx, tx, row); err != nil {
-			return queued, err
-		}
-		queued++
-	}
-	return queued, nil
-}
-
-// basisSeedOf is the seed queueBasisSeeds queues for gate in its root's generation: a
-// pending-basis seed for a step that waits on an ancestor's request, a gate seed at the step's
-// latest version for one that stands open on an ancestor's approval, and false for one that rests
-// on nothing.
-func basisSeedOf(gate record.DesignGate, generation uint64) (record.OutboxPayload, bool) {
-	switch {
-	case gate.PendingOnBasis():
-		return record.PendingBasisSeedOf(gate, generation), true
-	case gate.OnBasis():
-		return record.GateSeed{ArtifactID: gate.ArtifactID, Step: gate.Step.OrSpec(), Version: gate.LatestVersion, Generation: generation}, true
-	default:
-		return nil, false
-	}
-}
-
-// queueBasisSeedsOfOtherProjects is the controller tick's read of every step of the project that
-// rests on, or waits on, an issue of another project (record.Store.GatesOnBasisOfOtherProjects):
-// the daemon drops every event of another project's issue, so nothing else tells such a step that
-// the person approved the version it waits on or asked for changes on the version it stands open
-// on. It queues one seed for each (queueBasisSeeds), so a pending step opens, and a changes request
-// reaches the root's architect, within one controller wake interval, as a blocker of another
-// project's close does (readObserved). It queues none for a step a seed of its kind still in the
-// outbox reads (record.Store.QueuedSeedSteps), as one waiting out its backoff while Dispatch is
-// down does, so the rows do not pile up on the roots' lanes, and none for a root out of the
-// workflow or whose tree lingers (record.Stopped), whose tree runs nothing a seed could open or
-// tell: its leave ended its steps' waits, and a re-admission keeps nothing of a basis. A read that
-// fails is logged, and the next tick reads again.
-func (w *workflowRuntime) queueBasisSeedsOfOtherProjects(ctx context.Context) {
-	now := time.Now().UTC()
-	queued := 0
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		gates, err := w.records.GatesOnBasisOfOtherProjects(ctx, tx, w.dispatchProject)
-		if err != nil || len(gates) == 0 {
-			return err
-		}
-		keys := make([]string, 0, len(gates))
-		for _, gate := range gates {
-			keys = append(keys, gate.Issue)
-		}
-		roots, err := w.records.IssuesOf(ctx, tx, w.dispatchProject, slices.Compact(keys))
-		if err != nil {
-			return err
-		}
-		generations := make(map[string]uint64, len(roots))
-		for _, root := range roots {
-			if !record.Stopped(root) {
-				generations[root.Key] = root.Generation
-			}
-		}
-		seeding, err := w.records.QueuedSeedSteps(ctx, tx, w.dispatchProject)
-		if err != nil {
-			return err
-		}
-		gates = slices.DeleteFunc(gates, func(gate record.DesignGate) bool {
-			seed, ok := basisSeedOf(gate, 0)
-			if !ok {
-				return false
-			}
-			_, seeded := seeding[record.SeedStep{Issue: gate.Issue, Kind: seed.OutboxKind(), Step: gate.Step.OrSpec()}]
-			return seeded
-		})
-		queued, err = queueBasisSeeds(ctx, w.records, tx, gates, generations, now)
-		return err
-	}); err != nil {
-		w.log.Warn("the controller tick could not queue the seeds of the steps resting on an issue of another project; the next tick reads them again", "error", err)
-		return
-	}
-	if queued > 0 {
-		w.log.Info("the controller tick queued a seed for each step resting on an issue of another project", "steps", queued)
-	}
-}
-
 // roleHoldersPublishWindow is how far back the boot looks for a claim change that a release
 // before this one made and did not publish (queueRoleHoldersPublish): a claim whose last write is
 // older and that does not hold its role is not read. The window bounds the boot's read.
@@ -1396,7 +1148,7 @@ const roleHoldersPublishWindow = 7 * 24 * time.Hour
 // roll forward after a rollback to one finds the claims that release changed. A claim that release
 // ended longer than roleHoldersPublishWindow before the roll forward stays listed on Dispatch
 // until the next change of a claim on its issue. A boot that cannot write the rows fails the boot,
-// as the design-gates pass does, and queueing rather than writing means a Dispatch that is down
+// as the gated-steps publication does, and queueing rather than writing means a Dispatch that is down
 // refuses no boot. The lane is woken on commit (enqueueRoleHolders), which before attach reaches
 // nothing: the outbox's first sweep runs whatever this pass left.
 func (w *workflowRuntime) queueRoleHoldersPublish(ctx context.Context) error {
@@ -2100,7 +1852,7 @@ func (w *workflowRuntime) rootHears(ctx context.Context, c supervise.Claim, _ su
 			hears = err == nil
 			return err
 		}
-		hears, err = workflow.ArchitectHears(ctx, tx, w.records, *root, w.gatedSteps)
+		hears, err = workflow.ArchitectHears(ctx, tx, w.records, *root)
 		return err
 	}); err != nil {
 		return false, fmt.Errorf("read whether the root of %s has an architect to hear its task: %w", c.Tree, err)
@@ -2125,12 +1877,8 @@ func (w *workflowRuntime) rootHears(ctx context.Context, c supervise.Claim, _ su
 // the start that queued the task used (workflow.KeptDecisionsTask), behind the root's own first
 // task where the task carried it (workflow.NarrowRootTask). An issue the record does not hold is
 // kept rather than dropped: a person's decision is never lost, and this answer drops one only
-// where the record says another tree is owed it. The start task names the roots that rest on the
-// root's approval apart from its decisions (workflow.ArchitectStart.Resting),
-// so a task written again names them again, as the record shows them now
-// (workflow.ArchitectStartOf, workflow.NarrowRootTask), and a task left naming no decision still
-// names them. A task left naming nothing at all is retired rather than sent, and its delivery's
-// write releases whatever it still held.
+// where the record says another tree is owed it. A task left naming nothing at all is retired
+// rather than sent, and its delivery's write releases whatever it still held.
 //
 // A task that also carries news of the approved design (supervise.Delivery.News: a root
 // architect's entry start carries the kept decisions and the news it is owed) is narrowed in
@@ -2147,44 +1895,22 @@ func (w *workflowRuntime) rootHears(ctx context.Context, c supervise.Claim, _ su
 //
 // A resume task of a root a person answered (supervise.Delivery.Resume) is written here as well,
 // and at every send of it, not where it was queued: the wait it answers is decoded from the
-// delivery, and the gate and the ask mirror are read in this answer's own transaction, so the text
-// says how the document stands at this send (resumeTaskNow). The news such a task carries follows
-// that text, rendered again after it by the one render (narrowedNews), so its news is what the
-// resume text the agent reads is sent with, and no send carries the news under the empty text the
-// start queued. A held task a daemon of an earlier release queued carries no such mark, and is
-// sent as the text it holds.
+// delivery, and the root's approval records and the ask mirror are read in this answer's own
+// transaction, so the text says how the document stands at this send (resumeTaskNow). The news
+// such a task carries follows that text, rendered again after it by the one render (narrowedNews),
+// so its news is what the resume text the agent reads is sent with, and no send carries the news
+// under the empty text the start queued. A held task a daemon of an earlier release queued carries
+// no such mark, and is sent as the text it holds.
 //
-// Every kept decision and kept approval the task still names is asked again at this send, against
-// the gates as the record holds them now (workflow.SupersedingApproval): one that is no longer the
+// Every kept decision the task still names is asked again at this send, against the approval
+// records as the record holds them now (workflow.SupersedingApproval): one that is no longer the
 // person's word — a changes request a later approval answered, or an approval a later approval
-// replaced or a later changes request cleared — would tell or ask them what they have since
-// decided otherwise, so the sentence is dropped (workflow.KeptDecisionsTask), and the row of such a
-// decision is deleted in the same write (workflow.ForgetSuperseded). A kept approval the step's
-// gate holds while the step stands open is dropped and its row deleted the same way, whichever
-// approval opened the step: the person's own, or an ancestor's, beside which the gate keeps the
-// person's apart (record.DesignGate.KeptPerson). Nothing is owed for an approval the gate held
-// while the step stood open, so no later send asks the architect to request approval again.
-//
-// A kept approval that the told standing alone withholds (workflow.KeptApprovalWithheld: it still
-// stands and the step's gate does not stand open, but the step was told open and a newer version
-// owes its digest) is dropped from the task as well, and nothing has ended its row: no later
-// decision superseded it, and workflow.ForgetSuperseded forgot nothing. So the same write clears
-// this delivery's hold on that row (record.Store.ReleaseHeldApproval), which leaves it KEPT, as a
-// start or a ready that composes in that window leaves it (workflow.ParkedDecisionTask). The
-// delivery's confirmation deletes every row the delivery holds, so it then deletes no row whose
-// approval this task did not name, and once the owed digest reports the approval not current and
-// the step is told closed, the next start or ready names it at the version the gate records
-// then. No catch-up is written for it: it is owed to this tree still, and a catch-up composed in
-// the window would withhold it as this send does. A kept approval that no longer stands is
-// dropped while this delivery keeps its hold on that row, which the confirmation deletes.
-//
-// What stays is written again from the gates as they stand at this send
-// (workflow.KeptDecisionsTask), and the task is rewritten wherever the held task does not carry
-// that text as this send writes it, not only where an item was dropped: the kept approval's
-// sentence names as the latest version the higher of the pair's and the one the step's gate
-// records now, so a task held while a newer version was written names that version when it is
-// sent, where the step is told closed then. A task that carries the text as this send writes it,
-// and drops nothing, is answered with the bytes it holds.
+// replaced — would tell them what they have since decided otherwise, so the sentence is dropped
+// (workflow.KeptDecisionsTask), and the row of such a decision is deleted in the same write
+// (workflow.ForgetSuperseded). What stays is written again from the approval records as they stand
+// at this send (workflow.KeptDecisionsTask), and the task is rewritten wherever the held task does
+// not carry that text as this send writes it, not only where a decision was dropped. A task that
+// carries the text as this send writes it, and drops nothing, is answered with the bytes it holds.
 func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, []byte, error) {
 	if len(d.Resume) > 0 {
 		task, err := w.resumeTaskNow(ctx, c, d)
@@ -2209,11 +1935,9 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 	// (workflow.KeptDecisionsTask). The record every rewrite of a recorded root reads
 	// (workflow.NarrowRootTask): the tree's root as the record holds it at the narrowing, and what
 	// its first task is derived from, read by the reader every start of a root architect reads it
-	// through (workflow.ArchitectStartOf). Every such rewrite names the roots that rest on the
-	// root's approval from it (its Resting), and one whose task is of an entry, and so carries the
-	// first-task instruction, takes the first task's shape from it too. The reads are made only
-	// where the task is rewritten (narrowed): a decision or the kept approval was dropped, or the
-	// held task does not carry decided, as when the latest version the kept approval names moved.
+	// through (workflow.ArchitectStartOf), whose shape a rewrite of a task of an entry, which
+	// carries the first-task instruction, takes. The reads are made only where the task is
+	// rewritten (narrowed): a decision was dropped, or the held task does not carry decided.
 	var decided string
 	var narrowed bool
 	var root *record.Issue
@@ -2227,14 +1951,7 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 		if err != nil {
 			return err
 		}
-		stays, left, root = record.KeptDecisions{KeptApproval: named.KeptApproval}, nil, nil
-		// A pair a task of an earlier release kept of its `decisions` step names a document no step
-		// of this release records, so the rewrite names no approval, as the record's read of the pair
-		// leaves it (record.Store.UnclaimedKept).
-		// kept for one release: design-gate-rows
-		if stays.Step != "" && !stays.Step.Valid() {
-			stays.KeptApproval = record.KeptApproval{}
-		}
+		stays, left, root = record.KeptDecisions{}, nil, nil
 		for _, mark := range named.Decisions {
 			if !slices.Contains(holds, mark.Ref) {
 				// The row this mark named is not this delivery's any more, and only these take a
@@ -2259,21 +1976,12 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 			}
 			stays.Decisions = append(stays.Decisions, mark)
 		}
-		gates, err := workflow.ForgetSuperseded(ctx, tx, w.records, w.gatedSteps, c.Tree, stays)
+		approvals, err := workflow.ForgetSuperseded(ctx, tx, w.records, c.Tree, stays)
 		if err != nil {
 			return err
 		}
-		decided, stays = workflow.KeptDecisionsTask(gates, w.gatedSteps, c.Tree, stays)
-		// The told standing alone withholds the kept approval from this send, and nothing has ended
-		// its row, so this delivery lets go of it: held on, the confirmation would delete a row
-		// whose approval the task sent did not name.
-		if workflow.KeptApprovalWithheld(gates, w.gatedSteps, c.Tree, named.KeptApproval) {
-			if err := w.records.ReleaseHeldApproval(ctx, tx, c.Token, d.ID, c.Tree, named.KeptApproval); err != nil {
-				return err
-			}
-		}
-		narrowed = len(stays.Decisions) != len(named.Decisions) || stays.KeptApproval != named.KeptApproval ||
-			!strings.Contains(d.Task, decided)
+		decided, stays = workflow.KeptDecisionsTask(approvals, c.Tree, stays)
+		narrowed = len(stays.Decisions) != len(named.Decisions) || !strings.Contains(d.Task, decided)
 		if narrowed {
 			if root, err = w.records.Issue(ctx, tx, c.Tree); err != nil {
 				return err
@@ -2304,8 +2012,8 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 	// architect the empty task that instruction exists to replace. Which task carries it is the
 	// entry the delivery is of, never the task's text (workflow.NarrowRootTask says why). A root
 	// the record now shows past admitted under its own power is served no first task, so its
-	// rewrite is the decisions' own and the resting roots; with no root recorded there is nothing
-	// to write one from either, so the rewrite is the decisions' own alone there, as it always was.
+	// rewrite is the decisions' own; with no root recorded there is nothing to write one from
+	// either, so the rewrite is the decisions' own alone there, as it always was.
 	task := decided
 	if root != nil {
 		task = workflow.NarrowRootTask(start, d.Entry, decided)
@@ -2315,9 +2023,9 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 	}
 	// A task that names no decision now carries no kept record, which would have this delivery
 	// hold what it no longer says: the write above forgot or released each row the task named and
-	// this send dropped, but for the row of a kept approval that no longer stands.
+	// this send dropped.
 	var kept []byte
-	if len(stays.Decisions) > 0 || stays.Approved != 0 {
+	if len(stays.Decisions) > 0 {
 		var err error
 		if kept, err = keptJSON(&stays); err != nil {
 			return "", nil, nil, fmt.Errorf("encode what the task held for %s still names: %w", c.Token, err)
@@ -2352,10 +2060,10 @@ func (w *workflowRuntime) narrowedNews(ctx context.Context, c supervise.Claim, d
 }
 
 // resumeTaskNow is the resume task delivery d carries the wait of (supervise.Delivery.Resume),
-// written from the record as it stands now: the root's gates and its ask mirror rows, read in one
-// transaction, rendered by the one rule (workflow.ResumeAwaitedRootTask), which asks of every
-// review it names, a changes request or an approval, whether it is still the person's word
-// (workflow.SupersedingApproval), and of every approval request whether the gate's approval
+// written from the record as it stands now: the root's approval records and its ask mirror rows,
+// read in one transaction, rendered by the one rule (workflow.ResumeAwaitedRootTask), which asks of
+// every review it names, a changes request or an approval, whether it is still the person's word
+// (workflow.SupersedingApproval), and of every approval request whether the recorded approval
 // answered it. A read that fails returns its error, as the kept-decisions answer above does: the
 // machine sends nothing then, and the next trigger asks again.
 func (w *workflowRuntime) resumeTaskNow(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, error) {
@@ -2366,10 +2074,10 @@ func (w *workflowRuntime) resumeTaskNow(ctx context.Context, c supervise.Claim, 
 	var task string
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		task, err = workflow.ResumeAwaitedRootTask(ctx, tx, w.records, c.Tree, waiting, w.gatedSteps)
+		task, err = workflow.ResumeAwaitedRootTask(ctx, tx, w.records, c.Tree, waiting)
 		return err
 	}); err != nil {
-		return "", fmt.Errorf("read how the gate of %s stands for its resume task: %w", c.Tree, err)
+		return "", fmt.Errorf("read how the design documents of %s stand for its resume task: %w", c.Tree, err)
 	}
 	return task, nil
 }

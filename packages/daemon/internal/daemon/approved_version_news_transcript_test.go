@@ -42,7 +42,7 @@ const (
 const (
 	sessionsA4      = "a4-the-architect-tells-the-child-reviewer"
 	sessionsOff     = "off-the-architect-tells-the-holders"
-	sessionsAnswers = "answers-a-stale-reviewer-moves-back-a-current-one-comments"
+	sessionsAnswers = "answers-a-stale-reviewer-moves-back-a-current-one-goes-on"
 )
 
 // The two arms: the prompts this checkout composes, and the base commit's.
@@ -57,7 +57,8 @@ const sessionsRuns = 3
 
 // sessionsStep is one step of part two: its name, which each run's line prints and the driver
 // finds its body by (sessionsBodies, under the e2e tag); its word, which the script's last line
-// names it by and APPROVED_VERSION_NEWS_STEP picks it by; the design gate its runs boot under; and
+// names it by and APPROVED_VERSION_NEWS_STEP picks it by; the approval setting (gates.design) its
+// runs boot under; and
 // the arms a run that picks no arm makes it in.
 type sessionsStep struct {
 	name, word string
@@ -65,16 +66,16 @@ type sessionsStep struct {
 	arms       []string
 }
 
-// sessionsSteps is every step of part two, in the order a run makes them. a4 and answers run in the
-// head arm alone, since the base arm of each passed every run of the measurement the driver's
-// file comment names. The table and sessionsRuns are the one copy of part two's steps, their arms
-// and the count of runs: the script reads them from the plan the driver prints (sessionsPick.plan),
-// and keeps only the measurement that retired each base arm (head_only), which the driver does not
-// know.
+// sessionsSteps is every step of part two, in the order a run makes them. a4 runs in the head arm
+// alone, since its base arm passed every run of the measurement the driver's file comment names;
+// answers runs in both until a measurement of its rule retires its base arm. The table and
+// sessionsRuns are the one copy of part two's steps, their arms and the count of runs: the script
+// reads them from the plan the driver prints (sessionsPick.plan), and keeps only the measurement
+// that retired each base arm (head_only), which the driver does not know.
 var sessionsSteps = []sessionsStep{
 	{sessionsA4, "a4", config.DesignGateRootIssues, []string{sessionsHead}},
 	{sessionsOff, "off", config.DesignGateOff, []string{sessionsHead, sessionsBase}},
-	{sessionsAnswers, "answers", config.DesignGateRootIssues, []string{sessionsHead}},
+	{sessionsAnswers, "answers", config.DesignGateRootIssues, []string{sessionsHead, sessionsBase}},
 }
 
 // sessionsPick is what one run of part two makes: the steps, the one arm every step runs in (""
@@ -155,7 +156,7 @@ func pickArmAndRuns(armEnv, arm, runsEnv, runs string, otherwise int) (int, erro
 	return count, nil
 }
 
-// A run that picks no arm makes a4 and answers in the head arm alone, their base arms retired, and
+// A run that picks no arm makes a4 in the head arm alone, its base arm retired, and off and answers
 // off in both; a pick of a retired base arm still makes it, so the measurement that retired it can
 // be repeated, and an arm the pick names is every step's one arm. Each pick is read as the runs it
 // makes, `<word> <arm>` in order, with the count of runs of each.
@@ -166,9 +167,9 @@ func TestApprovedVersionNewsAFullRunMakesTheRetiredStepsInTheHeadArmAloneAndAPic
 		want                  []string
 		count                 int
 	}{
-		{"a full run", "", "", "", []string{"a4 head", "off head", "off base", "answers head"}, sessionsRuns},
+		{"a full run", "", "", "", []string{"a4 head", "off head", "off base", "answers head", "answers base"}, sessionsRuns},
 		{"a4 alone", "a4", "", "", []string{"a4 head"}, sessionsRuns},
-		{"answers alone", "answers", "", "", []string{"answers head"}, sessionsRuns},
+		{"answers alone", "answers", "", "", []string{"answers head", "answers base"}, sessionsRuns},
 		{"off alone", "off", "", "", []string{"off head", "off base"}, sessionsRuns},
 		{"the measurement of a4's base arm", "a4", "base", "10", []string{"a4 base"}, 10},
 		{"the measurement of answers' base arm", "answers", "base", "10", []string{"answers base"}, 10},
@@ -201,7 +202,7 @@ func TestApprovedVersionNewsThePlanNamesEachStepItsArmsAndTheCountOfRuns(t *test
 	for _, tc := range []struct{ name, step, arm, runs, want string }{
 		{"a full run", "", "", "", "plan step a4 " + sessionsA4 + " head\n" +
 			"plan step off " + sessionsOff + " head base\n" +
-			"plan step answers " + sessionsAnswers + " head\n" +
+			"plan step answers " + sessionsAnswers + " head base\n" +
 			"plan runs 3\n"},
 		{"the measurement of a4's base arm", "a4", "base", "10", "plan step a4 " + sessionsA4 + " base\nplan runs 10\n"},
 	} {

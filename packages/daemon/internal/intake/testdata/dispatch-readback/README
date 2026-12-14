@@ -121,18 +121,12 @@ capture's own):
                                 GitHub, the stand-in ghstandin below, for the commit of a result
                                 recorded at that pull request's head (write 83)
 
-artifact.digest has no pair here: no Dispatch at the head writes it. Its row builds the whole event
-in Go from packages/contracts/fixtures/hash-gate/artifact-digest.json through hashGateEvent
-(hash_gate_test.go), and serves that event as both the envelope and the feed's answer; that row is
-no capture.
-
 The key each divergent stored row changes: the stored event is the captured feed answer with its
 `seq` changed and with this one key changed, which decodes to one more field of the fact:
   issue.created, issue.updated, issue.closed   payload.status         DispatchIssue.Status
   artifact.approved                            actor                  DispatchArtifact.Actor
   artifact.changes_requested                   payload.reason         DispatchArtifact.Reason
   artifact.version                             payload.version.number DispatchArtifact.Version
-  artifact.digest (Go-built)                   payload.version        DispatchArtifact.Version
   ask.opened                                   payload.author         DispatchAskOpened.AuthorSession
   ask.opened, ask.answered, ask.resolved restored
                                                payload.id             DispatchAskRestored.Ask

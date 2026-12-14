@@ -152,7 +152,6 @@ type artifactResponse struct {
 	IssueKey *string           `json:"issue_key"`
 	Slug     string            `json:"slug"`
 	Primary  bool              `json:"primary"`
-	Role     string            `json:"role"`
 	Approval *approvalResponse `json:"approval"`
 }
 
@@ -240,11 +239,6 @@ type approvalResponse struct {
 	Seq *int64  `json:"seq"`
 	// By is who gave the review State shows, and is absent where Dispatch names nobody.
 	By *actor `json:"by"`
-	// CurrentSHA256 and DigestOwed are Dispatch's hash-gate verdict on the latest version, each nil
-	// where Dispatch sends none or null: DigestOwed is a pointer so that an absent digest_owed reads
-	// apart from false.
-	CurrentSHA256 *string `json:"current_sha256"`
-	DigestOwed    *bool   `json:"digest_owed"`
 	// Kind and CarriesVersion are the latest review's, each the raw value of its key, nil where
 	// the approval holds no such key: Dispatch leaves kind out while no review stands.
 	Kind           json.RawMessage `json:"kind"`
@@ -364,11 +358,6 @@ type uploadPrecondition struct {
 type gatedStepsWrite struct {
 	Steps []string `json:"steps"`
 	Actor actor    `json:"actor"`
-}
-
-type designGatesWrite struct {
-	Gates []DesignGateDocument `json:"gates"`
-	Actor actor                `json:"actor"`
 }
 
 // roleHoldersWrite is the body of the role-holder publication: the issue's whole set and the

@@ -24,7 +24,7 @@ You write the plan of one task of an issue. The implementer, the tester and the 
 
 1. **REQUIRED: load `skill://legion-fast-feedback` before you design the tests.**
 2. **REQUIRED: write the plan with `skill://writing-plans`,** into `plan.md`, from the agreed spec, its checks, your task's text and the code. Ask `codegraph` what the change reaches before a task names files and tests.
-   - Each task names the requirements and checks that it serves in `serves`, its skills and docs in `Skills:` and `Docs:` lines, and the tasks that it needs in `needs`. Legion tells a task's worker of an approved change only when its `serves` cites a changed block.
+   - Each task names the requirements and checks that it serves in `serves`, its skills and docs in `Skills:` and `Docs:` lines, and the tasks that it needs in `needs`.
    - Before any task that writes code, a task writes each list that the change needs. Limit each list to the subject that the request names and the members that the change touches:
      - An inventory test of each member of a class.
      - Fixtures captured from a system whose output the change parses.

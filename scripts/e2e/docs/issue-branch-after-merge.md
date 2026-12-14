@@ -30,12 +30,12 @@ before them the script refuses a host with no `bun`, no `node_modules`, no `git`
 | `driver` | a test binary of `TestIssueBranchAfterMergeLive` (`internal/daemon/issue_branch_after_merge_live_test.go`, `-tags e2e`) |
 | `proof` | the arms below, each printing what it drove and what it read back between its own `== <name>` and `ok <name>` |
 
-The driver boots the whole daemon on the owner's rig (`seededOwnerStepsRig`, of [`owner-steps.sh`](./owner-steps.md#owner-stepssh)) over four issues of one project of the run's own, each at admitted with no design gate.
+The driver boots the whole daemon on the owner's rig (`seededOwnerStepsRig`, of [`owner-steps.sh`](./owner-steps.md#owner-stepssh)) over four issues of one project of the run's own, each at admitted with no plan.
 Before the boot it builds each arm's history, on origin with git in the bare repository (`githubtest.GitRepo`) and in the daemon's store:
 the first issue's pull request squash-merged into main as GitHub squashes, a new commit of the same tree on main whose parent is main's head before it, its branch deleted and `refs/pull/<n>/head` kept at the pull request's head, and the record of that pull request merged into main;
 the second issue's pull request merged into the fourth issue's branch with a merge commit, its own branch kept at the pull request's head, and the record of that pull request merged into the fourth's branch (`MergedIntoIssueBase`);
 the third issue's pull request squash-merged into main and its branch deleted as the first's, and the record of the issue as the start of a next change leaves it (`StartNextChange`): generation 2, its next change open there, the merge its branch starts from and the merge snapshot naming that pull request, and no pull request row.
-Each arm then gives its issue a plan, one task `a` of the implementer then the tester, and opens its gate, which starts the issue's task: the first step's start queues the issue's branch row, and the implementer's start waits for it.
+Each arm then gives its issue a plan, one task `a` of the implementer then the tester, which starts the issue's task, and its spec is approved: the first step's start queues the issue's branch row, and the implementer's start waits for it.
 The branch row has settled once the implementer's task is delivered and the outbox holds no unfinished `issue_branch` row of the issue.
 Each completion is one run of `scripts/e2e/issue-branch-after-merge.ts` under bun as the implementer's session, in the shell an omp session runs a program in (`DISPATCH_HOST=omp`, `DISPATCH_SESSION_ID`, `DISPATCH_URL`, `DISPATCH_TOKEN`, with `LEGION_ISSUE` and `LEGION_WORKSPACE`): the plugin's own daemon client runs `executePhaseOp`, with `handoffReport` the real `paneHandoffReport` and `branchHead` the real `findPushedBranchHead`, as `packages/pi-legion/extensions/legion.ts` composes them, and prints the report the reporter built beside the daemon's answer as one line of JSON.
 

@@ -120,9 +120,10 @@ send_agent() {
   dispatch_human POST "issues/$issue/messages" "$body" >/dev/null
   note "sent $role instruction to session $session"
 }
-gate_registered() {
-  daemon_state | jq -e --arg issue "$1" --arg artifact "$2" \
-    '.issues[$issue].designGate.artifactId == $artifact and .issues[$issue].designGate.currentVersion > 0'
+# plan_given ISSUE: the daemon holds a plan of the issue at its generation, which the state shows as
+# the issue's tasks; for a tree root that plan is what completes its design and starts its run.
+plan_given() {
+  daemon_state | jq -e --arg issue "$1" '(.issues[$issue].tasks // []) | length > 0'
 }
 # architect_is_live ISSUE checks the root architect's live claim, including while the root waits on
 # a person. It no longer treats awaiting_person as a substitute for a live claim.
@@ -131,18 +132,15 @@ wait_for_architect() {
   until_true 300 "live architect on $1 to register" architect_is_live "$1"
   assert_claim_endpoints "$1" architect
 }
-# architect_registers_gate ISSUE LABEL waits for a root's architect to register its gate on its
+# architect_gives_plan ISSUE LABEL waits for a root's architect to give the root its plan on its
 # own. The proof prompts it with nothing: from the task its start carries and the daemon's
-# catch-up notice it writes the
-# spec (requesting approval when the design gate is armed) and registers the gate. The registration
-# must name the one primary artifact Dispatch created, so a real agent cannot register an unrelated
-# document.
-architect_registers_gate() {
-  local issue=$1 label=$2 artifact
-  artifact=$(dispatch_get "issues/$issue" | jq -er .primary_artifact_id)
+# catch-up notice it writes the spec (requesting approval when the project requires it) and gives
+# the plan with register_plan.
+architect_gives_plan() {
+  local issue=$1 label=$2
   wait_for_architect "$issue"
   until_true 300 "$label architect to be given its catch-up notice" notice_delivered "$issue" architect "$(notice_needle catch-up "$issue")"
-  until_true 900 "$label architect to register primary artifact $artifact on its own" gate_registered "$issue" "$artifact"
+  until_true 900 "$label architect to give $issue its plan on its own" plan_given "$issue"
 }
 
 # A delivered notice is rendered into the receiving agent's session as the listener's envelope,
