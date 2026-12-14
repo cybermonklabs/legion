@@ -58,7 +58,7 @@ func oneTaskStandings() []oneTaskStanding {
 	step := func(position int) TaskPlace { return TaskPlace{Kind: PlaceStep, Position: position} }
 	retro, merge := TaskPlace{Kind: PlaceRetro}, TaskPlace{Kind: PlaceMerge}
 	running := func(place TaskPlace, role claim.Role, at phase.Phase, agent claim.Agent) []RunningStep {
-		return []RunningStep{{Task: "a", Place: place, Role: role, Phase: at, Agent: agent, RunsAsAgent: agent}}
+		return []RunningStep{{Task: "a", Place: place, At: place, Role: role, Phase: at, Agent: agent, RunsAsAgent: agent}}
 	}
 	return []oneTaskStanding{
 		{name: "admitted", phase: phase.Admitted, state: TaskWaiting},
@@ -228,12 +228,12 @@ func TestAnIssueReadsEachOfItsRunningSteps(t *testing.T) {
 	})
 
 	step1, step2 := TaskPlace{Kind: PlaceStep, Position: 1}, TaskPlace{Kind: PlaceStep, Position: 2}
-	a := RunningStep{Task: "a", Place: step1, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "implementer", RunsAsAgent: "implementer"}
-	b := RunningStep{Task: "b", Place: step2, Role: claim.RoleReviewer, Phase: phase.Reviewing, Agent: "r", RunsAsAgent: "reviewer"}
+	a := RunningStep{Task: "a", Place: step1, At: step1, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "implementer", RunsAsAgent: "implementer"}
+	b := RunningStep{Task: "b", Place: step2, At: step2, Role: claim.RoleReviewer, Phase: phase.Reviewing, Agent: "r", RunsAsAgent: "reviewer"}
 	want := map[string][]RunningStep{
 		planned.Key:  {a, b},
 		held.Key:     {a, b},
-		bare.Key:     {{Task: plan.DefaultTask, Place: step2, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "implementer", RunsAsAgent: "implementer"}},
+		bare.Key:     {{Task: plan.DefaultTask, Place: step2, At: step2, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "implementer", RunsAsAgent: "implementer"}},
 		admitted.Key: nil,
 	}
 	inTx(t, st, func(tx pgx.Tx) {
@@ -375,7 +375,7 @@ func TestTheStepAStopEndedIsReadFromThePlanRows(t *testing.T) {
 		}
 		step, ok, err := records.StoppedStep(ctx, tx, *read)
 		must(t, err)
-		if want := (RunningStep{Task: "a", Place: atChecker, Role: "checker", Phase: phase.Step, Agent: "checker", RunsAsAgent: "checker"}); !ok || step != want {
+		if want := (RunningStep{Task: "a", Place: atChecker, At: atChecker, Role: "checker", Phase: phase.Step, Agent: "checker", RunsAsAgent: "checker"}); !ok || step != want {
 			t.Errorf("StoppedStep of %s = %+v (%t), want %+v", stopped.Key, step, ok, want)
 		}
 		for _, key := range []string{escalated.Key, working.Key, early.Key} {
@@ -422,8 +422,8 @@ func TestAParentHeldForItsChildrenReadsTheStepAtItsMergeAsItsRetros(t *testing.T
 	ctx := context.Background()
 	records := NewStore()
 	retro, merge := TaskPlace{Kind: PlaceRetro}, TaskPlace{Kind: PlaceMerge}
-	atRetro := []RunningStep{{Task: "a", Place: retro, Role: claim.RoleImplementer, Phase: phase.Retro, Agent: "builder", RunsAsAgent: "implementer"}}
-	atMerge := []RunningStep{{Task: "a", Place: merge, Role: claim.RoleMerger, Phase: phase.Merging, Agent: "merger", RunsAsAgent: "merger"}}
+	atRetro := []RunningStep{{Task: "a", Place: retro, At: retro, Role: claim.RoleImplementer, Phase: phase.Retro, Agent: "builder", RunsAsAgent: "implementer"}}
+	atMerge := []RunningStep{{Task: "a", Place: merge, At: merge, Role: claim.RoleMerger, Phase: phase.Merging, Agent: "merger", RunsAsAgent: "merger"}}
 	standings := []struct {
 		name    string
 		phase   phase.Phase
@@ -445,9 +445,9 @@ func TestAParentHeldForItsChildrenReadsTheStepAtItsMergeAsItsRetros(t *testing.T
 		{name: "held from merging for its stopped task", phase: phase.Held, hold: &Hold{From: phase.Merging, Reason: HoldTaskStopped},
 			planned: true, state: TaskStopped, place: merge},
 		{name: "held from merging for its children, with no plan rows", phase: phase.Held, hold: &Hold{From: phase.Merging, Reason: HoldForChildren},
-			want: []RunningStep{{Task: plan.DefaultTask, Place: retro, Role: claim.RoleImplementer, Phase: phase.Retro, Agent: "implementer", RunsAsAgent: "implementer"}}},
+			want: []RunningStep{{Task: plan.DefaultTask, Place: retro, At: retro, Role: claim.RoleImplementer, Phase: phase.Retro, Agent: "implementer", RunsAsAgent: "implementer"}}},
 		{name: "held from merging for an escalation, with no plan rows", phase: phase.Held, hold: &Hold{From: phase.Merging, Reason: HoldEscalated},
-			want: []RunningStep{{Task: plan.DefaultTask, Place: merge, Role: claim.RoleMerger, Phase: phase.Merging, Agent: "merger", RunsAsAgent: "merger"}}},
+			want: []RunningStep{{Task: plan.DefaultTask, Place: merge, At: merge, Role: claim.RoleMerger, Phase: phase.Merging, Agent: "merger", RunsAsAgent: "merger"}}},
 	}
 	key := func(i int) string { return fmt.Sprintf("LEGION-%d", 500+i) }
 	inTx(t, st, func(tx pgx.Tx) {

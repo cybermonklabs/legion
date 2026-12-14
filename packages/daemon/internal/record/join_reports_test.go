@@ -32,8 +32,9 @@ func joinedPlan(issue string, generation uint64) (PlanVersion, []PlanTask, []Pla
 
 // A task that stands at a join runs each step of it: an issue in testing at `tester+reviewer`
 // reads two running steps, the tester's and the reviewer's, each at the join's place and phase
-// with its own role and agent. ReportJoinedStep takes the report of one of them, so that step runs
-// no longer and the other still does, keeps a place taken twice once, and keeps the earliest step a
+// with its own role, agent and place (RunningStep.At: 2 for the tester and 3 for the reviewer).
+// ReportJoinedStep takes the report of one of them, so that step runs no longer and the other
+// still does, keeps a place taken twice once, and keeps the earliest step a
 // failed report named as the one the task returns to. RetractJoinedReport takes a report back,
 // after which that step runs again with the caller's retained return target. A carry that carries
 // its run copies what the task kept, and one that does not copies none of it. A move and a stop of
@@ -54,9 +55,9 @@ func TestAJoinKeepsEachReportUntilItsTaskMoves(t *testing.T) {
 		must(t, records.PutIssue(ctx, tx, issue))
 		putPlan(t, tx, v, tasks, steps)
 	})
-	at := TaskPlace{Kind: PlaceStep, Position: 2}
-	tester := RunningStep{Task: plan.DefaultTask, Place: at, Role: claim.RoleTester, Phase: phase.Testing, Agent: "tester", RunsAsAgent: "tester"}
-	reviewer := RunningStep{Task: plan.DefaultTask, Place: at, Role: claim.RoleReviewer, Phase: phase.Testing, Agent: "reviewer", RunsAsAgent: "reviewer"}
+	at, reviewerAt := TaskPlace{Kind: PlaceStep, Position: 2}, TaskPlace{Kind: PlaceStep, Position: 3}
+	tester := RunningStep{Task: plan.DefaultTask, Place: at, At: at, Role: claim.RoleTester, Phase: phase.Testing, Agent: "tester", RunsAsAgent: "tester"}
+	reviewer := RunningStep{Task: plan.DefaultTask, Place: at, At: reviewerAt, Role: claim.RoleReviewer, Phase: phase.Testing, Agent: "reviewer", RunsAsAgent: "reviewer"}
 	stands := func(tx pgx.Tx, when string, running []RunningStep, reported []int, returnTo int) {
 		t.Helper()
 		read, err := records.Issue(ctx, tx, planIssue)

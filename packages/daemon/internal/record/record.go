@@ -1334,6 +1334,14 @@ func (i Issue) Answered() bool { return i.AwaitingPerson() && i.Awaiting.Answere
 // (Issue.Hold), which holds each step the issue runs, or its own task's: Held says the step's task
 // is held (TaskHeld, the row's pods.RunningRow.Held), which holds each step of that task.
 //
+// At is where the step's own plan step stands in its task: the place its phases row is keyed by
+// (PhaseRow.StepPlace), and at which its plan step names its claim before that row stands
+// (StepWorkerAt), which the holder of its news and the row of its start read
+// (NewsClaims.stepWorker). Each step of a join stands at the join's Place, and At keeps each
+// step's own: Place for the join's first step, and its own later place for a step joined to it
+// (the row's pods.RunningRow.At). Every other step's At is Place: a step joined to none, a retro
+// and a merge, whose phases rows stand at place 0, and the one step of a run with no plan rows.
+//
 // A step has two names of the agent that works it, which PlaceAgents gives from one plan step, so
 // the two never name two steps. Agent is the plan's name of that agent (PlaceAgent), under which a
 // keyed agent is one agent across the tasks of its key. RunsAsAgent is the name of the agent whose
@@ -1363,6 +1371,7 @@ func (i Issue) Answered() bool { return i.AwaitingPerson() && i.Awaiting.Answere
 type RunningStep struct {
 	Task        string
 	Place       TaskPlace
+	At          TaskPlace
 	Role        claim.Role
 	Phase       phase.Phase
 	Agent       claim.Agent
@@ -1377,10 +1386,10 @@ type RunningStep struct {
 // id order, and which hold no step that waits for its agent (PlanTask.StepWait); and where the run
 // has no plan rows, the one step of the task default it walks on today's line (plan.DefaultTask,
 // phase.Order), at the phase it stands at (StandsAt: the phase its task's place derives, which is
-// the phase its hold is from while it is held) and that phase's place on the line (PlaceOn), with
-// the role of that phase. A step of plan rows is Held while its own task is held (TaskHeld): a held
-// task stands at its place as the running task of a held issue does, so its step reads as that
-// step read.
+// the phase its hold is from while it is held) and that phase's place on the line (PlaceOn), which
+// is its own place too (At), with the role of that phase. A step of plan rows is Held while its
+// own task is held (TaskHeld): a held task stands at its place as the running task of a held issue
+// does, so its step reads as that step read.
 //
 // A parent held for its children (HeldForChildren) stands at its retro on every line (StandsAt),
 // whatever its hold is from, and its running steps are read there: the row of a task that stands
@@ -1406,7 +1415,7 @@ func RunningOf(issue Issue, planned bool, rows []pods.RunningRow) []RunningStep 
 		}
 		place, _ := PlaceOn(phase.Order, at)
 		agent, claimAgent := PlaceAgents(PlanStep{}, false, at)
-		return []RunningStep{{Task: plan.DefaultTask, Place: place, Role: role, Phase: at, Agent: agent, RunsAsAgent: claimAgent}}
+		return []RunningStep{{Task: plan.DefaultTask, Place: place, At: place, Role: role, Phase: at, Agent: agent, RunsAsAgent: claimAgent}}
 	}
 	beforeRetro := HeldForChildren(issue)
 	var steps []RunningStep
@@ -1438,16 +1447,21 @@ func standsAtStep(p phase.Phase) bool {
 var stepPhases = append([]phase.Phase{phase.Step}, phase.Order...)
 
 // stepOfRow is the step one row of the read of an issue's plan rows works (pods.RunningRow): its
-// task and place, the phase and the role of that place and the two names of the agent that works
-// it (PlaceAgents), as RunningStep says. A step of a join stands at the phase of the join's first
-// step (the row's Lead), the phase the issue stands in while the join runs, and keeps its own role,
-// the worker of the phase its own role runs as: the reviewer of tester+reviewer runs at testing, as
-// the reviewer. A merge is the merger's own, so the plan step its row carries, the one that runs
-// the task's retro, names no agent of it. It is the one reading of a row: the running steps
-// (RunningOf), the step a stop ended (Postgres.StoppedStep) and the steps that wait for their agent
-// (Postgres.AgentWaiters) each read it.
+// task and place, its own place (At), the phase and the role of that place and the two names of
+// the agent that works it (PlaceAgents), as RunningStep says. A step of a join stands at the
+// phase of the join's first step (the row's Lead), the phase the issue stands in while the join
+// runs, and keeps its own role, the worker of the phase its own role runs as: the reviewer of
+// tester+reviewer runs at testing, as the reviewer, and its own place, the place of the plan step
+// its row carries (the row's At), so a later step of a join keeps the place the join's first step
+// stands at apart from its own. A retro and a merge keep the task's place as their own: their
+// phases rows stand at place 0, whichever plan step the row carries. A merge is the merger's own,
+// so the plan step its row carries, the one that runs the task's retro, names no agent of it. It is
+// the one reading of a row: the running steps (RunningOf), the step a stop ended
+// (Postgres.StoppedStep) and the steps that wait for their agent (Postgres.AgentWaiters) each read
+// it.
 func stepOfRow(row pods.RunningRow) RunningStep {
-	step := RunningStep{Task: row.Task, Place: TaskPlace{Kind: row.Kind, Position: row.Position}}
+	place := TaskPlace{Kind: row.Kind, Position: row.Position}
+	step := RunningStep{Task: row.Task, Place: place, At: place}
 	switch row.Kind {
 	case PlaceRetro:
 		step.Phase = phase.Retro
@@ -1456,6 +1470,7 @@ func stepOfRow(row pods.RunningRow) RunningStep {
 		step.Phase = phase.Merging
 		step.Role = roleAt(step.Phase, claim.Role(row.Role))
 	default:
+		step.At.Position = row.At
 		step.Phase = plan.RunsAs(cmp.Or(row.Lead, row.Role))
 		step.Role = roleAt(plan.RunsAs(row.Role), claim.Role(row.Role))
 	}

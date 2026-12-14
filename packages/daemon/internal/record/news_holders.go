@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -69,10 +68,11 @@ type NewsHolder struct {
 // project whose token is c.project, the claim that works the role of member's running step whose
 // agent is agent (Issue.Running, by RunningStep.RunsAsAgent), one of the steps that take work
 // (Issue.TakesWork: not held, not the architect's). The claim and the row it is read from are that
-// step's (stepWorker), so where two tasks each stand at a step of one role, each agent's holder is
-// the claim of its own step, at the entry and the plan task of that step's row. An agent with no
-// step that takes work, or a role whose own token cannot be built, has no phase holder and causes
-// no read.
+// step's, at its own place (stepWorker, RunningStep.At), so where two tasks each stand at a step
+// of one role, each agent's holder is the claim of its own step, at the entry and the plan task of
+// that step's row, and a later step of a join is held at its own place, not at the join's first.
+// An agent with no step that takes work, or a role whose own token cannot be built, has no phase
+// holder and causes no read.
 func PhaseHolder(ctx context.Context, tx pgx.Tx, c *NewsClaims, records Store, member Issue, agent claim.Agent) (NewsHolder, bool, error) {
 	running := member.Running
 	at := slices.IndexFunc(running, func(step RunningStep) bool {
@@ -91,14 +91,15 @@ func PhaseHolder(ctx context.Context, tx pgx.Tx, c *NewsClaims, records Store, m
 
 // stepWorker is the row of step, a running step of member, and the claim that works it: the
 // worker of that step (StepWorkerAt) over the step's row among the member's phases rows
-// (readPhases), the row of the step's task and its own place (StepRowOf), and for a run with no
-// plan rows the role's row now (PhaseRowOf, RowNow), as RoleRowAt reads every role of such a run.
-// An ordinary or leading built-in step whose own row stands needs no plan read: StepWorkerAt
-// resolves its worker from that row. Other steps read the plan once per issue (readPlan).
-// Each step of a join stands at the place of the join's first step (RunningOf), and the plan
-// gives a later step of the join its own place (joinedPlace).
-// Both the row lookup and StepWorkerAt read that place, so a later step of a join never reads
-// the row or the plan step of the join's first step.
+// (readPhases), the row of the step's task at the step's own place (RunningStep.At, StepRowOf),
+// and for a run with no plan rows the role's row now (PhaseRowOf, RowNow), as RoleRowAt reads
+// every role of such a run. The read of the running steps gives each step its own place
+// (stepOfRow): each step of a join stands at the place of the join's first step, and a later step
+// of the join keeps its own, so it never reads the row or the plan step of the join's first step.
+// A step whose own row stands needs no plan read, whatever its role: StepWorkerAt resolves its
+// worker from that row. A step whose own row does not stand reads the plan once per issue
+// (readPlan), since its worker is then the claim of its plan step at its own place
+// (StepWorkerAt), or, where the run has no plan rows, the claim of the role's row now.
 // held is false, and nothing is read, where the role's own token cannot be built. A StepWorkerAt
 // error after that token check breaks an invariant: it must yield either a stored claim, the claim
 // of a plan step, or the role's own token. It is the one reading of a step's worker and row that
@@ -111,23 +112,20 @@ func (c *NewsClaims) stepWorker(ctx context.Context, tx pgx.Tx, records Store, m
 	if err != nil {
 		return PhaseRow{}, "", false, err
 	}
-	place, steps := step.Place, []PlanStep(nil)
-	row, found := StepRowOf(rows, step.Role, step.Task, place.Position)
-	if step.Role != phase.RoleFor(step.Phase) || found != RowOfTheStep {
+	row, found := StepRowOf(rows, step.Role, step.Task, step.At.Position)
+	var steps []PlanStep
+	if found != RowOfTheStep {
 		stored, err := c.readPlan(ctx, tx, records, member)
 		if err != nil {
 			return PhaseRow{}, "", false, err
 		}
-		if stored != nil {
-			steps = stored.Steps[step.Task]
-			place = joinedPlace(steps, step)
-		}
-		row, found = StepRowOf(rows, step.Role, step.Task, place.Position)
-		if found != RowOfTheStep && stored == nil {
+		if stored == nil {
 			row, found = PhaseRowOf(rows, step.Role), RowNow
+		} else {
+			steps = stored.Steps[step.Task]
 		}
 	}
-	token, err := StepWorkerAt(c.project, member.Key, step.Role, row, found, place, steps)
+	token, err := StepWorkerAt(c.project, member.Key, step.Role, row, found, step.At, steps)
 	if err != nil {
 		return PhaseRow{}, "", false, fmt.Errorf("resolve the worker claim of %s's %s step: %w", member.Key, step.Role, err)
 	}
@@ -142,9 +140,9 @@ func (c *NewsClaims) stepWorker(ctx context.Context, tx pgx.Tx, records Store, m
 // task of the row the claim was read from, which a news-only start names (OwedHolder.PlanTask:
 // none for a cleared row and for a run with no plan rows). So where two tasks each stand at a
 // step of one role, each start reads its own step's row while its claim runs a step of that task. A
-// later step of a join reads the row of its own place, and a stored claim that overrides the
-// plan's is matched as its row names it. A later entry of that same step's row still refuses an
-// earlier start of it.
+// later step of a join reads the row of its own place (RunningStep.At), and a stored claim that
+// overrides the plan's is matched as its row names it. A later entry of that same step's row still
+// refuses an earlier start of it.
 //
 // Where no running step matches, it is the role's row now (PhaseRowOf), because the start then
 // names no step to read: an architect works no step that takes work, a held step takes none, and
@@ -175,28 +173,6 @@ func StepRowOfClaim(ctx context.Context, tx pgx.Tx, records Store, project strin
 		return PhaseRow{}, err
 	}
 	return PhaseRowOf(rows, role), nil
-}
-
-// joinedPlace is the place of step's own plan step among steps, the steps of its task by place
-// from 1. A step of a join stands at the place of the join's first step (RunningOf).
-// That place is the first step's own.
-// A later step of the join is the step joined to it (PlanStep.Together) whose role and claim agent
-// are step's, read by the rule stepOfRow reads a running step by.
-// The search stays inside the join: a step of the same role before the join's first step or after
-// its last step is no step of it.
-// A place that holds no join, the retro and the merge are step's own place.
-func joinedPlace(steps []PlanStep, step RunningStep) TaskPlace {
-	if step.Place.Kind != PlaceStep {
-		return step.Place
-	}
-	for at := step.Place.Position + 1; at > 1 && at <= len(steps) && steps[at-1].Together; at++ {
-		joined := steps[at-1]
-		_, agent := PlaceAgents(joined, true, step.Phase)
-		if agent == step.RunsAsAgent && roleAt(plan.RunsAs(joined.Role), claim.Role(joined.Role)) == step.Role {
-			return TaskPlace{Kind: PlaceStep, Position: at}
-		}
-	}
-	return step.Place
 }
 
 // NewsClaims names the holder of each member of one tree (HolderOf). project is the tree's project
@@ -297,8 +273,9 @@ func (c *NewsClaims) readPhases(ctx context.Context, tx pgx.Tx, phases PhaseRead
 
 // readPlan is the plan of member's run (Store.Plan at its generation, which the read of its running
 // steps reads, pods.RunningColumn), nil for a run with no plan rows, reading each issue's plan once
-// in the caller's transaction: what a step's worker is read over for the place of its step and for
-// the claim of a step whose own row does not stand (stepWorker).
+// in the caller's transaction: what the worker of a step whose own row does not stand is read over,
+// the claim of its plan step (stepWorker, StepWorkerAt). A step's own place needs no plan read: the
+// read of the running steps gives it (RunningStep.At).
 func (c *NewsClaims) readPlan(ctx context.Context, tx pgx.Tx, records Store, member Issue) (*StoredPlan, error) {
 	if stored, read := c.plans[member.Key]; read {
 		return stored, nil

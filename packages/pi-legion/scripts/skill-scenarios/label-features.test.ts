@@ -37,8 +37,8 @@ const HOST_TOOLS = { git: realGit, go: hostTool("go"), jq: hostTool("jq"), bash:
 /** A directory of a link to each of HOST_TOOLS, first on each child's PATH. */
 const hostBin = hostToolsBin("label-features-tools", HOST_TOOLS);
 // The reasons plan.Supported gives these probes, word for word (packages/daemon/internal/plan
-// validate.go): quoted() writes a short key as the bare word, and Supported names every reason that
-// applies, so the two-task probe, whose tasks are both sinks, gets three.
+// validate.go and validate_steps.go): quoted() writes a short key as the bare word, and Supported
+// names every reason that applies, so the two-task probe, whose tasks are both sinks, gets three.
 const YET = " This release of Legion does not carry it out yet.";
 type PlanReason = { task: string; reason: string };
 const TASK_COUNT: PlanReason = {

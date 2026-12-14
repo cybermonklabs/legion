@@ -1,0 +1,142 @@
+package plan
+
+// validate_steps.go holds the rules a plan's steps are checked by: Validate's check of the keys of
+// one join (joinKeyReasons), Supported's causes in the steps of a task (stepReasons, entered
+// through taskReasons, with the roles that read the implementer's pull request, readsPullRequest),
+// and the roles whose steps this release runs together (runsTogether, RolesThatRunTogether).
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+)
+
+// joinKeyReasons adds to found each key that two or more steps of one join of t name, the joins in
+// step order and the keys of each in the order of the step that names one a second time: the steps
+// of one key are one agent (AgentOf), and an agent does one step at a time, so no release runs
+// such steps together. A key that one step of the join names, and a step outside it names too,
+// is no cause here: the two steps run one after the other.
+func joinKeyReasons(t Task, found *reasons) {
+	for _, j := range joins(t.Steps) {
+		named := map[string]int{}
+		var duplicateKeys []string
+		for _, step := range j.steps {
+			if step.Key == "" {
+				continue
+			}
+			if named[step.Key]++; named[step.Key] == 2 {
+				duplicateKeys = append(duplicateKeys, step.Key)
+			}
+		}
+		for _, key := range duplicateKeys {
+			found.add(joinKey, t.ID, func() string {
+				return fmt.Sprintf("task %s runs the steps %s together, and %d of them name the key %s: the steps of one key are one agent, which does one step at a time.",
+					t.ID, quoted(j.word()), named[key], quoted(key))
+			})
+		}
+	}
+}
+
+// readsPullRequest is each role whose step reads the pull request the implementer's step opens:
+// the tester and the reviewer judge its head, and the owner's acceptance reads the evidence of it.
+// The implementer's move on waits for that pull request (the workflow's guard hasOpenOrMergedPR),
+// so such a step with no implementer step before it has no pull request to read, and this release
+// refuses it; a later release that gives such a step another pull request to read takes it. A
+// role of the deployment reports pass or fail and reads no pull request, so it needs no
+// implementer before it. The role decides, never the step's type.
+var readsPullRequest = map[string]bool{"tester": true, "reviewer": true, "acceptance": true}
+
+// stepReasons adds Supported's causes in the steps of t to found, in this order: each step that
+// names the key owner on a role but acceptance, or acceptance with a key but owner or with none, in
+// step order; each role named at two steps, at its first two; no implementer; each step of a role
+// that reads a pull request with no implementer step before it, in step order, named by its word
+// as the plan writes it; each step after the implementer's whose role defs (RolesOf) gives the
+// type implementation, a role of the deployment's or of the plan's alike, in step order; and every
+// join, named by its word as the plan writes it, with another reason where a role is outside
+// runsTogether. Public joins are staged off, while the stored engine still needs that role policy.
+// The owner does the accepting step in this release, so a key on it but owner would name another
+// agent.
+func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
+	firstAt := map[string]int{}
+	var roles []string // each role once, in the order of its first step
+	secondAt := map[string]int{}
+	implementerAt := 0 // the place of the first step of the implementer, 0 before it
+	for i, step := range t.Steps {
+		at := i + 1
+		switch {
+		case step.Role == "acceptance" && step.Key == "":
+			found.yet(acceptanceNoKey, t.ID, func() string {
+				return fmt.Sprintf("step %d of task %s names acceptance with no key, which asks for a fresh agent of the role acceptance.", at, t.ID)
+			})
+		// The key owner and the role acceptance go together: either one without the other is refused.
+		case step.Key != "" && (step.Key == "owner") != (step.Role == "acceptance"):
+			found.yet(stepKey, t.ID, func() string { return fmt.Sprintf("step %d of task %s names the key %s.", at, t.ID, quoted(step.Key)) })
+		}
+		if _, seen := firstAt[step.Role]; !seen {
+			firstAt[step.Role] = at
+			roles = append(roles, step.Role)
+		} else if _, seen := secondAt[step.Role]; !seen {
+			secondAt[step.Role] = at
+		}
+		if implementerAt == 0 && step.Role == "implementer" {
+			implementerAt = at
+		}
+	}
+	for _, role := range roles {
+		if second, ok := secondAt[role]; ok {
+			found.yet(roleTwice, t.ID, func() string {
+				return fmt.Sprintf("task %s names the role %s at steps %d and %d.", t.ID, quoted(role), firstAt[role], second)
+			})
+		}
+	}
+	if implementerAt == 0 {
+		found.yet(noImplementer, t.ID, func() string { return fmt.Sprintf("task %s has no step implementer.", t.ID) })
+	}
+	for i, step := range t.Steps {
+		at := i + 1
+		switch {
+		case implementerAt == 0 || at < implementerAt:
+			if readsPullRequest[step.Role] {
+				found.yet(readsBeforeImplementer, t.ID, func() string {
+					word := quoted(step.String())
+					return fmt.Sprintf("step %d of task %s names %s, and no step before it names the role implementer, whose pull request %s reads; a role of this deployment that reports pass or fail needs none.",
+						at, t.ID, word, word)
+				})
+			}
+		case at > implementerAt && step.Role != "implementer" && defs[step.Role].Type == TypeImplementation:
+			found.yet(implementationAfter, t.ID, func() string {
+				return fmt.Sprintf("task %s names %s at step %d, a step of the type implementation after the step implementer at step %d, and Legion's retro is done by the implementer in this release.",
+					t.ID, quoted(step.Role), at, implementerAt)
+			})
+		}
+	}
+	for _, j := range joins(t.Steps) {
+		found.yet(joinOff, t.ID, func() string {
+			return fmt.Sprintf("task %s runs the steps %s together, at steps %d to %d.",
+				t.ID, quoted(j.word()), j.at, j.last())
+		})
+		if slices.ContainsFunc(j.steps, func(step Step) bool { return !runsTogether[step.Role] }) {
+			found.yet(joinRole, t.ID, func() string {
+				return fmt.Sprintf("task %s runs the steps %s together, at steps %d to %d, and this release runs together the steps of the tester and the reviewer alone.",
+					t.ID, quoted(j.word()), j.at, j.last())
+			})
+		}
+	}
+}
+
+// runsTogether is each role whose stored steps this release runs together with another step (Step.Together):
+// the tester and the reviewer, which each read the head of the implementer's pull request and
+// report on it, so the two read one head and the task returns once for both. A join of the
+// implementer, the planner or acceptance, or of a role the deployment or the issue's plan defines,
+// whatever its type, waits for a later release that says what such steps read and what their
+// return is.
+var runsTogether = map[string]bool{"tester": true, "reviewer": true}
+
+// RolesThatRunTogether is each role runsTogether holds, sorted: the roles whose steps this release
+// runs together with another step, so the starts of a join are exactly the starts of two of them
+// at one phase of one task, which the write of a start leaves side by side (record's
+// EnqueueStart). The answer is a fresh slice, so a caller that changes it leaves the next caller's
+// answer whole.
+func RolesThatRunTogether() []string {
+	return slices.Sorted(maps.Keys(runsTogether))
+}

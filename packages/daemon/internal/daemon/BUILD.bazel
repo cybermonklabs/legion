@@ -72,6 +72,7 @@ go_library(
         "pause.go",
         "plan_role_prompt.go",
         "podkeep.go",
+        "podkeep_notice.go",
         "podreplace.go",
         "podupdate.go",
         "podupdate_limits.go",

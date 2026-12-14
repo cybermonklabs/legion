@@ -155,6 +155,7 @@ go_test(
         "merge_forward_worker_test.go",
         "merge_history_test.go",
         "mirror_parent_test.go",
+        "news_holders_test.go",
         "next_change_start_head_test.go",
         "outbox_awaits_pod_test.go",
         "outbox_claim_validate_test.go",
