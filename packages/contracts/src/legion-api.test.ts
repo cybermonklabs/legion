@@ -4160,8 +4160,10 @@ test("a reader at contract 152 parses the repositories block served below 202", 
       // `claimLeft` (the daemon's `withoutClaimLeft`), a caller below the start-waits-for-pod
       // entry without its `startWaitsForPod` (the daemon's `withoutStartWaitsForPod`), a caller
       // below production-checks without its two lists, a caller below the pull-requests entry
-      // without its `pullRequests` (the daemon's `withoutPullRequests`), and a caller below the
-      // approval-transition entry without its `approvals` (the daemon's `withoutApprovals`).
+      // without its `pullRequests` (the daemon's `withoutPullRequests`), a caller below the
+      // phase-entry-role entry without its `phaseEntryRole` (the daemon's `withoutPhaseEntryRole`),
+      // and a caller below the approval-transition entry without its `approvals` (the daemon's
+      // `withoutApprovals`).
       const {
         podHold: _podHold,
         priority: _priority,
@@ -4176,6 +4178,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
         startWaitsForPod: _startWaitsForPod,
         tasks: _tasks,
         pullRequests: _pullRequests,
+        phaseEntryRole: _phaseEntryRole,
         approvals: _approvals,
         ...kept
       } = issue;

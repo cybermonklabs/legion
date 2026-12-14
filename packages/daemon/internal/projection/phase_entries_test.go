@@ -2,6 +2,7 @@ package projection
 
 import (
 	"context"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -638,6 +639,91 @@ func TestProjectReadsTheEntryOfTheStepsOwnRowWhereClaimsGoByTask(t *testing.T) {
 	}
 	if view := got.Issues["LEGION-20"]; view.PhaseEntry != 1 || view.GivenEntry != 1 {
 		t.Fatalf("LEGION-20 is projected with entry %d given %d, want entry 1 given 1: task a's step row and a's claim", view.PhaseEntry, view.GivenEntry)
+	}
+}
+
+// Each task of a plan whose steps run at once carries its own phase entry, the entry its given
+// claim was given and their role (api.TaskView.PhaseEntry, GivenEntry and PhaseEntryRole), as
+// admission weighs each open step's run against that run's own claim (admit's phaseWorkersOf).
+// LEGION-20's tasks a and b both stand at implementing under impl-a and impl-b, a level at entry 3
+// and b behind at entry 6 given 4; d stands at reviewing, a phase that is not the issue's, level at
+// entry 2; c is held and carries none. The issue's own two numbers are a's, the first open step at
+// its phase, which a caller before the contract reads, and name no role: the role is each task's.
+//
+// The fault it catches is an issue's one-task reading served as the only one: b's and d's entries
+// read by nobody, the issue's role naming a's implementer as the issue's, or a held task named
+// behind for an entry the daemon sends it no work of.
+func TestEachTaskCarriesItsOwnPhaseEntry(t *testing.T) {
+	const project = "LEGION"
+	token := func(agent claim.Agent) claim.Token {
+		token, err := claim.AgentToken("legion", "LEGION-20", agent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token
+	}
+	implA, implB, implC, reviewD := token("impl-a"), token("impl-b"), token("impl-c"), token("review-d")
+	first := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+	second := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
+	steps := map[string]record.RunningStep{
+		"a": {Task: "a", Place: first, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "impl-a", RunsAsAgent: "impl-a"},
+		"b": {Task: "b", Place: first, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "impl-b", RunsAsAgent: "impl-b"},
+		"c": {Task: "c", Place: first, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "impl-c", RunsAsAgent: "impl-c", Held: true},
+		"d": {Task: "d", Place: second, Role: claim.RoleReviewer, Phase: phase.Reviewing, Agent: "review-d", RunsAsAgent: "review-d"},
+	}
+	member := record.Issue{Key: "LEGION-20", Project: project, Tree: "LEGION-10", Phase: phase.Implementing, Generation: 1,
+		Status: "in_progress", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: "b",
+		Running: []record.RunningStep{steps["a"], steps["b"], steps["c"], steps["d"]}}
+	planned := func(id string, state record.TaskState, place record.TaskPlace) record.PlanTask {
+		return record.PlanTask{Issue: member.Key, Generation: 1, Task: id, PlanVersion: 1, State: state, Place: place}
+	}
+	store := projectionStore{
+		issues: []record.Issue{
+			{Key: "LEGION-10", Project: project, Tree: "LEGION-10", Phase: phase.Implementing, Generation: 1,
+				Status: "in_progress", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: "a"},
+			member,
+		},
+		planTasks: []record.PlanTask{
+			planned("a", record.TaskRunning, first), planned("b", record.TaskRunning, first),
+			planned("c", record.TaskHeld, first), planned("d", record.TaskRunning, second),
+		},
+		taskActs: map[string]map[string]record.RunningStep{member.Key: steps},
+		runs: storedRuns(t,
+			startedRun{key: member.Key, generation: 1, task: "a", line: []claim.Role{claim.RoleImplementer}, place: 1, token: implA, entry: 3},
+			startedRun{key: member.Key, generation: 1, task: "b", line: []claim.Role{claim.RoleImplementer}, place: 1, token: implB, entry: 6},
+			startedRun{key: member.Key, generation: 1, task: "d", line: []claim.Role{claim.RoleImplementer, claim.RoleReviewer}, place: 2,
+				token: reviewD, entry: 2}),
+	}
+	claims := []supervise.Claim{
+		{Token: implA, Issue: member.Key, Role: claim.RoleImplementer, State: supervise.StateIdle, Session: "ses_a", GivenEntry: 3},
+		{Token: implB, Issue: member.Key, Role: claim.RoleImplementer, State: supervise.StateWorking, Session: "ses_b", GivenEntry: 4},
+		{Token: implC, Issue: member.Key, Role: claim.RoleImplementer, State: supervise.StateIdle, Session: "ses_c", GivenEntry: 1},
+		{Token: reviewD, Issue: member.Key, Role: claim.RoleReviewer, State: supervise.StateIdle, Session: "ses_d", GivenEntry: 2},
+	}
+	got, err := Project(context.Background(), Inputs{Store: store, Project: project, Claims: claims, Now: projectedAt})
+	if err != nil {
+		t.Fatalf("Project: %v", err)
+	}
+	type entries struct {
+		entry, given int64
+		role         claim.Role
+	}
+	view := got.Issues[member.Key]
+	served := map[string]entries{}
+	for _, task := range view.Tasks {
+		served[task.ID] = entries{task.PhaseEntry, task.GivenEntry, task.PhaseEntryRole}
+	}
+	want := map[string]entries{
+		"a": {3, 3, claim.RoleImplementer},
+		"b": {6, 4, claim.RoleImplementer},
+		"c": {},
+		"d": {2, 2, claim.RoleReviewer},
+	}
+	if !reflect.DeepEqual(served, want) {
+		t.Fatalf("%s's tasks carry the entries %+v, want %+v", member.Key, served, want)
+	}
+	if issue := (entries{view.PhaseEntry, view.GivenEntry, view.PhaseEntryRole}); issue != (entries{entry: 3, given: 3}) {
+		t.Fatalf("%s carries the entries %+v of its own, want a's 3 and 3 with no role: each task names its role", member.Key, issue)
 	}
 }
 

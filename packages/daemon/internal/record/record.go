@@ -2523,11 +2523,12 @@ type LandedMergeForward struct {
 
 // ConflictNoticeState is the notice of a confirmed conflict the record keeps
 // (PullRequest.ConflictNotice). Head and Generation are the head and the issue generation it is
-// of. Phase and Owner are the owner it is assigned to: the phase the issue stood at (StandsAt)
-// and the claim of the agent of that phase's role's step of the pull request's own task
-// (workflow's tellConfirmedConflict: the agent the plan names for that step where the plan holds
-// several tasks, and the claim the role's phases row names for a plan of one task and a run with
-// no plan rows), or of the owning architect where the phase is the architect's or has no role.
+// of. Phase and Owner are the owner it is assigned to: the phase the task the pull request is read
+// on stood at (workflow's conflictAt: the pull request's own task, the task that merges for a link
+// of the issue, and the issue's standing, StandsAt, for a run with no plan rows) and the claim of
+// the agent of that phase's role's step of that task (workflow's tellConfirmedConflict and
+// taskWorker: the claim of that task's open run of the role, else the role's own token), or of the
+// owning architect where the phase is the architect's or has no role.
 // Delivered means a delivery credited a launch. A first publish
 // with no named holder credits none, so the notice can be retried or passed to the next owner.
 // Once a launch is credited, no other phase owner is assigned the notice. SentLaunch is the

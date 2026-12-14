@@ -437,13 +437,16 @@ news_base() {
 # recorded (approved-version-news-control-register.go.txt), registers each gated document at version
 # 1 through register_gate, since the base records a person's approval on a registered gate alone,
 # where the head does nothing there.
+# seedLineRole, the role a member's promotion starts in the phase the member stands in
+# (approved-version-news-control-line-role.go.txt), asks the base's phase.RoleFor, since the base
+# reads a phase's role from the phase where the head reads it from the line of the task default
+# (recordtest.LineRole), a package the base lacks.
 # The transcript names each file written and each seam TREE already defines.
 #
-# The other seams the copied files call belong to another package (record, phase, workflow, api)
-# or to a type of the base's own tests (the shim), which no file of package daemon can add to, so
-# where TREE lacks one, control_adapt writes a function of the control's own for it and points the
+# The other seams the copied files call belong to another package (phase, workflow, api) or to a
+# type of the base's own tests (the shim), which no file of package daemon can add to, so where
+# TREE lacks one, control_adapt writes a function of the control's own for it and points the
 # copied files' calls at that function. Each is read from TREE's own source:
-#   - record.TodaysRole: no file; the copied seed asks phase.RoleFor, its name on the base;
 #   - phase.Verifying: approved-version-news-control-verifying.go.txt names the phase
 #     versionNewsVerifying, which no issue of the base's daemon ever stands in;
 #   - workflow.Engine's PromotedScope and its six-argument StartPromotedWorker:
@@ -470,7 +473,8 @@ control_compat() {
     "seedPlan approved-version-news-control-plan.go.txt approved_version_news_control_plan_live_test.go gives each member its plan through" \
     "seedApproved approved-version-news-control-approved.go.txt approved_version_news_control_approved_live_test.go records each root's approvals through" \
     "versionNewsApprovals approved-version-news-control-approvals.go.txt approved_version_news_control_approvals_live_test.go reads a root's approvals through" \
-    "versionNewsRegisterForApproval approved-version-news-control-register.go.txt approved_version_news_control_register_live_test.go asks its architect for before an approval"; do
+    "versionNewsRegisterForApproval approved-version-news-control-register.go.txt approved_version_news_control_register_live_test.go asks its architect for before an approval" \
+    "seedLineRole approved-version-news-control-line-role.go.txt approved_version_news_control_line_role_live_test.go reads the role a member's promotion starts through"; do
     read -r fn source file use <<<"$seam"
     if grep -q -E "^func $fn\\(" "$daemon_dir"/*.go 2>/dev/null; then
       note "the base's package daemon defines $fn, so the control writes no file for it"
@@ -480,9 +484,7 @@ control_compat() {
     fi
   done
   local phase_dir=$tree/packages/daemon/internal/phase workflow_dir=$tree/packages/daemon/internal/workflow
-  local api_dir=$tree/packages/daemon/internal/api record_dir=$tree/packages/daemon/internal/record
-  grep -q -E '^func LineRole\(' "$record_dir"/recordtest/*.go 2>/dev/null ||
-    control_adapt "$tree" - "the base's recordtest package has no LineRole" 'recordtest\.LineRole\(' 'phase.RoleFor('
+  local api_dir=$tree/packages/daemon/internal/api
   grep -q -E '^[[:space:]]*Verifying[[:space:]]+Phase[[:space:]]*=' "$phase_dir"/*.go 2>/dev/null ||
     control_adapt "$tree" verifying "the base lacks phase.Verifying" 'phase\.Verifying\b' 'versionNewsVerifying'
   grep -q -E '^func \(e \*Engine\) PromotedScope\(' "$workflow_dir"/*.go 2>/dev/null ||

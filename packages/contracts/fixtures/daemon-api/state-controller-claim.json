@@ -257,7 +257,6 @@
         "state": "waiting",
         "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 2nd of 2 issues with no priority that have not started, in Dispatch's delivery rank."
       },
-      "phaseEntryRole": "implementer",
       "treeMovedAt": "2126-10-06T17:12:11Z",
       "quietHours": 0.85,
       "tasks": [
@@ -272,6 +271,7 @@
           "role": "implementer",
           "agent": "implementer",
           "claim": "legion-legion-legion-211-implementer",
+          "phaseEntryRole": "implementer",
           "counts": {
             "pass": 0,
             "rounds": 0
