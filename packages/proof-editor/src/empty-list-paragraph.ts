@@ -735,18 +735,9 @@ function continuesTable(block: FlowNode): boolean {
  */
 export const nonInterruptingSublistJoin: Join = (left, right, parent) => {
   if (parent.type !== "listItem") return;
-  return linesBetweenItemBlocks(left, right, parent);
-};
-
-/** The required blank lines between two blocks of a list item; undefined leaves remark's default. */
-function linesBetweenItemBlocks(
-  left: FlowNode,
-  right: FlowNode,
-  parent: Parameters<Join>[2]
-): number | undefined {
   if (isEmptyMdastParagraph(left)) {
     if (parent.children[0] === left) return 0;
-    return undefined;
+    return;
   }
   if (left.type === "table" && continuesTable(right)) return 1;
   if (left.type === "blockquote" && right.type === "blockquote") return 1;
@@ -759,7 +750,7 @@ function linesBetweenItemBlocks(
   )
     return 1;
   if (endsInEmptyItem(left, holdsEmptyLinkItem(left))) return 0;
-  if (left.type !== "paragraph" || right.type !== "list") return undefined;
+  if (left.type !== "paragraph" || right.type !== "list") return;
   if (right.ordered && (right.start ?? 1) !== 1) return 1;
   // The first item's first line is a bare marker when it still opens with an empty paragraph.
   // `sublistOnMarkerLineSchema` hands remark an item that writes its heading, its list or its block
@@ -772,5 +763,4 @@ function linesBetweenItemBlocks(
   // marker too, and `sublistOnMarkerLineSchema` hands remark one that holds a block after its
   // empty paragraph as a plain item, but where it writes an empty link.
   if (isEmptyMdastParagraph(opening)) return 1;
-  return undefined;
-}
+};
