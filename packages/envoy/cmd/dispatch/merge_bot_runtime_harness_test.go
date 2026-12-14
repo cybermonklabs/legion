@@ -1042,7 +1042,7 @@ func (h *mergeBotRuntime) graphQL(body []byte) (int, []byte) {
 		for _, p := range h.pulls {
 			if p.Number == number && p.Head == head && intent != "" {
 				h.queue = append(h.queue, runtimeQueueEntry{Number: number, Head: head})
-				data = map[string]any{"enqueuePullRequest": map[string]any{"clientMutationId": intent, "mergeQueueEntry": map[string]any{"position": len(h.queue), "pullRequest": map[string]any{"number": number, "headRefOid": head}}}}
+				data = map[string]any{"enqueuePullRequest": map[string]any{"clientMutationId": intent, "mergeQueueEntry": map[string]any{"position": len(h.queue), "pullRequest": map[string]any{"id": node, "number": number, "headRefOid": head}}}}
 				break
 			}
 		}
