@@ -1,0 +1,24 @@
+candidate {"duration": 2685124.023, "expected": 723, "flaky": 0, "skipped": 0, "startTime": "2026-12-14T08:05:30.914Z", "unexpected": 3}
+  statuses {'expected': 723, 'unexpected': 3}
+old-rule {"duration": 2639116.44, "expected": 715, "flaky": 0, "skipped": 0, "startTime": "2026-12-14T08:05:37.508Z", "unexpected": 11}
+  statuses {'expected': 715, 'unexpected': 11}
+titles only in one run: []
+status differs in 8 tests
+    expected candidate | unexpected old-rule | after-code textarea agent live composer: K-tab-code: Tab
+    expected candidate | unexpected old-rule | after-code textarea ask answer: K-tab-code: Tab
+    expected candidate | unexpected old-rule | after-code textarea broadcast: K-tab-code: Tab
+    expected candidate | unexpected old-rule | after-code textarea comment: K-tab-code: Tab
+    expected candidate | unexpected old-rule | after-code textarea decline note: K-tab-code: Tab
+    expected candidate | unexpected old-rule | after-code textarea message: K-tab-code: Tab
+    expected candidate | unexpected old-rule | after-code textarea reason: K-tab-code: Tab
+    expected candidate | unexpected old-rule | after-code textarea reply: K-tab-code: Tab
+candidate failures by first error:
+     3 Error: The actual save must settle to the trusted key's semantic document
+candidate cells that recorded a known defect:
+    90 one Undo after Enter, the description's first edit, also undid the description's import (LINUX-3830's open https://github.com/cybermonklabs/legion/pull/9478)
+    84 one Undo after Backspace, the description's first edit, also undid the description's import (LINUX-3830's open https://github.com/cybermonklabs/legion/pull/9478)
+    44 the ask answer dropped the leading spaces of the body's first line, so its opening code reads as a paragraph (a defect that LINUX-3830's open https://github.com/cybermonklabs/legion/pull/9478 fixes)
+    44 the decline note dropped the leading spaces of the body's first line, so its opening code reads as a paragraph (INFRA-1282's recorded rule: the note is trimmed before it is stored, and the server trims it too)
+    44 the message dropped the leading spaces of the body's first line, so its opening code reads as a paragraph (a defect that LINUX-3830's open https://github.com/cybermonklabs/legion/pull/9478 fixes)
+    44 the agent live composer dropped the leading spaces of the body's first line, so its opening code reads as a paragraph (a defect that LINUX-3830's open https://github.com/cybermonklabs/legion/pull/9478 fixes)
+     6 Enter in a checked task made the new item checked too (LINUX-2760's open https://github.com/cybermonklabs/legion/pull/8311 (proof-editor task-enter.ts))
