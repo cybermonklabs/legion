@@ -277,6 +277,11 @@ func reviewSequences() []sequence {
 			s.Tasks[0].PassedHead, s.Tasks[0].JoinAttempt = passed, 1
 		})
 	}
+	// joinedAtApproval is attestingOwn at h1, whose join at h2, the head the approval names, holds
+	// the task's own work at h1: the approval attests it though the review completed at h1.
+	joinedAtApproval := with(attestingOwn("h1"), func(s *State) {
+		s.Tasks[0].JoinedHead, s.Tasks[0].JoinedInputs = "h2", []Input{{Key: "a", Head: "h1"}}
+	})
 	ownAttested := Attestation{Task: "a", Attester: "a", Position: 4, Entry: 1, Attempt: 1,
 		SourceHead: "h2", ReadHead: "h2", Verdict: VerdictPass, Report: "rec-review"}
 	// attestingOne is task x of LEG-7 at its one step, a review that attests the work of the
@@ -312,6 +317,22 @@ func reviewSequences() []sequence {
 				{NewReport(200, testerPass()), with(afterTesterPass(), func(s *State) {
 					s.Rows = append(s.Rows, Row{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer, ReviewedHead: "h1", Reviews: histories})
 				}), reviewerOwed(1)},
+			},
+		},
+		{
+			name:    "an approved round of another head than the review's commit, whose join holds the task's work, moves on and records the approved head",
+			control: "the pass of an approved review records its commit rather than the approved head",
+			start:   joinedAtApproval,
+			steps: []step{
+				{NewReport(200, reviewedAt("h1")), with(movedToRetro(joinedAtApproval, "reviewer-h1"), func(s *State) {
+					s.Rows[3].Commit = "h1"
+					s.Evidence = []Attestation{{Task: "a", Attester: "a", Position: 4, Entry: 1, Attempt: 1, SourceHead: "h1", ReadHead: "h2",
+						Verdict: VerdictPass, Report: "rec-review"}}
+				}), func() []Effect {
+					owed := retroOwed()
+					owed[0].Owe.Report.Head = "h1"
+					return owed
+				}()},
 			},
 		},
 		{
