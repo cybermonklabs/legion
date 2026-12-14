@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -86,7 +85,7 @@ func (e *Engine) approvedHead(ctx context.Context, tx pgx.Tx, s TaskScope, pr re
 // included, and a set-aside one is told stuck. It queues no message and moves nothing anywhere
 // else, and the merge-forward ask is left as it is.
 func (e *Engine) forwardMergeComputed(ctx context.Context, tx pgx.Tx, fact intake.ForwardMergeComputed) (intake.Result, error) {
-	pr, s, err := forwardMergeReadAt(ctx, e.store, tx, e.store.TaskPullRequests, fact.Issue, fact.Read)
+	pr, s, err := forwardMergeReadAt(ctx, e.store, tx, e.store.PullRequestByNumber, fact.Issue, fact.Read)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -105,39 +104,32 @@ func (e *Engine) forwardMergeComputed(ctx context.Context, tx pgx.Tx, fact intak
 	return intake.Result{}, e.reaskRound(ctx, tx, s, pr, prior, byForwardMerge)
 }
 
-// ForwardMergeReadAt is the executor's read-only fence for a queued forward-merge read. It loads
-// each task's pull request as its row alone (record.Store.TaskPullRequestRows), since the executor
+// ForwardMergeReadAt is the executor's read-only fence for a queued forward-merge read. It reads
+// the pull request as its row alone (record.Store.PullRequestRowByNumber), since the executor
 // writes nothing of the pull request back, and rejects closed, moved-away, superseded and answered
 // reads, including an ABA return to the same head.
 func ForwardMergeReadAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, row record.ForwardMergeRead) (*record.PullRequest, error) {
-	pr, _, err := forwardMergeReadAt(ctx, store, tx, store.TaskPullRequestRows, key, row)
+	pr, _, err := forwardMergeReadAt(ctx, store, tx, store.PullRequestRowByNumber, key, row)
 	return pr, err
 }
 
-// forwardMergeReadAt is the common fence for ForwardMergeReadAt (read-only, TaskPullRequestRows)
-// and Engine.forwardMergeComputed (which writes the pull request back, TaskPullRequests), with the
-// scope of the pull request's task. The read is owed while its task stands where a merge of the
+// forwardMergeReadAt is the common fence for ForwardMergeReadAt (read-only, PullRequestRowByNumber)
+// and Engine.forwardMergeComputed (which writes the pull request back, PullRequestByNumber), with
+// the scope of the pull request's task. The read is owed while its task stands where a merge of the
 // base carries an approval (approvalCarries) in a tree that does not linger. The read names its
-// pull request by repository and number, so a linked pull request of another repository that
-// carries the same number is never the row the read is about.
+// pull request by repository and number, as the record keys it, so a pull request the issue links
+// is found as a task's is, and one recorded for another issue is never the row the read is about.
 func forwardMergeReadAt(ctx context.Context, store record.Store, tx pgx.Tx,
-	rows func(context.Context, pgx.Tx, string) ([]record.PullRequest, error),
+	byNumber func(context.Context, pgx.Tx, string, int) (*record.PullRequest, error),
 	key string, row record.ForwardMergeRead) (*record.PullRequest, TaskScope, error) {
 	issue, err := store.Issue(ctx, tx, key)
 	if err != nil || issue == nil || issue.Generation != row.Generation {
 		return nil, TaskScope{}, err
 	}
-	prs, err := rows(ctx, tx, key)
-	if err != nil {
+	pr, err := byNumber(ctx, tx, row.Repo, row.Number)
+	if err != nil || pr == nil || pr.Issue != key {
 		return nil, TaskScope{}, err
 	}
-	at := slices.IndexFunc(prs, func(pr record.PullRequest) bool {
-		return pr.Number == row.Number && pr.Repo == row.Repo
-	})
-	if at < 0 {
-		return nil, TaskScope{}, nil
-	}
-	pr := &prs[at]
 	if pr.State != record.PullRequestOpen || pr.Task != row.Task || pr.Base != row.BaseBranch ||
 		pr.HeadSHA != row.Head || pr.ForwardRead == nil {
 		return nil, TaskScope{}, nil
