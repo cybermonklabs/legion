@@ -37,8 +37,8 @@ const assignedCutoverLine = "workflow: the cutover owes a stopped merger its mer
 
 // TestAssignedMergerDeliveryWhileGateClosed holds that a merger assigned to its issue's current
 // merging entry, whose pod the idle release took, is woken for each message it is owed while a
-// new spec version waits for approval: the tree's design gate stays closed on the record and in
-// Dispatch, the daemon reads no Dispatch approval and queues no gate seed for the wake, and the
+// new spec version waits for approval: while the tree's design gate is closed on the record and
+// in Dispatch, the daemon reads no Dispatch approval and queues no gate seed for the wake, and the
 // issue stays in merging. Assigned means the merger's phases row stands at a positive entry and
 // its released claim serves that entry of the issue's current run. Each case runs the whole
 // daemon over the dequeue rig (newDequeueRig) with its own database. A claim of an earlier run, a
@@ -241,6 +241,10 @@ func newAssignedDeliveryRig(t *testing.T) *assignedDeliveryRig {
 	r := &assignedDeliveryRig{dequeueRig: newDequeueRig(t), built: &built{}, reads: map[string]int{}}
 	r.o.runtime = fakeRuntime(r.rt, r.built).runtime
 	r.o.catchUpRetry = time.Millisecond
+	// The cases write their rows behind the daemon (enqueueOutbox), which the outbox runs at its
+	// next sweep: at the daemon's own interval, outboxLease, that sweep can come as late as
+	// dequeueWait.
+	r.o.outboxSweep = time.Second
 	board := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if document, read := strings.CutPrefix(req.URL.Path, "/api/v1/artifacts/"); read && req.Method == http.MethodGet {
 			document, _, _ = strings.Cut(document, "/")
@@ -488,8 +492,10 @@ func (r *assignedDeliveryRig) staysMerging(t *testing.T, issue dequeueIssue) {
 	}
 }
 
-// closed holds that tree's spec gate is still closed on the record: version 1 approved and
-// version 2 waiting.
+// closed holds that tree's spec gate is closed on the record, version 1 approved and version 2
+// waiting, so a wake the case saw happened under the closed gate. It is that precondition, not a
+// proof that the wake left the gate closed: this rig's Dispatch answers no issue read, so no gate
+// seed of the boot can open the gate.
 func (r *assignedDeliveryRig) closed(t *testing.T, tree string) {
 	t.Helper()
 	var gates map[record.DesignStep]record.DesignGate

@@ -12,7 +12,7 @@
   In the same window, the first phase of an unstarted member and a merger's start into `merging` must each record their design-gate wait and launch nothing.
 
 With no argument the script tests the checkout it is in.
-It prints the checkout's commit and every line the test logs from its own file: the commit, each assignment, release, gate, event, recorded wait and assertion, and any failure.
+It prints the checkout's commit and every line the test logs from its own file: each assignment, release, gate, event, recorded wait and assertion, and any failure.
 Then it makes one check per assertion:
 
 - `removal-delivered`: the first merger's resumed session received the removal once.

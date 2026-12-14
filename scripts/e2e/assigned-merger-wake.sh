@@ -18,8 +18,8 @@
 #     bash scripts/e2e/assigned-merger-wake.sh [--controls]
 #
 # With no argument the run tests the checkout the script is in. It prints the checkout's commit,
-# every line the test logs from its own file (the commit, each assignment, release, gate, event,
-# recorded wait and assertion, and a failure), then one check per assertion below. It passes only
+# every line the test logs from its own file (each assignment, release, gate, event, recorded wait
+# and assertion, and a failure), then one check per assertion below. It passes only
 # when `go test` exited 0, its output holds the test's own `--- PASS: TestAssignedMergerWakeLive`
 # line, and the test logged every assertion:
 #

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -64,7 +63,6 @@ func TestAssignedMergerWakeLive(t *testing.T) {
 	}()
 	removal, settled := rig.issue(assignedWakeRemoval), rig.issue(assignedWakeSettlement)
 	github.serve(removal.key, settled.key)
-	t.Logf("commit: %s", assignedWakeCommit())
 	for _, issue := range []idleRigIssue{removal, settled} {
 		var serving uint64
 		var given, served, entry int64
@@ -84,6 +82,16 @@ func TestAssignedMergerWakeLive(t *testing.T) {
 	rig.quiet()
 	rig.awaitReleased(removal, settled)
 	for _, issue := range []idleRigIssue{removal, settled} {
+		// The release deletes the pod and its Sandbox before it records itself
+		// (outbox.recordPodRelease), so awaitReleased can end before that record exists.
+		idleRigEventually(t, "the record of "+issue.key+"'s release", func() bool {
+			var recorded bool
+			if err := rig.pool.QueryRow(context.Background(), `select exists (select 1 from pod_releases
+				where project = $1 and issue = $2)`, rig.project, issue.key).Scan(&recorded); err != nil {
+				t.Fatalf("read whether the release of %s is recorded: %v", issue.key, err)
+			}
+			return recorded
+		})
 		t.Logf("release: %s's merger %s is %s by %s, its pod released at %s", issue.key, rig.token(issue), supervise.StateSuspended,
 			supervise.SuspendedByReleased, rig.newestReleaseAt(issue).UTC().Format(time.RFC3339))
 	}
@@ -350,19 +358,4 @@ func assignedWakePublishRemoval(t *testing.T, rig *idleWakeRig, issue idleRigIss
 	event := "dequeued-" + issue.key
 	rig.publish(fmt.Sprintf("notifications.github.%s.pr.%d", strings.ReplaceAll(liveRepo, "/", "."), number), "github", event, string(payload))
 	return event
-}
-
-// assignedWakeCommit is the commit the test binary was built from, as its build information
-// records it.
-func assignedWakeCommit() string {
-	info, ok := debug.ReadBuildInfo()
-	if !ok {
-		return "unrecorded: the binary carries no build information"
-	}
-	for _, setting := range info.Settings {
-		if setting.Key == "vcs.revision" {
-			return setting.Value
-		}
-	}
-	return "unrecorded: the binary carries no VCS revision; the runner's output names the ref it built"
 }
