@@ -23,6 +23,13 @@ check 'no changes skip proof' "$(is "$(choose "$base")" skip)"
 printf 'changed\n' > "$work/unrelated"
 git -C "$work" add . && git -C "$work" commit -qm unrelated
 check 'unrelated commit skips proof' "$(is "$(choose "$base")" skip)"
+for file in packages/envoy/internal/dispatch/architecture/notes/parser.go packages/envoy/programfile/write.go; do
+  before=$(git -C "$work" rev-parse HEAD)
+  mkdir -p "$work/$(dirname "$file")"
+  printf 'new dependency\n' > "$work/$file"
+  git -C "$work" add . && git -C "$work" commit -qm "add $file"
+  check "$file change runs proof" "$(is "$(choose "$before")" prove)"
+done
 for file in packages/envoy/cmd/dispatch-modules/main.go .dispatch/architecture/dispatch-api.md packages/envoy/.golangci-boundaries.yml; do
   before=$(git -C "$work" rev-parse HEAD)
   printf 'changed\n' > "$work/$file"

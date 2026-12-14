@@ -9,6 +9,8 @@ fi
 if git diff --quiet "$base" HEAD -- \
   .dispatch/architecture \
   packages/envoy/cmd/dispatch-modules \
+  packages/envoy/internal/dispatch/architecture/notes \
+  packages/envoy/programfile \
   packages/envoy/internal/dispatch/tables \
   packages/envoy/.golangci-boundaries.yml \
   packages/envoy/go.mod packages/envoy/go.sum go.work go.work.sum \
