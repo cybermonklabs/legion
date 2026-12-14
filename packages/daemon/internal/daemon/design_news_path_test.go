@@ -882,9 +882,10 @@ func TestTheMergersStartIsHeldUntilTheChangeSetOfItsNewsIsRecorded(t *testing.T)
 // oneDeliveryOfTheOpening is the condition of one delivery of the opening (workflow's
 // openingDelivery), for the holder of role on the rig's root, which is between turns on its
 // phase's task: a version that changes nothing of the work closed the gate, so the holder was told
-// so by its gate-moved role message (gate closed, merge held), and a person then approved it. The
-// version changes ask blocks alone, or, where unchanged, holds the same text as the one before
-// it. The holder is owed the opening and, of the work, nothing: so it gets exactly one delivery of
+// so by its gate-moved role message (gate closed; merge held, or goes_on to a merger, which the
+// gate does not stop once it is at work), and a person then approved it. The version changes ask
+// blocks alone, or, where unchanged, holds the same text as the one before it. The holder is owed
+// the opening and, of the work, nothing: so it gets exactly one delivery of
 // the opening, the news task, whose one design-news record gives the gate open with the merge
 // released and one item whose changes field says why nothing its issue holds changed
 // (ask_blocks_only or same_text), with no section or block row, and no role message beside
@@ -909,8 +910,12 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 	r.dispatchEvent(intake.DispatchArtifactVersion, 5)
 	r.run(ofKind(record.OutboxKindRoleMessage))
 	closed := r.publishedGates(t, token)
-	if len(closed) != 1 || closed[0] != "closed spec artifact-800 5 merge=held" {
-		t.Fatalf("the %s's role messages after version 5 = %q, want the one closed message", role, closed)
+	want := "closed spec artifact-800 5 merge=held"
+	if role == claim.RoleMerger {
+		want = "closed spec artifact-800 5 merge=goes_on"
+	}
+	if len(closed) != 1 || closed[0] != want {
+		t.Fatalf("the %s's role messages after version 5 = %q, want the one closed message %q", role, closed, want)
 	}
 
 	// A person approves version 5.

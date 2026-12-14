@@ -139,6 +139,9 @@ var goldenWords = []goldenWordsOf{
 			bound: texts.OneAct, several: true, ref: []string{"document"}},
 	}},
 	{kind: texts.CheckLook, fields: []goldenWordsField{
+		{path: "unread_checks", act: "the daemon's cause that its newest read of the issue's checks cannot be used: no read, the read's " +
+			"failure, or an answer that does not decode (workflow's lookChecksOf)",
+			why: "this diagnostic is not a person's act and is carried whole with the daemon as its author (workflow's CheckLookWithRead)"},
 		{path: "summary", act: "the checking role's own pending summary, which named the wake of this look",
 			why: "a worker's summary that R1 bounds in phase-finished and in a notice in its place, and the look's task is neither: it gives " +
 				"the checking role back its own words whole (workflow's checkTask)"},

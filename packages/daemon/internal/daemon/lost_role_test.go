@@ -11,8 +11,11 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // A task whose role the deployment no longer defines stops. The daemon boots with checker defined;
@@ -81,9 +85,14 @@ func TestARestartWithoutARoleStopsItsTasksAndBoots(t *testing.T) {
 		if err := r.taskStoppedHolds(stopped.from, why); err != nil {
 			t.Fatal(err)
 		}
-		said := fmt.Sprintf("task a of %s was stopped: %s", stopped.key, why)
-		if notices := r.waitArchitectNotices(stopped.key, "task-stopped", 1); notices[0].Payload != said {
-			t.Fatalf("%s's owner was told %q, want %q", stopped.key, notices[0].Payload, said)
+		want := texts.TaskStoppedRecord{NoticeHead: texts.NoticeHead{Kind: texts.TaskStopped, Issue: stopped.key}, Role: deploymentChecker,
+			Phase: stopped.from, Task: "a", Cause: texts.TaskStoppedLostRole, Step: 2}
+		notices := r.waitArchitectNotices(stopped.key, string(texts.TaskStopped), 1)
+		var told texts.TaskStoppedRecord
+		decoder := json.NewDecoder(strings.NewReader(notices[0].Payload))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&told); err != nil || !reflect.DeepEqual(told, want) {
+			t.Fatalf("%s's owner was told %s (%v), want the record %+v", stopped.key, notices[0].Payload, err, want)
 		}
 		// The notice rides the outbox: a second one would land after the first.
 		time.Sleep(liveSettle)

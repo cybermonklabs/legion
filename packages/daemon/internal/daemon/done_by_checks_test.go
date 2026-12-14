@@ -33,7 +33,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testfield"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -331,12 +333,12 @@ func laterBasisRecovery(t *testing.T, scenario laterBasisCase) {
 	}
 	tester := r.worker(claim.RoleTester)
 	opened, lookID, task := r.lookOf(tester, 1, stepRecordsWait)
-	if !strings.Contains(task, "Production target: merge commit "+doneByChecksSecondMerge+", which contains the recorded merge.") ||
-		!strings.Contains(task, "Check "+doneByChecksCheck+", when after_merge: record its result at a commit of the merge's branch that holds merge commit "+doneByChecksSecondMerge+".") {
+	if fields := testfield.Fields(task); fields["production_target"] != doneByChecksSecondMerge || fields["merge_commit"] != doneByChecksMergeCommit ||
+		!hasTaskLines(task, "  "+doneByChecksCheck+",after_merge,"+texts.ResultAtMergeBranch+`,"",`+doneByChecksSecondMerge+",false") {
 		t.Fatalf("normal descendant look targets no later containing basis: %s", task)
 	}
-	if strings.Contains(task, "Check "+doneByChecksBeforeCheck+",") {
-		t.Fatalf("normal descendant look lists the before_merge check: %s", task)
+	if !hasTaskLines(task, "checks[1]{check,when,result_at,repository,result_basis,no_applicable_merge}:") {
+		t.Fatalf("normal descendant look lists a check besides %s: %s", doneByChecksCheck, task)
 	}
 	check := readProductionCheck(t, r.st.Pool(), r.records, key)
 	if check.MergeSHA != recorded.SHA || check.Number != recorded.Number || check.Repo != recorded.Repo ||

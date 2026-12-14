@@ -3,7 +3,6 @@ package daemon
 import (
 	"encoding/json"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -70,14 +69,8 @@ func TestDesignNewsReachesTheRoleOfARunningDeploymentStep(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the root architect's summary: %v", err)
 	}
-	prefix := "- " + reconcileChild + ", in step: "
-	for _, line := range strings.Split(summary, "\n") {
-		if strings.HasPrefix(line, prefix) {
-			if want := "; a task tells its checker now."; !strings.HasSuffix(line, want) {
-				t.Fatalf("the summary's line of %s = %q, want it to end %q", reconcileChild, line, want)
-			}
-			return
-		}
+	if got, want := newsRecordOf(t, summary, "root_architect", reconcileRoot).member(reconcileChild),
+		reconcileChild+" step told=now why= holder=checker architect_of="; got != want {
+		t.Fatalf("the summary's member %s = %q, want %q: a task tells its checker now", reconcileChild, got, want)
 	}
-	t.Fatalf("summary = %q, want a line for %s", summary, reconcileChild)
 }

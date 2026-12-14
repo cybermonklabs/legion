@@ -39,7 +39,7 @@ func TestAnUpdateStalledNoticeNamesNoClaimAPauseStoppedIdleAnIdleRelease(t *test
 	pauseID := openLegionPause(t, rig.pool, heldAt)
 	holdLegionPod(t, rig.st, pauseID, podUpdateIssue, heldAt)
 	recordPodWake(t, rig.st, store.PodResume{Project: podUpdateProject, Issue: podUpdateIssue, Role: string(pauseStoppedRole),
-		Kind: pods.WakePause, At: heldAt, Pause: pauseID})
+		Claim: string(rig.tokens[pauseStoppedRole]), Kind: pods.WakePause, At: heldAt, Pause: pauseID})
 	if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := store.LockIssueForPause(ctx, tx, podUpdateIssue); err != nil {
 			return err

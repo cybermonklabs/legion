@@ -94,8 +94,9 @@ func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 		t.Fatalf("the update ask: %v", err)
 	}
 	topic := notify.RoleTopicPrefix + string(keyed)
-	if published := publisher.publishes(); len(published) != 1 || published[0].topic != topic || published[0].message != "Push your work." {
-		t.Fatalf("the update ask was published as %+v, want it on %s", published, topic)
+	if published := publisher.publishes(); len(published) != 1 || published[0].topic != topic ||
+		published[0].message != noticeSummary(texts.UpdateAsk, issue.Key) || published[0].payload != any("Push your work.") {
+		t.Fatalf("the update ask was published as %+v, want its text on %s", published, topic)
 	}
 
 	// The tester's own claim of an earlier version of the plan records the round too, and its ask
@@ -110,8 +111,9 @@ func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 		t.Fatalf("the update ask of the tester's own claim: %v", err)
 	}
 	ownTopic := notify.RoleTopicPrefix + string(own)
-	if published := publisher.publishes(); len(published) != 2 || published[1].topic != ownTopic || published[1].message != "Push yours too." {
-		t.Fatalf("the update ask of the tester's own claim was published as %+v, want it on %s", published, ownTopic)
+	if published := publisher.publishes(); len(published) != 2 || published[1].topic != ownTopic ||
+		published[1].message != noticeSummary(texts.UpdateAsk, issue.Key) || published[1].payload != any("Push yours too.") {
+		t.Fatalf("the update ask of the tester's own claim was published as %+v, want its text on %s", published, ownTopic)
 	}
 
 	// The step's stop names key a's agent, the claim the record gives the tester's step.

@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testfield"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -36,8 +36,7 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 	owner := mustClaimToken(t, issue.Key, claim.RoleArchitect)
 	const document = "plan-artifact"
 	const oldText, newText = "stale-task-original-marker", "stale-task-replacement-marker"
-	const oldSteps = " Steps: 1 implementer, 2 reviewer then"
-	const newSteps = " Steps: 1 implementer, 2 reviewer, 3 acceptance:owner then"
+	oldSteps, newSteps := []string{"implementer", "reviewer"}, []string{"implementer", "reviewer", "acceptance:owner"}
 	applyFact(t, pool, "api", "plan-v1", intake.PlanGiven{Issue: issue.Key, Generation: issue.Generation, GivenBy: owner,
 		Plan: planmodel.Plan{ArtifactID: document, Version: 1, Tasks: []planmodel.Task{{ID: "a", Text: oldText,
 			Steps: []planmodel.Step{{Role: "implementer"}, {Role: "reviewer"}}}}},
@@ -52,12 +51,13 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 	}
 	starts := roleStartRows(t, pool, issue.Key, claim.RoleImplementer)
 	if len(starts) != 1 || starts[0].request.Entry <= 0 || starts[0].request.PlanTask != "a" ||
-		starts[0].request.Phase != phase.Implementing || !strings.Contains(starts[0].request.Task, oldSteps) {
-		t.Fatalf("initial implementing starts = %+v, want task a's original two-step plan at a positive entry", starts)
+		starts[0].request.Phase != phase.Implementing {
+		t.Fatalf("initial implementing starts = %+v, want task a's start at a positive entry", starts)
 	}
 	first := starts[0]
 	entry := first.request.Entry
 	holdsText(t, "original implementer", first.request.Task, oldText, newText)
+	holdsStep(t, "original implementer", first.request.Task, "a", 1, oldSteps...)
 
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sender := &workflowRuntime{pool: pool, records: records}
@@ -185,7 +185,8 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 		t.Fatalf("replacement prompts = %+v, pending %+v; want the delivered prompt of task a at entry %d in run %d", prompts, got, entry+1, issue.Generation)
 	}
 	holdsText(t, "replacement implementer", prompts[0].Message, newText, oldText)
-	if !strings.Contains(prompts[0].Message, newSteps) || strings.Contains(prompts[0].Message, oldSteps) {
+	holdsStep(t, "replacement implementer", prompts[0].Message, "a", 1, newSteps...)
+	if _, named := testfield.Fields(prompts[0].Message)["steps[2]"]; named {
 		t.Fatalf("replacement prompt = %q, want the new three-step list and never the old two-step list", prompts[0].Message)
 	}
 	if prompts := oldConn.Prompts(); len(prompts) != 0 {

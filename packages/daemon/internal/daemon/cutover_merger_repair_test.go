@@ -34,8 +34,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testfield"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -253,7 +255,7 @@ const cutoverEntrySweep = time.Second
 //     holds that prompt's result. The merging task is handed over then, and takes the place of the
 //     relaunch delivery, which a turn has taken, while that result is still in transit. Under R3
 //     that retirement tells the relaunch's record again, so the merging task is given once with
-//     the record's sentence once in front of it.
+//     the record's relaunch note once in front of it.
 func TestTheCutoverStartsTheMergersTheOldBuildLeftStopped(t *testing.T) {
 	t.Parallel()
 	t.Run("the relaunch's result before the merging task", cutoverBootsTwice)
@@ -439,11 +441,18 @@ func cutoverBootsTwice(t *testing.T) {
 	}
 }
 
-// cutoverStalePluginEnd is the first statement of the sentence that tells A's merger what its
-// relaunch ended: the boot relaunched A's process onto this daemon's plugin while it was in no
-// turn, so the sentence names no turn of its own and opens with the cause that relaunch records
-// (supervise's relaunchSentence).
-const cutoverStalePluginEnd = "Your previous process ended because it ran an older plugin and was started again on the current one."
+// cutoverStalePluginCause is the cause the boot's relaunch of A's process onto this daemon's
+// plugin records, which the relaunch note names (texts.RelaunchFacts.Cause).
+const cutoverStalePluginCause = "it ran an older plugin and was started again on the current one"
+
+// cutoverStalePluginNote says whether text, one record, is the relaunch note of issue
+// (supervise.RelaunchNote) that names cutoverStalePluginCause, in front of a task where task is
+// true and alone, as the daemon's own delivery of it, where it is false (texts.RelaunchFacts.Task).
+func cutoverStalePluginNote(text, issue string, task bool) bool {
+	fields := testfield.Fields(text)
+	return fields["kind"] == string(texts.RelaunchNote) && fields["issue"] == issue && fields["cause"] == cutoverStalePluginCause &&
+		(fields["task"] == "true") == task
+}
 
 // cutoverRetiresTheRelaunchInDoubt is the second row of
 // TestTheCutoverStartsTheMergersTheOldBuildLeftStopped: A's merging task reaches the claim after
@@ -455,11 +464,11 @@ const cutoverStalePluginEnd = "Your previous process ended because it ran an old
 // supervise's untellInFlight states: a retirement of a task whose confirmation is in doubt gives
 // back what that confirmation told. The merging task takes the place of the relaunch delivery, a
 // task a turn has taken (supervise's queue), and that retirement puts the record of what the
-// relaunch ended back to untold. So the merging task's prompt carries the record's sentence in
+// relaunch ended back to untold. So the merging task's prompt carries the record's relaunch note in
 // front of the task, and the turn that confirms it tells the record again. The relaunch prompt's
 // result, which the agent sends next, names a delivery the claim no longer holds, and the daemon
 // drops it as stale. A's merger is sent the relaunch prompt once, and then the merging task once,
-// with the sentence once in front of it.
+// with the note once in front of it.
 func cutoverRetiresTheRelaunchInDoubt(t *testing.T) {
 	rig := newCutoverRig(t)
 	releaseResult := rig.holdRelaunchResult(t, rig.a)
@@ -481,8 +490,8 @@ func cutoverRetiresTheRelaunchInDoubt(t *testing.T) {
 	releaseResult()
 	rig.settled(t, rig.a)
 
-	if relaunches := rig.relaunchPrompts(rig.a.merger); len(relaunches) != 1 || !strings.HasPrefix(relaunches[0], cutoverStalePluginEnd) {
-		t.Fatalf("A's merger was sent the relaunch prompts %q, want one that opens %q", relaunches, cutoverStalePluginEnd)
+	if relaunches := rig.relaunchPrompts(rig.a.merger); len(relaunches) != 1 || !cutoverStalePluginNote(relaunches[0], rig.a.key, false) {
+		t.Fatalf("A's merger was sent the relaunch prompts %q, want one, the relaunch note of %s alone with the cause %q", relaunches, rig.a.key, cutoverStalePluginCause)
 	}
 	want := resumeTaskOf(t, rig.pool, rig.engine, rig.a.key)
 	told := rig.tasks(rig.a.merger)
@@ -490,10 +499,9 @@ func cutoverRetiresTheRelaunchInDoubt(t *testing.T) {
 		t.Fatalf("A's merger was given the tasks %q, want its merging task %q once", told, want)
 	}
 	front, behind := strings.CutSuffix(told[0], "\n\n"+want)
-	if !behind || !strings.HasPrefix(front, cutoverStalePluginEnd) || !strings.HasSuffix(front, "Then continue the task.") ||
-		strings.Contains(front, "\n\n") || strings.Count(told[0], cutoverStalePluginEnd) != 1 {
-		t.Fatalf("A's merger was given %q, want its merging task %q once, behind the sentence of what its relaunch ended, which opens %q, once: "+
-			"the retirement of the relaunch delivery, whose confirmation was in doubt, gives back what that confirmation told", told[0], want, cutoverStalePluginEnd)
+	if !behind || strings.Contains(front, "\n\n") || !cutoverStalePluginNote(front, rig.a.key, true) {
+		t.Fatalf("A's merger was given %q, want its merging task %q once, behind one record, the relaunch note of %s in front of a task with the cause %q: "+
+			"the retirement of the relaunch delivery, whose confirmation was in doubt, gives back what that confirmation told", told[0], want, rig.a.key, cutoverStalePluginCause)
 	}
 }
 
@@ -1299,9 +1307,10 @@ func (r *cutoverRig) cutoverMessages(issue string) int {
 // github is GitHub's REST API for acme/widgets as this test's daemon reads it: each root's pull
 // request, open at its head and mergeable, merged for D, or closed unmerged for C; no reviews and
 // no open pull request in the listing; the repository, with main its default branch, and that
-// branch's ref; and every create of an issue branch answered as GitHub answers a branch that is
-// there already. Anything else is answered 404 and logged, so a read the test did not foresee is
-// named in its output rather than reaching github.com.
+// branch's ref; every create of an issue branch answered as GitHub answers a branch that is there
+// already; and a launch's reads of its repository's role file, as answerRoleFileRead answers them.
+// Anything else is answered 404 and logged, so a read the test did not foresee is named in its
+// output rather than reaching github.com.
 func (r *cutoverRig) github(t *testing.T) string {
 	t.Helper()
 	pulls := map[string]cutoverIssue{}
@@ -1348,6 +1357,9 @@ func (r *cutoverRig) github(t *testing.T) string {
 				answer["state"] = "closed"
 			}
 			write(answer)
+			return
+		}
+		if answerRoleFileRead(w, req) {
 			return
 		}
 		t.Logf("the GitHub stand-in has no answer for %s %s", req.Method, path)

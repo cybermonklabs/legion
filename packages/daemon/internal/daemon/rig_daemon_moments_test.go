@@ -21,7 +21,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testfield"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 type rigDispatchIssue struct {
@@ -486,7 +488,7 @@ func testRigCaseSteps(t *testing.T) {
 					t.Fatalf("the notice's report_defect = %d %s, want 200", status, body)
 				}
 				r.wantMomentNotice(pane.token, "the merger's defect notice", func(n record.Notice) bool {
-					return n.Kind == "defect-reported" && strings.Contains(n.Reason, r.world.head)
+					return n.Kind == texts.DefectReported && n.ReportedBy == claim.RoleMerger && n.Head == r.world.head
 				})
 				r.wantPhaseAfter("the architect received its notice", phase.Merging)
 			} else {
@@ -615,8 +617,8 @@ func (r *rigDaemon) wantMomentDelivery(pane *stepClaimant, file rigWorldFile, at
 			r.t.Fatalf("read_record of %s = %d %s, want 200 in %s", r.key, status, answer, at)
 		}
 		r.wantMomentNotice(pane.token, "the accepted root's child-status notice", func(n record.Notice) bool {
-			return n.Kind == "child-status" && n.Role == claim.RoleArchitect && strings.Contains(n.Reason, file.Child.Issue) &&
-				strings.Contains(n.Reason, r.key) && strings.Contains(n.Reason, string(phase.Admitted))
+			return n.Kind == texts.ChildStatus && n.Issue == file.Child.Issue && n.Change == texts.ChangeBeneathAccepted &&
+				n.AcceptedAncestor == r.key
 		})
 	default:
 		var want []string
@@ -631,9 +633,6 @@ func (r *rigDaemon) wantMomentDelivery(pane *stepClaimant, file rigWorldFile, at
 			}
 		default:
 			want = []string{string(at)}
-			if file.MoveBack != nil {
-				want = append(want, "Reason: "+file.MoveBack.Reason)
-			}
 		}
 		if file.Parent != "" {
 			row, root := r.issueRow(r.key), r.issueRow(r.treeKey())
@@ -659,6 +658,26 @@ func (r *rigDaemon) wantMomentDelivery(pane *stepClaimant, file rigWorldFile, at
 				r.t.Errorf("%s's task lacks %q: %s", pane.token, part, task.Message)
 			}
 		}
+		if move := file.MoveBack; move != nil && (testfield.Fields(task.Message)["moved_back_from"] != string(move.From) || !recordBlockHolds(task.Message, "reason", move.Reason)) {
+			r.t.Errorf("%s's task names no move back from %s with the reason %q in its reason block: %s", pane.token, move.From, move.Reason, task.Message)
+		}
+	}
+}
+
+// recordBlockHolds says whether a record of text holds a block named name whose words are words.
+// It reads each record in turn (texts.FirstRecord), so a task is read behind each note a start puts
+// in front of it, as isPhaseTask reads one.
+func recordBlockHolds(text, name, words string) bool {
+	for {
+		_, blocks := texts.FirstRecord(text)
+		if slices.ContainsFunc(blocks, func(b texts.Span) bool { return b.Name() == name && b.Words == words }) {
+			return true
+		}
+		_, next, ok := strings.Cut(text[texts.RecordEnd(text):], "\n\n")
+		if !ok {
+			return false
+		}
+		text = next
 	}
 }
 
