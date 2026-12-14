@@ -250,10 +250,13 @@ rpc_part() {
   done
 }
 
-# rpc_reminders prints how many reminders of Legion's the run's transcripts hold
-# (`legion-phase-reminder` messages).
+# rpc_reminders prints how many reminders of Legion's the session's transcripts hold
+# (`legion-phase-reminder` messages), in the directory Oh My Pi keeps its session in (launch_rpc's
+# --session-dir): rpc_sessions when it is set, else the run's sessions/. An owner-cases question
+# turn's is the owner's run's sessions/, whose transcript it resumes, so its count holds the owner's
+# reminders and its own.
 rpc_reminders() {
-  find "$R/sessions" -name '*.jsonl' -type f -exec cat {} + 2>/dev/null |
+  find "${rpc_sessions:-$R/sessions}" -name '*.jsonl' -type f -exec cat {} + 2>/dev/null |
     jq -R 'fromjson? | objects | select(.customType == "legion-phase-reminder")' | jq -s length
 }
 

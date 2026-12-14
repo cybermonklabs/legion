@@ -4123,12 +4123,24 @@ controller_plugin_inventory "$bound" "$R/tmp/disabled.json"
  * gives that, and ends at `ends` tenths, or at once on an abort. Where the notice is `held`, the
  * fake makes `$SKILL_SCENARIO_RUN/hold` before the claim is ready, and answers get_state as
  * streaming while that file stands, so the session settles only once a run's own act check takes
- * it away: the test, not the clock, sets the look after which the turn reads settled.
+ * it away: the test, not the clock, sets the look after which the turn reads settled. Where the plan
+ * gives `reminders`, the fake writes that many `legion-phase-reminder` messages into a transcript in
+ * the `--session-dir` it was given, where the label's plugin's reminders land in a session's own.
  */
 const FAKE_OMP = String.raw`#!/usr/bin/env bash
 run=$SKILL_SCENARIO_RUN plan=$FAKE_OMP_PLAN evidence=$FAKE_OMP_EVIDENCE
 env >"$run/fake-omp.env"
 now() { date -u +%Y-%m-%dT%H:%M:%S.%3NZ; }
+sessions=''
+while [ $# -gt 0 ]; do
+  [ "$1" != --session-dir ] || sessions=$2
+  shift
+done
+if [ -n "$sessions" ] && jq -e .reminders "$plan" >/dev/null; then
+  for ((i = 0; i < $(jq -r .reminders "$plan"); i++)); do
+    jq -cn --argjson n "$i" '{type: "custom_message", customType: "legion-phase-reminder", content: "reminder \($n)", display: true}'
+  done >>"$sessions/fake-omp.jsonl"
+fi
 report() {
   jq -cn --arg at "$(now)" --argjson r "$(jq -c ".reports[$1] // {running: false}" "$plan")" \
     '{at: $at, path: "/legion/v1/claims/activity", status: 204,
@@ -4185,8 +4197,12 @@ done
 `;
 
 interface FakeOmpPlan {
-  reports?: { running: boolean }[];
+  /** The activity report of each turn, in order: whether background work runs, and the reminder
+   * the claim has armed (`next`, its nextReminderAt), where it has one. */
+  reports?: { running: boolean; next?: string }[];
   turnSeconds?: number;
+  /** How many reminders of Legion's the session's transcript holds. */
+  reminders?: number;
   /** A turn a notice starts once the claim is ready: the tenth of a second it makes the case's
    * acts at, where it makes them, the tenth it ends at unless an abort ends it first, and whether
    * the session reads as streaming until the act check takes the hold away (`held`). */
@@ -4199,8 +4215,9 @@ let fakeOmpRelease: FakeRelease | undefined;
 
 /** launch_rpc on the fake Oh My Pi with PLAN, in a run directory of its own, START's texts as its
  * start files and THEN's as its THEN files, and, with CHECK, rpc_part_done that command, each turn
- * bound to BOUND seconds (30 unless given) and rpc_poll at POLL seconds. PANE's lines go after the
- * run's own, and its bin goes first on the pane's PATH and on the rig's. */
+ * bound to BOUND seconds (30 unless given) and rpc_poll at POLL seconds; with SESSIONS, rpc_sessions
+ * that directory. PANE's lines go after the run's own, and its bin goes first on the pane's PATH and
+ * on the rig's. */
 function rpcRun(
   name: string,
   plan: FakeOmpPlan,
@@ -4211,7 +4228,8 @@ function rpcRun(
     check,
     bound = 30,
     poll = 0.3,
-  }: { thens?: string[]; check?: string; bound?: number; poll?: number } = {}
+    sessions,
+  }: { thens?: string[]; check?: string; bound?: number; poll?: number; sessions?: string } = {}
 ) {
   const panePath = pane.bin === undefined ? callerPath : `${pane.bin}:${callerPath}`;
   fakeOmpRelease ??= fakeRelease(FAKE_OMP, "1.2.3-4");
@@ -4250,6 +4268,7 @@ function rpcRun(
     `. ${JSON.stringify(path.join(scenarios, "rpc.sh"))}`,
     `rpc_poll=${poll} rpc_ready_bound=10 omp_pid='' rpc_fd='' pin=${fakeOmpRelease.pin} pin_sha256=${fakeOmpRelease.digest}`,
     ...(check === undefined ? [] : [`rpc_part_done=(${check})`]),
+    ...(sessions === undefined ? [] : [`rpc_sessions=${JSON.stringify(sessions)}`]),
     "bound=$3",
     "shift 3",
     'launch_rpc "$bound" "$@"',
@@ -4513,6 +4532,41 @@ describe("launch_rpc", () => {
         ? readFileSync(path.join(ran.R, "part-end.json"), "utf8")
         : undefined,
     }).toEqual({ why: "each act of the case was made", end: '{"writes":7}\n' });
+  });
+
+  // Catches: the reminders of a run held at its bound by an armed reminder counted in the run's
+  // sessions/ where Oh My Pi keeps its session elsewhere (rpc_sessions): an owner's question turn,
+  // which resumes the owner's transcript in the owner's run's sessions/, wrote "after 0 reminders"
+  // to question/held.txt however many its transcript held. The fake writes its plan's reminders
+  // into the --session-dir launch_rpc gave it. The controls: rpc_reminders reading "$R/sessions",
+  // which fails the first run; and reading "$rpc_sessions" alone, which fails the second.
+  test("a run held at its bound by an armed reminder counts the reminders where Oh My Pi kept its session: in rpc_sessions when it is set, and in the run's sessions/ when it is not", () => {
+    const next = "2026-12-14T21:00:00.000Z";
+    for (const [name, sessions] of [
+      ["rpc-reminders-question", freshDir("rpc-reminders-owner-sessions")],
+      ["rpc-reminders-own", undefined],
+    ] as const) {
+      const ran = rpcRun(
+        name,
+        { reports: [{ running: false, next }], reminders: 2 },
+        ["The question.\n"],
+        {},
+        { bound: 2, sessions }
+      );
+      expect({
+        name,
+        code: ran.code,
+        stderr: ran.stderr,
+        out: ran.out,
+        held: readFileSync(path.join(ran.R, "held.txt"), "utf8"),
+      }).toEqual({
+        name,
+        code: 0,
+        stderr: "",
+        out: "exit=bound\n",
+        held: `the run did not end within 2 seconds: a reminder armed for ${next}, after 2 reminders\n`,
+      });
+    }
   });
 
   // Catches: a write of where the planning part ended that fails while the run goes on to the
