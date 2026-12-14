@@ -57,8 +57,9 @@ var projectReadAllowed = map[string]string{
 	"internal/treelock recordedHeads": "whether a pull request is recorded on one head, by repository and branch, read before the take " +
 		"as recordedPullRequests reads by number: the handler reads the head again in its transaction",
 	"internal/treelock ProjectReadOfNews": "the news guard's own read: the claims of the standing deliveries that carry news of one tree",
-	"internal/treelock ProjectReadOfAncestors": "the ancestor guard's own read: the issue rows of the ancestors it is given, by key from " +
-		"an array (key = an element of unnest($1)), which the classifier does not read as a key predicate",
+	"internal/treelock projectReadOfIssueTrees": "the guard of ProjectReadOfAncestors and ProjectReadOfIssues, its own read: the issue " +
+		"rows of the issues it is given, by key from an array (key = an element of unnest($1)), which the classifier does not read " +
+		"as a key predicate",
 }
 
 // keyColumns are the columns whose comparison to a parameter binds a read of tree state to the rows
