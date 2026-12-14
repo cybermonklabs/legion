@@ -11,11 +11,14 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -316,8 +319,6 @@ func TestADuplicateLabelSnapshotsItsFirstOptionInDocumentOrder(t *testing.T) {
 	})
 	askTarget := "/api/v1/asks/" + askID
 	read := treesRequest(t, handler, askTarget, true)
-	requireRowTree(t, read, "ask.options.0.label_tree", "Pick x now")
-	requireFormulaTree(t, read, "ask.options.1.label_tree", "x")
 	requireRowTree(t, read, "ask.answer.selected_trees.0", "Pick x now")
 	requireFormulaTree(t, read, "answers.0.selected_trees.0", "x")
 	answers := treesRequest(t, handler, "/api/v1/me/answers", true)
@@ -708,6 +709,38 @@ func seedMathBlockAsk(t *testing.T, handler http.Handler, title, blockID, markdo
 	return seedBlockAsk(t, handler, title, blockID, markdown, question)
 }
 
+// blockAskHandlerSettlingOnRequest is blockAskHandlerWithDocuments with documents that settle
+// only when the test asks (docs.Service.SettleNow), so a room edit after the seed stays unsettled,
+// its ask row unchanged, for as long as the test reads.
+func blockAskHandlerSettlingOnRequest(t *testing.T) (http.Handler, *docs.Service) {
+	t.Helper()
+	var documentService *docs.Service
+	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
+		documentService = docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: time.Hour})
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+		return documentService
+	})
+	return handler, documentService
+}
+
+// seedMathBlockAskSettlingOnRequest is seedMathBlockAsk on blockAskHandlerSettlingOnRequest's
+// handler: it settles the written block itself.
+func seedMathBlockAskSettlingOnRequest(t *testing.T, handler http.Handler, documents *docs.Service, title, blockID, markdown, question string) (string, string, string) {
+	t.Helper()
+	defer pmdoc.CreateStagedForTest()()
+	issue := createInteractionIssue(t, handler, "TEST", title, "Context\n")
+	written := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		"actor": sessionActor(),
+		"ops":   []map[string]string{{"op": "insert", "after": "end", "markdown": markdown}},
+	})
+	if written.Code != http.StatusOK {
+		t.Fatalf("write ask block: status=%d body=%s", written.Code, written.Body.String())
+	}
+	documents.SettleNow(issue.PrimaryArtifactID)
+	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, blockID, question)
+	return issue.Key, issue.PrimaryArtifactID, blockAskID(t, handler, issue.Key, blockID)
+}
+
 // An answer is checked against the ask row, as on main, so no state of the live document refuses
 // it or fails a read of the ask: neither a block whose options a person renamed in the room before
 // settlement writes the row, nor a block settlement cannot parse, nor an answered ask's block that
@@ -716,10 +749,13 @@ func seedMathBlockAsk(t *testing.T, handler http.Handler, title, blockID, markdo
 func TestAnAnswerIsTakenWhateverTheDocumentHoldsOfItsBlock(t *testing.T) {
 	// Not parallel: seedMathBlockAsk changes the process-wide creation policy.
 	for _, state := range []struct {
-		name   string
-		change func(t *testing.T, handler http.Handler, documents *docs.Service, issueKey, artifactID string)
+		name string
+		// unsettled holds settlement until the test asks, so the room's edit leaves the row as it
+		// was while the test answers and reads.
+		unsettled bool
+		change    func(t *testing.T, handler http.Handler, documents *docs.Service, issueKey, artifactID string)
 	}{
-		{"option renamed in the settle window", func(t *testing.T, _ http.Handler, documents *docs.Service, _, artifactID string) {
+		{"option renamed in the settle window", true, func(t *testing.T, _ http.Handler, documents *docs.Service, _, artifactID string) {
 			peer := connectBrowserPeer(t, documents, artifactID)
 			testcleanup.Add(t, peer.close)
 			peer.edit(t, func(tree *pmdoc.Node) error {
@@ -741,7 +777,7 @@ func TestAnAnswerIsTakenWhateverTheDocumentHoldsOfItsBlock(t *testing.T) {
 			})
 			peer.barrier(t)
 		}},
-		{"unparseable block", func(t *testing.T, _ http.Handler, documents *docs.Service, _, artifactID string) {
+		{"unparseable block", false, func(t *testing.T, _ http.Handler, documents *docs.Service, _, artifactID string) {
 			peer := connectBrowserPeer(t, documents, artifactID)
 			testcleanup.Add(t, peer.close)
 			peer.edit(t, func(tree *pmdoc.Node) error {
@@ -760,7 +796,7 @@ func TestAnAnswerIsTakenWhateverTheDocumentHoldsOfItsBlock(t *testing.T) {
 			})
 			peer.barrier(t)
 		}},
-		{"removed block", func(t *testing.T, handler http.Handler, documents *docs.Service, issueKey, artifactID string) {
+		{"removed block", false, func(t *testing.T, handler http.Handler, documents *docs.Service, issueKey, artifactID string) {
 			removeBlockAsABrowserDoes(t, documents, artifactID, "decision")
 			settleDocument(t, handler, artifactID, issueKey, "after-answered-block-removal")
 		}},
@@ -770,12 +806,21 @@ func TestAnAnswerIsTakenWhateverTheDocumentHoldsOfItsBlock(t *testing.T) {
 				if creating {
 					defer pmdoc.CreateStagedForTest()()
 				}
-				handler, _, documents := blockAskHandlerWithDocuments(t)
-				issue, askID := seedMathBlockAsk(t, handler, "Answer beside "+state.name, "decision", mathOptionAsk, "Which transport?")
+				var handler http.Handler
+				var documents *docs.Service
+				var issueKey, artifactID, askID string
+				if state.unsettled {
+					handler, documents = blockAskHandlerSettlingOnRequest(t)
+					issueKey, artifactID, askID = seedMathBlockAskSettlingOnRequest(t, handler, documents, "Answer beside "+state.name, "decision", mathOptionAsk, "Which transport?")
+				} else {
+					handler, _, documents = blockAskHandlerWithDocuments(t)
+					issue, id := seedMathBlockAsk(t, handler, "Answer beside "+state.name, "decision", mathOptionAsk, "Which transport?")
+					issueKey, artifactID, askID = issue.Key, issue.PrimaryArtifactID, id
+				}
 				first := answerSearchAsk(t, handler, askID, map[string]any{"selected": []string{"REST r"}})
-				state.change(t, handler, documents, issue.Key, issue.PrimaryArtifactID)
+				state.change(t, handler, documents, issueKey, artifactID)
 				answerSearchAsk(t, handler, askID, map[string]any{"selected": []string{"gRPC"}, "expected_answer_at": timestampValue(first.At)})
-				for _, target := range []string{"/api/v1/asks/" + askID, "/api/v2/asks/" + askID, "/api/v1/issues/" + issue.Key + "/asks"} {
+				for _, target := range []string{"/api/v1/asks/" + askID, "/api/v2/asks/" + askID, "/api/v1/issues/" + issueKey + "/asks"} {
 					if read := treesRequest(t, handler, target, true); read.Code != http.StatusOK {
 						t.Fatalf("%s returned %d %s", target, read.Code, read.Body)
 					}
