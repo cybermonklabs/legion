@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -54,14 +55,17 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 		}) {
 			t.Fatalf("want the merge queue read, branch rules read and %s. GitHub saw %q\n%s", post, github.requests(false), process.Output.String())
 		}
+		if evaluator, reconcile, stacks := windowLoops(t, process); !evaluator || !reconcile {
+			t.Fatalf("with %s named, the merge window's evaluator runs %t and its reconcile %t; want both running:\n%s", windowOffRepo, evaluator, reconcile, stacks)
+		}
 	})
 	t.Run("no_repository_named", func(t *testing.T) {
 		t.Parallel()
 		process, github := startWindowOffRun(t, false)
-		// The process logs how many merge-window loops it scheduled before its listening line,
-		// which waitHealthy saw, so the report is in its output and says what startup scheduled.
-		if !process.logged(`msg="dispatch: test merge window loops scheduled" loops=0`) {
-			t.Fatalf("Dispatch scheduled merge window loops with no repository named:\n%s", process.Output.String())
+		// Startup starts the merge window's evaluator and its reconcile before the process serves,
+		// and only when a repository is named, so their goroutines are the state to read.
+		if evaluator, reconcile, stacks := windowLoops(t, process); evaluator || reconcile {
+			t.Fatalf("with no repository named, the merge window's evaluator runs %t and its reconcile %t; want neither:\n%s", evaluator, reconcile, stacks)
 		}
 		if got := github.requests(true); len(got) != 0 {
 			t.Errorf("GitHub saw window requests with no repository named: %q", got)
@@ -70,6 +74,32 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 			t.Errorf("Dispatch logged a merge window start with no repository named:\n%s", lines)
 		}
 	})
+}
+
+// windowLoops reads the goroutine stacks from the process's profiler and reports whether the merge
+// window's evaluator (mergewindow.Run) and its reconcile (delivery.WindowReconcile.Run) each hold
+// a goroutine, with the stacks it read.
+func windowLoops(t *testing.T, process *dispatchProcess) (evaluator, reconcile bool, stacks string) {
+	t.Helper()
+	listening := pprofListening.FindStringSubmatch(process.Output.String())
+	if listening == nil {
+		t.Fatalf("Dispatch logged no line naming the profiler's address:\n%s", process.Output.String())
+	}
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "http://"+listening[1]+"/debug/pprof/goroutine?debug=2", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("read the goroutine stacks from the profiler: %v", err)
+	}
+	body, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if err != nil || response.StatusCode != http.StatusOK {
+		t.Fatalf("read the goroutine stacks from the profiler: %d, %v: %.300s", response.StatusCode, err, body)
+	}
+	stacks = string(body)
+	return strings.Contains(stacks, "/mergewindow.Run("), strings.Contains(stacks, "/delivery.(*WindowReconcile).Run("), stacks
 }
 
 func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOffGitHub) {
@@ -111,6 +141,8 @@ func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOff
 		// The CI bucket lets the window read CI state, but the separate CI reconcile's
 		// first tick is well outside the test, so it cannot account for any of these calls.
 		"DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1h",
+		// The profiler serves the goroutine stacks windowLoops reads.
+		"DISPATCH_PPROF_PORT": "0",
 	}
 	if enabled {
 		env["DISPATCH_MERGE_WINDOW_REPOS"] = windowOffRepo
