@@ -140,6 +140,47 @@ func TestARestartDecidesFromTheRestoredTranscript(t *testing.T) {
 	})
 }
 
+// B and C: a take the journal holds durably decides its attempt taken, whatever else a restart
+// reads: the capture's witness never replays it, its absence never leaves it undecided, and a
+// failed read of the transcript never leaves it owed.
+func TestARestartTakesAnAttemptWhoseTakeTheJournalHolds(t *testing.T) {
+	start := []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture"}}
+	take := []JournalRecord{{Kind: JournalTake, ID: "send", UUID: dispatchUUID, Evidence: JournalEvidenceEcho}}
+	unreadable := func(config string) {
+		if err := os.MkdirAll(filepath.Join(config, "projects", "unreadable", sessionID+".jsonl"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, row := range []struct {
+		name    string
+		before  []JournalRecord
+		prepare func(config string)
+	}{
+		{name: "the capture's witness", before: start},
+		{name: "no witness"},
+		{name: "a failed read", before: start, prepare: unreadable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			seed, _ := earlierHandover(t, row.before, take, nil)
+			r := restartRig(t, &journalFiles{}, nil, readAhead, seed, row.prepare, "-p", "--resume", sessionID)
+			inbox := r.dialInbox()
+			inbox.writeLine(marked("send", dispatchUUID, sendScript))
+			if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
+				t.Fatalf("answer = %+v, want taken; the bridge logged:\n%s", got, r.log)
+			}
+			r.quiet()
+			if n := r.writes(dispatchUUID); n != 0 {
+				t.Fatalf("a frame whose take the journal holds was handed over %d times", n)
+			}
+			for _, kind := range []JournalKind{JournalUndecided, JournalOwed} {
+				if record := r.journalHolds(kind, dispatchUUID); record != nil {
+					t.Fatalf("the restart recorded %s for a taken attempt: %+v", kind, record)
+				}
+			}
+		})
+	}
+}
+
 // Nothing is decided while the Claude Code process a handover names lives: the same pid with the
 // same boot and start time. A pid another process reuses (another start time), or one of another
 // boot, is not it; and a process that ends while the restart waits lets it decide.

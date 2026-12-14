@@ -98,34 +98,46 @@ func (b *bridge) reportSession() {
 	b.cfg.Held.Session(count, reason)
 }
 
-// reportRecovered sends, after a restart's decisions, the state of each person's Send the
-// journal holds a durable take of (unhold, its hold any earlier bridge sent), and the
-// session's count.
+// reportRecovered sends, once a restart has decided, the held state of each person's Send an
+// earlier bridge handed over, since that bridge may have reported it held for either reason, and
+// then the session's count:
+//
+//   - a take the journal holds: cleared;
+//   - taken by the restart (C2) or handed over once more (C1): record_unsaved, until the decided
+//     record or the replay's take is durable (unhold);
+//   - left undecided (C3, or no C1 witness) or owed (C4): behind_undecided, the undecided input
+//     being its own frame.
 func (b *bridge) reportRecovered() {
 	if b.cfg.Held == nil {
 		return
 	}
 	for a, s := range b.attempts {
-		if s.handover == nil || !(s.taken || s.decided) {
+		if s.handover == nil || !s.earlier {
 			continue
 		}
-		if target, ok := heldTarget(delivery{id: a.ID, uuid: a.UUID, legacy: s.handover.LegacyUUID, message: s.handover.Message}); ok {
-			b.reportHeld(target, HeldNone)
+		target, ok := heldTarget(delivery{id: a.ID, uuid: a.UUID, legacy: s.handover.LegacyUUID, message: s.handover.Message})
+		if !ok {
+			continue
 		}
+		switch {
+		case s.taken:
+			target.reason = HeldNone
+		case s.outcome == recoveredTaken || s.outcome == recoveredReplayed:
+			target.reason = HeldRecordUnsaved
+		case s.outcome == recoveredUndecided || s.outcome == recoveredOwed:
+			target.reason = HeldBehindUndecided
+		default:
+			continue
+		}
+		b.reportHeld(target, target.reason)
+		if target.reason == HeldNone {
+			continue
+		}
+		if b.heldSends == nil {
+			b.heldSends = make(map[JournalAttempt]heldLine)
+		}
+		b.heldSends[a] = target
 	}
 	b.heldReported = false
 	b.reportSession()
-}
-
-// clearHeld clears the hold of d, whose take a restart decided durably: any earlier bridge of
-// the session may have reported it held.
-func (b *bridge) clearHeld(d delivery) {
-	if b.cfg.Held == nil {
-		return
-	}
-	if target, ok := heldTarget(d); ok {
-		delete(b.heldSends, JournalAttempt{ID: d.id, UUID: d.uuid})
-		b.reportHeld(target, HeldNone)
-		b.reportSession()
-	}
 }

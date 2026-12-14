@@ -3,6 +3,7 @@ package claudebridge
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -216,17 +217,69 @@ func TestARestartClearsHeldStatesAndRunClosesTheReporter(t *testing.T) {
 			held := &fakeHeld{}
 			r := heldRig(t, held, &journalFiles{}, nil, row.seed, prepare)
 			r.reported(held, heldCall{method: "Attempt", attempt: attempt, reason: HeldNone})
-			r.reported(held, heldCall{method: "Session", count: 0, reason: HeldNone})
+			calls := r.reported(held, heldCall{method: "Session", count: 0, reason: HeldNone})
+			// A take the restart decides is held until its decided record is durable; one the
+			// journal already holds is never held again.
+			unsaved := slices.Index(calls, heldCall{method: "Attempt", attempt: attempt, reason: HeldRecordUnsaved})
+			if cleared := slices.Index(calls, heldCall{method: "Attempt", attempt: attempt, reason: HeldNone}); row.restored != (unsaved >= 0 && unsaved < cleared) {
+				t.Fatalf("want the Send held record_unsaved before it is cleared: %v; the reporter took:\n%s", row.restored, heldCallsString(calls))
+			}
 			if row.restored {
 				if record := r.journalHolds(JournalDecided, uuid); record == nil || record.Outcome != JournalOutcomeTaken {
 					t.Fatalf("the hold was cleared with no durable decision: %+v", record)
 				}
 			}
 			r.end()
-			calls := held.taken()
+			calls = held.taken()
 			if len(calls) == 0 || calls[len(calls)-1].method != "Close" || slices.IndexFunc(calls, func(c heldCall) bool { return c.method == "Close" }) != len(calls)-1 {
 				t.Fatalf("want the reporter closed once, last:\n%s", heldCallsString(calls))
 			}
+		})
+	}
+}
+
+// After a restart's decisions the bridge reports again, held, each person's Send an earlier bridge
+// handed over that the journal still leaves unsettled, and the session's count with it, so the
+// count shows every Send whose hold Dispatch still shows: record_unsaved for a frame handed over
+// once more until its take is durable, behind_undecided for one the restart leaves undecided or
+// owed.
+func TestARestartReportsEachUnsettledSendHeld(t *testing.T) {
+	start := []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture"}}
+	unreadable := func(config string) {
+		if err := os.MkdirAll(filepath.Join(config, "projects", "unreadable", sessionID+".jsonl"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, row := range []struct {
+		name    string
+		before  []JournalRecord
+		prepare func(config string)
+		reason  HeldReason
+	}{
+		{name: "left undecided", reason: HeldBehindUndecided},
+		{name: "owed by a failed read", before: start, prepare: unreadable, reason: HeldBehindUndecided},
+		{name: "handed over once more", before: start, reason: HeldRecordUnsaved},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			seed, _ := earlierHandover(t, row.before, nil, nil)
+			held := &fakeHeld{}
+			r := heldRig(t, held, &journalFiles{}, nil, seed, row.prepare)
+			r.reported(held, heldCall{method: "Message", message: "dispatch-send", reason: row.reason})
+			calls := r.reported(held, heldCall{method: "Session", count: 1, reason: row.reason})
+			if slices.Contains(calls, heldCall{method: "Session", count: 0, reason: HeldNone}) {
+				t.Fatalf("the restart reported a count of 0 beside an unsettled Send:\n%s", heldCallsString(calls))
+			}
+			if row.reason != HeldRecordUnsaved {
+				return
+			}
+			inbox := r.dialInbox()
+			inbox.writeLine(marked("send", dispatchUUID, sendScript))
+			r.stepEnds()
+			if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
+				t.Fatalf("the replayed Send's resubmission got %+v, want taken", got)
+			}
+			r.reported(held, heldCall{method: "Message", message: "dispatch-send", reason: HeldNone})
+			r.reported(held, heldCall{method: "Session", count: 0, reason: HeldNone})
 		})
 	}
 }

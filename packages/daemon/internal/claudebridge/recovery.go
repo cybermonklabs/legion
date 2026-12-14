@@ -16,7 +16,9 @@ import (
 )
 
 // A restarted bridge decides each frame an earlier bridge of the session handed over and left
-// undecided (agreed C), from the journal and a read of the restored transcript:
+// undecided (agreed C), from the journal and a read of the restored transcript. A take the journal
+// holds decides its attempt taken before any of these, so it is never handed over again, left
+// undecided or kept owed:
 //
 //   - C4: the read fails. The delivery stays owed (B3) and is not handed over; a redelivery gets
 //     the answer a live bridge gives a frame no read decided (refuseUnread).
@@ -24,7 +26,7 @@ import (
 //     parent chain reaches its attempt UUID, in the session's transcript or its sidechain files.
 //     It is taken (a decided record), not handed over again.
 //   - C3: the journal holds output, a failed write or a model response after the handover. It is
-//     not handed over again: taken where the journal holds a take of it, else undecided and owned.
+//     not handed over again: undecided and owned.
 //   - C1: none of those, and the journal holds a positive witness that no model response reached
 //     Claude Code after the handover: a capture whose start comes before the handover and names
 //     the capture the handover names, and no response record after it. Only then is the exact
@@ -226,16 +228,14 @@ func (b *bridge) recoverJournal() {
 		return
 	}
 	b.recovered = true
+	if len(open) > 0 {
+		read, err := b.cfg.readForRecovery()
+		for _, a := range open {
+			b.recoverAttempt(a, read, err)
+		}
+		b.recheckQueue()
+	}
 	b.reportRecovered()
-	if len(open) == 0 {
-		b.startQueued()
-		return
-	}
-	read, err := b.cfg.readForRecovery()
-	for _, a := range open {
-		b.recoverAttempt(a, read, err)
-	}
-	b.recheckQueue()
 	b.startQueued()
 }
 
@@ -247,6 +247,10 @@ func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr err
 	forwarded, _ := b.journal.ResponseSince(h.Seq)
 	covered := h.CaptureID != "" && b.journal.CaptureStarted(h.CaptureID, h.Seq) && !forwarded
 	switch {
+	case s.taken:
+		b.log.Printf("the restart takes attempt %s: the journal holds a take of it", a.UUID)
+		s.outcome = recoveredTaken
+		b.recordDecided(s, d)
 	case readErr != nil:
 		b.log.Printf("the restart keeps attempt %s owed: the read of the restored transcript failed: %v", a.UUID, readErr)
 		s.outcome = recoveredOwed
@@ -260,12 +264,6 @@ func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr err
 		// restart (Journal.Receipts); the decided record keeps the restart's decision.
 		b.recordDecided(s, d, JournalRecord{Kind: JournalTake, ID: d.id, UUID: d.uuid, Evidence: JournalEvidenceRow, RowFound: true})
 	case s.output || forwarded:
-		if s.taken {
-			b.log.Printf("the restart takes attempt %s with its turn incomplete: the journal holds output after its handover and a take of it", a.UUID)
-			s.outcome = recoveredTaken
-			b.recordDecided(s, d)
-			return
-		}
 		b.log.Printf("the restart leaves attempt %s undecided: the journal holds output after its handover and no take of it", a.UUID)
 		s.outcome = recoveredUndecided
 		b.record(&journalOp{records: []JournalRecord{markRecord(JournalUndecided, d)}, durable: func() {}, unwritable: keepTrying})
@@ -297,7 +295,7 @@ func (b *bridge) recordDecided(s *attemptState, d delivery, records ...JournalRe
 	b.record(&journalOp{records: records,
 		durable: func() {
 			s.decided = true
-			b.clearHeld(d)
+			b.unhold(d)
 			for _, waiting := range b.takeEach(d.uuid) {
 				b.log.Printf("Envoy delivery %s is taken: the restart's decision of its attempt is durable", waiting.id)
 				waiting.respond(nil)
