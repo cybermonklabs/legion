@@ -720,7 +720,7 @@ async function openSelected(fixture: SelectedFixture): Promise<void> {
   await fixture.page.goto("/?assignee=everyone");
   await watchConversation(fixture.page, fixture.thread, fixture.seed.aliases);
   await openParityThread(fixture.page, fixture.seed, fixture.thread);
-  await expandThread(fixture.page);
+  await expandThread(fixture.page, fixture.thread);
   await inboxPane(fixture.page).locator("[data-inbox-thread-turn]").last().scrollIntoViewIfNeeded();
 }
 
@@ -932,7 +932,7 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
     await Promise.all(
       [page, control.page].map((tab, side) =>
         paint.stages.run(`retention/${side}/expand`, async () => {
-          await expandThread(tab);
+          await expandThread(tab, side === 0 ? thread : control.thread);
           await inboxPane(tab).locator("[data-inbox-thread-turn]").last().scrollIntoViewIfNeeded();
         })
       )
@@ -1603,7 +1603,9 @@ async function runNativeCalibration(
         );
         await Promise.all(
           pages.map((page, side) =>
-            diagnostic.run(`calibration/${fixture}/${side}/expand`, () => expandThread(page))
+            diagnostic.run(`calibration/${fixture}/${side}/expand`, () =>
+              expandThread(page, threads[side])
+            )
           )
         );
         for (const kind of kinds) {

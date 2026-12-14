@@ -29,7 +29,6 @@ import {
   replyToMessageDelivery,
 } from "./api";
 import { apiPinCookie, pagePinCookie } from "./harness-processes";
-import { inboxPane } from "./inbox-pane";
 import { observePairPage, readEventReceipt } from "./inbox-thread-pair-observations";
 import {
   type ParitySeed,
@@ -40,6 +39,7 @@ import {
 import {
   type ControlledPaintPair,
   controlledPaintPair,
+  expandThread,
   holdConversationEvents,
   launchPaintBrowsers,
   measureNativePaint,
@@ -55,32 +55,11 @@ import {
 } from "./inbox-thread-parity-snapshot";
 import { captureRetiredQuestion, watchRetiredReadiness } from "./inbox-thread-retired";
 import { asSession, THREAD_SESSION } from "./inbox-threads";
-import { settledState } from "./settled";
 import { expect } from "./test";
 import { signIn } from "./users";
 
 type Build = "a" | "b";
 type EventHold = Awaited<ReturnType<typeof holdConversationEvents>>;
-
-/** Opens the earlier-replies fold of `thread`'s own reply list, never that of another thread in
- *  the same document, and answers what the list held. */
-async function expandOwnThread(
-  page: Page,
-  thread: ParityThread
-): Promise<"opened" | "already-open" | "no-fold"> {
-  const replies = inboxPane(page).locator(`[data-testid="thread-${thread.id}"]`);
-  const fold = replies.getByRole("button", { name: /^Show \d+ earlier repl/ });
-  const expanded = replies.getByRole("button", { name: "Show fewer replies", exact: true });
-  const state = await settledState(`${thread.kind}'s own reply fold`, [
-    ["folded", fold],
-    ["already-open", expanded],
-    ["no-fold", replies.filter({ hasNot: page.locator("button[aria-controls]") })],
-  ]);
-  if (state !== "folded") return state;
-  await fold.click();
-  await expect(expanded).toBeVisible();
-  return "opened";
-}
 
 const READ_MARK_WRITES = [
   "**/api/v1/me/threads/*/read",
@@ -727,7 +706,7 @@ async function withReplyFixture<T>(
       await Promise.all(
         pages.map((page, side) =>
           stages.run(`${name}/${side}/expand`, async () => {
-            stages.observe(`${name}/${side}/fold`, await expandOwnThread(page, threads[side]));
+            stages.observe(`${name}/${side}/fold`, await expandThread(page, threads[side]));
           })
         )
       );

@@ -623,25 +623,29 @@ export function waitForRegistryTitle(
   );
 }
 
-export async function expandThread(page: Page): Promise<void> {
-  const pane = inboxPane(page);
-  const fold = pane.getByRole("button", { name: /^Show \d+ earlier repl/ });
-  const expanded = pane.getByRole("button", { name: "Show fewer replies", exact: true }).first();
-  const state = await settledState("the thread fold", [
+/** Opens the earlier-replies fold of the thread drawn as `id`, never that of another thread drawn
+ *  in the same pane (a decisions document draws several), and answers what its reply list held. */
+export async function expandThread(
+  page: Page,
+  thread: ParityThread,
+  id = thread.id
+): Promise<"opened" | "already-open" | "no-fold"> {
+  const replies = inboxPane(page).locator(
+    thread.storage === "ask"
+      ? `[data-inbox-thread="${id}"], [data-testid="thread-${id}"]`
+      : `[data-inbox-thread="${id}"]`
+  );
+  const fold = replies.getByRole("button", { name: /^Show \d+ earlier repl/ });
+  const expanded = replies.getByRole("button", { name: "Show fewer replies", exact: true }).first();
+  const state = await settledState(`${thread.kind}'s own reply fold`, [
     ["folded", fold],
-    ["expanded", expanded],
-    [
-      "no-fold",
-      pane
-        .locator(
-          "[data-inbox-thread]:not(:has(button[aria-controls])), [data-ask-thread]:not(:has(button[aria-controls]))"
-        )
-        .first(),
-    ],
+    ["already-open", expanded],
+    ["no-fold", replies.filter({ hasNot: page.locator("button[aria-controls]") }).first()],
   ]);
-  if (state !== "folded") return;
+  if (state !== "folded") return state;
   await fold.click();
   await expect(expanded).toBeVisible();
+  return "opened";
 }
 
 /** Opens the selected conversation's fold, and answers for a pane that draws no conversation. */
