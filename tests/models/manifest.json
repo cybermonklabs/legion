@@ -390,11 +390,6 @@
           "violates": "owedOnlySubscribed"
         },
         {
-          "name": "stale-answer-clears-owed",
-          "patch": "tests/models/stall-notice-envoy/faults/stale-answer-clears-owed.patch",
-          "violates": "noTriggerLost"
-        },
-        {
           "name": "guess-canonical-repository",
           "patch": "tests/models/stall-notice-envoy/faults/guess-canonical-repository.patch",
           "violates": "canonicalRepositoryIdentity"

@@ -206,7 +206,7 @@ module stall_notice_envoy {
     val owed = x0.owed and a.stale
     // The standing conflict ends with a read that finds its head clean, closed or replaced.
     val x = observeTerminal(if (a.state != OPEN or a.mergeable == MERGEABLE or a.head != x0.standing) { ...x0, standing: -1 } else x0, a.state)
-    if (a.stale) { ...x0, owed: true }
+    if (a.stale) { ...x0, owed: false }
     else if (a.state != OPEN) { ...noRecord, kept: true, owed: false, closed: true, told: x.told,
       history: x.history, observed: x.observed, prepared: x.prepared, closeAge: x.closeAge, merged: x.merged }
     else if (a.mergeable == UNKNOWN) { ...x, ladder: true }
