@@ -307,10 +307,12 @@ func runClosedSetBootLock(t *testing.T, module, binary string, e *auditEvidence,
 	secondHealth := closedHealth(t, second)
 	stopClosedBoot(t, second)
 	secondStatements := closedStatements(secondCapture, indexes)
-	o := closedBootObservation{FirstStatement: first, LastRecord: last, Health: health, Samples: samples, RecordedBootAttempts: closedMixedAttempts(secondStatements), RecordedBootServed: complete && !secondHealth.IsZero()}
+	o := closedBootObservation{FirstStatement: first, LastRecord: last, Health: health, Samples: samples, RecordedBootAttempts: closedMixedAttempts(secondStatements),
+		RecordedBootVersionStatements: closedVersionTableStatements(secondStatements), RecordedBootServed: complete && !secondHealth.IsZero()}
 	observed := map[string]any{"held_builders": builders, "statements": statements, "first_closed_statement_at": first, "last_closed_record_at": last,
 		"health_200_at": health, "max_gap_ms": closedMaxGap(samples, first, o.postHealth()), "samples": samples, "closed_set_complete_timestamp_pending": complete,
-		"fully_recorded_boot_8330002_attempts": o.RecordedBootAttempts, "fully_recorded_boot_statements": secondStatements, "fully_recorded_boot_health_200_at": secondHealth}
+		"fully_recorded_boot_8330002_attempts": o.RecordedBootAttempts, "fully_recorded_boot_version_table_statements": o.RecordedBootVersionStatements,
+		"fully_recorded_boot_statements": secondStatements, "fully_recorded_boot_health_200_at": secondHealth}
 	if selected["closed-set-boot-lock"] {
 		failed, unknown := o.lockCauses()
 		if health.IsZero() || !complete {
@@ -320,7 +322,7 @@ func runClosedSetBootLock(t *testing.T, module, binary string, e *auditEvidence,
 	}
 	if selected["closed-set-boot-release"] {
 		failed, unknown := o.releaseCauses()
-		judgeObservation(e, "closed-set-boot-release", "held-head-boot-and-recorded-boot", "each sample at least 100 ms after the boot's last 0061/0062 version record, and the first sample after its health 200, shows no head-boot backend holding granted 8330002; the next boot on the fully recorded database sends no attempt of 8330002", failed, unknown, observed)
+		judgeObservation(e, "closed-set-boot-release", "held-head-boot-and-recorded-boot", "each sample at least 100 ms after the boot's last 0061/0062 version record, and the first sample after its health 200, shows no head-boot backend holding granted 8330002; the next boot on the fully recorded database, whose record holds its version-table statements, sends no advisory-lock statement on 8330002 in any form", failed, unknown, observed)
 	}
 }
 

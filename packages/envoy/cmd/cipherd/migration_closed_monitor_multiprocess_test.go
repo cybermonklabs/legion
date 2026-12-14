@@ -199,11 +199,13 @@ func closedSampleGaps(samples []closedSnapshot, from, through time.Time) []strin
 }
 
 // closedBootObservation is the held head boot: its first closed-set build or cleanup statement, its
-// last closed-set version record, its health 200, the samples, and the next boot's 8330002 attempts.
+// last closed-set version record, its health 200, the samples, and the next boot's 8330002 attempts
+// and version-table statements.
 type closedBootObservation struct {
 	FirstStatement, LastRecord, Health time.Time
 	Samples                            []closedSnapshot
 	RecordedBootAttempts               int
+	RecordedBootVersionStatements      int
 	RecordedBootServed                 bool
 }
 
@@ -272,16 +274,20 @@ func (o closedBootObservation) releaseCauses() (failed, unknown []string) {
 		unknown = append(unknown, "no deciding sample after the record grace or health 200")
 	}
 	if o.RecordedBootAttempts > 0 {
-		failed = append(failed, "the boot on the fully recorded database tries 8330002")
+		failed = append(failed, "the boot on the fully recorded database takes or asks for 8330002")
 	} else if !o.RecordedBootServed {
 		unknown = append(unknown, "the boot on the fully recorded database did not reach health 200")
+	}
+	if o.RecordedBootVersionStatements == 0 {
+		unknown = append(unknown, "the boot on the fully recorded database has no version-table statement in its record")
 	}
 	return failed, unknown
 }
 
 // closedIdleCauses judges closed-set-idle-retry. A sampled ungranted 8330002 fails it; otherwise no
-// refused try leaves it UNKNOWN, as does either root fact being false.
-func closedIdleCauses(refused, waiting, busy, changes int, complete, tableCorrect, prefixCompatible bool) (failed, unknown []string) {
+// refused try leaves it UNKNOWN, as does either root fact being false, a version-table insert of
+// unknown file in its windows, or no predecessor 0061 record to start its after-record clause.
+func closedIdleCauses(refused, waiting, busy, changes, unnamed int, complete, tableCorrect, prefixCompatible, oldRecorded bool) (failed, unknown []string) {
 	if waiting > 0 {
 		failed = append(failed, "a sample during the held old build shows explicit migrate's ungranted 8330002")
 	} else if refused == 0 {
@@ -292,6 +298,12 @@ func closedIdleCauses(refused, waiting, busy, changes int, complete, tableCorrec
 	}
 	if changes > 0 {
 		failed = append(failed, "explicit migrate sends 0061 build, cleanup or version work during the old build or after finding 0061 recorded")
+	}
+	if unnamed > 0 {
+		unknown = append(unknown, "explicit migrate sends a version-table insert of unknown file during the old build or after its 0061 record")
+	}
+	if !oldRecorded {
+		unknown = append(unknown, "the predecessor's record shows no committed 0061 version record")
 	}
 	if !tableCorrect {
 		unknown = append(unknown, "the held 0061 index is not an in-progress index on oauth_access_tokens")
@@ -305,28 +317,33 @@ func closedIdleCauses(refused, waiting, busy, changes int, complete, tableCorrec
 	return failed, unknown
 }
 
-// runnerLockOrderCauses judges runner-lock-order: each sample of a Runner B backend whose last
-// statement is its migration-runner try and which does not hold the class is a retry sample, and
-// none may show that backend's granted or waiting 8330002. The samples must run from before B's
-// first retry sample to after its last, at most raceSampleBound apart.
+// runnerLockOrderCauses judges runner-lock-order: a sample in which a backend whose last statement
+// is its migration-runner try does not hold the class is a retry sample of that backend's
+// application, and in it no session of that application may hold or wait on 8330002, whichever
+// connection of the process it is. The samples must run from before the first retry sample to
+// after the last, at most raceSampleBound apart.
 func runnerLockOrderCauses(samples []closedSnapshot) (failed, unknown []string, summary map[string]any) {
 	var first, last time.Time
 	retries, violations := 0, 0
 	var violating []closedSnapshot
 	for _, s := range samples {
+		retrying := map[string]bool{}
+		for _, b := range s.Sessions {
+			if !b.Runner && strings.HasPrefix(b.query, "select pg_try_advisory_lock(hashtextextended('cipher-migration-runner:'") {
+				retrying[b.App] = true
+			}
+		}
+		if len(retrying) == 0 {
+			continue
+		}
+		retries++
+		if first.IsZero() {
+			first = s.At
+		}
+		last = s.At
 		bad := false
 		for _, b := range s.Sessions {
-			if b.Runner || !strings.HasPrefix(b.query, "select pg_try_advisory_lock(hashtextextended('cipher-migration-runner:'") {
-				continue
-			}
-			retries++
-			if first.IsZero() {
-				first = s.At
-			}
-			last = s.At
-			if b.Mixed || b.MixedWait {
-				bad = true
-			}
+			bad = bad || retrying[b.App] && (b.Mixed || b.MixedWait)
 		}
 		if bad {
 			violations++
@@ -349,7 +366,7 @@ func runnerLockOrderCauses(samples []closedSnapshot) (failed, unknown []string, 
 func TestClosedBootSamplesRequireCoverageAndSeparateReleaseGrace(t *testing.T) {
 	t.Parallel()
 	at := time.Unix(1000, 0)
-	base := closedBootObservation{FirstStatement: at, LastRecord: at.Add(40 * time.Millisecond), Health: at.Add(180 * time.Millisecond), RecordedBootServed: true,
+	base := closedBootObservation{FirstStatement: at, LastRecord: at.Add(40 * time.Millisecond), Health: at.Add(180 * time.Millisecond), RecordedBootServed: true, RecordedBootVersionStatements: 1,
 		Samples: []closedSnapshot{
 			{At: at.Add(-time.Millisecond)},
 			{At: at.Add(20 * time.Millisecond), Sessions: []closedBackend{{Build: true, Mixed: true, Progress: "waiting for writers before build"}}},
@@ -377,6 +394,7 @@ func TestClosedBootSamplesRequireCoverageAndSeparateReleaseGrace(t *testing.T) {
 		{"held only inside grace", func(o *closedBootObservation) { o.Samples[2].Sessions = []closedBackend{{Mixed: true}} }, auditPass, auditPass},
 		{"recorded boot tries key", func(o *closedBootObservation) { o.RecordedBootAttempts = 1 }, auditPass, auditFail},
 		{"recorded boot did not serve", func(o *closedBootObservation) { o.RecordedBootServed = false }, auditPass, auditUnknown},
+		{"recorded boot's record holds no version-table statement", func(o *closedBootObservation) { o.RecordedBootVersionStatements = 0 }, auditPass, auditUnknown},
 		{"gap", func(o *closedBootObservation) { o.Samples[2].At = at.Add(125 * time.Millisecond) }, auditUnknown, auditUnknown},
 		{"gap beside a violation", func(o *closedBootObservation) {
 			o.Samples[1].Sessions = []closedBackend{{Build: true, Progress: "waiting for writers before build"}}
@@ -419,6 +437,16 @@ func TestRunnerLockOrderReadsOnlyRunnerBRetrySamples(t *testing.T) {
 		{"granted key while retrying", []closedSnapshot{{At: at}, retry(20, closedBackend{Mixed: true}), retry(40, closedBackend{Mixed: true})}, auditFail},
 		{"waiting on the key while retrying", []closedSnapshot{{At: at}, retry(20, closedBackend{MixedWait: true})}, auditFail},
 		{"key held after the class was taken", []closedSnapshot{{At: at}, retry(20, closedBackend{}), retry(40, closedBackend{Runner: true, Mixed: true})}, auditPass},
+		{"key on another connection of the retrying process", []closedSnapshot{{At: at}, func() closedSnapshot {
+			s := retry(20, closedBackend{App: "b", Idle: true})
+			s.Sessions = append(s.Sessions, closedBackend{App: "b", Mixed: true})
+			return s
+		}()}, auditFail},
+		{"another application's key while retrying", []closedSnapshot{{At: at}, func() closedSnapshot {
+			s := retry(20, closedBackend{App: "b", Idle: true})
+			s.Sessions = append(s.Sessions, closedBackend{App: "a", Mixed: true})
+			return s
+		}(), {At: at.Add(40 * time.Millisecond)}}, auditPass},
 		{"no retry sample", []closedSnapshot{{At: at}}, auditUnknown},
 		{"gap during retries", []closedSnapshot{{At: at}, retry(20, closedBackend{}), retry(140, closedBackend{})}, auditUnknown},
 	} {
@@ -434,22 +462,24 @@ func TestRunnerLockOrderReadsOnlyRunnerBRetrySamples(t *testing.T) {
 func TestClosedIdleRetryRequiresARefusedTryAndRejectsABlockingHold(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
-		name                                string
-		refused, waiting, busy, changes     int
-		complete, tableCorrect, prefixReady bool
-		want                                auditStatus
+		name                                          string
+		refused, waiting, busy, changes, unnamed      int
+		complete, tableCorrect, prefixReady, recorded bool
+		want                                          auditStatus
 	}{
-		{"idle retries", 2, 0, 0, 0, true, true, true, auditPass},
-		{"blocking hold", 0, 1, 0, 0, false, true, true, auditFail},
-		{"no refused try", 0, 0, 0, 0, true, true, true, auditUnknown},
-		{"open transaction between tries", 1, 0, 1, 0, true, true, true, auditFail},
-		{"cleanup during the old build", 1, 0, 0, 1, true, true, true, auditFail},
-		{"process failure alone", 1, 0, 0, 0, false, true, true, auditUnknown},
-		{"wrong held table", 1, 1, 0, 0, true, false, true, auditUnknown},
-		{"prefix blocked", 1, 0, 0, 0, true, true, false, auditUnknown},
+		{"idle retries", 2, 0, 0, 0, 0, true, true, true, true, auditPass},
+		{"blocking hold", 0, 1, 0, 0, 0, false, true, true, true, auditFail},
+		{"no refused try", 0, 0, 0, 0, 0, true, true, true, true, auditUnknown},
+		{"open transaction between tries", 1, 0, 1, 0, 0, true, true, true, true, auditFail},
+		{"cleanup during the old build", 1, 0, 0, 1, 0, true, true, true, true, auditFail},
+		{"version insert of unknown file", 2, 0, 0, 0, 1, true, true, true, true, auditUnknown},
+		{"no predecessor 0061 record", 2, 0, 0, 0, 0, true, true, true, false, auditUnknown},
+		{"process failure alone", 1, 0, 0, 0, 0, false, true, true, true, auditUnknown},
+		{"wrong held table", 1, 1, 0, 0, 0, true, false, true, true, auditUnknown},
+		{"prefix blocked", 1, 0, 0, 0, 0, true, true, false, true, auditUnknown},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			failed, unknown := closedIdleCauses(c.refused, c.waiting, c.busy, c.changes, c.complete, c.tableCorrect, c.prefixReady)
+			failed, unknown := closedIdleCauses(c.refused, c.waiting, c.busy, c.changes, c.unnamed, c.complete, c.tableCorrect, c.prefixReady, c.recorded)
 			if got := raceVerdict(failed, unknown); got != c.want {
 				t.Errorf("closed-set-idle-retry = %s, want %s; failed %q unknown %q", got, c.want, failed, unknown)
 			}
