@@ -224,6 +224,32 @@ describe("the watchdog over a heartbeat that stopped", () => {
     ]);
   });
 
+  test("a takeover whose registration fails in a later episode says so again", () => {
+    const { state, dog, events, read } = watchdog();
+    state.armedAt = 0;
+    state.registeredAt = 0;
+    read(300_000);
+    dog.registrationFailed("status-503");
+    state.registeredAt = 312_000;
+    read(330_000);
+
+    read(612_000);
+    dog.registrationFailed("unreachable");
+
+    expect(events.map((event) => event.action)).toEqual([
+      "restarted",
+      "registration-failed",
+      "recovered",
+      "restarted",
+      "registration-failed",
+    ]);
+    expect(events[4]).toEqual({
+      action: "registration-failed",
+      restarts: 1,
+      reason: "unreachable",
+    });
+  });
+
   test("with nothing recovering, its tries come one reading interval and then 60 s apart, never further, and it says restarted once", () => {
     const { state, actions, said, run } = watchdog();
     state.armedAt = 0;
@@ -251,6 +277,25 @@ describe("the watchdog over a heartbeat that stopped", () => {
       )
     ).toBe(true);
     expect(said().filter((action) => action === "restarted")).toHaveLength(1);
+  });
+
+  test("its tries double from one reading interval, so a short window shows every step of the ladder", () => {
+    const { state, actions, run } = watchdog(1_000);
+    state.armedAt = 0;
+    state.registeredAt = 0;
+
+    run(2_500);
+
+    // A window of 1 s is read every 100 ms: the tries come 100, 200 and 400 ms apart, and the try
+    // due 800 ms later replaces the heartbeat the takeover armed, which has gone a window untouched.
+    expect(actions).toEqual([
+      "takeover@1000",
+      "retry@1100",
+      "retry@1300",
+      "retry@1700",
+      "takeover@2500",
+    ]);
+    expect(gaps(actions)).toEqual([100, 200, 400, 800]);
   });
 
   test("a reading that fires late tries at once, and one that fires close to a retry's due time wakes at that time", () => {

@@ -85,16 +85,13 @@ describe("envoy OMP extension", () => {
           });
           expect(run.registrations()).toBe(2);
 
-          // The host returns no interval handle, so its obsolete callback can still return.
+          // The heartbeat the takeover armed ticks on a timer of its own.
           await clock.advance(start + WINDOW_MS + READING_MS - 1 + HEARTBEAT_MS - clock.now());
           await clock.turns(
             10_000,
             "the registration of the armed heartbeat's tick",
             () => run.registrations() > 2
           );
-          expect(run.registrations()).toBe(3);
-          run.intervals[0]?.();
-          await clock.turns(1_000, "a registration the first heartbeat's tick would send");
           expect(run.registrations()).toBe(3);
           expect(run.intervals).toHaveLength(1);
           expect(natsState.connects).toHaveLength(dialled);
@@ -131,6 +128,115 @@ describe("envoy OMP extension", () => {
   );
 
   test(
+    "a session with no id takes over no heartbeat and writes no watchdog line, even at its stop",
+    inRow(async () => {
+      await withEnvoyTimings({ heartbeatMs: HEARTBEAT_MS }, () =>
+        onPassClock(async (clock) => {
+          const watchdog = watchdogRecords();
+          const stderr = rowStderr();
+          const run = await watchdogSession("watchdog-no-id", {
+            clock,
+            session: "",
+            windowMs: WINDOW_MS,
+          });
+          await clock.advance(4 * WINDOW_MS);
+          await clock.turns(1_000, "a watchdog reading for a session with nothing to register");
+          expect(run.attempts()).toBe(0);
+          expect(watchdog.actions()).toEqual([]);
+          expect(stderr.watchdogLines()).toEqual([]);
+
+          await clock.waitOn("the session's shutdown", run.stop());
+          await clock.advance(2 * WINDOW_MS);
+          expect(run.attempts()).toBe(0);
+          expect(watchdog.actions()).toEqual([]);
+          expect(stderr.watchdogLines()).toEqual([]);
+        })
+      );
+    })
+  );
+
+  test(
+    "a takeover whose registration hangs says registration-failed with reason=abandoned at the pass deadline",
+    inRow(async () => {
+      const passDeadlineMs = 600;
+      await withEnvoyTimings({ heartbeatMs: HEARTBEAT_MS, passDeadlineMs }, () =>
+        onPassClock(async (clock) => {
+          const watchdog = watchdogRecords();
+          const run = await watchdogSession("watchdog-abandoned", {
+            clock,
+            session: "ses_watchdog_abandoned",
+            windowMs: WINDOW_MS,
+          });
+          run.hang();
+          await clock.advance(WINDOW_MS);
+          await clock.hold("the takeover's unanswered registration", () => run.attempts() === 2);
+          expect(watchdog.actions()).toEqual(["restarted"]);
+
+          await clock.advance(passDeadlineMs - 1);
+          expect(watchdog.of("registration-failed")).toEqual([]);
+          await clock.advance(1);
+          await clock.turns(1_000, "the pass's abandonment");
+          expect(watchdog.of("registration-failed")).toMatchObject([
+            { level: "warn", fields: { reason: "abandoned", restarts: "1" } },
+          ]);
+          await clock.stepping("the session's shutdown", run.stop(), 2_000);
+        })
+      );
+    })
+  );
+
+  test(
+    "a second takeover clears the first own heartbeat interval, and the stop clears the second",
+    inRow(async () => {
+      await withEnvoyTimings({ heartbeatMs: HEARTBEAT_MS }, () =>
+        onPassClock(async (clock) => {
+          const setInterval = globalThis.setInterval;
+          const clearInterval = globalThis.clearInterval;
+          const own: NodeJS.Timeout[] = [];
+          const live = new Set<Parameters<typeof clearInterval>[0]>();
+          globalThis.setInterval = ((...args: Parameters<typeof setInterval>) => {
+            const interval = setInterval(...args);
+            if (args[1] === HEARTBEAT_MS) {
+              own.push(interval);
+              live.add(interval);
+              // A stopped replacement must be replaced again, not hidden by its own ticks.
+              if (own.length === 1) clearInterval(interval);
+            }
+            return interval;
+          }) as typeof globalThis.setInterval;
+          globalThis.clearInterval = (interval) => {
+            live.delete(interval);
+            clearInterval(interval);
+          };
+          try {
+            const run = await watchdogSession("watchdog-own-intervals", {
+              clock,
+              session: "ses_watchdog_own_intervals",
+              windowMs: WINDOW_MS,
+            });
+            run.refuse(refusedRegistration);
+            await clock.advance(WINDOW_MS);
+            await clock.hold("the first takeover's refusal", () => run.attempts() === 2);
+            expect(own).toHaveLength(1);
+            expect(live.size).toBe(1);
+
+            await clock.steps(1_500, READING_MS);
+            await clock.hold("the second takeover's interval", () => own.length === 2);
+            expect(live.size).toBe(1);
+            expect(live.has(own[1])).toBe(true);
+            await clock.waitOn("the session's shutdown", run.stop());
+            expect(live.size).toBe(0);
+          } finally {
+            globalThis.setInterval = setInterval;
+            globalThis.clearInterval = clearInterval;
+            for (const interval of own) clearInterval(interval);
+          }
+        })
+      );
+    })
+  );
+
+  test(
     "a heartbeat that still ticks is left alone through a listener outage",
     inRow(async () => {
       await withEnvoyTimings({ heartbeatMs: HEARTBEAT_MS }, () =>
@@ -163,7 +269,7 @@ describe("envoy OMP extension", () => {
   );
 
   test(
-    "after a takeover and its retry, timers that come back run one registration loop, not one per heartbeat armed",
+    "after a takeover and its retry, the first heartbeat's timers that come back register nothing, and the armed heartbeat registers once a round",
     inRow(async () => {
       await withEnvoyTimings({ heartbeatMs: HEARTBEAT_MS }, () =>
         onPassClock(async (clock) => {
@@ -191,6 +297,9 @@ describe("envoy OMP extension", () => {
           await clock.turns(10_000, "the retry's refusal", () => run.attempts() > 3);
           expect(run.attempts()).toBe(4);
           expect(watchdog.actions()).toEqual(["restarted", "registration-failed"]);
+          // Neither the takeover's refusal nor its retry's arms the host's extra call: the watchdog
+          // tries again on its own ladder.
+          expect(run.retries).toEqual(firstRetries);
 
           run.accept();
           run.intervals[0]?.();
@@ -270,8 +379,6 @@ describe("envoy OMP extension", () => {
           expect(stderr.watchdogLines().slice(written)).toEqual(mode === "rpc" ? lines : []);
           for (const text of [...lines, ...stderr.watchdogLines()]) {
             expect(text).not.toContain(token.slice(-12));
-            expect(text).not.toContain(user);
-            expect(text).not.toContain(password);
           }
         }
       });

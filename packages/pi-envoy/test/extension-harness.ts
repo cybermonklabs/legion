@@ -841,7 +841,7 @@ export async function watchdogSession(
   }
   let attempts = 0;
   let accepted = 0;
-  let refusal: (() => Response) | undefined;
+  let refusal: (() => Response | Promise<Response>) | undefined;
   globalThis.fetch = standInFetch(async (input, init) => {
     if (new URL(input.toString()).pathname === "/v1/interests/subscribe") {
       attempts += 1;
@@ -885,6 +885,11 @@ export async function watchdogSession(
     registrations: (): number => accepted,
     refuse: (answer: () => Response): void => {
       refusal = answer;
+    },
+    /** Every registration from here on waits unanswered, so the pass that sent it runs out its
+     *  deadline. */
+    hang: (): void => {
+      refusal = () => new Promise<Response>(() => undefined);
     },
     accept: (): void => {
       refusal = undefined;

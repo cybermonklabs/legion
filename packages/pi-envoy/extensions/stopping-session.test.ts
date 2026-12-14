@@ -7,6 +7,7 @@ import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { until } from "@legion/test-fixtures/wait";
 import type { Subprocess } from "bun";
+import { SHUTDOWN_RELEASE_MS } from "../src/session-shutdown";
 
 // What a session does with its role claims when its process stops (R16 of
 // dispatch://INFRA-3589): on SIGTERM, and on any clean stop, it gives back each role claim it
@@ -61,6 +62,9 @@ interface FakeListener {
   readonly calls: Call[];
   readonly claims: Map<string, Claim>;
   readonly stop: () => void;
+  readonly registrationTimes: number[];
+  readonly refuseRegistrations: () => void;
+  readonly holdRegistrations: () => void;
 }
 
 /** The process each registration from the `from`th call on named, in the order they came. */
@@ -79,7 +83,10 @@ function registeredInstances(listener: FakeListener, from = 0): (string | undefi
 function fakeListener(options: { readonly releaseAnswers: boolean }): FakeListener {
   const calls: Call[] = [];
   const claims = new Map<string, Claim>();
+  const registrationTimes: number[] = [];
+  let registrationAnswer: "refuse" | "hold" | undefined;
   const unanswered = Promise.withResolvers<void>();
+  const releaseStarted = Promise.withResolvers<void>();
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -92,6 +99,20 @@ function fakeListener(options: { readonly releaseAnswers: boolean }): FakeListen
         typeof body.client_instance_id === "string" ? body.client_instance_id : undefined;
       if (url.pathname === "/v1/interests/subscribe") {
         calls.push({ kind: "register", session, instance });
+        registrationTimes.push(performance.now());
+        if (registrationAnswer === "refuse") {
+          return Response.json(
+            { error: "the listener refused this registration" },
+            { status: 400 }
+          );
+        }
+        if (registrationAnswer === "hold") {
+          await releaseStarted.promise;
+          return Response.json(
+            { error: "the listener could not register this session" },
+            { status: 503 }
+          );
+        }
         return Response.json({
           session_id: session,
           machine_id: "test",
@@ -134,6 +155,8 @@ function fakeListener(options: { readonly releaseAnswers: boolean }): FakeListen
       if (url.pathname === "/v1/interests/unsubscribe") {
         const topics = Array.isArray(body.topics) ? body.topics.map(String) : [];
         calls.push({ kind: "release", topics, session, instance });
+        // The release proves shutdown began before the held registrations receive a retryable failure.
+        releaseStarted.resolve();
         if (!options.releaseAnswers) {
           await unanswered.promise;
           return Response.json({ removed: [] });
@@ -191,8 +214,16 @@ function fakeListener(options: { readonly releaseAnswers: boolean }): FakeListen
     url: `http://127.0.0.1:${server.port}`,
     calls,
     claims,
+    registrationTimes,
+    refuseRegistrations: () => {
+      registrationAnswer = "refuse";
+    },
+    holdRegistrations: () => {
+      registrationAnswer = "hold";
+    },
     stop: () => {
       unanswered.resolve();
+      releaseStarted.resolve();
       void server.stop(true);
     },
   };
@@ -255,9 +286,8 @@ async function readyLine(
   );
 }
 
-/** Starts one instance of the extension on `listener`, in a process and a home of its own. With
- *  `heartbeat`, the host runs its heartbeat interval every 200 ms, under a watchdog window of 1 s,
- *  so the heartbeat ticks inside every window. */
+/** Starts one instance of the extension on `listener`, in a process and a home of its own.
+ *  `heartbeat` runs the host's interval; `env` can shorten its interval and the watchdog's window. */
 async function startInstance(
   listener: FakeListener,
   options: {
@@ -265,6 +295,7 @@ async function startInstance(
     readonly role?: string;
     readonly transcript?: readonly unknown[];
     readonly heartbeat?: boolean;
+    readonly env?: Readonly<Record<string, string>>;
   }
 ): Promise<Instance> {
   const scratch = mkdtempSync(join(tmpdir(), "envoy-stopping-session-"));
@@ -281,6 +312,7 @@ async function startInstance(
       XDG_STATE_HOME: join(scratch, "state"),
       XDG_DATA_HOME: join(scratch, "data"),
       XDG_CACHE_HOME: join(scratch, "cache"),
+      BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
       DISPATCH_STATE_DIR: join(scratch, "dispatch-state"),
       ENVOY_CONFIG_FILE: configFile,
       ENVOY_URL: listener.url,
@@ -298,6 +330,7 @@ async function startInstance(
             ENVOY_REGISTRATION_WATCHDOG_MS: "1000",
           }
         : {}),
+      ...options.env,
     },
     stdin: "ignore",
     stdout: "pipe",
@@ -316,12 +349,12 @@ async function startInstance(
 /** Sends the instance SIGTERM and waits for it to end: its status, and how long it took. */
 async function stopWithSigterm(
   instance: Instance
-): Promise<{ readonly status: number; readonly ms: number }> {
+): Promise<{ readonly status: number; readonly ms: number; readonly signalledAt: number }> {
   const began = performance.now();
   instance.child.kill("SIGTERM");
   const status = await instance.child.exited;
   children.delete(instance.child);
-  return { status, ms: performance.now() - began };
+  return { status, ms: performance.now() - began, signalledAt: began };
 }
 
 describe("a stopping session gives back its role claims before it deletes its record", () => {
@@ -407,7 +440,7 @@ describe("a stopping session gives back its role claims before it deletes its re
   // heartbeat's interval goes on firing and the watchdog is armed. From the stop's first call, the
   // release, to the process's end, nothing registers. In RPC mode the stop writes its watchdog's one
   // terminal line on the process's standard error, naming the session and the process spawned.
-  test("a SIGTERM's stop that waits on the listener lets no watchdog register", async () => {
+  test("a SIGTERM's stop that waits on the listener lets no ticking heartbeat register", async () => {
     useRowGuard(60_000);
     const listener = startListener({ releaseAnswers: false });
     const instance = await startInstance(listener, { mode: "rpc", role: ROLE, heartbeat: true });
@@ -425,5 +458,63 @@ describe("a stopping session gives back its role claims before it deletes its re
       .filter((line) => line.startsWith("envoy-watchdog: stopped "));
     expect(stopped).toHaveLength(1);
     expect(stopped[0]).toContain(`session=${SESSION} pid=${instance.child.pid} `);
+  }, 60_000);
+
+  test("a SIGTERM ends the watchdog's open episode before waiting for an unanswered release", async () => {
+    useRowGuard(60_000);
+    const listener = startListener({ releaseAnswers: false });
+    const instance = await startInstance(listener, {
+      mode: "rpc",
+      role: ROLE,
+      heartbeat: true,
+      env: {
+        ENVOY_HEARTBEAT_MS: "100",
+        ENVOY_HEARTBEAT_STOP_AFTER_MS: "25",
+        ENVOY_REGISTRATION_WATCHDOG_MS: "500",
+      },
+    });
+    listener.refuseRegistrations();
+    const started = listener.registrationTimes.length;
+    const refusedAt = await until("the watchdog takeover's refused registration", () =>
+      listener.registrationTimes.length > started ? listener.registrationTimes[started] : undefined
+    );
+
+    const stopped = await stopWithSigterm(instance);
+    expect(stopped.status).toBe(143);
+    expect(stopped.ms).toBeGreaterThanOrEqual(SHUTDOWN_RELEASE_MS);
+    expect(listener.registrationTimes.filter((at) => at >= stopped.signalledAt)).toEqual([]);
+    const lines = (await instance.stderr)
+      .split("\n")
+      .filter((line) => line.startsWith("envoy-watchdog: stopped "));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain(`session=${SESSION} pid=${instance.child.pid} `);
+    const fields = / restarts=(\d+) episode_ms=(\d+)$/.exec(lines[0] ?? "");
+    expect(Number(fields?.[1])).toBeGreaterThanOrEqual(1);
+    // The registration follows the takeover; the release's 250 ms belongs to the stop, not its episode.
+    expect(Number(fields?.[2])).toBeLessThan(stopped.signalledAt - refusedAt + 150);
+  }, 60_000);
+
+  test("a SIGTERM sends no registration when held heartbeat registrations fail during its unanswered release", async () => {
+    useRowGuard(60_000);
+    const listener = startListener({ releaseAnswers: false });
+    const instance = await startInstance(listener, {
+      mode: "rpc",
+      role: ROLE,
+      heartbeat: true,
+      env: { ENVOY_HEARTBEAT_MS: "100" },
+    });
+    listener.holdRegistrations();
+    const started = listener.registrationTimes.length;
+    // The second unanswered registration is a tick outside the pass's held queue.
+    await until(
+      "a heartbeat refreshing beside its unanswered pass",
+      () => listener.registrationTimes.length >= started + 2
+    );
+
+    const stopped = await stopWithSigterm(instance);
+    expect(stopped.status).toBe(143);
+    expect(stopped.ms).toBeGreaterThanOrEqual(SHUTDOWN_RELEASE_MS);
+    expect(listener.registrationTimes.filter((at) => at >= stopped.signalledAt)).toEqual([]);
+    expect(listener.calls.at(-1)?.kind).toBe("delete");
   }, 60_000);
 });
