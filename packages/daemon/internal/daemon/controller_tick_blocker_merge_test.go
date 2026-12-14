@@ -78,7 +78,7 @@ func TestTheTurnStartsAnIssueWhoseBlockerMergedItsWork(t *testing.T) {
 			github := mergeGitHub(t, tc.pulls)
 			client := &tickDispatch{
 				issues: map[string]dispatch.Issue{foreignBlocker: {Key: foreignBlocker, Project: foreignProject, Status: "verifying", LastSeq: 5,
-					PullRequest: &dispatch.IssuePullRequest{Repo: "other/repo", Number: 4, State: "merged", URL: "https://github.com/other/repo/pull/4"},
+					PullRequest:      &dispatch.IssuePullRequest{Repo: "other/repo", Number: 4, State: "merged", URL: "https://github.com/other/repo/pull/4"},
 					PullRequestKnown: true, Links: tc.links, LinksKnown: true}},
 				logs: map[string][]json.RawMessage{foreignBlocker: log},
 			}
