@@ -228,15 +228,15 @@ func noticeOnItsOwnRowAlone(t *testing.T, pool *pgxpool.Pool, repo, peer string,
 // repository and number (Engine.pullRequest), the scope that row is read on (issueOfPullRequest),
 // and tellConfirmedConflict on both. Its queued notice is then fenced (ConflictNoticeAt) and its
 // delivered end at launch 1 recorded (ConflictNoticeEnded), as the daemon's executor delivers it
-// (conflictNoticeRowDelivered). b's row is read on b's scope, whose tester's step test-b works.
-// The link is read on the scope of c, the task that merges (pullRequestScope, for a pull request no
-// task holds); c's line, its implementer's step, its retro and its merge, holds no testing, where
-// the issue stands, so the notice goes to the architect that owns the issue, LEGION-208's own. The
-// notice names that pull request's repository and number, and stays on that one pull request: its
-// row holds the notice owned by its scope's recipient, the fence answers that row, its row then
-// holds the notice delivered at launch 1, and the row of the other repository holds no notice
-// throughout, nor does any task's own pull request but the told row. Each row is told in a run of
-// its own.
+// (conflictNoticeRowDelivered). b's row is read on b's scope, whose tester's step test-b works, at
+// testing, where b stands. The link is read on the scope of c, the task that merges
+// (pullRequestScope, for a pull request no task holds), and told where c stands (conflictAt): c
+// waits for a and b at no act, in admitted, which the architect works, so the notice goes to the
+// architect that owns the issue, LEGION-208's own, at admitted. The notice names that pull
+// request's repository and number, and stays on that one pull request: its row holds the notice
+// owned by its scope's recipient, the fence answers that row, its row then holds the notice
+// delivered at launch 1, and the row of the other repository holds no notice throughout, nor does
+// any task's own pull request but the told row. Each row is told in a run of its own.
 //
 // The faults it catches are a notice written by the issue, the number and the head alone (its
 // control: record.Store.PutConflictNotice's update with no repository), which writes it on both
@@ -248,12 +248,13 @@ func TestAConflictNoticeOfOneRepositoryStaysOnItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, repo, peer, scope string
+		at                      phase.Phase
 		owner                   claim.Token
 	}{
 		{name: "the link in acme/other, on the scope of c, the task that merges", repo: "acme/other", peer: "sjawhar/legion", scope: "c",
-			owner: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))},
+			at: phase.Admitted, owner: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))},
 		{name: "b's own in sjawhar/legion, on b's scope", repo: "sjawhar/legion", peer: "acme/other", scope: "b",
-			owner: agentClaim(t, "LEGION-208", "test-b")},
+			at: phase.Testing, owner: agentClaim(t, "LEGION-208", "test-b")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -277,11 +278,11 @@ func TestAConflictNoticeOfOneRepositoryStaysOnItsOwnPullRequest(t *testing.T) {
 				}
 				return engine.tellConfirmedConflict(ctx, tx, s, pr)
 			})
-			told := record.ConflictDelivery{Generation: 1, Phase: phase.Testing, Repo: tc.repo, Number: 45, Head: ownTaskHeadB}
+			told := record.ConflictDelivery{Generation: 1, Phase: tc.at, Repo: tc.repo, Number: 45, Head: ownTaskHeadB}
 			if got := conflictDeliveries(t, pool); !reflect.DeepEqual(got, []record.ConflictDelivery{told}) {
 				t.Fatalf("the conflict notices queued after %s#45's conflict was told are %+v, want %+v alone", tc.repo, got, told)
 			}
-			assigned := record.ConflictNoticeState{Head: ownTaskHeadB, Generation: 1, Phase: phase.Testing, Owner: tc.owner}
+			assigned := record.ConflictNoticeState{Head: ownTaskHeadB, Generation: 1, Phase: tc.at, Owner: tc.owner}
 			noticeOnItsOwnRowAlone(t, pool, tc.repo, tc.peer, assigned, "the assignment")
 
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
