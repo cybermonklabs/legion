@@ -1,6 +1,8 @@
 package pmdoc
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"reflect"
@@ -84,6 +86,8 @@ func TestBothWritersKeepTheEditorsTreeForBothReaders(t *testing.T) {
 		}
 		return liveProofWritings(t, liveDocs), headlessProofWritings(t, headlessDocs)
 	}
+	// The witness's shared seeds join the batch after the rows' trees, with no row of their own.
+	docs = append(docs, twoBuildSharedSeeds(t)...)
 	live, headless := proofWritings(docs, docs)
 	// The engine reads every row's writings in one batch: Go's, where Go renders the tree, then
 	// both Proof writers'. firstWriting is the index of each row's first writing in that batch.
@@ -1205,6 +1209,37 @@ func indented(block string, width int) string {
 var bareDashAfterTable = map[string]string{
 	"- ":  "- | a |\n  | --- |\n  | b |\n  - \n",
 	"1. ": "1. | a |\n   | --- |\n   | b |\n   - \n",
+}
+
+// twoBuildSharedSeeds is the seed of each input of testdata/twobuild-shared-inputs.json, the shared
+// input set of cmd/dispatch's two-build witness, in its compact JSON: the witness looks up the
+// current build's browser writings of a seed by that text in engine-answers.json. This test asks
+// for them and asserts no tree of them; the witness and changed-blocks.json hold their trees.
+func twoBuildSharedSeeds(t *testing.T) []string {
+	t.Helper()
+	const path = "testdata/twobuild-shared-inputs.json"
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the two-build witness's shared inputs: %v", err)
+	}
+	var file struct {
+		Inputs []struct {
+			Name string          `json:"name"`
+			Seed json.RawMessage `json:"seed"`
+		} `json:"inputs"`
+	}
+	if err := json.Unmarshal(raw, &file); err != nil {
+		t.Fatalf("decode %s: %v", path, err)
+	}
+	seeds := make([]string, len(file.Inputs))
+	for index, input := range file.Inputs {
+		var seed bytes.Buffer
+		if err := json.Compact(&seed, input.Seed); err != nil {
+			t.Fatalf("%s: input %q: the seed: %v", path, input.Name, err)
+		}
+		seeds[index] = seed.String()
+	}
+	return seeds
 }
 
 // writerTreeRows is the rows of TestBothWritersKeepTheEditorsTreeForBothReaders, named as
