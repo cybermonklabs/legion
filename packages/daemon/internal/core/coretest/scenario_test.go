@@ -263,12 +263,13 @@ func TestAPodReplacementOnAnOpenStepEndsWithTheWorkerWorkingAgain(t *testing.T) 
 }
 
 // TestThePodReplacementCaseCatchesALostRequeue is the case's control: a delivery that drops the
-// sessions core's down effect (so the interrupted task is never taken back) must fail it.
+// sessions core's down effect must fail it. Without the down the cut turn's task is not taken back
+// as interrupted: only its stale result deadline sends the old invocation again, with no new render.
 func TestThePodReplacementCaseCatchesALostRequeue(t *testing.T) {
 	t.Parallel()
 	plant := func(e delivery.Event) (delivery.Event, bool) { return e, e.Kind != delivery.EventDown }
 	if err := replacementEndsWorking(t, plant); err == nil {
-		t.Fatal("the case passed with the down effect dropped; it cannot see a task the replacement loses")
+		t.Fatal("the case passed with the down effect dropped; it cannot see an interrupted task the replacement does not take back")
 	}
 }
 
