@@ -230,4 +230,31 @@ The product branch `legion/LINUX-3830` records the corrected rows in `testdata/a
 Those 4 rows keep their step-A values in `step-a.38030052.json`. The requirement that makes their `markdown` differ is LINUX-3425's on the Markdown writers, the change is #8655, and the evidence is the bisect above: equal at `497e31d8`, `markdown` different at `8d26bf9c`.
 Two runs of the script gave the same bytes.
 
-At the product head, `TestEveryAttributeEncodingIsTheBases` passes on that capture, and fails on three controls: a class row whose class is removed, the class's recapture command removed, and a class row whose `captured_at` is removed.
+At that recorded pre-switch product head, `TestEveryAttributeEncodingIsTheBases` passes on that capture, and fails on three controls: a class row whose class is removed, the class's recapture command removed, and a class row whose `captured_at` is removed.
+
+## The census at the post-switch reader pair
+
+`census-9828ae9e-bd820770/` preserves the failing seeded run `20261214T043000Z-9828ae9e0bda-ab70`.
+Its launch and corrected reader are `9828ae9e0bdac3e41ee31aaa328295352b876ea6`; its base reader is `bd820770ac4475b2a67483b2efa509722a8e97ec`.
+It exited 1: the launch checkout seeded historical block indexes and live trees through its corrected readers.
+The unchanged expectations then found no removed/reworded reply instead of one, no actual live document instead of one, and one bounded live document instead of two.
+Its complete-source flag is not a seeded pass.
+
+`census-fix-8443166b/` records the repair run `20261214T050753Z-9828ae9e0bda-73f3`, at launch `9828ae9e` plus the input overlay whose SHA-256 is `b831f027216822f219fcd50032ad2e965b63f5687a03cb8772b2ab8970779206`.
+It compares the same base/corrected reader pair and exits 0 with every frozen seed expectation unchanged: reply 1, actual live document 1, live bound 2, and complete source coverage.
+The selected base now supplies the seed's derived state; an absent named reply target fails rather than becoming an empty reference.
+The manifest retains expected and actual counts, unknown exposure, archive identities and the related unchecked-lookup failing control.
+All seven after-blobs of that run's generated patch equal the seven blobs committed and pushed at source `8443166bacb002abb3f6103cb5410c693c9e14f0`.
+That includes the census harness's module claim and generated lint boundaries.
+The same run passes API generation, script typecheck, the module inventory's repository subtest and bounded Gazelle; Gazelle writes no further BUILD change.
+
+The verified recipe uses source `8443166b` with base reader `bd820770` and corrected reader `9828ae9e`, not an unobserved reader pair.
+It is an isolated seeded proof, not a production census, an exact-new-head CI pass or a rollout approval.
+The storage links stay on the issue.
+
+## Actual browser attachments at the candidate
+
+`browser-9828ae9e/comparison.json` pins the two downloaded browser artifacts and each compared file.
+For the five deep-document failures, the unedited Markdown, edited Markdown and both JSON read-backs are byte-identical between the retained predecessor-associated attempt and the candidate: twenty concrete file pairs.
+No browser scenario is rerun for this comparison, and no suite pass follows from it.
+The record keeps the earlier browser attempt's executed-merge uncertainty separate from its workflow head.

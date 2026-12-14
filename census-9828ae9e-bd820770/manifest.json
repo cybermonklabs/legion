@@ -1,0 +1,51 @@
+{
+  "source_head": "9828ae9e0bdac3e41ee31aaa328295352b876ea6",
+  "base_reader": "bd820770ac4475b2a67483b2efa509722a8e97ec",
+  "corrected_reader": "9828ae9e0bdac3e41ee31aaa328295352b876ea6",
+  "run": "20261214T043000Z-9828ae9e0bda-ab70",
+  "archive_generation": "1797222926771191",
+  "archive_sha256": "36354b67fbdbd8487c372d3dba9801f0d8ed1f1710fe4e9218aad09907169c23",
+  "outcome": "failed seeded semantic expectations; not a census pass",
+  "mismatches": [
+    "seeded run: reply whose block is removed or reworded, issue-comment: counted 0, seeded 1",
+    "seeded run: live document, live-document: counted 0, seeded 1",
+    "seeded run: live document: bounded 1, seeded 2"
+  ],
+  "result": {
+    "route": "one SELECT in one read-only transaction (censusSql)",
+    "complete": true,
+    "readerChanges": {
+      "go display": 16,
+      "go parse": 16,
+      "go write": 4,
+      "engine": 16,
+      "engine read-only": 16,
+      "go display latest": 3,
+      "askgate question blocks": 2
+    },
+    "liveWriterShape": 2,
+    "bounds": [
+      {
+        "class": "live document",
+        "bound": 1,
+        "proof": "each holds the shape the base reading makes from a list item after indented code (holdsClassShape), with no stored version whose base reading makes that block; the escaped text reads the same, and Dispatch stores no edit's source text, so which of them a base reading made is unknown"
+      }
+    ],
+    "unknown": [
+      {
+        "what": "live documents' unstored updates",
+        "why": "a room can hold Yjs updates in memory that it has not stored, and no database snapshot holds them"
+      },
+      {
+        "what": "tabs' unsent edits",
+        "why": "a tab can hold edits it made against the base tree and has not sent, and no stored source holds them"
+      }
+    ]
+  },
+  "files": {
+    "census.json": "683d009e562621f44eb394666d3884b023fe02642b2c2daabeef94b574f86193",
+    "census.log": "d14d5bbe6bc696c051f833cc03f5ac1b207fe9e0c92d64d884e9abc0f18c35d9",
+    "inputs.sha256": "d9b5a969cc575e143a3724dee7edd8d678bcbe717dd11d3d0de8bee0c833e8a1",
+    "status.txt": "984c43d3119dae49b5404f0482661560891eed9cc7dd7888f7001e36049648c7"
+  }
+}

@@ -1,0 +1,242 @@
+{
+  "base_artifact": {
+    "id": 16713676670,
+    "run": 49192645075,
+    "attempt": 2,
+    "digest": "sha256:efe848cf5a5a5c0d23ef79a6b1edbae8178eb59f5f212e0e23cb5c72cb17dfaf",
+    "workflow_head": "bd820770ac4475b2a67483b2efa509722a8e97ec",
+    "executed_merge_tree": "not yet established from this browser artifact"
+  },
+  "head_artifact": {
+    "id": 16717498892,
+    "run": 49211612013,
+    "attempt": 1,
+    "digest": "sha256:7f47c6c37108f1eeec054dfc0daf26a6fb101f4f585af8136a799593acf22963",
+    "workflow_head": "9828ae9e0bdac3e41ee31aaa328295352b876ea6",
+    "executed_tree": "bd35191b9b46f9186006f6eb4bda3f1d9dd11c74"
+  },
+  "pairs": [
+    {
+      "case": "list-items-chained-50-deep",
+      "field": "edited-md",
+      "base_path": "bd820770-associated/deep-documents.e2e.ts-list-438d8-d-draws-it-and-takes-typing-chromium-alone/attachments/list-items-chained-50-deep-edited-md-36525f4c4134e13e58afb0ac41a4a5a2009e485b.md",
+      "head_path": "9828ae9e/deep-documents.e2e.ts-list-438d8-d-draws-it-and-takes-typing-chromium-alone/attachments/list-items-chained-50-deep-edited-md-36525f4c4134e13e58afb0ac41a4a5a2009e485b.md",
+      "base_sha256": "64e48e73051a06a818cd31e558a73035d0e584fce1571878681e746b8f2f2b59",
+      "head_sha256": "64e48e73051a06a818cd31e558a73035d0e584fce1571878681e746b8f2f2b59",
+      "base_bytes": 160,
+      "head_bytes": 160,
+      "equal_bytes": true
+    },
+    {
+      "case": "list-items-chained-50-deep",
+      "field": "edited-read-back-json",
+      "base_path": "bd820770-associated/deep-documents.e2e.ts-list-438d8-d-draws-it-and-takes-typing-chromium-alone/attachments/list-items-chained-50-deep-edited-read-back-json-18ba581a73f8ed29779432899dcef49c98545646.json",
+      "head_path": "9828ae9e/deep-documents.e2e.ts-list-438d8-d-draws-it-and-takes-typing-chromium-alone/attachments/list-items-chained-50-deep-edited-read-back-json-18ba581a73f8ed29779432899dcef49c98545646.json",
+      "base_sha256": "a450eb856a91396d2ca9e6befadb32099bd759368b3bc860cfe24c976e88369c",
+      "head_sha256": "a450eb856a91396d2ca9e6befadb32099bd759368b3bc860cfe24c976e88369c",
+      "base_bytes": 2859,
+      "head_bytes": 2859,
+      "equal_bytes": true
+    },
+    {
+      "case": "list-items-chained-50-deep",
+      "field": "unedited-md",
+      "base_path": "bd820770-associated/deep-documents.e2e.ts-list-438d8-d-draws-it-and-takes-typing-chromium-alone/attachments/list-items-chained-50-deep-unedited-md-4a4c2ce5887909066f80c37520b25049cb8bb2e1.md",
+      "head_path": "9828ae9e/deep-documents.e2e.ts-list-438d8-d-draws-it-and-takes-typing-chromium-alone/attachments/list-items-chained-50-deep-unedited-md-4a4c2ce5887909066f80c37520b25049cb8bb2e1.md",
+      "base_sha256": "1345af09f7d392240d864c4010b2d1407a1cc2418815cff6892ccefe2fc9ff06",
+      "head_sha256": "1345af09f7d392240d864c4010b2d1407a1cc2418815cff6892ccefe2fc9ff06",
+      "base_bytes": 102,
+      "head_bytes": 102,
+      "equal_bytes": true
+    },
+    {
+      "case": "list-items-chained-50-deep",
+      "field": "unedited-read-back-json",
+      "base_path": "bd820770-associated/deep-documents.e2e.ts-list-438d8-d-draws-it-and-takes-typing-chromium-alone/attachments/list-items-chained-50-deep-unedited-read-back-json-18c13771fd42e80cf0a44d9ea58dbd7712d177cf.json",
+      "head_path": "9828ae9e/deep-documents.e2e.ts-list-438d8-d-draws-it-and-takes-typing-chromium-alone/attachments/list-items-chained-50-deep-unedited-read-back-json-18c13771fd42e80cf0a44d9ea58dbd7712d177cf.json",
+      "base_sha256": "8de5ee7bd4d4f9e4f83334e5692094339c777dab721ddc758ad28a20a202aa04",
+      "head_sha256": "8de5ee7bd4d4f9e4f83334e5692094339c777dab721ddc758ad28a20a202aa04",
+      "base_bytes": 146,
+      "head_bytes": 146,
+      "equal_bytes": true
+    },
+    {
+      "case": "list-nested-33-deep",
+      "field": "edited-md",
+      "base_path": "bd820770-associated/deep-documents.e2e.ts-list-fb385-d-draws-it-and-takes-typing-chromium-alone/attachments/list-nested-33-deep-edited-md-618cf96d7733d9fcfc221126851934b56fc86c13.md",
+      "head_path": "9828ae9e/deep-documents.e2e.ts-list-fb385-d-draws-it-and-takes-typing-chromium-alone/attachments/list-nested-33-deep-edited-md-618cf96d7733d9fcfc221126851934b56fc86c13.md",
+      "base_sha256": "41dd2e7dbbcca19d0be6338a786d7eca39aef1ebb8fcf27952012143721fda61",
+      "head_sha256": "41dd2e7dbbcca19d0be6338a786d7eca39aef1ebb8fcf27952012143721fda61",
+      "base_bytes": 1468,
+      "head_bytes": 1468,
+      "equal_bytes": true
+    },
+    {
+      "case": "list-nested-33-deep",
+      "field": "edited-read-back-json",
+      "base_path": "bd820770-associated/deep-documents.e2e.ts-list-fb385-d-draws-it-and-takes-typing-chromium-alone/attachments/list-nested-33-deep-edited-read-back-json-eacb19d9cd8c8673f731fb6d8c98e067c44602d9.json",
+      "head_path": "9828ae9e/deep-documents.e2e.ts-list-fb385-d-draws-it-and-takes-typing-chromium-alone/attachments/list-nested-33-deep-edited-read-back-json-eacb19d9cd8c8673f731fb6d8c98e067c44602d9.json",
+      "base_sha256": "9d5553ea7363a0a9c8a7c63b9303f3b24e073db2ec78d9b4948c744b0f722fa3",
+      "head_sha256": "9d5553ea7363a0a9c8a7c63b9303f3b24e073db2ec78d9b4948c744b0f722fa3",
+      "base_bytes": 3329,
+      "head_bytes": 3329,
+      "equal_bytes": true
+    },
+    {
+      "case": "list-nested-33-deep",
+      "field": "unedited-md",
+      "base_path": "bd820770-associated/deep-documents.e2e.ts-list-fb385-d-draws-it-and-takes-typing-chromium-alone/attachments/list-nested-33-deep-unedited-md-6ea13320f4d2f5c36394178b409d94ed620149a5.md",
+      "head_path": "9828ae9e/deep-documents.e2e.ts-list-fb385-d-draws-it-and-takes-typing-chromium-alone/attachments/list-nested-33-deep-unedited-md-6ea13320f4d2f5c36394178b409d94ed620149a5.md",
+      "base_sha256": "39159c8de1d07138677130fd6d252ee062604f53dd25554e9fe19cfb58184547",
+      "head_sha256": "39159c8de1d07138677130fd6d252ee062604f53dd25554e9fe19cfb58184547",
+      "base_bytes": 1410,
+      "head_bytes": 1410,
+      "equal_bytes": true
+    },
+    {
+      "case": "list-nested-33-deep",
+      "field": "unedited-read-back-json",
+      "base_path": "bd820770-associated/deep-documents.e2e.ts-list-fb385-d-draws-it-and-takes-typing-chromium-alone/attachments/list-nested-33-deep-unedited-read-back-json-d2f6f937e03781a68a46b908f8180b23f82e0b0b.json",
+      "head_path": "9828ae9e/deep-documents.e2e.ts-list-fb385-d-draws-it-and-takes-typing-chromium-alone/attachments/list-nested-33-deep-unedited-read-back-json-d2f6f937e03781a68a46b908f8180b23f82e0b0b.json",
+      "base_sha256": "a6b4c9e65d3a4a3522f84606492751e4fb6069e197edf58badc3d2751c0a2dd5",
+      "head_sha256": "a6b4c9e65d3a4a3522f84606492751e4fb6069e197edf58badc3d2751c0a2dd5",
+      "base_bytes": 1486,
+      "head_bytes": 1486,
+      "equal_bytes": true
+    },
+    {
+      "case": "list-nested-49-deep-with-blank-lines",
+      "field": "edited-md",
+      "base_path": "bd820770-associated/deep-documents.e2e.ts-list-9a190-d-draws-it-and-takes-typing-chromium-alone/attachments/list-nested-49-deep-with-blank-lines-edited-md-ef2e4dda4f2cc186be1cdb6c3eb2534f393f0497.md",
+      "head_path": "9828ae9e/deep-documents.e2e.ts-list-9a190-d-draws-it-and-takes-typing-chromium-alone/attachments/list-nested-49-deep-with-blank-lines-edited-md-ef2e4dda4f2cc186be1cdb6c3eb2534f393f0497.md",
+      "base_sha256": "1c8dcc8d8d3ce759ee9df9a8b5069890e2b82a53a7c3d65d84246de0e23a63d4",
+      "head_sha256": "1c8dcc8d8d3ce759ee9df9a8b5069890e2b82a53a7c3d65d84246de0e23a63d4",
+      "base_bytes": 2612,
+      "head_bytes": 2612,
+      "equal_bytes": true
+    },
+    {
+      "case": "list-nested-49-deep-with-blank-lines",
+      "field": "edited-read-back-json",
+      "base_path": "bd820770-associated/deep-documents.e2e.ts-list-9a190-d-draws-it-and-takes-typing-chromium-alone/attachments/list-nested-49-deep-with-blank-lines-edited-read-back-json-1cdc8ca064db59dd9961ea37ec94a10b9e2cf292.json",
+      "head_path": "9828ae9e/deep-documents.e2e.ts-list-9a190-d-draws-it-and-takes-typing-chromium-alone/attachments/list-nested-49-deep-with-blank-lines-edited-read-back-json-1cdc8ca064db59dd9961ea37ec94a10b9e2cf292.json",
+      "base_sha256": "059f30c000b23f87688287546c33b0d63bcc11aa2e8b9f2562421caf064ed669",
+      "head_sha256": "059f30c000b23f87688287546c33b0d63bcc11aa2e8b9f2562421caf064ed669",
+      "base_bytes": 5309,
+      "head_bytes": 5309,
+      "equal_bytes": true
+    },
+    {
+      "case": "list-nested-49-deep-with-blank-lines",
+      "field": "unedited-md",
+      "base_path": "bd820770-associated/deep-documents.e2e.ts-list-9a190-d-draws-it-and-takes-typing-chromium-alone/attachments/list-nested-49-deep-with-blank-lines-unedited-md-c0690a906d0d3ff831a0f4c87f71033807eeab13.md",
+      "head_path": "9828ae9e/deep-documents.e2e.ts-list-9a190-d-draws-it-and-takes-typing-chromium-alone/attachments/list-nested-49-deep-with-blank-lines-unedited-md-c0690a906d0d3ff831a0f4c87f71033807eeab13.md",
+      "base_sha256": "53eb1244f105cbad1c8d742d59804fddff3cefe5cbb311c27396e07fa995976c",
+      "head_sha256": "53eb1244f105cbad1c8d742d59804fddff3cefe5cbb311c27396e07fa995976c",
+      "base_bytes": 2554,
+      "head_bytes": 2554,
+      "equal_bytes": true
+    },
+    {
+      "case": "list-nested-49-deep-with-blank-lines",
+      "field": "unedited-read-back-json",
+      "base_path": "bd820770-associated/deep-documents.e2e.ts-list-9a190-d-draws-it-and-takes-typing-chromium-alone/attachments/list-nested-49-deep-with-blank-lines-unedited-read-back-json-fb059477b5349d168e86eb748437fda4dc2c52ce.json",
+      "head_path": "9828ae9e/deep-documents.e2e.ts-list-9a190-d-draws-it-and-takes-typing-chromium-alone/attachments/list-nested-49-deep-with-blank-lines-unedited-read-back-json-fb059477b5349d168e86eb748437fda4dc2c52ce.json",
+      "base_sha256": "e11f4071d084bce5beca31ee4f3067d70ba1a95f676a19d524cd9a2acd5c42d3",
+      "head_sha256": "e11f4071d084bce5beca31ee4f3067d70ba1a95f676a19d524cd9a2acd5c42d3",
+      "base_bytes": 2648,
+      "head_bytes": 2648,
+      "equal_bytes": true
+    },
+    {
+      "case": "quotes-nested-100-deep",
+      "field": "edited-md",
+      "base_path": "bd820770-associated/deep-documents.e2e.ts-quot-5e6a2-d-draws-it-and-takes-typing-chromium-alone/attachments/quotes-nested-100-deep-edited-md-fd95472712312b697118b7b90109553930fdbb80.md",
+      "head_path": "9828ae9e/deep-documents.e2e.ts-quot-5e6a2-d-draws-it-and-takes-typing-chromium-alone/attachments/quotes-nested-100-deep-edited-md-fd95472712312b697118b7b90109553930fdbb80.md",
+      "base_sha256": "ba5d98e08c6bc0b501f86cfa1d1615daaefa6c6f95fb70823477ab67b7e0d13d",
+      "head_sha256": "ba5d98e08c6bc0b501f86cfa1d1615daaefa6c6f95fb70823477ab67b7e0d13d",
+      "base_bytes": 260,
+      "head_bytes": 260,
+      "equal_bytes": true
+    },
+    {
+      "case": "quotes-nested-100-deep",
+      "field": "edited-read-back-json",
+      "base_path": "bd820770-associated/deep-documents.e2e.ts-quot-5e6a2-d-draws-it-and-takes-typing-chromium-alone/attachments/quotes-nested-100-deep-edited-read-back-json-64ccb78b27dbb57a365a5632d3ba2ee2114d97da.json",
+      "head_path": "9828ae9e/deep-documents.e2e.ts-quot-5e6a2-d-draws-it-and-takes-typing-chromium-alone/attachments/quotes-nested-100-deep-edited-read-back-json-64ccb78b27dbb57a365a5632d3ba2ee2114d97da.json",
+      "base_sha256": "512d2c3330c12e3d2e53e3a00b762ed31f9e4f33b430ca7578d31a2771c40727",
+      "head_sha256": "512d2c3330c12e3d2e53e3a00b762ed31f9e4f33b430ca7578d31a2771c40727",
+      "base_bytes": 2959,
+      "head_bytes": 2959,
+      "equal_bytes": true
+    },
+    {
+      "case": "quotes-nested-100-deep",
+      "field": "unedited-md",
+      "base_path": "bd820770-associated/deep-documents.e2e.ts-quot-5e6a2-d-draws-it-and-takes-typing-chromium-alone/attachments/quotes-nested-100-deep-unedited-md-6ea925105206272a38d18d1cd50c351cc8e4f34b.md",
+      "head_path": "9828ae9e/deep-documents.e2e.ts-quot-5e6a2-d-draws-it-and-takes-typing-chromium-alone/attachments/quotes-nested-100-deep-unedited-md-6ea925105206272a38d18d1cd50c351cc8e4f34b.md",
+      "base_sha256": "e407f2d8c4625ca11d9cda8539adf73f1dda300ffbab8deb50f24242da58571e",
+      "head_sha256": "e407f2d8c4625ca11d9cda8539adf73f1dda300ffbab8deb50f24242da58571e",
+      "base_bytes": 202,
+      "head_bytes": 202,
+      "equal_bytes": true
+    },
+    {
+      "case": "quotes-nested-100-deep",
+      "field": "unedited-read-back-json",
+      "base_path": "bd820770-associated/deep-documents.e2e.ts-quot-5e6a2-d-draws-it-and-takes-typing-chromium-alone/attachments/quotes-nested-100-deep-unedited-read-back-json-dd8fd19e266b7e4c760f5a17dd4c07cf70471a2f.json",
+      "head_path": "9828ae9e/deep-documents.e2e.ts-quot-5e6a2-d-draws-it-and-takes-typing-chromium-alone/attachments/quotes-nested-100-deep-unedited-read-back-json-dd8fd19e266b7e4c760f5a17dd4c07cf70471a2f.json",
+      "base_sha256": "11742af85cb0ef5eb89926a7c4ece5bc4f022f36567b230b3ad23317c91a7e7a",
+      "head_sha256": "11742af85cb0ef5eb89926a7c4ece5bc4f022f36567b230b3ad23317c91a7e7a",
+      "base_bytes": 246,
+      "head_bytes": 246,
+      "equal_bytes": true
+    },
+    {
+      "case": "typed-blocks-nested-32-deep",
+      "field": "edited-md",
+      "base_path": "bd820770-associated/deep-documents.e2e.ts-type-2b60a-d-draws-it-and-takes-typing-chromium-alone/attachments/typed-blocks-nested-32-deep-edited-md-21ed11794d3bc3203ef57cb3f4fbc330a3607f16.md",
+      "head_path": "9828ae9e/deep-documents.e2e.ts-type-2b60a-d-draws-it-and-takes-typing-chromium-alone/attachments/typed-blocks-nested-32-deep-edited-md-21ed11794d3bc3203ef57cb3f4fbc330a3607f16.md",
+      "base_sha256": "5c8641190e324791d9467aa4b4736787756fee7d627f50fd09487348475c9d34",
+      "head_sha256": "5c8641190e324791d9467aa4b4736787756fee7d627f50fd09487348475c9d34",
+      "base_bytes": 2506,
+      "head_bytes": 2506,
+      "equal_bytes": true
+    },
+    {
+      "case": "typed-blocks-nested-32-deep",
+      "field": "edited-read-back-json",
+      "base_path": "bd820770-associated/deep-documents.e2e.ts-type-2b60a-d-draws-it-and-takes-typing-chromium-alone/attachments/typed-blocks-nested-32-deep-edited-read-back-json-247d96ca25e7eb243f92ea2d578308cb00284eee.json",
+      "head_path": "9828ae9e/deep-documents.e2e.ts-type-2b60a-d-draws-it-and-takes-typing-chromium-alone/attachments/typed-blocks-nested-32-deep-edited-read-back-json-247d96ca25e7eb243f92ea2d578308cb00284eee.json",
+      "base_sha256": "1ba8fdc92164aedea50a743cff5d192608974875055fe460e782da42171ae51e",
+      "head_sha256": "1ba8fdc92164aedea50a743cff5d192608974875055fe460e782da42171ae51e",
+      "base_bytes": 3441,
+      "head_bytes": 3441,
+      "equal_bytes": true
+    },
+    {
+      "case": "typed-blocks-nested-32-deep",
+      "field": "unedited-md",
+      "base_path": "bd820770-associated/deep-documents.e2e.ts-type-2b60a-d-draws-it-and-takes-typing-chromium-alone/attachments/typed-blocks-nested-32-deep-unedited-md-ed8e3d5d76127432e62c73f1ea7212c3e68074da.md",
+      "head_path": "9828ae9e/deep-documents.e2e.ts-type-2b60a-d-draws-it-and-takes-typing-chromium-alone/attachments/typed-blocks-nested-32-deep-unedited-md-ed8e3d5d76127432e62c73f1ea7212c3e68074da.md",
+      "base_sha256": "78d7bbe2eb7797380e0bd816518d2fbe84a7ca731b0765815f4e162752441bc7",
+      "head_sha256": "78d7bbe2eb7797380e0bd816518d2fbe84a7ca731b0765815f4e162752441bc7",
+      "base_bytes": 2448,
+      "head_bytes": 2448,
+      "equal_bytes": true
+    },
+    {
+      "case": "typed-blocks-nested-32-deep",
+      "field": "unedited-read-back-json",
+      "base_path": "bd820770-associated/deep-documents.e2e.ts-type-2b60a-d-draws-it-and-takes-typing-chromium-alone/attachments/typed-blocks-nested-32-deep-unedited-read-back-json-5dbc145e4c2d9fec359c8d36b4f0e8c8318c14fb.json",
+      "head_path": "9828ae9e/deep-documents.e2e.ts-type-2b60a-d-draws-it-and-takes-typing-chromium-alone/attachments/typed-blocks-nested-32-deep-unedited-read-back-json-5dbc145e4c2d9fec359c8d36b4f0e8c8318c14fb.json",
+      "base_sha256": "1cda148d684303f543be0b1c68b30b584fa34f61c8219e7180290e588d60b3a4",
+      "head_sha256": "1cda148d684303f543be0b1c68b30b584fa34f61c8219e7180290e588d60b3a4",
+      "base_bytes": 2688,
+      "head_bytes": 2688,
+      "equal_bytes": true
+    }
+  ],
+  "all_compared_bytes_equal": true,
+  "scope": "These five failing rows and four attached outputs per row only. No browser scenario was rerun, and no suite or compatibility pass is inferred."
+}
