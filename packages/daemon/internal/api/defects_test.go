@@ -448,6 +448,19 @@ func TestReportDefectAnswersEachCase(t *testing.T) {
 		}
 	})
 
+	// A parked root stands at done as a closed one does; only its status tells the two apart.
+	t.Run("a parked root is refused TREE_LEFT_WORKFLOW", func(t *testing.T) {
+		t.Parallel()
+		h, _, _ := statusHarness(t)
+		architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
+		grant := architect.grant(t)
+		setIssue(t, h, statusRoot, func(issue *record.Issue) { issue.Phase, issue.Status = phase.Done, "backlog" })
+		refused(t, reportDefectAs(h, grant, statusRoot, defectText, defectHead, ""), http.StatusConflict, "TREE_LEFT_WORKFLOW")
+		if rows := defectRows(t, h, statusRoot); len(rows) != 0 {
+			t.Fatalf("defects = %+v, want none", rows)
+		}
+	})
+
 	t.Run("an issue of a tree that left the workflow is refused TREE_LEFT_WORKFLOW", func(t *testing.T) {
 		t.Parallel()
 		h, _, _ := statusHarness(t)

@@ -506,11 +506,11 @@ func TestTheRequestGateCatchesAReadFieldItsRecordDoesNotHold(t *testing.T) {
 }
 
 // What the request gate catches of a removed route, shown by scratch copies of RemovedRoutes. The
-// park route is the route that table names: records of this build hold its body, and no row of
+// park route is one route that table names: records of this build hold its body, and no row of
 // pluginRequests reads one there. Without its entry, each such record is a plugin answered "no
 // route"; an entry whose contract is at or below a recorded contract is wrong for that record;
 // and an entry whose contract is above this daemon's own would let this daemon's own record carry
-// the route.
+// the route. Each copy keeps the table's other entries, so the gate's one answer is the park's.
 func TestTheRequestGateCatchesARemovedRouteItDoesNotDeclare(t *testing.T) {
 	if rewritingFixtures() {
 		t.Skip("the fixtures are being rewritten; run the suite again without -update")
@@ -552,7 +552,8 @@ func TestTheRequestGateCatchesARemovedRouteItDoesNotDeclare(t *testing.T) {
 
 	t.Run("the entry says the route left at a recorded contract", func(t *testing.T) {
 		last := holding[len(holding)-1]
-		removed := map[string]int{route: last}
+		removed := maps.Clone(RemovedRoutes())
+		removed[route] = last
 		problems := requestShapeProblems(onFile, walked, AcceptedByName(), removed, DaemonAPIVersion())
 		if len(problems) != 1 {
 			t.Fatalf("the gate reported %d problems, want the one naming the record of contract %d:\n%s", len(problems), last, strings.Join(problems, "\n"))
@@ -567,7 +568,8 @@ func TestTheRequestGateCatchesARemovedRouteItDoesNotDeclare(t *testing.T) {
 
 	t.Run("the entry names a contract above this daemon's own", func(t *testing.T) {
 		above := DaemonAPIVersion() + 1
-		removed := map[string]int{route: above}
+		removed := maps.Clone(RemovedRoutes())
+		removed[route] = above
 		problems := requestShapeProblems(onFile, walked, AcceptedByName(), removed, DaemonAPIVersion())
 		if len(problems) != 1 {
 			t.Fatalf("the gate reported %d problems, want the one naming the entry's contract %d:\n%s", len(problems), above, strings.Join(problems, "\n"))

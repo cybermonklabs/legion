@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -116,7 +117,7 @@ func TestASubArchitectSetsTodoAndRerunsOnlyIssuesUnderItsOwn(t *testing.T) {
 			if want == unwritten {
 				wrote = nil
 			}
-			if got := statuses.writes[writesBefore:]; !reflect.DeepEqual(got, wrote) {
+			if got := statuses.writes[writesBefore:]; !slices.Equal(got, wrote) {
 				t.Fatalf("%s of %s by the architect of %s wrote %#v to Dispatch, want %#v", on.op, issue, architect.issue, got, wrote)
 			}
 			return

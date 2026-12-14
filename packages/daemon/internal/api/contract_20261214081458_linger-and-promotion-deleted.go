@@ -12,7 +12,9 @@ package api
 // a request on a tree whose root has left the workflow (rerun_child, stop_task, register_plan, the
 // defect calls) is `409 TREE_LEFT_WORKFLOW`, which was `409 TREE_LINGERING`; rerun_child answers
 // it for a parked root alone, since a child under a closed root is `409 PARENT_CLOSED` (entry
-// 20261214063424). Every plugin reads a refusal's code as text, so DaemonAPIFloor does not move.
+// 20261214063424), and report_defect of an issue that closed itself, the closed root among them,
+// stays `409 DEFECT_ISSUE_CLOSED`. Every plugin reads a refusal's code as text, so DaemonAPIFloor
+// does not move.
 const lingerAndPromotionDeletedContract = 20261214081458
 
 func init() {
